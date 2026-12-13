@@ -12,7 +12,7 @@ import {
   type MacOperationBackend,
 } from "../src/exec/mac-operation-backend.js";
 import { startMacOperationWorker } from "../src/exec/operation-worker.js";
-import { serveOperationV3 } from "../src/server-ops.js";
+import { serveOperationV9 } from "../src/server-ops.js";
 import {
   createFakePasskey,
   DEVICE,
@@ -56,7 +56,7 @@ beforeAll(async () => {
   backend = await createMacOperationBackend(
     {
       deviceId: DEVICE,
-      instanceGeneration: "g",
+
       stateDir: m.dir,
       roots: { workspace: join(root, "w"), skills: join(root, "s"), tmp: join(root, "t") },
       fixed: () => ({ denyRead: [], protectedWrite: [], home: root, stateDir: m.dir }),
@@ -83,18 +83,9 @@ function request(operationId: string, command: string, approval: unknown): Kerne
     op: "exec",
     deadlineMs: 50_000,
     args: {
-      scope: {
-        operationId,
-        admitBeforeMs: Date.now() + 50_000,
-        deviceId: DEVICE,
-        rootConversationId: "r",
-        profileRevision: 0,
-        ceilingRevision: "c",
-        profile: "approve-for-me",
-        actor: { accountId: "a", conversationId: "r" },
-        tag: "t",
-        rules: rules({ outsideSandbox: true, approvals: [approval as never] }),
-      },
+      actor: { accountId: "a", conversationId: "r" },
+      tag: operationId,
+      rules: rules({ outsideSandbox: true, approvals: [approval as never] }),
       command,
       cwd: root,
       timeoutMs: 30_000,
@@ -110,12 +101,10 @@ describe.skipIf(!unix)("signed outside-sandbox calls on a real machine", () => {
     const subject = await outsideSandboxSubject({ command, cwd: root, timeoutMs: 30_000 });
     const signed = await m.passkey.sign(statement("outside-sandbox", subject, "call", T0));
     const owner = { log: m.log, signatures: m.signatures };
-    const ok = await serveOperationV3(
+    const ok = await serveOperationV9(
       backend,
-      { id: DEVICE },
       request("op-signed", command, signed),
       signal(),
-      undefined,
       owner,
     );
     expect(ok).toMatchObject({ ok: true, result: { exitCode: 0 } });
@@ -132,12 +121,10 @@ describe.skipIf(!unix)("signed outside-sandbox calls on a real machine", () => {
         T0,
       ),
     );
-    const refused = await serveOperationV3(
+    const refused = await serveOperationV9(
       backend,
-      { id: DEVICE },
       request("op-forged", forgedCommand, forged),
       signal(),
-      undefined,
       owner,
     );
     expect(refused).toMatchObject({ ok: false, error: { kind: "denied" } });
@@ -146,12 +133,10 @@ describe.skipIf(!unix)("signed outside-sandbox calls on a real machine", () => {
     );
     expect(existsSync(forgedMarker)).toBe(false);
     // the signed statement is spent: replayed for another operation, it is refused too
-    const replayed = await serveOperationV3(
+    const replayed = await serveOperationV9(
       backend,
-      { id: DEVICE },
       request("op-replayed", command, signed),
       signal(),
-      undefined,
       owner,
     );
     expect((replayed as { error: { message: string } }).error.message).toMatch(

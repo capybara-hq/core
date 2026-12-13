@@ -2,13 +2,11 @@ import { once } from "node:events";
 import { mkdir, mkdtemp, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { SandboxExecutionRef } from "@capybara-hq/plugin-sdk";
 import { machineConsentSubject } from "@capybara-hq/plugin-sdk";
 import type { DeviceHello, DeviceResponse } from "@capybara-hq/plugin-sdk/device-protocol";
 import { afterEach, expect, it, vi } from "vitest";
 import WebSocket, { WebSocketServer } from "ws";
 import { createStagedSessionState, drainStagedSession, serveStagedSession } from "../src/client.js";
-import type { InstanceBinder } from "../src/exec/instance-binding.js";
 import { createMacOperationBackend } from "../src/exec/mac-operation-backend.js";
 import type { MacWorkerRequest } from "../src/exec/operation-worker.js";
 import type { StagedOwner } from "../src/server-ops.js";
@@ -37,13 +35,10 @@ afterEach(async () => {
 const signal = () => AbortSignal.timeout(10000);
 async function fixture(
   negotiate = true,
-  bound = true,
   opts: {
     state?: ReturnType<typeof createStagedSessionState>;
-    binder?: (b: { backend: unknown; handle: { id: string } }) => InstanceBinder;
     /** The effective frame capacity the kernel's `ready` names (default the credential's). */
     readyCap?: number;
-    generation?: string;
     /** The machine lifecycle (`create` / `stop`); absent: unsupported. */
     machine?: StagedMachineControl;
     /** The owner's records (the signature checks); absent: none. */
@@ -67,7 +62,6 @@ async function fixture(
   const backend = await createMacOperationBackend(
     {
       deviceId: "d",
-      instanceGeneration: opts.generation ?? "g",
       stateDir: root,
       roots,
       fixed: () => ({
@@ -80,7 +74,7 @@ async function fixture(
     },
     {
       platform: "darwin",
-      restrictedSupported: opts.generation !== undefined,
+      restrictedSupported: true,
       now: () => now,
       watch: () => () => {},
       startWorker: async (r) => {
@@ -102,36 +96,29 @@ async function fixture(
       },
     },
   );
-  const handle = { id: "d" };
-  const scope = {
-    operationId: "op",
-    admitBeforeMs: 1000,
-    deviceId: "d",
-    rootConversationId: "r",
-    profileRevision: 1,
-    ceilingRevision: "c",
-    profile: "full-access" as const,
-    actor: { accountId: "a", conversationId: "r" },
-    tag: "op",
-    rules: {
-      writeRoots: [] as string[],
-      privateHosts: [] as string[],
-      publicNetwork: "open" as const,
-      outsideSandbox: true as const,
+  const tag = "op";
+  const args = writeScope(tag);
+  await backend.command(
+    {
+      ...args,
+      command: "fixture",
+      timeoutMs: 10000,
+      maxOutputBytes: 200000,
+      background: {
+        taskId: "bt_abcdef",
+        outputPath: join(roots.tmp, "task.out"),
+        retainUntilMs: 2000,
+      },
     },
-  };
-  const ref = await backend.background.start(handle, scope, {
-    command: "fixture",
-    timeoutMs: 10000,
-    maxOutputBytes: 4,
-    taskId: "task",
-    outputPath: join(roots.tmp, "task.out"),
-    retainUntilMs: 2000,
-    signal: signal(),
-  });
+    true,
+    1000,
+    signal(),
+    async () => args.rules,
+  );
   cleanups.push(async () => {
     finish();
-    await backend.background.stop(handle, ref, { graceMs: 0, signal: signal() });
+    await backend.kill([tag], signal());
+    await backend.lifecycle.settle(signal());
   });
   const server = new WebSocketServer({ port: 0, host: "127.0.0.1" });
   await once(server, "listening");
@@ -167,42 +154,17 @@ async function fixture(
   const body: DeviceHello = {
     roots,
     sessionIsolation: false,
-    permissionSupport: {
-      version: 2,
-      restricted: null,
-      boundary: "operation",
-      network: { openPublic: false, allowlist: false, perOperationHosts: false },
-      outsideSandbox: false,
-      background: false,
-    },
     consent: { epoch: "e1", revision: 1, outsideSandbox: "off", hostServices: "off", services: [] },
     keysRevision: { epoch: "none", revision: 0 },
-    instanceGeneration: opts.generation ?? "g",
-    ...(opts.generation !== undefined && { features: ["projects"] }),
-    ...(!bound && {
-      instanceGeneration: null,
-      permissionSupport: {
-        version: 2,
-        restricted: null,
-        boundary: "operation",
-        network: { openPublic: false, allowlist: false, perOperationHosts: false },
-        outsideSandbox: false,
-        background: false,
-        unavailableReason: "Instance binding pending",
-      },
-    }),
   };
   const hello = stagedHello(body);
   let state = opts.state ?? createStagedSessionState({ graceMs: 10000 });
-  const binder = opts.binder?.({ backend, handle });
   let session = serveStagedSession(
     client,
     hello,
     { maxFrameBytes: 69632 },
     backend,
-    handle,
     state,
-    binder,
     opts.owner ?? testOwner(SIGNED),
     opts.machine,
   );
@@ -214,8 +176,7 @@ async function fixture(
   };
   return {
     backend,
-    handle,
-    ref,
+    tag,
     roots,
     get state() {
       return state;
@@ -245,9 +206,7 @@ async function fixture(
         hello,
         { maxFrameBytes: 69632 },
         backend,
-        handle,
         state,
-        binder,
         testOwner(SIGNED),
       );
       await expect.poll(() => session.ready()).toBeDefined();
@@ -264,48 +223,30 @@ async function fixture(
 }
 it("real session dispatch reads adjacent retained ranges, terminal data and expiry without new execution", async () => {
   const f = await fixture();
-  for (const method of ["operation", "prepare", "browse"] as const)
-    vi.spyOn(f.backend, method).mockImplementation(async () => {
-      throw Error("No native/provisioning factory during output reads");
-    });
   const bytes = Buffer.alloc(150000, 67);
   for (let p = 0; p < bytes.length; p += 65536) await f.emit(bytes.subarray(p, p + 65536));
-  const read = async (offset: number, maxBytes: number, ref: SandboxExecutionRef = f.ref) => {
-    const r = await f.request("backgroundReadOutput", { ref, offset, maxBytes }).response;
+  const read = async (fromByte: number, tag = f.tag) => {
+    const r = await f.request("backgroundTail", { tag, fromByte, maxBytes: 3072 }).response;
     if (!r.ok) throw Error(r.error.message);
-    return r.result as { dataB64: string; offset: number; nextOffset: number; totalBytes: number };
+    return r.result as { stdout: string; nextByte: number };
   };
-  expect(await read(0, 0)).toEqual({
-    dataB64: "",
-    offset: 0,
-    nextOffset: 0,
-    totalBytes: bytes.length,
-  });
   const parts: Buffer[] = [];
-  let offset = 0;
-  while (offset < bytes.length) {
-    const r = await read(offset, 3072);
-    parts.push(Buffer.from(r.dataB64, "base64"));
-    expect(r.nextOffset).toBe(offset + (parts.at(-1)?.length ?? 0));
-    offset = r.nextOffset;
+  for (let offset = 0; offset < bytes.length; ) {
+    const result = await read(offset);
+    const chunk = Buffer.from(result.stdout);
+    expect(chunk.length).toBeGreaterThan(0);
+    expect(result.nextByte).toBe(offset + chunk.length);
+    parts.push(chunk);
+    offset = result.nextByte;
   }
   expect(Buffer.concat(parts)).toEqual(bytes);
   f.finish();
-  await expect
-    .poll(() => f.backend.background.status(f.handle, f.ref, signal()))
-    .toMatchObject({ state: "exited" });
-  expect(await read(0, 2)).toMatchObject({ dataB64: "Q0M=" });
-  expect(
-    await f.request("backgroundReadOutput", {
-      ref: { ...f.ref, instanceGeneration: "wrong" },
-      offset: 0,
-      maxBytes: 1,
-    }).response,
-  ).toMatchObject({ ok: false, error: { kind: "denied" } });
+  await expect.poll(() => f.backend.status(f.tag, signal())).toMatchObject({ state: "exited" });
+  expect((await read(0)).stdout).toBe("C".repeat(3072));
+  expect(await read(0, "other")).toMatchObject({ stdout: "", nextByte: 0 });
+  await f.backend.lifecycle.settle(signal());
   f.expire();
-  expect(
-    await f.request("backgroundReadOutput", { ref: f.ref, offset: 0, maxBytes: 1 }).response,
-  ).toMatchObject({ ok: true, result: { unavailable: "expired" } });
+  expect(await read(0)).toMatchObject({ stdout: "", nextByte: 0 });
   expect(f.launched).toHaveBeenCalledTimes(1);
   expect(f.cancelled).not.toHaveBeenCalled();
 });
@@ -318,7 +259,7 @@ it.each(["cancel", "deadline"])("%s aborts an in-flight read only", async (mode)
     abortedPromise = new Promise<void>((r) => {
       aborted = r;
     });
-  vi.spyOn(f.backend.background, "readOutput").mockImplementation(async (_h, _r, opts) => {
+  vi.spyOn(f.backend, "tail").mockImplementation(async (_r, opts) => {
     entered();
     await new Promise<void>((_resolve, reject) => {
       opts.signal.addEventListener(
@@ -333,8 +274,8 @@ it.each(["cancel", "deadline"])("%s aborts an in-flight read only", async (mode)
     throw Error();
   });
   const call = f.request(
-    "backgroundReadOutput",
-    { ref: f.ref, offset: 0, maxBytes: 1 },
+    "backgroundTail",
+    { tag: f.tag, fromByte: 0, maxBytes: 4 },
     mode === "deadline" ? 100 : 10000,
   );
   await enteredPromise;
@@ -347,7 +288,7 @@ it.each(["cancel", "deadline"])("%s aborts an in-flight read only", async (mode)
       ok: false,
       error: { kind: "unknown", message: expect.stringMatching(/deadline/) },
     });
-  expect(await f.backend.background.status(f.handle, f.ref, signal())).toEqual({
+  expect(await f.backend.status(f.tag, signal())).toEqual({
     state: "running",
   });
   expect(f.cancelled).not.toHaveBeenCalled();
@@ -358,58 +299,43 @@ it("an operation that ignores its signal past the deadline is answered at the de
   const held = new Promise<void>((r) => {
     release = r;
   });
-  vi.spyOn(f.backend.background, "readOutput").mockImplementation(async () => {
+  vi.spyOn(f.backend, "tail").mockImplementation(async () => {
     await held;
-    return { data: new Uint8Array(), offset: 0, nextOffset: 0, totalBytes: 0 };
+    return { stdout: "", stderr: "", nextByte: 0, truncated: false };
   });
-  const call = f.request("backgroundReadOutput", { ref: f.ref, offset: 0, maxBytes: 1 }, 100);
+  const call = f.request("backgroundTail", { tag: f.tag, fromByte: 0, maxBytes: 4 }, 100);
   expect(await call.response).toMatchObject({ ok: false, error: { kind: "unknown" } });
   release();
   // the late result is never sent: one answer per request
-  await f.request("backgroundReadOutput", { ref: f.ref, offset: 0, maxBytes: 0 }).response;
+  await f.request("backgroundTail", { tag: f.tag, fromByte: 0, maxBytes: 4 }).response;
   expect(f.responses.filter((r) => r.res.id === call.key)).toHaveLength(1);
 });
-it("an overdue machine create is answered unknown at its deadline; a machine stop answers only when it ends", async () => {
-  let finishCreate!: () => void;
-  let finishStop!: () => void;
-  let stopDeadline!: () => void;
-  const stopDeadlinePassed = new Promise<void>((r) => {
-    stopDeadline = r;
+it("an overdue machine create is answered unknown once at its deadline", async () => {
+  let resolve!: (value: { roots: { workspace: string; skills: string; tmp: string } }) => void;
+  const blocked = new Promise<Parameters<typeof resolve>[0]>((r) => {
+    resolve = r;
   });
-  const machine: StagedMachineControl = {
-    create: () =>
-      new Promise((resolve) => {
-        finishCreate = () => resolve({ roots: { workspace: "/w", skills: "/s", tmp: "/t" } });
-      }),
-    stop: (_reason, signal) =>
-      new Promise<void>((resolve) => {
-        finishStop = resolve;
-        signal.addEventListener("abort", () => stopDeadline(), { once: true });
-      }),
-    stopped: vi.fn(),
-  };
-  const f = await fixture(true, true, { machine });
-  const limits = { cpu: 1, memoryMb: 512, diskMb: 1024, network: { kind: "allowlist", hosts: [] } };
-  const create = f.request("create", { limits }, 100);
+  const f = await fixture(true, {
+    machine: { create: () => blocked, resume: vi.fn(), suspend: vi.fn(), destroy: vi.fn() },
+  });
+  const limits = { cpu: 1, memoryMb: 512, diskMb: 1024, maxCommandSeconds: 60 };
+  const create = f.request(
+    "create",
+    { limits, rules: { writeRoots: [], privateHosts: [], publicNetwork: "open" } },
+    100,
+  );
   expect(await create.response).toMatchObject({
     ok: false,
     error: { kind: "unknown", message: expect.stringMatching(/create within its deadline/) },
   });
-  finishCreate();
-  // a stop past its deadline gets no early answer: it is answered once it ends
-  const stop = f.request("stop", { reason: "revoked" }, 100);
-  await stopDeadlinePassed;
-  // frames are ordered on the socket: an early stop answer would arrive before this read's
-  await f.request("backgroundReadOutput", { ref: f.ref, offset: 0, maxBytes: 0 }).response;
-  expect(f.responses.some((r) => r.res.id === stop.key)).toBe(false);
-  finishStop();
-  expect(await stop.response).toMatchObject({ ok: true });
+  resolve({ roots: f.roots });
+  await f.request("backgroundStatus", { tag: f.tag }).response;
   expect(f.responses.filter((r) => r.res.id === create.key)).toHaveLength(1);
 });
 it("refuses requests before ready and incoming frames above the credential's capacity", async () => {
   const f = await fixture(false);
   const closed = once(f.client, "close");
-  f.request("backgroundReadOutput", { ref: f.ref, offset: 0, maxBytes: 1 });
+  f.request("backgroundTail", { tag: f.tag, fromByte: 0, maxBytes: 4 });
   expect((await closed)[0]).toBe(4400);
   expect(f.cancelled).not.toHaveBeenCalled();
   const g = await fixture();
@@ -420,8 +346,7 @@ it("refuses requests before ready and incoming frames above the credential's cap
   };
   expect(JSON.parse(padded(69633))).toEqual({ type: "cancel", id: "unknown" });
   g.socket.send(padded(69632));
-  const fits = await g.request("backgroundReadOutput", { ref: g.ref, offset: 0, maxBytes: 0 })
-    .response;
+  const fits = await g.request("backgroundTail", { tag: g.tag, fromByte: 0, maxBytes: 4 }).response;
   expect(fits).toMatchObject({ ok: true });
   expect(g.client.readyState).toBe(WebSocket.OPEN);
   const tooBig = once(g.client, "close");
@@ -429,18 +354,18 @@ it("refuses requests before ready and incoming frames above the credential's cap
   expect((await tooBig)[0]).toBe(4400);
 });
 it("frames in both directions obey the effective capacity of ready when the kernel's is lower", async () => {
-  const f = await fixture(true, true, { readyCap: 2048 });
+  const f = await fixture(true, { readyCap: 2048 });
   expect(f.session.ready()).toEqual({ connectionId: "connection-1", maxFrameBytes: 2048 });
   const bytes = Buffer.alloc(3072, 67);
   await f.emit(bytes);
   // an answer above 2048 bytes (but within the credential's 69632) becomes the fitted error
-  const big = await f.request("backgroundReadOutput", { ref: f.ref, offset: 0, maxBytes: 3072 })
+  const big = await f.request("backgroundTail", { tag: f.tag, fromByte: 0, maxBytes: 3072 })
     .response;
   expect(big).toMatchObject({
     ok: false,
     error: { kind: "error", message: expect.stringMatching(/exceeds negotiated capacity/) },
   });
-  const small = await f.request("backgroundReadOutput", { ref: f.ref, offset: 0, maxBytes: 16 })
+  const small = await f.request("backgroundTail", { tag: f.tag, fromByte: 0, maxBytes: 16 })
     .response;
   expect(small).toMatchObject({ ok: true });
   expect(f.client.readyState).toBe(WebSocket.OPEN);
@@ -457,25 +382,19 @@ it("a ready naming more capacity than this program announced closes the socket",
   expect((await closed)[0]).toBe(4400);
   expect(f.session.ready()).toBeUndefined();
 });
-it("answers an unbound instance and a duplicate request id without closing the socket", async () => {
-  const unbound = await fixture(true, false);
-  expect(
-    await unbound.request("backgroundReadOutput", { ref: unbound.ref, offset: 0, maxBytes: 1 })
-      .response,
-  ).toMatchObject({ ok: false, error: { kind: "unsupported" } });
-  expect(unbound.client.readyState).toBe(WebSocket.OPEN);
+it("answers a duplicate request id without closing the socket", async () => {
   const f = await fixture();
   let release!: () => void;
   const gate = new Promise<void>((r) => {
     release = r;
   });
-  vi.spyOn(f.backend.background, "status").mockImplementation(async () => {
+  vi.spyOn(f.backend, "status").mockImplementation(async () => {
     await gate;
     return { state: "running" };
   });
-  f.request("backgroundStatus", { ref: f.ref }, 10000, "dup");
-  await expect.poll(() => f.backend.background.status).toHaveBeenCalledTimes(1);
-  f.request("backgroundStatus", { ref: f.ref }, 10000, "dup");
+  f.request("backgroundStatus", { tag: f.tag }, 10000, "dup");
+  await expect.poll(() => f.backend.status).toHaveBeenCalledTimes(1);
+  f.request("backgroundStatus", { tag: f.tag }, 10000, "dup");
   await expect
     .poll(() => f.responses.map((r) => r.res))
     .toEqual([expect.objectContaining({ id: "dup", ok: false, error: expect.anything() })]);
@@ -493,7 +412,7 @@ it("a socket blip aborts in-flight reads only; other operations finish and answe
   const gate = new Promise<void>((r) => {
     release = r;
   });
-  vi.spyOn(f.backend.background, "readOutput").mockImplementation(async (_h, _r, opts) => {
+  vi.spyOn(f.backend, "tail").mockImplementation(async (_r, opts) => {
     signals.set("read", opts.signal);
     await new Promise((_resolve, reject) =>
       opts.signal.addEventListener("abort", () => reject(opts.signal.reason), { once: true }),
@@ -501,7 +420,7 @@ it("a socket blip aborts in-flight reads only; other operations finish and answe
     throw Error("unreachable");
   });
   let statusCalls = 0;
-  vi.spyOn(f.backend.background, "status").mockImplementation(async (_h, _r, signal) => {
+  vi.spyOn(f.backend, "status").mockImplementation(async (_r, signal) => {
     const n = ++statusCalls;
     signals.set(`status-${n}`, signal);
     if (n === 1) await gate;
@@ -511,9 +430,9 @@ it("a socket blip aborts in-flight reads only; other operations finish and answe
       );
     return { state: "running" };
   });
-  f.request("backgroundReadOutput", { ref: f.ref, offset: 0, maxBytes: 1 }, 10000, "read");
-  f.request("backgroundStatus", { ref: f.ref }, 10000, "status-done");
-  f.request("backgroundStatus", { ref: f.ref }, 10000, "status-cancelled");
+  f.request("backgroundTail", { tag: f.tag, fromByte: 0, maxBytes: 4 }, 10000, "read");
+  f.request("backgroundStatus", { tag: f.tag }, 10000, "status-done");
+  f.request("backgroundStatus", { tag: f.tag }, 10000, "status-cancelled");
   await expect.poll(() => signals.size).toBe(3);
   await f.disconnect();
   // the read was sized for the old connection: aborted; the other operations keep running
@@ -541,14 +460,14 @@ it("graceful drain after the start RPC ended refuses new admissions, serves exac
   });
   // a fresh admission is refused by the supervisor (pre-effect, typed)
   const fresh = await f.request("exec", {
-    scope: writeScope("exec-fresh"),
+    ...writeScope("exec-fresh"),
     command: "true",
     timeoutMs: 1000,
     maxOutputBytes: 10,
   }).response;
-  expect(fresh).toMatchObject({ ok: false, error: { kind: "unsupported" } });
+  expect(fresh).toMatchObject({ ok: false, error: { kind: "denied" } });
   expect(!fresh.ok && fresh.error.message).toMatch(/draining/);
-  const status = await f.request("backgroundStatus", { ref: f.ref }).response;
+  const status = await f.request("backgroundStatus", { tag: f.tag }).response;
   expect(status).toMatchObject({ ok: true, result: { state: "running" } });
   // the acknowledged task keeps the drain open; its start RPC ended long ago and is not killed
   expect(done).toBe(false);
@@ -568,19 +487,12 @@ it("a drain timeout reports the pending owners and the session stays draining", 
     pending: { requests: 0, workers: 1, cancellations: 0, collectors: 1, persistence: 0 },
   });
   // a timed-out drain is never reused: new admissions stay refused, exact controls stay served
-  const stop = await f.request("backgroundStop", { ref: f.ref, graceMs: 0 }).response;
-  expect(stop).toMatchObject({ ok: true, result: { outcome: "stopped" } });
+  const stop = await f.request("kill", { tags: [f.tag] }).response;
+  expect(stop).toMatchObject({ ok: true, result: { killed: [f.tag] } });
   expect(f.state.draining).toBe(true);
 });
 
 const writeScope = (operationId: string) => ({
-  operationId,
-  admitBeforeMs: 1000,
-  deviceId: "d",
-  rootConversationId: "r",
-  profileRevision: 1,
-  ceilingRevision: "c",
-  profile: "full-access" as const,
   actor: { accountId: "a", conversationId: "r" },
   tag: operationId,
   rules: {
@@ -593,7 +505,7 @@ const writeScope = (operationId: string) => ({
 
 it("a request still in flight when the owned work settles keeps the drain open, not pending (review I2)", async () => {
   const f = await fixture();
-  const status = f.backend.background.status.bind(f.backend.background);
+  const status = f.backend.status.bind(f.backend);
   let entered!: () => void;
   const inStatus = new Promise<void>((r) => {
     entered = r;
@@ -602,17 +514,17 @@ it("a request still in flight when the owned work settles keeps the drain open, 
   const released = new Promise<void>((r) => {
     release = r;
   });
-  vi.spyOn(f.backend.background, "status").mockImplementation(async (h, ref, signal) => {
+  vi.spyOn(f.backend, "status").mockImplementation(async (ref, signal) => {
     entered();
     await released;
-    return status(h, ref, signal);
+    return status(ref, signal);
   });
   const drain = drainStagedSession(f.state, f.backend, new AbortController().signal);
   let report: unknown;
   void drain.then((r) => {
     report = r;
   });
-  const answer = f.request("backgroundStatus", { ref: f.ref }).response;
+  const answer = f.request("backgroundStatus", { tag: f.tag }).response;
   await inStatus;
   f.finish();
   // the backend's ownership settles while the status request is still in flight
@@ -635,7 +547,7 @@ it("a request still in flight when the owned work settles keeps the drain open, 
 function gatedStatus(f: Awaited<ReturnType<typeof fixture>>) {
   const gates = new Map<string, () => void>();
   const entered = new Set<string>();
-  vi.spyOn(f.backend.background, "status").mockImplementation(async () => {
+  vi.spyOn(f.backend, "status").mockImplementation(async () => {
     const key = `s${entered.size + 1}`;
     entered.add(key);
     await new Promise<void>((r) => gates.set(key, r));
@@ -643,7 +555,7 @@ function gatedStatus(f: Awaited<ReturnType<typeof fixture>>) {
   });
   return {
     start: async (...keys: string[]) => {
-      for (const key of keys) f.request("backgroundStatus", { ref: f.ref }, 10000, key);
+      for (const key of keys) f.request("backgroundStatus", { tag: f.tag }, 10000, key);
       await expect.poll(() => keys.every((k) => gates.has(k))).toBe(true);
     },
     release: async (key: string) => {
@@ -654,7 +566,7 @@ function gatedStatus(f: Awaited<ReturnType<typeof fixture>>) {
 }
 
 it("a device that never reconnects holds at most the held-answer limit (rereview N1)", async () => {
-  const f = await fixture(true, true, {
+  const f = await fixture(true, {
     state: createStagedSessionState({ graceMs: 10000, maxPending: 2 }),
   });
   const g = gatedStatus(f);
@@ -674,7 +586,7 @@ it("a device that never reconnects holds at most the held-answer limit (rereview
 
 it("expired held answers are swept when the next one is held (rereview N1)", async () => {
   let now = 0;
-  const f = await fixture(true, true, {
+  const f = await fixture(true, {
     state: createStagedSessionState({ graceMs: 1000, now: () => now }),
   });
   const g = gatedStatus(f);
@@ -699,9 +611,7 @@ it("the reconnect grace is required: no silent default of 0 (B-4)", async () => 
       hello,
       { maxFrameBytes: 1 },
       backend,
-      { id: "d" },
       undefined as never,
-      undefined,
       testOwner(SIGNED),
     ),
   ).toThrow(/session state/);
@@ -721,7 +631,7 @@ it("session states are kept per credential; a change discards held answers (rere
   expect(first.graceMs).toBe(10000);
   expect(states.for({ ...cred })).toBe(first);
   expect(first.identity).not.toContain("secret-1");
-  const f = await fixture(true, true, { state: first });
+  const f = await fixture(true, { state: first });
   const g = gatedStatus(f);
   await g.start("s1", "s2");
   await f.disconnect();
@@ -741,14 +651,12 @@ it("session states are kept per credential; a change discards held answers (rere
       stagedHello({} as DeviceHello),
       { maxFrameBytes: 1 },
       f.backend,
-      f.handle,
       first,
-      undefined,
       testOwner(SIGNED),
     ),
   ).toThrow(/session state/);
   await f.reconnect(second);
-  const fresh = await f.request("backgroundReadOutput", { ref: f.ref, offset: 0, maxBytes: 0 })
+  const fresh = await f.request("backgroundTail", { tag: f.tag, fromByte: 0, maxBytes: 4 })
     .response;
   expect(fresh).toMatchObject({ ok: true });
   expect(f.responses.filter((r) => r.connection === 2).map((r) => r.res.id)).toEqual([fresh.id]);
@@ -757,34 +665,28 @@ it("session states are kept per credential; a change discards held answers (rere
   expect(back.pending.size).toBe(0);
 });
 
-it("a draining session refuses bindInstance and still serves status, read, tail and stop (B4 M9)", async () => {
-  const bind = vi.fn();
-  const f = await fixture(true, true, {
-    binder: (b) => ({ current: () => b, bind }) as unknown as InstanceBinder,
-  });
+it("a draining session refuses resume and still serves status, tail and kill", async () => {
+  const f = await fixture();
   const drain = drainStagedSession(f.state, f.backend, new AbortController().signal);
-  const refused = await f.request("bindInstance", {
-    instanceId: "d",
-    instanceGeneration: "1700000000001",
-    bindingId: "6f1e0a52-8f5b-4d5e-9a1c-1f0e2d3c4b51",
-    expectedPreviousGeneration: null,
+  const refused = await f.request("resume", {
+    rules: { writeRoots: [], privateHosts: [], publicNetwork: "open" },
   }).response;
-  expect(refused).toMatchObject({ ok: false, error: { kind: "unsupported" } });
-  expect(!refused.ok && refused.error.message).toMatch(/draining/);
-  expect(bind).not.toHaveBeenCalled();
-  expect(await f.request("backgroundStatus", { ref: f.ref }).response).toMatchObject({
+  expect(refused).toMatchObject({ ok: false, error: { kind: "denied" } });
+  expect(await f.request("backgroundStatus", { tag: f.tag }).response).toMatchObject({
     ok: true,
     result: { state: "running" },
   });
   expect(
-    await f.request("backgroundReadOutput", { ref: f.ref, offset: 0, maxBytes: 0 }).response,
+    await f.request("backgroundTail", { tag: f.tag, fromByte: 0, maxBytes: 4 }).response,
   ).toMatchObject({ ok: true });
-  expect(await f.request("backgroundTail", { ref: f.ref, maxBytes: 1 }).response).toMatchObject({
+  expect(
+    await f.request("backgroundTail", { tag: f.tag, fromByte: 0, maxBytes: 4 }).response,
+  ).toMatchObject({
     ok: true,
   });
-  expect(await f.request("backgroundStop", { ref: f.ref, graceMs: 0 }).response).toMatchObject({
+  expect(await f.request("kill", { tags: [f.tag] }).response).toMatchObject({
     ok: true,
-    result: { outcome: "stopped" },
+    result: { killed: [f.tag] },
   });
   expect(await drain).toEqual({ drained: true });
 });
@@ -798,11 +700,11 @@ it("a socket still open when its credential's state is discarded admits nothing 
     credential: "secret-1",
     reconnectGraceSeconds: 10,
   };
-  const f = await fixture(true, true, { state: states.for(cred) });
-  const status = vi.spyOn(f.backend.background, "status");
+  const f = await fixture(true, { state: states.for(cred) });
+  const status = vi.spyOn(f.backend, "status");
   states.for({ ...cred, credential: "secret-2" });
   const closed = once(f.client, "close");
-  f.request("backgroundStatus", { ref: f.ref });
+  f.request("backgroundStatus", { tag: f.tag });
   expect((await closed)[0]).toBe(4401);
   expect(status).not.toHaveBeenCalled();
   expect(f.responses).toEqual([]);
@@ -837,18 +739,8 @@ it("the hello is the dial-in envelope around the device protocol body", async ()
   const body = {
     roots: { workspace: "/w", skills: "/s", tmp: "/t" },
     sessionIsolation: false,
-    permissionSupport: {
-      version: 2,
-      restricted: null,
-      boundary: "operation",
-      network: { openPublic: false, allowlist: false, perOperationHosts: false },
-      outsideSandbox: false,
-      background: false,
-      unavailableReason: "Instance binding pending",
-    },
     consent: { epoch: "e1", revision: 1, outsideSandbox: "off", hostServices: "off", services: [] },
     keysRevision: { epoch: "none", revision: 0 },
-    instanceGeneration: null,
   } satisfies DeviceHello;
   serveStagedSession(
     client,
@@ -858,15 +750,13 @@ it("the hello is the dial-in envelope around the device protocol body", async ()
     },
     { maxFrameBytes: 69632 },
     {} as Parameters<typeof serveStagedSession>[3],
-    { id: "d" },
     createStagedSessionState({ graceMs: 0 }),
-    undefined,
     testOwner(SIGNED),
   );
   const [raw] = (await first) as [Buffer];
   expect(JSON.parse(raw.toString())).toEqual({
     type: "hello",
-    protocol: "capybara-device/8",
+    protocol: "capybara-device/9",
     programRunId: PROGRAM_RUN_ID,
     program: { version: "1.0.0", os: "linux", arch: "x64", bootId: "boot-1" },
     transport: { maxFrameBytes: 69632, binaryStreamData: true },
@@ -874,10 +764,10 @@ it("the hello is the dial-in envelope around the device protocol body", async ()
   });
 });
 
-it("a signed operation is served unbound: the machine verifies and applies it", async () => {
+it("a signed operation is served independently of an instance: the machine verifies and applies it", async () => {
   const m = await machine();
   cleanups.push(async () => m.cleanup());
-  const f = await fixture(true, false, { owner: { log: m.log, signatures: m.signatures } });
+  const f = await fixture(true, { owner: { log: m.log, signatures: m.signatures } });
   const approval = await m.passkey.sign(
     statement(
       "machine-consent",
@@ -901,11 +791,12 @@ it("machine applies settings frame", async () => {
   const applied: unknown[] = [];
   const machine: StagedMachineControl = {
     create: async () => ({ roots: { workspace: "/w", skills: "/s", tmp: "/t" } }),
-    stop: async () => {},
-    stopped: () => {},
+    resume: vi.fn(),
+    suspend: vi.fn(),
+    destroy: vi.fn(),
     settings: (s) => applied.push(s),
   };
-  const f = await fixture(true, true, { machine });
+  const f = await fixture(true, { machine });
   const ok = await f.request("settings", { keepAwake: "connected" }).response;
   expect(ok).toMatchObject({ ok: true, result: null });
   expect(applied).toEqual([{ keepAwake: "connected" }]);

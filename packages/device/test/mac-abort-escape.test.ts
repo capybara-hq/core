@@ -88,7 +88,9 @@ async function launch(
   const worker = await startMacOperationWorker(
     {
       kind: "exec",
-      scope: { operationId: name, tag: name, deviceId: DEVICE_ID } as never,
+      tag: name,
+      deviceId: DEVICE_ID,
+      admitBeforeMs: Date.now() + 30000,
       rules: { writeRoots: [project], privateHosts: [], publicNetwork: "open" },
       fixed: {
         denyRead: [state],

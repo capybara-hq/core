@@ -4,12 +4,7 @@ import { createServer, type Server } from "node:http";
 import { connect } from "node:net";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
-import type {
-  ExecNetworkReport,
-  ExecResult,
-  OperationRules,
-  SandboxOperationScope,
-} from "@capybara-hq/plugin-sdk";
+import type { ExecNetworkReport, ExecResult, OperationRules } from "@capybara-hq/plugin-sdk";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { discardSpareWorker } from "../src/exec/operation-worker.js";
 import { type FixedRules, fixedRules } from "../src/rules/fixed.js";
@@ -96,10 +91,9 @@ async function run(
   return backend.exec(
     {
       scope: {
-        operationId: `open-${++ops}`,
-        tag: "t",
+        tag: `open-${++ops}`,
         deviceId: DEVICE_ID,
-      } as never as SandboxOperationScope,
+      },
       args: { command, cwd: project, timeoutMs: 40_000, maxOutputBytes: 1 << 16 },
     },
     { writeRoots: [project], privateHosts: [], publicNetwork: "open", ...over },

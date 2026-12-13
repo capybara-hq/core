@@ -9,3 +9,8 @@ export function within(path: string, root: string): boolean {
 export function digest(value: unknown): string {
   return createHash("sha256").update(JSON.stringify(value)).digest("hex");
 }
+
+/** This machine could not verify or launch its sandbox. Never retry unwrapped. */
+export class SandboxRuntimeError extends Error {
+  override name = "SandboxRuntimeError";
+}

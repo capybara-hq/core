@@ -3,13 +3,7 @@ import { lstatSync } from "node:fs";
 import { mkdir, realpath } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
-import {
-  type ExecResult,
-  type OperationRules,
-  type SandboxExecOptions,
-  type SandboxOperationScope,
-  SandboxPermissionUnsupportedError,
-} from "@capybara-hq/plugin-sdk";
+import type { ExecRequest, ExecResult, OperationRules } from "@capybara-hq/plugin-sdk";
 import type { FixedRules } from "../rules/fixed.js";
 import { effectiveWriteRoots } from "../rules/write-roots.js";
 import { attachExecTimings, phaseClock } from "./exec-timing.js";
@@ -22,6 +16,7 @@ import {
 } from "./linux-overlay.js";
 import { linuxHostSocketMasks } from "./linux-service-sockets.js";
 import { linuxDenyWrite, linuxServiceDenyWrite } from "./linux-write-denies.js";
+import { SandboxRuntimeError } from "./operation-types.js";
 import {
   askAllFor,
   emptyGitSequencers,
@@ -75,13 +70,15 @@ export interface TrustedLaunchIdentity {
 export interface MacWorkerRequest {
   kind: "exec";
   /** The operation's identity (its id and admission deadline, read by the supervisor). */
-  scope: SandboxOperationScope;
+  deviceId: string;
+  tag: string;
+  admitBeforeMs: number;
   rules: OperationRules;
   fixed: FixedRules;
-  args: Omit<SandboxExecOptions, "signal">;
+  args: Omit<ExecRequest, "tag" | "actor" | "rules" | "background">;
   stateDir: string;
   /**
-   * The runtime hash the instance binding attested (from the bound backend). A sandboxed launch
+   * The runtime hash this process verified. A sandboxed launch
    * runs only the sealed runtime with exactly this hash; absent, it is refused.
    */
   runtimeHash?: string;
@@ -366,11 +363,7 @@ function message(child: ChildProcess, event: string): Promise<Record<string, unk
   return new Promise((resolve, reject) => {
     // a worker that already exited never answers, and its `exit` will not fire again
     if (child.exitCode !== null || child.signalCode !== null) {
-      reject(
-        new SandboxPermissionUnsupportedError(
-          "Immutable worker exited before private IPC readiness",
-        ),
-      );
+      reject(new SandboxRuntimeError("Immutable worker exited before private IPC readiness"));
       return;
     }
     const cleanup = () => {
@@ -382,7 +375,7 @@ function message(child: ChildProcess, event: string): Promise<Record<string, unk
       const value = m as Record<string, unknown>;
       if (value.event === "error") {
         cleanup();
-        reject(new SandboxPermissionUnsupportedError(String(value.message)));
+        reject(new SandboxRuntimeError(String(value.message)));
       } else if (value.event === event) {
         cleanup();
         resolve(value);
@@ -390,11 +383,7 @@ function message(child: ChildProcess, event: string): Promise<Record<string, unk
     };
     const exit = () => {
       cleanup();
-      reject(
-        new SandboxPermissionUnsupportedError(
-          "Immutable worker exited before private IPC readiness",
-        ),
-      );
+      reject(new SandboxRuntimeError("Immutable worker exited before private IPC readiness"));
     };
     const error = (e: Error) => {
       cleanup();
@@ -646,15 +635,13 @@ export async function startMacOperationWorker(
 ): Promise<MacWorkerHandle> {
   signal.throwIfAborted();
   if (process.platform !== "darwin" && process.platform !== "linux")
-    throw new SandboxPermissionUnsupportedError(
-      "Operation workers are unavailable on this platform",
-    );
+    throw new SandboxRuntimeError("Operation workers are unavailable on this platform");
   if (
     process.platform === "linux" &&
     request.rules.outsideSandbox !== true &&
     !(Number.isSafeInteger(request.linuxNetnsPid) && (request.linuxNetnsPid as number) > 1)
   )
-    throw new SandboxPermissionUnsupportedError(
+    throw new SandboxRuntimeError(
       "A sandboxed command on Linux needs the connection's network namespace",
     );
   let readyResolve!: () => void;
@@ -714,8 +701,8 @@ export async function startMacOperationWorker(
   let spareFor: { cwd: string | undefined } | undefined;
   const completion = (async (): Promise<ExecResult> => {
     try {
-      // Sandboxed workers import only the sealed private copy of the verified runtime closure the
-      // binding attested; anything else is refused here, before anything is spawned.
+      // Sandboxed workers import only the sealed private copy of the verified runtime closure.
+      // Anything else is refused before spawning.
       if (!full) sealed = await acquireSealedRuntime(request.runtimeHash);
       const runtimeEntry = sealed?.entry ?? "";
       // sandboxed JVMs load the staged agent, named explicitly so the runtime never looks for a
@@ -750,7 +737,7 @@ export async function startMacOperationWorker(
           request.tempDir ??
           (await privateTempParent(
             macUserTempDir() ?? (await realpath(tmpdir())),
-            request.scope.deviceId,
+            request.deviceId,
             request.fixed.denyRead,
           )));
       const source = await stagePrivateSource(request.stateDir, "mac-worker.mjs", WORKER);
@@ -826,7 +813,7 @@ export async function startMacOperationWorker(
             : effectiveWriteRoots(request.rules, request.fixed).roots.filter(isDirectory);
           if (roots.length > 0) {
             if (!request.overlayDir)
-              throw new SandboxPermissionUnsupportedError(
+              throw new SandboxRuntimeError(
                 "A sandboxed command on Linux needs the connection's overlay directory",
               );
             overlay = await CommandOverlay.create({

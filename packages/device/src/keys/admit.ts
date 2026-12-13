@@ -29,7 +29,6 @@ import {
   parseDelegationBody,
   parseMachineConsentSubject,
   parseSigningKeySubject,
-  type SandboxOperationRef,
   type SignedAdmissionReason,
   type SignedApproval,
   signedApprovalRefusalMessage,
@@ -215,11 +214,8 @@ export class MachineSignatures {
   readonly signed: SignedStore;
   private readonly now: () => number;
   /** Operations admitted by a delegation, by id: stopped when its key or digest is revoked. */
-  private readonly delegated = new Map<
-    string,
-    { ref: SandboxOperationRef; keyIds: Set<string>; digests: Set<string> }
-  >();
-  private readonly revokedListeners = new Set<(refs: SandboxOperationRef[]) => void>();
+  private readonly delegated = new Map<string, { keyIds: Set<string>; digests: Set<string> }>();
+  private readonly revokedListeners = new Set<(tags: string[]) => void>();
   /** Who reports a refused signature to the kernel (the connection's `signature.refused`). */
   private readonly refusalListeners = new Set<(e: DeviceSignatureRefused) => void>();
 
@@ -769,14 +765,13 @@ export class MachineSignatures {
   }
 
   /**
-   * Remembers which keys and statements admitted the operation `ref` through a delegation, so a
+   * Remembers which keys and statements admitted the command `tag` through a delegation, so a
    * removal of the key or a revocation of the delegation stops it at once (Review Focus 6).
    */
-  track(ref: SandboxOperationRef, admitted: readonly Admission[]): void {
+  track(tag: string, admitted: readonly Admission[]): void {
     const by = admitted.filter((a) => a.via === "delegation");
     if (by.length === 0) return;
-    this.delegated.set(ref.operationId, {
-      ref,
+    this.delegated.set(tag, {
       keyIds: new Set(by.map((a) => a.keyId)),
       digests: new Set(by.map((a) => a.digest)),
     });
@@ -790,26 +785,26 @@ export class MachineSignatures {
   }
 
   /** Calls `cb` with the operations to stop when a key or a delegation is revoked. */
-  onRevokedOperations(cb: (refs: SandboxOperationRef[]) => void): () => void {
+  onRevokedOperations(cb: (tags: string[]) => void): () => void {
     this.revokedListeners.add(cb);
     return () => this.revokedListeners.delete(cb);
   }
 
   /** Stops the operations admitted by delegations of `keyIds` or of `digests`. */
   revokeAdmitted(r: { keyIds?: readonly string[]; digests?: readonly string[] }): void {
-    const refs: SandboxOperationRef[] = [];
+    const tags: string[] = [];
     for (const [id, t] of this.delegated) {
       const hit =
         (r.keyIds ?? []).some((k) => t.keyIds.has(k)) ||
         (r.digests ?? []).some((d) => t.digests.has(d));
       if (!hit) continue;
-      refs.push(t.ref);
+      tags.push(id);
       this.delegated.delete(id);
     }
-    if (refs.length === 0) return;
+    if (tags.length === 0) return;
     for (const cb of this.revokedListeners)
       try {
-        cb(refs);
+        cb(tags);
       } catch {
         // a listener never fails the revocation
       }

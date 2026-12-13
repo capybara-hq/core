@@ -37,8 +37,7 @@ export interface StartDeps {
   /** The environment (default: process.env): tells whether the service manager started this. */
   env?: Record<string, string | undefined>;
   /**
-   * Builds the program's parts for the credential: the binder, one operation backend per bound
-   * generation, the per-credential session states, the consent and the services.
+   * Builds the program's parts for the credential: one verified operation backend, the per-credential session states, the consent and the services.
    */
   createStaged?: (cred: Credential) => Promise<StagedDevice> | StagedDevice;
   connectStaged?: typeof connectStaged;
@@ -248,8 +247,7 @@ export async function start(deps: StartDeps): Promise<number> {
 }
 
 /**
- * The start proper (device protocol 7): the program's parts (binder,
- * per-generation backends, per-credential session state), recovery of a persisted binding, then
+ * The start proper (device protocol 9): runtime verification and command journal recovery, then
  * {@link connectStaged}.
  */
 async function serveStaged(
@@ -274,11 +272,11 @@ async function serveStaged(
   }
   signals.built(device);
   try {
-    // a persisted binding of this credential comes back for same-generation journal recovery
-    await device.binder.recover();
-  } catch (e) {
-    // the program stays unbound; a binding request reports the same problem to the deployment
-    err(`The instance binding was not recovered: ${(e as Error).message}`);
+    await device.initialize();
+  } catch (error) {
+    err(`Cannot verify this device or recover its command journal: ${(error as Error).message}`);
+    await device.dispose().catch(() => {});
+    return 1;
   }
   if (signals.stopRequested()) {
     // stopped before it connected: release what construction acquired

@@ -7,7 +7,7 @@ import { type RunningOperation, RunningOperations } from "../src/activity.js";
 import type { MacOperationBackend } from "../src/exec/mac-operation-backend.js";
 import { MacOperationSupervisor } from "../src/exec/operation-supervisor.js";
 import type { MacWorkerRequest } from "../src/exec/operation-worker.js";
-import { type StagedOwner, serveOperationV3 } from "../src/server-ops.js";
+import { type StagedOwner, serveOperationV9 } from "../src/server-ops.js";
 import { testOwner } from "./helpers/no-widening.js";
 
 /** The widening parts these tests treat as signed (the signatures have their own tests). */
@@ -62,13 +62,6 @@ describe("RunningOperations", () => {
 });
 
 const scope = (profile: "approve-for-me" | "full-access") => ({
-  operationId: "op_1",
-  admitBeforeMs: Date.now() + 60_000,
-  deviceId: "d",
-  rootConversationId: "conv_1",
-  profileRevision: 0,
-  ceilingRevision: "c",
-  profile,
   actor: { accountId: "acc_1", conversationId: "conv_1" },
   tag: "t1",
   rules: {
@@ -88,26 +81,29 @@ describe("running operations from the operation dispatch", () => {
     const owner: StagedOwner = testOwner(SIGNED, { running });
     let during: RunningOperation[] = [];
     const backend = {
-      operation: async () => ({
-        exec: async () => {
-          during = running.list();
-          if (fail) throw new Error("boom");
-          return { stdout: "", stderr: "", exitCode: 0, truncated: false, timedOut: false };
-        },
-      }),
+      command: async (
+        _i: unknown,
+        _bg: boolean,
+        _d: number,
+        _s: AbortSignal,
+        admit: () => Promise<unknown>,
+      ) => {
+        await admit();
+        during = running.list();
+        if (fail) throw new Error("boom");
+        return { stdout: "", stderr: "", exitCode: 0, truncated: false, timedOut: false };
+      },
     } as unknown as MacOperationBackend;
-    const res = await serveOperationV3(
+    const res = await serveOperationV9(
       backend,
-      { id: "d" },
       request({
-        scope: scope(profile),
+        ...scope(profile),
         command: "echo $TOKEN",
         env: { TOKEN: "s3cr3t-value" },
         timeoutMs: 100,
         maxOutputBytes: 100,
       }),
       new AbortController().signal,
-      undefined,
       owner,
     );
     if (!fail) expect(res).toMatchObject({ ok: true });
@@ -159,7 +155,7 @@ describe("background tasks in the running operations", () => {
     const sup = new MacOperationSupervisor({
       stateDir: dir,
       deviceId: "d",
-      instanceGeneration: "g",
+
       now: () => 1,
       onLiveEnded: (id) => running.endOperation(id),
       start: async (request: MacWorkerRequest) => {
@@ -182,7 +178,9 @@ describe("background tasks in the running operations", () => {
   const bgRequest = (operationId: string) => ({
     managedOutput: { artifactRoot: dir, outputPath: join(dir, `${operationId}.out`) },
     kind: "exec" as const,
-    scope: { ...scope("full-access"), operationId, tag: operationId, admitBeforeMs: 1000 },
+    tag: operationId,
+    deviceId: "d",
+    admitBeforeMs: 1000,
     rules: {
       writeRoots: [],
       privateHosts: [],
@@ -220,39 +218,43 @@ describe("background tasks in the running operations", () => {
     await vi.waitFor(() => expect(running.list()).toEqual([]));
   });
 
-  it("the dispatch keeps a started background task only while its status says running", async () => {
+  it("the dispatch keeps a started background task until the worker reports its end", async () => {
     for (const state of ["running", "exited"] as const) {
       const running = new RunningOperations();
       const owner: StagedOwner = testOwner(SIGNED, { running });
-      const ref = { id: "bg_1", operationId: "op_1", deviceId: "d", instanceGeneration: "g" };
       const backend = {
-        background: { start: async () => ref, status: async () => ({ state }) },
+        command: async (
+          _i: unknown,
+          _bg: boolean,
+          _d: number,
+          _s: AbortSignal,
+          admit: () => Promise<unknown>,
+        ) => {
+          await admit();
+          if (state === "exited") running.endOperation("t1");
+          return { startedAt: new Date().toISOString() };
+        },
       } as unknown as MacOperationBackend;
-      await serveOperationV3(
+      await serveOperationV9(
         backend,
-        { id: "d" },
         {
           type: "req",
           id: "q",
           op: "backgroundStart",
           args: {
-            scope: scope("approve-for-me"),
+            ...scope("approve-for-me"),
             command: "sleep 1000",
             timeoutMs: 100,
             maxOutputBytes: 100,
-            taskId: "task_1",
-            outputPath: "/work/out.txt",
-            retainUntilMs: Date.now() + 60_000,
           },
           deadlineMs: 1000,
         } as KernelRequest,
         never,
-        undefined,
         owner,
       );
       expect(running.list().map((o) => o.tag)).toEqual(state === "running" ? ["t1"] : []);
       // the backend reports the worker's end: it leaves
-      running.endOperation("op_1");
+      running.endOperation("t1");
       expect(running.list()).toEqual([]);
     }
   });

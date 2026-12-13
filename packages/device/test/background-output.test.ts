@@ -50,7 +50,6 @@ async function fixture(options: Partial<SupervisorOptions> = {}) {
   const supervisor = new MacOperationSupervisor({
     stateDir: root,
     deviceId: DEVICE_ID,
-    instanceGeneration: "g",
     now: () => now,
     ...options,
     start:
@@ -80,18 +79,9 @@ async function fixture(options: Partial<SupervisorOptions> = {}) {
   });
   const request: MacWorkerRequest = {
     kind: "exec",
-    scope: {
-      operationId: "op",
-      admitBeforeMs: 1000,
-      deviceId: DEVICE_ID,
-      rootConversationId: "r",
-      profileRevision: 0,
-      ceilingRevision: "c",
-      profile: "full-access",
-      actor: { accountId: "a", conversationId: "r" },
-      tag: "op",
-      rules: { writeRoots: [], privateHosts: [], publicNetwork: "open", outsideSandbox: true },
-    },
+    tag: "op",
+    deviceId: DEVICE_ID,
+    admitBeforeMs: 1000,
     rules: { writeRoots: [], privateHosts: [], publicNetwork: "open", outsideSandbox: true },
     fixed: { denyRead: [], protectedWrite: [], home: root, stateDir: root },
     stateDir: root,
@@ -211,7 +201,7 @@ it.each([false, true])("exit-zero-races-collector-fault (exit first: %s)", async
   await rejected;
   if (!exitFirst) f.finish();
   await f.cancelled;
-  expect(await f.supervisor.status(ref, signal)).toEqual({ state: "lost" });
+  expect(await f.supervisor.status(ref, signal)).toEqual({ state: "running" });
   expect(await f.supervisor.stop(ref, { graceMs: 0, signal })).toEqual({
     outcome: "cancel-pending",
   });
@@ -242,7 +232,7 @@ it("mirror-failure-after-child-exit-before-final-flush", async () => {
   release.release();
   await f.cancelled;
   await f.supervisor.settled("op");
-  expect(await f.supervisor.status(ref, signal)).toEqual({ state: "lost" });
+  expect(await f.supervisor.status(ref, signal)).toEqual({ state: "exited", exitCode: null });
   expect(await all(f.supervisor, ref)).toEqual(Buffer.from("verified"));
 });
 it("fault-and-pending-cancel-journal-enospc", async () => {
@@ -259,15 +249,14 @@ it("fault-and-pending-cancel-journal-enospc", async () => {
   await f.cancelled;
   await f.supervisor.settled("op").catch(() => {});
   expect(f.cancels()).toBe(1);
-  expect(await f.supervisor.status(ref, signal)).toEqual({ state: "lost" });
+  expect(await f.supervisor.status(ref, signal)).toEqual({ state: "exited", exitCode: null });
   expect(await all(f.supervisor, ref)).toEqual(Buffer.from("durable"));
   const recovered = new MacOperationSupervisor({
     stateDir: f.root,
     deviceId: DEVICE_ID,
-    instanceGeneration: "g",
     now: () => 1,
   });
-  expect(await recovered.status(ref, signal)).toEqual({ state: "lost" });
+  await expect(recovered.status(ref, signal)).rejects.toThrow(/may still be running/);
   expect(await all(recovered, ref)).toEqual(Buffer.from("durable"));
   expect(await recovered.stop(ref, { graceMs: 0, signal })).toEqual({ outcome: "cancel-pending" });
 });
@@ -311,7 +300,7 @@ it.each([false, true])(
     cancelRelease.release();
     await stopping;
     await f.supervisor.settled("op");
-    expect(await f.supervisor.status(ref, signal)).toEqual({ state: "lost" });
+    expect(await f.supervisor.status(ref, signal)).toEqual({ state: "exited", exitCode: null });
     expect(await all(f.supervisor, ref)).toEqual(Buffer.from("accepted"));
     expect(await f.supervisor.stop(ref, { graceMs: 0, signal })).toEqual({ outcome: "stopped" });
   },
@@ -340,7 +329,7 @@ it("fault-read-status-stop-race", async () => {
   fail = true;
   await expect(f.emit(Buffer.from("bad"))).rejects.toThrow();
   await f.cancelled;
-  expect(await f.supervisor.status(ref, signal)).toEqual({ state: "lost" });
+  expect(await f.supervisor.status(ref, signal)).toEqual({ state: "running" });
   expect(await f.supervisor.stop(ref, { graceMs: 0, signal })).toEqual({
     outcome: "cancel-pending",
   });
@@ -380,27 +369,27 @@ it.each(["collecting", "fault", "complete"])(
       expect(controls).toHaveLength(1);
       expect(
         JSON.parse(fs.readFileSync(join(f.root, controls[0] as string), "utf8")),
-      ).toMatchObject({ ref, fault: true });
+      ).toMatchObject({ tag: ref, fault: true });
     }
     const recovered = new MacOperationSupervisor({
       stateDir: f.root,
       deviceId: DEVICE_ID,
-      instanceGeneration: "g",
       now: () => 1,
       start: async () => {
         throw Error("No relaunch");
       },
     });
-    expect(await recovered.status(ref, signal)).toMatchObject({
-      state: state === "complete" ? "exited" : "lost",
-    });
+    if (state === "collecting")
+      await expect(recovered.status(ref, signal)).rejects.toThrow(/may still be running/);
+    else
+      expect(await recovered.status(ref, signal)).toEqual({
+        state: "exited",
+        exitCode: state === "complete" ? 0 : null,
+      });
     expect(await all(recovered, ref)).toEqual(Buffer.from("retained"));
     await expect(
-      recovered.readOutput(
-        { ...ref, instanceGeneration: "next" },
-        { offset: 0, maxBytes: 0, signal },
-      ),
-    ).rejects.toThrow(/generation/);
+      recovered.readOutput("invalid tag", { offset: 0, maxBytes: 0, signal }),
+    ).rejects.toThrow(/tag/);
     if (state === "collecting") {
       expect(await recovered.start(f.request, "stable", 2000, signal)).toEqual(ref);
       expect(await recovered.stop(ref, { graceMs: 0, signal })).toEqual({
@@ -419,10 +408,8 @@ it("retains 30 terminal lines, split UTF-8, invalid bytes and the 4096-byte over
   f.finish();
   await f.supervisor.settled("op");
   expect(await all(f.supervisor, ref)).toEqual(lines);
-  const tail = await f.supervisor.tail(ref, { maxBytes: 65536, signal });
-  expect("data" in tail && Buffer.from(tail.data).toString()).toBe(
-    Array.from({ length: 20 }, (_, i) => `line-${i + 10}\n`).join(""),
-  );
+  const tail = await f.supervisor.tail(ref, { fromByte: 0, maxBytes: 65536, signal });
+  expect(tail).toMatchObject({ stdout: "line", truncated: true, nextByte: 4 });
   const g = await fixture();
   const other = await g.start();
   const data = Buffer.concat([
@@ -457,7 +444,6 @@ it.runIf(process.platform === "darwin")(
     expect(await f.supervisor.status(ref, signal)).toEqual({
       state: "exited",
       exitCode: 0,
-      timedOut: false,
     });
   },
 );
@@ -507,7 +493,8 @@ it.runIf(process.platform === "darwin").each([false, true])(
     expect(await stopping).toEqual({ outcome: "stopped" });
     await f.supervisor.settled("op").catch(() => {});
     expect(await f.supervisor.status(ref, signal)).toMatchObject({
-      state: fault ? "lost" : "exited",
+      state: "exited",
+      exitCode: null,
     });
     const bytes = await all(f.supervisor, ref);
     if (fault) expect(bytes.length).toBe(0);
@@ -605,7 +592,7 @@ it("a failed completion checkpoint latches fault before waiting for pinned reade
   full = true;
   f.finish();
   await failed.promise;
-  expect(await f.supervisor.status(ref, signal)).toEqual({ state: "lost" });
+  expect(await f.supervisor.status(ref, signal)).toEqual({ state: "running" });
   release.release();
   expect(await reading).toMatchObject({ data: Buffer.from("prefix") });
   await f.supervisor.settled("op").catch(() => {});
@@ -750,11 +737,10 @@ it.each(
       const recovered = new MacOperationSupervisor({
         stateDir: f.root,
         deviceId: DEVICE_ID,
-        instanceGeneration: "g",
         now: () => 1,
       });
       expect(await all(recovered, ref)).toEqual(Buffer.from("prefix"));
-      expect(await recovered.status(ref, signal)).toEqual({ state: "lost" });
+      await expect(recovered.status(ref, signal)).rejects.toThrow(/may still be running/);
       expect(await recovered.stop(ref, { graceMs: 0, signal })).toEqual({
         outcome: "cancel-pending",
       });
@@ -765,7 +751,7 @@ it.each(
   },
 );
 
-it("supervisor snapshots caller refs and read options through a pending bounded read", async () => {
+it("supervisor snapshots read options through a pending bounded read", async () => {
   const entered = gate(),
     release = gate();
   let block = false;
@@ -779,14 +765,10 @@ it("supervisor snapshots caller refs and read options through a pending bounded 
   });
   const ref = await f.start();
   await f.emit(Buffer.from("prefix"));
-  const callerRef = { ...ref },
-    opts = { offset: 0, maxBytes: 6, signal };
+  const opts = { offset: 0, maxBytes: 6, signal };
   block = true;
-  const reading = f.supervisor.readOutput(callerRef, opts);
+  const reading = f.supervisor.readOutput(ref, opts);
   await entered.promise;
-  callerRef.operationId = "other";
-  callerRef.executionId = "other";
-  callerRef.instanceGeneration = "other";
   opts.offset = 6;
   opts.maxBytes = 0;
   opts.signal = AbortSignal.abort(Error("other signal"));
@@ -826,7 +808,6 @@ it("syncs the final decision namespace before append ACK and complete visibility
     const recovered = new MacOperationSupervisor({
       stateDir: f.root,
       deviceId: DEVICE_ID,
-      instanceGeneration: "g",
       now: () => 1,
     });
     expect(await all(recovered, ref)).toEqual(Buffer.from("prefix"));
@@ -841,7 +822,6 @@ function recover(root: string, options: Partial<SupervisorOptions> = {}) {
   return new MacOperationSupervisor({
     stateDir: root,
     deviceId: DEVICE_ID,
-    instanceGeneration: "g",
     now: () => 1,
     ...options,
   });
@@ -872,7 +852,7 @@ async function uncertainPublication(
     otherRef = await f.supervisor.start(
       {
         ...f.request,
-        scope: { ...f.request.scope, operationId: "other-output" },
+        tag: "other-output",
         managedOutput: { artifactRoot: f.root, outputPath: join(f.root, "other.out") },
       },
       "other",
@@ -883,10 +863,15 @@ async function uncertainPublication(
     f.finish();
     await f.supervisor.settled("other-output");
   }
-  await f.supervisor.revokeOperation(
-    { operationId: "unrelated-revoked", admitBeforeMs: 1000 },
+  const { managedOutput: _, ...unmanaged } = f.request;
+  const prior = await f.supervisor.start(
+    { ...unmanaged, tag: "unrelated-prior" },
+    "prior",
+    2000,
     signal,
   );
+  f.finish();
+  await f.supervisor.settled(prior);
   const ref = await f.start();
   await f.emit(Buffer.from("prefix"));
   const actual = await vi.importActual<typeof import("node:fs")>("node:fs");
@@ -929,7 +914,7 @@ async function uncertainPublication(
     await f.supervisor.settled("op").catch(() => {});
     expect(failed).toBe(true);
     expect(await all(f.supervisor, ref)).toEqual(Buffer.from("prefix"));
-    expect(await f.supervisor.status(ref, signal)).toEqual({ state: "lost" });
+    expect(await f.supervisor.status(ref, signal)).toEqual({ state: "exited", exitCode: null });
     if (boundary !== "missing") expect(capture()).toEqual(beforeError);
   } finally {
     sync.mockRestore();
@@ -947,26 +932,18 @@ it.each(["append", "completion"] as const)(
       expect(await all(recovered, ref)).toEqual(
         Buffer.from(stage === "append" ? "prefixsuffix" : "prefix"),
       );
-      expect(await recovered.status(ref, signal)).toMatchObject({
-        state: stage === "append" ? "lost" : "exited",
-      });
+      if (stage === "append")
+        await expect(recovered.status(ref, signal)).rejects.toThrow(/may still be running/);
+      else expect(await recovered.status(ref, signal)).toMatchObject({ state: "exited" });
       expect(await recovered.stop(ref, { graceMs: 0, signal })).toMatchObject({
         outcome: stage === "append" ? "cancel-pending" : "already-exited",
       });
-      expect(f.launches()).toBe(1);
+      expect(f.launches()).toBe(2);
       await expect(
-        recovered.start(
-          { ...f.request, scope: { ...f.request.scope, operationId: "unrelated-revoked" } },
-          "new",
-          2000,
-          signal,
-        ),
+        recovered.start({ ...f.request, tag: "unrelated-prior" }, "new", 2000, signal),
       ).rejects.toThrow();
       await expect(
-        recovered.readOutput(
-          { ...ref, instanceGeneration: "other" },
-          { offset: 0, maxBytes: 1, signal },
-        ),
+        recovered.readOutput("invalid tag", { offset: 0, maxBytes: 1, signal }),
       ).rejects.toThrow();
     }
   },
@@ -980,7 +957,7 @@ it.each(["rename", "file", "missing"])(
     expect(await all(recovered, ref)).toEqual(
       Buffer.from(boundary === "missing" ? "prefix" : "prefixsuffix"),
     );
-    expect(await recovered.status(ref, signal)).toEqual({ state: "lost" });
+    await expect(recovered.status(ref, signal)).rejects.toThrow(/may still be running/);
   },
 );
 
@@ -999,17 +976,12 @@ it.each(["file", "directory"])(
     });
     try {
       const recovered = recover(f.root);
-      expect(await recovered.status(ref, signal)).toEqual({ state: "lost" });
+      await expect(recovered.status(ref, signal)).rejects.toThrow(/may still be running/);
       expect(await recovered.readOutput(ref, { offset: 0, maxBytes: 65536, signal })).toEqual({
         unavailable: "lost",
       });
       await expect(
-        recovered.start(
-          { ...f.request, scope: { ...f.request.scope, operationId: "new" } },
-          "new",
-          2000,
-          signal,
-        ),
+        recovered.start({ ...f.request, tag: "new" }, "new", 2000, signal),
       ).rejects.toThrow();
       expect(
         [paths.file, paths.predecessor, paths.decision].map((p) => fs.readFileSync(p, "utf8")),
@@ -1021,23 +993,23 @@ it.each(["file", "directory"])(
   },
 );
 
-it.each(["torn", "stale", "generation", "candidate", "predecessor", "conflicting"])(
+it.each(["torn", "stale", "device", "candidate", "predecessor", "conflicting"])(
   "rejects %s final decision evidence without promoting candidate completion",
   async (kind) => {
     const { f, ref, paths } = await uncertainPublication("completion");
     const decision = JSON.parse(fs.readFileSync(paths.decision, "utf8"));
     if (kind === "stale") decision.transaction.revision--;
-    if (kind === "generation") decision.transaction.generation = "other-generation";
+    if (kind === "device") decision.transaction.deviceId = "other-device";
     if (kind === "candidate") decision.candidate = "wrong";
     if (kind === "predecessor") decision.predecessor = "wrong";
     if (kind === "conflicting") decision.outputs[0].state = "collecting";
     fs.writeFileSync(paths.decision, kind === "torn" ? "{" : JSON.stringify(decision));
     const recovered = recover(f.root);
-    expect(await recovered.status(ref, signal)).toEqual({ state: "lost" });
+    await expect(recovered.status(ref, signal)).rejects.toThrow(/may still be running/);
     expect(await recovered.readOutput(ref, { offset: 0, maxBytes: 65536, signal })).toEqual({
       unavailable: "lost",
     });
-    expect(f.launches()).toBe(1);
+    expect(f.launches()).toBe(2);
   },
 );
 
@@ -1050,6 +1022,12 @@ it("lost ACK after a durably committed append recovers bytes without replaying e
   await expect(f.emit(Buffer.from("prefix"))).rejects.toThrow("caller ACK lost");
   const recovered = recover(f.root);
   expect(await all(recovered, ref)).toEqual(Buffer.from("prefix"));
+  expect(await recovered.tail(ref, { fromByte: 0, maxBytes: 4, signal })).toEqual({
+    stdout: "pref",
+    stderr: "",
+    nextByte: 4,
+    truncated: true,
+  });
   expect(await recovered.start(f.request, "stable", 2000, signal)).toEqual(ref);
   expect(f.launches()).toBe(1);
   f.finish();
@@ -1064,7 +1042,13 @@ it.each(["fault", "stopped"])(
     // later fault/stop record surviving alongside the prepared completion decision.
     const { digest } = await import("../src/exec/operation-types.js");
     const controlFile = join(f.root, `operation-control-${digest(ref)}.json`);
-    const control = { version: 1, ref, revoked: true, fault: kind === "fault", stop: "stopped" };
+    const control = {
+      version: 1,
+      tag: ref,
+      revoked: true,
+      fault: kind === "fault",
+      stop: "stopped",
+    };
     fs.writeFileSync(controlFile, JSON.stringify(control), { mode: 0o600 });
     const fd = fs.openSync(controlFile, "r");
     fs.fsyncSync(fd);
@@ -1076,7 +1060,8 @@ it.each(["fault", "stopped"])(
     for (let i = 0; i < 2; i++) {
       const recovered = recover(f.root);
       expect(await recovered.status(ref, signal)).toMatchObject({
-        state: kind === "fault" ? "lost" : "exited",
+        state: "exited",
+        exitCode: null,
       });
       expect(await recovered.stop(ref, { graceMs: 0, signal })).toEqual({ outcome: "stopped" });
       expect(await all(recovered, ref)).toEqual(Buffer.from("prefix"));
@@ -1106,7 +1091,7 @@ it("actual owned cancellation remains durably stopped while the shared journal i
     rename.mockRestore();
   }
   const recovered = recover(f.root);
-  expect(await recovered.status(ref, signal)).toEqual({ state: "lost" });
+  expect(await recovered.status(ref, signal)).toEqual({ state: "exited", exitCode: null });
   expect(await recovered.stop(ref, { graceMs: 0, signal })).toEqual({ outcome: "stopped" });
   expect(await all(recovered, ref)).toEqual(Buffer.from("prefixsuffix"));
 });
@@ -1125,7 +1110,7 @@ it("identical finalized evidence gives the same recovery for successful ACK and 
   }
   expect(results[0]).toEqual(results[1]);
   expect(results[0]).toMatchObject({ status: { state: "exited" }, bytes: Buffer.from("prefix") });
-  expect(f.launches()).toBe(1);
+  expect(f.launches()).toBe(2);
 });
 
 it("retains another execution's acknowledged complete output across an uncertain successor", async () => {
@@ -1140,7 +1125,7 @@ it("retains another execution's acknowledged complete output across an uncertain
     });
     expect(await all(recovered, ref)).toEqual(Buffer.from("prefix"));
   }
-  expect(f.launches()).toBe(2);
+  expect(f.launches()).toBe(3);
 });
 
 it.each(["missing", "torn"])(
@@ -1150,7 +1135,7 @@ it.each(["missing", "torn"])(
     if (kind === "missing") fs.rmSync(paths.file);
     else fs.writeFileSync(paths.file, "{");
     const recovered = recover(f.root);
-    expect(await recovered.status(ref, signal)).toEqual({ state: "lost" });
+    await expect(recovered.status(ref, signal)).rejects.toThrow(/may still be running/);
     expect(await recovered.readOutput(ref, { offset: 0, maxBytes: 65536, signal })).toEqual({
       unavailable: "lost",
     });
@@ -1169,21 +1154,16 @@ it("coherent hashes cannot authorize a successor that erases a prior operation t
   const candidate = JSON.parse(fs.readFileSync(paths.file, "utf8"));
   const decision = JSON.parse(fs.readFileSync(paths.decision, "utf8"));
   candidate.entries = candidate.entries.filter(
-    (entry: { ref: { operationId: string } }) => entry.ref.operationId !== "unrelated-revoked",
+    (entry: { tag: string }) => entry.tag !== "unrelated-prior",
   );
   const text = JSON.stringify(candidate);
   decision.candidate = digest(text);
   fs.writeFileSync(paths.file, text);
   fs.writeFileSync(paths.decision, JSON.stringify(decision));
   const recovered = recover(f.root);
-  expect(await recovered.status(ref, signal)).toEqual({ state: "lost" });
+  await expect(recovered.status(ref, signal)).rejects.toThrow(/may still be running/);
   await expect(
-    recovered.start(
-      { ...f.request, scope: { ...f.request.scope, operationId: "unrelated-revoked" } },
-      "new",
-      2000,
-      signal,
-    ),
+    recovered.start({ ...f.request, tag: "unrelated-prior" }, "new", 2000, signal),
   ).rejects.toThrow();
 });
 
@@ -1215,7 +1195,7 @@ it("fault publication starts only after append failure acknowledgment and owned 
   expect(await f.supervisor.stop(ref, { graceMs: 0, signal })).toEqual({ outcome: "stopped" });
 });
 
-it.each(["stop", "revoke"])(
+it.each(["stop", "kill"])(
   "%s dispatches a quiet live owner while another execution's journal decision is uncertain",
   async (action) => {
     const workers = new Map<
@@ -1225,13 +1205,13 @@ it.each(["stop", "revoke"])(
     const f = await fixture({
       start: async (request) => {
         await request.beforeLaunch();
-        await request.onLaunch({ pid: 123, token: request.scope.operationId });
+        await request.onLaunch({ pid: 123, token: request.tag });
         let finish!: () => void;
         const completion = new Promise<typeof result>((resolve) => {
           finish = () => resolve(result);
         });
         const owned = { emit: request.onOutput ?? (() => {}), finish, cancels: 0 };
-        workers.set(request.scope.operationId, owned);
+        workers.set(request.tag, owned);
         return {
           ready: Promise.resolve(),
           completion,
@@ -1246,7 +1226,7 @@ it.each(["stop", "revoke"])(
     const b = await f.supervisor.start(
       {
         ...f.request,
-        scope: { ...f.request.scope, operationId: "quiet" },
+        tag: "quiet",
         managedOutput: { artifactRoot: f.root, outputPath: join(f.root, "quiet.out") },
       },
       "quiet",
@@ -1277,11 +1257,7 @@ it.each(["stop", "revoke"])(
     );
     if (action === "stop")
       expect(await f.supervisor.stop(b, { graceMs: 0, signal })).toEqual({ outcome: "stopped" });
-    else
-      await f.supervisor.revokeOperation(
-        { operationId: b.operationId, admitBeforeMs: 1000 },
-        signal,
-      );
+    else await f.supervisor.kill([b], signal);
     await f.supervisor.settled("quiet").catch(() => {});
     await f.supervisor.settled("op").catch(() => {});
     expect(workers.get("quiet")?.cancels).toBe(1);
@@ -1290,16 +1266,11 @@ it.each(["stop", "revoke"])(
       [paths.file, paths.predecessor, paths.decision].map((path) => fs.readFileSync(path, "utf8")),
     ).toEqual(evidence);
     await expect(
-      f.supervisor.start(
-        { ...f.request, scope: { ...f.request.scope, operationId: "new" } },
-        "new",
-        2000,
-        signal,
-      ),
+      f.supervisor.start({ ...f.request, tag: "new" }, "new", 2000, signal),
     ).rejects.toThrow();
     const recovered = recover(f.root);
     expect(await recovered.stop(b, { graceMs: 0, signal })).toEqual({ outcome: "stopped" });
-    expect(await recovered.status(a, signal)).toEqual({ state: "lost" });
+    expect(await recovered.status(a, signal)).toEqual({ state: "exited", exitCode: null });
   },
 );
 
@@ -1349,7 +1320,7 @@ it("failed stopped-sidecar replacement preserves the newer stopped journal throu
     for (let i = 0; i < 2; i++) {
       const recovered = recover(f.root);
       expect(await recovered.stop(ref, { graceMs: 0, signal })).toEqual({ outcome: "stopped" });
-      expect(await recovered.status(ref, signal)).toEqual({ state: "lost" });
+      expect(await recovered.status(ref, signal)).toEqual({ state: "exited", exitCode: null });
     }
   } finally {
     rename.mockRestore();
@@ -1389,7 +1360,7 @@ it("paused control publication leaves append failure credit and owned cancellati
   expect(f.cancels()).toBe(1);
   expect(writes).toBe(0);
   expect(await f.supervisor.stop(ref, { graceMs: 0, signal })).toEqual({ outcome: "stopped" });
-  expect(await f.supervisor.status(ref, signal)).toEqual({ state: "lost" });
+  expect(await f.supervisor.status(ref, signal)).toEqual({ state: "running" });
   releasePublication.release();
   await append;
   await f.supervisor.settled("op");
@@ -1465,12 +1436,12 @@ it("failed deferred control publication retries independently after owned termin
   expect(await f.supervisor.stop(ref, { graceMs: 0, signal })).toEqual({ outcome: "stopped" });
   await f.supervisor.settled("op");
   const recovered = recover(f.root);
-  expect(await recovered.status(ref, signal)).toEqual({ state: "lost" });
+  expect(await recovered.status(ref, signal)).toEqual({ state: "exited", exitCode: null });
   expect(await recovered.stop(ref, { graceMs: 0, signal })).toEqual({ outcome: "stopped" });
   expect(f.cancels()).toBe(1);
 });
 
-it.runIf(process.platform === "darwin").each(["stop", "revoke"])(
+it.runIf(process.platform === "darwin").each(["stop", "kill"])(
   "actual macOS %s terminates quiet B while A's final journal commit is uncertain",
   async (action) => {
     const appendEntered = gate(),
@@ -1496,7 +1467,7 @@ it.runIf(process.platform === "darwin").each(["stop", "revoke"])(
     const b = await f.supervisor.start(
       {
         ...f.request,
-        scope: { ...f.request.scope, operationId: "quiet-mac" },
+        tag: "quiet-mac",
         managedOutput: { artifactRoot: f.root, outputPath: join(f.root, "quiet-mac.out") },
         args: {
           ...f.request.args,
@@ -1531,11 +1502,7 @@ it.runIf(process.platform === "darwin").each(["stop", "revoke"])(
       expect(await f.supervisor.status(b, signal)).toEqual({ state: "running" });
       if (action === "stop")
         expect(await f.supervisor.stop(b, { graceMs: 0, signal })).toEqual({ outcome: "stopped" });
-      else
-        await f.supervisor.revokeOperation(
-          { operationId: b.operationId, admitBeforeMs: 1000 },
-          signal,
-        );
+      else await f.supervisor.kill([b], signal);
       await quietCancelled.promise;
       await f.supervisor.settled("quiet-mac").catch(() => {});
       expect(await f.supervisor.stop(b, { graceMs: 0, signal })).toEqual({ outcome: "stopped" });
@@ -1546,7 +1513,7 @@ it.runIf(process.platform === "darwin").each(["stop", "revoke"])(
       ).toEqual(evidence);
       const recovered = recover(f.root);
       expect(await recovered.stop(b, { graceMs: 0, signal })).toEqual({ outcome: "stopped" });
-      expect(await recovered.status(a, signal)).toEqual({ state: "lost" });
+      expect(await recovered.status(a, signal)).toEqual({ state: "exited", exitCode: null });
     } finally {
       rename.mockRestore();
       releaseAppend.release();

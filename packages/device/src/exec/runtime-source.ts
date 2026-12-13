@@ -13,7 +13,7 @@ import {
   symlink,
 } from "node:fs/promises";
 import { dirname, join, relative } from "node:path";
-import { SANDBOX_RUNTIME_SOURCE, SandboxPermissionUnsupportedError } from "@capybara-hq/plugin-sdk";
+import { SandboxRuntimeError } from "./operation-types.js";
 
 /** The owner's private `operation-runtime` directory inside the state directory. */
 /** The directory in a connection's state directory holding its staged runtime copies. */
@@ -87,15 +87,6 @@ export async function stagePrivateSource(
   }
   return path;
 }
-export async function stageRuntimeSource(stateDir: string): Promise<string> {
-  // Bundle 2 added the Linux launcher next to the native helper; this device stages only the helper.
-  if (SANDBOX_RUNTIME_SOURCE.version !== 2) throw new Error("Unsupported runtime bundle");
-  const file = SANDBOX_RUNTIME_SOURCE.current.find((f) => f.name === "native-files.py");
-  if (!file || createHash("sha256").update(file.source).digest("hex") !== file.sha256)
-    throw new Error("Runtime source hash mismatch");
-  return stagePrivateSource(stateDir, file.name, file.source);
-}
-
 /**
  * Verify-to-launch pinning of the sandbox runtime closure (permission runtime cutover B-7).
  *
@@ -338,8 +329,8 @@ export interface SealedRuntime {
 }
 
 /**
- * The sealed private copy a restricted worker imports the sandbox runtime from, for the binding
- * whose attested runtime is `expectedRuntimeHash`. Refused (typed unsupported, nothing launched)
+ * The sealed private copy a restricted worker imports the sandbox runtime from. Launch requires
+ * the runtime hash verified by this process (`expectedRuntimeHash`). Refuse the launch
  * when nothing was verified, when the seal is another runtime's (a later verification of a
  * changed install), when the installed closure no longer holds the verified bytes, or when the
  * staged copy changed.
@@ -354,17 +345,17 @@ export async function acquireSealedRuntime(
 ): Promise<SealedRuntime> {
   const s = seal;
   if (!s)
-    throw new SandboxPermissionUnsupportedError(
-      "The sandbox runtime has not been verified in this process; rebind the instance or restart capybara-device so it verifies the runtime",
+    throw new SandboxRuntimeError(
+      "The sandbox runtime has not been verified in this process; restart capybara-device so it verifies the runtime",
     );
   if (!expectedRuntimeHash || s.runtimeHash !== expectedRuntimeHash)
-    throw new SandboxPermissionUnsupportedError(
-      "The verified sandbox runtime is not the one this instance binding attested; rebind the instance so its runtime identity is attested again",
+    throw new SandboxRuntimeError(
+      "The verified sandbox runtime does not match the hash attested at startup. Restart capybara-device to verify it again",
     );
   const problem = (await installedDrift(s)) ?? (await stagedDrift(s));
   if (problem)
-    throw new SandboxPermissionUnsupportedError(
-      `The sandbox runtime changed after it was verified (${problem}); restart capybara-device (or rebind the instance) so it verifies the runtime again, and reinstall capybara-device if verification fails`,
+    throw new SandboxRuntimeError(
+      `The sandbox runtime changed after it was verified (${problem}); restart capybara-device so it verifies the runtime again, and reinstall capybara-device if verification fails`,
     );
   inUse.set(s.closure, (inUse.get(s.closure) ?? 0) + 1);
   let released = false;

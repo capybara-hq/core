@@ -16,11 +16,8 @@ import {
   FileSystemGoneError,
   keyFingerprint,
   parseDialInMachineFrame,
-  type SandboxOperationScope,
-  SandboxPermissionUnsupportedError,
 } from "@capybara-hq/plugin-sdk";
 import {
-  type BindInstanceResult,
   DEVICE_CLOSE_PROVIDER_OFF,
   DEVICE_DIAL_IN_PROTOCOL,
   parseDeviceFrame,
@@ -42,6 +39,7 @@ import type { Dialog } from "../src/consent/dialog.js";
 import { MACHINE_DIALOGS } from "../src/consent/dialog-budget.js";
 import type { ConnectionNetns } from "../src/exec/linux-netns.js";
 import type { MacSelfCheckInput } from "../src/exec/mac-self-check.js";
+import { SandboxRuntimeError } from "../src/exec/operation-types.js";
 import type { MacWorkerRequest } from "../src/exec/operation-worker.js";
 import type { EnvironmentInputs } from "../src/exec/runtime-manifest.js";
 import { serveServiceOp } from "../src/services/ops.js";
@@ -51,7 +49,7 @@ import {
   KERNEL_STOPPED_MESSAGE,
   PROVIDER_OFF_MESSAGE,
 } from "../src/staged-connect.js";
-import { createStagedDevice, HOST_RECORD_DIR, UNBOUND_SUPPORT } from "../src/staged-device.js";
+import { createStagedDevice, HOST_RECORD_DIR } from "../src/staged-device.js";
 import { PROGRAM_RUN_ID } from "../src/staged-session.js";
 import { type Credential, writeCredential } from "../src/state.js";
 import { FakeKernel } from "./fake-kernel.js";
@@ -79,10 +77,7 @@ afterEach(async () => {
   rmSync(root, { recursive: true, force: true });
 });
 const signal = () => AbortSignal.timeout(10_000);
-const G1 = "1700000000001";
-const G2 = "1700000000002";
-const B1 = "6f1e0a52-8f5b-4d5e-9a1c-1f0e2d3c4b51";
-const B2 = "6f1e0a52-8f5b-4d5e-9a1c-1f0e2d3c4b52";
+const baseline = { writeRoots: [], privateHosts: [], publicNetwork: "open" as const };
 const credential = (over: Partial<Credential> = {}): Credential => ({
   url: "http://x.test",
   connectUrl: "ws://127.0.0.1:1/device/connect",
@@ -90,7 +85,7 @@ const credential = (over: Partial<Credential> = {}): Credential => ({
   orgId: "o",
   deviceId: "d",
   dir: deviceDir,
-  protocol: 8,
+  protocol: 9,
   reconnectGraceSeconds: 120,
   maxFrameBytes: 69632,
   ...over,
@@ -105,15 +100,8 @@ const LIMITS = {
   cpu: 1,
   memoryMb: 512,
   diskMb: 1024,
-  network: { kind: "allowlist", hosts: [] },
+  maxCommandSeconds: 60,
 };
-const request = (instanceGeneration: string, bindingId: string, previous: string | null) => ({
-  instanceId: "d",
-  instanceGeneration,
-  bindingId,
-  expectedPreviousGeneration: previous,
-});
-
 /** Workers that run until cancelled or finished; every launch is recorded. */
 function workers(opts: { cancelRejects?: () => boolean } = {}) {
   const launched: MacWorkerRequest[] = [];
@@ -139,7 +127,7 @@ function workers(opts: { cancelRejects?: () => boolean } = {}) {
             }) as never,
         ),
         cancel: async () => {
-          cancelled.push(r.scope.operationId);
+          cancelled.push(r.tag);
           svc.exit(null);
         },
       };
@@ -160,7 +148,7 @@ function workers(opts: { cancelRejects?: () => boolean } = {}) {
       ready: Promise.resolve(),
       completion,
       cancel: async () => {
-        cancelled.push(r.scope.operationId);
+        cancelled.push(r.tag);
         if (opts.cancelRejects?.()) throw new Error("the process does not end");
         finish();
       },
@@ -234,67 +222,63 @@ function staged(
       return o.selfCheck === undefined ? null : o.selfCheck;
     },
   });
-  const roots = { workspace, tmp: join(deviceDir, "tmp") };
-  const scope = (operationId: string): SandboxOperationScope => ({
-    operationId,
-    // past the outside-sandbox dialog's margin on the fixture clock (1)
-    admitBeforeMs: 100_000,
-    deviceId: "d",
-    rootConversationId: "r",
-    profileRevision: 1,
-    ceilingRevision: "c",
-    profile: "full-access",
-    actor: { accountId: "a", conversationId: "r" },
-    tag: operationId,
-    rules: {
+  const run = async (tag: string, bg: boolean, outside = true) => {
+    await device.initialize();
+    const rules = {
+      ...baseline,
       writeRoots: [workspace],
-      privateHosts: [],
-      publicNetwork: "open",
-      outsideSandbox: true,
-    },
-  });
-  const startTask = async (operationId: string) => {
-    const bound = device.binder.current();
-    if (!bound) throw new Error("unbound");
-    mkdirSync(roots.tmp, { recursive: true });
-    return bound.backend.background.start(bound.handle, scope(operationId), {
-      command: "fixture",
-      timeoutMs: 10000,
-      maxOutputBytes: 4,
-      taskId: operationId,
-      outputPath: join(roots.tmp, `${operationId}.out`),
-      retainUntilMs: 2000,
-      signal: signal(),
-    });
+      ...(outside && { outsideSandbox: true as const }),
+    };
+    return device.backend().command(
+      {
+        actor: { accountId: "a", conversationId: "r" },
+        tag,
+        rules,
+        command: "fixture",
+        timeoutMs: 10000,
+        maxOutputBytes: 4,
+      },
+      bg,
+      100_000,
+      signal(),
+      async () => rules,
+    );
   };
-  const startExec = async (operationId: string) => {
-    const bound = device.binder.current();
-    if (!bound) throw new Error("unbound");
-    const op = await bound.backend.operation(bound.handle, scope(operationId), signal());
-    return op.exec({ command: "fixture", timeoutMs: 10000, maxOutputBytes: 4, signal: signal() });
-  };
+  const startTask = (tag: string) => run(tag, true);
+  const startExec = (tag: string) => run(tag, false);
   cleanups.push(() => {
     for (const f of w.finishers) f();
   });
-  return { device, ...w, checks, verifications, environments, startTask, startExec };
+  return { device, ...w, checks, verifications, environments, startTask, startExec, run };
 }
 
 describe("staged device parts (W3-M)", () => {
-  it("verifies the installed runtime staging it in the state directory, and attests each generation's hash", async () => {
+  it("verifies the installed runtime staging it in the state directory, and uses only the verified hash throughout the session", async () => {
     let hash = "a".repeat(64);
     const s = staged({ runtimeHash: () => hash });
-    await s.device.binder.bind(request(G1, B1, null), signal());
+    await s.device.initialize();
     expect(s.verifications).toEqual([{ stageIn: state }]);
     expect(s.checks.map((c) => c.runtimeHash)).toEqual(["a".repeat(64)]);
     hash = "e".repeat(64);
-    await s.device.binder.bind(request(G2, B2, G1), signal());
-    // the new generation's self-check and launches use the hash its own binding attested
-    expect(s.checks.map((c) => c.runtimeHash)).toEqual(["a".repeat(64), "e".repeat(64)]);
+    await s.device.create(signal());
+    expect(s.checks).toHaveLength(1);
     await s.startTask("op-1");
-    expect(s.launched.at(-1)?.runtimeHash).toBe("e".repeat(64));
+    expect(s.launched.at(-1)?.runtimeHash).toBe("a".repeat(64));
     // a restricted exec's HOME is the device's own sandbox home, next to its roots
     expect(s.launched.at(-1)?.sandboxHome).toBe(join(deviceDir, "home"));
-    expect(s.checks[1]).toMatchObject({ stateDir: state, platform: "darwin" });
+    expect(s.checks[0]).toMatchObject({ stateDir: state, platform: "darwin" });
+  });
+
+  it("a transport reconnect cannot reopen a suspended instance", async () => {
+    const s = staged();
+    await s.device.initialize();
+    await s.device.suspend(signal());
+    await s.device.resumeAdmission();
+    await expect(s.startTask("blocked")).rejects.toThrow(/draining/);
+    expect(await s.device.resume(signal())).toEqual({ state: "resumed" });
+    await s.startTask("live");
+    await s.device.destroy(signal());
+    expect(s.cancelled).toEqual(["live"]);
   });
 
   it("a sandboxed agent operation's fixed rules deny the install cache and other connections", async () => {
@@ -307,31 +291,8 @@ describe("staged device parts (W3-M)", () => {
     mkdirSync(join(root, "tmp", "capybara-op-other-dev"), { recursive: true });
     mkdirSync(join(root, "tmp", "capybara-op-d"), { recursive: true });
     const s = staged();
-    await s.device.binder.bind(request(G1, B1, null), signal());
-    const bound = s.device.binder.current();
-    if (!bound) throw new Error("unbound");
-    const op = await bound.backend.operation(
-      bound.handle,
-      {
-        operationId: "scoped-1",
-        admitBeforeMs: Date.now() + 30_000,
-        deviceId: "d",
-        rootConversationId: "r",
-        profileRevision: 1,
-        ceilingRevision: "c",
-        profile: "request-approval",
-        actor: { accountId: "a", conversationId: "r" },
-        tag: "scoped-1",
-        rules: { writeRoots: [workspace], privateHosts: [], publicNetwork: "open" },
-      },
-      signal(),
-    );
-    const running = op.exec({
-      command: "true",
-      timeoutMs: 1000,
-      maxOutputBytes: 4,
-      signal: signal(),
-    });
+    await s.device.initialize();
+    const running = s.run("scoped-1", false, false);
     await vi.waitFor(() => expect(s.launched.length).toBeGreaterThan(0));
     const fixed = s.launched.at(-1)?.fixed;
     expect(fixed?.denyRead).toEqual(
@@ -352,71 +313,11 @@ describe("staged device parts (W3-M)", () => {
     await running.catch(() => undefined);
   });
 
-  it("macOS reports restricted support only after the self-check at bind passed", async () => {
-    const answer = (await staged().device.binder.bind(
-      request(G1, B1, null),
-      signal(),
-    )) as BindInstanceResult;
-    expect(answer.permissionSupport).toEqual({
-      version: 2,
-      restricted: { filesystem: true, network: true, native: true, concurrentScopes: true },
-      boundary: "operation",
-      network: { openPublic: true, allowlist: true, perOperationHosts: true },
-      outsideSandbox: true,
-      background: true,
-    });
+  it("a failed macOS self-check blocks sandboxed commands before launch", async () => {
+    const s = staged({ selfCheck: "does not hold here" });
+    await expect(s.run("sandboxed", false, false)).rejects.toThrow(/does not hold here/);
+    expect(s.launched).toHaveLength(0);
   });
-
-  it("macOS reports restricted support unavailable, with the reason, when the self-check fails", async () => {
-    const s = staged({ selfCheck: "Restricted macOS execution does not hold here (exit 3)" });
-    const answer = await s.device.binder.bind(request(G1, B1, null), signal());
-    expect(answer.permissionSupport).toEqual({
-      version: 2,
-      restricted: null,
-      boundary: "operation",
-      network: { openPublic: false, allowlist: false, perOperationHosts: false },
-      outsideSandbox: true,
-      background: true,
-      unavailableReason: "Restricted macOS execution does not hold here (exit 3)",
-    });
-    // a sandboxed command is refused with that reason; file operations run in this process
-    const bound = s.device.binder.current();
-    if (!bound) throw new Error("expected binding");
-    const browse = await bound.backend.browse(
-      bound.handle,
-      {
-        operationId: "browse-1",
-        admitBeforeMs: 1000,
-        deviceId: "d",
-        accountId: "a",
-        ceilingRevision: "c",
-        readRoots: [workspace],
-        tag: "browse-1",
-      },
-      signal(),
-    );
-    expect(await browse.stat(workspace, signal())).toMatchObject({ isDir: true });
-    const op = await bound.backend.operation(
-      bound.handle,
-      {
-        operationId: "sandboxed",
-        admitBeforeMs: Date.now() + 30_000,
-        deviceId: "d",
-        rootConversationId: "r",
-        profileRevision: 1,
-        ceilingRevision: "c",
-        profile: "request-approval",
-        actor: { accountId: "a", conversationId: "r" },
-        tag: "sandboxed",
-        rules: { writeRoots: [workspace], privateHosts: [], publicNetwork: "open" },
-      },
-      signal(),
-    );
-    await expect(
-      op.exec({ command: "true", timeoutMs: 1000, maxOutputBytes: 4, signal: signal() }),
-    ).rejects.toThrow(/does not hold here/);
-  });
-
   /** A fake connection namespace: records its lifecycle, never starts a process. */
   const fakeNetns = () => {
     const calls: string[] = [];
@@ -435,35 +336,12 @@ describe("staged device parts (W3-M)", () => {
     };
     return netns as typeof netns & ConnectionNetns;
   };
-  const sandboxedScope = (operationId: string): SandboxOperationScope => ({
-    operationId,
-    admitBeforeMs: Date.now() + 30_000,
-    deviceId: "d",
-    rootConversationId: "r",
-    profileRevision: 1,
-    ceilingRevision: "c",
-    profile: "request-approval",
-    actor: { accountId: "a", conversationId: "r" },
-    tag: operationId,
-    rules: { writeRoots: [workspace], privateHosts: [], publicNetwork: "open" },
-  });
-
   it("Linux runs sandboxed commands in the connection's namespace with its overlay directory", async () => {
     const netns = fakeNetns();
     const s = staged({ platform: "linux", netns });
-    const support = (await s.device.binder.bind(request(G1, B1, null), signal())).permissionSupport;
-    expect(support.restricted).not.toBeNull();
-    // no macOS self-check runs on Linux
+    await s.device.initialize();
     expect(s.checks).toEqual([]);
-    const bound = s.device.binder.current();
-    if (!bound) throw new Error("unbound");
-    const op = await bound.backend.operation(bound.handle, sandboxedScope("linux-1"), signal());
-    const running = op.exec({
-      command: "true",
-      timeoutMs: 1000,
-      maxOutputBytes: 4,
-      signal: signal(),
-    });
+    const running = s.run("linux-1", false, false);
     await vi.waitFor(() => expect(s.launched).toHaveLength(1));
     const launched = s.launched[0];
     expect(launched?.linuxNetnsPid).toBe(4242);
@@ -474,16 +352,7 @@ describe("staged device parts (W3-M)", () => {
     for (const f of s.finishers) f();
     await running;
     // a background command's overlay is merged while it runs too
-    const bg = await bound.backend.background.start(bound.handle, sandboxedScope("linux-bg"), {
-      command: "sleep 1",
-      timeoutMs: 1000,
-      maxOutputBytes: 4,
-      taskId: "linux-bg",
-      outputPath: join(workspace, "linux-bg.out"),
-      retainUntilMs: Date.now() + 60_000,
-      signal: signal(),
-    });
-    expect(bg.operationId).toBe("linux-bg");
+    expect(await s.run("linux-bg", true, false)).toHaveProperty("startedAt");
     expect(s.launched[1]).toMatchObject({ background: true, linuxNetnsPid: 4242 });
     // the same case-folding answers are reused by the connection's next command
     expect(s.launched[1]?.caseFolding).toBe(launched?.caseFolding);
@@ -498,9 +367,7 @@ describe("staged device parts (W3-M)", () => {
       netns: fakeNetns(),
       sandboxCheck: () => ({ ok: false, reason: "Linux 5.11 or later is needed for overlays" }),
     });
-    const support = (await s.device.binder.bind(request(G1, B1, null), signal())).permissionSupport;
-    expect(support.restricted).toBeNull();
-    expect(support.unavailableReason).toContain("Linux 5.11");
+    await expect(s.run("disabled", false, false)).rejects.toThrow(/Linux 5.11/);
   });
 
   it("Linux removes the overlays a previous run left, and says so once", async () => {
@@ -520,7 +387,7 @@ describe("staged device parts (W3-M)", () => {
   it("a Linux device service joins the connection's namespace", async () => {
     const netns = fakeNetns();
     const s = staged({ platform: "linux", netns });
-    await s.device.binder.bind(request(G1, B1, null), signal());
+    await s.device.initialize();
     await s.device.create(signal());
     await s.device.services.ensure(
       {
@@ -529,7 +396,7 @@ describe("staged device parts (W3-M)", () => {
         args: [],
         files: { "main.js": new Uint8Array(Buffer.from("// echo")) },
       },
-      { kind: "allowlist", hosts: [] },
+      "open",
       signal(),
     );
     expect(s.launched.find((r) => r.service)?.linuxNetnsPid).toBe(4242);
@@ -583,30 +450,19 @@ describe("staged device parts (W3-M)", () => {
     expect(again.hostServices).toBe("off");
   });
 
-  it("an unbound hello reports no capability; a bound one its generation and verified identity", async () => {
+  it("the hello describes the machine without binding or capability data", async () => {
     const s = staged();
-    const unbound = await s.device.report({ bootId: "boot-1" });
-    expect(unbound.envelope.program).toMatchObject({ bootId: "boot-1" });
-    expect(unbound.body).toMatchObject({
-      instanceGeneration: null,
-      permissionSupport: UNBOUND_SUPPORT,
-      roots: { workspace },
-    });
-    expect(unbound.body.runtimeIdentity).toBeUndefined();
-    expect(() => parseDeviceFrame(unbound.body, "hello")).not.toThrow();
-    await s.device.binder.bind(request(G1, B1, null), signal());
-    const bound = await s.device.report();
-    expect(bound.body).toMatchObject({
-      instanceGeneration: G1,
-      runtimeIdentity: { ...verified(), instanceGeneration: G1 },
-    });
-    expect(bound.body.permissionSupport.restricted).not.toBeNull();
-    expect(() => parseDeviceFrame(bound.body, "hello")).not.toThrow();
+    const { envelope, body } = await s.device.report({ bootId: "boot-1" });
+    expect(envelope.program).toMatchObject({ bootId: "boot-1" });
+    expect(body).toMatchObject({ roots: { workspace } });
+    for (const key of ["permissionSupport", "instanceGeneration", "runtimeIdentity"])
+      expect(body).not.toHaveProperty(key);
+    expect(() => parseDeviceFrame(body, "hello")).not.toThrow();
   });
 
-  it("create reports the roots and drops the bound generation's background tasks only", async () => {
+  it("create returns roots after stopping owned commands", async () => {
     const s = staged();
-    // unbound: nothing to drop
+    await s.device.initialize();
     expect(await s.device.create(signal())).toEqual({
       roots: {
         workspace,
@@ -614,19 +470,15 @@ describe("staged device parts (W3-M)", () => {
         tmp: join(deviceDir, "tmp"),
       },
     });
-    await s.device.binder.bind(request(G1, B1, null), signal());
-    const ref = await s.startTask("task-1");
+    await s.device.initialize();
+    await s.startTask("task-1");
     const running = s.startExec("exec-1");
     await vi.waitFor(() => expect(s.launched.length).toBe(2));
     await s.device.create(signal());
-    expect(s.cancelled).toEqual(["task-1"]);
-    const bound = s.device.binder.current();
-    if (!bound) throw new Error("expected binding");
-    expect(
-      (await bound.backend.background.stop(bound.handle, ref, { graceMs: 0, signal: signal() }))
-        .outcome,
-    ).toBe("stopped");
-    for (const f of s.finishers) f();
+    expect(s.cancelled.sort()).toEqual(["exec-1", "task-1"]);
+    await expect(s.device.backend().status("task-1", signal())).resolves.toMatchObject({
+      state: "exited",
+    });
     await running;
     // a removed device directory is never recreated empty
     rmSync(deviceDir, { recursive: true, force: true });
@@ -639,15 +491,23 @@ describe("staged device parts (W3-M)", () => {
     args: [],
     files: { "main.js": new Uint8Array(Buffer.from("// echo")) },
   };
-  const allowlist = { kind: "allowlist" as const, hosts: ["a.example.com"] };
+  const allowlist = "open" as const;
 
-  it("a new generation's backend stops every device service", async () => {
+  it("a failed sandbox proof blocks a sandboxed service too", async () => {
+    const s = staged({ selfCheck: "machine sandbox unavailable" });
+    await s.device.initialize();
+    await expect(s.device.services.ensure(echoSpec, "open", signal())).rejects.toThrow(
+      /machine sandbox unavailable/,
+    );
+    expect(s.launched).toHaveLength(0);
+  });
+  it("create stops sandboxed services", async () => {
     const s = staged();
-    await s.device.binder.bind(request(G1, B1, null), signal());
+    await s.device.initialize();
     await s.device.create(signal());
     await s.device.services.ensure(echoSpec, allowlist, signal());
     expect(s.device.services.status("tx.echo").state).toBe("running");
-    await s.device.binder.bind(request(G2, B2, G1), signal());
+    await s.device.create(signal());
     expect(s.device.services.status("tx.echo").state).toBe("stopped");
   });
 
@@ -662,7 +522,7 @@ describe("staged device parts (W3-M)", () => {
         },
       },
     });
-    await s.device.binder.bind(request(G1, B1, null), signal());
+    await s.device.initialize();
     const running = s.startExec("outside-1");
     await vi.waitFor(() => expect(s.launched.length).toBe(1));
     expect(asked).toEqual([{ kind: "outside-sandbox" }]);
@@ -681,7 +541,7 @@ describe("staged device parts (W3-M)", () => {
   it("never refuses outside-sandbox calls with outside_sandbox_refused", async () => {
     const ask = vi.fn(async () => ({ answer: "allow" as const }));
     const s = staged({ outside: "never", dialog: { ask } });
-    await s.device.binder.bind(request(G1, B1, null), signal());
+    await s.device.initialize();
     await expect(s.startExec("outside-never")).rejects.toThrow(
       /^outside_sandbox_refused\[never\]: /,
     );
@@ -693,7 +553,7 @@ describe("staged device parts (W3-M)", () => {
     "an outside-sandbox call never reaches the worker without the owner's consent (%s)",
     async (answer) => {
       const s = staged({ outside: "off", dialog: { ask: async () => ({ answer }) } });
-      await s.device.binder.bind(request(G1, B1, null), signal());
+      await s.device.initialize();
       // never refuses; not now and no answer leave the question open (consent_needed)
       const code = answer === "never" ? /^outside_sandbox_refused\[never\]: / : /^consent_needed\[/;
       await expect(s.startExec(`outside-${answer}`)).rejects.toThrow(code);
@@ -706,7 +566,7 @@ describe("staged device parts (W3-M)", () => {
   it("caps consent dialogs machine-wide: past the budget no dialog, rate_limited", async () => {
     const ask = vi.fn(async () => ({ answer: "not-now" as const }));
     const s = staged({ outside: "off", dialog: { ask } });
-    await s.device.binder.bind(request(G1, B1, null), signal());
+    await s.device.initialize();
     for (let i = 0; i < MACHINE_DIALOGS; i++)
       await expect(s.startExec(`outside-cap-${i}`)).rejects.toThrow(/Not now/);
     await expect(s.startExec("outside-cap-last")).rejects.toThrow(/as many consent dialogs/);
@@ -717,7 +577,7 @@ describe("staged device parts (W3-M)", () => {
   it("machine stop exact-stops every owned operation and admits nothing new", async () => {
     const s = staged();
     expect(await s.device.cancelOwners(signal())).toEqual([]);
-    await s.device.binder.bind(request(G1, B1, null), signal());
+    await s.device.initialize();
     await s.startTask("task-1");
     const running = s.startExec("exec-1");
     await vi.waitFor(() => expect(s.launched.length).toBe(2));
@@ -725,28 +585,20 @@ describe("staged device parts (W3-M)", () => {
     expect(outcomes.map((o) => o.result.outcome)).toEqual(["stopped", "stopped"]);
     expect(s.cancelled.sort()).toEqual(["exec-1", "task-1"]);
     await running;
-    await expect(s.startTask("task-2")).rejects.toBeInstanceOf(SandboxPermissionUnsupportedError);
+    await expect(s.startTask("task-2")).rejects.toBeInstanceOf(SandboxRuntimeError);
   });
 });
 
 describe("staged device parts: fix round", () => {
-  it("a failed self-check is retried by the next report, not kept for the generation (M-4)", async () => {
+  it("a command retries a failed self-check after the retry interval", async () => {
     let clock = 0;
     const s = staged({ selfChecks: ["busy machine", null], clock: () => clock });
-    const answer = await s.device.binder.bind(request(G1, B1, null), signal());
-    expect(answer.permissionSupport.restricted).toBeNull();
-    expect(answer.permissionSupport.unavailableReason).toBe("busy machine");
-    // a restricted operation is refused with that reason meanwhile
-    expect((await s.device.report()).body.permissionSupport.restricted).toBeNull();
+    await expect(s.run("busy", true, false)).rejects.toThrow(/busy machine/);
     expect(s.checks).toHaveLength(1);
     clock = 150;
-    // the next hello retries it on the same generation's backend
-    const hello = await s.device.report();
-    expect(hello.body.permissionSupport.restricted).not.toBeNull();
+    await expect(s.run("ready", true, false)).resolves.toHaveProperty("startedAt");
     expect(s.checks).toHaveLength(2);
-    expect(s.device.binder.current()?.binding.instanceGeneration).toBe(G1);
   });
-
   it("dispose releases what construction acquired (M-5)", async () => {
     const dispose = vi.fn(async () => {});
     await staged({ dispose }).device.dispose();
@@ -766,7 +618,7 @@ describe("staged connection (W3-M)", () => {
   const send = (k: FakeKernel, conn: number, id: string, op: string, args: object) =>
     k.request(conn, id, op, args);
 
-  it("sends x-capybara-device-protocol capybara-device/8", async () => {
+  it("sends x-capybara-device-protocol capybara-device/9", async () => {
     const k = await kernel();
     const s = staged({ cred: credential({ connectUrl: k.url }) });
     const conn = connectStaged(s.device, { err: () => {}, bootId: null });
@@ -775,7 +627,7 @@ describe("staged connection (W3-M)", () => {
       return conn.done;
     });
     await k.waitFor("hello", () => k.of("hello")[0]);
-    expect(k.headers[0]?.["x-capybara-device-protocol"]).toBe("capybara-device/8");
+    expect(k.headers[0]?.["x-capybara-device-protocol"]).toBe("capybara-device/9");
     expect(k.headers[0]?.["x-capybara-device-protocol"]).toBe(DEVICE_DIAL_IN_PROTOCOL);
     expect(k.headers[0]?.authorization).toBe("Bearer cap_dev_a");
   });
@@ -798,7 +650,7 @@ describe("staged connection (W3-M)", () => {
     if (hello.type !== "hello") throw new Error("expected a hello");
     expect(hello).toEqual({
       type: "hello",
-      protocol: "capybara-device/8",
+      protocol: "capybara-device/9",
       // this process's run: every connection it makes names the same one
       programRunId: PROGRAM_RUN_ID,
       program: {
@@ -815,7 +667,7 @@ describe("staged connection (W3-M)", () => {
     const body = parseDeviceFrame(hello.body, "hello");
     expect(body.consent).toEqual(s.device.consent.read());
     expect(body).not.toHaveProperty("ownerCeiling");
-    expect(body.instanceGeneration).toBeNull();
+    expect(body).not.toHaveProperty("instanceGeneration");
     for (const key of ["protocol", "programVersion", "os", "arch", "bootId", "programRunId"])
       expect(hello.body).not.toHaveProperty(key);
     // no policy op is served any more: the deployment changes no policy on this machine
@@ -842,11 +694,11 @@ describe("staged connection (W3-M)", () => {
     expect(second.transport).toEqual({ maxFrameBytes: 69632 });
     // that kernel accepts it, and the machine is served on JSON stream data
     ready(k, 1);
-    send(k, 1, "c1", "create", { limits: LIMITS });
+    send(k, 1, "c1", "create", { limits: LIMITS, rules: baseline });
     expect(await res(k, "c1")).toMatchObject({ ok: true });
   });
 
-  it("an unbound hello, then the binding and lifecycle over the socket", async () => {
+  it("a hello, then resume and create over the socket", async () => {
     const k = await kernel();
     const s = staged({ cred: credential({ connectUrl: k.url }) });
     const conn = connectStaged(s.device, { err: () => {}, bootId: null });
@@ -856,13 +708,13 @@ describe("staged connection (W3-M)", () => {
     });
     const hello = await k.waitFor("hello", () => k.of("hello")[0]);
     expect(hello).toMatchObject({
-      body: { instanceGeneration: null },
+      body: { roots: { workspace } },
       transport: { maxFrameBytes: 69632 },
     });
     ready(k, 0);
-    send(k, 0, "b1", "bindInstance", request(G1, B1, null));
-    expect(await res(k, "b1")).toMatchObject({ ok: true, result: { instanceGeneration: G1 } });
-    send(k, 0, "c1", "create", { limits: LIMITS });
+    send(k, 0, "b1", "resume", { rules: baseline });
+    expect(await res(k, "b1")).toMatchObject({ ok: true, result: { state: "resumed" } });
+    send(k, 0, "c1", "create", { limits: LIMITS, rules: baseline });
     expect(await res(k, "c1")).toMatchObject({
       ok: true,
       result: { roots: { workspace } },
@@ -933,12 +785,12 @@ describe("staged connection (W3-M)", () => {
     const conn = connectStaged(s.device, { err: () => {}, bootId: null });
     await k.waitFor("hello", () => k.of("hello")[0]);
     ready(k, 0);
-    send(k, 0, "b1", "bindInstance", request(G1, B1, null));
+    send(k, 0, "b1", "resume", { rules: baseline });
     await res(k, "b1");
     await s.startTask("task-1");
     k.send(0, { type: "stop", reason: "drain" });
-    send(k, 0, "c1", "create", { limits: LIMITS });
-    expect(await res(k, "c1")).toMatchObject({ ok: false, error: { kind: "unsupported" } });
+    send(k, 0, "c1", "create", { limits: LIMITS, rules: baseline });
+    expect(await res(k, "c1")).toMatchObject({ ok: false, error: { kind: "denied" } });
     for (const f of s.finishers) f();
     expect(await conn.done).toBe(0);
     expect(s.cancelled).toEqual([]);
@@ -964,7 +816,7 @@ describe("staged connection (W3-M)", () => {
       });
       await k.waitFor("hello", () => k.of("hello")[0]);
       ready(k, 0);
-      send(k, 0, "b1", "bindInstance", request(G1, B1, null));
+      send(k, 0, "b1", "resume", { rules: baseline });
       await res(k, "b1");
       await s.startTask("task-1");
       k.send(0, { type: "stop", reason: "stop" });
@@ -988,7 +840,13 @@ describe("staged connection (W3-M)", () => {
     ready(k, 0);
     const closed = new Promise<number>((r) => k.sockets[0]?.once("close", (code) => r(code)));
     // the flat protocol 4 request: not an envelope
-    k.send(0, { type: "req", id: "r1", op: "create", args: { limits: LIMITS }, deadlineMs: 5000 });
+    k.send(0, {
+      type: "req",
+      id: "r1",
+      op: "create",
+      args: { limits: LIMITS, rules: baseline },
+      deadlineMs: 5000,
+    });
     expect(await closed).toBe(4400);
     expect(k.of("res")).toEqual([]);
   });
@@ -999,7 +857,11 @@ describe("staged connection (W3-M)", () => {
     const held = new Promise<void>((r) => {
       release = r;
     });
-    const s = staged({ cred: credential({ connectUrl: k.url }), verify: () => held });
+    const s = staged({ cred: credential({ connectUrl: k.url }) });
+    const spy = vi.spyOn(s.device, "resume").mockImplementation(async () => {
+      await held;
+      return { state: "resumed" };
+    });
     const conn = connectStaged(s.device, { err: () => {}, bootId: null, sleep: async () => {} });
     cleanups.push(() => {
       conn.stop();
@@ -1007,9 +869,9 @@ describe("staged connection (W3-M)", () => {
     });
     await k.waitFor("hello", () => k.of("hello", 0)[0]);
     ready(k, 0);
-    send(k, 0, "b1", "bindInstance", request(G1, B1, null));
-    await vi.waitFor(() => expect(s.verifications.length).toBe(1));
-    // the socket drops while the bind verifies; the answer is held for the next socket
+    send(k, 0, "b1", "resume", { rules: baseline });
+    await vi.waitFor(() => expect(spy.mock.calls.length).toBe(1));
+    // the socket drops during resume; the answer is held for the next socket
     k.sockets[0]?.terminate();
     await k.waitFor("second hello", () => k.of("hello", 1)[0]);
     release();
@@ -1017,7 +879,7 @@ describe("staged connection (W3-M)", () => {
     await vi.waitFor(() => expect(state.pending.has("b1")).toBe(true));
     expect(state.graceMs).toBe(120_000);
     ready(k, 1);
-    expect(await res(k, "b1")).toMatchObject({ ok: true, result: { bindingId: B1 } });
+    expect(await res(k, "b1")).toMatchObject({ ok: true, result: { state: "resumed" } });
     expect(k.frames.find((f) => f.frame.id === "b1")?.conn).toBe(1);
   });
 
@@ -1038,7 +900,7 @@ describe("staged connection (W3-M)", () => {
     });
     await k.waitFor("hello", () => k.of("hello", 0)[0]);
     ready(k, 0);
-    send(k, 0, "b1", "bindInstance", request(G1, B1, null));
+    send(k, 0, "b1", "resume", { rules: baseline });
     await res(k, "b1");
     await s.startTask("task-1");
     k.send(0, { type: "stop", reason: "stop" });
@@ -1054,7 +916,7 @@ describe("staged connection (W3-M)", () => {
     expect(ended).toBe(false);
     // the provider is on again: new work is admitted
     ready(k, 2);
-    await expect(s.startTask("task-2")).resolves.toMatchObject({ operationId: "task-2" });
+    await expect(s.startTask("task-2")).resolves.toMatchObject({ startedAt: expect.any(String) });
     for (const f of s.finishers) f();
     conn.stop();
     expect(await conn.done).toBe(0);
@@ -1083,7 +945,7 @@ describe("staged connection (W3-M)", () => {
     });
     await k.waitFor("hello", () => k.of("hello", 0)[0]);
     ready(k, 0);
-    send(k, 0, "b1", "bindInstance", request(G1, B1, null));
+    send(k, 0, "b1", "resume", { rules: baseline });
     await res(k, "b1");
     await s.startTask("task-1");
     holding = true;
@@ -1102,27 +964,27 @@ describe("staged connection (W3-M)", () => {
     await k.waitFor("second hello", () => k.of("hello", 1)[0]);
     ready(k, 1);
     // the stop's drain ended after the stop settled: new work is admitted
-    await expect(s.startTask("task-2")).resolves.toMatchObject({ operationId: "task-2" });
+    await expect(s.startTask("task-2")).resolves.toMatchObject({ startedAt: expect.any(String) });
     for (const f of s.finishers) f();
     conn.stop();
     expect(await conn.done).toBe(0);
   });
 
-  it("a machine stop exact-stops the owned work, answers, and ends the program", async () => {
+  it("suspend exact-stops the owned work and leaves the connection open", async () => {
     const k = await kernel();
     const s = staged({ cred: credential({ connectUrl: k.url }) });
     const errs: string[] = [];
     const conn = connectStaged(s.device, { err: (l) => errs.push(l), bootId: null });
     await k.waitFor("hello", () => k.of("hello")[0]);
     ready(k, 0);
-    send(k, 0, "b1", "bindInstance", request(G1, B1, null));
+    send(k, 0, "b1", "resume", { rules: baseline });
     await res(k, "b1");
     await s.startTask("task-1");
-    send(k, 0, "s1", "stop", { reason: "revoked" });
+    send(k, 0, "s1", "suspend", {});
     expect(await res(k, "s1")).toMatchObject({ ok: true, result: null });
-    expect(await conn.done).toBe(0);
     expect(s.cancelled).toEqual(["task-1"]);
-    expect(errs).toContain(DISCONNECTED_MESSAGE);
+    conn.stop();
+    await conn.done;
   });
 
   it("drain waits for the owned work, then ends with 0", async () => {
@@ -1131,7 +993,7 @@ describe("staged connection (W3-M)", () => {
     const conn = connectStaged(s.device, { err: () => {}, bootId: null });
     await k.waitFor("hello", () => k.of("hello")[0]);
     ready(k, 0);
-    send(k, 0, "b1", "bindInstance", request(G1, B1, null));
+    send(k, 0, "b1", "resume", { rules: baseline });
     await res(k, "b1");
     await s.startTask("task-1");
     let ended = false;
@@ -1140,8 +1002,8 @@ describe("staged connection (W3-M)", () => {
     });
     conn.drain();
     // new admissions are refused while the task runs
-    send(k, 0, "c1", "create", { limits: LIMITS });
-    expect(await res(k, "c1")).toMatchObject({ ok: false, error: { kind: "unsupported" } });
+    send(k, 0, "c1", "create", { limits: LIMITS, rules: baseline });
+    expect(await res(k, "c1")).toMatchObject({ ok: false, error: { kind: "denied" } });
     expect(ended).toBe(false);
     for (const f of s.finishers) f();
     expect(await conn.done).toBe(0);
@@ -1154,7 +1016,7 @@ describe("staged connection (W3-M)", () => {
     const conn = connectStaged(s.device, { err: () => {}, bootId: null });
     await k.waitFor("hello", () => k.of("hello")[0]);
     ready(k, 0);
-    send(k, 0, "b1", "bindInstance", request(G1, B1, null));
+    send(k, 0, "b1", "resume", { rules: baseline });
     await res(k, "b1");
     await s.startTask("task-1");
     conn.stop();
@@ -1176,7 +1038,7 @@ describe("staged connection (W3-M)", () => {
     });
     await k.waitFor("hello", () => k.of("hello")[0]);
     ready(k, 0);
-    send(k, 0, "b1", "bindInstance", request(G1, B1, null));
+    send(k, 0, "b1", "resume", { rules: baseline });
     await res(k, "b1");
     await s.startTask("task-1");
     const old = s.device.states.for(cred);
@@ -1196,7 +1058,7 @@ describe("staged connection (W3-M)", () => {
       const conn = connectStaged(s.device, { err: () => {}, bootId: null, sleep: async () => {} });
       await k.waitFor("hello", () => k.of("hello")[0]);
       ready(k, 0);
-      send(k, 0, "b1", "bindInstance", request(G1, B1, null));
+      send(k, 0, "b1", "resume", { rules: baseline });
       await res(k, "b1");
       await s.startTask("task-1");
       const running = s.startExec("exec-1");
@@ -1214,7 +1076,7 @@ describe("staged connection (W3-M)", () => {
   // A 426 names the protocol the deployment serves this device with: an older deployment is to
   // be upgraded, not this program.
   for (const [kernelProtocol, expected] of [
-    ["capybara-device/9", OUTDATED_MESSAGE],
+    ["capybara-device/10", OUTDATED_MESSAGE],
     ["capybara-device/6", deploymentOutdatedMessage("capybara-device/6")],
     ["fake-dial-in/1", foreignProtocolMessage("fake-dial-in/1")],
     [undefined, OUTDATED_MESSAGE],
@@ -1228,7 +1090,7 @@ describe("staged connection (W3-M)", () => {
           : {
               error: {
                 code: "device.program_outdated",
-                message: `This device is served with ${kernelProtocol}, not capybara-device/8.`,
+                message: `This device is served with ${kernelProtocol}, not capybara-device/9.`,
               },
             };
       const s = staged({ cred: credential({ connectUrl: k.url }) });
@@ -1244,16 +1106,16 @@ describe("staged connection (W3-M)", () => {
       JSON.stringify({
         error: {
           code: "device.program_outdated",
-          message: `This device is served by device-local2, which speaks ${expected}; this program speaks capybara-device/8. Update the program on the machine to the release that speaks this protocol (for capybara-device: npm install -g @capybara-hq/device), then start it again.`,
+          message: `This device is served by device-local2, which speaks ${expected}; this program speaks capybara-device/9. Update the program on the machine to the release that speaks this protocol (for capybara-device: npm install -g @capybara-hq/device), then start it again.`,
         },
       });
     expect(outdatedMessage(body("capybara-device/4"))).toBe(
       deploymentOutdatedMessage("capybara-device/4"),
     );
-    expect(outdatedMessage(body("capybara-device/9"))).toBe(OUTDATED_MESSAGE);
+    expect(outdatedMessage(body("capybara-device/10"))).toBe(OUTDATED_MESSAGE);
   });
 
-  it("a machine stop whose cancellations do not settle answers an error naming them (I-2)", async () => {
+  it("suspend refuses to report success while a cancellation remains unsettled", async () => {
     const k = await kernel();
     let rejects = false;
     const s = staged({ cred: credential({ connectUrl: k.url }), cancelRejects: () => rejects });
@@ -1261,17 +1123,15 @@ describe("staged connection (W3-M)", () => {
     const conn = connectStaged(s.device, { err: (l) => errs.push(l), bootId: null });
     await k.waitFor("hello", () => k.of("hello")[0]);
     ready(k, 0);
-    send(k, 0, "b1", "bindInstance", request(G1, B1, null));
+    send(k, 0, "b1", "resume", { rules: baseline });
     await res(k, "b1");
     await s.startTask("task-1");
     rejects = true;
-    send(k, 0, "s1", "stop", { reason: "deleted" });
-    const answer = await res(k, "s1");
-    expect(answer).toMatchObject({ ok: false, error: { kind: "error" } });
-    expect(answer.error.message).toMatch(/task-1/);
-    expect(await conn.done).toBe(0);
-    expect(errs.some((l) => /still stopping.*task-1/.test(l))).toBe(true);
+    send(k, 0, "s1", "suspend", {});
+    expect(await res(k, "s1")).toMatchObject({ ok: false });
     rejects = false;
+    conn.stop();
+    await conn.done;
   });
 
   it("stop logs what is still stopping when cancellations do not settle (I-2)", async () => {
@@ -1282,7 +1142,7 @@ describe("staged connection (W3-M)", () => {
     const conn = connectStaged(s.device, { err: (l) => errs.push(l), bootId: null });
     await k.waitFor("hello", () => k.of("hello")[0]);
     ready(k, 0);
-    send(k, 0, "b1", "bindInstance", request(G1, B1, null));
+    send(k, 0, "b1", "resume", { rules: baseline });
     await res(k, "b1");
     await s.startTask("task-1");
     rejects = true;
@@ -1298,12 +1158,16 @@ describe("staged connection (W3-M)", () => {
     const held = new Promise<void>((r) => {
       release = r;
     });
-    const s = staged({ cred: credential({ connectUrl: k.url }), verify: () => held });
+    const s = staged({ cred: credential({ connectUrl: k.url }) });
+    const spy = vi.spyOn(s.device, "resume").mockImplementation(async () => {
+      await held;
+      return { state: "resumed" };
+    });
     const conn = connectStaged(s.device, { err: () => {}, bootId: null, sleep: async () => {} });
     await k.waitFor("hello", () => k.of("hello", 0)[0]);
     ready(k, 0);
-    send(k, 0, "b1", "bindInstance", request(G1, B1, null));
-    await vi.waitFor(() => expect(s.verifications.length).toBe(1));
+    send(k, 0, "b1", "resume", { rules: baseline });
+    await vi.waitFor(() => expect(spy.mock.calls.length).toBe(1));
     k.sockets[0]?.terminate();
     await k.waitFor("second hello", () => k.of("hello", 1)[0]);
     conn.drain();
@@ -1330,16 +1194,20 @@ describe("staged connection (W3-M)", () => {
     });
     const s = staged({
       cred: credential({ connectUrl: k.url, reconnectGraceSeconds: 1 }),
-      verify: () => held,
+    });
+    const spy = vi.spyOn(s.device, "resume").mockImplementation(async () => {
+      await held;
+      return { state: "resumed" };
     });
     const conn = connectStaged(s.device, { err: () => {}, bootId: null });
     await k.waitFor("hello", () => k.of("hello", 0)[0]);
     ready(k, 0);
-    send(k, 0, "b1", "bindInstance", request(G1, B1, null));
-    await vi.waitFor(() => expect(s.verifications.length).toBe(1));
+    send(k, 0, "b1", "resume", { rules: baseline });
+    await vi.waitFor(() => expect(spy.mock.calls.length).toBe(1));
     // no reconnect succeeds from here on
     k.rejectWith = 503;
     k.sockets[0]?.terminate();
+    await vi.waitFor(() => expect(k.sockets[0]?.readyState).toBe(3));
     conn.drain();
     release();
     const started = Date.now();
@@ -1356,6 +1224,7 @@ process.on("SIGTERM", () => process.exit(0));
 `;
   const hostEnsure = () => ({
     op: "service.ensure",
+    rules: { writeRoots: [], privateHosts: [], publicNetwork: "open" },
     host: true,
     spec: {
       name: HOST_KEY,

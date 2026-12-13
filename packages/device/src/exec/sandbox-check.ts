@@ -316,7 +316,9 @@ async function probeOnce(o: LinuxSandboxProbeOptions): Promise<ProbeResult> {
       const worker = await startMacOperationWorker(
         {
           kind: "exec",
-          scope: { operationId: "login-probe", tag: "probe", deviceId: "sandbox-probe" } as never,
+          tag: "probe",
+          deviceId: "sandbox-probe",
+          admitBeforeMs: Date.now() + 60_000,
           rules: { writeRoots: [project], privateHosts: [], publicNetwork: "open" },
           fixed: fixedRules({
             home: o.home,

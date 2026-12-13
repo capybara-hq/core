@@ -1,10 +1,10 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import {
   type DialInMachineFrame,
   decodeDialInStreamData,
+  type OperationRules,
   parseDialInKernelFrame,
   parseDialInMachineFrame,
-  type SandboxHandle,
 } from "@capybara-hq/plugin-sdk";
 import {
   DEVICE_DIAL_IN_PROTOCOL,
@@ -20,10 +20,10 @@ import {
 } from "@capybara-hq/plugin-sdk/device-protocol";
 import type WebSocket from "ws";
 import { currentBootId } from "./boot-id.js";
-import { credentialIdentity, type InstanceBinder } from "./exec/instance-binding.js";
+
 import type { MacOperationBackend } from "./exec/mac-operation-backend.js";
 import { DrainPendingError } from "./exec/operation-supervisor.js";
-import { type StagedOwner, serveOperationV3 } from "./server-ops.js";
+import { type StagedOwner, serveOperationV9 } from "./server-ops.js";
 import type { ServiceEventMessage } from "./services/host-events.js";
 import { isServiceOpBody, serveServiceOp } from "./services/ops.js";
 import { DialInStreamBridge, isKernelStreamFrame } from "./services/stream-bridge.js";
@@ -41,7 +41,7 @@ export const PROGRAM_RUN_ID = randomUUID();
 export const MAX_HELD_ANSWERS = 64;
 
 /**
- * What a staged (protocol 7) program keeps across its sockets, like protocol 2's connection
+ * What a staged (protocol 9) program keeps across its sockets, like protocol 2's connection
  * (`client.ts`): the running operations and the answers produced while no socket was ready.
  * One state belongs to one machine credential ({@link StagedSessionStates}); it never serves
  * another credential's sockets.
@@ -114,7 +114,13 @@ export type StagedSessionCredential = Pick<
 /** The machine and credential a session state belongs to (never the secret itself). */
 export const stagedSessionIdentity = (
   cred: Omit<StagedSessionCredential, "reconnectGraceSeconds">,
-) => JSON.stringify([cred.url, cred.orgId, cred.deviceId, credentialIdentity(cred.credential)]);
+) =>
+  JSON.stringify([
+    cred.url,
+    cred.orgId,
+    cred.deviceId,
+    createHash("sha256").update(cred.credential).digest("hex"),
+  ]);
 
 /**
  * The program's session states, one per machine credential (8.1 rereview N2): the same credential
@@ -166,25 +172,19 @@ function holdAnswer(state: StagedSessionState, res: DeviceResponse): void {
  * sized for that connection's capacity and the kernel refuses its answer on another one, so a
  * socket close aborts it (the kernel retries the read from the same offset).
  */
-const CONNECTION_FENCED = new Set(["backgroundReadOutput"]);
-
-/**
- * Admissions a draining session refuses here: instance creation, which no supervisor owns, and a
- * new instance binding, since a drained session never takes on a new generation (8.4 B4 M9); a
- * retried bindInstance is refused too, and a drained session is never reused.
- * Execution, background starts and native, preparation and browsing operations all reach the
- * supervisor, whose admission refuses only fresh operations while draining: a retry of an admitted
- * id (an answer lost on a socket blip) still recovers. Exact status, read, tail, stop, revoke and
- * policy reconciliation are always served.
- */
-const REFUSED_WHILE_DRAINING = new Set(["create", "bindInstance"]);
-
-/**
- * Controls served while no generation is bound: binding, the machine lifecycle, settings, and the
- * signed statements the kernel owes (revocations and recorded statements are the machine's, not
- * an instance's).
- */
-const CONTROLS = new Set(["bindInstance", "create", "stop", "settings", "signed"]);
+const CONNECTION_FENCED = new Set(["backgroundTail"]);
+const REFUSED_WHILE_DRAINING = new Set([
+  "create",
+  "resume",
+  "exec",
+  "backgroundStart",
+  "writeFile",
+  "readFile",
+  "stat",
+  "list",
+  "scan",
+]);
+const CONTROLS = new Set(["create", "resume", "suspend", "destroy", "settings"]);
 
 /** The events a session sends: consent, pinned keys, refused signatures, host service events. */
 export type StagedEvent =
@@ -210,7 +210,7 @@ async function serveSigned(
       type: "res",
       id: req.id,
       ok: true,
-      result: proto.parseOperationResult("signed", result),
+      result: proto.parseOpResult("signed", result),
     };
   } catch (error) {
     return {
@@ -218,24 +218,19 @@ async function serveSigned(
       id: req.id,
       ok: false,
       error: {
-        kind: sdk.isSandboxPermissionUnsupportedError(error) ? "unsupported" : "error",
+        kind: "error",
         message: error instanceof Error ? error.message : String(error),
       },
     };
   }
 }
 
-/**
- * The machine lifecycle of a staged program (`start` supplies it): `create` reports the roots of
- * a new instance, `stop` (revoked or deleted on the deployment) exact-stops what the program owns
- * before it is answered; `stopped` is called once that answer was handed to the socket, and ends
- * the program. `kernelStop` is the envelope's `stop` frame: the kernel asks the program to drain
- * (finish its work, then disconnect) or to stop at once.
- */
+/** The instance lifecycle. The envelope's stop and drain apply to the entire connection. */
 export interface StagedMachineControl {
   create(signal: AbortSignal): Promise<{ roots: import("@capybara-hq/plugin-sdk").SandboxRoots }>;
-  stop(reason: "revoked" | "deleted", signal: AbortSignal): Promise<void>;
-  stopped(reason: "revoked" | "deleted"): void;
+  resume(signal: AbortSignal): Promise<{ state: "resumed" | "gone" }>;
+  suspend(signal: AbortSignal): Promise<void>;
+  destroy(signal: AbortSignal): Promise<void>;
   kernelStop?(reason: "drain" | "stop"): void;
   /** Applies the device's settings (`settings`: keep awake); best effort, never fails a request. */
   settings?(settings: DeviceSettings): void;
@@ -273,24 +268,26 @@ async function serveMachineControl(
   const proto = await import("@capybara-hq/plugin-sdk/device-protocol");
   try {
     if (!machine)
-      throw new sdk.SandboxPermissionUnsupportedError(
-        "This program cannot serve the machine lifecycle; update capybara-device",
-      );
+      throw new Error("This program cannot serve the machine lifecycle; update capybara-device");
     if (req.op === "settings") {
       machine.settings?.(req.args as unknown as DeviceSettings);
       return { type: "res", id: req.id, ok: true, result: null };
     }
-    if (req.op === "create")
+    if (
+      (req.op === "create" || req.op === "resume") &&
+      (req.args.rules as OperationRules).privateHosts.length
+    )
+      throw new sdk.SandboxScopeDeniedError("This device has no baseline private host approvals");
+    if (req.op === "create" || req.op === "resume")
       return {
         type: "res",
         id: req.id,
         ok: true,
-        result: proto.parseOperationResult("create", await machine.create(signal)),
+        result: proto.parseOpResult(req.op, await machine[req.op](signal)),
       };
-    const reason = (req.args as { reason?: unknown }).reason;
-    if (reason !== "revoked" && reason !== "deleted")
-      throw new proto.DeviceProtocolError("A machine stop names its reason: revoked or deleted");
-    await machine.stop(reason, signal);
+    if (req.op !== "suspend" && req.op !== "destroy")
+      throw new proto.DeviceProtocolError("Unknown control");
+    await machine[req.op](signal);
     return { type: "res", id: req.id, ok: true, result: null };
   } catch (error) {
     return {
@@ -302,8 +299,8 @@ async function serveMachineControl(
           ? "fs_gone"
           : sdk.isSandboxWorkUnsettledError(error)
             ? "unsettled"
-            : sdk.isSandboxPermissionUnsupportedError(error)
-              ? "unsupported"
+            : sdk.isSandboxScopeDeniedError(error)
+              ? "denied"
               : "error",
         message: error instanceof Error ? error.message : String(error),
       },
@@ -386,20 +383,14 @@ export function serveStagedSession(
   report: StagedHello,
   credential: Pick<Credential, "maxFrameBytes">,
   backend: MacOperationBackend,
-  handle: SandboxHandle,
   /** Required: from {@link StagedSessionStates}, so the grace and the credential are explicit. */
   state: StagedSessionState,
-  /**
-   * The post-commit binder (B4). With one, operations go to the generation it bound (none while
-   * unbound) and `bindInstance` is served; without one, the fixed backend serves a bound hello.
-   */
-  binder: InstanceBinder | undefined,
   /**
    * The owner's local records (the command log, the running operations it lists) and the
    * machine's signature checks: required, so no session serves an operation unchecked.
    */
   owner: StagedOwner,
-  /** Serves the machine lifecycle `create` and `stop`; without it they are unsupported. */
+  /** Serves the machine lifecycle and settings; without it they are unsupported. */
   machine?: StagedMachineControl,
   /**
    * The device's services (browser use spec §5, §6.1): the relay's `service.*` bodies and the
@@ -485,11 +476,8 @@ export function serveStagedSession(
     if (state.current) state.current(res);
     else hold(res);
   };
-  const refuse = (id: string, kind: "unsupported" | "error", message: string) =>
+  const refuse = (id: string, kind: "denied" | "error", message: string) =>
     deliverHere({ type: "res", id, ok: false, error: { kind, message } });
-  /** Services and streams run under the bound generation's sandbox: none while unbound. */
-  const bound = () =>
-    binder ? binder.current() !== undefined : report.body.instanceGeneration !== null;
   // this socket's streams: frames go straight over it, each within its capacity
   const streams = new DialInStreamBridge(
     {
@@ -506,8 +494,6 @@ export function serveStagedSession(
     },
     async (body, signal) => {
       if (!services) throw new Error("This device program serves no device streams");
-      if (!bound())
-        throw new Error("Instance is unbound; complete authenticated binding before streams");
       return services.openStream(body, signal);
     },
   );
@@ -584,23 +570,12 @@ export function serveStagedSession(
       // operation, with a typed error for a malformed one
       if (isServiceOpBody(envelope.body)) {
         const id = envelope.id;
-        // a stop (and a status read) is served unbound too: a host service is no instance's, and
-        // the stops the kernel owes (a provider turned off and on again) must always be answered
-        const op = (envelope.body as { op: string }).op;
-        if (!bound() && op !== "service.stop" && op !== "service.status") {
-          refuse(
-            id,
-            "unsupported",
-            "Instance is unbound; complete authenticated binding before services",
-          );
-          return;
-        }
         if (state.running.has(id)) {
           refuse(id, "error", "Duplicate request; use a fresh request id");
           return;
         }
         if (state.draining && (envelope.body as { op: string }).op === "service.ensure") {
-          refuse(id, "unsupported", "The device is draining; retry after it reconnects");
+          refuse(id, "denied", "The device is draining; retry after it reconnects");
           return;
         }
         const ctl = new AbortController();
@@ -612,8 +587,6 @@ export function serveStagedSession(
         // before the deadline (clamped), so the kernel hears why instead of nothing
         const done = serveServiceOp(services, envelope.body, ctl.signal, {
           deadlineMs: envelope.deadlineMs,
-          instanceGeneration: () =>
-            binder ? binder.current()?.binding.instanceGeneration : report.body.instanceGeneration,
         })
           .then((answer) => deliver({ type: "res", id, ...answer } as DeviceResponse))
           .catch(fail)
@@ -635,29 +608,12 @@ export function serveStagedSession(
         deadlineMs: envelope.deadlineMs,
       };
       // per-request problems get a typed answer; the socket and its other requests carry on
-      const target =
-        // binding and the machine lifecycle are served while unbound too
-        CONTROLS.has(frame.op)
-          ? { backend, handle }
-          : binder
-            ? binder.current()
-            : report.body.instanceGeneration === null
-              ? undefined
-              : { backend, handle };
-      if (!target) {
-        refuse(
-          frame.id,
-          "unsupported",
-          "Instance is unbound; complete authenticated binding before operations",
-        );
-        return;
-      }
       if (state.running.has(frame.id)) {
         refuse(frame.id, "error", "Duplicate request; use a fresh request id");
         return;
       }
       if (state.draining && REFUSED_WHILE_DRAINING.has(frame.op)) {
-        refuse(frame.id, "unsupported", "The device is draining; retry after it reconnects");
+        refuse(frame.id, "denied", "The device is draining; retry after it reconnects");
         return;
       }
       const ctl = new AbortController();
@@ -665,8 +621,8 @@ export function serveStagedSession(
       const timer = setTimeout(() => {
         ctl.abort(new Error("Request deadline elapsed; retry the request"));
         // answered now, whatever the work does with its signal: the kernel hears that the
-        // deadline passed instead of waiting in silence (a machine stop answers when it ends)
-        if (frame.op === "stop") return;
+        // deadline passed instead of waiting in silence
+
         overdue = true;
         deliver({
           type: "res",
@@ -678,32 +634,16 @@ export function serveStagedSession(
           },
         });
       }, frame.deadlineMs);
-      const lifecycle = frame.op === "create" || frame.op === "stop" || frame.op === "settings";
       const done = (
         frame.op === "signed"
           ? serveSigned(owner, frame)
-          : lifecycle
+          : CONTROLS.has(frame.op)
             ? serveMachineControl(machine, frame, ctl.signal)
-            : serveOperationV3(
-                target.backend,
-                target.handle,
-                frame,
-                ctl.signal,
-                binder,
-                owner,
-                (e) => sendEvent(e),
-              )
+            : serveOperationV9(backend, frame, ctl.signal, owner, (e) => sendEvent(e))
       )
         .then((res) => {
-          // a machine stop is answered even when its deadline passed: the program ends anyway
-          // after the deadline (answered then) or a cancel (the kernel gave up): one answer at most
-          if (overdue || (ctl.signal.aborted && frame.op !== "stop")) return;
+          if (overdue || ctl.signal.aborted) return;
           deliver(res);
-          // a valid machine stop ends the program even when some stops are still pending (its
-          // answer names them): the machine is revoked or deleted either way
-          const reason = (frame.args as { reason?: unknown }).reason;
-          if (frame.op === "stop" && machine && (reason === "revoked" || reason === "deleted"))
-            machine.stopped(reason);
         })
         // work that fails after its overdue answer went out has nothing left to tell
         .catch((error: unknown) => {

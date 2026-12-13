@@ -2,16 +2,12 @@ import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import { createHash } from "node:crypto";
 import { relative, resolve } from "node:path";
 import { createInterface } from "node:readline";
-import {
-  parseSandboxExecutionRef,
-  type SandboxExecutionRef,
-  SandboxScopeDeniedError,
-} from "@capybara-hq/plugin-sdk";
+import { SANDBOX_TAG_RE, SandboxScopeDeniedError } from "@capybara-hq/plugin-sdk";
 import type { HelperLauncher } from "./helper-launcher.js";
 import { OUTPUT_SPOOL_HELPER } from "./output-spool-helper.js";
 
 export interface OutputLocator {
-  ref: SandboxExecutionRef;
+  tag: string;
   name: string;
   identity: { dev: number; ino: number; uid: number };
   directory: { dev: number; ino: number; uid: number };
@@ -26,7 +22,7 @@ export interface OutputSpoolOptions {
    */
   artifactMount?: string;
   outputPath: string;
-  ref: SandboxExecutionRef;
+  tag: string;
   /**
    * Runs the spool helper: the host interpreter, or a helper container that mounts exactly the
    * private root and (on creation) the artifact root.
@@ -59,12 +55,13 @@ function canonical(path: string): string {
     ? path.replace(/^\/(tmp|var|etc)(?=\/|$)/, "/private/$1")
     : path;
 }
-function nameFor(ref: SandboxExecutionRef): string {
-  return `output-${createHash("sha256")
-    .update(
-      JSON.stringify([ref.instanceId, ref.instanceGeneration, ref.operationId, ref.executionId]),
-    )
-    .digest("hex")}.spool`;
+function validTag(tag: string): string {
+  if (typeof tag !== "string" || !SANDBOX_TAG_RE.test(tag))
+    throw new SandboxScopeDeniedError("Invalid output tag");
+  return tag;
+}
+function nameFor(tag: string): string {
+  return `output-${createHash("sha256").update(validTag(tag)).digest("hex")}.spool`;
 }
 /** Recovery only: verify the pinned prefix and finalize its file/namespace durability. */
 export function finalizeRecoveredOutput(
@@ -72,9 +69,9 @@ export function finalizeRecoveredOutput(
   helpers: HelperLauncher,
   locator: OutputLocator,
 ): void {
-  const ref = parseSandboxExecutionRef(locator.ref);
+  const tag = validTag(locator.tag);
   if (
-    locator.name !== nameFor(ref) ||
+    locator.name !== nameFor(tag) ||
     !Number.isSafeInteger(locator.committed) ||
     locator.committed < 0
   )
@@ -192,7 +189,7 @@ export class ManagedOutputSpool {
     await this.options.barrier?.(name);
   }
   static async create(options: OutputSpoolOptions): Promise<ManagedOutputSpool> {
-    options = { ...options, ref: parseSandboxExecutionRef(options.ref) };
+    options = { ...options, tag: validTag(options.tag) };
     const root = canonical(options.artifactRoot),
       path = canonical(options.outputPath);
     const rel = relative(root, path);
@@ -212,14 +209,14 @@ export class ManagedOutputSpool {
       }>({
         op: "init",
         root: canonical(options.privateRoot),
-        name: nameFor(options.ref),
+        name: nameFor(options.tag),
         artifactRoot: root,
         artifactComponents: rel.split("/"),
         io: options.io,
       });
       spool.record = {
-        ref: { ...options.ref },
-        name: nameFor(options.ref),
+        tag: options.tag,
+        name: nameFor(options.tag),
         identity: info.identity,
         directory: info.directory,
         committed: 0,
@@ -246,13 +243,13 @@ export class ManagedOutputSpool {
   ): Promise<ManagedOutputSpool> {
     options = {
       ...options,
-      ref: parseSandboxExecutionRef(options.ref),
+      tag: validTag(options.tag),
       locator: structuredClone(options.locator),
     };
     const record = options.locator;
     if (
-      record.name !== nameFor(options.ref) ||
-      JSON.stringify(record.ref) !== JSON.stringify(options.ref) ||
+      record.name !== nameFor(options.tag) ||
+      record.tag !== options.tag ||
       !Number.isSafeInteger(record.committed) ||
       record.committed < 0
     )

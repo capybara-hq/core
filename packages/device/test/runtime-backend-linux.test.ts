@@ -18,12 +18,7 @@ import {
 import { networkInterfaces, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import type {
-  ExecNetworkReport,
-  ExecResult,
-  OperationRules,
-  SandboxOperationScope,
-} from "@capybara-hq/plugin-sdk";
+import type { ExecNetworkReport, ExecResult, OperationRules } from "@capybara-hq/plugin-sdk";
 import { build } from "esbuild";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { linuxAppArmorRestriction } from "../src/exec/apparmor.js";
@@ -149,12 +144,10 @@ const rulesWith = (over: Partial<OperationRules> = {}): OperationRules => ({
 });
 
 let ops = 0;
-const scope = () =>
-  ({
-    operationId: `op-${++ops}`,
-    tag: "t",
-    deviceId: DEVICE_ID,
-  }) as unknown as SandboxOperationScope;
+const scope = () => ({
+  tag: `op-${++ops}`,
+  deviceId: DEVICE_ID,
+});
 function run(
   command: string,
   over: Partial<OperationRules> = {},
@@ -484,7 +477,8 @@ describe.runIf(ready)("Linux commands through bubblewrap in one network namespac
       const handle = await startMacOperationWorker(
         {
           kind: "exec",
-          scope: scope(),
+          ...scope(),
+          admitBeforeMs: Date.now() + 60000,
           rules: { writeRoots: [], privateHosts: [], publicNetwork: "open" },
           fixed,
           args: {
@@ -1164,7 +1158,8 @@ setInterval(() => {}, 1000);`,
       const handle = await startMacOperationWorker(
         {
           kind: "exec",
-          scope: scope(),
+          ...scope(),
+          admitBeforeMs: Date.now() + 60000,
           rules: { writeRoots: [], privateHosts: [], publicNetwork: "open" },
           fixed,
           args: {

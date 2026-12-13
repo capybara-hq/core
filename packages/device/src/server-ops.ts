@@ -1,12 +1,5 @@
+import type { ExecRequest, ExecResult, OperationRules } from "@capybara-hq/plugin-sdk";
 import type {
-  ExecResult,
-  OperationRules,
-  SandboxExecutionRef,
-  SandboxHandle,
-  SandboxOperationScope,
-} from "@capybara-hq/plugin-sdk";
-import type {
-  BindInstanceRequest,
   DeviceResponse,
   DeviceSignatureRefused,
   KernelRequest,
@@ -14,7 +7,7 @@ import type {
 import type { RunningOperations } from "./activity.js";
 import type { CommandLog, CommandLogEntry } from "./command-log.js";
 import { execTimingsOf } from "./exec/exec-timing.js";
-import type { InstanceBinder } from "./exec/instance-binding.js";
+
 import type { MacOperationBackend } from "./exec/mac-operation-backend.js";
 import type { Admission, MachineSignatures, WideningOp } from "./keys/admit.js";
 
@@ -87,7 +80,7 @@ interface WriteOutcome {
 /** The command-log line of an exec or a background start: isolation, actor, rules; no command. */
 function operationEntry(
   op: string,
-  scope: {
+  command: {
     tag: string;
     actor: { accountId: string; conversationId: string };
     rules?: OperationRules;
@@ -99,10 +92,10 @@ function operationEntry(
     admitted?: readonly Admission[];
   } = {},
 ): Omit<CommandLogEntry, "time"> {
-  const outside = scope.rules?.outsideSandbox === true;
+  const outside = command.rules?.outsideSandbox === true;
   const dropped = outcome.dropped ?? [];
   const conflicts = outcome.conflicts ?? [];
-  const parts = [rulesDetail(scope.rules)];
+  const parts = [rulesDetail(command.rules)];
   if (outcome.failure !== undefined) parts.unshift(`failed (${outcome.failure})`);
   if (dropped.length > 0)
     parts.push(`dropped ${Math.max(outcome.droppedCount ?? 0, dropped.length)} path(s)`);
@@ -114,10 +107,10 @@ function operationEntry(
     parts.push(`nothing merged: ${clean(outcome.mergeError, 1000)}`);
   return {
     op,
-    tag: clean(scope.tag, 200),
+    tag: clean(command.tag, 200),
     actor: {
-      accountId: clean(scope.actor.accountId, 100),
-      conversationId: clean(scope.actor.conversationId, 100),
+      accountId: clean(command.actor.accountId, 100),
+      conversationId: clean(command.actor.conversationId, 100),
     },
     exitCode,
     isolation: outside ? "full" : "restricted",
@@ -141,18 +134,16 @@ function operationEntry(
 /**
  * Admits the widening parts of an operation's rules by their signatures (§5.4), in this process,
  * before the backend, any consent dialog or any worker sees the operation. Return only
- * the scope the backend may use, with refused remembered hosts and their proofs removed.
+ * the rules the backend may use, with refused remembered hosts and their proofs removed.
  */
 async function admitSigned(
   sdk: typeof import("@capybara-hq/plugin-sdk"),
   owner: StagedOwner,
-  scope: SandboxOperationScope,
+  rules: OperationRules,
   op: WideningOp,
   emit: ((e: DeviceSignatureRefused) => void) | undefined,
-): Promise<{ scope: SandboxOperationScope; admitted: Admission[] }> {
+): Promise<{ rules: OperationRules; admitted: Admission[] }> {
   const signatures = owner.signatures;
-  const { rules } = scope;
-  if (!rules) return { scope, admitted: [] };
   const rejected = new Map<string, boolean>();
   function report(event: DeviceSignatureRefused) {
     try {
@@ -164,7 +155,7 @@ async function admitSigned(
   const verdict = await signatures.admitWidening(
     {
       ...op,
-      operationId: scope.operationId,
+
       onRememberedHostRefused(host, drop, reason, digest) {
         rejected.set(host, drop);
         report({
@@ -187,307 +178,185 @@ async function admitSigned(
       ({ statement: s }) =>
         s.kind !== "private-host" || s.lifetime !== "device" || !rejected.has(s.subject),
     );
-    scope = sdk.parseSandboxOperationScope({
-      ...scope,
-      rules: {
-        ...rules,
-        privateHosts: rules.privateHosts.filter((host) => !rejected.get(host)),
-        ...(approvals && { approvals }),
-      },
+    rules = sdk.parseOperationRules({
+      ...rules,
+      privateHosts: rules.privateHosts.filter((host) => !rejected.get(host)),
+      ...(approvals?.length ? { approvals } : { approvals: undefined }),
     });
   }
-  signatures.track(
-    { operationId: scope.operationId, admitBeforeMs: scope.admitBeforeMs },
-    verdict.admitted,
-  );
-  return { scope, admitted: verdict.admitted };
+  return { rules, admitted: verdict.admitted };
 }
 
-/**
- * The device's one operation dispatch (protocol 7): every request body is parsed strictly first,
- * so an operation the protocol does not define is refused before anything on the machine is
- * reached. Commands and background starts run under the scope's rules (`backend`); their rules
- * are written to the command log with each operation, and the paths the device dropped with them.
- */
-export async function serveOperationV3(
+/** Strictly parse each work request before reaching the backend. Controls run in the session. */
+export async function serveOperationV9(
   backend: MacOperationBackend,
-  handle: SandboxHandle,
   request: KernelRequest,
   signal: AbortSignal,
-  binder: Pick<InstanceBinder, "bind"> | undefined,
-  /** The owner's records and signature checks: required, so nothing runs unchecked. */
   owner: StagedOwner,
-  /** Sends a `signature.refused` event on the connection (best effort). */
   emit?: (e: DeviceSignatureRefused) => void,
 ): Promise<DeviceResponse> {
   const sdk = await import("@capybara-hq/plugin-sdk");
   const proto = await import("@capybara-hq/plugin-sdk/device-protocol");
+  const { id } = request;
   try {
-    // the body again, strictly: a caller that bypassed the session's parse reaches nothing
-    const parsed = proto.parseDeviceFrame({ op: request.op, args: request.args }, "req");
-    const a = parsed.args;
+    const { op, args: a } = proto.parseDeviceFrame({ op: request.op, args: request.args }, "req");
     signal.throwIfAborted();
     let result: unknown;
-    if (parsed.op === "bindInstance") {
-      // the private post-commit lifecycle binding (B4); never an implicit side effect of an operation
-      if (!binder)
-        throw new sdk.SandboxPermissionUnsupportedError(
-          "This program cannot bind instances; update capybara-device",
-        );
-      const bind = a as unknown as BindInstanceRequest;
-      return {
-        type: "res",
-        id: request.id,
-        ok: true,
-        result: proto.parseOperationResult("bindInstance", await binder.bind(bind, signal), bind),
-      };
-    }
-    if (parsed.op === "revokeOperation") {
-      await backend.revokeOperation(handle, sdk.parseSandboxOperationRef(a.ref), signal);
-      result = null;
-    } else if (
-      ["backgroundStatus", "backgroundTail", "backgroundReadOutput", "backgroundStop"].includes(
-        parsed.op,
-      )
-    ) {
-      const ref = sdk.parseSandboxExecutionRef(a.ref);
-      result =
-        parsed.op === "backgroundStatus"
-          ? await backend.background.status(handle, ref, signal)
-          : parsed.op === "backgroundReadOutput"
-            ? await backend.background.readOutput(handle, ref, {
-                offset: a.offset as number,
-                maxBytes: a.maxBytes as number,
-                signal,
-              })
-            : parsed.op === "backgroundTail"
-              ? await backend.background.tail(handle, ref, {
-                  maxBytes: a.maxBytes as number,
-                  signal,
-                })
-              : await backend.background.stop(handle, ref, {
-                  graceMs: a.graceMs as number,
-                  signal,
-                });
-    } else {
-      const prep = parsed.op.startsWith("prepare"),
-        browse = parsed.op.startsWith("browse");
-      if (parsed.op === "exec" || parsed.op === "backgroundStart") {
-        const { scope, admitted } = await admitSigned(
-          sdk,
-          owner,
-          sdk.parseSandboxOperationScope(a.scope),
-          {
-            exec: {
-              command: a.command as string,
-              ...(a.cwd !== undefined && { cwd: a.cwd as string }),
-              ...(a.env !== undefined && { env: a.env as Record<string, string> }),
-              timeoutMs: a.timeoutMs as number,
-              ...(parsed.op === "backgroundStart" && {
-                background: {
-                  outputPath: a.outputPath as string,
-                  retainUntilMs: a.retainUntilMs as number,
-                },
-              }),
-            },
-          },
-          emit,
-        );
-        const args = {
-          command: a.command as string,
-          timeoutMs: a.timeoutMs as number,
-          maxOutputBytes: a.maxOutputBytes as number,
+    switch (op) {
+      case "backgroundStatus":
+        result = await backend.status(a.tag as string, signal);
+        break;
+      case "backgroundTail":
+        result = await backend.tail(a.tag as string, {
+          fromByte: a.fromByte as number,
+          maxBytes: a.maxBytes as number,
           signal,
-          ...(a.cwd === undefined ? {} : { cwd: a.cwd as string }),
-          ...(a.env === undefined ? {} : { env: a.env as Record<string, string> }),
-        };
-        // listed as running from here until its worker is gone (an exec: its answer; a background
-        // task: the backend reports its end, completion or kill); never the command
-        const running = owner.running;
+        });
+        break;
+      case "kill":
+        result = await backend.kill(a.tags as string[], signal);
+        break;
+      case "exec":
+      case "backgroundStart": {
+        const input = a as unknown as ExecRequest;
+        const { tag, actor, command, cwd, env, timeoutMs, background } = input;
         const received = performance.now();
-        running?.begin(
-          {
-            tag: clean(scope.tag, 200),
-            conversationId: clean(scope.actor.conversationId, 100) || null,
-            accountId: clean(scope.actor.accountId, 100) || null,
-            isolation: scope.rules?.outsideSandbox ? "full" : "restricted",
-            startedAt: new Date().toISOString(),
-          },
-          scope.operationId,
-        );
+        let admitted: Admission[] | undefined;
+        let rules = input.rules;
         try {
-          result =
-            parsed.op === "exec"
-              ? await (await backend.operation(handle, scope, signal)).exec(args)
-              : await backend.background.start(handle, scope, {
-                  ...args,
-                  taskId: a.taskId as string,
-                  outputPath: a.outputPath as string,
-                  retainUntilMs: a.retainUntilMs as number,
-                });
+          result = await backend.command(
+            input,
+            op === "backgroundStart",
+            request.deadlineMs,
+            signal,
+            async () => {
+              const verdict = await admitSigned(
+                sdk,
+                owner,
+                rules,
+                {
+                  operationId: tag,
+                  exec: {
+                    command,
+                    timeoutMs,
+                    ...(cwd !== undefined && { cwd }),
+                    ...(env && { env }),
+                    ...(background && {
+                      background: {
+                        outputPath: background.outputPath,
+                        retainUntilMs: background.retainUntilMs,
+                      },
+                    }),
+                  },
+                },
+                emit,
+              );
+              admitted = verdict.admitted;
+              rules = verdict.rules;
+              owner.signatures.track(tag, admitted);
+              owner.running?.begin(
+                {
+                  tag,
+                  conversationId: clean(actor.conversationId, 100) || null,
+                  accountId: clean(actor.accountId, 100) || null,
+                  isolation: rules.outsideSandbox ? "full" : "restricted",
+                  startedAt: new Date().toISOString(),
+                },
+                tag,
+              );
+              return rules;
+            },
+          );
         } catch (error) {
-          running?.endOperation(scope.operationId);
-          owner.signatures.untrack(scope.operationId);
           note(
             owner.log,
-            operationEntry(parsed.op, scope, null, { failure: errorKind(sdk, error), admitted }),
+            operationEntry(op, { tag, actor, rules }, null, {
+              failure: errorKind(sdk, error),
+              ...(admitted && { admitted }),
+            }),
           );
           throw error;
+        } finally {
+          // A duplicate never owned this tag. Live backgrounds release it at worker completion.
+          if (admitted && (op === "exec" || result === undefined)) {
+            owner.running?.endOperation(tag);
+            owner.signatures.untrack(tag);
+          }
         }
-        if (parsed.op === "exec") {
-          running?.endOperation(scope.operationId);
-          owner.signatures.untrack(scope.operationId);
-        } else if (running)
-          await keepIfStillRunning(running, backend, handle, result, scope, signal);
-        const exec = parsed.op === "exec" ? (result as ExecResult) : undefined;
-        // where the command's time went (debug; the log only, never the response)
-        const timings = exec && {
-          ...execTimingsOf(exec),
-          receive: Math.round(performance.now() - received),
-        };
-        note(
-          owner.log,
-          operationEntry(parsed.op, scope, exec?.exitCode ?? null, {
-            ...(exec?.dropped && { dropped: exec.dropped }),
-            ...(exec?.droppedCount !== undefined && { droppedCount: exec.droppedCount }),
-            ...(exec?.conflicts && { conflicts: exec.conflicts }),
-            ...(exec?.conflictCount !== undefined && { conflictCount: exec.conflictCount }),
-            ...(exec?.mergeError !== undefined && { mergeError: exec.mergeError }),
-            ...(timings && { timings }),
-            admitted,
-          }),
-        );
-      } else {
-        let operation: Awaited<ReturnType<MacOperationBackend["operation"]>>;
-        if (prep)
-          operation = (await backend.prepare(
-            handle,
-            sdk.parseSandboxPreparationScope(a.scope),
-            signal,
-          )) as typeof operation;
-        else if (browse)
-          operation = (await backend.browse(
-            handle,
-            sdk.parseSandboxBrowseScope(a.scope),
-            signal,
-          )) as unknown as typeof operation;
-        else {
-          const { scope } = await admitSigned(
-            sdk,
-            owner,
-            sdk.parseSandboxOperationScope(a.scope),
-            {},
-            emit,
+        if (admitted) {
+          const exec = op === "exec" ? (result as ExecResult) : undefined;
+          note(
+            owner.log,
+            operationEntry(op, { tag, actor, rules }, exec?.exitCode ?? null, {
+              ...exec,
+              admitted,
+              ...(exec && {
+                timings: {
+                  ...execTimingsOf(exec),
+                  receive: Math.round(performance.now() - received),
+                },
+              }),
+            }),
           );
-          operation = await backend.operation(handle, scope, signal);
         }
-        const suffix = prep ? parsed.op.slice(7) : browse ? parsed.op.slice(6) : parsed.op;
-        const method = suffix.charAt(0).toLowerCase() + suffix.slice(1);
-        if (method === "stat") result = await operation.stat(a.path as string, signal);
-        else if (method === "readFile" && "readFile" in operation)
-          result = await operation.readFile(a.path as string, {
-            maxBytes: a.maxBytes as number,
-            signal,
-          });
-        else if (method === "writeFile" && "writeFile" in operation) {
-          await operation.writeFile(
-            a.path as string,
-            new Uint8Array(Buffer.from(a.dataB64 as string, "base64")),
-            signal,
-          );
-          result = null;
-        } else if (method === "list" && "list" in operation && operation.list)
-          result = await operation.list(a.path as string, { limit: a.limit as number, signal });
-        else if (method === "scan" && "scan" in operation && operation.scan)
-          result = await operation.scan(a.base as string, { signal });
-        else
-          throw new sdk.SandboxPermissionUnsupportedError(
-            "Operation is unavailable on this capability",
-          );
+        break;
       }
+      case "list":
+        result = await backend.files().list(a.path as string, { limit: a.limit as number, signal });
+        break;
+      case "scan":
+        result = await backend.files().scan(a.base as string, { signal });
+        break;
+      case "readFile":
+      case "writeFile":
+      case "stat": {
+        const rules = a.rules as OperationRules;
+        const { admitted } = await admitSigned(sdk, owner, backend.fileAdmission(rules), {}, emit);
+        const files = backend.files(rules);
+        const path = a.path as string;
+        if (op === "stat") result = await files.stat(path, signal);
+        else if (op === "readFile") {
+          const file = await files.readFile(path, { maxBytes: a.maxBytes as number, signal });
+          result = file && {
+            dataB64: Buffer.from(file.data).toString("base64"),
+            truncated: file.truncated,
+          };
+        } else {
+          await files.writeFile(path, Buffer.from(a.dataB64 as string, "base64"), signal);
+          result = null;
+        }
+        note(owner.log, {
+          op,
+          tag: null,
+          actor: null,
+          exitCode: null,
+          detail: rulesDetail(rules),
+          signatures: admitted,
+        });
+        break;
+      }
+      default:
+        throw new proto.DeviceProtocolError("Use the session control dispatcher");
     }
-    if (
-      result !== null &&
-      typeof result === "object" &&
-      "data" in result &&
-      result.data instanceof Uint8Array
-    )
-      result = {
-        dataB64: Buffer.from(result.data).toString("base64"),
-        ...(parsed.op === "backgroundReadOutput"
-          ? {
-              offset: (result as unknown as { offset: number }).offset,
-              nextOffset: (result as unknown as { nextOffset: number }).nextOffset,
-              totalBytes: (result as unknown as { totalBytes: number }).totalBytes,
-            }
-          : { truncated: "truncated" in result && result.truncated }),
-      };
-    return {
-      type: "res",
-      id: request.id,
-      ok: true,
-      result: proto.parseOperationResult(
-        parsed.op,
-        result,
-        parsed.op === "backgroundReadOutput"
-          ? { offset: a.offset as number, maxBytes: a.maxBytes as number }
-          : undefined,
-      ),
-    };
+    return { type: "res", id, ok: true, result: proto.parseOpResult(op, result) };
   } catch (error) {
-    const kind = errorKind(sdk, error);
     return {
       type: "res",
-      id: request.id,
+      id,
       ok: false,
       error: {
-        kind,
+        kind: error instanceof proto.DeviceProtocolError ? "invalid" : errorKind(sdk, error),
         message: error instanceof Error ? error.message : String(error),
       },
     };
   }
 }
 
-/**
- * A started background task stays in the running operations only while it runs: one that already
- * ended leaves now. A status that cannot be read leaves it too: a list that misses a task is
- * safer than one that keeps the machine busy for good.
- */
-async function keepIfStillRunning(
-  running: RunningOperations,
-  backend: MacOperationBackend,
-  handle: SandboxHandle,
-  ref: unknown,
-  scope: { operationId: string },
-  signal: AbortSignal,
-): Promise<void> {
-  try {
-    const status = await backend.background.status(handle, ref as SandboxExecutionRef, signal);
-    if (status.state === "running") return;
-  } catch {
-    // unreadable: not kept
-  }
-  running.endOperation(scope.operationId);
-}
-
-/** The protocol error kind of an operation's failure. */
-function errorKind(
-  sdk: typeof import("@capybara-hq/plugin-sdk"),
-  error: unknown,
-): "denied" | "unsupported" | "unsettled" | "unknown" | "invalid" | "gone" | "fs_gone" | "error" {
-  return sdk.isSandboxScopeDeniedError(error)
-    ? "denied"
-    : sdk.isSandboxScopeValidationError(error)
-      ? "invalid"
-      : sdk.isSandboxWorkUnsettledError(error)
-        ? "unsettled"
-        : sdk.isSandboxPermissionUnsupportedError(error)
-          ? "unsupported"
-          : sdk.isSandboxOperationOutcomeUnknownError(error)
-            ? "unknown"
-            : sdk.isSandboxGoneError(error)
-              ? "gone"
-              : sdk.isFileSystemGoneError(error)
-                ? "fs_gone"
-                : "error";
+function errorKind(sdk: typeof import("@capybara-hq/plugin-sdk"), error: unknown) {
+  if (sdk.isSandboxScopeDeniedError(error)) return "denied";
+  if (sdk.isSandboxWorkUnsettledError(error)) return "unsettled";
+  if (sdk.isSandboxOperationOutcomeUnknownError(error)) return "unknown";
+  if (sdk.isSandboxGoneError(error)) return "gone";
+  if (sdk.isFileSystemGoneError(error)) return "fs_gone";
+  return "error";
 }

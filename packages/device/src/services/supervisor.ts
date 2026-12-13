@@ -23,12 +23,11 @@ import {
   DEVICE_SERVICE_SOCKET_ENV,
   DEVICE_SERVICE_STATE_ENV,
   DEVICE_SERVICE_WORKSPACE_ENV,
-  type DeviceServiceNetwork,
   type DeviceServiceStatus,
   deviceServiceFilesDigest,
   encodeServiceMessage,
   encodeServiceRequestEnvelope,
-  SandboxPermissionUnsupportedError,
+  type OperationRules,
   SandboxScopeDeniedError,
   ServiceMessageDecoder,
   type ServiceVerifyResult,
@@ -37,6 +36,7 @@ import {
 } from "@capybara-hq/plugin-sdk";
 import { validHostPath } from "../consent/consent-store.js";
 import { isSafeText } from "../consent/texts.js";
+import { SandboxRuntimeError } from "../exec/operation-types.js";
 import {
   HOST_DIGEST_RE,
   type HostConsent,
@@ -209,7 +209,7 @@ export interface ServiceLaunch {
    * The device's network as the deployment holds it (the provider's limits), applied by the
    * launcher; absent, the service gets no network (fail closed).
    */
-  network?: DeviceServiceNetwork;
+  network?: OperationRules["publicNetwork"];
 }
 
 /** A running service process. */
@@ -229,7 +229,7 @@ export interface ServiceLauncher {
    * The network a launch with `network` would get now, as a comparable key: a running service
    * whose key differs is restarted. Absent: {@link networkKey}.
    */
-  networkKey?(network: DeviceServiceNetwork | undefined): Promise<string>;
+  networkKey?(network: OperationRules["publicNetwork"] | undefined): Promise<string>;
   /**
    * What this launcher tells a service that may change what it installs (the macOS launcher's
    * Mach allowances decide which Chromium build the browser installs): part of the install
@@ -269,7 +269,7 @@ interface Running {
   /** The effective network it was started with ({@link ServiceLauncher.networkKey}). */
   network: string;
   /** The device's network as the launch was asked for. */
-  launchNetwork: DeviceServiceNetwork | undefined;
+  launchNetwork: OperationRules["publicNetwork"] | undefined;
   /** The spec it was launched with, its files left out: a restart runs exactly this again. */
   spec: Omit<LocalServiceSpec, "files">;
   /**
@@ -365,20 +365,11 @@ export interface ServiceSupervisorOptions {
   now?: () => Date;
 }
 
-/**
- * The network a service runs with, comparable: kind and sorted hosts, or none; then
- * `;loopback:<sorted ports>` when loopback ports are granted, so a changed set restarts it.
- */
-export function networkKey(n: DeviceServiceNetwork | undefined): string {
+/** The public-network baseline a service runs with, comparable across ensures. */
+export function networkKey(n: OperationRules["publicNetwork"] | undefined): string {
   if (!n) return "none";
-  const base = `${n.kind}:${[...new Set(n.hosts.map((h) => h.toLowerCase()))].sort().join(",")}`;
-  return base + loopbackKey(n.loopbackPorts);
-}
-
-/** The loopback part of a network key: empty without ports, else `;loopback:<sorted ports>`. */
-export function loopbackKey(ports: readonly number[] | undefined): string {
-  if (!ports || ports.length === 0) return "";
-  return `;loopback:${[...new Set(ports)].sort((a, b) => a - b).join(",")}`;
+  if (n === "open") return "open";
+  return `allowlist:${[...new Set(n.allowlist.map((h) => h.toLowerCase()))].sort().join(",")}`;
 }
 
 /** Ends the caller's wait when `signal` aborts first. */
@@ -641,7 +632,7 @@ export class ServiceSupervisor {
    */
   ensure(
     spec: LocalServiceSpec,
-    network: DeviceServiceNetwork | undefined,
+    network: OperationRules["publicNetwork"] | undefined,
     signal: AbortSignal,
     opts: {
       ifRunning?: boolean;
@@ -816,7 +807,10 @@ export class ServiceSupervisor {
   }
 
   /** The comparable network a launch would get now ({@link ServiceLauncher.networkKey}). */
-  private async keyOf(host: boolean, network: DeviceServiceNetwork | undefined): Promise<string> {
+  private async keyOf(
+    host: boolean,
+    network: OperationRules["publicNetwork"] | undefined,
+  ): Promise<string> {
     if (host) return HOST_NETWORK_KEY;
     const launcher = this.o.launcher();
     return launcher?.networkKey ? await launcher.networkKey(network) : networkKey(network);
@@ -1297,7 +1291,7 @@ export class ServiceSupervisor {
 
   private async start(
     spec: LocalServiceSpec,
-    network: DeviceServiceNetwork | undefined,
+    network: OperationRules["publicNetwork"] | undefined,
     key: string,
     signal: AbortSignal,
     /**
@@ -1315,7 +1309,7 @@ export class ServiceSupervisor {
     const host = spec.host === true;
     const launcher = this.launcherOf(host);
     if (!launcher)
-      throw new SandboxPermissionUnsupportedError(
+      throw new SandboxRuntimeError(
         host
           ? hostUnsupported().message
           : "Device services need a macOS host device in this version of capybara-device",
@@ -1433,7 +1427,7 @@ export class ServiceSupervisor {
   /** The launch of {@link start}, once every directory was made and the install resolved. */
   private async launchWith(
     spec: LocalServiceSpec,
-    network: DeviceServiceNetwork | undefined,
+    network: OperationRules["publicNetwork"] | undefined,
     key: string,
     signal: AbortSignal,
     o: {
@@ -1455,7 +1449,7 @@ export class ServiceSupervisor {
     const { filesDigest, paths, stateDir, downloads, tmpDir, codeDir, install, lease } = o;
     const launcher = this.launcherOf(spec.host === true);
     if (!launcher)
-      throw new SandboxPermissionUnsupportedError(
+      throw new SandboxRuntimeError(
         "Device services need a macOS host device in this version of capybara-device",
       );
     // a socket left by an earlier run would make the bind fail
@@ -1848,8 +1842,8 @@ async function waitForSocket(
 }
 
 /** A host spec on a machine without a host launcher (native Windows) or without the consent. */
-function hostUnsupported(): SandboxPermissionUnsupportedError {
-  return new SandboxPermissionUnsupportedError(
+function hostUnsupported(): SandboxRuntimeError {
+  return new SandboxRuntimeError(
     "Host device services need a macOS or Linux machine in this version of capybara-device",
   );
 }

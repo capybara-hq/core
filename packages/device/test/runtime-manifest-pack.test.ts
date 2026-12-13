@@ -183,7 +183,7 @@ it("a restricted launch imports the staged copy of the npm-installed closure (B-
   // tarball keeps no execute bit (0.1.0-rc.60 staged it 0400: every Linux command exited 127)
   expect(out.seccomp).toEqual({ x64: 0o500, arm64: 0o500 });
   expect(out.refused).toMatch(
-    /^SandboxPermissionUnsupportedError: The sandbox runtime changed after it was verified \(changed .*zod\/package\.json\)/,
+    /^SandboxRuntimeError: The sandbox runtime changed after it was verified \(changed .*zod\/package\.json\)/,
   );
 });
 
@@ -233,7 +233,7 @@ it.runIf(process.platform === "darwin" || process.platform === "linux")(
       try {
         const handle = await worker.startMacOperationWorker({
           kind: "exec",
-          scope: { operationId: "op-smoke", tag: "smoke", deviceId },
+          tag:"op-smoke",deviceId,admitBeforeMs:Date.now()+30000,
           rules,
           fixed: fixedRules({ home, stateDir: state, connectionDir, otherConnectionDirs: [] }),
           args: { command: "printf sandboxed > out.txt && cat out.txt", cwd: project,

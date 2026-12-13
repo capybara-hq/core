@@ -1,11 +1,7 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import {
-  isSandboxScopeDeniedError,
-  outsideSandboxConsentOf,
-  type SandboxOperationScope,
-} from "@capybara-hq/plugin-sdk";
+import { isSandboxScopeDeniedError, outsideSandboxConsentOf } from "@capybara-hq/plugin-sdk";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { promptsCommand } from "../src/commands/prompts.js";
 import { ConsentStore } from "../src/consent/consent-store.js";
@@ -216,7 +212,7 @@ describe("the runtime backend", () => {
     await expect(
       backend.exec(
         {
-          scope: { operationId: "o", deviceId: "d", admitBeforeMs: 1 } as SandboxOperationScope,
+          scope: { tag: "o", deviceId: "d" },
           args: { command: "true", timeoutMs: 1000, maxOutputBytes: 10 },
         },
         { writeRoots: [], privateHosts: [], publicNetwork: "open", outsideSandbox: true },

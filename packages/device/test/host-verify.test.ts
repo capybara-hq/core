@@ -364,6 +364,7 @@ const digestOf = (f: Record<string, string>) =>
   );
 const hostEnsure = (approvals?: SignedApproval[], f: Record<string, string> = files()) => ({
   op: "service.ensure",
+  rules: { writeRoots: [], privateHosts: [], publicNetwork: "open" },
   host: true,
   spec: {
     name: SERVICE,
@@ -649,7 +650,15 @@ describe("a host start needs a signature on a machine with enrolled keys", () =>
   it("service ops take at most 32 well-formed approvals", async () => {
     const m = await aMachine();
     const a = await hostCall(m, { modes: ["ask"] });
-    expect(parseServiceOpBody(hostEnsure([a]))).toMatchObject({ approvals: [a] });
+    const start = await startStatement(m);
+    expect(parseServiceOpBody(hostEnsure([start]))).toMatchObject({ approvals: [start] });
+    expect(() => parseServiceOpBody(hostEnsure([a]))).toThrow();
+    const valid = hostEnsure([start]);
+    expect(() => parseServiceOpBody({ ...valid, ifRunning: true })).toThrow();
+    expect(() => parseServiceOpBody({ ...valid, host: false })).toThrow();
+    expect(() =>
+      parseServiceOpBody({ ...valid, rules: { ...valid.rules, approvals: [start] } }),
+    ).toThrow();
     expect(() => parseServiceOpBody(hostEnsure(Array(33).fill(a)))).toThrow(/approvals/);
     expect(() =>
       parseServiceOpBody({

@@ -15,9 +15,9 @@ import {
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { SandboxPermissionUnsupportedError } from "@capybara-hq/plugin-sdk";
 import { afterEach, describe, expect, it } from "vitest";
 import type { HelperLauncher } from "../src/exec/helper-launcher.js";
+import { SandboxRuntimeError } from "../src/exec/operation-types.js";
 import {
   canonicalEnvironment,
   canonicalManifest,
@@ -146,7 +146,7 @@ describe("canonical manifest", () => {
     expect(() => moduleImports("const m = await import(name);", "m")).toThrow(
       "cannot be enumerated",
     );
-    expect(() => moduleImports("const m = `${await import(name)}`;", "m")).toThrow();
+    expect(() => moduleImports(`const m = \`\${await import(name)}\`;`, "m")).toThrow();
     // a declared expression is removed first; its absence is itself a failure
     expect(moduleImports("await import(rt)", "m", ["import(rt)"])).toEqual([]);
     expect(() => moduleImports("", "m", ["import(rt)"])).toThrow("known import");
@@ -242,7 +242,6 @@ describe("installed closure", () => {
     expect(pkgJson).toEqual([pkgJson?.[0], real.byteLength, sha(real)]);
     expect(helpers.map((e) => e[0])).toEqual([
       "inline/mac-worker.mjs",
-      "inline/native-files.py",
       "inline/output-spool-helper.py",
       "inline/overlay-lister.py",
       "inline/overlay-mounter.py",
@@ -261,7 +260,7 @@ describe("verified runtime closure: verify-to-launch pinning (B-7)", () => {
     bound = verified.runtimeHash;
     return { ...f, state, verified, dep: join(f.pkg, "node_modules/rt-dep/i.js") };
   }
-  // the runtime hash the (simulated) binding attested
+  // the runtime hash verified at startup
   let bound = "";
   const sealedRuntimeEntry = async (hash: string | undefined = bound) => {
     const held = await acquireSealedRuntime(hash);
@@ -273,7 +272,7 @@ describe("verified runtime closure: verify-to-launch pinning (B-7)", () => {
       () => undefined,
       (e: unknown) => e,
     );
-    expect(error).toBeInstanceOf(SandboxPermissionUnsupportedError);
+    expect(error).toBeInstanceOf(SandboxRuntimeError);
     expect((error as Error).message).toMatch(pattern);
   };
 
@@ -404,17 +403,17 @@ describe("verified runtime closure: verify-to-launch pinning (B-7)", () => {
     expect(await sealedRuntimeEntry()).toMatch(/operation-runtime/);
   });
 
-  it("refuses a seal that is not the runtime the binding attested", async () => {
+  it("refuses a seal that is not the runtime verified at startup", async () => {
     const f = await sealed();
     const x = f.verified.runtimeHash;
-    await refused(/not the one this instance binding attested/, "")();
+    await refused(/does not match the hash attested/, "")();
     // the install changes and a later verification (of the changed install) seals X'
     await writeFile(f.dep, "module.exports = 3;\n");
     await f.ship();
     const changed = await verifyInstalledRuntime(env, f.layout, { stageIn: f.state });
     expect(changed.runtimeHash).not.toBe(x);
-    // a launch for the binding that attested X is refused; one for X' runs
-    await refused(/not the one this instance binding attested/, x)();
+    // a launch for hash X is refused; one for X' runs
+    await refused(/does not match the hash attested/, x)();
     expect(await sealedRuntimeEntry(changed.runtimeHash)).toMatch(/operation-runtime/);
   });
 
@@ -492,18 +491,9 @@ describe("verified runtime closure: verify-to-launch pinning (B-7)", () => {
         startMacOperationWorker(
           {
             kind: "exec",
-            scope: {
-              operationId: "seal-fixture",
-              admitBeforeMs: Date.now() + 30000,
-              deviceId: "owned-fixture",
-              rootConversationId: "r",
-              profileRevision: 0,
-              ceilingRevision: "fixture",
-              profile: "approve-for-me",
-              actor: { accountId: "a", conversationId: "r" },
-              tag: "fixture",
-              rules: { writeRoots: [], privateHosts: [], publicNetwork: "open" },
-            },
+            tag: "seal-fixture",
+            deviceId: "owned-fixture",
+            admitBeforeMs: Date.now() + 60000,
             args: { command: "echo ok", cwd: state, timeoutMs: 8000, maxOutputBytes: 1000 },
             rules: { writeRoots: [], privateHosts: [], publicNetwork: "open" },
             fixed: { denyRead: [], protectedWrite: [], home: tmpdir(), stateDir: state },
@@ -532,15 +522,13 @@ describe("verified runtime closure: verify-to-launch pinning (B-7)", () => {
       expect(await readFile(jar, "utf8")).toBe("PK jar");
       expect(configs[0]?.javaAgentJarPath).toBe(jar);
 
-      // a launch for another binding's runtime is refused before fork
-      const otherBinding = await launch("0".repeat(64));
-      await expect(otherBinding.completion).rejects.toThrow(/not the one this instance binding/);
+      // a launch for a different runtime is refused before fork
+      const otherRuntime = await launch("0".repeat(64));
+      await expect(otherRuntime.completion).rejects.toThrow(/does not match the hash attested/);
 
       await writeFile(join(f.pkg, "node_modules/rt-dep/i.js"), "module.exports = 3;\n");
       const refusedWorker = await launch();
-      await expect(refusedWorker.completion).rejects.toBeInstanceOf(
-        SandboxPermissionUnsupportedError,
-      );
+      await expect(refusedWorker.completion).rejects.toBeInstanceOf(SandboxRuntimeError);
       await expect(refusedWorker.ready).rejects.toThrow(/changed after it was verified/);
       // no worker process was started for the refused launch
       expect(loadedFrom).toHaveLength(1);
@@ -588,18 +576,9 @@ describe("verified runtime closure: verify-to-launch pinning (B-7)", () => {
         const worker = await startMacOperationWorker(
           {
             kind: "exec",
-            scope: {
-              operationId: "unpatched",
-              admitBeforeMs: Date.now() + 30000,
-              deviceId: "unpatched-fixture",
-              rootConversationId: "r",
-              profileRevision: 0,
-              ceilingRevision: "fixture",
-              profile: "approve-for-me",
-              actor: { accountId: "a", conversationId: "r" },
-              tag: "fixture",
-              rules: { writeRoots: [], privateHosts: [], publicNetwork: "open" },
-            },
+            tag: "unpatched",
+            deviceId: "unpatched-fixture",
+            admitBeforeMs: Date.now() + 60000,
             args: { command: "echo ok", cwd: state, timeoutMs: 8000, maxOutputBytes: 1000 },
             rules: { writeRoots: [], privateHosts: [], publicNetwork: "open" },
             fixed: { denyRead: [], protectedWrite: [], home: tmpdir(), stateDir: state },
@@ -736,8 +715,7 @@ describe("environment covers every helper import (fix round 1, M2)", () => {
       pythonImports("import os, sys as s\n  from urllib.parse import quote\nimport a.b # c\n"),
     ).toEqual(["a.b", "os", "sys", "urllib.parse"]);
     const all = new Set(helperPythonSources().flatMap(pythonImports));
-    for (const m of ["urllib.parse", "re", "base64", "json", "errno", "stat"])
-      expect(all).toContain(m);
+    for (const m of ["base64", "json", "errno", "stat"]) expect(all).toContain(m);
   });
   it("fingerprints the file of every module a helper imports", async () => {
     const { execFile } = await import("node:child_process");
@@ -754,7 +732,7 @@ describe("environment covers every helper import (fix round 1, M2)", () => {
         ])
       ).stdout,
     ) as string[];
-    expect(origins.some((o) => o.endsWith("urllib/parse.py"))).toBe(true);
+    expect(origins.some((o) => o.endsWith("base64.py"))).toBe(true);
     const collected = await collectEnvironment(env);
     const names = collected.interpreterLibraryEntries.map((e) => e[0]);
     for (const origin of origins)

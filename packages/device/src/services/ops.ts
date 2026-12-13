@@ -1,15 +1,14 @@
 import {
   DEVICE_SERVICE_ID_RE,
   DEVICE_SERVICE_MAX_MESSAGE,
-  type DeviceServiceNetwork,
-  isSandboxPermissionUnsupportedError,
   isSandboxScopeDeniedError,
   OPERATION_RULES_MAX_APPROVALS,
-  parseLoopbackPorts,
+  type OperationRules,
   parseSignedApproval,
   type SignedApproval,
-  validateAllowHost,
 } from "@capybara-hq/plugin-sdk";
+import { parseDeviceServiceRules } from "@capybara-hq/plugin-sdk/device-protocol";
+import { SandboxRuntimeError } from "../exec/operation-types.js";
 import { ENV_NAME_RE } from "../exec/shared.js";
 import { HostConsentNeededError, type HostConsentReason } from "./host-consent.js";
 import {
@@ -30,11 +29,9 @@ export const MAX_SERVICE_REQUEST_TIMEOUT_MS = 600_000;
  * The service request bodies the device-local provider sends on the dial-in relay (browser use
  * plan Task 10/11), beside the device protocol's `{ op, args }` operations:
  *
- * - `{ op: "service.ensure", spec: { name, entry, args, files, env? }, network?, ifRunning? }`
- *   answers the `DeviceServiceStatus`; `files` values are standard base64; `network` is the
- *   device's network as the provider holds it (its limits), absent = no network, with
- *   `loopbackPorts` the whole set of loopback ports granted to the service (strict: integers
- *   1–65535, at most 32, no duplicates; absent or empty = none); a running service
+ * - `{ op: "service.ensure", spec: { name, entry, args, files, env? }, rules, ifRunning? }`
+ *   answers the `DeviceServiceStatus`; `files` values are standard base64. Services use their
+ *   own state directories and only the public network baseline. A running service
  *   started with another network is restarted with this one; `ifRunning: true` reads only
  *   `spec.name` (device-local sends `{ name }`; `entry` and `args` may then be left out), starts nothing when
  *   the service is stopped (it answers the stopped status) and restarts a running one whose
@@ -63,7 +60,7 @@ export type ServiceOpBody =
   | {
       op: "service.ensure";
       spec: LocalServiceSpec;
-      network?: DeviceServiceNetwork;
+      rules: OperationRules;
       ifRunning?: boolean;
       filesDigest?: string;
       host?: true;
@@ -167,7 +164,7 @@ export function parseServiceOpBody(body: unknown): ServiceOpBody {
   if (op === "service.ensure") {
     keys(
       o,
-      ["op", "spec", "network", "ifRunning", "filesDigest", "host", "approvals"],
+      ["op", "spec", "rules", "ifRunning", "filesDigest", "host", "approvals"],
       "service.ensure",
     );
     const approvals = approvalsOf(o.approvals, "service.ensure");
@@ -203,27 +200,21 @@ export function parseServiceOpBody(body: unknown): ServiceOpBody {
         env[k] = str(v, `spec.env.${k}`, 65536);
       }
     }
-    let network: DeviceServiceNetwork | undefined;
-    if (o.network !== undefined) {
-      const n = record(o.network, "network");
-      keys(n, ["kind", "hosts", "loopbackPorts"], "network");
-      if (n.kind !== "open-public" && n.kind !== "allowlist")
-        invalid('network.kind must be "open-public" or "allowlist"');
-      if (!Array.isArray(n.hosts) || n.hosts.length > 1000)
-        invalid("network.hosts must be an array");
-      const hosts = n.hosts.map((h) => str(h, "network.hosts entry", 253));
-      for (const h of hosts)
-        if (validateAllowHost(h).length > 0) invalid(`network.hosts has an invalid host ${h}`);
-      // the whole set of granted loopback ports, sent whole (absent or empty: none)
-      let loopbackPorts: number[] | undefined;
-      if (n.loopbackPorts !== undefined) {
-        try {
-          loopbackPorts = parseLoopbackPorts(n.loopbackPorts, "network.loopbackPorts");
-        } catch (error) {
-          invalid((error as Error).message);
-        }
+    let rules: OperationRules;
+    try {
+      rules = parseDeviceServiceRules(o.rules);
+    } catch (e) {
+      invalid((e as Error).message);
+    }
+    if (rules.privateHosts.length) invalid("A service has no private host approvals");
+    if (approvals) {
+      if (!approvals.length || o.host !== true || o.ifRunning === true)
+        invalid("Only host starts accept approvals");
+      for (const { statement, rememberOnly } of approvals) {
+        if (rememberOnly) continue;
+        if (!["host-service", "delegation", "machine-consent"].includes(statement.kind))
+          invalid("A host start requires a host-service approval, delegation or consent");
       }
-      network = { kind: n.kind, hosts, ...(loopbackPorts && { loopbackPorts }) };
     }
     return {
       op,
@@ -235,7 +226,7 @@ export function parseServiceOpBody(body: unknown): ServiceOpBody {
         ...(env && { env }),
         ...(o.host === true && { host: true as const }),
       },
-      ...(network && { network }),
+      rules,
       ...(o.ifRunning === true && { ifRunning: true }),
       ...(typeof o.filesDigest === "string" && { filesDigest: o.filesDigest }),
       ...(o.host === true && { host: true as const }),
@@ -291,7 +282,7 @@ export async function serveServiceOp(
   body: unknown,
   signal: AbortSignal,
   /** Waits that can outlast the request envelope end early enough to send a response. */
-  opts: { deadlineMs?: number; instanceGeneration?: () => string | null | undefined } = {},
+  opts: { deadlineMs?: number } = {},
 ): Promise<ServiceOpAnswer> {
   try {
     const parsed = parseServiceOpBody(body);
@@ -309,7 +300,7 @@ export async function serveServiceOp(
                 AbortSignal.timeout(Math.max(1, opts.deadlineMs - DEADLINE_MARGIN_MS)),
               ])
             : signal;
-        const result = await services.ensure(parsed.spec, parsed.network, wait, {
+        const result = await services.ensure(parsed.spec, parsed.rules.publicNetwork, wait, {
           ...(parsed.ifRunning && { ifRunning: true }),
           ...(parsed.filesDigest !== undefined && { filesDigest: parsed.filesDigest }),
           ...(parsed.approvals && { approvals: parsed.approvals }),
@@ -361,7 +352,7 @@ export async function serveServiceOp(
             ? "files_needed"
             : error instanceof ServiceSpecError
               ? "invalid"
-              : isSandboxPermissionUnsupportedError(error)
+              : error instanceof SandboxRuntimeError
                 ? "unsupported"
                 : isSandboxScopeDeniedError(error)
                   ? "denied"

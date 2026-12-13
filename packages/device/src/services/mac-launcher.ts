@@ -2,13 +2,11 @@ import { randomUUID } from "node:crypto";
 import {
   DEVICE_SERVICE_MACH_CHROMIUM,
   DEVICE_SERVICE_MACH_ENV,
-  type DeviceServiceNetwork,
   type ExecResult,
   type OperationRules,
-  type SandboxOperationScope,
-  SandboxPermissionUnsupportedError,
 } from "@capybara-hq/plugin-sdk";
 import type { ConnectionNetns } from "../exec/linux-netns.js";
+import { SandboxRuntimeError } from "../exec/operation-types.js";
 import type { MacWorkerHandle, MacWorkerRequest } from "../exec/operation-worker.js";
 import { shellQuote } from "../exec/shared.js";
 import type { FixedRules } from "../rules/fixed.js";
@@ -27,7 +25,7 @@ export interface MacServiceLauncherOptions {
   deviceId: string;
   /** This connection's state directory (where the worker stages its private source). */
   stateDir: string;
-  /** The bound generation's attested runtime hash; undefined while unbound. */
+  /** This connection's verified runtime hash, absent until verification succeeds. */
   runtimeHash: () => string | undefined;
   /**
    * The machine's fixed rules a service runs under: the deny list without this device's own
@@ -44,66 +42,43 @@ export interface MacServiceLauncherOptions {
 
 /**
  * The service launcher of the sandboxed device services (browser use spec §5; macOS and
- * Linux): a service is one sandboxed exec of the operation worker, from the sealed runtime the binding attested, so it runs under exactly the
+ * Linux): a service is one sandboxed exec of the operation worker, from the sealed runtime verified for this connection, so it runs under exactly the
  * sandbox operations run under and gets the same proxy environment. Its rules are fixed here,
- * never by a kernel scope: writes only in its own directories (`service.writeRoots`: its state
+ * never by caller-supplied roots: writes only in its own directories (`service.writeRoots`: its state
  * directory and `<workspace>/downloads`), reads of the whole machine but the deny list, the unix
- * socket in its state directory, and the device's network (the provider's limits; no public
+ * socket in its state directory, and the service network baseline (no public
  * network when the provider sent none; no private host). Loopback is open, as for every sandboxed
  * command. It has no time limit of its own beyond {@link SERVICE_TIME_LIMIT_MS} and is stopped by
  * cancelling the worker, which also ends it when this program ends.
  */
 export function macServiceLauncher(o: MacServiceLauncherOptions): ServiceLauncher {
   return {
-    // the network a launch gets, as a comparable key: a changed device network restarts the
-    // service at the next ensure
-    async networkKey(network: DeviceServiceNetwork | undefined) {
-      if (!network) return "none";
-      if (network.kind === "open-public") return "open-public";
-      return `allowlist:${[...new Set(network.hosts.map((h) => h.toLowerCase()))].sort().join(",")}`;
-    },
-    // the Mach allowances every launch sets below: the browser installs the full build under them
     installVariant: () => `${DEVICE_SERVICE_MACH_ENV}=${DEVICE_SERVICE_MACH_CHROMIUM}`,
     async launch(req: ServiceLaunch, signal: AbortSignal): Promise<ServiceProcess> {
       signal.throwIfAborted();
       const runtimeHash = o.runtimeHash();
       if (!runtimeHash)
-        throw new SandboxPermissionUnsupportedError(
-          "The instance is not bound yet; the deployment binds it before starting services",
-        );
-      const open = req.network?.kind === "open-public";
-      const hosts = req.network?.kind === "allowlist" ? req.network.hosts : [];
+        throw new SandboxRuntimeError("Verify the installed runtime before starting services");
       // the service's own roots are writable through `service.writeRoots` (trusted), so the rules
       // carry none; no private host is ever approved for a service
       const rules: OperationRules = {
         writeRoots: [],
         privateHosts: [],
-        publicNetwork: open ? "open" : { allowlist: [...hosts] },
+        publicNetwork: req.network ?? { allowlist: [] },
       };
-      const operationId = `service-${req.name}-${randomUUID()}`;
+      const tag = `service-${randomUUID()}`;
       let linuxNetnsPid: number | undefined;
       if (o.netns) {
         await o.netns.start();
+        await o.netns.checkEgressInvariant();
         linuxNetnsPid = o.netns.pid;
       }
-      // a service belongs to no conversation: the worker reads only the device id of this scope
-      // (its temporary directory parent is not used, the service has its own)
-      const scope: SandboxOperationScope = {
-        operationId,
-        admitBeforeMs: Date.now() + 60_000,
-        deviceId: o.deviceId,
-        rootConversationId: "device-service",
-        profileRevision: 0,
-        ceilingRevision: "device-service",
-        profile: "request-approval",
-        actor: { accountId: "device-service", conversationId: "device-service" },
-        tag: operationId,
-        rules,
-      };
       let tail = "";
       const request: MacWorkerRequest = {
         kind: "exec",
-        scope,
+        deviceId: o.deviceId,
+        tag,
+        admitBeforeMs: Date.now() + 60_000,
         rules,
         fixed: o.fixed(),
         stateDir: o.stateDir,

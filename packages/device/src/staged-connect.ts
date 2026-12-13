@@ -94,13 +94,13 @@ function defaultSleep(ms: number, signal: AbortSignal): Promise<void> {
 }
 
 /**
- * Connects a staged (protocol 7, `capybara-device/7`) program and serves it until told to stop
+ * Connects a staged (protocol 9, `capybara-device/9`) program and serves it until told to stop
  * (permission activation W3-M), with protocol 2's lifetime rules (`connect`): backoff, liveness,
  * 401 / 426 / replaced / revoked endings, and the kernel's `stop` frame. Each socket is served by
  * {@link serveStagedSession} with the credential's one session state ({@link StagedDevice.states},
- * grace from the credential), the binder and the owner's records; a machine stop exact-stops the
+ * grace from the credential), the owner's records; a machine stop exact-stops the
  * owned work before it is answered; a drain refuses new admissions and ends once the requests and
- * everything the bound backend owns settled.
+ * everything the backend owns settled.
  */
 export function connectStaged(device: StagedDevice, opts: StagedConnectOptions = {}): Connection {
   const err = opts.err ?? ((l: string) => console.error(l));
@@ -194,7 +194,7 @@ export function connectStaged(device: StagedDevice, opts: StagedConnectOptions =
         if (pending.length > 0)
           err(
             `${pending.length} operation(s) still stopping after the stop request: ` +
-              `${pending.map((p) => p.operationId).join(", ")}. They may keep running; check them on this machine.`,
+              `${pending.map((p) => p.tag).join(", ")}. They may keep running; check them on this machine.`,
           );
         return pending;
       });
@@ -217,20 +217,9 @@ export function connectStaged(device: StagedDevice, opts: StagedConnectOptions =
 
   const machine = {
     create: (signal: AbortSignal) => device.create(signal),
-    stop: async (_reason: "revoked" | "deleted", signal: AbortSignal) => {
-      // the machine is going away: nothing new is admitted, the owned work is stopped exactly
-      const pending = await stopOwned(signal);
-      if (pending.length > 0)
-        throw new Error(
-          `The machine stopped admitting work, but ${pending.length} operation(s) are still ` +
-            `stopping: ${pending.map((p) => p.operationId).join(", ")}`,
-        );
-    },
-    stopped: (reason: "revoked" | "deleted") =>
-      finish({
-        exit: 0,
-        message: reason === "revoked" ? DISCONNECTED_MESSAGE : DELETED_MESSAGE,
-      }),
+    resume: device.resume,
+    suspend: device.suspend,
+    destroy: device.destroy,
     // the envelope's `stop`: the kernel asks for a drain (then exit 0) or an immediate stop
     kernelStop: (reason: "drain" | "stop") => (reason === "drain" ? drain() : kernelStop()),
     settings: (settings: DeviceSettings) => {
@@ -309,9 +298,7 @@ export function connectStaged(device: StagedDevice, opts: StagedConnectOptions =
               report,
               cred,
               device.backend(),
-              device.handle,
               state,
-              device.binder,
               device.owner,
               machine,
               device.services,
