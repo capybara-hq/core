@@ -38,6 +38,7 @@ import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import { personOf } from "../../src/device-access/person-handles.js";
 import { ConversationDevices } from "../../src/devices/conversation-devices.js";
+import { ExtensionHost } from "../../src/extensions/host.js";
 import { ExtensionPointDefaults } from "../../src/extensions/point-defaults.js";
 import { ExtensionRegistry } from "../../src/extensions/registry.js";
 import { KernelConfigService } from "../../src/infra/config/kernel-config.service.js";
@@ -164,6 +165,9 @@ beforeAll(async () => {
     k.app.get(ConversationDevices).forNew(orgId, ownerId, {}),
   ).then((id) => id as string);
   setFakeTargetDevices([onDevice(device)]);
+  // Serving can precede the replica observing the fixture grants. If the epoch changes
+  // during the first mirror write, its fence rejects the write and the worker retries start.
+  expect(await k.app.get(ExtensionHost)["grantEpoch"].refreshAfterCommit()).toBeDefined();
   const points = k.app.get(ExtensionPointDefaults);
   await waitFor(
     () => withOrgScope(orgId, () => points.serves(orgId, TARGET_POINT, EXT)),
@@ -389,6 +393,7 @@ describe("targets and the first message", () => {
       return r.external_delivered_seq === "1" ? r : null;
     });
     expect(row).toEqual({ title_source: "generated", external_delivered_seq: "1", agent_id: null });
+    expect(callsOf(id, "start")).toHaveLength(1);
 
     // a retry of the same first message answers with the same conversation and starts nothing
     const again = await owner({ method: "POST", url, payload: body });
