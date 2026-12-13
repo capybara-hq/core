@@ -13,6 +13,8 @@
  *
  * - A {@link ServiceRequestEnvelope}: the next provider message is the request body; the service
  *   answers with exactly one message and closes the connection.
+ * - A {@link ServiceControlEnvelope} from the kernel. Reply with one JSON acknowledgement
+ *   and close. Never interpret plugin request bytes as a control.
  * - `{"kind":"stream"}`: both sides keep exchanging messages until either side closes.
  *
  * **Viewer streams.** On a stream the kernel opens for a viewer (a person's panel, through a
@@ -45,6 +47,17 @@
  * kernel sends two request bodies of its own: the roll check ({@link DEVICE_SERVICE_ROLL_CHECK})
  * and the conversation-deleted notice ({@link encodeConversationDeleted}).
  */
+
+import {
+  type AnswerDecision,
+  EXTERNAL_OPTION_ID_RE,
+  parsePendingAnswer,
+  parseTargetLaunch,
+  type TargetLaunch,
+} from "./conversation-target.js";
+import { controlId, strictRecord } from "./device-control-fields.js";
+import { type Deadline, parseDeadline, parseTreeStop, type TreeStop } from "./device-controls.js";
+import { validateSandboxPathShape } from "./device-provider.js";
 
 /**
  * The request body the kernel sends a running service before restarting it on new files (an
@@ -210,7 +223,12 @@ export const DEVICE_SERVICE_MACH_CHROMIUM = "chromium";
 /** The largest message body, in bytes, either side may send on a service connection. */
 export const DEVICE_SERVICE_MAX_MESSAGE = 8 * 1024 * 1024;
 /** The kinds a connection's first message may name. */
-export const SERVICE_CONNECTION_KINDS = ["request", "stream"] as const;
+export const SERVICE_CONNECTION_KINDS = [
+  "request",
+  "stream",
+  "refreshDeadline",
+  "stopTree",
+] as const;
 
 /** A service connection kind ({@link SERVICE_CONNECTION_KINDS}). */
 export type ServiceConnectionKind = (typeof SERVICE_CONNECTION_KINDS)[number];
@@ -343,9 +361,134 @@ export const DEVICE_SERVICE_EVENT_SOCKET_ENV = "CAPYBARA_SERVICE_EVENT_SOCKET";
 /** The largest event body a frame carries. */
 export const DEVICE_SERVICE_EVENT_MAX_BODY = 256 * 1024;
 
+/**
+ * Trusted first-message context. Only the kernel constructs this after authorization.
+ * Match every field against the authenticated placement and exact requested action.
+ * A new tree needs fresh admission, including resume and queued relaunch. On each agent
+ * turn check the live tree's delegation again before delivery. Treat the plugin body and
+ * mirrored events as untrusted. Reject any initiator or admission supplied there.
+ */
+export interface ServiceAdmission extends TreeStop, TargetLaunch {
+  service: "local-agents.agents";
+  orgId: string;
+  accountId: string;
+  deviceId: string;
+  conversationId: string;
+  taskId?: string;
+  initiator: "person" | "agent";
+  root: string;
+  cwd: string;
+  /** Required on delegated trees even for person turns. Turns never extend the binding. */
+  deadline?: Deadline;
+  /** In-place set-mode is reserved and refused. Fence the old tree and re-admit a new launch. */
+  action:
+    | { kind: "launch" | "turn" | "set-mode"; messageId: string }
+    | {
+        kind: "answer";
+        requestId: string;
+        optionId: string;
+        turnId: string;
+        decision: AnswerDecision;
+        route: "web" | "im";
+      };
+}
+
+function admissionAction(
+  value: unknown,
+  initiator: ServiceAdmission["initiator"],
+): ServiceAdmission["action"] {
+  const o = strictRecord(
+    value,
+    ["kind", "messageId", "requestId", "optionId", "turnId", "decision", "route"],
+    "action",
+  );
+  if (o.kind === "answer") {
+    if (initiator !== "person" || "messageId" in o)
+      throw new TypeError("Only an owner may answer a pending request");
+    const { decision } = parsePendingAnswer({ decision: o.decision });
+    if (o.route !== "web" && !(o.route === "im" && decision === "deny"))
+      throw new TypeError("Only owner denial may use IM");
+    if (typeof o.optionId !== "string" || !EXTERNAL_OPTION_ID_RE.test(o.optionId))
+      throw new TypeError("Invalid optionId");
+    return Object.freeze({
+      kind: o.kind,
+      requestId: controlId(o.requestId, "requestId"),
+      optionId: o.optionId,
+      turnId: controlId(o.turnId, "turnId"),
+      decision,
+      route: o.route,
+    });
+  }
+  if ((o.kind !== "launch" && o.kind !== "turn") || Object.keys(o).length !== 2)
+    throw new TypeError("Invalid admission action");
+  return Object.freeze({ kind: o.kind, messageId: controlId(o.messageId, "messageId") });
+}
+
+/** The daemon expands home, checks canonical paths, rejects links and enforces containment. */
+function admissionPath(value: unknown): string {
+  if (typeof value !== "string") throw new TypeError("Expected a root and cwd");
+  const path = value === "~" || value.startsWith("~/") ? `/home${value.slice(1)}` : value;
+  if (validateSandboxPathShape(path).length)
+    throw new TypeError("Expected an absolute or home-relative path");
+  return value;
+}
+
+/** Validates shape only. The caller verifies owner, route, grant and live tree. */
+export function parseServiceAdmission(value: unknown): ServiceAdmission {
+  const o = strictRecord(
+    value,
+    [
+      "service",
+      "placementId",
+      "treeId",
+      "orgId",
+      "accountId",
+      "deviceId",
+      "conversationId",
+      "taskId",
+      "initiator",
+      "agent",
+      "mode",
+      "root",
+      "cwd",
+      "deadline",
+      "action",
+    ],
+    "admission",
+  );
+  const { service, placementId, treeId, initiator } = o;
+  if (service !== "local-agents.agents") throw new TypeError("Unknown admission service");
+  if (initiator !== "person" && initiator !== "agent") throw new TypeError("Unknown initiator");
+  if (initiator === "agent" && o.deadline === undefined)
+    throw new TypeError("Agent work requires a live deadline");
+  if (initiator === "person" && o.taskId !== undefined)
+    throw new TypeError("Person work cannot use an automation task");
+  return Object.freeze({
+    ...parseTreeStop({ service, placementId, treeId }),
+    service,
+    ...parseTargetLaunch({ agent: o.agent, mode: o.mode }),
+    orgId: controlId(o.orgId, "orgId"),
+    accountId: controlId(o.accountId, "accountId"),
+    deviceId: controlId(o.deviceId, "deviceId"),
+    conversationId: controlId(o.conversationId, "conversationId"),
+    ...(o.taskId !== undefined && { taskId: controlId(o.taskId, "taskId") }),
+    initiator,
+    root: admissionPath(o.root),
+    cwd: admissionPath(o.cwd),
+    ...(o.deadline !== undefined && { deadline: parseDeadline(o.deadline) }),
+    action: admissionAction(o.action, initiator),
+  });
+}
+
+/** One control on the service socket. Neither operation takes a plugin request body. */
+export type ServiceControlEnvelope =
+  | { kind: "refreshDeadline"; work: TreeStop; deadline: Deadline }
+  | ({ kind: "stopTree" } & TreeStop);
+
 /** The first message on a request connection. */
 export interface ServiceRequestEnvelope {
   kind: "request";
+  admission?: ServiceAdmission;
 }
 
 /** A service event, with its service-local sequence and decoded body. */
@@ -369,9 +512,39 @@ function onlyFields(value: Record<string, unknown>, fields: readonly string[]): 
 }
 
 function parseRequestEnvelope(value: unknown): ServiceRequestEnvelope {
-  if (!record(value) || value.kind !== "request" || !onlyFields(value, ["kind"]))
-    throw new TypeError("Invalid service request envelope");
-  return { kind: "request" };
+  const o = strictRecord(value, ["kind", "admission"], "service request envelope");
+  if (o.kind !== "request") throw new TypeError("Invalid service request envelope");
+  return {
+    kind: "request",
+    ...(o.admission !== undefined && { admission: parseServiceAdmission(o.admission) }),
+  };
+}
+
+function controlEnvelope(value: unknown): ServiceControlEnvelope {
+  const { kind, ...fields } = strictRecord(
+    value,
+    ["kind", "service", "placementId", "treeId", "work", "deadline"],
+    "service control envelope",
+  );
+  if (kind === "stopTree") return { kind, ...parseTreeStop(fields) };
+  if (kind === "refreshDeadline" && Object.keys(fields).length === 2)
+    return { kind, work: parseTreeStop(fields.work), deadline: parseDeadline(fields.deadline) };
+  throw new TypeError("Invalid service control envelope");
+}
+
+/** UTF-8 JSON ready for {@link encodeServiceMessage}. */
+export function encodeServiceControlEnvelope(envelope: ServiceControlEnvelope): Uint8Array {
+  return encodeServiceJson(controlEnvelope(envelope));
+}
+
+/** Read only the first message on a connection. Reject malformed and mixed controls. */
+export function parseServiceControlEnvelope(body: Uint8Array): ServiceControlEnvelope | null {
+  if (body.byteLength > DEVICE_SERVICE_MAX_MESSAGE) return null;
+  try {
+    return controlEnvelope(readServiceJson(body));
+  } catch {
+    return null;
+  }
 }
 
 /** Encodes the request envelope as UTF-8 JSON, ready for {@link encodeServiceMessage}. */

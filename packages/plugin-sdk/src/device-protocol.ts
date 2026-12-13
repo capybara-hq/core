@@ -8,12 +8,19 @@
  * carrying the call's {@link OperationRules}; `report`, `createFileSystem`,
  * `destroyFileSystem[ByName]`, `destroyByName` and `openStream` have no op (the provider answers
  * them itself or over the service stream); `create` and `destroy` carry no fence, name or image;
- * `service.consent` and `service.event.ack` ({@link DEVICE_SERVICE_OPS}) have no provider method.
+ * `service.event.ack` ({@link DEVICE_SERVICE_OPS}) has no provider method.
  * The provider serving the device (device-local) handles those calls and the fence on its side.
  * The bodies of the dial-in envelope are parsed by {@link parseDeviceFrame}; the per-operation
  * argument and result guards are its value guards.
  */
 
+import {
+  parseRefresh,
+  parseRefreshAck,
+  parseTreeStop,
+  type RefreshAck,
+  type TreeStop,
+} from "./device-controls.js";
 import {
   DEVICE_BACKGROUND_TAIL_MAX_BYTES,
   DEVICE_BACKGROUND_TAIL_MIN_BYTES,
@@ -38,6 +45,7 @@ import {
   type MachineConsent,
   type OperationRules,
   parseExecNetworkReport,
+  parseLowerCeiling,
   parseMachineConsent,
   parseOperationRules,
 } from "./device-rules.js";
@@ -77,7 +85,7 @@ export const DEVICE_CLOSE_PROVIDER_OFF = 4004;
  * - by command tag: `backgroundStatus`, `backgroundTail`, `kill` (including unseen tags);
  * - browsing for the project picker: `list`, `scan`;
  * - lifecycle: `create`, `resume`, `suspend`, `destroy`;
- * - control: `settings` for keep-awake preferences.
+ * - control: `settings` for keep-awake preferences, `refreshDeadline`, `stopTree` and `lowerCeiling`.
  *
  * The device services keep their own flat bodies ({@link DEVICE_SERVICE_OPS}).
  */
@@ -87,6 +95,9 @@ export type DeviceOp =
   | "backgroundStatus"
   | "backgroundTail"
   | "kill"
+  | "refreshDeadline"
+  | "stopTree"
+  | "lowerCeiling"
   | "readFile"
   | "writeFile"
   | "stat"
@@ -104,7 +115,6 @@ export type DeviceOp =
  */
 export const DEVICE_SERVICE_OPS = Object.freeze([
   "service.ensure",
-  "service.consent",
   "service.stop",
   "service.status",
   "service.request",
@@ -262,6 +272,9 @@ export interface DeviceOpResults {
   backgroundStatus: ExecStatus;
   backgroundTail: ExecTail;
   kill: DeviceKillResult;
+  refreshDeadline: RefreshAck;
+  stopTree: TreeStop;
+  lowerCeiling: MachineConsent;
   readFile: DeviceReadFileResult;
   writeFile: DeviceWriteFileResult;
   stat: DeviceStatResult;
@@ -513,6 +526,12 @@ function parseArgs(op: DeviceOp, a: Record<string, unknown>): Record<string, unk
           DEVICE_BACKGROUND_TAIL_MAX_BYTES,
         ),
       };
+    case "refreshDeadline":
+      return { ...wire(() => parseRefresh(a)) };
+    case "stopTree":
+      return { ...wire(() => parseTreeStop(a)) };
+    case "lowerCeiling":
+      return { ...wire(() => parseLowerCeiling(a)) };
     case "kill":
       keys(a, ["tags"]);
       return { tags: tags(a, "tags") };
@@ -570,6 +589,9 @@ const DEVICE_OPS: readonly DeviceOp[] = [
   "backgroundStatus",
   "backgroundTail",
   "kill",
+  "refreshDeadline",
+  "stopTree",
+  "lowerCeiling",
   "readFile",
   "writeFile",
   "stat",
@@ -684,6 +706,12 @@ export function parseOpResult(op: DeviceOp, result: unknown): DeviceOpResults[De
         truncated: bool(r, "truncated"),
       };
     }
+    case "refreshDeadline":
+      return wire(() => parseRefreshAck(result));
+    case "stopTree":
+      return wire(() => parseTreeStop(result));
+    case "lowerCeiling":
+      return consent(result);
     case "kill": {
       const r = obj(result, "kill result");
       keys(r, ["killed", "stopped"]);
@@ -787,6 +815,8 @@ export interface KernelRequest extends DeviceRequestBody {
   type: "req";
   id: string;
   deadlineMs: number;
+  /** Kernel transport upper bound. Refuse deadline-bearing work when missing or uncertain. */
+  transportBoundMs?: number;
 }
 /** A response body (the envelope's `res`): the result, or the typed failure. */
 export type DeviceResponseBody =

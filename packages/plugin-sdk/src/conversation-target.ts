@@ -1,16 +1,90 @@
 import type { DevicePersonHandle } from "./ctx.js";
-import { type SignedApproval, scopeIssue } from "./device-signed-approval.js";
-import { SIGNING_TEXT_ID_RE } from "./device-signing-text.js";
+import { strictRecord } from "./device-control-fields.js";
 import type { LocalizedName } from "./plugin-package.js";
-import { sortedJson } from "./sorted-json.js";
-import type { JsonValue } from "./ui.js";
+
+const MODES = {
+  claude: {
+    person: "manual",
+    elevated: "bypassPermissions",
+    others: ["acceptEdits", "auto", "plan"],
+  },
+  codex: { person: "read-only", elevated: "full-access", others: ["default", "untrusted"] },
+  agy: { person: "default", elevated: "yolo", others: ["accept-edits", "auto", "plan"] },
+} as const;
+
+export type LocalAgentKind = keyof typeof MODES;
+type Modes = (typeof MODES)[LocalAgentKind];
+export type LocalAgentMode = Modes["person"] | Modes["elevated"] | Modes["others"][number];
+
+/** A proposed launch or mode change. Only the kernel can authorize it. */
+export interface TargetLaunch {
+  agent: LocalAgentKind;
+  mode: LocalAgentMode;
+}
+
+export interface LocalAgentModePolicy extends TargetLaunch {
+  elevated: boolean;
+  requiresGrant: boolean;
+  requiresOwnerReview: boolean;
+}
+
+/**
+ * Shared mode policy for kernel and daemon. Only a direct human action is person-initiated.
+ * Both auto modes are non-elevated for people. Every agent launch and turn needs a covering
+ * delegation on this tree. A person decision cannot authorize an agent.
+ */
+export function localAgentModePolicy(
+  agent: string,
+  initiator: "person" | "agent",
+  mode?: string,
+): LocalAgentModePolicy {
+  if (typeof agent !== "string" || !Object.hasOwn(MODES, agent))
+    throw new TypeError("Unknown local agent");
+  if (initiator !== "person" && initiator !== "agent") throw new TypeError("Unknown initiator");
+  const kind = agent as LocalAgentKind;
+  const row = MODES[kind];
+  const selected = mode === undefined ? (initiator === "agent" ? row.elevated : row.person) : mode;
+  const supported: readonly string[] = [row.person, row.elevated, ...row.others];
+  if (!supported.includes(selected)) throw new TypeError("Unsupported mode for this agent");
+  const elevated = selected === row.elevated;
+  return Object.freeze({
+    agent: kind,
+    mode: selected as LocalAgentMode,
+    elevated,
+    requiresGrant: initiator === "agent",
+    requiresOwnerReview: initiator === "person" && elevated,
+  });
+}
+
+/** Validate a concrete proposal. The caller resolves defaults before requesting admission. */
+export function parseTargetLaunch(value: unknown): TargetLaunch {
+  const o = strictRecord(value, ["agent", "mode"], "launch");
+  if (typeof o.agent !== "string" || typeof o.mode !== "string")
+    throw new TypeError("launch needs agent and mode");
+  const { agent, mode } = localAgentModePolicy(o.agent, "person", o.mode);
+  return Object.freeze({ agent, mode });
+}
+
+const ANSWER_DECISIONS = ["allow", "allow-session", "deny", "cancel", "choice"] as const;
+export type AnswerDecision = (typeof ANSWER_DECISIONS)[number];
+/** A mirrored choice describes a pending request. Only a fresh owner decision can authorize it. */
+export interface PendingAnswer {
+  decision: AnswerDecision;
+}
+
+export function parsePendingAnswer(value: unknown): PendingAnswer {
+  const o = strictRecord(value, ["decision"], "answer");
+  return Object.freeze({ decision: oneOf(o, "decision", "answer", ANSWER_DECISIONS) });
+}
 
 /** One choice a target offers or a request asks the person to pick: a model, a mode, an answer. */
 export interface TargetOption {
   id: string;
   label: LocalizedName;
-  /** Claims to sign when this option is picked, with a reviewed signing text template id. */
-  signing?: { scope: JsonValue; text: string };
+  /** For a mode option. Check the actual target and selected mode again at admission. */
+  launch?: TargetLaunch;
+  /** For a pending request option. Match the server's offered option id exactly. */
+  answer?: PendingAnswer;
 }
 
 /** What a target offers on one of the person's devices. */
@@ -66,7 +140,6 @@ export interface ConversationTarget {
       mode?: string;
       text: string;
       messageId: string;
-      approval?: SignedApproval;
     },
   ): Promise<void>;
   /** Sends a later message; idempotent by `messageId`. `interrupt` asks to stop the current turn. */
@@ -86,7 +159,6 @@ export interface ConversationTarget {
       deviceId: string | null;
       requestId: string;
       optionId: string;
-      approval?: SignedApproval;
     },
   ): Promise<void>;
   /** Stops the current turn. */
@@ -116,7 +188,15 @@ export type ExternalEvent =
     }
   | {
       type: "external_request";
-      payload: { requestId: string; title: string; detail?: string; options: TargetOption[] };
+      /** The immutable admitted tree and turn message id, verified by the kernel before use. */
+      payload: {
+        treeId: string;
+        turnId: string;
+        requestId: string;
+        title: string;
+        detail?: string;
+        options: TargetOption[];
+      };
     }
   | {
       /**
@@ -166,6 +246,8 @@ const bytes = (s: string) => TEXT.encode(s).length;
 function obj(x: unknown, at: string): Record<string, unknown> {
   if (typeof x !== "object" || x === null || Array.isArray(x))
     throw new TypeError(`${at} must be an object`);
+  for (const field of ["initiator", "admission", "deadline", "approval", "approvals", "signing"])
+    if (field in x) throw new TypeError(`${at} cannot supply ${field}`);
   return x as Record<string, unknown>;
 }
 
@@ -248,6 +330,8 @@ function parseOne(raw: unknown, at: string): ExternalEvent {
       };
     }
     case "external_request": {
+      const treeId = id(p, "treeId", pa, EXTERNAL_EVENT_ID_RE, idChars);
+      const turnId = id(p, "turnId", pa, EXTERNAL_EVENT_ID_RE, idChars);
       const requestId = id(p, "requestId", pa, EXTERNAL_EVENT_ID_RE, idChars);
       const t = title(p, pa);
       const detail = optionalBounded(p, "detail", pa);
@@ -255,20 +339,36 @@ function parseOne(raw: unknown, at: string): ExternalEvent {
         throw new TypeError(`${pa}.options must be a non-empty array`);
       if (p.options.length > EXTERNAL_EVENT_LIMITS.options)
         throw new TypeError(`${pa}.options has more than ${EXTERNAL_EVENT_LIMITS.options} items`);
+      const offered = new Set<string>();
       const options = p.options.map((opt, j) => {
         const oa = `${pa}.options[${j}]`;
         const o = obj(opt, oa);
+        const optionId = id(
+          o,
+          "id",
+          oa,
+          EXTERNAL_OPTION_ID_RE,
+          EXTERNAL_EVENT_LIMITS.optionIdChars,
+        );
+        if (offered.has(optionId)) throw new TypeError(`${oa} repeats an option id`);
+        offered.add(optionId);
+        if ("launch" in o) throw new TypeError(`${oa} cannot supply launch`);
         return {
-          id: id(o, "id", oa, EXTERNAL_OPTION_ID_RE, EXTERNAL_EVENT_LIMITS.optionIdChars),
+          id: optionId,
           label: localizedName(o.label, `${oa}.label`),
-          ...(o.signing !== undefined && {
-            signing: parseSigningOption(o.signing, `${oa}.signing`),
-          }),
+          ...(o.answer !== undefined && { answer: parsePendingAnswer(o.answer) }),
         };
       });
       return {
         type: "external_request",
-        payload: { requestId, title: t, ...(detail !== undefined && { detail }), options },
+        payload: {
+          treeId,
+          turnId,
+          requestId,
+          title: t,
+          ...(detail !== undefined && { detail }),
+          options,
+        },
       };
     }
     case "external_request_closed":
@@ -287,17 +387,6 @@ function parseOne(raw: unknown, at: string): ExternalEvent {
     default:
       throw new TypeError(`${at}.type is not an external event type`);
   }
-}
-
-function parseSigningOption(value: unknown, at: string): NonNullable<TargetOption["signing"]> {
-  const option = obj(value, at);
-  const scope = option.scope as JsonValue;
-  const issue = scopeIssue(scope);
-  if (issue) throw new TypeError(`${at}.${issue}`);
-  const text = bounded(option, "text", at);
-  if (!SIGNING_TEXT_ID_RE.test(text))
-    throw new TypeError(`${at}.text must be a signing text template id`);
-  return { scope: JSON.parse(sortedJson(scope)) as JsonValue, text };
 }
 
 /**

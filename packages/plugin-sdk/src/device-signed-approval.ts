@@ -490,6 +490,8 @@ export const OUTSIDE_SANDBOX_EXEC_FIELDS = Object.freeze({
   tag: "unbound",
   actor: "unbound",
   rules: "unbound",
+  // Kernel execution deadlines are installed independently of this retired signing surface.
+  deadline: "unbound",
 } as const satisfies Record<keyof DeviceExecArgs, "bound" | "unbound">);
 
 /** The background start's own fields ({@link OUTSIDE_SANDBOX_EXEC_FIELDS}). */

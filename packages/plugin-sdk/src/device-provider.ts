@@ -15,11 +15,21 @@
 
 import { createHash } from "node:crypto";
 import {
+  type Deadline,
+  parseDeadline,
+  type Refresh,
+  type RefreshAck,
+  type TreeStop,
+} from "./device-controls.js";
+import {
   type ExecNetworkReport,
+  type LowerCeiling,
+  type MachineConsent,
   type OperationRules,
   parseExecNetworkReport,
   parseOperationRules,
 } from "./device-rules.js";
+import type { ServiceAdmission } from "./device-service.js";
 import type { DialInHandler } from "./dial-in.js";
 import type { AddressClass } from "./network-classes.js";
 
@@ -217,6 +227,8 @@ export interface ExecRequest {
   maxOutputBytes: number;
   tag: string;
   actor: ExecActor;
+  /** Required for grant-bound work. Install before launch, independently of the RPC timeout. */
+  deadline?: Deadline;
   rules: OperationRules;
   /**
    * Only for a managed background start. Retain output at this path until the deadline.
@@ -356,7 +368,18 @@ export function parseExecRequest(x: unknown): ExecRequest {
   if (!isRecord(x)) throw new TypeError("exec request must be an object");
   exactKeys(
     x,
-    ["command", "cwd", "env", "timeoutMs", "maxOutputBytes", "tag", "actor", "rules", "background"],
+    [
+      "command",
+      "cwd",
+      "env",
+      "timeoutMs",
+      "maxOutputBytes",
+      "tag",
+      "actor",
+      "rules",
+      "deadline",
+      "background",
+    ],
     "exec request",
   );
   if (typeof x.command !== "string" || x.command === "")
@@ -428,6 +451,7 @@ export function parseExecRequest(x: unknown): ExecRequest {
     maxOutputBytes,
     tag: x.tag,
     actor: Object.freeze(actor),
+    ...(x.deadline !== undefined && { deadline: parseDeadline(x.deadline) }),
     ...(background && { background }),
     rules,
   });
@@ -688,79 +712,25 @@ export function isSandboxScopeDeniedError(e: unknown): e is SandboxScopeDeniedEr
   );
 }
 
-/**
- * Why a device with an owner refused an approved call to run outside the sandbox for its owner's
- * consent on the machine: `never` (the owner chose not to be asked), `not-now` (the owner answered
- * Not now), `timeout` (nobody answered before the call's deadline; with a queued question's id when
- * it waits in `capybara-device prompts`), `rate_limited` (the machine shows no more dialogs for
- * now), `unreadable` (the machine cannot read its consent file) and `allowed-late` (the owner
- * allowed it after the call's deadline: the switch is on, the call is to be retried).
- */
-export type OutsideSandboxConsentReason =
-  | "never"
-  | "not-now"
-  | "timeout"
-  | "rate_limited"
-  | "unreadable"
-  | "allowed-late";
-
-/** A machine's outside-sandbox consent refusal: its reason and, when queued, the prompt id. */
+/** The local maximum is disabled, or the machine cannot determine its value. */
+export type OutsideSandboxConsentReason = "disabled" | "unreadable";
 export interface OutsideSandboxConsentRefusal {
   reason: OutsideSandboxConsentReason;
-  /** The queued question's id (8 lowercase hex digits): `capybara-device prompts allow <id>`. */
-  prompt?: string;
 }
 
-const OUTSIDE_CONSENT_REASONS: readonly string[] = [
-  "never",
-  "not-now",
-  "timeout",
-  "rate_limited",
-  "unreadable",
-  "allowed-late",
-];
-const OUTSIDE_CONSENT_RE =
-  /^(consent_needed|outside_sandbox_refused)\[([a-z_-]+)(?: prompt=([0-9a-f]{8}))?\]: /;
-
-/** The code of a refusal's reason: refused for good (`never`, `unreadable`), else still open. */
-const outsideConsentCode = (reason: OutsideSandboxConsentReason) =>
-  reason === "never" || reason === "unreadable" ? "outside_sandbox_refused" : "consent_needed";
-
-/**
- * The message of a {@link SandboxScopeDeniedError} for an outside-sandbox consent refusal: a
- * machine-readable head (`outside_sandbox_refused[never]: ` or
- * `consent_needed[timeout prompt=0a1b2c3d]: `) before the device's own `text`. A device sends it
- * as an ordinary scope denial (any provider relays the message unchanged); the kernel reads only
- * the head ({@link outsideSandboxConsentOf}) and writes its own text for the model.
- */
+/** A scope denial with a stable prefix for the kernel to recognize. */
 export function outsideSandboxConsentMessage(
   refusal: OutsideSandboxConsentRefusal,
   text: string,
 ): string {
-  const code = outsideConsentCode(refusal.reason);
-  const prompt =
-    refusal.prompt !== undefined && /^[0-9a-f]{8}$/.test(refusal.prompt)
-      ? ` prompt=${refusal.prompt}`
-      : "";
-  return `${code}[${refusal.reason}${prompt}]: ${text}`;
+  return `outside_sandbox_refused[${refusal.reason}]: ${text}`;
 }
 
-/**
- * The outside-sandbox consent refusal a scope denial carries in its message's head
- * ({@link outsideSandboxConsentMessage}), or undefined for any other error. Only the head is read:
- * a known reason under the code of its family (`outside_sandbox_refused[timeout]` is no refusal
- * head) and a prompt id of the queued shape.
- */
+/** Read only the machine's reason. The kernel supplies the message shown to the user. */
 export function outsideSandboxConsentOf(e: unknown): OutsideSandboxConsentRefusal | undefined {
   if (!isSandboxScopeDeniedError(e)) return undefined;
-  const m = OUTSIDE_CONSENT_RE.exec(e.message);
-  const reason = m?.[2];
-  if (reason === undefined || !OUTSIDE_CONSENT_REASONS.includes(reason)) return undefined;
-  if (m?.[1] !== outsideConsentCode(reason as OutsideSandboxConsentReason)) return undefined;
-  return {
-    reason: reason as OutsideSandboxConsentReason,
-    ...(m[3] !== undefined && { prompt: m[3] }),
-  };
+  const reason = /^outside_sandbox_refused\[(disabled|unreadable)\]: /.exec(e.message)?.[1];
+  return reason === "disabled" || reason === "unreadable" ? { reason } : undefined;
 }
 
 /**
@@ -1280,6 +1250,29 @@ export interface DeviceProvider {
    */
   readonly dialIn?: DialInHandler;
   /**
+   * Required for owner devices. On the matching enrollment, persist a reduction at the next
+   * revision and stop affected work before replying with the full resulting local maxima.
+   * Acknowledge an already applied reduction on retry. Never raise either switch remotely.
+   */
+  lowerCeiling?(
+    device: DeviceRef,
+    lower: LowerCeiling,
+    signal: AbortSignal,
+  ): Promise<MachineConsent>;
+  /**
+   * Required for owner devices. Refresh only a matching live binding at a newer revision.
+   * A retry acknowledges an installed revision without resetting the budget. A terminal stop
+   * wins over every delayed start and refresh. Compare the reply with the original request.
+   */
+  refreshDeadline?(h: SandboxHandle, refresh: Refresh, signal: AbortSignal): Promise<RefreshAck>;
+  /**
+   * Required for host services. Fence this placement and tree durably against late starts,
+   * even when unseen. Cancel queued work and confirm all descendants have exited before
+   * echoing the tree, including on retries. Keep the fence through the admission replay horizon.
+   * Never stop the daemon or infer that descendants exited because the daemon restarted.
+   */
+  stopTree?(h: SandboxHandle, tree: TreeStop, signal: AbortSignal): Promise<TreeStop>;
+  /**
    * Creates a device's file system. `name` looks like `cap-device-<deviceId>`. If a file
    * system with this name already exists, return it.
    */
@@ -1507,7 +1500,8 @@ export interface DeviceProvider {
    * service must apply a narrower network at once, restarting if needed. The service never
    * inherits a calling conversation's authority, even when another conversation reuses it.
    *
-   * A host start requires local machine consent for the service and its files.
+   * A host start requires the machine's local maximum and server consent for the exact
+   * service and files digest. The machine cannot grant server consent.
    *
    * With `opts.ifRunning` it never starts anything and reads only `spec.name` (the kernel sends
    * `{ name, runtime: "node", entry: "", args: [], files: {} }`, which must not be refused): a
@@ -1541,6 +1535,8 @@ export interface DeviceProvider {
     opts: {
       timeoutMs: number;
       signal: AbortSignal;
+      /** Kernel-only first-message context, separate from the plugin request body. */
+      admission?: ServiceAdmission;
     },
   ): Promise<Uint8Array>;
   /**
