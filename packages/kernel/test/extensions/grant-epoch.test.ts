@@ -131,6 +131,21 @@ it("fences by the deadline, with the slack left under the 5 s bound, when reads 
   epoch.stop();
 });
 
+it("does not use an in-flight pre-approval poll as the cutover snapshot", async () => {
+  const { epoch, read } = epochOf(["7", "8"]);
+  const prior = epoch.refresh();
+  expect(await epoch.refreshAfterCommit()).toBe("8");
+  expect(await prior).toBe("7");
+  expect(read).toHaveBeenCalledTimes(2);
+});
+
+it("never falls back to a fresh cached epoch on a failed cutover read", async () => {
+  const { epoch } = epochOf(["7", new Error("unavailable")]);
+  await epoch.refresh();
+  expect(await epoch.refreshAfterCommit()).toBeUndefined();
+  expect(epoch.fresh()).toBe("7");
+});
+
 it("shares one read between concurrent callers", async () => {
   const { epoch, read } = epochOf(["7"]);
   const results = await Promise.all([epoch.ensureFresh(), epoch.ensureFresh(), epoch.refresh()]);

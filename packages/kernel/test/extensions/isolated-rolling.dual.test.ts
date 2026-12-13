@@ -438,7 +438,10 @@ it("serves warm policy requests through real child processes across an install b
     });
     await expect(
       asPlatform("crash after warming", () => cli.ops.install(name, c, null)),
-    ).rejects.toThrow();
+    ).rejects.toMatchObject({
+      code: "extension.cutover_blocked",
+      details: [{ reason: "participant" }],
+    });
     expect(killed).toBe(true);
     expect(await current()).toBe(b);
     await vi.waitFor(

@@ -482,12 +482,14 @@ export class ExtensionAdminOps {
       if (nested)
         throw new ApiError("conflict", "Stage the isolated upgrade outside a transaction");
       const permit = changed.permit;
+      let reason: "preparation" | "publication" = "preparation";
       const abort = async () => {
-        await this.attempts.abort(name, permit.attemptId);
+        await this.attempts.abort(name, permit.attemptId, { reason });
         await this.signalCutover(name);
       };
       try {
         await this.prepareReplicas(permit, target.section);
+        reason = "publication";
         const frozen: FrozenInstall = {
           abort,
           publish: async (finish) => {
@@ -566,7 +568,15 @@ export class ExtensionAdminOps {
     let freezing = false;
     for (;;) {
       const phase = await this.attempts.phase(permit.attemptId);
-      if (phase === "aborted") throw await this.attempts.abortError(permit);
+      if (phase === "aborted") {
+        const error = await this.attempts.abortError(permit);
+        this.log.warn("Isolated upgrade aborted", {
+          plugin: name,
+          attemptId: permit.attemptId,
+          details: error.details,
+        });
+        throw error;
+      }
       if (phase === "published")
         throw new ApiError("conflict", "The isolated update has already been published.");
       if (!freezing && (await this.attempts.freeze(permit))) {

@@ -38,6 +38,27 @@ type Preparation = Omit<InstallWarmPermit, "attemptId"> & {
     | { reviewer: string; review: RevisionReview; ack: FullAccessAcknowledgement }
   );
 
+const abortMessages = {
+  timeout: "The upgrade timed out before all replicas were ready.",
+  freeze_budget: "The upgrade ran out of time during the dispatch freeze.",
+  epoch_changed: "The grant epoch changed again during the cutover recheck.",
+  recheck_failed: "The replica could not recheck cutover authorization.",
+  epoch_unavailable: "The replica could not confirm a fresh grant epoch.",
+  authority: "The staged revision no longer has warm-up authority.",
+  participant: "A replica could not complete its cutover checks.",
+  preparation: "The writer could not prepare the upgrade.",
+  publication: "The writer could not publish the upgrade.",
+  cancelled: "The upgrade was cancelled.",
+};
+
+export type CutoverAbort =
+  | {
+      reason: keyof typeof abortMessages;
+      replicaId?: string;
+      step?: "config" | "stage" | "receipt";
+    }
+  | { replicaId: string; missingWarmTargets: number };
+
 interface Receipt {
   replicaId: string;
   incarnation: string;
@@ -158,18 +179,21 @@ export class InstallAttempts {
       generation = grant.generation;
       reviewHash = input.reviewHash;
     }
+    // A writer can disappear before observing expiry. Diagnose its decision
+    // before removing the old attempt, in this same install transaction.
+    const expired = await db
+      .selectFrom("extension_install_attempts")
+      .where("plugin", "=", input.plugin)
+      .where("phase", "in", ["warming", "freezing"])
+      .where("expires_at", "<=", sql<Date>`clock_timestamp()`)
+      .select("id")
+      .executeTakeFirst();
+    if (expired) await this.abort(input.plugin, expired.id);
     await db
       .deleteFrom("extension_install_attempts")
       .where("plugin", "=", input.plugin)
       .where((eb) =>
-        eb.or([
-          eb("phase", "=", "aborted"),
-          eb.and([
-            eb("phase", "!=", "published"),
-            eb("expires_at", "<=", sql<Date>`clock_timestamp()`),
-          ]),
-          eb("drain_until", "<=", sql<Date>`clock_timestamp()`),
-        ]),
+        eb.or([eb("phase", "=", "aborted"), eb("drain_until", "<=", sql<Date>`clock_timestamp()`)]),
       )
       .execute();
     const permit: InstallWarmPermit = {
@@ -306,13 +330,15 @@ export class InstallAttempts {
   async phase(id: string) {
     const row = await this.kdb.db
       .selectFrom("extension_install_attempts")
-      .select("phase")
+      .select(["plugin", "phase", sql<boolean>`expires_at <= clock_timestamp()`.as("expired")])
       .where("id", "=", id)
-      .where((eb) =>
-        eb.or([eb("phase", "=", "published"), eb("expires_at", ">", sql<Date>`clock_timestamp()`)]),
-      )
       .executeTakeFirst();
-    return row?.phase ?? "aborted";
+    if (!row) return "aborted";
+    if (row.expired && (row.phase === "warming" || row.phase === "freezing")) {
+      // Publication may still own the row. Respect its decision if it commits.
+      return this.abort(row.plugin, id);
+    }
+    return row.phase;
   }
 
   /** Only deployment config fences publication. Org overrides can change which targets
@@ -557,24 +583,53 @@ export class InstallAttempts {
   async abort(
     plugin: string,
     attemptId: string,
-    shortfall?: { replicaId: string; missingWarmTargets: number },
-  ): Promise<void> {
-    const result = await this.kdb.db
-      .updateTable("extension_install_attempts")
+    failure?: CutoverAbort,
+  ): Promise<"published" | "aborted"> {
+    const db = this.kdb.db;
+    const attempt = await db
+      .selectFrom("extension_install_attempts")
       .where("plugin", "=", plugin)
       .where("id", "=", attemptId)
-      .where("phase", "in", ["warming", "freezing"])
-      .set({ phase: "aborted" })
+      .select(["phase", sql<boolean>`expires_at <= clock_timestamp()`.as("expired")])
+      .forUpdate()
       .executeTakeFirst();
-    // Only the replica that won the abort records its reason. The writer can be
-    // another process and can miss the bus hint, so commit both together.
-    if (shortfall && result.numUpdatedRows === 1n) {
-      await audit(this.kdb.db, {
-        action: "extension.cutover_blocked",
-        target: attemptId,
-        detail: { plugin, reason: "warm_capacity", ...shortfall },
-      });
+    if (!attempt || attempt.phase === "aborted") return "aborted";
+    if (attempt.phase === "published") return "published";
+    const phase = attempt.phase;
+    const detail: Record<string, unknown> =
+      failure && "missingWarmTargets" in failure
+        ? { reason: "warm_capacity", ...failure }
+        : { reason: "cancelled", ...failure };
+    if (attempt.expired) {
+      // Record receipt progress at the decision, never infer the cause from
+      // replica health observed later by an API reader.
+      const receipts = await db
+        .selectFrom("extension_install_participants")
+        .where("attempt_id", "=", attemptId)
+        .select(["warmed_at", "frozen_at"])
+        .execute();
+      // A participant may report a specific failure after the database deadline.
+      // Passive expiry observers have no earlier failure to attribute.
+      if (failure && detail.reason !== "timeout") detail.cause = detail.reason;
+      detail.reason = phase === "freezing" ? "freeze_budget" : "timeout";
+      detail.participants = receipts.length;
+      detail.pendingReceipts = receipts.filter((r) =>
+        phase === "freezing" ? !r.frozen_at : !r.warmed_at,
+      ).length;
+      detail.blockers = (await this.blockers(plugin)).map((b) => b.reason);
     }
+    await db
+      .updateTable("extension_install_attempts")
+      .where("id", "=", attemptId)
+      .set({ phase: "aborted" })
+      .executeTakeFirstOrThrow();
+    // First decision wins. The writer may be on another replica.
+    await audit(db, {
+      action: "extension.cutover_blocked",
+      target: attemptId,
+      detail: { plugin, phase, ...detail },
+    });
+    return "aborted";
   }
 
   /** Diagnostic only. The attempt id scopes this indexed lookup to one decision. */
@@ -590,11 +645,18 @@ export class InstallAttempts {
         .executeTakeFirst(),
     );
     const missing = event?.detail.missingWarmTargets;
-    if (typeof missing === "number" && missing > 0)
+    const reason = event?.detail.reason;
+    if (reason === "warm_capacity" && typeof missing === "number" && missing > 0)
       return new ApiError(
         "extension.cutover_blocked",
         "The prior revision is still installed. Increase extensionHost.capacity.servingLanes or retry when load drops.",
         [{ reason: "warm_capacity", missingWarmTargets: missing }],
+      );
+    if (typeof reason === "string" && Object.hasOwn(abortMessages, reason))
+      return new ApiError(
+        "extension.cutover_blocked",
+        `${abortMessages[reason as keyof typeof abortMessages]} The prior revision remains installed.`,
+        [{ reason }],
       );
     // Replica health can change independently after an abort. Only a diagnosis
     // committed with this attempt can explain it to the caller.

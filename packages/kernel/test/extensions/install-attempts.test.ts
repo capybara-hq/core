@@ -342,10 +342,41 @@ it("binds migration, warm-only authority and the freeze to one reviewed attempt 
   expect.soft(await publishable(), "expired while checking receipts").toBe(false);
   spy.mockRestore();
   // The catalog transaction rolled back. No successful warm or freeze ever publishes B.
+  await store.abort(plugin, permit.attemptId, {
+    reason: "epoch_changed",
+    step: "stage",
+    replicaId: "masked",
+  });
+  expect(await store.phase(permit.attemptId)).toBe("aborted");
   await store.abort(plugin, permit.attemptId);
+  expect(await store.abortError(permit)).toMatchObject({ details: [{ reason: "freeze_budget" }] });
+  const late = await db
+    .selectFrom("audit_events")
+    .select("detail")
+    .where("action", "=", "extension.cutover_blocked")
+    .where("target", "=", permit.attemptId)
+    .execute();
+  expect(late).toEqual([
+    {
+      detail: expect.objectContaining({
+        reason: "freeze_budget",
+        cause: "epoch_changed",
+        step: "stage",
+        replicaId: "masked",
+      }),
+    },
+  ]);
   expect(await publishable()).toBe(false);
   expect(await migrateTarget()).toBe("busy");
   expect(await current()).toMatchObject({ sha256: a, migrated_sha: a });
+  const passive = await prepare();
+  await db
+    .updateTable("extension_install_attempts")
+    .where("id", "=", passive.attemptId)
+    .set({ expires_at: sql<Date>`clock_timestamp()` })
+    .execute();
+  expect(await store.phase(passive.attemptId)).toBe("aborted");
+  expect(await store.abortError(passive)).toMatchObject({ details: [{ reason: "timeout" }] });
   const retry = await prepare();
   await db
     .updateTable("extension_installs")
@@ -367,6 +398,8 @@ it("binds migration, warm-only authority and the freeze to one reviewed attempt 
     ),
   ).toBe("busy");
   await store.abort(plugin, retry.attemptId);
+  expect(await store.abortError(retry)).toMatchObject({ details: [{ reason: "cancelled" }] });
+  const unrecorded = { ...retry, attemptId: randomUUID() };
   const unknown = await prepare();
   for (const state of ["failing", "not_configured"] as const) {
     await db
@@ -379,7 +412,7 @@ it("binds migration, warm-only authority and the freeze to one reviewed attempt 
       reason: state,
     });
     // A later replica failure cannot explain an unrelated, already aborted attempt.
-    expect(await store.abortError(retry)).toMatchObject({
+    expect(await store.abortError(unrecorded)).toMatchObject({
       status: 409,
       code: "extension.cutover_blocked",
       details: [{ reason: "unknown" }],
@@ -440,6 +473,24 @@ it("binds migration, warm-only authority and the freeze to one reviewed attempt 
     placement: [],
   });
   const next = await prepare();
+  // A later preparation may be the first observer of an abandoned, expired attempt.
+  expect(await store.abortError(unknown)).toMatchObject({ details: [{ reason: "timeout" }] });
+  const expiry = await db
+    .selectFrom("audit_events")
+    .select("detail")
+    .where("target", "=", unknown.attemptId)
+    .where("action", "=", "extension.cutover_blocked")
+    .execute();
+  expect(expiry).toEqual([
+    {
+      detail: expect.objectContaining({
+        phase: "warming",
+        reason: "timeout",
+        participants: 2,
+        pendingReceipts: 1,
+      }),
+    },
+  ]);
   const participant = () =>
     db
       .selectFrom("extension_install_participants")
