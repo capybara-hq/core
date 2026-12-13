@@ -1,6 +1,8 @@
 import { getEventListeners } from "node:events";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
+import { metrics } from "@opentelemetry/api";
+import { MeterProvider, MetricReader } from "@opentelemetry/sdk-metrics";
 import { Agent, buildConnector, fetch as undiciFetch } from "undici";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createExtensionNet, createPushEgress, fenceExtensionNet } from "../../src/ctx/net.js";
@@ -543,6 +545,73 @@ it.each(["dns", "request", "response"])(
       resume.release();
       f.pool.close();
       await inFlight.catch(() => {});
+    }
+  },
+);
+
+class PoolReader extends MetricReader {
+  protected async onForceFlush(): Promise<void> {}
+  protected async onShutdown(): Promise<void> {}
+}
+
+it.each([1, 2])(
+  "queues only the next H1 request at a configured cap of %i per org",
+  async (limit) => {
+    const reader = new PoolReader();
+    const provider = new MeterProvider({ readers: [reader] });
+    expect(metrics.setGlobalMeterProvider(provider)).toBe(true);
+    const life = new AbortController();
+    const dispatch = vi.spyOn(Agent.prototype, "dispatch");
+    const held: ServerResponse[] = [];
+    handler = (req, res) => {
+      if (req.url !== "/hold") return res.end("ok");
+      held.push(res);
+      res.write("held");
+    };
+    const settings = { allowInsecureLoopback: true, noProxy: [], maxConnectionsPerOrigin: limit };
+    const net = createExtensionNet({
+      config: { get: () => ({ net: settings }) } as unknown as Pick<KernelConfigService, "get">,
+      allowances: { policyFor: async () => LOOPBACK },
+      log: { warn: () => {} },
+      plugin: "pool-test",
+      privateEndpointDeclared: () => false,
+      privateEndpointGranted: () => ({ allowed: false, reason: "ungranted" }),
+      signal: life.signal,
+      reuseConnections: true,
+    });
+    settings.maxConnectionsPerOrigin = 8;
+    const request = (org: string, path: string) =>
+      withOrgScope(org, () => net.fetch(`http://127.0.0.1:${port}/${path}`, {}));
+    try {
+      const first = await Promise.all(Array.from({ length: limit }, () => request("a", "hold")));
+      expect(held).toHaveLength(limit);
+      const next = request("a", "queued").then((r) => r.text());
+      void next.catch(() => {});
+      await vi.waitFor(() => expect(dispatch).toHaveBeenCalledTimes(limit + 1));
+      expect(await (await request("b", "independent")).text()).toBe("ok");
+      expect(seen.map((r) => r.url)).not.toContain("/queued");
+      held[0]?.end();
+      expect(await next).toBe("ok");
+      for (const res of held.slice(1)) res.end();
+      expect(await Promise.all(first.map((r) => r.text()))).toEqual(Array(limit).fill("held"));
+      const points = (await reader.collect()).resourceMetrics.scopeMetrics
+        .flatMap((scope) => scope.metrics)
+        .find((m) => m.descriptor.name === "capybara.extension.net.pool_wait_seconds")?.dataPoints;
+      expect(points).toHaveLength(2);
+      for (const queued of [false, true]) {
+        const point = points?.find((p) => p.attributes.queued === queued);
+        if (!point || typeof point.value !== "object" || !("sum" in point.value))
+          throw new Error("Missing wait histogram");
+        expect(point.attributes).toEqual({ plugin: "pool-test", queued });
+        expect(point.value.count).toBe(queued ? 1 : limit + 1);
+        if (queued) expect(point.value.sum).toBeGreaterThan(0);
+        else expect(point.value.sum).toBe(0);
+      }
+    } finally {
+      life.abort();
+      dispatch.mockRestore();
+      metrics.disable();
+      await provider.shutdown();
     }
   },
 );

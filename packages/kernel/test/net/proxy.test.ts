@@ -499,7 +499,8 @@ describe("pooled HTTP/2 egress", () => {
       await new Promise<void>((resolve) => h2.listen(0, "127.0.0.1", resolve));
       const port = (h2.address() as AddressInfo).port;
       tunnelPort = port;
-      const pool = new PinnedClientPool();
+      const waits: boolean[] = [];
+      const pool = new PinnedClientPool(undefined, 1, undefined, (queued) => waits.push(queued));
       const targetUrl = `https://target.example:${port}/send`;
       const net =
         route === "connect"
@@ -538,6 +539,10 @@ describe("pooled HTTP/2 egress", () => {
           });
           void held.catch(() => {});
           await reading;
+          // A live H2 response still leaves the session available for multiplexing.
+          expect(await request()).toBe("http2");
+          expect(sessions.size).toBe(1);
+          expect(waits).toEqual([false, false, false, false]);
           addresses = [...addresses, { address: "93.184.216.35", family: 4 }];
           expect(await request()).toBe("http2");
           expect(sessions.size).toBe(2);

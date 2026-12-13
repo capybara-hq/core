@@ -1,6 +1,6 @@
 import type { LookupAddress } from "node:dns";
 import { isIP, type Socket } from "node:net";
-import { Agent, buildConnector, fetch as undiciFetch } from "undici";
+import { Agent, buildConnector, type Dispatcher, fetch as undiciFetch } from "undici";
 import { bypassesProxy, proxyAgent } from "./proxy.js";
 import {
   hostEntryExempts,
@@ -248,7 +248,7 @@ export type CheckedFetchRoute = { ips: string[]; proxyUrl?: string; port?: numbe
 
 export type SafeFetchOptions = {
   /** Host-only dispatcher owner. The caller releases it after consuming the body. */
-  acquireDispatcher?: (route: CheckedFetchRoute) => Agent;
+  acquireDispatcher?: (route: CheckedFetchRoute) => Dispatcher;
   lookup?: LookupFn;
   maxBytes?: number;
   /** A 3xx response (other than 304): `refuse` (default) rejects with `net.redirect`, `return` returns it. */

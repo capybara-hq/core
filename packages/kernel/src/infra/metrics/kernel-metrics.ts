@@ -32,6 +32,13 @@ function instruments(meter: Meter) {
         "Closed upgraded connections of in-process extensions by plugin, kind and reason",
       unit: "{connection}",
     }),
+    poolWait: meter.createHistogram("capybara.extension.net.pool_wait_seconds", {
+      advice: {
+        explicitBucketBoundaries: [0, 0.001, 0.005, 0.01, 0.05, 0.1, 0.2, 0.5, 1, 2, 5, 10, 30],
+      },
+      description: "Serving fetch pool wait through request start, zero for immediate admission",
+      unit: "s",
+    }),
     netBytes: meter.createCounter("capybara.extension.net.bytes", {
       description:
         "Bytes in-process extensions moved through ctx.net (fetch bodies and upgraded connections) by plugin and direction",
@@ -158,4 +165,8 @@ export function recordExtensionNetBytes(
   bytes: number,
 ): void {
   if (bytes > 0) counters().netBytes.add(bytes, { plugin, direction });
+}
+
+export function recordExtensionPoolWait(plugin: string, queued: boolean, seconds: number): void {
+  counters().poolWait.record(seconds, { plugin, queued });
 }

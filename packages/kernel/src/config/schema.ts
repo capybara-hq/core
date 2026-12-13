@@ -1147,6 +1147,19 @@ export const KernelConfigSchema = z.strictObject({
     .prefault({} as never),
   net: z
     .strictObject({
+      maxConnectionsPerOrigin: platformOnly(
+        z
+          .number()
+          .int()
+          .positive()
+          .default(32)
+          .meta(
+            meta({
+              description:
+                "Maximum connections per origin in each serving extension instance's org-partitioned fetch pool on each replica (restart required). Higher limits let more HTTP/1.1 streams run concurrently but can retain more idle sockets and open more HTTP/2 sessions before ALPN completes",
+            }),
+          ),
+      ),
       allowInsecureLoopback: z
         .boolean()
         .default(false)
