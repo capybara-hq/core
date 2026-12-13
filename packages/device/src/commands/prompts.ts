@@ -10,7 +10,6 @@ import {
   SERVICE_ALLOW_QUESTION,
 } from "../consent/texts.js";
 import { confirmOnTerminal } from "./confirm.js";
-import { keysHint } from "./outside-sandbox.js";
 
 export interface PromptsDeps {
   /** The connection's directory: its consent and its queued prompts. */
@@ -91,8 +90,6 @@ export async function promptsCommand(
         if (p.kind !== "outside-sandbox") out(`  files ${p.service.digest}`);
       }
       out("Answer with: capybara-device prompts allow <id> | prompts deny <id>");
-      const hint = keysHint(deps.stateDir, lang);
-      if (hint !== undefined) out(hint);
       return 0;
     }
     const p = queue.find(cmd.id);
@@ -112,17 +109,8 @@ export async function promptsCommand(
       return 1;
     }
     // the person reads what it grants and confirms, like outside-sandbox on
-    const lang = deps.lang ?? consentLanguage();
-    const question = describe(p, lang, out);
-    const hint = keysHint(deps.stateDir, lang);
-    const confirmed = await confirmOnTerminal({
-      yes: cmd.yes,
-      ask: deps.ask,
-      question,
-      out,
-      err,
-      ...(hint !== undefined && { hint }),
-    });
+    const question = describe(p, deps.lang ?? consentLanguage(), out);
+    const confirmed = await confirmOnTerminal({ yes: cmd.yes, ask: deps.ask, question, out, err });
     if (!confirmed) return 1;
     // recorded before the prompt goes, so a failed write leaves the question to answer again
     const done = apply(store, p);

@@ -13,6 +13,7 @@ import { MacOperationSupervisor } from "../src/exec/operation-supervisor.js";
 import { digest } from "../src/exec/operation-types.js";
 import { discardSpareWorker, type MacWorkerRequest } from "../src/exec/operation-worker.js";
 import { shellQuote } from "../src/exec/shared.js";
+import { commandTag } from "./helpers/command-tag.js";
 import { sealWorkspaceRuntime } from "./runtime-seal.js";
 
 // restricted workers launch only from a verified, sealed runtime closure (B-7)
@@ -183,7 +184,8 @@ it("only a never-seen tag is unknown; killing it does not stop a different worke
   const f = await fixture();
   const tag = await f.supervisor.start(request(f.stateDir), "hash", 2000, signal);
   expect(await f.supervisor.status("other", signal)).toEqual({ state: "unknown" });
-  expect(await f.supervisor.kill(["other"], signal)).toEqual({ killed: [] });
+  const unseen = commandTag("other");
+  expect(await f.supervisor.kill([unseen], signal)).toEqual({ killed: [], stopped: [unseen] });
   expect(await f.supervisor.status(tag, signal)).toEqual({ state: "running" });
   await f.supervisor.stop(tag, { graceMs: 0, signal });
 });
@@ -1147,6 +1149,59 @@ const foreground = (stateDir: string, operationId: string, admitBeforeMs: number
   const { managedOutput: _, ...rest } = request(stateDir);
   return { ...rest, tag: operationId, admitBeforeMs };
 };
+it("a kill during artifact setup settles before any worker is dispatched", async () => {
+  let release!: () => void, entered!: () => void;
+  const ready = new Promise<void>((r) => {
+    entered = r;
+  });
+  const gate = new Promise<void>((r) => {
+    release = r;
+  });
+  const f = await fixture(false, async (name) => {
+    if (name === "creation-verify") {
+      entered();
+      await gate;
+    }
+  });
+  const req = { ...request(f.stateDir), tag: commandTag("setup") };
+  const pending = f.supervisor.start(req, "hash", 2000, signal);
+  await ready;
+  try {
+    expect(await f.supervisor.kill([req.tag], signal)).toEqual({ killed: [], stopped: [req.tag] });
+  } finally {
+    release();
+  }
+  await expect(pending).rejects.toThrow(/revoked/);
+  expect(f.starts()).toBe(0);
+  const recovered = new MacOperationSupervisor({
+    stateDir: f.stateDir,
+    deviceId: "d",
+    now: () => 1,
+  });
+  expect(await recovered.kill([req.tag], signal)).toEqual({ killed: [], stopped: [req.tag] });
+  await expect(recovered.start(req, "hash", 2000, signal)).rejects.toThrow(/revoked/);
+});
+it("never acknowledges an unseen stop before its durable exclusion", async () => {
+  const f = await fixture();
+  let failed = true;
+  const supervisor = new MacOperationSupervisor({
+    stateDir: f.stateDir,
+    deviceId: "d",
+    beforePersist: () => {
+      if (failed) throw Error("disk full");
+    },
+  });
+  const tag = commandTag("unseen");
+  await expect(supervisor.kill([tag], signal)).rejects.toThrow(/persist/);
+  expect(await supervisor.status(tag, signal)).toEqual({ state: "unknown" });
+  failed = false;
+  expect(await supervisor.kill([tag], signal)).toEqual({ killed: [], stopped: [tag] });
+  const recovered = new MacOperationSupervisor({ stateDir: f.stateDir, deviceId: "d" });
+  expect(await recovered.kill([tag], signal)).toEqual({ killed: [], stopped: [tag] });
+  await expect(
+    recovered.execute(foreground(f.stateDir, tag, Date.now() + 10000), "hash", signal),
+  ).rejects.toThrow(/already ran/);
+});
 it("reports old journal state without reading, reaping or deleting it", async () => {
   const f = await fixture();
   const old = join(f.stateDir, `operation-journal-${digest("d")}.json`);

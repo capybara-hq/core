@@ -2,14 +2,12 @@ import { once } from "node:events";
 import { mkdir, mkdtemp, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { machineConsentSubject } from "@capybara-hq/plugin-sdk";
 import type { DeviceHello, DeviceResponse } from "@capybara-hq/plugin-sdk/device-protocol";
 import { afterEach, expect, it, vi } from "vitest";
 import WebSocket, { WebSocketServer } from "ws";
 import { createStagedSessionState, drainStagedSession, serveStagedSession } from "../src/client.js";
 import { createMacOperationBackend } from "../src/exec/mac-operation-backend.js";
 import type { MacWorkerRequest } from "../src/exec/operation-worker.js";
-import type { StagedOwner } from "../src/server-ops.js";
 import {
   PROGRAM_RUN_ID,
   type StagedMachineControl,
@@ -23,11 +21,6 @@ import {
   stagedHello,
 } from "./dial-in-wire.js";
 import { commandTag } from "./helpers/command-tag.js";
-import { testOwner } from "./helpers/no-widening.js";
-import { machine, statement, T0 } from "./helpers/signing.js";
-
-/** The widening parts these tests treat as signed (the signatures have their own tests). */
-const SIGNED = { outside: true };
 
 const cleanups: (() => Promise<unknown>)[] = [];
 afterEach(async () => {
@@ -42,8 +35,6 @@ async function fixture(
     readyCap?: number;
     /** The machine lifecycle (`create` / `stop`); absent: unsupported. */
     machine?: StagedMachineControl;
-    /** The owner's records (the signature checks); absent: none. */
-    owner?: StagedOwner;
   } = {},
 ) {
   const root = await realpath(await mkdtemp(join(tmpdir(), "cap-output-session-")));
@@ -114,7 +105,6 @@ async function fixture(
     true,
     1000,
     signal(),
-    async () => args.rules,
   );
   cleanups.push(async () => {
     finish();
@@ -156,7 +146,6 @@ async function fixture(
     roots,
     sessionIsolation: false,
     consent: { epoch: "e1", revision: 1, outsideSandbox: "off", hostServices: "off", services: [] },
-    keysRevision: { epoch: "none", revision: 0 },
   };
   const hello = stagedHello(body);
   let state = opts.state ?? createStagedSessionState({ graceMs: 10000 });
@@ -166,7 +155,7 @@ async function fixture(
     { maxFrameBytes: 69632 },
     backend,
     state,
-    opts.owner ?? testOwner(SIGNED),
+    {},
     opts.machine,
   );
   if (negotiate) await expect.poll(() => session.ready()).toBeDefined();
@@ -202,14 +191,7 @@ async function fixture(
     reconnect: async (next = state) => {
       state = next;
       ({ client, socket } = await open());
-      session = serveStagedSession(
-        client,
-        hello,
-        { maxFrameBytes: 69632 },
-        backend,
-        state,
-        testOwner(SIGNED),
-      );
+      session = serveStagedSession(client, hello, { maxFrameBytes: 69632 }, backend, state, {});
       await expect.poll(() => session.ready()).toBeDefined();
     },
     request,
@@ -613,7 +595,7 @@ it("the reconnect grace is required: no silent default of 0 (B-4)", async () => 
       { maxFrameBytes: 1 },
       backend,
       undefined as never,
-      testOwner(SIGNED),
+      {},
     ),
   ).toThrow(/session state/);
 });
@@ -653,7 +635,7 @@ it("session states are kept per credential; a change discards held answers (rere
       { maxFrameBytes: 1 },
       f.backend,
       first,
-      testOwner(SIGNED),
+      {},
     ),
   ).toThrow(/session state/);
   await f.reconnect(second);
@@ -741,7 +723,6 @@ it("the hello is the dial-in envelope around the device protocol body", async ()
     roots: { workspace: "/w", skills: "/s", tmp: "/t" },
     sessionIsolation: false,
     consent: { epoch: "e1", revision: 1, outsideSandbox: "off", hostServices: "off", services: [] },
-    keysRevision: { epoch: "none", revision: 0 },
   } satisfies DeviceHello;
   serveStagedSession(
     client,
@@ -752,7 +733,7 @@ it("the hello is the dial-in envelope around the device protocol body", async ()
     { maxFrameBytes: 69632 },
     {} as Parameters<typeof serveStagedSession>[3],
     createStagedSessionState({ graceMs: 0 }),
-    testOwner(SIGNED),
+    {},
   );
   const [raw] = (await first) as [Buffer];
   expect(JSON.parse(raw.toString())).toEqual({
@@ -765,29 +746,22 @@ it("the hello is the dial-in envelope around the device protocol body", async ()
   });
 });
 
-it("a signed operation is served independently of an instance: the machine verifies and applies it", async () => {
-  const m = await machine();
-  cleanups.push(async () => m.cleanup());
-  const f = await fixture(true, { owner: { log: m.log, signatures: m.signatures } });
-  const approval = await m.passkey.sign(
-    statement(
-      "machine-consent",
-      machineConsentSubject({ switch: "outside-sandbox" }),
-      "device",
-      T0,
-    ),
-  );
-  const ok = await f.request("signed", { type: "record", approval }).response;
-  expect(ok).toMatchObject({ ok: true, result: { applied: true } });
-  expect(m.consent.readFile().outsideSandbox).toBe("on");
-  // a statement naming a key the machine never pinned changes nothing
-  const forged = await f.request("signed", {
-    type: "record",
-    approval: { ...approval, keyId: "nobody" },
-  }).response;
-  expect(forged).toMatchObject({ ok: true, result: { applied: false, reason: "unknown_key" } });
+it("refuses obsolete signed control operations", async () => {
+  const f = await fixture();
+  const closed = once(f.client, "close");
+  f.socket.send(requestFrame("gone", "signed", {}, 1000));
+  expect((await closed)[0]).toBe(4400);
+  f.finish();
 });
 
+it("keeps durable stop acknowledgments when both tag lists cannot fit the negotiated frame", async () => {
+  const f = await fixture(true, { readyCap: 2048 });
+  const tags = Array.from({ length: 36 }, (_, i) => commandTag(`job-${i}`));
+  vi.spyOn(f.backend, "kill").mockResolvedValueOnce({ killed: tags, stopped: tags });
+  const reply = await f.request("kill", { tags }).response;
+  expect(reply).toMatchObject({ ok: true, result: { killed: [], stopped: tags } });
+  f.finish();
+});
 it("machine applies settings frame", async () => {
   const applied: unknown[] = [];
   const machine: StagedMachineControl = {

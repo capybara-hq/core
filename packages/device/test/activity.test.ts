@@ -8,10 +8,7 @@ import type { MacOperationBackend } from "../src/exec/mac-operation-backend.js";
 import { MacOperationSupervisor } from "../src/exec/operation-supervisor.js";
 import type { MacWorkerRequest } from "../src/exec/operation-worker.js";
 import { type StagedOwner, serveOperationV9 } from "../src/server-ops.js";
-import { testOwner } from "./helpers/no-widening.js";
-
-/** The widening parts these tests treat as signed (the signatures have their own tests). */
-const SIGNED = { roots: ["/work"], outside: true };
+import { commandTag } from "./helpers/command-tag.js";
 
 // What the control socket's `running` op lists: the operations executing now, with who asked
 // and how they run, never the command, its arguments or its environment.
@@ -63,7 +60,7 @@ describe("RunningOperations", () => {
 
 const scope = (profile: "approve-for-me" | "full-access") => ({
   actor: { accountId: "acc_1", conversationId: "conv_1" },
-  tag: "t1",
+  tag: commandTag("t1"),
   rules: {
     writeRoots: ["/work"],
     privateHosts: [],
@@ -78,7 +75,7 @@ const request = (args: unknown) =>
 describe("running operations from the operation dispatch", () => {
   const run = async (profile: "approve-for-me" | "full-access", fail = false) => {
     const running = new RunningOperations();
-    const owner: StagedOwner = testOwner(SIGNED, { running });
+    const owner: StagedOwner = { running };
     let during: RunningOperation[] = [];
     const backend = {
       command: async (
@@ -86,9 +83,9 @@ describe("running operations from the operation dispatch", () => {
         _bg: boolean,
         _d: number,
         _s: AbortSignal,
-        admit: () => Promise<unknown>,
+        onReserved: () => void,
       ) => {
-        await admit();
+        onReserved();
         during = running.list();
         if (fail) throw new Error("boom");
         return { stdout: "", stderr: "", exitCode: 0, truncated: false, timedOut: false };
@@ -115,7 +112,7 @@ describe("running operations from the operation dispatch", () => {
     expect(res).toMatchObject({ ok: true });
     expect(during).toEqual([
       {
-        tag: "t1",
+        tag: commandTag("t1"),
         conversationId: "conv_1",
         accountId: "acc_1",
         isolation: "restricted",
@@ -221,17 +218,17 @@ describe("background tasks in the running operations", () => {
   it("the dispatch keeps a started background task until the worker reports its end", async () => {
     for (const state of ["running", "exited"] as const) {
       const running = new RunningOperations();
-      const owner: StagedOwner = testOwner(SIGNED, { running });
+      const owner: StagedOwner = { running };
       const backend = {
         command: async (
           _i: unknown,
           _bg: boolean,
           _d: number,
           _s: AbortSignal,
-          admit: () => Promise<unknown>,
+          onReserved: () => void,
         ) => {
-          await admit();
-          if (state === "exited") running.endOperation("t1");
+          onReserved();
+          if (state === "exited") running.endOperation(commandTag("t1"));
           return { startedAt: new Date().toISOString() };
         },
       } as unknown as MacOperationBackend;
@@ -252,9 +249,11 @@ describe("background tasks in the running operations", () => {
         never,
         owner,
       );
-      expect(running.list().map((o) => o.tag)).toEqual(state === "running" ? ["t1"] : []);
+      expect(running.list().map((o) => o.tag)).toEqual(
+        state === "running" ? [commandTag("t1")] : [],
+      );
       // the backend reports the worker's end: it leaves
-      running.endOperation("t1");
+      running.endOperation(commandTag("t1"));
       expect(running.list()).toEqual([]);
     }
   });

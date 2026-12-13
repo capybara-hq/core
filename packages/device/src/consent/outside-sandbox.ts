@@ -25,19 +25,11 @@ export class OutsideSandboxRefusedError extends SandboxScopeDeniedError {
   constructor(
     readonly reason: OutsideSandboxReason,
     readonly prompt?: string,
-    /** Appended for a question still open, on a machine with pinned keys (`KEY_ALLOW_HINT`). */
-    hint?: string,
   ) {
     super(
       outsideSandboxConsentMessage(
         { reason, ...(prompt !== undefined && { prompt }) },
-        outsideMessage(reason, prompt) +
-          (hint !== undefined &&
-          reason !== "never" &&
-          reason !== "unreadable" &&
-          reason !== "allowed-late"
-            ? ` ${hint}`
-            : ""),
+        outsideMessage(reason, prompt),
       ),
     );
     this.code =
@@ -94,19 +86,8 @@ export function outsideSandboxGate(o: {
   queue?: PromptsQueue;
   /** The clock (default `Date.now`); a test seam. */
   now?: () => number;
-  /** `KEY_ALLOW_HINT` on a machine with pinned keys (the question can be answered remotely). */
-  keysHint?: () => string | undefined;
 }): (scope: { admitBeforeMs: number }, signal?: AbortSignal) => Promise<void> {
   const now = o.now ?? Date.now;
-  const refused = (reason: OutsideSandboxReason, prompt?: string) => {
-    let hint: string | undefined;
-    try {
-      hint = o.keysHint?.();
-    } catch {
-      hint = undefined;
-    }
-    return new OutsideSandboxRefusedError(reason, prompt, hint);
-  };
   /** The dialog open now, shared by every call that waits for it. */
   let open: Promise<DialogResult> | undefined;
   /** The question last queued for `capybara-device prompts`, while it refuses without a dialog. */
@@ -124,12 +105,12 @@ export function outsideSandboxGate(o: {
     try {
       return o.consent.readFile().outsideSandbox;
     } catch {
-      throw refused("unreadable");
+      throw new OutsideSandboxRefusedError("unreadable");
     }
   };
   const decided = (): boolean => {
     const s = state();
-    if (s === "never") throw refused("never");
+    if (s === "never") throw new OutsideSandboxRefusedError("never");
     return s === "on";
   };
   /** Opens the dialog; its answer is stored whenever it comes, whoever still waits for it. */
@@ -157,12 +138,12 @@ export function outsideSandboxGate(o: {
     if (decided()) return;
     // a question waiting in the prompts queue is answered there, not in another dialog
     if (queued && (queued.until <= now() || !waits(queued.prompt))) queued = undefined;
-    if (queued) throw refused("timeout", queued.prompt);
+    if (queued) throw new OutsideSandboxRefusedError("timeout", queued.prompt);
     const deadline = scope.admitBeforeMs - OUTSIDE_DIALOG_MARGIN_MS;
-    if (deadline <= now()) throw refused("timeout");
+    if (deadline <= now()) throw new OutsideSandboxRefusedError("timeout");
     let pending = open;
     if (!pending) {
-      if (!o.budget.take()) throw refused("rate_limited");
+      if (!o.budget.take()) throw new OutsideSandboxRefusedError("rate_limited");
       pending = ask();
     }
     let timer: NodeJS.Timeout | undefined;
@@ -186,12 +167,15 @@ export function outsideSandboxGate(o: {
       if (onAbort) signal?.removeEventListener("abort", onAbort);
     }
     // the dialog stays open past this call's deadline: its answer is still stored when it comes
-    if (result === "late") throw refused("timeout");
+    if (result === "late") throw new OutsideSandboxRefusedError("timeout");
     if (result.answer === "allow") {
-      if (now() >= deadline) throw refused("allowed-late");
+      if (now() >= deadline) throw new OutsideSandboxRefusedError("allowed-late");
       return;
     }
-    if (result.answer === "never") throw refused("never");
-    throw refused(result.answer === "timeout" ? "timeout" : "not-now", result.prompt);
+    if (result.answer === "never") throw new OutsideSandboxRefusedError("never");
+    throw new OutsideSandboxRefusedError(
+      result.answer === "timeout" ? "timeout" : "not-now",
+      result.prompt,
+    );
   };
 }
