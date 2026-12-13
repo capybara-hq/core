@@ -5,8 +5,8 @@ The acceptance harness of the [isolation capacity design](../../../../docs/super
 today's per-lane PostgreSQL gate) and compares each value with the D3 budgets. Plan task 1.1d
 built the `ci` profile; plan task 2.7a adds the `capacity` ramp (the `scale` profile follows).
 
-The isolated arm runs with `extensionHost.capacity` (plan task 1.2c): by default nothing is set,
-which selects the `standard` preset for replica-local lane groups and scaling.
+Both arms use the same `extensionHost.capacity` (plan task 1.2c). The harness selects the
+`standard` lane class explicitly and leaves the preset unchanged.
 `--capacity` passes a preset or explicit fields to compare.
 
 ## Running it
@@ -24,13 +24,13 @@ pnpm --filter @capybara-hq/testing isolation-load --profile ci --duration 60s --
 | `--out` | a new temp directory | Where `report.json`, `report.md`, `samples-<arm>.jsonl` and `logs/` go |
 | `--seed` | 1 | Seed of the schedule and the Zipf draws |
 | `--control-only` | off | Run only the in-process arm, for harness work on hosts without the isolation profile |
-| `--capacity` | none (`standard`) | `extensionHost.capacity` of the isolated arm as JSON, e.g. `'{"preset":"large"}'` or `'{"servingLanes":8,"callsPerLane":16}'`; the report names the config and the limits it resolved to |
+| `--capacity` | `{"laneClass":"standard"}` | `extensionHost.capacity` of both arms as JSON, e.g. `'{"preset":"large"}'` or `'{"servingLanes":8,"callsPerLane":16}'`; the report names the config and the limits it resolved to |
 
 A run takes about twice the steady duration plus start-up: the in-process control arm runs first,
 then the isolated arm runs on fresh replicas with the same schedule.
 
 Exit status: `0` when the run completed (whatever the budgets say) or was skipped, `1` when the
-harness failed to produce data (setup failure, crash, or an arm with no successful call), `2` on a
+harness failed to produce data (setup failure, crash, an arm with no successful call, or missing CI model samples), `2` on a
 usage error. Budget misses are advisory (ruled 2026-12-04). The self-test is
 `packages/testing/test/isolation-load.container.test.ts` (testing-container project); with
 `CAPYBARA_TEST_REQUIRE_ISOLATION_LOAD=1` (set in CI) a missing isolation profile fails it with the
@@ -141,6 +141,10 @@ on 127.0.0.1. It runs from a core checkout only.
 - **Infrastructure:** a PostgreSQL container whose Unix socket is bound to the host (the
   per-lane gates' upstream), Valkey, `startFakeModelServer`, `startFakeChannelServer` and
   `startFakeMcpServer`.
+- **Lane class.** Both arms explicitly use `standard` unless overridden. The sandbox entry
+  currently refuses the stream limits selected by `auto` for model providers. Repeat with
+  `--capacity '{"laneClass":"auto"}'` after that check supports the stream class. The standard
+  comparison only measures the provider mechanism under the stated limits.
 - **Fixtures** (`fixtures/extensions/isolation-load-*`). The model fixture registers a chat-only
   `model-provider@2`. It reads the paced SSE response through `ctx.net` and emits a text delta per
   event. The channel tool relays a card and updates, and the connector tool exercises `ctx.kv`,

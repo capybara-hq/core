@@ -44,6 +44,7 @@ import { installHostMetrics } from "../src/isolation-load/host-metrics.js";
 import {
   FIXTURE_NAMES,
   type Infra,
+  modelFixtureSeam,
   startInfra,
   upstreamUrls,
   WORKLOADS,
@@ -147,7 +148,7 @@ async function startCutoverFixture(
       ),
       extensionHost: {
         dir: join(workDir, "cutover-cache"),
-        capacity: { servingLanes, maxLanesPerGroup: 1 },
+        capacity: { laneClass: "standard", servingLanes, maxLanesPerGroup: 1 },
         isolation: {
           engineUrl: isolation.engineUrl,
           image: isolation.image,
@@ -161,6 +162,7 @@ async function startCutoverFixture(
     config,
     {
       env: {},
+      ...modelFixtureSeam(isolation.modelSha512),
       logger: createLogger("warn", {
         write: (line) => {
           warnings.push(line);

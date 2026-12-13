@@ -627,6 +627,13 @@ export function brokenReason(report: IsolationLoadReport): string | undefined {
         : ""
     }`;
   }
+  // Successful tool traffic cannot stand in for a missing CI provider measurement.
+  if (report.profile === "ci" && (report.load?.offered.modelStreams ?? 1) > 0) {
+    for (const arm of [control, isolated]) {
+      if (arm && (!arm.model.firstDelta.count || !arm.model.deltasPerSecond.count))
+        return `the ${arm.kind} arm produced no usable model samples`;
+    }
+  }
   return undefined;
 }
 

@@ -6,6 +6,7 @@ import { createConnection, isIP } from "node:net";
 import { networkInterfaces } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { KERNEL_ISOLATION_TEST_SEAMS } from "@capybara-hq/kernel";
 import { startPostgresContainer, startRedisContainer, type TestContainer } from "../containers.js";
 import { TSX_LOADER } from "../dual-replica.js";
 import { packFixture } from "../fixtures.js";
@@ -22,6 +23,20 @@ export const WORKLOADS = {
 
 export type Workload = keyof typeof WORKLOADS;
 export const FIXTURE_NAMES = Object.values(WORKLOADS).map((w) => w.plugin);
+
+export function modelFixtureSeam(sha512: string | undefined) {
+  if (!sha512) throw new Error("Missing model digest");
+  return {
+    [KERNEL_ISOLATION_TEST_SEAMS]: {
+      modelProviderFixture: {
+        plugin: WORKLOADS.model.plugin,
+        version: "0.1.0",
+        sha512,
+        point: "model-provider@2",
+      } as const,
+    },
+  };
+}
 
 export interface IsolationStack {
   engineSocket: string;

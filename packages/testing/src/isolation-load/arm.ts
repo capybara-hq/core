@@ -106,7 +106,7 @@ export async function startArm(opts: {
           db: prepared,
           extensionHost: {
             dir: join(opts.workDir, `cache-${kind}-${index}`),
-            ...(opts.capacity && { capacity: opts.capacity }),
+            capacity: { laneClass: "standard", ...opts.capacity },
             ...(isolation && {
               isolation: {
                 engineUrl: isolation.engineUrl,

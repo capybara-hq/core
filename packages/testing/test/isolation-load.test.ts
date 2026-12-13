@@ -936,6 +936,15 @@ describe("report", () => {
     );
     expect(markdown).toContain("- Measured by the harness.");
     expect(brokenReason(report)).toBeUndefined();
+    for (const arm of [control, isolated]) {
+      const empty = {
+        ...arm,
+        model: { firstDelta: summarize([]), deltasPerSecond: summarize([]) },
+      };
+      expect(brokenReason({ ...report, arms: { control, isolated, [arm.kind]: empty } })).toMatch(
+        /no usable model/,
+      );
+    }
     expect(
       brokenReason({
         ...report,

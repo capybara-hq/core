@@ -39,7 +39,7 @@ export interface CapacityOptions {
   /** Skip the fairness phase (self-tests). */
   skipFairness?: boolean;
   seed?: number;
-  /** `extensionHost.capacity` of the isolated arm. */
+  /** `extensionHost.capacity` of both arms. */
   capacity?: CapacityConfig;
   /** A reference-host run (`--reference-host`): see `RunOptions.referenceHost`. */
   referenceHost?: boolean;
@@ -267,7 +267,7 @@ export async function runCapacity(options: CapacityOptions): Promise<CapacityRep
   const replicas = profile.replicas[0] ?? 1;
   const run = options.runner ?? runIsolationLoad;
   const log = options.log ?? (() => {});
-  const capacity = options.capacity ?? {};
+  const capacity: CapacityConfig = { laneClass: "standard", ...options.capacity };
   const startedAt = new Date();
   const result: CapacityReport = {
     harness: "isolation-load",

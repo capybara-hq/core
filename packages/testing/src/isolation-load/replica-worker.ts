@@ -16,7 +16,6 @@ import {
   type IsolatedServingDiagnostic,
   isIsolatedPoint,
   KERNEL_FIXTURE_TRUST,
-  KERNEL_ISOLATION_TEST_SEAMS,
   kernelAppHttp,
   ProviderRegistry,
   startKernelApp,
@@ -26,7 +25,7 @@ import type { ToolCallContext, ToolResult } from "@capybara-hq/plugin-sdk";
 import { createOrg, enableOrgExtension, login, waitFor } from "../kernel-helpers.js";
 import { now } from "./clock.js";
 import { installHostMetrics } from "./host-metrics.js";
-import { FIXTURE_NAMES, WORKLOADS, type Workload } from "./infra.js";
+import { FIXTURE_NAMES, modelFixtureSeam, WORKLOADS, type Workload } from "./infra.js";
 import type { Phase } from "./process-metrics.js";
 import {
   type Argument,
@@ -42,7 +41,6 @@ import { serviceProbes } from "./service-probes.js";
 const CALL_SHAPE = { agentId: "isolation-load-agent", conversationId: "isolation-load" };
 
 export async function startReplica(config: Extract<WorkerStart, { role: "replica" }>) {
-  if (config.kind === "isolated" && !config.modelSha512) throw new Error("Missing model digest");
   const metrics = installHostMetrics();
   const { official, ...marketplaces } = config.config.marketplaces;
   const app = await startKernelApp(
@@ -58,16 +56,7 @@ export async function startReplica(config: Extract<WorkerStart, { role: "replica
       logger: createLogger("warn"),
       ...(config.kind === "control"
         ? { [KERNEL_FIXTURE_TRUST]: true as const }
-        : {
-            [KERNEL_ISOLATION_TEST_SEAMS]: {
-              modelProviderFixture: {
-                plugin: WORKLOADS.model.plugin,
-                version: "0.1.0",
-                sha512: config.modelSha512 ?? "",
-                point: "model-provider@2",
-              } as const,
-            },
-          }),
+        : modelFixtureSeam(config.modelSha512)),
     },
     { signals: new EventEmitter() },
   );

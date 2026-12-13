@@ -106,7 +106,7 @@ export interface RunOptions {
   /** Record and attribute the heavy phase's stalls on isolated replica 0 (plan 2.7a-3). */
   stall?: boolean;
   seed?: number;
-  /** `extensionHost.capacity` of the isolated arm (default: none, the `standard` preset). */
+  /** `extensionHost.capacity` of both arms (standard lane class unless overridden). */
   capacity?: CapacityConfig;
   /**
    * A run on a reference host (2.7a review): test containers on the dedicated dockerd that
@@ -166,7 +166,7 @@ const NOTES = [
   "Queue time, saturation (lanes by state, lane utilization), lane starts, cold waits and rejections by reason come from the isolated host's own §7 metrics (`capybara.isolation.*`, plan task 1.2c), read in each replica through an in-memory OpenTelemetry reader over the steady window and summed over the arm. Histogram percentiles are bucket upper bounds.",
   "Added overhead stays a harness measurement, because it compares the two arms: latency is monotonic time from the replica accepting the request to the registered handler settling. The driver timestamps IPC send and receive for phase/fence classification and round-trip diagnostics. Dispatch uses the fixture entry stamp on the same host. First delta uses replica acceptance and consumer delivery on the replica clock. Kernel admission and transport are measured from replica acceptance, outside driver IPC.",
   "Inbound queue + IPC takes the p95 of driver round trip minus replica latency for paired successful warm member connector calls. It includes queues outside the replica handler and IPC in both directions.",
-  "The capacity line names the isolated arm's `extensionHost.capacity`; with none set it is the `standard` preset.",
+  "Both arms use the reported capacity. The harness selects standard lanes explicitly unless overridden because PID1 refuses the stream class limits.",
   "Isolation is forced through test config only: the isolated arm declares the packed fixture archives in `extensions` without fixture trust and with `extensionHost.isolation` set; the control arm loads the same fixture sources in process. The capability catalog is untouched.",
   "Both model arms resolve isolation-load-model through ProviderRegistry and prepareModelStream. The replica checks placement and counts logical deltas through verified EOF. The channel and connector fixtures use tools.",
   "Both model arms read the same paced SSE endpoint through ctx.net. The isolated model archive is pinned to its exact SHA-512 through the kernel test seam.",
@@ -251,7 +251,7 @@ export async function runIsolationLoad(options: RunOptions): Promise<RunResult> 
   const replicas = profile.replicas[0];
   if (!org || replicas === undefined) throw new Error("The profile names no org or replica count");
   const seed = options.seed ?? 1;
-  const capacity = options.capacity ?? {};
+  const capacity: CapacityConfig = { laneClass: "standard", ...options.capacity };
 
   let isolation: IsolationProfile | undefined;
   let isolationReason: string | undefined;

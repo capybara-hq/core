@@ -56,22 +56,27 @@ export default defineExtension({
           },
         ];
       },
-      async *stream(request, { signal }) {
+      async *stream(request, { signal, orgId }) {
         const startedAt = performance.timeOrigin + performance.now();
         const parsed = input.safeParse(request.params);
         if (
+          !orgId ||
           !parsed.success ||
           request.model !== "paced" ||
           request.maxOutputTokens !== parsed.data.deltas
         )
           throw new ModelError("invalid_request", "Invalid load profile");
         const { url, deltas, intervalMs } = parsed.data;
-        const response = await ctx.net.fetch(url, {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({ deltas, intervalMs }),
-          signal,
-        });
+        const response = await ctx.net.fetch(
+          url,
+          {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ deltas, intervalMs }),
+            signal,
+          },
+          { orgId },
+        );
         if (!response.ok || !response.body) {
           await response.body?.cancel();
           throw new ModelError("network", "Missing model stream");
