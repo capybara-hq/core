@@ -1524,39 +1524,21 @@ export class ExternalConversationsService {
 
   /**
    * `ctx.conversations.streamExternalText` of `extension` (the ctx checks the arguments): a bus
-   * hint `external_delta` on the conversation's topic, never stored; dropped (logged) for a
-   * conversation that is not a live one of `extension` in the org.
+   * hint `external_delta` on the conversation's topic. Refusals reach the caller.
    */
   async streamExternalText(
     extension: string,
     args: { orgId: string; conversationId: string; messageId: string; text: string },
   ): Promise<void> {
-    if (!this.bus) return;
-    try {
-      await this.assertServes(extension, args.orgId);
-      await this.ownRow(extension, args.orgId, args.conversationId, false);
-    } catch (err) {
-      this.log.warn("external partial text dropped", {
-        plugin: extension,
-        orgId: args.orgId,
-        conversationId: args.conversationId,
-        err: errMsg(err),
-      });
-      return;
-    }
+    await this.assertServes(extension, args.orgId);
+    await this.ownRow(extension, args.orgId, args.conversationId, false);
+    if (!this.bus) throw new Error("External draft publication is unavailable.");
     const msg: ConversationBusMessage = {
       kind: "external_delta",
       messageId: args.messageId,
       text: args.text,
     };
-    try {
-      await this.bus.publish(conversationTopic(args.conversationId), msg);
-    } catch (err) {
-      this.log.warn("external partial text publish failed", {
-        conversationId: args.conversationId,
-        err: errMsg(err),
-      });
-    }
+    await this.bus.publish(conversationTopic(args.conversationId), msg);
   }
 
   /** Refuses an extension that does not serve the point in the org. */

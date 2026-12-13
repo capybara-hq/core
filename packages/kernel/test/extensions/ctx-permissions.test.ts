@@ -613,9 +613,8 @@ describe("ctx 按权限清单构造", () => {
         setExternalState: vi.fn(),
         streamExternalText: vi.fn(),
       };
-      const warn = vi.fn();
       const ctx = createExtensionContext(
-        { ...deps, log: { ...quiet, warn }, leases, externalConversations: () => backend },
+        { ...deps, leases, externalConversations: () => backend },
         mf({ provides: ["conversation-target@1"] }),
         {},
         undefined,
@@ -628,16 +627,9 @@ describe("ctx 按权限清单构造", () => {
         ctx.conversations.streamExternalText({ ...args, messageId: "draft", text: "partial" });
       await append();
       await update();
-      stream();
-      await vi.waitFor(() => expect(backend.streamExternalText).toHaveBeenCalledTimes(1));
+      await stream();
       epoch = "2";
-      stream();
-      await vi.waitFor(() =>
-        expect(warn).toHaveBeenCalledWith(
-          "external partial text failed",
-          expect.objectContaining({ err: expect.any(ExtensionPermissionError) }),
-        ),
-      );
+      await expect(stream()).rejects.toThrow(ExtensionPermissionError);
       expect(backend.streamExternalText).toHaveBeenCalledTimes(1);
       await expect(append()).rejects.toThrow(ExtensionPermissionError);
       await expect(update()).rejects.toThrow(ExtensionPermissionError);

@@ -1063,7 +1063,7 @@ export interface ConversationsCtx {
         conversationId: string;
         messageId: string;
         text: string;
-    }): void;
+    }): Promise<void>;
 }
 
 // @public

@@ -1364,7 +1364,7 @@ describe("the mirror", () => {
       expect(sse.status).toBe(200);
       const before = await eventsOf(id);
       await sse.until((m) => m.some((x) => x.event === "event"), 10_000, "the catch-up");
-      fakeTargetConversations().streamExternalText({
+      await fakeTargetConversations().streamExternalText({
         orgId,
         conversationId: id,
         messageId: "draft-1",

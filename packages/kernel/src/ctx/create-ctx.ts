@@ -251,8 +251,7 @@ export interface KernelDeps {
   pluginReads?: () => PluginReadsBackend | undefined;
   /**
    * What `ctx.conversations`' external methods call through (`ExternalConversationsService`),
-   * found at the time of use like `inbox`. Absent, or resolving to undefined: those calls reject
-   * (`streamExternalText` drops its hint).
+   * found at the time of use like `inbox`. Absent, or resolving to undefined: those calls reject.
    */
   externalConversations?: () => ExternalConversationsBackend | undefined;
   /**
@@ -1847,19 +1846,11 @@ export function createExtensionContext(
               }),
             );
           },
-          streamExternalText: (args) => {
+          streamExternalText: async (args) => {
             const b = externalBackend();
-            // checked now (a wrong call throws); the publish is a hint, its failure only logged
             const a = checkExternalText(args);
-            void confirmTarget()
-              .then(() => withOrgScope(a.orgId, () => b.streamExternalText(name, a)))
-              .catch((err) =>
-                deps.log.warn("external partial text failed", {
-                  plugin: name,
-                  conversationId: a.conversationId,
-                  err,
-                }),
-              );
+            await confirmTarget();
+            return withOrgScope(a.orgId, () => b.streamExternalText(name, a));
           },
         } satisfies ConversationsCtx)
       : undefined;
