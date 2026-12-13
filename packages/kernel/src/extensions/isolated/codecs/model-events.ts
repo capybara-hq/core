@@ -69,6 +69,10 @@ export const failure = z.strictObject({
 export type ModelFailure = z.infer<typeof failure>;
 
 export function modelFailure(error: unknown): ModelFailure {
+  // A child can receive a typed broker failure while acquiring a credential. Authority
+  // cancellation is independently checked by the host before it accepts this record.
+  if (error instanceof IsolatedRpcError)
+    return { type: "model_error", kind: transportFailure(error).kind };
   const retry = isModelError(error) ? error.retryAfterMs : undefined;
   return {
     type: "model_error",
