@@ -1694,6 +1694,12 @@ export interface DeviceRef {
 }
 
 // @public
+export class DeviceReplacementRequiredError extends Error {
+    constructor(message: string);
+    readonly deviceReplacementRequired: true;
+}
+
+// @public
 export interface DeviceReport {
     description: DeviceText;
     home: string | null;
@@ -3670,6 +3676,9 @@ export function isDeviceOfflineError(e: unknown): e is DeviceOfflineError;
 
 // @public
 export function isDeviceProjectName(v: unknown): v is string;
+
+// @public
+export function isDeviceReplacementRequired(e: unknown): e is DeviceReplacementRequiredError;
 
 // @public
 export function isDeviceRequestNotSent(e: unknown): boolean;

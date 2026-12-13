@@ -34,6 +34,10 @@ same stops on retry. Check both lists against the requested tags for the same in
 On a gone instance, `kill` throws `SandboxGoneError` except when E2B confirms destruction of
 the entire file system and VM. Then return an empty `killed` and all requested tags in
 `stopped` on every attempt, including after provider restart.
+A claimed legacy snapshot that requires replacement on the same files must fail destruction
+with `DeviceReplacementRequiredError`. Use `isDeviceReplacementRequired` to recognize it across
+SDK copies. Only an exclusive replacement workflow may proceed to an authorized create.
+Keep pending stops until separately confirmed.
 Managed background launches carry their task id, output path and retention deadline.
 
 Remove the operation-scoped APIs, permission support reports, instance network limits and

@@ -4,11 +4,13 @@ import {
   assertDeviceProviderDeclarations,
   DEVICE_PROVIDER_EXTENSION_POINT,
   type DeviceProvider,
+  DeviceReplacementRequiredError,
   DeviceRequestNotSentError,
   deviceExecTag,
   deviceExecTagTime,
   EXEC_ENV_MAX_ENTRIES,
   type ExecRequest,
+  isDeviceReplacementRequired,
   isDeviceRequestNotSent,
   isPermissionProfile,
   isSandboxOperationOutcomeUnknownError,
@@ -46,6 +48,22 @@ const request = {
 };
 
 describe("device-provider@2", () => {
+  it("recognizes the replacement signal across SDK copies only with the exact name and tag", () => {
+    const signal = new DeviceReplacementRequiredError("cold replacement needed");
+    expect(isDeviceReplacementRequired(signal)).toBe(true);
+    const shape = { name: signal.name, deviceReplacementRequired: true };
+    expect(isDeviceReplacementRequired(Object.assign(new Error("another copy"), shape))).toBe(true);
+    for (const other of [
+      shape,
+      null,
+      new Error(signal.message),
+      Object.assign(new Error(), { name: signal.name }),
+      Object.assign(new Error(), { deviceReplacementRequired: true }),
+      Object.assign(new Error(), { ...shape, deviceReplacementRequired: "true" }),
+    ])
+      expect(isDeviceReplacementRequired(other)).toBe(false);
+  });
+
   it("builds canonical UUIDv7 command tags from 48 bits of time and 74 random bits", () => {
     const uuid = "0b7c3f9e-4a1d-4c2e-9f00-1234567890ab";
     expect(deviceExecTag(0x019abcde3456, uuid)).toBe(request.tag);

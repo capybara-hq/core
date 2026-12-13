@@ -661,6 +661,30 @@ export function isSandboxGoneError(e: unknown): e is SandboxGoneError {
   );
 }
 
+/**
+ * A provider owns the retirement claim for this instance, but a paused legacy snapshot
+ * needs a cold replacement on the same file system. Destruction remains unconfirmed.
+ * Only a kernel already replacing this instance under its exclusive lease may proceed
+ * to the authorized create. Preserve every pending stop until separately confirmed.
+ */
+export class DeviceReplacementRequiredError extends Error {
+  readonly deviceReplacementRequired = true as const;
+
+  constructor(message: string) {
+    super(message);
+    this.name = "DeviceReplacementRequiredError";
+  }
+}
+
+/** Recognizes the error across SDK copies. It carries no authority to select a provider. */
+export function isDeviceReplacementRequired(e: unknown): e is DeviceReplacementRequiredError {
+  return (
+    e instanceof Error &&
+    e.name === "DeviceReplacementRequiredError" &&
+    (e as { deviceReplacementRequired?: unknown }).deviceReplacementRequired === true
+  );
+}
+
 /** The permission profile selected for a conversation. */
 export type PermissionProfile = "request-approval" | "approve-for-me" | "full-access";
 
@@ -1327,6 +1351,8 @@ export interface DeviceProvider {
    * Drops the instance only; the file system and its files are kept. Succeeds when it does not
    * exist. `fence`: a provider should throw {@link StaleFenceError} when the instance carries a
    * higher token; `null` when the kernel has no fence for the call (nothing to compare).
+   * A claimed legacy snapshot that requires cold replacement on the same files throws
+   * {@link DeviceReplacementRequiredError}. This leaves destruction and stops unconfirmed.
    */
   destroy(h: SandboxHandle, signal: AbortSignal, fence: DeviceFence | null): Promise<void>;
   /**
