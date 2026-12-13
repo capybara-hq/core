@@ -2601,6 +2601,15 @@ describe("install candidates", () => {
     );
     await installed(name, "2.0.0");
     expect(await candidate(name)).toMatchObject({ version: "3.0.0" });
+    const intermediate = await getReview(name);
+    expect(intermediate.revision.version).toBe("2.0.0");
+    const approval = await admin({
+      method: "POST",
+      url: approveUrl(name),
+      payload: approveBody(intermediate),
+    });
+    expect(approval.statusCode, approval.body).toBe(200);
+    expect((await getReview(name)).revision.version).toBe("3.0.0");
     await asPlatform("install the staged revision", async () => {
       await k.app.get(ExtensionAdminOps).install(name, next.sha256, null);
       expect(
@@ -2609,9 +2618,44 @@ describe("install candidates", () => {
     });
   });
 
-  it("omits an unreadable staged package but returns a review conflict until repaired", async () => {
-    const name = "pr-unreadable-stage";
+  it("preserves distinct git builds of equal precedence until the exact candidate is installed", async () => {
+    const name = "pr-git-build";
+    await installed(name, "1.0.0+git.aaaaaaaaaaaa");
+    const next = await stage(name, "1.0.0+git.bbbbbbbbbbbb");
+    await asPlatform("stage a git build", () =>
+      k.app.get(ExtensionRevisionGrants).setCandidate(name, next.revision),
+    );
+    expect.soft(await candidate(name)).toMatchObject({ version: next.revision.version });
+    const other = await stage(name, "1.0.0+git.cccccccccccc");
+    await asPlatform("install another git build", async () => {
+      await grantPackageRevision(k.app as never, other.bytes);
+      await k.app.get(ExtensionAdminOps).install(name, other.sha256, null);
+    });
+    expect.soft(await candidate(name)).toMatchObject({ version: next.revision.version });
+    expect((await getReview(name)).revision.version).toBe(next.revision.version);
+    await asPlatform("install the staged build", () =>
+      k.app.get(ExtensionAdminOps).install(name, next.sha256, null),
+    );
+    expect(await candidate(name)).toBeNull();
+  });
+
+  it("omits a staged revision without a package row", async () => {
+    const name = "pr-missing-stage";
     await installed(name);
+    await asPlatform("record a missing package", () =>
+      k.app
+        .get(ExtensionRevisionGrants)
+        .setCandidate(name, { plugin: name, version: "2.0.0", sha512: "a".repeat(128) }),
+    );
+    expect(await candidate(name)).toBeNull();
+  });
+
+  it("keeps an unreadable staged package visible and returns a review conflict until repaired", async () => {
+    const name = "pr-unreadable-stage";
+    const current = await installed(name);
+    await asPlatform("grant the current install", () =>
+      grantPackageRevision(k.app as never, current.bytes),
+    );
     const next = await stage(name, "2.0.0");
     await asPlatform("record the staged revision", () =>
       k.app.get(ExtensionRevisionGrants).setCandidate(name, next.revision),
@@ -2622,7 +2666,10 @@ describe("install candidates", () => {
     expect(res.json()).toMatchObject({
       error: { code: "extension.permission_review_unavailable" },
     });
-    expect(await candidate(name)).toBeNull();
+    expect(await candidate(name)).toMatchObject({
+      version: next.revision.version,
+      unavailable: "unreadable",
+    });
     await asPlatform("restore the original archive", () =>
       k.app.get(ExtensionInstalls).ingest(null, next.bytes, { source: "file", ref: "repair" }),
     );

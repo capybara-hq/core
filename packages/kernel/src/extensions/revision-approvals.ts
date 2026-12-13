@@ -534,7 +534,7 @@ export class ExtensionRevisionApprovals implements ReviewedGrants {
    * The decision of every install record. A package that cannot be read is reported as
    * `unreadable` and never hides the others.
    */
-  async decisions(): Promise<RevisionDecision[]> {
+  async decisions(plugin?: string): Promise<RevisionDecision[]> {
     const installs = await this.kdb.db
       .selectFrom("extension_installs as i")
       .innerJoin("extension_packages as p", "p.sha256", "i.sha256")
@@ -548,6 +548,7 @@ export class ExtensionRevisionApprovals implements ReviewedGrants {
         "i.catalog_item_id",
         "p.sha512",
       ])
+      .$if(plugin !== undefined, (q) => q.where("i.name", "=", plugin as string))
       .orderBy("i.name")
       .execute();
     const out: RevisionDecision[] = [];

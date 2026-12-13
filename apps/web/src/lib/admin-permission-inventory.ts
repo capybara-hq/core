@@ -54,7 +54,7 @@ export interface PermissionInventoryEntry {
   grant: { withdrawn: string[]; serving: string[] } | null;
   /** The install's approved revision when it is another one (an upgrade waiting for review). */
   approved: (Revision & { generation: number }) | null;
-  candidate: Revision | null;
+  candidate: (Revision & { unavailable?: "unreadable" }) | null;
   placements: RevisionPlacement[];
 }
 
@@ -110,6 +110,10 @@ export const pendingCandidate = (entry: PermissionInventoryEntry) =>
     entry.candidate.sha512 !== entry.revision.sha512)
     ? entry.candidate
     : null;
+
+/** The review endpoint addresses a blocked install before its staged update. */
+export const reviewCandidate = (entry: PermissionInventoryEntry) =>
+  entry.decision.wouldServe ? pendingCandidate(entry) : null;
 
 /** Every replica of every entry lacks an isolation supervisor: a condition of the host, not a row. */
 export const hostWithoutSupervisor = (entries: PermissionInventoryEntry[]) => {

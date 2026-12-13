@@ -7,6 +7,7 @@ import {
   needsRepublish,
   type PermissionInventoryEntry,
   pendingFullAccessRealms,
+  reviewCandidate,
 } from "../../../lib/admin-permission-inventory";
 
 /**
@@ -18,6 +19,7 @@ export function usePendingRevisionText(): (entry: PermissionInventoryEntry) => s
   const realm = useTranslations("catalog.admin.permissionReview.realmAck");
   const locale = useLocale();
   return (entry) => {
+    if (reviewCandidate(entry)?.unavailable) return t("packageUnavailable");
     if (needsRepublish(entry)) {
       return t("republish", { count: entry.decision.missingPurposes.length });
     }
@@ -53,7 +55,7 @@ export function PendingRevisionCallout({
   const t = useTranslations("catalog.admin.permissionInventory.need");
   const tp = useTranslations("catalog.admin.permissionReview.privateEndpoint");
   const text = usePendingRevisionText();
-  const version = versionLabel(entry.candidate?.version ?? entry.revision.version);
+  const version = versionLabel(reviewCandidate(entry)?.version ?? entry.revision.version);
   const line = `${t("callout", { version, need: text(entry) })}${
     entry.approved !== null && !needsRepublish(entry)
       ? t("keepsRunning", { approved: versionLabel(entry.approved.version) })

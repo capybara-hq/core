@@ -3,4 +3,4 @@
 "@capybara-hq/web": patch
 ---
 
-Remove superseded plugin updates from pending permission reviews, preserve newer staged updates, and offer recovery when a review package is unavailable.
+Remove superseded plugin updates from pending permission reviews, preserve newer updates and distinct Git builds, and keep temporarily unreadable packages visible for retry.

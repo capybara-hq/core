@@ -6419,6 +6419,39 @@ describe("/admin/plugins: installed, detail with scope, pending", () => {
     ).toBe("/admin/plugins/extensions/jina/permissions");
   });
 
+  it("counts an unreadable candidate and offers a retry", async () => {
+    stubApi({
+      ...listRoutes,
+      "GET /api/v1/admin/extension-permissions": () =>
+        json(200, {
+          entries: [
+            {
+              ...inventoryEntry("blocked-install", "missing_grant"),
+              candidate: { version: "0.1.0-rc.29", sha512: "c".repeat(128) },
+            },
+            {
+              ...inventoryEntry("browser", "granted", { wouldServe: true }),
+              candidate: {
+                version: "0.1.0-rc.28",
+                sha512: "b".repeat(128),
+                unavailable: "unreadable",
+              },
+            },
+          ],
+          missingRequired: [],
+        }),
+    });
+    await renderRouteWithCache("/admin/plugins/pending", lastStubRoutes());
+    const list = await screen.findByRole("list", { name: P.pending.listLabel });
+    expect(within(list).getByText(/package temporarily unavailable/i)).toBeTruthy();
+    const blocked = within(list).getByText("blocked-install").closest("li");
+    expect(blocked?.textContent).toContain("0.1.0-rc.27");
+    expect(blocked?.textContent).not.toContain("0.1.0-rc.29");
+    expect(pendingTab().textContent).toContain(
+      String(within(list).getAllByRole("listitem").length),
+    );
+  });
+
   it("pending count stays hidden until inventory arrives", async () => {
     stubApi(listRoutes);
     const { release } = await renderHeld(

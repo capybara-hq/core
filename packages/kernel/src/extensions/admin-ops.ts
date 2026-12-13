@@ -50,6 +50,7 @@ import { type LoadedBootstrapManifest, loadBootstrapManifest } from "./bootstrap
 import { recordedBootstrapPins } from "./bootstrap-recorded-pins.js";
 import { ExtensionDbLogins } from "./db-logins.js";
 import { InstallAttempts } from "./install-attempts.js";
+import { supersedesCandidate } from "./install-candidate.js";
 import type { DesiredExtension } from "./installs.js";
 import { IsolationStatusReader } from "./isolated/status.js";
 import {
@@ -644,6 +645,11 @@ export class ExtensionAdminOps {
       }
     }
     const row = await this.lockRow(name);
+    const staged =
+      row?.candidate_version && row.candidate_sha512
+        ? { version: row.candidate_version, sha512: row.candidate_sha512 }
+        : undefined;
+    const superseded = staged && supersedesCandidate(pkg, staged);
     if (publish && row?.desired_state !== "enabled")
       throw new ApiError("conflict", "The install is no longer enabled");
     await opts.checkTargetConsent?.();
@@ -883,7 +889,9 @@ export class ExtensionAdminOps {
           review?.consent.kind === "review" ||
           after.placement === "pending_review"
         ) {
-          await this.grants.setCandidate(name, revision);
+          if (!staged || superseded || supersedesCandidate(row, staged)) {
+            await this.grants.setCandidate(name, revision);
+          }
           return { changed: false, state: "enabled", pending: true };
         }
         const permit = await this.attempts.prepare({
@@ -918,9 +926,7 @@ export class ExtensionAdminOps {
             sha256,
             version: pkg.version,
             // Both ordinary installs and isolated publication persist under the install lock.
-            ...(row?.candidate_version && !isDowngrade(pkg.version, row.candidate_version)
-              ? { candidate_version: null, candidate_sha512: null }
-              : {}),
+            ...(superseded ? { candidate_version: null, candidate_sha512: null } : {}),
             source,
             updated_by: actor,
             catalog_item_id: catalogItemId,
@@ -1508,6 +1514,7 @@ export class ExtensionAdminOps {
         "extension_installs.sha256",
         "extension_installs.install_generation",
         "extension_installs.candidate_version",
+        "extension_installs.candidate_sha512",
         "extension_installs.version",
         "extension_installs.source",
         "extension_installs.desired_state",

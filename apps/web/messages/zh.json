@@ -6942,6 +6942,7 @@
         },
         "need": {
           "fullAccess": "需要确认{realms}完全访问权限",
+          "packageUnavailable": "插件包暂时不可用，请稍后重试审阅。",
           "fullAccessAny": "需要确认完全访问权限",
           "review": "需要审阅权限",
           "republish": "{count} 项权限缺少用途，需重新发布",

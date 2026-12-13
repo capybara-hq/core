@@ -18,6 +18,7 @@ import {
   hasUnsupportedHost,
   isPendingRevision,
   type PermissionInventoryEntry,
+  pendingCandidate,
 } from "../../lib/admin-permission-inventory";
 import {
   type CatalogItemVersion,
@@ -160,7 +161,8 @@ export function revisionGrants(entry: PermissionInventoryEntry | undefined): Rev
   const pending = isPendingRevision(entry);
   if (entry.approved !== null)
     out.push({ version: entry.approved.version, state: "approved", running: true });
-  const installedWaits = pending && (entry.approved !== null || entry.candidate === null);
+  const candidate = pendingCandidate(entry);
+  const installedWaits = pending && (!entry.decision.wouldServe || candidate === null);
   out.push({
     version: entry.revision.version,
     state: installedWaits
@@ -171,8 +173,13 @@ export function revisionGrants(entry: PermissionInventoryEntry | undefined): Rev
     running: entry.approved === null && !installedWaits,
     ...(installedWaits && confirm),
   });
-  if (entry.candidate !== null && entry.candidate.version !== entry.revision.version)
-    out.push({ version: entry.candidate.version, state: "pending", running: false, ...confirm });
+  if (candidate)
+    out.push({
+      version: candidate.version,
+      state: "pending",
+      running: false,
+      ...(!installedWaits && confirm),
+    });
   return out;
 }
 

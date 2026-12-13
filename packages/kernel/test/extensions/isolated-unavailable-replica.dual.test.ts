@@ -733,6 +733,17 @@ it("keeps a plugin with client code serving while its upgrade waits for a grant"
     await expect(r.install(v2, false)).rejects.toMatchObject({
       code: "extension.permission_review_stale",
     });
+    const lower = await clientPlugin({
+      name,
+      version: "1.5.0",
+      components: [
+        { id: "board", slot: "org.page" },
+        { id: "panel", slot: "org.page" },
+      ],
+    });
+    await expect(r.install(lower, false)).rejects.toMatchObject({
+      code: "extension.permission_review_stale",
+    });
     await host.converge();
     const install = await r.db
       .selectFrom("extension_installs")
