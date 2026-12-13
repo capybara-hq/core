@@ -12,6 +12,7 @@ import {
   permissionKeys,
   pushDeliveryKey,
   pushExchangeKey,
+  SLACK_SOCKET_PROFILE,
 } from "../src/index.js";
 
 /** Whether a marketplace entry may list these keys (as reviewed keys and as sensitive ones). */
@@ -159,6 +160,25 @@ describe("marketplace permission keys", () => {
 
   it("lists every credential placement and credential exchange key", () => {
     expect(listable(placements.map(credentialPlacementKey))).toEqual([]);
+  });
+
+  it("lists channel connection and setup grants", () => {
+    const keys = permissionKeys({
+      permissions: {
+        channelCredentials: [
+          {
+            scheme: "slack-socket",
+            operation: "channel.connect",
+            profile: SLACK_SOCKET_PROFILE,
+            purpose,
+          },
+          { scheme: "slack-app-probe", operation: "channel.setup.app-token", purpose },
+          { scheme: "slack-bot", operation: "channel.sendFile", purpose },
+        ],
+      },
+    });
+    expect(keys).toHaveLength(3);
+    expect(listable(keys)).toEqual([]);
   });
 
   it("lists the identity exchange key", () => {

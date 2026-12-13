@@ -6,6 +6,14 @@ export * from "./bootstrap.js";
 export * from "./canonical-host.js";
 export * from "./cards.js";
 export * from "./channel.js";
+export {
+  type ChannelApiRequest,
+  type ChannelBroker,
+  type ChannelCredentialDeclaration,
+  type ChannelUploadReference,
+  channelCredentialKey,
+  SLACK_SOCKET_PROFILE,
+} from "./channel-credentials.js";
 export * from "./client-css.js";
 export * from "./client-section.js";
 export type { CodecCallbackId, CodecHandleId } from "./codec.js";

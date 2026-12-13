@@ -57,7 +57,26 @@ export type SetupCheckTarget =
   | {
       readonly kind: "channel-connection";
       readonly connectionId: string;
-      /** The connection config as `channel@1` `verify` and `connect` receive it, secrets included. */
+      /** Only for a reviewed Slack check. The host selects the probe by the current check ID. */
+      readonly probe?: (signal: AbortSignal) => Promise<{
+        ok: boolean;
+        botId?: string;
+        error?:
+          | "invalid_auth"
+          | "not_authed"
+          | "token_revoked"
+          | "token_expired"
+          | "account_inactive"
+          | "missing_scope"
+          | "not_allowed_token_type"
+          | "ratelimited"
+          | "unavailable";
+        scopes?: readonly string[];
+        teamId?: string;
+        enterpriseInstall?: boolean;
+      }>;
+      /** Public connection config and presence flags for a brokered check. */
+      readonly credentialPresent?: Readonly<Record<string, boolean>>;
       readonly config: unknown;
     }
   | {

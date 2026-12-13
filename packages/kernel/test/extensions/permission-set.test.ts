@@ -699,6 +699,7 @@ describe("versioned permission catalog", () => {
       people: { read: true, fields: ["name", "avatar", "active"] },
       personalCredentials: true,
       fullAccess: { rawEgress: { purpose } },
+      channelCredentials: [{ scheme: "slack-bot", operation: "channel.verify", purpose }],
       credentialPlacements: [
         {
           id: "configure-search",

@@ -1,6 +1,7 @@
 import semver from "semver";
 import { z } from "zod";
 import { AGENT_TEMPLATE_LIMITS } from "./agent-template.js";
+import { channelCredentialsSchema, channelSecretFields } from "./channel-credentials.js";
 import {
   CLIENT_REALMS,
   type PluginClientSection,
@@ -131,7 +132,7 @@ export interface PluginExtensionSection {
    * extension not loaded on a replica still gets its form; each ≤
    * {@link CONFIG_UI_LIMITS}`.configSchemaBytes`. Not part of the `manifest_mismatch` comparison.
    */
-  configSchemas?: { deployment?: JsonSchema };
+  configSchemas?: { deployment?: JsonSchema; channel?: JsonSchema };
   /** Browser code, styles and assets (needs `permissions.client: true`); see {@link PluginClientSection}. */
   client?: PluginClientSection;
 }
@@ -297,6 +298,7 @@ const staticExtensionManifest = z.strictObject({
   permissions: z.looseObject({
     silentTools: z.array(silentTool).optional(),
     pushDelivery: pushDeliveryEndpointsSchema.optional(),
+    channelCredentials: channelCredentialsSchema.optional(),
     credentialPlacements: credentialPlacementsSchema.optional(),
     identityPolicy: identityPolicySchema.optional(),
     secretReferences: z
@@ -407,7 +409,9 @@ const extensionSection = z.strictObject({
   manifest: staticExtensionManifest,
   migrations: dotPath("migrations").optional(),
   ui: dotPath("ui").optional(),
-  configSchemas: z.strictObject({ deployment: configSchemaJson.optional() }).optional(),
+  configSchemas: z
+    .strictObject({ deployment: configSchemaJson.optional(), channel: configSchemaJson.optional() })
+    .optional(),
   client: clientSection.optional(),
 });
 
@@ -746,8 +750,53 @@ const schema = z
       }
       seen.add(f.path);
     }
+    const connection = ext.configSchemas?.channel;
+    if (connection && !extensionPointRefs(em.provides).includes("channel@1")) {
+      issue(["extension", "configSchemas", "channel"], "A channel schema requires channel@1");
+    }
     const deployment = ext.configSchemas?.deployment;
     const fieldSpecs = new Map(em.config.deployment.map(({ path, secret }) => [path, secret]));
+    for (const item of em.permissions.channelCredentials ?? []) {
+      const problem = (message: string) =>
+        issue(["extension", "manifest", "permissions", "channelCredentials"], message);
+      const api = configSchemaProperty(deployment, "apiUrl");
+      if (
+        fieldSpecs.get("apiUrl") !== false ||
+        api?.type !== "string" ||
+        api["x-secret"] === true ||
+        (deployment?.["x-platform-only"] !== true && api["x-platform-only"] !== true)
+      ) {
+        problem("Channel credentials require a public platform-only apiUrl");
+      }
+      const login = item.scheme === "lark-login-tenant";
+      const source = login ? deployment : connection;
+      if (login || item.scheme === "lark-tenant") {
+        const id = configSchemaProperty(source, "appId");
+        if (
+          id?.type !== "string" ||
+          id["x-secret"] === true ||
+          (login &&
+            (fieldSpecs.get("appId") !== false ||
+              (deployment?.["x-platform-only"] !== true && id["x-platform-only"] !== true)))
+        ) {
+          problem(
+            `${item.scheme} requires a public string appId in the ${login ? "platform-only deployment" : "connection"} schema`,
+          );
+        }
+      }
+      for (const name of channelSecretFields[item.scheme]) {
+        const field = configSchemaProperty(source, name);
+        if (
+          field?.["x-secret"] !== true ||
+          field.type !== "string" ||
+          (login &&
+            (fieldSpecs.get(name) !== true ||
+              (deployment?.["x-platform-only"] !== true && field["x-platform-only"] !== true)))
+        ) {
+          problem(`${item.scheme} requires a secret string field ${name} on its credential source`);
+        }
+      }
+    }
     for (const endpoint of em.permissions.pushDelivery ?? []) {
       for (const field of pushCredentialFields(endpoint.credential)) {
         const top = field.path.split(".")[0] ?? "";

@@ -1,6 +1,7 @@
+import { channelCredentialKey } from "./channel-credentials.js";
 import { credentialPlacementKey } from "./credential-placement.js";
 import { EXTENSION_POINTS } from "./extension-point.js";
-import { identityExchangeKey } from "./identity.js";
+import { identityExchangeKey, identityTenantExchangeKey } from "./identity.js";
 import type { ExtensionPermissions, PermissionPurpose } from "./permissions.js";
 import { pushDeliveryKey, pushExchangeKey } from "./push-delivery.js";
 import type { SecretReferenceUse } from "./secret-reference.js";
@@ -149,7 +150,12 @@ export function permissionKeys(set: PermissionKeyInput): string[] {
     if (exchange !== undefined) keys.push(exchange);
   }
   for (const item of p.credentialPlacements ?? []) keys.push(credentialPlacementKey(item));
-  if (p.identityPolicy) keys.push(identityExchangeKey(p.identityPolicy));
+  for (const item of p.channelCredentials ?? []) keys.push(channelCredentialKey(item));
+  if (p.identityPolicy) {
+    keys.push(identityExchangeKey(p.identityPolicy));
+    const tenant = identityTenantExchangeKey(p.identityPolicy);
+    if (tenant) keys.push(tenant);
+  }
   for (const item of p.secretReferences ?? []) keys.push(secretReferenceKey(item.name, item));
   for (const item of p.secretsRawRead ?? []) keys.push(`${SECRET_RAW_READ_KEY_PREFIX}${item.name}`);
   if (p.storage) keys.push("permissions.storage");
@@ -720,7 +726,16 @@ export function lintPermissionPurposes(
     purposes.set(credentialPlacementKey(item), item.purpose);
   }
   const identityPolicy = input.permissions?.identityPolicy;
-  if (identityPolicy) purposes.set(identityExchangeKey(identityPolicy), identityPolicy.purpose);
+  for (const item of input.permissions?.channelCredentials ?? []) {
+    purposes.set(channelCredentialKey(item), item.purpose);
+  }
+  if (identityPolicy) {
+    purposes.set(identityExchangeKey(identityPolicy), identityPolicy.purpose);
+    const tenant = identityTenantExchangeKey(identityPolicy);
+    if (tenant && identityPolicy.verification.kind === "lark-profile") {
+      purposes.set(tenant, identityPolicy.verification.purpose);
+    }
+  }
   for (const item of input.permissions?.secretReferences ?? []) {
     purposes.set(secretReferenceKey(item.name, item), item.purpose);
   }

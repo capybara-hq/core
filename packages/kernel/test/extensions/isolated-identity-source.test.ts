@@ -350,7 +350,7 @@ it("requires HTTPS issuers and omits an unsafe avatar from verified claims", asy
 });
 
 it("maps collision-resistant URI claim names from verified claims", async () => {
-  const slack = {
+  const slack = identityPolicySchema.parse({
     ...policy,
     verification: { ...policy.verification, requiredClaims: ["https://slack.com/team_id"] },
     mapping: {
@@ -358,8 +358,7 @@ it("maps collision-resistant URI claim names from verified claims", async () => 
       subject: "https://slack.com/user_id",
       tenant: { kind: "claim" as const, field: "https://slack.com/team_id" },
     },
-  };
-  expect(identityPolicySchema.safeParse(slack).success).toBe(true);
+  });
   const { exchange } = await source(
     await sign({ "https://slack.com/team_id": "T123", "https://slack.com/user_id": "U1" }),
     slack,
@@ -676,4 +675,30 @@ it("keeps an identity source outside the sign-in slice in process: decision and 
     expect(decision.fullAccess, label).toEqual({ server: [IDENTITY_SHAPE_UNSUPPORTED_KEY] });
     expect(() => assertIsolatedSection(section), label).toThrow(/only network permissions/);
   }
+});
+
+it("refuses a tenant lookup policy before making any single-grant exchange", async () => {
+  const lark = identityPolicySchema.parse({
+    ...policy,
+    authorizeUrl: "https://accounts.example/open-apis/authen/v1/authorize",
+    tokenUrl: "https://open.example/open-apis/authen/v2/oauth/token",
+    body: "json",
+    clientIdField: "appId",
+    clientSecretField: "appSecret",
+    verification: {
+      kind: "lark-profile",
+      profileUrl: "https://open.example/open-apis/authen/v1/user_info",
+      envelope: "data",
+      requiredClaims: ["open_id", "tenant_key"],
+      tenantTokenUrl: "https://open.example/open-apis/auth/v3/tenant_access_token/internal",
+      tenantQueryUrl: "https://open.example/open-apis/tenant/v2/tenant/query",
+      purpose: policy.purpose,
+    },
+    mapping: { subject: "open_id", tenant: { kind: "claim", field: "tenant_key" } },
+  });
+  const { exchange, fetch } = await source("unused", lark);
+  await expect(exchange.run(new AbortController().signal)).rejects.toMatchObject({
+    code: "refused",
+  });
+  expect(fetch).not.toHaveBeenCalled();
 });

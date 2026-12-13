@@ -43,7 +43,11 @@ export async function checkConfigForms(pluginDirs: string[]): Promise<Finding[]>
     } catch {
       continue;
     }
-    const { schemas, problems } = extensionConfigSchemas(ext.config, ext.provides ?? []);
+    const { schemas, problems } = extensionConfigSchemas(
+      ext.config,
+      ext.provides ?? [],
+      ext.channelConnectionSchema,
+    );
     for (const p of problems) {
       findings.push({
         file,
