@@ -761,7 +761,16 @@ export const CONFIG_UI_LIMITS: {
 };
 
 // @public
+export function configFieldOwnership(schema: JsonSchema | undefined, level?: "deployment" | "connection"): {
+    levels: Map<string, "platform" | "override">;
+    problems: ConfigUiProblem[];
+};
+
+// @public
 export function configJsonSchema(schema: z.ZodTypeAny): JsonSchema;
+
+// @public
+export function configPathLevel(levels: ReadonlyMap<string, "platform" | "override">, path: string): "platform" | "override" | undefined;
 
 // @public
 export function configSchemaProperty(schema: JsonSchema | undefined, path: string): JsonSchema | undefined;
@@ -1279,10 +1288,25 @@ export type CredentialPlacement = {
     path: string[];
 };
 
-// Warning: (ae-forgotten-export) The symbol "CredentialOperation" needs to be exported by the entry point index.d.ts
-//
 // @public
-export type CredentialPlacementDeclaration = CredentialOperation & ({
+export function credentialPlacementConfigError(item: CredentialPlacementDeclaration, lookup: (path: string) => {
+    secret: boolean;
+    platformOnly: boolean;
+} | undefined): string | undefined;
+
+// @public
+export type CredentialPlacementDeclaration = {
+    platformCredential?: true | undefined;
+    id: string;
+    operation: CredentialOperationName;
+    destination: CredentialDestination;
+    pathPrefix: string;
+    method: "GET" | "POST";
+    purpose: {
+        en: string;
+        zh: string;
+    };
+} & ({
     scheme: "bearer";
     field: string;
     placement: CredentialPlacement;

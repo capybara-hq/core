@@ -31,6 +31,7 @@ export {
   type CredentialOperationName,
   type CredentialPlacement,
   type CredentialPlacementDeclaration,
+  credentialPlacementConfigError,
   credentialPlacementKey,
 } from "./credential-placement.js";
 export * from "./ctx.js";

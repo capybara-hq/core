@@ -7,8 +7,17 @@ import {
   type PluginClientSection,
   validateClientSection,
 } from "./client-section.js";
-import { CONFIG_UI_LIMITS, configSchemaProperty, type JsonSchema } from "./config-ui.js";
-import { credentialPlacementsSchema } from "./credential-placement.js";
+import {
+  CONFIG_UI_LIMITS,
+  configFieldOwnership,
+  configPathLevel,
+  configSchemaProperty,
+  type JsonSchema,
+} from "./config-ui.js";
+import {
+  credentialPlacementConfigError,
+  credentialPlacementsSchema,
+} from "./credential-placement.js";
 import {
   defineExtension,
   EXTENSION_NAME_RE,
@@ -756,6 +765,24 @@ const schema = z
     }
     const deployment = ext.configSchemas?.deployment;
     const fieldSpecs = new Map(em.config.deployment.map(({ path, secret }) => [path, secret]));
+    const { levels, problems } = configFieldOwnership(deployment);
+    for (const { path, message } of problems)
+      issue(["extension", "configSchemas", "deployment", path], message);
+    for (const { path, message } of configFieldOwnership(connection, "connection").problems)
+      issue(["extension", "configSchemas", "channel", path], message);
+    const platform = (path: string) => configPathLevel(levels, path) === "platform";
+    // In-process packages may declare an unmarked placement that isolated org calls cannot use.
+    // Admission and the broker enforce the full input policy before granting a reference.
+    for (const item of em.permissions.credentialPlacements ?? []) {
+      if (!item.platformCredential) continue;
+      const problem = credentialPlacementConfigError(item, (path) => {
+        const property = configSchemaProperty(deployment, path);
+        const secret = fieldSpecs.get(path);
+        if (!property || secret === undefined || secret !== (property["x-secret"] === true)) return;
+        return { secret, platformOnly: platform(path) };
+      });
+      if (problem) issue(["extension", "manifest", "permissions", "credentialPlacements"], problem);
+    }
     for (const item of em.permissions.channelCredentials ?? []) {
       const problem = (message: string) =>
         issue(["extension", "manifest", "permissions", "channelCredentials"], message);
@@ -764,7 +791,7 @@ const schema = z
         fieldSpecs.get("apiUrl") !== false ||
         api?.type !== "string" ||
         api["x-secret"] === true ||
-        (deployment?.["x-platform-only"] !== true && api["x-platform-only"] !== true)
+        !platform("apiUrl")
       ) {
         problem("Channel credentials require a public platform-only apiUrl");
       }
@@ -775,9 +802,7 @@ const schema = z
         if (
           id?.type !== "string" ||
           id["x-secret"] === true ||
-          (login &&
-            (fieldSpecs.get("appId") !== false ||
-              (deployment?.["x-platform-only"] !== true && id["x-platform-only"] !== true)))
+          (login && (fieldSpecs.get("appId") !== false || !platform("appId")))
         ) {
           problem(
             `${item.scheme} requires a public string appId in the ${login ? "platform-only deployment" : "connection"} schema`,
@@ -789,9 +814,7 @@ const schema = z
         if (
           field?.["x-secret"] !== true ||
           field.type !== "string" ||
-          (login &&
-            (fieldSpecs.get(name) !== true ||
-              (deployment?.["x-platform-only"] !== true && field["x-platform-only"] !== true)))
+          (login && (fieldSpecs.get(name) !== true || !platform(name)))
         ) {
           problem(`${item.scheme} requires a secret string field ${name} on its credential source`);
         }
@@ -799,13 +822,9 @@ const schema = z
     }
     for (const endpoint of em.permissions.pushDelivery ?? []) {
       for (const field of pushCredentialFields(endpoint.credential)) {
-        const top = field.path.split(".")[0] ?? "";
         const property = configSchemaProperty(deployment, field.path);
-        const platformOnly =
-          deployment?.["x-platform-only"] === true ||
-          configSchemaProperty(deployment, top)?.["x-platform-only"] === true;
         if (
-          !platformOnly ||
+          !platform(field.path) ||
           !property ||
           !fieldSpecs.has(field.path) ||
           (field.secret && (fieldSpecs.get(field.path) !== true || property["x-secret"] !== true))

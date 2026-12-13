@@ -6,6 +6,8 @@ import {
   appearanceIssues,
   CONNECTOR_TEMPLATE_LIMITS,
   ConnectorTemplateFileSchema,
+  type CredentialPlacementDeclaration,
+  credentialPlacementKey,
   lintPermissionPurposes,
   PERMISSION_REALM_FIT,
   PLUGIN_MANIFEST_FILE,
@@ -1138,7 +1140,9 @@ describe("packaged channel credentials", () => {
         configSchemas: {
           deployment: {
             type: "object",
-            properties: { apiUrl: { type: "string", "x-platform-only": platform } },
+            properties: {
+              apiUrl: { type: "string", ...(platform && { "x-platform-only": true }) },
+            },
           },
           channel: {
             type: "object",
@@ -1167,5 +1171,175 @@ describe("packaged channel credentials", () => {
         }),
       ).join(),
     ).toContain("requires channel@1");
+  });
+});
+
+describe("platform credential placement", () => {
+  const item = {
+    id: "login-app",
+    operation: "directory.listMembers",
+    scheme: "credential-exchange",
+    destination: { kind: "config-url", field: "apiUrl" },
+    pathPrefix: "/open-apis/tenant/v2/tenant/query",
+    method: "GET",
+    placement: { kind: "bearer" },
+    purpose: { en: "Check tenant", zh: "核对租户" },
+    exchange: {
+      destination: { kind: "config-url", field: "apiUrl" },
+      path: "/open-apis/auth/v3/tenant_access_token/internal",
+      fields: [
+        { name: "app_id", configField: "appId" },
+        { name: "app_secret", configField: "appSecret" },
+      ],
+      tokenPath: ["tenant_access_token"],
+      expiresInPath: ["expire"],
+    },
+  } satisfies CredentialPlacementDeclaration;
+  it("binds the platform exception to a distinct permission key", () => {
+    expect(credentialPlacementKey(item)).not.toBe(
+      credentialPlacementKey({ ...item, platformCredential: true }),
+    );
+  });
+
+  function packed(changes: object = {}, override: string[] = []) {
+    const names = ["apiUrl", "appId", "appSecret"];
+    return withExtension({
+      extension: {
+        entry: "./dist/index.mjs",
+        manifest: staticManifest({
+          provides: ["directory@1"],
+          permissions: { credentialPlacements: [{ ...item, ...changes }] } as never,
+          config: {
+            deployment: names.map((path) => ({ path, secret: path === "appSecret", hot: false })),
+          },
+        }),
+        configSchemas: {
+          deployment: {
+            type: "object",
+            properties: Object.fromEntries(
+              names.map((name) => [
+                name,
+                {
+                  type: "string",
+                  "x-secret": name === "appSecret",
+                  ...(!override.includes(name) && { "x-platform-only": true }),
+                },
+              ]),
+            ),
+          },
+        },
+      },
+    });
+  }
+  function nested(root: object, group: object, leaf: object, marked = false) {
+    const { exchange: _exchange, ...base } = item;
+    const policy = {
+      ...base,
+      scheme: "bearer",
+      field: "directory.botToken",
+      ...(marked
+        ? { platformCredential: true }
+        : { destination: { kind: "origin", origin: "https://vendor.example" } }),
+    };
+
+    return withExtension({
+      extension: {
+        entry: "./dist/index.mjs",
+        manifest: staticManifest({
+          provides: ["directory@1"],
+          permissions: { credentialPlacements: [policy] } as never,
+          config: {
+            deployment: [
+              { path: "directory.botToken", secret: true, hot: false },
+              { path: "apiUrl", secret: false, hot: false },
+            ],
+          },
+        }),
+        configSchemas: {
+          deployment: {
+            type: "object",
+            ...root,
+            properties: {
+              apiUrl: { type: "string", "x-platform-only": true },
+              directory: {
+                type: "object",
+                ...group,
+                properties: { botToken: { type: "string", "x-secret": true, ...leaf } },
+              },
+            },
+          },
+        },
+      },
+    });
+  }
+  it("rejects inconsistent ownership in directly parsed fixed-origin manifests", () => {
+    for (const value of [false, "true", null]) {
+      const mark = { "x-platform-only": value };
+      expect(parsePluginManifest(nested(mark, {}, {}))).toHaveProperty("errors");
+      expect(parsePluginManifest(nested({}, mark, {}))).toHaveProperty("errors");
+    }
+    const mark = { "x-platform-only": true };
+    expect(parsePluginManifest(nested({}, {}, mark))).toHaveProperty("errors");
+    expect(parsePluginManifest(nested({}, mark, mark, true))).toHaveProperty("errors");
+    expect(parsePluginManifest(nested({}, { anyOf: [mark] }, {}))).toHaveProperty("errors");
+    expect(
+      parsePluginManifest(nested({ $defs: { hidden: mark } }, { $ref: "#/$defs/hidden" }, {})),
+    ).toHaveProperty("errors");
+  });
+  it("inherits nested credential ownership from the root or top-level property", () => {
+    const mark = { "x-platform-only": true };
+    expect(parsePluginManifest(nested({}, {}, {}))).not.toHaveProperty("errors");
+    expect(parsePluginManifest(nested({}, {}, {}, true))).toHaveProperty("errors");
+    for (const [root, group] of [
+      [mark, {}],
+      [{}, mark],
+    ] as const) {
+      expect(parsePluginManifest(nested(root, group, {}))).not.toHaveProperty("errors");
+      expect(parsePluginManifest(nested(root, group, {}, true))).not.toHaveProperty("errors");
+    }
+  });
+  it("reads the unmarked Lark login-app without granting isolated access", () => {
+    const old = packed();
+    expect(parsePluginManifest(old)).toEqual(old);
+    expect(errorsOf(packed({}, ["appSecret"]))).toEqual([]);
+  });
+  it("checks ownership for an explicit platform grant", () => {
+    expect(errorsOf(packed({}, ["appId", "appSecret"]))).toEqual([]);
+    expect(errorsOf(packed({ platformCredential: true }))).toEqual([]);
+    for (const name of ["appId", "appSecret", "apiUrl"])
+      expect(errorsOf(packed({ platformCredential: true }, [name]))).not.toEqual([]);
+  });
+  it("rejects broad paths, fixed origins, mismatched exchanges and model operations", () => {
+    for (const change of [
+      ...["/", "/tenant/", "/a//b", "/../a", "/tenant?x", "/a%2Fb"].map((pathPrefix) => ({
+        pathPrefix,
+      })),
+      { destination: { kind: "origin", origin: "https://vendor.example" } },
+      { exchange: { ...item.exchange, destination: { kind: "config-url", field: "appId" } } },
+      { exchange: { ...item.exchange, path: "/" } },
+      { platformCredential: false },
+    ])
+      expect(errorsOf(packed({ platformCredential: true, ...change }))).not.toEqual([]);
+    const bearer = {
+      id: "model",
+      operation: "model-provider.embed",
+      scheme: "bearer",
+      field: "appSecret",
+      method: "POST",
+      pathPrefix: "/embed",
+      destination: item.destination,
+      placement: item.placement,
+      purpose: item.purpose,
+    };
+    expect(
+      validatePermissions("test", { credentialPlacements: [bearer] }, ["model-provider@2"]),
+    ).toEqual([]);
+    expect(
+      validatePermissions(
+        "test",
+        { credentialPlacements: [{ ...bearer, platformCredential: true }] },
+        ["model-provider@2"],
+      ),
+    ).not.toEqual([]);
   });
 });

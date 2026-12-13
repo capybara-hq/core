@@ -54,6 +54,7 @@ export const CREDENTIAL_OPERATIONS = [
 export type CredentialOperationName = (typeof CREDENTIAL_OPERATIONS)[number];
 
 const base = z.strictObject({
+  platformCredential: z.literal(true).optional(),
   id: z.string().regex(/^[a-z][a-z0-9-]{0,39}$/),
   operation: z.enum(CREDENTIAL_OPERATIONS),
   destination,
@@ -99,11 +100,23 @@ const credentialPlacement = z
     if (value.operation.startsWith("model-provider.")) {
       // Catalog discovery has no resolved model from which to select an endpoint.
       return (
+        !value.platformCredential &&
         value.scheme === "bearer" &&
         value.placement.kind !== "body-field" &&
         (value.destination.kind !== "model-endpoint" ||
           value.operation !== "model-provider.listModels")
       );
+    }
+    if (value.platformCredential) {
+      const exact = (path: string) => !path.endsWith("/") && !path.includes("//");
+      if (value.destination.kind !== "config-url" || !exact(value.pathPrefix)) return false;
+      if (
+        value.scheme === "credential-exchange" &&
+        (value.exchange.destination.kind !== "config-url" ||
+          value.exchange.destination.field !== value.destination.field ||
+          !exact(value.exchange.path))
+      )
+        return false;
     }
     return (
       value.destination.kind !== "model-endpoint" &&
@@ -134,32 +147,38 @@ export type CredentialPlacement =
   | { kind: "named-header"; name: string }
   | { kind: "body-field"; path: string[] };
 
-interface CredentialOperation {
+/** A config-backed credential and the exact invocation and request policy that can use it. */
+export type CredentialPlacementDeclaration = {
+  /**
+   * Request separate super-admin consent to use platform-only credentials in an org operation.
+   * Requires platform-only inputs and a public platform-only config URL. The method and pathPrefix
+   * match exactly, without query or redirect. An exchange uses a separate POST on the same URL
+   * field. Both paths must be non-root literals without trailing slashes, wildcards, dot segments
+   * or escapes.
+   * Omit for override-level inputs. Model operations cannot opt in.
+   */
+  platformCredential?: true | undefined;
   id: string;
   operation: CredentialOperationName;
   destination: CredentialDestination;
   pathPrefix: string;
   method: "GET" | "POST";
   purpose: { en: string; zh: string };
-}
-
-/** A config-backed credential and the exact invocation and request policy that can use it. */
-export type CredentialPlacementDeclaration = CredentialOperation &
-  (
-    | { scheme: "bearer"; field: string; placement: CredentialPlacement }
-    | {
-        scheme: "credential-exchange";
-        placement: { kind: "bearer" };
-        exchange: {
-          destination: CredentialDestination;
-          path: string;
-          fields: { name: string; configField: string }[];
-          tokenPath: string[];
-          expiresInPath: string[];
-          successCodePath?: string[] | undefined;
-        };
-      }
-  );
+} & (
+  | { scheme: "bearer"; field: string; placement: CredentialPlacement }
+  | {
+      scheme: "credential-exchange";
+      placement: { kind: "bearer" };
+      exchange: {
+        destination: CredentialDestination;
+        path: string;
+        fields: { name: string; configField: string }[];
+        tokenPath: string[];
+        expiresInPath: string[];
+        successCodePath?: string[] | undefined;
+      };
+    }
+);
 
 export const CREDENTIAL_PLACEMENT_KEY_PREFIXES = [
   "permissions.net.bearer:",
@@ -177,4 +196,36 @@ export function credentialPlacementKey({
     return `permissions.net.credential-exchange:body-field:${point}:${policy.id}:bearer:${digest}`;
   }
   return `permissions.net.${policy.scheme}:${policy.placement.kind}:${policy.id}:${digest}`;
+}
+
+/**
+ * Validate a placement against the deployment schema. The lookup resolves nested field ownership
+ * from its top-level key and the root. Returns a diagnostic without values, or undefined on success.
+ * Model provider fields have a separate policy enforced by the model host.
+ */
+export function credentialPlacementConfigError(
+  item: CredentialPlacementDeclaration,
+  lookup: (path: string) => { secret: boolean; platformOnly: boolean } | undefined,
+): string | undefined {
+  if (!credentialPlacement.safeParse(item).success) return "Invalid credential placement policy";
+  if (item.operation.startsWith("model-provider.")) return;
+  const platform = item.platformCredential === true;
+  const inputs =
+    item.scheme === "bearer" ? [item.field] : item.exchange.fields.map((f) => f.configField);
+  let secret = false;
+  for (const path of inputs) {
+    const field = lookup(path);
+    if (!field || field.platformOnly !== platform)
+      return `Credential input ${path} must be a declared ${platform ? "platform-only" : "override-level"} field`;
+    secret ||= field.secret;
+  }
+  if (!secret) return "Credential placement requires a secret input";
+  const destinations =
+    item.scheme === "bearer" ? [item.destination] : [item.destination, item.exchange.destination];
+  for (const target of destinations) {
+    if (target.kind !== "config-url") continue;
+    const field = lookup(target.field);
+    if (!field || field.secret || (platform && !field.platformOnly))
+      return "Credential destination requires a public configuration field with compatible ownership";
+  }
 }
