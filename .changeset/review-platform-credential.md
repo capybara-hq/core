@@ -1,6 +1,8 @@
 ---
 "@capybara-hq/plugin-sdk": patch
+"@capybara-hq/kernel": patch
 ---
 
-Require a reviewed platformCredential declaration for organization operations that use
-platform-only credentials. Bind those declarations to one method, exact path and platform URL.
+Share deployment field ownership checks between manifest readers, config validation and the kernel.
+Existing unmarked placements remain readable. Isolated organization calls using platform-only
+credentials require an explicit platformCredential declaration with a fixed method and exact path.

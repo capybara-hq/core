@@ -761,7 +761,16 @@ export const CONFIG_UI_LIMITS: {
 };
 
 // @public
+export function configFieldOwnership(schema: JsonSchema | undefined, level?: "deployment" | "connection"): {
+    levels: Map<string, "platform" | "override">;
+    problems: ConfigUiProblem[];
+};
+
+// @public
 export function configJsonSchema(schema: z.ZodTypeAny): JsonSchema;
+
+// @public
+export function configPathLevel(levels: ReadonlyMap<string, "platform" | "override">, path: string): "platform" | "override" | undefined;
 
 // @public
 export function configSchemaProperty(schema: JsonSchema | undefined, path: string): JsonSchema | undefined;

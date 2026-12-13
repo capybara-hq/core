@@ -152,7 +152,9 @@ export type CredentialPlacementDeclaration = {
   /**
    * Request separate super-admin consent to use platform-only credentials in an org operation.
    * Requires platform-only inputs and a public platform-only config URL. The method and pathPrefix
-   * match exactly, without query or redirect. An exchange uses a separate fixed POST at that URL.
+   * match exactly, without query or redirect. An exchange uses a separate POST on the same URL
+   * field. Both paths must be non-root literals without trailing slashes, wildcards, dot segments
+   * or escapes.
    * Omit for override-level inputs. Model operations cannot opt in.
    */
   platformCredential?: true | undefined;

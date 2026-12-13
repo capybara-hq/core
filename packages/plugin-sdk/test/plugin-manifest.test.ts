@@ -1140,7 +1140,9 @@ describe("packaged channel credentials", () => {
         configSchemas: {
           deployment: {
             type: "object",
-            properties: { apiUrl: { type: "string", "x-platform-only": platform } },
+            properties: {
+              apiUrl: { type: "string", ...(platform && { "x-platform-only": true }) },
+            },
           },
           channel: {
             type: "object",
@@ -1220,7 +1222,7 @@ describe("platform credential placement", () => {
                 {
                   type: "string",
                   "x-secret": name === "appSecret",
-                  "x-platform-only": !override.includes(name),
+                  ...(!override.includes(name) && { "x-platform-only": true }),
                 },
               ]),
             ),
@@ -1229,13 +1231,83 @@ describe("platform credential placement", () => {
       },
     });
   }
-  it("requires an explicit platform grant and consistent field ownership", () => {
-    expect(errorsOf(packed())).not.toEqual([]);
+  function nested(root: object, group: object, leaf: object, marked = false) {
+    const { exchange: _exchange, ...base } = item;
+    const policy = {
+      ...base,
+      scheme: "bearer",
+      field: "directory.botToken",
+      ...(marked
+        ? { platformCredential: true }
+        : { destination: { kind: "origin", origin: "https://vendor.example" } }),
+    };
+
+    return withExtension({
+      extension: {
+        entry: "./dist/index.mjs",
+        manifest: staticManifest({
+          provides: ["directory@1"],
+          permissions: { credentialPlacements: [policy] } as never,
+          config: {
+            deployment: [
+              { path: "directory.botToken", secret: true, hot: false },
+              { path: "apiUrl", secret: false, hot: false },
+            ],
+          },
+        }),
+        configSchemas: {
+          deployment: {
+            type: "object",
+            ...root,
+            properties: {
+              apiUrl: { type: "string", "x-platform-only": true },
+              directory: {
+                type: "object",
+                ...group,
+                properties: { botToken: { type: "string", "x-secret": true, ...leaf } },
+              },
+            },
+          },
+        },
+      },
+    });
+  }
+  it("rejects inconsistent ownership in directly parsed fixed-origin manifests", () => {
+    for (const value of [false, "true", null]) {
+      const mark = { "x-platform-only": value };
+      expect(parsePluginManifest(nested(mark, {}, {}))).toHaveProperty("errors");
+      expect(parsePluginManifest(nested({}, mark, {}))).toHaveProperty("errors");
+    }
+    const mark = { "x-platform-only": true };
+    expect(parsePluginManifest(nested({}, {}, mark))).toHaveProperty("errors");
+    expect(parsePluginManifest(nested({}, mark, mark, true))).toHaveProperty("errors");
+    expect(parsePluginManifest(nested({}, { anyOf: [mark] }, {}))).toHaveProperty("errors");
+    expect(
+      parsePluginManifest(nested({ $defs: { hidden: mark } }, { $ref: "#/$defs/hidden" }, {})),
+    ).toHaveProperty("errors");
+  });
+  it("inherits nested credential ownership from the root or top-level property", () => {
+    const mark = { "x-platform-only": true };
+    expect(parsePluginManifest(nested({}, {}, {}))).not.toHaveProperty("errors");
+    expect(parsePluginManifest(nested({}, {}, {}, true))).toHaveProperty("errors");
+    for (const [root, group] of [
+      [mark, {}],
+      [{}, mark],
+    ] as const) {
+      expect(parsePluginManifest(nested(root, group, {}))).not.toHaveProperty("errors");
+      expect(parsePluginManifest(nested(root, group, {}, true))).not.toHaveProperty("errors");
+    }
+  });
+  it("reads the unmarked Lark login-app without granting isolated access", () => {
+    const old = packed();
+    expect(parsePluginManifest(old)).toEqual(old);
+    expect(errorsOf(packed({}, ["appSecret"]))).toEqual([]);
+  });
+  it("checks ownership for an explicit platform grant", () => {
     expect(errorsOf(packed({}, ["appId", "appSecret"]))).toEqual([]);
     expect(errorsOf(packed({ platformCredential: true }))).toEqual([]);
     for (const name of ["appId", "appSecret", "apiUrl"])
       expect(errorsOf(packed({ platformCredential: true }, [name]))).not.toEqual([]);
-    expect(errorsOf(packed({}, ["appSecret"]))).not.toEqual([]);
   });
   it("rejects broad paths, fixed origins, mismatched exchanges and model operations", () => {
     for (const change of [

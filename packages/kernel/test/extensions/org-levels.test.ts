@@ -96,7 +96,7 @@ describe("org field levels (spec A §5.1, §5.4a)", () => {
           },
         }),
       ),
-    ).toEqual({ a: "override", b: "platform", c: "override", d: "override" });
+    ).toEqual({ a: "override", b: "platform", c: "platform", d: "override" });
     expect(
       Object.fromEntries(
         jsonSchemaFieldLevels({
