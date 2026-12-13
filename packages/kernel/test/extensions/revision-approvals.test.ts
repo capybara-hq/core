@@ -8,6 +8,10 @@ import { createDb } from "../../src/db/pool.js";
 import { ExtensionAdminOps } from "../../src/extensions/admin-ops.js";
 import { mayPrewarmInstall } from "../../src/extensions/approved-permissions.js";
 import { ExtensionBlobs, packageSha512 } from "../../src/extensions/blobs.js";
+import {
+  BootstrapReviewService,
+  type BootstrapRevisionInput,
+} from "../../src/extensions/bootstrap-review.js";
 import { CUTOVER_PROTOCOL, InstallAttempts } from "../../src/extensions/install-attempts.js";
 import { ExtensionInstalls } from "../../src/extensions/installs.js";
 import { IsolationStatusReader } from "../../src/extensions/isolated/status.js";
@@ -24,6 +28,7 @@ import {
   RevisionGrantError,
   type RevisionIdentity,
 } from "../../src/extensions/revision-grants.js";
+import { RevisionReviews } from "../../src/extensions/revision-review.js";
 import { KernelConfigService } from "../../src/infra/config/kernel-config.service.js";
 import { KernelDb } from "../../src/infra/database/kernel-db.js";
 import { asPlatform } from "../../src/infra/database/org-scope.js";
@@ -500,6 +505,68 @@ describe("enforcing decisions", () => {
       get.mockRestore();
       cache.mockRestore();
     }
+  });
+});
+
+describe("host service grant recording", () => {
+  it.each([
+    ["not_configured", "operator_config"],
+    ["not_configured", "auto"],
+    ["failing", "operator_config"],
+    ["failing", "auto"],
+  ] as const)("records a host grant with isolation %s via %s", async (host, source) => {
+    const name = `host-${host}-${source}`.replaceAll("_", "-");
+    const { revision, bytes } = await stored(name, "1.0.0", true, "host");
+    const pkg = await readExtensionPackage(bytes, {
+      maxBytes: 64 * 1024 * 1024,
+      hostSdkVersion: SDK_VERSION,
+    });
+    const profile = vi
+      .spyOn(k.app.get(IsolationStatusReader), "reviewProfile")
+      .mockResolvedValue(host);
+    try {
+      await asPlatform("record a host service grant", async () => {
+        if (source === "operator_config") {
+          const service = k.app.get(BootstrapReviewService);
+          const inputs: BootstrapRevisionInput[] = [
+            {
+              name,
+              version: revision.version,
+              sha512: revision.sha512,
+              origin: "manifest",
+              required: true,
+              builtin: false,
+              scope: "all",
+              artifact: { kind: "extension", pkg },
+            },
+          ];
+          const batch = await service.review(inputs);
+          expect(batch.host).toBe(host);
+          const result = await service.approve(inputs, batch.hash, "config");
+          expect(result.granted).toEqual([{ name, version: revision.version, generation: 1 }]);
+        } else {
+          const result = await k.app.get(RevisionReviews).autoGrant({
+            revision,
+            pkg,
+            set: permissionSetOfPackage(pkg),
+            approvalScope: { mode: "all" },
+          });
+          expect(result).toEqual({ status: "granted", generation: 1 });
+        }
+      });
+    } finally {
+      profile.mockRestore();
+    }
+    const recorded = await grants.live(revision);
+    expect(recorded).toMatchObject({ source, state: "approved" });
+    expect(recorded?.keys).toContain("permissions.deviceaccess.host:agents");
+    expect(recorded?.realms).toEqual({
+      device: ["permissions.deviceaccess.host:agents"],
+      server:
+        host === "not_configured"
+          ? ["host.no-isolation", "permissions.deviceaccess:agents"]
+          : ["permissions.deviceaccess:agents"],
+    });
   });
 });
 

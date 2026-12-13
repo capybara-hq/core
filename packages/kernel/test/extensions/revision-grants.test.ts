@@ -631,6 +631,37 @@ describe("state transitions", () => {
     expect([...reopened.disabledKeys].sort()).toEqual([...first.keys].sort());
   });
 
+  it("replaces host grant scope while keeping device full access revoked", async () => {
+    const rev = revision("host-scope", "1.0.0");
+    const host = "permissions.deviceaccess.host:agents";
+    const device = fullAccessKey("device");
+    const input = grant(rev, {
+      purposes: [
+        { key: host, zh: "运行服务", en: "Run the host service" },
+        { key: device, zh: "设备访问", en: "Full device access" },
+        serverFullAccess,
+      ],
+      realms: { device: [host], server: [host] },
+    });
+    await grants.record(input);
+    const revoked = await grants.revokeKeys(rev, [device], "admin");
+    const next = await txHost.run(() =>
+      grants.replaceApprovalScope(
+        { ...input, reviewHash: "narrow-scope", approvalScope: { mode: "named", orgs: ["org-a"] } },
+        revoked,
+      ),
+    );
+    expect(next).toMatchObject({
+      generation: 2,
+      state: "partially_revoked",
+      disabledKeys: [device],
+      approvalScope: { mode: "named", orgs: ["org-a"] },
+    });
+    expect(next.keys).toContain(device);
+    expect(effectiveRealms(next)).toEqual({ server: [host] });
+    expect(await grants.live(rev)).toEqual(next);
+  });
+
   it("replaces a live generation afresh: revocations carry over, retirements do not", async () => {
     const rev = revision("replace-fresh", "1.0.0");
     const first = await grants.record(
