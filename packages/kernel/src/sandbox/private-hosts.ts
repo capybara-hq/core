@@ -21,6 +21,7 @@ import { isExecutionMethod } from "./operation-authority-types.js";
 import { PermissionAuthorityEpochStore } from "./permission-authority-epochs.js";
 import { assertAuthorityWriteHeld, PermissionAuthorityLock } from "./permission-authority-lock.js";
 import { PermissionCeilingWrites } from "./permission-ceiling-writes.js";
+import { type PrivateHostPredecessor, privateHostProofDigest } from "./private-host-proof.js";
 
 /** The outbox job a private host's revoke owes: kill the device's commands that may hold it. */
 export const PRIVATE_HOST_REVOKE_JOB = "device-private-host-revoke";
@@ -86,7 +87,7 @@ export class DevicePrivateHosts {
     approvalId: string | null;
     grantedBy: string;
     signature?: SignedApproval | null;
-    replace?: boolean;
+    replace?: PrivateHostPredecessor | null;
   }): Promise<DevicePrivateHost> {
     const { orgId, deviceId } = input;
     assertAuthorityWriteHeld({ orgId, deviceId }, "device");
@@ -98,16 +99,30 @@ export class DevicePrivateHosts {
       input.replace && input.signature
         ? await t
             .selectFrom("device_private_hosts")
-            .select("signature")
+            .select(["id", "signature"])
             .where("org_id", "=", orgId)
             .where("device_id", "=", deviceId)
             .where("host", "=", host)
+            .where("id", "=", input.replace.id)
+            .where(privateHostProofDigest, "=", input.replace.digest)
             .where("revoked_at", "is", null)
+            .forUpdate()
             .executeTakeFirst()
         : undefined;
-    // one statement: a row is written only for the live device whose owner is `grantedBy`
+    if (input.replace !== undefined && !prior)
+      throw new ApiError("conflict", `The remembered approval for ${host} changed. Approve again.`);
+    // The matching row stays locked through the write. Only a new grant can insert a row.
     const signature = input.signature ? JSON.stringify(input.signature) : null;
-    const inserted = await sql<{ id: string }>`
+    const inserted = prior
+      ? await sql<{ id: string }>`
+      UPDATE capybara.device_private_hosts h
+      SET signature = ${signature}::jsonb, approval_id = ${input.approvalId}
+      FROM capybara.devices d
+      WHERE h.id = ${prior.id} AND h.org_id = ${orgId} AND h.device_id = ${deviceId}
+        AND d.id = h.device_id AND d.org_id = h.org_id AND d.deleted_at IS NULL
+        AND d.owner_account_id = ${input.grantedBy}
+      RETURNING h.id`.execute(t)
+      : await sql<{ id: string }>`
       INSERT INTO capybara.device_private_hosts (id, org_id, device_id, host, approval_id, granted_by, signature)
       SELECT ${randomUUID()}, d.org_id, d.id, ${host}, ${input.approvalId}, d.owner_account_id, ${signature}::jsonb
       FROM capybara.devices d
@@ -115,7 +130,7 @@ export class DevicePrivateHosts {
         AND d.owner_account_id = ${input.grantedBy}
       ON CONFLICT (device_id, host) WHERE revoked_at IS NULL DO UPDATE
       SET signature = EXCLUDED.signature, approval_id = EXCLUDED.approval_id
-      WHERE (device_private_hosts.signature IS NULL OR ${input.replace === true}) AND EXCLUDED.signature IS NOT NULL
+      WHERE device_private_hosts.signature IS NULL AND EXCLUDED.signature IS NOT NULL
       RETURNING id`.execute(t);
     const live = await this.liveRow(orgId, deviceId, host);
     if (!live || live.grantedBy !== input.grantedBy)

@@ -127,6 +127,7 @@ import type {
   PermissionCandidate,
 } from "../sandbox/permission-call-types.js";
 import { PermissionFacts, permissionScopeHash } from "../sandbox/permission-facts.js";
+import { privateHostProofDigest } from "../sandbox/private-host-proof.js";
 import {
   type CommandReview,
   isSessionGrantableRule,
@@ -4235,7 +4236,7 @@ export class ToolPipeline {
     });
     // A sandbox can block a host despite its saved approval. Preserve the normal ask.
     for (const { host, layer } of hosts) {
-      if (layer === "private" && remembered?.has(host))
+      if (layer === "private" && remembered?.has(canonicalHost(host)))
         plan.notes.push(
           `[network] This computer blocked remembered private host ${host}. Ask the user to remove and re-approve it on the device page.`,
         );
@@ -4322,7 +4323,7 @@ export class ToolPipeline {
     await this.deps.eventLog.notify(ctx.conversationId, Math.max(...written.map((e) => e.seq)));
     const given = (input ?? {}) as { command?: unknown; description?: unknown };
     let ask: ApprovalRecord;
-    const replacingHosts = plan.ask.map(({ host }) => host).filter((host) => remembered?.has(host));
+    const predecessors = plan.ask.flatMap(({ host }) => remembered?.get(canonicalHost(host)) ?? []);
     try {
       ask = await this.deps.approvals.requestNetwork({
         orgId: ctx.orgId,
@@ -4337,7 +4338,10 @@ export class ToolPipeline {
             ? {
                 kind: "command",
                 ...(offer === PRIVATE_ASK_OFFER && { class: "private" as const }),
-                ...(replacingHosts.length && { replacingHosts }),
+                ...(predecessors.length && {
+                  replacingHosts: predecessors.map((p) => p.host),
+                  predecessors,
+                }),
                 deviceId: report.deviceId,
                 hosts: plan.ask,
                 command: typeof given.command === "string" ? clipText(given.command, 2000) : "",
@@ -4393,20 +4397,20 @@ export class ToolPipeline {
    * Only signed addresses take space in an owner device's rules. A row cleared at re-enrollment
    * can be signed again even if the remembered list was full before re-enrollment.
    */
-  private async rememberedPrivateHosts(orgId: string, deviceId: string): Promise<Set<string>> {
+  private async rememberedPrivateHosts(orgId: string, deviceId: string) {
     const remembered = await this.deps.db
       .selectFrom("device_private_hosts")
-      .select("host")
+      .select(["id", "host", privateHostProofDigest.as("digest")])
       .where("org_id", "=", orgId)
       .where("device_id", "=", deviceId)
       .where("revoked_at", "is", null)
       .where("signature", "is not", null)
       .execute();
-    return new Set(
-      remembered
-        .map((r) => r.host)
-        .map(canonicalHost)
-        .filter((h) => validatePrivateHost(h).length === 0),
+    return new Map(
+      remembered.flatMap((row) => {
+        const host = canonicalHost(row.host);
+        return validatePrivateHost(host).length ? [] : [[host, { ...row, host }] as const];
+      }),
     );
   }
 

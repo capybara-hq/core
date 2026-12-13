@@ -331,22 +331,24 @@ const asks = (conversationId = s.conversationId) =>
 const nextAsk = (conversationId = s.conversationId) =>
   waitFor(async () => (await pendingAsks(conversationId))[0], 15_000, "a pending network ask");
 
-const decide = async (id: string, payload: Record<string, unknown>) => {
-  if (payload.decision === "approve" && payload.scope === "always") {
-    const row = await db
-      .selectFrom("approvals")
-      .select("detail")
-      .where("id", "=", id)
-      .executeTakeFirstOrThrow();
-    for (const signingRequest of approvalSigningRequests(row.detail)) {
-      const response = await s.req({
-        method: "POST",
-        url: `/api/v1/orgs/${orgId}/signing-requests/${signingRequest.id}/assertion`,
-        payload: await s.signing.sign(signingRequest.statement),
-      });
-      expect(response.statusCode, response.body).toBe(204);
-    }
+async function signAsk(id: string) {
+  const row = await db
+    .selectFrom("approvals")
+    .select("detail")
+    .where("id", "=", id)
+    .executeTakeFirstOrThrow();
+  for (const signingRequest of approvalSigningRequests(row.detail)) {
+    const response = await s.req({
+      method: "POST",
+      url: `/api/v1/orgs/${orgId}/signing-requests/${signingRequest.id}/assertion`,
+      payload: await s.signing.sign(signingRequest.statement),
+    });
+    expect(response.statusCode, response.body).toBe(204);
   }
+}
+
+const decide = async (id: string, payload: Record<string, unknown>) => {
+  if (payload.decision === "approve" && payload.scope === "always") await signAsk(id);
   return s.req({ method: "POST", url: `/api/v1/orgs/${orgId}/approvals/${id}/decision`, payload });
 };
 
@@ -445,12 +447,85 @@ describe("the private-host ask and its outcomes", () => {
     return statementDigestId(proof.statement);
   }
 
+  const submitRecovery = (id: string) =>
+    s.req({
+      method: "POST",
+      url: `/api/v1/orgs/${orgId}/approvals/${id}/decision`,
+      payload: { decision: "approve", scope: "always" },
+    });
+
+  it("a signed recovery cannot restore a revoked host", async () => {
+    await storeRejectedProof();
+    await post([curl([DB])]);
+    const ask = await nextAsk();
+    await signAsk(ask.id);
+    const { id: hostId } = await db
+      .selectFrom("device_private_hosts")
+      .select("id")
+      .where("device_id", "=", s.deviceId)
+      .where("host", "=", DB)
+      .executeTakeFirstOrThrow();
+    expect(
+      await withOrgScope(orgId, () =>
+        k.app.get(DevicePrivateHosts).revoke({
+          orgId,
+          deviceId: s.deviceId,
+          hostId,
+          actorAccountId: s.accountId,
+        }),
+      ),
+    ).toBe(true);
+    const response = await submitRecovery(ask.id);
+    expect(response.statusCode, response.body).toBe(409);
+    expect(response.body).toContain("changed. Approve again");
+    expect((await remembered()).filter((row) => !row.revoked_at)).toEqual([]);
+  });
+
+  it("a signed recovery cannot replace a different row holding the same proof", async () => {
+    await storeRejectedProof();
+    await post([curl([DB])]);
+    const ask = await nextAsk();
+    await signAsk(ask.id);
+    const replacementId = randomUUID();
+    await db
+      .updateTable("device_private_hosts")
+      .set({ id: replacementId })
+      .where("device_id", "=", s.deviceId)
+      .where("host", "=", DB)
+      .executeTakeFirstOrThrow();
+    const response = await submitRecovery(ask.id);
+    expect(response.statusCode, response.body).toBe(409);
+    expect(await remembered()).toMatchObject([{ approval_id: null, revoked_at: null }]);
+  });
+
+  it("only one of two concurrent recoveries can replace the same proof", async () => {
+    await storeRejectedProof();
+    const other = await createConv(s.req, orgId, s.agentId);
+    await sql`UPDATE capybara.conversations
+      SET device_id = ${s.deviceId}, permission_profile = 'request-approval'
+      WHERE id = ${other}`.execute(raw);
+    await post([curl([DB])]);
+    const first = await nextAsk();
+    await post([curl([DB])], other);
+    const second = await nextAsk(other);
+    await signAsk(first.id);
+    await signAsk(second.id);
+    const ids = [first.id, second.id];
+    const decisions = await Promise.all(ids.map(submitRecovery));
+    expect(decisions.map((r) => r.statusCode).sort()).toEqual([200, 409]);
+    expect(decisions.find((r) => r.statusCode === 409)?.body).toContain("changed. Approve again");
+    const winner = ids[decisions.findIndex((r) => r.statusCode === 200)];
+    expect(await remembered()).toMatchObject([{ approval_id: winner, revoked_at: null }]);
+    expect(await auditsOf("device.private_host_granted")).toHaveLength(1);
+  });
+
   it("replaces a rejected proof so the next command reaches the host", async () => {
     const digest = await storeRejectedProof();
     await post([curl([DB]), curl([DB])]);
     const ask = await nextAsk();
     const api = await s.req({ method: "GET", url: `/api/v1/orgs/${orgId}/approvals/${ask.id}` });
     expect(api.json().approval.detail).toMatchObject({ replacingHosts: [DB] });
+    expect(api.json().approval.detail).not.toHaveProperty("predecessors");
     expect(approvalSigningRequests(ask.detail)[0]?.statement.text?.en).toContain(
       "Replace the invalid remembered approval",
     );
