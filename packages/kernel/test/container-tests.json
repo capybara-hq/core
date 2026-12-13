@@ -21,6 +21,7 @@
   "client/browser-kill.dual.test.ts",
   "config/permission-config-activation.dual.test.ts",
   "conversations/compact.dual.test.ts",
+  "conversations/ordered-drafts.dual.test.ts",
   "conversations/queue.dual.test.ts",
   "conversations/titles.dual.test.ts",
   "ctx/durable-relay.dual.test.ts",

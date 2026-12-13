@@ -33,6 +33,7 @@ import {
   ExternalCallsSweepJob,
 } from "../../src/conversations/external/external-calls.processor.js";
 import { ExternalConversationsService } from "../../src/conversations/external/external-conversations.service.js";
+import { withMirrorScope } from "../../src/conversations/external/mirror-scope.js";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import { personOf } from "../../src/device-access/person-handles.js";
@@ -1189,6 +1190,38 @@ describe("delivery reliability", () => {
 });
 
 describe("the mirror", () => {
+  it("binds every mirror write to the authenticated owner and device, including empty batches", async () => {
+    const conversationId = await startConversation("scoped mirror");
+    const ctx = fakeTargetConversations();
+    const args = { orgId, conversationId };
+    const scope = {
+      ...args,
+      extension: EXT,
+      accountId: ownerId,
+      deviceId: device,
+      signal: new AbortController().signal,
+      check: () => {},
+    };
+    for (const wrong of [
+      { accountId: otherId },
+      { deviceId: randomUUID() },
+      { conversationId: randomUUID() },
+    ]) {
+      await withMirrorScope({ ...scope, ...wrong }, async () => {
+        await expect(ctx.appendExternal({ ...args, events: [] })).rejects.toMatchObject({
+          code: "invalid_args",
+        });
+        await expect(ctx.setExternalState({ ...args, state: "ended" })).rejects.toMatchObject({
+          code: "invalid_args",
+        });
+        await expect(
+          ctx.streamExternalText({ ...args, messageId: "m", text: "x" }),
+        ).rejects.toMatchObject({ code: "invalid_args" });
+      });
+    }
+    await withMirrorScope(scope, () => ctx.appendExternal({ ...args, events: [] }));
+  });
+
   it("appendExternal refuses another extension's conversation and another org's", async () => {
     const id = await startConversation("mine");
     const ctx = fakeTargetConversations();

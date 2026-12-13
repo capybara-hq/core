@@ -16,7 +16,7 @@ import {
   type SignedApproval,
   type TargetOption,
 } from "@capybara-hq/plugin-sdk";
-import { Inject, Injectable, Module, Optional } from "@nestjs/common";
+import { Inject, Injectable, Module } from "@nestjs/common";
 import { sql } from "kysely";
 import type { ExternalRef } from "../../db/kernel-schema.js";
 import { issuePersonHandle, revokePersonHandle } from "../../device-access/person-handles.js";
@@ -42,7 +42,7 @@ import { Transactional } from "../../infra/database/transactional.decorator.js";
 import { LockService } from "../../infra/lock/lock.service.js";
 import { OutboxService } from "../../infra/outbox/outbox.service.js";
 import { QueueModule } from "../../infra/queue/queue.module.js";
-import { KERNEL_BUS, KERNEL_LOGGER } from "../../infra/tokens.js";
+import { KERNEL_LOGGER } from "../../infra/tokens.js";
 import { linkSignals } from "../../linked-signal.js";
 import type { KernelLogger } from "../../log.js";
 import { SigningModule } from "../../signing/signing.module.js";
@@ -51,14 +51,7 @@ import { SigningRequests } from "../../signing/signing-requests.service.js";
 import { canonicalJson } from "../../tools/canonical-json.js";
 import { untilAborted } from "../../until-aborted.js";
 import { type ConversationView, toView, viewColumns } from "../conversations.service.js";
-import {
-  type AppendEvent,
-  type ConversationBusMessage,
-  conversationTopic,
-  type EventBus,
-  EventLog,
-  EventLogModule,
-} from "../event-log.js";
+import { type AppendEvent, EventLog, EventLogModule } from "../event-log.js";
 import type { ConversationEvent } from "../events.js";
 import { userMessageIdemKey } from "../idem-keys.js";
 import { ConversationTargetInfoSchema } from "./external.schemas.js";
@@ -72,6 +65,7 @@ import {
   requestItemKey,
   TARGET_POINT,
 } from "./external-calls.js";
+import { mirrorScope } from "./mirror-scope.js";
 import { EXTERNAL_CONVERSATIONS_BACKEND } from "./token.js";
 
 /** One target the new conversation page lists (`GET …/conversation-targets`). */
@@ -341,8 +335,6 @@ export class ExternalConversationsService {
     /** The owner's inbox item for each request (spec call 8). */
     @Inject(InboxItemsService)
     private readonly inbox: Pick<InboxItemsService, "post" | "resolveKernelItem">,
-    // Optional: the Redis-free CLI has no bus; a partial text is a hint whose loss is harmless
-    @Optional() @Inject(KERNEL_BUS) private readonly bus: EventBus | undefined,
   ) {}
 
   // ---- targets ----
@@ -1346,6 +1338,7 @@ export class ExternalConversationsService {
   async appendExternal(
     extension: string,
     args: { orgId: string; conversationId: string; events: unknown },
+    fence: () => void,
   ): Promise<void> {
     const conversationId = conversationIdOf(args);
     let events: ExternalEvent[];
@@ -1355,8 +1348,7 @@ export class ExternalConversationsService {
       throw new CtxReadError("invalid_args", errMsg(e));
     }
     await this.assertServes(extension, args.orgId);
-    if (events.length === 0) return;
-    const toSeq = await this.appendIn(extension, args.orgId, conversationId, events);
+    const toSeq = await this.appendIn(extension, args.orgId, conversationId, events, fence);
     if (toSeq !== null) await this.eventLog.notify(conversationId, toSeq);
   }
 
@@ -1366,8 +1358,10 @@ export class ExternalConversationsService {
     orgId: string,
     conversationId: string,
     events: ExternalEvent[],
+    fence: () => void,
   ): Promise<number | null> {
     const { accountId } = await this.ownRow(extension, orgId, conversationId, true);
+    fence();
     const known = await this.knownRequests(orgId, conversationId, events);
     const appends: AppendEvent[] = events
       // closing a request the conversation never had is a no-op (one answered already shares the
@@ -1378,6 +1372,7 @@ export class ExternalConversationsService {
         return { ...projectExternal(e), ...(idemKey !== undefined && { idemKey }) };
       });
     if (appends.length === 0) return null;
+    fence();
     const r = await this.eventLog.appendInReport(conversationId, appends);
     const written = r.events.filter((_, i) => r.fresh[i] === true);
     // a new request also reaches the owner's inbox (spec call 8), and a closed one leaves it (as
@@ -1392,6 +1387,7 @@ export class ExternalConversationsService {
           requestItemKey(conversationId, e.payload.requestId),
         );
     }
+    fence();
     return written.length === 0 ? null : Math.max(...written.map((e) => e.seq));
   }
 
@@ -1487,6 +1483,7 @@ export class ExternalConversationsService {
   async setExternalState(
     extension: string,
     args: { orgId: string; conversationId: string; state: unknown },
+    fence: () => void,
   ): Promise<void> {
     const conversationId = conversationIdOf(args);
     const state = args.state;
@@ -1498,6 +1495,7 @@ export class ExternalConversationsService {
       args.orgId,
       conversationId,
       state as ExternalConversationState,
+      fence,
     );
     if (changed) await this.eventLog.publishChanged(conversationId, "external_state");
   }
@@ -1508,8 +1506,10 @@ export class ExternalConversationsService {
     orgId: string,
     conversationId: string,
     state: ExternalConversationState,
+    fence: () => void,
   ): Promise<boolean> {
     const { state: current } = await this.ownRow(extension, orgId, conversationId, true);
+    fence();
     if (current === state) return false;
     // a conversation whose start the kernel dropped stays `ended`
     const r = await this.db
@@ -1519,6 +1519,7 @@ export class ExternalConversationsService {
       .where("org_id", "=", orgId)
       .where("external_delivered_seq", "<>", String(START_DROPPED_SEQ))
       .executeTakeFirst();
+    fence();
     return Number(r.numUpdatedRows) > 0;
   }
 
@@ -1526,19 +1527,12 @@ export class ExternalConversationsService {
    * `ctx.conversations.streamExternalText` of `extension` (the ctx checks the arguments): a bus
    * hint `external_delta` on the conversation's topic. Refusals reach the caller.
    */
-  async streamExternalText(
+  async authorizeDraft(
     extension: string,
     args: { orgId: string; conversationId: string; messageId: string; text: string },
   ): Promise<void> {
     await this.assertServes(extension, args.orgId);
     await this.ownRow(extension, args.orgId, args.conversationId, false);
-    if (!this.bus) throw new Error("External draft publication is unavailable.");
-    const msg: ConversationBusMessage = {
-      kind: "external_delta",
-      messageId: args.messageId,
-      text: args.text,
-    };
-    await this.bus.publish(conversationTopic(args.conversationId), msg);
   }
 
   /** Refuses an extension that does not serve the point in the org. */
@@ -1562,7 +1556,7 @@ export class ExternalConversationsService {
   ): Promise<{ state: ExternalConversationState; accountId: string }> {
     let q = this.db
       .selectFrom("conversations")
-      .select(["external_state", "account_id"])
+      .select(["external_state", "account_id", "device_id"])
       .where("id", "=", conversationId)
       .where("org_id", "=", orgId)
       .where("kind", "=", "external")
@@ -1570,7 +1564,8 @@ export class ExternalConversationsService {
       .where(sql<string>`external->>'extension'`, "=", extension);
     if (lock) q = q.forUpdate();
     const row = await q.executeTakeFirst();
-    if (!row)
+    const scope = mirrorScope(extension, orgId, conversationId);
+    if (!row || (scope && (row.account_id !== scope.accountId || row.device_id !== scope.deviceId)))
       throw new CtxReadError(
         "invalid_args",
         "conversationId is not a live external conversation of this extension in the organization",
@@ -1589,7 +1584,7 @@ const EXTERNAL_STATES: readonly ExternalConversationState[] = [
 /** What `ctx.conversations`' external methods call through (found at the time of use). */
 export type ExternalConversationsBackend = Pick<
   ExternalConversationsService,
-  "appendExternal" | "setExternalState" | "streamExternalText"
+  "appendExternal" | "setExternalState" | "authorizeDraft"
 >;
 
 const EXTERNAL_CALLS_QUEUE_MODULE = QueueModule.registerQueue(EXTERNAL_CALLS_QUEUE);
