@@ -1,0 +1,334 @@
+import { randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
+import type { ImageGenerateResult, ModelCallOptions, ModelInfo } from "@capybara-hq/plugin-sdk";
+import { ApiError } from "../../errors.js";
+import { currentScope, withOrgScope } from "../../infra/database/org-scope.js";
+import type { KernelIsolationTestSeams } from "../../lifecycle/tokens.js";
+import { linkSignals } from "../../linked-signal.js";
+import { logContext } from "../../log-context.js";
+import { untilAborted } from "../../until-aborted.js";
+import type { ExtensionPackageSection } from "../package.js";
+import type { IsolatedInvocationGrant } from "./authorization.js";
+import { CodecInvocation, type CodecSinkBudget } from "./codecs/index.js";
+import { checkModelCancellation } from "./codecs/model-cancellation.js";
+import { modelError, transportFailure } from "./codecs/model-events.js";
+import { ModelInputs } from "./codecs/model-input.js";
+import { bindModelFixture } from "./codecs/model-provider.js";
+import { chatRequest, resultRequest } from "./codecs/model-request.js";
+import { MODEL_TRANSFERS } from "./codecs/model-transfer.js";
+import { LANE_COLD_START_BUDGET_MS } from "./cold-start.js";
+import { fairnessKey, type OrgAdmissionPolicy } from "./fair-queue.js";
+import type { IsolatedExtensionQuota, IsolatedLanes, ServingRole } from "./lanes.js";
+import { MODEL_RESOLUTION, type ModelResolution } from "./model-resolution.js";
+import { IsolatedRpcError } from "./rpc-frame.js";
+import type { StreamConsumer } from "./rpc-stream.js";
+
+type Options = ModelCallOptions & { [MODEL_RESOLUTION]?: ModelResolution };
+type Method = "listModels" | "stream" | "embed" | "generateImage";
+export interface FixtureHost {
+  revision: string;
+  roles: readonly ServingRole[];
+  quota: IsolatedExtensionQuota;
+  budget: CodecSinkBudget;
+  draining: AbortSignal;
+  authorize(orgId?: string): Promise<IsolatedInvocationGrant | undefined>;
+  config(orgId?: string): Promise<{ ok: boolean; config?: unknown; source?: string }>;
+  policy?(
+    orgId: string,
+    signal: AbortSignal,
+    deadline: number,
+  ): Promise<OrgAdmissionPolicy | undefined>;
+}
+
+function refused(): never {
+  throw new ApiError("agent.model_unavailable", "Model fixture unavailable");
+}
+
+/** The selection is local to one registry call. No RPC input can choose the role or deployment scope. */
+function servingRole(roles: readonly ServingRole[]): ServingRole {
+  const context = logContext();
+  const role = context?.queue
+    ? "worker"
+    : context?.reqId
+      ? "api"
+      : roles.includes("worker")
+        ? "worker"
+        : roles[0];
+  if (!role || !roles.includes(role)) refused();
+  return role;
+}
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason: unknown) => void;
+  const promise = new Promise<T>((yes, no) => {
+    resolve = yes;
+    reject = no;
+  });
+  return { promise, resolve, reject };
+}
+
+function dispatch(host: FixtureHost, lanes: IsolatedLanes, method: Method, opts: Options) {
+  const resolution = opts[MODEL_RESOLUTION];
+  const orgId = opts.orgId;
+  const ambient = currentScope();
+  const max = MODEL_TRANSFERS.get(`model.${method}`) ?? refused();
+  const sha512 = lanes.modelFixtureDigest ?? refused();
+  if (
+    !resolution ||
+    !opts.signal ||
+    (method === "listModels" ? !Number.isFinite(resolution.deadline) : !resolution.info) ||
+    (resolution.scope === "platform"
+      ? orgId !== undefined || method !== "listModels"
+      : !orgId || orgId !== resolution.orgId) ||
+    (orgId !== undefined && !orgId) ||
+    (ambient?.kind === "org" && ambient.orgId !== orgId)
+  )
+    refused();
+  const role = servingRole(host.roles);
+  const started = performance.now();
+  const deadline = Math.min(started + max, resolution.deadline ?? Infinity);
+  const mode = orgId === undefined ? ("deployment" as const) : ("org" as const);
+  const inputs = new ModelInputs(host.budget);
+  const done = deferred<void>();
+  // Keep the issuing grant and lane reservation through codec validation. The RPC reply
+  // resolves the reader, and only close() releases the lane's settlement barrier.
+  let cancellation: AbortSignal | undefined;
+  let authority: AbortSignal | undefined;
+  let cutoff = deadline;
+  let settlementError: unknown;
+  let verify: (() => Promise<void>) | undefined;
+  let settled: Promise<void> | undefined;
+  const confirm = async () => {
+    if (cancellation) checkModelCancellation(cancellation);
+    if (!verify) throw modelError("aborted");
+    await verify();
+  };
+  async function send(input: unknown, signal: AbortSignal, stream?: StreamConsumer) {
+    const reply = deferred<unknown>();
+    const codec = new CodecInvocation(
+      { invocation: randomUUID(), mode, orgId, role, revision: host.revision },
+      {
+        parentDeadline: deadline,
+        maxTimeoutMs: stream ? max : 60000,
+        maxReferences: 0,
+        laneStartBudgetMs: LANE_COLD_START_BUDGET_MS,
+      },
+    );
+    const lifetime = linkSignals([signal, host.draining, codec.signal]);
+    const live = lifetime.signal;
+    cancellation = live;
+    let grant: IsolatedInvocationGrant | undefined;
+    const check = () => {
+      checkModelCancellation(live);
+      codec.remainingMs();
+    };
+    const config = () => (orgId ? withOrgScope(orgId, () => host.config(orgId)) : host.config());
+    async function run() {
+      try {
+        check();
+        const slot = await host.quota.admitPreflight(
+          orgId,
+          role,
+          false,
+          fairnessKey(orgId, undefined).principal,
+          live,
+          codec.deadline,
+          true,
+        );
+        let orgAdmissionPolicy: OrgAdmissionPolicy | undefined;
+        try {
+          check();
+          const pending = host.authorize(orgId);
+          try {
+            grant = await untilAborted(pending, live);
+          } catch (error) {
+            void pending.then(
+              (late) => late?.release(),
+              () => {},
+            );
+            throw error;
+          }
+          if (!grant) refused();
+          lifetime.follow(grant.signal);
+          authority = grant.authoritySignal;
+          lifetime.follow(authority);
+          check();
+          const initial = await untilAborted(config(), live);
+          check();
+          if (!initial.ok || !isDeepStrictEqual(initial.config, opts.config)) refused();
+          const snapshot = structuredClone(initial);
+          const original = grant;
+          verify = async () => {
+            try {
+              check();
+              const current = await untilAborted(config(), live);
+              check();
+              if (
+                !isDeepStrictEqual(snapshot, current) ||
+                !original.confirm ||
+                !(await untilAborted(original.confirm(), live))
+              )
+                lifetime.abort(new IsolatedRpcError("cancelled"));
+              check();
+            } catch (error) {
+              if (!live.aborted) lifetime.abort(new IsolatedRpcError("cancelled"));
+              checkModelCancellation(live);
+              throw error;
+            }
+          };
+          if (orgId && host.policy)
+            orgAdmissionPolicy = await untilAborted(host.policy(orgId, live, codec.deadline), live);
+        } finally {
+          slot();
+        }
+        check();
+        if (lanes.frozen) await lanes.beforeAdmission(live, codec.deadline);
+        await lanes.invoke(`model-provider.${method}`, [input], {
+          role,
+          mode,
+          orgId,
+          config: {},
+          signal: live,
+          codec,
+          orgAdmissionPolicy,
+          receivedAt: started,
+          authoritySignal: grant.authoritySignal,
+          grantChecked: grant.checked === true,
+          ...(stream && { work: "stream", lease: { hardMs: max } }),
+          model: {
+            method: `model.${method}`,
+            sha512,
+            role,
+            confirm,
+            read: (payload) => {
+              check();
+              return inputs.read(payload);
+            },
+            ...(stream && {
+              stream: {
+                ...stream,
+                async consume(value) {
+                  await confirm();
+                  check();
+                  await stream.consume(value);
+                },
+              },
+            }),
+            async settle(value, laneSignal) {
+              lifetime.follow(laneSignal);
+              check();
+              cutoff = codec.deadline;
+              reply.resolve(value);
+              await untilAborted(done.promise, live);
+              check();
+              lifetime.dispose();
+            },
+          },
+        });
+      } catch (error) {
+        try {
+          checkModelCancellation(live);
+          settlementError = error;
+          reply.reject(error);
+        } catch (reason) {
+          settlementError = reason;
+          reply.reject(reason);
+        }
+      } finally {
+        verify = undefined;
+        lifetime.dispose();
+        grant?.release();
+        codec.close();
+      }
+    }
+    settled = run();
+    return reply.promise;
+  }
+  return {
+    signal: opts.signal,
+    inputs,
+    deadline,
+    send,
+    confirm,
+    async close(commit = false) {
+      done.resolve();
+      await settled;
+      if (!commit) return;
+      // The reply can already have resolved when the lane loses authority or its lease.
+      if (cancellation) checkModelCancellation(cancellation);
+      if (authority) checkModelCancellation(authority);
+      checkModelCancellation(host.draining);
+      if (settlementError) throw transportFailure(settlementError);
+      if (performance.now() >= cutoff) throw modelError("timeout");
+    },
+  };
+}
+
+/** Only the fixed, config-free test archive enters here. Never forward host config to the child. */
+export function registryFixture(
+  options: KernelIsolationTestSeams,
+  section: ExtensionPackageSection,
+  sha512: string,
+  declarations: unknown,
+  lanes: IsolatedLanes,
+  host: FixtureHost,
+) {
+  const digest = lanes.modelFixtureDigest;
+  if (!digest || section.configSchemas?.deployment) refused();
+  const role = servingRole(host.roles);
+  function resolved(opts: Options, model: string, kind: string) {
+    const info = opts[MODEL_RESOLUTION]?.info;
+    if (!info || info.id !== model || info.kind !== kind) throw modelError("invalid_request");
+    return info;
+  }
+  return bindModelFixture(
+    options,
+    { sha512, review: { section } },
+    declarations,
+    {
+      sha512: digest,
+      role,
+      async list(opts: Options = {}) {
+        return (await resultRequest(
+          { method: "listModels" },
+          refused,
+          dispatch(host, lanes, "listModels", opts),
+        )) as ModelInfo[];
+      },
+      chat(request, opts: Options) {
+        const info = resolved(opts, request.model, "chat");
+        const facts = opts[MODEL_RESOLUTION];
+        if (!facts?.idleMs || facts.mediaBytes === undefined) refused();
+        return chatRequest(
+          request,
+          info,
+          facts.mediaBytes,
+          facts.idleMs,
+          dispatch(host, lanes, "stream", opts),
+        );
+      },
+      async image(request, opts: Options) {
+        const info = resolved(opts, request.model, "image_generation").imageGeneration;
+        if (!info) refused();
+        return (await resultRequest(
+          { method: "generateImage", info, request },
+          refused,
+          dispatch(host, lanes, "generateImage", opts),
+        )) as ImageGenerateResult;
+      },
+      embedding(opts: Options) {
+        const info = resolved(opts, "emb-1", "embedding").embedding;
+        if (
+          info?.maxBatch !== 4 ||
+          info.maxInputTokens !== 512 ||
+          info.defaultDimensions !== 8 ||
+          !isDeepStrictEqual(info.dimensions, [8, 16])
+        )
+          refused();
+        return dispatch(host, lanes, "embed", opts);
+      },
+    },
+    role,
+  );
+}

@@ -23,12 +23,21 @@ function gate() {
   return { open, promise };
 }
 
+interface Delivery {
+  confirm?(): Promise<void>;
+  close?(commit?: boolean): Promise<void>;
+}
 type Dispatch = (signal: AbortSignal, consumer: StreamConsumer) => Promise<unknown>;
 
 /** A generator queues return behind next. Signal the pending read before joining that queue. */
-export function modelChat(parent: AbortSignal, idleMs: number, dispatch: Dispatch) {
+export function modelChat(
+  parent: AbortSignal,
+  idleMs: number,
+  dispatch: Dispatch,
+  delivery?: Delivery,
+) {
   const stop = new AbortController();
-  const source = readChat(parent, stop.signal, idleMs, dispatch);
+  const source = readChat(parent, stop.signal, idleMs, dispatch, delivery);
   return {
     [Symbol.asyncIterator]() {
       return this;
@@ -51,6 +60,7 @@ async function* readChat(
   stop: AbortSignal,
   idleMs: number,
   dispatch: Dispatch,
+  delivery?: Delivery,
 ): AsyncGenerator<ModelStreamEvent, void> {
   if (!Number.isSafeInteger(idleMs) || idleMs <= 0 || idleMs > 2147483647)
     throw modelError("invalid_request");
@@ -136,6 +146,10 @@ async function* readChat(
       next = gate();
       if (slot) {
         const current = slot;
+        if (delivery?.confirm) {
+          await delivery.confirm();
+          check();
+        }
         yield current.event;
         check();
         slot = undefined;
@@ -149,6 +163,12 @@ async function* readChat(
     const failed = failure.safeParse(result);
     if (failed.success) throw modelError(failed.data.kind, failed.data.retryAfterMs);
     if (!sequence.terminal) throw modelError("network");
+    if (delivery?.confirm) {
+      await delivery.confirm();
+      check();
+    }
+    if (delivery?.close) await delivery.close(true);
+    check();
     clearTimeout(timer);
     call.dispose();
     yield result as Completion;
@@ -158,5 +178,6 @@ async function* readChat(
     call.abort();
     wake();
     await work;
+    await delivery?.close?.();
   }
 }

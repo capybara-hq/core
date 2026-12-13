@@ -223,7 +223,11 @@ import {
   revisionPlacementOf,
 } from "./isolated/tier.js";
 import { ExtensionUsageCounters, ExtensionUsageFlusher } from "./isolated/usage.js";
-import { testIsolatedPointsFor, testSectionGrantFor } from "./isolation-test-seam.js";
+import {
+  modelFixtureFor,
+  testIsolatedPointsFor,
+  testSectionGrantFor,
+} from "./isolation-test-seam.js";
 import { parseLoadGate } from "./org-levels.js";
 import { declaredDisplayName, permissionSetOfSection, readMigrationSql } from "./package.js";
 import { computePermissionSet, type PermissionSet, permissionKeys } from "./permission-set.js";
@@ -5347,6 +5351,14 @@ export class ExtensionHost {
           revision,
           observer,
           section: spec.isolated.section,
+          ...(spec.source === "config" &&
+            spec.isolated.sha512 &&
+            spec.isolated.digest === revision &&
+            modelFixtureFor(this.options, {
+              plugin: name,
+              version: manifest.version,
+              sha512: spec.isolated.sha512,
+            }) && { modelFixture: { seams: this.options, sha512: spec.isolated.sha512 } }),
           grant: stage ? spec.isolated.grant : await this.isolatedGrantFor(spec),
           identity,
           // the revision's gate follows rotations: the hint and the 28P01 path re-read the row
