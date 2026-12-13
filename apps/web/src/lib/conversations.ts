@@ -688,7 +688,7 @@ type EventBody =
         mount: "model.request" | "tool.preExecute";
         plugin: string;
         reason: string;
-        cause: "deny" | "hook_error" | "timeout";
+        cause: "deny" | "hook_error" | "timeout" | "release_queue_full";
         step: number;
         attempt?: number;
         callId?: string;

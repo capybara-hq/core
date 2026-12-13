@@ -2004,7 +2004,7 @@ export const ConversationEventSchema = z.discriminatedUnion("type", [
       mount: z.enum(["model.request", "tool.preExecute"]),
       plugin: z.string(),
       reason: z.string().max(500),
-      cause: z.enum(["deny", "hook_error", "timeout"]),
+      cause: z.enum(["deny", "hook_error", "timeout", "release_queue_full"]),
       step: count,
       attempt: count.optional(),
       callId: z.string().optional(),

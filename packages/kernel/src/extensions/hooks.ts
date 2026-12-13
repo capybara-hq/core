@@ -12,7 +12,7 @@ import {
   USAGE_COUNTER_EXTENSION_POINT,
   type UsageReportPayload,
 } from "@capybara-hq/plugin-sdk";
-import { STANDARD_CAPACITY } from "../config/capacity-presets.js";
+import { type IsolatedCapacity, STANDARD_CAPACITY } from "../config/capacity-presets.js";
 import type { KernelConfig } from "../config/schema.js";
 import type { LockService } from "../infra/lock/lock.service.js";
 import { linkSignals } from "../linked-signal.js";
@@ -45,7 +45,7 @@ const WARN_WINDOW_MS = 60_000;
 
 /**
  * Result of running the policy hooks of a mount point. `reason` is model-visible: the plugin's own
- * (sanitized) text for `deny`, a generic sentence for `hook_error` / `timeout`. `detail` is the raw
+ * (sanitized) text for `deny`, a generic sentence for host failures. `detail` is the raw
  * error for logs and audit only, never for the model.
  */
 export type HookOutcome =
@@ -54,7 +54,7 @@ export type HookOutcome =
       allowed: false;
       plugin: string;
       reason: string;
-      cause: "deny" | "hook_error" | "timeout";
+      cause: "deny" | "hook_error" | "timeout" | "release_queue_full";
       detail?: string;
       /**
        * R10: the hooks could not run at all (organization lookup, config read or payload copy
@@ -187,6 +187,12 @@ export function checkHookRegistration(
   }
 }
 
+class PolicyReleaseRefusal extends Error {
+  constructor(readonly kind: "timeout" | "release_queue_full") {
+    super(kind);
+  }
+}
+
 interface PolicyGroup {
   mount: AvailableHook;
   src: HookSource;
@@ -248,7 +254,7 @@ const clipDetail = (s: string): string => clipText(s, HOOK_DETAIL_MAX_CHARS);
  *    hook is called with `{ config }` as its third argument.
  * 3. Policy hooks run serially by plugin name (registration order within a plugin), each limited
  *    by `hooks.timeoutMs` (read on every run, hot). `{ deny }`, an error or a timeout stops the chain
- *    and denies (`deny` / `hook_error` / `timeout`). A revoked decision denies without retrying.
+ *    and denies (including release queue overload). A revoked decision denies without retrying.
  * 4. Observe hooks (resolved again from the active instances) are then dispatched concurrently, fire-and-forget, whether or not the call was
  *    denied (never awaited on the call path). At most {@link OBSERVE_INFLIGHT_MAX} run per plugin on
  *    this replica; overflow is dropped. Their verdicts are ignored; errors, timeouts and drops are
@@ -285,7 +291,7 @@ export class HookRegistry {
       effectiveConfig(orgId: string, plugin: string): Promise<EffectiveConfig>;
       /** The warn-once markers (`lease`: set unless present, with a TTL). */
       locks: Pick<LockService, "lease">;
-      preflightsPerOrg?: () => number;
+      releaseCapacity?: () => Pick<IsolatedCapacity, "preflightsPerOrg" | "maxQueuedPerOrg">;
       config: () => { hooks: Pick<KernelConfig["hooks"], "timeoutMs"> };
       log: Logger;
     },
@@ -624,9 +630,17 @@ export class HookRegistry {
   // and org at the service principal's share, before the real 50 ms preflight.
   // No grant, lane or preflight slot is held while waiting here.
   private readonly releasing = new Map<string, number>();
-  private readonly releaseSlots = new PreflightSlots(() => new Error("Policy release queue full"), {
-    maxWaitMs: Infinity,
-  });
+  private readonly releaseSlots = new PreflightSlots(
+    (_limit, reason) =>
+      new PolicyReleaseRefusal(reason === "full" ? "release_queue_full" : "timeout"),
+    {
+      // A freeze can collect 200 calls at 40/s in five seconds. Use the org lane
+      // queue's memory bound (256 by default) for this separate backlog. Only
+      // the hook deadline limits time here, unlike the short preflight queue.
+      maxWaitMs: Infinity,
+      maxWaiters: () => (this.d.releaseCapacity?.() ?? STANDARD_CAPACITY).maxQueuedPerOrg,
+    },
+  );
 
   private async runPolicies(group: PolicyGroup): Promise<HookOutcome | undefined> {
     const { src, signal, orgId, timeoutMs, reboundDeadline } = group;
@@ -646,18 +660,25 @@ export class HookRegistry {
         release = await this.releaseSlots.acquire(
           key,
           "service",
-          this.d.preflightsPerOrg ?? (() => STANDARD_CAPACITY.preflightsPerOrg),
+          () => (this.d.releaseCapacity?.() ?? STANDARD_CAPACITY).preflightsPerOrg,
           signal,
           deadline,
         );
-      } catch {
+      } catch (error) {
         signal.throwIfAborted();
-        const expired = performance.now() >= deadline;
+        // Timers can fire just before the clock reaches the requested deadline.
+        // Classify the actual refusal instead of sampling the clock again.
+        const cause = error instanceof PolicyReleaseRefusal ? error.kind : "hook_error";
         return {
           allowed: false,
           plugin: src.name,
-          reason: expired ? timeoutReason(src.name) : failedReason(src.name),
-          cause: expired ? "timeout" : "hook_error",
+          reason:
+            cause === "release_queue_full"
+              ? `The ${src.name} policy check queue is full during an upgrade`
+              : cause === "timeout"
+                ? timeoutReason(src.name)
+                : failedReason(src.name),
+          cause,
         };
       }
       signal.throwIfAborted();

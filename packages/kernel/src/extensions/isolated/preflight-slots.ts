@@ -25,7 +25,7 @@ export function preflightHeadroom(limit: number): number {
 export type PreflightLimit = "org" | "principal";
 
 /** Thrown when no slot frees in time; `limit` names what was full at the last attempt. */
-export type PreflightRefusal = (limit: PreflightLimit) => Error;
+export type PreflightRefusal = (limit: PreflightLimit, reason: "full" | "timeout") => Error;
 
 interface Waiter {
   principal: string;
@@ -48,6 +48,7 @@ export interface PreflightSlotOptions {
   /** Separate policy release gates use the original hook deadline. Real preflight
    * slots always keep the default short wait. */
   maxWaitMs?: number;
+  maxWaiters?: () => number;
   setTimer?: (run: () => void, ms: number) => unknown;
   clearTimer?: (timer: unknown) => void;
   now?: () => number;
@@ -84,15 +85,18 @@ export class PreflightSlots {
       this.options.maxWaitMs ?? PREFLIGHT_WAIT_MS,
       (deadlineAt ?? Number.POSITIVE_INFINITY) - now,
     );
-    if (waitMs <= 0 || slots.waiters >= PREFLIGHT_WAITERS_PER_ORG) {
+    if (
+      waitMs <= 0 ||
+      slots.waiters >= (this.options.maxWaiters?.() ?? PREFLIGHT_WAITERS_PER_ORG)
+    ) {
       this.forgetIfIdle(org, slots);
-      throw this.refusal(blocked);
+      throw this.refusal(blocked, waitMs <= 0 ? "timeout" : "full");
     }
     return new Promise<() => void>((resolve, reject) => {
       const set = this.options.setTimer ?? ((run, ms) => setTimeout(run, ms).unref());
       const clear = this.options.clearTimer ?? ((timer) => clearTimeout(timer as NodeJS.Timeout));
       const expire = () => {
-        if (this.remove(org, slots, waiter)) reject(this.refusal(waiter.blocked));
+        if (this.remove(org, slots, waiter)) reject(this.refusal(waiter.blocked, "timeout"));
       };
       const abort = () => {
         if (this.remove(org, slots, waiter)) reject(new IsolatedRpcError("cancelled"));

@@ -45,7 +45,7 @@ export interface TrajectoryModelCall {
 export interface TrajectoryHookDenial {
   plugin: string;
   reason: string;
-  cause: "deny" | "hook_error" | "timeout";
+  cause: "deny" | "hook_error" | "timeout" | "release_queue_full";
 }
 
 export interface TrajectoryToolCall {
