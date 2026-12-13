@@ -2976,6 +2976,11 @@ export class IsolatedLanes {
                 ok = true;
                 return result;
               }
+              if (scope.model && scope.credentialConfig) {
+                await untilAborted(scope.model.confirm(), callback.signal);
+                if (callback.signal.aborted || invocations.get(scope.id) !== scope)
+                  throw new IsolatedRpcError("cancelled");
+              }
               const result = await this.options.broker(
                 method,
                 binary ? [...frame.args, binary.bytes] : frame.args,

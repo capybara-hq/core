@@ -669,12 +669,12 @@ export function createChildSession(
     const publicConfig = call.callback === "object-store" ? storageNamingConfig(call.args[0]) : {};
     const fixture = model;
     const run = fixture
-      ? (args: unknown[], signal: AbortSignal, config: unknown) =>
+      ? (args: unknown[], signal: AbortSignal) =>
           invokeChildModel(
             fixture,
             call.callback,
             args,
-            { signal, config, ...(orgId && { orgId }) },
+            { signal, ...(orgId && { orgId }) },
             (payload) => broker("model", "input", [payload], signal),
             transfer,
           )

@@ -8,7 +8,9 @@ import { linkSignals } from "../../linked-signal.js";
 import { logContext } from "../../log-context.js";
 import { untilAborted } from "../../until-aborted.js";
 import type { ExtensionPackageSection } from "../package.js";
+import { isolatedDeploymentSchema } from "./admission.js";
 import type { IsolatedInvocationGrant } from "./authorization.js";
+import { ISOLATED_MODEL_UPLOAD_BYTES } from "./child-protocol.js";
 import { CodecInvocation, type CodecSinkBudget } from "./codecs/index.js";
 import { checkModelCancellation } from "./codecs/model-cancellation.js";
 import { modelError, transportFailure } from "./codecs/model-events.js";
@@ -19,6 +21,7 @@ import { MODEL_TRANSFERS } from "./codecs/model-transfer.js";
 import { LANE_COLD_START_BUDGET_MS } from "./cold-start.js";
 import { fairnessKey, type OrgAdmissionPolicy } from "./fair-queue.js";
 import type { IsolatedExtensionQuota, IsolatedLanes, ServingRole } from "./lanes.js";
+import { type ModelCredentialConfig, projectModelConfig } from "./model-credentials.js";
 import { MODEL_RESOLUTION, type ModelResolution } from "./model-resolution.js";
 import { IsolatedRpcError } from "./rpc-frame.js";
 import type { StreamConsumer } from "./rpc-stream.js";
@@ -68,14 +71,49 @@ function deferred<T>() {
   return { promise, resolve, reject };
 }
 
-function dispatch(host: FixtureHost, lanes: IsolatedLanes, method: Method, opts: Options) {
-  const resolution = opts[MODEL_RESOLUTION];
+type Projection = (config: ModelCredentialConfig) => ReturnType<typeof projectModelConfig>;
+
+// The scope, operation and endpoint selector come from the registry and host only.
+// Keep the effective snapshot on the bound invocation, never in the RPC arguments.
+function credentialCall(
+  method: Method,
+  resolution: ModelResolution,
+  snapshot: { source?: string; config?: unknown },
+): ModelCredentialConfig {
+  const { source, config } = snapshot;
+  if (source !== "platform" && source !== "copy") refused();
+  if (resolution.scope === "platform") {
+    if (method !== "listModels" || source !== "platform") refused();
+    return { scope: "platform", source, config, operation: "model-provider.listModels" };
+  }
+  const orgId = resolution.orgId;
+  if (method === "listModels")
+    return { scope: "org", orgId, source, config, operation: "model-provider.listModels" };
+  if (!resolution.info) refused();
+  return {
+    scope: "org",
+    orgId,
+    source,
+    config,
+    operation: `model-provider.${method}`,
+    model: resolution.info.id,
+    uploadBytes: ISOLATED_MODEL_UPLOAD_BYTES,
+  };
+}
+
+function dispatch(
+  host: FixtureHost,
+  lanes: IsolatedLanes,
+  method: Method,
+  opts: Options,
+  project: Projection | undefined,
+) {
+  const resolution = opts[MODEL_RESOLUTION] ?? refused();
   const orgId = opts.orgId;
   const ambient = currentScope();
   const max = MODEL_TRANSFERS.get(`model.${method}`) ?? refused();
   const sha512 = lanes.modelFixtureDigest ?? refused();
   if (
-    !resolution ||
     !opts.signal ||
     (method === "listModels" ? !Number.isFinite(resolution.deadline) : !resolution.info) ||
     (resolution.scope === "platform"
@@ -111,7 +149,7 @@ function dispatch(host: FixtureHost, lanes: IsolatedLanes, method: Method, opts:
       {
         parentDeadline: deadline,
         maxTimeoutMs: stream ? max : 60000,
-        maxReferences: 0,
+        maxReferences: project ? 16 : 0,
         laneStartBudgetMs: LANE_COLD_START_BUDGET_MS,
       },
     );
@@ -119,6 +157,8 @@ function dispatch(host: FixtureHost, lanes: IsolatedLanes, method: Method, opts:
     const live = lifetime.signal;
     cancellation = live;
     let grant: IsolatedInvocationGrant | undefined;
+    let credentialConfig: ModelCredentialConfig | undefined;
+    let view: ReturnType<typeof projectModelConfig> | undefined;
     const check = () => {
       checkModelCancellation(live);
       codec.remainingMs();
@@ -158,6 +198,10 @@ function dispatch(host: FixtureHost, lanes: IsolatedLanes, method: Method, opts:
           check();
           if (!initial.ok || !isDeepStrictEqual(initial.config, opts.config)) refused();
           const snapshot = structuredClone(initial);
+          if (project) {
+            credentialConfig = credentialCall(method, resolution, snapshot);
+            view = project(credentialConfig);
+          }
           const original = grant;
           verify = async () => {
             try {
@@ -184,47 +228,51 @@ function dispatch(host: FixtureHost, lanes: IsolatedLanes, method: Method, opts:
         }
         check();
         if (lanes.frozen) await lanes.beforeAdmission(live, codec.deadline);
-        await lanes.invoke(`model-provider.${method}`, [input], {
-          role,
-          mode,
-          orgId,
-          config: {},
-          signal: live,
-          codec,
-          orgAdmissionPolicy,
-          receivedAt: started,
-          authoritySignal: grant.authoritySignal,
-          grantChecked: grant.checked === true,
-          ...(stream && { work: "stream", lease: { hardMs: max } }),
-          model: {
-            method: `model.${method}`,
-            sha512,
-            confirm,
-            read: (payload) => {
-              check();
-              return inputs.read(payload);
-            },
-            ...(stream && {
-              stream: {
-                ...stream,
-                async consume(value) {
-                  await confirm();
-                  check();
-                  await stream.consume(value);
-                },
+        await lanes.invoke(
+          `model-provider.${method}`,
+          [input, view ?? { config: {}, credentialPresent: {} }],
+          {
+            role,
+            mode,
+            orgId,
+            ...(credentialConfig && { credentialConfig }),
+            signal: live,
+            codec,
+            orgAdmissionPolicy,
+            receivedAt: started,
+            authoritySignal: grant.authoritySignal,
+            grantChecked: grant.checked === true,
+            ...(stream && { work: "stream", lease: { hardMs: max } }),
+            model: {
+              method: `model.${method}`,
+              sha512,
+              confirm,
+              read: (payload) => {
+                check();
+                return inputs.read(payload);
               },
-            }),
-            async settle(value, laneSignal) {
-              lifetime.follow(laneSignal);
-              check();
-              cutoff = codec.deadline;
-              reply.resolve(value);
-              await untilAborted(done.promise, live);
-              check();
-              lifetime.dispose();
+              ...(stream && {
+                stream: {
+                  ...stream,
+                  async consume(value) {
+                    await confirm();
+                    check();
+                    await stream.consume(value);
+                  },
+                },
+              }),
+              async settle(value, laneSignal) {
+                lifetime.follow(laneSignal);
+                check();
+                cutoff = codec.deadline;
+                reply.resolve(value);
+                await untilAborted(done.promise, live);
+                check();
+                lifetime.dispose();
+              },
             },
           },
-        });
+        );
       } catch (error) {
         try {
           checkModelCancellation(live);
@@ -264,7 +312,7 @@ function dispatch(host: FixtureHost, lanes: IsolatedLanes, method: Method, opts:
   };
 }
 
-/** Only the fixed, config-free test archive enters here. Never forward host config to the child. */
+/** Only the pinned test archive enters here. Derive public fields from its reviewed schema. */
 export function registryFixture(
   options: KernelIsolationTestSeams,
   section: ExtensionPackageSection,
@@ -274,7 +322,14 @@ export function registryFixture(
   host: FixtureHost,
 ) {
   const digest = lanes.modelFixtureDigest;
-  if (!digest || section.configSchemas?.deployment) refused();
+  if (!digest) refused();
+  const deployment = section.configSchemas?.deployment;
+  const schema = deployment === undefined ? undefined : isolatedDeploymentSchema(deployment);
+  const placements = section.manifest.permissions?.credentialPlacements ?? [];
+  if (placements.length && !schema) refused();
+  const project: Projection | undefined = schema
+    ? (call) => projectModelConfig(schema, call, placements)
+    : undefined;
   function resolved(opts: Options, model: string, kind: string) {
     const info = opts[MODEL_RESOLUTION]?.info;
     if (!info || info.id !== model || info.kind !== kind) throw modelError("invalid_request");
@@ -286,7 +341,7 @@ export function registryFixture(
       return (await resultRequest(
         { method: "listModels" },
         refused,
-        dispatch(host, lanes, "listModels", opts),
+        dispatch(host, lanes, "listModels", opts, project),
       )) as ModelInfo[];
     },
     chat(request, opts: Options) {
@@ -298,7 +353,7 @@ export function registryFixture(
         info,
         facts.mediaBytes,
         facts.idleMs,
-        dispatch(host, lanes, "stream", opts),
+        dispatch(host, lanes, "stream", opts, project),
       );
     },
     async image(request, opts: Options) {
@@ -307,7 +362,7 @@ export function registryFixture(
       return (await resultRequest(
         { method: "generateImage", info, request },
         refused,
-        dispatch(host, lanes, "generateImage", opts),
+        dispatch(host, lanes, "generateImage", opts, project),
       )) as ImageGenerateResult;
     },
     embedding(opts: Options) {
@@ -319,7 +374,7 @@ export function registryFixture(
         !isDeepStrictEqual(info.dimensions, [8, 16])
       )
         refused();
-      return dispatch(host, lanes, "embed", opts);
+      return dispatch(host, lanes, "embed", opts, project);
     },
   });
 }

@@ -708,8 +708,7 @@ export async function isolatedRevision(options: RevisionOptions): Promise<Extens
         plugin: options.section.manifest.name,
         version: options.section.manifest.version,
         sha512: fixture.sha512,
-      }) ||
-      options.section.configSchemas?.deployment)
+      }))
   )
     throw new IsolatedRpcError("refused");
   const { identity, section, manifest } = options;
@@ -916,7 +915,9 @@ export async function isolatedRevision(options: RevisionOptions): Promise<Extens
           draining: ctx.draining,
           authorize: options.authorize,
           config: async (orgId) =>
-            orgId === undefined ? { ok: true, config: ctx.config } : options.effective(orgId),
+            orgId === undefined
+              ? { ok: true, config: ctx.config, source: "platform" }
+              : options.effective(orgId),
           policy: (orgId, signal, deadline) =>
             readBoundedAdmissionPolicy(
               () => options.readOrgAdmissionPolicy?.(orgId) ?? Promise.resolve(undefined),

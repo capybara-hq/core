@@ -11,6 +11,7 @@ import {
   writeInlineEmbedding,
   writeModelResult,
 } from "./codecs/model-results.js";
+import { providerConfig } from "./codecs/provider-config.js";
 import { IsolatedRpcError } from "./rpc-frame.js";
 import type { StreamWriter } from "./rpc-stream.js";
 
@@ -86,18 +87,19 @@ export async function invokeChildModel(
   { provider }: RegisteredModel,
   callback: string,
   args: unknown[],
-  opts: { signal: AbortSignal; config: unknown; orgId?: string },
+  context: { signal: AbortSignal; orgId?: string },
   read: (frame: unknown) => Promise<unknown>,
   transfer?: { method: string; writer: StreamWriter },
 ) {
   if (
-    args.length !== 1 ||
-    (!opts.orgId && callback !== "model-provider.listModels") ||
+    args.length !== 2 ||
+    (!context.orgId && callback !== "model-provider.listModels") ||
     (transfer
       ? callback !== `model-provider.${transfer.method.slice("model.".length)}`
       : callback !== "model-provider.embed")
   )
     refuse();
+  const opts = { ...context, ...providerConfig(args[1]) };
   const input = await readModelInput(args[0], read);
   opts.signal.throwIfAborted();
   if (callback === "model-provider.stream" && transfer) {

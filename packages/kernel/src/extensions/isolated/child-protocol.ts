@@ -97,6 +97,7 @@ export function invocationUsesConfig(callback: string): boolean {
     callback !== "object-store" &&
     callback !== "push-provider.apps" &&
     callback !== "push-provider.send" &&
+    !callback.startsWith("model-provider.") &&
     callback !== "directory.configured" &&
     callback !== "directory.listMembers" &&
     callback !== "web-search.configured" &&

@@ -19,9 +19,14 @@ import {
   readConfiguredExtensionPackage,
   stageConfiguredExtensionPackage,
 } from "../../src/extensions/isolated/configured-package.js";
-import { IsolatedExtensionQuota, IsolatedLanes } from "../../src/extensions/isolated/lanes.js";
+import {
+  type BrokerCall,
+  IsolatedExtensionQuota,
+  IsolatedLanes,
+} from "../../src/extensions/isolated/lanes.js";
 import { type FixtureHost, registryFixture } from "../../src/extensions/isolated/model-lane.js";
 import { startExtensionSandbox } from "../../src/extensions/isolated/sandbox.js";
+import type { ExtensionPackageSection } from "../../src/extensions/package.js";
 import { ExtensionRegistry } from "../../src/extensions/registry.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { KERNEL_ISOLATION_TEST_SEAMS } from "../../src/lifecycle/tokens.js";
@@ -29,6 +34,7 @@ import { packagePath } from "../../src/packages/tgz.js";
 import { prepareModelStream } from "../../src/runtime/providers.js";
 import { providerRegistryFor } from "../helpers/runtime.js";
 import { packModelFixture } from "./isolated-model-archive.js";
+import { credentialCases } from "./isolated-model-credential-lane.js";
 import { storageComparison } from "./isolated-model-storage.js";
 
 vi.mock("../../src/extensions/isolated/sandbox.js", { spy: true });
@@ -99,7 +105,6 @@ let notice: ((phase: string, kill: () => void, exit: Promise<void>) => void) | u
 let dir: string;
 let lanes: IsolatedLanes;
 const children: Awaited<ReturnType<typeof sandbox>>[] = [];
-const queue: typeof children = [];
 const lifecycle = new AbortController();
 const quota = new IsolatedExtensionQuota();
 const budget = new CodecSinkBudget(420000);
@@ -140,15 +145,18 @@ const request = (text: string, pad = 0): ModelRequest => ({
 });
 const signal = new AbortController().signal;
 
-beforeAll(async () => {
-  dir = await mkdtemp(join(tmpdir(), "model-lane-"));
-  const bytes = await packModelFixture();
+async function launch(
+  bytes: Uint8Array,
+  count: number,
+  brokerFor: (revision: string, section: ExtensionPackageSection) => BrokerCall,
+) {
+  const queue: typeof children = [];
   const file = join(dir, "fixture.tgz");
   await writeFile(file, bytes);
   const archive = await readConfiguredExtensionPackage(file, dir);
   const { root } = await stageConfiguredExtensionPackage(archive, join(dir, "cache"));
   const { section, sha256: revision } = archive.review;
-  for (let i = 0; i < 5; i++) {
+  for (let i = 0; i < count; i++) {
     const child = await sandbox(root);
     children.push(child);
     queue.push(child);
@@ -169,7 +177,7 @@ beforeAll(async () => {
       },
     },
   } as const;
-  lanes = new IsolatedLanes({
+  const instance = new IsolatedLanes({
     manifest: section.manifest,
     entry: packagePath(section.entry),
     configSchemas: section.configSchemas,
@@ -193,11 +201,23 @@ beforeAll(async () => {
     revision,
     modelFixture: { seams, sha512: archive.sha512, warmRole: "worker" },
     cleanupFault: () => {},
-    broker: async () => {
+    broker: brokerFor(revision, section),
+  });
+  instances.push(instance);
+  const declarations = await instance.register();
+  return { instance, revision, section, archive, seams, declarations };
+}
+const instances: IsolatedLanes[] = [];
+beforeAll(async () => {
+  dir = await mkdtemp(join(tmpdir(), "model-lane-"));
+  const { instance, revision, section, archive, seams, declarations } = await launch(
+    await packModelFixture(),
+    5,
+    () => async () => {
       throw new Error("Unexpected broker request");
     },
-  });
-  const declarations = await lanes.register();
+  );
+  lanes = instance;
   fixture = {
     quota,
     budget,
@@ -253,7 +273,7 @@ beforeAll(async () => {
 afterAll(async () => {
   console.info("Process maxRSS (KiB)", { host: process.resourceUsage().maxRSS, child: peak });
   lifecycle.abort();
-  await lanes?.close();
+  await Promise.all(instances.map((instance) => instance.close()));
   await Promise.all(children.map((child) => child.close()));
   if (dir) await rm(dir, { recursive: true, force: true });
   vi.restoreAllMocks();
@@ -699,3 +719,21 @@ it("ends a pinned call with typed drain on publication without rebinding", async
   await lanes.beginDrain(performance.now() + 1000);
   expect((await listing)[0]).toMatchObject({ status: "error", errorKind: "aborted", models: [] });
 });
+
+// Use a second, independently pinned archive. Its registration and two serving
+// processes are separate from the config-free comparison above.
+credentialCases(async (bytes, brokerFor) => {
+  const { instance, revision, section, archive, seams, declarations } = await launch(
+    bytes,
+    3,
+    brokerFor,
+  );
+  return {
+    host: { ...fixture, revision },
+    bind: (host: FixtureHost) =>
+      markIsolatedPoint({
+        ...registryFixture(seams, section, archive.sha512, declarations, instance, host),
+      }),
+    killOrg: () => children.at(-1)?.kill(),
+  };
+}, request);
