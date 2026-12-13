@@ -397,31 +397,17 @@ describe("org network allowance add and a fenced super admin write in the org", 
 });
 
 describe("re-checks under the prelude's locks", () => {
-  it("an account status that changed after the prelude read it is a conflict, nothing written", async () => {
+  it("refuses a status change if the prelude did not acquire platform authority", async () => {
     const f = await seed();
     const target = randomUUID();
     await f.db
       .insertInto("accounts")
-      .values({ id: target, display_name: "T", status: "disabled" })
+      .values({ id: target, display_name: "T", status: "active" })
       .execute();
     const accounts = k.app.get(AccountsService);
-    type Prelude = (id: string, patch: object, actor: string) => Promise<boolean>;
-    const real = (accounts as unknown as { lockForUpdate: Prelude }).lockForUpdate.bind(accounts);
-    // the prelude sees the target disabled already (no change: no platform lock); another writer
-    // enables it before the body re-reads it
-    vi.spyOn(seam(accounts), "lockForUpdate").mockImplementation((async (
-      id: string,
-      patch: object,
-      actor: string,
-    ) => {
-      const locked = await real(id, patch, actor);
-      await raw
-        .updateTable("capybara.accounts")
-        .set({ status: "active" })
-        .where("id", "=", target)
-        .execute();
-      return locked;
-    }) as never);
+    // The prelude now locks the account row, so a competing update would block.
+    // Inject the stale lock decision directly to exercise the body's defensive check.
+    vi.spyOn(seam(accounts), "lockForUpdate").mockResolvedValueOnce(false);
     await expect(
       k.app.get(RunExecution).withClaim(
         f.claim,

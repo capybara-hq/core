@@ -229,7 +229,6 @@ export class AccountsService {
     devices: EnrolledDevice[],
   ) {
     await asPlatform("Revoke an account's machine credentials in all its orgs", async () => {
-      // org-filter: deployment-wide revocation is restricted to the locked account's devices.
       for (const d of devices) {
         const scope = { orgId: d.org_id, deviceId: d.id };
         await this.ceilings.publishDeviceUnderPlatform(scope);
@@ -766,12 +765,16 @@ export class AccountsService {
     isSuperAdmin: boolean,
   ): Promise<{ account: Account; changed: boolean }> {
     const before = await this.db
-      .selectFrom("identities")
-      .innerJoin("accounts", "accounts.id", "identities.account_id")
-      .selectAll("accounts")
-      .where("identities.source", "=", "local")
-      .where("identities.external_id", "=", external)
-      .forNoKeyUpdate("accounts")
+      .selectFrom("accounts")
+      .selectAll()
+      .where("id", "in", (eb) =>
+        eb
+          .selectFrom("identities")
+          .select("account_id")
+          .where("source", "=", "local")
+          .where("external_id", "=", external),
+      )
+      .forNoKeyUpdate()
       .executeTakeFirst();
     if (!before) throw new ApiError("account.not_found", "Account not found");
     await this.adminLock.lock();
