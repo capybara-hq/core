@@ -8,7 +8,7 @@ import {
 import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import type { KernelExtensionContext } from "../../src/ctx/create-ctx.js";
-import type { KernelNetCredential } from "../../src/ctx/net.js";
+import { createExtensionNet, type KernelNetCredential } from "../../src/ctx/net.js";
 import { createScopedSecrets } from "../../src/ctx/secrets.js";
 import { createIsolatedBroker } from "../../src/extensions/isolated/broker.js";
 import { CodecInvocation, type CodecScope } from "../../src/extensions/isolated/codecs/index.js";
@@ -16,6 +16,8 @@ import { ConfigCredentialBroker } from "../../src/extensions/isolated/credential
 import type { Invocation } from "../../src/extensions/isolated/lanes.js";
 import { projectModelConfig } from "../../src/extensions/isolated/model-credentials.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
+import { PinnedClientPool } from "../../src/net/pinned-client-pool.js";
+import { consumeModelStream } from "../../src/runtime/model-call.js";
 
 const listing = {
   id: "catalog",
@@ -52,6 +54,8 @@ function setup(
     url: platformOnly(z.string()),
     key: platformOnly(secret(z.string())),
   }) as z.ZodTypeAny,
+  parent?: AbortSignal,
+  orgId = "one",
 ) {
   const signal = new AbortController();
   const authority = new AbortController();
@@ -60,20 +64,23 @@ function setup(
     revision: "rev",
     role: "worker",
     lane: "lane",
-    ...(deployment ? { mode: "deployment" } : { mode: "org", orgId: "one" }),
+    ...(deployment ? { mode: "deployment" } : { mode: "org", orgId }),
   };
+  const timeout = parent ? 86_400_000 : 60_000;
   const codec = new CodecInvocation(lane, {
-    parentDeadline: performance.now() + 60_000,
-    maxTimeoutMs: 60_000,
+    parentDeadline: performance.now() + timeout,
+    maxTimeoutMs: timeout,
     maxReferences: 4,
-    signal: signal.signal,
+    signal: parent ?? signal.signal,
   });
   const declaration = { ...stream, field: "keys" };
+  const generation = vi.fn(() => 1);
+  const vendor = vi.fn();
   const scoped = createScopedSecrets({
     namespace: "test",
     keys: new Set([credentialPlacementKey(listing), credentialPlacementKey(declaration)]),
     authorize: async () => authority.signal,
-    generation: () => 1,
+    generation,
     refuse: () => {
       throw new Error("denied");
     },
@@ -98,6 +105,7 @@ function setup(
       credential: KernelNetCredential,
     ) => {
       const result = await credential.resolve();
+      vendor();
       return new Response(result.value === "fixture" ? "ok" : "wrong");
     },
   );
@@ -121,12 +129,25 @@ function setup(
       operation: listing.operation,
       config,
       source: deployment ? "platform" : "copy",
-      ...(deployment ? platform : org),
+      ...(deployment ? platform : { ...org, orgId }),
     },
   };
   const call = (name: string, ...args: unknown[]) =>
     broker(`broker.${name}`, args, scope, signal.signal, lane);
-  return { call, scope, codec, sent, lane, credentials, authority, signal, scoped };
+  return {
+    broker,
+    vendor,
+    generation,
+    call,
+    scope,
+    codec,
+    sent,
+    lane,
+    credentials,
+    authority,
+    signal,
+    scoped,
+  };
 }
 const modelSchema = z.object({
   endpoints: z.array(z.unknown()),
@@ -195,6 +216,63 @@ describe("model credential scope", () => {
         await call("net.close", result.stream);
         await expect(call("net.fetch", ...args)).rejects.toThrow();
         expect(sent).toHaveBeenCalledTimes(1);
+      } finally {
+        codec.close();
+      }
+    },
+  );
+  it.each([
+    ["one", "two"],
+    ["one", "platform"],
+    ["platform", "one"],
+  ])("rejects a live %s listing reference on %s before vendor dispatch", async (from, to) => {
+    const listingScope = (id: string) =>
+      setup(
+        id === "platform",
+        id === "platform" ? undefined : z.object({ url: z.string(), key: secret(z.string()) }),
+        undefined,
+        id,
+      );
+    const owner = listingScope(from);
+    const other = listingScope(to);
+    try {
+      const secretRef = await owner.call("secrets.configReference", "catalog");
+      const args = [`${url}/models`, { method: "GET", headers: [] }, { secretRef }];
+      for (const scope of [owner.scope, other.scope]) {
+        await expect(
+          owner.broker("broker.net.fetch", args, scope, other.signal.signal, other.lane),
+        ).rejects.toThrow();
+        expect(owner.vendor).not.toHaveBeenCalled();
+        expect(owner.sent).not.toHaveBeenCalled();
+        expect(owner.codec.referenceCount).toBe(1);
+      }
+      const result = (await owner.call("net.fetch", ...args)) as { stream: string };
+      await owner.call("net.close", result.stream);
+      expect(owner.vendor).toHaveBeenCalledOnce();
+    } finally {
+      owner.codec.close();
+      other.codec.close();
+    }
+  });
+  it.each([false, true])(
+    "rechecks generation before dispatching a listing (deployment=%s)",
+    async (deployment) => {
+      const { call, codec, generation, vendor, sent } = setup(
+        deployment,
+        deployment ? undefined : z.object({ url: z.string(), key: secret(z.string()) }),
+      );
+      try {
+        const issue = () => call("secrets.configReference", "catalog");
+        const fetch = (secretRef: unknown) =>
+          call("net.fetch", `${url}/models`, { method: "GET", headers: [] }, { secretRef });
+        const stale = await issue();
+        generation.mockReturnValue(2);
+        await expect(fetch(stale)).rejects.toThrow();
+        expect(sent).toHaveBeenCalledOnce();
+        expect(vendor).not.toHaveBeenCalled();
+        const result = (await fetch(await issue())) as { stream: string };
+        await call("net.close", result.stream);
+        expect(vendor).toHaveBeenCalledOnce();
       } finally {
         codec.close();
       }
@@ -285,39 +363,115 @@ describe("model credential scope", () => {
     "retires issued and claimed references on %s",
     async (reason) => {
       vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout"] });
-      const { scope, codec, call, credentials, lane, signal, authority } = setup(
-        false,
-        modelSchema,
-      );
-      scope.credentialConfig = modelConfig;
-      const base = getEventListeners(authority.signal, "abort").length;
-      try {
-        const id = (await call("secrets.configReference", "chat")) as string;
-        const claim = credentials.claim(
-          id,
-          new URL(`${url}/chat`),
-          "POST",
-          codec,
-          lane,
-          signal.signal,
-          () => {},
-          () => {},
+      const lifetime = new AbortController();
+      const caller = new AbortController();
+      const net = createExtensionNet({
+        config: { get: () => ({ net: {} }) as never },
+        allowances: { policyFor: async () => ({ allowPrivateHosts: [], trustedOrigins: [] }) },
+        plugin: "fixture",
+        isolated: true,
+        reuseConnections: true,
+        signal: lifetime.signal,
+        privateEndpointDeclared: () => false,
+        privateEndpointGranted: () => ({ allowed: false, reason: "ungranted" }),
+        log: { warn: vi.fn() },
+      });
+      let ready!: (signal: AbortSignal) => void;
+      const started = new Promise<AbortSignal>((resolve) => {
+        ready = resolve;
+      });
+      // Hold only the transport. The broker, credential resolution and network lifetime are real.
+      const transport = vi
+        .spyOn(PinnedClientPool.prototype, "fetchResponse")
+        .mockImplementationOnce(
+          async (_, init) =>
+            new Promise<Response>((_, reject) => {
+              init.signal.addEventListener("abort", () => reject(init.signal.reason), {
+                once: true,
+              });
+              ready(init.signal);
+            }),
         );
-        const live = await withOrgScope("one", () => claim?.resolve());
-        expect(live?.value).toBe("fixture");
-        const pending = (await call("secrets.configReference", "chat")) as string;
+      let fixture!: ReturnType<typeof setup>;
+      let request!: Promise<unknown>;
+      let pending!: string;
+      let baseline!: number;
+      const listeners = () => getEventListeners(fixture.authority.signal, "abort").length;
+      const start = performance.now();
+      const outcome = consumeModelStream(
+        async function* (parent) {
+          fixture = setup(false, modelSchema, parent);
+          const { scope, sent, call } = fixture;
+          scope.credentialConfig = modelConfig;
+          sent.mockImplementation((url, init, _opts, _check, credential) =>
+            net.fetch(url, init, { orgId: "one" }, undefined, credential),
+          );
+          baseline = listeners();
+          pending = (await call("secrets.configReference", "chat")) as string;
+          const secretRef = await call("secrets.configReference", "chat");
+          request = call(
+            "net.fetch",
+            `${url}/chat`,
+            { method: "POST", headers: [] },
+            { secretRef },
+          );
+          await request;
+          throw new Error("unexpected response");
+        },
+        "west/v/1",
+        1000,
+        caller.signal,
+        vi.fn(),
+      ).catch((error: unknown) => error);
+      try {
+        const active = await Promise.race([
+          started,
+          outcome.then((err): never => {
+            throw err;
+          }),
+        ]);
+        const { codec, credentials, lane, signal } = fixture;
+        expect(active.aborted).toBe(false);
+        expect(listeners()).toBeGreaterThan(baseline);
         expect(codec.referenceCount).toBe(1);
+        expect(codec.deadline - start).toBe(86_400_000);
         if (reason === "EOF") codec.complete();
-        else if (reason === "cancel") codec.close();
-        else if (reason === "idle") await vi.advanceTimersByTimeAsync(60_000);
-        else signal.abort(new Error(reason));
+        else if (reason === "cancel") caller.abort();
+        else if (reason === "idle") {
+          await vi.advanceTimersByTimeAsync(999);
+          expect(active.aborted).toBe(false);
+          await vi.advanceTimersByTimeAsync(1);
+          expect(await outcome).toMatchObject({ kind: "timeout" });
+        } else {
+          signal.abort(new Error("lane loss"));
+          expect(active.aborted).toBe(true);
+          codec.close();
+        }
+        expect(active.aborted).toBe(true);
+        await expect(request).rejects.toThrow();
+        await outcome;
+        expect(performance.now() - start).toBeLessThan(30_000);
+        expect(listeners()).toBe(baseline);
+        expect(getEventListeners(codec.signal, "abort")).toHaveLength(0);
         expect(codec.referenceCount).toBe(0);
-        expect(codec.resolveHandle(pending, lane)).toBeUndefined();
-        expect(live?.sources.some((s) => s.aborted)).toBe(true);
-        await expect(withOrgScope("one", () => claim?.resolve())).rejects.toThrow();
-        expect(getEventListeners(authority.signal, "abort")).toHaveLength(base);
+        expect(
+          credentials.claim(
+            pending,
+            new URL(`${url}/chat`),
+            "POST",
+            codec,
+            lane,
+            new AbortController().signal,
+            vi.fn(),
+            vi.fn(),
+          ),
+        ).toBeUndefined();
+        expect(transport).toHaveBeenCalledOnce();
       } finally {
-        codec.close();
+        caller.abort();
+        fixture?.codec.close();
+        lifetime.abort();
+        transport.mockRestore();
         vi.useRealTimers();
       }
     },
