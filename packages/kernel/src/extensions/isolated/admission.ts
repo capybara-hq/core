@@ -392,6 +392,7 @@ export interface IsolatedSectionGrant {
   objectStoreFixture?: true;
   /** Test-only admission before conversation-target@1 has catalog evidence. */
   conversationTargetFixture?: true;
+  channelFixture?: true;
   /** No-op since catalog 12. Kept for existing isolation harness callers. */
   httpRoutesFixture?: true;
   /** No-op since catalog 12. Kept for existing isolation harness callers. */
@@ -426,11 +427,9 @@ export function assertIsolatedSection(
     (grant.identitySourceFixture === true && point === "identity-source@1" && identitySource) ||
     (grant.objectStoreFixture === true && point === "object-store@1") ||
     (grant.pushProviderFixture === true && point === "push-provider@1") ||
+    (grant.channelFixture === true && point === "channel@1") ||
     (grant.conversationTargetFixture === true && point === "conversation-target@1");
-  // This slice admits identity-only revisions so no callback can request raw config: besides the
-  // policy, only reviewed outbound hosts (each a sensitive `permissions.network:<host>` key) and
-  // setup checks, whose config the revision narrows to the policy projection (revision.ts). The
-  // execution decision reads the same predicate, so it never places isolated what is refused here.
+  // Mixed sign-in, channel and directory registrations share this predicate with placement.
   if (
     identitySource &&
     !identitySourceShapeFits(permissionKeys(permissionSetOfSection(section, [])))

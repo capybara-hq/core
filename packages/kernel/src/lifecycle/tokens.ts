@@ -33,6 +33,8 @@ export interface IsolationTestAdmission {
   objectStoreFixture?: true;
   /** Test-only admission before conversation-target@1 has catalog evidence. */
   conversationTargetFixture?: true;
+  /** Test-only admission pending channel isolation evidence. */
+  channelFixture?: true;
   /** No-op since catalog 12. Kept for existing isolation harness callers. */
   httpRoutesFixture?: true;
   /** No-op since catalog 12. Kept for existing isolation harness callers. */

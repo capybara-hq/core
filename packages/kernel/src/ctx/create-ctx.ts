@@ -47,6 +47,7 @@ import {
   InboxError,
   type InboxPost,
   identityExchangeKey,
+  identityTenantExchangeKey,
   type Logger,
   MODEL_PROVIDER_EXTENSION_POINT_V2,
   OBJECT_STORE_EXTENSION_POINT,
@@ -2236,7 +2237,8 @@ export function createExtensionContext(
           if (
             !lease ||
             !perms.identityPolicy ||
-            identityExchangeKey(perms.identityPolicy) !== key
+            (identityExchangeKey(perms.identityPolicy) !== key &&
+              identityTenantExchangeKey(perms.identityPolicy) !== key)
           ) {
             return refuse(key);
           }

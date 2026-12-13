@@ -14,6 +14,7 @@ import {
   type HttpPermission,
   type IdentitySource,
   identityExchangeKey,
+  identityTenantExchangeKey,
   type PluginExtensionSection,
   POLICY_HOOKS,
   type RouteCaller,
@@ -883,14 +884,28 @@ export async function isolatedRevision(options: RevisionOptions): Promise<Extens
         manifest.permissions?.http ?? [],
         manifest.permissions?.policyHooks ?? [],
       );
-      // An identity source registers its one identity source and, beside it, only setup checks of
-      // the platform's extension page: no other place hands a check a target with config.
+      const mixed =
+        manifest.provides.includes("channel@1") &&
+        !!manifest.permissions?.channelCredentials?.length;
       if (
         manifest.provides.includes(identitySourceCodec.point) &&
         (descriptors.filter(({ kind }) => kind === "identity-source").length !== 1 ||
           descriptors.some(
             (descriptor) =>
               descriptor.kind !== "identity-source" &&
+              !(
+                mixed &&
+                descriptor.kind === "directory" &&
+                manifest.provides.includes("directory@1")
+              ) &&
+              !(
+                mixed &&
+                descriptor.kind === "setup.check" &&
+                descriptor.place === "channel-connection" &&
+                manifest.permissions?.channelCredentials?.some(
+                  (item) => item.operation === `channel.setup.${descriptor.target}`,
+                )
+              ) &&
               !(descriptor.kind === "setup.check" && descriptor.place === "extension-deployment"),
           ))
       ) {
@@ -2035,6 +2050,17 @@ async function bind(
                 },
                 async finish(value) {
                   try {
+                    const tenantKey = identityTenantExchangeKey(policy);
+                    if (tenantKey) {
+                      const aux = await ctx.identityExchangeGrant?.(tenantKey);
+                      if (!aux || aux.aborted) throw new IsolatedRpcError("refused");
+                      const now = identityConfig(deploymentSchema, ctx.config, policy);
+                      if (
+                        now.clientSecret !== config.clientSecret ||
+                        now.clientId !== config.clientId
+                      )
+                        throw new IsolatedRpcError("refused");
+                    }
                     const granted = await ctx.identityExchangeGrant?.(identityExchangeKey(policy));
                     if (!granted || granted.aborted || args.signal.aborted)
                       throw new IsolatedRpcError("refused");

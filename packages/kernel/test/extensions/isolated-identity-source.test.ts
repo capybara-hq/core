@@ -3,6 +3,7 @@ import {
   configJsonSchema,
   identityExchangeKey,
   identityPolicySchema,
+  identityTenantExchangeKey,
   permissionKeys,
   platformOnly as platformOnlyRoot,
   secret,
@@ -677,7 +678,7 @@ it("keeps an identity source outside the sign-in slice in process: decision and 
   }
 });
 
-it("refuses a tenant lookup policy before making any single-grant exchange", async () => {
+it("uses two live sign-in grants and the sign-in app tenant before returning Lark evidence", async () => {
   const lark = identityPolicySchema.parse({
     ...policy,
     authorizeUrl: "https://accounts.example/open-apis/authen/v1/authorize",
@@ -696,9 +697,92 @@ it("refuses a tenant lookup policy before making any single-grant exchange", asy
     },
     mapping: { subject: "open_id", tenant: { kind: "claim", field: "tenant_key" } },
   });
-  const { exchange, fetch } = await source("unused", lark);
-  await expect(exchange.run(new AbortController().signal)).rejects.toMatchObject({
-    code: "refused",
+  const tenantKey = identityTenantExchangeKey(lark);
+  const login = identityConfig(
+    z.object({
+      appId: z.string().meta(platformOnly),
+      appSecret: secret(z.string()).meta({ ...platformOnly, secret: true }),
+    }),
+    { appId: "cli_login", appSecret: "login-secret" },
+    lark,
+  );
+  const check = async (tenant: string, abortAt: number) => {
+    const aux = new AbortController();
+    const grant = vi.fn(async (key: string) =>
+      key === tenantKey ? aux.signal : new AbortController().signal,
+    );
+    const responses = [
+      { code: 0, access_token: "user-access" },
+      { code: 0, data: { tenant_key: "org-a", open_id: "ou_1" } },
+      { code: 0, tenant_access_token: "login-tenant-token" },
+      { code: 0, data: { tenant: { tenant_key: tenant } } },
+    ];
+    let index = 0;
+    const fetch = vi.fn<KernelExtensionContext["net"]["fetch"]>(async () => {
+      if (index + 1 === abortAt) aux.abort();
+      return Response.json(responses[index++]);
+    });
+    if (abortAt === 0) aux.abort();
+    const exchange = identityExchange(
+      {
+        net: { fetch },
+        identityExchangeGrant: grant,
+        log: { warn: vi.fn() } as unknown as KernelExtensionContext["log"],
+      },
+      "lark",
+      lark,
+      login,
+      oauth,
+      { network: async () => true, jwks: new IdentityJwks() },
+    );
+    const result = exchange.run(new AbortController().signal);
+    if (abortAt >= 0 || tenant !== "org-a") {
+      await expect(result).rejects.toMatchObject({ code: "refused" });
+      expect(fetch.mock.calls.length).toBe(abortAt < 0 ? 4 : abortAt);
+      return;
+    }
+    const proof = await result;
+    expect(proof.identity).toMatchObject({
+      source: "lark:org-a",
+      externalId: "ou_1",
+      emailVerified: false,
+    });
+    expect(grant).toHaveBeenCalledWith(tenantKey);
+    expect(fetch.mock.calls[2]?.[1]?.body).toBe(
+      JSON.stringify({ app_id: "cli_login", app_secret: "login-secret" }),
+    );
+    expect(fetch.mock.calls[3]?.[1]?.headers).toEqual({
+      authorization: "Bearer login-tenant-token",
+    });
+    expect(JSON.stringify(proof)).not.toContain("login-secret");
+  };
+  await check("org-a", -1);
+  await check("other", -1);
+  for (let i = 0; i <= 4; i++) await check("org-a", i);
+});
+
+it("permits KV and directory only beside a reviewed channel and keeps the production point closed", async () => {
+  const { executionDecision, identitySourceShapeFits } = await import(
+    "../../src/extensions/execution-realm.js"
+  );
+  const keys = permissionKeys({
+    provides: ["identity-source@1", "channel@1", "directory@1"],
+    permissions: {
+      identityPolicy: policy,
+      kv: true,
+      channelCredentials: [
+        { scheme: "slack-bot", operation: "channel.verify", purpose: policy.purpose },
+      ],
+    },
   });
-  expect(fetch).not.toHaveBeenCalled();
+  expect(identitySourceShapeFits(keys)).toBe(true);
+  for (const key of ["permissions.bus", "permissions.queue", "permissions.tools:extra"])
+    expect(identitySourceShapeFits([...keys, key])).toBe(false);
+  expect(executionDecision({ keys, server: true, host: "available" }).server.mode).toBe(
+    "full-access",
+  );
+  expect(
+    executionDecision({ keys, server: true, host: "available", testIsolatedPoints: ["channel@1"] })
+      .server.mode,
+  ).toBe("isolated");
 });
