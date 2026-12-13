@@ -274,6 +274,7 @@ export class SessionService {
    * Revokes the account's sessions (but `exceptSessionId`) and deletes their push registrations
    * in one transaction, then writes the markers.
    */
+  // No production caller today. Future global sign-out must also revoke every machine.
   async revokeAllForAccount(accountId: string, exceptSessionId?: string): Promise<number> {
     const ids = await this.revokeAllIn(accountId, exceptSessionId);
     await this.markRevoked(ids);

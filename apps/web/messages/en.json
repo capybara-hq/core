@@ -2383,6 +2383,9 @@
       "noGuide": "This device type has no connection guide; ask an org admin."
     },
     "detail": {
+      "signOutMachine": "Sign out computer",
+      "signOutHint": "Sign the device program out on {name}. Your device and conversations stay here. To reconnect, sign in again on that computer.",
+      "signedOutMachine": "Signed out {name}",
       "loggedOutNote": "This computer logged out of the device, so nothing runs on it. Run capybara-device login on it to use the device again, or delete the device if you no longer use it; its conversations keep their history.",
       "providerOffNote": "This device's provider ({provider}) is not on in this organization; its files are kept.",
       "filesLostNote": "The files of this device are gone at the provider. Rebuild the files to use it again.",

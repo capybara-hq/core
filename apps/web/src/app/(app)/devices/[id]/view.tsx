@@ -35,6 +35,7 @@ import {
   renameDevice,
   resetDeviceFiles,
   resetPollInterval,
+  revokeDeviceMachine,
 } from "../../../../lib/devices";
 import { labelLocale } from "../../../../lib/extension-label";
 import { deviceQuery } from "../../../../lib/query/devices";
@@ -142,6 +143,8 @@ function Detail({
   const router = useRouter();
   const toast = useToast();
   const [open, setOpen] = useState<Dialogs>(null);
+  const [enrollment, setEnrollment] = useState<Device["machine"]>(null);
+  const machine = e.machine;
   const [tab, setTab] = useState<Tab>("overview");
   const lang = labelLocale(useLocale());
   const name = useDeviceName()(e);
@@ -149,6 +152,10 @@ function Detail({
   const invalidates = () => [keys.org(orgId).devices(), keys.org(orgId).device(e.id)];
   const rename = useAppMutation({
     fn: (next: string) => renameDevice(orgId, e.id, next),
+    invalidates,
+  });
+  const signOut = useAppMutation({
+    fn: (machineId: string) => revokeDeviceMachine(orgId, e.id, machineId),
     invalidates,
   });
   const reset = useAppMutation({ fn: () => resetDeviceFiles(orgId, e.id), invalidates });
@@ -222,6 +229,16 @@ function Detail({
           <Stack gap={12}>
             <DeviceOverviewSection orgId={orgId} device={e} />
             <DangerZone title={t("danger.title")}>
+              {machine && (
+                <DangerZoneItem
+                  title={t("detail.signOutMachine")}
+                  description={t("detail.signOutHint", { name: machine.name })}
+                  action={{
+                    label: t("detail.signOutMachine"),
+                    onSelect: () => setEnrollment(machine),
+                  }}
+                />
+              )}
               <DangerZoneItem
                 title={t("detail.delete")}
                 description={t(e.isDefault ? "detail.deleteDangerDefault" : "detail.deleteDanger", {
@@ -257,6 +274,25 @@ function Detail({
             setOpen(null);
             onResetScheduled();
             toast.success(t("detail.resetScheduled", { name }));
+          }}
+        />
+      )}
+      {enrollment && (
+        <DangerConfirm
+          open
+          onOpenChange={(next) => {
+            if (!next) setEnrollment(null);
+          }}
+          title={t("detail.signOutMachine")}
+          description={
+            <Text variant="prose">{t("detail.signOutHint", { name: enrollment.name })}</Text>
+          }
+          confirmName={enrollment.name}
+          confirmLabel={t("detail.signOutMachine")}
+          onConfirm={async () => {
+            await signOut.mutateAsync(enrollment.id);
+            setEnrollment(null);
+            toast.success(t("detail.signedOutMachine", { name: enrollment.name }));
           }}
         />
       )}
