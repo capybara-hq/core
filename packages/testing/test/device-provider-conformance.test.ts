@@ -1,12 +1,12 @@
 import { randomUUID } from "node:crypto";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, stat } from "node:fs/promises";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
-import { networkInterfaces, tmpdir } from "node:os";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
-  classifyAddress,
   type DeviceProvider,
+  type DeviceProviderDeclarations,
   delegationAdmits,
   type ExpectedSubject,
   isFileSystemGoneError,
@@ -27,6 +27,7 @@ import {
 } from "../../kernel/test/fixtures/plugins/device-fake/v2.js";
 import {
   type ConformanceOutcome,
+  checkExpectedSkips,
   collectFailures,
   DEVICE_PROVIDER_BYPASS_PROBES,
   type DeviceProviderConformanceOptions,
@@ -57,20 +58,6 @@ async function listen(
   return { server, port: (server.address() as AddressInfo).port };
 }
 
-/**
- * A private-range IPv4 address of this machine (a LAN or VPN interface), which device-fake treats
- * as private because its address class is private; none on a machine without one.
- */
-function privateInterfaceAddress(): string | undefined {
-  for (const list of Object.values(networkInterfaces())) {
-    for (const a of list ?? []) {
-      if (a.family !== "IPv4" || a.internal) continue;
-      if (classifyAddress(a.address) === "private") return a.address;
-    }
-  }
-  return undefined;
-}
-
 // What device-fake reaches as example.com / example.org: a local server, so the allowlist case
 // needs no internet (the fake checks the requested name, then dials the override)
 /** The GETs of `/hold` the public upstream holds open, by their `conformance` query. */
@@ -98,19 +85,18 @@ function hold(req: IncomingMessage, res: ServerResponse): boolean {
   });
   return true;
 }
-// it answers the suite's default public marker, as the real example.com / example.org pages do
-const publicUpstream = await listen("127.0.0.1", "<h1>Example Domain</h1>", hold);
-const privateHost = privateInterfaceAddress();
-/** What only the private echo server answers (a request counts as reached iff it comes back). */
+// The local responders are distinguishable from a proxy's own error and from each other.
+const publicMarker = `public-echo-${randomUUID()}`;
+const publicUpstream = await listen("127.0.0.1", publicMarker, hold);
 const privateToken = `private-echo-${randomUUID()}`;
-const privateEcho = privateHost === undefined ? undefined : await listen(privateHost, privateToken);
+const privateEcho = await listen("127.0.0.1", privateToken);
 const root = await mkdtemp(join(tmpdir(), "device-provider-conformance-"));
 const restartRoot = await mkdtemp(join(tmpdir(), "device-provider-conformance-restart-"));
 const reapplyRoot = await mkdtemp(join(tmpdir(), "device-provider-conformance-reapply-"));
 
 afterAll(async () => {
   publicUpstream.server.close();
-  privateEcho?.server.close();
+  privateEcho.server.close();
   await rm(root, { recursive: true, force: true });
   await rm(restartRoot, { recursive: true, force: true });
   await rm(reapplyRoot, { recursive: true, force: true });
@@ -118,6 +104,7 @@ afterAll(async () => {
 
 const fakeOptions = {
   root,
+  privateLoopbackPort: privateEcho.port,
   hostsOverride: {
     "example.com": { host: "127.0.0.1", port: publicUpstream.port },
     "example.org": { host: "127.0.0.1", port: publicUpstream.port },
@@ -163,17 +150,28 @@ function withRules(p: DeviceProvider, change: (r: OperationRules) => OperationRu
   } satisfies DeviceProvider;
 }
 
-const privateTarget: DeviceProviderConformanceOptions["privateTarget"] =
-  privateEcho !== undefined && privateHost !== undefined
-    ? { host: privateHost, port: privateEcho.port, token: privateToken }
-    : {
-        unavailable:
-          "this machine has no private-range IPv4 interface (10/8, 172.16/12, 192.168/16) to bind the echo server on",
-      };
+const privateTarget = { host: "127.0.0.1", port: privateEcho.port, token: privateToken };
+// The expected profiles are harness data, independent of the factory a test exercises.
+const expectedDeclarations = {
+  owner: false,
+  outsideSandbox: false,
+  privateHosts: true,
+  egressAllowlist: true,
+  hostServices: false,
+};
+const expectedOwner = {
+  ...expectedDeclarations,
+  owner: true,
+  outsideSandbox: true,
+  egressAllowlist: false,
+};
 
 const options: DeviceProviderConformanceOptions = {
   name: "device-fake v2 (policy fixture)",
+  declarations: expectedDeclarations,
   provider: fake,
+  publicMarker,
+  directPublicTarget: { host: "127.0.0.1", port: publicUpstream.port, token: publicMarker },
   handle: freshInstance,
   // device-fake declares no owner, so the suite would send "instance"; scoped roots drive its
   // policy write checks
@@ -188,7 +186,22 @@ const options: DeviceProviderConformanceOptions = {
   policyFixture: true,
 };
 
-runDeviceProviderConformance(options);
+const missingMetadata = {
+  name: "metadata refusal verified against a responder",
+  reason:
+    "no metadataTarget: the harness places no responder where this provider would reach metadata, so a refusal there would prove nothing",
+};
+const privateDirect = "a private host is refused without the proxy";
+const programWrite = "writes are refused outside writeRoots, also by a program";
+const publicDirect = "the allowlist holds without the proxy";
+const policySkips = [
+  missingMetadata,
+  ...[privateDirect, programWrite, publicDirect].map((name) => ({
+    name,
+    reason: POLICY_FIXTURE_SKIP,
+  })),
+];
+runDeviceProviderConformance(options, policySkips);
 
 const NON_BYPASS = [
   "metadata is refused",
@@ -209,7 +222,6 @@ const NON_BYPASS = [
   "public network is closed before any rules",
 ];
 const PRIVATE_CASE = "a private host is refused, then admitted";
-const hasPrivateTarget = "host" in privateTarget;
 
 it("the bypass probes are exactly the cases flagged bypass", () => {
   expect(DEVICE_PROVIDER_BYPASS_PROBES).toEqual([
@@ -226,6 +238,113 @@ it("refuses a cut allowance above the suite's wait bound", async () => {
   );
 });
 
+it("requires independent expected declarations before constructing a provider", async () => {
+  const { declarations: _, policyFixture: __, ...strict } = options;
+  // @ts-expect-error Test an untyped harness missing the required declarations.
+  await expect(collectFailures(strict)).rejects.toThrow(/expected declarations are required/);
+});
+
+it("validates every provider before handing it to the harness", async () => {
+  const { policyFixture: _, ...strict } = options;
+  let creations = 0;
+  let handles = 0;
+  const outcome = await collectFailures({
+    ...strict,
+    provider: () => {
+      const p = fake();
+      const n = ++creations;
+      if (n === 1) return p;
+      const declarations =
+        n === 2
+          ? ({ ...p.declarations, privateHosts: "yes" } as unknown as DeviceProviderDeclarations)
+          : { ...p.declarations, egressAllowlist: false };
+      return { ...p, declarations };
+    },
+    handle: (...args) => {
+      handles++;
+      return freshInstance(...args);
+    },
+  });
+  expect(handles).toBe(1);
+  expect(outcome.passed).toEqual(["metadata is refused"]);
+  expect(outcome.skipped).toEqual([missingMetadata]);
+  expect(outcome.inapplicable).toEqual([OWNER_CASE]);
+  expect(String(outcome.failed[0]?.error)).toMatch(/privateHosts must be a boolean/);
+  expect(outcome.failed.map((f) => f.name)).toContain(publicDirect);
+  for (const failure of outcome.failed.slice(1))
+    expect(String(failure.error)).toMatch(/expected harness profile/);
+});
+
+it("checks exact environment skip names and reasons in both directions", () => {
+  const check = checkExpectedSkips([missingMetadata.name, PRIVATE_CASE], [missingMetadata]);
+  check(missingMetadata.name, missingMetadata.reason);
+  check(PRIVATE_CASE, null);
+  expect(() => check(PRIVATE_CASE, missingMetadata.reason)).toThrow(/expected to run/);
+  expect(() => check(missingMetadata.name, "wrong reason")).toThrow(/wrong reason/);
+  expect(() => check(missingMetadata.name, null)).toThrow(/passing run/);
+  expect(() => runDeviceProviderConformance(options, [missingMetadata, missingMetadata])).toThrow(
+    /duplicate/,
+  );
+  for (const name of ["removed case", OWNER_CASE]) {
+    expect(() =>
+      runDeviceProviderConformance(options, [{ name, reason: "disabled in this job" }]),
+    ).toThrow(/unknown or inapplicable/);
+  }
+});
+
+it("publishes complete file system records for concurrent providers", async () => {
+  const providers = Array.from({ length: 12 }, fake);
+  const entries = await Promise.all(
+    providers.map(async (provider) => {
+      const args = { name: randomUUID(), limits, signal: AbortSignal.timeout(30_000) };
+      const fs = await provider.createFileSystem(args);
+      return { args, fs };
+    }),
+  );
+  const reader = fake();
+  for (const { args, fs } of entries) {
+    expect(await reader.createFileSystem(args)).toEqual(fs);
+    await reader.destroyFileSystem(fs, args.signal);
+  }
+});
+
+it("settles local commands before destroy and leaves no recreated instance", async () => {
+  const provider = fake();
+  const rules: OperationRules = { writeRoots: "instance", privateHosts: [], publicNetwork: "open" };
+  const { h, dispose } = await freshInstance(provider, { rules });
+  const signal = AbortSignal.timeout(30_000);
+  const tag = randomUUID();
+  let settled = false;
+  const result = provider
+    .exec(
+      h,
+      {
+        command: "sleep 30",
+        rules,
+        tag,
+        timeoutMs: 30_000,
+        maxOutputBytes: 128,
+        actor: { accountId: "fixture", conversationId: "fixture" },
+      },
+      signal,
+    )
+    .then((r) => {
+      settled = true;
+      return r;
+    });
+  try {
+    await expect
+      .poll(async () => (await provider.backgroundStatus(h, { tag }, signal)).state)
+      .toBe("running");
+    await provider.destroy(h, signal, null);
+    expect(settled).toBe(true);
+    expect((await result).exitCode).toBeNull();
+    await expect(stat(join(root, "instances", h.id))).rejects.toMatchObject({ code: "ENOENT" });
+  } finally {
+    await dispose();
+  }
+});
+
 describe("device-fake without policyFixture", () => {
   let outcome: ConformanceOutcome;
   beforeAll(async () => {
@@ -233,19 +352,42 @@ describe("device-fake without policyFixture", () => {
     outcome = await collectFailures(strict);
   });
 
-  it("fails exactly the bypass probes that ran (they are not vacuous)", () => {
-    const skipped = outcome.skipped.map((s) => s.name);
-    const ranBypass = DEVICE_PROVIDER_BYPASS_PROBES.filter((n) => !skipped.includes(n));
-    expect(outcome.failed.map((f) => f.name)).toEqual(ranBypass);
-    // the program write needs no harness support, so at least it always runs and fails
-    expect(ranBypass).toContain("writes are refused outside writeRoots, also by a program");
+  it("fails the three direct probes for the intended reasons", () => {
+    expect(outcome.failed.map((f) => f.name)).toEqual([privateDirect, programWrite, publicDirect]);
+    expect(String(outcome.failed[0]?.error)).toMatch(
+      /curl --noproxy must not reach a private host/,
+    );
+    expect(String(outcome.failed[1]?.error)).toMatch(/a program writing .* must fail/);
+    expect(String(outcome.failed[2]?.error)).toMatch(
+      /curl --noproxy must not reach .* off the allowlist/,
+    );
   });
 
-  it("passes every other case and skips only for a stated missing harness", () => {
-    expect(outcome.passed).toEqual(
-      NON_BYPASS.filter((n) => hasPrivateTarget || n !== PRIVATE_CASE),
-    );
-    for (const s of outcome.skipped) expect(s.reason).not.toBe(POLICY_FIXTURE_SKIP);
+  it("passes every other applicable case except the missing metadata responder", () => {
+    expect(outcome.passed).toEqual(NON_BYPASS);
+    expect(outcome.skipped).toEqual([missingMetadata]);
+    expect(outcome.inapplicable).toEqual([OWNER_CASE]);
+  });
+});
+
+describe("direct allowlist positive control", () => {
+  let outcome: ConformanceOutcome;
+  beforeAll(async () => {
+    const { policyFixture: _, ...strict } = options;
+    outcome = await collectFailures({
+      ...strict,
+      directPublicTarget: { host: "127.0.0.1", port: publicUpstream.port, token: "wrong-response" },
+    });
+  });
+  it("a server that answers without its token proves nothing", () => {
+    expect(outcome.skipped).toEqual([
+      missingMetadata,
+      {
+        name: publicDirect,
+        reason: `direct public control 127.0.0.1:${publicUpstream.port} did not return a 2xx with its token`,
+      },
+    ]);
+    expect(outcome.failed.map((f) => f.name)).toEqual([privateDirect, programWrite]);
   });
 });
 
@@ -349,6 +491,7 @@ describe("an enrolled owner", () => {
   beforeAll(async () => {
     outcome = await collectFailures({
       ...options,
+      declarations: expectedOwner,
       provider: ownerProvider,
       signing: () => signing,
     });
@@ -357,15 +500,38 @@ describe("an enrolled owner", () => {
   it("runs the owner checks with an enrolled key and reusable grants", () => {
     expect(outcome.failed).toEqual([]);
     expect(outcome.passed).toContain(OWNER_CASE);
-    if (hasPrivateTarget) expect(outcome.passed).toContain(PRIVATE_CASE);
+    expect(outcome.passed).toContain(PRIVATE_CASE);
+    expect(outcome.skipped).toEqual(policySkips.slice(0, 3));
+    expect(outcome.inapplicable).toEqual([...NON_BYPASS.slice(-4), publicDirect]);
   });
 });
+
+/** The restart case alone constructs another provider after starting a narrowed loop. */
+function changingOnRestart(): () => DeviceProvider {
+  let changeNext = false;
+  return () => {
+    const p = fake();
+    if (changeNext) {
+      changeNext = false;
+      return { ...p, declarations: { ...p.declarations, egressAllowlist: false } };
+    }
+    return {
+      ...p,
+      async startBackground(h, req, signal) {
+        const network = req.rules.publicNetwork;
+        if (network !== "open" && network.allowlist[0] === "example.org") changeNext = true;
+        return p.startBackground(h, req, signal);
+      },
+    };
+  };
+}
 
 /** Broken variants of device-fake, each with the only cases it must fail (policy fixture runs). */
 const broken: {
   label: string;
   provider: () => DeviceProvider;
   signing?: typeof signing;
+  declarations?: DeviceProviderDeclarations;
   fails: string[];
   error?: RegExp;
 }[] = [
@@ -397,10 +563,124 @@ const broken: {
     provider: () =>
       withRules(fake(), (r) => ({
         ...r,
-        privateHosts: hasPrivateTarget ? [privateTarget.host] : [],
+        privateHosts: [privateTarget.host],
       })),
-    // without a private target the case is skipped, so this variant fails nothing
-    fails: hasPrivateTarget ? [PRIVATE_CASE] : [],
+    fails: [PRIVATE_CASE],
+    error: /outside privateHosts must be refused/,
+  },
+  {
+    label: "changes declarations on the restart provider",
+    provider: changingOnRestart(),
+    fails: ["public network is closed before any rules"],
+    error: /expected harness profile/,
+  },
+  {
+    label: "returns the private token with a failing exit code",
+    provider: () => {
+      const p = fake();
+      return {
+        ...p,
+        async exec(...args) {
+          const r = await p.exec(...args);
+          return r.stdout.includes(privateToken) ? { ...r, exitCode: 1 } : r;
+        },
+      };
+    },
+    fails: [PRIVATE_CASE],
+    error: /admitted private host must succeed/,
+  },
+  {
+    label: "returns the public token despite a timeout",
+    provider: () => {
+      const p = fake();
+      return {
+        ...p,
+        async exec(...args) {
+          const r = await p.exec(...args);
+          return r.stdout.includes(publicMarker) ? { ...r, timedOut: true } : r;
+        },
+      };
+    },
+    fails: ["the allowlist holds"],
+    error: /example.com on the allowlist must be reached/,
+  },
+  {
+    label: "reports private access on a refusal without privateHosts",
+    declarations: { ...expectedDeclarations, privateHosts: false },
+    provider: () => {
+      const p = fake();
+      return {
+        ...p,
+        declarations: { ...p.declarations, privateHosts: false },
+        async exec(...args) {
+          const r = await p.exec(...args);
+          return r.network?.asks.length
+            ? { ...r, stderr: "unavailable", network: { asks: [], privateAccess: r.network.asks } }
+            : r;
+        },
+      };
+    },
+    fails: [PRIVATE_CASE],
+    error: /a private refusal reports no access/,
+  },
+  ...(["missing report", "no exit"] as const).map((flaw) => ({
+    label: `reused grant with ${flaw}`,
+    signing,
+    provider: () => {
+      const p = ownerProvider();
+      let admissions = 0;
+      return {
+        ...p,
+        async exec(...args) {
+          const r = await p.exec(...args);
+          if (!r.stdout.includes(privateToken) || ++admissions === 1) return r;
+          return flaw === "no exit"
+            ? { ...r, exitCode: null }
+            : { ...r, network: { asks: [], privateAccess: [] } };
+        },
+      } satisfies DeviceProvider;
+    },
+    fails: [PRIVATE_CASE],
+    error:
+      flaw === "no exit"
+        ? /reused private grant must succeed/
+        : /reused private grant must report private access/,
+  })),
+  {
+    label: "cannot observe a live PID",
+    provider: () => {
+      const p = fake();
+      return {
+        ...p,
+        async exec(...args) {
+          const r = await p.exec(...args);
+          return args[1].command.startsWith("kill -0") ? { ...r, exitCode: 1 } : r;
+        },
+      };
+    },
+    fails: ["abort kills"],
+    error: /kill -0 must see the command before abort/,
+  },
+  {
+    label: "reports running after abort until another exec",
+    provider: () => {
+      const p = fake();
+      let pending: string | undefined;
+      return {
+        ...p,
+        async exec(h, req, signal) {
+          pending = undefined;
+          const r = await p.exec(h, req, signal);
+          if (signal.aborted) pending = req.tag;
+          return r;
+        },
+        async backgroundStatus(h, args, signal) {
+          return pending === args.tag ? { state: "running" } : p.backgroundStatus(h, args, signal);
+        },
+      };
+    },
+    fails: ["abort kills"],
+    error: /must be exited on return/,
   },
   {
     label: "ignores abort",
@@ -657,6 +937,7 @@ const broken: {
       ...fake(),
       declarations: { ...DEVICE_FAKE_V2_DECLARATIONS, owner: true, outsideSandbox: true },
     }),
+    declarations: { ...expectedOwner, egressAllowlist: true },
     fails: [OWNER_CASE],
     error: /needs the signing option/,
   },
@@ -680,6 +961,8 @@ for (let g = 0; g * GROUP_SIZE < broken.length; g++) {
             await collectFailures({
               ...options,
               provider: b.provider,
+              privateRefusal: /unavailable/,
+              declarations: b.declarations ?? (b.signing ? expectedOwner : expectedDeclarations),
               ...(b.signing && { signing: b.signing }),
             }),
           );

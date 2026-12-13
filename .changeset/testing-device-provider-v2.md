@@ -3,15 +3,23 @@
 ---
 
 Replace `runSandboxPermissionConformance` and `runSandboxNativeConformance` with
-`runDeviceProviderConformance(options)` for `device-provider@2`. The suite checks write roots,
-private and public network access, metadata refusal, loopback, aborts, lifecycle, tagged work,
-network changes during background work and across provider restarts, and signed owner approvals.
-`collectFailures(options)` reports passes, failures and skips separately.
+`runDeviceProviderConformance(options, expectedSkips = [])` for `device-provider@2`. The suite
+checks write roots, private and public network access, metadata refusal, loopback, aborts,
+lifecycle, tagged work, network changes during background work and across provider restarts,
+and signed owner approvals.
+
+Pin all five expected capabilities in `options.declarations` independently of the provider.
+The helper registers only applicable tests and checks every provider against that profile.
+Unexpected skips fail. For a job with a known environment gate, pass the exact list of
+`{ name, reason }` entries as the second argument. Stale entries and changed reasons fail too.
+The separate `collectFailures(options)` helper reports `passed`, `failed`, `skipped` and
+`inapplicable` for custom runners.
 
 Provide a fresh `provider()` per case and a `handle(provider, { rules })` that creates the instance
-with those rules and returns its handle and cleanup function. Supply a token-bearing `privateTarget`
-and `metadataTarget` and a `heldConnection` server for the corresponding probes. Skips explain
-which declaration or missing harness component prevented a check. The `policyFixture` option
+with those rules and returns its handle and cleanup function. Supply token-bearing `privateTarget`
+and `metadataTarget` controls and a `heldConnection` server for the corresponding probes. The
+direct allowlist probe checks `example.org` on port 80 by default. A harness may supply a public
+`directPublicTarget` outside the allowlist with a known token. The `policyFixture` option
 skips confinement probes, so a policy fixture cannot establish provider conformance.
 
 For an owner provider, create a test key with `await fakeSigningKey()`, pin `key.pinned` on the

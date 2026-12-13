@@ -7,6 +7,7 @@ import {
   readdirSync,
   readFileSync,
   realpathSync,
+  renameSync,
   writeFileSync,
 } from "node:fs";
 import { mkdir, readdir, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
@@ -110,6 +111,8 @@ export interface DeviceFakeV2Options {
    * reaches `example.com` without the internet.
    */
   hostsOverride?: Record<string, { host: string; port: number }>;
+  /** Test seam for a private responder without a LAN interface. Only this loopback port is private. */
+  privateLoopbackPort?: number;
   /** What `report` describes the device as. */
   description?: string;
   /**
@@ -473,8 +476,11 @@ export function createDeviceFakeV2(options: DeviceFakeV2Options): DeviceProvider
     return raw === null ? null : (JSON.parse(raw) as TagRecord);
   };
   const writeRecordSync = (id: string, tag: string, r: TagRecord) => {
-    mkdirSync(tagsDir(id), { recursive: true });
-    writeFileSync(join(tagsDir(id), `${tag}.json`), JSON.stringify(r));
+    // Only create() makes the directory. A late exit must never resurrect a destroyed instance.
+    const file = join(tagsDir(id), `${tag}.json`);
+    const tmp = `${file}.${randomUUID()}.tmp`;
+    writeFileSync(tmp, JSON.stringify(r));
+    renameSync(tmp, file);
   };
   const killGroup = (pgid: number | null | undefined): boolean => {
     if (pgid === null || pgid === undefined) return false;
@@ -496,16 +502,19 @@ export function createDeviceFakeV2(options: DeviceFakeV2Options): DeviceProvider
   };
   /** Kills every command of the instance this provider knows of (live or recorded). */
   const killEverything = async (id: string) => {
+    const pending: Promise<void>[] = [];
     for (const [key, run] of live) {
       if (!key.startsWith(`${id}/`)) continue;
       run.killed = true;
       killGroup(run.child.pid);
+      pending.push(run.done);
     }
     for (const f of await readdir(tagsDir(id)).catch(() => [] as string[])) {
       if (!f.endsWith(".json")) continue;
       const r = await readRecord(id, f.slice(0, -5));
       if (r?.state === "running") killGroup(r.pgid);
     }
+    await Promise.all(pending);
   };
 
   /** Decides one proxied connection: where to dial, or null when refused. */
@@ -533,6 +542,7 @@ export function createDeviceFakeV2(options: DeviceFakeV2Options): DeviceProvider
     } catch {
       return null;
     }
+    if (address === "127.0.0.1" && port === options.privateLoopbackPort) cls = "private";
     if (cls === "loopback") return { host: address, port };
     if (cls === "private" || cls === "cgnat" || cls === "ula") {
       const shown = host.includes(":") ? `[${host}]` : host;
@@ -651,6 +661,7 @@ export function createDeviceFakeV2(options: DeviceFakeV2Options): DeviceProvider
     meta: InstanceMeta,
     out: (stream: 1 | 2, chunk: Buffer) => void,
     signal: AbortSignal | null,
+    isTruncated: () => boolean,
   ): Promise<{
     finished: Promise<{ exitCode: number | null; timedOut: boolean; network: ExecNetworkReport }>;
     refused: string | null;
@@ -692,7 +703,8 @@ export function createDeviceFakeV2(options: DeviceFakeV2Options): DeviceProvider
     );
     const proxy = await startProxy(h.id, ledger);
     const proxyUrl = `http://127.0.0.1:${(proxy.address() as { port: number }).port}`;
-    const noProxy = "localhost,127.0.0.1,::1";
+    const noProxy =
+      options.privateLoopbackPort === undefined ? "localhost,127.0.0.1,::1" : "localhost,::1";
     const child = spawn("/bin/sh", ["-c", command], {
       cwd,
       env: {
@@ -767,7 +779,7 @@ export function createDeviceFakeV2(options: DeviceFakeV2Options): DeviceProvider
             startedAt,
             pgid,
             network,
-            truncated: false,
+            truncated: isTruncated(),
           });
         } catch {
           // the instance was destroyed meanwhile
@@ -845,7 +857,7 @@ export function createDeviceFakeV2(options: DeviceFakeV2Options): DeviceProvider
       if (existing !== null) return { id: existing };
       const id = `fs-${randomUUID().slice(0, 8)}`;
       for (const r of ["workspace", "skills"]) await mkdir(join(fsDir(id), r), { recursive: true });
-      await writeFile(join(fsDir(id), "meta.json"), JSON.stringify({ name }));
+      await writeAtomic(join(fsDir(id), "meta.json"), JSON.stringify({ name }));
       return { id };
     },
 
@@ -867,6 +879,7 @@ export function createDeviceFakeV2(options: DeviceFakeV2Options): DeviceProvider
         throw new FileSystemGoneError(`device-fake file system ${fileSystem.id} is gone`);
       const id = `fake-${randomUUID().slice(0, 8)}`;
       await mkdir(join(instDir(id), "tmp"), { recursive: true });
+      await mkdir(tagsDir(id), { recursive: true });
       const meta: InstanceMeta = { name, fileSystem: fileSystem.id, fence: fence.token };
       await writeAtomic(join(instDir(id), "meta.json"), JSON.stringify(meta));
       await writeFile(join(instDir(id), "state"), "running");
@@ -932,7 +945,7 @@ export function createDeviceFakeV2(options: DeviceFakeV2Options): DeviceProvider
         if (stream === 1) stdout = Buffer.concat([stdout, part]);
         else stderr = Buffer.concat([stderr, part]);
       };
-      const { refused, finished } = await launch(h, req, meta, out, signal);
+      const { refused, finished } = await launch(h, req, meta, out, signal, () => truncated);
       const r = await finished;
       return {
         exitCode: r.exitCode,
@@ -952,7 +965,6 @@ export function createDeviceFakeV2(options: DeviceFakeV2Options): DeviceProvider
       const existing = await readRecord(h.id, req.tag);
       if (existing !== null) return { startedAt: existing.startedAt };
       await applyRules(h.id, req.rules);
-      await mkdir(tagsDir(h.id), { recursive: true });
       const file = join(tagsDir(h.id), `${req.tag}.out`);
       writeFileSync(file, "");
       let kept = 0;
@@ -972,11 +984,7 @@ export function createDeviceFakeV2(options: DeviceFakeV2Options): DeviceProvider
           // the instance was destroyed meanwhile
         }
       };
-      const { finished } = await launch(h, req, meta, out, null);
-      void finished.then(async () => {
-        const r = await readRecord(h.id, req.tag);
-        if (r !== null && truncated) writeRecordSync(h.id, req.tag, { ...r, truncated });
-      });
+      await launch(h, req, meta, out, null, () => truncated);
       const r = await readRecord(h.id, req.tag);
       return { startedAt: r?.startedAt ?? new Date().toISOString() };
     },

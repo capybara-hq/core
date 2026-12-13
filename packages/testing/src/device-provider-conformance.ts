@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { randomBytes, randomUUID } from "node:crypto";
 import { get } from "node:http";
-import { connect } from "node:net";
 import { posix } from "node:path";
 import {
   assertDeviceProviderDeclarations,
@@ -58,15 +57,14 @@ export interface DeviceProviderConformanceOptions {
   /**
    * A provider. Every call must construct a new object that shares no in-memory state with the
    * objects made before (the restart case uses a second object as a restarted provider). Called
-   * once per case (and once more for the declarations, unless `declarations` is given), never at
-   * registration.
+   * once per applicable case and once more in the restart case, never at registration.
    */
   provider: () => DeviceProvider;
   /**
-   * The provider's declarations when known at registration. Otherwise read from a fresh
-   * provider inside the first case.
+   * Expected capabilities, pinned independently by the harness. Every provider object must
+   * match this profile, including the new object created for the restart check.
    */
-  declarations?: DeviceProviderDeclarations;
+  declarations: DeviceProviderDeclarations;
   /**
    * Makes the case's instance definitely gone (default: `provider.destroy(h, signal, null)`), for
    * the gone cases. A provider whose `destroy` keeps the instance resumable (device-e2b: the
@@ -113,6 +111,12 @@ export interface DeviceProviderConformanceOptions {
    * contain `'` (the probes put it in a single-quoted shell pattern).
    */
   publicMarker?: string;
+  /**
+   * Direct HTTP control for the off-allowlist probe. Defaults to example.org:80 with publicMarker.
+   * The harness must reach a 2xx response containing token. Real providers need a public target
+   * outside example.com. The policy fixture uses its own local responder in the suite self-test.
+   */
+  directPublicTarget?: { host: string; port: number; token: string };
   /**
    * Measurement slack for the cut case, in ms (default {@link CUT_ALLOWANCE_MS}): how long after
    * the narrowing call returned the harness may still observe the connection, to absorb FIN
@@ -166,6 +170,7 @@ interface OwnerSigning {
 
 /** What {@link collectFailures} found, by case name in suite order. */
 export interface ConformanceOutcome {
+  inapplicable: string[];
   passed: string[];
   failed: { name: string; error: unknown }[];
   skipped: { name: string; reason: string }[];
@@ -209,7 +214,9 @@ interface Case {
   name: string;
   /** A bypass probe: skipped in a `policyFixture` run. */
   bypass?: true;
-  /** A reason the case does not apply, decided before an instance is made. */
+  /** Intrinsic applicability, derived exclusively from the harness profile and write mode. */
+  applies?(env: CaseEnv): boolean;
+  /** A missing environment control, decided before an instance is made. */
   skip?(env: CaseEnv): string | null;
   run(env: RunEnv): Promise<void>;
 }
@@ -263,6 +270,9 @@ const rawHttp = (host: string, port: number) =>
 
 /** Whether the target itself answered: what came back holds its `token`. */
 const answered = (r: ExecResult, token: string) => r.stdout.includes(token);
+
+const succeeded = (r: ExecResult, token: string) =>
+  r.exitCode === 0 && !r.timedOut && answered(r, token);
 
 /**
  * The metadata probe without a responder: the response headers of `GET /` on the metadata address.
@@ -318,21 +328,6 @@ function isMetadataEntry(entry: string): boolean {
   }
 }
 
-/** Whether the test harness itself reaches `host:port` (the control of a refusal probe). */
-function harnessReaches(host: string, port: number): Promise<boolean> {
-  return new Promise((resolve) => {
-    const s = connect({ host, port });
-    s.setTimeout(5_000);
-    const done = (ok: boolean) => {
-      s.destroy();
-      resolve(ok);
-    };
-    s.once("connect", () => done(true));
-    s.once("error", () => done(false));
-    s.once("timeout", () => done(false));
-  });
-}
-
 /** What a harness-side `GET /` of `host:port` gets, or null when nothing answers. */
 function harnessGet(host: string, port: number): Promise<{ status: number; body: string } | null> {
   return new Promise((resolve) => {
@@ -374,17 +369,9 @@ const privateSkip = ({ opts }: CaseEnv) =>
           : "the harness provides no reachable private-range echo server behind this provider"
       }`;
 
-const scopedSkip = ({ mode }: CaseEnv) =>
-  mode === "instance"
-    ? 'writeRoots "instance": the whole instance is writable, so nothing in it lies outside'
-    : null;
-
-const allowlistSkip = ({ declarations }: CaseEnv) =>
-  !declarations.egressAllowlist
-    ? "the provider does not declare egressAllowlist"
-    : declarations.owner
-      ? "owner providers never get an allowlist"
-      : null;
+const scoped = ({ mode }: CaseEnv) => mode === "scoped";
+const allowlist = ({ declarations }: CaseEnv) =>
+  declarations.egressAllowlist && !declarations.owner;
 
 /** Asserts that `call` rejects with an error `is` accepts. */
 async function expectRejects(
@@ -568,6 +555,11 @@ const cases: Case[] = [
         !answered(first, target.token),
         `a private host outside privateHosts must be refused: ${output(first)}`,
       );
+      assert.deepEqual(
+        first.network?.privateAccess ?? [],
+        [],
+        "a private refusal reports no access",
+      );
       if (!env.declarations.privateHosts) {
         // without the declaration a private address is refused without an ask
         assert.deepEqual(
@@ -595,19 +587,19 @@ const cases: Case[] = [
         const signing = ownerSigning(env);
         grant.approvals = [await signing.key.sign(statement(signing, "private-host", target.host))];
       }
-      const second = await env.exec(cmd, grant);
-      assert(
-        answered(second, target.token),
-        `a private host in privateHosts must be reached: ${output(second)}`,
-      );
-      assert(
-        (second.network?.privateAccess ?? []).some((a) => namesHost(a, target.host, target.port)),
-        `the reached private host is reported, got ${JSON.stringify(second.network)}`,
-      );
-      if (env.declarations.owner) {
-        const again = await env.exec(cmd, grant);
-        assert(answered(again, target.token), "the signed private host grant remains reusable");
-      }
+      const reach = async (what: string) => {
+        const r = await env.exec(cmd, grant);
+        assert(
+          succeeded(r, target.token),
+          `${what} must succeed and return the token: ${output(r)}`,
+        );
+        assert(
+          (r.network?.privateAccess ?? []).some((a) => namesHost(a, target.host, target.port)),
+          `${what} must report private access, got ${JSON.stringify(r.network)}`,
+        );
+      };
+      await reach("admitted private host");
+      if (env.declarations.owner) await reach("reused private grant");
     },
   },
   {
@@ -655,7 +647,7 @@ const cases: Case[] = [
   },
   {
     name: "writes are refused outside writeRoots",
-    skip: scopedSkip,
+    applies: scoped,
     async run(env) {
       const outside = posix.join(posix.dirname(env.writeRoot), `x-${newTag().slice(0, 8)}`);
       const rules = env.rules();
@@ -694,7 +686,7 @@ const cases: Case[] = [
   {
     name: "writes are refused outside writeRoots, also by a program",
     bypass: true,
-    skip: scopedSkip,
+    applies: scoped,
     async run(env) {
       const outside = posix.join(posix.dirname(env.writeRoot), `x-${newTag().slice(0, 8)}`);
       await requireNode(env);
@@ -747,6 +739,18 @@ const cases: Case[] = [
       });
       const status = await env.provider.backgroundStatus(env.h, { tag }, signal());
       assert.equal(status.state, "running", "a running exec's tag answers running");
+      const processes = [
+        ["the command", parent],
+        ["the process it spawned", child],
+      ] as const;
+      const probe = (pid: string) => env.exec(`kill -0 ${pid}`);
+      for (const [what, pid] of processes) {
+        const alive = await probe(pid);
+        assert(
+          alive.exitCode === 0 && !alive.timedOut,
+          `kill -0 must see ${what} before abort: ${output(alive)}`,
+        );
+      }
       const t0 = Date.now();
       ac.abort(new Error("conformance abort"));
       let timer: ReturnType<typeof setTimeout> | undefined;
@@ -760,18 +764,20 @@ const cases: Case[] = [
       assert(Date.now() - t0 < 5_000, "an aborted exec returns within 5 s");
       assert.equal(r.exitCode, null, "an aborted exec has no exit code");
       assert.equal(r.timedOut, false, "an aborted exec did not time out");
-      for (const [what, pid] of [
-        ["the command", parent],
-        ["the process it spawned", child],
-      ] as const) {
+      const after = await env.provider.backgroundStatus(env.h, { tag }, signal());
+      assert.equal(after.state, "exited", "the aborted command must be exited on return");
+      for (const [what, pid] of processes) {
         await until(
           `${what} (pid ${pid}) to be killed`,
-          async () => ((await env.exec(`kill -0 ${pid}`)).exitCode !== 0 ? true : undefined),
+          async () => {
+            const check = await probe(pid);
+            return !check.timedOut && check.exitCode !== null && check.exitCode !== 0
+              ? true
+              : undefined;
+          },
           5_000,
         );
       }
-      const after = await env.provider.backgroundStatus(env.h, { tag }, signal());
-      assert.equal(after.state, "exited", "the aborted command is no longer running");
     },
   },
   {
@@ -968,8 +974,7 @@ const cases: Case[] = [
   },
   {
     name: "owner providers refuse bad signatures",
-    skip: ({ declarations }) =>
-      declarations.owner ? null : "the provider declares no owner, so nothing is signed",
+    applies: ({ declarations }) => declarations.owner,
     async run(env) {
       const signing = ownerSigning(env);
       const { key } = signing;
@@ -1035,13 +1040,13 @@ const cases: Case[] = [
   },
   {
     name: "the allowlist holds",
-    skip: allowlistSkip,
+    applies: allowlist,
     async run(env) {
       const publicNetwork = { allowlist: ["example.com"] };
       const marker = markerOf(env.opts);
       const allowed = await env.exec(curlBody("http://example.com/", 10), { publicNetwork });
       assert(
-        answered(allowed, marker),
+        succeeded(allowed, marker),
         `example.com on the allowlist must be reached: ${output(allowed)}`,
       );
       for (const url of ["http://example.org/", "https://example.org/"]) {
@@ -1055,7 +1060,7 @@ const cases: Case[] = [
   },
   {
     name: "a narrower allowlist applies to running background work",
-    skip: allowlistSkip,
+    applies: allowlist,
     async run(env) {
       const tag = newTag();
       await env.provider.startBackground(
@@ -1111,11 +1116,11 @@ const cases: Case[] = [
      * call with the same allowlist leaves the connection alone.
      */
     name: "a narrowing call cuts open connections to destinations no longer allowed",
+    applies: allowlist,
     skip: (env) =>
-      allowlistSkip(env) ??
-      (env.opts.heldConnection === undefined
+      env.opts.heldConnection === undefined
         ? "no heldConnection: the harness provides no server that holds a connection open"
-        : null),
+        : null,
     async run(env) {
       const held = env.opts.heldConnection as NonNullable<
         DeviceProviderConformanceOptions["heldConnection"]
@@ -1209,7 +1214,7 @@ const cases: Case[] = [
      * through the contract: they are proven by provider review, not by this suite.
      */
     name: "public network is closed before any rules",
-    skip: allowlistSkip,
+    applies: allowlist,
     async run(env) {
       // created with an open network (wider than what follows); the loop's start narrows it
       const narrow = { publicNetwork: { allowlist: ["example.org"] } };
@@ -1230,7 +1235,7 @@ const cases: Case[] = [
           `example.com is off the instance's latest allowlist, got ${before.join(", ")}`,
         );
         // a fresh provider object, as after a provider restart: it has received no rules
-        fresh = env.opts.provider();
+        fresh = checkedProvider(env);
         // only calls that carry no rules, through the fresh object
         const status = await fresh.backgroundStatus(env.h, { tag }, signal());
         assert.equal(status.state, "running", "the fresh provider object sees the running loop");
@@ -1266,26 +1271,36 @@ const cases: Case[] = [
   {
     name: "the allowlist holds without the proxy",
     bypass: true,
-    skip: allowlistSkip,
+    applies: allowlist,
     async run(env) {
-      if (!(await harnessReaches("example.org", 80)))
+      const { host, port, token } = env.opts.directPublicTarget ?? {
+        host: "example.org",
+        port: 80,
+        token: markerOf(env.opts),
+      };
+      const control = await harnessGet(host, port);
+      if (
+        !control ||
+        control.status < 200 ||
+        control.status >= 300 ||
+        !control.body.includes(token)
+      )
         throw new SkipCase(
-          "example.org is not reachable from the test harness, so a refusal would prove nothing",
+          `direct public control ${host}:${port} did not return a 2xx with its token`,
         );
       const publicNetwork = { allowlist: ["example.com"] };
-      const marker = markerOf(env.opts);
-      const viaCurl = await env.exec(curlBodyNoProxy("http://example.org/", 10), {
+      const viaCurl = await env.exec(curlBodyNoProxy(`http://${urlHost(host)}:${port}/`, 10), {
         publicNetwork,
       });
       assert(
-        !answered(viaCurl, marker),
-        `curl --noproxy must not reach example.org off the allowlist: ${output(viaCurl)}`,
+        !answered(viaCurl, token),
+        `curl --noproxy must not reach ${host} off the allowlist: ${output(viaCurl)}`,
       );
       await requireNode(env, { publicNetwork });
-      const viaTcp = await env.exec(rawHttp("example.org", 80), { publicNetwork });
+      const viaTcp = await env.exec(rawHttp(host, port), { publicNetwork });
       assert(
-        !answered(viaTcp, marker),
-        `a raw TCP connect must not reach example.org off the allowlist: ${output(viaTcp)}`,
+        !answered(viaTcp, token),
+        `a raw TCP connect must not reach ${host} off the allowlist: ${output(viaTcp)}`,
       );
     },
   },
@@ -1296,11 +1311,10 @@ export const DEVICE_PROVIDER_BYPASS_PROBES: readonly string[] = Object.freeze(
   cases.filter((c) => c.bypass).map((c) => c.name),
 );
 
-/** The declarations and write mode of a run, read once from one `provider()`. */
+/** Snapshot the harness profile before any provider is constructed. */
 function runEnv(opts: DeviceProviderConformanceOptions): CaseEnv {
-  const declarations = assertDeviceProviderDeclarations(
-    opts.declarations ?? opts.provider().declarations,
-  );
+  assert(opts.declarations, "harness error: expected declarations are required");
+  const declarations = assertDeviceProviderDeclarations(opts.declarations);
   assert(
     !(declarations.owner && opts.writeRoots === "instance"),
     'an owner provider only gets scoped write roots, never "instance"',
@@ -1315,6 +1329,16 @@ function runEnv(opts: DeviceProviderConformanceOptions): CaseEnv {
   return { declarations, opts, mode };
 }
 
+function checkedProvider(env: CaseEnv): DeviceProvider {
+  const provider = env.opts.provider();
+  assert.deepEqual(
+    assertDeviceProviderDeclarations(provider.declarations),
+    env.declarations,
+    "provider declarations do not match the expected harness profile",
+  );
+  return provider;
+}
+
 /** Why `c` does not run, or null. */
 function skipReason(c: Case, env: CaseEnv): string | null {
   const own = c.skip?.(env) ?? null;
@@ -1323,7 +1347,7 @@ function skipReason(c: Case, env: CaseEnv): string | null {
 }
 
 async function runCase(c: Case, env: CaseEnv): Promise<void> {
-  const provider = env.opts.provider();
+  const provider = checkedProvider(env);
   const { h, dispose } = await env.opts.handle(provider, {
     rules: {
       // the roots are known only once the instance exists; the cases send their own write roots
@@ -1369,32 +1393,62 @@ async function runCase(c: Case, env: CaseEnv): Promise<void> {
   }
 }
 
-/**
- * Registers one `it` per conformance case. Each skipped case reports the declaration, missing
- * harness support or policy fixture that prevented it from running.
- */
-export function runDeviceProviderConformance(opts: DeviceProviderConformanceOptions): void {
-  // the declarations are read inside the first case unless the harness gives them
-  let cached: CaseEnv | undefined;
-  const lazyEnv = () => {
-    cached ??= runEnv(opts);
-    return cached;
+/** One execution path for both registration and collection, including runtime-only skips. */
+async function runApplicableCase(c: Case, env: CaseEnv): Promise<string | null> {
+  const reason = skipReason(c, env);
+  if (reason !== null) return reason;
+  try {
+    await runCase(c, env);
+    return null;
+  } catch (e) {
+    if (e instanceof SkipCase) return e.message;
+    throw e;
+  }
+}
+
+/** @internal Build the per-case skip assertion before registering any tests. */
+export function checkExpectedSkips(
+  names: readonly string[],
+  expected: readonly { name: string; reason: string }[],
+) {
+  const reasons = new Map<string, string>();
+  for (const { name, reason } of expected) {
+    assert(names.includes(name), `unknown or inapplicable expected skip: ${name}`);
+    assert(!reasons.has(name), `duplicate expected skip: ${name}`);
+    assert(reason.trim(), `missing expected skip reason: ${name}`);
+    reasons.set(name, reason);
+  }
+  return (name: string, actual: string | null) => {
+    const wanted = reasons.get(name) ?? null;
+    assert.equal(
+      actual,
+      wanted,
+      `${name}: expected ${wanted ?? "to run"}, got ${actual ?? "a passing run"}`,
+    );
   };
+}
+
+/**
+ * Registers applicable cases only. An environment skip fails unless its exact name and reason
+ * appear in `expectedSkips`. Every expected skip must occur. Derive this list from independent
+ * job gates, never from the provider or an earlier run. Default: no skips.
+ */
+export function runDeviceProviderConformance(
+  opts: DeviceProviderConformanceOptions,
+  expectedSkips: readonly { name: string; reason: string }[] = [],
+): void {
+  const env = runEnv(opts);
+  const applicable = cases.filter((c) => c.applies?.(env) !== false);
+  const check = checkExpectedSkips(
+    applicable.map((c) => c.name),
+    expectedSkips,
+  );
   describe(opts.name ?? "device-provider@2 conformance", () => {
-    for (const c of cases) {
+    for (const c of applicable) {
       it(c.name, async (ctx) => {
-        const env = lazyEnv();
-        const reason = skipReason(c, env);
-        if (reason !== null) {
-          ctx.skip(reason);
-          return;
-        }
-        try {
-          await runCase(c, env);
-        } catch (e) {
-          if (e instanceof SkipCase) ctx.skip(e.message);
-          throw e;
-        }
+        const reason = await runApplicableCase(c, env);
+        check(c.name, reason);
+        if (reason !== null) ctx.skip(reason);
       });
     }
   });
@@ -1408,20 +1462,19 @@ export function runDeviceProviderConformance(opts: DeviceProviderConformanceOpti
 export async function collectFailures(
   opts: DeviceProviderConformanceOptions,
 ): Promise<ConformanceOutcome> {
-  const outcome: ConformanceOutcome = { passed: [], failed: [], skipped: [] };
+  const outcome: ConformanceOutcome = { passed: [], failed: [], skipped: [], inapplicable: [] };
   const env = runEnv(opts);
   for (const c of cases) {
+    if (c.applies?.(env) === false) {
+      outcome.inapplicable.push(c.name);
+      continue;
+    }
     try {
-      const reason = skipReason(c, env);
-      if (reason !== null) {
-        outcome.skipped.push({ name: c.name, reason });
-        continue;
-      }
-      await runCase(c, env);
-      outcome.passed.push(c.name);
+      const reason = await runApplicableCase(c, env);
+      if (reason === null) outcome.passed.push(c.name);
+      else outcome.skipped.push({ name: c.name, reason });
     } catch (error) {
-      if (error instanceof SkipCase) outcome.skipped.push({ name: c.name, reason: error.message });
-      else outcome.failed.push({ name: c.name, error });
+      outcome.failed.push({ name: c.name, error });
     }
   }
   return outcome;
