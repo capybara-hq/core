@@ -18,9 +18,11 @@ The sandboxed panel opens its own WebSocket. SameSite=Lax cookies are unreliable
 
 ## Rollout and verification
 
-Deploy proof-aware verifiers and hop readers across all gateways first, keeping existing traffic working. Then deploy core issuance and web bridge support, followed by the panel. Enable bound minting only after all replicas understand the versioned record and the updated panel is available. Use an explicit deployment cutover, independent of caller input. Drain old panel versions or refresh them before enforcement. Stop issuing unbound tickets, allow the final 60-second tickets to expire, then remove legacy admission and drain remaining unbound sockets with a reconnect. A bound ticket always requires proof. After cutover, roll back only to proof-capable builds. Remove transitional code once rollout completes.
+Stage matching core, web and browser plugin builds in a separate pool. Give the new tickets a distinct Redis prefix and isolate gateway discovery and hop routing by deployment. Smoke-test the new pool before sending it traffic. Route each panel, including reconnects and device traffic, to a coherent pool. A deployment that cannot isolate those paths must switch all three builds together and refresh panels on reconnect. The new gateway requires proof from its first connection. It never reads the old format.
 
-Test mixed replicas before enabling minting. Exercise a real sandboxed panel through both the web proxy and a direct gateway, including remote device ownership, renewal during mint, reconnect and a long view across embed expiry. Test missing or wrong proof, another session of the owner, wrong scope, a concurrent double open, logout before and during viewing, disabled account and unavailable session storage. Verify that rejected attempts send no frames and logs contain neither credential. Confirm the old panel works before cutover and cannot mint afterward. Keep live viewing in the release smoke test at each step.
+Keep established sockets serving during the switch. Before retiring the old pool, refresh stale panels through the host to obtain the new pair and reconnect to the same running service. Retire the old endpoint and let its outstanding keys expire. Do not leave an unbound endpoint reachable after cutover. If the smoke test fails, keep traffic on the working pool and correct the staged release. After cutover, roll forward with proof-capable builds.
+
+Test pool routing and reject cross-version hops before switching traffic. Exercise a real sandboxed panel through both the web proxy and a direct gateway, including remote device ownership, renewal during mint, reconnect and a long view across embed expiry. Test missing or wrong proof, another session of the owner, wrong scope, a concurrent double open, logout before and during viewing, disabled account and unavailable session storage. Verify that rejected attempts send no frames and logs contain neither credential. Confirm a stale panel refreshes on the new host and cannot independently mint after cutover. Keep live viewing in the release smoke test at each step.
 
 ## AGENTS.md rules touched
 
@@ -28,3 +30,4 @@ Test mixed replicas before enabling minting. Exercise a real sandboxed panel thr
 - Device access remains scoped to the owner's personal device. Viewing cannot start a service or widen consent.
 - Multi-replica state lives in Redis and PostgreSQL. Keep org scoping and authenticated gateway hops.
 - Update affected SDK reports and changesets if public contracts change. Cover the bridge, kernel and browser plugin in their respective repositories.
+- A format replaced before 0.1.0 gets no reader, job, CLI or upgrade note.
