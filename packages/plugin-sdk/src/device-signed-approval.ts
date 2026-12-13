@@ -238,8 +238,6 @@ export const LIFETIME_MS = Object.freeze({ call: 900_000, conversation: 86_400_0
 export const RECORDED_DELIVERY_MS = 900_000;
 /** The longest delegation: 24 hours for a conversation, 30 days for an automation task. */
 export const DELEGATION_MAX_MS = Object.freeze({ conversation: 86_400_000, task: 2_592_000_000 });
-/** How far in the future a statement's `issuedAt` may lie (clock skew). */
-export const CLOCK_SKEW_MS = 120_000;
 /** The largest scope ({@link scopeIssue}), in UTF-8 bytes of its canonical JSON. */
 export const SIGNED_SCOPE_MAX_BYTES = 4096;
 
