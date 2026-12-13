@@ -136,7 +136,6 @@ type InvocationMode = "org" | "deployment" | "setupCheck";
 export interface ModelLaneCall {
   readonly method: string;
   readonly sha512: string;
-  readonly role: ServingRole;
   readonly stream?: StreamConsumer;
   confirm(): Promise<void>;
   read(payload: unknown): unknown;
@@ -240,7 +239,7 @@ export type BrokerCall = (
 
 export interface IsolatedLaneOptions {
   /** Present only after configured fixture admission, from the captured archive. */
-  modelFixture?: { seams: KernelIsolationTestSeams; sha512: string };
+  modelFixture?: { seams: KernelIsolationTestSeams; sha512: string; warmRole: ServingRole };
   staged?: boolean | undefined;
   sandbox: Omit<
     ExtensionSandboxOptions,
@@ -793,6 +792,7 @@ export class IsolatedExtensionQuota {
 type BoundInvocation = Invocation & { readonly id: string };
 
 interface LaneIdentity {
+  readonly role?: ServingRole;
   readonly modelFixtureSha512?: string;
   readonly lane: string;
   readonly mode: InvocationMode | "registration";
@@ -867,7 +867,7 @@ interface Admission {
   cleanup(): void;
 }
 
-type ServingGroup = LaneGroup<ServingLane, Admission>;
+type ServingGroup = LaneGroup<ServingLane, Admission> & { readonly modelRole?: ServingRole };
 
 export interface WarmLaneTarget extends ServingGroupKey {
   count: number;
@@ -1161,11 +1161,26 @@ export class IsolatedLanes {
     return started;
   }
 
-  private getGroup(mode: ServingMode, orgId: string | undefined): ServingGroup {
-    const key = JSON.stringify([this.options.revision, mode, orgId]);
+  // Non-model lanes continue to multiplex roles. Warm targets have no caller context,
+  // so seed only the default role and start other fixture roles on demand.
+  private groupKey(mode: ServingMode, orgId: string | undefined, role?: ServingRole) {
+    const key = [this.options.revision, mode, orgId];
+    if (this.modelFixtureDigest) key.push(role ?? this.options.modelFixture?.warmRole);
+    return JSON.stringify(key);
+  }
+
+  private getGroup(
+    mode: ServingMode,
+    orgId: string | undefined,
+    role = this.options.modelFixture?.warmRole,
+  ): ServingGroup {
+    const key = this.groupKey(mode, orgId, role);
     const existing = this.groups.get(key);
     if (existing) return existing;
-    const group = new LaneGroup<ServingLane, Admission>(key, mode, orgId);
+    const group = Object.assign(
+      new LaneGroup<ServingLane, Admission>(key, mode, orgId),
+      this.modelFixtureDigest && role ? { modelRole: role } : {},
+    );
     this.startDemandHistory(group);
     this.groups.set(key, group);
     return group;
@@ -1189,6 +1204,7 @@ export class IsolatedLanes {
 
   warmTargets(): WarmLaneTarget[] {
     return [...this.groups.values()].flatMap((group) => {
+      if (group.modelRole && group.modelRole !== this.options.modelFixture?.warmRole) return [];
       const count = this.readyLanes(group);
       return count ? [{ mode: group.mode, orgId: group.orgId, count }] : [];
     });
@@ -1208,7 +1224,7 @@ export class IsolatedLanes {
   warmStatus(targets: readonly WarmLaneTarget[]): number {
     let ready = 0;
     for (const { mode, orgId, count } of targets) {
-      const group = this.groups.get(JSON.stringify([this.options.revision, mode, orgId]));
+      const group = this.groups.get(this.groupKey(mode, orgId));
       if (group) ready += Math.min(count, this.readyLanes(group));
     }
     return ready;
@@ -1812,7 +1828,7 @@ export class IsolatedLanes {
         if (
           !scope ||
           model.sha512 !== lane.identity.modelFixtureSha512 ||
-          model.role !== scope.role ||
+          lane.identity.role !== scope.role ||
           lane.identity.mode !== scope.mode ||
           lane.identity.orgId !== scope.orgId ||
           !MODEL_TRANSFERS.has(model.method) ||
@@ -1954,7 +1970,7 @@ export class IsolatedLanes {
     const labels = this.servingLabels(mode, role, orgId);
     if (deadline.at <= performance.now()) return Promise.reject(this.expired(labels, deadline));
     if (signal.aborted) return Promise.reject(new IsolatedRpcError("cancelled"));
-    const key = JSON.stringify([this.options.revision, mode, orgId]);
+    const key = this.groupKey(mode, orgId, role);
     const group = this.groups.get(key);
     const fair = this.options.quota.admission;
     const identity = {
@@ -1975,7 +1991,7 @@ export class IsolatedLanes {
       return Promise.reject(this.reject(labels, "queue_full"));
     }
     return this.enqueue(
-      group ?? this.getGroup(mode, orgId),
+      group ?? this.getGroup(mode, orgId, role),
       signal,
       labels,
       deadline,
@@ -2291,7 +2307,7 @@ export class IsolatedLanes {
         group.orgId,
         {
           reason,
-          role: "none",
+          role: group.modelRole ?? "none",
           slots,
           onPressure: (sample, at) => {
             if (!slot.ready || slot.closing) return;
@@ -2703,7 +2719,7 @@ export class IsolatedLanes {
     orgId: string | undefined,
     measure: {
       reason: LaneStartReason;
-      role: string;
+      role: ServingRole | "none";
       /** A serving lane's slots, fixed at its creation (its RPC peer's limits). */
       slots?: Record<WorkKind, number>;
       onUnexpectedExit?: () => void;
@@ -2728,6 +2744,7 @@ export class IsolatedLanes {
       lane: nonce,
       ...(this.modelFixtureDigest && {
         modelFixtureSha512: this.modelFixtureDigest,
+        ...(measure.role !== "none" && { role: measure.role }),
       }),
       mode,
       orgId,

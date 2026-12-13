@@ -8,7 +8,6 @@ import type { KernelIsolationTestSeams } from "../../../lifecycle/tokens.js";
 import { modelFixtureFor, testSectionGrantFor } from "../../isolation-test-seam.js";
 import type { ExtensionPackageSection } from "../../package.js";
 import { assertIsolatedSection } from "../admission.js";
-import type { ServingRole } from "../lanes.js";
 import { IsolatedRpcError } from "../rpc-frame.js";
 import { modelError } from "./model-events.js";
 import { resultRequest } from "./model-request.js";
@@ -28,7 +27,6 @@ function refuse(): never {
 export { modelFixtureRegistration } from "../child-model.js";
 
 interface FixtureTransport {
-  readonly role: ServingRole;
   readonly sha512: string;
   list: ModelProvider["listModels"];
   chat: ModelProvider["stream"];
@@ -45,7 +43,6 @@ export function bindModelFixture(
   archive: { sha512: string; review: { section: ExtensionPackageSection } },
   declarations: unknown,
   transport: FixtureTransport,
-  callerRole: ServingRole,
 ): ModelProvider {
   const { section } = archive.review;
   const { name, version } = section;
@@ -54,9 +51,7 @@ export function bindModelFixture(
     !pin ||
     section.manifest.name !== name ||
     section.manifest.version !== version ||
-    transport.sha512 !== pin.sha512 ||
-    transport.role !== callerRole ||
-    !["worker", "api", "gateway"].includes(callerRole)
+    transport.sha512 !== pin.sha512
   )
     refuse();
   assertIsolatedSection(

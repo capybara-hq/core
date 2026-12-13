@@ -78,7 +78,6 @@ const mandatory = { listModels: vi.fn(), stream: vi.fn() };
 const send = vi.fn();
 const signal = new AbortController().signal;
 const transport = {
-  role: "worker" as const,
   get sha512() {
     return archive.sha512;
   },
@@ -100,7 +99,7 @@ it("admits only the pinned archive, without enabling default registration", asyn
   expect(() => assertIsolatedSection(section)).toThrow();
   expect(() => assertIsolatedSection(section, grant())).not.toThrow();
   expect(() => assertIsolatedSection(structuredClone(section), grant())).toThrow();
-  expect(() => bindModelFixture({}, archive, [methods], transport, "worker")).toThrow();
+  expect(() => bindModelFixture({}, archive, [methods], transport)).toThrow();
   const points = testIsolatedPointsFor(options, revision());
   expect(points).toEqual([point]);
   const keys = permissionKeys(permissionSetOfPackage(archive.review));
@@ -134,9 +133,7 @@ it("admits only the pinned archive, without enabling default registration", asyn
     const reply = await provider.embed({ model: "emb-1", input: [text] }, { signal });
     expect(reply.usage.inputTokens).toBe(Math.ceil(text.length / 4));
   }
-  expect(bindModelFixture(options, archive, [descriptor], transport, "worker").stream).toBe(
-    transport.chat,
-  );
+  expect(bindModelFixture(options, archive, [descriptor], transport).stream).toBe(transport.chat);
 });
 
 it.each([
@@ -174,7 +171,7 @@ it.each([
       testSectionGrantFor(altered, plugin, { section, sha512: archive.sha512 }),
     ),
   ).toThrow();
-  expect(() => bindModelFixture(altered, archive, [methods], transport, "worker")).toThrow();
+  expect(() => bindModelFixture(altered, archive, [methods], transport)).toThrow();
 });
 
 it("does not relax the original fake's unsupported deployment schema", () => {
@@ -249,7 +246,7 @@ it.each([
   { callbacks: [{ ...methods, generateImage: "true" }] },
   { callbacks: [{ ...methods, method: "model.stream" }] },
 ])("rejects a forged or incomplete descriptor %#", ({ callbacks }) => {
-  expect(() => bindModelFixture(options, archive, callbacks, transport, "worker")).toThrow();
+  expect(() => bindModelFixture(options, archive, callbacks, transport)).toThrow();
 });
 it.each([
   [true, true],
@@ -264,7 +261,7 @@ it.each([
     ...(image && { generateImage: vi.fn() }),
   });
   const { descriptor } = child.finish();
-  const bound = bindModelFixture(options, archive, [descriptor], transport, "worker");
+  const bound = bindModelFixture(options, archive, [descriptor], transport);
   expect(bound.listModels).toBe(transport.list);
   expect(bound.stream).toBe(transport.chat);
   expect("embed" in bound).toBe(embed);
@@ -272,7 +269,7 @@ it.each([
   if (image) expect(bound.generateImage).toBe(transport.image);
 });
 it("uses the exact fixture token rule per input and refuses the whole batch before RPC", async () => {
-  const bound = bindModelFixture(options, archive, [methods], transport, "worker");
+  const bound = bindModelFixture(options, archive, [methods], transport);
   const embed = bound.embed;
   if (!embed) throw new Error("Missing fixture embed");
   for (const request of [
@@ -295,20 +292,11 @@ it("uses the exact fixture token rule per input and refuses the whole batch befo
   expect(send).toHaveBeenCalledOnce();
 });
 
-it("rejects a different transport revision, the wrong caller role and an inherited test seam", () => {
+it("rejects a different transport revision and an inherited test seam", () => {
   expect(() =>
-    bindModelFixture(
-      options,
-      archive,
-      [methods],
-      { ...transport, sha512: "0".repeat(128) },
-      "worker",
-    ),
+    bindModelFixture(options, archive, [methods], { ...transport, sha512: "0".repeat(128) }),
   ).toThrow();
-  expect(() => bindModelFixture(options, archive, [methods], transport, "api")).toThrow();
-  expect(() =>
-    bindModelFixture(Object.create(options), archive, [methods], transport, "worker"),
-  ).toThrow();
+  expect(() => bindModelFixture(Object.create(options), archive, [methods], transport)).toThrow();
 });
 
 it("still requires server full access for a consumer of the pinned model point", () => {

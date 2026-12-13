@@ -117,6 +117,7 @@ const grants = new IsolatedInvocationGrants(
 );
 const plugin = "model-fake";
 const inflight = new InflightTracker(plugin);
+const extensions = new ExtensionRegistry();
 let registry: ReturnType<typeof providerRegistryFor>;
 let fixture: FixtureHost;
 const ref = (model: string) => ({ provider: plugin, model });
@@ -184,7 +185,7 @@ beforeAll(async () => {
     signal: lifecycle.signal,
     quota,
     revision,
-    modelFixture: { seams, sha512: archive.sha512 },
+    modelFixture: { seams, sha512: archive.sha512, warmRole: "worker" },
     cleanupFault: () => {},
     broker: async () => {
       throw new Error("Unexpected broker request");
@@ -229,7 +230,6 @@ beforeAll(async () => {
   const impl = markIsolatedPoint({
     ...registryFixture(seams, section, archive.sha512, declarations, lanes, fixture),
   });
-  const extensions = new ExtensionRegistry();
   extensions.activate({
     name: plugin,
     version: section.version,
@@ -304,6 +304,77 @@ async function ready(orgId: string) {
     return open(caller)[Symbol.asyncIterator]();
   };
 }
+
+it("keeps each isolated catalog private even when both orgs follow platform config", async () => {
+  const cache = new Map<string, string>();
+  const cached = providerRegistryFor(
+    extensions,
+    {
+      get: async (key: string) => cache.get(key) ?? null,
+      set: async (key: string, value: string) => cache.set(key, value),
+    } as unknown as Redis,
+    undefined,
+    { modelLimits: limits },
+  );
+  const names = async (org?: string) =>
+    (
+      await (org === undefined ? cached.listWithStatus() : cached.listWithStatus(org))
+    )[0]?.models.map((m) => m.displayName);
+  for (const org of ["a", undefined, "b"]) {
+    expect(await names(org)).toContain(`fake-1-${org ?? "platform"}`);
+  }
+  const before = confirmations;
+  for (const org of ["b", "a", undefined])
+    expect(await names(org)).toContain(`fake-1-${org ?? "platform"}`);
+  expect(confirmations).toBe(before);
+});
+
+it("refuses a worker invocation handed a lane with an API identity", async () => {
+  const open = await ready("a");
+  type Send = {
+    sendInvoke(lane: { identity: { role?: string } }, ...args: unknown[]): Promise<unknown>;
+  };
+  const target = lanes as unknown as Send;
+  const send = target.sendInvoke.bind(lanes);
+  const spy = vi.spyOn(target, "sendInvoke").mockImplementationOnce((lane, ...args) => {
+    expect(Object.isFrozen(lane.identity)).toBe(true);
+    expect(lane.identity.role).toBe("worker");
+    return send({ ...lane, identity: Object.freeze({ ...lane.identity, role: "api" }) }, ...args);
+  });
+  const events = await open(request("echo:wrong"));
+  try {
+    await expect(events.next()).rejects.toMatchObject({
+      kind: "auth",
+    });
+    expect(spy).toHaveBeenCalledOnce();
+  } finally {
+    await events.return?.();
+    spy.mockRestore();
+  }
+});
+
+it("holds a pinned call during publication and resumes it on rollback", async () => {
+  const open = await ready("a");
+  const resume = lanes.freezeDispatch();
+  const waiting = gate();
+  const wait = lanes.beforeAdmission.bind(lanes);
+  const spy = vi.spyOn(lanes, "beforeAdmission").mockImplementationOnce((...args) => {
+    waiting.open();
+    return wait(...args);
+  });
+  try {
+    const events = await open(request("echo:held"));
+    const first = events.next();
+    await waiting.promise;
+    expect(active).toBe(1);
+    resume();
+    expect((await first).value).toMatchObject({ text: "held" });
+    await events.return?.();
+  } finally {
+    resume();
+    spy.mockRestore();
+  }
+});
 
 it("charges overlapping orgs once, releases only the cancelled reader, then admits another call", async () => {
   const a = await ready("a");
@@ -573,4 +644,18 @@ it("does not settle a terminal from a killed child", async () => {
   const rejected = expect(work).rejects.toMatchObject({ kind: "network" });
   kill();
   await rejected;
+});
+
+it("ends a pinned call with typed drain on publication without rebinding", async () => {
+  lanes.freezeDispatch();
+  const waiting = gate();
+  const wait = lanes.beforeAdmission.bind(lanes);
+  vi.spyOn(lanes, "beforeAdmission").mockImplementationOnce((...args) => {
+    waiting.open();
+    return wait(...args);
+  });
+  const listing = registry.listWithStatus();
+  await waiting.promise;
+  await lanes.beginDrain(performance.now() + 1000);
+  expect((await listing)[0]).toMatchObject({ status: "error", errorKind: "aborted", models: [] });
 });

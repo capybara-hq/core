@@ -16,9 +16,13 @@ import original from "./original.js";
 import {createFakeProvider} from "./script.js";
 const {config,...manifest}=original;
 export default defineExtension({...manifest,setup(ctx){
-  ctx.provide(MODEL_PROVIDER_EXTENSION_POINT_V2,createFakeProvider({
+  const provider=createFakeProvider({
    kv:ctx.kv,models:[{id:"fake-1"},{id:"emb-1",kind:"embedding"},{id:"img-1",kind:"image_generation"}]
-  }));
+  });
+  ctx.provide(MODEL_PROVIDER_EXTENSION_POINT_V2,{...provider,async listModels(call){
+    const models=await provider.listModels(call);
+    return models.map(m=>({...m,displayName:m.id+"-"+(call?.orgId??"platform")}));
+  }});
 }});
 `,
     );

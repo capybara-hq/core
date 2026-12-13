@@ -199,7 +199,6 @@ function dispatch(host: FixtureHost, lanes: IsolatedLanes, method: Method, opts:
           model: {
             method: `model.${method}`,
             sha512,
-            role,
             confirm,
             read: (payload) => {
               check();
@@ -276,59 +275,51 @@ export function registryFixture(
 ) {
   const digest = lanes.modelFixtureDigest;
   if (!digest || section.configSchemas?.deployment) refused();
-  const role = servingRole(host.roles);
   function resolved(opts: Options, model: string, kind: string) {
     const info = opts[MODEL_RESOLUTION]?.info;
     if (!info || info.id !== model || info.kind !== kind) throw modelError("invalid_request");
     return info;
   }
-  return bindModelFixture(
-    options,
-    { sha512, review: { section } },
-    declarations,
-    {
-      sha512: digest,
-      role,
-      async list(opts: Options = {}) {
-        return (await resultRequest(
-          { method: "listModels" },
-          refused,
-          dispatch(host, lanes, "listModels", opts),
-        )) as ModelInfo[];
-      },
-      chat(request, opts: Options) {
-        const info = resolved(opts, request.model, "chat");
-        const facts = opts[MODEL_RESOLUTION];
-        if (!facts?.idleMs || facts.mediaBytes === undefined) refused();
-        return chatRequest(
-          request,
-          info,
-          facts.mediaBytes,
-          facts.idleMs,
-          dispatch(host, lanes, "stream", opts),
-        );
-      },
-      async image(request, opts: Options) {
-        const info = resolved(opts, request.model, "image_generation").imageGeneration;
-        if (!info) refused();
-        return (await resultRequest(
-          { method: "generateImage", info, request },
-          refused,
-          dispatch(host, lanes, "generateImage", opts),
-        )) as ImageGenerateResult;
-      },
-      embedding(opts: Options) {
-        const info = resolved(opts, "emb-1", "embedding").embedding;
-        if (
-          info?.maxBatch !== 4 ||
-          info.maxInputTokens !== 512 ||
-          info.defaultDimensions !== 8 ||
-          !isDeepStrictEqual(info.dimensions, [8, 16])
-        )
-          refused();
-        return dispatch(host, lanes, "embed", opts);
-      },
+  return bindModelFixture(options, { sha512, review: { section } }, declarations, {
+    sha512: digest,
+    async list(opts: Options = {}) {
+      return (await resultRequest(
+        { method: "listModels" },
+        refused,
+        dispatch(host, lanes, "listModels", opts),
+      )) as ModelInfo[];
     },
-    role,
-  );
+    chat(request, opts: Options) {
+      const info = resolved(opts, request.model, "chat");
+      const facts = opts[MODEL_RESOLUTION];
+      if (!facts?.idleMs || facts.mediaBytes === undefined) refused();
+      return chatRequest(
+        request,
+        info,
+        facts.mediaBytes,
+        facts.idleMs,
+        dispatch(host, lanes, "stream", opts),
+      );
+    },
+    async image(request, opts: Options) {
+      const info = resolved(opts, request.model, "image_generation").imageGeneration;
+      if (!info) refused();
+      return (await resultRequest(
+        { method: "generateImage", info, request },
+        refused,
+        dispatch(host, lanes, "generateImage", opts),
+      )) as ImageGenerateResult;
+    },
+    embedding(opts: Options) {
+      const info = resolved(opts, "emb-1", "embedding").embedding;
+      if (
+        info?.maxBatch !== 4 ||
+        info.maxInputTokens !== 512 ||
+        info.defaultDimensions !== 8 ||
+        !isDeepStrictEqual(info.dimensions, [8, 16])
+      )
+        refused();
+      return dispatch(host, lanes, "embed", opts);
+    },
+  });
 }

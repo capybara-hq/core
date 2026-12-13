@@ -699,9 +699,11 @@ async function verifyDatabase(options: RevisionOptions, upstream: UpstreamTarget
 export async function isolatedRevision(options: RevisionOptions): Promise<ExtensionManifest> {
   assertIsolatedSection(options.section, options.grant);
   const fixture = options.modelFixture;
+  const warmRole = options.roles.includes("worker") ? "worker" : options.roles[0];
   if (
     fixture &&
-    (!admitsModelFixture(options.grant ?? {}, options.section) ||
+    (!warmRole ||
+      !admitsModelFixture(options.grant ?? {}, options.section) ||
       !modelFixtureFor(fixture.seams, {
         plugin: options.section.manifest.name,
         version: options.section.manifest.version,
@@ -839,7 +841,7 @@ export async function isolatedRevision(options: RevisionOptions): Promise<Extens
       });
       // abort-any(cached): built once per revision setup; lives as long as the instance
       const instance = new IsolatedLanes({
-        ...(fixture && { modelFixture: fixture }),
+        ...(fixture && warmRole && { modelFixture: { ...fixture, warmRole } }),
         sandbox,
         postgres: upstream,
         revision: options.revision,

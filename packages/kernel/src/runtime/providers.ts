@@ -78,6 +78,18 @@ const DROPPED_WARN_TTL_SECONDS = 24 * 3600;
  */
 const MODELS_CACHE_FORMAT = 2;
 
+// A child sees the org even when it inherits platform config. Scope success, failure and
+// dropped-entry markers together, including a distinct namespace for platform reads.
+function catalogHash(p: ProviderEntry, orgId: string | undefined, hash: string | undefined) {
+  if (!isIsolatedPoint(p.impl)) return hash;
+  return (
+    "isolated-" +
+    createHash("sha256")
+      .update(JSON.stringify([orgId ?? null, hash]))
+      .digest("hex")
+  );
+}
+
 /**
  * The model list's cache key (`@Cacheable` stores it as `cache:<key>`). It carries the
  * plugin version and the digest of the effective config the list was read with (see
@@ -553,8 +565,8 @@ type Target =
  *
  * Each list (`@2`-shaped) is cached in Redis (`@Cacheable`, key
  * `cache:capk:models:<provider>:f<format>:<plugin version>:<config digest>`, 600 s), never in
- * process memory: every replica shares it. The digest is the platform config's for every org that
- * follows the platform (one shared list), and a per-org digest for an org's own copy.
+ * process memory: every replica shares it. Full-access providers share a list across orgs following
+ * platform config. Isolated providers always have separate lists for the platform and each org.
  */
 @Injectable()
 export class ProviderRegistry {
@@ -667,7 +679,8 @@ export class ProviderRegistry {
   /**
    * The call options and list digest of `p` for `orgId`, or for the platform when `orgId` is
    * undefined (the admin view). An org: its effective config (not valid -> `needs_config`); the
-   * platform's digest while it follows the platform, a per-org one for its copy. The platform: its
+   * platform's digest while it follows the platform, a per-org one for its copy.
+   * Isolated listings also bind the scope. The platform: its
    * own config (a required overridable field left empty -> `org_configured`). `on`: the
    * extensions enabled in the org (`ModelEnablement.enabledIn`); a provider not in it ->
    * `not_enabled`. Unused for the platform.
@@ -683,7 +696,11 @@ export class ProviderRegistry {
       if (schema && missingOverridable(schema, inst?.config).length > 0) {
         return { ok: false, reason: "org_configured" };
       }
-      return { ok: true, call: { config: inst?.extensionConfig }, hash: p.configHash };
+      return {
+        ok: true,
+        call: { config: inst?.extensionConfig },
+        hash: catalogHash(p, orgId, p.configHash),
+      };
     }
     if (!on.has(p.plugin)) return { ok: false, reason: "not_enabled" };
     const eff = await this.effective.get(orgId, p.plugin);
@@ -691,7 +708,11 @@ export class ProviderRegistry {
     return {
       ok: true,
       call: { orgId, config: eff.config },
-      hash: eff.source === "platform" ? p.configHash : copyHash(orgId, schema, eff.config),
+      hash: catalogHash(
+        p,
+        orgId,
+        eff.source === "platform" ? p.configHash : copyHash(orgId, schema, eff.config),
+      ),
     };
   }
 
