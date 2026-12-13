@@ -111,6 +111,8 @@ it.each([
   "different generation",
   "changed epoch",
   "expired epoch",
+  "unknown initial epoch",
+  "stopping during recheck",
 ] as const)("rechecks a storage probe grant across reload: %s", async (scenario) => {
   const host = app.get(ExtensionHost);
   const registry = app.get(ExtensionRegistry);
@@ -126,6 +128,19 @@ it.each([
   // biome-ignore lint/complexity/useLiteralKeys: isolate the candidate's grant cache entry.
   host["isolatedGrants"].revoke({ plugin: name });
   onProbe = async () => {
+    if (scenario === "unknown initial epoch") {
+      // The cache schedules the check with a fresh epoch. Lose it before the host
+      // callback runs and keep it unknown so equality alone cannot approve the read.
+      recheck = host.revalidateIsolatedInvocations();
+      // biome-ignore lint/complexity/useLiteralKeys: simulate epoch expiry at callback entry.
+      const fresh = vi.spyOn(host["grantEpoch"], "fresh").mockReturnValue(undefined);
+      try {
+        await recheck;
+      } finally {
+        fresh.mockRestore();
+      }
+      return;
+    }
     const entered = gate();
     grant.mockImplementationOnce(async (...args) => {
       const allowed = await read(...args);
@@ -149,8 +164,11 @@ it.each([
     if (plugin === name && change === "instance" && scenario === "published") release.open();
   });
   try {
-    if (scenario === "denied during probe") {
-      await expect(host.reload(name)).rejects.toThrow("generation or grant changed");
+    if (scenario === "denied during probe" || scenario === "unknown initial epoch") {
+      // Report only the generation if a failed probe unexpectedly publishes an instance.
+      await expect(host.reload(name).then((instance) => instance.generation)).rejects.toThrow(
+        "generation or grant changed",
+      );
       expect(host.current(name)?.generation).toBe(before?.generation);
       expect(revoke).toHaveBeenCalledOnce();
       return;
@@ -167,6 +185,9 @@ it.each([
         scenario === "changed epoch" ? "next" : undefined,
       );
     }
+    // The instance is still current when shutdown starts. Finish the read in that window.
+    // biome-ignore lint/complexity/useLiteralKeys: isolate the stop flag from lane disposal.
+    if (scenario === "stopping during recheck") host["stopping"] = true;
     release.open();
     await recheck;
     if (scenario === "published") {
@@ -177,6 +198,8 @@ it.each([
     }
   } finally {
     release.open();
+    // biome-ignore lint/complexity/useLiteralKeys: restore the shared test host.
+    if (scenario === "stopping during recheck") host["stopping"] = false;
     unsubscribe();
     onProbe = undefined;
     vi.restoreAllMocks();
