@@ -1,5 +1,11 @@
 # @capybara-hq/plugin-client
 
+## 0.1.0-rc.15
+
+### Patch Changes
+
+- d2a6591: Allow UI actions to return `tone: "error"` for refusal toasts in schema views and client components. Toasts without a tone still indicate success.
+
 ## 0.1.0-rc.14
 
 ### Patch Changes

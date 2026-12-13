@@ -1,5 +1,15 @@
 # @capybara-hq/device
 
+## 0.1.0-rc.67
+
+### Patch Changes
+
+- 0e59b4b: Use lowercase private hosts across signing and device admission, including bracketed IPv6 addresses.
+  Verify deferred approvals in counter order when the same signature also authorizes the command.
+  Recheck fresh passkey counters under the machine lock before storing an approval.
+- 0f6c947: Keep a refused remembered private host out of a command's grants while checking its other approvals.
+  If the sandbox blocks the remembered host, show the replacement on the pending card and renew its proof on approval.
+
 ## 0.1.0-rc.66
 
 ### Minor Changes

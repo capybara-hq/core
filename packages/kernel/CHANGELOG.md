@@ -1,5 +1,21 @@
 # @capybara-hq/kernel
 
+## 0.1.0-rc.180
+
+### Patch Changes
+
+- d2a6591: Allow UI actions to return `tone: "error"` for refusal toasts in schema views and client components. Toasts without a tone still indicate success.
+- 2b60f29: Keep updates that require full access pending until reviewed. Reject grants missing required execution realms and add the read-only `capybara extensions check-realms` upgrade check.
+- 0e59b4b: Include private hosts covered by a live Full access delegation from the first command of each interactive run.
+  Only acknowledge deferred approvals after their dedicated delivery succeeds.
+- 0f6c947: Keep a refused remembered private host out of a command's grants while checking its other approvals.
+  If the sandbox blocks the remembered host, show the replacement on the pending card and renew its proof on approval.
+- 3208c4b: Queue a stop and refuse new host service starts when the plugin revision loses full access on the device or server.
+  For revision-backed conversation targets, require a confirmed permission lease before appending events, changing state or streaming partial text.
+- Updated dependencies [d2a6591]
+- Updated dependencies [0e59b4b]
+  - @capybara-hq/plugin-sdk@0.1.0-rc.126
+
 ## 0.1.0-rc.179
 
 ### Minor Changes
