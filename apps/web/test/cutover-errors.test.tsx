@@ -16,6 +16,7 @@ it.each(["zh", "en"] as const)("explains how to unblock an isolated upgrade (%s)
     timeout: locale === "zh" ? "预热超时" : "timed out before",
     freeze_budget: locale === "zh" ? "冻结超时" : "freeze expired",
     epoch_changed: locale === "zh" ? "授权周期发生变化" : "grant epoch changed",
+    recheck_failed: locale === "zh" ? "授权复核" : "recheck authorization",
     epoch_unavailable: locale === "zh" ? "无法确认授权周期" : "confirm the grant epoch",
     authority: locale === "zh" ? "预热授权" : "authorized to warm",
     participant: locale === "zh" ? "副本未能完成" : "replica could not complete",

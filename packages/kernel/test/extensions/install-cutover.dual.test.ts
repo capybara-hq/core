@@ -20,7 +20,7 @@ import { asPlatform, withOrgScope } from "../../src/infra/database/org-scope.js"
 import { prepareKernelDatabase } from "../../src/kernel.js";
 import { createLogger } from "../../src/log.js";
 import { pluginTgz } from "../helpers/plugin-packages.js";
-import { runConfig } from "../helpers/runs.js";
+import { gate, runConfig } from "../helpers/runs.js";
 
 vi.mock("../../src/extensions/isolated/revision.js", { spy: true });
 // the supervisor is ready on both replicas: an isolated revision is placed in a lane (a failing
@@ -30,10 +30,18 @@ vi.mock("../../src/extensions/isolated/sandbox.js", async (original) => ({
   probeExtensionSandboxChecks: async () => ({ ok: true }),
 }));
 
-it("holds both install generations behind durable warm and freeze receipts", () => cutover(false));
-it("aborts when the epoch actually changes inside the org check", () => cutover(true));
+it("holds both install generations behind durable warm and freeze receipts", () =>
+  cutover("approval"));
+it("rechecks org admission on both replicas after an unrelated epoch change", () =>
+  cutover("unrelated"));
+it.each(["revoke", "disable", "churn", "fault", "unavailable"] as const)(
+  "withholds receipts during the org check (%s)",
+  (mode) => cutover(mode),
+);
 
-async function cutover(changeDuringCheck: boolean) {
+async function cutover(
+  mode: "approval" | "unrelated" | "revoke" | "disable" | "churn" | "fault" | "unavailable",
+) {
   const [postgres, redis] = await Promise.all([startTestPostgres(), startTestRedis()]);
   const root = await mkdtemp(join(tmpdir(), "capybara-isolated-revocation-"));
   const raw = createDb(postgres.url, 2);
@@ -74,6 +82,7 @@ async function cutover(changeDuringCheck: boolean) {
   const done = new Promise<void>((resolve) => {
     finishOld = resolve;
   });
+  const both = gate();
   let replicas = 0;
   let prepared = 0;
   const resolve = ConfiguredExtensionDbIdentity.prototype.resolve;
@@ -193,7 +202,26 @@ async function cutover(changeDuringCheck: boolean) {
     );
     // An approval advances the database epoch while the last local read is still
     // fresh. Deliver the next poll during the org check, as on a busy replica.
-    const polls = new Set<number>();
+    const checks = [0, 0];
+
+    let mutation: Promise<unknown> | undefined;
+    const change = async () => {
+      if (mode === "approval") return;
+      if (mode === "revoke")
+        return db
+          .updateTable("extension_revision_grants")
+          .set({ state: "revoked" })
+          .where("plugin", "=", name)
+          .where("version", "=", "2.0.0")
+          .executeTakeFirstOrThrow();
+      const changedOrg = mode === "disable" ? orgId : otherOrgId;
+      return withOrgScope(changedOrg, () =>
+        db
+          .insertInto("component_org_switches")
+          .values({ org_id: changedOrg, kind: "extension", component_id: name, enabled: false })
+          .execute(),
+      );
+    };
     for (const [index, app] of apps.entries()) {
       const { grantEpoch } = app.get(ExtensionHost) as unknown as { grantEpoch: GrantEpoch };
       grantEpoch.stop();
@@ -202,16 +230,28 @@ async function cutover(changeDuringCheck: boolean) {
       const effective = app.get(EffectiveConfigs);
       const get = effective.get.bind(effective);
       vi.spyOn(effective, "get").mockImplementation(async (...args) => {
-        if (args[0] === orgId && args[1] === name && !polls.has(index)) {
-          polls.add(index);
-          if (changeDuringCheck)
+        if (args[0] === orgId && args[1] === name) {
+          const pass = (checks[index] ?? 0) + 1;
+          checks[index] = pass;
+          if (pass === 1) {
+            // Both replicas have already read this org's admission before the
+            // same concurrent commit. Neither may acknowledge a stale result.
+            if (checks.every((n) => n > 0)) both.open();
+            await both.promise;
+            mutation ??= change();
+            await mutation;
+            const now = await grantEpoch.refresh();
+            expect(now).toBeDefined();
+            expect(now).not.toBe(prior);
+            grantEpoch.start();
+          } else if (pass === 2 && mode === "churn") {
             await sql`update capybara.extension_grant_epoch set epoch=epoch+1 where id=1`.execute(
               raw,
             );
-          const now = await grantEpoch.refresh();
-          expect(now).toBeDefined();
-          expect(now).not.toBe(prior);
-          grantEpoch.start();
+            await grantEpoch.refresh();
+          } else if (pass === 2 && mode === "fault") throw new Error("Recheck failed");
+          else if (pass === 2 && mode === "unavailable")
+            vi.spyOn(grantEpoch, "fresh").mockReturnValue(undefined);
         }
         return get(...args);
       });
@@ -233,13 +273,28 @@ async function cutover(changeDuringCheck: boolean) {
     const update = asPlatform("publish replacement", () =>
       cli.ops.install(name, target.sha256, null, undefined, { catalogItemId: itemId }),
     );
-    if (changeDuringCheck) {
+    if (mode !== "approval" && mode !== "unrelated") {
+      const reason = {
+        churn: "epoch_changed",
+        fault: "recheck_failed",
+        unavailable: "epoch_unavailable",
+        disable: "authority",
+        revoke: "authority",
+      }[mode];
       resume();
       await expect(update).rejects.toMatchObject({
         code: "extension.cutover_blocked",
-        details: [{ reason: "epoch_changed" }],
+        details: [{ reason }],
       });
       expect((await current()).sha256).toBe(old.sha256);
+      expect(
+        await db
+          .selectFrom("extension_install_participants")
+          .select("replica_id")
+          .where("warmed_at", "is not", null)
+          .execute(),
+      ).toEqual([]);
+      if (mode === "churn") expect(Math.max(...checks)).toBe(2);
       const events = await db
         .selectFrom("audit_events")
         .select("detail")
@@ -249,7 +304,7 @@ async function cutover(changeDuringCheck: boolean) {
         {
           detail: expect.objectContaining({
             plugin: name,
-            reason: "epoch_changed",
+            reason,
             phase: "warming",
             replicaId: expect.any(String),
           }),
@@ -276,6 +331,7 @@ async function cutover(changeDuringCheck: boolean) {
       }),
     ]);
     expect((await current()).sha256).toBe(old.sha256);
+    expect(checks).toEqual(mode === "unrelated" ? [2, 2] : [1, 1]);
     expect([...serving.values()]).toEqual(["1.0.0", "1.0.0"]);
     expect(observations.some((s) => s.startsWith("bind"))).toBe(false);
     const issue = (authorize: Authorize) => withOrgScope(orgId, () => authorize(orgId));
@@ -298,7 +354,6 @@ async function cutover(changeDuringCheck: boolean) {
       expect(observations).toContain(`freeze-${index}`);
       expect(observations).toContain(`bind-${index}`);
     }
-    expect(polls.size).toBe(2);
     expect(replicas).toBe(2);
     await expect(issue(source)).rejects.toThrow();
     expect(held?.signal.aborted).toBe(false);
@@ -310,6 +365,7 @@ async function cutover(changeDuringCheck: boolean) {
       first?.release();
     }
   } finally {
+    both.open();
     finishOld();
     resume();
     await Promise.allSettled(apps.map((app) => closeKernelApp(app)));

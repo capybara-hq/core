@@ -624,7 +624,8 @@
       "cutover_blocked": {
         "timeout": "The upgrade timed out before all replicas were ready. Check warm-up receipts and replica health.",
         "freeze_budget": "The upgrade freeze expired. Check policy hook latency and retry during quieter traffic.",
-        "epoch_changed": "The grant epoch changed during upgrade checks. Verify the current permissions before retrying.",
+        "epoch_changed": "The grant epoch changed again during the upgrade recheck. Verify the current permissions before retrying.",
+        "recheck_failed": "A replica could not recheck authorization. Check the platform logs before retrying.",
         "epoch_unavailable": "A replica could not confirm the grant epoch. Check its database connection.",
         "authority": "The new version is no longer authorized to warm up. Review its permissions again.",
         "participant": "A replica could not complete the upgrade checks. Check the platform audit for the affected replica.",
@@ -5501,7 +5502,7 @@
         "extensionDbLoginRetryRequested": "Retried an extension's database login",
         "extensionDbLoginVerifierReasserted": "Restored an extension's database login password",
         "extensionDataPurgeConfirmed": "Confirmed deleting an extension's data",
-        "extensionCutoverBlocked": "Plugin upgrade stopped because a replica lacked capacity to warm the replacement",
+        "extensionCutoverBlocked": "Plugin upgrade aborted",
         "extensionRevisionGranted": "Granted an extension revision after reviewing its permissions",
         "extensionFullAccessContinued": "Continued an extension's full access for a new revision",
         "extensionFullAccessRetired": "Retired an extension revision's host-isolation full access",

@@ -41,7 +41,8 @@ type Preparation = Omit<InstallWarmPermit, "attemptId"> & {
 const abortMessages = {
   timeout: "The upgrade timed out before all replicas were ready.",
   freeze_budget: "The upgrade ran out of time during the dispatch freeze.",
-  epoch_changed: "The grant epoch changed during cutover checks.",
+  epoch_changed: "The grant epoch changed again during the cutover recheck.",
+  recheck_failed: "The replica could not recheck cutover authorization.",
   epoch_unavailable: "The replica could not confirm a fresh grant epoch.",
   authority: "The staged revision no longer has warm-up authority.",
   participant: "A replica could not complete its cutover checks.",
@@ -582,7 +583,7 @@ export class InstallAttempts {
   async abort(
     plugin: string,
     attemptId: string,
-    failure: CutoverAbort = { reason: "cancelled" },
+    failure?: CutoverAbort,
   ): Promise<"published" | "aborted"> {
     const db = this.kdb.db;
     const attempt = await db
@@ -596,7 +597,9 @@ export class InstallAttempts {
     if (attempt.phase === "published") return "published";
     const phase = attempt.phase;
     const detail: Record<string, unknown> =
-      "missingWarmTargets" in failure ? { reason: "warm_capacity", ...failure } : { ...failure };
+      failure && "missingWarmTargets" in failure
+        ? { reason: "warm_capacity", ...failure }
+        : { reason: "cancelled", ...failure };
     if (attempt.expired) {
       // Record receipt progress at the decision, never infer the cause from
       // replica health observed later by an API reader.
@@ -605,6 +608,9 @@ export class InstallAttempts {
         .where("attempt_id", "=", attemptId)
         .select(["warmed_at", "frozen_at"])
         .execute();
+      // A participant may report a specific failure after the database deadline.
+      // Passive expiry observers have no earlier failure to attribute.
+      if (failure && detail.reason !== "timeout") detail.cause = detail.reason;
       detail.reason = phase === "freezing" ? "freeze_budget" : "timeout";
       detail.participants = receipts.length;
       detail.pendingReceipts = receipts.filter((r) =>

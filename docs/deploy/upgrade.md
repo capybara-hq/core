@@ -64,7 +64,12 @@ For HTTP 409 `extension.cutover_blocked`, check `error.details` for the reason.
 - `timeout` means the warm-up deadline expired. `freeze_budget` means the final freeze
   expired. Check the attempt's platform audit event for the phase, participant count
   and pending receipts. The writer logs known blockers at the start of preparation.
-- `epoch_changed` means authorization changed during the checks. `epoch_unavailable`
+  If a participant reports a failure after expiry, the audit detail preserves the
+  original `cause` alongside the deadline `reason`.
+- The grant epoch covers all plugins and orgs. If it changes during an authorization
+  check, the replica rechecks the same attempt, grants and org eligibility once.
+  Unrelated changes can pass. A second change stops the upgrade with `epoch_changed`.
+  `recheck_failed` means the replica could not complete the recheck. `epoch_unavailable`
   means a replica could not confirm a fresh grant epoch. Check recent permission and
   configuration changes or database connectivity. For `authority`, review the grants.
 - For `participant`, use the attempt ID and masked replica ID to find the failed step

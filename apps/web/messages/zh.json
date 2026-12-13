@@ -624,7 +624,8 @@
       "cutover_blocked": {
         "timeout": "升级预热超时。请检查各副本的预热回执和健康状态。",
         "freeze_budget": "升级冻结超时。请检查策略钩子的耗时，在负载较低时重试。",
-        "epoch_changed": "升级检查期间授权周期发生变化。请核对当前权限后重试。",
+        "epoch_changed": "升级复核期间授权周期发生变化。请核对当前权限后重试。",
+        "recheck_failed": "副本无法完成授权复核。请检查平台日志后重试。",
         "epoch_unavailable": "副本无法确认授权周期。请检查副本的数据库连接。",
         "authority": "新版本的预热授权已失效。请重新审阅权限。",
         "participant": "副本未能完成升级检查。请查看平台审计记录，确认受影响的副本。",
@@ -5489,7 +5490,7 @@
         "extensionDbLoginRetryRequested": "重试了扩展的数据库登录",
         "extensionDbLoginVerifierReasserted": "恢复了扩展的数据库登录密码",
         "extensionDataPurgeConfirmed": "确认删除扩展的数据",
-        "extensionCutoverBlocked": "插件升级因副本预热容量不足而中止",
+        "extensionCutoverBlocked": "插件升级已中止",
         "extensionRevisionGranted": "审阅权限后授权了扩展版本",
         "extensionFullAccessContinued": "为扩展的新版本延续了完全访问",
         "extensionFullAccessRetired": "撤除了扩展版本因主机无隔离而需的完全访问",

@@ -840,7 +840,9 @@ function isolatedManifestOf(section: PluginExtensionSection): ExtensionManifest 
 }
 
 export class CutoverAuthorityError extends Error {
-  constructor(readonly reason: "epoch_changed" | "epoch_unavailable" | "authority") {
+  constructor(
+    readonly reason: "epoch_changed" | "epoch_unavailable" | "authority" | "recheck_failed",
+  ) {
     super(`Cannot confirm cutover authority (${reason})`);
   }
 }
@@ -3650,13 +3652,50 @@ export class ExtensionHost {
       // Keep the two fences separate: setup between them may take seconds.
       if ((await untilAborted(this.grantEpoch.refreshAfterCommit(), signal)) === undefined)
         throw new CutoverAuthorityError("epoch_unavailable");
-      const confirm = async (permit: InstallWarmPermit, epoch: string | undefined) => {
-        if (epoch === undefined) throw new CutoverAuthorityError("epoch_unavailable");
-        const allowed = await mayPrewarmInstall(db, permit);
-        const current = this.grantEpoch.fresh();
-        if (current === undefined) throw new CutoverAuthorityError("epoch_unavailable");
-        if (current !== epoch) throw new CutoverAuthorityError("epoch_changed");
-        if (!allowed) throw new CutoverAuthorityError("authority");
+      const confirm = async (permit: InstallWarmPermit, targets: WarmLaneTarget[] = []) => {
+        const check = async () => {
+          signal.throwIfAborted();
+          const epoch = this.grantEpoch.fresh();
+          if (epoch === undefined) throw new CutoverAuthorityError("epoch_unavailable");
+          const eligible: WarmLaneTarget[] = [];
+          for (const target of targets) {
+            signal.throwIfAborted();
+            const org = target.orgId;
+            if (
+              org === undefined
+                ? await mayPrewarmInstall(db, permit)
+                : await withOrgScope(
+                    org,
+                    async () =>
+                      (await mayPrewarmInstall(db, permit, org)) &&
+                      (await this.effective.get(org, name)).ok,
+                  )
+            )
+              eligible.push(target);
+          }
+          signal.throwIfAborted();
+          if (!(await mayPrewarmInstall(db, permit))) throw new CutoverAuthorityError("authority");
+          const current = this.grantEpoch.fresh();
+          if (current === undefined) throw new CutoverAuthorityError("epoch_unavailable");
+          return { eligible, stable: current === epoch };
+        };
+        const first = await untilAborted(check(), signal);
+        if (first.stable) return first.eligible;
+        // The epoch covers the whole deployment. Recheck the same attempt and
+        // targets once under the new epoch, within the original stage budget.
+        // Never normalize a withdrawal into a smaller successful warm-up.
+        const second = await untilAborted(check(), signal).catch((err: unknown) => {
+          signal.throwIfAborted();
+          if (err instanceof CutoverAuthorityError) throw err;
+          throw new CutoverAuthorityError("recheck_failed");
+        });
+        if (!second.stable) throw new CutoverAuthorityError("epoch_changed");
+        if (
+          second.eligible.length !== first.eligible.length ||
+          second.eligible.some((t, i) => t !== first.eligible[i])
+        )
+          throw new CutoverAuthorityError("authority");
+        return second.eligible;
       };
       let stage = this.installStages.get(name);
       if (stage && stage.permit.attemptId !== input.id) {
@@ -3702,7 +3741,7 @@ export class ExtensionHost {
           configHash: input.config_hash,
           permissions,
         };
-        await confirm(permit, this.grantEpoch.fresh());
+        await confirm(permit);
         const manifest = isolatedManifestOf(section);
         const schema = manifest.config?.deployment;
         const raw = await this.rawConfigOf(name, schema);
@@ -3814,25 +3853,7 @@ export class ExtensionHost {
           signal.throwIfAborted();
         } while (after);
       }
-      const eligible: WarmLaneTarget[] = [];
-      const permit = stage.permit;
-      const epoch = this.grantEpoch.fresh();
-      for (const t of targets) {
-        signal.throwIfAborted();
-        const org = t.orgId;
-        if (
-          org === undefined
-            ? await mayPrewarmInstall(db, permit)
-            : await withOrgScope(
-                org,
-                async () =>
-                  (await mayPrewarmInstall(db, permit, org)) &&
-                  (await this.effective.get(org, name)).ok,
-              )
-        )
-          eligible.push(t);
-      }
-      await confirm(permit, epoch);
+      const eligible = await confirm(stage.permit, targets);
       eligible.sort((a, b) => (a.orgId ?? "").localeCompare(b.orgId ?? ""));
       const targetsHash = createHash("sha256")
         .update(JSON.stringify([stage.configHash, eligible]))

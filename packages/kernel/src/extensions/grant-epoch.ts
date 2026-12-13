@@ -210,7 +210,10 @@ export class GrantEpoch {
 
   /** Cutover has observed a committed attempt. A poll already in flight may
    * still have a snapshot from before its approval. Serialize behind that poll
-   * and require a new read, even when the cached value is within its TTL. */
+   * and require a new read, even when the cached value is within its TTL.
+   * The dedicated epoch pool uses the primary db.url, as does the kernel pool.
+   * There is no read-replica setting today. If one is added, both this read
+   * and mayPrewarmInstall must stay on the primary. */
   async refreshAfterCommit(): Promise<string | undefined> {
     if (this.reading && (await this.reading) === undefined) return undefined;
     return this.refresh();
