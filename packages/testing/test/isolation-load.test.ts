@@ -2,6 +2,7 @@ import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { resolveCapacity } from "@capybara-hq/kernel";
+import type { ModelStreamEvent } from "@capybara-hq/plugin-sdk";
 import { describe, expect, it, vi } from "vitest";
 import {
   ENGINE_PROXY_CONFIG,
@@ -40,6 +41,7 @@ import type { MonitorResult } from "../src/isolation-load/monitor.js";
 import { LoadProcessGroup } from "../src/isolation-load/process-group.js";
 import { D3_BUDGETS, defineProfile, parseDuration } from "../src/isolation-load/profile.js";
 import { capacityProfile, ciProfile, profileNamed } from "../src/isolation-load/profiles/index.js";
+import { measureModelStream } from "../src/isolation-load/provider-stream.js";
 import {
   armReport,
   brokenReason,
@@ -606,6 +608,57 @@ describe("admission diagnostics", () => {
   });
 });
 
+describe("model provider delivery", () => {
+  const delta = { type: "text_delta", text: "token" } as const;
+  const terminal: ModelStreamEvent = {
+    type: "message_complete",
+    content: [
+      {
+        type: "text",
+        text: "tokentoken",
+        opaque: { provider: "isolation-load-model", model: "paced", data: 1 },
+      },
+    ],
+    stopReason: "end_turn",
+    usage: { inputTokens: 1, outputTokens: 2, cacheReadTokens: 0, cacheWriteTokens: 0 },
+  };
+  async function* events(...items: ModelStreamEvent[]) {
+    yield* items;
+  }
+  it("timestamps first delivery and waits for verified EOF", async () => {
+    let time = 2;
+    async function* paced() {
+      time = 4;
+      yield delta;
+      time = 12;
+      yield delta;
+      time = 18;
+      yield terminal;
+      time = 22;
+    }
+    expect(await measureModelStream(paced(), 2, () => time)).toEqual({
+      startedAt: 1,
+      firstDeltaAt: 4,
+      finishedAt: 22,
+      deltas: 2,
+    });
+  });
+  it("rejects truncation, wrong counts, events after completion and late transport errors", async () => {
+    async function* failed() {
+      yield* events(delta, delta, terminal);
+      throw new Error("lane lost");
+    }
+    for (const source of [
+      events(delta, delta),
+      events(delta, terminal),
+      events(delta, delta, terminal, delta),
+      failed(),
+    ]) {
+      await expect(measureModelStream(source, 2)).rejects.toThrow();
+    }
+  });
+});
+
 describe("report", () => {
   it("aggregates an arm without the warm-up", () => {
     const control = arm("control", 0, 2);
@@ -621,6 +674,34 @@ describe("report", () => {
     expect(control.model.deltasPerSecond.p50).toBeCloseTo(20);
   });
 
+  it("compares first-delta p95 and logical throughput with the same-run control", () => {
+    const control = arm("control", 0);
+    const isolated = arm("isolated", 0);
+    for (const [delay, rate, status] of [
+      [10, 19, "PASS"],
+      [11, 18, "MISS"],
+    ] as const) {
+      isolated.model.firstDelta = summarize([50 + delay]);
+      isolated.model.deltasPerSecond = summarize([rate]);
+      const overhead = overheadOf(isolated, control);
+      expect(overhead.modelFirstDelta.p95).toBe(delay);
+      expect(overhead.modelThroughputLoss).toBeCloseTo(1 - rate / 20);
+      const budgets = evaluateBudgets({
+        budgets: D3_BUDGETS,
+        isolated,
+        overhead,
+        revocation: { status: "skipped", reason: "test" },
+      });
+      for (const id of ["model-first-delta", "model-throughput"])
+        expect(budgets.find((b) => b.id === id)?.status).toBe(status);
+    }
+    control.model.firstDelta = summarize([]);
+    control.model.deltasPerSecond = summarize([0]);
+    expect(overheadOf(isolated, control)).toMatchObject({
+      modelFirstDelta: { p95: null },
+      modelThroughputLoss: null,
+    });
+  });
   it("pairs IPC and replica latency before taking the p95 by phase and replica", () => {
     const samples = [
       sample({ phase: "warmup", driverRoundTripMs: 11 }),

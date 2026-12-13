@@ -318,6 +318,9 @@ function expectShape(report: IsolationLoadReport, replicas = 2) {
   }
   const extra = report.upstreamMode === "split" ? 1 : 0;
   for (const arm of Object.values(report.arms)) {
+    expect(arm.model.firstDelta.count).toBeGreaterThan(0);
+    expect(arm.model.firstDelta.count).toBe(arm.workloads.model.warm.count);
+    expect(arm.model.deltasPerSecond.count).toBe(arm.model.firstDelta.count);
     const processes = arm.processes ?? [];
     expect(processes).toHaveLength(replicas + 2 + extra);
     expect(new Set(processes.map((entry) => entry.pid)).size).toBe(replicas + 2 + extra);

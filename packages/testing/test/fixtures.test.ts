@@ -127,7 +127,7 @@ const EXPECTED: Record<FakeExtensionName, { provides: string[]; requires?: strin
   "fake-watch": { provides: [] },
   "fake-trigger-source": { provides: ["trigger-source@1"] },
   "fake-conversation-target": { provides: ["conversation-target@1"] },
-  "isolation-load-model": { provides: [] },
+  "isolation-load-model": { provides: ["model-provider@2"] },
   "isolation-load-channel": { provides: [] },
   "isolation-load-connector": { provides: [] },
   "isolation-load-counter": { provides: ["counter@1"] },

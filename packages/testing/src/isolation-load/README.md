@@ -43,8 +43,8 @@ driver, upstream and replica PIDs and the warmup, baseline and heavy phase measu
 Kernel resource totals cover the replicas.
 
 The sample's member latency starts after receipt in the replica and ends when its handler settles,
-using the replica's monotonic clock. Dispatch and first delta use the same-host wall-clock stamp
-at replica acceptance and the fixture's own stamps. The driver records separate send and receive
+using the replica's monotonic clock. Dispatch uses replica acceptance and the fixture's entry stamp.
+First delta uses two replica timestamps, acceptance and consumer delivery. The driver records separate send and receive
 timestamps and a round trip for traffic classification. The process table reports the p95 of
 round trip minus replica latency for successful warm member connector calls, per replica and
 phase. The difference includes inbound scheduling and both directions of IPC. The fairness
@@ -141,18 +141,16 @@ on 127.0.0.1. It runs from a core checkout only.
 - **Infrastructure:** a PostgreSQL container whose Unix socket is bound to the host (the
   per-lane gates' upstream), Valkey, `startFakeModelServer`, `startFakeChannelServer` and
   `startFakeMcpServer`.
-- **Fixtures** (`fixtures/extensions/isolation-load-*`): one tool each, with the I/O shape of a
-  model provider (`stream`: paced server-sent deltas through `ctx.net`), a channel (`relay`: a card
-  and its updates through `ctx.net`) and a connector (`lookup`: `ctx.kv`, a counter table through
-  `ctx.db` and one MCP `tools/call` through `ctx.net`). Model providers and channels cannot run
-  isolated on this base, because their contracts have no codec yet. The tools carry their traffic
-  until the codec tasks land.
-- **Arms:** `replicas` kernel applications in separate processes per arm, one org with the
-  fixtures switched on through the org admin route, and the fake servers' loopback origins seeded
-  as org network allowances. The control arm loads the fixture sources in process. The isolated
-  arm declares the packed archives in `extensions`, without fixture trust and with
-  `extensionHost.isolation`. **Isolation is forced through test config only:** the capability
-  catalog is untouched.
+- **Fixtures** (`fixtures/extensions/isolation-load-*`). The model fixture registers a chat-only
+  `model-provider@2`. It reads the paced SSE response through `ctx.net` and emits a text delta per
+  event. The channel tool relays a card and updates, and the connector tool exercises `ctx.kv`,
+  `ctx.db` and one MCP `tools/call` through `ctx.net`.
+- **Arms.** Each arm has `replicas` kernel applications in separate processes and one org with
+  fixtures enabled through the org admin route. Both model arms use the same fake server URL
+  and org network allowance when isolation is present. A control-only run uses loopback.
+  The control loads fixture sources in process. Isolation uses packed archives, a dedicated
+  Engine and a test-only pin for the model archive's exact name, version, point and SHA-512.
+  The replica checks the actual provider placement before accepting samples.
 - **Load** (§1 rules, `load-model.ts`): one closed-loop model stream per steady run (2% of
   members), Poisson connector calls at 0.2 per run per second, Poisson inbound channel events at
   0.002 per member per second. Members are drawn from a Zipf distribution (exponent 1.1). The
@@ -160,9 +158,12 @@ on 127.0.0.1. It runs from a core checkout only.
   connector calls at a fixed concurrency. Cold-grant probes are spread over the window. Each fences
   one replica's cached grants for the org (the catalog-hint path) and fires a burst of concurrent
   connector calls.
-- **Calls** go to the registered tool handler on a replica, under the org scope, with the call
-  context and effective config the tool pipeline passes. Both arms run the same code with the
-  same config work.
+- **Calls.** Both model arms resolve the provider in the org and use `prepareModelStream`.
+  First-delta latency starts at replica acceptance and ends at the first text delta delivered
+  to the consumer. Dispatch ends at provider entry, timestamped in the terminal block. Throughput counts logical
+  deltas over the entire call, including verified completion and EOF. An incomplete stream,
+  unexpected event or wrong count fails the sample. Channel and connector calls keep their
+  registered tool handlers and org context.
 
 ## The report
 
@@ -613,8 +614,8 @@ failure too. The unpaced results are informational.
 For Linux regressions dispatch the Isolation load workflow with a full ancestor SHA in
 `stream_base`. This mode takes precedence over other manual comparisons. It adds the synthetic
 report, per-revision images, commit IDs and shortened ci and model-heavy capacity samples in
-AB/BA order on one runner. The existing SSE fixture measures the inbound tool path. Only the
-synthetic comparison exercises outbound events until the provider codec lands. These results
+AB/BA order on one runner. The provider fixture measures inbound SSE reads and outbound model
+events. Compare provider placements within a run, independently of the synthetic transport test. These results
 support relative comparisons only. They do not set deployment defaults or certify capacity.
 
 ## Policy hook RPC measurement (4.1c)

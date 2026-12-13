@@ -1,4 +1,5 @@
 import { type ChildProcess, spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import { chmod, lstat, mkdir, mkdtemp } from "node:fs/promises";
 import { request } from "node:http";
 import { createConnection, isIP } from "node:net";
@@ -14,7 +15,7 @@ import { LoadProcessGroup, type LoadWorker } from "./process-group.js";
 
 /** The fixture plugins of the three workloads (`fixtures/extensions/isolation-load-*`). */
 export const WORKLOADS = {
-  model: { plugin: "isolation-load-model", tool: "stream" },
+  model: { plugin: "isolation-load-model", model: "paced" },
   channel: { plugin: "isolation-load-channel", tool: "relay" },
   connector: { plugin: "isolation-load-connector", tool: "lookup" },
 } as const;
@@ -34,6 +35,7 @@ export interface IsolationStack {
   postgresSocket: string;
   /** Packed fixture archives, the config entries of the isolated arm. */
   archives: string[];
+  modelSha512: string;
 }
 
 export interface Infra {
@@ -61,7 +63,7 @@ export interface ArmUpstreams {
 
 /**
  * The fakes' URLs for an arm: the isolated arm's on the host address an isolated extension
- * reaches (never loopback: throws when there are none), the control arm's on loopback.
+ * reaches (never loopback: throws when there are none), the control shares the model endpoint when available.
  */
 export function upstreamUrls(infra: Infra, kind: "control" | "isolated"): ArmUpstreams {
   const heavy = infra.heavyUpstream?.ready;
@@ -77,7 +79,8 @@ export function upstreamUrls(infra: Infra, kind: "control" | "isolated"): ArmUps
     return { ...isolated, ...(heavyMcp !== undefined && { heavyMcp }) };
   }
   return {
-    model: infra.model.url,
+    // With both arms present use the very same endpoint, origin and request bytes.
+    model: infra.upstream.ready.isolated?.model ?? infra.model.url,
     channel: infra.channel.url,
     mcp: infra.mcp.url,
     ...(heavy && { heavyMcp: heavy.mcp }),
@@ -305,9 +308,14 @@ async function startIsolation(
   const archivesDir = join(workDir, "archives");
   await mkdir(archivesDir, { recursive: true });
   const archives: string[] = [];
+  let modelSha512: string | undefined;
   for (const name of FIXTURE_NAMES) {
-    archives.push((await packFixture(name, archivesDir)).file);
+    const packed = await packFixture(name, archivesDir);
+    archives.push(packed.file);
+    if (name === WORKLOADS.model.plugin)
+      modelSha512 = createHash("sha512").update(packed.bytes).digest("hex");
   }
+  if (!modelSha512) throw new Error("Missing model fixture archive");
   return {
     engineSocket: profile.engineSocket,
     ...(guard.pid !== undefined && { guardPid: guard.pid }),
@@ -316,6 +324,7 @@ async function startIsolation(
     socketDir: join(profile.stateDirectory, "stage"),
     postgresSocket: join(postgresSocketDir, ".s.PGSQL.5432"),
     archives,
+    modelSha512,
   };
 }
 

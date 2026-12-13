@@ -123,6 +123,7 @@ export async function startArm(opts: {
           role: "replica",
           kind,
           config,
+          ...(isolation && { modelSha512: isolation.modelSha512 }),
           ...(infra.diagnostics && { diagnostics: infra.diagnostics }),
           ...(kind === "isolated" &&
             index === 0 &&

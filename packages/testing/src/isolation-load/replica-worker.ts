@@ -14,8 +14,11 @@ import {
   type IsolatedPgAcquireDiagnostic,
   type IsolatedPreflightDiagnostic,
   type IsolatedServingDiagnostic,
+  isIsolatedPoint,
   KERNEL_FIXTURE_TRUST,
+  KERNEL_ISOLATION_TEST_SEAMS,
   kernelAppHttp,
+  ProviderRegistry,
   startKernelApp,
   withOrgScope,
 } from "@capybara-hq/kernel";
@@ -33,11 +36,13 @@ import {
   remoteError,
   type WorkerStart,
 } from "./process-protocol.js";
+import { runModelStream } from "./provider-stream.js";
 import { serviceProbes } from "./service-probes.js";
 
 const CALL_SHAPE = { agentId: "isolation-load-agent", conversationId: "isolation-load" };
 
 export async function startReplica(config: Extract<WorkerStart, { role: "replica" }>) {
+  if (config.kind === "isolated" && !config.modelSha512) throw new Error("Missing model digest");
   const metrics = installHostMetrics();
   const { official, ...marketplaces } = config.config.marketplaces;
   const app = await startKernelApp(
@@ -51,21 +56,43 @@ export async function startReplica(config: Extract<WorkerStart, { role: "replica
     {
       env: {},
       logger: createLogger("warn"),
-      ...(config.kind === "control" && { [KERNEL_FIXTURE_TRUST]: true }),
+      ...(config.kind === "control"
+        ? { [KERNEL_FIXTURE_TRUST]: true as const }
+        : {
+            [KERNEL_ISOLATION_TEST_SEAMS]: {
+              modelProviderFixture: {
+                plugin: WORKLOADS.model.plugin,
+                version: "0.1.0",
+                sha512: config.modelSha512 ?? "",
+                point: "model-provider@2",
+              } as const,
+            },
+          }),
     },
     { signals: new EventEmitter() },
   );
   const host = app.get(ExtensionHost);
   const registry = app.get(ExtensionRegistry);
-  function handler(workload: Workload) {
+  const providers = app.get(ProviderRegistry);
+  function handler(workload: Exclude<Workload, "model">) {
     const { plugin, tool } = WORKLOADS[workload];
     return registry.current(plugin)?.tools.find((entry) => entry.spec.name === tool)?.handler;
   }
   try {
     await waitFor(
-      async () => (Object.keys(WORKLOADS) as Workload[]).every((workload) => handler(workload)),
+      async () => {
+        const model = registry
+          .list("model-provider")
+          .find(
+            (entry) =>
+              entry.plugin === WORKLOADS.model.plugin && entry.capability === "model-provider@2",
+          );
+        if (model && isIsolatedPoint(model.impl) !== (config.kind === "isolated"))
+          throw new Error("Unexpected model provider placement");
+        return !!(model && handler("channel") && handler("connector"));
+      },
       110_000,
-      "the replica fixture tools",
+      "the replica model provider and fixture tools",
       100,
     );
   } catch (error) {
@@ -141,6 +168,16 @@ export async function startReplica(config: Extract<WorkerStart, { role: "replica
         completedAt: now(),
         latencyMs: performance.now() - begun,
       });
+      if (workload === "model") {
+        try {
+          const answer = await withOrgScope(orgId, () =>
+            runModelStream(providers, orgId, input, AbortSignal.timeout(60_000), config.kind),
+          );
+          return { ok: true, answer, ...timing() };
+        } catch (error) {
+          return { ok: false, error: remoteError(error), ...timing() };
+        }
+      }
       const run = handler(workload);
       if (!run) {
         return {
