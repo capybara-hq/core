@@ -1,0 +1,373 @@
+import { spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { EventEmitter, once } from "node:events";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import type { ConversationTarget } from "@capybara-hq/plugin-sdk";
+import { grantPackageRevision, startTestPostgres, startTestRedis } from "@capybara-hq/testing";
+import { Redis } from "ioredis";
+import { expect, it, vi } from "vitest";
+import { closeKernelApp, startKernelApp } from "../../src/app.js";
+import { ExternalConversationsService } from "../../src/conversations/external/external-conversations.service.js";
+import { draftQueueKey } from "../../src/conversations/external/ordered-drafts.js";
+import { ConfiguredExtensionDbIdentity } from "../../src/db/extension-db.js";
+import { kernelDb } from "../../src/db/kernel-schema.js";
+import { createDb } from "../../src/db/pool.js";
+import { issuePersonHandle, revokePersonHandle } from "../../src/device-access/person-handles.js";
+import { openExtensionCli } from "../../src/extensions/cli.js";
+import { NodeBudgetReader } from "../../src/extensions/isolated/node-budget.js";
+import { startExtensionSandbox } from "../../src/extensions/isolated/sandbox.js";
+import { ExtensionPointDefaults } from "../../src/extensions/point-defaults.js";
+import { ExtensionRegistry } from "../../src/extensions/registry.js";
+import { ExtensionRevocations } from "../../src/extensions/revocation.js";
+import { asPlatform, withOrgScope } from "../../src/infra/database/org-scope.js";
+import { prepareKernelDatabase } from "../../src/kernel.js";
+import { KERNEL_ISOLATION_TEST_SEAMS } from "../../src/lifecycle/tokens.js";
+import { createLogger } from "../../src/log.js";
+import { accountsFor } from "../helpers/identity.js";
+import { pluginTgz } from "../helpers/plugin-packages.js";
+import { gate, PW, runConfig, waitFor } from "../helpers/runs.js";
+
+vi.mock(import("../../src/db/extension-db.js"), async (original) => ({
+  ...(await original()),
+  assertExtensionSchemaOwner: async () => {},
+  assertExtensionSession: async () => {},
+}));
+vi.mock("../../src/extensions/isolated/pg-upstream-target.js", { spy: true });
+vi.mock("../../src/extensions/isolated/pg-multiplexer.js", () => ({
+  PgLeaseLimitError: class extends Error {},
+  startPgMultiplexer: async () => ({
+    openLane: async () => ({
+      socket: "/gate/.s.PGSQL.5432",
+      lease: () => "test",
+      close: async () => {},
+    }),
+    stats: () => ({}),
+    close: async () => {},
+  }),
+}));
+vi.mock("../../src/extensions/isolated/sandbox.js", async (original) => ({
+  ...(await original<typeof import("../../src/extensions/isolated/sandbox.js")>()),
+  sweepExtensionSandboxOrphans: async () => {},
+  readNodeBudget: async () => ({
+    budgetBytes: 2 ** 30,
+    reservedBytes: 0,
+    sandboxes: 0,
+    maxSandboxes: 10,
+    admits: { standard: true, stream: true, control: true },
+  }),
+  probeExtensionSandboxChecks: async () => ({ ok: true }),
+  startExtensionSandbox: vi.fn(),
+}));
+
+it("runs targets on two apps with real child RPC, ordered drafts and grant withdrawal", async () => {
+  const [postgres, redis] = await Promise.all([startTestPostgres(), startTestRedis()]);
+  const root = await mkdtemp(join(tmpdir(), "capybara-target-"));
+  const raw = createDb(postgres.url, 2);
+  const db = kernelDb(raw);
+  const name = "target-fixture";
+  const orgId = randomUUID();
+  const log = createLogger("error");
+  const config = runConfig(
+    { pg: postgres.url, redis: redis.url },
+    {
+      extensions: [join(root, "fixture.tgz")],
+      extensionPermissions: { autoApprove: false },
+      roles: ["api", "worker"],
+      extensionHost: {
+        dir: join(root, "cache"),
+        isolation: {
+          engineUrl: "http://127.0.0.1:1",
+          postgresSocket: join(root, "postgres"),
+          socketDir: join(root, "sockets"),
+          image: `sha256:${"0".repeat(64)}`,
+        },
+      },
+    },
+  );
+  const apps: Awaited<ReturnType<typeof startKernelApp>>[] = [];
+  const resolve = ConfiguredExtensionDbIdentity.prototype.resolve;
+  vi.spyOn(ConfiguredExtensionDbIdentity.prototype, "resolve").mockImplementation(async function (
+    this: ConfiguredExtensionDbIdentity,
+    plugin,
+  ) {
+    const resolved = await resolve.call(this, plugin);
+    return plugin === name ? { ...resolved, dedicated: true } : resolved;
+  });
+  const url = new URL(postgres.url);
+  const { resolveUpstreamTarget } = await import(
+    "../../src/extensions/isolated/pg-upstream-target.js"
+  );
+  vi.mocked(resolveUpstreamTarget).mockResolvedValue({
+    kind: "tcp",
+    host: url.hostname,
+    port: Number(url.port),
+    tls: false,
+  });
+  vi.spyOn(NodeBudgetReader.prototype, "admits").mockReturnValue(true);
+  // Only this test-owned package runs on local pipes. Keep real child sessions, RPC, lane
+  // allocation, registry and grants. The fixture does not issue any SQL from the child.
+  const children = new Set<ReturnType<typeof spawn>>();
+  const preload = async () => {
+    const worker = spawn(
+      process.execPath,
+      [
+        "--conditions=@capybara-hq/source",
+        "--import",
+        import.meta.resolve("tsx"),
+        fileURLToPath(new URL("../helpers/policy-child.ts", import.meta.url)),
+      ],
+      {
+        stdio: ["pipe", "pipe", "pipe", "ipc"],
+        env: {
+          TARGET_FIXTURE_PRELOAD: "1",
+          TSX_TSCONFIG_PATH: fileURLToPath(
+            new URL("../../../../tsconfig.base.json", import.meta.url),
+          ),
+        },
+      },
+    );
+    if (!worker.stdin || !worker.stdout || !worker.stderr) throw new Error("Missing child pipes");
+    children.add(worker);
+    // A real sandbox returns connected pipes only after its peer has started.
+    await Promise.race([
+      once(worker, "message"),
+      once(worker, "exit").then(() => {
+        throw Error("Child exited before readiness");
+      }),
+    ]);
+    return worker;
+  };
+  // Import the TS runtime before the lane cold-start budget begins. Each sandbox still
+  // gets a fresh process and loads its assigned plugin only after the host selects it.
+  const pool: Awaited<ReturnType<typeof preload>>[] = [];
+  vi.mocked(startExtensionSandbox).mockImplementation(async (options) => {
+    const worker = pool.pop() ?? (await preload());
+    const ready = once(worker, "message");
+    worker.send(options.packageRoot);
+    await ready;
+    if (!worker.stdin || !worker.stdout || !worker.stderr) throw Error("Missing pipes");
+    const exited = new Promise<void>((resolve) =>
+      worker.once("exit", () => {
+        children.delete(worker);
+        resolve();
+      }),
+    );
+    return {
+      input: worker.stdin,
+      output: worker.stdout,
+      stderr: worker.stderr,
+      exited,
+      close: async () => {
+        worker.kill();
+        await exited;
+      },
+    };
+  });
+  const bytes = await pluginTgz({
+    manifest: { name, version: "1.0.0" },
+    extension: {
+      manifest: { provides: ["conversation-target@1"] },
+      entry: `
+      export default {name:"target-fixture",version:"1.0.0",sdk:"^0.1.0-rc.0",provides:["conversation-target@1"],permissions:{},
+        setup(ctx){
+          const base=a=>({orgId:a.orgId,conversationId:a.conversationId});
+          const draft=(a,text)=>ctx.conversations.streamExternalText({...base(a),messageId:a.messageId,text});
+          ctx.provide("conversation-target@1",{
+            async targets(a){
+              if(a.person.kind!=="device-person" || Object.keys(a.person).length!==1) throw Error("bad facade");
+              return Array.from({length:180},(_,i)=>({key:"agent-"+i,label:{en:String(process.pid),zh:"可用"},icon:"x".repeat(1700),devices:[]}));
+            },
+            async start(a){
+              if(a.text.length!==60000) throw Error("missing input");
+              await Promise.all([draft(a,"first"),draft(a,"second")]);
+              await ctx.conversations.appendExternal({...base(a),events:Array.from({length:6},(_,i)=>({
+                type:"external_message",payload:{messageId:"m-"+i,role:"assistant",text:"x".repeat(50000)}
+              }))});
+            },
+            async send(a){ await draft(a,a.text); },
+            async answer(a){ await ctx.conversations.setExternalState({...base(a),state:"waiting"}); },
+            async stop(a){ await ctx.conversations.setExternalState({...base(a),state:"idle"}); },
+            async deleted(a){
+              try { await ctx.conversations.setExternalState({...base(a),state:"ended"}); }
+              catch { return; }
+              throw Error("deleted received a mirror");
+            }
+          });
+        }
+      }`,
+    },
+  });
+  await writeFile(join(root, "fixture.tgz"), bytes);
+  await prepareKernelDatabase(config.db);
+  const cli = await openExtensionCli(config, log, {
+    [KERNEL_ISOLATION_TEST_SEAMS]: { admission: { [name]: { conversationTargetFixture: true } } },
+  });
+  const sub = new Redis(redis.url);
+  try {
+    const accountId = (
+      await accountsFor(db).createLocal({
+        login: "target-owner",
+        password: PW,
+        displayName: "Owner",
+      })
+    ).id;
+    await db.insertInto("orgs").values({ id: orgId, name: "Targets", slug: "targets" }).execute();
+    const grant = await grantPackageRevision(cli.app as never, bytes, {
+      host: "available",
+      purposes: [{ key: "provides:conversation-target@1", zh: "会话", en: "Conversations" }],
+    });
+    const conversationId = randomUUID();
+    await withOrgScope(orgId, async () => {
+      await db
+        .insertInto("component_org_switches")
+        .values({ org_id: orgId, kind: "extension", component_id: name, enabled: true })
+        .execute();
+      await db
+        .insertInto("conversations")
+        .values({
+          id: conversationId,
+          org_id: orgId,
+          kind: "external",
+          agent_id: null,
+          account_id: accountId,
+          source: "web",
+          external: JSON.stringify({ extension: name, targetKey: "agent-0", label: "Local" }),
+        })
+        .execute();
+    });
+    const start = async (index: number) => {
+      const app = await startKernelApp(
+        { ...config, extensionHost: { ...config.extensionHost, dir: join(root, `app-${index}`) } },
+        {
+          logger: log,
+          env: {},
+          [KERNEL_ISOLATION_TEST_SEAMS]: {
+            admission: { [name]: { conversationTargetFixture: true } },
+          },
+        },
+        { signals: new EventEmitter() },
+      );
+      apps.push(app);
+      const list = await withOrgScope(orgId, () =>
+        app.get(ExternalConversationsService).targets(orgId, accountId),
+      );
+      expect(list).toHaveLength(180);
+      const provider = await withOrgScope(orgId, () =>
+        app
+          .get(ExtensionPointDefaults)
+          .providerOf<ConversationTarget>(orgId, "conversation-target", name),
+      );
+      if (!provider) throw Error("No target");
+      return { app, provider, pid: Number(list[0]?.target.label.en) };
+    };
+    pool.push(...(await Promise.all(Array.from({ length: 6 }, preload))));
+    const a = await start(0);
+    const b = await start(1);
+    expect(a.pid).not.toBe(b.pid);
+    expect([...children].map((child) => child.pid)).toEqual(expect.arrayContaining([a.pid, b.pid]));
+    const seen: string[] = [];
+    sub.on("message", (_, body) => {
+      const m = JSON.parse(body);
+      if (m.kind === "external_delta") seen.push(m.text);
+    });
+    await sub.subscribe(`cap:kernel:conv.${conversationId}`);
+    const invoke = async (
+      { provider }: typeof a,
+      method: Exclude<keyof ConversationTarget, "targets">,
+      text = "third",
+    ) => {
+      const person = issuePersonHandle(orgId, accountId, null);
+      try {
+        await withOrgScope(orgId, () =>
+          provider.impl[method]({
+            person,
+            config: provider.config,
+            signal: new AbortController().signal,
+            orgId,
+            accountId,
+            deviceId: null,
+            conversationId,
+            targetKey: "agent-0",
+            project: null,
+            text,
+            messageId: randomUUID(),
+            interrupt: false,
+            requestId: "r",
+            optionId: "o",
+          }),
+        );
+      } finally {
+        revokePersonHandle(person);
+      }
+    };
+    await invoke(a, "start", "\u0001".repeat(60000));
+    const events = await withOrgScope(orgId, () =>
+      db
+        .selectFrom("conversation_events")
+        .select("type")
+        .where("conversation_id", "=", conversationId)
+        .where("type", "=", "external_message")
+        .execute(),
+    );
+    expect(events).toHaveLength(6);
+    await invoke(b, "send");
+    await vi.waitFor(() => expect(seen).toEqual(["first", "second", "third"]));
+    // Both workers have warm target lanes. Hold A after reservation until B has joined.
+    const gateA = gate();
+    const service = a.app.get(ExternalConversationsService);
+    const authorize = service.authorizeDraft.bind(service);
+    const spy = vi.spyOn(service, "authorizeDraft").mockImplementationOnce(async (...args) => {
+      await gateA.promise;
+      return authorize(...args);
+    });
+    const reader = sub.duplicate();
+    const key = draftQueueKey(orgId, conversationId);
+    const left = invoke(a, "send", "fourth");
+    try {
+      await vi.waitFor(() => expect(spy).toHaveBeenCalledOnce());
+      const right = invoke(b, "send", "fifth");
+      await vi.waitFor(async () => expect(await reader.llen(key)).toBe(2));
+      gateA.open();
+      await Promise.all([left, right]);
+      await vi.waitFor(() => expect(seen.slice(3)).toEqual(["fourth", "fifth"]));
+    } finally {
+      gateA.open();
+      reader.disconnect();
+      spy.mockRestore();
+    }
+    const state = () =>
+      withOrgScope(orgId, () =>
+        db
+          .selectFrom("conversations")
+          .select("external_state")
+          .where("id", "=", conversationId)
+          .executeTakeFirstOrThrow(),
+      );
+    await invoke(a, "answer");
+    expect((await state()).external_state).toBe("waiting");
+    await invoke(b, "stop");
+    await invoke(b, "deleted");
+    expect((await state()).external_state).toBe("idle");
+    await asPlatform("Withdraw the target fixture", () =>
+      a.app.get(ExtensionRevocations).revoke(grant.revision, { accountId: null }),
+    );
+    await waitFor(
+      async () => !b.app.get(ExtensionRegistry).current(name),
+      10000,
+      "target withdrawn on the sibling",
+    );
+    await expect(invoke(b, "send", "late")).rejects.toThrow();
+    expect(seen).toEqual(["first", "second", "third", "fourth", "fifth"]);
+  } finally {
+    sub.disconnect();
+    await Promise.allSettled(apps.map((app) => closeKernelApp(app)));
+    await cli.close();
+    await raw.destroy();
+    for (const child of children) child.kill();
+    vi.restoreAllMocks();
+    await Promise.all([postgres.stop(), redis.stop(), rm(root, { force: true, recursive: true })]);
+  }
+});

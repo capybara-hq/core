@@ -377,6 +377,8 @@ export interface IsolatedSectionGrant {
   identitySourceFixture?: true;
   /** Exercised the push broker isolated before catalog 10 marked push-provider@1 (2.5b): no-op. */
   pushProviderFixture?: true;
+  /** Test-only admission before conversation-target@1 has catalog evidence. */
+  conversationTargetFixture?: true;
   /** No-op since catalog 12. Kept for existing isolation harness callers. */
   httpRoutesFixture?: true;
   /** No-op since catalog 12. Kept for existing isolation harness callers. */
@@ -409,7 +411,8 @@ export function assertIsolatedSection(
   const isolatedPoint = (point: string) =>
     ISOLATED_EXTENSION_POINTS.includes(point) ||
     (grant.identitySourceFixture === true && point === "identity-source@1" && identitySource) ||
-    (grant.pushProviderFixture === true && point === "push-provider@1");
+    (grant.pushProviderFixture === true && point === "push-provider@1") ||
+    (grant.conversationTargetFixture === true && point === "conversation-target@1");
   // This slice admits identity-only revisions so no callback can request raw config: besides the
   // policy, only reviewed outbound hosts (each a sensitive `permissions.network:<host>` key) and
   // setup checks, whose config the revision narrows to the policy projection (revision.ts). The

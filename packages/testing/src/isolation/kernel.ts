@@ -75,6 +75,7 @@ const ADMISSION_FLAGS = new Set([
   "browserFullAccess",
   "identitySourceFixture",
   "pushProviderFixture",
+  "conversationTargetFixture",
   "httpRoutesFixture",
   "connectorFixture",
   "webFetchFixture",
@@ -250,6 +251,7 @@ function isolatedConfigArgs(
 export function admissionPoints(flags: IsolationTestAdmission | undefined): string[] | undefined {
   const points: string[] = [];
   if (flags?.identitySourceFixture === true) points.push("identity-source@1");
+  if (flags?.conversationTargetFixture === true) points.push("conversation-target@1");
   if (flags?.pushProviderFixture === true) points.push("push-provider@1");
   return points.length > 0 ? points : undefined;
 }
@@ -288,7 +290,9 @@ export async function grantIsolatedRevisions(
   logger: KernelLogger,
 ): Promise<UngrantedRevision[]> {
   const ungranted: UngrantedRevision[] = [];
-  const cli = await openExtensionCli(config, logger);
+  const cli = await openExtensionCli(config, logger, {
+    [KERNEL_ISOLATION_TEST_SEAMS]: { admission },
+  });
   try {
     const grants = cli.app.get(ExtensionRevisionGrants);
     for (const file of archives) {
