@@ -38,8 +38,9 @@ export interface LockedOrg {
  * in id order: Agent dispatch `FOR SHARE`, an agent save, a skill change decision and offboarding
  * `FOR NO KEY UPDATE`) → the root conversation → the conversation (then what a writer locks under
  * its conversation: an approval, a run, a machine row). Inside a run's fence an ordered prelude
- * takes the locks from the membership to the agent rows (`withOrderedLocks` /
- * `withTransactionFencePrelude`), after the fence's admission and before its root. A writer that locks several
+ * is meant to take the locks from the membership to the agent rows (`withOrderedLocks` /
+ * `withTransactionFencePrelude`), after the fence's admission and before its root
+ * (Agent dispatch does; Platform operations in a tool step do not yet, run fence spec §2). A writer that locks several
  * conversation or run rows of one tree locks the tree's root conversation first. A transaction
  * the run fence admitted shared takes none of these org-level locks (each method throws in one,
  * `assertNotSharedAdmission`).

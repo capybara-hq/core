@@ -169,7 +169,8 @@ skill:
 Rules: a transaction takes locks in increasing position and never upgrades a lock it holds; a
 writer locking several rows of one tree locks the root first; a shared transaction skips 3–6 and
 may take 7 and 8 only as reads (`admit`, `FOR SHARE`) in its prelude; inside a run's fence the
-locks of 4–8 are taken only in the transaction's ordered prelude; nobody waits on a nested fenced
+locks of 4–8 are taken only in the transaction's ordered prelude (the target: Platform operations in
+a tool step still break it until the plan's audit, §2); nobody waits on a nested fenced
 transaction while its own fenced transaction is open (unchanged).
 
 Why agent rows sit at 8, after the device row and the authority locks: every path that takes them
@@ -200,7 +201,7 @@ conversation) does so after the agent.
   rows before any conversation. Both sides reach the agents before the tree, so a writer waits for
   the dispatch (or the dispatch for the writer) without either holding a conversation the other
   needs. Offboarding during a tool step that dispatches waits on the admission lock as before.
-- **Authority writer vs shared reader:** both in the level order of 7, then 8.
+- **Authority writer vs shared reader:** both in the level order of 7, then 9.
 - **Foreign key checks** (`KEY SHARE` on the org or account row from an insert) never conflict with
   `NO KEY UPDATE`; nothing locks the org row `FOR UPDATE` (unchanged).
 

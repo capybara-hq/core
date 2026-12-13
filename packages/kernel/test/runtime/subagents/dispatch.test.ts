@@ -1157,7 +1157,10 @@ describe("dispatch idempotency under the parent run lock", () => {
     const free = await db.transaction().execute(async (t) =>
       sql`select id from capybara.runs where id = ${runId} for update nowait`.execute(t).then(
         () => true,
-        () => false,
+        (err: { code?: string }) => {
+          if (err.code !== "55P03") throw err;
+          return false;
+        },
       ),
     );
     release();
@@ -1231,7 +1234,10 @@ describe("dispatch idempotency under the parent run lock", () => {
           .execute(t)
           .then(
             () => true,
-            () => false,
+            (err: { code?: string }) => {
+              if (err.code !== "55P03") throw err;
+              return false;
+            },
           ),
       );
     const leadFree = await free(lead);
