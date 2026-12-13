@@ -4,6 +4,7 @@ import { z } from "zod";
 import type {
   AutomationsService,
   ChatTarget,
+  GrantWriteSource,
   TriggerInput,
   UpdateTaskInput,
 } from "../../automations/automations.service.js";
@@ -744,6 +745,8 @@ const cardOf = (w: Words): Words => ({ zh: clip(w.zh, 1000), en: clip(w.en, 1000
 const ask = (key: string, summary: Words): CallPolicy => ({
   key,
   policy: "ask",
+  personOnly: true,
+  personDecides: true,
   remember: false,
   summary: cardOf(summary),
 });
@@ -787,6 +790,7 @@ export class AutomationUpdates {
     task: Automation,
     patch: UpdateTaskInput,
     approvedTools: readonly string[] | undefined,
+    source: GrantWriteSource,
   ): Promise<Automation> {
     const updated =
       Object.keys(patch).length > 0 ? await svc.update(orgId, accountId, task.id, patch) : task;
@@ -803,6 +807,7 @@ export class AutomationUpdates {
           accountId,
           task.id,
           added.map((toolKey) => ({ toolKey })),
+          source,
         );
       }
     }
@@ -963,16 +968,21 @@ export function automationTools(deps: AutomationToolsDeps): BuiltinTool[] {
       const trigger = p.trigger;
       const task = await call(
         () =>
-          svc.create(ctx.orgId, ctx.accountId, {
-            agentId: p.agentId,
-            name: input.name,
-            prompt: input.prompt,
-            trigger,
-            timeZone: p.zone,
-            ...targetFields(p.target),
-            grants: p.tools.map((toolKey) => ({ toolKey })),
-            ...(input.unattendedAsk !== undefined && { unattendedAsk: input.unattendedAsk }),
-          }),
+          svc.create(
+            ctx.orgId,
+            ctx.accountId,
+            { approvedBy: ctx.approvalId !== undefined ? "personal-confirmation" : "none" },
+            {
+              agentId: p.agentId,
+              name: input.name,
+              prompt: input.prompt,
+              trigger,
+              timeZone: p.zone,
+              ...targetFields(p.target),
+              grants: p.tools.map((toolKey) => ({ toolKey })),
+              ...(input.unattendedAsk !== undefined && { unattendedAsk: input.unattendedAsk }),
+            },
+          ),
         { zone: p.zone },
       );
       const when = scheduleWords(task.trigger);
@@ -1167,7 +1177,10 @@ export function automationTools(deps: AutomationToolsDeps): BuiltinTool[] {
         if (input.chat?.agentId !== undefined) patch.agentId = input.chat.agentId;
       }
       const updated = await call(
-        () => deps.updates.apply(svc, ctx.orgId, ctx.accountId, task, patch, input.approvedTools),
+        () =>
+          deps.updates.apply(svc, ctx.orgId, ctx.accountId, task, patch, input.approvedTools, {
+            approvedBy: ctx.approvalId !== undefined ? "personal-confirmation" : "none",
+          }),
         { id: input.id, zone },
       );
       const grants = await grantKeys(updated.id);

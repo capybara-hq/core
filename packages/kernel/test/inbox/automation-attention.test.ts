@@ -103,13 +103,18 @@ const inOrg = <T>(fn: () => T): T => withOrgScope(orgId, fn);
 
 const mkTask = () =>
   inOrg(() =>
-    svc.create(orgId, aliceId, {
-      agentId,
-      name: "Daily digest",
-      prompt: "Summarize.",
-      trigger: { kind: "cron", expr: "0 9 * * *" },
-      mode: "new",
-    }),
+    svc.create(
+      orgId,
+      aliceId,
+      { approvedBy: "session" },
+      {
+        agentId,
+        name: "Daily digest",
+        prompt: "Summarize.",
+        trigger: { kind: "cron", expr: "0 9 * * *" },
+        mode: "new",
+      },
+    ),
   );
 
 const attention = async (accountId: string) =>
@@ -199,7 +204,11 @@ describe("automation_attention inbox items", () => {
 
   it("a refused tool granted since drops out, unless its grant is stale", async () => {
     const task = await mkTask();
-    await inOrg(() => svc.addGrants(orgId, aliceId, task.id, [{ toolKey: "AskUserQuestion" }]));
+    await inOrg(() =>
+      svc.addGrants(orgId, aliceId, task.id, [{ toolKey: "AskUserQuestion" }], {
+        approvedBy: "session",
+      }),
+    );
     await seedRun(task.id, ["AskUserQuestion"]);
     expect(await attention(aliceId)).toEqual([]);
     // the tool's definition changed since: the grant no longer covers it
@@ -221,7 +230,11 @@ describe("automation_attention inbox items", () => {
 
   it("unreadable agent tools leave the task page up, staleness unknown", async () => {
     const task = await mkTask();
-    await inOrg(() => svc.addGrants(orgId, aliceId, task.id, [{ toolKey: "AskUserQuestion" }]));
+    await inOrg(() =>
+      svc.addGrants(orgId, aliceId, task.id, [{ toolKey: "AskUserQuestion" }], {
+        approvedBy: "session",
+      }),
+    );
     const stub = vi
       .spyOn(k.app.get(ToolRegistry), "forAgent")
       .mockRejectedValue(new Error("registry down"));

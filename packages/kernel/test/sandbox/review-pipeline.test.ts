@@ -809,7 +809,7 @@ describe("the command review in the pipeline", () => {
     await expect(
       withOrgScope(orgId, () =>
         automations.addGrants(orgId, ownerId, task.id, [{ toolKey: "review:command" }], {
-          fromSession: true,
+          approvedBy: "session",
         }),
       ),
     ).rejects.toThrow(/command review holds always needs a person's approval/);

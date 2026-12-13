@@ -158,6 +158,7 @@ const callCtx = (accountId: string, conversationId: string): BuiltinCallContext 
   conversationId,
   rootConversationId: conversationId,
   callId: randomUUID(),
+  approvalId: randomUUID(),
   signal: new AbortController().signal,
 });
 const runTool = (name: string, input: unknown, ctx: BuiltinCallContext) =>
@@ -210,15 +211,20 @@ async function seedDm(conv: string, accountId: string): Promise<string> {
 
 const dailyTask = (accountId: string, name = "Digest"): Promise<Automation> =>
   withOrgScope(orgId, () =>
-    svc().create(orgId, accountId, {
-      agentId,
-      name,
-      prompt: "Summarize yesterday.",
-      trigger: { kind: "cron", expr: "0 9 * * *" },
-      timeZone: "UTC",
-      mode: "new",
-      grants: [{ toolKey: "CurrentTime" }],
-    }),
+    svc().create(
+      orgId,
+      accountId,
+      { approvedBy: "session" },
+      {
+        agentId,
+        name,
+        prompt: "Summarize yesterday.",
+        trigger: { kind: "cron", expr: "0 9 * * *" },
+        timeZone: "UTC",
+        mode: "new",
+        grants: [{ toolKey: "CurrentTime" }],
+      },
+    ),
   );
 
 describe("automation tools (spec §11)", () => {

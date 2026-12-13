@@ -362,7 +362,13 @@ export class AutomationsOperations implements OnModuleInit {
         run: async (input, ctx) => {
           const { input: create, browserTimeZone } = createInputOf(input);
           return {
-            task: await this.tasks.create(ctx.orgId, ctx.actorAccountId, create, browserTimeZone),
+            task: await this.tasks.create(
+              ctx.orgId,
+              ctx.actorAccountId,
+              { approvedBy: ctx.personallyConfirmed ? "personal-confirmation" : "none" },
+              create,
+              browserTimeZone,
+            ),
           };
         },
       }),
@@ -636,6 +642,7 @@ export class AutomationsOperations implements OnModuleInit {
               ctx.actorAccountId,
               input.automationId,
               grantsOf(input.grants),
+              { approvedBy: ctx.personallyConfirmed ? "personal-confirmation" : "none" },
             )
           ).map((g) => ({ toolKey: g.toolKey, connectorId: g.connectorId })),
         }),

@@ -278,7 +278,17 @@ describe("automations operations", () => {
     const t = await createTask();
     const ctx = ctxOf(aliceId);
     const grants = [{ toolKey: "AskUserQuestion" }];
-    const added = (await run("automations.grants-add", { automationId: t.id, grants }, ctx)) as {
+    await expect(
+      run("automations.grants-add", { automationId: t.id, grants }, ctx),
+    ).rejects.toMatchObject({ code: "auth.session_required" });
+    expect(await run("automations.grants-list", { automationId: t.id }, ctx)).toEqual({
+      items: [],
+    });
+    const added = (await run(
+      "automations.grants-add",
+      { automationId: t.id, grants },
+      { ...ctx, personallyConfirmed: true },
+    )) as {
       items: object[];
     };
     expect(added.items).toEqual([{ toolKey: "AskUserQuestion", connectorId: null }]);
