@@ -101,6 +101,16 @@ describe("useWorkspace", () => {
 });
 
 describe("useAdmin", () => {
+  it("does not reuse extension usage between organizations, windows or sessions", async () => {
+    const client = seeded(ME);
+    const key = keys.deployment().extensionUsage;
+    client.setQueryData(key("a", "2025-12-13T16:00:00Z", 1, 20), { total: 4 });
+    expect(client.getQueryData(key("b", "2025-12-13T16:00:00Z", 1, 20))).toBeUndefined();
+    expect(client.getQueryData(key("a", "2025-12-12T16:00:00Z", 1, 20))).toBeUndefined();
+    await resetSession(client, () => {});
+    expect(client.getQueryData(key("a", "2025-12-13T16:00:00Z", 1, 20))).toBeUndefined();
+  });
+
   it("only super admins pass", () => {
     const yes = renderHook(() => useAdmin(), { wrapper: wrapper(seeded(ME)) });
     expect(yes.result.current).toEqual({ kind: "ok", me: ME });

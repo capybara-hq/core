@@ -1,7 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
-import { type Kysely, sql } from "kysely";
-import type { KernelSchemaDb } from "../../db/kernel-schema.js";
+import { type Kysely, type Selectable, sql } from "kysely";
+import type { ExtensionUsageTable, KernelSchemaDb } from "../../db/kernel-schema.js";
 import { asPlatform } from "../../infra/database/org-scope.js";
 
 /**
@@ -359,12 +359,70 @@ export async function readExtensionUsage(
   if (filter.orgId !== undefined) query = query.where("org_id", "=", filter.orgId);
   if (filter.plugin !== undefined) query = query.where("plugin", "=", filter.plugin);
   const rows = await query.orderBy("hour").orderBy("org_id").orderBy("plugin").execute();
+  return foldUsage(rows);
+}
+
+/** The caller provides a repeatable-read snapshot for the count and the complete page. */
+export async function readExtensionUsagePage(
+  db: KernelSchemaDb,
+  {
+    orgId,
+    from,
+    to,
+    page,
+    size,
+  }: { orgId: string; from: Date; to: Date; page: number; size: number },
+): Promise<{ total: number; items: ExtensionUsageRow[] }> {
+  const groups = db
+    .selectFrom("extension_usage")
+    .select(["org_id", "hour", "plugin"])
+    .where("org_id", "=", orgId)
+    .where("hour", ">=", from)
+    .where("hour", "<", to)
+    .distinct();
+  const count = await db
+    .selectFrom(groups.as("groups"))
+    .select((eb) => eb.fn.countAll<string>().as("total"))
+    .executeTakeFirstOrThrow();
+  const total = safeCount(count.total);
+  const offset = (page - 1) * size;
+  if (offset >= total) return { total, items: [] };
+
+  // Limit the keys first so a page break cannot split a plugin's counters.
+  const keys = groups.orderBy("hour", "desc").orderBy("plugin").limit(size).offset(offset);
+  const rows = await db
+    .selectFrom("extension_usage as u")
+    .innerJoin(keys.as("k"), (join) =>
+      join
+        .onRef("u.org_id", "=", "k.org_id")
+        .onRef("u.hour", "=", "k.hour")
+        .onRef("u.plugin", "=", "k.plugin"),
+    )
+    .selectAll("u")
+    .where("u.org_id", "=", orgId)
+    .orderBy("u.hour", "desc")
+    .orderBy("u.plugin")
+    .orderBy("u.counter")
+    .execute();
+  return { total, items: foldUsage(rows) };
+}
+
+function safeCount(value: string): number {
+  const count = Number(value);
+  if (!Number.isSafeInteger(count))
+    throw new RangeError("Extension usage exceeds the safe integer range");
+  return count;
+}
+
+function foldUsage(rows: Selectable<ExtensionUsageTable>[]): ExtensionUsageRow[] {
   const out = new Map<string, ExtensionUsageRow>();
   for (const row of rows) {
     const hour = new Date(row.hour);
     const key = JSON.stringify([row.org_id, row.plugin, hour.toISOString()]);
     let entry = out.get(key);
     if (!entry) {
+      // ExtensionUsageCounters.add records only positive increments. A missing scalar in
+      // this recorded group has zero recorded increments. Never synthesize absent groups.
       entry = {
         orgId: row.org_id,
         plugin: row.plugin,
@@ -378,7 +436,7 @@ export async function readExtensionUsage(
       };
       out.set(key, entry);
     }
-    const amount = Number(row.amount);
+    const amount = safeCount(row.amount);
     if (row.counter === "invocations") entry.invocations += amount;
     else if (row.counter === "busy_lane_ms") entry.busyLaneSeconds += amount / 1000;
     else if (row.counter === "stream_frames") entry.streamFrames += amount;
@@ -386,7 +444,9 @@ export async function readExtensionUsage(
     else if (row.counter === "net_bytes_in") entry.netBytesIn += amount;
     else if (row.counter.startsWith("broker.")) {
       const family = row.counter.slice("broker.".length);
-      entry.brokerCallbacks[family] = (entry.brokerCallbacks[family] ?? 0) + amount;
+      // Migration 0238 keys rows by (org_id, plugin, hour, counter), so each broker
+      // family has a single accumulated amount per group and can be assigned directly.
+      entry.brokerCallbacks[family] = amount;
     }
   }
   return [...out.values()];

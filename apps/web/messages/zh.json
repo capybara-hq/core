@@ -2662,6 +2662,7 @@
       "connectors": "连接器",
       "themes": "主题",
       "models": "模型",
+      "capacity": "扩展用量",
       "usage": "用量",
       "settings": "部署设置",
       "templates": "模板",
@@ -4978,6 +4979,33 @@
     }
   },
   "admin": {
+    "extensionUsage": {
+      "description": "这里只显示按小时记录的工作量，无法据此计算饱和率。没有记录不代表用量为零。",
+      "org": "组织",
+      "choose": "选择组织",
+      "window": "最近 24 个完整小时 · UTC",
+      "earlier": "24 小时窗口 · UTC",
+      "prev": "前 24 小时",
+      "next": "后 24 小时",
+      "refresh": "刷新",
+      "hour": "小时起点（UTC）",
+      "plugin": "插件",
+      "busy": "通道忙碌时间（秒）",
+      "seconds": "忙碌 {value} 秒",
+      "calls": "调用次数",
+      "frames": "流帧数",
+      "sent": "发送（字节）",
+      "received": "接收（字节）",
+      "callbacks": "按类别统计的代理回调次数",
+      "noCallbacks": "没有回调记录",
+      "detail": "明细",
+      "close": "关闭",
+      "empty": "这段时间没有用量记录。",
+      "failed": "无法读取扩展用量。",
+      "orgError": "无法读取组织列表。",
+      "retry": "重试",
+      "row": "{plugin}，{hour} UTC，通道忙碌 {seconds} 秒"
+    },
     "counterUsage": {
       "title": "扩展计数",
       "description": "扩展计数单独展示，与平台用量汇总分开。",
@@ -5028,6 +5056,7 @@
       "capabilities": "能力",
       "push": "推送",
       "storage": "存储",
+      "capacity": "扩展用量",
       "usage": "用量"
     },
     "overview": {

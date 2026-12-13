@@ -1,11 +1,14 @@
 import { Controller, Get, Inject } from "@nestjs/common";
 import type { z } from "zod";
 import { SuperAdmin } from "../identity/principal.js";
+import { withOrgScope } from "../infra/database/org-scope.js";
+import { runOutsideTransaction } from "../infra/database/transaction-host.js";
 import { createZodDto } from "../infra/validation/create-zod-dto.js";
 import { ZQuery } from "../infra/validation/zod-params.js";
 import { type StorageStatus, StorageStatusService } from "../storage/storage.service.js";
+import { type ExtensionUsageReport, ExtensionUsageService } from "./extension-usage.service.js";
 import { type AdminHealth, AdminHealthService } from "./health.service.js";
-import { UsageCountersQuery, UsageQuery } from "./overview.schemas.js";
+import { ExtensionUsageQuery, UsageCountersQuery, UsageQuery } from "./overview.schemas.js";
 import {
   type AdminAttention,
   AdminOverviewService,
@@ -14,6 +17,10 @@ import {
 import { AdminUsageService, type AdminUsageWeek } from "./usage.service.js";
 import { type UsageCounterReport, UsageCountersService } from "./usage-counters.service.js";
 
+class ExtensionUsageQueryDto extends createZodDto(
+  ExtensionUsageQuery,
+  "AdminExtensionUsageQuery",
+) {}
 class UsageQueryDto extends createZodDto(UsageQuery, "AdminUsageQuery") {}
 class UsageCountersQueryDto extends createZodDto(UsageCountersQuery, "AdminUsageCountersQuery") {}
 
@@ -29,6 +36,7 @@ export class AdminOverviewController {
     @Inject(AdminOverviewService) private readonly overview: AdminOverviewService,
     @Inject(AdminHealthService) private readonly health: AdminHealthService,
     @Inject(AdminUsageService) private readonly usage: AdminUsageService,
+    @Inject(ExtensionUsageService) private readonly extensionUsage: ExtensionUsageService,
     @Inject(UsageCountersService) private readonly counters: UsageCountersService,
     @Inject(StorageStatusService) private readonly storage: StorageStatusService,
   ) {}
@@ -68,6 +76,13 @@ export class AdminOverviewController {
   @Get("usage")
   readUsage(@ZQuery(UsageQueryDto) q: z.infer<typeof UsageQuery>): Promise<AdminUsageWeek> {
     return this.usage.week(q.tz);
+  }
+
+  @Get("extension-usage")
+  readExtensionUsage(
+    @ZQuery(ExtensionUsageQueryDto) { orgId, ...query }: z.infer<typeof ExtensionUsageQuery>,
+  ): Promise<ExtensionUsageReport> {
+    return runOutsideTransaction(() => withOrgScope(orgId, () => this.extensionUsage.read(query)));
   }
 
   /** Fresh extension counts scoped to one organization, separate from billing figures. */

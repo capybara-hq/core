@@ -162,6 +162,50 @@ const auditOf = async (action: string, operation: string) => {
 };
 
 describe("registration and who may call", () => {
+  it("restricts extension usage to the private super-admin conversation's org", async () => {
+    const id = "admin.extension-usage";
+    const usage = op(id);
+    expect(usage.confirm).toBe("read");
+    const actor = facts("owner", { isSuperAdmin: true });
+    expect(availability(usage, actor)).toEqual({ ok: true });
+    for (const denied of [
+      facts("owner"),
+      { ...actor, agentPrivateToActor: false },
+      { ...actor, setting: "off" as const },
+    ]) {
+      expect(availability(usage, denied).ok).toBe(false);
+    }
+    const input = { to: "2025-02-03T12:00:00Z", page: 1, size: 20 };
+    for (const invalid of [{ page: true }, { size: [20] }, { page: "1e0" }]) {
+      expect(usage.input.safeParse({ ...input, ...invalid }).success).toBe(false);
+    }
+    for (const supplied of [orgId, org2])
+      expect(usage.input.safeParse({ ...input, orgId: supplied }).success).toBe(false);
+    await sql`INSERT INTO capybara.extension_usage (org_id,plugin,hour,counter,amount)
+      VALUES (${orgId},'same','2025-02-03T11:00:00Z','invocations',11),
+      (${org2},'same','2025-02-03T11:00:00Z','invocations',22),
+      (${org2},'other','2025-02-03T11:00:00Z','invocations',33)`.execute(db);
+    const [one, two, res] = await Promise.all([
+      run(id, input),
+      run(id, input, { ...ctxOf(rootId), orgId: org2 }),
+      root({
+        method: "GET",
+        url: `/api/v1/admin/overview/extension-usage?orgId=${orgId}&to=${input.to}&page=1&size=20`,
+      }),
+    ]);
+    expect(res.statusCode, res.body).toBe(200);
+    expect(one).toEqual(res.json());
+    expect(one).toMatchObject({ orgId, total: 1, items: [{ orgId, invocations: 11 }] });
+    expect(two).toMatchObject({
+      orgId: org2,
+      total: 2,
+      items: [
+        { orgId: org2, invocations: 33 },
+        { orgId: org2, invocations: 22 },
+      ],
+    });
+  });
+
   it("an org owner who is not the super admin cannot reach the admin console operations", () => {
     for (const id of ["accounts.list", "accounts.create", "orgs.set-limits", "models.set-price"]) {
       const a = availability(op(id), facts("owner"));

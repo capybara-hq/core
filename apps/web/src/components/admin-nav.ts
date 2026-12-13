@@ -54,6 +54,7 @@ export const ADMIN_GROUPS = [
       { id: "push", href: "/admin/push" },
       { id: "storage", href: "/admin/storage" },
       { id: "usage", href: "/admin/usage" },
+      { id: "capacity", href: "/admin/capacity" },
       { id: "settings", href: "/admin/settings" },
     ],
   },

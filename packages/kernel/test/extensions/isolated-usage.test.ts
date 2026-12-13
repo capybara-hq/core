@@ -15,6 +15,7 @@ import {
   ExtensionUsageFlusher,
   MAX_UNCONFIRMED_BATCHES,
   readExtensionUsage,
+  readExtensionUsagePage,
   type UsageCounter,
 } from "../../src/extensions/isolated/usage.js";
 import { asPlatform, withOrgScope } from "../../src/infra/database/org-scope.js";
@@ -238,6 +239,75 @@ describe("extension_usage", () => {
       }),
     );
     expect([...new Set(deployment.map((row) => row.orgId))].sort()).toEqual(["org-a", "org-b"]);
+  });
+
+  it("pages complete hourly groups for just one org, including sparse and empty pages", async () => {
+    const from = new Date("2026-12-01T00:00:00Z");
+    const to = new Date("2026-12-02T00:00:00Z");
+    const hour = "2026-12-01T23:00:00Z";
+    const base = { orgId: "org-a", plugin: "alpha", hour };
+    await applyUsageBatch(raw, "page", [
+      { ...base, counter: "busy_lane_ms", amount: 2_500 },
+      { ...base, counter: "broker.net", amount: 3 },
+      { ...base, counter: "broker.constructor", amount: 4 },
+      { ...base, counter: "stream_frames", amount: 7 },
+      { ...base, counter: "invocations", amount: 8 },
+      { ...base, plugin: "beta", counter: "net_bytes_in", amount: 12 },
+      { ...base, plugin: "beta", counter: "net_bytes_out", amount: 15 },
+      { ...base, hour: from.toISOString(), counter: "busy_lane_ms", amount: 3_601_000 },
+      { ...base, hour: to.toISOString(), counter: "invocations", amount: 99 },
+      { ...base, hour: "2026-11-30T23:00:00Z", counter: "invocations", amount: 99 },
+      { ...base, orgId: "org-b", counter: "invocations", amount: 99 },
+      { ...base, orgId: "org-b", plugin: "other", counter: "invocations", amount: 99 },
+    ]);
+    const read = (page: number) =>
+      withOrgScope("org-a", () =>
+        readExtensionUsagePage(kernelDb(raw), { orgId: "org-a", from, to, page, size: 1 }),
+      );
+    expect(await read(1)).toEqual({
+      total: 3,
+      items: [
+        {
+          ...base,
+          hour: new Date(hour),
+          invocations: 8,
+          streamFrames: 7,
+          busyLaneSeconds: 2.5,
+          netBytesIn: 0,
+          netBytesOut: 0,
+          brokerCallbacks: { net: 3, constructor: 4 },
+        },
+      ],
+    });
+    expect(await read(2)).toMatchObject({
+      total: 3,
+      items: [
+        {
+          plugin: "beta",
+          netBytesIn: 12,
+          netBytesOut: 15,
+          invocations: 0,
+          brokerCallbacks: {},
+        },
+      ],
+    });
+    expect(await read(3)).toMatchObject({
+      total: 3,
+      items: [{ hour: from, busyLaneSeconds: 3601 }],
+    });
+    expect(await read(4)).toEqual({ total: 3, items: [] });
+  });
+
+  it("rejects a bigint that cannot be represented as a safe counter", async () => {
+    const from = new Date("2026-12-03T00:00:00Z");
+    const to = new Date("2026-12-04T00:00:00Z");
+    await sql`INSERT INTO capybara.extension_usage (org_id,plugin,hour,counter,amount)
+      VALUES ('org-a','unsafe',${from},'net_bytes_in',9007199254740993)`.execute(raw);
+    await expect(
+      withOrgScope("org-a", () =>
+        readExtensionUsagePage(kernelDb(raw), { orgId: "org-a", from, to, page: 1, size: 20 }),
+      ),
+    ).rejects.toThrow(/safe integer/);
   });
 
   it("enforce: an org sees only its own usage rows", async () => {

@@ -247,6 +247,7 @@ describe("nav by level (role hiding is cosmetic; the kernel decides)", () => {
           ["推送", "/admin/push"],
           ["存储", "/admin/storage"],
           ["用量", "/admin/usage"],
+          ["扩展用量", "/admin/capacity"],
           ["部署设置", "/admin/settings"],
         ],
       ],

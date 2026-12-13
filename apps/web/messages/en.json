@@ -2674,6 +2674,7 @@
       "connectors": "Connectors",
       "themes": "Themes",
       "models": "Models",
+      "capacity": "Extension usage",
       "usage": "Usage",
       "settings": "Deployment settings",
       "templates": "Templates",
@@ -4990,6 +4991,33 @@
     }
   },
   "admin": {
+    "extensionUsage": {
+      "description": "Only recorded hourly workload is shown. These records cannot establish saturation. Missing records do not imply zero usage.",
+      "org": "Organization",
+      "choose": "Select an organization",
+      "window": "Last 24 complete hours · UTC",
+      "earlier": "24-hour window · UTC",
+      "prev": "Previous 24 hours",
+      "next": "Next 24 hours",
+      "refresh": "Refresh",
+      "hour": "Hour start (UTC)",
+      "plugin": "Plugin",
+      "busy": "Lane busy (s)",
+      "seconds": "{value} s busy",
+      "calls": "Calls",
+      "frames": "Stream frames",
+      "sent": "Sent (bytes)",
+      "received": "Received (bytes)",
+      "callbacks": "Broker callbacks by family",
+      "noCallbacks": "No callbacks recorded",
+      "detail": "Details",
+      "close": "Close",
+      "empty": "No usage recorded for this window.",
+      "failed": "Could not load extension usage.",
+      "orgError": "Could not load organizations.",
+      "retry": "Retry",
+      "row": "{plugin} at {hour} UTC, {seconds} seconds busy"
+    },
     "counterUsage": {
       "title": "Extension counters",
       "description": "These observations are separate from platform usage totals.",
@@ -5040,6 +5068,7 @@
       "capabilities": "Capabilities",
       "push": "Push",
       "storage": "Storage",
+      "capacity": "Extension usage",
       "usage": "Usage"
     },
     "overview": {

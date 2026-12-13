@@ -20,6 +20,8 @@ export type Column<T> = {
    * a relative time beside a `wrap` column, which then takes the rest of the row.
    */
   fit?: boolean;
+  /** Omit this column in narrow page bodies when row detail also exposes the value. */
+  secondary?: boolean;
   /**
    * The cell holds its own control (a switch): a click inside it does not open the row
    * (`onOpen`), so the control works without opening the row's Sheet.
