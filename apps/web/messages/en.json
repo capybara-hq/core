@@ -356,7 +356,7 @@
   },
   "changePassword": {
     "title": "Set a new password",
-    "subtitle": "You signed in with an initial password. Choose your own to continue.",
+    "subtitle": "You signed in with an initial password. Choose your own to continue. This signs the {product} device program out on all your computers. Sign in again on each computer to reconnect.",
     "current": "Initial password",
     "next": "New password",
     "confirm": "Repeat the new password",

@@ -331,6 +331,7 @@ export class DialInAuthService {
   ): Promise<{ machine: DeviceMachineInfo; expiresAt: string }> {
     const { info, hash } = await this.lookup(userCode, "pending");
     // Authorize is anonymous. Only the first account opening the review may dismiss it.
+    // A different first viewer can prevent denial, but cannot block confirmation by viewing.
     await this.redis.eval(
       `
       if redis.call('HGET', KEYS[1], 'status') == 'pending' then
