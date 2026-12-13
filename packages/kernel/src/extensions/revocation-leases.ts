@@ -258,12 +258,17 @@ export function leaseStateOf(grant: GrantSurface | undefined): LeaseState {
     };
   }
   const serving = new Set(grant.state === "revoked" ? [] : effectiveKeys(grant));
+  const realmsRevoked = revokedRealms(grant);
+  // Device host services run outside the sandbox. Withdraw their handlers with the realm.
+  if (realmsRevoked.includes("device")) {
+    for (const key of serving) if (key.startsWith(DEVICE_HOST_KEY_PREFIX)) serving.delete(key);
+  }
   return {
     status: grant.state,
     generation: grant.generation,
     refused: new Set(grant.keys.filter((key) => !serving.has(key))),
     serving,
-    realmsRevoked: revokedRealms(grant),
+    realmsRevoked,
   };
 }
 

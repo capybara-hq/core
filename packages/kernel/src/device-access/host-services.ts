@@ -1,6 +1,5 @@
 import {
   type ConsentState,
-  DEVICE_HOST_KEY_PREFIX,
   type DeviceAccessCtx,
   DeviceAccessError,
   type DeviceConsentRefusalDetails,
@@ -28,7 +27,7 @@ import { DeviceAccess } from "../devices/access.js";
 import { DevicesService } from "../devices/devices.service.js";
 import { ApiError } from "../errors.js";
 import { isExtensionEnabled } from "../extensions/enabled.js";
-import { grantServesLocked, instanceRevision } from "../extensions/revision-grants.js";
+import { grantCoversHostServiceLocked, instanceRevision } from "../extensions/revision-grants.js";
 import { audit } from "../identity/audit.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import { withOrgScope } from "../infra/database/org-scope.js";
@@ -992,10 +991,10 @@ export class HostServiceAccess {
    *   switch-off or a promotion updates the install before it marks placements owed, so one still
    *   open waits this read out and is then seen (never a stale answer while its placement UPDATE
    *   missed a row inserted meanwhile);
-   * - the calling revision's live grant still serves `permissions.deviceaccess.host:<service>`,
+   * - the calling revision's live grant covers the host key and both required realms,
    *   read with its grant row `FOR SHARE` (a revocation still open is waited out and seen);
    * - when the install's approved revision is another one (a draining instance of an older
-   *   revision, a promotion committed meanwhile), its grant serves the key too: a promotion to a
+   *   revision, a promotion committed meanwhile), its grant covers the service too: a promotion to a
    *   revision that drops the service owes the stops of the rows it saw, and a start after it
    *   is refused here.
    * An instance with no revision record is governed by no grant (only the switches apply).
@@ -1029,8 +1028,7 @@ export class HostServiceAccess {
       ...(caller.revision !== undefined && { revision: caller.revision }),
     });
     if (own === undefined) return null;
-    const key = `${DEVICE_HOST_KEY_PREFIX}${service}`;
-    if (own === null || !(await grantServesLocked(this.db, own, key)))
+    if (own === null || !(await grantCoversHostServiceLocked(this.db, own, service)))
       return hostKeyRevoked(caller.extension, service);
     const approved =
       install?.approved_version != null && install.approved_sha512 != null
@@ -1043,7 +1041,7 @@ export class HostServiceAccess {
     if (
       approved !== undefined &&
       (approved.version !== own.version || approved.sha512 !== own.sha512) &&
-      !(await grantServesLocked(this.db, approved, key))
+      !(await grantCoversHostServiceLocked(this.db, approved, service))
     )
       return hostKeyDropped(caller.extension, service);
     return null;

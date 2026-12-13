@@ -160,12 +160,15 @@ export function isLive(state: RevisionGrantState): boolean {
  * its serving keys) need full access on the device and an in-process server for ctx.deviceAccess.
  */
 export function grantHostServices(
-  grant: Pick<RevisionGrant, "state" | "keys" | "disabledKeys" | "retiredKeys">,
+  grant: Pick<
+    RevisionGrant,
+    "state" | "keys" | "disabledKeys" | "retiredKeys" | "realms" | "retiredForcing"
+  >,
 ): string[] {
   if (!isLive(grant.state)) return [];
-  const keys = effectiveKeys(grant);
-  if (!keys.includes(fullAccessKey("device")) || !keys.includes(fullAccessKey("server"))) return [];
-  return keys
+  const realms = effectiveRealms(grant);
+  if (!realms.device || !realms.server) return [];
+  return effectiveKeys(grant)
     .filter((key) => key.startsWith(DEVICE_HOST_KEY_PREFIX))
     .map((key) => key.slice(DEVICE_HOST_KEY_PREFIX.length));
 }
@@ -194,32 +197,35 @@ export async function instanceRevision(
 }
 
 /**
- * Whether the live grant of `revision` serves `key`, read with the grant row locked `FOR SHARE` in
+ * Whether the live grant of `revision` covers the host service, read with the grant row locked `FOR SHARE` in
  * the caller's transaction: it waits for a writer holding the row (a revocation, `lockLive` /
  * `requireLive`; a scope replacement) and then reads its outcome. A wait that ends on a generation
  * retired meanwhile reads once more with a fresh snapshot, as `requireLive` does, so a scope
  * replacement's live successor is seen. False without a live grant.
  */
-export async function grantServesLocked(
+export async function grantCoversHostServiceLocked(
   db: KernelSchemaDb,
   revision: RevisionIdentity,
-  key: string,
+  service: string,
 ): Promise<boolean> {
   const read = () =>
     db
       .selectFrom("extension_revision_grants")
-      .select(["state", "keys", "disabled_keys", "retired_keys"])
+      .select(["state", "keys", "disabled_keys", "retired_keys", "realms", "retired_forcing"])
       .where(revisionIs(revision))
       .where("state", "in", LIVE_STATES)
       .forShare()
       .executeTakeFirst();
   const row = (await read()) ?? (await read());
   if (row === undefined) return false;
-  return effectiveKeys({
+  return grantHostServices({
+    state: row.state,
+    realms: row.realms,
+    retiredForcing: row.retired_forcing,
     keys: row.keys as string[],
     disabledKeys: row.disabled_keys,
     retiredKeys: row.retired_keys,
-  }).includes(key);
+  }).includes(service);
 }
 
 /** Whether `orgId` lies in an approval scope (an org opts in or out of `all` / `optional` itself). */
@@ -1192,6 +1198,8 @@ export class ExtensionRevisionGrants {
     if (opts.superseded !== true) {
       const before = {
         state: row.state,
+        realms: row.realms,
+        retiredForcing: row.retired_forcing,
         keys: row.keys,
         disabledKeys: row.disabled_keys,
         retiredKeys: row.retired_keys,
@@ -1214,7 +1222,13 @@ export class ExtensionRevisionGrants {
   private async oweLostHostServices(
     before: Pick<
       RevisionGrant,
-      "state" | "keys" | "disabledKeys" | "retiredKeys" | "approvalScope"
+      | "state"
+      | "keys"
+      | "disabledKeys"
+      | "retiredKeys"
+      | "realms"
+      | "retiredForcing"
+      | "approvalScope"
     >,
     after: RevisionGrant,
     reason: string,
