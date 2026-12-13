@@ -6,10 +6,35 @@ import { ModelInputs, readModelInput } from "../../src/extensions/isolated/codec
 import { chatRequest, resultRequest } from "../../src/extensions/isolated/codecs/model-request.js";
 import { RpcByteChunk } from "../../src/extensions/isolated/rpc-frame.js";
 
+vi.mock("node:crypto", async (importOriginal) => {
+  const crypto = await importOriginal<typeof import("node:crypto")>();
+  return { ...crypto, randomUUID: vi.fn(crypto.randomUUID) };
+});
+
 const large = { input: ["🌐".repeat(80_000)] };
 const size = Buffer.byteLength(JSON.stringify(large));
 const live = new AbortController().signal;
 const until = () => performance.now() + 60_000;
+it("preserves sibling reservations when the first ticket allocation throws", async () => {
+  const budget = new CodecSinkBudget(size + 1);
+  expect(budget.reserve(1)).toBe(true);
+  const inputs = new ModelInputs(budget);
+  const send = vi.fn();
+  const failure = new Error("ticket allocation failed");
+  vi.mocked(randomUUID).mockImplementationOnce(() => {
+    throw failure;
+  });
+  await expect(inputs.dispatch(large, live, until(), send)).rejects.toBe(failure);
+  expect(send).not.toHaveBeenCalled();
+  expect(budget.usedBytes).toBe(1);
+  await inputs.dispatch(large, live, until(), (input) =>
+    readModelInput(input, async (payload) => inputs.read(payload)),
+  );
+  expect(budget.usedBytes).toBe(1);
+  budget.release(1);
+  expect(budget.usedBytes).toBe(0);
+});
+
 it("limits input reads to the issuing peer, one credit and exact offset until EOF", async () => {
   const budget = new CodecSinkBudget(size);
   const inputs = new ModelInputs(budget);

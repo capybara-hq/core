@@ -62,13 +62,13 @@ export class ModelInputs {
       check();
       return result;
     }
-    if (!this.budget.reserve(size)) throw modelError("overloaded");
     let key = randomUUID();
     let offset = 0;
     let done = false;
     const close = () => {
       this.readers.delete(key);
     };
+    if (!this.budget.reserve(size)) throw modelError("overloaded");
     try {
       const bytes = Buffer.from(JSON.stringify(value));
       if (bytes.length !== size) throw modelError("invalid_request");
