@@ -19,9 +19,9 @@ const ORIGIN = "https://fetch.isolation.test";
  */
 const KEYED = "/keyed";
 
-const DeploymentConfig = platformOnly(
-  z.object({
-    readerUrl: z
+const DeploymentConfig = z.object({
+  readerUrl: platformOnly(
+    z
       .string()
       .url()
       .default(ORIGIN)
@@ -31,16 +31,16 @@ const DeploymentConfig = platformOnly(
           zh: "将读取凭据绑定到平台指定的读取地址。",
         },
       }),
-    apiKey: secret(z.string())
-      .optional()
-      .meta({
-        purpose: {
-          en: "Authenticate fixture page requests to the test page server.",
-          zh: "向测试页面服务器验证测试页面请求。",
-        },
-      }),
-  }),
-);
+  ),
+  apiKey: secret(z.string())
+    .optional()
+    .meta({
+      purpose: {
+        en: "Authenticate fixture page requests to the test page server.",
+        zh: "向测试页面服务器验证测试页面请求。",
+      },
+    }),
+});
 
 /**
  * Fixture of `@capybara-hq/testing/isolation`: a `web-fetch@1` provider (catalog 12). It fetches the URL
