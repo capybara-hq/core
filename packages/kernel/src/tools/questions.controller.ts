@@ -1,6 +1,11 @@
 import { Controller, Get, HttpCode, Inject, Param, Post } from "@nestjs/common";
 import { z } from "zod";
-import { CurrentPrincipal, type Principal, requireUser } from "../identity/principal.js";
+import {
+  CurrentPrincipal,
+  type Principal,
+  requireUser,
+  SessionOnly,
+} from "../identity/principal.js";
 import { createZodDto } from "../infra/validation/create-zod-dto.js";
 import { ZBody } from "../infra/validation/zod-params.js";
 import { CurrentOrg, OrgAction, type OrgContext } from "../orgs/org.guard.js";
@@ -31,6 +36,7 @@ export class QuestionsController {
     return { question: await this.questions.get(org.orgId, id, p.account.id) };
   }
 
+  @SessionOnly()
   @Post(":id/answer")
   @HttpCode(200)
   @OrgAction("approvals.decide")

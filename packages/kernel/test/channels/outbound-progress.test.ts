@@ -1,7 +1,6 @@
 import { fileURLToPath } from "node:url";
 import type { ChannelCard } from "@capybara-hq/plugin-sdk";
 import {
-  fakeCardAction as cardAction,
   fakeDm as dm,
   type FakeChannelSent,
   type FakeChannelServer,
@@ -37,6 +36,7 @@ import {
   type TestKernel,
   waitFor,
 } from "../helpers/runs.js";
+import { reviewId, reviewLink } from "./review-link.js";
 
 /**
  * The channel progress card (conversation process blocks spec §6.2, §6.3): one progress message per
@@ -498,7 +498,7 @@ describe("channel progress card (process blocks spec §6.2)", () => {
     im.push(detailedId, dm("pa1", "u-a1", "approve this"));
     const conv = await convOf(detailedId, chat);
     const approval = await waitFor(
-      async () => sentTo("cli_pd", chat).find((s) => cardOf(s)?.kind === "approval"),
+      async () => sentTo("cli_pd", chat).find((s) => reviewLink(s)?.kind === "approval"),
       20_000,
       "approval card",
     );
@@ -517,25 +517,21 @@ describe("channel progress card (process blocks spec §6.2)", () => {
     expect(waiting.status).toBe("Asking first.");
     expect(waiting.steps).toHaveLength(1);
     expect(waiting.steps[0]).toContain("hi");
-    im.push(
-      detailedId,
-      cardAction(
-        "pa1-ok",
-        "u-a1",
-        {
-          cardKind: "approval",
-          cardId: (cardOf(approval) as { id: string }).id,
-          action: "approve",
-        },
-        approval.target,
-      ),
-    );
+    expect(
+      (
+        await owner({
+          method: "POST",
+          url: `/api/v1/orgs/${orgId}/approvals/${reviewId(approval)}/decision`,
+          payload: { decision: "approve" },
+        })
+      ).statusCode,
+    ).toBe(200);
     await settled(conv);
     await finished(progressMsg);
     const msgs = sentTo("cli_pd", chat);
     expect(msgs.map((m) => cardOf(m)?.kind ?? m.message.text)).toEqual([
       "progress",
-      "approval",
+      "bind",
       "approved answer",
     ]);
   });
@@ -653,26 +649,22 @@ describe("channel progress card (process blocks spec §6.2)", () => {
     im.push(detailedId, dm("pr2", "u-r2", "approve after rejection"));
     const conv = await convOf(detailedId, chat);
     const approval = await waitFor(
-      async () => sentTo("cli_pd", chat).find((s) => cardOf(s)?.kind === "approval"),
+      async () => sentTo("cli_pd", chat).find((s) => reviewLink(s)?.kind === "approval"),
       20_000,
       "approval card",
     );
     // the first job re-posted the card when its waiting edit was rejected, then ended
     await jobsDone(conv);
     expect(sentTo("cli_pd", chat).filter((m) => progressOf(m) !== undefined)).toHaveLength(2);
-    im.push(
-      detailedId,
-      cardAction(
-        "pr2-ok",
-        "u-r2",
-        {
-          cardKind: "approval",
-          cardId: (cardOf(approval) as { id: string }).id,
-          action: "approve",
-        },
-        approval.target,
-      ),
-    );
+    expect(
+      (
+        await owner({
+          method: "POST",
+          url: `/api/v1/orgs/${orgId}/approvals/${reviewId(approval)}/decision`,
+          payload: { decision: "approve" },
+        })
+      ).statusCode,
+    ).toBe(200);
     await settled(conv);
     await jobsDone(conv);
     // the next job's rejected edits post no further card (the fake does not dedupe sends)
@@ -755,7 +747,7 @@ describe("channel progress card (process blocks spec §6.2)", () => {
     im.push(detailedId, dm("ps1", "u-s1", "approve then stop"));
     const conv = await convOf(detailedId, chat);
     await waitFor(
-      async () => sentTo("cli_pd", chat).find((s) => cardOf(s)?.kind === "approval"),
+      async () => sentTo("cli_pd", chat).find((s) => reviewLink(s)?.kind === "approval"),
       20_000,
       "approval card",
     );
@@ -775,24 +767,20 @@ describe("channel progress card (process blocks spec §6.2)", () => {
     im.push(noEditId, dm("pm2", "u-m2", "milestone run"));
     const conv = await convOf(noEditId, chat);
     const approval = await waitFor(
-      async () => sentTo("cli_pn", chat).find((s) => cardOf(s)?.kind === "approval"),
+      async () => sentTo("cli_pn", chat).find((s) => reviewLink(s)?.kind === "approval"),
       20_000,
       "approval card",
     );
     await jobsDone(conv);
-    im.push(
-      noEditId,
-      cardAction(
-        "pm2-ok",
-        "u-m2",
-        {
-          cardKind: "approval",
-          cardId: (cardOf(approval) as { id: string }).id,
-          action: "approve",
-        },
-        approval.target,
-      ),
-    );
+    expect(
+      (
+        await owner({
+          method: "POST",
+          url: `/api/v1/orgs/${orgId}/approvals/${reviewId(approval)}/decision`,
+          payload: { decision: "approve" },
+        })
+      ).statusCode,
+    ).toBe(200);
     await settled(conv);
     // the second pinned change came in a new job within a minute of the first milestone (PG);
     // the run's end sends it as a trailing milestone

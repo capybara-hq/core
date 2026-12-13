@@ -20,10 +20,9 @@ import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import { currentScope, type OrgScope, withOrgScope } from "../../src/infra/database/org-scope.js";
 import { OUTBOX_DISPATCH_FAILS } from "../../src/infra/outbox/outbox.dispatcher.js";
-import { COLOR_FORM } from "../fixtures/plugins/mem-connector/index.js";
 import type { ScriptRule } from "../fixtures/plugins/model-script/index.js";
 import { onlyBuiltins } from "../helpers/disabled-tools.js";
-import { accountsFor } from "../helpers/identity.js";
+import { accountsFor, apiTokensFor } from "../helpers/identity.js";
 import { testMembers } from "../helpers/members.js";
 import { MODEL_FAKE } from "../helpers/model-plugins.js";
 import { drainOutbox } from "../helpers/outbox.js";
@@ -45,6 +44,7 @@ import {
   waitForTerminal,
 } from "../helpers/runs.js";
 import { finishedDeliveries } from "../helpers/subagents.js";
+import { reviewId, reviewLink } from "./review-link.js";
 
 /**
  * Channel IM integration, one kernel boot for both suites: delivery owed by the transactional
@@ -392,7 +392,7 @@ describe("IM delivery is owed (transactional outbox §8.1)", () => {
     expect(sentTo(chat)).toEqual([]);
     await relay();
     const cardMsg = await waitFor(
-      async () => sentTo(chat).find((s) => cardOf(s)?.kind === "approval"),
+      async () => sentTo(chat).find((s) => reviewLink(s)?.kind === "approval"),
       15_000,
       "approval card",
     );
@@ -585,7 +585,7 @@ describe("sub-agent cards in an IM thread", () => {
         .executeTakeFirst()
     )?.status;
 
-  it("Review Focus 2: a child's approval card is posted in the thread; approving there resumes child and parent", async () => {
+  it("a child approval links to web review and only the owner session can resume both runs", async () => {
     const before = sent().length;
     im.push(connId, dm("sa1", "u-owner", "SA approve"));
     const conv = await convOf(CHAT);
@@ -594,12 +594,12 @@ describe("sub-agent cards in an IM thread", () => {
       async () =>
         sent()
           .slice(before)
-          .find((s) => cardOf(s)?.kind === "approval"),
+          .find((s) => reviewLink(s)?.kind === "approval"),
       20_000,
       "approval card",
     );
     await cardRecorded(db, cardMsg);
-    const card = cardOf(cardMsg) as Extract<ChannelCard, { kind: "approval" }>;
+    const card = { id: reviewId(cardMsg) };
     const approval = await db
       .selectFrom("approvals")
       .select(["id", "conversation_id", "requested_for"])
@@ -607,27 +607,34 @@ describe("sub-agent cards in an IM thread", () => {
       .executeTakeFirstOrThrow();
     // the child's approval, asked of the person who wrote in the thread
     expect(approval).toEqual({ id: card.id, conversation_id: child, requested_for: ownerId });
-    expect(card).toMatchObject({
-      kind: "approval",
-      toolName: "mem-connector [echo]",
-      state: "pending",
-      webUrl: `https://cap.example/chat/${conv}?subagent=${child}`,
-    });
-    expect(card.inputPreview).toContain("sa-hi");
+    expect(reviewLink(cardMsg)?.url).toBe(
+      `https://cap.example/chat/${conv}?subagent=${child}&approval=${card.id}`,
+    );
     const events: ConversationEvent[] = await eventsOf(db, conv);
     expect(events.some((e) => e.type === "subagent_waiting")).toBe(true);
     // the parent's run ended after the dispatch; only the child waits
     await waitFor(async () => (await runStatus(conv)) === "completed", 10_000, "parent done");
 
-    im.push(
-      connId,
-      cardAction(
-        "sa1-act",
-        "u-owner",
-        { cardKind: "approval", cardId: card.id, action: "approve", scope: "once" },
-        cardMsg.target,
-      ),
-    );
+    const { token } = await apiTokensFor(db).createPersonal(ownerId, { name: "cli" });
+    for (const scope of ["once", "session", "always"]) {
+      const denied = await k.http.inject({
+        method: "POST",
+        url: `/api/v1/orgs/${orgId}/approvals/${card.id}/decision`,
+        headers: { authorization: `Bearer ${token}` },
+        payload: { decision: "approve", scope },
+      });
+      expect(denied.statusCode).toBe(403);
+      expect(denied.json().error.code).toBe("auth.session_required");
+    }
+    expect(
+      (
+        await owner({
+          method: "POST",
+          url: `/api/v1/orgs/${orgId}/approvals/${card.id}/decision`,
+          payload: { decision: "approve" },
+        })
+      ).statusCode,
+    ).toBe(200);
     await childDelivered(conv, "child echoed");
     expect(await runStatus(child)).toBe("completed");
     // the card shows the decision once the child is done
@@ -647,12 +654,12 @@ describe("sub-agent cards in an IM thread", () => {
     const inChat = () => im.sent.filter((x) => x.appId === "cli_sa" && x.target.chatId === chat);
     im.push(connId, group("sa6", "u-owner", "@bot SA deny", { chatId: chat }));
     const cardMsg = await waitFor(
-      async () => inChat().find((x) => cardOf(x)?.kind === "approval"),
+      async () => inChat().find((x) => reviewLink(x)?.kind === "approval"),
       20_000,
       "approval card",
     );
     await cardRecorded(db, cardMsg);
-    const card = cardOf(cardMsg) as Extract<ChannelCard, { kind: "approval" }>;
+    const card = { id: reviewId(cardMsg) };
     const decide = await owner({
       method: "POST",
       url: `/api/v1/orgs/${orgId}/approvals/${card.id}/decision`,
@@ -679,31 +686,24 @@ describe("sub-agent cards in an IM thread", () => {
     });
   });
 
-  it("a child's question card is posted in the thread; answering there resumes child and parent", async () => {
+  it("a child question links to review and only a web answer resumes child and parent", async () => {
     const before = sent().length;
     im.push(connId, dm("sa2", "u-owner", "SA ask"));
     const cardMsg = await waitFor(
       async () =>
         sent()
           .slice(before)
-          .find((s) => cardOf(s)?.kind === "question"),
+          .find((s) => reviewLink(s)?.kind === "question"),
       20_000,
       "question card",
     );
     await cardRecorded(db, cardMsg);
-    const card = cardOf(cardMsg) as Extract<ChannelCard, { kind: "question" }>;
+    const card = { id: reviewId(cardMsg) };
     const conv = await convOf(CHAT);
     const child = await childOf(conv);
-    // links to the parent with the child open, like the child's approval cards
-    expect(card).toMatchObject({
-      kind: "question",
-      state: "pending",
-      form: COLOR_FORM,
-      webUrl: `https://cap.example/chat/${conv}?subagent=${child}`,
-    });
-    // a sub-agent's question is answered on its card only: no text reply offered, and a message
-    // in the root conversation leaves it pending (reply-while-question spec §4.3)
-    expect(card.textReply).toBeUndefined();
+    expect(reviewLink(cardMsg)?.url).toBe(
+      `https://cap.example/chat/${conv}?subagent=${child}&question=${card.id}`,
+    );
     const aside = sent().length;
     im.push(connId, dm("sa2-m", "u-owner", "SA aside"));
     await waitFor(
@@ -714,21 +714,30 @@ describe("sub-agent cards in an IM thread", () => {
       20_000,
       "root reply to the aside",
     );
+    const { token } = await apiTokensFor(db).createPersonal(ownerId, { name: "cli" });
+    const denied = await k.http.inject({
+      method: "POST",
+      url: `/api/v1/orgs/${orgId}/questions/${card.id}/answer`,
+      headers: { authorization: `Bearer ${token}` },
+      payload: { answer: { color: "blue" } },
+    });
+    expect(denied.statusCode).toBe(403);
+    expect(denied.json().error.code).toBe("auth.session_required");
     const q = await db
       .selectFrom("questions")
       .select("status")
       .where("id", "=", card.id)
       .executeTakeFirstOrThrow();
     expect(q.status).toBe("pending");
-    im.push(
-      connId,
-      cardAction(
-        "sa2-a",
-        "u-owner",
-        { cardKind: "question", cardId: card.id, action: "answer", answer: { color: "blue" } },
-        cardMsg.target,
-      ),
-    );
+    expect(
+      (
+        await owner({
+          method: "POST",
+          url: `/api/v1/orgs/${orgId}/questions/${card.id}/answer`,
+          payload: { answer: { color: "blue" } },
+        })
+      ).statusCode,
+    ).toBe(200);
     await childDelivered(conv, "child got the color");
     const up = await waitFor(
       async () =>
@@ -750,26 +759,24 @@ describe("sub-agent cards in an IM thread", () => {
     const inChat = () => im.sent.filter((x) => x.appId === "cli_sa" && x.target.chatId === chat);
     im.push(connId, group("sa4", "u-owner", "@bot SA twice", { chatId: chat }));
     const first = await waitFor(
-      async () => inChat().find((x) => cardOf(x)?.kind === "approval"),
+      async () => inChat().find((x) => reviewLink(x)?.kind === "approval"),
       20_000,
       "first approval card",
     );
     await cardRecorded(db, first);
-    const firstId = (cardOf(first) as { id: string }).id;
-    im.push(
-      connId,
-      cardAction(
-        "sa4-a",
-        "u-owner",
-        { cardKind: "approval", cardId: firstId, action: "approve", scope: "once" },
-        first.target,
-      ),
-    );
+    const firstId = reviewId(first);
+    expect(
+      (
+        await owner({
+          method: "POST",
+          url: `/api/v1/orgs/${orgId}/approvals/${firstId}/decision`,
+          payload: { decision: "approve" },
+        })
+      ).statusCode,
+    ).toBe(200);
     const second = await waitFor(
       async () =>
-        inChat().find(
-          (x) => cardOf(x)?.kind === "approval" && (cardOf(x) as { id: string }).id !== firstId,
-        ),
+        inChat().find((x) => reviewLink(x)?.kind === "approval" && reviewId(x) !== firstId),
       20_000,
       "second approval card",
     );
@@ -782,15 +789,15 @@ describe("sub-agent cards in an IM thread", () => {
       ),
     ).toBe(true);
     await cardRecorded(db, second);
-    im.push(
-      connId,
-      cardAction(
-        "sa4-b",
-        "u-owner",
-        { cardKind: "approval", cardId: (cardOf(second) as { id: string }).id, action: "approve" },
-        second.target,
-      ),
-    );
+    expect(
+      (
+        await owner({
+          method: "POST",
+          url: `/api/v1/orgs/${orgId}/approvals/${reviewId(second)}/decision`,
+          payload: { decision: "approve" },
+        })
+      ).statusCode,
+    ).toBe(200);
     await childDelivered(conv, "child done twice");
   });
 
@@ -804,12 +811,12 @@ describe("sub-agent cards in an IM thread", () => {
     const inGroup = () => im.sent.filter((x) => x.appId === "cli_sa" && x.target.chatId === GROUP);
     im.push(connId, group("sa3", "u-owner", "@bot SA group", { chatId: GROUP }));
     const cardMsg = await waitFor(
-      async () => inGroup().find((x) => cardOf(x)?.kind === "approval"),
+      async () => inGroup().find((x) => reviewLink(x)?.kind === "approval"),
       20_000,
       "approval card in the group",
     );
     await cardRecorded(db, cardMsg);
-    const card = cardOf(cardMsg) as Extract<ChannelCard, { kind: "approval" }>;
+    const card = { id: reviewId(cardMsg) };
     const n = inGroup().length;
     im.push(
       connId,
@@ -829,16 +836,15 @@ describe("sub-agent cards in an IM thread", () => {
       .executeTakeFirstOrThrow();
     expect(row).toEqual({ status: "pending", requested_for: ownerId });
 
-    // the starter can
-    im.push(
-      connId,
-      cardAction(
-        "sa3-ok",
-        "u-owner",
-        { cardKind: "approval", cardId: card.id, action: "approve", scope: "once" },
-        cardMsg.target,
-      ),
-    );
+    expect(
+      (
+        await owner({
+          method: "POST",
+          url: `/api/v1/orgs/${orgId}/approvals/${card.id}/decision`,
+          payload: { decision: "approve" },
+        })
+      ).statusCode,
+    ).toBe(200);
     await childDelivered(await convOf(GROUP), "child echoed");
   });
 });

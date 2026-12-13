@@ -6,6 +6,7 @@ import {
   type Principal,
   patTokenId,
   requireUser,
+  SessionOnly,
 } from "../identity/principal.js";
 import { createZodDto } from "../infra/validation/create-zod-dto.js";
 import { ZBody, ZQuery } from "../infra/validation/zod-params.js";
@@ -113,6 +114,7 @@ export class ApprovalsController {
     return { approval: await this.approvals.get(org.orgId, id, p.account.id) };
   }
 
+  @SessionOnly()
   @Post(":id/decision")
   @HttpCode(200)
   @OrgAction("approvals.decide")

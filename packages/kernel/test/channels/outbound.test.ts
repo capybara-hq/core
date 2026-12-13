@@ -25,7 +25,6 @@ import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { ApprovalsService } from "../../src/tools/approvals.service.js";
-import { COLOR_FORM } from "../fixtures/plugins/mem-connector/index.js";
 import { builtinsOff, onlyBuiltins } from "../helpers/disabled-tools.js";
 import { accountsFor } from "../helpers/identity.js";
 import { testMembers } from "../helpers/members.js";
@@ -44,6 +43,7 @@ import {
   waitFor,
   waitForEvent,
 } from "../helpers/runs.js";
+import { reviewId, reviewLink } from "./review-link.js";
 
 /**
  * Task 11：出站投递（流式草稿、定稿、卡片与卡片操作、发送失败分类）。单副本；崩溃续投见 outbound.dual.test.ts。
@@ -541,7 +541,7 @@ describe("出站投递：卡片与卡片操作", () => {
   let target: ChannelTarget;
   let conv: string;
 
-  it("approval card (the call line, no raw input; web link) → 有权者点批准 → 卡片更新为已批准，运行续跑并继续投递", async () => {
+  it("only an owner session can approve the linked call and resume delivery", async () => {
     const chat = "dm-u-owner";
     const before = sentTo("cli_out", chat).length;
     im.push(connId, dm("a1", "u-owner", ECHO));
@@ -552,24 +552,16 @@ describe("出站投递：卡片与卡片操作", () => {
       async () =>
         sentTo("cli_out", chat)
           .slice(before)
-          .find((s) => cardOf(s)?.kind === "approval"),
+          .find((s) => reviewLink(s)?.kind === "approval"),
       10_000,
       "approval card",
     );
     target = cardMsg.target;
-    const card = cardOf(cardMsg) as Extract<ChannelCard, { kind: "approval" }>;
-    expect(card).toMatchObject({
-      kind: "approval",
-      id: approvalId,
-      toolName: "mem-connector [echo]",
-      agentName: "Helper",
-      state: "pending",
-      scopes: ["once", "session", "always"],
-      webUrl: `https://cap.example/chat/${conv}`,
+    expect(cardOf(cardMsg)).toMatchObject({
+      kind: "bind",
+      url: `https://cap.example/chat/${conv}?approval=${approvalId}`,
     });
-    // the call line only (no summary: the tool's title and key argument), never the raw input
-    expect(card.inputPreview).toBe("Echo: hi");
-    expect(card.inputPreview).not.toContain("sk-live-0123456789abcdef");
+    expect(JSON.stringify(cardMsg.message)).not.toContain("sk-live-0123456789abcdef");
     // The card is recorded as pending before the send; its message id is filled in, and the row
     // marked sent, in the transaction that advances last_seq after the send
     const rows = await waitFor(
@@ -596,6 +588,24 @@ describe("出站投递：卡片与卡片操作", () => {
         target,
       ),
     );
+    await waitFor(
+      async () =>
+        sentTo("cli_out", chat)
+          .slice(n)
+          .some((s) => s.message.text === "You can't handle this request."),
+      10000,
+      "callback refused",
+    );
+    expect(await approvalStatus(approvalId)).toBe("pending");
+    expect(
+      (
+        await owner({
+          method: "POST",
+          url: `/api/v1/orgs/${orgId}/approvals/${approvalId}/decision`,
+          payload: { decision: "approve" },
+        })
+      ).statusCode,
+    ).toBe(200);
     await waitFor(
       async () => (await approvalStatus(approvalId)) === "approved",
       10_000,
@@ -639,8 +649,7 @@ describe("出站投递：卡片与卡片操作", () => {
     const approvalId = (evs[evs.length - 1]?.payload as { approvalId: string } | undefined)
       ?.approvalId as string;
     const cardMsg = await waitFor(
-      async () =>
-        sentTo("cli_out", chat).find((s) => (cardOf(s) as { id?: string })?.id === approvalId),
+      async () => sentTo("cli_out", chat).find((s) => reviewLink(s)?.id === approvalId),
       10_000,
       "second approval card",
     );
@@ -727,16 +736,15 @@ describe("出站投递：卡片与卡片操作", () => {
     expect(await approvalStatus(approvalId)).toBe("pending");
     expect(updatesOf(cardMsg.messageId)).toHaveLength(updatesBefore);
 
-    // 收尾：审批人拒绝
-    im.push(
-      connId,
-      cardAction(
-        "a2-d",
-        "u-owner",
-        { cardKind: "approval", cardId: approvalId, action: "deny" },
-        target,
-      ),
-    );
+    expect(
+      (
+        await owner({
+          method: "POST",
+          url: `/api/v1/orgs/${orgId}/approvals/${approvalId}/decision`,
+          payload: { decision: "deny" },
+        })
+      ).statusCode,
+    ).toBe(200);
     await waitFor(async () => (await approvalStatus(approvalId)) === "denied", 10_000, "denied");
     await waitFor(
       async () =>
@@ -749,7 +757,7 @@ describe("出站投递：卡片与卡片操作", () => {
     await settled(conv);
   });
 
-  it("提问卡片（单选可在 IM 内答）→ 发起人在卡片上回答 → 卡片显示答案，运行续跑", async () => {
+  it("a question links to the web and a session answer resumes the run", async () => {
     const chat = "dm-u-owner";
     const before = sentTo("cli_out", chat).length;
     im.push(connId, dm("q1", "u-owner", ASK));
@@ -757,20 +765,13 @@ describe("出站投递：卡片与卡片操作", () => {
       async () =>
         sentTo("cli_out", chat)
           .slice(before)
-          .find((s) => cardOf(s)?.kind === "question"),
+          .find((s) => reviewLink(s)?.kind === "question"),
       10_000,
       "question card",
     );
     await cardRecorded(db, cardMsg);
-    const card = cardOf(cardMsg) as Extract<ChannelCard, { kind: "question" }>;
-    expect(card).toMatchObject({
-      kind: "question",
-      state: "pending",
-      form: COLOR_FORM,
-      webUrl: `https://cap.example/chat/${conv}`,
-      // a DM: any reply reaches the agent (reply-while-question spec §10.2)
-      textReply: "plain",
-    });
+    const card = { id: reviewId(cardMsg) };
+    expect(reviewLink(cardMsg)?.url).toBe(`https://cap.example/chat/${conv}?question=${card.id}`);
     const n = sentTo("cli_out", chat).length;
     im.push(
       connId,
@@ -781,6 +782,23 @@ describe("出站投递：卡片与卡片操作", () => {
         cardMsg.target,
       ),
     );
+    await waitFor(
+      async () =>
+        sentTo("cli_out", chat)
+          .slice(n)
+          .some((s) => s.message.text === "You can't handle this request."),
+      10000,
+      "callback refused",
+    );
+    expect(
+      (
+        await owner({
+          method: "POST",
+          url: `/api/v1/orgs/${orgId}/questions/${card.id}/answer`,
+          payload: { answer: { color: "blue" } },
+        })
+      ).statusCode,
+    ).toBe(200);
     const up = await waitFor(
       async () =>
         updatesOf(cardMsg.messageId).find(
@@ -805,7 +823,7 @@ describe("出站投递：卡片与卡片操作", () => {
     await settled(conv);
   });
 
-  it("a scope the approval does not allow gets the invalid-action reply and changes nothing", async () => {
+  it("a stale callback cannot grant always permission", async () => {
     const chat = "dm-u-owner";
     const known = (await eventsOf(db, conv)).filter((e) => e.type === "approval_requested").length;
     im.push(connId, dm("scope-1", "u-owner", ECHO));
@@ -820,8 +838,7 @@ describe("出站投递：卡片与卡片操作", () => {
     const approvalId = (evs[evs.length - 1]?.payload as { approvalId: string } | undefined)
       ?.approvalId as string;
     const cardMsg = await waitFor(
-      async () =>
-        sentTo("cli_out", chat).find((s) => (cardOf(s) as { id?: string })?.id === approvalId),
+      async () => sentTo("cli_out", chat).find((s) => reviewLink(s)?.id === approvalId),
       10_000,
       "approval card for the scope test",
     );
@@ -843,33 +860,33 @@ describe("出站投递：卡片与卡片操作", () => {
       ),
     );
     const reply = await waitFor(async () => im.sent.slice(n)[0], 10_000, "invalid-action reply");
-    expect(reply.message.text).toBe("That action isn't valid here. Please handle it on the web.");
+    expect(reply.message.text).toBe("You can't handle this request.");
     await sleep(300);
     expect(await approvalStatus(approvalId)).toBe("pending");
-    im.push(
-      connId,
-      cardAction(
-        "scope-d",
-        "u-owner",
-        { cardKind: "approval", cardId: approvalId, action: "deny" },
-        cardMsg.target,
-      ),
-    );
+    expect(
+      (
+        await owner({
+          method: "POST",
+          url: `/api/v1/orgs/${orgId}/approvals/${approvalId}/decision`,
+          payload: { decision: "deny" },
+        })
+      ).statusCode,
+    ).toBe(200);
     await waitFor(async () => (await approvalStatus(approvalId)) === "denied", 10_000, "denied");
   });
 
-  it("Ruling A13：匿名访客只能处理自己话题里的卡片，且范围强制为仅此一次", async () => {
+  it("anonymous guests cannot decide requests even in their own thread", async () => {
     const chat = "grp-anon";
     im.push(anonId, group("an1", "u-anon-a", ECHO, { chatId: chat }));
     const cardMsg = await waitFor(
       async () =>
         im.sent.find(
-          (s) => s.appId === "cli_anon" && chatOf(s) === chat && cardOf(s)?.kind === "approval",
+          (s) => s.appId === "cli_anon" && chatOf(s) === chat && reviewLink(s)?.kind === "approval",
         ),
       15_000,
       "anonymous approval card",
     );
-    const approvalId = (cardOf(cardMsg) as { id: string }).id;
+    const approvalId = reviewId(cardMsg);
     expect(cardMsg.target).toEqual({ chatId: chat, chatType: "group", threadId: "an1" });
     await cardRecorded(db, cardMsg);
     // 另一个匿名访客（同一个共享访客账号）在别的话题里点了这张卡片
@@ -888,7 +905,7 @@ describe("出站投递：卡片与卡片操作", () => {
     expect(refused.message.text).toBe("You can't handle this request.");
     await sleep(300);
     expect(await approvalStatus(approvalId)).toBe("pending");
-    // 发起的匿名访客在自己的话题里批准「以后都允许」→ 只按仅此一次生效
+    const beforeOwn = im.sent.length;
     im.push(
       anonId,
       cardAction(
@@ -898,17 +915,22 @@ describe("出站投递：卡片与卡片操作", () => {
         cardMsg.target,
       ),
     );
-    await waitFor(async () => (await approvalStatus(approvalId)) === "approved", 10_000, "ok");
+    await waitFor(
+      async () =>
+        im.sent.slice(beforeOwn).some((s) => s.message.text === "You can't handle this request."),
+      10000,
+      "callback refused",
+    );
+    expect(await approvalStatus(approvalId)).toBe("pending");
     const a = await db
       .selectFrom("approvals")
       .select("scope")
       .where("id", "=", approvalId)
       .executeTakeFirstOrThrow();
-    expect(a.scope).toBe("once");
-    await settled(await convOf(anonId, chat));
+    expect(a.scope).toBeNull();
   });
 
-  it("a DM reply while the question waits skips it: the card turns skipped, the run's reply follows, a late click is already handled", async () => {
+  it("a direct reply skips a pending question and a late callback cannot answer it", async () => {
     const chat = "dm-u-owner";
     const before = sentTo("cli_out", chat).length;
     im.push(connId, dm("qs1", "u-owner", ASK));
@@ -916,13 +938,13 @@ describe("出站投递：卡片与卡片操作", () => {
       async () =>
         sentTo("cli_out", chat)
           .slice(before)
-          .find((s) => cardOf(s)?.kind === "question"),
+          .find((s) => reviewLink(s)?.kind === "question"),
       10_000,
       "question card",
     );
     await cardRecorded(db, cardMsg);
-    const card = cardOf(cardMsg) as Extract<ChannelCard, { kind: "question" }>;
-    expect(card.textReply).toBe("plain");
+    const card = { id: reviewId(cardMsg) };
+    expect(cardOf(cardMsg)).not.toHaveProperty("textReply");
     const n = sentTo("cli_out", chat).length;
     im.push(connId, dm("qs2", "u-owner", "echo:changed my mind"));
     const up = await waitFor(
@@ -956,25 +978,24 @@ describe("出站投递：卡片与卡片操作", () => {
       ),
     );
     await waitFor(
-      async () =>
-        im.sent.slice(m).some((s) => s.message.text === "This request has already been handled."),
+      async () => im.sent.slice(m).some((s) => s.message.text === "You can't handle this request."),
       10_000,
       "already handled",
     );
     await settled(conv);
   });
 
-  it("in a group thread the card asks for a mention; a reply mentioning the bot skips the question", async () => {
+  it("mentioning the bot in a group thread skips the pending question", async () => {
     const chat = "grp-qskip";
     im.push(connId, group("gq1", "u-owner", ASK, { chatId: chat }));
     const cardMsg = await waitFor(
-      async () => sentTo("cli_out", chat).find((s) => cardOf(s)?.kind === "question"),
+      async () => sentTo("cli_out", chat).find((s) => reviewLink(s)?.kind === "question"),
       15_000,
       "group question card",
     );
     await cardRecorded(db, cardMsg);
-    const card = cardOf(cardMsg) as Extract<ChannelCard, { kind: "question" }>;
-    expect(card.textReply).toBe("mention");
+    const card = { id: reviewId(cardMsg) };
+    expect(cardOf(cardMsg)).not.toHaveProperty("textReply");
     im.push(
       connId,
       group("gq2", "u-owner", "echo:in the thread", { chatId: chat, threadId: "gq1" }),
@@ -996,20 +1017,20 @@ describe("出站投递：卡片与卡片操作", () => {
     await settled(await convOf(connId, chat));
   });
 
-  it("anonymous guests share the guest account: another guest's reply in the thread skips the question, as they could answer it", async () => {
+  it("a guest reply in a shared thread skips the pending question", async () => {
     const chat = "grp-anon-q";
     im.push(anonId, group("ga1", "u-anon-a", ASK, { chatId: chat }));
     const cardMsg = await waitFor(
       async () =>
         im.sent.find(
-          (s) => s.appId === "cli_anon" && chatOf(s) === chat && cardOf(s)?.kind === "question",
+          (s) => s.appId === "cli_anon" && chatOf(s) === chat && reviewLink(s)?.kind === "question",
         ),
       15_000,
       "guest question card",
     );
     await cardRecorded(db, cardMsg);
-    const card = cardOf(cardMsg) as Extract<ChannelCard, { kind: "question" }>;
-    expect(card.textReply).toBe("mention");
+    const card = { id: reviewId(cardMsg) };
+    expect(cardOf(cardMsg)).not.toHaveProperty("textReply");
     im.push(
       anonId,
       group("ga2", "u-anon-b", "echo:guest reply", { chatId: chat, threadId: "ga1" }),
@@ -1049,7 +1070,7 @@ describe("network asks in IM (network ask-to-allow spec §6.4, §6.5)", () => {
     const echo = await waitForEvent(db, conversationId, (e) => e.type === "approval_requested");
     const echoId = (echo.payload as { approvalId: string }).approvalId;
     await waitFor(
-      async () => sentTo(app, chat).find((s) => (cardOf(s) as { id?: string })?.id === echoId),
+      async () => sentTo(app, chat).find((s) => reviewLink(s)?.id === echoId),
       10_000,
       "echo approval card",
     );
@@ -1098,7 +1119,7 @@ describe("network asks in IM (network ask-to-allow spec §6.4, §6.5)", () => {
       }),
     );
     const cardMsg = await waitFor(
-      async () => sentTo(app, chat).find((s) => (cardOf(s) as { id?: string })?.id === ask.id),
+      async () => sentTo(app, chat).find((s) => reviewLink(s)?.id === ask.id),
       10_000,
       "network ask card",
     );
@@ -1106,21 +1127,19 @@ describe("network asks in IM (network ask-to-allow spec §6.4, §6.5)", () => {
     return { conversationId, echoId, askId: ask.id, owner, cardMsg };
   }
 
-  /** Denies the echo approval as `sender` so the run finishes, then waits for the delivery. */
-  async function finish(conn: string, sender: string, echoId: string, cardMsg: FakeChannelSent) {
-    im.push(
-      conn,
-      cardAction(
-        `fin-${echoId.slice(0, 8)}`,
-        sender,
-        { cardKind: "approval", cardId: echoId, action: "deny" },
-        cardMsg.target,
-      ),
-    );
-    await waitFor(async () => (await approvalStatus(echoId)) === "denied", 10_000, "echo denied");
+  async function finish(echoId: string) {
+    expect(
+      (
+        await owner({
+          method: "POST",
+          url: `/api/v1/orgs/${orgId}/approvals/${echoId}/decision`,
+          payload: { decision: "deny" },
+        })
+      ).statusCode,
+    ).toBe(200);
   }
 
-  it("the card names the hosts and the command, labels its scopes; the owner's click allows once and the card updates; another member's click changes nothing", async () => {
+  it("network requests expose only the review link and require a web decision", async () => {
     const chat = "grp-net-1";
     const { conversationId, echoId, askId, cardMsg } = await networkAsk(
       connId,
@@ -1130,29 +1149,8 @@ describe("network asks in IM (network ask-to-allow spec §6.4, §6.5)", () => {
       ownerId,
       ["files.slack.com", "slack-edge.com"],
     );
-    const card = cardOf(cardMsg) as Extract<ChannelCard, { kind: "approval" }>;
-    expect(cardMsg.message.text).toBe("The agent wants to reach 2 domains. Allow?");
-    expect(card).toMatchObject({
-      kind: "approval",
-      id: askId,
-      title: "The agent wants to reach 2 domains. Allow?",
-      toolName: "Bash",
-      agentName: "Helper",
-      state: "pending",
-      scopes: ["once"],
-      scopeLabels: { once: "Allow this time" },
-      webUrl: `https://cap.example/chat/${conversationId}`,
-    });
-    // the hosts, the command (the connection's secret redacted) and that the decision covers all
-    expect(card.inputPreview.split("\n")).toEqual([
-      "files.slack.com",
-      "slack-edge.com",
-      "",
-      expect.stringMatching(/^curl -fsSL https:\/\/files\.slack\.com\/x/),
-      "",
-      "This decision applies to all the domains above",
-    ]);
-    expect(card.inputPreview).not.toContain("app-secret-1234567");
+    expect(reviewId(cardMsg)).toBe(askId);
+    expect(JSON.stringify(cardMsg.message)).not.toContain("app-secret-1234567");
 
     // another member of the org clicks: only the device owner decides a network ask
     const updatesBefore = updatesOf(cardMsg.messageId).length;
@@ -1172,16 +1170,15 @@ describe("network asks in IM (network ask-to-allow spec §6.4, §6.5)", () => {
     expect(await approvalStatus(askId)).toBe("pending");
     expect(updatesOf(cardMsg.messageId)).toHaveLength(updatesBefore);
 
-    // the owner allows it this time: every host asked, decided via the IM
-    im.push(
-      connId,
-      cardAction(
-        "net1-a",
-        "u-owner",
-        { cardKind: "approval", cardId: askId, action: "approve", scope: "once" },
-        cardMsg.target,
-      ),
-    );
+    expect(
+      (
+        await owner({
+          method: "POST",
+          url: `/api/v1/orgs/${orgId}/approvals/${askId}/decision`,
+          payload: { decision: "approve" },
+        })
+      ).statusCode,
+    ).toBe(200);
     await waitFor(async () => (await approvalStatus(askId)) === "approved", 10_000, "approved");
     const a = await db
       .selectFrom("approvals")
@@ -1199,7 +1196,7 @@ describe("network asks in IM (network ask-to-allow spec §6.4, §6.5)", () => {
       .where("action", "=", "device.network_allowed")
       .where(sql<boolean>`detail->>'approvalId' = ${askId}`)
       .executeTakeFirstOrThrow();
-    expect(audit.detail).toMatchObject({ via: "im", by: ownerId });
+    expect(audit.detail).toMatchObject({ via: "web", by: ownerId });
     const up = await waitFor(
       async () =>
         updatesOf(cardMsg.messageId).find(
@@ -1209,7 +1206,7 @@ describe("network asks in IM (network ask-to-allow spec §6.4, §6.5)", () => {
       "card approved",
     );
     expect(cardOf(up)).toMatchObject({ id: askId, state: "approved", decidedBy: "Owner" });
-    await finish(connId, "u-owner", echoId, cardMsg);
+    await finish(echoId);
     await settled(conversationId);
   });
 
@@ -1223,10 +1220,7 @@ describe("network asks in IM (network ask-to-allow spec §6.4, §6.5)", () => {
       ownerId,
       ["files.slack.com"],
     );
-    const card = cardOf(cardMsg) as Extract<ChannelCard, { kind: "approval" }>;
-    expect(card.title).toBe("The agent wants to reach files.slack.com. Allow?");
-    // one host: no line about deciding for all of them
-    expect(card.inputPreview).not.toContain("This decision applies");
+    expect(reviewId(cardMsg)).toBe(askId);
     im.push(
       connId,
       group("net2-r", "u-owner", "echo:never mind", { chatId: chat, threadId: "net2" }),
@@ -1241,7 +1235,7 @@ describe("network asks in IM (network ask-to-allow spec §6.4, §6.5)", () => {
       "card skipped",
     );
     expect(cardOf(up)).toMatchObject({ kind: "approval", id: askId, state: "skipped" });
-    await finish(connId, "u-owner", echoId, cardMsg);
+    await finish(echoId);
     await settled(conversationId);
   });
 
@@ -1249,7 +1243,7 @@ describe("network asks in IM (network ask-to-allow spec §6.4, §6.5)", () => {
     const chat = "grp-net-anon";
     // the worst case: the ask is the shared guest account's own (a guest cannot own a device,
     // but the IM refuses before the owner check)
-    const { conversationId, echoId, askId, owner, cardMsg } = await networkAsk(
+    const { askId, cardMsg } = await networkAsk(
       anonId,
       "cli_anon",
       chat,
@@ -1271,12 +1265,7 @@ describe("network asks in IM (network ask-to-allow spec §6.4, §6.5)", () => {
     expect(refused.message.text).toBe("You can't handle this request.");
     await sleep(300);
     expect(await approvalStatus(askId)).toBe("pending");
-    // denied outside the IM; the guest finishes the run
-    await withOrgScope(orgId, () =>
-      k.app.get(ApprovalsService).decide(orgId, askId, owner, { decision: "deny" }),
-    );
-    await finish(anonId, "u-anon-a", echoId, cardMsg);
-    await settled(conversationId);
+    expect(await approvalStatus(askId)).toBe("pending");
   });
 });
 
@@ -1299,24 +1288,24 @@ describe("cards speak the requester's language (run context spec §3.4)", () => 
       async () =>
         sentTo("cli_out", chat)
           .slice(before)
-          .find((s) => cardOf(s)?.kind === "approval"),
+          .find((s) => reviewLink(s)?.kind === "approval"),
       10_000,
       "approval card",
     );
     expect(cardMsg.locale).toBe("zh");
     expect(cardMsg.message.text).toBe("需要你的批准");
-    const card = cardOf(cardMsg) as Extract<ChannelCard, { kind: "approval" }>;
-    expect(card.title).toBe("需要你的批准");
+    const card = { id: reviewId(cardMsg) };
+    expect(cardOf(cardMsg)).toMatchObject({ kind: "bind", text: "需要你的批准" });
     await cardRecorded(db, cardMsg);
-    im.push(
-      connId,
-      cardAction(
-        "zh-1-act",
-        "u-member",
-        { cardKind: "approval", cardId: card.id, action: "deny" },
-        cardMsg.target,
-      ),
-    );
+    expect(
+      (
+        await mem({
+          method: "POST",
+          url: `/api/v1/orgs/${orgId}/approvals/${card.id}/decision`,
+          payload: { decision: "deny" },
+        })
+      ).statusCode,
+    ).toBe(200);
     const up = await waitFor(
       async () =>
         updatesOf(cardMsg.messageId).find(
@@ -1341,7 +1330,7 @@ describe("T5a: cards are recorded before they are sent", () => {
       )
     ).rows[0];
 
-  it("a click right after the card appears is accepted while the send response is still pending; the update waits for message_id", async () => {
+  it("an immediate web decision waits for message_id before updating the review link", async () => {
     const chat = "dm-u-owner";
     const before = sentTo("cli_out", chat).length;
     // The platform shows the card at once but answers the send call 1 s later
@@ -1351,11 +1340,11 @@ describe("T5a: cards are recorded before they are sent", () => {
       async () =>
         sentTo("cli_out", chat)
           .slice(before)
-          .find((s) => cardOf(s)?.kind === "approval"),
+          .find((s) => reviewLink(s)?.kind === "approval"),
       10_000,
       "approval card",
     );
-    const approvalId = (cardOf(cardMsg) as { id: string }).id;
+    const approvalId = reviewId(cardMsg);
     // Recorded before the send: the row exists while the platform has not answered yet
     expect(await cardRow(approvalId)).toEqual({ message_id: null, status: "pending" });
     const sentBefore = im.sent.length;
@@ -1379,16 +1368,15 @@ describe("T5a: cards are recorded before they are sent", () => {
         cardMsg.target,
       ),
     );
-    // The approver clicks immediately
-    im.push(
-      connId,
-      cardAction(
-        "t5a-ok",
-        "u-owner",
-        { cardKind: "approval", cardId: approvalId, action: "approve", scope: "once" },
-        cardMsg.target,
-      ),
-    );
+    expect(
+      (
+        await owner({
+          method: "POST",
+          url: `/api/v1/orgs/${orgId}/approvals/${approvalId}/decision`,
+          payload: { decision: "approve" },
+        })
+      ).statusCode,
+    ).toBe(200);
     await waitFor(
       async () => (await approvalStatus(approvalId)) === "approved",
       10_000,
@@ -1437,24 +1425,20 @@ describe("T5a: cards are recorded before they are sent", () => {
             s.message.text === "You can't handle this request.",
         ),
     ).toHaveLength(0);
-    expect(
-      sentTo("cli_out", chat).filter(
-        (s) => (cardOf(s) as { id?: string } | undefined)?.id === approvalId,
-      ),
-    ).toHaveLength(1);
+    expect(sentTo("cli_out", chat).filter((s) => reviewLink(s)?.id === approvalId)).toHaveLength(1);
   });
 });
 
 describe("卡片操作：eventId 去重与缺 threadId（Ruling A26）", () => {
-  it("平台用同一 eventId 重投卡片点击 → 只处理一次（不回「已处理」）", async () => {
+  it("a redelivered callback is refused once per event ID", async () => {
     const chat = "grp-evt";
     im.push(connId, group("ev1", "u-owner", ECHO, { chatId: chat }));
     const cardMsg = await waitFor(
-      async () => sentTo("cli_out", chat).find((s) => cardOf(s)?.kind === "approval"),
+      async () => sentTo("cli_out", chat).find((s) => reviewLink(s)?.kind === "approval"),
       15_000,
       "approval card",
     );
-    const approvalId = (cardOf(cardMsg) as { id: string }).id;
+    const approvalId = reviewId(cardMsg);
     await cardRecorded(db, cardMsg);
     // 未绑定的人在卡片所在的群里点卡片，插件声称是私聊 → 仍按记下的群处理：只提示去私聊，不含链接
     const n0 = im.sent.length;
@@ -1484,26 +1468,39 @@ describe("卡片操作：eventId 去重与缺 threadId（Ruling A26）", () => {
     } as const;
     im.push(connId, tap);
     im.push(connId, tap);
-    await waitFor(async () => (await approvalStatus(approvalId)) === "approved", 10_000, "ok");
-    await settled(await convOf(connId, chat));
-    await sleep(500);
+    await waitFor(
+      async () => im.sent.slice(n).some((s) => s.message.text === "You can't handle this request."),
+      10000,
+      "callback refused",
+    );
+    expect(await approvalStatus(approvalId)).toBe("pending");
     expect(
-      im.sent.slice(n).filter((s) => s.message.text === "This request has already been handled."),
-    ).toEqual([]);
+      (
+        await owner({
+          method: "POST",
+          url: `/api/v1/orgs/${orgId}/approvals/${approvalId}/decision`,
+          payload: { decision: "approve" },
+        })
+      ).statusCode,
+    ).toBe(200);
+    await settled(await convOf(connId, chat));
+    expect(
+      im.sent.slice(n).filter((s) => s.message.text === "You can't handle this request."),
+    ).toHaveLength(1);
   });
 
-  it("群里的卡片点击不带 threadId → 按发卡片时记下的话题判断（匿名访客照常处理自己话题里的卡片）", async () => {
+  it("a callback missing its thread cannot decide a guest request", async () => {
     const chat = "grp-anon-nothread";
     im.push(anonId, group("nt1", "u-anon-c", ECHO, { chatId: chat }));
     const cardMsg = await waitFor(
       async () =>
         im.sent.find(
-          (s) => s.appId === "cli_anon" && chatOf(s) === chat && cardOf(s)?.kind === "approval",
+          (s) => s.appId === "cli_anon" && chatOf(s) === chat && reviewLink(s)?.kind === "approval",
         ),
       15_000,
       "anonymous approval card",
     );
-    const approvalId = (cardOf(cardMsg) as { id: string }).id;
+    const approvalId = reviewId(cardMsg);
     await cardRecorded(db, cardMsg);
     const n = im.sent.length;
     im.push(
@@ -1515,11 +1512,12 @@ describe("卡片操作：eventId 去重与缺 threadId（Ruling A26）", () => {
         { chatId: chat, chatType: "group" },
       ),
     );
-    await waitFor(async () => (await approvalStatus(approvalId)) === "approved", 20_000, "ok");
-    expect(
-      im.sent.slice(n).filter((s) => s.message.text === "You can't handle this request."),
-    ).toEqual([]);
-    await settled(await convOf(anonId, chat));
+    await waitFor(
+      async () => im.sent.slice(n).some((s) => s.message.text === "You can't handle this request."),
+      10000,
+      "callback refused",
+    );
+    expect(await approvalStatus(approvalId)).toBe("pending");
   });
 });
 
@@ -1528,7 +1526,7 @@ describe("features.cards / threads = false 的渠道（Ruling A33）", () => {
     const chat = "grp-plain";
     im.push(plainId, group("pl1", "u-owner", ECHO, { chatId: chat }));
     const cardMsg = await waitFor(
-      async () => sentTo("cli_plain", chat).find((s) => s.message.text.includes("[Approval]")),
+      async () => sentTo("cli_plain", chat).find((s) => s.message.text.includes("?approval=")),
       15_000,
       "approval as text",
     );
