@@ -111,6 +111,7 @@
   "extensions/isolated-metrics.test.ts",
   "extensions/isolated-model-chat.test.ts",
   "extensions/isolated-model-credentials.test.ts",
+  "extensions/isolated-model-results.test.ts",
   "extensions/isolated-model-upload.test.ts",
   "extensions/isolated-network-policy-cache.test.ts",
   "extensions/isolated-node-budget.test.ts",

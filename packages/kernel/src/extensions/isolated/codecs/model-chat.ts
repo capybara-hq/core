@@ -3,6 +3,7 @@ import { ApiError } from "../../../errors.js";
 import { linkSignals } from "../../../linked-signal.js";
 import { IsolatedRpcError } from "../rpc-frame.js";
 import type { StreamConsumer } from "../rpc-stream.js";
+import { checkModelCancellation } from "./model-cancellation.js";
 import {
   failure,
   MODEL_EVENTS,
@@ -72,16 +73,7 @@ async function* readChat(
   };
   const check = () => {
     if (!call.signal.aborted && performance.now() >= idleAt) expiry();
-    if (!call.signal.aborted) return;
-    const reason: unknown = call.signal.reason;
-    // Only a trusted cancellation source can withdraw authority. A credential refusal
-    // from dispatch still follows the authentication error path.
-    if (reason instanceof ApiError) throw reason;
-    if (reason instanceof IsolatedRpcError && reason.code !== "refused")
-      throw transportFailure(reason);
-    throw modelError(
-      reason instanceof DOMException && reason.name === "TimeoutError" ? "timeout" : "aborted",
-    );
+    checkModelCancellation(call.signal);
   };
   const wake = () => {
     slot?.ack.open();
