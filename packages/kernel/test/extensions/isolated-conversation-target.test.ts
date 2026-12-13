@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { CtxReadError } from "@capybara-hq/plugin-sdk";
 import { expect, it, vi } from "vitest";
 import { mirrorScope } from "../../src/conversations/external/mirror-scope.js";
 import type { KernelExtensionContext } from "../../src/ctx/create-ctx.js";
@@ -195,6 +196,16 @@ it("restricts input pulls to the issuing scope and exact offset and releases par
   await expect(chunk(0)).rejects.toThrow();
   expect(budget.usedBytes).toBe(0);
   expect(ctx.appendExternal).not.toHaveBeenCalled();
+  ctx.appendExternal.mockRejectedValueOnce(new CtxReadError("external_event_limit", "Daily limit"));
+  await expect(
+    exchange.callback(
+      "target.write",
+      [request.mirror, "appendExternal", { orgId: "org", conversationId: "c", events: [] }],
+      lane,
+      ctx,
+      codec.signal,
+    ),
+  ).resolves.toBe("external_event_limit");
   const write = () =>
     exchange.callback(
       "target.write",

@@ -206,14 +206,18 @@ const held = async (deviceId: string) => {
 const codeOf = (body: string) => (JSON.parse(body) as { error: { code: string } }).error.code;
 
 describe("GET /device/connect", () => {
-  it("reserves the address budget before checking the machine credential", async () => {
+  it("ignores spoofed XFF from an untrusted peer before credential lookup", async () => {
     const limit = NAMED_THROTTLERS.find((t) => t.name === "device-connect-ip");
     if (!limit) throw new Error("Missing device connect limit");
     const key = credentialRedisKey(limit, "127.0.0.1");
     await redis.set(key, String(limit.limit), "PX", limit.ttl);
     const admit = vi.spyOn(k.app.get(DialInGateway), "admit");
     try {
-      const r = await refusal(url, { Authorization: "Bearer invalid" });
+      const r = await refusal(url, {
+        Authorization: "Bearer invalid",
+        "X-Forwarded-For": "203.0.113.9",
+      });
+      expect(await redis.exists(credentialRedisKey(limit, "203.0.113.9"))).toBe(0);
       expect(r?.status).toBe(429);
       expect(admit).not.toHaveBeenCalled();
     } finally {

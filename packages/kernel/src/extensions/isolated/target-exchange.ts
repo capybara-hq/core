@@ -147,7 +147,9 @@ export class TargetExchange {
       } catch (error) {
         if (
           error instanceof CtxReadError &&
-          (error.code === "org_disabled" || error.code === "invalid_args")
+          (error.code === "org_disabled" ||
+            error.code === "invalid_args" ||
+            error.code === "external_event_limit")
         )
           return error.code;
         throw error;

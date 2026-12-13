@@ -211,6 +211,11 @@ const cutUtf16 = (s: string, max: number): string => {
   return /[\uD800-\uDBFF]$/.test(out) ? out.slice(0, -1) : out;
 };
 
+// The local-agents daemon fixture emits two activities per tool plus a message and a turn.
+// At one such cycle per second, 24 hours costs 345,600 events. Allow over 11 times that.
+const DAILY_EXTERNAL_EVENTS = 4_000_000;
+const PAUSE_TITLE = "Mirroring paused: daily limit reached. Resumes at midnight UTC.";
+
 /** The idempotency key of an event a target appends: its own id (an activity's per status). */
 function externalIdemKey(e: ExternalEvent): string | undefined {
   switch (e.type) {
@@ -1348,8 +1353,16 @@ export class ExternalConversationsService {
       throw new CtxReadError("invalid_args", errMsg(e));
     }
     await this.assertServes(extension, args.orgId);
-    const toSeq = await this.appendIn(extension, args.orgId, conversationId, events, fence);
+    const { toSeq, limited } = await this.appendIn(
+      extension,
+      args.orgId,
+      conversationId,
+      events,
+      fence,
+    );
     if (toSeq !== null) await this.eventLog.notify(conversationId, toSeq);
+    // Surface the refusal only after committing any closes and the one visible notice.
+    if (limited) throw new CtxReadError("external_event_limit", PAUSE_TITLE);
   }
 
   @Transactional()
@@ -1359,11 +1372,11 @@ export class ExternalConversationsService {
     conversationId: string,
     events: ExternalEvent[],
     fence: () => void,
-  ): Promise<number | null> {
+  ): Promise<{ toSeq: number | null; limited: boolean }> {
     const { accountId } = await this.ownRow(extension, orgId, conversationId, true);
     fence();
     const known = await this.knownRequests(orgId, conversationId, events);
-    const appends: AppendEvent[] = events
+    let appends: AppendEvent[] = events
       // closing a request the conversation never had is a no-op (one answered already shares the
       // resolution key with its answer, so it is not written either)
       .filter((e) => e.type !== "external_request_closed" || known.has(e.payload.requestId))
@@ -1371,30 +1384,62 @@ export class ExternalConversationsService {
         const idemKey = externalIdemKey(e);
         return { ...projectExternal(e), ...(idemKey !== undefined && { idemKey }) };
       });
-    if (appends.length === 0) return null;
+    if (appends.length === 0) return { toSeq: null, limited: false };
+    // ownRow holds the conversation lock through the log append and counter update.
+    const budget = await this.db
+      .selectFrom("conversations")
+      .select([
+        "external_event_count",
+        "external_event_day",
+        sql<number>`floor(extract(epoch from statement_timestamp()) / 86400)::int`.as("today"),
+      ])
+      .where("org_id", "=", orgId)
+      .where("id", "=", conversationId)
+      .executeTakeFirstOrThrow();
+    const used = budget.today > budget.external_event_day ? 0 : budget.external_event_count;
+    const day = Math.max(budget.today, budget.external_event_day);
+    const charged = appends.filter((e) => e.type !== "external_request_closed");
+    let limited = false;
+    if (used + charged.length > DAILY_EXTERNAL_EVENTS) {
+      // A retry at capacity still succeeds. Probe only this bounded batch's idempotency keys.
+      const keys = new Set(charged.flatMap((e) => (e.idemKey ? [e.idemKey] : [])));
+      if (keys.size) {
+        const prior = await this.db
+          .selectFrom("conversation_events")
+          .select("idem_key")
+          .where("org_id", "=", orgId)
+          .where("conversation_id", "=", conversationId)
+          .where("idem_key", "in", [...keys])
+          .execute();
+        for (const row of prior) if (row.idem_key) keys.delete(row.idem_key);
+      }
+      const fresh = keys.size + charged.filter((e) => !e.idemKey).length;
+      limited = fresh > 0 && used + fresh > DAILY_EXTERNAL_EVENTS;
+      if (limited) {
+        appends = appends.filter((e) => e.type === "external_request_closed");
+        if (used <= DAILY_EXTERNAL_EVENTS)
+          appends.push({
+            type: "external_activity",
+            idemKey: `mirror-paused:${day}`,
+            payload: { activityId: `mirror-paused-${day}`, title: PAUSE_TITLE, status: "failed" },
+          });
+      }
+    }
     fence();
+    if (!appends.length) return { toSeq: null, limited };
     const r = await this.eventLog.appendInReport(conversationId, appends);
     const written = r.events.filter((_, i) => r.fresh[i] === true);
-    // The conversation is locked. Count after deduplication and roll back a fresh batch
-    // above the daily budget before posting inbox items. Always let a request close.
-    if (written.some((e) => e.type !== "external_request_closed")) {
-      const excess = await this.db
-        .selectFrom("conversation_events")
-        .select("seq")
+    // A value above the limit marks a paused bucket, even when a whole batch did not fit.
+    const count = limited
+      ? DAILY_EXTERNAL_EVENTS + 1
+      : used + written.filter((e) => e.type !== "external_request_closed").length;
+    if (count !== used)
+      await this.db
+        .updateTable("conversations")
+        .set({ external_event_count: count, external_event_day: day })
         .where("org_id", "=", orgId)
-        .where("conversation_id", "=", conversationId)
-        .where("type", "in", [
-          "external_message",
-          "external_activity",
-          "external_request",
-          "external_turn",
-        ])
-        .where("created_at", ">=", sql<Date>`now() - interval '24 hours'`)
-        .offset(10000)
-        .limit(1)
-        .executeTakeFirst();
-      if (excess) throw new RangeError("Daily external event quota reached for this conversation");
-    }
+        .where("id", "=", conversationId)
+        .execute();
     // a new request also reaches the owner's inbox (spec call 8), and a closed one leaves it (as
     // an answer does), in the same transaction
     for (const e of written) {
@@ -1408,7 +1453,7 @@ export class ExternalConversationsService {
         );
     }
     fence();
-    return written.length === 0 ? null : Math.max(...written.map((e) => e.seq));
+    return { toSeq: written.length === 0 ? null : Math.max(...written.map((e) => e.seq)), limited };
   }
 
   /**

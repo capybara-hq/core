@@ -1340,7 +1340,7 @@ describe("the mirror", () => {
     expect(await echoes(id)).toEqual(["echo: mine", "sneaky"]);
   });
 
-  it("rolls back new external events over the daily budget and admits a retry", async () => {
+  it("pauses mirroring once per UTC day, preserves retries and closes, then resumes", async () => {
     const id = await startConversation("quota");
     const ctx = fakeTargetConversations();
     const append = (messageId: string) =>
@@ -1353,17 +1353,56 @@ describe("the mirror", () => {
           ],
         }),
       );
+    const send = (events: ExternalEvent[]) =>
+      withOrgScope(orgId, () => ctx.appendExternal({ orgId, conversationId: id, events }));
+    await send([
+      {
+        type: "external_request",
+        payload: {
+          requestId: "pending",
+          title: "Continue?",
+          options: [{ id: "yes", label: { en: "Yes", zh: "是" } }],
+        },
+      },
+    ]);
     await append("kept");
-    await sql`INSERT INTO capybara.conversation_events (org_id, conversation_id, seq, type, payload)
-      SELECT ${orgId}, ${id}, n, 'external_activity', '{}'::jsonb FROM generate_series(100001,110000) AS n`.execute(
-      db,
-    );
+    const bucket = () =>
+      db.updateTable("conversations").where("org_id", "=", orgId).where("id", "=", id);
+    await bucket().set({ external_event_count: 4_000_000 }).execute();
     await append("kept");
-    await expect(append("refused")).rejects.toThrow(/quota/);
-    await sql`DELETE FROM capybara.conversation_events WHERE org_id = ${orgId} AND conversation_id = ${id} AND seq >= 100001`.execute(
-      db,
-    );
+    for (const message of ["refused", "again"])
+      await expect(append(message)).rejects.toMatchObject({ code: "external_event_limit" });
+    await expect(
+      send([
+        { type: "external_request_closed", payload: { requestId: "pending", reason: "cancelled" } },
+        { type: "external_turn", payload: { state: "failed", error: "test" } },
+      ]),
+    ).rejects.toMatchObject({ code: "external_event_limit" });
+    const log = await eventsOf(id);
+    expect(log.filter((e) => e.type === "external_request_closed")).toHaveLength(1);
+    expect(
+      log.filter(
+        (e) =>
+          e.type === "external_activity" &&
+          (e.payload as { title: string }).title.startsWith("Mirroring paused"),
+      ),
+    ).toHaveLength(1);
+    expect(
+      log.some(
+        (e) =>
+          e.type === "external_message" &&
+          (e.payload as { messageId: string }).messageId === "refused",
+      ),
+    ).toBe(false);
+    await bucket().set({ external_event_day: 0 }).execute();
     await append("refused");
+    expect(
+      (await eventsOf(id)).some(
+        (e) =>
+          e.type === "external_message" &&
+          (e.payload as { messageId: string }).messageId === "refused",
+      ),
+    ).toBe(true);
   });
 
   it("appendExternal stores known fields only and enforces the event limits", async () => {
