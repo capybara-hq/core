@@ -242,6 +242,21 @@ describe("one device page for every provider", () => {
     expect(screen.queryByText(E.overview.notStarted)).toBeNull();
   });
 
+  it("signs out the confirmed enrollment without deleting the device", async () => {
+    const route = `POST ${BASE}/e1/machines/${MACHINE.id}/revoke`;
+    await renderDevice(dev({ provider: "device-local" }), {
+      routes: { [route]: () => new Response(null, { status: 204 }) },
+    });
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: E.detail.signOutMachine }));
+    const dialog = within(await screen.findByRole("dialog"));
+    expect(lastCall(route)).toBeUndefined();
+    await user.type(dialog.getByRole("textbox"), MACHINE.name);
+    await user.click(dialog.getByRole("button", { name: E.detail.signOutMachine }));
+    expect(lastCall(route)).toBeDefined();
+    expect(lastCall(`DELETE ${BASE}/e1`)).toBeUndefined();
+  });
+
   it("the nameplate names the provider; a dial-in device shows its machine's version", async () => {
     await renderDevice(dev({ provider: "device-local" }), { locale: "zh" });
     await screen.findByRole("tab", { name: Z.detail.tabOverview });

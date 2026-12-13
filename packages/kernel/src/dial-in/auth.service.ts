@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import type { LocalizedName, PinnedKey } from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable } from "@nestjs/common";
 import type { Redis } from "ioredis";
+import { sql } from "kysely";
 import { DevicesService, dialInProviderUnavailable } from "../devices/devices.service.js";
 import { deviceNotFound } from "../devices/errors.js";
 import { ApiError } from "../errors.js";
@@ -324,8 +325,23 @@ export class DialInAuthService {
   }
 
   /** The machine waiting behind a user code, for the confirmation page. */
-  async pending(userCode: string): Promise<{ machine: DeviceMachineInfo; expiresAt: string }> {
-    const { info } = await this.lookup(userCode, "pending");
+  async pending(
+    userCode: string,
+    accountId: string,
+  ): Promise<{ machine: DeviceMachineInfo; expiresAt: string }> {
+    const { info, hash } = await this.lookup(userCode, "pending");
+    // Authorize is anonymous. Only the first account opening the review may dismiss it.
+    // A different first viewer can prevent denial, but cannot block confirmation by viewing.
+    await this.redis.eval(
+      `
+      if redis.call('HGET', KEYS[1], 'status') == 'pending' then
+        redis.call('HSETNX', KEYS[1], 'viewer', ARGV[1])
+      end
+    `,
+      1,
+      authKeyOf(hash),
+      accountId,
+    );
     return { machine: info.machine, expiresAt: info.expiresAt };
   }
 
@@ -396,17 +412,21 @@ export class DialInAuthService {
     },
   ): Promise<{ deviceId: string }> {
     await authorizeOrgAction(this.db.db, principal, input.orgId, "agents.use");
+    if (principal.via !== "session")
+      throw new ApiError("auth.session_required", "Sign in to connect a machine");
     const { info, hash } = await this.lookup(input.userCode, "pending");
     if (!(await this.transition(hash, "pending", "claimed"))) throw codeInvalid();
     let issued: Issued;
     try {
-      issued = await this.confirmIn(principal.account.id, input, info).catch((e: unknown) => {
-        // a concurrent confirmation took the same new name between our read and our insert
-        if (input.name !== undefined && e instanceof ApiError && e.code === "device.name_taken") {
-          return this.confirmIn(principal.account.id, input, info);
-        }
-        throw e;
-      });
+      issued = await this.confirmIn(principal.account.id, principal.sessionId, input, info).catch(
+        (e: unknown) => {
+          // a concurrent confirmation took the same new name between our read and our insert
+          if (input.name !== undefined && e instanceof ApiError && e.code === "device.name_taken") {
+            return this.confirmIn(principal.account.id, principal.sessionId, input, info);
+          }
+          throw e;
+        },
+      );
     } catch (e) {
       await this.transition(hash, "claimed", "pending").catch(() => undefined);
       throw e;
@@ -479,8 +499,9 @@ export class DialInAuthService {
   }
 
   /** The person refuses a user code: the program's next poll gets `device_sign_in.denied`. */
-  async deny(userCode: string): Promise<void> {
+  async deny(userCode: string, accountId: string): Promise<void> {
     const { info, hash } = await this.lookup(userCode, "pending");
+    if ((await this.redis.hget(authKeyOf(hash), "viewer")) !== accountId) throw codeInvalid();
     if (!(await this.transition(hash, "pending", "denied"))) throw codeInvalid();
     await this.redis.del(deviceUserKey(info.userCode));
   }
@@ -488,6 +509,7 @@ export class DialInAuthService {
   @Transactional()
   private async confirmIn(
     accountId: string,
+    sessionId: string,
     input: {
       orgId: string;
       provider: string;
@@ -497,6 +519,24 @@ export class DialInAuthService {
     },
     info: CodeInfo,
   ): Promise<Issued> {
+    // Serialize issuance with global sign-out and recheck the initiating session under the lock.
+    const account = await this.db
+      .selectFrom("accounts")
+      .select("id")
+      .where("id", "=", accountId)
+      .where("status", "=", "active")
+      .forShare()
+      .executeTakeFirst();
+    const session = await this.db
+      .selectFrom("sessions")
+      .select("id")
+      .where("account_id", "=", accountId)
+      .where("id", "=", sessionId)
+      .where("revoked_at", "is", null)
+      .where("expires_at", ">", sql<Date>`now()`)
+      .executeTakeFirst();
+    if (!account || !session)
+      throw new ApiError("auth.session_revoked", "Session has been revoked");
     const { orgId, provider } = input;
     const { machine } = info;
     const keyIds = input.keyIds ?? [];

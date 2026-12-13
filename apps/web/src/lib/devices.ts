@@ -328,6 +328,9 @@ export const renameDevice = (orgId: string, id: string, name: string) =>
 export const deleteDevice = (orgId: string, id: string) =>
   apiFetch<void>(`${org(orgId)}/${enc(id)}`, { method: "DELETE" });
 
+export const revokeDeviceMachine = (orgId: string, id: string, machineId: string) =>
+  apiFetch<void>(`${org(orgId)}/${enc(id)}/machines/${enc(machineId)}/revoke`, { method: "POST" });
+
 export const resetDeviceFiles = (orgId: string, id: string) =>
   apiFetch<void>(`${org(orgId)}/${enc(id)}/files/reset`, { method: "POST" });
 

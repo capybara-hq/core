@@ -448,6 +448,12 @@ describe("GET /device/connect", () => {
       await sql`UPDATE capybara.device_machines SET revoked_at = now() WHERE id = ${m.machineId}`.execute(
         raw,
       );
+      // No disconnect hint was published. Reconnect must still consult durable revocation.
+      const again = await refusal(url, {
+        Authorization: `Bearer ${m.credential}`,
+        "X-Capybara-Device-Protocol": FAKE_DIAL_IN_PROTOCOL,
+      });
+      expect(again?.status).toBe(401);
       const closed = await machine.closed;
       expect(closed.code).toBe(4003);
       expect(closed.reason).toBe("the machine was disconnected");

@@ -2461,8 +2461,8 @@ describe("owed host service stops", () => {
     );
   });
 
-  it("disabling the account stops their host services while the machine is connected", async () => {
-    const { me, m } = await running();
+  it("disabling the account revokes the live socket and owes its host service stop", async () => {
+    const { me, m, machine } = await running();
     const seen = spyOnDelivery(m.deviceId);
     // An unrelated stop job can scan this placement before account disable commits.
     await inOrg(() => k.app.get(HostServiceAccess).deliverOwedStops({ orgId }));
@@ -2474,16 +2474,14 @@ describe("owed host service stops", () => {
     expect(res.statusCode, res.body).toBe(200);
     await waitFor(async () => seen.length > 0, 30_000, "delivery owed");
     expect(seen[0]).toEqual([expect.objectContaining({ stop_owed_at: expect.any(Date) })]);
-    await waitFor(
-      async () => !fakeHostServiceRunning(m.deviceId, KEY),
-      30_000,
-      "host service stopped",
-    );
-    await waitFor(
-      async () => (await placements(m.deviceId)).length === 0,
-      10_000,
-      "placement removed",
-    );
+    // A terminal close stops the real program's services (staged-device.test.ts).
+    // If the close beat the service acknowledgement, the stop must remain owed.
+    expect(await machine.closed).toEqual({ code: 4003, reason: "the machine was disconnected" });
+    if (fakeHostServiceRunning(m.deviceId, KEY)) {
+      expect(await placements(m.deviceId)).toEqual([
+        expect.objectContaining({ stop_owed_at: expect.any(Date) }),
+      ]);
+    }
   });
 
   it("disabling the account keeps the stop owed while the machine is away", async () => {

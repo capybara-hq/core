@@ -356,7 +356,7 @@
   },
   "changePassword": {
     "title": "设置新密码",
-    "subtitle": "你是用初始密码登录的。请先设置自己的密码再继续。",
+    "subtitle": "你是用初始密码登录的。请先设置自己的密码再继续。这会让你所有电脑上的 {product} 设备程序退出登录。要重新连接，请在每台电脑上重新登录。",
     "current": "初始密码",
     "next": "新密码",
     "confirm": "再次输入新密码",
@@ -2371,6 +2371,9 @@
       "noGuide": "这个设备类型没有提供连接指南，请联系组织管理员。"
     },
     "detail": {
+      "signOutMachine": "退出电脑登录",
+      "signOutHint": "让 {name} 上的设备程序退出登录。设备和会话会保留。要重新连接，请在这台电脑上重新登录。",
+      "signedOutMachine": "已让 {name} 退出登录",
       "loggedOutNote": "这台电脑已从设备登出，设备上不会运行任何东西。在电脑上运行 capybara-device login 即可再次使用；不再使用时可以删除设备，相关会话的记录会保留。",
       "providerOffNote": "这台设备的设备类型（{provider}）在这个组织里没有启用，文件保留着。",
       "filesLostNote": "该设备的文件已在提供方丢失。重建文件后才能再次使用。",

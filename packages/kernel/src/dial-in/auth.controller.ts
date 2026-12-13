@@ -107,8 +107,8 @@ export class DialInAuthController {
     @Req() req: FastifyRequest,
     @Res({ passthrough: true }) reply: FastifyReply,
   ): Promise<{ machine: DeviceMachineInfo; expiresAt: string }> {
-    requireUser(principal);
-    return this.counted(req, reply, () => this.auth.pending(params.userCode));
+    const p = requireUser(principal);
+    return this.counted(req, reply, () => this.auth.pending(params.userCode, p.account.id));
   }
 
   @Get("providers")
@@ -149,8 +149,8 @@ export class DialInAuthController {
     @Req() req: FastifyRequest,
     @Res({ passthrough: true }) reply: FastifyReply,
   ): Promise<void> {
-    requireUser(principal);
-    await this.counted(req, reply, () => this.auth.deny(body.userCode));
+    const p = requireUser(principal);
+    await this.counted(req, reply, () => this.auth.deny(body.userCode, p.account.id));
   }
 
   /** Runs `fn` as one counted try of a user code; a success gives the try back. */

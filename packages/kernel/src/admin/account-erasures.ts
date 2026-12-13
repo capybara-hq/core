@@ -54,6 +54,8 @@ export class AccountErasures {
           .orderBy("orgs.id")
           .forNoKeyUpdate("orgs")
           .execute();
+        // Reserve level 5 before taking level 6, as in the account update prelude.
+        await this.accounts.lockMachineRows(accountId);
         await this.admins.lockAndAuthorize(actor);
         const existing = await this.requests.active("account", accountId);
         if (existing) return existing;

@@ -104,6 +104,7 @@ export function accountsFor(db: Kysely<any>): AccountsService {
     h.adminLock,
     h.setupLock,
     ceilingWritesFor(db),
+    { publish: async () => {} },
     new OutboxService(h.txHost, h.db, async () => {}),
   );
 }
@@ -194,7 +195,7 @@ export function setupFor(
 
 export function sessionsFor(
   db: Kysely<any>,
-  redis: ConstructorParameters<typeof SessionService>[2],
+  redis: ConstructorParameters<typeof SessionService>[3],
   keyring: Keyring,
   opts: { accessTtlSeconds: number; refreshTtlDays: number },
 ): SessionService {
@@ -202,6 +203,7 @@ export function sessionsFor(
   return new SessionService(
     h.db,
     h.txHost,
+    accountsFor(db),
     redis,
     keyring,
     configOf({
