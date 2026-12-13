@@ -8,6 +8,8 @@ import {
   type DeviceProvider,
   type DeviceProviderDeclarations,
   delegationAdmits,
+  deviceExecTag,
+  deviceExecTagTime,
   type ExpectedSubject,
   isFileSystemGoneError,
   isSandboxGoneError,
@@ -210,6 +212,9 @@ const NON_BYPASS = [
   "writes are refused outside writeRoots",
   "abort kills",
   "gone",
+  "exec and startBackground refuse UUIDv4 tags",
+  "exec and startBackground refuse malformed tags",
+  "exec and startBackground refuse far-future tags",
   "a repeated startBackground of a tag starts nothing and returns the first startedAt",
   "a tag that never ran answers unknown",
   "a tag that ran never answers unknown, also across suspend and resume",
@@ -313,7 +318,7 @@ it("settles local commands before destroy and leaves no recreated instance", asy
   const rules: OperationRules = { writeRoots: "instance", privateHosts: [], publicNetwork: "open" };
   const { h, dispose } = await freshInstance(provider, { rules });
   const signal = AbortSignal.timeout(30_000);
-  const tag = randomUUID();
+  const tag = deviceExecTag(Date.now(), randomUUID());
   let settled = false;
   const result = provider
     .exec(
@@ -757,6 +762,72 @@ const broken: {
     provider: () => createDeviceFakeV2({ ...fakeOptions, mutation: "cut-all-on-every-call" }),
     fails: ["a narrowing call cuts open connections to destinations no longer allowed"],
   },
+  ...(["UUIDv4", "malformed", "far-future"] as const).flatMap((kind) =>
+    (["exec", "startBackground"] as const).map((method) => ({
+      label: `${method} admits a ${kind} tag`,
+      provider: () => {
+        const p = fake();
+        const admitted = (tag: string) => {
+          const time = deviceExecTagTime(tag);
+          const bad =
+            time === null
+              ? tag[14] === "4"
+                ? "UUIDv4"
+                : "malformed"
+              : time > Date.now()
+                ? "far-future"
+                : null;
+          return bad === kind ? deviceExecTag(Date.now(), randomUUID()) : tag;
+        };
+        return {
+          ...p,
+          exec: (h, req, signal) =>
+            p.exec(h, method === "exec" ? { ...req, tag: admitted(req.tag) } : req, signal),
+          startBackground: (h, req, signal) =>
+            p.startBackground(
+              h,
+              method === "startBackground" ? { ...req, tag: admitted(req.tag) } : req,
+              signal,
+            ),
+        } satisfies DeviceProvider;
+      },
+      fails: [`exec and startBackground refuse ${kind} tags`],
+      error: new RegExp(`${method} with a ${kind} tag must throw a tag refusal, got success`),
+    })),
+  ),
+  {
+    label: "exec reports a tag refusal after running the command",
+    provider: () => {
+      const p = fake();
+      return {
+        ...p,
+        async exec(h, req, signal) {
+          if (req.tag[14] === "4") {
+            await p.exec(h, { ...req, tag: deviceExecTag(Date.now(), randomUUID()) }, signal);
+            throw new TypeError("expected a UUIDv7 tag");
+          }
+          return p.exec(h, req, signal);
+        },
+      };
+    },
+    fails: ["exec and startBackground refuse UUIDv4 tags"],
+    error: /ran before refusal/,
+  },
+  {
+    label: "answers too_old instead of proving a fresh tag never started",
+    provider: () => {
+      const p = fake();
+      return {
+        ...p,
+        async backgroundStatus(...args) {
+          const status = await p.backgroundStatus(...args);
+          return status.state === "unknown" ? { state: "too_old" } : status;
+        },
+      };
+    },
+    fails: ["a tag that never ran answers unknown"],
+    error: /a tag that never ran answers unknown/,
+  },
   {
     label: "starts a repeated tag again",
     provider: () => {
@@ -769,7 +840,11 @@ const broken: {
             seen.add(req.tag);
             return p.startBackground(h, req, signal);
           }
-          return p.startBackground(h, { ...req, tag: `${req.tag}-again` }, signal);
+          return p.startBackground(
+            h,
+            { ...req, tag: deviceExecTag(Date.now(), randomUUID()) },
+            signal,
+          );
         },
       };
     },
@@ -822,7 +897,10 @@ const broken: {
             h,
             {
               tags: [
-                ...new Set([...tags, ...started.filter((t) => tags.some((k) => t.startsWith(k)))]),
+                ...new Set([
+                  ...tags,
+                  ...started.filter((t) => tags.some((k) => t.startsWith(k.slice(0, -1)))),
+                ]),
               ],
             },
             signal,

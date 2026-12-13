@@ -15,9 +15,11 @@ import { createServer, request as httpRequest, type IncomingMessage, type Server
 import { connect, isIP, type Socket } from "node:net";
 import { join, posix } from "node:path";
 import {
+  CLOCK_SKEW_MS,
   classifyAddress,
   type DeviceProvider,
   type DeviceProviderDeclarations,
+  deviceExecTagTime,
   EXEC_NETWORK_REPORT_MAX,
   type ExecNetworkReport,
   type ExecRequest,
@@ -90,7 +92,8 @@ import {
  *   `destroyByName` refuse a lower one with `StaleFenceError`;
  * - `root/instances/<id>/tags/<tag>.json`: the record of every command the instance ran,
  *   foreground or background (`{ state, exitCode, startedAt, pgid, network, truncated }`), kept
- *   while the instance exists, and `<tag>.out`, a background command's retained output (frames:
+ *   while the instance exists. The fake never evicts records, so it has no watermark or
+ *   `too_old` state. It keeps `<tag>.out`, a background command's retained output (frames:
  *   one stream byte, 1 stdout / 2 stderr, a 4-byte big-endian length, the bytes). A record left
  *   `running` by a provider that is gone answers `exited` once its process group is gone.
  */
@@ -192,6 +195,15 @@ const isUnder = (p: string, root: string) => p === root || p.startsWith(`${root}
 
 const abortError = (signal: AbortSignal): Error =>
   signal.reason instanceof Error ? signal.reason : new Error("aborted");
+
+/** The SDK checks UUIDv7 syntax. The provider checks the issue time against its own clock. */
+function parseStart(raw: ExecRequest): ExecRequest {
+  const req = parseExecRequest(raw);
+  const time = deviceExecTagTime(req.tag);
+  if (time === null || time > Date.now() + CLOCK_SKEW_MS)
+    throw new TypeError("device-fake: invalid or future command tag");
+  return req;
+}
 
 /** A write target outside `writeRoots`, or null (`"instance"`: never). */
 function outsideRoots(path: string, writeRoots: OperationRules["writeRoots"]): boolean {
@@ -930,7 +942,7 @@ export function createDeviceFakeV2(options: DeviceFakeV2Options): DeviceProvider
 
     async exec(h, rawReq, signal): Promise<ExecResult> {
       signal.throwIfAborted();
-      const req = parseExecRequest(rawReq);
+      const req = parseStart(rawReq);
       const meta = await requireRunning(h);
       await applyRules(h.id, req.rules);
       const m = mounts(h.id, meta);
@@ -960,7 +972,7 @@ export function createDeviceFakeV2(options: DeviceFakeV2Options): DeviceProvider
 
     async startBackground(h, rawReq, signal) {
       signal.throwIfAborted();
-      const req = parseExecRequest(rawReq);
+      const req = parseStart(rawReq);
       const meta = await requireRunning(h);
       const existing = await readRecord(h.id, req.tag);
       if (existing !== null) return { startedAt: existing.startedAt };

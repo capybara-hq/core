@@ -8,6 +8,13 @@ checks write roots, private and public network access, metadata refusal, loopbac
 lifecycle, tagged work, network changes during background work and across provider restarts,
 and signed owner approvals.
 
+Use `deviceExecTag(Date.now(), randomUUID())` for each command. Both start methods must
+refuse UUIDv4, malformed and far-future tags before running anything. Keep the UUIDv7 stable
+for status, tail and kill. Before evicting a completed record, a provider must persist a
+monotonic watermark through its issue time. A missing tag at or below that watermark returns
+`too_old`. Its outcome is uncertain and it must never run again. Return `unknown` only with proof
+the command never started. Keep approval replay protection independent of tag retention.
+
 Pin all five expected capabilities in `options.declarations` independently of the provider.
 The helper registers only applicable tests and checks every provider against that profile.
 Unexpected skips fail. For a job with a known environment gate, pass the exact list of

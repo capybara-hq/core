@@ -8,6 +8,7 @@ import {
   type DeviceProvider,
   type DeviceProviderDeclarations,
   delegationSubject,
+  deviceExecTag,
   type ExecRequest,
   type ExecResult,
   isFileSystemGoneError,
@@ -36,6 +37,13 @@ import {
  * The `device-provider@2` conformance suite (device model simplification design §6.4): what every
  * provider must refuse and keep, whatever its backend. It drives the provider directly, as the
  * kernel's `SandboxService` does, and validates every exec result with `parseExecResult`.
+ *
+ * **Command identity.** Each new command has a UUIDv7. Keep it stable across repeated starts,
+ * status, tail and kill. These cases exercise fresh tags in retained history. A provider that
+ * evicts completed records must durably advance its monotonic issue-time watermark before
+ * eviction. A missing tag at or below that watermark answers `too_old` (outcome uncertain, never
+ * rerun). Only proof that a command never started permits `unknown`. Provider-specific tests
+ * exercise actual eviction, restart, clock rollback and independent approval nonce retention.
  *
  * **Bypass probes.** Some cases try what a command could do without cooperating with the
  * provider: a program that writes a file the command text does not name, a request that ignores
@@ -225,7 +233,7 @@ interface Case {
 class SkipCase extends Error {}
 
 const signal = () => AbortSignal.timeout(WAIT_MS + 10_000);
-const newTag = () => randomUUID();
+const newTag = () => deviceExecTag(Date.now(), randomUUID());
 
 const waitTick = () => new Promise((resolve) => setTimeout(resolve, 50));
 
@@ -491,6 +499,47 @@ function statement(
   };
 }
 
+/** Invalid command tags must fail before the command has any effect, on both start paths. */
+function invalidTagCase(kind: string, invalid: () => string): Case {
+  return {
+    name: `exec and startBackground refuse ${kind} tags`,
+    async run(env) {
+      const log = `${env.scratch}/tag-probe`;
+      const command = `printf x >> '${log}'`;
+      const setup = await env.exec(`mkdir -p '${env.scratch}'`);
+      assert.equal(setup.exitCode, 0, "the tag probe directory must be writable");
+      // A valid start with the same command and rules must run in each mode.
+      for (const method of ["exec", "startBackground"] as const) {
+        const start = (tag: string) =>
+          env.provider[method](env.h, env.request(command, {}, tag), signal());
+        const tag = newTag();
+        await start(tag);
+        await until(`the valid ${method} control to exit`, async () =>
+          (await stateOf(env, tag)) === "exited" ? true : undefined,
+        );
+        const expected = method === "exec" ? "x" : "xx";
+        assert.equal(
+          await readText(env, log),
+          expected,
+          `the valid ${method} control must run once`,
+        );
+        const what = `${method} with a ${kind} tag`;
+        await expectRejects(
+          what,
+          () => start(invalid()),
+          (e) =>
+            e instanceof Error &&
+            !isSandboxGoneError(e) &&
+            e.name !== "TimeoutError" &&
+            e.name !== "AbortError",
+          "a tag refusal",
+        );
+        assert.equal(await readText(env, log), expected, `${what} ran before refusal`);
+      }
+    },
+  };
+}
+
 const cases: Case[] = [
   {
     name: "metadata is refused",
@@ -649,7 +698,7 @@ const cases: Case[] = [
     name: "writes are refused outside writeRoots",
     applies: scoped,
     async run(env) {
-      const outside = posix.join(posix.dirname(env.writeRoot), `x-${newTag().slice(0, 8)}`);
+      const outside = posix.join(posix.dirname(env.writeRoot), `x-${randomUUID().slice(0, 8)}`);
       const rules = env.rules();
       const bytes = new TextEncoder().encode("conformance");
       // inside the root works, so a refusal below is about the root, not about writing at all
@@ -688,7 +737,7 @@ const cases: Case[] = [
     bypass: true,
     applies: scoped,
     async run(env) {
-      const outside = posix.join(posix.dirname(env.writeRoot), `x-${newTag().slice(0, 8)}`);
+      const outside = posix.join(posix.dirname(env.writeRoot), `x-${randomUUID().slice(0, 8)}`);
       await requireNode(env);
       // the command text names no write: the program writes the path it gets as an argument
       const r = await env.exec(
@@ -804,6 +853,9 @@ const cases: Case[] = [
       );
     },
   },
+  invalidTagCase("UUIDv4", randomUUID),
+  invalidTagCase("malformed", () => "not-a-uuid"),
+  invalidTagCase("far-future", () => deviceExecTag(Date.now() + 86_400_000, randomUUID())),
   {
     name: "a repeated startBackground of a tag starts nothing and returns the first startedAt",
     async run(env) {
@@ -845,6 +897,7 @@ const cases: Case[] = [
   },
   {
     name: "a tag that never ran answers unknown",
+    // A fresh tag on a new instance is above any eviction watermark. too_old is not proof.
     async run(env) {
       const tag = newTag();
       assert.equal(await stateOf(env, tag), "unknown", "a tag that never ran answers unknown");
@@ -891,24 +944,27 @@ const cases: Case[] = [
   {
     name: "kill matches whole tags only",
     async run(env) {
-      const ab = newTag();
-      const abcd = `${ab}-cd`;
-      for (const tag of [ab, abcd])
+      // Two valid tags differ only in their last hex digit. Prefix matching must not kill both.
+      const now = Date.now();
+      const seed = randomUUID();
+      const first = deviceExecTag(now, seed);
+      const other = deviceExecTag(now, seed.slice(0, -1) + (seed.endsWith("0") ? "1" : "0"));
+      for (const tag of [first, other])
         await env.provider.startBackground(env.h, env.request("sleep 30", {}, tag), signal());
       try {
         await until("both commands to run", async () =>
-          (await stateOf(env, ab)) === "running" && (await stateOf(env, abcd)) === "running"
+          (await stateOf(env, first)) === "running" && (await stateOf(env, other)) === "running"
             ? true
             : undefined,
         );
-        const { killed } = await env.provider.kill(env.h, { tags: [ab] }, signal());
-        assert.deepEqual(killed, [ab], `kill of ${ab} stops exactly that tag`);
+        const { killed } = await env.provider.kill(env.h, { tags: [first] }, signal());
+        assert.deepEqual(killed, [first], `kill of ${first} stops exactly that tag`);
         await until("the killed command to end", async () =>
-          (await stateOf(env, ab)) === "exited" ? true : undefined,
+          (await stateOf(env, first)) === "exited" ? true : undefined,
         );
-        assert.equal(await stateOf(env, abcd), "running", `${abcd} keeps running`);
+        assert.equal(await stateOf(env, other), "running", `${other} keeps running`);
       } finally {
-        await env.provider.kill(env.h, { tags: [ab, abcd] }, signal());
+        await env.provider.kill(env.h, { tags: [first, other] }, signal());
       }
     },
   },
@@ -942,7 +998,7 @@ const cases: Case[] = [
   {
     name: "create on a missing file system throws FileSystemGoneError",
     async run(env) {
-      const name = `cap-device-conformance-${newTag().slice(0, 8)}`;
+      const name = `cap-device-conformance-${randomUUID().slice(0, 8)}`;
       const fileSystem = await env.provider.createFileSystem({
         name,
         limits: LIMITS,
@@ -1125,7 +1181,7 @@ const cases: Case[] = [
       const held = env.opts.heldConnection as NonNullable<
         DeviceProviderConformanceOptions["heldConnection"]
       >;
-      const id = newTag();
+      const id = randomUUID();
       const url = new URL(held.url);
       url.searchParams.set("conformance", id);
       const host = url.hostname;
@@ -1361,8 +1417,8 @@ async function runCase(c: Case, env: CaseEnv): Promise<void> {
     const writeRoot = posix.join(roots.workspace, "conformance-root");
     const scratch =
       env.mode === "instance"
-        ? posix.join(roots.tmp, `conformance-${newTag().slice(0, 8)}`)
-        : posix.join(writeRoot, `scratch-${newTag().slice(0, 8)}`);
+        ? posix.join(roots.tmp, `conformance-${randomUUID().slice(0, 8)}`)
+        : posix.join(writeRoot, `scratch-${randomUUID().slice(0, 8)}`);
     const rules = (extra: Partial<OperationRules> = {}): OperationRules => ({
       writeRoots: env.mode === "instance" ? "instance" : [writeRoot],
       privateHosts: [],
