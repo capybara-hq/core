@@ -1,5 +1,7 @@
-import { resolve } from "node:path";
+import { dirname, resolve } from "node:path";
 import {
+  CLOCK_SKEW_MS,
+  deviceExecTagTime,
   type ExecRequest,
   type ExecResult,
   type OperationRules,
@@ -10,8 +12,8 @@ import {
   validateSandboxPathShape,
 } from "@capybara-hq/plugin-sdk";
 import { MachineFiles } from "../files/ops.js";
-import { coveredBy, type FixedRules, resolveMachinePath } from "../rules/fixed.js";
-import { effectiveWriteRoots } from "../rules/write-roots.js";
+import { coveredBy, type FixedRules, foldPath, resolveMachinePath } from "../rules/fixed.js";
+import { effectiveWriteRoots, writeRootRefusal } from "../rules/write-roots.js";
 import type { ConnectionNetns } from "./linux-netns.js";
 import type { OrphanProcesses } from "./mac-orphans.js";
 import {
@@ -25,6 +27,33 @@ import {
   type MacWorkerHandle,
   type MacWorkerRequest,
 } from "./operation-worker.js";
+import { WritePolicy } from "./write-vetting.js";
+
+/**
+ * The host helper creates the artifact and any missing parents outside the sandbox. Apply
+ * the same policy on both platforms as for a sandboxed write, including directory creation.
+ * A linked path is never an alias for a permitted root (the helper also walks no-follow).
+ */
+function vetArtifact(path: string, roots: string[], fixed: FixedRules): string {
+  const root = roots
+    .filter((r) => path !== r && within(path, r))
+    .sort((a, b) => b.length - a.length)[0];
+  if (!root || resolveMachinePath(path) !== path)
+    throw new SandboxScopeDeniedError(
+      "The background output path is outside the operation's write roots or crosses a link",
+    );
+  const policy = new WritePolicy(roots, fixed, true);
+  if (foldPath(path).split("/").includes(".git"))
+    throw new SandboxScopeDeniedError("The background output path is protected");
+  for (let part = path; part !== root; part = dirname(part)) {
+    if (
+      writeRootRefusal(part, fixed) !== null ||
+      !policy.allows(part, "create", part === path ? "file" : "directory")
+    )
+      throw new SandboxScopeDeniedError("The background output path is protected");
+  }
+  return root;
+}
 
 /** Trusted construction input of the operation backend; nothing here comes off the wire. */
 export interface MacOperationBackendOptions {
@@ -126,7 +155,7 @@ export async function createMacOperationBackend(
   const supervisor: MacOperationSupervisor = new MacOperationSupervisor({
     stateDir: options.stateDir,
     deviceId: options.deviceId,
-
+    onDiagnostic: options.onDiagnostic ?? console.error,
     ...(options.outputDir ? { outputDir: options.outputDir } : {}),
     ...(dependencies.now ? { now: dependencies.now } : {}),
     ...(dependencies.startWorker ? { start: dependencies.startWorker } : {}),
@@ -177,14 +206,21 @@ export async function createMacOperationBackend(
   ): Promise<ExecResult | { startedAt: string }> => {
     caller.throwIfAborted();
     const { tag, actor: _actor, background, rules: _raw, ...args } = input;
+    const hash = digest({ input, backgroundStart });
     if (backgroundStart) {
-      const startedAt = supervisor.priorStart(tag);
+      const startedAt = supervisor.priorStart(tag, hash);
       if (startedAt) return { startedAt };
     }
     if (pending.has(tag) || supervisor.has(tag))
       throw new SandboxOperationOutcomeUnknownError(
         "This command tag was already used; query its status",
       );
+    const issuedAt = deviceExecTagTime(tag);
+    if (issuedAt === null || issuedAt > now() + CLOCK_SKEW_MS)
+      throw new SandboxScopeDeniedError(
+        "Expected a UUIDv7 command tag within the allowed clock skew",
+      );
+    supervisor.checkWatermark(tag);
     if (supervisor.isDraining || disposed)
       throw new SandboxRuntimeError("The device is draining; retry after it reconnects");
     if (background && background.retainUntilMs <= now())
@@ -225,15 +261,7 @@ export async function createMacOperationBackend(
       let managedOutput: MacWorkerRequest["managedOutput"];
       if (background) {
         checkPath(background.outputPath, "output path");
-        const artifactRoot = outside
-          ? "/"
-          : roots
-              .filter((root) => within(resolveMachinePath(background.outputPath), root))
-              .sort((a, b) => b.length - a.length)[0];
-        if (artifactRoot === undefined)
-          throw new SandboxScopeDeniedError(
-            "The background output path is outside the operation's write roots",
-          );
+        const artifactRoot = outside ? "/" : vetArtifact(background.outputPath, roots, fixed);
         managedOutput = { outputPath: background.outputPath, artifactRoot };
       }
       // a call outside the sandbox runs only with the owner's consent on this machine, asked
@@ -285,7 +313,6 @@ export async function createMacOperationBackend(
         // no spare for the next command once this backend is superseded
         spareWorker: () => !disposed,
       };
-      const hash = digest({ input, backgroundStart });
       if (!backgroundStart) return await supervisor.execute(request, hash, signal);
       await supervisor.start(
         request,
@@ -293,7 +320,7 @@ export async function createMacOperationBackend(
         background?.retainUntilMs ?? admitBeforeMs + args.timeoutMs + 60_000,
         signal,
       );
-      const startedAt = supervisor.priorStart(tag);
+      const startedAt = supervisor.priorStart(tag, hash);
       if (!startedAt)
         throw new SandboxOperationOutcomeUnknownError("The worker did not report its start");
       started = true;

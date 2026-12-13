@@ -13,6 +13,7 @@ import {
 } from "../src/exec/mac-operation-backend.js";
 import { startMacOperationWorker } from "../src/exec/operation-worker.js";
 import { serveOperationV9 } from "../src/server-ops.js";
+import { commandTag } from "./helpers/command-tag.js";
 import {
   createFakePasskey,
   DEVICE,
@@ -84,7 +85,7 @@ function request(operationId: string, command: string, approval: unknown): Kerne
     deadlineMs: 50_000,
     args: {
       actor: { accountId: "a", conversationId: "r" },
-      tag: operationId,
+      tag: commandTag(operationId),
       rules: rules({ outsideSandbox: true, approvals: [approval as never] }),
       command,
       cwd: root,

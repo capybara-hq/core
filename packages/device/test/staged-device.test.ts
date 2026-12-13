@@ -6,6 +6,7 @@ import {
   readFileSync,
   realpathSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -53,6 +54,7 @@ import { createStagedDevice, HOST_RECORD_DIR } from "../src/staged-device.js";
 import { PROGRAM_RUN_ID } from "../src/staged-session.js";
 import { type Credential, writeCredential } from "../src/state.js";
 import { FakeKernel } from "./fake-kernel.js";
+import { commandTag } from "./helpers/command-tag.js";
 import { signedHostStarts } from "./helpers/no-widening.js";
 import { createFakePasskey } from "./helpers/signing.js";
 import { listenEcho } from "./service-fixture.js";
@@ -160,6 +162,7 @@ function workers(opts: { cancelRejects?: () => boolean } = {}) {
 function staged(
   o: {
     cred?: Credential;
+    home?: string;
     platform?: NodeJS.Platform;
     selfCheck?: string | null;
     verify?: () => Promise<void>;
@@ -194,7 +197,7 @@ function staged(
   const device = createStagedDevice({
     cred: o.cred ?? credential(),
     stateDir: state,
-    home: root,
+    home: o.home ?? root,
     tempBase: o.tempBase ?? join(root, "tmp"),
     backendDependencies: { now: () => 1, watch: () => () => {} },
     sandboxCheck: o.sandboxCheck ?? (() => ({ ok: true })),
@@ -232,7 +235,7 @@ function staged(
     return device.backend().command(
       {
         actor: { accountId: "a", conversationId: "r" },
-        tag,
+        tag: commandTag(tag),
         rules,
         command: "fixture",
         timeoutMs: 10000,
@@ -253,6 +256,20 @@ function staged(
 }
 
 describe("staged device parts (W3-M)", () => {
+  it("canonicalizes a linked HOME without trusting a link in place of skills", async () => {
+    const home = join(root, "alias");
+    symlinkSync(root, home);
+    const dir = join(home, ".capybara", "devices", "d");
+    const s = staged({ home, cred: credential({ dir }) });
+    await s.device.initialize();
+    const skills = join(deviceDir, "skills");
+    expect(s.device.roots.skills).toBe(skills);
+    const backend = s.device.backend();
+    const rules = { ...baseline, writeRoots: [skills] };
+    expect(backend.fileAdmission(rules).writeRoots).toEqual([]);
+    symlinkSync(workspace, skills);
+    expect(backend.fileAdmission(rules).writeRoots).toEqual([skills]);
+  });
   it("verifies the installed runtime staging it in the state directory, and uses only the verified hash throughout the session", async () => {
     let hash = "a".repeat(64);
     const s = staged({ runtimeHash: () => hash });
@@ -278,7 +295,7 @@ describe("staged device parts (W3-M)", () => {
     expect(await s.device.resume(signal())).toEqual({ state: "resumed" });
     await s.startTask("live");
     await s.device.destroy(signal());
-    expect(s.cancelled).toEqual(["live"]);
+    expect(s.cancelled).toEqual([commandTag("live")]);
   });
 
   it("a sandboxed agent operation's fixed rules deny the install cache and other connections", async () => {
@@ -475,8 +492,8 @@ describe("staged device parts (W3-M)", () => {
     const running = s.startExec("exec-1");
     await vi.waitFor(() => expect(s.launched.length).toBe(2));
     await s.device.create(signal());
-    expect(s.cancelled.sort()).toEqual(["exec-1", "task-1"]);
-    await expect(s.device.backend().status("task-1", signal())).resolves.toMatchObject({
+    expect(s.cancelled.sort()).toEqual([commandTag("exec-1"), commandTag("task-1")].sort());
+    await expect(s.device.backend().status(commandTag("task-1"), signal())).resolves.toMatchObject({
       state: "exited",
     });
     await running;
@@ -583,7 +600,7 @@ describe("staged device parts (W3-M)", () => {
     await vi.waitFor(() => expect(s.launched.length).toBe(2));
     const outcomes = await s.device.cancelOwners(signal());
     expect(outcomes.map((o) => o.result.outcome)).toEqual(["stopped", "stopped"]);
-    expect(s.cancelled.sort()).toEqual(["exec-1", "task-1"]);
+    expect(s.cancelled.sort()).toEqual([commandTag("exec-1"), commandTag("task-1")].sort());
     await running;
     await expect(s.startTask("task-2")).rejects.toBeInstanceOf(SandboxRuntimeError);
   });
@@ -820,7 +837,7 @@ describe("staged connection (W3-M)", () => {
       await res(k, "b1");
       await s.startTask("task-1");
       k.send(0, { type: "stop", reason: "stop" });
-      await vi.waitFor(() => expect(s.cancelled).toEqual(["task-1"]));
+      await vi.waitFor(() => expect(s.cancelled).toEqual([commandTag("task-1")]));
       if (close) k.sockets[0]?.close(close[0], close[1]);
       expect(await conn.done).toBe(0);
       expect(errs).toContain(expected);
@@ -904,7 +921,7 @@ describe("staged connection (W3-M)", () => {
     await res(k, "b1");
     await s.startTask("task-1");
     k.send(0, { type: "stop", reason: "stop" });
-    await vi.waitFor(() => expect(s.cancelled).toEqual(["task-1"]));
+    await vi.waitFor(() => expect(s.cancelled).toEqual([commandTag("task-1")]));
     k.sockets[0]?.close(DEVICE_CLOSE_PROVIDER_OFF, "provider off");
     // still off at the next hello: refused again, said once
     await k.waitFor("second hello", () => k.of("hello", 1)[0]);
@@ -960,7 +977,7 @@ describe("staged connection (W3-M)", () => {
     );
     expect(s.cancelled).toEqual([]);
     release();
-    await vi.waitFor(() => expect(s.cancelled).toEqual(["task-1"]));
+    await vi.waitFor(() => expect(s.cancelled).toEqual([commandTag("task-1")]));
     await k.waitFor("second hello", () => k.of("hello", 1)[0]);
     ready(k, 1);
     // the stop's drain ended after the stop settled: new work is admitted
@@ -982,7 +999,7 @@ describe("staged connection (W3-M)", () => {
     await s.startTask("task-1");
     send(k, 0, "s1", "suspend", {});
     expect(await res(k, "s1")).toMatchObject({ ok: true, result: null });
-    expect(s.cancelled).toEqual(["task-1"]);
+    expect(s.cancelled).toEqual([commandTag("task-1")]);
     conn.stop();
     await conn.done;
   });
@@ -1021,7 +1038,7 @@ describe("staged connection (W3-M)", () => {
     await s.startTask("task-1");
     conn.stop();
     expect(await conn.done).toBe(0);
-    expect(s.cancelled).toEqual(["task-1"]);
+    expect(s.cancelled).toEqual([commandTag("task-1")]);
   });
 
   it("a changed credential discards the old state, stops its work and exits 1", async () => {
@@ -1046,7 +1063,7 @@ describe("staged connection (W3-M)", () => {
     k.sockets[0]?.terminate();
     expect(await conn.done).toBe(1);
     expect(old.discarded).toBe(true);
-    expect(s.cancelled).toEqual(["task-1"]);
+    expect(s.cancelled).toEqual([commandTag("task-1")]);
     expect(errs).toContain(CREDENTIAL_CHANGED_MESSAGE);
     expect(k.sockets).toHaveLength(1);
   });
@@ -1068,7 +1085,7 @@ describe("staged connection (W3-M)", () => {
         k.sockets[0]?.terminate();
       } else k.sockets[0]?.close(4003, "revoked");
       expect(await conn.done).toBe(0);
-      expect(s.cancelled.sort()).toEqual(["exec-1", "task-1"]);
+      expect(s.cancelled.sort()).toEqual([commandTag("exec-1"), commandTag("task-1")].sort());
       await running;
     });
   }
@@ -1148,7 +1165,9 @@ describe("staged connection (W3-M)", () => {
     rejects = true;
     conn.stop();
     expect(await conn.done).toBe(0);
-    expect(errs.some((l) => /still stopping.*task-1/.test(l))).toBe(true);
+    expect(errs.some((l) => l.includes("still stopping") && l.includes(commandTag("task-1")))).toBe(
+      true,
+    );
     rejects = false;
   });
 

@@ -1,6 +1,14 @@
-import { existsSync, mkdirSync, realpathSync, symlinkSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  realpathSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
-import { outsideSandboxSubject } from "@capybara-hq/plugin-sdk";
+import { CLOCK_SKEW_MS, deviceExecTag, outsideSandboxSubject } from "@capybara-hq/plugin-sdk";
 import {
   DEVICE_DIAL_IN_PROTOCOL,
   type KernelRequest,
@@ -11,7 +19,9 @@ import {
   createMacOperationBackend,
   type MacOperationBackend,
 } from "../src/exec/mac-operation-backend.js";
+import { digest } from "../src/exec/operation-types.js";
 import { serveOperationV9 } from "../src/server-ops.js";
+import { commandTag } from "./helpers/command-tag.js";
 import {
   DEVICE,
   type Machine,
@@ -24,7 +34,7 @@ import {
 
 const exec = {
   command: "true",
-  tag: "test",
+  tag: commandTag("test"),
   actor: { accountId: "a", conversationId: "c" },
   timeoutMs: 1000,
   maxOutputBytes: 4096,
@@ -52,20 +62,32 @@ let home: string, skills: string;
 let m: Machine;
 let backend: MacOperationBackend;
 beforeEach(async () => {
-  m = await machine();
+  const base = [WORKSPACE];
+  m = await machine({ base });
   home = realpathSync(m.dir);
+  base.push(join(home, "project"));
+  mkdirSync(join(home, "project"));
   skills = join(home, ".capybara", "devices", DEVICE, "skills");
   mkdirSync(skills, { recursive: true });
   outsideSandbox.mockClear();
-  backend = await createMacOperationBackend(
+  backend = await createBackend();
+});
+function createBackend(now = Date.now()) {
+  return createMacOperationBackend(
     {
       deviceId: DEVICE,
       stateDir: m.dir,
       roots: { workspace: WORKSPACE, skills, tmp: "/tmp" },
-      fixed: () => ({ home, stateDir: m.dir, denyRead: [], protectedWrite: [] }),
+      fixed: () => ({
+        home,
+        stateDir: m.dir,
+        denyRead: [],
+        protectedWrite: [join(home, "project", "private")],
+      }),
       outsideSandbox,
     },
     {
+      now: () => now,
       restrictedSupported: true,
       platform: "darwin",
       startWorker: async (request) => {
@@ -75,16 +97,16 @@ beforeEach(async () => {
         const completion = new Promise<typeof done>((r) => {
           resolve = r;
         });
-        if (request.tag === "windows") {
+        if (request.tag === commandTag("windows")) {
           await request.onOutput?.(Buffer.from("😀"), "stderr");
           await request.onOutput?.(Buffer.from("12345"), "stdout");
         }
-        if (!request.background && request.tag !== "held") resolve(done);
+        if (!request.background && request.tag !== commandTag("held")) resolve(done);
         return { ready: Promise.resolve(), completion, cancel: async () => resolve(done) };
       },
     },
   );
-});
+}
 afterEach(() => {
   backend?.lifecycle.dispose();
   m?.cleanup();
@@ -109,6 +131,100 @@ describe("protocol 9", () => {
       ).toBe(deploymentOutdatedMessage(protocol));
     }
   });
+  it("rejects invalid, UUIDv4, and future starts before admission", async () => {
+    const now = Date.now();
+    backend.lifecycle.dispose();
+    backend = await createBackend(now);
+    for (const op of ["exec", "backgroundStart"] as const) {
+      for (const tag of [
+        "malformed",
+        randomUUID(),
+        deviceExecTag(0xab, randomUUID()).toUpperCase(),
+        deviceExecTag(now + CLOCK_SKEW_MS + 1, randomUUID()),
+      ]) {
+        expect(await serve(op, { ...exec, tag })).toMatchObject({ ok: false });
+      }
+    }
+    expect(
+      await serve("exec", { ...exec, tag: deviceExecTag(now + CLOCK_SKEW_MS, randomUUID()) }),
+    ).toMatchObject({ ok: true });
+  });
+  it("reserves the original start time for identical retries only", async () => {
+    const started = await serve("backgroundStart", exec);
+    try {
+      expect(started.ok).toBe(true);
+      expect(await serve("backgroundStart", exec)).toEqual(started);
+      expect(await serve("backgroundStart", { ...exec, command: "false" })).toMatchObject({
+        ok: false,
+        error: { kind: "unknown" },
+      });
+    } finally {
+      await serve("kill", { tags: [exec.tag] });
+    }
+  });
+  it("bounds spent history across restart and clock rollback", async () => {
+    expect(await serve("exec", exec)).toMatchObject({ ok: true });
+    await backend.lifecycle.settle(new AbortController().signal);
+    backend.lifecycle.dispose();
+
+    // Checkpoint two batches of settled entries with the original command first.
+    // A single admission then performs the real prune, eviction and durable commit.
+    const file = join(m.dir, `operation-journal-v9-${digest(DEVICE)}.json`);
+    const journal = JSON.parse(readFileSync(file, "utf8"));
+    const tags = Array.from({ length: 8192 }, () => deviceExecTag(1, randomUUID()));
+    // Issue order can differ from settlement order. Keep the greatest eviction time.
+    tags[0] = deviceExecTag(7, randomUUID());
+    tags[tags.length - 1] = deviceExecTag(7, randomUUID());
+    for (const tag of tags)
+      journal.entries.push({
+        tag,
+        hash: digest(tag),
+        admitBeforeMs: 1,
+        retainUntilMs: 1,
+        state: "completed",
+        revoked: false,
+      });
+    for (const suffix of ["", ".rollback"]) writeFileSync(file + suffix, JSON.stringify(journal));
+    backend = await createBackend(Date.now() + 7_200_000);
+    expect(await serve("exec", { ...exec, tag: deviceExecTag(8, randomUUID()) })).toMatchObject({
+      ok: true,
+    });
+    await backend.lifecycle.settle(new AbortController().signal);
+    backend.lifecycle.dispose();
+    const bytes = readFileSync(file);
+    expect(bytes.length).toBeLessThan(700000);
+    const pruned = JSON.parse(bytes.toString());
+    expect(pruned.history).toHaveLength(4096);
+    expect(pruned.watermark).toBe(7);
+
+    backend = await createBackend(1);
+    for (const tag of [
+      exec.tag,
+      tags[0],
+      deviceExecTag(0, randomUUID()),
+      deviceExecTag(7, randomUUID()),
+    ]) {
+      expect(await serve("backgroundStatus", { tag })).toMatchObject({
+        ok: true,
+        result: { state: "too_old" },
+      });
+      for (const op of ["exec", "backgroundStart"] as const)
+        expect(await serve(op, { ...exec, tag })).toMatchObject({
+          ok: false,
+          error: { kind: "unknown" },
+        });
+    }
+    expect(await serve("backgroundStatus", { tag: tags.at(-1) })).toMatchObject({
+      ok: true,
+      result: { state: "exited" },
+    });
+    const fresh = deviceExecTag(9, randomUUID());
+    expect(await serve("backgroundStatus", { tag: fresh })).toMatchObject({
+      ok: true,
+      result: { state: "unknown" },
+    });
+    expect(await serve("exec", { ...exec, tag: fresh })).toMatchObject({ ok: true });
+  });
   it("exec carries rules and returns a network report", async () => {
     expect(await serve("exec", exec)).toMatchObject({ ok: true, result: { network, ...merge } });
     expect(m.logged()).toContainEqual(
@@ -132,45 +248,47 @@ describe("protocol 9", () => {
     const started = await serve("backgroundStart", exec);
     expect(started).toMatchObject({ ok: true, result: { startedAt: expect.any(String) } });
     expect(await serve("backgroundStart", exec)).toEqual(started);
-    expect(await serve("backgroundStatus", { tag: "test" })).toMatchObject({
+    expect(await serve("backgroundStatus", { tag: commandTag("test") })).toMatchObject({
       ok: true,
       result: { state: "running" },
     });
-    expect(await serve("kill", { tags: ["tes", "test"] })).toMatchObject({
+    expect(await serve("kill", { tags: ["tes", commandTag("test")] })).toMatchObject({
       ok: true,
-      result: { killed: ["test"] },
+      result: { killed: [commandTag("test")] },
     });
-    expect(await serve("backgroundStatus", { tag: "test" })).toMatchObject({
+    expect(await serve("backgroundStatus", { tag: commandTag("test") })).toMatchObject({
       ok: true,
       result: { state: "exited" },
     });
   });
 
   it("kill stops a foreground worker without touching a similar background tag", async () => {
-    expect(await serve("backgroundStart", { ...exec, tag: "held-more" })).toMatchObject({
-      ok: true,
-    });
-    const foreground = serve("exec", { ...exec, tag: "held" });
+    expect(await serve("backgroundStart", { ...exec, tag: commandTag("held-more") })).toMatchObject(
+      {
+        ok: true,
+      },
+    );
+    const foreground = serve("exec", { ...exec, tag: commandTag("held") });
     try {
       await expect
-        .poll(() => serve("backgroundStatus", { tag: "held" }))
+        .poll(() => serve("backgroundStatus", { tag: commandTag("held") }))
         .toMatchObject({ ok: true, result: { state: "running" } });
-      expect(await serve("kill", { tags: ["held"] })).toMatchObject({
+      expect(await serve("kill", { tags: [commandTag("held")] })).toMatchObject({
         ok: true,
-        result: { killed: ["held"] },
+        result: { killed: [commandTag("held")] },
       });
       await foreground;
-      expect(await serve("backgroundStatus", { tag: "held-more" })).toMatchObject({
+      expect(await serve("backgroundStatus", { tag: commandTag("held-more") })).toMatchObject({
         ok: true,
         result: { state: "running" },
       });
     } finally {
-      await serve("kill", { tags: ["held", "held-more"] });
+      await serve("kill", { tags: [commandTag("held"), commandTag("held-more")] });
     }
   });
 
   it("pages a capped background tail by combined UTF-8 bytes, preserving streams", async () => {
-    const tag = "windows";
+    const tag = commandTag("windows");
     try {
       expect(await serve("backgroundStart", { ...exec, tag, maxOutputBytes: 8 })).toMatchObject({
         ok: true,
@@ -235,6 +353,42 @@ describe("protocol 9", () => {
     ).toMatchObject({ ok: false, error: { kind: "denied" } });
     expect(existsSync(join(sibling, "file"))).toBe(false);
   });
+  it("vets all managed artifact components before creating a directory or file", async () => {
+    const project = join(home, "project");
+    for (const suffix of [
+      "sub/.git/config",
+      "sub/.GiT/index",
+      "sub/.git",
+      "sub/HEAD",
+      "sub/dir.git/file",
+      "private/file",
+    ]) {
+      const rulesForProject = rules({ writeRoots: [project] });
+      const outputPath = join(project, suffix);
+      const background = { taskId: "bt_abcdef", outputPath, retainUntilMs: Date.now() + 60000 };
+      expect(
+        await serve("backgroundStart", { ...exec, rules: rulesForProject, background }),
+      ).toMatchObject({
+        ok: false,
+        error: { kind: "denied", message: expect.stringContaining("protected") },
+      });
+      expect(existsSync(join(project, suffix.split("/")[0] as string))).toBe(false);
+    }
+    const outputPath = join(project, "logs", "file");
+    const background = { taskId: "bt_abcdef", outputPath, retainUntilMs: Date.now() + 60000 };
+    try {
+      expect(
+        await serve("backgroundStart", {
+          ...exec,
+          rules: rules({ writeRoots: [project] }),
+          background,
+        }),
+      ).toMatchObject({ ok: true });
+      expect(existsSync(outputPath)).toBe(true);
+    } finally {
+      await serve("kill", { tags: [exec.tag] });
+    }
+  });
   it("requires future retention without deriving a path from the task id", async () => {
     const background = {
       taskId: "bt_abcdef",
@@ -275,7 +429,7 @@ describe("protocol 9", () => {
     }
     expect(outsideSandbox).not.toHaveBeenCalled();
     expect(existsSync(outputPath)).toBe(false);
-    const tags = ["first", "second"];
+    const tags = [commandTag("first"), commandTag("second")];
     try {
       const results = await Promise.all(
         tags.map((tag) => serve("backgroundStart", { ...input, tag })),

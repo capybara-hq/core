@@ -13,6 +13,7 @@ import {
 import { join } from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import {
+  deviceExecTagTime,
   type ExecResult,
   type ExecStatus,
   type ExecTail,
@@ -22,6 +23,7 @@ import {
   SandboxScopeDeniedError,
   SandboxWorkUnsettledError,
 } from "@capybara-hq/plugin-sdk";
+import { appendCommandTail, readCommandTail } from "./command-tail.js";
 import { type HelperLauncher, hostHelperLauncher } from "./helper-launcher.js";
 import { type OrphanProcesses, reapOrphans } from "./mac-orphans.js";
 import { digest, SandboxRuntimeError } from "./operation-types.js";
@@ -47,7 +49,7 @@ export type StopResult = (
 interface Entry {
   startedAt?: string;
   background?: boolean;
-  chunks?: { stream: "stdout" | "stderr"; text: string }[];
+  tailBytes?: number;
   truncated?: boolean;
 
   tag: string;
@@ -135,6 +137,7 @@ export interface SupervisorOptions {
   outputDir?: string;
   outputBarrier?: (name: string) => Promise<void>;
   beforePersist?: () => void;
+  onDiagnostic?: (message: string) => void;
   /**
    * Linux: called once, at construction, for every recorded launch identity that was running
    * under another device process (the supervisor was lost). It ends that exact recorded session;
@@ -148,6 +151,20 @@ export interface SupervisorOptions {
    */
   orphans?: OrphanProcesses;
 }
+// The watermark is inclusive. An evicted tag and all missing tags issued in the
+// same millisecond stay unstartable, even when the local clock moves backwards.
+const HISTORY_LIMIT = 4096;
+interface Spent {
+  hash: string;
+  startedAt: string | null;
+}
+function spent(entry: Entry): Spent {
+  return { hash: entry.hash, startedAt: entry.background ? (entry.startedAt ?? null) : null };
+}
+function covered(tag: string, watermark: number): boolean {
+  const time = deviceExecTagTime(tag);
+  return time !== null && time <= watermark;
+}
 interface Journal {
   version: 1;
   transaction?: {
@@ -159,7 +176,8 @@ interface Journal {
     at?: number;
   };
   entries: Entry[];
-  history?: [string, string | null][];
+  history?: [string, Spent][];
+  watermark?: number;
 }
 interface Decision {
   version: 1;
@@ -219,18 +237,29 @@ function parseJournal(text: string): Journal {
     if (
       typeof entry.tag !== "string" ||
       !SANDBOX_TAG_RE.test(entry.tag) ||
+      (entry.tailBytes !== undefined &&
+        (!Number.isSafeInteger(entry.tailBytes) ||
+          entry.tailBytes < 0 ||
+          entry.tailBytes > 16 * 1024 * 1024)) ||
       (entry.output && entry.output.locator.tag !== entry.tag)
     )
-      throw Error("Invalid command tag in journal");
+      throw Error("Invalid command tag or output length in journal");
     if (ids.has(entry.tag)) throw Error("Conflicting operation journal");
     ids.add(entry.tag);
   }
-  for (const [tag, time] of raw.history ?? []) {
+  if (
+    (raw.history?.length ?? 0) > HISTORY_LIMIT ||
+    (raw.watermark !== undefined &&
+      (!Number.isSafeInteger(raw.watermark) || raw.watermark < -1 || raw.watermark >= 2 ** 48))
+  )
+    throw Error("Invalid command history watermark");
+  for (const [tag, record] of raw.history ?? []) {
     if (
       typeof tag !== "string" ||
       !SANDBOX_TAG_RE.test(tag) ||
       ids.has(tag) ||
-      (time !== null && typeof time !== "string")
+      typeof record?.hash !== "string" ||
+      (record.startedAt !== null && typeof record.startedAt !== "string")
     )
       throw Error("Invalid command history");
     ids.add(tag);
@@ -246,7 +275,8 @@ function outputEvidence(journal: Journal): Decision["outputs"] {
 }
 /** One owner process per device. A restarted process never reuses recorded PIDs. */
 export class MacOperationSupervisor {
-  private history = new Map<string, string | null>();
+  private history = new Map<string, Spent>();
+  private watermark = -1;
   private entries = new Map<string, Entry>();
   private live = new Map<string, Live>();
   // Stop ownership outlives worker completion until the cancellation attempt settles.
@@ -278,6 +308,11 @@ export class MacOperationSupervisor {
     this.now = options.now ?? Date.now;
     this.helpers = options.helpers ?? hostHelperLauncher(options.pythonPath ?? "/usr/bin/python3");
     this.outputDir = options.outputDir ?? options.stateDir;
+    const previous = join(options.stateDir, `operation-journal-${digest(options.deviceId)}.json`);
+    if (["", ".rollback", ".decision"].some((suffix) => existsSync(previous + suffix)))
+      (options.onDiagnostic ?? console.error)(
+        `A previous device protocol journal exists at ${previous}. Check for commands left running by the old program. Its state was not read or removed.`,
+      );
     this.file = join(options.stateDir, `operation-journal-v9-${digest(options.deviceId)}.json`);
     this.rollbackFile = `${this.file}.rollback`;
     this.decisionFile = `${this.file}.decision`;
@@ -338,6 +373,7 @@ export class MacOperationSupervisor {
     this.verifiedJournal = selected;
     const raw = parseJournal(selected);
     this.history = new Map(raw.history);
+    this.watermark = raw.watermark ?? -1;
     if (this.journalBlocked && !uncertain) {
       for (const entry of raw.entries) {
         entry.state = "unknown";
@@ -391,25 +427,35 @@ export class MacOperationSupervisor {
     void this.settleOrphans();
   }
   private validateSuccessor(prior: Journal, next: Journal): void {
+    const watermark = next.watermark ?? -1;
+    if (watermark < (prior.watermark ?? -1)) throw Error("Commit would regress the tag watermark");
     const history = new Map(next.history);
-    for (const [tag, time] of prior.history ?? [])
-      if (history.get(tag) !== time) throw Error("Commit would lose a command tag");
+    const retained = (tag: string, old: Spent) => {
+      const current = history.get(tag);
+      return current
+        ? current.hash === old.hash && current.startedAt === old.startedAt
+        : covered(tag, watermark);
+    };
+    const spentBefore = new Map(prior.history);
+    for (const [tag, old] of spentBefore)
+      if (!retained(tag, old)) throw Error("Commit would lose a command tag");
+    const previous = new Set(prior.entries.map((e) => e.tag));
+    for (const e of next.entries)
+      if (!previous.has(e.tag) && (spentBefore.has(e.tag) || covered(e.tag, prior.watermark ?? -1)))
+        throw Error("Commit would reuse a spent command tag");
     const entries = new Map(next.entries.map((e) => [e.tag, e]));
     for (const old of prior.entries) {
       const entry = entries.get(old.tag);
       // a settled entry the successor pruned (judged at the successor's own commit time)
       const at = next.transaction?.at;
-      if (
-        !entry &&
-        at !== undefined &&
-        prunable(old, at) &&
-        history.get(old.tag) === (old.background ? (old.startedAt ?? null) : null)
-      )
+      if (!entry && at !== undefined && prunable(old, at) && retained(old.tag, spent(old)))
         continue;
       if (
         !entry ||
         entry.tag !== old.tag ||
         entry.hash !== old.hash ||
+        ((entry.tailBytes ?? 0) < (old.tailBytes ?? 0) &&
+          (at === undefined || old.retainUntilMs > at)) ||
         (old.revoked && !entry.revoked) ||
         (old.stop?.outcome === "stopped" && entry.stop?.outcome !== "stopped")
       )
@@ -431,6 +477,9 @@ export class MacOperationSupervisor {
           throw Error("Commit would regress retained output");
       }
     }
+  }
+  private tailFile(tag: string): string {
+    return join(this.options.stateDir, `operation-tail-${digest([this.options.deviceId, tag])}`);
   }
   private controlFile(entry: Entry): string {
     return join(this.options.stateDir, `operation-control-${digest(entry.tag)}.json`);
@@ -534,6 +583,7 @@ export class MacOperationSupervisor {
       transaction,
       entries: [...this.entries.values()],
       history: [...this.history],
+      watermark: this.watermark,
     };
     const text = JSON.stringify(journal);
     if (Buffer.byteLength(text) > 64 * 1024 * 1024)
@@ -593,8 +643,8 @@ export class MacOperationSupervisor {
   private expireRetained(): void {
     let changed = false;
     const at = this.judge();
-    /** The control files of revoked entries pruned here, removed once the pruning commit lands. */
-    const controls: string[] = [];
+    // Remove private files only after the commit no longer references their bytes.
+    const garbage: string[] = [];
     for (const [id, entry] of this.entries)
       if (
         prunable(entry, at) &&
@@ -604,8 +654,16 @@ export class MacOperationSupervisor {
         !this.outputReads.has(id) &&
         !this.controlWrites.has(id)
       ) {
-        if (entry.revoked) controls.push(this.controlFile(entry));
-        this.history.set(id, entry.background ? (entry.startedAt ?? null) : null);
+        if (entry.revoked) garbage.push(this.controlFile(entry));
+        if (entry.background) garbage.push(this.tailFile(id));
+        this.history.set(id, spent(entry));
+        if (this.history.size > HISTORY_LIMIT) {
+          const oldest = this.history.keys().next().value as string;
+          const issued = deviceExecTagTime(oldest);
+          if (issued === null) throw Error("Cannot retire a command without an issue time");
+          this.watermark = Math.max(this.watermark, issued);
+          this.history.delete(oldest);
+        }
         this.entries.delete(id);
         changed = true;
       }
@@ -623,11 +681,12 @@ export class MacOperationSupervisor {
       const completed = entry.state === "completed";
       if (
         Object.hasOwn(entry, "result") ||
-        entry.chunks !== undefined ||
+        entry.tailBytes !== undefined ||
         (completed && entry.identity !== undefined)
       ) {
         delete entry.result;
-        delete entry.chunks;
+        if (entry.tailBytes) garbage.push(this.tailFile(entry.tag));
+        delete entry.tailBytes;
         if (completed) delete entry.identity;
         else entry.state = "unknown";
         changed = true;
@@ -636,7 +695,7 @@ export class MacOperationSupervisor {
     if (!changed) return;
     this.persist();
     // after the commit: a crash before it keeps the entry, and its control file with it
-    for (const file of controls)
+    for (const file of garbage)
       try {
         rmSync(file, { force: true });
       } catch {}
@@ -648,9 +707,18 @@ export class MacOperationSupervisor {
   }
 
   /** A retry never spends a second nonce or changes the signers of a live command. */
-  priorStart(tag: string): string | undefined {
+  priorStart(tag: string, hash: string): string | undefined {
     const entry = this.validate(tag);
-    return (entry?.background ? entry.startedAt : undefined) ?? this.history.get(tag) ?? undefined;
+    const record = entry ? spent(entry) : this.history.get(tag);
+    if (record && record.hash !== hash)
+      throw new SandboxOperationOutcomeUnknownError(
+        "Command tag already used with different input",
+      );
+    return record?.startedAt ?? undefined;
+  }
+  checkWatermark(tag: string): void {
+    if (covered(tag, this.watermark))
+      throw new SandboxOperationOutcomeUnknownError("Command tag is too old to start");
   }
   ownsWorker(tag: string): boolean {
     return this.owns(tag);
@@ -677,6 +745,8 @@ export class MacOperationSupervisor {
           throw new SandboxScopeDeniedError("Operation input hash mismatch");
         return { entry: previous, fresh: false };
       }
+      // Admission may have raced a pruning commit while waiting for the owner.
+      this.checkWatermark(id);
       // a draining device admits nothing new; retries of admitted ids above stay recoverable
       if (this.draining)
         throw new SandboxRuntimeError(
@@ -730,11 +800,12 @@ export class MacOperationSupervisor {
       }
       if (!text) return;
       remaining -= Buffer.byteLength(text);
-      entry.chunks ??= [];
-      const chunks = entry.chunks;
-      const last = chunks.at(-1);
-      if (last?.stream === stream) last.text += text;
-      else chunks.push({ stream, text });
+      entry.tailBytes = appendCommandTail(
+        this.tailFile(entry.tag),
+        entry.tailBytes ?? 0,
+        stream,
+        text,
+      );
     };
     const live: Live = { controller, completion };
     this.live.set(entry.tag, live);
@@ -821,7 +892,9 @@ export class MacOperationSupervisor {
                     interruptedCancellation: false,
                   };
                 entry.state = "completed";
-                entry.result = background ? { ...value, stdout: "", stderr: "" } : value;
+                // Foreground output goes directly to its original caller. Status and stop
+                // need only the exit, merge and network report, even for a 16 MiB capture.
+                entry.result = { ...value, stdout: "", stderr: "" };
                 if (
                   entry.stop?.outcome === "cancel-pending" &&
                   !this.cancellations.has(entry.tag) &&
@@ -904,8 +977,6 @@ export class MacOperationSupervisor {
       signal,
     );
     if (!fresh) {
-      if (entry.state === "completed" && Object.hasOwn(entry, "result"))
-        return entry.result as ExecResult;
       throw new SandboxOperationOutcomeUnknownError("Consumed operation outcome is unknown");
     }
     const launching = this.launch(entry, request, signal, false);
@@ -940,9 +1011,7 @@ export class MacOperationSupervisor {
             publish: (locator) =>
               this.serial(() => {
                 const previous = entry.output;
-                const length = entry.chunks?.length ?? 0;
-                const last = entry.chunks?.at(-1);
-                const text = last?.text;
+                const length = entry.tailBytes;
                 const truncated = entry.truncated;
                 entry.output = {
                   locator,
@@ -954,8 +1023,8 @@ export class MacOperationSupervisor {
                   this.persist();
                 } catch (error) {
                   // Nothing from a failed append may reach an in-process reader.
-                  if (entry.chunks) entry.chunks.length = length;
-                  if (last && text !== undefined) last.text = text;
+                  if (length === undefined) delete entry.tailBytes;
+                  else entry.tailBytes = length;
                   if (!truncated) delete entry.truncated;
                   if (previous) entry.output = previous;
                   else delete entry.output;
@@ -1391,7 +1460,7 @@ export class MacOperationSupervisor {
       if (this.history.has(tag)) return { state: "exited", exitCode: null };
       if (this.journalBlocked)
         throw new SandboxOperationOutcomeUnknownError("Command journal is uncertain");
-      return { state: "unknown" };
+      return { state: covered(tag, this.watermark) ? "too_old" : "unknown" };
     }
     if (e.state === "completed" && e.result)
       return {
@@ -1420,25 +1489,17 @@ export class MacOperationSupervisor {
       this.expireRetained();
       return result;
     }
-    let skip = opts.fromByte;
-    let budget = opts.maxBytes;
-    for (const { stream, text } of e.chunks ?? []) {
-      const length = Buffer.byteLength(text);
-      if (skip >= length) {
-        skip -= length;
-        continue;
-      }
-      const bytes = Buffer.from(text);
-      let end = Math.min(skip + budget, length);
-      while (end > skip && end < length && ((bytes[end] as number) & 0xc0) === 0x80) end--;
-      result[stream] += bytes.subarray(skip, end).toString();
-      budget -= end - skip;
-      result.nextByte += end - skip;
-      skip = 0;
-      if (end < length || budget === 0) break;
+    try {
+      return readCommandTail(
+        this.tailFile(tag),
+        e.tailBytes ?? 0,
+        e.truncated === true,
+        opts.fromByte,
+        opts.maxBytes,
+      );
+    } catch (cause) {
+      throw new SandboxOperationOutcomeUnknownError("Retained output is uncertain", { cause });
     }
-    result.truncated = result.nextByte > opts.fromByte && e.truncated === true;
-    return result;
   }
   async kill(tags: string[], signal: AbortSignal): Promise<{ killed: string[] }> {
     signal.throwIfAborted();

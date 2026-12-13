@@ -14,6 +14,7 @@ import { DialogBudget } from "../src/consent/dialog-budget.js";
 import { outsideSandboxGate } from "../src/consent/outside-sandbox.js";
 import type { MacOperationBackend } from "../src/exec/mac-operation-backend.js";
 import { serveOperationV9 } from "../src/server-ops.js";
+import { commandTag } from "./helpers/command-tag.js";
 import { noWidening } from "./helpers/no-widening.js";
 import { predicate } from "./helpers/private-host-predicate.js";
 import {
@@ -81,7 +82,7 @@ describe("signatures before anything runs", () => {
 
   const scopeWith = (r: OperationRules, operationId = "op-s") => ({
     actor: { accountId: "a", conversationId: "r" },
-    tag: operationId,
+    tag: commandTag(operationId),
     rules: r,
   });
   const execArgs = { command: "make", timeoutMs: 1000 };
@@ -303,7 +304,7 @@ describe("signatures before anything runs", () => {
 describe("no operation is served unchecked", () => {
   const scopeOf = (r: OperationRules) => ({
     actor: { accountId: "a", conversationId: "r" },
-    tag: "t",
+    tag: commandTag("t"),
     rules: r,
   });
 
