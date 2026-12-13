@@ -82,6 +82,52 @@ describe("the machine admits widening parts only by signatures", () => {
     expect(m.signatures.keys.keys()[0]?.signCount).toBe(2);
   });
 
+  it.each(["dedicated", "bundle"])(
+    "accepts duplicate D10 when %s delivery pauses until count 11 commits",
+    async (paused) => {
+      let interleave: (() => Promise<void>) | undefined;
+      m = await machine({
+        beforeApply: async () => {
+          const next = interleave;
+          interleave = undefined;
+          await next?.();
+        },
+      });
+      const s = delegation({ kinds: ["directory"], directories: ["/srv/me/src"] }, T0);
+      for (let i = 0; i < 9; i++) await m.passkey.sign(s);
+      const d = await m.passkey.sign(s);
+      const command = await m.passkey.sign(
+        statement("outside-sandbox", await outsideSandboxSubject(exec), "call", T0),
+      );
+      const dedicated = async () => {
+        expect(await m.signatures.applySigned({ type: "remember", approval: d })).toEqual({
+          applied: true,
+        });
+      };
+      const run = async (bundle: boolean) => {
+        const approvals: SignedApproval[] = [command];
+        if (bundle) approvals.push({ ...d, rememberOnly: true });
+        expect(
+          await m.signatures.admitWidening({ exec }, rules({ outsideSandbox: true, approvals })),
+        ).toMatchObject({ ok: true, admitted: [{ kind: "outside-sandbox" }] });
+      };
+      if (paused === "dedicated") {
+        interleave = () => run(true);
+        await dedicated();
+      } else {
+        interleave = async () => {
+          await dedicated();
+          await run(false);
+        };
+        expect(await m.signatures.rememberPending([command, { ...d, rememberOnly: true }])).toEqual(
+          { ok: true, approvals: [command] },
+        );
+      }
+      expect(m.signatures.signed.verified(await statementDigestId(s), d.keyId)?.signCount).toBe(10);
+      expect(m.signatures.keys.keys()[0]?.signCount).toBe(11);
+    },
+  );
+
   it("rejects a fresh count 10 when count 11 commits between verification and storage", async () => {
     let interleave: (() => Promise<void>) | undefined;
     m = await machine({

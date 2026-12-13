@@ -934,14 +934,20 @@ export class MachineSignatures {
       ? file.retired.find((r) => r.key.keyId === v.keyId)?.key
       : file.keys.find((k) => k.keyId === v.keyId);
     if (!held) return "unknown_key";
-    // Another operation can advance the pinned counter during async verification.
-    // A remembered digest still uses its original count, just as in verify().
-    const count = assertedCount(v.approval);
-    if (v.fresh && count !== 0 && count < held.signCount) return "bad_signature";
     if (this.revocations.isRevoked(v.digest)) return "revoked";
     const s = v.approval.statement;
     const at = this.revocations.revokedBefore(s, v.retired ? undefined : v.keyId);
     if (at !== undefined && s.issuedAt < at + CLOCK_SKEW_MS) return "revoked";
+    // A concurrent delivery may have stored this exact proof before the key advanced.
+    // Only a digest still new under the lock must meet the current counter.
+    const count = assertedCount(v.approval);
+    if (
+      v.fresh &&
+      count !== 0 &&
+      count < held.signCount &&
+      !this.signed.verified(v.digest, v.keyId)
+    )
+      return "bad_signature";
     return null;
   }
 
