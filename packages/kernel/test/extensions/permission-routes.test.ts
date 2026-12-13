@@ -459,47 +459,59 @@ describe("platform credential policy", () => {
     }
   }
 
-  it("reads the old Lark login-app in bootstrap, review and decisions but refuses isolated use", async () => {
+  describe("unmarked Lark login-app", () => {
     const name = "pr-old-login";
-    const bytes = await archive(name, false);
-    await bootstrapReview(bytes, false);
-    const view = await install(name, bytes);
-    expect(view.review.blocked).toBeUndefined();
-    expect(view.review.display.rows.some((row) => row.key.includes("login-app"))).toBe(true);
-    const decisions = await asPlatform("read installed grants", () =>
-      k.app.get(ExtensionRevisionApprovals).decisions(name),
-    );
-    expect(decisions).toHaveLength(1);
-    expect(decisions[0]?.status).not.toBe("unreadable");
-    const { section } = await readExtensionPackage(bytes, {
-      maxBytes: MAX_BYTES,
-      hostSdkVersion: SDK_VERSION,
+    let bytes: Uint8Array;
+    let section: Awaited<ReturnType<typeof readExtensionPackage>>["section"];
+    beforeAll(async () => {
+      bytes = await archive(name, false);
+      ({ section } = await readExtensionPackage(bytes, {
+        maxBytes: MAX_BYTES,
+        hostSdkVersion: SDK_VERSION,
+      }));
     });
-    expect(() => assertIsolatedSection(section)).toThrow(/override-level/);
-    const controller = new AbortController();
-    const broker = new ConfigCredentialBroker({
-      revision: "rev",
-      schema: isolatedDeploymentSchema(section.configSchemas?.deployment),
-      declarations: section.manifest.permissions.credentialPlacements ?? [],
-      authorize: async () => ({ generation: 1, signal: controller.signal }),
-      network: async () => true,
-      fetch: async () => new Response("unused"),
-      retired: controller.signal,
+
+    it("keeps the archive readable in bootstrap, review and decisions", async () => {
+      await bootstrapReview(bytes, false);
+      const view = await install(name, bytes);
+      expect(view.review.blocked).toBeUndefined();
+      expect(view.review.display.rows.some((row) => row.key.includes("login-app"))).toBe(true);
+      const decisions = await asPlatform("read installed grants", () =>
+        k.app.get(ExtensionRevisionApprovals).decisions(name),
+      );
+      expect(decisions).toHaveLength(1);
+      expect(decisions[0]?.status).not.toBe("unreadable");
     });
-    const call = new CodecInvocation(
-      {
-        invocation: "test",
-        lane: "directory",
-        role: "worker",
-        mode: "org",
-        orgId: orgA,
-        revision: "rev",
-      },
-      { parentDeadline: performance.now() + 5000, maxTimeoutMs: 5000, maxReferences: 1 },
-    );
-    try {
-      await expect(
-        broker.issue(
+
+    it("refuses isolated admission", () => {
+      expect(() => assertIsolatedSection(section)).toThrow(/override-level/);
+    });
+
+    function invocation() {
+      const controller = new AbortController();
+      const call = new CodecInvocation(
+        {
+          invocation: "test",
+          lane: "directory",
+          role: "worker",
+          mode: "org",
+          orgId: orgA,
+          revision: "rev",
+        },
+        { parentDeadline: performance.now() + 5000, maxTimeoutMs: 5000, maxReferences: 1 },
+      );
+      const broker = (schema: unknown) =>
+        new ConfigCredentialBroker({
+          revision: "rev",
+          schema: isolatedDeploymentSchema(schema),
+          declarations: section.manifest.permissions.credentialPlacements ?? [],
+          authorize: async () => ({ generation: 1, signal: controller.signal }),
+          network: async () => true,
+          fetch: async () => new Response("unused"),
+          retired: controller.signal,
+        });
+      const issue = (issuer: ConfigCredentialBroker) =>
+        issuer.issue(
           "login-app",
           {
             operation: "directory.listMembers",
@@ -509,12 +521,62 @@ describe("platform credential policy", () => {
           call,
           orgA,
           controller.signal,
-        ),
-      ).rejects.toMatchObject({ code: "refused" });
-    } finally {
-      call.close();
-      controller.abort();
+        );
+      const claim = (owner: ConfigCredentialBroker, id: string) =>
+        owner.claim(
+          id,
+          new URL("https://vendor.example/open-apis/tenant/v2/tenant/query"),
+          "GET",
+          call,
+          call.laneScope(),
+          controller.signal,
+          () => {},
+          () => {},
+        );
+      return {
+        archived: broker(section.configSchemas?.deployment),
+        broker,
+        issue,
+        claim,
+        close() {
+          call.close();
+          controller.abort();
+        },
+      };
     }
+
+    it("refuses reference issue for the archived platform inputs", async () => {
+      const ctx = invocation();
+      try {
+        await expect(ctx.issue(ctx.archived)).rejects.toMatchObject({ code: "refused" });
+      } finally {
+        ctx.close();
+      }
+    });
+
+    it("refuses claim even for a live reference with the same placement key", async () => {
+      const ctx = invocation();
+      try {
+        // Issue against an override-level schema to reach claim independently. The declaration,
+        // invocation, scope, target and key stay identical. Only the input ownership changes.
+        const issuer = ctx.broker({
+          type: "object",
+          properties: {
+            apiUrl: { type: "string", "x-platform-only": true },
+            appId: { type: "string" },
+            appSecret: { type: "string", "x-secret": true },
+          },
+        });
+        const control = await ctx.issue(issuer);
+        expect(ctx.claim(issuer, control)).toBeDefined();
+        const id = await ctx.issue(issuer);
+        expect(() => ctx.claim(ctx.archived, id)).toThrow(
+          expect.objectContaining({ code: "refused" }),
+        );
+      } finally {
+        ctx.close();
+      }
+    });
   });
 
   it("skips automatic approval for a marked placement", async () => {
