@@ -5286,7 +5286,18 @@ export class ExtensionHost {
           return this.isolatedGrants.issue(
             scope,
             async () => {
-              if (preparing()) return (await checkGrant()) && preparing();
+              if (preparing()) {
+                // A periodic recheck of the probe grant can span publication. Only this
+                // exact instance can carry the approval across that transition.
+                const epoch = this.grantEpoch.fresh();
+                return (
+                  epoch !== undefined &&
+                  (await checkGrant()) &&
+                  this.grantEpoch.fresh() === epoch &&
+                  !this.stopping &&
+                  (preparing() || current())
+                );
+              }
               if (!canConfirm()) return false;
               const old = active && this.predecessors.get(active);
               if (!old?.publishedSha && (await checkGrant(orgId))) return canConfirm();
