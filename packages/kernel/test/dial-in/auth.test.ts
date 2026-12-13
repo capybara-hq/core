@@ -21,6 +21,7 @@ import {
   USER_CODE_ALPHABET,
 } from "../../src/dial-in/auth.service.js";
 import { DialInMachines } from "../../src/dial-in/machines.js";
+import { SessionService } from "../../src/identity/sessions.js";
 import { asPlatform, currentScope, withOrgScope } from "../../src/infra/database/org-scope.js";
 import { KERNEL_BUS } from "../../src/infra/tokens.js";
 import { PlatformOperations } from "../../src/platform/registry.js";
@@ -497,9 +498,59 @@ describe("device authorization", () => {
     expect(errCode(await token(a.deviceCode))).toBe("device_sign_in.authorization_pending");
   });
 
-  it("deny ends with device_sign_in.denied", async () => {
+  it("only the owner or org admin can revoke a specific enrollment", async () => {
+    const m = await member();
+    const other = await member();
+    const g = await login(m.req, "Revocable");
+    const spare = await login(m.req, "Spare");
+    const revoke = async (req: Req, grant: Granted) => {
+      const machine = (await envView(m.req, grant.deviceId)).machine;
+      return req({
+        method: "POST",
+        url: `/api/v1/orgs/${orgId}/devices/${grant.deviceId}/machines/${machine?.id}/revoke`,
+      });
+    };
+    expect((await revoke(other.req, g)).statusCode).toBe(404);
+    expect((await revoke(owner, g)).statusCode).toBe(204);
+    expect(await authenticate(g.credential)).toBeNull();
+    expect(await authenticate(spare.credential)).not.toBeNull();
+    expect((await revoke(m.req, spare)).statusCode).toBe(204);
+    expect(await authenticate(spare.credential)).toBeNull();
+  });
+
+  it("global sign-out and password changes revoke only that account's machines", async () => {
+    const a = await member(),
+      b = await member();
+    const g = await login(a.req, "Signed out");
+    const spare = await login(b.req, "Password changed");
+    await k.app.get(SessionService).revokeAllForAccount(a.id);
+    expect(await authenticate(g.credential)).toBeNull();
+    expect(await authenticate(spare.credential)).not.toBeNull();
+    const changed = await b.req({
+      method: "PUT",
+      url: "/api/v1/me/password",
+      payload: { currentPassword: PW, newPassword: `${PW}extra` },
+    });
+    expect(changed.statusCode, changed.body).toBe(204);
+    expect(await authenticate(spare.credential)).toBeNull();
+  });
+
+  it("only the initiating reviewer can deny a device code", async () => {
     const m = await member();
     const a = await authorize();
+    const view = { method: "GET" as const, url: `/api/v1/device/pending/${a.userCode}` };
+    expect((await m.req(view)).statusCode).toBe(200);
+    const other = await member();
+    await other.req(view);
+    expect(
+      errCode(
+        await other.req({
+          method: "POST",
+          url: "/api/v1/device/deny",
+          payload: { userCode: a.userCode },
+        }),
+      ),
+    ).toBe("device_sign_in.code_invalid");
     const d = await m.req({
       method: "POST",
       url: "/api/v1/device/deny",

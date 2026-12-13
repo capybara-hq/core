@@ -12,6 +12,11 @@ export const PLATFORM_EXCLUSIONS: readonly {
   reason: string;
 }[] = [
   {
+    route: "POST /api/v1/orgs/:orgId/devices/:id/machines/:machineId/revoke",
+    category: "human-only",
+    reason: "The owner or an org admin signs a specific machine out.",
+  },
+  {
     route: "POST /api/v1/orgs/:orgId/signing-keys/registration-options",
     category: "human-only",
     reason:

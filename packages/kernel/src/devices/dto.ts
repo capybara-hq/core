@@ -125,6 +125,8 @@ export const DeviceProjectFilesQuery = z.object({
 
 export class DeviceCreateBodyDto extends createZodDto(DeviceCreateBody, "DeviceCreateBody") {}
 export class DevicePatchBodyDto extends createZodDto(DevicePatchBody, "DevicePatchBody") {}
+export const MachineParams = DeviceParams.extend({ machineId: z.uuid() });
+export class MachineParamsDto extends createZodDto(MachineParams, "MachineParams") {}
 export class DeviceParamsDto extends createZodDto(DeviceParams, "DeviceParams") {}
 export class DeviceProjectAddBodyDto extends createZodDto(
   DeviceProjectAddBody,

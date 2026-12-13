@@ -5,6 +5,7 @@ import {
   type Principal,
   patTokenId,
   requireUser,
+  SessionOnly,
 } from "../identity/principal.js";
 import { ZBody, ZParam, ZQuery } from "../infra/validation/zod-params.js";
 import { CurrentOrg, OrgAction, type OrgContext } from "../orgs/org.guard.js";
@@ -32,6 +33,8 @@ import {
   DeviceProjectFilesQueryDto,
   type DeviceProjectParams,
   DeviceProjectParamsDto,
+  type MachineParams,
+  MachineParamsDto,
 } from "./dto.js";
 
 /**
@@ -140,6 +143,23 @@ export class DevicesController {
         { narrowOnly: tokenId !== undefined },
       ),
     };
+  }
+
+  @Post(":id/machines/:machineId/revoke")
+  @SessionOnly()
+  @OrgAction("org.read")
+  @HttpCode(204)
+  async revokeMachine(
+    @CurrentPrincipal() principal: Principal,
+    @CurrentOrg() org: OrgContext,
+    @ZParam(MachineParamsDto) params: z.infer<typeof MachineParams>,
+  ): Promise<void> {
+    await this.devices.signOutMachine(
+      org.orgId,
+      requireUser(principal).account.id,
+      params.id,
+      params.machineId,
+    );
   }
 
   @Delete(":id")

@@ -1,10 +1,13 @@
 import { randomUUID } from "node:crypto";
+import type { ExtensionContext } from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable, Module } from "@nestjs/common";
 import { type Selectable, sql, type Updateable } from "kysely";
 import { SetupLock, SetupLockModule } from "../admin/setup-lock.js";
 import type { AccountsTable } from "../db/kernel-schema.js";
 import { oweHostServicesStopOfAccount } from "../device-access/host-service-stop.js";
+import { deviceRevokedTopic } from "../dial-in/keys.js";
 import { ApiError } from "../errors.js";
+import { afterCommit } from "../infra/database/after-commit.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import { asPlatform } from "../infra/database/org-scope.js";
 import { TransactionHost, withOrderedLocks } from "../infra/database/transaction-host.js";
@@ -18,6 +21,7 @@ import {
   pageOf,
   pageOffset,
 } from "../infra/paging/paged-read.js";
+import { KERNEL_BUS } from "../infra/tokens.js";
 import { deletePushRegistrationsForSessions } from "../push/registration-cleanup.js";
 import { PermissionCeilingWritesModule } from "../sandbox/permission-authority.module.js";
 import { PermissionCeilingWrites } from "../sandbox/permission-ceiling-writes.js";
@@ -167,8 +171,62 @@ export class AccountsService {
     @Inject(SetupLock) private readonly setupLock: SetupLock,
     @Inject(PermissionCeilingWrites) private readonly ceilings: PermissionCeilingWrites,
     /** The owed stops of a disabled account's host services. */
+    @Inject(KERNEL_BUS) private readonly bus: Pick<ExtensionContext["bus"], "publish">,
     @Inject(OutboxService) private readonly outbox: Pick<OutboxService, "add">,
   ) {}
+
+  /** Account security events invalidate all enrollments in the caller's transaction. */
+  @Transactional({ propagation: "mandatory" })
+  async revokeMachines(
+    accountId: string,
+    reason: "password_changed" | "disabled" | "signed_out",
+  ): Promise<void> {
+    await asPlatform("Revoke an account's machine credentials in all its orgs", async () => {
+      // org-filter: deployment-wide revocation is restricted to this account in every org.
+      const devices = await this.db
+        .selectFrom("devices as d")
+        .innerJoin("device_machines as m", "m.device_id", "d.id")
+        .select(["d.id", "d.org_id", "m.id as machine_id"])
+        .whereRef("m.org_id", "=", "d.org_id")
+        .where("m.account_id", "=", accountId)
+        .where("m.revoked_at", "is", null)
+        .orderBy("d.id")
+        .forNoKeyUpdate("d")
+        .execute();
+      for (const d of devices) {
+        const scope = { orgId: d.org_id, deviceId: d.id };
+        await this.ceilings.lock(scope, "device");
+        await this.ceilings.publishLocked(scope, "device", true, true);
+        const row = await this.db
+          .updateTable("device_machines")
+          .set({ revoked_at: sql<Date>`now()` })
+          .where("org_id", "=", d.org_id)
+          .where("id", "=", d.machine_id)
+          .where("account_id", "=", accountId)
+          .where("revoked_at", "is", null)
+          .returning("id")
+          .executeTakeFirst();
+        if (!row) continue;
+        await this.db
+          .updateTable("devices")
+          .set({ logged_out_at: sql<Date>`now()` })
+          .where("org_id", "=", d.org_id)
+          .where("id", "=", d.id)
+          .execute();
+        await audit(this.db.db, {
+          orgId: d.org_id,
+          action: "device.machine_revoked",
+          target: d.id,
+          detail: { accountId, machineId: row.id, reason },
+        });
+        afterCommit(() =>
+          this.bus.publish(deviceRevokedTopic(d.id), { machineId: row.id, reason: "revoked" }),
+        );
+      }
+      if (devices.length && reason !== "disabled")
+        await oweHostServicesStopOfAccount(this.db.db, this.outbox, accountId);
+    });
+  }
 
   /** Checks the password length and hashes it (scrypt, slow): for callers that hash before their transaction opens. */
   async hashNewPassword(password: string): Promise<string> {
@@ -490,6 +548,7 @@ export class AccountsService {
       sessions.map((r) => r.id),
     );
     await revokePersonalTokens(this.db, accountId);
+    await this.revokeMachines(accountId, "password_changed");
     return sessions.map((r) => r.id);
   }
 
@@ -833,6 +892,7 @@ export class AccountsService {
         .returning("id")
         .execute();
       await revokePersonalTokens(this.db, id);
+      await this.revokeMachines(id, "disabled");
       revokedSessionIds = sessions.map((r) => r.id);
       // a registration follows its session (push plan decision 3): a disabled account loses all
       await deletePushRegistrationsForSessions(this.db.db, revokedSessionIds);
