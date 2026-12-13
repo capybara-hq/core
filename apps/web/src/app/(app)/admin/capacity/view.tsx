@@ -188,6 +188,10 @@ function useUsagePages(initial: PagedUrl<UsageFilters>) {
       (read) => read.data && !read.isPlaceholderData && read.data.total !== p.paging.total,
     ) ||
       new Set(p.rows.map(groupKey)).size !== p.rows.length);
+  // DataTable keeps the pager or compact prefix when only the next uncached read failed.
+  // A cached refresh failure or a conflicting prefix cannot safely show the old rows.
+  const pageFailure =
+    p.paging.error != null && failed.length === 1 && p.rows.length > 0 && !shifted;
   const [repairing, setRepairing] = useState(false);
   const reload = () => {
     for (const read of failed.length ? failed : reads) void read.refetch();
@@ -204,7 +208,7 @@ function useUsagePages(initial: PagedUrl<UsageFilters>) {
   });
   return {
     ...p,
-    failed: failed.length > 0 || (shifted && repairing && !fetching),
+    failed: (failed.length > 0 && !pageFailure) || (shifted && repairing && !fetching),
     retry: reload,
     recovering: pastEnd || shifted || (!complete && p.rows.length === 0),
   };

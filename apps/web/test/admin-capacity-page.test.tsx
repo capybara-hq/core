@@ -369,3 +369,40 @@ it("bounds automatic repair and offers retry if compact offsets keep changing", 
   expect(await screen.findByText("group-00")).toBeTruthy();
   expect(screen.getAllByText(/^group-/)).toHaveLength(32);
 });
+
+it("keeps the wide pager available to return from a failed uncached page", async () => {
+  stubWindowWidth(1440);
+  const data = routes((c) => (query(c).get("page") === "2" ? unavailable() : groups(c, 31)));
+  stubApi(data);
+  await renderRouteWithCache(url, data);
+  const user = userEvent.setup();
+  await user.click(screen.getByRole("button", { name: "Next" }));
+  expect(await screen.findByRole("button", { name: "Retry" })).toBeTruthy();
+  expect(new URLSearchParams(location.search).get("page")).toBe("2");
+  await user.click(screen.getByRole("button", { name: "Previous" }));
+  expect(await screen.findByText("group-01")).toBeTruthy();
+  expect(screen.getAllByText(/^group-/)).toHaveLength(20);
+  expect(new URLSearchParams(location.search).get("page")).toBeNull();
+});
+
+it("keeps the compact prefix and retries an uncached next page at the list end exactly once", async () => {
+  const append = compactEnd();
+  let fail = true;
+  const data = routes((c) =>
+    fail && query(c).get("page") === "2" ? unavailable() : groups(c, 31),
+  );
+  stubApi(data);
+  await renderRouteWithCache(url, data);
+  append();
+  const retry = await screen.findByRole("button", { name: "Retry" });
+  expect(screen.getAllByText(/^group-/)).toHaveLength(20);
+  expect(retry.closest('[data-part="list-end"]')?.getAttribute("data-state")).toBe("error");
+  fail = false;
+  await userEvent.setup().click(retry);
+  expect(await screen.findByText("group-31")).toBeTruthy();
+  expect(screen.getAllByText(/^group-/).map((node) => node.textContent)).toEqual(
+    Array.from({ length: 31 }, (_, i) => `group-${String(i + 1).padStart(2, "0")}`),
+  );
+  expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+  expect(location.pathname + location.search).toBe(url);
+});
