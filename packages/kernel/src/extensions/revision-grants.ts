@@ -155,22 +155,22 @@ export function isLive(state: RevisionGrantState): boolean {
   return state === "approved" || state === "partially_revoked";
 }
 
-/**
- * The host services a grant lets its plugin run (`permissions.deviceaccess.host:<service>` among
- * its serving keys) need full access on the device and an in-process server for ctx.deviceAccess.
- */
-export function grantHostServices(
-  grant: Pick<
-    RevisionGrant,
-    "state" | "keys" | "disabledKeys" | "retiredKeys" | "realms" | "retiredForcing"
-  >,
-): string[] {
+type HostKeyGrant = Pick<RevisionGrant, "state" | "keys" | "disabledKeys" | "retiredKeys">;
+
+/** A live host key may have started a service even when a continuity grant recorded no realms. */
+function hostServicesByKey(grant: HostKeyGrant): string[] {
   if (!isLive(grant.state)) return [];
-  const realms = effectiveRealms(grant);
-  if (!realms.device || !realms.server) return [];
   return effectiveKeys(grant)
     .filter((key) => key.startsWith(DEVICE_HOST_KEY_PREFIX))
     .map((key) => key.slice(DEVICE_HOST_KEY_PREFIX.length));
+}
+
+/** Starting or keeping a service requires both the device and the server running ctx.deviceAccess. */
+export function grantHostServices(
+  grant: HostKeyGrant & Pick<RevisionGrant, "realms" | "retiredForcing">,
+): string[] {
+  const realms = effectiveRealms(grant);
+  return realms.device && realms.server ? hostServicesByKey(grant) : [];
 }
 
 /**
@@ -484,8 +484,8 @@ const sortedUnion = (a: readonly string[], b: readonly string[]) =>
  * transaction (device model simplification design, planning notes: agreed with the permission
  * model line). Every state or key change of a stored generation goes through {@link update}, the
  * one writer of `extension_revision_grants` besides the insert of a new generation (which only
- * adds authority): it compares the host services the generation covered before and after
- * ({@link grantHostServices}) and owes the stop of those it lost, in every org. A generation
+ * adds authority): it compares services the previous keys could have started with those the
+ * new grant covers and owes the stop of those it lost, in every org. A generation
  * superseded by the next one (a scope replacement, a review replacing an automatic grant) is
  * compared once the successor is written instead, with the successor's narrowed approval scope
  * too, so a service the successor keeps is not stopped. Stops are keyed by plugin while grants are
@@ -1198,8 +1198,6 @@ export class ExtensionRevisionGrants {
     if (opts.superseded !== true) {
       const before = {
         state: row.state,
-        realms: row.realms,
-        retiredForcing: row.retired_forcing,
         keys: row.keys,
         disabledKeys: row.disabled_keys,
         retiredKeys: row.retired_keys,
@@ -1211,7 +1209,7 @@ export class ExtensionRevisionGrants {
   }
 
   /**
-   * Owes the stop of the host services `before` covered and `after` does not, in every org (only
+   * Owes stops for host keys effective before the change but no longer covered, in every org (only
    * when the plugin may be running `after`'s revision, {@link mayRun}), and,
    * when `after` narrowed its approval scope to named orgs, of those it still covers in the orgs
    * that left it (each org that runs one of the plugin's host services), and, for a device
@@ -1220,21 +1218,12 @@ export class ExtensionRevisionGrants {
    * owe in order.
    */
   private async oweLostHostServices(
-    before: Pick<
-      RevisionGrant,
-      | "state"
-      | "keys"
-      | "disabledKeys"
-      | "retiredKeys"
-      | "realms"
-      | "retiredForcing"
-      | "approvalScope"
-    >,
+    before: HostKeyGrant & Pick<RevisionGrant, "approvalScope">,
     after: RevisionGrant,
     reason: string,
   ): Promise<void> {
     const plugin = after.revision.plugin;
-    const had = grantHostServices(before);
+    const had = hostServicesByKey(before);
     const lostLive = isLive(before.state) && !isLive(after.state);
     const narrowed =
       isLive(before.state) && isLive(after.state) && after.approvalScope.mode === "named";
