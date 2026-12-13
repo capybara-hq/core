@@ -36,6 +36,10 @@ direct allowlist probe checks `example.org` on port 80 by default. A harness may
 `directPublicTarget` outside the allowlist with a known token. The `policyFixture` option
 skips confinement probes, so a policy fixture cannot establish provider conformance.
 
+The E2B harness must supply `makeGone` that destroys the entire file system and VM.
+The suite checks that subsequent kills acknowledge every requested tag on the original
+and restarted providers. Other providers must still throw `SandboxGoneError`.
+
 The E2B harness alone supplies `e2b: { assertPaused, reportResidual }` in place of
 `metadataTarget`. Its `assertPaused(handle)` independently checks that cancellation leaves
 the VM paused. Live kills remain owed until resume, when they must settle before work.

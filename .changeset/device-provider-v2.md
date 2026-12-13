@@ -31,6 +31,9 @@ Treat that outcome as uncertain and never run the command again. It cannot confi
 Return both `killed` and `stopped` from `kill`. Report live kills in `killed` and durable
 cancellation in `stopped`. Persist cancellation even for unseen tags, and acknowledge the
 same stops on retry. Check both lists against the requested tags for the same instance.
+On a gone instance, `kill` throws `SandboxGoneError` except when E2B confirms destruction of
+the entire file system and VM. Then return an empty `killed` and all requested tags in
+`stopped` on every attempt, including after provider restart.
 Managed background launches carry their task id, output path and retention deadline.
 
 Remove the operation-scoped APIs, permission support reports, instance network limits and

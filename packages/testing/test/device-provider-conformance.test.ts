@@ -475,16 +475,35 @@ it("accepts only the exact unauthenticated E2B residual and never logs returned 
   }
 });
 
-type PauseFlaw = "ack live" | "resume on kill" | "forget owed" | "forget unseen";
+type E2BFlaw =
+  | "ack live"
+  | "resume on kill"
+  | "forget owed"
+  | "forget unseen"
+  | "gone on kill"
+  | "lose stop on restart";
 
 /** Local double. The harness owns the simulated VM state independently of provider objects. */
-function pausedOptions(flaw?: PauseFlaw): DeviceProviderConformanceOptions {
+function pausedOptions(flaw?: E2BFlaw): DeviceProviderConformanceOptions {
   const { policyFixture: _, writeRoots: __, ...strict } = options;
   const paused = new Map<string, { provider: DeviceProvider; owed: string[] }>();
+  const remove = new Map<string, () => Promise<void>>();
+  const destroyed = new Map<string, DeviceProvider>();
   return {
     ...strict,
     declarations: { ...expectedDeclarations, privateHosts: false },
     privateRefusal: /unavailable/,
+    async handle(provider, args) {
+      const instance = await freshInstance(provider, args);
+      remove.set(instance.h.id, instance.dispose);
+      return instance;
+    },
+    async makeGone(h, provider) {
+      const dispose = remove.get(h.id);
+      assert(dispose);
+      await dispose();
+      destroyed.set(h.id, provider);
+    },
     e2b: {
       async assertPaused(h) {
         assert(paused.has(h.id), "kill woke the VM");
@@ -523,6 +542,11 @@ function pausedOptions(flaw?: PauseFlaw): DeviceProviderConformanceOptions {
           return p.resume(h, opts, signal);
         },
         async kill(h, { tags }, signal) {
+          const original = destroyed.get(h.id);
+          if (original && flaw !== "gone on kill") {
+            const lost = flaw === "lose stop on restart" && original !== this;
+            return { killed: [], stopped: lost ? tags.slice(1) : tags };
+          }
           const state = paused.get(h.id);
           if (!state) return p.kill(h, { tags }, signal);
           const unseen: string[] = [];
@@ -542,7 +566,9 @@ function pausedOptions(flaw?: PauseFlaw): DeviceProviderConformanceOptions {
 
 it("allows the E2B exception only for an independently pinned strict E2B harness", async () => {
   const strict = pausedOptions();
+  const { makeGone: _, ...withoutDestruction } = strict;
   for (const invalid of [
+    withoutDestruction,
     { ...strict, declarations: expectedDeclarations },
     { ...strict, declarations: expectedOwner },
     { ...strict, metadataTarget: privateTarget },
@@ -554,7 +580,7 @@ it("allows the E2B exception only for an independently pinned strict E2B harness
   );
 });
 
-describe("E2B pause and metadata contract with an offline VM double", () => {
+describe("E2B pause, destruction and metadata contract with an offline VM double", () => {
   let outcome: ConformanceOutcome;
   beforeAll(async () => {
     outcome = await collectFailures(pausedOptions());
@@ -564,12 +590,33 @@ describe("E2B pause and metadata contract with an offline VM double", () => {
     expect(outcome.skipped).toEqual([]);
     expect(outcome.passed).not.toContain(RESIDUAL);
     expect(outcome.passed).toContain(PAUSED_CASE);
+    expect(outcome.passed).toContain("every work call on a gone instance throws gone");
     expect(outcome.passed).toContain(DURABLE_CASE);
     expect(outcome.inapplicable).toContain("metadata is refused");
     expect(outcome.inapplicable).toContain(missingMetadata.name);
     expect(outcome.failed.map((f) => f.name)).toEqual([privateDirect, publicDirect]);
   });
 });
+
+for (const [flaw, error] of [
+  ["gone on kill", /SandboxGoneError/],
+  ["lose stop on restart", /destroyed E2B file system after restart: wrong stopped/],
+] as const) {
+  describe(`E2B destruction: ${flaw}`, () => {
+    let outcome: ConformanceOutcome;
+    beforeAll(async () => {
+      outcome = await collectFailures(pausedOptions(flaw));
+    });
+    it("requires every requested stop even on a fresh provider", () => {
+      expect(outcome.failed.map((f) => f.name)).toEqual([
+        privateDirect,
+        "every work call on a gone instance throws gone",
+        publicDirect,
+      ]);
+      expect(String(outcome.failed[1]?.error)).toMatch(error);
+    });
+  });
+}
 
 for (const [flaw, error] of [
   ["ack live", /paused kill: wrong stopped/],

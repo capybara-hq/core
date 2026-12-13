@@ -63,9 +63,8 @@ export interface DeviceProviderConformanceOptions {
   declarations: DeviceProviderDeclarations;
   /**
    * Makes the case's instance definitely gone (default: `provider.destroy(h, signal, null)`), for
-   * the gone cases. A provider whose `destroy` keeps the instance resumable (device-e2b: the
-   * instance and its file system share one VM, so the instance comes back with its files) needs
-   * the harness to destroy the file system instead.
+   * the gone cases. Required for E2B, where the instance and file system share one VM.
+   * Destroy the entire file system and await confirmed destruction before returning.
    */
   makeGone?: (h: SandboxHandle, provider: DeviceProvider) => Promise<void>;
   /**
@@ -1083,7 +1082,24 @@ const cases: Case[] = [
   {
     name: "every work call on a gone instance throws gone",
     async run(env) {
+      const live = newTag();
+      if (env.opts.e2b) {
+        await env.provider.startBackground(env.h, env.request("sleep 30", {}, live), signal());
+        await until("the E2B command to run before destruction", async () =>
+          (await stateOf(env, live)) === "running" ? true : undefined,
+        );
+      }
       await makeGone(env);
+      if (env.opts.e2b) {
+        // The VM and its file system are gone. Both the former live tag and the unseen
+        // tag are durably stopped. No call here killed a running process.
+        const tags = [live, newTag()];
+        const check = async (provider: DeviceProvider, when: string) =>
+          assertKill(await provider.kill(env.h, { tags: [...tags] }, signal()), [], tags, when);
+        await check(env.provider, "destroyed E2B file system");
+        await check(env.provider, "destroyed E2B file system retry");
+        await check(checkedProvider(env), "destroyed E2B file system after restart");
+      }
       const path = posix.join(rootsOf(env.h).workspace, "gone-probe");
       const rules = env.rules({ writeRoots: env.mode === "instance" ? "instance" : [path] });
       const gone = (what: string, call: () => Promise<unknown>) =>
@@ -1092,7 +1108,8 @@ const cases: Case[] = [
       await gone("startBackground", () =>
         env.provider.startBackground(env.h, env.request("true"), signal()),
       );
-      await gone("kill", () => env.provider.kill(env.h, { tags: [newTag()] }, signal()));
+      if (!env.opts.e2b)
+        await gone("kill", () => env.provider.kill(env.h, { tags: [newTag()] }, signal()));
       await gone("readFile", () =>
         env.provider.readFile(env.h, { path, maxBytes: 16, rules }, signal()),
       );
@@ -1431,9 +1448,10 @@ function runEnv(opts: DeviceProviderConformanceOptions): CaseEnv {
         !opts.policyFixture &&
         !opts.metadataTarget &&
         opts.writeRoots !== "scoped" &&
+        typeof opts.makeGone === "function" &&
         typeof opts.e2b.assertPaused === "function" &&
         typeof opts.e2b.reportResidual === "function",
-      "harness error: E2B requires its strict instance profile and independent pause and residual controls",
+      "harness error: E2B requires its strict instance profile, makeGone and independent pause and residual controls",
     );
   }
   const allowance = opts.cutAllowanceMs;

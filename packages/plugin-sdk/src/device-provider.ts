@@ -636,8 +636,9 @@ export function sandboxProxyRefusalLayer(reason: string): NetworkBlockLayer {
 
 /**
  * The instance is definitely gone on the provider's side (container removed, E2B sandbox expired).
- * The work calls must throw it (not a plain Error) when they find the instance gone; the kernel
- * then rebuilds the instance. A transient connection failure throws a plain error. A gone instance
+ * Work calls throw this error when they find the instance gone. The kernel then rebuilds it.
+ * See {@link DeviceProvider.kill} for E2B cancellation after confirmed file system destruction.
+ * A transient connection failure throws a plain error. A gone instance
  * found **before** the request reached the machine throws a {@link DeviceRequestNotSentError} with
  * this error as its `cause`: the call is then recorded as not started rather than as an unknown
  * outcome, and the instance is still rebuilt, so the call can be retried on it.
@@ -1196,10 +1197,10 @@ export interface DeviceStream {
  * {@link FileSystemGoneError} and never create an empty one in its place (a Docker provider checks
  * its volumes exist before mounting them, because Docker would otherwise create empty volumes).
  *
- * **Gone instances.** When the instance is definitely gone: `resume` returns `gone`; `exec`,
- * `startBackground`, `backgroundStatus`, `backgroundTail`, `kill`, `readFile`, `writeFile` and
- * `stat` throw {@link SandboxGoneError} (nothing of the instance runs any more, so every tag on it
- * ended); `suspend` / `destroy` succeed as usual.
+ * **Gone instances.** When the instance is definitely gone, `resume` returns `gone`.
+ * `exec`, `startBackground`, `backgroundStatus`, `backgroundTail`, `readFile`, `writeFile` and
+ * `stat` throw {@link SandboxGoneError}. So does {@link DeviceProvider.kill}, except after
+ * confirmed destruction of the entire E2B file system. `suspend` and `destroy` succeed as usual.
  *
  * **Auto-start**: when the instance still exists but is stopped or paused (for a reason outside the
  * kernel: host or daemon restart, a process in the sandbox stopping its init, an idle sweep that
@@ -1402,6 +1403,11 @@ export interface DeviceProvider {
    * this instance. Persist tombstones even for unseen tags until the durable watermark
    * covers them. A retry after a lost reply must acknowledge those tags again in `stopped`.
    * The kernel still owes cancellation for every tag missing from `stopped`.
+   *
+   * A gone instance throws {@link SandboxGoneError}. E2B alone must return an empty
+   * `killed` and exactly the requested tags in `stopped` once it has confirmed destruction
+   * of the entire file system and its VM. This holds on every retry, including after a
+   * provider restart. A pause, missing binding alone or transient failure proves no stop.
    *
    * Each array holds at most 1,000 tags. Respect negotiated frame limits. The caller checks
    * both arrays are subsets of the request for this authenticated org, device and instance.
