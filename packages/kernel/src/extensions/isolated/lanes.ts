@@ -140,6 +140,9 @@ export interface Invocation {
   lease?: { hardMs: number };
   /** The kernel side of an HTTP route invocation (`http.*` broker methods; plan task 3.2b). */
   http?: HttpExchange;
+  channel?: import("./codecs/channel.js").ChannelExchange;
+  channelConfirm?: () => Promise<boolean>;
+  channelProbe?: (signal: AbortSignal) => Promise<unknown>;
   /** Scheduling metadata supplied only by the kernel dispatcher. */
   admission?: AdmissionIdentity | undefined;
   diagnosticCallId?: string | undefined;

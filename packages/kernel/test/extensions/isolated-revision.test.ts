@@ -236,7 +236,7 @@ async function fixture(
     },
     revision: "reviewed-digest",
     section: reviewedSection,
-    ...(identity && { grant: { identitySourceFixture: true } }),
+    ...(identity && { grant: { identitySourceFixture: true, channelFixture: true } }),
     identity: {
       login: "extension_login",
       url: "postgresql://extension_login:dedicated-password@localhost/db",
@@ -2061,3 +2061,74 @@ it.each([
     await rm(root, { force: true, recursive: true });
   }
 });
+
+it.each(["api", "gateway"] as const)(
+  "leases a channel connection only on a gateway (local role %s)",
+  async (role) => {
+    const connectionSchema = z.object({});
+    const schema = configJsonSchema(connectionSchema);
+    transport.register.mockResolvedValue([
+      {
+        kind: "channel",
+        id: "channel",
+        schema,
+        features: { cards: false, threads: false, edit: false },
+        webhook: false,
+        sendFile: false,
+      },
+    ]);
+    const adapter = await fixture(
+      [role],
+      undefined,
+      async () => ({
+        signal: new AbortController().signal,
+        confirm: async () => true,
+        release() {},
+      }),
+      undefined,
+      {
+        section: {
+          entry: "./index.mjs",
+          manifest: staticManifestOf({
+            name: "isolated",
+            sdk: "*",
+            version: "1.0.0",
+            provides: ["channel@1"],
+            channelConnectionSchema: connectionSchema,
+            setup() {},
+          }),
+          configSchemas: { channel: schema },
+        },
+        context: { net: { fetch: vi.fn() }, identityExchangeGrant: vi.fn() },
+        network: async () => false,
+      },
+    );
+    try {
+      await adapter.setup();
+      const provider = adapter.providers.get(
+        "channel@1",
+      ) as import("@capybara-hq/plugin-sdk").Channel;
+      // Even on the gateway a premature return must fail and release the lease.
+      await expect(
+        withOrgScope("org-a", () =>
+          provider.connect({
+            config: {},
+            connectionId: "one",
+            signal: new AbortController().signal,
+            onEvent: async () => {},
+          }),
+        ),
+      ).rejects.toThrow();
+      if (role === "api") expect(transport.invoke).not.toHaveBeenCalled();
+      else
+        expect(transport.invoke.mock.lastCall?.[2]).toMatchObject({
+          role: "gateway",
+          orgId: "org-a",
+          work: "stream",
+          lease: { hardMs: expect.any(Number) },
+        });
+    } finally {
+      await adapter.dispose();
+    }
+  },
+);

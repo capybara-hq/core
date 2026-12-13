@@ -94,6 +94,7 @@ export function invocationUsesConfig(callback: string): boolean {
     callback !== "object-store" &&
     callback !== "push-provider.apps" &&
     callback !== "push-provider.send" &&
+    !callback.startsWith("channel.") &&
     callback !== "directory.configured" &&
     callback !== "directory.listMembers" &&
     callback !== "web-search.configured" &&
@@ -151,6 +152,14 @@ export type ChildCallback =
       sendId: "push-provider.send";
     }
   | { kind: "object-store"; id: "object-store"; transport: "s3"; uri: boolean }
+  | {
+      kind: "channel";
+      id: "channel";
+      features: import("@capybara-hq/plugin-sdk").Channel["features"];
+      schema: JsonSchema;
+      sendFile: boolean;
+      webhook: boolean;
+    }
   | { kind: "directory"; id: "directory"; configured: boolean }
   | { kind: "web-search"; id: "web-search"; configured: boolean }
   | { kind: "web-fetch"; id: "web-fetch"; configured: boolean }
@@ -172,7 +181,7 @@ export type ChildCallback =
 export interface ChildRegistration {
   nonce: string;
   manifest: StaticExtensionManifest;
-  configSchemas?: { deployment: JsonSchema };
+  configSchemas?: { deployment?: JsonSchema; channel?: JsonSchema };
   callbacks: ChildCallback[];
 }
 

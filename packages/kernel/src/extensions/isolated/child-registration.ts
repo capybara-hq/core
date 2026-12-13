@@ -5,12 +5,14 @@ import type {
 } from "@capybara-hq/plugin-sdk";
 import {
   type BrokeredPushProvider,
+  type Channel,
   CONNECTOR_EXTENSION_POINT,
   COUNTER_PROVIDER_METHODS,
   type Connector,
   type ContextProvider,
   type ConversationTarget,
   type CounterProvider,
+  configJsonSchema,
   type Directory,
   type ExtensionContext,
   type FilePreviewArgs,
@@ -27,6 +29,7 @@ import {
   type WebSearchProvider,
 } from "@capybara-hq/plugin-sdk";
 import { deepFreeze } from "../deep-freeze.js";
+import { runChannel } from "./child-channel.js";
 import type { ChildConnectorSessions } from "./child-connector.js";
 import { bodyPuller, childRouteSocket, responseWriter } from "./child-http.js";
 import {
@@ -35,6 +38,7 @@ import {
   ISOLATED_STREAM_CHUNK,
 } from "./child-protocol.js";
 import type { InvokeBroker } from "./child-streams.js";
+import { methods as channelMethods } from "./codecs/channel.js";
 import { contextReply, contextRequest } from "./codecs/context.js";
 import { counterReadRequest, counterRequest } from "./codecs/counter.js";
 import { directoryReply, directoryRequest } from "./codecs/directory.js";
@@ -230,6 +234,20 @@ export class ChildRegistrationLedger {
               id,
               ([arg], signal, config) => {
                 const call = ChildRegistrationLedger.withCall<SetupCheckArgs>(arg, signal, config);
+                const broker = this.invocationBroker;
+                if (
+                  call.target.kind === "channel-connection" &&
+                  call.target.credentialPresent &&
+                  broker
+                ) {
+                  return def.run({
+                    ...call,
+                    target: {
+                      ...call.target,
+                      probe: (signal) => broker("channel", "probe", [], signal),
+                    },
+                  });
+                }
                 return def.run(
                   call.target?.kind === "extension-deployment"
                     ? { ...call, target: { ...call.target, config } }
@@ -340,6 +358,36 @@ export class ChildRegistrationLedger {
                 },
               ],
             ],
+          );
+          return;
+        }
+        if (point === "channel@1") {
+          const provider = impl as Channel;
+          const broker = this.invocationBroker;
+          if (
+            !broker ||
+            !provider?.connectionSchema ||
+            !!provider.features.files !== (typeof provider.sendFile === "function") ||
+            (provider.webhook !== undefined && typeof provider.webhook.handle !== "function") ||
+            [provider.verify, provider.connect, provider.send, provider.update].some(
+              (fn) => typeof fn !== "function",
+            )
+          )
+            throw new Error("Invalid channel");
+          const descriptor = {
+            kind: "channel" as const,
+            id: "channel" as const,
+            schema: configJsonSchema(provider.connectionSchema),
+            features: provider.features,
+            webhook: !!provider.webhook,
+            sendFile: !!provider.sendFile,
+          };
+          this.add(
+            descriptor,
+            channelMethods(descriptor).map((method) => [
+              `channel.${method}`,
+              ([value], signal) => runChannel(provider, method, value, signal, broker),
+            ]),
           );
           return;
         }

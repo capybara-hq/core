@@ -1,4 +1,5 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
+import type { ChannelApiRequest, ChannelUploadReference } from "@capybara-hq/plugin-sdk";
 import {
   type ExtensionContext,
   type IdentityPolicyProbe,
@@ -10,6 +11,7 @@ import {
   type TriggerEvent,
 } from "@capybara-hq/plugin-sdk";
 import { z } from "zod";
+import { sanitized } from "../../channels/broker.js";
 import type { KernelExtensionContext } from "../../ctx/create-ctx.js";
 import {
   assertEffectKey,
@@ -32,6 +34,7 @@ import {
   isConnectorReference,
 } from "../../tools/connector-references.js";
 import { ISOLATED_MODEL_RESULT_BYTES } from "./child-protocol.js";
+import { CHANNEL_TERM_REQUESTS, channelBody } from "./codecs/channel.js";
 import { CONNECTOR_CALLBACK_METHOD } from "./codecs/connector.js";
 import { pullPreview } from "./codecs/file-preview.js";
 import { pullPolicy } from "./codecs/hooks.js";
@@ -1096,7 +1099,14 @@ export function createIsolatedBroker(options: BrokerOptions): IsolatedBroker {
     logText(logWindows.failure, scope, message);
 
   const brokerCall: BrokerCall = async (method, args, scope, signal, requester) => {
-    if (signal.aborted || args.length > 4 || !method.startsWith("broker.")) return refuse();
+    if (
+      signal.aborted ||
+      scope.signal?.aborted ||
+      scope.authoritySignal?.aborted ||
+      args.length > 4 ||
+      !method.startsWith("broker.")
+    )
+      return refuse();
     const org = scope.orgId;
     const name = method.slice("broker.".length);
     // The registry cannot publish this generation before its first ListObjects succeeds.
@@ -1112,6 +1122,75 @@ export function createIsolatedBroker(options: BrokerOptions): IsolatedBroker {
         scope.storageProbe?.() === true);
     const run = async () => {
       if (!admitted()) return refuse();
+      if (name === "channel.probe") {
+        if (scope.mode !== "setupCheck" || !scope.channelProbe || args.length) return refuse();
+        return scope.channelProbe(signal);
+      }
+      if (scope.channelProbe && !Object.hasOwn(LOG_METHODS, name)) return refuse();
+      if (scope.channel?.broker && ["net.websocket", "net.upgrade", "net.fetch"].includes(name))
+        return refuse();
+      if (name.startsWith("channel.")) {
+        const { channel, codec, channelConfirm } = scope;
+        if (
+          !channel ||
+          !codec ||
+          !channelConfirm ||
+          !requester ||
+          scope.mode !== "org" ||
+          !org ||
+          requester.orgId !== org ||
+          requester.role !== scope.role ||
+          scope.signal?.aborted ||
+          codec.signal.aborted
+        )
+          return refuse();
+        codec.remainingMs();
+        if (name === "channel.event" && args.length === 2)
+          return channel.accept(codec, requester, args[0], args[1], signal, channelConfirm);
+        if (name === "channel.pull" && args.length === 1) return channel.pull(args[0]);
+        const api = channel.broker;
+        if (!api || !codec.takeNetFetch() || !(await channelConfirm())) return refuse();
+        if (channel.method === "connect" && codec.netFetchCount.count >= CHANNEL_TERM_REQUESTS) {
+          channel.renew?.();
+          return refuse();
+        }
+        if (name === "channel.request" && args.length === 2)
+          return api.request(args[0] as ChannelApiRequest, channelBody(channel, args[1]), signal);
+        if (name === "channel.upload" && args.length === 2 && typeof args[0] === "string")
+          return api.upload(args[0] as ChannelUploadReference, channel.file(args[1]), signal);
+        if (
+          name === "channel.socket" &&
+          !args.length &&
+          channel.method === "connect" &&
+          scope.role === "gateway" &&
+          scope.cleanup
+        ) {
+          const port = new NetHandle((data) => {
+            if (typeof data !== "string") return refuse();
+            return sanitized(JSON.parse(data));
+          });
+          const id = readers.add(scope, port, () => port.release(), "net");
+          const abort = () => void readers.close(scope, id).catch(() => {});
+          signal.addEventListener("abort", abort, { once: true });
+          try {
+            signal.throwIfAborted();
+            const opened = await api.openSocket(port.end.signal);
+            if (opened.platform !== "slack") {
+              opened.socket.close();
+              return refuse();
+            }
+            port.attach(opened.socket);
+            if (!(await channelConfirm()) || signal.aborted) return refuse();
+            return { id, url: new URL(opened.socket.url).origin, protocol: opened.socket.protocol };
+          } catch {
+            await readers.close(scope, id);
+            return refuse();
+          } finally {
+            signal.removeEventListener("abort", abort);
+          }
+        }
+        return refuse();
+      }
       // an HTTP route invocation's body, written response and socket (plan task 3.2b): only on
       // the invocation the kernel opened for that request
       if (name.startsWith("target.")) {
@@ -1257,7 +1336,7 @@ export function createIsolatedBroker(options: BrokerOptions): IsolatedBroker {
     const result = await (org === undefined
       ? asPlatform("Dispatch an isolated deployment callback", run)
       : withOrgScope(org, run));
-    if (name === "net.fetch") {
+    if (name === "net.fetch" || name === "channel.request") {
       const response = result as Response;
       const credentialLifetime = credentialResponseSignals.get(response);
       if (!isCurrent(signal) || scope.signal?.aborted || credentialLifetime?.aborted) {

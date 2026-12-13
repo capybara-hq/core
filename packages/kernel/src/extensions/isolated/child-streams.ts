@@ -18,7 +18,7 @@ export type InvokeBroker = <T>(
   bytes?: Uint8Array,
 ) => Promise<T>;
 
-function readStream(
+export function readStream(
   call: InvokeBroker,
   domain: "net" | "storage",
   handle: string,

@@ -13,6 +13,7 @@ const limit = 1024 * 1024;
 
 /** A single reservation from before the dial until EOF, cancellation or invocation cleanup. */
 export class NetHandle {
+  constructor(private project?: (data: string | Uint8Array) => string) {}
   readonly end = new AbortController();
   private ws?: ExtensionWebSocket;
   private duplex?: ExtensionDuplex;
@@ -40,7 +41,7 @@ export class NetHandle {
       const iterator = socket[Symbol.asyncIterator]();
       this.next = () => iterator.next();
       socket.addEventListener("close", (event: ExtensionWebSocketCloseEvent) => {
-        this.closed = event;
+        this.closed = this.project ? { ...event, reason: "" } : event;
       });
     } else {
       this.duplex = socket;
@@ -78,9 +79,12 @@ export class NetHandle {
         this.pending = undefined;
         if (next.done)
           return { done: true, close: this.duplex ? await this.duplex.closed : this.closed };
-        this.text = typeof next.value === "string";
+        const value = this.project ? this.project(next.value) : next.value;
+        this.text = typeof value === "string";
         this.remainder =
-          typeof next.value === "string" ? Buffer.from(next.value) : Buffer.from(next.value);
+          typeof value === "string"
+            ? Buffer.from(value)
+            : Buffer.from(value.buffer, value.byteOffset, value.byteLength);
       }
       const bytes = this.remainder.subarray(0, chunk);
       this.remainder = this.remainder.length > chunk ? this.remainder.subarray(chunk) : undefined;

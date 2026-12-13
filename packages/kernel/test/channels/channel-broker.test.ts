@@ -3,6 +3,8 @@ import { type ChannelCredentialDeclaration, SLACK_SOCKET_PROFILE } from "@capyba
 import { expect, it, vi } from "vitest";
 import {
   authenticate,
+  bindChannelConfig,
+  brokeredChannel,
   channelAuthority,
   channelSchema,
   slackDestination,
@@ -182,4 +184,43 @@ it("keeps discovery tickets host-only and refuses reflected secrets", async () =
     "Channel operation refused",
   );
   b.close();
+});
+
+it("keeps the packed secret marks and scopes a projected version to one org and connection", async () => {
+  let org = "org-a";
+  const signal = new AbortController().signal;
+  const wrapped = brokeredChannel(
+    {
+      features: { threads: false, cards: false, edit: false },
+      connectionSchema: channelSchema(schema, declarations),
+      async verify(args) {
+        expect(args.config).toEqual({});
+        return { botUserId: "bot", tenantId: "tenant", botName: args.broker?.configVersion ?? "" };
+      },
+      connect: vi.fn(),
+      send: vi.fn(),
+      update: vi.fn(),
+    },
+    {
+      declarations,
+      net: { fetch: vi.fn() },
+      network: [],
+      deployment: () => ({}),
+      org: () => org,
+      version: (value) => createHmac("sha256", "test").update(JSON.stringify(value)).digest("hex"),
+      grant: async () => signal,
+    },
+  );
+  async function version(id: string, botToken = config.botToken) {
+    const saved = { ...config, botToken };
+    bindChannelConfig(saved, id);
+    return (await wrapped.verify({ config: saved, signal })).botName;
+  }
+  const first = await version("one");
+  expect(first).toHaveLength(64);
+  expect(await version("one")).toBe(first);
+  expect(await version("two")).not.toBe(first);
+  expect(await version("one", "xoxb-rotated")).not.toBe(first);
+  org = "org-b";
+  expect(await version("one")).not.toBe(first);
 });

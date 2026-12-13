@@ -635,6 +635,13 @@ export function channelAuthority(env: Environment) {
   };
 }
 
+// The SDK omits the connection ID on outbound calls. Bind the parsed runtime object only,
+// without serializing the binding into plugin config or saving it with a draft.
+const runtimeId = Symbol("channel connection");
+export function bindChannelConfig(config: object, id: string) {
+  Object.defineProperty(config, runtimeId, { value: id });
+}
+
 type Host = Pick<Environment, "net" | "network" | "declarations" | "grant"> & {
   deployment: () => unknown;
   org: () => string;
@@ -653,14 +660,16 @@ export function brokeredChannel(provider: Channel, host: Host): Channel {
     run: (a: ReturnType<typeof channelAuthority>) => Promise<T>,
   ) {
     const config = connectionSchema.parse(args.config);
+    const org = host.org();
+    const connection = (args.config as { [runtimeId]?: string })?.[runtimeId] ?? randomUUID();
     const authority = channelAuthority({
       ...host,
-      org: host.org(),
+      org,
       deployment: host.deployment(),
       config,
       signal: args.signal,
       operation,
-      version: host.version(config),
+      version: host.version([org, connection, config]),
     });
     try {
       return await run(authority);
@@ -709,7 +718,7 @@ export async function brokeredChannelCheck(
   if (!operation) return deny();
   const authority = channelAuthority({
     ...host,
-    version: host.version(target.config),
+    version: host.version([args.orgId, target.connectionId, target.config]),
     deployment: host.deployment(),
     config: target.config,
     signal: args.signal,
