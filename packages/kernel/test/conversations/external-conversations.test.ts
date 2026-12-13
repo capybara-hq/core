@@ -1339,9 +1339,23 @@ describe("the mirror", () => {
     await withOrgScope(orgId, () =>
       ctx.appendExternal({ orgId, conversationId: id, events: [event, event] }),
     );
-    await withOrgScope(orgId, () =>
-      ctx.appendExternal({ orgId, conversationId: id, events: [event] }),
-    );
+    // Deliver the delayed switch poll just before the final grant fence. The duplicate
+    // skips the counter update, so no intervening query can mask the epoch change.
+    const log = k.app.get(EventLog);
+    const appendReport = log.appendInReport.bind(log);
+    const poll = vi.spyOn(log, "appendInReport").mockImplementationOnce(async (...args) => {
+      const report = await appendReport(...args);
+      expect(await k.app.get(ExtensionHost)["grantEpoch"].refreshAfterCommit()).toBeDefined();
+      return report;
+    });
+    try {
+      await withOrgScope(orgId, () =>
+        ctx.appendExternal({ orgId, conversationId: id, events: [event] }),
+      );
+      expect(poll).toHaveBeenCalledOnce();
+    } finally {
+      poll.mockRestore();
+    }
     expect(await echoes(id)).toEqual(["echo: mine", "sneaky"]);
   });
 
