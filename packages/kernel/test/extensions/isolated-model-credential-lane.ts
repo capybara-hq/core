@@ -5,6 +5,7 @@ import { createServer } from "node:https";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { inspect } from "node:util";
 import {
   type CredentialPlacementDeclaration,
   credentialPlacementKey,
@@ -27,16 +28,18 @@ import { ConfigCredentialBroker } from "../../src/extensions/isolated/credential
 import type { BrokerCall } from "../../src/extensions/isolated/lanes.js";
 import type { FixtureHost } from "../../src/extensions/isolated/model-lane.js";
 import type { ExtensionPackageSection } from "../../src/extensions/package.js";
+import type { BoundProvider } from "../../src/runtime/providers.js";
 import { packPluginDir } from "../helpers/plugin-packages.js";
 import { providerRegistryFor } from "../helpers/runtime.js";
 import { selfSigned } from "../net/self-signed.js";
 
 const config = {
-  platformKey: "test-platform",
-  key: "test-org",
+  platformKey: "platform-canary-29c56e99e152",
+  key: "org-canary-1c34f59c89cf",
   label: "private",
   publicLabel: "public",
 };
+const rotated = { ...config, key: "rotated-canary-077f9ad2414d" };
 const origin = "https://models.example";
 const purpose = { en: "Authorize model calls", zh: "授权模型调用" };
 const placements: CredentialPlacementDeclaration[] = (
@@ -64,7 +67,7 @@ async function archive() {
       await writeFile(
         join(copy, "src/index.ts"),
         `
-import {defineExtension,secret,platformOnly,MODEL_PROVIDER_EXTENSION_POINT_V2} from "@capybara-hq/plugin-sdk";
+import {ModelError,defineExtension,secret,platformOnly,MODEL_PROVIDER_EXTENSION_POINT_V2} from "@capybara-hq/plugin-sdk";
 import {z} from "zod";
 import original from "./original.js";
 import {createFakeProvider} from "./script.js";
@@ -77,14 +80,20 @@ export default defineExtension({...original,
     const {config,orgId,credentialPresent}=opts;
     if(config.publicLabel!=="public" || config.key!==undefined || config.platformKey!==undefined ||
        (orgId ? config.label!=="private" || credentialPresent.key!==true || Object.hasOwn(credentialPresent,"platformKey") : config.label!==undefined || credentialPresent.key!==undefined || credentialPresent.platformKey!==true))throw new Error("projection");
-    if(id==="platform"||id==="org"){
-      const refused=await ctx.secrets.configReference(id==="platform"?"org":"platform").then(()=>false,()=>true);
-      if(!refused)throw new Error("cross-scope reference");
+    const forbidden=id==="platform"?["org"]:id==="org"?["platform"]:["platform",id==="stream"?"embed":id==="embed"?"image":"stream"];
+    for(const other of forbidden){
+      // The host test checks each actual broker refusal, independently of later calls.
+      await ctx.secrets.configReference(other).catch(()=>{});
     }
     if(id==="stream")await ctx.secrets.configReference(id);
     const secretRef=await ctx.secrets.configReference(id);
     const init=id==="org"||id==="platform"?{}:{method:"POST",body:"a".repeat(id==="stream"?70000:4)};
     const res=await ctx.net.fetch("${origin}/"+(id==="image"?"generateImage":id),init,{secretRef});
+    if(res.status===401){
+      const message=await res.text();
+      ctx.log.warn(message);
+      throw new ModelError("auth",message,{cause:new Error(message)});
+    }
     if(!res.ok)throw new Error("upstream");
   }
   ctx.provide(MODEL_PROVIDER_EXTENSION_POINT_V2,{
@@ -100,9 +109,11 @@ export default defineExtension({...original,
   );
 }
 
+export type CredentialTrace = { frames: (() => Buffer[])[]; warn: (...args: unknown[]) => void };
 type Launch = (
   bytes: Uint8Array,
   brokerFor: (revision: string, section: ExtensionPackageSection) => BrokerCall,
+  trace: CredentialTrace,
 ) => Promise<{
   host: FixtureHost;
   bind(host: FixtureHost): ModelProvider;
@@ -111,6 +122,41 @@ type Launch = (
 
 export function credentialCases(launch: Launch, request: (text: string) => ModelRequest) {
   describe("credentialed fixture", () => {
+    const warn = vi.fn();
+    const trace: CredentialTrace = { frames: [], warn };
+    const failures: unknown[] = [];
+    function record(error: unknown): never {
+      failures.push(error);
+      throw error;
+    }
+    const refusals = new Set<string>();
+    let arrivals = 0;
+    const observed = new Set<string>();
+    // Include non-enumerable message, details and nested causes. Never print the captured bytes.
+    function checkCanaries() {
+      const text = inspect([warn.mock.calls, failures], {
+        showHidden: true,
+        depth: null,
+        maxArrayLength: null,
+        maxStringLength: null,
+        customInspect: false,
+      });
+      expect(trace.frames.length).toBeGreaterThanOrEqual(2);
+      for (const read of trace.frames) {
+        for (const [direction, bytes] of read().entries()) {
+          expect(
+            bytes.length,
+            `socket ${trace.frames.indexOf(read)} direction ${direction}`,
+          ).toBeGreaterThan(0);
+          for (const key of [config.platformKey, config.key, rotated.key]) {
+            for (const token of [key, Buffer.from(key).toString("base64")]) {
+              expect(bytes.includes(token), "RPC canary").toBe(false);
+              expect(text.includes(token), "diagnostic canary").toBe(false);
+            }
+          }
+        }
+      }
+    }
     const lifetime = new AbortController(),
       authority = new AbortController();
     const budget = new CodecSinkBudget();
@@ -142,10 +188,16 @@ export function credentialCases(launch: Launch, request: (text: string) => Model
       signal: lifetime.signal,
       privateEndpointDeclared: () => false,
       privateEndpointGranted: () => ({ allowed: false, reason: "ungranted" }),
-      log: { warn: vi.fn() },
+      log: { warn },
     });
     const captured: string[] = [];
     let changed = false;
+    let requireRotated = false;
+    let staleRequests = 0;
+    const current = () => (changed ? rotated : config);
+    const replays: (() => Promise<unknown>)[] = [];
+    let issuedForFetch: unknown;
+    let claimed = false;
     let rotateAfterIssue = false;
     let issued = 0;
     let codec: CodecInvocation<unknown, unknown> | undefined;
@@ -156,18 +208,29 @@ export function credentialCases(launch: Launch, request: (text: string) => Model
     const listeners = () => getEventListeners(authority.signal, "abort").length;
     let hold: ((response: ServerResponse) => void) | undefined;
     const server = createServer(tls, (req, res) => {
+      arrivals++;
       const path = req.url ?? "";
+      const expected =
+        path === "/platform" ? config.platformKey : requireRotated ? rotated.key : config.key;
       const placed =
         path === "/embed"
-          ? req.headers["x-api-key"] === "test-org"
-          : req.headers.authorization ===
-            (path === "/platform" ? "Bearer test-platform" : "Bearer test-org");
+          ? req.headers["x-api-key"] === expected
+          : req.headers.authorization === `Bearer ${expected}`;
       let size = 0;
       req.on("data", (chunk: Buffer) => {
         size += chunk.length;
       });
       req.on("end", () => {
-        if (!placed || (path === "/stream" && size !== 70000)) {
+        if (!placed) {
+          if (requireRotated && req.headers.authorization === `Bearer ${config.key}`) {
+            staleRequests++;
+            // Exercise the broker's response redaction before the child logs the error.
+            res.writeHead(401, { "content-type": "text/plain" }).end(`expired ${config.key}`);
+          } else res.writeHead(401).end();
+          return;
+        }
+        observed.add(`${path}:${expected === rotated.key ? "new" : "original"}`);
+        if (path === "/stream" && size !== 70000) {
           res.writeHead(400).end();
           return;
         }
@@ -186,48 +249,73 @@ export function credentialCases(launch: Launch, request: (text: string) => Model
         address: "127.0.0.1",
         port: (server.address() as AddressInfo).port,
       });
-      const fixture = await launch(await archive(), (revision, section) => {
-        const credentials = new ConfigCredentialBroker({
-          schema: isolatedDeploymentSchema(section.configSchemas?.deployment),
-          revision,
-          declarations: section.manifest.permissions?.credentialPlacements ?? [],
-          authorize: scoped.checkConfigReference,
-          authorizePlatformListing: scoped.checkPlatformListing,
-          retired: lifetime.signal,
-          network: async () => true,
-          fetch: net.fetch,
-        });
-        const broker = createIsolatedBroker({
-          ctx: { net } as unknown as KernelExtensionContext,
-          revision,
-          plugin: "model-fake",
-          current: () => true,
-          network: async () => true,
-          credentials,
-          modelUploadBudget: budget,
-          effects: vi.fn(),
-          keys: vi.fn(),
-        });
-        return async (method, args, scope, signal, requester) => {
-          if (scope.model?.method === "model.stream") codec = scope.codec;
-          const result = await broker(method, args, scope, signal, requester);
-          if (
-            scope.model?.method === "model.stream" &&
-            method === "broker.secrets.configReference"
-          ) {
-            issued++;
-            if (rotateAfterIssue && issued === 2) changed = true;
-          }
-          return result;
-        };
-      });
+      const fixture = await launch(
+        await archive(),
+        (revision, section) => {
+          const credentials = new ConfigCredentialBroker({
+            schema: isolatedDeploymentSchema(section.configSchemas?.deployment),
+            revision,
+            declarations: section.manifest.permissions?.credentialPlacements ?? [],
+            authorize: scoped.checkConfigReference,
+            authorizePlatformListing: scoped.checkPlatformListing,
+            retired: lifetime.signal,
+            network: async () => true,
+            fetch: net.fetch,
+          });
+          const broker = createIsolatedBroker({
+            ctx: { net, log: { warn } } as unknown as KernelExtensionContext,
+            revision,
+            plugin: "model-fake",
+            current: () => true,
+            network: async () => true,
+            credentials,
+            modelUploadBudget: budget,
+            effects: vi.fn(),
+            keys: vi.fn(),
+          });
+          return async (method, args, scope, signal, requester) => {
+            if (scope.model?.method === "model.stream") codec = scope.codec;
+            if (scope.model?.method === "model.stream" && method === "broker.net.fetch") {
+              const opts = args[2] as { secretRef?: unknown };
+              claimed = typeof issuedForFetch === "string" && opts.secretRef === issuedForFetch;
+            }
+            const result = await broker(method, args, scope, signal, requester).catch((error) => {
+              if (method === "broker.secrets.configReference")
+                refusals.add(`${scope.model?.method}:${args[0]}`);
+              return record(error);
+            });
+            if (
+              scope.model?.method === "model.stream" &&
+              method === "broker.secrets.configReference" &&
+              args[0] === "stream"
+            ) {
+              // Retain only a test closure over the exact requester and invocation. A fresh
+              // callback signal isolates reference retirement from the original RPC ending.
+              issuedForFetch = result;
+              replays.push(() =>
+                broker(
+                  "broker.net.fetch",
+                  [`${origin}/stream`, { method: "POST", headers: [] }, { secretRef: result }],
+                  scope,
+                  new AbortController().signal,
+                  requester,
+                ),
+              );
+              issued++;
+              if (rotateAfterIssue && issued === 2) changed = true;
+            }
+            return result;
+          };
+        },
+        trace,
+      );
       kill = fixture.killOrg;
       const impl = fixture.bind({
         ...fixture.host,
         budget,
         config: async (orgId) => ({
           ok: true,
-          config: changed ? { ...config, key: "rotated" } : config,
+          config: orgId ? current() : config,
           source: orgId ? "copy" : "platform",
         }),
       });
@@ -244,7 +332,7 @@ export function credentialCases(launch: Launch, request: (text: string) => Model
         undefined,
         {
           modelLimits: limits,
-          effective: { get: async () => ({ ok: true, config, source: "copy" }) },
+          effective: { get: async () => ({ ok: true, config: current(), source: "copy" }) },
         },
       );
       expect((await registry.listWithStatus())[0]).toMatchObject({ status: "ok" });
@@ -267,9 +355,10 @@ export function credentialCases(launch: Launch, request: (text: string) => Model
       server.closeAllConnections();
       await new Promise<void>((resolve) => server.close(() => resolve()));
       expect(remaining).toBe(0);
+      checkCanaries();
     });
     const ref = (model: string) => ({ provider: "model-fake", model });
-    it("places the named header and bearer on single-result methods", async () => {
+    it("rejects cross-scope and wrong-operation placements and uses the declared headers", async () => {
       const signal = new AbortController().signal;
       const emb = await registry.resolve("a", ref("emb-1"), { kind: "embedding" });
       await expect(
@@ -284,7 +373,67 @@ export function credentialCases(launch: Launch, request: (text: string) => Model
           { signal },
         ),
       ).resolves.toMatchObject({ usage: { outputImages: 1 } });
+      expect(observed.has("/embed:original")).toBe(true);
+      for (const denial of [
+        "model.listModels:platform",
+        "model.listModels:org",
+        "model.stream:platform",
+        "model.stream:embed",
+        "model.embed:platform",
+        "model.embed:image",
+        "model.generateImage:platform",
+        "model.generateImage:stream",
+      ])
+        expect.soft(refusals.has(denial), denial).toBe(true);
       expect(captured.slice(-4)).toEqual(["/org", "/embed", "/org", "/generateImage"]);
+    });
+    async function complete(provider: BoundProvider) {
+      let count = 0;
+      try {
+        for await (const event of provider.stream(request("echo:test"), {
+          signal: lifetime.signal,
+        }))
+          if (event.type === "message_complete") count++;
+      } catch (error) {
+        record(error);
+      }
+      return count;
+    }
+    it("keeps canaries off both RPC directions, warnings and errors after success, refusal and 401", async () => {
+      const { provider } = await registry.resolve("a", ref("fake-1"));
+      expect(await complete(provider)).toBe(1);
+      expect(observed.has("/stream:original")).toBe(true);
+      expect(refusals.has("model.stream:platform")).toBe(true);
+      requireRotated = true;
+      const before = staleRequests;
+      try {
+        await expect(complete(provider)).rejects.toMatchObject({ kind: "auth" });
+        expect(staleRequests).toBe(before + 1);
+        expect(warn).toHaveBeenCalledWith(
+          "Broker removed a reflected credential from an outbound response",
+        );
+        checkCanaries();
+      } finally {
+        requireRotated = false;
+      }
+    });
+    it("uses the rotated key on a fresh listing and stream after the old key is refused", async () => {
+      const { provider } = await registry.resolve("a", ref("fake-1"));
+      const before = staleRequests;
+      requireRotated = true;
+      try {
+        await expect(complete(provider)).rejects.toMatchObject({ kind: "auth" });
+        expect(staleRequests).toBe(before + 1);
+        changed = true;
+        const fresh = await registry.resolve("a", ref("fake-1"));
+        expect(await complete(fresh.provider)).toBe(1);
+        expect(observed.has("/org:new")).toBe(true);
+        expect(observed.has("/stream:new")).toBe(true);
+        expect(staleRequests).toBe(before + 1);
+      } finally {
+        changed = false;
+        requireRotated = false;
+      }
     });
     it("cancels a stream when config changes between reference issue and upload", async () => {
       const { provider } = await registry.resolve("a", ref("fake-1"));
@@ -296,7 +445,8 @@ export function credentialCases(launch: Launch, request: (text: string) => Model
           provider
             .stream(request("echo:test"), { signal: new AbortController().signal })
             [Symbol.asyncIterator]()
-            .next(),
+            .next()
+            .catch(record),
         ).rejects.toMatchObject({ kind: "aborted" });
         expect(issued).toBe(2);
         expect(captured).toHaveLength(start);
@@ -316,6 +466,9 @@ export function credentialCases(launch: Launch, request: (text: string) => Model
         const baseline = listeners();
         issued = 0;
         codec = undefined;
+        replays.length = 0;
+        claimed = false;
+        issuedForFetch = undefined;
         const started = new Promise<ServerResponse>((resolve) => {
           hold = resolve;
         });
@@ -326,7 +479,7 @@ export function credentialCases(launch: Launch, request: (text: string) => Model
           }))
             if (event.type === "message_complete") complete++;
           return complete;
-        })();
+        })().catch(record);
         try {
           const active = await Promise.race([
             started,
@@ -337,6 +490,7 @@ export function credentialCases(launch: Launch, request: (text: string) => Model
           const live = codec as CodecInvocation<unknown, unknown> | undefined;
           if (!live) throw new Error("missing codec");
           expect(issued).toBe(2);
+          expect(claimed).toBe(true);
           expect(live.referenceCount).toBe(1);
           expect(listeners()).toBeGreaterThan(baseline);
           expect(active.destroyed).toBe(false);
@@ -354,6 +508,11 @@ export function credentialCases(launch: Launch, request: (text: string) => Model
             await closed;
             expect(active.writableFinished).toBe(false);
           }
+          // The second handle reached HTTPS. The first was still unclaimed at retirement.
+          expect(replays).toHaveLength(2);
+          const before = arrivals;
+          for (const retry of replays) await expect(retry().catch(record)).rejects.toThrow();
+          expect(arrivals).toBe(before);
           expect(live.signal.aborted).toBe(true);
           expect(live.referenceCount).toBe(0);
           expect(listeners()).toBe(baseline);

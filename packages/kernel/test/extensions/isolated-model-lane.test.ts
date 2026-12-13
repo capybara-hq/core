@@ -5,6 +5,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { PassThrough } from "node:stream";
 import { fileURLToPath } from "node:url";
 import type { ModelRequest } from "@capybara-hq/plugin-sdk";
 import type { Redis } from "ioredis";
@@ -34,7 +35,7 @@ import { packagePath } from "../../src/packages/tgz.js";
 import { prepareModelStream } from "../../src/runtime/providers.js";
 import { providerRegistryFor } from "../helpers/runtime.js";
 import { packModelFixture } from "./isolated-model-archive.js";
-import { credentialCases } from "./isolated-model-credential-lane.js";
+import { type CredentialTrace, credentialCases } from "./isolated-model-credential-lane.js";
 import { storageComparison } from "./isolated-model-storage.js";
 
 vi.mock("../../src/extensions/isolated/sandbox.js", { spy: true });
@@ -150,6 +151,7 @@ async function launch(
   bytes: Uint8Array,
   count: number,
   brokerFor: (revision: string, section: ExtensionPackageSection) => BrokerCall,
+  trace?: CredentialTrace,
 ) {
   const queue: typeof children = [];
   const file = join(dir, "fixture.tgz");
@@ -165,7 +167,17 @@ async function launch(
   vi.mocked(startExtensionSandbox).mockImplementation(async () => {
     const child = queue.shift();
     if (!child) throw new Error("Unexpected lane");
-    return child;
+    if (!trace) return child;
+    // Capture each direction separately before registration, including split binary frames.
+    const incoming: Buffer[] = [],
+      outgoing: Buffer[] = [];
+    child.output.on("data", (bytes: Buffer) => incoming.push(Buffer.from(bytes)));
+    const tap = new PassThrough();
+    tap.on("data", (bytes: Buffer) => outgoing.push(Buffer.from(bytes)));
+    tap.pipe(child.input);
+    child.input.once("close", () => tap.destroy());
+    trace.frames.push(() => [Buffer.concat(incoming), Buffer.concat(outgoing)]);
+    return { ...child, input: tap };
   });
   const seams = {
     [KERNEL_ISOLATION_TEST_SEAMS]: {
@@ -202,6 +214,7 @@ async function launch(
     revision,
     modelFixture: { seams, sha512: archive.sha512, warmRole: "worker" },
     cleanupFault: () => {},
+    onHandlerFailed: ({ message }) => trace?.warn(message),
     broker: brokerFor(revision, section),
   });
   instances.push(instance);
@@ -743,11 +756,12 @@ it("ends a pinned call with typed drain on publication without rebinding", async
 
 // Use a second, independently pinned archive. Its registration and two serving
 // processes are separate from the config-free comparison above.
-credentialCases(async (bytes, brokerFor) => {
+credentialCases(async (bytes, brokerFor, trace) => {
   const { instance, revision, section, archive, seams, declarations } = await launch(
     bytes,
     3,
     brokerFor,
+    trace,
   );
   return {
     host: { ...fixture, revision },
