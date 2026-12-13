@@ -225,11 +225,11 @@ export interface IsolatedRpcOptions {
 export interface RpcCallOptions {
   stream?: StreamConsumer;
   signal?: AbortSignal;
-  /** The unary deadline; with `lease`, the length of each term (at most the unary ceiling). */
+  /** Unary deadline or first lease term. Only a registered transfer may exceed the unary ceiling. */
   timeoutMs?: number;
   /**
-   * A leased call (granting peers only): it lives in terms of `timeoutMs`, renewed every half term
-   * while neither `signal` nor the peer ends it, and expires at `hardMs` from its start, which
+   * A granting peer renews when half a renewal term remains. Each renewal is bounded by the
+   * unary ceiling and the remaining lifetime. The call expires at `hardMs` from its start, which
    * this peer enforces whatever the other does (at most {@link MAX_RPC_LEASE_MS}).
    *
    * The peer knows nothing of revocation, drain or grant epochs: a leased call ends early only
@@ -245,6 +245,7 @@ export interface RpcCallOptions {
 
 interface Pending {
   reader?: StreamReader;
+  transferExpired?: () => boolean;
   replied?: boolean;
   resolve(value: unknown): void;
   reject(error: IsolatedRpcError): void;
@@ -368,9 +369,8 @@ export class IsolatedRpcPeer {
       };
       let timer = setTimeout(expire, term);
       let renewal: ReturnType<typeof setTimeout> | undefined;
-      // Renew every half term until the hard limit: each renewal resets both peers' deadline to
-      // the next term (the last one ends exactly at the hard limit), so the call expires there.
-      // Only the first term can be long. Renewals always fit the existing unary frame.
+      // A long first term renews with half a unary term left. Subsequent renewals run at
+      // half-term intervals until the last one reaches the hard limit.
       const renewable = Math.min(term, this.limits.timeoutMs);
       const renew = (current: number) => {
         renewal = setTimeout(
@@ -390,6 +390,7 @@ export class IsolatedRpcPeer {
         );
       };
       const pending: Pending = {
+        ...(transfer !== undefined && { transferExpired: () => performance.now() >= expiresAt }),
         resolve,
         reject,
         cleanup: () => {
@@ -642,9 +643,11 @@ export class IsolatedRpcPeer {
           live.reader.finish(frame.payload);
           return;
         }
-        // A reply to a cancelled outgoing request may already be in the pipe.
+        // A terminal frame already acknowledges handler exit. Do not send a new cancellation
+        // or start grace on a late error. Preserve a cancellation recorded before the frame.
         const pending = this.takeOutgoing(frame.id);
         if (pending?.cancellation) pending.reject(pending.cancellation);
+        else if (pending?.transferExpired?.()) pending.reject(new IsolatedRpcError("deadline"));
         else if (frame.t === "reply") pending?.resolve(frame.payload);
         else
           pending?.reject(
@@ -696,8 +699,6 @@ export class IsolatedRpcPeer {
         if (!this.options.handle) throw new IsolatedRpcError("refused");
         result = await this.options.handle(frame.method, frame.payload, ctrl.signal);
       }
-      const term = this.transferTerms.get(frame.id);
-      if (term && performance.now() >= term.expiresAt) throw new IsolatedRpcError("deadline");
       terminal = { v: VERSION, t: "reply", id: frame.id, payload: result ?? null };
     } catch (error) {
       const code = safeError(error, "failed").code;
@@ -713,6 +714,10 @@ export class IsolatedRpcPeer {
         ...(detail !== undefined && { detail }),
       };
     } finally {
+      // Check both handler outcomes before clear drops the live term. An earlier abort
+      // already removed the term and its reason takes precedence below.
+      const term = this.transferTerms.get(frame.id);
+      if (term && performance.now() >= term.expiresAt) ctrl.abort(new IsolatedRpcError("deadline"));
       clear();
       this.incoming.delete(frame.id);
       this.waiting.delete(frame.id);

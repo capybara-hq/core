@@ -314,14 +314,24 @@ it.each(["before flush", "mid-record", "after terminal"])(
   },
 );
 
-function wire() {
+function wire(registered = false) {
   const input = new PassThrough(),
     output = new PassThrough();
-  const peer = new IsolatedRpcPeer(input, output, { lease: "grant" });
+  const peer = new IsolatedRpcPeer(input, output, {
+    lease: "grant",
+    ...(registered && { transfers: MODEL_TRANSFERS }),
+  });
   peers.push(peer);
   const sent: RpcFrame[] = [];
   output.on("data", (buf: Buffer) =>
-    sent.push(decodeFrame(buf.subarray(4), readFrameHeader(buf).binary, 60000)),
+    sent.push(
+      decodeFrame(
+        buf.subarray(4),
+        readFrameHeader(buf).binary,
+        60000,
+        registered ? MODEL_TRANSFERS : undefined,
+      ),
+    ),
   );
   const write = (...frames: RpcFrame[]) =>
     input.write(Buffer.concat(frames.map((frame) => encodeFrame(frame, 65536, 65536))));
@@ -806,3 +816,116 @@ it.each([...MODEL_TRANSFERS])(
     release.resolve();
   },
 );
+
+it.each([
+  { at: 9, expected: "failed" },
+  { at: 10, expected: "deadline" },
+  { at: 11, expected: "deadline" },
+  { at: 12, renewed: true, expected: "deadline" },
+  { at: 11, cancel: true, expected: "cancelled" },
+  { at: 11, unary: true, expected: "failed" },
+])(
+  "settles a remote error using the live transfer term ($at ms, $expected)",
+  async ({ at, renewed, cancel, unary, expected }) => {
+    vi.useFakeTimers();
+    let now = 0;
+    vi.spyOn(performance, "now").mockImplementation(() => now);
+    const { peer, write, sent } = wire(true);
+    const controller = new AbortController();
+    const call = peer.call(unary ? "ordinary" : "model.stream", null, {
+      timeoutMs: 10,
+      signal: controller.signal,
+      cancelGraceMs: 50,
+      ...(!unary && { lease: { hardMs: renewed ? 12 : 100 }, stream: consumer }),
+    });
+    const sibling = peer.call("other", null);
+    if (renewed) {
+      now = 5;
+      vi.advanceTimersByTime(5);
+      expect(sent.at(-1)).toMatchObject({ t: "renew", timeoutMs: 7 });
+    }
+    now = 8;
+    if (!unary) write(data(end));
+    if (cancel) controller.abort();
+    now = at;
+    write({ v: 1, t: "error", id: 1, code: "failed" });
+    await expect(call).rejects.toMatchObject({ code: expected });
+    expect(sent.filter((frame) => frame.t === "cancel")).toHaveLength(cancel ? 1 : 0);
+    vi.advanceTimersByTime(60);
+    write({ v: 1, t: "reply", id: 2, payload: "ok" });
+    await expect(sibling).resolves.toBe("ok");
+    expect(peer.closed).toBe(false);
+    expect(vi.getTimerCount()).toBe(0);
+  },
+);
+
+function receivingTransfer() {
+  const input = new PassThrough(),
+    output = new PassThrough();
+  const release = gate();
+  let signal!: AbortSignal;
+  const handler: StreamHandler = async (_, current) => {
+    signal = current;
+    await release.promise;
+    throw new Error("late handler failure");
+  };
+  const peer = new IsolatedRpcPeer(input, output, {
+    lease: "accept",
+    transfers: new Map([["model.stream", 100]]),
+    streams: new Map([["model.stream", handler]]),
+    handle: () => "ok",
+  });
+  peers.push(peer);
+  const write = (frame: RpcFrame) => input.write(encodeFrame(frame, 65536, 65536));
+  const read = () =>
+    new Promise<RpcFrame>((resolve) =>
+      output.once("data", (buf: Buffer) => resolve(decodeFrame(buf.subarray(4), false, 60000))),
+    );
+  write({
+    v: 1,
+    t: "request",
+    id: 1,
+    method: "model.stream",
+    payload: null,
+    timeoutMs: 10,
+    hardMs: 12,
+  });
+  return { write, read, release, signal };
+}
+it.each([
+  { at: 9, expected: "failed" },
+  { at: 10, expected: "deadline" },
+  { at: 13, expected: "deadline" },
+  { at: 13, cancel: true, expected: "cancelled" },
+])(
+  "checks a handler throw before clearing the transfer term ($at ms, $expected)",
+  async ({ at, cancel, expected }) => {
+    vi.useFakeTimers();
+    let now = 0;
+    vi.spyOn(performance, "now").mockImplementation(() => now);
+    const { write, read, release } = receivingTransfer();
+    if (cancel) write({ v: 1, t: "cancel", id: 1, code: "cancelled" });
+    const error = read();
+    now = at;
+    release.resolve();
+    await expect(error).resolves.toMatchObject({ t: "error", id: 1, code: expected });
+    const sibling = read();
+    write({ v: 1, t: "request", id: 2, method: "other", timeoutMs: 10, payload: null });
+    await expect(sibling).resolves.toMatchObject({ t: "reply", id: 2, payload: "ok" });
+    expect(vi.getTimerCount()).toBe(0);
+  },
+);
+it("clamps an incoming renewal to the hard end without a caller cancellation", async () => {
+  vi.useFakeTimers();
+  const { write, read, release, signal } = receivingTransfer();
+  vi.advanceTimersByTime(5);
+  write({ v: 1, t: "renew", id: 1, timeoutMs: 60_000 });
+  vi.advanceTimersByTime(6);
+  expect(signal.aborted).toBe(false);
+  vi.advanceTimersByTime(1);
+  expect(signal.reason).toMatchObject({ code: "deadline" });
+  const error = read();
+  release.resolve();
+  await expect(error).resolves.toMatchObject({ t: "error", code: "deadline" });
+  expect(vi.getTimerCount()).toBe(0);
+});
