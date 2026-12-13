@@ -543,17 +543,18 @@ describe("org deletion", () => {
 
 describe("offboarding a member while their run is in a tool step", () => {
   /**
-   * What the tool step locks after the fence (and so after the member's conversation): an Agent
-   * dispatch, the org's agents `FOR SHARE`; the first default device of the person, the org row
-   * and the membership `FOR SHARE` (`DevicesService.insertDefault`). Offboarding locks the org row,
-   * the membership, the agents and then the member's conversations.
+   * What the tool step locks after the fence (and so after the member's conversation): agent rows
+   * (an Agent dispatch takes them in its prelude, before the root, since #1481; a Platform
+   * operation's agent lock still comes after the fence's rows); the first default device of the
+   * person, the org row and the membership `FOR SHARE` (`DevicesService.insertDefault`).
+   * Offboarding locks the org row, the membership, the agents and then the member's conversations.
    */
   const patterns: [
     string,
     (orgId: string, accountId: string) => (env: ScriptEnv) => Promise<void>,
   ][] = [
     [
-      "an Agent dispatch (agents FOR SHARE)",
+      "agent rows after the fence (agents FOR SHARE)",
       (orgId) => async (env) => {
         await sql`SELECT id FROM capybara.agents WHERE org_id = ${orgId} ORDER BY id FOR SHARE`.execute(
           env.host.current() as NonNullable<ReturnType<TransactionHost["current"]>>,

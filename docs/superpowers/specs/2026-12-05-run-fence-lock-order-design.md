@@ -7,6 +7,12 @@
 loop's own writes shared and left every tool step exclusive. The agreed direction: a per-tree fence
 instead of the exclusive org row, with a written lock order. A plan follows approval.
 
+**Amended 2026-12-13** ([#1481](https://github.com/capybara-hq/core/issues/1481)): agent rows get
+level 8 of the global lock order (§4); Agent dispatch takes them in a read-only prelude before the
+tree root (§3), so it no longer needs `org` admission (§2). Implemented ahead of §1–3: on `main`
+the dispatch prelude runs after the tool step's exclusive org row today, and under shared admission
+once §1–3 land.
+
 ## Starting point
 
 Verified on core `origin/main` at `d5ac3cee5` on December 5.
@@ -33,7 +39,7 @@ Reading the code and the 11-17 spec, the exclusive org row protects exactly thes
 
 | Invariant | What actually protects it today | After this spec |
 |---|---|---|
-| **Lock order for org-level locks taken inside a tool step.** Tool code (Platform operations calling `OrgLock.lockAndAuthorize`, `DevicesService.lockMember` / `insertDefault`, `agents FOR SHARE` in [dispatch](../../../packages/kernel/src/runtime/subagents/dispatch.ts#L586), the super admin lock, `XactLock.lock` keys such as `watched-waits:<org>:<account>`, permission authority writes) locks org-level rows *after* the fence's conversation rows. Only taking the org row first keeps that in the order `OrgLock` documents ([org-lock.ts](../../../packages/kernel/src/orgs/org-lock.ts#L28-L40)). | The org row, first | The org row, first, only for transactions that declare `admission: "org"` |
+| **Lock order for org-level locks taken inside a tool step.** Tool code (Platform operations calling `OrgLock.lockAndAuthorize`, `DevicesService.lockMember` / `insertDefault`, `agents FOR SHARE` in dispatch (before #1481, after the root), the super admin lock, `XactLock.lock` keys such as `watched-waits:<org>:<account>`, permission authority writes) locks org-level rows *after* the fence's conversation rows. Only taking the org row first keeps that in the order `OrgLock` documents ([org-lock.ts](../../../packages/kernel/src/orgs/org-lock.ts#L28-L40)). | The org row, first | The org row, first, only for transactions that declare `admission: "org"` |
 | **Org deletion and offboarding exclude run writes.** | Exclusive: the org row (deletion and offboarding lock it). Shared: the admission lock, taken exclusively first by `OrgLock.lockForRemoval`. | The admission lock for every fenced transaction (both modes) |
 | **Permission ceilings and epochs.** Readers (tool admission, context, review) take shared authority locks; ceiling writers take the changed level exclusively ([permission-authority-lock.ts](../../../packages/kernel/src/sandbox/permission-authority-lock.ts#L46-L120)). The org row is only their position in the order (an ordered prelude runs after it). | Advisory authority locks | Unchanged; the read prelude also runs under shared admission (§Design 3) |
 | **Budgets and member run limits (#1256).** | Settled counters (`models/budget-counters.ts`, upserts) checked by `ModelBudgetAdmission`; run slots and member caps are Redis leases taken atomically per org ([quota.ts](../../../packages/kernel/src/runtime/quota.ts#L24-L35)) | Unchanged: never depended on the org row |
@@ -98,27 +104,47 @@ opener named in the error, instead of producing a 40P01 under load. The 11-17 re
 opt-in org admission because a missed path deadlocked silently; with the guard it cannot.
 
 Paths known to need `org` now (the plan's audit completes the list by running the kernel suites
-with the guard on): Agent dispatch (agents `FOR SHARE`), the first sandbox tool call creating the
+with the guard on): the first sandbox tool call creating the
 default device (org and membership `FOR SHARE`), every Platform operation reaching `OrgLock`,
 `lockMember`, the super admin lock or an authority write, an approved org ask's membership lock in
 the tool admission recheck ([pipeline.ts](../../../packages/kernel/src/tools/pipeline.ts#L2800-L2812)),
 watched waits (`watched-waits:<org>:<account>`), and any path that locks rows of another tree. A tool whose spec is a Platform operation gets
 `org` from the operation's declaration, not from the tool step.
 
-### 3. The authority read prelude under shared admission
+Agent dispatch is not on this list: it takes its agent rows `FOR SHARE` in a read prelude before
+the root (§3) and otherwise only rows of its own tree, so it runs `shared`. The guard allows
+`agents` only as `FOR SHARE` inside a shared transaction's read prelude.
+
+A Platform operation reached from a tool step that locks an agent row (an agent save through
+`AgentsService.lockForWrite`, the agent skill writes, skill change decisions, pending connector
+requests, an eval start) still takes it after the fence's conversation rows. Under `org` the org
+row keeps it apart from every other agent writer except the agent skill writes reached over HTTP,
+which take the org row only `FOR KEY SHARE` (one of those holding an agent row and then locking a
+proposal's conversation can meet such an operation in PostgreSQL's detected 40P01, never a hang).
+The plan's audit moves these agent locks into the operations' ordered preludes (`withOrderedLocks`),
+as level 8 requires.
+
+### 3. The read prelude under shared admission
 
 Every tool call's commit runs the org tool admission prelude: shared authority locks
 (`{ kind: "admit" }`). Requiring `org` for it would leave every tool call on the org row.
 `withTransactionFencePrelude` gains `{ reads: true }`: a prelude that takes only `admit` intents
-runs under shared admission, after the admission lock and before the root.
-`PermissionAuthorityLock.acquire` allows `admit` inside a shared transaction's prelude and still
-throws for `write` intents or outside the prelude. Order-safe: authority writers take their levels
-in the same order (platform, org, device, root) and lock a root row only after them.
+and agent rows `FOR SHARE` runs under shared admission, after the admission lock and before the
+root. `PermissionAuthorityLock.acquire` allows `admit` inside a shared transaction's prelude and
+still throws for `write` intents or outside the prelude. Order-safe: authority writers take their
+levels in the same order (platform, org, device, root) and lock a root row only after them.
+
+Preludes nest: a prelude installed inside another (an Agent dispatch's inside the tool admission's)
+runs after it in the same transaction, so the outer one takes the earlier levels. Agent dispatch
+(`commit` in `dispatch.ts`) installs one when it dispatches an org agent: the parent's and the
+dispatched agent's rows `FOR SHARE`, in id order (level 8), after the tool admission's authority
+reads (level 7) and before the fence locks the root (level 9). The in-transaction gate re-check
+then reads the agents under those locks, so an agent save still serializes with the dispatch.
 
 ### 4. Global lock order
 
 This list is the one written lock order for the kernel; other specs reference it (the
-[durable stop intent](2026-12-05-stop-intent-durable-design.md) takes levels 8, 9, 10a and 10b).
+[durable stop intent](2026-12-05-stop-intent-durable-design.md) takes levels 9, 10, 11a and 11b).
 It is restated verbatim in `OrgLock`'s doc comment, `RunExecution`'s and the writing-kernel-api
 skill:
 
@@ -130,18 +156,33 @@ skill:
 6. super admin lock
 7. permission authority locks (platform → org → device → root; shared readers, exclusive writer
    of the changed level)
-8. tree root conversation
-9. conversation
-10. tree-level rows and keys, in this order:
-    1. (10a) decided rows (approvals, questions, the conversation queue)
-    2. (10b) runs
-    3. (10c) machine rows (device service and run machine rows under the conversation)
-    4. (10d) `lockInTree` keys
+8. agent rows (several in id order; `FOR SHARE` readers such as Agent dispatch, `FOR NO KEY
+   UPDATE` writers such as an agent save, a skill change decision, offboarding)
+9. tree root conversation
+10. conversation
+11. tree-level rows and keys, in this order:
+    1. (11a) decided rows (approvals, questions, the conversation queue)
+    2. (11b) runs
+    3. (11c) machine rows (device service and run machine rows under the conversation)
+    4. (11d) `lockInTree` keys
 
 Rules: a transaction takes locks in increasing position and never upgrades a lock it holds; a
 writer locking several rows of one tree locks the root first; a shared transaction skips 3–6 and
-may take 7 only as reads in its prelude; nobody waits on a nested fenced transaction while its own
-fenced transaction is open (unchanged).
+may take 7 and 8 only as reads (`admit`, `FOR SHARE`) in its prelude; inside a run's fence the
+locks of 4–8 are taken only in the transaction's ordered prelude (the target: Platform operations in
+a tool step still break it until the plan's audit, §2); nobody waits on a nested fenced
+transaction while its own fenced transaction is open (unchanged).
+
+Why agent rows sit at 8, after the device row and the authority locks: every path that takes them
+takes nothing from 4–7 afterwards, and some take 7 first. Agent dispatch reads its authority locks
+(the tool admission prelude) before the agents; offboarding takes the org authority lock and the
+membership before the member's agents, then their conversations; an agent save and a skill change
+decision take the org row, then the agent, then conversations. No path locks a device row, the super
+admin lock or an authority lock after an agent row (offboarding's device soft-delete comes after
+its conversations, under the exclusive admission lock and the org row, as before). Before the
+tree root, because every agent taker that touches a conversation (a dispatch appending to its
+parent, an agent deletion appending revert snapshots, a decision appending to the proposing
+conversation) does so after the agent.
 
 ### 5. Deadlock avoidance, case by case
 
@@ -151,11 +192,16 @@ fenced transaction is open (unchanged).
 - **Shared vs org admin writes (`OrgLock`):** the shared transaction holds nothing at 3–6, so it
   never waits for an admin writer at those levels. An admin writer that then locks tree rows
   waits on the root like any writer. Hazard: today org-row serialization hides an admin writer that
-  locks a conversation and then its root (an order violation at 8/9). The plan's lock-order tracer
+  locks a conversation and then its root (an order violation at 9/10). The plan's lock-order tracer
   (§Tests) checks every transaction in the suites; violations are fixed before the default flips.
 - **Shared vs shared:** same tree, the root first; different trees lock no row of each other (the
   guard's tree check), so they share no row.
-- **Authority writer vs shared reader:** both in the level order of 7, then 8.
+- **Agent dispatch (shared) vs agent writers:** the dispatch holds the agents `FOR SHARE` from its
+  prelude before the root; offboarding, an agent save and a skill change decision take the agent
+  rows before any conversation. Both sides reach the agents before the tree, so a writer waits for
+  the dispatch (or the dispatch for the writer) without either holding a conversation the other
+  needs. Offboarding during a tool step that dispatches waits on the admission lock as before.
+- **Authority writer vs shared reader:** both in the level order of 7, then 9.
 - **Foreign key checks** (`KEY SHARE` on the org or account row from an insert) never conflict with
   `NO KEY UPDATE`; nothing locks the org row `FOR UPDATE` (unchanged).
 
@@ -181,17 +227,20 @@ row. No schema change, no compatibility layer.
   runtime, tools, subagents, orgs, catalog, platform, devices, sandbox and evals integration
   suites in CI.
 - **Integration:** a Platform operation from a tool step without `org` fails with the opener named;
-  with it, it completes; Agent dispatch and the default-device creation run under `org`.
+  with it, it completes; the default-device creation runs under `org`; Agent dispatch runs
+  `shared` and holds both agent rows before the parent conversation (`dispatch.test.ts` checks the
+  second today: the rows are locked while the dispatch waits for the parent conversation).
 - **Dual-replica** (extend `run-fence-shared.dual.test.ts`, container list), two replicas, waits on
   `pg_blocking_pids` and statement text, no sleeps:
   - two runs in two trees of one org, each inside a tool call's commit at once (both hold the
     admission lock shared, neither waits on the org row); an `OrgLock` admin write completes
     meanwhile;
   - two runs in one tree serialize on the root;
-  - offboarding during a tool step that then dispatches an Agent (`org`): no 40P01, the run stops;
+  - offboarding during a tool step that then dispatches an Agent (`shared`, agents in the
+    prelude): no 40P01, the run stops;
   - org deletion waits for in-flight tool commits in both modes, then revokes;
   - a skill-change decision (`OrgLock` → agents → conversation) racing a shared tool commit of
-    that conversation: no 40P01.
+    that conversation, and racing an Agent dispatch of that agent: no 40P01.
   - the CI gate for contention: during the two-tree case, no shared tool commit ever waits on the
     org row (`pg_blocking_pids` of each shared commit never names an org-row holder).
 - **Contention benchmark** (a measurement, not a CI gate; numbers in the implementation PR): one
@@ -211,12 +260,10 @@ row. No schema change, no compatibility layer.
 
 ## Follow-ups
 
-- **Agent dispatch under shared admission.** Dispatch is `org` here only because it locks the
-  agent `FOR SHARE` after the root. A read-only prelude taking the agent row `FOR SHARE` before
-  the root, like the authority read prelude, would let dispatch run shared. Agent rows have no
-  level in §4 yet (offboarding takes them after the membership): the follow-up places them after level 4
-  (their position against the device row included) and specifies the prelude, once the benchmark shows dispatch on the org row
-  matters.
+- **Agent dispatch under shared admission.** Done ([#1481](https://github.com/capybara-hq/core/issues/1481),
+  decided without waiting for the benchmark): agent rows are level 8 (§4), dispatch takes them in a
+  read prelude before the root (§3) and needs no `org` (§2). The Platform operations that still
+  lock an agent row after the fence's conversation rows are listed in §2 for the plan's audit.
 
 ## AGENTS.md rules touched
 
