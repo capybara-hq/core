@@ -280,7 +280,7 @@ describe("automations operations", () => {
     const grants = [{ toolKey: "AskUserQuestion" }];
     await expect(
       run("automations.grants-add", { automationId: t.id, grants }, ctx),
-    ).rejects.toMatchObject({ code: "auth.session_required" });
+    ).rejects.toThrow("auth.session_required");
     expect(await run("automations.grants-list", { automationId: t.id }, ctx)).toEqual({
       items: [],
     });
