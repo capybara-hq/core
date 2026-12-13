@@ -560,7 +560,7 @@ export function createChildSession(
     if (init.modelFixture) {
       if (
         mode === "setupCheck" ||
-        !Object.values(MODEL_FIXTURE_PLUGINS).some((name) => name === manifest.name)
+        !Object.values(MODEL_FIXTURE_PLUGINS).some((name) => name === declared.name)
       )
         throw new IsolatedRpcError("refused");
       registration = modelFixtureRegistration();
