@@ -82,6 +82,7 @@ export type UiCompactForm = "kept" | "drawer" | "hidden";
  * `expiresIn` 是有效期秒数（续期按本地收到的时刻计算，不比较本机时钟与 `expiresAt`）。
  */
 export interface EmbedToken {
+  viewerProof?: string;
   token: string;
   src: string;
   expiresAt: string;

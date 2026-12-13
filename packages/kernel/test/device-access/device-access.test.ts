@@ -33,6 +33,7 @@ import { SandboxProviderUnreachableError } from "../../src/sandbox/unreachable.j
 import type { SandboxUseContext } from "../../src/sandbox/use-context.js";
 import { SANDBOX_UNREACHABLE_TEXT } from "../../src/tools/builtins/sandbox/common.js";
 import { attachCallScope, callScopeOf } from "../../src/tools/call-scope.js";
+import { viewerBinding } from "../../src/ui/viewer-binding.js";
 import { echoServiceSpec } from "../fixtures/extensions/fake-device-access/index.js";
 import {
   FAKE_PERMISSION_SUPPORT,
@@ -64,6 +65,7 @@ import {
   waitForTerminal,
 } from "../helpers/runs.js";
 import { childRunsOf } from "../helpers/subagents.js";
+import { viewerSession } from "./viewer-session.js";
 
 /**
  * `ctx.deviceAccess` (browser use spec §7): an extension's device services in the conversation's
@@ -895,16 +897,73 @@ describe("ctx.deviceAccess", () => {
     );
   });
 
+  it("refuses viewer minting outside the exact authenticated invocation and live binding", async () => {
+    const scope = { orgId, accountId: s.accountId, conversationId: s.conversationId };
+    const pair = await viewerSession(k.app, redis, scope);
+    const key = `capk:viewer-binding:${pair.binding}`;
+    const original = JSON.parse((await redis.get(key)) as string);
+    const elsewhere = await viewerSession(k.app, redis, { ...scope, accountId: other.accountId });
+    const issue = () => mintTicketInOrg(scope, "echo", CALLER);
+    const wrongConversation = await viewerSession(k.app, redis, {
+      ...scope,
+      conversationId: randomUUID(),
+    });
+    expect((await refusal(wrongConversation.run(issue))).code).toBe("not_owner");
+    await pair.run(async () => {
+      expect(await viewerBinding(redis, scope, "another")).toBeNull();
+      expect(
+        await viewerBinding(redis, { ...scope, accountId: other.accountId }, CALLER.extension),
+      ).toBeNull();
+      expect(
+        await viewerBinding(redis, { ...scope, orgId: randomUUID() }, CALLER.extension),
+      ).toBeNull();
+      expect((await issue()).id).toBeTruthy();
+    });
+    for (const mismatch of [
+      { contribution: "different" },
+      { accountId: other.accountId },
+      { orgId: randomUUID() },
+      { conversationId: randomUUID() },
+      { extension: "other" },
+      { sessionId: elsewhere.sessionId },
+      { exp: 1 },
+    ]) {
+      await redis.set(key, JSON.stringify({ ...original, ...mismatch }), "EX", 60);
+      expect((await refusal(pair.run(issue))).code).toBe("not_owner");
+    }
+    await redis.del(key);
+    expect((await refusal(pair.run(issue))).code).toBe("not_owner");
+  });
+
+  it("bounds both the viewer URL expiry and Redis lifetime by the remaining proof lifetime", async () => {
+    const scope = { orgId, accountId: s.accountId, conversationId: s.conversationId };
+    const exp = Math.floor(Date.now() / 1000) + 25;
+    const pair = await viewerSession(k.app, redis, scope, exp);
+    const before = Date.now();
+    const minted = await pair.run(() => mintTicketInOrg(scope, "echo", CALLER));
+    const ttl = await redis.pttl(DEVICE_STREAM_TICKET_PREFIX + minted.id);
+    expect(ttl).toBeGreaterThan(0);
+    expect(ttl).toBeLessThanOrEqual(exp * 1000 - before);
+    expect(Date.parse(minted.expiresAt)).toBe(exp * 1000);
+  });
+
   it("streamTicket refuses a non-owner and mints a single-use 60 s ticket", async () => {
     const scope = { orgId, conversationId: s.conversationId, service: "echo" };
     expect(
       await refusal(streamTicketInOrg(CALLER, { ...scope, accountId: other.accountId })),
     ).toEqual({ code: "not_owner", message: DEVICE_ACCESS_NOT_OWNER_TEXT });
     const before = Date.now();
-    const minted = await mintTicketInOrg(
-      { orgId, conversationId: s.conversationId, accountId: s.accountId },
-      "echo",
-      CALLER,
+    const exact = { orgId, conversationId: s.conversationId, accountId: s.accountId };
+    expect((await refusal(streamTicketInOrg(CALLER, { ...exact, service: "echo" }))).code).toBe(
+      "not_owner",
+    );
+    const pair = await viewerSession(k.app, redis, exact);
+    const minted = await pair.run(() =>
+      mintTicketInOrg(
+        { orgId, conversationId: s.conversationId, accountId: s.accountId },
+        "echo",
+        CALLER,
+      ),
     );
     expect(minted.id).toMatch(/^[A-Za-z0-9_-]{32,}$/);
     expect(minted.url).toBe(`https://capybara.example.com/device/stream?ticket=${minted.id}`);
@@ -916,6 +975,10 @@ describe("ctx.deviceAccess", () => {
     expect(ttl).toBeGreaterThan(0);
     expect(ttl).toBeLessThanOrEqual(60);
     expect(JSON.parse((await redis.get(key)) as string)).toEqual({
+      binding: pair.binding,
+      sessionId: pair.sessionId,
+      proofHash: expect.any(String),
+      proofExp: expect.any(Number),
       orgId,
       accountId: s.accountId,
       conversationId: s.conversationId,
@@ -926,10 +989,12 @@ describe("ctx.deviceAccess", () => {
       extension: "fake-device-access",
     });
     // single use: taken once, then gone
-    expect((await access.takeTicket(minted.id))?.deviceId).toBe(s.deviceId);
-    expect(await access.takeTicket(minted.id)).toBeNull();
+    expect((await access.takeTicket(minted.id, pair.viewerProof))?.deviceId).toBe(s.deviceId);
+    expect(await access.takeTicket(minted.id, pair.viewerProof)).toBeNull();
     // the ctx form answers the URL and the expiry only
-    const viaCtx = await streamTicketInOrg(CALLER, { ...scope, accountId: s.accountId });
+    const viaCtx = await pair.run(() =>
+      streamTicketInOrg(CALLER, { ...scope, accountId: s.accountId }),
+    );
     expect(Object.keys(viaCtx).sort()).toEqual(["expiresAt", "url"]);
   });
 

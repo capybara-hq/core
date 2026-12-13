@@ -12,6 +12,16 @@ function capture(level: string) {
 }
 
 describe("createLogger", () => {
+  it("redacts viewer proofs and WebSocket protocol offers in structured fields", () => {
+    const { logger, lines } = capture("info");
+    logger.info("upgrade", {
+      viewerProof: "sensitive",
+      headers: { "Sec-WebSocket-Protocol": "capybara.viewer.v2, sensitive" },
+    });
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).not.toContain("sensitive");
+  });
+
   it("one JSON line per record: time / level / msg / fields", () => {
     const { logger, lines } = capture("info");
     logger.info("hello", { a: 1 });
