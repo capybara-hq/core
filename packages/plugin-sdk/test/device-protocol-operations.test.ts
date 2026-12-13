@@ -6,6 +6,7 @@ import {
   DeviceProtocolError,
   isDeviceServiceOp,
   parseDeviceFrame,
+  parseDeviceServiceRules,
   parseOpResult,
 } from "../src/device-protocol.js";
 import { EXEC_MERGE_COUNT_MAX } from "../src/device-provider.js";
@@ -71,6 +72,38 @@ describe("protocol 9 operations", () => {
     }
   });
 
+  it("rejects the signed operation, its result and approval fields on every work call", () => {
+    expect(() => parse("signed", { revoke: [] })).toThrow(/Unknown operation/);
+    expect(() => parseOpResult("signed" as "exec", { applied: true })).toThrow(/Unknown operation/);
+    for (const approvals of [[], [{}]]) {
+      const obsolete = { ...rules, approvals };
+      for (const op of ["exec", "backgroundStart"])
+        expect(() => parse(op, { ...exec, rules: obsolete })).toThrow(/approvals/);
+    }
+  });
+
+  it("refuses outside execution and approvals on files and baselines", () => {
+    const limits = { cpu: 1, memoryMb: 512, diskMb: 1024, maxCommandSeconds: 600 };
+    for (const readRules of [
+      (rules: unknown) => parse("readFile", { path: "/work/a", maxBytes: 10, rules }).args.rules,
+      (rules: unknown) => parse("writeFile", { path: "/work/a", dataB64: "", rules }).args.rules,
+      (rules: unknown) => parse("stat", { path: "/work/a", rules }).args.rules,
+      (rules: unknown) => parse("create", { limits, rules }).args.rules,
+      (rules: unknown) => parse("resume", { rules }).args.rules,
+      parseDeviceServiceRules,
+    ]) {
+      expect(readRules(rules)).toEqual(rules);
+      for (const extra of [
+        { outsideSandbox: true },
+        { approvals: [] },
+        { approvals: [{}] },
+        { writeRoots: "instance" },
+        { publicNetwork: { allowlist: [] } },
+      ])
+        expect(() => readRules({ ...rules, ...extra })).toThrow(DeviceProtocolError);
+    }
+  });
+
   it("refuses the rules of a device without an owner on the owner wire", () => {
     const ownerless = [
       [{ ...rules, writeRoots: "instance" }, /never the instance/],
@@ -117,6 +150,35 @@ describe("protocol 9 operations", () => {
       expect(() => parse("exec", bad), JSON.stringify(bad)).toThrow(DeviceProtocolError);
   });
 
+  it("accepts managed output and retention fields only on background starts", () => {
+    const background = {
+      taskId: "bt_abcd23",
+      outputPath: "/work/tasks/out",
+      retainUntilMs: 1_800_000_000_000,
+    };
+    const args = { ...exec, rules: { ...rules, outsideSandbox: true } };
+    expect(parse("backgroundStart", args).args).toEqual(args);
+    const parsed = parse("backgroundStart", { ...args, background }).args;
+    expect(parsed.background).toEqual(background);
+    expect(Object.isFrozen(parsed.background)).toBe(true);
+    expect(() => parse("exec", { ...args, background })).toThrow(DeviceProtocolError);
+    for (const bad of [
+      null,
+      { ...background, extra: true },
+      { ...background, taskId: "" },
+      { ...background, taskId: "../../x" },
+      { ...background, taskId: "bt_abcdefg" },
+      { ...background, taskId: "bt_000000" },
+      { ...background, taskId: "x".repeat(129) },
+      { ...background, outputPath: "relative" },
+      { ...background, retainUntilMs: -1 },
+      { ...background, retainUntilMs: 2 ** 53 },
+    ])
+      expect(() => parse("backgroundStart", { ...args, background: bad })).toThrow(
+        DeviceProtocolError,
+      );
+  });
+
   it("parses the background trio and kill by tag", () => {
     expect(parse("backgroundStatus", { tag }).args).toEqual({ tag });
     expect(parse("backgroundTail", { tag, fromByte: 0, maxBytes: 65536 }).args).toEqual({
@@ -140,6 +202,30 @@ describe("protocol 9 operations", () => {
       ["kill", {}],
     ] as const)
       expect(() => parse(op, args), `${op} ${JSON.stringify(args)}`).toThrow(DeviceProtocolError);
+  });
+
+  it("requires bounded live kills and durable stop acknowledgements", () => {
+    const tags = Array.from({ length: 1000 }, (_, i) => String(i));
+    const tooMany = [...tags, "more"];
+    expect(parse("kill", { tags }).args).toEqual({ tags });
+    expect(() => parse("kill", { tags: tooMany })).toThrow(DeviceProtocolError);
+    for (const reply of [
+      { killed: tags, stopped: tags },
+      { killed: [tag], stopped: [tag, "unseen"] },
+      { killed: [], stopped: [tag, "unseen"] },
+      { killed: [], stopped: [] },
+    ])
+      expect(parseOpResult("kill", reply)).toEqual(reply);
+    for (const bad of [
+      { killed: [tag] },
+      { stopped: [tag] },
+      { killed: ["A"], stopped: [] },
+      { killed: [], stopped: ["a b"] },
+      { killed: tooMany, stopped: [] },
+      { killed: [], stopped: tooMany },
+      { killed: [], stopped: [], extra: true },
+    ])
+      expect(() => parseOpResult("kill", bad)).toThrow(DeviceProtocolError);
   });
 
   it("parses the lifecycle operations", () => {
@@ -203,8 +289,6 @@ describe("protocol 9 operations", () => {
     expect(() => parseOpResult("backgroundTail", { ...tail, nextByte: -1 })).toThrow(
       DeviceProtocolError,
     );
-    expect(parseOpResult("kill", { killed: [tag] })).toEqual({ killed: [tag] });
-    expect(() => parseOpResult("kill", { killed: ["A"] })).toThrow(DeviceProtocolError);
     expect(parseOpResult("resume", { state: "gone" })).toEqual({ state: "gone" });
     expect(() => parseOpResult("resume", { state: "paused" })).toThrow(DeviceProtocolError);
     expect(parseOpResult("readFile", { dataB64: "YQ==", truncated: false })).toEqual({

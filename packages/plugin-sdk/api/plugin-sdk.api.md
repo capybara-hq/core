@@ -1394,9 +1394,7 @@ export interface DeviceAccessCtx {
     delegations(at: DeviceToolScope | DevicePersonScope, req: {
         service: string;
     }): Promise<SignedApproval[]>;
-    ensureHostService(at: DeviceToolScope | DevicePersonScope, spec: DeviceServiceSpec, options?: {
-        approvals?: SignedApproval[];
-    }): Promise<DeviceServiceStatus>;
+    ensureHostService(at: DeviceToolScope | DevicePersonScope, spec: DeviceServiceSpec): Promise<DeviceServiceStatus>;
     ensureService(call: ToolCallContext, spec: DeviceServiceSpec): Promise<DeviceServiceStatus>;
     grantLoopbackPort(scope: DeviceAccessScope & {
         service: string;
@@ -1407,7 +1405,6 @@ export interface DeviceAccessCtx {
         body: Uint8Array;
         timeoutMs: number;
         ifRunning?: boolean;
-        approvals?: SignedApproval[];
     }): Promise<Uint8Array>;
     loopbackPorts(scope: DeviceAccessScope & {
         service: string;
@@ -1601,7 +1598,6 @@ export interface DeviceProvider {
         signal: AbortSignal;
     }): Promise<FileSystemHandle_2>;
     readonly declarations: DeviceProviderDeclarations;
-    deliverSigned?(device: DeviceRef, op: DeviceSignedOp, signal: AbortSignal): Promise<DeviceSignedResult>;
     destroy(h: SandboxHandle, signal: AbortSignal, fence: DeviceFence | null): Promise<void>;
     destroyByName(name: string, signal: AbortSignal, fence: DeviceFence | null): Promise<void>;
     destroyFileSystem(fs: FileSystemHandle_2, signal: AbortSignal): Promise<void>;
@@ -1610,13 +1606,13 @@ export interface DeviceProvider {
     ensureService?(h: SandboxHandle, spec: DeviceServiceSpec, opts: {
         rules: OperationRules;
         ifRunning?: boolean;
-        approvals?: readonly SignedApproval[];
     }, signal: AbortSignal): Promise<DeviceServiceStatus>;
     exec(h: SandboxHandle, req: Omit<ExecRequest, "background">, signal: AbortSignal): Promise<ExecResult>;
     kill(h: SandboxHandle, args: {
         tags: string[];
     }, signal: AbortSignal): Promise<{
         killed: string[];
+        stopped: string[];
     }>;
     list?(h: SandboxHandle, path: string, opts: {
         limit: number;
@@ -1652,7 +1648,6 @@ export interface DeviceProvider {
     serviceRequest?(h: SandboxHandle, name: string, body: Uint8Array, opts: {
         timeoutMs: number;
         signal: AbortSignal;
-        approvals?: readonly SignedApproval[];
     }): Promise<Uint8Array>;
     serviceStatus?(h: SandboxHandle, name: string, signal: AbortSignal): Promise<DeviceServiceStatus>;
     startBackground(h: SandboxHandle, req: ExecRequest, signal: AbortSignal): Promise<{
@@ -2225,12 +2220,6 @@ export function encodeServiceMessage(body: Uint8Array): Uint8Array;
 
 // @public
 export function encodeServiceRequestEnvelope(envelope: ServiceRequestEnvelope): Uint8Array;
-
-// @public
-export function encodeServiceVerifiedFrame(frame: ServiceVerifiedFrame): Uint8Array;
-
-// @public
-export function encodeServiceVerifyFrame(frame: ServiceVerifyFrame): Uint8Array;
 
 // @public
 export function encodeViewerContext(ctx: DeviceServiceViewerContext): Uint8Array;
@@ -3181,13 +3170,6 @@ export type HookVerdict = void | {
 
 // @public
 export const HOST_PROVIDED_PACKAGES: readonly ["@capybara-hq/plugin-sdk", "zod"];
-
-// @public
-export const HOST_SERVICE_VERIFY_LIMITS: Readonly<{
-    approvalBytes: 20480;
-    statementBytes: 16384;
-    verifiesPerSecond: 20;
-}>;
 
 // @public
 export function hostCallSubject(scope: JsonValue): Promise<string>;
@@ -4446,9 +4428,6 @@ export interface OpenExternalCapabilityV1 {
 export const OPERATION_RULES_MAX_ALLOWLIST = 100;
 
 // @public
-export const OPERATION_RULES_MAX_APPROVALS = 32;
-
-// @public
 export const OPERATION_RULES_MAX_PRIVATE_HOSTS = 256;
 
 // @public
@@ -4456,7 +4435,6 @@ export const OPERATION_RULES_MAX_WRITE_ROOTS = 64;
 
 // @public
 export interface OperationRules {
-    approvals?: SignedApproval[];
     outsideSandbox?: true;
     privateHosts: string[];
     publicNetwork: "open" | {
@@ -4464,9 +4442,6 @@ export interface OperationRules {
     };
     writeRoots: string[] | "instance";
 }
-
-// @public
-export function operationRulesApprovalsFit(rules: OperationRules, maxFrameBytes: number): boolean;
 
 // @public
 export const ORG_CLIENT_ACCENT_SELECTOR = "[data-part=\"org-style-accent\"]";
@@ -4709,10 +4684,7 @@ export function parsePluginManifest(json: unknown): PluginManifest | {
 export function parseRollCheck(body: Uint8Array | string): DeviceServiceRollCheck;
 
 // @public
-export function parseServiceFrameFromMachine(b: Uint8Array): ServiceVerifiedFrame | null;
-
-// @public
-export function parseServiceFrameFromService(b: Uint8Array): ServiceEventFrame | ServiceVerifyFrame | null;
+export function parseServiceFrameFromService(b: Uint8Array): ServiceEventFrame | null;
 
 // @public
 export function parseServiceRequestEnvelope(body: Uint8Array): ServiceRequestEnvelope | null;
@@ -6012,51 +5984,8 @@ export class ServiceMessageDecoder {
 
 // @public
 export interface ServiceRequestEnvelope {
-    approvals?: SignedApproval[];
     kind: "request";
 }
-
-// @public
-export interface ServiceVerifiedFrame {
-    id: string;
-    op: "verified";
-    result: ServiceVerifyResult;
-}
-
-// @public
-export interface ServiceVerifyFrame {
-    approval: SignedApproval;
-    id: string;
-    op: "verify";
-}
-
-// @public
-export type ServiceVerifyRefusal = VerifyReason | "rate_limited";
-
-// @public
-export type ServiceVerifyResult = {
-    valid: false;
-    reason: ServiceVerifyRefusal;
-    digest?: string;
-} | ({
-    valid: true;
-    digest: string;
-    service: string;
-    issuedAt: number;
-    expiresAt: number;
-    conversationId?: string;
-    taskId?: string;
-    keyId: string;
-    clientName: string;
-} & ({
-    kind: "host-call";
-    scope: JsonValue;
-    lifetime: "call";
-} | {
-    kind: "delegation";
-    scope?: JsonValue;
-    lifetime: "conversation" | "device";
-}));
 
 // @public
 export const SETUP_CHECK_ID_RE: RegExp;
