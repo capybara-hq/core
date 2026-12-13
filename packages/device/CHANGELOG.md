@@ -1,5 +1,11 @@
 # @capybara-hq/device
 
+## 0.1.0-rc.68
+
+### Patch Changes
+
+- 811bc4b: Start owner-device conversations in Request approval and show when a grant has ended. Show device names with IDs, compact empty permission lists, and localize login guidance and runtime cache cleanup messages.
+
 ## 0.1.0-rc.67
 
 ### Patch Changes

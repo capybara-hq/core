@@ -1,5 +1,11 @@
 # @capybara-hq/web
 
+## 0.1.0-rc.209
+
+### Patch Changes
+
+- cb8b5e5: Remove superseded plugin updates from pending permission reviews, preserve newer updates and distinct Git builds, and keep temporarily unreadable packages visible for retry.
+
 ## 0.1.0-rc.208
 
 ### Patch Changes

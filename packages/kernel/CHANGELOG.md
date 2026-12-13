@@ -1,5 +1,27 @@
 # @capybara-hq/kernel
 
+## 0.1.0-rc.181
+
+### Minor Changes
+
+- 4fc39b0: Await `ctx.conversations.streamExternalText` to observe publication or rejection.
+  Drafts are disposable. Keep appending the final message through `appendExternal`.
+- 4fc39b0: Exercise the isolated `conversation-target@1` adapter with the test-only
+  `conversationTargetFixture` admission. Production catalog placement is unchanged.
+
+### Patch Changes
+
+- cb8b5e5: Remove superseded plugin updates from pending permission reviews, preserve newer updates and distinct Git builds, and keep temporarily unreadable packages visible for retry.
+- b823a45: Declare reviewed credentials for model discovery, chat, embedding and image generation.
+  Model call options carry cancellation for discovery and credential presence for isolated
+  calls. The kernel reserves request budgets for these operations. Model providers still
+  require server full access until the isolation rollout reaches this point.
+- 811bc4b: Start owner-device conversations in Request approval and show when a grant has ended. Show device names with IDs, compact empty permission lists, and localize login guidance and runtime cache cleanup messages.
+- 34f0baa: Refresh the grant epoch after recording replica status so a joining replica can prewarm isolated policy hooks before serving requests.
+- Updated dependencies [4fc39b0]
+- Updated dependencies [b823a45]
+  - @capybara-hq/plugin-sdk@0.1.0-rc.127
+
 ## 0.1.0-rc.180
 
 ### Patch Changes
