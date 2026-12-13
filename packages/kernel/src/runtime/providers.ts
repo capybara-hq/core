@@ -34,6 +34,8 @@ import type { ModelRef } from "../agents/definition.js";
 import { ApiError } from "../errors.js";
 import { deploymentConfigHash } from "../extensions/config-hash.js";
 import { EffectiveConfigs } from "../extensions/effective-config.js";
+import { inheritIsolatedPoint, isIsolatedPoint } from "../extensions/isolated/cold-start.js";
+import { MODEL_RESOLUTION, type ModelResolution } from "../extensions/isolated/model-resolution.js";
 import { missingOverridable } from "../extensions/org-levels.js";
 import {
   PlatformCapabilityPolicy,
@@ -47,6 +49,7 @@ import { Cacheable } from "../infra/cache/cacheable.decorator.js";
 import { KernelConfigService } from "../infra/config/kernel-config.service.js";
 import { recordModelAttempt, recordModelTokens } from "../infra/metrics/kernel-metrics.js";
 import { KERNEL_LOGGER, REDIS } from "../infra/tokens.js";
+import { linkSignals } from "../linked-signal.js";
 import { ModelBudgetAdmission, type ModelBudgetSite } from "../models/budget-admission.js";
 import { ModelEnablement, ModelEnablementModule, modelKey } from "../models/enablement.js";
 import { type HookDenial, type HookRunner, hookRequestOf } from "./hook-calls.js";
@@ -211,6 +214,41 @@ export interface BoundProvider {
   ): Promise<ImageGenerateResult>;
 }
 
+/** Generator return queues behind a pending next. Interrupt the isolated call before joining it. */
+function interruptibleStream(
+  signal: AbortSignal,
+  open: (signal: AbortSignal) => AsyncIterable<ModelStreamEvent>,
+): AsyncIterable<ModelStreamEvent> {
+  return {
+    [Symbol.asyncIterator]() {
+      const link = linkSignals([signal]);
+      const source = open(link.signal)[Symbol.asyncIterator]();
+      return {
+        async next() {
+          try {
+            const next = await source.next();
+            if (next.done) link.dispose();
+            return next;
+          } catch (error) {
+            link.dispose();
+            throw error;
+          }
+        },
+        async return() {
+          link.abort();
+          await source.return?.();
+          return { done: true as const, value: undefined };
+        },
+        async throw(error: unknown) {
+          link.abort();
+          await source.return?.();
+          throw error;
+        },
+      };
+    },
+  };
+}
+
 function bindProvider(
   impl: ModelProvider,
   call: ModelCallOptions,
@@ -241,6 +279,12 @@ function bindProvider(
         ...call,
       });
     };
+  }
+  if (isIsolatedPoint(impl)) {
+    const stream = bound.stream;
+    bound.stream = (req, opts) =>
+      interruptibleStream(opts.signal, (signal) => stream(req, { signal }));
+    inheritIsolatedPoint(impl, bound);
   }
   return bound;
 }
@@ -304,7 +348,7 @@ export async function prepareModelStream(
   );
   await provider.checkBudget?.(budgetSite ?? scope ?? undefined);
   signal.throwIfAborted();
-  return async function* (callSignal) {
+  const open = async function* (callSignal: AbortSignal) {
     const finish = startModelAttempt("chat", purpose, callSignal);
     let complete = false;
     try {
@@ -320,6 +364,7 @@ export async function prepareModelStream(
       finish("failed");
     }
   };
+  return isIsolatedPoint(provider) ? (signal) => interruptibleStream(signal, open) : open;
 }
 
 /** Settle even an aborted attempt whose provider never responds or releases its iterator. */
@@ -543,16 +588,29 @@ export class ProviderRegistry {
   ): Promise<ModelInfo[]> {
     const ms = this.listTimeoutOverride ?? this.config.get().models.listTimeoutMs;
     let timer: NodeJS.Timeout | undefined;
-    const call$ = Promise.resolve().then(() => impl.listModels(call));
+    const controller = isIsolatedPoint(impl) ? new AbortController() : undefined;
+    const options = controller
+      ? {
+          ...call,
+          signal: controller.signal,
+          [MODEL_RESOLUTION]: {
+            ...(call.orgId === undefined
+              ? { scope: "platform" as const }
+              : { scope: "org" as const, orgId: call.orgId }),
+            deadline: performance.now() + ms,
+          } satisfies ModelResolution,
+        }
+      : call;
+    const call$ = Promise.resolve().then(() => impl.listModels(options));
     call$.catch(() => {});
     try {
       return await Promise.race([
         call$,
         new Promise<never>((_, reject) => {
-          timer = setTimeout(
-            () => reject(new ModelError("timeout", `listModels timed out after ${ms}ms`)),
-            ms,
-          );
+          timer = setTimeout(() => {
+            controller?.abort(new DOMException("Model listing expired", "TimeoutError"));
+            reject(new ModelError("timeout", `listModels timed out after ${ms}ms`));
+          }, ms);
         }),
       ]);
     } finally {
@@ -899,10 +957,23 @@ export class ProviderRegistry {
   ): Promise<{ provider: BoundProvider; info: ResolvedModelInfo }> {
     const { p, t, info } = await this.lookup(orgId, ref, opts.kind ?? "chat");
     const budgets = this.budgets;
+    const config = isIsolatedPoint(p.impl) ? this.config.get() : undefined;
+    const call = config
+      ? {
+          ...t.call,
+          [MODEL_RESOLUTION]: {
+            scope: "org",
+            orgId,
+            info: structuredClone(info),
+            mediaBytes: config.attachments.requestMediaBytes,
+            idleMs: config.runtime.streamIdleMs,
+          } satisfies ModelResolution,
+        }
+      : t.call;
     return {
       provider: bindProvider(
         p.impl,
-        t.call,
+        call,
         budgets && ((site) => budgets.check(orgId, site)),
         async (model) => {
           // Lookup keeps paused providers out of selection and lets the runtime pick its fallback.

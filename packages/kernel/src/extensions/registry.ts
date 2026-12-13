@@ -198,6 +198,7 @@ export class ExtensionRegistry {
           typeof method !== "function" ||
           key === "events" ||
           key === "visible" ||
+          cap === "model-provider@2" ||
           cap.startsWith("identity-source@")
         )
           return method;
