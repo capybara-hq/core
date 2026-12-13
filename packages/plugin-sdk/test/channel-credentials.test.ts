@@ -6,8 +6,10 @@ import {
   identityPolicySchema,
   identityTenantExchangeKey,
   lintPermissionPurposes,
+  parsePluginManifest,
   permissionCatalogMatches,
   permissionKeys,
+  SLACK_SOCKET_PROFILE,
   validatePermissions,
 } from "../src/index.js";
 
@@ -53,11 +55,69 @@ describe("channel credential grants", () => {
     expect(validate([{ ...app, operation: "channel.connect" }])).not.toEqual([]);
   });
 
+  it("binds discovery, the WSS host family and socket-local heartbeat into approval", () => {
+    const item = {
+      scheme: "slack-socket",
+      operation: "channel.connect",
+      purpose,
+      profile: SLACK_SOCKET_PROFILE,
+    } as const;
+    expect(validate([item])).toEqual([]);
+    expect(validate([{ scheme: item.scheme, operation: item.operation, purpose }])).not.toEqual([]);
+    expect(item.profile).toMatchObject({
+      version: 1,
+      discoveryOrigin: "https://slack.com",
+      discoveryPath: "/api/apps.connections.open",
+      method: "POST",
+      selector: "url",
+      protocol: "wss:",
+      port: 443,
+      redirect: "error",
+      pingIntervalMs: 5000,
+      initialMisses: 3,
+      pongTimeoutMs: 5000,
+      serverPingTimeoutMs: 30000,
+      activity: "control-frames-only",
+    });
+    const hosts = new RegExp(item.profile.hostPattern);
+    for (const host of ["wss-primary.slack.com", "wss-backup.slack.com", "wss-111.slack.com"])
+      expect(hosts.test(host)).toBe(true);
+    for (const host of [
+      "slack.com",
+      "wss-x.slack.com",
+      "other.wss-1.slack.com",
+      "wss-1.slack.com.example",
+      "wss-1Xslack.com",
+    ])
+      expect(hosts.test(host)).toBe(false);
+    for (const edit of [
+      { version: 2 },
+      { discoveryOrigin: "https://other.example" },
+      { method: "GET" },
+      { selector: "alternate" },
+      { hostPattern: ".*" },
+      { port: 444 },
+      { redirect: "follow" },
+      { pingIntervalMs: 100 },
+      { initialMisses: 4 },
+      { pongTimeoutMs: 100 },
+      { serverPingTimeoutMs: 60000 },
+      { activity: "all" },
+      { rawPing: true },
+    ]) {
+      // Model a future SDK's changed profile. Today's parser must refuse it.
+      const changed = structuredClone(item);
+      Object.assign(changed.profile, edit);
+      expect(validate([changed])).not.toEqual([]);
+      expect(channelCredentialKey(changed)).not.toBe(channelCredentialKey(item));
+    }
+    expect(channelCredentialKey({ ...item, purpose: { ...purpose, en: "New wording" } })).toBe(
+      channelCredentialKey(item),
+    );
+  });
+
   it("rejects unverified long connections, mixed platforms and configurable placement paths", () => {
     expect(validatePermissions("example", { channelCredentials: [bot] })).not.toEqual([]);
-    expect(validate([{ ...bot, scheme: "slack-socket", operation: "channel.connect" }])).toEqual(
-      [],
-    );
     const poll = { ...bot, scheme: "telegram-bot", operation: "channel.connect" };
     expect(validate([poll])).toEqual([]);
     for (const invalid of [
@@ -161,5 +221,99 @@ describe("reviewed Lark profile and sign-in app tenant exchange", () => {
         identityPolicySchema.safeParse({ ...policy, verification: { ...verification, ...change } })
           .success,
       ).toBe(false);
+  });
+});
+
+describe("packaged Lark app identity", () => {
+  const marked = { type: "string", "x-secret": true };
+  const platform = { "x-platform-only": true };
+  const publicId = { type: "string" };
+  function errors(
+    login: boolean,
+    appId?: Record<string, unknown>,
+    {
+      other = false,
+      declaration = "public",
+      root = false,
+    }: {
+      other?: boolean;
+      declaration?: "public" | "secret" | "absent";
+      root?: boolean;
+    } = {},
+  ) {
+    const fields = [{ path: "apiUrl", secret: false, hot: false }];
+    if (login) fields.push({ path: "appSecret", secret: true, hot: false });
+    if (declaration !== "absent" && (login || other))
+      fields.push({ path: "appId", secret: declaration === "secret", hot: false });
+    const result = parsePluginManifest({
+      schemaVersion: 1,
+      name: "lark",
+      version: "1.0.0",
+      publisher: "Example",
+      description: "Lark fixture",
+      extension: {
+        entry: "./dist/index.mjs",
+        manifest: {
+          name: "lark",
+          version: "1.0.0",
+          sdk: "^0.1.0-rc.0",
+          provides: ["channel@1", ...(login ? ["identity-source@1"] : [])],
+          requires: [],
+          optional: [],
+          config: { deployment: fields },
+          permissions: {
+            ...(login && { identityPolicy: policy }),
+            channelCredentials: [
+              {
+                scheme: login ? "lark-login-tenant" : "lark-tenant",
+                operation: "channel.verify",
+                purpose,
+              },
+            ],
+          },
+        },
+        configSchemas: {
+          deployment: {
+            type: "object",
+            ...(root && platform),
+            properties: {
+              apiUrl: { type: "string", ...platform },
+              ...(login && { appSecret: { ...marked, ...platform } }),
+              ...(login && appId && { appId }),
+              ...(!login && other && { appId: { ...publicId, ...platform } }),
+            },
+          },
+          channel: {
+            type: "object",
+            properties: {
+              ...(!login && { appSecret: marked }),
+              ...(!login && appId && { appId }),
+              ...(login && other && { appId: publicId }),
+            },
+          },
+        },
+      },
+    });
+    return "errors" in result ? result.errors.join(" ") : "";
+  }
+
+  it.each([false, true])(
+    "checks the public appId on its own credential source (login %s)",
+    (login) => {
+      const level = login ? platform : {};
+      expect(errors(login, { ...publicId, ...level })).toBe("");
+      expect(errors(login)).toContain("appId");
+      expect(errors(login, undefined, { other: true })).toContain("appId");
+      expect(errors(login, { ...marked, ...level })).toContain("appId");
+      expect(errors(login, { type: "number", ...level })).toContain("appId");
+    },
+  );
+
+  it("requires a public deployment field and accepts an optional login ID under a platform-only root", () => {
+    expect(errors(true, publicId)).toContain("appId");
+    for (const declaration of ["secret", "absent"] as const) {
+      expect(errors(true, { ...publicId, ...platform }, { declaration })).toContain("appId");
+    }
+    expect(errors(true, publicId, { root: true })).toBe("");
   });
 });

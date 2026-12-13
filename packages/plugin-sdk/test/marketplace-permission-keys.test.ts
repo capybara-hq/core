@@ -12,6 +12,7 @@ import {
   permissionKeys,
   pushDeliveryKey,
   pushExchangeKey,
+  SLACK_SOCKET_PROFILE,
 } from "../src/index.js";
 
 /** Whether a marketplace entry may list these keys (as reviewed keys and as sensitive ones). */
@@ -165,7 +166,12 @@ describe("marketplace permission keys", () => {
     const keys = permissionKeys({
       permissions: {
         channelCredentials: [
-          { scheme: "slack-socket", operation: "channel.connect", purpose },
+          {
+            scheme: "slack-socket",
+            operation: "channel.connect",
+            profile: SLACK_SOCKET_PROFILE,
+            purpose,
+          },
           { scheme: "slack-app-probe", operation: "channel.setup.app-token", purpose },
           { scheme: "slack-bot", operation: "channel.sendFile", purpose },
         ],

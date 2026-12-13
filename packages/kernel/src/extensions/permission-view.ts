@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import {
+  type ChannelCredentialDeclaration,
   CREDENTIAL_PLACEMENT_KEY_PREFIXES,
   type CredentialDestination,
   channelCredentialKey,
@@ -60,12 +61,26 @@ export function permissionPurposes(set: PermissionSet): Map<string, PermissionPu
   return lintPermissionPurposes(set, new Map(Object.entries(set.purposes ?? {}))).purposes;
 }
 
+/** Both review surfaces describe the exact profile covered by the grant. */
+function socketReview(item: Extract<ChannelCredentialDeclaration, { scheme: "slack-socket" }>) {
+  const p = item.profile;
+  return [
+    `Slack Socket Mode v${p.version}`,
+    `${p.method} ${p.discoveryOrigin}${p.discoveryPath} → ${p.selector}`,
+    `${p.protocol} port ${p.port}, host ${p.hostPattern}, redirect ${p.redirect}`,
+    `Native ping every ${p.pingIntervalMs} ms, tolerate ${p.initialMisses} initial misses`,
+    `Pong deadline ${p.pongTimeoutMs} ms, server ping deadline ${p.serverPingTimeoutMs} ms (${p.activity})`,
+  ].join(" · ");
+}
+
 /** Review data contains plain purpose text. Renderers escape it as text on output. */
 export function reviewPermissionRows(set: PermissionSet) {
   const { purposes, errors, warnings } = lintPermissionPurposes(
     set,
     new Map(Object.entries(set.purposes ?? {})),
   );
+  const socket = set.permissions.channelCredentials?.find((item) => item.scheme === "slack-socket");
+  const socketKey = socket && channelCredentialKey(socket);
   const rows = permissionKeys(set).flatMap((key) => {
     const [entry, ...otherMatches] = permissionCatalogMatches(key);
     if (!entry || otherMatches.length > 0) return [];
@@ -74,7 +89,7 @@ export function reviewPermissionRows(set: PermissionSet) {
         key,
         family: entry.family,
         risk: entry.risk,
-        reason: entry.reason,
+        reason: socket && key === socketKey ? socketReview(socket) : entry.reason,
         purpose: purposes.get(key),
       },
     ];
@@ -451,10 +466,14 @@ export function permissionGroups(
     }
   }
   for (const item of p.channelCredentials ?? []) {
-    scopedSecretItems.set(`channel:${item.scheme} (${item.operation})`, {
-      key: channelCredentialKey(item),
-      purpose: item.purpose,
-    });
+    const label = `channel:${item.scheme} (${item.operation})`;
+    scopedSecretItems.set(
+      item.scheme === "slack-socket" ? `${label} · ${socketReview(item)}` : label,
+      {
+        key: channelCredentialKey(item),
+        purpose: item.purpose,
+      },
+    );
   }
   for (const item of p.credentialPlacements ?? []) {
     const dest = `${item.method} ${destinationLabel(item.destination)}${item.pathPrefix}`;

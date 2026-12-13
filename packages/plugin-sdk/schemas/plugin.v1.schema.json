@@ -997,6 +997,84 @@
                             "type": "string",
                             "const": "slack-socket"
                           },
+                          "profile": {
+                            "type": "object",
+                            "properties": {
+                              "version": {
+                                "type": "number",
+                                "const": 1
+                              },
+                              "discoveryOrigin": {
+                                "type": "string",
+                                "const": "https://slack.com"
+                              },
+                              "discoveryPath": {
+                                "type": "string",
+                                "const": "/api/apps.connections.open"
+                              },
+                              "method": {
+                                "type": "string",
+                                "const": "POST"
+                              },
+                              "selector": {
+                                "type": "string",
+                                "const": "url"
+                              },
+                              "protocol": {
+                                "type": "string",
+                                "const": "wss:"
+                              },
+                              "port": {
+                                "type": "number",
+                                "const": 443
+                              },
+                              "hostPattern": {
+                                "type": "string",
+                                "const": "^wss-(?:primary|backup|[0-9]+)\\.slack\\.com$"
+                              },
+                              "redirect": {
+                                "type": "string",
+                                "const": "error"
+                              },
+                              "pingIntervalMs": {
+                                "type": "number",
+                                "const": 5000
+                              },
+                              "initialMisses": {
+                                "type": "number",
+                                "const": 3
+                              },
+                              "pongTimeoutMs": {
+                                "type": "number",
+                                "const": 5000
+                              },
+                              "serverPingTimeoutMs": {
+                                "type": "number",
+                                "const": 30000
+                              },
+                              "activity": {
+                                "type": "string",
+                                "const": "control-frames-only"
+                              }
+                            },
+                            "required": [
+                              "version",
+                              "discoveryOrigin",
+                              "discoveryPath",
+                              "method",
+                              "selector",
+                              "protocol",
+                              "port",
+                              "hostPattern",
+                              "redirect",
+                              "pingIntervalMs",
+                              "initialMisses",
+                              "pongTimeoutMs",
+                              "serverPingTimeoutMs",
+                              "activity"
+                            ],
+                            "additionalProperties": false
+                          },
                           "operation": {
                             "type": "string",
                             "const": "channel.connect"
@@ -1024,6 +1102,7 @@
                         },
                         "required": [
                           "scheme",
+                          "profile",
                           "operation",
                           "purpose"
                         ],

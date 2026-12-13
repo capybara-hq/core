@@ -768,9 +768,24 @@ const schema = z
       ) {
         problem("Channel credentials require a public platform-only apiUrl");
       }
+      const login = item.scheme === "lark-login-tenant";
+      const source = login ? deployment : connection;
+      if (login || item.scheme === "lark-tenant") {
+        const id = configSchemaProperty(source, "appId");
+        if (
+          id?.type !== "string" ||
+          id["x-secret"] === true ||
+          (login &&
+            (fieldSpecs.get("appId") !== false ||
+              (deployment?.["x-platform-only"] !== true && id["x-platform-only"] !== true)))
+        ) {
+          problem(
+            `${item.scheme} requires a public string appId in the ${login ? "platform-only deployment" : "connection"} schema`,
+          );
+        }
+      }
       for (const name of channelSecretFields[item.scheme]) {
-        const login = item.scheme === "lark-login-tenant";
-        const field = configSchemaProperty(login ? deployment : connection, name);
+        const field = configSchemaProperty(source, name);
         if (
           field?.["x-secret"] !== true ||
           field.type !== "string" ||

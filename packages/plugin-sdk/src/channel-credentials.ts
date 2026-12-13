@@ -1,5 +1,46 @@
+import { createHash } from "node:crypto";
 import { z } from "zod";
 import type { ExtensionWebSocket } from "./net.js";
+import { sortedJson } from "./sorted-json.js";
+
+/**
+ * Fixed Socket Mode discovery and native heartbeat. The host uses the exact URL from
+ * discovery once, after checking its hostname, scheme and port. Server pings arm and
+ * reset their own watchdog. Only a pong advances the client ping deadline.
+ */
+export const SLACK_SOCKET_PROFILE = Object.freeze({
+  version: 1,
+  discoveryOrigin: "https://slack.com",
+  discoveryPath: "/api/apps.connections.open",
+  method: "POST",
+  selector: "url",
+  protocol: "wss:",
+  port: 443,
+  hostPattern: "^wss-(?:primary|backup|[0-9]+)\\.slack\\.com$",
+  redirect: "error",
+  pingIntervalMs: 5000,
+  initialMisses: 3,
+  pongTimeoutMs: 5000,
+  serverPingTimeoutMs: 30000,
+  activity: "control-frames-only",
+} as const);
+
+const socketProfile = z.strictObject({
+  version: z.literal(SLACK_SOCKET_PROFILE.version),
+  discoveryOrigin: z.literal(SLACK_SOCKET_PROFILE.discoveryOrigin),
+  discoveryPath: z.literal(SLACK_SOCKET_PROFILE.discoveryPath),
+  method: z.literal(SLACK_SOCKET_PROFILE.method),
+  selector: z.literal(SLACK_SOCKET_PROFILE.selector),
+  protocol: z.literal(SLACK_SOCKET_PROFILE.protocol),
+  port: z.literal(SLACK_SOCKET_PROFILE.port),
+  hostPattern: z.literal(SLACK_SOCKET_PROFILE.hostPattern),
+  redirect: z.literal(SLACK_SOCKET_PROFILE.redirect),
+  pingIntervalMs: z.literal(SLACK_SOCKET_PROFILE.pingIntervalMs),
+  initialMisses: z.literal(SLACK_SOCKET_PROFILE.initialMisses),
+  pongTimeoutMs: z.literal(SLACK_SOCKET_PROFILE.pongTimeoutMs),
+  serverPingTimeoutMs: z.literal(SLACK_SOCKET_PROFILE.serverPingTimeoutMs),
+  activity: z.literal(SLACK_SOCKET_PROFILE.activity),
+});
 
 const purpose = z.strictObject({
   en: z.string().trim().min(1).max(500),
@@ -30,6 +71,7 @@ const placement = z.discriminatedUnion("scheme", [
   }),
   z.strictObject({
     scheme: z.literal("slack-socket"),
+    profile: socketProfile,
     operation: z.literal("channel.connect"),
     purpose,
   }),
@@ -69,7 +111,10 @@ export const channelSecretFields = {
 
 /** The version binds the closed wire schemes. Widening one requires a new grant. */
 export function channelCredentialKey(item: ChannelCredentialDeclaration): string {
-  return `permissions.net.credential-exchange:channel-v1:${item.scheme}:${item.operation}`;
+  const key = `permissions.net.credential-exchange:channel-v1:${item.scheme}:${item.operation}`;
+  if (item.scheme !== "slack-socket") return key;
+  const digest = createHash("sha256").update(sortedJson(item.profile)).digest("hex");
+  return `${key}:${digest}`;
 }
 
 export const channelCredentialsSchema = z

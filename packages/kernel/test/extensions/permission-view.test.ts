@@ -3,6 +3,7 @@ import {
   channelCredentialKey,
   credentialPlacementKey,
   identityPolicySchema,
+  SLACK_SOCKET_PROFILE,
 } from "@capybara-hq/plugin-sdk";
 import { describe, expect, it } from "vitest";
 import type { PermissionSet } from "../../src/extensions/permission-set.js";
@@ -14,6 +15,7 @@ import {
   permissionGroups,
   permissionKeyItems,
   reviewHash,
+  reviewPermissionRows,
   SENSITIVE_EXTENSION_POINTS,
   type StatusInput,
   warningsDigest,
@@ -691,20 +693,35 @@ it("shows the reviewed emailVerified rule on the identity exchange entry", () =>
 it("reviews a channel credential separately from the declared destinations", () => {
   const item = {
     scheme: "slack-socket",
+    profile: SLACK_SOCKET_PROFILE,
     operation: "channel.connect",
     purpose: { zh: "接收消息", en: "Receive events" },
   } as const;
-  const groups = permissionGroups(
-    {
-      ...base,
-      permissions: {
-        ...base.permissions,
-        channelCredentials: [item],
-        network: ["slack.com", "wss-primary.slack.com"],
-      },
+  const set = {
+    ...base,
+    permissions: {
+      ...base.permissions,
+      channelCredentials: [item],
+      network: ["slack.com", "wss-primary.slack.com"],
     },
-    new Set([channelCredentialKey(item)]),
-  );
+  };
+  const key = channelCredentialKey(item);
+  const groups = permissionGroups(set, new Set([key]));
+  const row = reviewPermissionRows(set).rows.find((row) => row.key === key);
+  const label = groups.find((group) => group.category === "secrets")?.entries[0]?.value;
+  for (const text of [row?.reason, label]) {
+    expect(text).toContain("POST https://slack.com/api/apps.connections.open");
+    expect(text).toContain("url");
+    expect(text).toContain("wss-");
+    expect(text).toContain("5000");
+    expect(text).toContain("30000");
+  }
+  // Simulate a revision with a different native heartbeat policy.
+  const changed = structuredClone(item);
+  Reflect.set(changed.profile, "pingIntervalMs", 1000);
+  expect(
+    reviewHash({ ...set, permissions: { ...set.permissions, channelCredentials: [changed] } }),
+  ).not.toBe(reviewHash(set));
   expect(groups.find((g) => g.category === "secrets")?.entries).toMatchObject([
     { granted: true, sensitive: true, purpose: item.purpose },
   ]);
