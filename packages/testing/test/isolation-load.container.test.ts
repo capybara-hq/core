@@ -875,7 +875,7 @@ describe.skipIf(isolationSkip !== null)(
       },
     );
 
-    it("serves the first invocation on a prewarmed lane after an installed SHA changes", async () => {
+    it.each([1, 2])("guards an installed SHA change with %i serving slots", async (slots) => {
       if (!probe.ok) throw new Error(probe.reason);
       const dir = await outDir();
       const plugin = WORKLOADS.connector.plugin;
@@ -900,7 +900,7 @@ describe.skipIf(isolationSkip !== null)(
         const original = await packFixture(plugin, dir);
         // The old and staged revisions share the serving quota. One slot is occupied
         // by the old connector until publication, so its replacement needs a second.
-        const replica = await startCutoverFixture(infra, dir, 2, original.bytes);
+        const replica = await startCutoverFixture(infra, dir, slots, original.bytes);
         try {
           const first = replica.registry.current(plugin);
           expect(first).toMatchObject({ sha256: original.sha256, isolated: true });
@@ -908,6 +908,28 @@ describe.skipIf(isolationSkip !== null)(
           const oldLane = await replica.invoke();
           expect(oldLane).toBeDefined();
           const starts = await total("capybara.isolation.lane_starts", "cutover");
+          if (slots === 1) {
+            const warm = vi.spyOn(IsolatedLanes.prototype, "prewarm");
+            try {
+              await expect(
+                replica.install(await readFile(archive.file), true),
+              ).rejects.toMatchObject({
+                status: 409,
+                code: "extension.cutover_blocked",
+                details: [{ reason: "warm_capacity", missingWarmTargets: 1 }],
+              });
+              expect(warm).not.toHaveBeenCalledWith(
+                expect.anything(),
+                expect.anything(),
+                "cutover",
+              );
+              expect(replica.registry.current(plugin)).toBe(first);
+              expect(await replica.invoke()).toBe(oldLane);
+            } finally {
+              warm.mockRestore();
+            }
+            return;
+          }
           await replica.install(await readFile(archive.file), true);
           expect(replica.registry.current(plugin)).toMatchObject({
             sha256: archive.sha256,

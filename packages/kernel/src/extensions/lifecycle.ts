@@ -13,7 +13,7 @@ import { KERNEL_BUS, KERNEL_LOGGER } from "../infra/tokens.js";
 import type { KernelLogger } from "../log.js";
 import type { InstallWarmPermit } from "./approved-permissions.js";
 import type { HostIsolation } from "./execution-realm.js";
-import { ExtensionHost } from "./host.js";
+import { CutoverCapacityError, ExtensionHost } from "./host.js";
 import { InstallAttempts } from "./install-attempts.js";
 import { ExtensionInstalls } from "./installs.js";
 import type { IsolatedRevocation } from "./isolated/authorization.js";
@@ -29,7 +29,7 @@ import {
 } from "./lifecycle-topics.js";
 import { PLUGINS_MIGRATED_TOPIC } from "./migrate-lock.js";
 import { ForcingKeyRetirement } from "./realm-retirement.js";
-import { ReplicaStatusStore } from "./sources.js";
+import { ReplicaStatusStore, replicaReportId } from "./sources.js";
 import { UsageSubscribers } from "./usage-subscribers.js";
 
 export {
@@ -340,6 +340,7 @@ export class ExtensionLifecycle {
     for (const row of await store.participating(replicaId, incarnation)) {
       if (!row.migrated_at || this.following.has(row.id)) continue;
       const follow = async () => {
+        let shortfall: { replicaId: string; missingWarmTargets: number } | undefined;
         let frozen = false;
         let warmed = false;
         let permit: InstallWarmPermit | undefined;
@@ -380,13 +381,20 @@ export class ExtensionLifecycle {
             await sleep(frozen ? 25 : 100);
           }
         } catch (err) {
+          if (err instanceof CutoverCapacityError) {
+            shortfall = {
+              replicaId: replicaReportId(replicaId, this.config.get().masterKey),
+              missingWarmTargets: err.missingWarmTargets,
+            };
+          }
           this.log.warn("Cannot stage extension install", {
+            ...shortfall,
             plugin: row.plugin,
             attemptId: row.id,
             err,
           });
         }
-        if (!this.stopped) await store.abort(row.plugin, row.id);
+        if (!this.stopped) await store.abort(row.plugin, row.id, shortfall);
         if ((await store.phase(row.id)) === "published") {
           this.trigger("cutover-committed");
           return;

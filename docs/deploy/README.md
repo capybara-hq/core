@@ -191,9 +191,14 @@ serving containers down ([upgrade.md](upgrade.md#docker-compose)).
   logs `Isolated startup prewarm degraded` with counts and a reason. Cold policy calls can
   then fail closed until ordinary demand or lane sizing restores capacity.
 - **Isolated extension upgrades** require an upgraded writer and compatible replicas. Finish
-  rolling out the kernel before changing an enabled isolated install. Leave spare lane capacity
-  for both versions. If the target needs review, approve that exact revision and retry the
-  upgrade. Approval alone leaves the current version in service.
+  rolling out the kernel before changing an enabled isolated install. Each replica must fit
+  both revisions at once. Reserve at least one free serving lane for the replacement alongside
+  the old lane, and more if the replacement has multiple warm targets. For a busy plugin,
+  raise `extensionHost.capacity.servingLanes` or wait for load to drop and idle lanes to
+  retire before retrying. The early check covers this plugin only. Other plugins share
+  node memory and engine launch limits, so a launch can still wait or time out.
+  See [Upgrade capacity](upgrade.md#upgrade-capacity). If the target
+  needs review, approve that exact revision and retry the upgrade. Approval alone leaves the current version in service.
   Each replica prepares the replacement before the writer publishes it. Preparation allows
   only additive migrations, even if a destructive change carries a waiver. An aborted attempt
   can leave those additive schema changes in place. The writer waits up to 120 seconds including

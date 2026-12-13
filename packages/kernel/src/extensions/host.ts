@@ -839,6 +839,13 @@ function isolatedManifestOf(section: PluginExtensionSection): ExtensionManifest 
   return checked;
 }
 
+/** Only the local host can diagnose a shortfall in the serving quota shared by A and B. */
+export class CutoverCapacityError extends Error {
+  constructor(readonly missingWarmTargets: number) {
+    super("Insufficient serving lanes for overlapping revisions");
+  }
+}
+
 /** Resolves extensions and their configuration, runs migrations and registers capabilities. */
 @Injectable()
 export class ExtensionHost {
@@ -3828,8 +3835,20 @@ export class ExtensionHost {
     const { stage, eligible, targetsHash } = await preparing.finally(resumeGroups);
     // Waiting for spare capacity must not serialize unrelated reconciliation or withdrawal.
     const total = eligible.reduce((sum, t) => sum + t.count, 0);
-    if (!freeze && stage.lanes.warmStatus(eligible) < total)
+    if (!freeze && stage.lanes.warmStatus(eligible) < total) {
+      // Preserve the serving snapshot while warming its replacement. Count only ready,
+      // non-closing lanes on A. Temporary charges (e.g. a retiring child) can still
+      // clear, so quota.atCapacity alone must never reject the attempt.
+      // Node memory and engine launch limits are shared across plugins. Their
+      // snapshots cannot establish a lasting shortage. The guard checks each launch.
+      const serving = stage.previous
+        ? this.isolatedLanes.get(stage.previous)?.warmTargets()
+        : undefined;
+      const retained = serving?.reduce((sum, t) => sum + t.count, 0) ?? 0;
+      const missing = retained + total - this.capacity().servingLanes;
+      if (missing > 0) throw new CutoverCapacityError(missing);
       await stage.lanes.prewarm(eligible, signal, "cutover");
+    }
     if (
       signal.aborted ||
       this.stopping ||

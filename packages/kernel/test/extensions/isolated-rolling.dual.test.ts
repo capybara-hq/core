@@ -14,6 +14,7 @@ import {
 } from "@capybara-hq/testing";
 import { expect, it, vi } from "vitest";
 import { closeKernelApp, startKernelApp } from "../../src/app.js";
+import type { IsolatedCapacity } from "../../src/config/capacity-presets.js";
 import { ConfiguredExtensionDbIdentity } from "../../src/db/extension-db.js";
 import { kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
@@ -21,13 +22,14 @@ import { openExtensionCli } from "../../src/extensions/cli.js";
 import { ExtensionHost } from "../../src/extensions/host.js";
 import { ExtensionDrainingError, InflightTracker } from "../../src/extensions/inflight.js";
 import { InstallAttempts } from "../../src/extensions/install-attempts.js";
-import { IsolatedLanes } from "../../src/extensions/isolated/lanes.js";
+import { type IsolatedExtensionQuota, IsolatedLanes } from "../../src/extensions/isolated/lanes.js";
 import { NodeBudgetReader } from "../../src/extensions/isolated/node-budget.js";
 import { IsolatedRpcError, LocalLaneDrain } from "../../src/extensions/isolated/rpc-frame.js";
 import { startExtensionSandbox } from "../../src/extensions/isolated/sandbox.js";
 import { ExtensionLifecycle } from "../../src/extensions/lifecycle.js";
 import { ExtensionRegistry } from "../../src/extensions/registry.js";
 import { ExtensionRevisionGrants } from "../../src/extensions/revision-grants.js";
+import { ReplicaStatusStore, replicaReportId } from "../../src/extensions/sources.js";
 import { asPlatform, withOrgScope } from "../../src/infra/database/org-scope.js";
 import { prepareKernelDatabase } from "../../src/kernel.js";
 import { createLogger } from "../../src/log.js";
@@ -288,6 +290,25 @@ it("serves warm policy requests through real child processes across an install b
           .where("name", "=", name)
           .executeTakeFirstOrThrow()
       ).sha256;
+    // A closing child keeps its serving charge until removal succeeds. A and B
+    // fit exactly once that charge clears. Exercise the real quota and its wakeup.
+    const retiringHost = first.get(ExtensionHost) as unknown as {
+      capacity(): IsolatedCapacity;
+      quota: Map<string, IsolatedExtensionQuota>;
+    };
+    const firstLimits = retiringHost.capacity();
+    vi.spyOn(retiringHost, "capacity").mockReturnValue({ ...firstLimits, servingLanes: 2 });
+    const quota = retiringHost.quota.get(name);
+    const closing = quota?.process("serving");
+    if (!quota || !closing) throw new Error("Expected a spare serving charge");
+    const removing = gate();
+    quota.retryRemoval(async () => {
+      removing.open();
+      await release.promise;
+    }, closing.release);
+    await removing.promise;
+    expect(quota.atCapacity("serving")).toBe(true);
+    expect(lanes(first).warmTargets()).toHaveLength(1);
     const warm = IsolatedLanes.prototype.prewarm;
     let preparing = 0;
     vi.spyOn(IsolatedLanes.prototype, "prewarm").mockImplementation(async function (
@@ -296,11 +317,9 @@ it("serves warm policy requests through real child processes across an install b
       signal,
       reason,
     ) {
-      if (reason === "cutover" && ++preparing === 2) {
-        paused.open();
-        await release.promise;
-      }
-      return warm.call(this, targets, signal, reason);
+      const result = warm.call(this, targets, signal, reason);
+      if (reason === "cutover" && ++preparing === 2) paused.open();
+      return result;
     });
     const publish = store.publish.bind(store);
     const publisher = vi.spyOn(store, "publish");
@@ -314,6 +333,8 @@ it("serves warm policy requests through real child processes across an install b
     expect(preparing).toBe(0);
     await Promise.all(apps.map((app) => app.get(ExtensionLifecycle).reconcile("periodic")));
     await Promise.race([update, paused.promise]);
+    expect(preparing).toBe(2);
+    expect(quota.atCapacity("serving")).toBe(true);
     expect(await current()).toBe(a);
     expect(publisher).not.toHaveBeenCalled();
     await expect(install()).rejects.toMatchObject({ code: "conflict" });
@@ -548,6 +569,40 @@ it("serves warm policy requests through real child processes across an install b
           .at(-1)
           ?.samples.some((s) => s.group.replica === replica && s.version === "4.0.0"),
       ).toBe(true);
+
+    // Only one replica is short. The CLI writer has no local lanes and must learn
+    // the reason from that replica, even if a sibling has already warmed.
+    const e = await prepare("5.0.0");
+    const host = second.get(ExtensionHost) as unknown as { capacity(): IsolatedCapacity };
+    const limits = host.capacity();
+    const cap = vi.spyOn(host, "capacity").mockReturnValue({ ...limits, servingLanes: 1 });
+    const replicaId = replicaReportId(second.get(ReplicaStatusStore).replicaId, config.masterKey);
+    try {
+      await expect(
+        asPlatform("attempt an upgrade without overlap", () => cli.ops.install(name, e, null)),
+      ).rejects.toMatchObject({
+        status: 409,
+        code: "extension.cutover_blocked",
+        details: [{ reason: "warm_capacity", missingWarmTargets: 1 }],
+      });
+      expect(await current()).toBe(d);
+      expect((await request(second, "still-live")).version).toBe("4.0.0");
+      const aborted = await db
+        .selectFrom("extension_install_attempts")
+        .select(["id", "phase"])
+        .where("target_sha", "=", e)
+        .executeTakeFirstOrThrow();
+      expect(aborted.phase).toBe("aborted");
+      const record = await db
+        .selectFrom("audit_events")
+        .select("detail")
+        .where("target", "=", aborted.id)
+        .where("action", "=", "extension.cutover_blocked")
+        .executeTakeFirstOrThrow();
+      expect(record.detail).toMatchObject({ plugin: name, replicaId, missingWarmTargets: 1 });
+    } finally {
+      cap.mockRestore();
+    }
   } finally {
     finishFirst.open();
     finishLookup.open();

@@ -94,6 +94,7 @@ import {
   singleProviderNote,
 } from "./single-provider.js";
 import { captureSourceIntent, restoreSourceIntent } from "./source-intent.js";
+import { replicaReportId } from "./sources.js";
 import { packageRootOf, syncPackage } from "./sync.js";
 
 /**
@@ -556,16 +557,18 @@ export class ExtensionAdminOps {
     if (blockers.length)
       this.log.warn("Restore isolation or upgrade the blocking replicas before retrying", {
         plugin: name,
-        blockers,
+        attemptId: permit.attemptId,
+        blockers: blockers.map(({ replicaId, reason }) => ({
+          replicaId: replicaReportId(replicaId, config.masterKey),
+          reason,
+        })),
       });
     let freezing = false;
     for (;;) {
       const phase = await this.attempts.phase(permit.attemptId);
-      if (phase === "aborted" || phase === "published")
-        throw new ApiError(
-          "conflict",
-          "The isolated update expired or was cancelled. The prior revision remains installed.",
-        );
+      if (phase === "aborted") throw await this.attempts.abortError(permit);
+      if (phase === "published")
+        throw new ApiError("conflict", "The isolated update has already been published.");
       if (!freezing && (await this.attempts.freeze(permit))) {
         freezing = true;
         await this.signalCutover(name);

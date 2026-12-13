@@ -568,7 +568,7 @@ describe("confirm and the full-access acknowledgement (1.3d)", () => {
     }
   });
 
-  it.each(["abort", "erased", "other", "failure", "scope", "success"] as const)(
+  it.each(["abort", "erased", "other", "failure", "scope", "success", "capacity"] as const)(
     "frozen catalog %s binds browser confirmation to publication",
     async (mode) => {
       const name = `rr-frozen-${mode}`;
@@ -624,6 +624,14 @@ describe("confirm and the full-access acknowledgement (1.3d)", () => {
       const ops = k.app.get(ExtensionAdminOps);
       const install = ops.install.bind(ops);
       const freezing = vi.spyOn(store, "freeze");
+      if (mode === "capacity")
+        freezing.mockImplementationOnce(async (permit) => {
+          await store.abort(name, permit.attemptId, {
+            replicaId: "test-replica",
+            missingWarmTargets: 2,
+          });
+          return false;
+        });
       let warmAfterErasure: boolean | undefined;
       const different =
         mode === "other"
@@ -696,6 +704,17 @@ describe("confirm and the full-access acknowledgement (1.3d)", () => {
           reviewHash: review.hash,
           realms: review.acknowledge,
         });
+        if (mode === "capacity") {
+          expect(result.statusCode, result.body).toBe(409);
+          expect(result.json().error).toMatchObject({
+            code: "extension.cutover_blocked",
+            details: [{ reason: "warm_capacity", missingWarmTargets: 2 }],
+          });
+          expect(await grantRows(name)).toEqual(before);
+          expect((await installRow(name)).approved_version).toBe("1.1.0");
+          expect(applying).not.toHaveBeenCalled();
+          return;
+        }
         expect(deferred, result.body).toBe(true);
         expect.soft(previous).toEqual(before);
         const noApply = mode === "abort" || mode === "erased" || mode === "other";

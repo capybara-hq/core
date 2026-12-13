@@ -168,6 +168,7 @@ export const ERROR_CODES = {
   "extension.plugin_not_installed": 409,
   "extension.name_conflict": 409,
   "extension.approval_stale": 409,
+  "extension.cutover_blocked": 409,
   "extension.permission_review_stale": 409,
   "extension.permission_review_unavailable": 409,
   "extension.permission_keys_unknown": 409,

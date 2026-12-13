@@ -378,6 +378,12 @@ it("binds migration, warm-only authority and the freeze to one reviewed attempt 
       replicaId: second.replicaId,
       reason: state,
     });
+    // A later replica failure cannot explain an unrelated, already aborted attempt.
+    expect(await store.abortError(retry)).toMatchObject({
+      status: 409,
+      code: "extension.cutover_blocked",
+      details: [{ reason: "unknown" }],
+    });
   }
   await db
     .updateTable("extension_replica_isolation")
@@ -398,6 +404,10 @@ it("binds migration, warm-only authority and the freeze to one reviewed attempt 
       unknown,
     ),
   ).toBe("migrated");
+  expect(await store.blockers(plugin)).toContainEqual({
+    replicaId: second.replicaId,
+    reason: "unknown_protocol",
+  });
   expect(await store.acknowledge(unknown, first, "warming")).toBe(true);
   expect(await store.acknowledge(unknown, second, "warming")).toBe(false);
   expect(await store.freeze(unknown)).toBe(false);
