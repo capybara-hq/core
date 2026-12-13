@@ -1,5 +1,6 @@
 import { join } from "node:path";
-import { ExtensionHost } from "@capybara-hq/kernel";
+import { asPlatform, ExtensionHost } from "@capybara-hq/kernel";
+import type { ObjectStore } from "@capybara-hq/plugin-sdk";
 import type { KernelApp } from "../kernel-helpers.js";
 import { executionTierOf, expectIsolated, type IsolationSeamsInput } from "./kernel.js";
 
@@ -17,7 +18,13 @@ export interface IsolatedReplicaStart {
 }
 
 /** The operations a test asks of an isolated replica child over IPC. */
-export type ReplicaOp = "tier" | "expectIsolated" | "fence" | "dropHints" | "droppedHints";
+export type ReplicaOp =
+  | "storage"
+  | "tier"
+  | "expectIsolated"
+  | "fence"
+  | "dropHints"
+  | "droppedHints";
 
 const isPlainObject = (v: unknown): v is Record<string, unknown> =>
   typeof v === "object" && v !== null && !Array.isArray(v);
@@ -106,6 +113,45 @@ export function replicaOps(app: KernelApp) {
     ...ops,
     async run(op: ReplicaOp, args: unknown[]): Promise<unknown> {
       switch (op) {
+        case "storage":
+          return asPlatform("exercise the isolated storage fixture", async () => {
+            const name = "isolation-object-store";
+            await expectIsolated({ app }, name);
+            const store = host.get<ObjectStore>("object-store@1", name);
+            const key = "deployment/shared";
+            switch (args[0]) {
+              case "write":
+                return (
+                  await store.put(key, new TextEncoder().encode("shared storage"), {
+                    contentType: "text/plain",
+                  })
+                ).size;
+              case "uri":
+                return store.uri?.(key);
+              case "read": {
+                const item = await store.get(key, { range: { start: 7, end: 13 } });
+                return item && new Response(item.body).text();
+              }
+              case "throttle":
+                return store.head("deployment/throttle");
+              case "crash":
+                return store.head("deployment/crash");
+              case "reload": {
+                const before = host.current(name);
+                const after = await host.reload(name);
+                return (
+                  before !== after &&
+                  host.current(name) === after &&
+                  after.storageReady?.() === true
+                );
+              }
+              case "recover":
+                await host.converge(true);
+                return host.current(name)?.storageReady?.() === true;
+              default:
+                throw new Error("Unknown storage fixture action");
+            }
+          });
         case "tier":
           return ops.tier(stringArg(args, "plugin"));
         case "expectIsolated":

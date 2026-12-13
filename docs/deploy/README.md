@@ -391,11 +391,14 @@ at `/admin/plugins/pending` before attempting cutover again.
 
 A transient backend error fails that operation and triggers a local read-only check.
 Concurrent checks join the same probe. The first probe starts immediately, then a
-one-second minimum interval limits additional checks during throttling. Three consecutive
-failed operations tolerate an initial failure and a retry before fencing the replica.
-A failed probe or confirmed invalid credentials, denied access, signature mismatch or
-missing bucket fences it immediately. Loss requests local reconciliation once. Periodic
-reconciliation remains the fallback. A retryable error does not guarantee that a write
+one-second minimum interval limits additional checks during throttling. Request counts
+never fence a replica. For a healthy store, a transient probe failure gets one confirmation
+after one second within the same deadline. Two failed probes fence it. Startup, lane loss,
+invalid credentials, denied access, signature mismatch and missing buckets fail closed
+immediately. For RequestTimeTooSkewed, check NTP on both the kernel and storage servers.
+Clock skew invalidates subsequent signed requests too, so this also fences immediately.
+Loss requests one local reconciliation. If immediate recovery fails, expect to wait for
+periodic reconciliation unless another change triggers it sooner. A retryable error does not guarantee that a write
 had no effect. Check the owning operation's intent before retrying a write.
 
 ### More kernel settings: `compose.override.yaml`

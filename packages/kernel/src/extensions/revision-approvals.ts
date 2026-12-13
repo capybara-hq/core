@@ -273,7 +273,10 @@ function revisionExecution(
     client: section.client !== undefined ? {} : undefined,
     host,
     configSchemaIsolatable: deploymentConfigIsolatable(section as PluginExtensionSection),
-    unbrokeredSecrets: unbrokeredSecretFields(section as PluginExtensionSection),
+    unbrokeredSecrets: unbrokeredSecretFields(
+      section as PluginExtensionSection,
+      testIsolatedPoints,
+    ),
     ...(testIsolatedPoints !== undefined && { testIsolatedPoints }),
   });
 }

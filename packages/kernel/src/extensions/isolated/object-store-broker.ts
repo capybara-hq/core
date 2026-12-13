@@ -28,7 +28,6 @@ type Transfer = {
 type Telemetry = {
   unavailable?: () => void;
   transient?: () => void;
-  succeeded?: () => void;
   log: Pick<Logger, "warn">;
   observer?: Pick<IsolationObserver, "streamOpened" | "streamClosed" | "streamFrame"> | undefined;
 };
@@ -83,7 +82,11 @@ export class StorageBinding {
       laneClass: "standard",
       orgId: undefined,
     };
-    return { operation: this.operation, handle: codec.issueHandle(this) };
+    return {
+      operation: this.operation,
+      handle: codec.issueHandle(this),
+      ...(this.operation.method === "uri" && { bucket: this.config.bucket }),
+    };
   }
   private async check(codec: Invocation) {
     codec.remainingMs();
@@ -116,7 +119,6 @@ export class StorageBinding {
       const count = await this.perform(action, active.signal, () => this.check(codec));
       await this.check(codec);
       active.signal.throwIfAborted();
-      if (action !== "presignPut" && action !== "presignGet") this.telemetry?.succeeded?.();
       ok = true;
       if (count !== undefined) return { done: false, count };
       if (!codec.releaseHandle(id, scope)) return refuseStore();
@@ -142,6 +144,7 @@ export class StorageBinding {
             this.telemetry?.transient?.();
           } else if (
             [
+              "RequestTimeTooSkewed",
               "AccessDenied",
               "InvalidAccessKeyId",
               "SignatureDoesNotMatch",
@@ -151,7 +154,12 @@ export class StorageBinding {
             this.telemetry?.unavailable?.();
           }
         }
-        this.telemetry?.log.warn("Object storage request failed", failure);
+        this.telemetry?.log.warn(
+          failure.s3Code === "RequestTimeTooSkewed"
+            ? "Object storage request failed. Check kernel and storage server clocks and NTP synchronization."
+            : "Object storage request failed",
+          failure,
+        );
       }
       this.lifetime.abort();
       // Never pass vendor errors, headers, policies or response bodies back through RPC.

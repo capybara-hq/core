@@ -53,6 +53,7 @@ export const FAKE_EXTENSIONS = [
   "fake-connector",
   "fake-openapi",
   "fake-object-store",
+  "isolation-object-store",
   "fake-tools-ui",
   "fake-storage-user",
   "fake-lifecycle",

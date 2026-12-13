@@ -53,6 +53,7 @@ import { ChildRegistrationLedger, IsolatedContractRefusal } from "./child-regist
 import { createChildRequestBus } from "./child-request-bus.js";
 import { childNet, childStorage, type InvokeBroker } from "./child-streams.js";
 import { readPreview } from "./codecs/file-preview.js";
+import { storageNamingConfig } from "./codecs/object-store.js";
 import {
   PG_ACQUIRE_MAX_SECONDS,
   PG_ACQUIRE_METRIC,
@@ -622,6 +623,7 @@ export function createChildSession(
     if ((mode === "setupCheck") !== call.callback.startsWith("setup.check:"))
       throw new Error("This callback is unavailable in the isolated lane");
     const run = ledger.handler(call.callback);
+    const publicConfig = call.callback === "object-store" ? storageNamingConfig(call.args[0]) : {};
     // The lane's lifecycle outlives the invocation: a linked signal, detached when it ends. Its
     // callbacks and streams compose over this per-invocation signal, not over the lifecycle.
     const link = linkSignals([lifecycle.signal, remoteSignal]);
@@ -633,7 +635,9 @@ export function createChildSession(
     const state = {
       id: call.invocation,
       config:
-        call.configVersion === undefined ? {} : structuredClone(configs.get(call.configVersion)),
+        call.configVersion === undefined
+          ? publicConfig
+          : structuredClone(configs.get(call.configVersion)),
       active: true,
       providerProbe:
         call.callback === "directory.configured" ||

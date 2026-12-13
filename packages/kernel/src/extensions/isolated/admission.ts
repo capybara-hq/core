@@ -312,7 +312,8 @@ function schemaSecretPaths(section: SecretSection): Set<string> | undefined {
 }
 
 type SecretSection = Pick<PluginExtensionSection, "configSchemas"> & {
-  manifest: Pick<StaticExtensionManifest, "config" | "permissions">;
+  manifest: Pick<StaticExtensionManifest, "config" | "permissions"> &
+    Partial<Pick<StaticExtensionManifest, "provides">>;
 };
 
 /**
@@ -344,9 +345,19 @@ export function secretMarkMismatches(section: SecretSection): string[] {
  * unbrokered even when a broker names it, so a review never shows a broker for a value the kernel
  * would hand the child. Sorted paths; empty when every secret is brokered.
  */
-export function unbrokeredSecretFields(section: SecretSection): string[] {
+export function unbrokeredSecretFields(
+  section: SecretSection,
+  testPoints?: readonly string[],
+): string[] {
   const permissions = section.manifest.permissions ?? {};
   const named = new Set<string>();
+  if (
+    testPoints?.includes("object-store@1") &&
+    extensionPointRefs(section.manifest.provides ?? []).includes("object-store@1")
+  ) {
+    named.add("accessKeyId");
+    named.add("secretAccessKey");
+  }
   for (const placement of permissions.credentialPlacements ?? []) {
     if (placement.scheme === "bearer") named.add(placement.field);
     else for (const { configField } of placement.exchange.fields) named.add(configField);
@@ -377,6 +388,8 @@ export interface IsolatedSectionGrant {
   identitySourceFixture?: true;
   /** Exercised the push broker isolated before catalog 10 marked push-provider@1 (2.5b): no-op. */
   pushProviderFixture?: true;
+  /** Test-only admission for the brokered storage archive before catalog marking. */
+  objectStoreFixture?: true;
   /** No-op since catalog 12. Kept for existing isolation harness callers. */
   httpRoutesFixture?: true;
   /** No-op since catalog 12. Kept for existing isolation harness callers. */
@@ -409,6 +422,7 @@ export function assertIsolatedSection(
   const isolatedPoint = (point: string) =>
     ISOLATED_EXTENSION_POINTS.includes(point) ||
     (grant.identitySourceFixture === true && point === "identity-source@1" && identitySource) ||
+    (grant.objectStoreFixture === true && point === "object-store@1") ||
     (grant.pushProviderFixture === true && point === "push-provider@1");
   // This slice admits identity-only revisions so no callback can request raw config: besides the
   // policy, only reviewed outbound hosts (each a sensitive `permissions.network:<host>` key) and
@@ -442,7 +456,8 @@ export function assertIsolatedSection(
     // raw egress opens its own connections: only the server full-access realm carries it
     permissions?.fullAccess?.rawEgress ||
     // a secret no reviewed broker uses would have to reach the child (3.3a prerequisite (b))
-    unbrokeredSecretFields(section).length > 0
+    unbrokeredSecretFields(section, grant.objectStoreFixture ? ["object-store@1"] : undefined)
+      .length > 0
   ) {
     throw new Error("This extension declares a capability that requires trusted execution");
   }

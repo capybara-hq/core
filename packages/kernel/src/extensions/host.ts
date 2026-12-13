@@ -2437,7 +2437,10 @@ export class ExtensionHost {
     if (tier !== "trusted" || !leaseStateOf(grant).realmsRevoked.includes("server")) return tier;
     if (realmAfterRevocation(grant, "server") === "isolated") {
       try {
-        assertIsolatedSection(revision.section, isolatedSectionGrant(revision, grant));
+        assertIsolatedSection(revision.section, {
+          ...isolatedSectionGrant(revision, grant),
+          ...this.testAdmission(revision.name),
+        });
         return "isolated";
       } catch {
         throw new RevocationPendingError(
@@ -2897,7 +2900,10 @@ export class ExtensionHost {
           isolated: {
             root: c.root,
             section: c.d.section,
-            grant: isolatedSectionGrant(c.d, grantsBySha?.get(c.d.sha256)),
+            grant: {
+              ...isolatedSectionGrant(c.d, grantsBySha?.get(c.d.sha256)),
+              ...this.testAdmission(c.d.name),
+            },
           },
         }),
         source: "install",
@@ -3860,7 +3866,11 @@ export class ExtensionHost {
           source: "install",
           sha256: d.sha256,
           configHash: deploymentConfigHash(schema, config),
-          isolated: { root, section, grant: isolatedSectionGrant(d, surface) },
+          isolated: {
+            root,
+            section,
+            grant: { ...isolatedSectionGrant(d, surface), ...this.testAdmission(d.name) },
+          },
         };
         this.assertReloadDependencies(spec);
         let registered!: (value: { lanes: IsolatedLanes; policy: boolean }) => void;

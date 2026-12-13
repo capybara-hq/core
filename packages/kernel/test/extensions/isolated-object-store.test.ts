@@ -9,7 +9,10 @@ import { z } from "zod";
 import { invocationUsesConfig } from "../../src/extensions/isolated/child-protocol.js";
 import { ChildRegistrationLedger } from "../../src/extensions/isolated/child-registration.js";
 import { CodecInvocation, CodecSinkBudget } from "../../src/extensions/isolated/codecs/index.js";
-import { storageOperation } from "../../src/extensions/isolated/codecs/object-store.js";
+import {
+  storageNamingConfig,
+  storageOperation,
+} from "../../src/extensions/isolated/codecs/object-store.js";
 import {
   dispatchStorageStep,
   StorageBinding,
@@ -79,8 +82,7 @@ function fixture(
   const log = { warn: vi.fn() };
   const observer = { streamFrame: vi.fn(), streamOpened: vi.fn(), streamClosed: vi.fn() };
   const transient = vi.fn(),
-    unavailable = vi.fn(),
-    succeeded = vi.fn();
+    unavailable = vi.fn();
   const transport = new S3Transport(config, { fetch });
   const binding = new StorageBinding(
     op,
@@ -88,7 +90,7 @@ function fixture(
     transport,
     () => current,
     io,
-    { log, observer, transient, unavailable, succeeded },
+    { log, observer, transient, unavailable },
     undefined,
     budget,
   );
@@ -146,7 +148,6 @@ function fixture(
     binding,
     transient,
     unavailable,
-    succeeded,
     transport,
     observer,
     log,
@@ -229,6 +230,8 @@ describe("isolated object-store control", () => {
     const f = fixture();
     try {
       expect(invocationUsesConfig("object-store")).toBe(false);
+      expect(storageNamingConfig(f.request)).toEqual({});
+      expect(() => storageNamingConfig({ ...f.request, bucket: "test-bucket" })).toThrow();
       expect(f.ledger.declarations).toEqual([
         { kind: "object-store", id: "object-store", transport: "s3", uri: true },
       ]);
@@ -325,6 +328,8 @@ describe("isolated object-store control", () => {
   it("requires the exact unsigned URI", async () => {
     const f = fixture({ method: "uri", key });
     try {
+      expect(storageNamingConfig(f.request)).toEqual({ bucket: "test-bucket" });
+      expect(JSON.stringify(f.request)).not.toMatch(/CANARY|https:/);
       await expect(
         f.binding.redeem(f.codec, "https://example.test/?signature=x"),
       ).rejects.toThrow();
@@ -507,6 +512,7 @@ describe("host storage streams", () => {
   it.each([
     [503, "SlowDown", true, false],
     [500, "AccessDenied", true, false],
+    [403, "RequestTimeTooSkewed", false, true],
     [403, "AccessDenied", false, true],
     [403, "InvalidAccessKeyId", false, true],
     [403, "SignatureDoesNotMatch", false, true],
@@ -530,7 +536,8 @@ describe("host storage streams", () => {
         expect(f.binding.retryable).toBe(retryable);
         expect(f.transient).toHaveBeenCalledTimes(Number(retryable));
         expect(f.unavailable).toHaveBeenCalledTimes(Number(hard));
-        expect(f.succeeded).not.toHaveBeenCalled();
+        if (code === "RequestTimeTooSkewed")
+          expect(JSON.stringify(f.log.warn.mock.calls)).toContain("NTP");
       } finally {
         f.close();
       }

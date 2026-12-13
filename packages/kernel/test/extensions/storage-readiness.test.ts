@@ -1,3 +1,4 @@
+import { ExtensionPointUnavailableError } from "@capybara-hq/plugin-sdk";
 import { describe, expect, it, vi } from "vitest";
 import {
   loadStorageFirst,
@@ -27,12 +28,11 @@ function fixture() {
   return { gate, reconcile, recheck, config, lanes, check, probe, verify, lifetime };
 }
 describe("replica storage readiness", () => {
-  it("stays ready after one 503 and coalesces a burst into one probe", async () => {
+  it("stays ready after concurrent 503s and coalesces a burst into one probe", async () => {
     const f = fixture();
     await f.verify();
-    f.gate.transient();
+    await Promise.all(Array.from({ length: 12 }, async () => f.gate.transient()));
     expect(f.gate.ready()).toBe(true);
-    f.gate.transient();
     await f.recheck.mock.results[0]?.value;
     expect(f.recheck).toHaveBeenCalledOnce();
     expect(f.probe).toHaveBeenCalledTimes(2);
@@ -46,7 +46,6 @@ describe("replica storage readiness", () => {
       await f.verify();
       f.gate.transient();
       await f.recheck.mock.results[0]?.value;
-      f.gate.succeeded();
       await vi.advanceTimersByTimeAsync(999);
       f.gate.transient();
       expect(f.recheck).toHaveBeenCalledOnce();
@@ -69,21 +68,28 @@ describe("replica storage readiness", () => {
     expect(f.gate.ready()).toBe(false);
     expect(f.reconcile).toHaveBeenCalledOnce();
   });
-  it("counts consecutive failures, resets on success and recovers only after verification", async () => {
-    const f = fixture();
-    await f.verify();
-    f.gate.transient();
-    await f.recheck.mock.results[0]?.value;
-    f.gate.succeeded();
-    f.gate.transient();
-    f.gate.transient();
-    expect(f.gate.ready()).toBe(true);
-    f.gate.transient();
-    expect(f.gate.ready()).toBe(false);
-    expect(f.reconcile).toHaveBeenCalledOnce();
-    await f.verify();
-    expect(f.gate.ready()).toBe(true);
-  });
+  it.each([true, false])(
+    "confirms a transient probe failure before fencing (confirmation succeeds %s)",
+    async (recovers) => {
+      const f = fixture();
+      await f.verify();
+      const failure = new ExtensionPointUnavailableError("storage.unavailable");
+      f.probe.mockRejectedValueOnce(failure).mockImplementationOnce(async () => {
+        expect(f.gate.ready()).toBe(true);
+        expect(f.reconcile).not.toHaveBeenCalled();
+        if (!recovers) throw failure;
+      });
+      f.gate.transient();
+      const check = f.recheck.mock.results[0]?.value;
+      if (recovers) await check;
+      else await expect(check).rejects.toThrow("backend");
+      expect(f.probe).toHaveBeenCalledTimes(3);
+      expect(f.gate.ready()).toBe(recovers);
+      expect(f.reconcile).toHaveBeenCalledTimes(recovers ? 0 : 1);
+      await f.verify();
+      expect(f.gate.ready()).toBe(true);
+    },
+  );
   it("immediately fences a confirmed 403 and hints only once while down", async () => {
     const f = fixture();
     await f.verify();

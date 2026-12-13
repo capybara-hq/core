@@ -2038,7 +2038,6 @@ async function bind(
             ...(!storageGate.isProbe(signal) && {
               unavailable: () => storageGate.lost(),
               transient: () => storageGate.transient(),
-              succeeded: () => storageGate.succeeded(),
             }),
           },
           owner.stop.signal,

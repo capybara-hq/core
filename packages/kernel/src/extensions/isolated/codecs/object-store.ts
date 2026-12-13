@@ -113,7 +113,25 @@ const progress = z.discriminatedUnion("done", [
 export const storageOperation = (value: unknown) =>
   codecValue(operation, value) as StorageOperation;
 export const storageRequest = (value: unknown) =>
-  codecValue(z.strictObject({ operation, handle }), value);
+  codecValue(
+    z
+      .strictObject({
+        operation,
+        handle,
+        bucket: z
+          .string()
+          .regex(/^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$/)
+          .optional(),
+      })
+      .refine((r) => (r.operation.method === "uri") === (r.bucket !== undefined)),
+    value,
+  );
+
+/** Only the public name needed to construct the canonical URI. No deployment snapshot. */
+export function storageNamingConfig(value: unknown) {
+  const { bucket } = storageRequest(value);
+  return bucket === undefined ? {} : { bucket };
+}
 export const storageStep = (value: unknown): StorageStep => codecValue(step, value);
 export const storageHandle = (value: unknown) => codecValue(handle, value);
 export const storageProgress = (value: unknown) => codecValue(progress, value) as StorageProgress;

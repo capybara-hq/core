@@ -1,0 +1,7 @@
+{
+  "schemaVersion": 1,
+  "name": "isolation-object-store",
+  "version": "0.1.0",
+  "publisher": "Capybara",
+  "description": "Brokered object storage fixture for isolated replicas"
+}

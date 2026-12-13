@@ -58,6 +58,10 @@ export interface IsolatedReplica {
    * admin (created on the first call); resolves with the route's answer.
    */
   revokeGrant(plugin: string, opts?: { keys?: string[]; reason?: string }): Promise<unknown>;
+  /** Fixed operations on the isolation-object-store archive only. */
+  storage(
+    action: "uri" | "write" | "read" | "throttle" | "crash" | "reload" | "recover",
+  ): Promise<unknown>;
   /** SIGKILLs the replica and waits for it to exit. */
   kill(): Promise<void>;
 }
@@ -243,6 +247,7 @@ export async function startIsolatedDualReplica(
         port,
         pid: runner.child.pid as number,
         request: (path, init) => fetch(`http://127.0.0.1:${port}${path}`, init),
+        storage: (action) => ask("storage", action),
         executionTier: async (plugin) => (await ask("tier", plugin)) as ExecutionTier,
         expectIsolated: async (plugin) => {
           await ask("expectIsolated", plugin);

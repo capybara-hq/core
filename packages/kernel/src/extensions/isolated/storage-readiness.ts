@@ -1,10 +1,11 @@
+import { setTimeout as delay } from "node:timers/promises";
+import { ExtensionPointUnavailableError } from "@capybara-hq/plugin-sdk";
 import { linkSignals } from "../../linked-signal.js";
 import { untilAborted } from "../../until-aborted.js";
 import type { IsolatedLanes } from "./lanes.js";
 
-// Three consecutive failed operations tolerate a single retry pair. A one-second
-// floor bounds extra ListObjects calls under load without delaying the first check.
-const FAILURE_LIMIT = 3;
+// One confirmation outside the initial throttling burst, within the original deadline.
+// Only backend probes count. Request concurrency must never amplify a single outage.
 const PROBE_INTERVAL_MS = 1000;
 const target = [{ mode: "deployment", orgId: undefined, count: 1 }] as const;
 type Lanes = Pick<IsolatedLanes, "prewarm" | "warmStatus" | "activate">;
@@ -20,21 +21,13 @@ export class StorageReadiness {
   private pending: Promise<void> | undefined;
   private probing: AbortSignal | undefined;
   private lanes?: Lanes;
-  private failures = 0;
   private nextProbe = -Infinity;
   constructor(
     private readonly lifetime: AbortSignal,
     private readonly callbacks?: { probe: () => Promise<void>; reconcile: () => void },
   ) {}
-  succeeded() {
-    this.failures = 0;
-  }
   transient() {
     if (!this.ready()) return;
-    if (++this.failures >= FAILURE_LIMIT) {
-      this.lost();
-      return;
-    }
     const now = performance.now();
     if (this.pending || now < this.nextProbe || !this.callbacks) return;
     this.nextProbe = now + PROBE_INTERVAL_MS;
@@ -102,7 +95,22 @@ export class StorageReadiness {
       lanes.activate();
       phase = "backend";
       this.probing = signal;
-      await untilAborted(this.probe(signal), signal);
+      try {
+        await untilAborted(this.probe(signal), signal);
+      } catch (error) {
+        // Startup, replacement, lost authority and permanent denials fail closed.
+        if (
+          !(error instanceof ExtensionPointUnavailableError) ||
+          !this.ready() ||
+          epoch !== this.epoch
+        )
+          throw error;
+        await delay(PROBE_INTERVAL_MS, undefined, { signal });
+        if (!this.ready() || epoch !== this.epoch || !(await untilAborted(check(), signal)))
+          throw error;
+        this.nextProbe = performance.now() + PROBE_INTERVAL_MS;
+        await untilAborted(this.probe(signal), signal);
+      }
       phase = "generation or grant changed";
       if (
         !(await untilAborted(check(), signal)) ||
@@ -115,7 +123,6 @@ export class StorageReadiness {
       this.verified = config;
       this.lanes = lanes;
       if (!this.healthy) {
-        this.failures = 0;
         this.nextProbe = -Infinity;
       }
       this.healthy = true;

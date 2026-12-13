@@ -161,7 +161,10 @@ export function revisionExecutionInput(
     server: true,
     client: pkg.section.client !== undefined ? {} : undefined,
     configSchemaIsolatable: deploymentConfigIsolatable(pkg.section as never),
-    unbrokeredSecrets: unbrokeredSecretFields(pkg.section as PluginExtensionSection),
+    unbrokeredSecrets: unbrokeredSecretFields(
+      pkg.section as PluginExtensionSection,
+      testIsolatedPoints,
+    ),
     ...(testIsolatedPoints !== undefined && { testIsolatedPoints }),
   };
 }
