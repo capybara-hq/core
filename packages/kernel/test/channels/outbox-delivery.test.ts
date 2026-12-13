@@ -20,6 +20,7 @@ import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import { currentScope, type OrgScope, withOrgScope } from "../../src/infra/database/org-scope.js";
 import { OUTBOX_DISPATCH_FAILS } from "../../src/infra/outbox/outbox.dispatcher.js";
+import { COLOR_FORM } from "../fixtures/plugins/mem-connector/index.js";
 import type { ScriptRule } from "../fixtures/plugins/model-script/index.js";
 import { onlyBuiltins } from "../helpers/disabled-tools.js";
 import { accountsFor, apiTokensFor } from "../helpers/identity.js";
@@ -686,24 +687,31 @@ describe("sub-agent cards in an IM thread", () => {
     });
   });
 
-  it("a child question links to review and only a web answer resumes child and parent", async () => {
+  it("a PAT can answer a plain child question and resume both runs", async () => {
     const before = sent().length;
     im.push(connId, dm("sa2", "u-owner", "SA ask"));
     const cardMsg = await waitFor(
       async () =>
         sent()
           .slice(before)
-          .find((s) => reviewLink(s)?.kind === "question"),
+          .find((s) => cardOf(s)?.kind === "question"),
       20_000,
       "question card",
     );
     await cardRecorded(db, cardMsg);
-    const card = { id: reviewId(cardMsg) };
+    const card = cardOf(cardMsg) as Extract<ChannelCard, { kind: "question" }>;
     const conv = await convOf(CHAT);
     const child = await childOf(conv);
-    expect(reviewLink(cardMsg)?.url).toBe(
-      `https://cap.example/chat/${conv}?subagent=${child}&question=${card.id}`,
-    );
+    // links to the parent with the child open, like the child's approval cards
+    expect(card).toMatchObject({
+      kind: "question",
+      state: "pending",
+      form: COLOR_FORM,
+      webUrl: `https://cap.example/chat/${conv}?subagent=${child}`,
+    });
+    // a sub-agent's question is answered on its card only: no text reply offered, and a message
+    // in the root conversation leaves it pending (reply-while-question spec §4.3)
+    expect(card.textReply).toBeUndefined();
     const aside = sent().length;
     im.push(connId, dm("sa2-m", "u-owner", "SA aside"));
     await waitFor(
@@ -714,30 +722,20 @@ describe("sub-agent cards in an IM thread", () => {
       20_000,
       "root reply to the aside",
     );
-    const { token } = await apiTokensFor(db).createPersonal(ownerId, { name: "cli" });
-    const denied = await k.http.inject({
-      method: "POST",
-      url: `/api/v1/orgs/${orgId}/questions/${card.id}/answer`,
-      headers: { authorization: `Bearer ${token}` },
-      payload: { answer: { color: "blue" } },
-    });
-    expect(denied.statusCode).toBe(403);
-    expect(denied.json().error.code).toBe("auth.session_required");
     const q = await db
       .selectFrom("questions")
       .select("status")
       .where("id", "=", card.id)
       .executeTakeFirstOrThrow();
     expect(q.status).toBe("pending");
-    expect(
-      (
-        await owner({
-          method: "POST",
-          url: `/api/v1/orgs/${orgId}/questions/${card.id}/answer`,
-          payload: { answer: { color: "blue" } },
-        })
-      ).statusCode,
-    ).toBe(200);
+    const { token } = await apiTokensFor(db).createPersonal(ownerId, { name: "cli" });
+    const answered = await k.http.inject({
+      method: "POST",
+      url: `/api/v1/orgs/${orgId}/questions/${card.id}/answer`,
+      headers: { authorization: `Bearer ${token}` },
+      payload: { answer: { color: "blue" } },
+    });
+    expect(answered.statusCode).toBe(200);
     await childDelivered(conv, "child got the color");
     const up = await waitFor(
       async () =>

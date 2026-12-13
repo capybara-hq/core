@@ -6,9 +6,12 @@ import type {
 } from "@capybara-hq/plugin-sdk";
 import { imLocale, recipientLocale } from "../conversations/message-context.js";
 import type { KernelSchemaDb } from "../db/kernel-schema.js";
+import { ApiError, type ErrorCode } from "../errors.js";
+import type { QuestionsService } from "../tools/questions.service.js";
 import type { ChannelConnectionRow, ChannelConnections } from "./connections.service.js";
-import { idempotencyKey } from "./jobs.js";
+import { type ChannelJobs, idempotencyKey } from "./jobs.js";
 import { type ChannelLocale, type ChannelPhrase, phrase } from "./phrases.js";
+import { findThread, threadKeyOf } from "./threads.js";
 
 type CardActionEvent = Extract<InboundEvent, { type: "card_action" }>;
 
@@ -26,10 +29,20 @@ export interface ChannelCardActionsDeps {
   /** The context-aware kernel-schema handle (read at call time). */
   readonly db: KernelSchemaDb;
   connections: Pick<ChannelConnections, "row" | "send">;
+  questions: Pick<QuestionsService, "answer">;
+  /** The delivery of the card's conversation. */
+  outbound: Pick<ChannelJobs, "enqueue">;
   resolveSpeaker: SpeakerResolver;
 }
 
-/** Old cards can still send callbacks. Never turn a callback into a decision. */
+const REPLY_FOR: Partial<Record<ErrorCode, ChannelPhrase>> = {
+  "question.not_found": "cannotHandle",
+  forbidden: "cannotHandle",
+  "question.already_answered": "alreadyHandled",
+  validation_failed: "invalidAction",
+};
+
+/** Only ordinary question answers can be submitted inline. */
 export class ChannelCardActions {
   constructor(private readonly deps: ChannelCardActionsDeps) {}
 
@@ -96,6 +109,45 @@ export class ChannelCardActions {
     if (im === undefined && who.threadAccount !== null) {
       locale = await recipientLocale(this.deps.db, { orgId: row.orgId, accountId: who.accountId });
     }
-    await reply("cannotHandle");
+    // Old approval cards never authorize a decision, even for the owner.
+    if (a.cardKind !== "question") {
+      await reply("cannotHandle");
+      return;
+    }
+    if (a.action !== "answer") {
+      await reply("invalidAction");
+      return;
+    }
+    // Guests share an account and may only answer within their own thread.
+    if (who.threadAccount === null) {
+      const own = await findThread(this.deps.db, {
+        connectionId,
+        chatId: e.target.chatId,
+        // 点击带了话题就按它判断（更严格），否则用卡片记下的话题
+        threadKey: threadKeyOf(
+          isGroup && e.target.threadId !== undefined
+            ? { ...target, threadId: e.target.threadId }
+            : target,
+          e.sender.externalId,
+          e.messageId,
+        ),
+        accountId: null,
+      });
+      if (own !== card.conversation_id) {
+        await reply("cannotHandle");
+        return;
+      }
+    }
+    try {
+      await this.deps.questions.answer(a.cardId, who.accountId, a.answer ?? {}, row.orgId);
+    } catch (err) {
+      const key = err instanceof ApiError ? REPLY_FOR[err.code] : undefined;
+      if (key === undefined) throw err;
+      await reply(key);
+      return;
+    }
+    // the delivery of the card's conversation (the thread's): for a sub-agent's card the decided
+    // row is the child's, which has no delivery of its own
+    await this.deps.outbound.enqueue(card.conversation_id);
   }
 }

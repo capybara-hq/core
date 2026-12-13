@@ -29,6 +29,7 @@ import { LockService } from "../infra/lock/lock.service.js";
 import { KERNEL_LOGGER, REDIS } from "../infra/tokens.js";
 import { DirectorySync } from "../orgs/directory-sync.js";
 import { parseSlashCommand } from "../skills/invoke.js";
+import { QuestionsService } from "../tools/questions.service.js";
 import { ChannelCardActions } from "./actions.js";
 import { type ChannelConnectionRow, ChannelConnections } from "./connections.service.js";
 import { ChannelJobs, idempotencyKey, inboundJobId } from "./jobs.js";
@@ -129,6 +130,7 @@ export class ChannelInbound {
     /** The channel queue: inbound jobs (`onEvent` only dedupes and enqueues) and deliveries. */
     @Inject(ChannelJobs)
     private readonly jobs: Pick<ChannelJobs, "enqueue" | "enqueueInbound" | "bind">,
+    @Inject(QuestionsService) questions: Pick<QuestionsService, "answer">,
     @Inject(AnonymousGuests) private readonly guests: Pick<AnonymousGuests, "ensure">,
     @Inject(DevicesService)
     private readonly devices: Pick<DevicesService, "list" | "imDefault" | "setImDefault">,
@@ -141,6 +143,8 @@ export class ChannelInbound {
         return kdb.db;
       },
       connections,
+      questions,
+      outbound: jobs,
       resolveSpeaker: (...args) => this.resolveSpeaker(...args),
     });
   }

@@ -25,6 +25,7 @@ import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { ApprovalsService } from "../../src/tools/approvals.service.js";
+import { COLOR_FORM } from "../fixtures/plugins/mem-connector/index.js";
 import { builtinsOff, onlyBuiltins } from "../helpers/disabled-tools.js";
 import { accountsFor } from "../helpers/identity.js";
 import { testMembers } from "../helpers/members.js";
@@ -757,7 +758,7 @@ describe("出站投递：卡片与卡片操作", () => {
     await settled(conv);
   });
 
-  it("a question links to the web and a session answer resumes the run", async () => {
+  it("the starter answers an ordinary question inline and the run resumes", async () => {
     const chat = "dm-u-owner";
     const before = sentTo("cli_out", chat).length;
     im.push(connId, dm("q1", "u-owner", ASK));
@@ -765,13 +766,20 @@ describe("出站投递：卡片与卡片操作", () => {
       async () =>
         sentTo("cli_out", chat)
           .slice(before)
-          .find((s) => reviewLink(s)?.kind === "question"),
+          .find((s) => cardOf(s)?.kind === "question"),
       10_000,
       "question card",
     );
     await cardRecorded(db, cardMsg);
-    const card = { id: reviewId(cardMsg) };
-    expect(reviewLink(cardMsg)?.url).toBe(`https://cap.example/chat/${conv}?question=${card.id}`);
+    const card = cardOf(cardMsg) as Extract<ChannelCard, { kind: "question" }>;
+    expect(card).toMatchObject({
+      kind: "question",
+      state: "pending",
+      form: COLOR_FORM,
+      webUrl: `https://cap.example/chat/${conv}`,
+      // a DM: any reply reaches the agent (reply-while-question spec §10.2)
+      textReply: "plain",
+    });
     const n = sentTo("cli_out", chat).length;
     im.push(
       connId,
@@ -782,23 +790,6 @@ describe("出站投递：卡片与卡片操作", () => {
         cardMsg.target,
       ),
     );
-    await waitFor(
-      async () =>
-        sentTo("cli_out", chat)
-          .slice(n)
-          .some((s) => s.message.text === "You can't handle this request."),
-      10000,
-      "callback refused",
-    );
-    expect(
-      (
-        await owner({
-          method: "POST",
-          url: `/api/v1/orgs/${orgId}/questions/${card.id}/answer`,
-          payload: { answer: { color: "blue" } },
-        })
-      ).statusCode,
-    ).toBe(200);
     const up = await waitFor(
       async () =>
         updatesOf(cardMsg.messageId).find(
@@ -930,7 +921,7 @@ describe("出站投递：卡片与卡片操作", () => {
     expect(a.scope).toBeNull();
   });
 
-  it("a direct reply skips a pending question and a late callback cannot answer it", async () => {
+  it("a DM reply while the question waits skips it: the card turns skipped, the run's reply follows, a late click is already handled", async () => {
     const chat = "dm-u-owner";
     const before = sentTo("cli_out", chat).length;
     im.push(connId, dm("qs1", "u-owner", ASK));
@@ -938,13 +929,13 @@ describe("出站投递：卡片与卡片操作", () => {
       async () =>
         sentTo("cli_out", chat)
           .slice(before)
-          .find((s) => reviewLink(s)?.kind === "question"),
+          .find((s) => cardOf(s)?.kind === "question"),
       10_000,
       "question card",
     );
     await cardRecorded(db, cardMsg);
-    const card = { id: reviewId(cardMsg) };
-    expect(cardOf(cardMsg)).not.toHaveProperty("textReply");
+    const card = cardOf(cardMsg) as Extract<ChannelCard, { kind: "question" }>;
+    expect(card.textReply).toBe("plain");
     const n = sentTo("cli_out", chat).length;
     im.push(connId, dm("qs2", "u-owner", "echo:changed my mind"));
     const up = await waitFor(
@@ -978,24 +969,25 @@ describe("出站投递：卡片与卡片操作", () => {
       ),
     );
     await waitFor(
-      async () => im.sent.slice(m).some((s) => s.message.text === "You can't handle this request."),
+      async () =>
+        im.sent.slice(m).some((s) => s.message.text === "This request has already been handled."),
       10_000,
       "already handled",
     );
     await settled(conv);
   });
 
-  it("mentioning the bot in a group thread skips the pending question", async () => {
+  it("in a group thread the card asks for a mention; a reply mentioning the bot skips the question", async () => {
     const chat = "grp-qskip";
     im.push(connId, group("gq1", "u-owner", ASK, { chatId: chat }));
     const cardMsg = await waitFor(
-      async () => sentTo("cli_out", chat).find((s) => reviewLink(s)?.kind === "question"),
+      async () => sentTo("cli_out", chat).find((s) => cardOf(s)?.kind === "question"),
       15_000,
       "group question card",
     );
     await cardRecorded(db, cardMsg);
-    const card = { id: reviewId(cardMsg) };
-    expect(cardOf(cardMsg)).not.toHaveProperty("textReply");
+    const card = cardOf(cardMsg) as Extract<ChannelCard, { kind: "question" }>;
+    expect(card.textReply).toBe("mention");
     im.push(
       connId,
       group("gq2", "u-owner", "echo:in the thread", { chatId: chat, threadId: "gq1" }),
@@ -1017,20 +1009,20 @@ describe("出站投递：卡片与卡片操作", () => {
     await settled(await convOf(connId, chat));
   });
 
-  it("a guest reply in a shared thread skips the pending question", async () => {
+  it("anonymous guests share the guest account: another guest's reply in the thread skips the question, as they could answer it", async () => {
     const chat = "grp-anon-q";
     im.push(anonId, group("ga1", "u-anon-a", ASK, { chatId: chat }));
     const cardMsg = await waitFor(
       async () =>
         im.sent.find(
-          (s) => s.appId === "cli_anon" && chatOf(s) === chat && reviewLink(s)?.kind === "question",
+          (s) => s.appId === "cli_anon" && chatOf(s) === chat && cardOf(s)?.kind === "question",
         ),
       15_000,
       "guest question card",
     );
     await cardRecorded(db, cardMsg);
-    const card = { id: reviewId(cardMsg) };
-    expect(cardOf(cardMsg)).not.toHaveProperty("textReply");
+    const card = cardOf(cardMsg) as Extract<ChannelCard, { kind: "question" }>;
+    expect(card.textReply).toBe("mention");
     im.push(
       anonId,
       group("ga2", "u-anon-b", "echo:guest reply", { chatId: chat, threadId: "ga1" }),

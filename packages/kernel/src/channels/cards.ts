@@ -558,13 +558,15 @@ export function answerSummary(answer: FormAnswer | null): string | undefined {
   return parts.length === 0 ? undefined : parts.join("; ");
 }
 
-/** Pending forms become review links in cardMessage. */
+/** 提问卡片。不能在 IM 内作答的表单（`questionRenderableInline` 为 false）由渠道只渲染网页链接。 */
 export function questionCard(
   questionId: string,
   form: InputForm,
   state: Extract<ChannelCard, { kind: "question" }>["state"],
   webUrl: string,
   answer: FormAnswer | null = null,
+  /** A pending card of the delivered conversation's own run: a text reply also works (§10.2). */
+  textReply?: "plain" | "mention",
 ): Extract<ChannelCard, { kind: "question" }> {
   const summary = answerSummary(answer);
   return {
@@ -574,12 +576,13 @@ export function questionCard(
     state,
     ...(summary !== undefined && { answerSummary: summary }),
     webUrl,
+    ...(state === "pending" && textReply !== undefined && { textReply }),
   };
 }
 
-/** Pending decisions are links. Only completed cards carry decision details to channels. */
+/** Present pending approvals as web links and retain inline question forms. */
 export function cardMessage(text: string, card: ChannelCard): OutboundMessage {
-  if ((card.kind === "approval" || card.kind === "question") && card.state === "pending") {
+  if (card.kind === "approval" && card.state === "pending") {
     const separator = card.webUrl.includes("?") ? "&" : "?";
     const url = `${card.webUrl}${separator}${card.kind}=${encodeURIComponent(card.id)}`;
     return { text, cards: [{ kind: "bind", text, url }] };
