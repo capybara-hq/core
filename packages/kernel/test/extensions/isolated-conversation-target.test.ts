@@ -42,8 +42,10 @@ it("accepts only the bound lane, revision, invocation, extension, device and ref
   const { codec, lane, authority, args, revoked } = setup();
   const { person, mirror } = issueTargetHandles(codec, authority, { method: "start", args });
   const resolve = (scope = lane, id: string = person, device = "d", ext = "ext") =>
-    resolveTargetPerson(codec, scope, ext, id, device);
+    resolveTargetPerson(codec, scope, ext, "start", id, device);
   expect(resolve()).toBe(args.person);
+  expect(() => resolveTargetPerson(codec, lane, "ext", "send", person, "d")).toThrow();
+  expect(() => runTargetMirror(codec, lane, "ext", "send", mirror ?? "", () => {})).toThrow();
   for (const wrong of [
     { orgId: "else" },
     { revision: "old" },
@@ -58,18 +60,20 @@ it("accepts only the bound lane, revision, invocation, extension, device and ref
   expect(() => resolve(lane, person, "another")).toThrow();
   expect(() => resolve(lane, person, "d", "other")).toThrow();
   const read = () => mirrorScope("ext", "org", "c");
-  expect(() => runTargetMirror(codec, lane, "ext", person, read)).toThrow();
-  expect(runTargetMirror(codec, lane, "ext", mirror ?? "", read)).toMatchObject({
+  expect(() => runTargetMirror(codec, lane, "ext", "start", person, read)).toThrow();
+  expect(runTargetMirror(codec, lane, "ext", "start", mirror ?? "", read)).toMatchObject({
     accountId: "owner",
     deviceId: "d",
   });
   expect(read()).toBeUndefined();
   const sibling = setup();
-  expect(() => resolveTargetPerson(sibling.codec, sibling.lane, "ext", person, "d")).toThrow();
+  expect(() =>
+    resolveTargetPerson(sibling.codec, sibling.lane, "ext", "start", person, "d"),
+  ).toThrow();
   sibling.codec.close();
   revoked.abort();
   expect(() => resolve()).toThrow();
-  expect(() => runTargetMirror(codec, lane, "ext", mirror ?? "", read)).toThrow();
+  expect(() => runTargetMirror(codec, lane, "ext", "start", mirror ?? "", read)).toThrow();
   codec.close();
 });
 
@@ -80,9 +84,9 @@ it("preserves a selected device on targets and invalidates both the facade and o
   const facade = targetPersonFacade(person, codec.signal);
   expect(facade.reference(facade.person)).toBe(person);
   expect(() => facade.reference({ ...facade.person })).toThrow();
-  expect(() => resolveTargetPerson(codec, lane, "ext", person, "other")).toThrow();
+  expect(() => resolveTargetPerson(codec, lane, "ext", "targets", person, "other")).toThrow();
   revokePersonHandle(args.person);
-  expect(() => resolveTargetPerson(codec, lane, "ext", person, "d")).toThrow();
+  expect(() => resolveTargetPerson(codec, lane, "ext", "targets", person, "d")).toThrow();
   codec.complete();
   expect(() => facade.reference(facade.person)).toThrow();
 });
@@ -94,12 +98,14 @@ it("distinguishes account scope from a null device and never mirrors deleted cal
     method: "targets",
     args: { ...api.args, person: owner },
   });
-  expect(resolveTargetPerson(api.codec, api.lane, "ext", account.person, "another")).toBe(owner);
+  expect(
+    resolveTargetPerson(api.codec, api.lane, "ext", "targets", account.person, "another"),
+  ).toBe(owner);
   api.codec.close();
   const { codec, lane, authority, args } = setup("worker", null);
   const deleted = issueTargetHandles(codec, authority, { method: "deleted", args });
   expect(deleted.mirror).toBeUndefined();
-  expect(() => resolveTargetPerson(codec, lane, "ext", deleted.person, "d")).toThrow();
+  expect(() => resolveTargetPerson(codec, lane, "ext", "deleted", deleted.person, "d")).toThrow();
   expect(() =>
     issueTargetHandles(codec, authority, { method: "send", args: { ...args, deviceId: "d" } }),
   ).toThrow();
@@ -114,7 +120,8 @@ it("scopes a later service callback independently and refuses it after cancellat
     deviceId: "d",
     conversationId: "c",
   });
-  const run = () => runTargetMirror(codec, lane, "ext", id, () => mirrorScope("ext", "org", "c"));
+  const run = () =>
+    runTargetMirror(codec, lane, "ext", "service", id, () => mirrorScope("ext", "org", "c"));
   expect(run()?.accountId).toBe("owner");
   codec.close();
   expect(run).toThrow();

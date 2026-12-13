@@ -15,6 +15,14 @@ const PENDING_BYTES = 16 * 1024 * 1024;
 // One script makes the final live-head check, publication and removal indivisible.
 const FIFO = `
 local key, op, id = KEYS[1], ARGV[1], ARGV[2]
+if op == "leave" then
+  for _, ticket in ipairs(redis.call("LRANGE", key, 0, -1)) do
+    if string.sub(ticket, 1, 36) == id then
+      return redis.call("LREM", key, 1, ticket)
+    end
+  end
+  return 0
+end
 local t = redis.call("TIME")
 local now = t[1] * 1000 + math.floor(t[2] / 1000)
 local head = redis.call("LINDEX", key, 0)
@@ -112,21 +120,23 @@ export class OrderedDrafts {
     link.deadline(WAIT_MS);
     const { signal } = link;
     this.pending += charge;
-    let ticket: string | undefined;
+    const uuid = randomUUID();
+    let joined = false;
     try {
       // All callers on this connection resume in submission order, including first connect.
       await untilAborted(this.ready, signal);
       signal.throwIfAborted();
       const remaining = Math.floor(end - performance.now());
       if (remaining <= 0) throw new Error("Draft deadline expired");
+      joined = true;
       const result = await untilAborted(
-        redis.eval(FIFO, 1, key, "join", randomUUID(), CAPACITY, remaining, WAIT_MS),
+        redis.eval(FIFO, 1, key, "join", uuid, CAPACITY, remaining, WAIT_MS),
         signal,
       );
       if (!Array.isArray(result) || typeof result[0] !== "string")
         throw new Error("Draft queue full");
       const [id, position] = result as [string, number];
-      ticket = id;
+
       if (position > 1) {
         for (let backoff = 1; ; backoff = Math.min(25, backoff * 2)) {
           const head = await untilAborted(redis.eval(FIFO, 1, key, "wait", id), signal);
@@ -146,12 +156,13 @@ export class OrderedDrafts {
         signal,
       );
       if (sent !== 1) throw new Error("Draft reservation lost");
-      ticket = undefined;
+      joined = false;
     } finally {
       link.dispose();
       this.pending -= charge;
-      // Only our ticket can be removed. Expiry covers a broken connection or a lost join reply.
-      if (ticket) void redis.lrem(key, 1, ticket).catch(() => {});
+      // The UUID is known even when the join reply was lost. Submit on the same connection
+      // so leave follows join. Expiry covers a transport that cannot send either reply.
+      if (joined) void redis.eval(FIFO, 1, key, "leave", uuid).catch(() => {});
     }
   }
 }

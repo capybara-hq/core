@@ -152,6 +152,38 @@ it("prunes dead tickets and aborts a queued request without authorizing it", asy
   await vi.waitFor(async () => expect(await redis.exists(key)).toBe(0));
 });
 
+it("leaves by UUID when the join ran but its reply never reaches the caller", async () => {
+  const id = randomUUID();
+  const client = redis.duplicate({ lazyConnect: true });
+  const duplicate = vi.spyOn(redis, "duplicate").mockReturnValueOnce(client);
+  const publisher = new OrderedDrafts(redis);
+  const parent = new AbortController();
+  const joined = gate();
+  const reply = gate();
+  const original = client.eval.bind(client);
+  vi.spyOn(client, "eval").mockImplementationOnce(
+    async (...args: Parameters<typeof client.eval>) => {
+      const result = await original(...args);
+      joined.open();
+      await reply.promise;
+      return result;
+    },
+  );
+  try {
+    const publication = publisher.publish(args(id, "orphan"), parent.signal, allow, () => {});
+    await joined.promise;
+    expect(await redis.llen(draftQueueKey("org", id))).toBe(1);
+    parent.abort();
+    await expect(publication).rejects.toThrow();
+    await vi.waitFor(async () => expect(await redis.llen(draftQueueKey("org", id))).toBe(0));
+    await b.publish(args(id, "next"), signal, allow, () => {});
+  } finally {
+    reply.open();
+    duplicate.mockRestore();
+    publisher.close();
+  }
+});
+
 it("measures same-host Redis publication with and without ordering", async () => {
   const id = randomUUID();
   const draft = args(id, "x".repeat(1024));

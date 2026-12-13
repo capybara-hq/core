@@ -31,13 +31,17 @@ function refuse(): never {
 
 class PersonReference {
   constructor(
+    readonly method: keyof ConversationTarget,
     readonly person: DevicePersonHandle,
     readonly authority: Authority,
   ) {}
 }
 
 class MirrorReference {
-  constructor(readonly scope: MirrorScope) {}
+  constructor(
+    readonly method: Delivery | "service",
+    readonly scope: MirrorScope,
+  ) {}
 }
 
 function checkLive(codec: Invocation, authority: Authority): void {
@@ -75,14 +79,14 @@ export function issueTargetHandles(
   };
   check();
   const id = codec.issueHandle(
-    new PersonReference(person, { extension: authority.extension, signal, check }),
+    new PersonReference(dispatch.method, person, { extension: authority.extension, signal, check }),
   );
   if (dispatch.method === "targets" || dispatch.method === "deleted") return { person: id };
   const { conversationId, deviceId } = dispatch.args;
   return {
     person: id,
     mirror: codec.issueHandle(
-      new MirrorReference({
+      new MirrorReference(dispatch.method, {
         extension: authority.extension,
         orgId,
         accountId,
@@ -100,11 +104,17 @@ export function resolveTargetPerson(
   codec: Invocation,
   requester: CodecScope,
   extension: string,
+  method: keyof ConversationTarget,
   id: string,
   deviceId: string,
 ): DevicePersonHandle {
   const ref = codec.resolveHandle(id, requester);
-  if (!(ref instanceof PersonReference) || ref.authority.extension !== extension || !deviceId)
+  if (
+    !(ref instanceof PersonReference) ||
+    ref.method !== method ||
+    ref.authority.extension !== extension ||
+    !deviceId
+  )
     refuse();
   ref.authority.check();
   const owner = personOf(ref.person);
@@ -132,7 +142,7 @@ export function issueServiceMirror(
   const check = () => checkLive(codec, authority);
   check();
   return codec.issueHandle(
-    new MirrorReference({
+    new MirrorReference("service", {
       ...binding,
       extension: authority.extension,
       signal: codec.signal,
@@ -145,11 +155,17 @@ export function runTargetMirror<T>(
   codec: Invocation,
   requester: CodecScope,
   extension: string,
+  method: Delivery | "service",
   id: string,
   run: () => T,
 ): T {
   const ref = codec.resolveHandle(id, requester);
-  if (!(ref instanceof MirrorReference) || ref.scope.extension !== extension) refuse();
+  if (
+    !(ref instanceof MirrorReference) ||
+    ref.method !== method ||
+    ref.scope.extension !== extension
+  )
+    refuse();
   ref.scope.check();
   return withMirrorScope(ref.scope, run);
 }

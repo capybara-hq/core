@@ -1190,6 +1190,53 @@ describe("delivery reliability", () => {
 });
 
 describe("the mirror", () => {
+  it("rolls back both mirror transactions when the post-write fence fails", async () => {
+    const conversationId = await startConversation("post-write fence");
+    const service = k.app.get(ExternalConversationsService);
+    const before = await eventsOf(conversationId);
+    const state = () =>
+      withOrgScope(orgId, () =>
+        db
+          .selectFrom("conversations")
+          .select("external_state")
+          .where("id", "=", conversationId)
+          .executeTakeFirstOrThrow(),
+      );
+    const original = await state();
+    const failAt = (n: number) => () => {
+      if (--n === 0) throw new Error("post-write withdrawal");
+    };
+    await expect(
+      withOrgScope(orgId, () =>
+        service.appendExternal(
+          EXT,
+          {
+            orgId,
+            conversationId,
+            events: [
+              {
+                type: "external_message",
+                payload: { messageId: "rollback", role: "assistant", text: "withdrawn" },
+              },
+            ],
+          },
+          failAt(3),
+        ),
+      ),
+    ).rejects.toThrow("post-write withdrawal");
+    expect(await eventsOf(conversationId)).toEqual(before);
+    await expect(
+      withOrgScope(orgId, () =>
+        service.setExternalState(
+          EXT,
+          { orgId, conversationId, state: original.external_state === "ended" ? "idle" : "ended" },
+          failAt(2),
+        ),
+      ),
+    ).rejects.toThrow("post-write withdrawal");
+    expect(await state()).toEqual(original);
+  });
+
   it("binds every mirror write to the authenticated owner and device, including empty batches", async () => {
     const conversationId = await startConversation("scoped mirror");
     const ctx = fakeTargetConversations();
