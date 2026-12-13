@@ -99,6 +99,16 @@ it("starts the worker with the stream class limits", async () => {
   );
 });
 
+it("exits 78 when class memory exceeds a quarter of the node sandbox budget", async () => {
+  const budget = 4 * 192 * 1024 * 1024;
+  const args = (bytes: number) => ["201326592", "500000000", String(bytes), "4"];
+  await runEntry({}, args(budget));
+  await expect(runEntry({}, args(budget - 1))).rejects.toMatchObject({
+    code: 78,
+    stderr: expect.stringContaining("resource_profile (invalid)"),
+  });
+});
+
 it.each([
   { args: [] },
   { args: [...standard, "1"] },

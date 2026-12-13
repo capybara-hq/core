@@ -1470,6 +1470,9 @@ and two CPUs. CPU values accept up to two decimal places. Restart the guard to a
 changes to new sandboxes. Upgrade the guard and sandbox image together. The guard sets
 the cgroup limits and passes the same limits and node bounds to PID 1. Missing or invalid
 arguments or a looser cgroup limit stop startup before the worker runs.
+PID 1 enforces the quarter-budget ceiling even for defaults. Allow at least 768 MiB
+of sandbox budget for default standard or control lanes and 1536 MiB for default stream
+lanes. On smaller budgets, lower the corresponding class memory before starting lanes.
 
 `MemTotal` is the memory of the whole host. Docker reads it from `/proc/meminfo`, which is not
 limited by a cgroup, so an Engine in a memory-limited container or pod still reports the full

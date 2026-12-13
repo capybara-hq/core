@@ -79,7 +79,7 @@ function resourceProfile(args) {
     args.length !== 4 ||
     !args.every((arg) => /^[1-9][0-9]{0,15}$/.test(arg) && Number.isSafeInteger(Number(arg))) ||
     memoryBytes < 64 * 1024 * 1024 ||
-    memoryBytes > budgetBytes ||
+    memoryBytes > budgetBytes / 4 ||
     nanoCpus < 100_000_000 ||
     nanoCpus > nodeCpus * 1e9
   ) {
