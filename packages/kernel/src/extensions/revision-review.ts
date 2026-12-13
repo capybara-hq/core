@@ -407,8 +407,8 @@ export class RevisionReviews {
   ) {}
 
   /** TESTS ONLY: the plugin's isolatable fixture points from the isolation test seam, if named. */
-  private testPoints(plugin: string): string[] | undefined {
-    return testIsolatedPointsFor(this.appOptions, plugin);
+  private testPoints(revision: RevisionIdentity): string[] | undefined {
+    return testIsolatedPointsFor(this.appOptions, revision);
   }
 
   /**
@@ -445,7 +445,7 @@ export class RevisionReviews {
   ): Promise<RevisionReview> {
     return buildRevisionReview({
       ...input,
-      testIsolatedPoints: this.testPoints(input.revision.plugin),
+      testIsolatedPoints: this.testPoints(input.revision),
       host: await this.isolation.reviewProfile(),
       previous: await this.previousGrant(input.revision.plugin, input.revision),
       own: await this.grants.get(input.revision),
@@ -487,7 +487,7 @@ export class RevisionReviews {
     );
     const own = await this.grants.get(prepared.revision);
     const autoRefused = autoGrantRefusal();
-    const testIsolatedPoints = this.testPoints(prepared.revision.plugin);
+    const testIsolatedPoints = this.testPoints(prepared.revision);
     const base = {
       autoRefused,
       testIsolatedPoints,
@@ -653,7 +653,7 @@ export class RevisionReviews {
       return { status: "kept", generation: own.generation };
     }
     const host = await this.isolation.reviewProfile();
-    const testIsolatedPoints = this.testPoints(input.revision.plugin);
+    const testIsolatedPoints = this.testPoints(input.revision);
     const review = buildRevisionReview({
       ...input,
       testIsolatedPoints,

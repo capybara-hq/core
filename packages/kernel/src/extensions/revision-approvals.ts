@@ -423,8 +423,8 @@ export class ExtensionRevisionApprovals implements ReviewedGrants {
   ) {}
 
   /** TESTS ONLY: the plugin's isolatable fixture points from the isolation test seam, if named. */
-  private testPoints(plugin: string): string[] | undefined {
-    return testIsolatedPointsFor(this.appOptions, plugin);
+  private testPoints(revision: RevisionFacts["revision"]): string[] | undefined {
+    return testIsolatedPointsFor(this.appOptions, revision);
   }
 
   /** The host isolation the decisions are computed for: the deployment's, else the config's. */
@@ -475,7 +475,7 @@ export class ExtensionRevisionApprovals implements ReviewedGrants {
       { own, approved, itemScope },
       await this.host(),
       autoGrantRefusal(),
-      this.testPoints(revision.plugin),
+      this.testPoints(revision),
     );
     return { decision, grant: own };
   }
@@ -528,7 +528,7 @@ export class ExtensionRevisionApprovals implements ReviewedGrants {
         { own, approved, itemScope },
         host,
         autoRefused,
-        this.testPoints(input.facts.revision.plugin),
+        this.testPoints(input.facts.revision),
       );
     });
   }
@@ -719,7 +719,11 @@ export class ExtensionRevisionApprovals implements ReviewedGrants {
       .execute();
     const own = await this.grants.live(candidate);
     if (own) {
-      const missing = missingGrantRealms(own.keys, own.realms, this.testPoints(candidate.plugin));
+      const missing = missingGrantRealms(
+        own.keys,
+        own.realms,
+        testIsolatedPointsFor(this.appOptions, candidate.plugin),
+      );
       if (missing.length) return pending(`review missing full access for ${missing.join(", ")}`);
       return { status: "prepared" as const, grant: own, continued: false as const };
     }
@@ -755,7 +759,7 @@ export class ExtensionRevisionApprovals implements ReviewedGrants {
       purposes.keys,
       section,
       await this.host(),
-      this.testPoints(candidate.plugin),
+      testIsolatedPointsFor(this.appOptions, candidate.plugin),
     );
     const required = Object.keys(decision.fullAccess);
     if (required.length) return pending(`full access requires review for ${required.join(", ")}`);

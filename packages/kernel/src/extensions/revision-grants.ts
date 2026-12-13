@@ -666,7 +666,7 @@ export class ExtensionRevisionGrants {
     }
     const { purposes, realms, keys } = normalize(
       input,
-      testIsolatedPointsFor(this.appOptions, input.revision.plugin),
+      testIsolatedPointsFor(this.appOptions, input.revision),
     );
     const { revision } = input;
     const live = await this.liveRow(revision, "update");
