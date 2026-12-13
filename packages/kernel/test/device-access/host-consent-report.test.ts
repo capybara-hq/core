@@ -35,6 +35,7 @@ import {
   type ApprovalScope,
   ExtensionRevisionGrants,
   fullAccessKey,
+  purposesDigest,
   type RevisionIdentity,
 } from "../../src/extensions/revision-grants.js";
 import { ExtensionRevocations } from "../../src/extensions/revocation.js";
@@ -649,6 +650,18 @@ describe("host service stops on grant revocation", () => {
     return revision;
   }
 
+  /** Recreate a persisted pre-upgrade grant. The grant store now rejects this shape. */
+  async function historicalHostGrant() {
+    const revision = await granted({ purposes: [kv], realms: {} });
+    const rows = [host, kv];
+    await sql`UPDATE capybara.extension_revision_grants
+      SET keys = ${JSON.stringify(rows.map((row) => row.key))}::jsonb,
+          purposes = ${JSON.stringify(rows)}::jsonb, purposes_digest = ${purposesDigest(rows)}
+      WHERE plugin = ${revision.plugin} AND version = ${revision.version}
+        AND sha512 = ${revision.sha512} AND generation = 1`.execute(raw);
+    return revision;
+  }
+
   it("revokeKeys of host key owes stops", async () => {
     const m = await started();
     const revision = await granted();
@@ -688,7 +701,7 @@ describe("host service stops on grant revocation", () => {
 
   it("revoking a host key recorded without realms still stops an existing placement", async () => {
     const m = await started();
-    const revision = await granted({ purposes: [kv, host], realms: {} });
+    const revision = await historicalHostGrant();
     await asPlatform("revoke a host key without recorded realms", () =>
       k.app.get(ExtensionRevocations).revokeKeys(revision, [HOST_KEY], { accountId: null }),
     );
@@ -871,13 +884,13 @@ describe("host service stops on grant revocation", () => {
     });
 
     it.each([
-      { lost: "the host key", keys: [kv] },
-      { lost: "the realms but keeps the host key", keys: [kv, host] },
-    ])("a promotion to a revision whose grant drops $lost owes the stop", async ({ keys }) => {
+      { lost: "the host key", nextGrant: () => granted({ purposes: [kv], realms: {} }) },
+      { lost: "the realms but keeps the host key", nextGrant: historicalHostGrant },
+    ])("a promotion to a revision whose grant drops $lost owes the stop", async ({ nextGrant }) => {
       const m = await started();
       const before = await granted();
       await install(before);
-      const next = await granted({ purposes: keys, realms: {} });
+      const next = await nextGrant();
       await asPlatform("promote", () => k.app.get(ExtensionRevisionGrants).promote(next));
       await stoppedOn(m.deviceId);
     });

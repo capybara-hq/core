@@ -572,6 +572,31 @@ describe("promotion", () => {
     },
   );
 
+  it("keeps a candidate with an incomplete historical grant pending", async () => {
+    const name = "old-continuity";
+    const a = await stored(name, "1.0.0");
+    const b = await stored(name, "2.0.0", true, "host");
+    await asPlatform("install the serving package", () =>
+      k.app.get(ExtensionAdminOps).install(name, a.sha256, null),
+    );
+    await grants.record({
+      revision: b.revision,
+      purposes: [],
+      reviewHash: "old",
+      approvalScope: { mode: "all" },
+      source: "review",
+      publisher,
+      approvedBy: null,
+    });
+    await sql`UPDATE capybara.extension_revision_grants
+      SET keys = '["permissions.deviceaccess.host:agents"]'::jsonb
+      WHERE plugin = ${name}`.execute(raw);
+    expect(await approvals.promote(b.revision, { publisher })).toMatchObject({
+      status: "pending",
+      reason: expect.stringMatching(/server.*device/),
+    });
+  });
+
   it("prepares continuity without publishing either a serving or a review pointer", async () => {
     const name = "prepare-continuity";
     const a = await stored(name, "1.0.0");

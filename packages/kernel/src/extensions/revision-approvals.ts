@@ -25,6 +25,7 @@ import {
   type ExecutionRealm,
   ExtensionRevisionGrants,
   effectiveKeys,
+  missingGrantRealms,
   type NewRevisionGrant,
   type PurposeRow,
   type RevisionGrant,
@@ -710,7 +711,11 @@ export class ExtensionRevisionApprovals implements ReviewedGrants {
       .forNoKeyUpdate()
       .execute();
     const own = await this.grants.live(candidate);
-    if (own) return { status: "prepared" as const, grant: own, continued: false as const };
+    if (own) {
+      const missing = missingGrantRealms(own.keys, own.realms, this.testPoints(candidate.plugin));
+      if (missing.length) return pending(`review missing full access for ${missing.join(", ")}`);
+      return { status: "prepared" as const, grant: own, continued: false as const };
+    }
     const newest = await this.grants.get(candidate);
     if (newest) return pending(`its grant is ${newest.state}; it needs a new review`);
     if (kind === "rollback") return pending("a rollback is served only under its own grant");
