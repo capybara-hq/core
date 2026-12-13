@@ -698,6 +698,7 @@ describe("ctx 按权限清单构造", () => {
         "provides:counter@1",
         "provides:identity-source@1",
         "provides:object-store@1",
+        "provides:trigger-source@1",
         "provides:model-provider@2",
       ]),
       realmsRevoked: [],
@@ -731,7 +732,7 @@ describe("ctx 按权限清单构造", () => {
       get lookup(): () => string {
         return () => this.#secret;
       }
-      uri(_key: string): string {
+      events(): string {
         this.calls += 1;
         return this.#secret;
       }
@@ -750,19 +751,21 @@ describe("ctx 按权限清单构造", () => {
       const impl = new Provider();
       const ctx = createExtensionContext(
         { ...deps, leases },
-        mf({ provides: ["object-store@1"] }),
+        mf({ provides: ["trigger-source@1"] }),
         {},
         undefined,
         { sha256: "b".repeat(64) },
       );
-      ctx.provide("object-store@1", impl);
+      ctx.provide("trigger-source@1", impl);
       const served = (ctx as unknown as { provided: Map<string, unknown> }).provided.get(
-        "object-store@1",
+        "trigger-source@1",
       ) as Provider;
       return { ctx, impl, served };
     };
 
     it.each([
+      { point: "object-store@1", method: "uri", fail: false },
+      { point: "object-store@1", method: "uri", fail: true },
       { point: "connector@1", method: "open", fail: false },
       { point: "connector@1", method: "open", fail: true },
       { point: "identity-source@1", method: "authorizeUrl", fail: false },
@@ -852,7 +855,7 @@ describe("ctx 按权限清单构造", () => {
       served.secret = "changed";
       expect(impl.secret).toBe("changed");
       await expect(served.lookup()).resolves.toBe("changed");
-      expect(served.uri("key")).toBe("changed");
+      expect(served.events()).toBe("changed");
       expect(impl.calls).toBe(1);
       await expect(served.later()).resolves.toBe("changed");
       await expect(served.nested.ping()).resolves.toBe("pong");
@@ -869,7 +872,7 @@ describe("ctx 按权限清单构造", () => {
       await leases.fence();
       const unconfirmed = { name: "ExtensionPermissionError" };
       await expect(served.search()).rejects.toMatchObject(unconfirmed);
-      expect(() => served.uri("key")).toThrow(/cannot be confirmed right now/);
+      expect(() => served.events()).toThrow(/cannot be confirmed right now/);
       // a method that answers with a promise is refused with a rejected promise
       const later = served.later();
       expect(later).toBeInstanceOf(Promise);
@@ -879,7 +882,7 @@ describe("ctx 按权限清单构造", () => {
       await expect(served.nested.deeper.sync()).rejects.toThrow(/cannot be confirmed right now/);
       world.fail = false;
       await leases.fence();
-      expect(served.uri("key")).toBe("hidden");
+      expect(served.events()).toBe("hidden");
       await ctx.close();
     });
 
@@ -891,9 +894,9 @@ describe("ctx 按权限清单构造", () => {
       world.hang = true;
       world.epoch = "2";
       world.now = 1_000;
-      expect(served.uri("key")).toBe("hidden");
+      expect(served.events()).toBe("hidden");
       world.now = 6_000;
-      expect(() => served.uri("key")).toThrow(/cannot be confirmed right now/);
+      expect(() => served.events()).toThrow(/cannot be confirmed right now/);
       await ctx.close();
     });
 
@@ -905,9 +908,9 @@ describe("ctx 按权限清单构造", () => {
       world.hang = true;
       void leases.fence();
       world.now = 4_000;
-      expect(served.uri("key")).toBe("hidden");
+      expect(served.events()).toBe("hidden");
       world.now = 5_500;
-      expect(() => served.uri("key")).toThrow(/cannot be confirmed right now/);
+      expect(() => served.events()).toThrow(/cannot be confirmed right now/);
       await ctx.close();
     });
 
@@ -1037,7 +1040,7 @@ describe("ctx 按权限清单构造", () => {
       world.hang = true;
       const ctx = createExtensionContext(
         { ...deps, leases },
-        mf({ provides: ["counter@1", "object-store@1"] }),
+        mf({ provides: ["counter@1", "trigger-source@1"] }),
         {},
         undefined,
         {
@@ -1048,7 +1051,7 @@ describe("ctx 按权限清单构造", () => {
               ...granted,
               status: "partially_revoked",
               refused: new Set(["provides:counter@1"]),
-              serving: new Set(["provides:object-store@1"]),
+              serving: new Set(["provides:trigger-source@1"]),
             },
             checkedAt: world.now,
           },
@@ -1056,13 +1059,13 @@ describe("ctx 按权限清单构造", () => {
       );
       const ping = vi.fn(() => "pong");
       ctx.provide("counter@1", { ping });
-      ctx.provide("object-store@1", { uri: (key: string) => `s3://example/${key}` });
+      ctx.provide("trigger-source@1", { events: () => [] });
       try {
         const counter = ctx.provided.get("counter@1") as { ping: typeof ping };
-        const store = ctx.provided.get("object-store@1") as { uri(key: string): string };
+        const source = ctx.provided.get("trigger-source@1") as { events(): unknown[] };
         expect(() => counter.ping()).toThrow(/not served by this revision's grant/);
         expect(ping).not.toHaveBeenCalled();
-        expect(store.uri("key")).toBe("s3://example/key");
+        expect(source.events()).toEqual([]);
       } finally {
         await ctx.close();
       }
@@ -1137,7 +1140,7 @@ describe("ctx 按权限清单构造", () => {
       const { world, leases } = setup();
       world.hang = true;
       const { ctx, served } = await provide(leases);
-      expect(() => served.uri("key")).toThrow(/cannot be confirmed right now/);
+      expect(() => served.events()).toThrow(/cannot be confirmed right now/);
       await ctx.close();
     });
   });

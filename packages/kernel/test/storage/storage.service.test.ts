@@ -247,20 +247,24 @@ describe("键校验", () => {
 describe("无签名的对象引用（ObjectStore.uri）", () => {
   /** A store with the optional `uri` (spreading an instance would drop its prototype methods). */
   class UridStore extends MemoryObjectStore {
-    uri(key: string): string {
+    async uri(key: string): Promise<string> {
       return `s3://bucket/${key}`;
     }
   }
 
-  it("内核存储转发提供方的 uri，键带前缀并照常校验", () => {
-    const svc = new PrefixedStorage({ provider: () => new UridStore(), plugins: async () => [] });
-    expect(svc.kernel(ORG_A).uri?.("attachments/x")).toBe(
+  it("awaits the provider URI after validating and prefixing the key", async () => {
+    let provider = new UridStore();
+    const svc = new PrefixedStorage({ provider: () => provider, plugins: async () => [] });
+    await expect(svc.kernel(ORG_A).uri?.("attachments/x")).resolves.toBe(
       `s3://bucket/kernel/${ORG_A}/attachments/x`,
     );
     // the deploy-level store has its own prefix
-    expect(svc.deployment().uri?.("k")).toBe("s3://bucket/deployment/k");
+    await expect(svc.deployment().uri?.("k")).resolves.toBe("s3://bucket/deployment/k");
     // the key is validated like every other call (a key leaving the prefix never reaches the store)
-    expect(() => svc.kernel(ORG_A).uri?.("../x")).toThrow(StorageKeyError);
+    await expect(svc.kernel(ORG_A).uri?.("../x")).rejects.toThrow(StorageKeyError);
+    const prior = svc.kernel(ORG_A);
+    provider = new UridStore();
+    await expect(prior.uri?.("k")).rejects.toThrow(/provider changed/);
   });
 
   it("提供方没有 uri 时字段缺省：调用方退回 capybara://attachments/<id>", () => {
