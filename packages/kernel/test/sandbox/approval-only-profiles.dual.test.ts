@@ -580,9 +580,11 @@ describe("profile × crossing on a dial-in device: approvals through replica B, 
     // case below)
     const bound = await call(s, conv, "Bash", { command: "echo bound", description: "Bind" }, 1);
     expect(bound.payload.isError, bound.payload.content).toBe(false);
-    if (profile === "full-access")
+    expect((await permissions(s, conv)).profile).toBe("request-approval");
+    if (profile !== "request-approval") {
       await signNarrowDelegation(ownerB, s.orgId, d.deviceId, conv, d.signing);
-    if (profile !== "approve-for-me") await setProfile(s, conv, profile);
+      await setProfile(s, conv, profile);
+    }
     reviewModelAnswers("allow");
     const crossings = CROSSINGS(profile);
     let n = 1;
