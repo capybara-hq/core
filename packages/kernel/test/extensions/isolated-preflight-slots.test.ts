@@ -47,6 +47,17 @@ function harness(limit = 8) {
 }
 
 describe("preflight slots per org", () => {
+  it("keeps a single slot occupied through handoff to the last waiter", async () => {
+    const { slots, take, held } = harness(1);
+    const release = held("service");
+    const next = take("service");
+    release();
+    const done = await next;
+    expect(slots.held("org")).toBe(1);
+    done();
+    expect(slots.held("org")).toBe(0);
+  });
+
   it("keeps the last quarter of the slots for principals holding none", () => {
     expect(preflightHeadroom(8)).toBe(2);
     expect(preflightHeadroom(1)).toBe(1);

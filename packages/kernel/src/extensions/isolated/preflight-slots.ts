@@ -45,6 +45,9 @@ interface OrgSlots {
 }
 
 export interface PreflightSlotOptions {
+  /** Separate policy release gates use the original hook deadline. Real preflight
+   * slots always keep the default short wait. */
+  maxWaitMs?: number;
   setTimer?: (run: () => void, ms: number) => unknown;
   clearTimer?: (timer: unknown) => void;
   now?: () => number;
@@ -77,7 +80,10 @@ export class PreflightSlots {
       : this.blocked(slots, principal, limit());
     if (blocked === undefined) return this.take(org, slots, principal, limit);
     const now = (this.options.now ?? (() => performance.now()))();
-    const waitMs = Math.min(PREFLIGHT_WAIT_MS, (deadlineAt ?? Number.POSITIVE_INFINITY) - now);
+    const waitMs = Math.min(
+      this.options.maxWaitMs ?? PREFLIGHT_WAIT_MS,
+      (deadlineAt ?? Number.POSITIVE_INFINITY) - now,
+    );
     if (waitMs <= 0 || slots.waiters >= PREFLIGHT_WAITERS_PER_ORG) {
       this.forgetIfIdle(org, slots);
       throw this.refusal(blocked);
@@ -163,6 +169,9 @@ export class PreflightSlots {
         waiter.blocked = blocked;
         continue;
       }
+      // Reserve before unlinking the last waiter so remove cannot forget the
+      // org between owners when only one slot is available.
+      const release = this.take(org, slots, principal, limit);
       this.remove(org, slots, waiter);
       // The served principal goes to the back of the turn order.
       const rest = slots.waiting.get(principal);
@@ -170,7 +179,7 @@ export class PreflightSlots {
         slots.waiting.delete(principal);
         slots.waiting.set(principal, rest);
       }
-      waiter.resolve(this.take(org, slots, principal, limit));
+      waiter.resolve(release);
       return;
     }
   }

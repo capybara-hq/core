@@ -12,6 +12,7 @@ import {
   USAGE_COUNTER_EXTENSION_POINT,
   type UsageReportPayload,
 } from "@capybara-hq/plugin-sdk";
+import { STANDARD_CAPACITY } from "../config/capacity-presets.js";
 import type { KernelConfig } from "../config/schema.js";
 import type { LockService } from "../infra/lock/lock.service.js";
 import { linkSignals } from "../linked-signal.js";
@@ -21,6 +22,7 @@ import { type EffectiveConfig, NEEDS_CONFIG_REASON } from "./effective-config.js
 import { type InflightTracker, registrationKeys } from "./inflight.js";
 import type { CounterReportAdapter } from "./isolated/codecs/counter.js";
 import { policyVerdict } from "./isolated/codecs/hooks.js";
+import { PreflightSlots } from "./isolated/preflight-slots.js";
 import { SupersededBeforeAdmission } from "./isolated/rpc-frame.js";
 
 /** Default of `hooks.timeoutMs` (used when a host is built without kernel config, e.g. in tests). */
@@ -195,6 +197,7 @@ interface PolicyGroup {
   timeoutMs: number;
   orgId: string;
   reboundDeadline?: number;
+  releaseTurn?: true;
 }
 
 type CallResult =
@@ -282,6 +285,7 @@ export class HookRegistry {
       effectiveConfig(orgId: string, plugin: string): Promise<EffectiveConfig>;
       /** The warn-once markers (`lease`: set unless present, with a TTL). */
       locks: Pick<LockService, "lease">;
+      preflightsPerOrg?: () => number;
       config: () => { hooks: Pick<KernelConfig["hooks"], "timeoutMs"> };
       log: Logger;
     },
@@ -616,11 +620,65 @@ export class HookRegistry {
     }
   }
 
-  /** One plugin's policy hooks in registration order. */
+  // The freeze collects steady traffic into a burst. Pace its release per plugin
+  // and org at the service principal's share, before the real 50 ms preflight.
+  // No grant, lane or preflight slot is held while waiting here.
+  private readonly releasing = new Map<string, number>();
+  private readonly releaseSlots = new PreflightSlots(() => new Error("Policy release queue full"), {
+    maxWaitMs: Infinity,
+  });
+
   private async runPolicies(group: PolicyGroup): Promise<HookOutcome | undefined> {
-    const { src, hooks, signal, timeoutMs, reboundDeadline } = group;
-    if (hooks.length === 1) return this.runChain(group);
-    let firstDeadline = reboundDeadline;
+    const { src, signal, orgId, timeoutMs, reboundDeadline } = group;
+    // A call that crossed the freeze inside authorization has no turn yet.
+    // A call already queued here keeps its turn through the one permitted rebind.
+    if (group.releaseTurn) return this.runGroup(group, reboundDeadline);
+    const frozen =
+      reboundDeadline !== undefined || !!src.inflight.installGate || this.paused.has(src);
+    if (!frozen && !this.releasing.size) return this.runGroup(group);
+    const key = JSON.stringify([src.name, orgId]);
+    if (!frozen && !this.releasing.has(key)) return this.runGroup(group);
+    if (frozen) this.releasing.set(key, (this.releasing.get(key) ?? 0) + 1);
+    const deadline = reboundDeadline ?? performance.now() + timeoutMs;
+    let release: (() => void) | undefined;
+    try {
+      try {
+        release = await this.releaseSlots.acquire(
+          key,
+          "service",
+          this.d.preflightsPerOrg ?? (() => STANDARD_CAPACITY.preflightsPerOrg),
+          signal,
+          deadline,
+        );
+      } catch {
+        signal.throwIfAborted();
+        const expired = performance.now() >= deadline;
+        return {
+          allowed: false,
+          plugin: src.name,
+          reason: expired ? timeoutReason(src.name) : failedReason(src.name),
+          cause: expired ? "timeout" : "hook_error",
+        };
+      }
+      signal.throwIfAborted();
+      return await this.runGroup({ ...group, releaseTurn: true }, deadline);
+    } finally {
+      release?.();
+      if (frozen) {
+        const left = (this.releasing.get(key) ?? 1) - 1;
+        if (left) this.releasing.set(key, left);
+        else this.releasing.delete(key);
+      }
+    }
+  }
+
+  /** One plugin's policy hooks in registration order. */
+  private async runGroup(
+    group: PolicyGroup,
+    firstDeadline?: number,
+  ): Promise<HookOutcome | undefined> {
+    const { src, hooks, signal, timeoutMs } = group;
+    if (hooks.length === 1) return this.runChain(group, firstDeadline);
     for (let pause = this.paused.get(src); pause; pause = this.paused.get(src)) {
       firstDeadline ??= performance.now() + timeoutMs;
       const wait = linkSignals([signal]);

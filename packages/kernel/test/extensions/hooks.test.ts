@@ -45,6 +45,7 @@ import { createLogger } from "../../src/log.js";
 import { EmbedTickets } from "../../src/ui/embed-tickets.js";
 import type { HooksDrainState } from "../fixtures/plugins/hooks-drain/index.js";
 import { testHost } from "../helpers/extensions.js";
+import { gate } from "../helpers/runs.js";
 
 let pg: Awaited<ReturnType<typeof startTestPostgres>>;
 let rd: Awaited<ReturnType<typeof startTestRedis>>;
@@ -338,6 +339,62 @@ describe("HookRegistry.run: policy hooks", () => {
     expect(await running).toEqual({ allowed: true });
     expect(log).toEqual(["one", "one", "two", "two"]);
   });
+
+  it.each(["commit", "abort", "crossing"])(
+    "bounds policy release across a frozen burst on %s",
+    async (mode) => {
+      const { r, plugin, remove } = setup();
+      const old = plugin("alpha");
+      const decision = gate(),
+        finish = gate();
+      const source = {};
+      const seen: number[] = [];
+      let running = 0,
+        peak = 0,
+        arrived = 0;
+      const handle = async (event: ToolPreHookPayload) => {
+        seen.push((event.input as { n: number }).n);
+        peak = Math.max(peak, ++running);
+        await finish.promise;
+        running--;
+      };
+      const crossing = async () => {
+        arrived++;
+        await decision.promise;
+        throw new SupersededBeforeAdmission(source);
+      };
+      old.on("tool.preExecute", mode === "crossing" ? crossing : handle, { mode: "policy" });
+      const barrier = {
+        source,
+        config: async () => 1,
+        wait: async () => {
+          arrived++;
+          await decision.promise;
+          if (mode === "commit") throw new SupersededBeforeAdmission(source);
+        },
+      };
+      if (mode !== "crossing") old.inflight.installGate = barrier;
+      const run = (n: number, s = signal()) => r.run("tool.preExecute", toolPre({ n }), s);
+      const burst = Array.from({ length: 10 }, (_, i) => run(i));
+      await vi.waitFor(() => expect(arrived).toBeGreaterThanOrEqual(mode === "crossing" ? 10 : 6));
+      if (mode !== "abort") {
+        remove(old);
+        const next = plugin("alpha").on("tool.preExecute", handle, { mode: "policy" });
+        old.inflight.installGate = { ...barrier, target: new WeakRef(next.inflight) };
+      } else delete old.inflight.installGate;
+      decision.open();
+      await vi.waitFor(() => expect(seen.length).toBeGreaterThanOrEqual(6));
+      const next = run(10);
+      const cancel = new AbortController();
+      const cancelled = run(11, cancel.signal);
+      cancel.abort(new Error("withdrawn"));
+      await expect(cancelled).rejects.toThrow("withdrawn");
+      finish.open();
+      expect(await Promise.all([...burst, next])).toEqual(Array(11).fill({ allowed: true }));
+      expect(seen.sort((a, b) => a - b)).toEqual(Array.from({ length: 11 }, (_, i) => i));
+      expect(peak).toBe(6);
+    },
+  );
 
   it("charges a policy group pause to the original hook deadline", async () => {
     const { r, plugin } = setup({ timeoutMs: 50 });
