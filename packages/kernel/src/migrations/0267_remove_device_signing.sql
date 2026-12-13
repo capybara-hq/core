@@ -1,8 +1,83 @@
 -- Protocol 9 fences old writers. Outstanding work settles separately for each machine.
 -- Keep audit events and permission_call_grants (including task-grant evidence) intact.
+
+-- Hold the approval table lock through both the snapshot and deletion.
+ALTER TABLE approvals DROP CONSTRAINT IF EXISTS approvals_kind_check;
+
+-- Removing the last ask must not leave a waiting run without a timeout target.
+-- Match RunResume's other waits. The existing run-stop job finishes the run through
+-- Waits.abortWaiting and RunFinish, including checkpoint and child cleanup.
+WITH pending AS (
+  SELECT a.org_id, a.conversation_id, a.run_id, a.id, a.call_id, a.tool_key, r.status,
+    coalesce(e.payload->'step', '0'::jsonb) AS step
+  FROM approvals a
+  JOIN conversations c ON c.id = a.conversation_id AND c.org_id = a.org_id
+  JOIN runs r ON r.id = a.run_id AND r.conversation_id = c.id
+  LEFT JOIN conversation_events e ON e.conversation_id = c.id AND e.run_id = r.id
+    AND e.idem_key = 'approval_requested:' || a.id
+  WHERE a.kind = 'signature' AND a.status = 'pending'
+), stopping AS (
+  SELECT DISTINCT p.org_id, p.conversation_id, p.run_id FROM pending p
+  WHERE p.status = 'waiting'
+    AND NOT EXISTS (SELECT FROM approvals a WHERE a.run_id = p.run_id
+                    AND a.status = 'pending' AND a.kind <> 'signature')
+    AND NOT EXISTS (SELECT FROM questions q WHERE q.run_id = p.run_id AND q.status = 'pending')
+    AND NOT EXISTS (SELECT FROM subagent_dispatches d JOIN runs child ON child.id = d.child_run_id
+                    WHERE d.parent_run_id = p.run_id AND d.for_skill
+                      AND child.status IN ('queued','running','waiting'))
+), stop_jobs AS (
+  INSERT INTO outbox (queue, job_name, job_id, data, org_id)
+  SELECT 'cap-kernel-maintenance', 'run-stop', 'run-stop-' || run_id,
+    jsonb_build_object('conversationId', conversation_id, 'runId', run_id), org_id
+  FROM stopping ON CONFLICT (queue, job_id) WHERE dead_at IS NULL DO NOTHING
+), events AS (
+  -- ToolPipeline.runStep skips calls with a recorded result. Even a run resumed by
+  -- an independent wait cannot retry the retired call. Never create a tool approval.
+  SELECT org_id, conversation_id, run_id, 0 AS priority, 'approval_decided' AS type,
+    'approval_decided:' || id AS idem_key,
+    jsonb_build_object('approvalId', id, 'callId', call_id,
+                       'decision', 'cancelled', 'byAccountId', NULL) AS payload
+  FROM pending
+  UNION ALL
+  SELECT org_id, conversation_id, run_id, 1, 'tool_result', 'tool_result:' || run_id || ':' || call_id,
+    jsonb_build_object('step', step, 'callId', call_id, 'toolKey', tool_key, 'isError', true,
+                       'content', 'The pending device approval was cancelled during upgrade.')
+  FROM pending WHERE status IN ('waiting','running','queued')
+  UNION ALL
+  -- abortWaiting normally finds the remaining calls through the removed approval's step.
+  SELECT p.org_id, p.conversation_id, p.run_id, 2, 'tool_result',
+    'tool_result:' || p.run_id || ':' || (b->>'id'),
+    jsonb_build_object('step', p.step, 'callId', b->>'id', 'toolKey', b->>'name', 'isError', true,
+                       'content', 'The run was stopped before this tool call was executed.')
+  FROM pending p JOIN stopping s USING (org_id, conversation_id, run_id)
+  JOIN conversation_events e ON e.conversation_id = p.conversation_id AND e.run_id = p.run_id
+    AND e.idem_key = 'assistant:' || p.run_id || ':' || p.step::text
+  CROSS JOIN LATERAL jsonb_array_elements(e.payload->'content') b
+  WHERE b->>'type' = 'tool_call' AND b->>'id' IS NOT NULL
+), fresh AS (
+  SELECT DISTINCT ON (conversation_id, idem_key) * FROM events e
+  WHERE NOT EXISTS (SELECT FROM conversation_events old
+                    WHERE old.conversation_id = e.conversation_id AND old.idem_key = e.idem_key)
+  ORDER BY conversation_id, idem_key, priority
+), positions AS (
+  UPDATE conversations c SET last_seq = c.last_seq + f.n, updated_at = now()
+  FROM (SELECT conversation_id, count(*) AS n FROM fresh GROUP BY conversation_id) f
+  WHERE c.id = f.conversation_id RETURNING c.id, c.org_id, c.last_seq, c.last_seq - f.n AS base
+), delivery AS (
+  INSERT INTO outbox (queue, job_name, job_id, data, org_id)
+  SELECT 'cap-kernel-channels', 'deliver', 'deliver-' || p.id || '-' || p.last_seq,
+    jsonb_build_object('conversationId', p.id), p.org_id
+  FROM positions p JOIN channel_deliveries d ON d.conversation_id = p.id
+  ON CONFLICT (queue, job_id) WHERE dead_at IS NULL DO NOTHING
+)
+INSERT INTO conversation_events (org_id, conversation_id, run_id, seq, type, idem_key, payload)
+SELECT f.org_id, f.conversation_id, f.run_id,
+  p.base + row_number() OVER (PARTITION BY f.conversation_id ORDER BY f.priority, f.idem_key),
+  f.type, f.idem_key, f.payload
+FROM fresh f JOIN positions p ON p.id = f.conversation_id;
+
 -- capybara:allow-destructive signature requests have no decision path after the protocol cutover
 DELETE FROM approvals WHERE kind = 'signature';
-ALTER TABLE approvals DROP CONSTRAINT IF EXISTS approvals_kind_check;
 ALTER TABLE approvals ADD CONSTRAINT approvals_kind_check
   CHECK (kind IN ('tool', 'network', 'git', 'command', 'secure_input'));
 

@@ -1,10 +1,14 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { startTestPostgres } from "@capybara-hq/testing";
+import { startTestPostgres, startTestRedis } from "@capybara-hq/testing";
 import { sql } from "kysely";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createDb } from "../../src/db/pool.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { KERNEL_MIGRATIONS_DIR } from "../../src/kernel.js";
+import { Offboarding, type RunStopJobData } from "../../src/orgs/offboarding.js";
+import { Waits } from "../../src/runtime/waits.js";
+import { type BuiltKernel, buildKernelWithConfig, runConfig } from "../helpers/runs.js";
 import { migrateThrough } from "./migrate-through.js";
 
 const tables = [
@@ -33,10 +37,39 @@ const seed = sql`
 const legacy = sql`
   INSERT INTO capybara.runs (id,conversation_id,status,agent_version,trigger_account_id)
     VALUES ('run','c','completed',1,'a');
+  INSERT INTO capybara.conversations (id,org_id,account_id,agent_id,kind,last_seq)
+    SELECT id,'one','a','agent','chat',2 FROM unnest(ARRAY['sole','also-approval','also-question','also-child','child']) id;
+  INSERT INTO capybara.runs (id,conversation_id,status,agent_version,trigger_account_id,waiting_since)
+    SELECT id,id,'waiting',1,'a',now() FROM capybara.conversations WHERE kind='chat';
+  INSERT INTO capybara.channel_connections (id,org_id,plugin,name,agent_id,created_by)
+    VALUES ('channel','one','example','Test','agent','a');
+  INSERT INTO capybara.channel_deliveries (conversation_id,connection_id,target)
+    VALUES ('also-question','channel','{}');
+  INSERT INTO capybara.subagent_dispatches
+    (parent_run_id,parent_call_id,parent_conversation_id,step,child_conversation_id,child_run_id,budget_run_id,for_skill)
+    VALUES ('also-child','fork','also-child',1,'child','child','also-child',true);
+  INSERT INTO capybara.questions (id,org_id,conversation_id,run_id,call_id,spec,expires_at)
+    VALUES ('question','one','also-question','also-question','q','{}',now()+interval '1 hour');
+  INSERT INTO capybara.approvals
+    (id,org_id,conversation_id,run_id,call_id,tool_key,spec_hash,requested_for,expires_at,kind)
+    SELECT 'ask-'||id,'one',id,id,'host','Host','spec','a',now()+interval '1 hour','signature'
+    FROM capybara.runs WHERE id IN ('sole','also-approval','also-question','also-child');
+  INSERT INTO capybara.conversation_events (conversation_id,org_id,run_id,seq,idem_key,type,payload)
+    SELECT run_id,org_id,run_id,1,'assistant:'||run_id||':3','assistant_message',
+      '{"step":3,"content":[{"type":"tool_call","id":"host","name":"Host","input":{}},
+        {"type":"tool_call","id":"later","name":"Read","input":{}}]}'::jsonb
+    FROM capybara.approvals WHERE kind='signature'
+    UNION ALL
+    SELECT run_id,org_id,run_id,2,'approval_requested:'||id,'approval_requested',
+      jsonb_build_object('approvalId',id,'callId',call_id,'toolKey',tool_key,'step',3,'signatureRequired',true,
+        'requestedFor','a','approverRole',NULL,'expiresAt',expires_at)
+    FROM capybara.approvals WHERE kind='signature';
+  INSERT INTO capybara.outbox (queue,job_name,job_id,org_id,data,run_at)
+    SELECT 'cap-kernel-maintenance','wait-timeout','wait-timeout-'||id,org_id,
+      jsonb_build_object('kind','approval','id',id),expires_at FROM capybara.approvals WHERE kind='signature';
   INSERT INTO capybara.approvals
     (id,org_id,conversation_id,run_id,call_id,tool_key,spec_hash,requested_for,expires_at,kind,signature)
-    VALUES ('ordinary','one','c','run','call','Read','spec','a',now(),'tool','{}'),
-           ('ask','one','c','run','ask','Read','spec','a',now(),'signature',NULL);
+    VALUES ('ordinary','one','also-approval','also-approval','later','Read','spec','a',now(),'tool','{}');
   INSERT INTO capybara.permission_call_grants
     (id,org_id,root_conversation_id,conversation_id,device_id,account_id,run_id,call_id,
      tool_key,spec_hash,call_input_hash,resolved_input_hash,profile,profile_revision,
@@ -84,6 +117,8 @@ const legacy = sql`
       CASE WHEN i.method='backgroundStart' THEN '{}'::jsonb END,i.acked,i.state='revoked' AND NOT i.acked
     FROM (VALUES ('fg','dev','exec','dispatching',false),
                  ('bg','dev','backgroundStart','background-running',false),
+                 ('bg-sent','dev','backgroundStart','dispatching',false),
+                 ('bg-stop','dev','backgroundStart','revoked',false),
                  ('file','dev','writeFile','started-or-unknown',false),
                  ('waiting','dev','exec','admitted',false),
                  ('owed','other','exec','revoked',false),
@@ -92,6 +127,16 @@ const legacy = sql`
                  ('external','cloud','exec','dispatching',false))
       AS i(operation_id,device_id,method,state,acked)
     JOIN capybara.devices d ON i.device_id=d.id;
+  INSERT INTO capybara.background_tasks
+    (id,org_id,conversation_id,sandbox_conversation_id,device_id,run_id,call_id,trigger_account_id,
+     description,command,output_path,working_root,deadline_at,retain_until,sandbox_created_at,launch_state,
+     operation_id,input_digest,run_execution_id,task_tag,instance_id,instance_provider,instance_provider_version,
+     instance_generation,profile_revision,ceiling_revision,execution_ref,cancel_requested_at)
+    SELECT id,'one','c','c','dev','run',id,'a','Task','true','/workspace/out','/workspace',
+      now(),now(),now(),state,id,'input','execution',id,'dev','provider','1','1',1,'1',
+      CASE WHEN state <> 'dispatched' THEN '{}'::jsonb END,
+      CASE WHEN state='cancel-pending' THEN '2025-01-01Z'::timestamptz END
+    FROM (VALUES ('bg','acknowledged'),('bg-sent','dispatched'),('bg-stop','cancel-pending')) t(id,state);
   UPDATE capybara.device_machines SET consent='{}', consent_revision=1, pinned_keys='[]';
 `;
 
@@ -115,6 +160,17 @@ describe.each(["upgrade", "fresh"])("0267 %s", (mode) => {
     await pg?.stop();
   });
 
+  async function repeatMigration() {
+    const file = await readFile(
+      join(KERNEL_MIGRATIONS_DIR, "0267_remove_device_signing.sql"),
+      "utf8",
+    );
+    await db.transaction().execute(async (tx) => {
+      await sql`SET LOCAL search_path TO capybara, public`.execute(tx);
+      await sql.raw(file).execute(tx);
+    });
+  }
+
   it("fences only affected enrollments and never replaces a pending fence on repeat", async () => {
     const readFences = async () =>
       (
@@ -128,18 +184,25 @@ describe.each(["upgrade", "fresh"])("0267 %s", (mode) => {
     expect(fences.map((f) => f.device_id)).toEqual(devices);
     expect(new Set(fences.map((f) => f.fence)).size).toBe(devices.length);
     if (mode === "upgrade") expect(fences[0]?.boot).toBe("old-boot");
-    const file = await readFile(
-      join(KERNEL_MIGRATIONS_DIR, "0267_remove_device_signing.sql"),
-      "utf8",
-    );
-    await db.transaction().execute(async (tx) => {
-      await sql`SET LOCAL search_path TO capybara, public`.execute(tx);
-      await sql.raw(file).execute(tx);
-    });
+    await repeatMigration();
     expect(await readFences()).toEqual(fences);
   });
 
   if (mode === "upgrade") {
+    it("preserves prior background cancellations and marks other launches cancel-pending", async () => {
+      expect(
+        (
+          await sql`SELECT operation_id,launch_state,cancel_requested_at='2025-01-01Z' AS original
+        FROM capybara.background_tasks ORDER BY operation_id`.execute(db)
+        ).rows,
+      ).toEqual(
+        ["bg", "bg-sent", "bg-stop"].map((operation_id) => ({
+          operation_id,
+          launch_state: "cancel-pending",
+          original: operation_id === "bg-stop",
+        })),
+      );
+    });
     it("owes active and previous stops without inventing acknowledgements", async () => {
       expect(
         (
@@ -158,7 +221,11 @@ describe.each(["upgrade", "fresh"])("0267 %s", (mode) => {
           )
         ).rows,
       ).toEqual([
-        { id: "host", kill_tags: ["bg", "fg", "waiting"], kill_acked_at: null },
+        {
+          id: "host",
+          kill_tags: ["bg", "bg-sent", "bg-stop", "fg", "waiting"],
+          kill_acked_at: null,
+        },
         { id: "prior", kill_tags: ["previous-tag"], kill_acked_at: null },
       ]);
       expect(
@@ -168,7 +235,11 @@ describe.each(["upgrade", "fresh"])("0267 %s", (mode) => {
             db,
           )
         ).rows,
-      ).toEqual(["bg", "fg", "file", "owed", "waiting"].map((operation_id) => ({ operation_id })));
+      ).toEqual(
+        ["bg", "bg-sent", "bg-stop", "fg", "file", "owed", "waiting"].map((operation_id) => ({
+          operation_id,
+        })),
+      );
       expect(
         (
           await sql`SELECT operation_id,state,revoke_acknowledged FROM capybara.sandbox_operation_intents
@@ -247,6 +318,109 @@ describe.each(["upgrade", "fresh"])("0267 %s", (mode) => {
       ).rejects.toMatchObject({ code: "23514" });
     });
 
+  if (mode === "upgrade")
+    describe("retired waits", () => {
+      let redis: Awaited<ReturnType<typeof startTestRedis>>;
+      let kernel: BuiltKernel;
+      beforeAll(async () => {
+        redis = await startTestRedis();
+        kernel = await buildKernelWithConfig(
+          runConfig({ pg: pg.url, redis: redis.url }, { roles: ["api"], extensions: [] }),
+        );
+      });
+      afterAll(async () => {
+        await kernel?.close();
+        await redis?.stop();
+      });
+      it("cancels only the obsolete call when another wait is pending", async () => {
+        expect(
+          (
+            await sql`SELECT run_id,payload->>'callId' AS call_id FROM capybara.conversation_events
+        WHERE type='tool_result' AND run_id LIKE 'also-%' AND payload->>'isError'='true' ORDER BY run_id`.execute(
+              db,
+            )
+          ).rows,
+        ).toEqual(
+          ["also-approval", "also-child", "also-question"].map((run_id) => ({
+            run_id,
+            call_id: "host",
+          })),
+        );
+        expect(
+          (
+            await sql`SELECT job_id FROM capybara.outbox WHERE queue='cap-kernel-channels'
+          AND job_name='deliver' AND org_id='one'`.execute(db)
+          ).rows,
+        ).toEqual([{ job_id: "deliver-also-question-4" }]);
+        expect(
+          (await sql`SELECT status FROM capybara.questions WHERE id='question'`.execute(db)).rows,
+        ).toEqual([{ status: "pending" }]);
+        expect(
+          (
+            await sql`SELECT count(*)::int AS n FROM capybara.conversation_events
+        WHERE type='approval_decided' AND payload->>'decision'='cancelled'`.execute(db)
+          ).rows,
+        ).toEqual([{ n: 4 }]);
+      });
+      it("delivers the sole wait's terminal stop once even with late timeout delivery", async () => {
+        const jobs = await sql<{
+          org_id: string;
+          job_id: string;
+          data: RunStopJobData;
+        }>`SELECT org_id,job_id,data FROM capybara.outbox
+        WHERE job_name='run-stop' AND queue='cap-kernel-maintenance'`.execute(db);
+        expect(jobs.rows).toEqual([
+          {
+            org_id: "one",
+            job_id: "run-stop-sole",
+            data: { conversationId: "sole", runId: "sole" },
+          },
+        ]);
+        const [job] = jobs.rows;
+        if (!job) throw new Error("missing stop");
+        await withOrgScope(job.org_id, async () => {
+          const timeout = () => kernel.app.get(Waits).expire("approval", "ask-sole");
+          await timeout();
+          await kernel.app.get(Offboarding).stopRun(job.data);
+          await timeout();
+          await kernel.app.get(Offboarding).stopRun(job.data);
+        });
+        expect(
+          (
+            await sql`SELECT id,status FROM capybara.runs WHERE id='sole' OR id LIKE 'also-%' ORDER BY id`.execute(
+              db,
+            )
+          ).rows,
+        ).toEqual(
+          ["also-approval", "also-child", "also-question", "sole"].map((id) => ({
+            id,
+            status: id === "sole" ? "aborted" : "waiting",
+          })),
+        );
+        expect(
+          (
+            await sql`SELECT idem_key FROM capybara.conversation_events WHERE run_id='sole' AND seq>2 ORDER BY seq`.execute(
+              db,
+            )
+          ).rows,
+        ).toEqual(
+          [
+            "approval_decided:ask-sole",
+            "tool_result:sole:host",
+            "tool_result:sole:later",
+            "run_aborted:sole",
+          ].map((idem_key) => ({ idem_key })),
+        );
+        expect(
+          (
+            await sql`SELECT FROM capybara.outbox WHERE job_name='run' AND data->>'runId'='sole'`.execute(
+              db,
+            )
+          ).rows,
+        ).toEqual([]);
+      });
+    });
+
   it("forces org policies, enforces target and work identity and preserves outstanding stops", async () => {
     const grant = (id: string, conversation: string | null, task: string | null, device = "dev") =>
       sql`INSERT INTO capybara.device_delegations
@@ -281,6 +455,23 @@ describe.each(["upgrade", "fresh"])("0267 %s", (mode) => {
         (org_id,binding_id,authority_kind,authority_id,revision,required_scope)
         VALUES ('one','work','delegation','automation',1,'{}');
     `.execute(db);
+    await sql`INSERT INTO capybara.device_host_services (org_id,device_id,extension,service)
+      VALUES ('one','dev','new','after-upgrade')`.execute(db);
+    await repeatMigration();
+    expect(
+      (
+        await sql`SELECT id FROM capybara.device_delegations WHERE revoked_at IS NULL ORDER BY id`.execute(
+          db,
+        )
+      ).rows,
+    ).toEqual([{ id: "automation" }, { id: "delegation" }]);
+    expect(
+      (
+        await sql`SELECT stop_owed_at FROM capybara.device_host_services WHERE service='after-upgrade'`.execute(
+          db,
+        )
+      ).rows,
+    ).toEqual([{ stop_owed_at: null }]);
     await expect(
       sql`UPDATE capybara.device_owner_consents SET kind='service',service='local-agents.agents'`.execute(
         db,
