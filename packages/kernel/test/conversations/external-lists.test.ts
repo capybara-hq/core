@@ -120,6 +120,8 @@ beforeAll(async () => {
   setFakeTargetDevices([
     { deviceId: device, ready: true, models: [], efforts: [], modes: [], defaults: {} },
   ]);
+  // The target can serve before this replica observes the fixture's committed grants.
+  await observeFixtureGrants();
   const points = k.app.get(ExtensionPointDefaults);
   await waitFor(
     () => withOrgScope(orgId, () => points.serves(orgId, TARGET_POINT, EXT)),
@@ -147,11 +149,14 @@ async function observeFixtureGrants() {
 }
 
 /** Switches the target's extension on or off in the org. */
-const setTargetEnabled = (enabled: boolean) =>
-  withOrgScope(orgId, () =>
+async function setTargetEnabled(enabled: boolean) {
+  await withOrgScope(orgId, () =>
     sql`UPDATE capybara.component_org_switches SET enabled = ${enabled}
       WHERE kind = 'extension' AND component_id = ${EXT} AND org_id = ${orgId}`.execute(raw),
   );
+  // Restoring the switch also advances the epoch. Settle it before the next mirror call.
+  if (enabled) await observeFixtureGrants();
+}
 
 interface ConversationOut {
   id: string;
