@@ -255,11 +255,15 @@ export function storageComparison(host: {
         await expect(
           files.open(org, { ...file, blob: { ...file.blob, etag: "different" } }),
         ).resolves.toBeNull();
-        const pinned = files.modelRef(org, { ...file, refKey: "prior/path", refEtag: "prior" });
+        const pinned = await files.modelRef(org, {
+          ...file,
+          refKey: "prior/path",
+          refEtag: "prior",
+        });
         expect(pinned.etag).toBe("prior");
         expect(pinned.uri).toBe(`capybara://attachments/${image}`);
         expect(facts.get(image)).toMatchObject({
-          ...files.modelRef(org, file),
+          ...(await files.modelRef(org, file)),
           size: file.blob.size,
         });
         const bytes = await media.fetchMedia(
