@@ -1457,6 +1457,23 @@ environment leaves unset. An invalid value stops the guard with the variable nam
 | `EXTENSION_ENGINE_<CLASS>_MEMORY` | `standard` and `control` 192 MiB, `stream` 384 MiB | Memory limit of a sandbox of the class: 64 MiB to a quarter of the budget. |
 | `EXTENSION_ENGINE_<CLASS>_CPUS` | `standard` and `control` 0.5, `stream` 1.0 | CPU limit of a sandbox of the class: 0.1 to `NCPU`. |
 
+With `extensionHost.capacity.laneClass` set to `auto`, an isolated serving lane uses
+`stream` if the extension provides a `channel` or `model-provider` point and `standard`
+otherwise. Streaming a response or processing a large file does not change the class.
+Only points admitted for isolation can run this way. Set the same field to
+`standard` or `stream` to force that class for all serving lanes. Non-serving lanes always use `control`.
+
+Replace `<CLASS>` with `STANDARD`, `STREAM` or `CONTROL` in the guard environment.
+For example, set `EXTENSION_ENGINE_STREAM_MEMORY=512MiB` and
+`EXTENSION_ENGINE_STREAM_CPUS=1.25` on a node with at least a 2 GiB sandbox budget
+and two CPUs. CPU values accept up to two decimal places. Restart the guard to apply
+changes to new sandboxes. Upgrade the guard and sandbox image together. The guard sets
+the cgroup limits and passes the same limits and node bounds to PID 1. Missing or invalid
+arguments or a looser cgroup limit stop startup before the worker runs.
+PID 1 enforces the quarter-budget ceiling even for defaults. Allow at least 768 MiB
+of sandbox budget for default standard or control lanes and 1536 MiB for default stream
+lanes. On smaller budgets, lower the corresponding class memory before starting lanes.
+
 `MemTotal` is the memory of the whole host. Docker reads it from `/proc/meminfo`, which is not
 limited by a cgroup, so an Engine in a memory-limited container or pod still reports the full
 host. On Kubernetes, other pods share the node: set `EXTENSION_ENGINE_SANDBOX_BUDGET` to the

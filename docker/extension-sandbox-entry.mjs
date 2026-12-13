@@ -3,7 +3,6 @@ import { readFileSync, statfsSync } from "node:fs";
 import { networkInterfaces } from "node:os";
 
 const USER = 10001;
-const MEMORY = 192 * 1024 * 1024;
 const SCRATCH = 16 * 1024 * 1024;
 const WORKER = "/app/dist/extensions/isolated/child.js";
 /** The most characters of observed values a failed check reports. */
@@ -73,7 +72,24 @@ function mountOptionsOf(mountinfo) {
   );
 }
 
+// Docker supplies the guard's Cmd before any worker code runs. Never read limits from RPC.
+function resourceProfile(args) {
+  const [memoryBytes, nanoCpus, budgetBytes, nodeCpus] = args.map(Number);
+  if (
+    args.length !== 4 ||
+    !args.every((arg) => /^[1-9][0-9]{0,15}$/.test(arg) && Number.isSafeInteger(Number(arg))) ||
+    memoryBytes < 64 * 1024 * 1024 ||
+    memoryBytes > budgetBytes / 4 ||
+    nanoCpus < 100_000_000 ||
+    nanoCpus > nodeCpus * 1e9
+  ) {
+    throw new IsolationCheckError("resource_profile", "invalid");
+  }
+  return { memoryBytes, nanoCpus };
+}
+
 function verifySandbox() {
+  const { memoryBytes, nanoCpus } = resourceProfile(process.argv.slice(2));
   check("user_namespace", () => {
     const identity = read("/proc/self/uid_map")
       .split("\n")
@@ -130,7 +146,7 @@ function verifySandbox() {
     const swap = read("/sys/fs/cgroup/memory.swap.max");
     const bytes = Number(max);
     return {
-      ok: bytes > 0 && bytes <= MEMORY && swap === "0",
+      ok: bytes > 0 && bytes <= memoryBytes && swap === "0",
       observed: `memory.max=${count(max)} memory.swap.max=${count(swap)}`,
     };
   });
@@ -145,7 +161,12 @@ function verifySandbox() {
     const quota = Number(rawQuota);
     const period = Number(rawPeriod);
     return {
-      ok: quota > 0 && period > 0 && quota * 2 <= period,
+      ok:
+        Number.isSafeInteger(quota) &&
+        Number.isSafeInteger(period) &&
+        quota > 0 &&
+        period > 0 &&
+        BigInt(quota) * 1_000_000_000n <= BigInt(period) * BigInt(nanoCpus),
       observed: `cpu.max=${count(rawQuota)} ${count(rawPeriod)}`,
     };
   });
