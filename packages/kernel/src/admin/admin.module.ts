@@ -27,6 +27,7 @@ import { ToolWatchQueueModule } from "../tools/tool-watch-queue.module.js";
 import { AccountErasures } from "./account-erasures.js";
 import { AuditLogService } from "./audit-log.service.js";
 import { ErasureDispositions } from "./erasure-dispositions.js";
+import { ExtensionUsageService } from "./extension-usage.service.js";
 import { AdminHealthService } from "./health.service.js";
 import { OrgNetworkAdmin } from "./org-network.service.js";
 import { OutboxDeadService } from "./outbox-dead.service.js";
@@ -86,6 +87,7 @@ import { UsageCountersService } from "./usage-counters.service.js";
     AdminOverviewService,
     AdminHealthService,
     AdminUsageService,
+    ExtensionUsageService,
     UsageCountersService,
     OutboxDeadService,
     OrgNetworkAdmin,
@@ -98,6 +100,7 @@ import { UsageCountersService } from "./usage-counters.service.js";
     AdminOverviewService,
     AdminHealthService,
     AdminUsageService,
+    ExtensionUsageService,
     UsageCountersService,
     OutboxDeadService,
     OrgNetworkAdmin,

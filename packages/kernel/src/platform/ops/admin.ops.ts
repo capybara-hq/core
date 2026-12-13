@@ -3,13 +3,18 @@ import { z } from "zod";
 import { DeploymentSettingsBody, PurposeParams } from "../../admin/admin.schemas.js";
 import { AuditActorsQuery, AuditListQuery } from "../../admin/audit.schemas.js";
 import { AuditLogService } from "../../admin/audit-log.service.js";
+import { ExtensionUsageService } from "../../admin/extension-usage.service.js";
 import { AdminHealthService } from "../../admin/health.service.js";
 import {
   LoginSourceBody,
   LoginSourceParams,
   LoginSourcesOrderBody,
 } from "../../admin/login-sources.schemas.js";
-import { UsageCountersQuery, UsageQuery } from "../../admin/overview.schemas.js";
+import {
+  ExtensionUsageQuery,
+  UsageCountersQuery,
+  UsageQuery,
+} from "../../admin/overview.schemas.js";
 import { type AdminAttention, AdminOverviewService } from "../../admin/overview.service.js";
 import { AdminUsageService } from "../../admin/usage.service.js";
 import { UsageCountersService } from "../../admin/usage-counters.service.js";
@@ -18,6 +23,8 @@ import { ExtensionDisplayNames } from "../../extensions/display-name.js";
 import { ExtensionRegistry } from "../../extensions/registry.js";
 import { LoginSourcesService } from "../../identity/login-sources.js";
 import { DEPLOYMENT_SETTINGS_PATCH, SettingsService } from "../../identity/settings.js";
+import { withOrgScope } from "../../infra/database/org-scope.js";
+import { runOutsideTransaction } from "../../infra/database/transaction-host.js";
 import { ModelDisabledPatch, ModelProviderParams } from "../../models/enablement.controller.js";
 import { ModelEnablement } from "../../models/enablement.js";
 import { MODEL_PRICE_PUT, PricesService } from "../../models/prices.js";
@@ -175,6 +182,7 @@ export class AdminOperations implements OnModuleInit {
     @Inject(AdminOverviewService) private readonly overview: AdminOverviewService,
     @Inject(AdminHealthService) private readonly health: AdminHealthService,
     @Inject(AdminUsageService) private readonly usage: AdminUsageService,
+    @Inject(ExtensionUsageService) private readonly extensionUsage: ExtensionUsageService,
     @Inject(UsageCountersService) private readonly usageCounters: UsageCountersService,
     @Inject(LoginSourcesService) private readonly loginSources: LoginSourcesService,
     @Inject(StorageStatusService) private readonly storage: StorageStatusService,
@@ -254,6 +262,26 @@ export class AdminOperations implements OnModuleInit {
           },
         ],
         run: (input) => this.usage.week(input.tz),
+      }),
+      defineOperation({
+        id: "admin.extension-usage",
+        description:
+          "Read hourly extension workload for the conversation's organization (super admin). Supply the exclusive UTC hour end for 24 complete hours. Pages show newest hours first, then plugin, with busy seconds, invocations, stream frames, network bytes and broker callbacks by family. Missing records do not imply zero usage. These counters cannot establish saturation.",
+        input: ExtensionUsageQuery.omit({ orgId: true }).strict(),
+        example: { to: "2025-12-13T16:00:00Z", page: 1, size: 20 },
+        authz: { superAdmin: true },
+        mirrors: ["GET /api/v1/admin/overview/extension-usage"],
+        confirm: "read",
+        errors: [
+          {
+            code: "admin.usage_unavailable",
+            next: "The query timed out. Try again in a few minutes.",
+          },
+        ],
+        run: (input, ctx) =>
+          runOutsideTransaction(() =>
+            withOrgScope(ctx.orgId, () => this.extensionUsage.read(input)),
+          ),
       }),
       defineOperation({
         id: "admin.usage-counters",
