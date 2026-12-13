@@ -170,7 +170,6 @@ export class AccountsService {
     @Inject(SuperAdminLock) private readonly adminLock: SuperAdminLock,
     @Inject(SetupLock) private readonly setupLock: SetupLock,
     @Inject(PermissionCeilingWrites) private readonly ceilings: PermissionCeilingWrites,
-    /** The owed stops of a disabled account's host services. */
     @Inject(KERNEL_BUS) private readonly bus: Pick<ExtensionContext["bus"], "publish">,
     @Inject(OutboxService) private readonly outbox: Pick<OutboxService, "add">,
   ) {}
@@ -184,14 +183,17 @@ export class AccountsService {
     await asPlatform("Revoke an account's machine credentials in all its orgs", async () => {
       // org-filter: deployment-wide revocation is restricted to this account in every org.
       const devices = await this.db
-        .selectFrom("devices as d")
-        .innerJoin("device_machines as m", "m.device_id", "d.id")
-        .select(["d.id", "d.org_id", "m.id as machine_id"])
-        .whereRef("m.org_id", "=", "d.org_id")
-        .where("m.account_id", "=", accountId)
-        .where("m.revoked_at", "is", null)
-        .orderBy("d.id")
-        .forNoKeyUpdate("d")
+        .selectFrom("devices")
+        .select(["id", "org_id"])
+        .where("id", "in", (eb) =>
+          eb
+            .selectFrom("device_machines")
+            .select("device_id")
+            .where("account_id", "=", accountId)
+            .where("revoked_at", "is", null),
+        )
+        .orderBy("id")
+        .forNoKeyUpdate()
         .execute();
       for (const d of devices) {
         const scope = { orgId: d.org_id, deviceId: d.id };
@@ -201,7 +203,7 @@ export class AccountsService {
           .updateTable("device_machines")
           .set({ revoked_at: sql<Date>`now()` })
           .where("org_id", "=", d.org_id)
-          .where("id", "=", d.machine_id)
+          .where("device_id", "=", d.id)
           .where("account_id", "=", accountId)
           .where("revoked_at", "is", null)
           .returning("id")
