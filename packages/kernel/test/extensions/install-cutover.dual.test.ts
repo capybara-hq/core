@@ -34,13 +34,22 @@ it("holds both install generations behind durable warm and freeze receipts", () 
   cutover("approval"));
 it("rechecks org admission on both replicas after an unrelated epoch change", () =>
   cutover("unrelated"));
+it("rejects an equal-size swap of eligible orgs during the cutover recheck", () => cutover("swap"));
 it.each(["revoke", "disable", "churn", "fault", "unavailable"] as const)(
   "withholds receipts during the org check (%s)",
   (mode) => cutover(mode),
 );
 
 async function cutover(
-  mode: "approval" | "unrelated" | "revoke" | "disable" | "churn" | "fault" | "unavailable",
+  mode:
+    | "approval"
+    | "unrelated"
+    | "revoke"
+    | "disable"
+    | "swap"
+    | "churn"
+    | "fault"
+    | "unavailable",
 ) {
   const [postgres, redis] = await Promise.all([startTestPostgres(), startTestRedis()]);
   const root = await mkdtemp(join(tmpdir(), "capybara-isolated-revocation-"));
@@ -104,7 +113,13 @@ async function cutover(
           serving.set(replica, manifest.version);
         },
         warmStatus: () => ready,
-        warmTargets: () => [{ mode: "org", orgId, count: 1 }],
+        // Read the disabled org first so both admission decisions precede the swap.
+        warmTargets: () =>
+          (mode === "swap" ? [otherOrgId, orgId] : [orgId]).map((orgId) => ({
+            mode: "org",
+            orgId,
+            count: 1,
+          })),
         startupWarmTargets: () => [],
         prewarm: async () => {
           if (beforeBind && replica === 1) await pause;
@@ -173,6 +188,17 @@ async function cutover(
       await cli.ops.enable(name, null);
     });
 
+    if (mode === "swap") {
+      await asPlatform("seed opposite admission states for two test orgs", () =>
+        db
+          .insertInto("component_org_switches")
+          .values([
+            { org_id: orgId, kind: "extension", component_id: name, enabled: true },
+            { org_id: otherOrgId, kind: "extension", component_id: name, enabled: false },
+          ])
+          .execute(),
+      );
+    }
     for (const replica of [0, 1]) {
       apps.push(
         await startKernelApp(
@@ -214,6 +240,16 @@ async function cutover(
           .where("plugin", "=", name)
           .where("version", "=", "2.0.0")
           .executeTakeFirstOrThrow();
+      if (mode === "swap")
+        return asPlatform("swap test org admission in one commit", () =>
+          db
+            .updateTable("component_org_switches")
+            .set({ enabled: sql<boolean>`not enabled` })
+            .where("kind", "=", "extension")
+            .where("component_id", "=", name)
+            .where("org_id", "in", [orgId, otherOrgId])
+            .executeTakeFirstOrThrow(),
+        );
       const changedOrg = mode === "disable" ? orgId : otherOrgId;
       return withOrgScope(changedOrg, () =>
         db
@@ -279,6 +315,7 @@ async function cutover(
         fault: "recheck_failed",
         unavailable: "epoch_unavailable",
         disable: "authority",
+        swap: "authority",
         revoke: "authority",
       }[mode];
       resume();
