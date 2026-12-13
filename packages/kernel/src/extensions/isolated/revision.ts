@@ -1325,6 +1325,8 @@ async function bind(
         if (storage) {
           if (!codec) throw new IsolatedRpcError("refused");
           const live = grant;
+          if (codecCall.method === "list" && storageGate?.isProbe(meta.signal))
+            scope.storageProbe = () => !signal.aborted && storageGate.isProbe(meta.signal);
           const confirm = async () => (await live.confirm?.()) === true && !signal.aborted;
           const reply = await lanes.invoke(id, () => [storage.request(codec, confirm)], scope);
           // Redeem before releasing the grant. No signed result is a lane reply.

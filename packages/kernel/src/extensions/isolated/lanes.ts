@@ -157,6 +157,8 @@ export interface Invocation {
   target?: import("./target-exchange.js").TargetExchange;
   /** Trusted method policy for the live call. */
   credentialConfig?: CredentialConfig;
+  /** Host-only proof that this exact startup listing is still the gate's probe. */
+  storageProbe?: () => boolean;
   providerProbe?: boolean;
   privateSearch?: boolean;
   toolCall?: unknown;

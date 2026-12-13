@@ -998,8 +998,19 @@ export function createIsolatedBroker(options: BrokerOptions): IsolatedBroker {
     // Upgraded connections are not brokered for isolated code (plan task 3.1c; invocation-scoped
     // frames are plan row 4.2b): refused whatever the scope, before any other check.
     if (UPGRADE_METHODS.has(name)) return refuse();
+    // The registry cannot publish this generation before its first ListObjects succeeds.
+    // Only the host-bound probe may cross that barrier. The ordinary handle, operation,
+    // lane and grant checks still run in dispatchStorageStep before and after the read.
+    const admitted = () =>
+      isCurrent(signal) ||
+      (!signal.aborted &&
+        name === "objectStore.step" &&
+        args[1] === "list" &&
+        scope.mode === "deployment" &&
+        org === undefined &&
+        scope.storageProbe?.() === true);
     const run = async () => {
-      if (!isCurrent(signal)) return refuse();
+      if (!admitted()) return refuse();
       // an HTTP route invocation's body, written response and socket (plan task 3.2b): only on
       // the invocation the kernel opened for that request
       if (name.startsWith("target.")) {
@@ -1165,7 +1176,7 @@ export function createIsolatedBroker(options: BrokerOptions): IsolatedBroker {
     }
     // The scope was checked before dispatch. Reporting a completed write as refused can cause
     // the caller to repeat it. Reads and live handles still require current authority.
-    if (!ACKNOWLEDGED_WRITES.has(name) && !isCurrent(signal)) return refuse();
+    if (!ACKNOWLEDGED_WRITES.has(name) && !admitted()) return refuse();
     return result;
   };
   return Object.assign(brokerCall, { childLogText });

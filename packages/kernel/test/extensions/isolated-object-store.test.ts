@@ -6,6 +6,8 @@ import {
 } from "@capybara-hq/plugin-sdk";
 import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
+import type { KernelExtensionContext } from "../../src/ctx/create-ctx.js";
+import { createIsolatedBroker } from "../../src/extensions/isolated/broker.js";
 import { invocationUsesConfig } from "../../src/extensions/isolated/child-protocol.js";
 import { ChildRegistrationLedger } from "../../src/extensions/isolated/child-registration.js";
 import { CodecInvocation, CodecSinkBudget } from "../../src/extensions/isolated/codecs/index.js";
@@ -225,6 +227,46 @@ describe("isolated object-store control", () => {
       { method: "list", prefix: "deployment/", limit: 1001 },
     ])
       expect(() => storageOperation(bad)).toThrow();
+  });
+  it("admits only a live host probe through the broker before registry publication", async () => {
+    const fetch = vi.fn(
+      async (_url: string, _init?: RequestInit) =>
+        new Response("<ListBucketResult><IsTruncated>false</IsTruncated></ListBucketResult>"),
+    );
+    const f = fixture({ method: "list", prefix: "deployment/.readiness/", limit: 1 }, fetch);
+    const refuse = (): never => {
+      throw new Error("Unexpected capability");
+    };
+    const broker = createIsolatedBroker({
+      ctx: {} as KernelExtensionContext,
+      plugin: "store",
+      current: () => false,
+      network: refuse,
+      effects: refuse,
+      keys: refuse,
+    });
+    const call = (action: string, probe?: () => boolean, method = "broker.objectStore.step") =>
+      broker(
+        method,
+        [f.request.handle, action],
+        { mode: "deployment", codec: f.codec, ...(probe && { storageProbe: probe }) },
+        f.codec.signal,
+        scope,
+      );
+    try {
+      await expect(call("list")).rejects.toMatchObject({ code: "refused" });
+      await expect(call("list", () => false)).rejects.toMatchObject({ code: "refused" });
+      await expect(call("delete", () => true)).rejects.toMatchObject({ code: "refused" });
+      await expect(call("list", () => true, "broker.log.info")).rejects.toMatchObject({
+        code: "refused",
+      });
+      expect(fetch).not.toHaveBeenCalled();
+      const result = (await call("list", () => true)) as { instruction: string };
+      await expect(f.binding.redeem(f.codec, result.instruction)).resolves.toEqual({ items: [] });
+      expect(fetch).toHaveBeenCalledOnce();
+    } finally {
+      f.close();
+    }
   });
   it("signs only after single-use redemption without sending either credential or form into the child", async () => {
     const f = fixture();
