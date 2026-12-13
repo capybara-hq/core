@@ -117,20 +117,35 @@ describe("isolation load child processes", () => {
 });
 
 describe("rolling policy arrivals", () => {
-  async function stalled(fault?: "missing" | "duplicate" | "overloaded") {
+  async function stalled(
+    fault?: "missing" | "duplicate" | "overloaded" | "late" | "late-duplicate" | "late-old",
+  ) {
     let time = 0;
     const sends = new Map<string, number[]>();
+    let freezeAt: number | undefined;
+    let deliver: (() => void) | undefined;
     return runRollingLoad(
       {
         rate: 40,
         minimumMs: 1000,
         targetVersion: "B",
-        snapshot: () => [{ replica: 1, version: "A", ready: 1, frozen: false }],
+        snapshot: () => [{ replica: 1, version: "A", ready: 1, frozen: time === freezeAt }],
         starts: () => 0,
         launchedAt: () => 0,
         dispatches: (id) => sends.get(id) ?? [],
+        flushDispatches: async () => {
+          await Promise.resolve();
+          deliver?.();
+        },
         send: async (_replica, id) => {
-          if (id === "load-add-before-remove-11" && fault) {
+          if (id === "load-install-39" && fault?.startsWith("late")) {
+            // The last reply beats its IPC observation. A duplicate can also
+            // arrive after a valid first observation.
+            if (fault === "late-duplicate") sends.set(id, [time]);
+            deliver = () => sends.set(id, [...(sends.get(id) ?? []), time]);
+            return { id, version: fault === "late-old" ? "A" : "B", pid: 1 };
+          }
+          if (id === "load-add-before-remove-11" && fault && !fault.startsWith("late")) {
             if (fault === "overloaded")
               throw Object.assign(new Error("budget exhausted"), {
                 code: "overloaded",
@@ -147,7 +162,10 @@ describe("rolling policy arrivals", () => {
         replace: async () => {
           time += 500;
         },
-        upgrade: async () => {},
+        upgrade: async () => {
+          // Transition starts at 250 ms. Freeze only the final offer at 975 ms.
+          if (fault?.startsWith("late")) freezeAt = time + 975 - 250;
+        },
       },
       {
         now: () => time,
@@ -173,6 +191,29 @@ describe("rolling policy arrivals", () => {
     expect(replacement.samples.map((s) => s.sentMs)).toEqual(
       Array.from({ length: 50 }, (_, i) => i * 25 + (i >= 10 ? 500 : 0)),
     );
+  });
+
+  it("counts a final admission delivered after its successor reply", async () => {
+    const report = await stalled("late");
+    expect(report.violations).toEqual([]);
+    expect(report.phases.at(-1)?.samples.at(-1)?.admissionsMs).toHaveLength(1);
+  });
+
+  it("rejects a frozen arrival completed on the predecessor even with one admission", async () => {
+    const report = await stalled("late-old");
+    expect(report.violations).toEqual(["install"]);
+    expect(report.phases.at(-1)).toMatchObject({
+      frozenOffers: 1,
+      frozenCompleted: 0,
+      missing: 0,
+      duplicates: 0,
+    });
+  });
+
+  it("detects a duplicate delivered after the final reply", async () => {
+    const report = await stalled("late-duplicate");
+    expect(report.violations).toEqual(["install"]);
+    expect(report.phases.at(-1)?.duplicates).toBe(1);
   });
 
   it.each(["missing", "duplicate", "overloaded"] as const)(

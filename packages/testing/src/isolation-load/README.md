@@ -669,7 +669,10 @@ The JSON includes scheduled and actual send times, child admission notifications
 reply markers and latency from both send and scheduled arrival. Check the per-second counts,
 maximum admission and completion gaps alongside p95 for completed calls. The baseline ratios
 include the whole transition in elapsed time. Every offer must complete with exactly one child
-admission. The response must come from a prewarmed child on the sampled revision or, during
+admission. After replies settle, each serving child echoes a marker on the admission
+IPC channel. Retired senders drain through pipe closure. The driver counts admissions
+only after this barrier, including late duplicates, without adding the barrier to
+request latency or phase duration. The response must come from a prewarmed child on the sampled revision or, during
 publication, its exact successor. Frozen arrivals must all finish on the successor. Any drain
 counts as a violation in this workload. Separate reservation tests cover bound calls that
 must drain. The short CI scenario waits for at least seven frozen offers on each

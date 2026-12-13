@@ -29,6 +29,7 @@ interface Driver {
   snapshot(): Serving[];
   starts(): number;
   launchedAt(pid: number): number | undefined;
+  flushDispatches(): Promise<void>;
   dispatches(id: string): readonly number[];
   send(replica: number, id: string): Promise<{ id: string; version: string; pid: number }>;
   replace(): Promise<void>;
@@ -142,6 +143,10 @@ export async function runRollingLoad(
     await transition;
     await Promise.all(pending);
     if (failure) throw failure;
+    // Replies and admission observations travel over independent pipes. Drain
+    // every sender, including late duplicates, before reading any counts.
+    // The barrier runs after doneMs and stays outside the timed workload.
+    await driver.flushDispatches();
     samples.sort((a, b) => a.offeredMs - b.offeredMs);
     const completed = samples.filter((s) => s.outcome === "completed");
     const elapsed = Math.max(offered * tick, ...samples.map((s) => s.doneMs));
