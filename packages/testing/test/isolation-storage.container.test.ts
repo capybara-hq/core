@@ -405,7 +405,9 @@ it.skipIf(skip !== null)(
           };
           const dual = await startIsolatedDualReplica(input);
           try {
-            const sha256 = await requiredInstall(dual.db.adminUrl, dual.revisions[store]);
+            const revision = dual.revisions[store];
+            if (!revision) throw new Error(`Missing required bootstrap revision for ${store}`);
+            const sha256 = await requiredInstall(dual.db.adminUrl, revision);
             const [a, b] = dual.replicas;
             expect(a.pid).not.toBe(b.pid);
             for (const replica of dual.replicas) {
