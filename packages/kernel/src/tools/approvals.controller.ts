@@ -126,7 +126,15 @@ export class ApprovalsController {
     // a network ask's kept command result stays in the kernel
     return {
       approval: publicRecord(
-        await this.approvals.decide(org.orgId, id, p.account.id, body, patTokenId(p), "web"),
+        await this.approvals.decide(
+          org.orgId,
+          id,
+          p.account.id,
+          body,
+          patTokenId(p),
+          "web",
+          p.via === "session" ? p.account.id : undefined,
+        ),
       ),
     };
   }

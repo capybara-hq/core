@@ -2571,7 +2571,18 @@ export class ToolPipeline {
       resolved.tools,
       reviewedRoots,
       // the approval the call runs under (a Platform write reads the person's values by it)
-      approval?.status === "approved" && approvedHere ? approval.id : undefined,
+      approval?.status === "approved" && approvedHere
+        ? {
+            approvalId: approval.id,
+            ...(approval.sessionConfirmed &&
+              approval.decidedBy === ctx.accountId &&
+              approval.requestedFor === ctx.accountId &&
+              approval.runId === ctx.runId &&
+              approval.callId === call.id &&
+              approval.scope === "once" &&
+              auto === undefined && { personallyConfirmed: true as const }),
+          }
+        : undefined,
       // or the automatic decision and the file bytes it was bound to (R7)
       auto === undefined
         ? undefined
@@ -5527,7 +5538,7 @@ export class ToolPipeline {
       projectWriteRefusal?: BuiltinCallContext["projectWriteRefusal"];
     },
     /** The approved approval of this call, matching its definition and input (builtins only). */
-    approvalId?: string,
+    approvalEvidence?: Pick<BuiltinCallContext, "approvalId" | "personallyConfirmed">,
     /** The automatic decision the call runs under instead of an approval (builtins only, R2). */
     decision?: BuiltinCallContext["decision"],
     /** The submitted secure input request of this call (builtins only, R4). */
@@ -5580,7 +5591,7 @@ export class ToolPipeline {
       }),
       ...(tool.source.kind === "builtin" &&
         ctx.deadline !== undefined && { runDeadline: ctx.deadline }),
-      ...(tool.source.kind === "builtin" && approvalId !== undefined && { approvalId }),
+      ...(tool.source.kind === "builtin" && approvalEvidence),
       ...(tool.source.kind === "builtin" &&
         reviewed?.projectWriteRefusal && {
           projectWriteRefusal: reviewed.projectWriteRefusal,

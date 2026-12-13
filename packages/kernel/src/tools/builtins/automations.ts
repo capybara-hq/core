@@ -971,7 +971,7 @@ export function automationTools(deps: AutomationToolsDeps): BuiltinTool[] {
           svc.create(
             ctx.orgId,
             ctx.accountId,
-            { approvedBy: ctx.approvalId !== undefined ? "personal-confirmation" : "none" },
+            { approvedBy: ctx.personallyConfirmed ? "personal-confirmation" : "none" },
             {
               agentId: p.agentId,
               name: input.name,
@@ -1179,7 +1179,7 @@ export function automationTools(deps: AutomationToolsDeps): BuiltinTool[] {
       const updated = await call(
         () =>
           deps.updates.apply(svc, ctx.orgId, ctx.accountId, task, patch, input.approvedTools, {
-            approvedBy: ctx.approvalId !== undefined ? "personal-confirmation" : "none",
+            approvedBy: ctx.personallyConfirmed ? "personal-confirmation" : "none",
           }),
         { id: input.id, zone },
       );

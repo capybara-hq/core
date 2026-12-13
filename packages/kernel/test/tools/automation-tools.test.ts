@@ -159,6 +159,7 @@ const callCtx = (accountId: string, conversationId: string): BuiltinCallContext 
   rootConversationId: conversationId,
   callId: randomUUID(),
   approvalId: randomUUID(),
+  personallyConfirmed: true,
   signal: new AbortController().signal,
 });
 const runTool = (name: string, input: unknown, ctx: BuiltinCallContext) =>
@@ -228,6 +229,28 @@ const dailyTask = (accountId: string, name = "Digest"): Promise<Automation> =>
   );
 
 describe("automation tools (spec §11)", () => {
+  it("a review model decision or an approval id alone cannot pre-approve automation tools", async () => {
+    const conv = await createConv(alice, orgId, agentId);
+    const { personallyConfirmed: _confirmed, approvalId, ...ctx } = callCtx(aliceId, conv);
+    const input = {
+      name: "Nightly",
+      prompt: "Summarize",
+      cron: "0 9 * * *",
+      mode: "new",
+      approvedTools: ["CurrentTime"],
+    };
+    for (const evidence of [
+      { decision: { source: "review-model" as const } },
+      { approvalId },
+      {},
+    ]) {
+      expect(await refusal(runTool("AutomationCreate", input, { ...ctx, ...evidence }))).toContain(
+        "web session",
+      );
+    }
+    expect(await db.selectFrom("automation_grants").selectAll().execute()).toEqual([]);
+  });
+
   it("AutomationCreate asks and the created task matches the approved input", async () => {
     await db
       .updateTable("accounts")
