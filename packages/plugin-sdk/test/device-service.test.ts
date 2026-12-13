@@ -22,6 +22,7 @@ import {
   parseServiceAdmission,
   parseServiceControlEnvelope,
   parseServiceFrameFromService,
+  parseServicePlacement,
   parseServiceRequestEnvelope,
   parseViewerContext,
   SERVICE_CONNECTION_KINDS,
@@ -40,6 +41,62 @@ function concat(parts: Uint8Array[]): Uint8Array {
   }
   return out;
 }
+
+describe("service.ensure placement", () => {
+  const placement = { placementId: "placement_1-a", generation: 1 };
+  const host = { host: true } as const;
+
+  it("requires the kernel placement on every host start and copies it", () => {
+    const parsed = parseServicePlacement(placement, host);
+    expect(parsed).toEqual(placement);
+    expect(parsed).not.toBe(placement);
+    expect(Object.isFrozen(parsed)).toBe(true);
+    const largest = { placementId: "x".repeat(128), generation: Number.MAX_SAFE_INTEGER };
+    expect(parseServicePlacement(largest, { host: true, ifRunning: false })).toEqual(largest);
+    expect(() => parseServicePlacement(undefined, host)).toThrow(TypeError);
+  });
+
+  it("forbids placement on sandbox starts and every status-only check", () => {
+    for (const flags of [
+      {},
+      { ifRunning: false },
+      { ifRunning: true },
+      { host: true, ifRunning: true },
+    ] as const) {
+      expect(parseServicePlacement(undefined, flags)).toBeUndefined();
+      expect(() => parseServicePlacement(placement, flags)).toThrow(TypeError);
+      expect(() => parseServicePlacement(null, flags)).toThrow(TypeError);
+    }
+  });
+
+  it("rejects malformed placement and flags before dispatch", () => {
+    for (const generation of [undefined, 0, -1, 1.1, Infinity, NaN, 2 ** 53, "1", true])
+      expect(() => parseServicePlacement({ ...placement, generation }, host)).toThrow(TypeError);
+    for (const placementId of [undefined, 1, "", "a.b", "a/b", "x".repeat(129)])
+      expect(() => parseServicePlacement({ ...placement, placementId }, host)).toThrow(TypeError);
+    for (const bad of [
+      null,
+      [],
+      { ...placement, service: "agents" },
+      { ...placement, ifRunning: undefined },
+      Object.create(placement),
+      {
+        ...placement,
+        get generation() {
+          return 1;
+        },
+      },
+    ])
+      expect(() => parseServicePlacement(bad, host)).toThrow(TypeError);
+    for (const flags of [
+      { host: false },
+      { host: 1 },
+      { ifRunning: 1 },
+      { host: true, ifRunning: "false" },
+    ])
+      expect(() => parseServicePlacement(undefined, flags as never)).toThrow(TypeError);
+  });
+});
 
 describe("device service framing", () => {
   it("exposes the protocol constants", () => {

@@ -19,6 +19,7 @@ import {
   parseDeadline,
   type Refresh,
   type RefreshAck,
+  type ServicePlacement,
   type TreeStop,
 } from "./device-controls.js";
 import {
@@ -1538,7 +1539,15 @@ export interface DeviceProvider {
    * inherits a calling conversation's authority, even when another conversation reuses it.
    *
    * A host start requires the machine's local maximum and server consent for the exact
-   * service and files digest. The machine cannot grant server consent.
+   * service and files digest. The machine cannot grant server consent. Require the kernel's
+   * `opts.placement` on every host start, including retries. Forbid it on sandbox services
+   * and with `ifRunning: true`. Relay it as the flat `placement` field of `service.ensure`.
+   * Never take it from `spec`, the environment or a service request.
+   *
+   * Verify the start under the current enrollment and service fence. Persist the generation
+   * across restarts and reject stale starts. The same generation requires the same ID and
+   * is idempotent. Install a higher generation only with a fresh ID after verified retirement.
+   * The supervisor injects the active ID as `DEVICE_SERVICE_PLACEMENT_ENV` at startup.
    *
    * With `opts.ifRunning` it never starts anything and reads only `spec.name` (the kernel sends
    * `{ name, runtime: "node", entry: "", args: [], files: {} }`, which must not be refused): a
@@ -1550,7 +1559,7 @@ export interface DeviceProvider {
   ensureService?(
     h: SandboxHandle,
     spec: DeviceServiceSpec,
-    opts: { rules: OperationRules; ifRunning?: boolean },
+    opts: { rules: OperationRules; ifRunning?: boolean; placement?: ServicePlacement },
     signal: AbortSignal,
   ): Promise<DeviceServiceStatus>;
   /** Stops the named service; succeeds when it is not running. */

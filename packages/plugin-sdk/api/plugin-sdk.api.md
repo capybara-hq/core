@@ -1507,6 +1507,8 @@ export type DeviceAccessErrorCode = "no_device" | "provider_unavailable" | "capa
 | "host_not_declared"
 /** The local maximum or server consent for this host service is missing. */
 | "host_consent_missing"
+/** Rotation alone blocked `ensureHostService` or `hostRequest` before dispatch. */
+| "host_service_restarting"
 /** A host service call for a device that is not the person's own personal device. */
 | "not_personal_device"
 /** The machine refused the signed approval that came with the call (device model §5.4). */
@@ -1618,6 +1620,7 @@ export interface DeviceProvider {
     ensureService?(h: SandboxHandle, spec: DeviceServiceSpec, opts: {
         rules: OperationRules;
         ifRunning?: boolean;
+        placement?: ServicePlacement;
     }, signal: AbortSignal): Promise<DeviceServiceStatus>;
     exec(h: SandboxHandle, req: Omit<ExecRequest, "background">, signal: AbortSignal): Promise<ExecResult>;
     kill(h: SandboxHandle, args: {
@@ -4803,6 +4806,12 @@ export function parseServiceControlEnvelope(body: Uint8Array): ServiceControlEnv
 export function parseServiceFrameFromService(b: Uint8Array): ServiceEventFrame | null;
 
 // @public
+export function parseServicePlacement(value: unknown, flags: {
+    host?: true | undefined;
+    ifRunning?: boolean | undefined;
+}): ServicePlacement | undefined;
+
+// @public
 export function parseServiceRequestEnvelope(body: Uint8Array): ServiceRequestEnvelope | null;
 
 // @public
@@ -5298,6 +5307,7 @@ export interface PersonalDeviceView {
     hostServices: boolean | null;
     name: string;
     online: boolean;
+    restartingHostServices: string[];
 }
 
 // @public
@@ -6157,6 +6167,12 @@ export interface ServiceEventFrame {
 // @public
 export class ServiceMessageDecoder {
     push(chunk: Uint8Array): Uint8Array[];
+}
+
+// @public
+export interface ServicePlacement {
+    generation: number;
+    placementId: string;
 }
 
 // @public

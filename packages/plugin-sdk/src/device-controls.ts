@@ -13,6 +13,46 @@ export interface Deadline {
   remainingMs: number;
 }
 
+/**
+ * The kernel's placement for a host service start. Persist the monotonic generation per
+ * org, device and service across restarts. A replay of the same generation and ID is
+ * idempotent. Reject a lower generation, a different ID at the same generation and reuse
+ * of a retired ID. Replacement needs a fresh ID and verified retirement of the old work.
+ */
+export interface ServicePlacement {
+  placementId: string;
+  generation: number;
+}
+
+/**
+ * Check the flat `service.ensure` placement against its host and status-only flags.
+ * Only a host start carries placement. Validate the authenticated enrollment, generation
+ * and service binding against durable state before acting on a well-formed result.
+ */
+export function parseServicePlacement(
+  value: unknown,
+  flags: { host?: true | undefined; ifRunning?: boolean | undefined },
+): ServicePlacement | undefined {
+  const { host, ifRunning } = strictRecord(flags, ["host", "ifRunning"], "service.ensure flags");
+  if (host !== undefined && host !== true)
+    throw new TypeError("service.ensure host must be true when present");
+  if (ifRunning !== undefined && typeof ifRunning !== "boolean")
+    throw new TypeError("service.ensure ifRunning must be a boolean");
+  if (!host || ifRunning) {
+    if (value !== undefined)
+      throw new TypeError("service.ensure placement is only valid on a host start");
+    return;
+  }
+  const placement = strictRecord(value, ["placementId", "generation"], "service.ensure placement");
+  const { generation } = placement;
+  if (typeof generation !== "number" || !Number.isSafeInteger(generation) || generation < 1)
+    throw new TypeError("placement generation must be a positive safe integer");
+  return Object.freeze({
+    placementId: controlId(placement.placementId, "placementId"),
+    generation,
+  });
+}
+
 /** Exactly one immutable tree on one service placement. Never stop the service itself. */
 export interface TreeStop {
   service: string;

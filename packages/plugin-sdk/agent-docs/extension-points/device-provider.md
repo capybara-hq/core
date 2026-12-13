@@ -55,12 +55,22 @@ keeps the provider that made it and a file system that outlives its instances.
   to fence an exact tree even before launch. After cancelling its queue and confirming all
   descendants have exited, echo that tree and repeat the acknowledgement on retry. Leave
   the daemon running.
+- Require the kernel's `opts.placement` on host starts. Relay `{ placementId, generation }`
+  in the top-level `placement` field of `service.ensure`, separate from `spec` and `rules`.
+  Omit it for sandbox services and all `ifRunning: true` probes. Validate it with
+  `parseServicePlacement(placement, { host, ifRunning })` using the flat wire fields.
+  Recheck the current enrollment, account, approved files and service binding on start.
+- Persist the generation per org, device and service across restarts. Reject lower
+  generations and changed IDs at the same generation. Retrying the same pair is idempotent.
+  Only activate a fresh ID at a higher generation after retiring the previous placement.
+  Fence old sockets and admissions before draining. If offline, defer activation until
+  retirement is confirmed. Never roll back or rotate on a plugin request.
 - The supervisor supplies `DEVICE_SERVICE_PLACEMENT_ENV` at host daemon startup. Preserve
   the active placement and state across ordinary restarts. Reject tree work on absent or
   mismatched placement. Never select a placement from a plugin request or the first admission.
 - Reserve each tree ID before launch. Count live, pending and stopped IDs, including unseen
   stop reservations, against `LOCAL_AGENT_PLACEMENT_TREE_LIMIT` (4,096). At capacity
-  durably seal the placement to new launches and request replacement. Continue existing
+  durably seal the placement to new launches. The kernel schedules replacement automatically. Continue existing
   controls and cleanup without killing siblings. A sealed placement may acknowledge an
   unknown stop without another row only with proof the tree is absent.
 - Never evict tombstones by age, count, expiry, idle, restart or conversation deletion.

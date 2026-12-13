@@ -3,9 +3,11 @@ import { DEVICE_PROTOCOL_VERSION, parseDeviceFrame } from "../src/device-protoco
 import {
   assertDeviceProviderDeclarations,
   DEVICE_PROVIDER_EXTENSION_POINT,
+  DeviceAccessError,
   type DeviceProvider,
   DeviceReplacementRequiredError,
   DeviceRequestNotSentError,
+  type DeviceServiceSpec,
   deviceExecTag,
   deviceExecTagTime,
   EXEC_ENV_MAX_ENTRIES,
@@ -18,6 +20,7 @@ import {
   isSandboxWorkUnsettledError,
   outsideSandboxConsentMessage,
   outsideSandboxConsentOf,
+  type PersonalDeviceView,
   parseDeviceReport,
   parseExecRequest,
   parseExecResult,
@@ -26,6 +29,7 @@ import {
   SandboxScopeDeniedError,
   SandboxWorkUnsettledError,
   type ServiceAdmission,
+  type ServicePlacement,
 } from "../src/index.js";
 
 const none = {
@@ -290,6 +294,19 @@ describe("device-provider@2", () => {
     expectTypeOf<Parameters<NonNullable<DeviceProvider["ensureService"]>>[2]>().toEqualTypeOf<{
       rules: ExecRequest["rules"];
       ifRunning?: boolean;
+      placement?: ServicePlacement;
     }>();
+    expectTypeOf<ServicePlacement>().toEqualTypeOf<{ placementId: string; generation: number }>();
+    expectTypeOf<"placement">().not.toExtend<keyof DeviceServiceSpec>();
+  });
+
+  it("exposes rotation independently from device availability and consent", () => {
+    expectTypeOf<PersonalDeviceView>().toMatchTypeOf<{ restartingHostServices: string[] }>();
+    const error = new DeviceAccessError(
+      "host_service_restarting",
+      "Restarting the local agent service…",
+    );
+    expect(error.code).toBe("host_service_restarting");
+    expect(error.details).toBeUndefined();
   });
 });

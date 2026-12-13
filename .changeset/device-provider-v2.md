@@ -29,6 +29,11 @@ Never replay accepted or uncertain turns. Supply the trusted `DEVICE_SERVICE_PLA
 at daemon startup. Seal placements at `LOCAL_AGENT_PLACEMENT_TREE_LIMIT` (4,096) distinct
 IDs and retain tombstones until verified retirement and replacement.
 
+Pass the kernel's `opts.placement` on host starts only. Use `parseServicePlacement` on
+the flat `service.ensure` placement and persist its generation across restarts.
+`PersonalDeviceView.restartingHostServices` lists bare names during automatic rotation.
+Handle `host_service_restarting` before dispatch by refreshing status without replaying work.
+
 Use tags with `backgroundStatus`, `backgroundTail` and `kill`. Use `ExecActor`,
 `parseExecRequest` and `parseExecResult` for command attribution and validation.
 Generate each new command tag with `deviceExecTag(Date.now(), randomUUID())`.

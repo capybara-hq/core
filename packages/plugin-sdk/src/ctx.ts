@@ -229,6 +229,12 @@ export interface PersonalDeviceView {
   online: boolean;
   /** Local host-service maximum. Unknown or unavailable means null and denies admission. */
   hostServices: boolean | null;
+  /**
+   * Bare names of this extension's declared host services rotating to a new placement.
+   * Listed from the seal until replacement readiness is confirmed, independent of `online`
+   * and `hostServices`. Empty during first start and whenever no rotation is owed.
+   */
+  restartingHostServices: string[];
 }
 
 /**
@@ -263,7 +269,8 @@ export interface DeviceAccessCtx {
    * `capability_missing` (the extension is not enabled in the org, or the device's provider cannot
    * run device services), `not_owner`, `not_personal_device`, `no_device`,
    * `provider_unavailable`, `host_consent_missing` or `invalid_request` (a
-   * scope the kernel did not issue).
+   * scope the kernel did not issue). A rotation that blocks dispatch throws
+   * `host_service_restarting`. Refresh status without replaying a turn or asking for consent.
    */
   ensureHostService(
     at: DeviceToolScope | DevicePersonScope,
@@ -272,7 +279,8 @@ export interface DeviceAccessCtx {
   /**
    * One request to a running host service; `ifRunning` as in {@link request}. Use the local
    * service name from `permissions.deviceAccess.hostServices`; the kernel qualifies it as
-   * `<extension>.<service>` on the wire.
+   * `<extension>.<service>` on the wire. A rotation that blocks dispatch throws
+   * `host_service_restarting`. Never infer this from a timeout or replay uncertain work.
    */
   hostRequest(
     at: DeviceToolScope | DevicePersonScope,
@@ -476,6 +484,8 @@ export type DeviceAccessErrorCode =
   | "host_not_declared"
   /** The local maximum or server consent for this host service is missing. */
   | "host_consent_missing"
+  /** Rotation alone blocked `ensureHostService` or `hostRequest` before dispatch. */
+  | "host_service_restarting"
   /** A host service call for a device that is not the person's own personal device. */
   | "not_personal_device"
   /** The machine refused the signed approval that came with the call (device model §5.4). */

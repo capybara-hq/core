@@ -42,6 +42,14 @@ For local agents, use `TargetOption.launch` for an agent and mode. Check the pai
 approving a fresh launch. Every agent turn needs a current grant for the live tree, even
 in a non-elevated mode. The kernel derives the initiator. Never supply it in request JSON.
 
+Check `device.restartingHostServices.includes("agents")` on the result of
+`ctx.deviceAccess.personalDevices`. It lists only your declared host services by bare
+name from the seal until replacement readiness, even while offline. It is empty during
+normal first start and outside rotation. If rotation races the check, `ensureHostService`
+or `hostRequest` may throw `DeviceAccessError` with code `host_service_restarting` before
+dispatch. Show “Restarting the local agent service…” and refresh status. Keep permission
+prompts for missing consent. Never replay turns or report `tree_gone` based on rotation.
+
 Each `external_request` names its admitted `treeId` and `turnId` (the turn's message id).
 Use `TargetOption.answer` to distinguish `allow`, `allow-session`, `deny`, `cancel` and
 `choice`. Only the owner can answer a live request. IM permits denial only. Match the

@@ -463,7 +463,8 @@ function ownerRules(
 
 /**
  * Validates the rules in the machine's flat `service.ensure` body. A service has the instance's
- * network baseline only.
+ * network baseline only. Separately call `parseServicePlacement(body.placement, { host,
+ * ifRunning })` on the flat fields. Keep the kernel placement outside `spec` and `rules`.
  */
 export function parseDeviceServiceRules(value: unknown): OperationRules {
   return ownerRules(value, "service.ensure");
