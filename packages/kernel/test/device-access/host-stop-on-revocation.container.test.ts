@@ -34,6 +34,7 @@ import { DialInMachines } from "../../src/dial-in/machines.js";
 import { OrgExtensionConfigs } from "../../src/extensions/org-config.js";
 import {
   ExtensionRevisionGrants,
+  fullAccessKey,
   type RevisionIdentity,
 } from "../../src/extensions/revision-grants.js";
 import { ExtensionRevocations } from "../../src/extensions/revocation.js";
@@ -217,8 +218,10 @@ async function granted(): Promise<RevisionIdentity> {
       purposes: [
         { key: "permissions.kv", zh: "缓存", en: "Caches" },
         { key: HOST_KEY, zh: "在电脑上运行回显服务", en: "Runs the echo service on the computer" },
+        { key: fullAccessKey("device"), zh: "设备", en: "Device access" },
+        { key: fullAccessKey("server"), zh: "服务器", en: "Server access" },
       ],
-      realms: {},
+      realms: { device: [HOST_KEY], server: [HOST_KEY] },
       reviewHash: `review-${revision.version}`,
       approvalScope: { mode: "all" },
       source: "review",
@@ -274,6 +277,29 @@ describe("host service stops across replicas", () => {
     const revision = await granted();
     await asPlatform("revoke on replica A", () =>
       a.app.get(ExtensionRevocations).revoke(revision, { accountId: ownerId }),
+    );
+    await stopDelivered(m);
+  });
+
+  it.each(["device", "server"] as const)(
+    "losing %s full access stops the host service across replicas",
+    async (realm) => {
+      const m = await placed();
+      const revision = await granted();
+      await asPlatform("revoke full access", () =>
+        a.app
+          .get(ExtensionRevocations)
+          .revokeKeys(revision, [fullAccessKey(realm)], { accountId: ownerId }),
+      );
+      await stopDelivered(m);
+    },
+  );
+
+  it("retiring the last device forcing key stops the host service across replicas", async () => {
+    const m = await placed();
+    const revision = await granted();
+    await asPlatform("retire device full access", () =>
+      a.app.get(ExtensionRevisionGrants).retireForcing(revision, "device", HOST_KEY, ownerId),
     );
     await stopDelivered(m);
   });

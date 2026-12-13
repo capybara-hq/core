@@ -1797,6 +1797,14 @@ export function createExtensionContext(
     if (!b) throw new Error("External conversations are not available in this process.");
     return b;
   };
+  const externalWriter = async (): Promise<ExternalConversationsBackend> => {
+    const backend = externalBackend();
+    const key = `provides:${CONVERSATION_TARGET_EXTENSION_POINT}`;
+    // Only an instance without a revision runs outside the grant system.
+    const needsLease = identity.sha256 !== null || identity.revision !== undefined;
+    if (needsLease && !(await lease?.confirm(key))) refuse(key);
+    return backend;
+  };
   const conversationsApi: ConversationsCtx | undefined =
     perms.conversations || providesTarget
       ? ({
@@ -1818,7 +1826,7 @@ export function createExtensionContext(
             return withOrgScope(a.orgId, () => readsBackend().bySubject(name, a.orgId, subject));
           },
           appendExternal: async (args) => {
-            const b = externalBackend();
+            const b = await externalWriter();
             const a = readArgs(args);
             return withOrgScope(a.orgId, () =>
               b.appendExternal(name, {
@@ -1829,7 +1837,7 @@ export function createExtensionContext(
             );
           },
           setExternalState: async (args) => {
-            const b = externalBackend();
+            const b = await externalWriter();
             const a = readArgs(args);
             return withOrgScope(a.orgId, () =>
               b.setExternalState(name, {

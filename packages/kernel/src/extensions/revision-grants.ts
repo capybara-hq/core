@@ -157,13 +157,15 @@ export function isLive(state: RevisionGrantState): boolean {
 
 /**
  * The host services a grant lets its plugin run (`permissions.deviceaccess.host:<service>` among
- * its serving keys), none unless it is live.
+ * its serving keys) need full access on the device and an in-process server for ctx.deviceAccess.
  */
 export function grantHostServices(
   grant: Pick<RevisionGrant, "state" | "keys" | "disabledKeys" | "retiredKeys">,
 ): string[] {
   if (!isLive(grant.state)) return [];
-  return effectiveKeys(grant)
+  const keys = effectiveKeys(grant);
+  if (!keys.includes(fullAccessKey("device")) || !keys.includes(fullAccessKey("server"))) return [];
+  return keys
     .filter((key) => key.startsWith(DEVICE_HOST_KEY_PREFIX))
     .map((key) => key.slice(DEVICE_HOST_KEY_PREFIX.length));
 }
