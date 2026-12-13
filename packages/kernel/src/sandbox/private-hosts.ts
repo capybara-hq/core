@@ -73,7 +73,7 @@ export class DevicePrivateHosts {
   ) {}
 
   /**
-   * Remembers `host` on `deviceId` (an existing live row is kept), audits
+   * Remembers `host` on `deviceId` (only a signed recovery replaces a live proof), audits
    * `device.private_host_granted` and bumps the device epoch. The caller holds the device write
    * lock of `{ orgId, deviceId }`. `grantedBy` must be the device's owner: any other account is
    * refused (`forbidden`) and nothing is written. Returns the live row.
@@ -86,6 +86,7 @@ export class DevicePrivateHosts {
     approvalId: string | null;
     grantedBy: string;
     signature?: SignedApproval | null;
+    replace?: boolean;
   }): Promise<DevicePrivateHost> {
     const { orgId, deviceId } = input;
     assertAuthorityWriteHeld({ orgId, deviceId }, "device");
@@ -93,6 +94,17 @@ export class DevicePrivateHosts {
     if (validatePrivateHost(host).length > 0)
       throw new ApiError("validation_failed", `${input.host} is not a private host`);
     const t = this.db.db;
+    const prior =
+      input.replace && input.signature
+        ? await t
+            .selectFrom("device_private_hosts")
+            .select("signature")
+            .where("org_id", "=", orgId)
+            .where("device_id", "=", deviceId)
+            .where("host", "=", host)
+            .where("revoked_at", "is", null)
+            .executeTakeFirst()
+        : undefined;
     // one statement: a row is written only for the live device whose owner is `grantedBy`
     const signature = input.signature ? JSON.stringify(input.signature) : null;
     const inserted = await sql<{ id: string }>`
@@ -103,12 +115,25 @@ export class DevicePrivateHosts {
         AND d.owner_account_id = ${input.grantedBy}
       ON CONFLICT (device_id, host) WHERE revoked_at IS NULL DO UPDATE
       SET signature = EXCLUDED.signature, approval_id = EXCLUDED.approval_id
-      WHERE device_private_hosts.signature IS NULL AND EXCLUDED.signature IS NOT NULL
+      WHERE (device_private_hosts.signature IS NULL OR ${input.replace === true}) AND EXCLUDED.signature IS NOT NULL
       RETURNING id`.execute(t);
     const live = await this.liveRow(orgId, deviceId, host);
     if (!live || live.grantedBy !== input.grantedBy)
       throw new ApiError("forbidden", "Only the device's owner remembers a private host on it");
     if (inserted.rows.length === 0) return live;
+    if (prior?.signature && input.signature) {
+      let old: SignedApproval | undefined;
+      try {
+        old = parseSignedApproval(prior.signature);
+      } catch {
+        // Malformed saved data must not prevent a fresh approval.
+      }
+      if (old?.statement.kind === "private-host" && old.statement.subject === host) {
+        const digest = await statementDigestId(old.statement);
+        if (digest !== (await statementDigestId(input.signature.statement)))
+          await this.signedOps.owe(orgId, deviceId, { type: "revocations", digests: [digest] });
+      }
+    }
     await audit(t, {
       actorAccountId: input.grantedBy,
       orgId,

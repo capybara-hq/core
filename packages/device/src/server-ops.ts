@@ -153,7 +153,7 @@ async function admitSigned(
   const signatures = owner.signatures;
   const { rules } = scope;
   if (!rules) return { scope, admitted: [] };
-  const dropped = new Set<string>();
+  const rejected = new Map<string, boolean>();
   function report(event: DeviceSignatureRefused) {
     try {
       emit?.(event);
@@ -165,8 +165,8 @@ async function admitSigned(
     {
       ...op,
       operationId: scope.operationId,
-      dropRememberedHost(host, reason, digest) {
-        dropped.add(host);
+      onRememberedHostRefused(host, drop, reason, digest) {
+        rejected.set(host, drop);
         report({
           type: "signature.refused",
           kind: "private-host",
@@ -182,15 +182,16 @@ async function admitSigned(
     report({ type: "signature.refused", kind, reason, ...(digest && { digest }) });
     throw new sdk.SandboxScopeDeniedError(verdict.message);
   }
-  if (dropped.size) {
+  if (rejected.size) {
     const approvals = rules.approvals?.filter(
-      ({ statement: s }) => s.kind !== "private-host" || !dropped.has(s.subject),
+      ({ statement: s }) =>
+        s.kind !== "private-host" || s.lifetime !== "device" || !rejected.has(s.subject),
     );
     scope = sdk.parseSandboxOperationScope({
       ...scope,
       rules: {
         ...rules,
-        privateHosts: rules.privateHosts.filter((host) => !dropped.has(host)),
+        privateHosts: rules.privateHosts.filter((host) => !rejected.get(host)),
         ...(approvals && { approvals }),
       },
     });

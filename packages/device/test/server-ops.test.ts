@@ -202,6 +202,74 @@ describe("signatures before anything runs", () => {
     },
   );
 
+  it.each([
+    "bad conversation",
+    "bad delegation",
+    "bad unrelated delegation",
+    "valid delegation",
+  ] as const)("checks a rejected remembered host alongside a %s", async (alternative) => {
+    m = await machine();
+    const { backend, operation } = gatedBackend();
+    const host = "db.lan:5432";
+    const saved = await m.passkey.sign(statement("private-host", host, "device", T0));
+    const other = await m.passkey.sign(
+      alternative === "bad conversation"
+        ? statement("private-host", host, "conversation", T0)
+        : delegation(
+            {
+              kinds: ["private-host"],
+              hosts: [alternative === "bad unrelated delegation" ? "other.lan:5432" : host],
+            },
+            T0,
+          ),
+    );
+    const valid = alternative === "valid delegation";
+    const events: unknown[] = [];
+    const result = await serveOperationV3(
+      backend,
+      { id: DEVICE },
+      req(
+        scopeWith(
+          rules({
+            privateHosts: [host],
+            approvals: [
+              { ...saved, signature: other.signature },
+              valid ? other : { ...other, signature: saved.signature },
+            ],
+          }),
+        ),
+      ),
+      signal,
+      undefined,
+      { log: m.log, signatures: m.signatures },
+      (e) => events.push(e),
+    );
+    if (alternative === "bad unrelated delegation") {
+      expect(result).toMatchObject({ ok: true });
+      expect(operation.mock.calls[0]?.[1].rules?.privateHosts).toEqual([]);
+      return;
+    }
+    if (!valid) {
+      expect(result).toMatchObject({ ok: false });
+      expect(operation).not.toHaveBeenCalled();
+      return;
+    }
+    expect(result).toMatchObject({ ok: true });
+    expect(operation.mock.calls[0]?.[1].rules).toMatchObject({
+      privateHosts: [host],
+      approvals: [other],
+    });
+    expect(events).toEqual([
+      {
+        type: "signature.refused",
+        kind: "private-host",
+        reason: "bad_signature",
+        digest: await statementDigestId(saved.statement),
+      },
+    ]);
+    expect(m.logged().find((e) => e.op === "signature.refused")?.detail).toContain(host);
+  });
+
   it("commands.log records the admitting signatures", async () => {
     m = await machine();
     const { backend } = gatedBackend();

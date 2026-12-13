@@ -1141,6 +1141,23 @@ describe("ApprovalCard: devices with an owner (device model simplification §6.8
       ...over,
     });
 
+  it("explains replacement on the pending private card before signing", async () => {
+    stubApi({
+      "GET /api/v1/orgs/o1/approvals/ap1": () =>
+        json(200, {
+          approval: APPROVAL_PRIVATE({
+            detail: { ...PRIVATE, replacingHosts: ["db.internal:5432"] },
+          }),
+        }),
+    });
+    renderPage(<ApprovalCard orgId="o1" item={privateItem()} />, { locale: "en" });
+    expect(
+      await screen.findByText(
+        "The remembered approval for db.internal:5432 is invalid. Approving replaces it.",
+      ),
+    ).toBeTruthy();
+  });
+
   it("private card offers Allow on this device and Deny only", async () => {
     const calls = stubApi({
       // even a view listing a run grant gets no "Allow this time"

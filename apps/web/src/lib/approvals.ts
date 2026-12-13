@@ -49,6 +49,7 @@ export type NetworkApprovalDetail =
        * §5.2): offers only "Allow on this device" (`always`, remembered on the device) and "Deny".
        */
       class?: "private";
+      replacingHosts?: string[];
       hosts: { host: string; port: number }[];
       command: string;
       description: string | null;

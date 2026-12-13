@@ -196,6 +196,7 @@ export interface CommandNetworkAskDetail extends NetworkAskDetailBase {
    * this device?" (and its Chinese translation). Absent: a public host.
    */
   class?: "private";
+  replacingHosts?: string[];
   hosts: { host: string; port: number }[];
   command: string;
   description: string | null;
@@ -1926,6 +1927,15 @@ export class ApprovalsService {
       const locks = this.permissionLocks;
       if (!privateHosts || !locks) throw new ApiError("conflict", "Private hosts are unavailable");
       decided = await withOrderedLocks(async () => {
+        // As in revoke(), take the signed-op sequence lock before the authority lock.
+        if (detail.replacingHosts?.length)
+          await this.db
+            .selectFrom("devices")
+            .select("id")
+            .where("org_id", "=", orgId)
+            .where("id", "=", detail.deviceId)
+            .forUpdate()
+            .executeTakeFirst();
         await locks.acquire(
           { orgId, deviceId: detail.deviceId },
           { kind: "write", level: "device" },
@@ -1942,6 +1952,7 @@ export class ApprovalsService {
             host,
             approvalId: id,
             grantedBy: accountId,
+            replace: detail.replacingHosts?.includes(host) === true,
             signature:
               signatures.find((approval) => approval.statement.subject === canonicalHost(host)) ??
               null,
@@ -2531,7 +2542,7 @@ export class ApprovalsService {
       conversationId: string;
       requestedFor: string;
       callId: string;
-      detail: { deviceId: string; outsideExec?: OutsideSandboxExec };
+      detail: { deviceId: string; outsideExec?: OutsideSandboxExec; replacingHosts?: string[] };
     },
     approvalId: string,
     kind: "outside-sandbox" | "private-host" | "directory",
@@ -2575,10 +2586,15 @@ export class ApprovalsService {
                 en: `Allow writing in ${subject} for this conversation.`,
                 zh: `允许在本次会话中写入 ${subject}。`,
               }
-            : {
-                en: `Allow reaching private host ${subject} on this computer.`,
-                zh: `允许在这台电脑上访问内网地址 ${subject}。`,
-              };
+            : input.detail.replacingHosts?.includes(subject)
+              ? {
+                  en: `Replace the invalid remembered approval and allow reaching private host ${subject} on this computer.`,
+                  zh: `替换已失效的授权，允许在这台电脑上访问内网地址 ${subject}。`,
+                }
+              : {
+                  en: `Allow reaching private host ${subject} on this computer.`,
+                  zh: `允许在这台电脑上访问内网地址 ${subject}。`,
+                };
       if (text.en.length > 4000 || text.zh.length > 4000)
         throw new ApiError(
           "approval_signature_invalid",

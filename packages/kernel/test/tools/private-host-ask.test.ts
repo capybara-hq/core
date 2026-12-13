@@ -1,5 +1,9 @@
 import { randomUUID } from "node:crypto";
-import { OPERATION_RULES_MAX_APPROVALS } from "@capybara-hq/plugin-sdk";
+import {
+  OPERATION_RULES_MAX_APPROVALS,
+  type SignedApproval,
+  statementDigestId,
+} from "@capybara-hq/plugin-sdk";
 import { startTestPostgres, startTestRedis, type TestContainer } from "@capybara-hq/testing";
 import { Redis } from "ioredis";
 import { sql } from "kysely";
@@ -130,7 +134,7 @@ interface Device {
   private: Set<string>;
   /** A misbehaving machine that reports metadata as askable (the kernel never asks it). */
   reportMetadata?: boolean;
-  rejectedHost?: string;
+
   /** The machine refuses every `killTagged` while set. */
   killFails?: boolean;
   /** The tags of every `killTagged` the machine got, in order. */
@@ -153,9 +157,10 @@ interface Setup {
 let s: Setup;
 
 /** An exec request body as the `fake-dial-in` provider relays it: its input and admitted scope. */
+const invalidSignature = "A".repeat(96);
 interface ExecBody {
   command: string;
-  scope?: { rules?: { privateHosts?: string[] } };
+  scope?: { rules?: { privateHosts?: string[]; approvals?: SignedApproval[] } };
 }
 
 /** The private hosts the exec's operation rules let it reach. */
@@ -178,7 +183,9 @@ function answer(dev: Device) {
       case "exec": {
         const args = req.args as ExecBody;
         const allowed = new Set(allowedHosts(args));
-        if (dev.rejectedHost) allowed.delete(dev.rejectedHost);
+        for (const proof of args.scope?.rules?.approvals ?? [])
+          if (proof.signature.signature === invalidSignature)
+            allowed.delete(proof.statement.subject);
         const hosts = args.command.startsWith("curl ") ? args.command.split(" ").slice(1) : [];
         const priv = hosts.filter((h) => dev.private.has(h));
         const asks = priv.filter((h) => !allowed.has(h));
@@ -419,7 +426,8 @@ describe("the private-host ask and its outcomes", () => {
     expect(curlExecs()).toHaveLength(1);
   });
 
-  it("asks again and names a remembered host the machine blocked", async () => {
+  async function storeRejectedProof() {
+    const proof = await s.signing.privateHost(DB);
     await db
       .insertInto("device_private_hosts")
       .values({
@@ -428,10 +436,43 @@ describe("the private-host ask and its outcomes", () => {
         device_id: s.deviceId,
         granted_by: s.accountId,
         host: DB,
-        signature: JSON.stringify(await s.signing.privateHost(DB)),
+        signature: JSON.stringify({
+          ...proof,
+          signature: { ...proof.signature, signature: invalidSignature },
+        }),
       })
       .execute();
-    s.dev.rejectedHost = DB;
+    return statementDigestId(proof.statement);
+  }
+
+  it("replaces a rejected proof so the next command reaches the host", async () => {
+    const digest = await storeRejectedProof();
+    await post([curl([DB]), curl([DB])]);
+    const ask = await nextAsk();
+    const api = await s.req({ method: "GET", url: `/api/v1/orgs/${orgId}/approvals/${ask.id}` });
+    expect(api.json().approval.detail).toMatchObject({ replacingHosts: [DB] });
+    expect(approvalSigningRequests(ask.detail)[0]?.statement.text?.en).toContain(
+      "Replace the invalid remembered approval",
+    );
+    expect((await decide(ask.id, { decision: "approve", scope: "always" })).statusCode).toBe(200);
+    await waitForTerminal(db, s.conversationId, 1, 20000);
+    const proofs = curlExecs().map((f) =>
+      (f.args as ExecBody).scope?.rules?.approvals?.find((a) => a.statement.subject === DB),
+    );
+    const ops = await db
+      .selectFrom("device_signed_ops")
+      .select("payload")
+      .where("device_id", "=", s.deviceId)
+      .execute();
+    expect(ops.map((o) => o.payload)).toContainEqual({ type: "revocations", digests: [digest] });
+    expect(proofs[0]?.signature.signature).toBe(invalidSignature);
+    expect(proofs[1]?.signature.signature).toBeTruthy();
+    expect(proofs[1]?.signature.signature).not.toBe(invalidSignature);
+    expect((await results())[1]?.content).toContain("fetched");
+  });
+
+  it("asks again and names a remembered host the machine blocked", async () => {
+    await storeRejectedProof();
     await post([curl([DB])]);
     const ask = await nextAsk();
     expect(allowedHosts(curlExecs()[0]?.args as ExecBody)).toContain(DB);

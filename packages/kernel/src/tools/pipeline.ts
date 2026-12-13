@@ -4322,6 +4322,7 @@ export class ToolPipeline {
     await this.deps.eventLog.notify(ctx.conversationId, Math.max(...written.map((e) => e.seq)));
     const given = (input ?? {}) as { command?: unknown; description?: unknown };
     let ask: ApprovalRecord;
+    const replacingHosts = plan.ask.map(({ host }) => host).filter((host) => remembered?.has(host));
     try {
       ask = await this.deps.approvals.requestNetwork({
         orgId: ctx.orgId,
@@ -4336,6 +4337,7 @@ export class ToolPipeline {
             ? {
                 kind: "command",
                 ...(offer === PRIVATE_ASK_OFFER && { class: "private" as const }),
+                ...(replacingHosts.length && { replacingHosts }),
                 deviceId: report.deviceId,
                 hosts: plan.ask,
                 command: typeof given.command === "string" ? clipText(given.command, 2000) : "",
