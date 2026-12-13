@@ -1,5 +1,25 @@
 # @capybara-hq/testing
 
+## 0.1.0-rc.88
+
+### Patch Changes
+
+- d8f4b5a: Exercise the brokered object storage archive and local readiness on isolated replicas.
+- Updated dependencies [ccd35e9]
+- Updated dependencies [59b9303]
+- Updated dependencies [05db08b]
+- Updated dependencies [0addf6a]
+- Updated dependencies [87860ee]
+- Updated dependencies [3fd8a21]
+- Updated dependencies [60a93c7]
+- Updated dependencies [1df62f8]
+- Updated dependencies [a8addf0]
+- Updated dependencies [1aec90c]
+- Updated dependencies [16ed45b]
+  - @capybara-hq/kernel@0.1.0-rc.182
+  - @capybara-hq/plugin-sdk@0.1.0-rc.128
+  - @capybara-hq/plugin-tools@0.1.0-rc.47
+
 ## 0.1.0-rc.87
 
 ### Minor Changes

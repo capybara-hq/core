@@ -1,5 +1,13 @@
 # @capybara-hq/web
 
+## 0.1.0-rc.210
+
+### Patch Changes
+
+- 59b9303: Bind browser live viewing to the session that opened the embedded panel. Require its proof when opening a stream and close the viewer when the session ends.
+- 87860ee: Super admins can browse recorded extension workload for a selected organization by
+  UTC hour and plugin, with paged results and callback details on every screen size.
+
 ## 0.1.0-rc.209
 
 ### Patch Changes
