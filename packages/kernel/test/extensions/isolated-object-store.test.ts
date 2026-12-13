@@ -8,7 +8,7 @@ import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { invocationUsesConfig } from "../../src/extensions/isolated/child-protocol.js";
 import { ChildRegistrationLedger } from "../../src/extensions/isolated/child-registration.js";
-import { CodecInvocation } from "../../src/extensions/isolated/codecs/index.js";
+import { CodecInvocation, CodecSinkBudget } from "../../src/extensions/isolated/codecs/index.js";
 import { storageOperation } from "../../src/extensions/isolated/codecs/object-store.js";
 import {
   dispatchStorageStep,
@@ -23,7 +23,7 @@ import {
   S3Transport,
   StorageClients,
 } from "../../src/extensions/isolated/s3-transport.js";
-import { storageStream } from "../../src/extensions/isolated/storage-stream.js";
+import { PART_SIZE, storageStream } from "../../src/extensions/isolated/storage-stream.js";
 
 const scope = {
   mode: "deployment",
@@ -60,6 +60,7 @@ function fixture(
   op: StorageOperation = post,
   fetch = vi.fn(async (_url: string, _init?: RequestInit) => new Response(null, { status: 204 })),
   io: ConstructorParameters<typeof StorageBinding>[4] = {},
+  budget = new CodecSinkBudget(),
 ) {
   let live = true;
   let current = true;
@@ -77,6 +78,9 @@ function fixture(
   storageDiagnostics.subscribe(record);
   const log = { warn: vi.fn() };
   const observer = { streamFrame: vi.fn(), streamOpened: vi.fn(), streamClosed: vi.fn() };
+  const transient = vi.fn(),
+    unavailable = vi.fn(),
+    succeeded = vi.fn();
   const transport = new S3Transport(config, { fetch });
   const binding = new StorageBinding(
     op,
@@ -84,7 +88,9 @@ function fixture(
     transport,
     () => current,
     io,
-    { log, observer },
+    { log, observer, transient, unavailable, succeeded },
+    undefined,
+    budget,
   );
   const request = binding.request(codec, async () => live);
   const frames: unknown[] = [request];
@@ -138,6 +144,9 @@ function fixture(
   };
   return {
     binding,
+    transient,
+    unavailable,
+    succeeded,
     transport,
     observer,
     log,
@@ -495,6 +504,103 @@ describe("host storage streams", () => {
       }
     },
   );
+  it.each([
+    [503, "SlowDown", true, false],
+    [500, "AccessDenied", true, false],
+    [403, "AccessDenied", false, true],
+    [403, "InvalidAccessKeyId", false, true],
+    [403, "SignatureDoesNotMatch", false, true],
+    [404, "NoSuchBucket", false, true],
+    [416, "InvalidRange", false, false],
+    [403, "Unknown", false, false],
+    [0, "Unknown", true, false],
+  ] as const)(
+    "classifies %i %s using only host observations",
+    async (status, code, retryable, hard) => {
+      const f = fixture(
+        { method: "get", key },
+        vi.fn(async (_url: string, _init?: RequestInit) => {
+          if (!status) throw new Error("network unavailable");
+          return new Response(`<Error><Code>${code}</Code></Error>`, { status });
+        }),
+        { open: vi.fn() },
+      );
+      try {
+        await expect(f.invoke()).rejects.toThrow();
+        expect(f.binding.retryable).toBe(retryable);
+        expect(f.transient).toHaveBeenCalledTimes(Number(retryable));
+        expect(f.unavailable).toHaveBeenCalledTimes(Number(hard));
+        expect(f.succeeded).not.toHaveBeenCalled();
+      } finally {
+        f.close();
+      }
+    },
+  );
+  it("reserves one full multipart buffer across bindings until the transport settles", async () => {
+    const budget = new CodecSinkBudget(PART_SIZE);
+    const make = () => {
+      const f = fixture(
+        { method: "put", key, contentType: "text/plain" },
+        undefined,
+        { body: body(marker) },
+        budget,
+      );
+      vi.spyOn(f.transport, "begin").mockResolvedValue("upload");
+      vi.spyOn(f.transport, "abort").mockResolvedValue();
+      return f;
+    };
+    const first = make(),
+      second = make();
+    let release!: () => void, started!: () => void;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const entered = new Promise<void>((resolve) => {
+      started = resolve;
+    });
+    vi.spyOn(first.transport, "upload").mockImplementation(async () => {
+      started();
+      await held;
+      return "tag";
+    });
+    const denied = vi.spyOn(second.transport, "upload").mockResolvedValue("unused");
+    try {
+      await first.step("beginMultipart");
+      await second.step("beginMultipart");
+      const uploading = first.step("uploadPart");
+      await entered;
+      expect(budget.usedBytes).toBe(PART_SIZE);
+      await expect(second.step("uploadPart")).rejects.toMatchObject({ code: "overloaded" });
+      expect(denied).not.toHaveBeenCalled();
+      expect(budget.usedBytes).toBe(PART_SIZE);
+      release();
+      await uploading;
+      expect(budget.usedBytes).toBe(0);
+    } finally {
+      release();
+      first.close();
+      second.close();
+    }
+  });
+  it("releases the multipart reservation after transport failure", async () => {
+    const budget = new CodecSinkBudget(PART_SIZE);
+    const f = fixture(
+      { method: "put", key, contentType: "text/plain" },
+      undefined,
+      { body: body(marker) },
+      budget,
+    );
+    vi.spyOn(f.transport, "begin").mockResolvedValue("upload");
+    vi.spyOn(f.transport, "upload").mockRejectedValue(new Error("network"));
+    vi.spyOn(f.transport, "abort").mockResolvedValue();
+    try {
+      await f.step("beginMultipart");
+      await expect(f.step("uploadPart")).rejects.toThrow();
+      expect(budget.usedBytes).toBe(0);
+    } finally {
+      f.close();
+    }
+  });
   it("streams a known-length source exactly once and fails closed on both length mismatches", async () => {
     for (const size of [marker.length, marker.length + 1, marker.length - 1]) {
       let read = "";

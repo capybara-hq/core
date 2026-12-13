@@ -2,6 +2,10 @@ import { linkSignals } from "../../linked-signal.js";
 import { untilAborted } from "../../until-aborted.js";
 import type { IsolatedLanes } from "./lanes.js";
 
+// Three consecutive failed operations tolerate a single retry pair. A one-second
+// floor bounds extra ListObjects calls under load without delaying the first check.
+const FAILURE_LIMIT = 3;
+const PROBE_INTERVAL_MS = 1000;
 const target = [{ mode: "deployment", orgId: undefined, count: 1 }] as const;
 type Lanes = Pick<IsolatedLanes, "prewarm" | "warmStatus" | "activate">;
 type Probe = (signal: AbortSignal) => Promise<unknown>;
@@ -16,7 +20,28 @@ export class StorageReadiness {
   private pending: Promise<void> | undefined;
   private probing: AbortSignal | undefined;
   private lanes?: Lanes;
-  constructor(private readonly lifetime: AbortSignal) {}
+  private failures = 0;
+  private nextProbe = -Infinity;
+  constructor(
+    private readonly lifetime: AbortSignal,
+    private readonly callbacks?: { probe: () => Promise<void>; reconcile: () => void },
+  ) {}
+  succeeded() {
+    this.failures = 0;
+  }
+  transient() {
+    if (!this.ready()) return;
+    if (++this.failures >= FAILURE_LIMIT) {
+      this.lost();
+      return;
+    }
+    const now = performance.now();
+    if (this.pending || now < this.nextProbe || !this.callbacks) return;
+    this.nextProbe = now + PROBE_INTERVAL_MS;
+    // A real verification owns the transition on failure. Do not await another
+    // lane slot while holding the failed request's slot.
+    void this.callbacks.probe().catch(() => {});
+  }
   bind(probe: Probe, config: () => unknown) {
     if (this.probe) throw new Error("Duplicate object store registration");
     this.probe = probe;
@@ -27,7 +52,15 @@ export class StorageReadiness {
   }
   lost() {
     this.epoch++;
+    if (!this.healthy) return;
     this.healthy = false;
+    // One local hint per healthy -> lost transition. A failed recovery must
+    // never queue itself, or join the failing probe it is meant to replace.
+    const hint = () => {
+      if (!this.healthy && !this.lifetime.aborted) this.callbacks?.reconcile();
+    };
+    if (this.pending) void this.pending.then(hint, hint);
+    else hint();
   }
   ready() {
     return (
@@ -81,6 +114,10 @@ export class StorageReadiness {
       signal.throwIfAborted();
       this.verified = config;
       this.lanes = lanes;
+      if (!this.healthy) {
+        this.failures = 0;
+        this.nextProbe = -Infinity;
+      }
       this.healthy = true;
     } catch {
       this.lost();

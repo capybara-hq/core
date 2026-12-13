@@ -7,7 +7,7 @@ import type {
   StorageStep,
 } from "@capybara-hq/plugin-sdk";
 import { linkSignals } from "../../linked-signal.js";
-import type { CodecInvocation, CodecScope } from "./codecs/index.js";
+import type { CodecInvocation, CodecScope, CodecSinkBudget } from "./codecs/index.js";
 import {
   refuseStore,
   storageHandle,
@@ -27,6 +27,8 @@ type Transfer = {
 };
 type Telemetry = {
   unavailable?: () => void;
+  transient?: () => void;
+  succeeded?: () => void;
   log: Pick<Logger, "warn">;
   observer?: Pick<IsolationObserver, "streamOpened" | "streamClosed" | "streamFrame"> | undefined;
 };
@@ -48,6 +50,10 @@ export class StorageBinding {
   private total = 0;
   private busy = false;
   private failed = false;
+  private retry = false;
+  get retryable() {
+    return this.retry;
+  }
   private page: string[] | undefined;
   private previous: string | undefined;
   private deleted = 0;
@@ -62,6 +68,7 @@ export class StorageBinding {
     private readonly io: Transfer = {},
     private readonly telemetry?: Telemetry,
     generation?: AbortSignal,
+    private readonly budget?: CodecSinkBudget,
   ) {
     this.operation = storageOperation(value);
     this.lifetime.follow(generation);
@@ -109,6 +116,7 @@ export class StorageBinding {
       const count = await this.perform(action, active.signal, () => this.check(codec));
       await this.check(codec);
       active.signal.throwIfAborted();
+      if (action !== "presignPut" && action !== "presignGet") this.telemetry?.succeeded?.();
       ok = true;
       if (count !== undefined) return { done: false, count };
       if (!codec.releaseHandle(id, scope)) return refuseStore();
@@ -118,14 +126,31 @@ export class StorageBinding {
       this.failed = true;
       if (!(error instanceof IsolatedRpcError)) {
         const failure = storageFailure(error);
-        if (
-          !active.signal.aborted &&
-          (failure.httpStatus === 0 ||
-            failure.httpStatus === 403 ||
-            failure.httpStatus >= 500 ||
-            failure.s3Code === "NoSuchBucket")
-        )
-          this.telemetry?.unavailable?.();
+        if (!active.signal.aborted) {
+          const { httpStatus, s3Code } = failure;
+          // Do not treat a reflected code on a gateway failure as evidence
+          // that the deployment credentials are wrong.
+          if (
+            httpStatus === 0 ||
+            httpStatus >= 500 ||
+            httpStatus === 429 ||
+            httpStatus === 408 ||
+            s3Code === "SlowDown" ||
+            s3Code === "RequestTimeout"
+          ) {
+            this.retry = true;
+            this.telemetry?.transient?.();
+          } else if (
+            [
+              "AccessDenied",
+              "InvalidAccessKeyId",
+              "SignatureDoesNotMatch",
+              "NoSuchBucket",
+            ].includes(s3Code)
+          ) {
+            this.telemetry?.unavailable?.();
+          }
+        }
         this.telemetry?.log.warn("Object storage request failed", failure);
       }
       this.lifetime.abort();
@@ -201,19 +226,27 @@ export class StorageBinding {
     const id = this.uploadId;
     if (!id || !this.source) return refuseStore();
     if (action === "uploadPart" && !this.source.ended) {
-      const data = await this.source.next();
-      if (data.length || !this.parts.length) {
-        const PartNumber = this.parts.length + 1;
-        if (PartNumber > MAX_PARTS || (!this.source.ended && data.length !== PART_SIZE))
-          return refuseStore();
-        await check();
-        signal.throwIfAborted();
-        const ETag = await this.transport.upload(key, id, PartNumber, data, signal);
-        this.parts.push({ PartNumber, ETag });
-        this.total += data.length;
+      // A short final part still holds the entire backing allocation. Keep
+      // its reservation until the transport has stopped using the buffer.
+      const budget = this.budget;
+      if (!budget?.reserve(PART_SIZE)) throw new IsolatedRpcError("overloaded");
+      try {
+        const data = await this.source.next();
+        if (data.length || !this.parts.length) {
+          const PartNumber = this.parts.length + 1;
+          if (PartNumber > MAX_PARTS || (!this.source.ended && data.length !== PART_SIZE))
+            return refuseStore();
+          await check();
+          signal.throwIfAborted();
+          const ETag = await this.transport.upload(key, id, PartNumber, data, signal);
+          this.parts.push({ PartNumber, ETag });
+          this.total += data.length;
+        }
+        // Zero tells the provider to request completion. It never chooses a part or upload ID.
+        return this.source.ended ? 0 : this.parts.length;
+      } finally {
+        budget.release(PART_SIZE);
       }
-      // Zero tells the provider to request completion. It never chooses a part or upload ID.
-      return this.source.ended ? 0 : this.parts.length;
     }
     if (action === "abortMultipart") {
       await this.abortUpload();

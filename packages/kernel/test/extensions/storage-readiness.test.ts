@@ -6,7 +6,14 @@ import {
 
 function fixture() {
   const lifetime = new AbortController();
-  const gate = new StorageReadiness(lifetime.signal);
+  const reconcile = vi.fn();
+  const recheck = vi.fn(async () => {
+    await verify();
+  });
+  const gate: StorageReadiness = new StorageReadiness(lifetime.signal, {
+    probe: recheck,
+    reconcile,
+  });
   const config = { value: {} };
   const lanes = { prewarm: vi.fn(async () => true), activate: vi.fn(), warmStatus: vi.fn(() => 1) };
   const check = vi.fn(async () => true);
@@ -16,10 +23,87 @@ function fixture() {
     expect(lanes.activate).toHaveBeenCalled();
   });
   gate.bind(probe, () => config.value);
-  const verify = () => gate.verify(lanes, check, 3000);
-  return { gate, config, lanes, check, probe, verify, lifetime };
+  const verify = (): Promise<void> => gate.verify(lanes, check, 3000);
+  return { gate, reconcile, recheck, config, lanes, check, probe, verify, lifetime };
 }
 describe("replica storage readiness", () => {
+  it("stays ready after one 503 and coalesces a burst into one probe", async () => {
+    const f = fixture();
+    await f.verify();
+    f.gate.transient();
+    expect(f.gate.ready()).toBe(true);
+    f.gate.transient();
+    await f.recheck.mock.results[0]?.value;
+    expect(f.recheck).toHaveBeenCalledOnce();
+    expect(f.probe).toHaveBeenCalledTimes(2);
+    expect(f.gate.ready()).toBe(true);
+    expect(f.reconcile).not.toHaveBeenCalled();
+  });
+  it("limits extra probes after a quick success and permits a later check", async () => {
+    vi.useFakeTimers();
+    try {
+      const f = fixture();
+      await f.verify();
+      f.gate.transient();
+      await f.recheck.mock.results[0]?.value;
+      f.gate.succeeded();
+      await vi.advanceTimersByTimeAsync(999);
+      f.gate.transient();
+      expect(f.recheck).toHaveBeenCalledOnce();
+      await vi.advanceTimersByTimeAsync(1);
+      f.gate.transient();
+      await f.recheck.mock.results[1]?.value;
+      expect(f.recheck).toHaveBeenCalledTimes(2);
+      expect(f.gate.ready()).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+  it("cannot restore readiness from an in-flight probe after a confirmed denial", async () => {
+    const f = fixture();
+    await f.verify();
+    f.gate.transient();
+    f.gate.lost();
+    expect(f.gate.ready()).toBe(false);
+    await expect(f.recheck.mock.results[0]?.value).rejects.toThrow("generation");
+    expect(f.gate.ready()).toBe(false);
+    expect(f.reconcile).toHaveBeenCalledOnce();
+  });
+  it("counts consecutive failures, resets on success and recovers only after verification", async () => {
+    const f = fixture();
+    await f.verify();
+    f.gate.transient();
+    await f.recheck.mock.results[0]?.value;
+    f.gate.succeeded();
+    f.gate.transient();
+    f.gate.transient();
+    expect(f.gate.ready()).toBe(true);
+    f.gate.transient();
+    expect(f.gate.ready()).toBe(false);
+    expect(f.reconcile).toHaveBeenCalledOnce();
+    await f.verify();
+    expect(f.gate.ready()).toBe(true);
+  });
+  it("immediately fences a confirmed 403 and hints only once while down", async () => {
+    const f = fixture();
+    await f.verify();
+    f.gate.lost();
+    expect(f.gate.ready()).toBe(false);
+    f.gate.lost();
+    expect(f.recheck).not.toHaveBeenCalled();
+    expect(f.reconcile).toHaveBeenCalledOnce();
+  });
+  it("hints after a failed recheck settles and never starts a recovery loop", async () => {
+    const f = fixture();
+    await f.verify();
+    f.probe.mockRejectedValue(new Error("offline"));
+    f.gate.transient();
+    await expect(f.recheck.mock.results[0]?.value).rejects.toThrow("backend");
+    expect(f.gate.ready()).toBe(false);
+    expect(f.reconcile).toHaveBeenCalledOnce();
+    await expect(f.verify()).rejects.toThrow("backend");
+    expect(f.reconcile).toHaveBeenCalledOnce();
+  });
   it("requires a local deployment lane and a read before publication", async () => {
     const a = fixture(),
       b = fixture();

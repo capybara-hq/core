@@ -382,6 +382,22 @@ After startup, a lost required store fails readiness on that replica until recon
 probes it successfully. Liveness remains independent. Check every replica before resuming
 a rollout. Never enable full access as an automatic fallback.
 
+**Upgrade a required store only through isolated cutover (#1919).** Keep the installed
+revision pointer on the approved version until publication. Moving it to an unapproved
+revision can make every replica unready and prevent new replicas from starting, even
+while the old generation can still serve calls. If this happens, restore the previous
+approved pointer through the deployment rollback procedure. Review the exact candidate
+at `/admin/plugins/pending` before attempting cutover again.
+
+A transient backend error fails that operation and triggers a local read-only check.
+Concurrent checks join the same probe. The first probe starts immediately, then a
+one-second minimum interval limits additional checks during throttling. Three consecutive
+failed operations tolerate an initial failure and a retry before fencing the replica.
+A failed probe or confirmed invalid credentials, denied access, signature mismatch or
+missing bucket fences it immediately. Loss requests local reconciliation once. Periodic
+reconciliation remains the fallback. A retryable error does not guarantee that a write
+had no effect. Check the owning operation's intent before retrying a write.
+
 ### More kernel settings: `compose.override.yaml`
 
 `compose.yaml` passes the kernel only the variables listed in its `x-kernel-env` block. To set any

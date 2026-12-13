@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
@@ -1099,6 +1100,8 @@ export class ExtensionHost {
   private readonly isolatedAuthority = new WeakMap<ExtensionInstance, AbortController>();
   private requiredStorage: { name: string; sha256: string | null; mayBeNew: boolean } | undefined;
   private storageReason = "not registered";
+  // Recovery must not inherit an org, transaction or request from the failing call.
+  private readonly storageContext = AsyncLocalStorage.snapshot();
   private readonly stopStorageProbes = new AbortController();
   private initialStorage: { name: string; sha256: string | null } | undefined;
   private readonly storageGates = new WeakMap<ExtensionInstance, StorageReadiness>();
@@ -4184,6 +4187,10 @@ export class ExtensionHost {
       !this.storageGates.get(current)?.ready() ||
       this.grantEpoch.fresh() === undefined
     ) {
+      if (this.storageReason === "approval")
+        throw new Error(
+          `Required object storage ${required.name} has no serving grant for its installed revision ${required.sha256}. Review it at /admin/plugins/pending. Upgrade required stores only through isolated cutover (#1919).`,
+        );
       throw new Error(
         `Required object storage ${required.name} is unavailable (${this.storageReason}). Check revision approval, deployment config, login, migrations, lane capacity and S3 endpoint access.`,
       );
@@ -5119,7 +5126,31 @@ export class ExtensionHost {
     const authority = spec.isolated ? new AbortController() : undefined;
     const storageGate =
       authority && spec.manifest.provides.includes(OBJECT_STORE_EXTENSION_POINT)
-        ? new StorageReadiness(authority.signal)
+        ? new StorageReadiness(authority.signal, {
+            probe: async () =>
+              this.storageContext(async () => {
+                if (
+                  active &&
+                  !this.closed &&
+                  !this.stopping &&
+                  this.registry.current(name) === active
+                )
+                  await this.prepareStorage(active, true);
+              }),
+            reconcile: () =>
+              this.storageContext(() => {
+                if (
+                  active &&
+                  this.workersOpen &&
+                  !this.closed &&
+                  !this.stopping &&
+                  this.registry.current(name) === active
+                )
+                  void this.converge().catch(() =>
+                    this.log.warn("Storage recovery reconciliation failed", { plugin: name }),
+                  );
+              }),
+          })
         : undefined;
     const name = spec.manifest.name;
     let extensionDb: ReturnType<typeof extensionDbPool> | undefined;

@@ -5,6 +5,7 @@ import {
   type Directory,
   type ExtensionManifest,
   type ExtensionPointRef,
+  ExtensionPointUnavailableError,
   type FilePreviewProvider,
   HOOKS_AVAILABLE,
   type HookHandler,
@@ -2031,8 +2032,17 @@ async function bind(
           owner.transport,
           () => ctx.config === generation && !owner.stop.signal.aborted,
           io,
-          { log: ctx.log, observer, unavailable: () => storageGate.lost() },
+          {
+            log: ctx.log,
+            observer,
+            ...(!storageGate.isProbe(signal) && {
+              unavailable: () => storageGate.lost(),
+              transient: () => storageGate.transient(),
+              succeeded: () => storageGate.succeeded(),
+            }),
+          },
           owner.stop.signal,
+          codecSinkBudget,
         );
         try {
           return await send(
@@ -2049,6 +2059,14 @@ async function bind(
               },
             },
           );
+        } catch (error) {
+          // Only host-observed backend failures can request a retry. The child
+          // sees the same opaque RPC failure for every vendor error.
+          if (storage.retryable)
+            throw new ExtensionPointUnavailableError(
+              "storage.unavailable: temporary object storage failure",
+            );
+          throw error;
         } finally {
           await storage.close();
         }
