@@ -454,7 +454,10 @@ function validateNormalizedPermissions(
         "permissions.credentialPlacements needs unique, bounded credential operations with reviewed destinations and purposes",
       );
     } else if (
-      placements.data.some(({ operation }) => !provides.includes(`${operation.split(".")[0]}@1`))
+      placements.data.some(({ operation }) => {
+        const point = operation.split(".")[0];
+        return !provides.includes(point === "model-provider" ? "model-provider@2" : `${point}@1`);
+      })
     ) {
       errs.push(
         "permissions.credentialPlacements must name an operation on an extension point the plugin provides",
