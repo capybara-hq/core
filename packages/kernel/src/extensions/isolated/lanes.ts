@@ -336,7 +336,7 @@ const REGISTRATION_WAIT_MS = 2_000;
 /** Keep the previous standard replica ceiling for broker work on shared kernel services. */
 const SERVING_CALLBACKS_PER_EXTENSION = 32;
 const CONTROL_SERVICES_PER_LANE = 6;
-const CANCELLATION_GRACE_MS = 250;
+export const CANCELLATION_GRACE_MS = 250;
 /**
  * The broker methods of an HTTP route invocation that wait (for write credit or a socket
  * message, at most `HTTP_EXCHANGE_WAIT_MS` per call; plan task 3.2b).

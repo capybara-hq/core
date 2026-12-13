@@ -129,6 +129,10 @@ type Call =
 export class ChannelExchange {
   private offset = 0;
   private active = false;
+  private progress: "empty" | "accepted" | "failed" = "empty";
+  get eventProgress() {
+    return this.progress;
+  }
   private bytes: Uint8Array | undefined;
   readonly broker: ChannelBroker | undefined;
   private onEvent: ChannelConnectArgs["onEvent"] | undefined;
@@ -207,22 +211,25 @@ export class ChannelExchange {
     )
       return refuse();
     this.active = true;
+    let replaced = false;
     try {
       const parsed = codecValue(event, value) as InboundEvent;
       if (!(await confirm()) || signal.aborted || this.args.signal.aborted) return refuse();
-      try {
-        await this.onEvent(parsed);
-      } catch (error) {
-        // The consumed callback can never be replayed. Retire the whole invocation
-        // so redelivery gets a fresh callback under the supervisor's existing lease.
-        this.renew?.();
-        throw error;
-      }
+      await this.onEvent(parsed);
       if (!(await confirm()) || signal.aborted || this.args.signal.aborted) return refuse();
       codec.remainingMs();
-      return codec.issueCallback(this);
+      const next = codec.issueCallback(this);
+      replaced = true;
+      this.progress = "accepted";
+      return next;
     } finally {
       this.active = false;
+      // A consumed callback cannot be replayed. Every exit without a replacement
+      // must retire this term, including validation and grant failures.
+      if (!replaced) {
+        if (this.progress === "empty") this.progress = "failed";
+        this.renew?.();
+      }
     }
   }
 }

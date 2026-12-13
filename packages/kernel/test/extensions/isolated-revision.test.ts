@@ -2232,3 +2232,180 @@ it.each(["deadline", "budget"])(
     }
   },
 );
+
+it.each(["invalid event", "first confirmation", "second confirmation", "deadline check"])(
+  "renews a consumed gateway callback after a failed %s and accepts a valid event",
+  async (cause) => {
+    const adapter = await channelAdapter("gateway");
+    await adapter.setup();
+    const channel = adapter.providers.get("channel@1") as import("@capybara-hq/plugin-sdk").Channel;
+    const holder = new AbortController();
+    const received: string[] = [];
+    const event = { type: "directory_changed", tenantId: "valid" };
+    const invoke = async (_id: string, _args: readonly unknown[], scope: Invocation) => {
+      const { codec, channel: exchange, signal } = scope;
+      if (!codec || !exchange || !signal) throw new Error("Missing channel");
+      const sender = { ...codec.scope, lane: "gateway" };
+      codec.laneReady();
+      codec.bindLane(sender);
+      const key = exchange.request(codec).callback;
+      if (transport.invoke.mock.calls.length === 1) {
+        let checks = 0;
+        const confirm = async () => {
+          checks++;
+          if (cause === "deadline check" && checks === 2) codec.close();
+          return !(
+            (cause === "first confirmation" && checks === 1) ||
+            (cause === "second confirmation" && checks === 2)
+          );
+        };
+        await expect(
+          exchange.accept(
+            codec,
+            sender,
+            key,
+            cause === "invalid event" ? {} : { ...event, tenantId: "initial" },
+            signal,
+            confirm,
+          ),
+        ).rejects.toThrow();
+        throw new Error("Term ended");
+      }
+      await exchange.accept(codec, sender, key, event, signal, async () => true);
+      holder.abort();
+      throw new Error("Done");
+    };
+    transport.invoke.mockImplementationOnce(invoke).mockImplementationOnce(invoke);
+    try {
+      await withOrgScope("org-a", () =>
+        channel.connect({
+          config: {},
+          connectionId: "one",
+          signal: holder.signal,
+          onEvent: async (event) => {
+            if (event.type === "directory_changed") received.push(event.tenantId);
+          },
+        }),
+      );
+      expect(received.at(-1)).toBe("valid");
+      expect(transport.invoke).toHaveBeenCalledTimes(2);
+    } finally {
+      holder.abort();
+      transport.invoke.mockReset();
+      await adapter.dispose();
+    }
+  },
+);
+
+it.each([false, true])(
+  "caps failed gateway renewals and resets after progress (%s)",
+  async (progress) => {
+    const adapter = await channelAdapter("gateway");
+    await adapter.setup();
+    const provider = adapter.providers.get(
+      "channel@1",
+    ) as import("@capybara-hq/plugin-sdk").Channel;
+    const holder = new AbortController();
+    const invoke = async (_id: string, _args: readonly unknown[], scope: Invocation) => {
+      const { codec, channel, signal } = scope;
+      if (!codec || !channel || !signal) throw new Error("Missing channel");
+      const sender = { ...codec.scope, lane: "gateway" };
+      codec.laneReady();
+      codec.bindLane(sender);
+      let key = channel.request(codec).callback;
+      const submit = (tenantId: string) =>
+        channel.accept(
+          codec,
+          sender,
+          key,
+          { type: "directory_changed", tenantId },
+          signal,
+          async () => true,
+        );
+      if (progress && transport.invoke.mock.calls.length === 3) key = await submit("accepted");
+      await submit("unavailable");
+      throw new Error("Unexpected success");
+    };
+    // Supply a finite number of failing calls even if the cap regresses.
+    for (let i = 0; i < 9; i++) transport.invoke.mockImplementationOnce(invoke);
+    try {
+      await expect(
+        withOrgScope("org-a", () =>
+          provider.connect({
+            config: {},
+            connectionId: "one",
+            signal: holder.signal,
+            onEvent: async (event) => {
+              if (event.type !== "directory_changed" || event.tenantId !== "accepted")
+                throw new Error("Queue unavailable");
+            },
+          }),
+        ),
+      ).rejects.toThrow();
+      expect(transport.invoke).toHaveBeenCalledTimes(progress ? 7 : 4);
+    } finally {
+      holder.abort();
+      transport.invoke.mockReset();
+      await adapter.dispose();
+    }
+  },
+);
+
+it.each([true, false])(
+  "bounds gateway cleanup when the child ignores cancellation (lane retires within grace %s)",
+  async (retires) => {
+    const adapter = await channelAdapter("gateway");
+    await adapter.setup();
+    const channel = adapter.providers.get("channel@1") as import("@capybara-hq/plugin-sdk").Channel;
+    const holder = new AbortController();
+    let release!: () => void;
+    const stuck = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    transport.invoke.mockImplementationOnce(async () => {
+      await stuck;
+      throw new Error("Late cancellation");
+    });
+    if (retires)
+      transport.invoke.mockImplementationOnce(async () => {
+        holder.abort();
+        throw new Error("Replacement opened");
+      });
+    const failed = vi.fn();
+    const running = withOrgScope("org-a", () =>
+      channel.connect({
+        config: {},
+        connectionId: "one",
+        signal: holder.signal,
+        onEvent: async () => {},
+      }),
+    ).catch(failed);
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      const first = transport.invoke.mock.lastCall?.[2];
+      if (!first?.channel) throw new Error("Missing channel");
+      first.channel.renew?.();
+      await vi.advanceTimersByTimeAsync(250);
+      expect(failed).not.toHaveBeenCalled();
+      expect(transport.invoke).toHaveBeenCalledTimes(1);
+      if (retires) release();
+      await vi.advanceTimersByTimeAsync(100);
+      if (retires) {
+        expect(failed).not.toHaveBeenCalled();
+        expect(transport.invoke).toHaveBeenCalledTimes(2);
+      } else {
+        expect(failed).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({ code: "deadline" }),
+        );
+        expect(transport.invoke).toHaveBeenCalledTimes(1);
+      }
+    } finally {
+      holder.abort();
+      release();
+      vi.useRealTimers();
+      await running;
+      await adapter.dispose();
+    }
+  },
+);

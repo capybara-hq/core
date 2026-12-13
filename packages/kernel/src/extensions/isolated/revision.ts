@@ -174,6 +174,7 @@ import { publishPreflight, timeGrantCheck, tracePreflight } from "./diagnostics.
 import { type AdmissionIdentity, fairnessKey, type OrgAdmissionPolicy } from "./fair-queue.js";
 import { HttpExchange } from "./http-exchange.js";
 import {
+  CANCELLATION_GRACE_MS,
   type Invocation,
   type IsolatedConnectorCallScope,
   type IsolatedExtensionQuota,
@@ -428,6 +429,29 @@ const DESCRIPTOR_KEYS: ReadonlySet<string> = schemaKeys(endpoints);
 const ROUTE_STREAM_SECONDS_MAX = 86_400;
 /** How long a socket's invocation may run on after its socket closed. */
 const SOCKET_SETTLE_MS = 5_000;
+// Allow three immediate redeliveries for transient queue failures. Sustained faults
+// must use the supervisor's exponential backoff to bound socket discovery traffic.
+const MAX_FAILED_GATEWAY_RENEWALS = 3;
+class GatewaySettleTimeout extends IsolatedRpcError {}
+
+async function settleGateway(pending: Promise<void>) {
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    await Promise.race([
+      pending,
+      new Promise<never>((_, reject) => {
+        // Give the lane another 100 ms to retire after the RPC cancellation grace.
+        timer = setTimeout(
+          () => reject(new GatewaySettleTimeout("deadline")),
+          CANCELLATION_GRACE_MS + 100,
+        );
+        timer.unref();
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 /**
  * Validates the callback list a registration lane returned, in the shape the bindings use.
@@ -1440,7 +1464,7 @@ async function bind(
       return value;
     } finally {
       codec.close();
-      if (gatewaySettled) await gatewaySettled;
+      if (gatewaySettled) await settleGateway(gatewaySettled);
     }
   };
   const id = descriptor.id;
@@ -1804,10 +1828,9 @@ async function bind(
       const invoke = <T>(
         method: ChannelMethod,
         args: ConstructorParameters<typeof ChannelExchange>[1],
-        renew?: () => void,
+        channel = new ChannelExchange(method, args),
       ) => {
         if (credentials.length && !args.broker) throw new IsolatedRpcError("refused");
-        const channel = new ChannelExchange(method, args, renew);
         return send<T>(
           `channel.${method}`,
           (codec) => [channel.request(codec)],
@@ -1834,23 +1857,32 @@ async function bind(
         features: descriptor.features,
         verify: (args) => invoke("verify", args),
         async connect(args) {
+          let failedRenewals = 0;
           // Stay under the same supervisor lease. Await lane cleanup before opening another term.
           while (!args.signal.aborted) {
             const term = linkSignals([args.signal]);
             term.deadline(MAX_RPC_LEASE_MS - 60000);
             const renew = new Error("Renew channel term");
+            const call = { ...args, signal: term.signal };
+            const channel = new ChannelExchange("connect", call, () => term.abort(renew));
             try {
-              await invoke<void>("connect", { ...args, signal: term.signal }, () =>
-                term.abort(renew),
-              );
+              await invoke<void>("connect", call, channel);
               throw new IsolatedRpcError("closed");
             } catch (error) {
               if (args.signal.aborted) return;
               if (
+                error instanceof GatewaySettleTimeout ||
                 !term.signal.aborted ||
                 (term.signal.reason !== renew && term.signal.reason?.name !== "TimeoutError")
               )
                 throw error;
+              // Empty scheduled rotations neither consume nor reset the failure budget.
+              if (channel.eventProgress === "accepted") failedRenewals = 0;
+              if (
+                channel.eventProgress === "failed" &&
+                ++failedRenewals > MAX_FAILED_GATEWAY_RENEWALS
+              )
+                throw new IsolatedRpcError("closed");
             } finally {
               term.abort();
             }
