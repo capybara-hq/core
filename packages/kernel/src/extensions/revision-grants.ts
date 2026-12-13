@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
-import { DEVICE_HOST_KEY_PREFIX } from "@capybara-hq/plugin-sdk";
-import { Inject, Injectable } from "@nestjs/common";
+import { DEVICE_HOST_KEY_PREFIX, permissionCatalogMatches } from "@capybara-hq/plugin-sdk";
+import { Inject, Injectable, Optional } from "@nestjs/common";
 import { type ExpressionBuilder, sql } from "kysely";
 import type { KernelDatabase, KernelSchemaDb } from "../db/kernel-schema.js";
 import {
@@ -13,9 +13,17 @@ import { asPlatform } from "../infra/database/org-scope.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { OutboxService } from "../infra/outbox/outbox.service.js";
+import { KERNEL_APP_OPTIONS, type KernelIsolationTestSeams } from "../lifecycle/tokens.js";
 import { canonicalJson } from "../tools/canonical-json.js";
 import { revisionKey } from "./approved-permissions.js";
 import { autoGrantRefusal } from "./auto-grant.js";
+import {
+  EXECUTION_REALMS,
+  type ExecutionRealm,
+  executionDecision,
+  fullAccessKey,
+} from "./execution-realm.js";
+import { testIsolatedPointsFor } from "./isolation-test-seam.js";
 
 /**
  * Revision grants (extension permission model spec 2026-12-04, "Revision grants and enforcement
@@ -42,17 +50,11 @@ export type GrantSource = "review" | "operator_config" | "operator_cli" | "auto"
 /** The approving authority a grant exercises; continuity carries its source grant's. */
 export type GrantAuthority = "super_admin" | "operator" | "auto";
 export type PublisherEvidence = "verified" | "pin_only" | "none";
-export type ExecutionRealm = "server" | "browser" | "device";
 export type ApprovalScope =
   | { mode: "all" | "optional" }
   | { mode: "named"; orgs: readonly string[] };
 
-export const EXECUTION_REALMS: readonly ExecutionRealm[] = ["server", "browser", "device"];
-
-/** The kernel-generated permission key of full access in one realm, revocable on its own. */
-export function fullAccessKey(realm: ExecutionRealm): string {
-  return `execution.full-access:${realm}`;
-}
+export { EXECUTION_REALMS, type ExecutionRealm, fullAccessKey } from "./execution-realm.js";
 
 /** One reviewed permission row with its bilingual purpose. */
 export interface PurposeRow {
@@ -289,7 +291,42 @@ function checkRevision({ plugin, version, sha512 }: RevisionIdentity): void {
   }
 }
 
-function normalize(input: NewRevisionGrant) {
+/** Check the recorded surface, independent of today's supervisor and any later revocations.
+ * Review metadata (full access acknowledgements, signing text) is not a permission declaration.
+ */
+export function missingGrantRealms(
+  keys: readonly string[],
+  realms: RevisionGrant["realms"],
+  testIsolatedPoints?: readonly string[],
+) {
+  const required = executionDecision({
+    keys: keys.filter((key) => permissionCatalogMatches(key).length > 0),
+    server: true,
+    host: "available",
+    ...(testIsolatedPoints && { testIsolatedPoints }),
+  }).fullAccess;
+  return EXECUTION_REALMS.filter(
+    (realm) => required[realm] && (!realms[realm]?.length || !keys.includes(fullAccessKey(realm))),
+  );
+}
+
+/** Read-only upgrade check. Includes live generations that are not currently installed. */
+export async function checkGrantRealms(db: KernelSchemaDb) {
+  const rows = await db
+    .selectFrom("extension_revision_grants")
+    .select(["plugin", "version", "sha512", "generation", "keys", "realms"])
+    .where("state", "in", LIVE_STATES)
+    .orderBy("plugin")
+    .orderBy("version")
+    .orderBy("sha512")
+    .execute();
+  return rows.flatMap(({ keys, realms, ...identity }) => {
+    const missing = missingGrantRealms(keys as string[], realms);
+    return missing.length ? [{ ...identity, missing }] : [];
+  });
+}
+
+function normalize(input: NewRevisionGrant, testIsolatedPoints?: readonly string[]) {
   checkRevision(input.revision);
   const purposes = sortPurposes(input.purposes);
   for (const [index, row] of purposes.entries()) {
@@ -321,6 +358,13 @@ function normalize(input: NewRevisionGrant) {
         `Full access for ${realm} needs ${fullAccessKey(realm)}`,
       );
     }
+  }
+  const missing = missingGrantRealms(keys, realms, testIsolatedPoints);
+  if (missing.length) {
+    throw new RevisionGrantError(
+      "invalid",
+      `Review full access for the required realms: ${missing.join(", ")}`,
+    );
   }
   if (!input.reviewHash) throw new RevisionGrantError("invalid", "A grant needs its review hash");
   if (input.approvalScope.mode === "named" && input.approvalScope.orgs.length === 0) {
@@ -501,6 +545,7 @@ export class ExtensionRevisionGrants {
     @Inject(TransactionHost) readonly txHost: TransactionHost,
     /** The host service stops a grant change owes, in its transaction. */
     @Inject(OutboxService) private readonly outbox: Pick<OutboxService, "add">,
+    @Optional() @Inject(KERNEL_APP_OPTIONS) private readonly appOptions?: KernelIsolationTestSeams,
   ) {}
 
   private get db(): KernelSchemaDb {
@@ -619,7 +664,10 @@ export class ExtensionRevisionGrants {
       const refused = autoGrantRefusal();
       if (refused !== undefined) throw new RevisionGrantError("invalid", refused);
     }
-    const { purposes, realms, keys } = normalize(input);
+    const { purposes, realms, keys } = normalize(
+      input,
+      testIsolatedPointsFor(this.appOptions, input.revision.plugin),
+    );
     const { revision } = input;
     const live = await this.liveRow(revision, "update");
     let superseding = internal.superseding === true;

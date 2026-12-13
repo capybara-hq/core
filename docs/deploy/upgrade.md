@@ -4,6 +4,34 @@ Read the release notes of every version between yours and the target first. Whil
 0.x, the plugin SDK and the HTTP API may change in breaking ways, and the release notes say how to
 migrate.
 
+## Check existing grants after upgrading
+
+After migrations, run this once per deployment with the upgraded CLI and the deployment's
+normal database configuration. A read-only database role with SELECT on
+`capybara.extension_revision_grants` is sufficient.
+
+```sh
+capybara extensions check-realms
+```
+
+For Compose, run `docker compose exec api node /app/bin/capybara.mjs extensions check-realms`.
+The command reads live grants, including partially revoked and currently uninstalled revisions.
+It runs no migrations and changes no grants. It compares the original permission keys with the
+recorded full-access keys and realm lists. It does not infer host configuration or undo revocations.
+
+- Exit 0 with `[]` means no missing realms were found.
+- Exit 2 returns a JSON array with plugin name, version, SHA-512, generation and missing realms.
+  For each row, match the exact revision against the installed or pending package. Review its
+  permissions and purposes with the super admin in the platform catalog. For an operator-managed
+  install use `capybara extensions review`, or `capybara bootstrap review` for a bootstrap pin.
+  Follow the approval command for the reviewed hash only if the listed full access is intended.
+  Leave an unneeded revision disabled and revoke its obsolete grant through the permissions UI.
+  Re-run the check after review. Never edit grant rows or restore revoked permissions to clear a finding.
+- Exit 1 means the check could not complete. Verify database connectivity, permissions and schema version.
+
+An automatic update that needs full access now waits for review. The approved revision remains
+in place. A host service needs both server and device full access.
+
 ## How an upgrade runs
 
 **Permission catalog 14** isolates revisions whose only server full-access reasons were policy

@@ -8,18 +8,27 @@ import { createDb } from "../../src/db/pool.js";
 import { ExtensionAdminOps } from "../../src/extensions/admin-ops.js";
 import { mayPrewarmInstall } from "../../src/extensions/approved-permissions.js";
 import { ExtensionBlobs, packageSha512 } from "../../src/extensions/blobs.js";
+import {
+  BootstrapReviewService,
+  type BootstrapRevisionInput,
+} from "../../src/extensions/bootstrap-review.js";
 import { CUTOVER_PROTOCOL, InstallAttempts } from "../../src/extensions/install-attempts.js";
 import { ExtensionInstalls } from "../../src/extensions/installs.js";
+import { IsolationStatusReader } from "../../src/extensions/isolated/status.js";
 import { ensureMigrated } from "../../src/extensions/migrate-lock.js";
 import { permissionSetOfPackage, readExtensionPackage } from "../../src/extensions/package.js";
 import { PackageDigestBackfillJob } from "../../src/extensions/package-digest.job.js";
 import { reviewDisplay, revisionReviewHash } from "../../src/extensions/review-hash.js";
-import { ExtensionRevisionApprovals } from "../../src/extensions/revision-approvals.js";
+import {
+  ExtensionRevisionApprovals,
+  purposeRowsOf,
+} from "../../src/extensions/revision-approvals.js";
 import {
   ExtensionRevisionGrants,
   RevisionGrantError,
   type RevisionIdentity,
 } from "../../src/extensions/revision-grants.js";
+import { RevisionReviews } from "../../src/extensions/revision-review.js";
 import { KernelConfigService } from "../../src/infra/config/kernel-config.service.js";
 import { KernelDb } from "../../src/infra/database/kernel-db.js";
 import { asPlatform } from "../../src/infra/database/org-scope.js";
@@ -53,6 +62,7 @@ async function stored(
   name: string,
   version: string,
   withPurposes = true,
+  device?: "service" | "host",
 ): Promise<{ revision: RevisionIdentity; sha256: string; bytes: Uint8Array }> {
   const bytes = await pluginTgz({
     manifest: { name, version },
@@ -60,9 +70,16 @@ async function stored(
       purposes: withPurposes,
       entry: "export default {}",
       manifest: {
-        permissions: {
-          network: [withPurposes ? { value: "api.example.com", purpose } : "api.example.com"],
-        },
+        permissions: device
+          ? {
+              deviceAccess: {
+                services: [{ value: "agents", purpose }],
+                ...(device === "host" && { hostServices: [{ value: "agents", purpose }] }),
+              },
+            }
+          : {
+              network: [withPurposes ? { value: "api.example.com", purpose } : "api.example.com"],
+            },
       } as never,
     },
   });
@@ -491,7 +508,162 @@ describe("enforcing decisions", () => {
   });
 });
 
+describe("host service grant recording", () => {
+  it.each([
+    ["not_configured", "operator_config"],
+    ["not_configured", "auto"],
+    ["failing", "operator_config"],
+    ["failing", "auto"],
+  ] as const)("records a host grant with isolation %s via %s", async (host, source) => {
+    const name = `host-${host}-${source}`.replaceAll("_", "-");
+    const { revision, bytes } = await stored(name, "1.0.0", true, "host");
+    const pkg = await readExtensionPackage(bytes, {
+      maxBytes: 64 * 1024 * 1024,
+      hostSdkVersion: SDK_VERSION,
+    });
+    const profile = vi
+      .spyOn(k.app.get(IsolationStatusReader), "reviewProfile")
+      .mockResolvedValue(host);
+    try {
+      await asPlatform("record a host service grant", async () => {
+        if (source === "operator_config") {
+          const service = k.app.get(BootstrapReviewService);
+          const inputs: BootstrapRevisionInput[] = [
+            {
+              name,
+              version: revision.version,
+              sha512: revision.sha512,
+              origin: "manifest",
+              required: true,
+              builtin: false,
+              scope: "all",
+              artifact: { kind: "extension", pkg },
+            },
+          ];
+          const batch = await service.review(inputs);
+          expect(batch.host).toBe(host);
+          const result = await service.approve(inputs, batch.hash, "config");
+          expect(result.granted).toEqual([{ name, version: revision.version, generation: 1 }]);
+        } else {
+          const result = await k.app.get(RevisionReviews).autoGrant({
+            revision,
+            pkg,
+            set: permissionSetOfPackage(pkg),
+            approvalScope: { mode: "all" },
+          });
+          expect(result).toEqual({ status: "granted", generation: 1 });
+        }
+      });
+    } finally {
+      profile.mockRestore();
+    }
+    const recorded = await grants.live(revision);
+    expect(recorded).toMatchObject({ source, state: "approved" });
+    expect(recorded?.keys).toContain("permissions.deviceaccess.host:agents");
+    expect(recorded?.realms).toEqual({
+      device: ["permissions.deviceaccess.host:agents"],
+      server:
+        host === "not_configured"
+          ? ["host.no-isolation", "permissions.deviceaccess:agents"]
+          : ["permissions.deviceaccess:agents"],
+    });
+  });
+});
+
 describe("promotion", () => {
+  // These upgrades exercise continuity on an isolated host. A host without isolation
+  // requires server full access even for the network-only fixture.
+  beforeAll(() => {
+    const host = vi
+      .spyOn(k.app.get(IsolationStatusReader), "hostIsolation")
+      .mockResolvedValue("available");
+    return () => host.mockRestore();
+  });
+
+  it.each([false, true])(
+    "keeps the approved revision pending a full-access review (host service: %s)",
+    async (host) => {
+      const name = host ? "local-agents-fixture" : "device-access-fixture";
+      const device = host ? "host" : "service";
+      const a = await stored(name, "1.0.0", true, device);
+      const b = await stored(name, "2.0.0", true, device);
+      await asPlatform("install the serving package", () =>
+        k.app.get(ExtensionAdminOps).install(name, a.sha256, null),
+      );
+      const service = "permissions.deviceaccess:agents";
+      const hostKey = "permissions.deviceaccess.host:agents";
+      const set = permissionSetOfPackage(
+        await readExtensionPackage(b.bytes, {
+          maxBytes: 64 * 1024 * 1024,
+          hostSdkVersion: SDK_VERSION,
+        }),
+      );
+      const { rows, missing } = purposeRowsOf(set);
+      expect(missing).toEqual([]);
+      const realms = { server: [service], ...(host && { device: [hostKey] }) };
+      await grants.record({
+        revision: a.revision,
+        purposes: [
+          ...rows,
+          ...Object.keys(realms).map((realm) => ({
+            key: `execution.full-access:${realm}`,
+            ...purpose,
+          })),
+        ],
+        realms,
+        reviewHash: "source",
+        approvalScope: { mode: "all" },
+        source: "review",
+        publisher,
+        approvedBy: null,
+      });
+      await approvals.promote(a.revision, { publisher });
+      const before = await grants.installRevisions(name);
+      const plan = await k.app
+        .get(TransactionHost)
+        .run(() => approvals.prepareForCutover(b.revision, set, { publisher }, "upgrade"));
+      expect(plan).toMatchObject({
+        status: "pending",
+        reason: expect.stringMatching(/full access/i),
+      });
+      expect(await grants.installRevisions(name)).toEqual(before);
+      expect(await approvals.promote(b.revision, { publisher })).toMatchObject({
+        status: "pending",
+        reason: expect.stringMatching(/full access/i),
+      });
+      expect(await grants.installRevisions(name)).toMatchObject({
+        approved: before.approved,
+        candidate: b.revision,
+      });
+      expect(await grants.live(b.revision)).toBeUndefined();
+    },
+  );
+
+  it("keeps a candidate with an incomplete historical grant pending", async () => {
+    const name = "old-continuity";
+    const a = await stored(name, "1.0.0");
+    const b = await stored(name, "2.0.0", true, "host");
+    await asPlatform("install the serving package", () =>
+      k.app.get(ExtensionAdminOps).install(name, a.sha256, null),
+    );
+    await grants.record({
+      revision: b.revision,
+      purposes: [],
+      reviewHash: "old",
+      approvalScope: { mode: "all" },
+      source: "review",
+      publisher,
+      approvedBy: null,
+    });
+    await sql`UPDATE capybara.extension_revision_grants
+      SET keys = '["permissions.deviceaccess.host:agents"]'::jsonb
+      WHERE plugin = ${name}`.execute(raw);
+    expect(await approvals.promote(b.revision, { publisher })).toMatchObject({
+      status: "pending",
+      reason: expect.stringMatching(/server.*device/),
+    });
+  });
+
   it("prepares continuity without publishing either a serving or a review pointer", async () => {
     const name = "prepare-continuity";
     const a = await stored(name, "1.0.0");
@@ -669,6 +841,15 @@ describe("promotion", () => {
       status: "promoted",
       continued: false,
     });
+
+    vi.mocked(k.app.get(IsolationStatusReader).hostIsolation).mockResolvedValueOnce(
+      "not_configured",
+    );
+    expect(await approvals.promote(v2.revision, { publisher })).toMatchObject({
+      status: "pending",
+      reason: expect.stringMatching(/full access.*server/),
+    });
+    expect(await grants.live(v2.revision)).toBeUndefined();
 
     const before = await epoch();
     const continued = await approvals.promote(v2.revision, { publisher });

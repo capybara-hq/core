@@ -181,6 +181,49 @@ describe("capybara extensions review / approve: config-declared extensions", () 
     expect(review.stdout).toMatch(/no extensions await/i);
   }, 60_000);
 
+  it("checks recorded realms without loading extensions or connecting to Redis", async () => {
+    // Prepare the schema separately so the check can run alone and never migrates.
+    expect((await run(["extensions", "review"], "", [])).code).toBe(0);
+    const check = () => run(["extensions", "check-realms"], "", []);
+    const result = await check();
+    expect(result.code, result.stderr).toBe(0);
+    expect(JSON.parse(result.stdout)).toEqual([]);
+    const raw = createDb(pg.url, 1);
+    const db = kernelDb(raw);
+    const identity = {
+      plugin: "historical-client",
+      version: "1.0.0",
+      sha512: "a".repeat(128),
+      generation: 1,
+    };
+    try {
+      await db
+        .insertInto("extension_revision_grants")
+        .values({
+          ...identity,
+          keys: JSON.stringify(["permissions.client"]),
+          purposes: "[]",
+          purposes_digest: createHash("sha256").update("[]").digest("hex"),
+          review_hash: "old",
+          approval_scope: "all",
+          source: "review",
+          authority: "super_admin",
+          publisher_evidence: "none",
+          approved_by: null,
+        })
+        .execute();
+      const report = await check();
+      expect(report.code, report.stderr).toBe(2);
+      expect(JSON.parse(report.stdout)).toEqual([{ ...identity, missing: ["browser"] }]);
+    } finally {
+      await db
+        .deleteFrom("extension_revision_grants")
+        .where("plugin", "=", identity.plugin)
+        .execute();
+      await raw.destroy();
+    }
+  });
+
   it("a granted extension blocked only by a provider without a grant names the provider", async () => {
     const plugins = [PERM_A, PERM_DEP];
     await grantConfigured(plugins, "perm-dep");

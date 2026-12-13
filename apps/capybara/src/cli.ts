@@ -16,6 +16,7 @@ import { runConfigCheck } from "./commands/config.js";
 import { runDoctorIsolation } from "./commands/doctor.js";
 import {
   runExtensionsApprove,
+  runExtensionsCheckRealms,
   runExtensionsDbLoginReconcile,
   runExtensionsDbLoginRotate,
   runExtensionsInstall,
@@ -149,6 +150,8 @@ export async function main(
         );
       case "admin-grant":
         return runAdminGrant({ login: cmd.login, grant: cmd.grant }, log, env, io);
+      case "extensions-check-realms":
+        return runExtensionsCheckRealms(log, env, io);
       case "extensions-review":
         return runExtensionsReview(log, env, io);
       case "extensions-approve":

@@ -346,6 +346,7 @@ export {
 } from "./extensions/revision-approvals.js";
 export {
   type ApprovalScope,
+  checkGrantRealms,
   ExtensionRevisionGrants,
   type NewRevisionGrant,
   type PurposeRow,
