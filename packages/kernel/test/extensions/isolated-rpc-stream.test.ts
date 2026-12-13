@@ -821,6 +821,7 @@ it.each([
   { at: 9, expected: "failed" },
   { at: 10, expected: "deadline" },
   { at: 11, expected: "deadline" },
+  { at: 11, renewed: true, expected: "failed" },
   { at: 12, renewed: true, expected: "deadline" },
   { at: 11, cancel: true, expected: "cancelled" },
   { at: 11, unary: true, expected: "failed" },

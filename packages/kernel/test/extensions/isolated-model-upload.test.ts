@@ -220,7 +220,7 @@ describe("model vendor uploads", () => {
         },
         { highWaterMark: 0 },
       );
-      const init = { method: "POST", body, duplex: "half", signal: controller.signal };
+      const init: RequestInit = { method: "POST", body, duplex: "half", signal: controller.signal };
       const request = net.fetch(url, init);
       try {
         await Promise.race([
@@ -375,7 +375,7 @@ describe("model vendor uploads", () => {
         },
         { highWaterMark: 0 },
       );
-      const init = { method: "POST", body, duplex: "half", signal: controller.signal };
+      const init: RequestInit = { method: "POST", body, duplex: "half", signal: controller.signal };
       const request = net.fetch(url, init);
       try {
         const source = await Promise.race([
