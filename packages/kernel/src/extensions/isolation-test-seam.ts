@@ -83,6 +83,7 @@ export function testIsolatedPointsFor(
   if (typeof identity !== "string" && modelFixtureFor(options, identity))
     points.push("model-provider@2");
   if (flags?.identitySourceFixture === true) points.push("identity-source@1");
+  if (flags?.channelFixture === true) points.push("channel@1");
   if (flags?.conversationTargetFixture === true) points.push("conversation-target@1");
   if (flags?.pushProviderFixture === true) points.push("push-provider@1");
   if (flags?.objectStoreFixture === true) points.push("object-store@1");

@@ -86,6 +86,7 @@ const allowedDuringCheck = new Set([
   "log.error",
   "net.probe",
   "net.probeIdentityPolicy",
+  "channel.probe",
 ]);
 
 function cleanCause(event: TriggerEvent): TriggerEvent {
@@ -599,7 +600,14 @@ export function createChildSession(
     return {
       nonce: init.nonce,
       manifest: staticManifest,
-      ...(schema && { configSchemas: { deployment: configJsonSchema(schema) } }),
+      ...((schema || manifest.channelConnectionSchema) && {
+        configSchemas: {
+          ...(schema && { deployment: configJsonSchema(schema) }),
+          ...(manifest.channelConnectionSchema && {
+            channel: configJsonSchema(manifest.channelConnectionSchema),
+          }),
+        },
+      }),
       callbacks: model ? [model.descriptor] : ledger.declarations,
     };
   }
@@ -716,7 +724,8 @@ export function createChildSession(
       state.active = false;
       // its request bus subscriptions end with it (the kernel ends its side as the call ends)
       requestBus.end(state);
-      link.dispose();
+      if (call.callback.startsWith("channel.")) link.abort();
+      else link.dispose();
     }
   }
 

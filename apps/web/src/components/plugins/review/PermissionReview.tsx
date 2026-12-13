@@ -4,6 +4,7 @@ import {
   Badge,
   Callout,
   Card,
+  Checkbox,
   CodeBlock,
   ContentSection,
   Disclosure,
@@ -17,10 +18,11 @@ import {
   versionLabel,
 } from "@capybara-hq/design";
 import { useLocale, useTranslations } from "next-intl";
-import { type ReactNode, useId } from "react";
+import { type ReactNode, useId, useState } from "react";
 import {
   type ExtensionPermissionReview,
   type ForcingReason,
+  type FullAccessAcknowledgement,
   familyMessageKey,
   ISOLATION_GUIDANCE,
   ISOLATION_HOST_CHECK,
@@ -41,7 +43,43 @@ import {
 const TOOLS_FAMILY = "permissions.tools";
 const SILENT_TOOLS_FAMILY = "permissions.tools.silent";
 
+/** Keep this decision independent of realm checkboxes and scoped to the displayed hash. */
+export function usePlatformCredentialConsent(
+  review: RevisionPermissionReview | undefined,
+  realms: FullAccessAcknowledgement | undefined,
+) {
+  const t = useTranslations("catalog.admin.permissionReview");
+  const [accepted, setAccepted] = useState<string>();
+  const keys =
+    review?.display.rows
+      .filter((row) => row.platformCredential && row.change !== "withdrawn")
+      .map((row) => row.key) ?? [];
+  if (
+    !review ||
+    review.blocked ||
+    !keys.length ||
+    (review.consent && review.consent.kind !== "review")
+  )
+    return { pending: false, control: null, ack: realms };
+  const checked = accepted === review.hash;
+  return {
+    pending: !checked,
+    control: (
+      <Checkbox
+        label={t("platformConsent")}
+        checked={checked}
+        onChange={(value) => setAccepted(value ? review.hash : undefined)}
+      />
+    ),
+    ack:
+      checked && (!review.acknowledge.length || realms)
+        ? { reviewHash: review.hash, realms: realms?.realms ?? [], platformCredentialKeys: keys }
+        : undefined,
+  };
+}
+
 type ReviewProps = {
+  platformConsent?: ReactNode;
   review: RevisionPermissionReview;
   /** The live placement (the confirm page); without it the review display's own modes. */
   placement?: ReviewPlacement | undefined;
@@ -111,6 +149,7 @@ export function PermissionReviewSections(props: ReviewProps) {
 
 /** The review's parts, built once for both frames from the one view model. */
 function usePermissionReviewParts({
+  platformConsent,
   review,
   placement,
   isolation,
@@ -173,6 +212,22 @@ function usePermissionReviewParts({
       ),
     },
   ];
+  const platform = display.rows.filter((row) => row.platformCredential);
+  if (platform.length)
+    parts.push({
+      id: "platform-credentials",
+      title: t("platformTitle"),
+      body: (
+        <Stack gap={8}>
+          {platform.map((row) => (
+            <Callout key={row.key} tone="warn">
+              {purpose(row)}
+            </Callout>
+          ))}
+          {platformConsent}
+        </Stack>
+      ),
+    });
   if (diff || restoreActions) {
     const withdrawn =
       diff?.withdrawn.filter(({ key }) => !restoreActions?.keys.includes(key)) ?? [];

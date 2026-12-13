@@ -174,6 +174,8 @@ export function describeReview(r: PluginReview): string[] {
     );
     if (e.revision !== undefined) {
       const { display, blocked } = e.revision;
+      for (const row of display.rows)
+        if (row.platformCredential) out.push(`  ! ${row.en}`, `  ! ${row.zh}`);
       if (display.rows.length === 0) out.push("  permissions: none");
       for (const risk of [
         "fullAccess",
@@ -315,6 +317,13 @@ export async function runPluginsImport(
               );
       io.stdout.write(`${describeReview(prepared.review).join("\n")}\n`);
       const revision = prepared.review.extension?.revision;
+      if (
+        revision?.consent.kind === "review" &&
+        revision.display.rows.some((row) => row.platformCredential)
+      )
+        throw new Error(
+          "A super admin must confirm platform credentials separately in the web console.",
+        );
       const fullAccessAcknowledgement =
         revision !== undefined && revision.acknowledge.length > 0
           ? { reviewHash: revision.hash, realms: revision.acknowledge }

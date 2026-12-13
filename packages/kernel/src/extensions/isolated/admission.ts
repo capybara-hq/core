@@ -1,5 +1,6 @@
 import {
   CREDENTIAL_ORIGIN_KEYWORD,
+  credentialPlacementConfigError,
   extensionPointRefs,
   ISOLATED_EXTENSION_POINTS,
   ISOLATED_SURFACE_SINCE,
@@ -14,6 +15,7 @@ import type { OfficialNpmRevision } from "../../packages/official-publisher.js";
 import { UNTRUSTED_SCHEMA_MAX_BYTES } from "../../tools/validate.js";
 import { identitySourceShapeFits } from "../execution-realm.js";
 import { admitsModelFixture, type ModelFixtureGrant } from "../isolation-test-seam.js";
+import { fieldLevels, pathLevel } from "../org-levels.js";
 import { permissionSetOfSection } from "../package.js";
 import { permissionKeys } from "../permission-set.js";
 
@@ -393,6 +395,7 @@ export interface IsolatedSectionGrant extends ModelFixtureGrant {
   objectStoreFixture?: true;
   /** Test-only admission before conversation-target@1 has catalog evidence. */
   conversationTargetFixture?: true;
+  channelFixture?: true;
   /** No-op since catalog 12. Kept for existing isolation harness callers. */
   httpRoutesFixture?: true;
   /** No-op since catalog 12. Kept for existing isolation harness callers. */
@@ -437,11 +440,9 @@ export function assertIsolatedSection(
     (grant.identitySourceFixture === true && point === "identity-source@1" && identitySource) ||
     (grant.objectStoreFixture === true && point === "object-store@1") ||
     (grant.pushProviderFixture === true && point === "push-provider@1") ||
+    (grant.channelFixture === true && point === "channel@1") ||
     (grant.conversationTargetFixture === true && point === "conversation-target@1");
-  // This slice admits identity-only revisions so no callback can request raw config: besides the
-  // policy, only reviewed outbound hosts (each a sensitive `permissions.network:<host>` key) and
-  // setup checks, whose config the revision narrows to the policy projection (revision.ts). The
-  // execution decision reads the same predicate, so it never places isolated what is refused here.
+  // Mixed sign-in, channel and directory registrations share this predicate with placement.
   if (
     identitySource &&
     !identitySourceShapeFits(permissionKeys(permissionSetOfSection(section, [])))
@@ -476,8 +477,22 @@ export function assertIsolatedSection(
     throw new Error("This extension declares a capability that requires trusted execution");
   }
   if (section.configSchemas?.deployment !== undefined) {
-    isolatedDeploymentSchema(section.configSchemas.deployment);
-  } else if (manifest.config.deployment.length) {
+    const schema = isolatedDeploymentSchema(section.configSchemas.deployment);
+    if (permissions?.credentialPlacements?.length) {
+      const levels = fieldLevels(schema);
+      const fields = new Map(configFields(schema).map((f) => [f.path, f.meta?.secret === true]));
+      const declared = new Map(manifest.config.deployment.map((f) => [f.path, f.secret]));
+      for (const placement of permissions.credentialPlacements) {
+        const error = credentialPlacementConfigError(placement, (path) => {
+          const secret = fields.get(path);
+          const level = pathLevel(levels, path);
+          if (level === undefined || secret === undefined || declared.get(path) !== secret) return;
+          return { secret, platformOnly: level === "platform" };
+        });
+        if (error) throw new Error(error);
+      }
+    }
+  } else if (manifest.config.deployment.length || permissions?.credentialPlacements?.length) {
     throw new Error("Isolated extensions must include a declarative deployment config schema");
   }
 }

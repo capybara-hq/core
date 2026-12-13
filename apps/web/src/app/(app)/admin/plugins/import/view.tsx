@@ -34,6 +34,7 @@ import { withUpdateMarks } from "../../../../../components/plugin-contents/updat
 import {
   PermissionReview,
   useAcknowledgeLabel,
+  usePlatformCredentialConsent,
 } from "../../../../../components/plugins/review/PermissionReview";
 import { usePagePath, usePathWord } from "../../../../../components/shell/path";
 import { useAdminThemeName } from "../../../../../components/ThemeImpact";
@@ -451,14 +452,18 @@ function PluginImportWizard({ initial, orgId }: { initial: StagedImport; orgId: 
     (scopedRead.data === undefined || scopedRead.isFetching || scopedRead.isError);
   const review = (scopeReviewNeeded ? scopedRead.data?.review : undefined) ?? baseReview;
   const revision = review?.extension?.revision;
-  const acknowledgement = fullAccessAcknowledgement(revision, realmChecks);
+  const realmAck = fullAccessAcknowledgement(revision, realmChecks);
+  const platform = usePlatformCredentialConsent(revision, realmAck);
+  const acknowledgement = platform.ack;
   const fullAccessPending =
+    platform.pending ||
     scopeReviewPending ||
     revision?.blocked !== undefined ||
     (!!revision?.acknowledge.length && acknowledgement === undefined);
   const permissionReview =
     revision === undefined ? null : (
       <PermissionReview
+        platformConsent={platform.control}
         review={revision}
         version={review?.version}
         privateEndpoints={review?.extension?.privateEndpoints}
@@ -472,7 +477,7 @@ function PluginImportWizard({ initial, orgId }: { initial: StagedImport; orgId: 
       ? [
           {
             label: acknowledgeLabel(revision.acknowledge),
-            checked: acknowledgement !== undefined,
+            checked: realmAck !== undefined,
             disabled: submitting,
             onChange: (value: boolean) =>
               setRealmChecks(

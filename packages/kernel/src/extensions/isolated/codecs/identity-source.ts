@@ -9,6 +9,7 @@ import {
   type IdentityPolicyProbe,
   type IdentitySource,
   identityExchangeKey,
+  identityTenantExchangeKey,
 } from "@capybara-hq/plugin-sdk";
 import { createLocalJWKSet, errors, jwtVerify } from "jose";
 import { z } from "zod";
@@ -89,8 +90,19 @@ export function identityConfig(
   config: unknown,
   policy: IdentityPolicy,
 ) {
-  // The SDK can describe the second exchange before this host can enforce both grants.
-  if (policy.verification.kind === "lark-profile") return refuse();
+  if (policy.verification.kind === "lark-profile") {
+    for (const [field, url] of [
+      ["apiUrl", policy.tokenUrl],
+      ["accountsUrl", policy.authorizeUrl],
+    ] as const) {
+      const configured = getPath(config, field);
+      if (
+        configured !== undefined &&
+        (typeof configured !== "string" || configured.replace(/\/+$/, "") !== new URL(url).origin)
+      )
+        return refuse();
+    }
+  }
   const fields = schema === undefined ? [] : configFields(schema);
   const local = new Map(fields.map((field) => [field.path, field]));
   // Platform only by its top-level key's level, as org levels read it: a mark anywhere under the
@@ -413,13 +425,13 @@ export function identityExchange(
   let stage: ExchangeStage = "grant";
   return new IdentityExchange(
     async (signal) => {
-      // Until both grants are enforced this policy must never enter the single-grant path.
-      if (policy.verification.kind === "lark-profile") return refuse();
       const key = identityExchangeKey(policy);
+      const tenantKey = identityTenantExchangeKey(policy);
       const grant = await ctx.identityExchangeGrant?.(key);
-      if (!grant) return refuse();
-      // abort-any(rare): once per SSO token exchange
-      const live = AbortSignal.any([signal, grant]);
+      const auxiliary = tenantKey ? await ctx.identityExchangeGrant?.(tenantKey) : undefined;
+      if (!grant || (tenantKey && !auxiliary)) return refuse();
+      // abort-any(rare): once per SSO callback, both operations share the callback deadline
+      const live = AbortSignal.any([signal, grant, ...(auxiliary ? [auxiliary] : [])]);
       live.throwIfAborted();
       const fields = {
         grant_type: "authorization_code",
@@ -489,6 +501,8 @@ export function identityExchange(
           return refuse();
         result = payload;
       } else {
+        if (verification.kind === "lark-profile" && codecValue(claims, exchange).code !== 0)
+          return refuse();
         const { access_token, token_type } = codecValue(accessTokenResponse, exchange);
         if (
           (token_type !== undefined && token_type.toLowerCase() !== "bearer") ||
@@ -514,8 +528,61 @@ export function identityExchange(
           verification.envelope === undefined
             ? profile
             : codecValue(claims, profile[verification.envelope]);
+        if (verification.kind === "lark-profile") {
+          if (profile.code !== 0 || !tenantKey) return refuse();
+          const expected = codecValue(oauthId, result.tenant_key);
+          codecValue(oauthId, result.open_id);
+          const confirm = await ctx.identityExchangeGrant?.(tenantKey);
+          if (!confirm || confirm.aborted) return refuse();
+          const tenantToken = codecValue(
+            z.object({
+              code: z.literal(0),
+              tenant_access_token: token.regex(/^[A-Za-z0-9._~+/-]+=*$/),
+            }),
+            (
+              await readJson(
+                ctx.net,
+                verification.tenantTokenUrl,
+                {
+                  method: "POST",
+                  signal: live,
+                  headers: { "content-type": "application/json" },
+                  body: JSON.stringify({
+                    app_id: config.clientId,
+                    app_secret: config.clientSecret,
+                  }),
+                },
+                network,
+              )
+            ).value,
+          ).tenant_access_token;
+          privateValues.push(tenantToken);
+          const tenant = codecValue(
+            z.object({
+              code: z.literal(0),
+              data: z.object({ tenant: z.object({ tenant_key: oauthId }) }),
+            }),
+            (
+              await readJson(
+                ctx.net,
+                verification.tenantQueryUrl,
+                {
+                  method: "GET",
+                  signal: live,
+                  headers: { authorization: `Bearer ${tenantToken}` },
+                },
+                network,
+              )
+            ).value,
+          );
+          if (tenant.data.tenant.tenant_key !== expected) return refuse();
+        }
       }
       stage = "grant";
+      if (tenantKey) {
+        const confirmed = await ctx.identityExchangeGrant?.(tenantKey);
+        if (!confirmed || confirmed.aborted) return refuse();
+      }
       const confirmed = await ctx.identityExchangeGrant?.(key);
       if (!confirmed || confirmed.aborted) return refuse();
       live.throwIfAborted();

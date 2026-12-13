@@ -137,9 +137,9 @@ export type ExtensionNetServices = {
 /** A `ctx.net` operation (logs, refusals and the private endpoint operation). */
 type NetOperation = "fetch" | "websocket" | "upgrade";
 
-/** Why an isolated extension cannot open an upgraded connection (plan rows 3.1c and 4.2b). */
+/** The separate device Engine boundary stays closed to isolated extensions. */
 export const ISOLATED_UPGRADE_MESSAGE =
-  "Isolated extensions cannot open WebSocket or upgraded connections yet: run the extension in process (a super admin's choice) or use ctx.net.fetch";
+  "Isolated extensions cannot upgrade device Engine connections.";
 
 /** Handshake headers the kernel owns. */
 const KERNEL_HANDSHAKE_HEADERS = new Set([
@@ -302,6 +302,7 @@ export type KernelExtensionNet = {
     opts?: ExtensionWebSocketOptions,
     credential?: KernelNetCredential,
     authoritySignal?: AbortSignal,
+    heartbeat?: "slack-v1",
   ): Promise<ExtensionWebSocket>;
   /** `ctx.net.upgrade`; the host may add a credential and an authority signal. Optional likewise. */
   upgrade?(
@@ -598,8 +599,8 @@ export function createExtensionNet(
         pending.delete(guard);
       }
     },
-    websocket(url, opts = {}, credential, authoritySignal) {
-      return openWebSocket(url, opts, credential, authoritySignal);
+    websocket(url, opts = {}, credential, authoritySignal, heartbeat) {
+      return openWebSocket(url, opts, credential, authoritySignal, heartbeat);
     },
     upgrade(url, init, credential, authoritySignal) {
       return openUpgrade(url, init, credential, authoritySignal);
@@ -1072,8 +1073,8 @@ export function createExtensionNet(
     opts: ExtensionWebSocketOptions,
     credential: KernelNetCredential | undefined,
     authoritySignal: AbortSignal | undefined,
+    heartbeat?: "slack-v1",
   ): Promise<ExtensionWebSocket> {
-    if (deps.isolated === true) refuseIsolated(url, "websocket");
     const protocols =
       opts.protocols === undefined
         ? []
@@ -1106,7 +1107,12 @@ export function createExtensionNet(
     const ws = new KernelWebSocket(
       opened.value,
       opened.url,
-      (close, ping) => new ConnectionGuard(opened.policy, close, ping),
+      (close, ping) =>
+        new ConnectionGuard(
+          { ...opened.policy, slackHeartbeat: heartbeat === "slack-v1" },
+          close,
+          ping,
+        ),
       (why) => opened.closed(why),
     );
     opened.track((close) => ws.closeByKernel(close));
@@ -1119,7 +1125,6 @@ export function createExtensionNet(
     credential: KernelNetCredential | undefined,
     authoritySignal: AbortSignal | undefined,
   ): Promise<ExtensionUpgradeResult> {
-    if (deps.isolated === true) refuseIsolated(url, "upgrade");
     const token = init?.protocol;
     if (typeof token !== "string" || !UPGRADE_TOKEN_RE.test(token)) {
       throw new TypeError("init.protocol must be an HTTP token such as tcp");

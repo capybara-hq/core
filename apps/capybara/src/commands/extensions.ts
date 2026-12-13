@@ -463,6 +463,11 @@ async function approveInstall(
   if (review.review.blocked !== undefined) {
     return fail(`this review cannot be approved: ${review.review.blocked}`);
   }
+  if (
+    review.review.consent.kind === "review" &&
+    review.review.display.rows.some((row) => row.platformCredential)
+  )
+    return fail("A super admin must confirm platform credentials separately in the web console.");
   const needed = review.review.acknowledge;
   const given = [...new Set(opts.acknowledgeFullAccess ?? [])].sort();
   if (needed.join() !== given.join()) {
@@ -525,6 +530,9 @@ function describeReview(
       : consent.kind === "continuity"
         ? "Continues the approved grant (same verified publisher, nothing new)"
         : `Already granted (generation ${consent.generation})`,
+    ...display.rows
+      .filter((row) => row.platformCredential)
+      .flatMap((row) => [`  ! ${row.en}`, `  ! ${row.zh}`]),
     ...rows,
     ...display.removed.map((key) => `  - ${key}`),
     ...display.missingPurposes.map((key) => `  ? ${key} (no purpose)`),

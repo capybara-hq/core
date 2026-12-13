@@ -155,8 +155,8 @@ export class KernelWebSocket implements ExtensionWebSocket {
       },
     );
     ws.on("message", (data, isBinary) => this.received(data, isBinary));
-    ws.on("pong", () => this.guard.activity());
-    ws.on("ping", () => this.guard.activity());
+    ws.on("pong", () => this.guard.pong());
+    ws.on("ping", () => this.guard.serverPing());
     ws.on("error", (error) => {
       // a received message over maxPayload: ws closes with 1009, which the kernel reports
       if ((error as { code?: unknown }).code === "WS_ERR_UNSUPPORTED_MESSAGE_LENGTH") {

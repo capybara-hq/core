@@ -89,6 +89,7 @@ export const FullAccessAcknowledgementBody = z
   .object({
     reviewHash: z.string().min(1).max(128),
     realms: z.array(Realm).max(3),
+    platformCredentialKeys: z.array(z.string().min(1).max(512)).min(1).max(32).optional(),
   })
   .strict();
 
