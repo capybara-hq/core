@@ -140,7 +140,7 @@ const legacy = sql`
   UPDATE capybara.device_machines SET consent='{}', consent_revision=1, pinned_keys='[]';
 `;
 
-describe.each(["upgrade", "fresh"])("0267 %s", (mode) => {
+describe.each(["upgrade", "fresh"])("0268 %s", (mode) => {
   let pg: Awaited<ReturnType<typeof startTestPostgres>>;
   let db: ReturnType<typeof createDb>;
 
@@ -152,7 +152,7 @@ describe.each(["upgrade", "fresh"])("0267 %s", (mode) => {
       await seed.execute(db);
       await legacy.execute(db);
     }
-    await migrateThrough(pg.url, "0267");
+    await migrateThrough(pg.url, "0268");
     if (mode === "fresh") await seed.execute(db);
   });
   afterAll(async () => {
@@ -162,7 +162,7 @@ describe.each(["upgrade", "fresh"])("0267 %s", (mode) => {
 
   async function repeatMigration() {
     const file = await readFile(
-      join(KERNEL_MIGRATIONS_DIR, "0267_remove_device_signing.sql"),
+      join(KERNEL_MIGRATIONS_DIR, "0268_remove_device_signing.sql"),
       "utf8",
     );
     await db.transaction().execute(async (tx) => {

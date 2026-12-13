@@ -1495,7 +1495,7 @@ export interface DeviceInstancesTable {
  * what the kernel's former local provider kept here (a provider keeps its own machine facts).
  */
 export interface DeviceMachinesTable {
-  /** 0267: reject new work until this enrollment proves legacy work has stopped. */
+  /** 0268: reject new work until this enrollment proves legacy work has stopped. */
   legacy_settlement_fence: NullableText;
   /** The boot at cutover, independent of subsequent authenticated reports. */
   legacy_settlement_boot_id: NullableText;
@@ -1522,7 +1522,7 @@ export interface DeviceMachinesTable {
   program_run_id: ColumnType<string | null, string | null | undefined, string | null>;
 }
 
-/** 0267: one current owner decision per subject, retained on withdrawal. */
+/** 0268: one current owner decision per subject, retained on withdrawal. */
 interface DeviceOwnerDecision {
   id: string;
   org_id: string;
@@ -1559,7 +1559,7 @@ export interface DevicePersonModesTable extends DeviceOwnerDecision {
   root: string;
 }
 
-/** 0267: dispatch identity and outstanding delivery survive deletion of the grant or target. */
+/** 0268: dispatch identity and outstanding delivery survive deletion of the grant or target. */
 export interface DeviceWorkBindingsTable {
   id: string;
   org_id: string;
@@ -1642,7 +1642,7 @@ export interface ConversationDeviceDirectoriesTable {
 
 /** 0133: a device's projects (project root design §4.1), written only by the kernel. */
 export interface DeviceProjectsTable {
-  /** 0267: an owner-device path from before cutover still needs confirmation. */
+  /** 0268: an owner-device path from before cutover still needs confirmation. */
   confirmed_at: TsNullable;
   device_id: string;
   /** The project's identity on its device (`isDeviceProjectName`). */
