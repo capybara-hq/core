@@ -222,7 +222,7 @@ const LAUNCH_GATE = `
 while IFS= read -r -d "" assignment <&3; do
   if [[ -z "$assignment" ]]; then
     exec 3<&-
-    if (( $# > 1 )); then export "\${@:2}" || exit 125; fi
+    if (( $# > 1 )); then export -- "\${@:2}" || exit 125; fi
     exec /bin/bash -c "$1"
   fi
   set -- "$@" "$assignment"
@@ -679,6 +679,7 @@ export async function startMacOperationWorker(
   let cancellationFailure: unknown;
   let registered: TrustedLaunchIdentity | undefined;
   let execStarted = false;
+  let commandReleased = false;
   let execCompleted = false;
   // the command's leader was seen to end (its process-exit or its completion): its process group
   // may be empty and its pgid free for reuse from then on
@@ -1078,6 +1079,7 @@ export async function startMacOperationWorker(
         // cannot turn a delayed prepare message into a command on its own.
         await request.onLaunch(registered);
         controller.signal.throwIfAborted();
+        commandReleased = true;
         worker.send({
           type: "execute",
           token: registered.token,
@@ -1164,7 +1166,7 @@ export async function startMacOperationWorker(
   })();
   void completion.catch(() => {});
   const cancelAttempt = createCancellationAttempt(async (graceMs) => {
-    if (execStarted && !execCompleted && !runtime?.connected)
+    if (!execCompleted && ((execStarted && !runtime?.connected) || (commandReleased && finished)))
       throw new Error("Private supervisor lost; owned cancellation remains pending");
     if (finished) return;
     cancellationFailure = undefined;
@@ -1179,6 +1181,10 @@ export async function startMacOperationWorker(
     await cancellation;
     if (cancellationFailure) throw cancellationFailure;
     await completion.catch(() => {});
+    // A cancel response only confirms signal dispatch. A lost IPC channel
+    // before completion still requires independent proof of session exit.
+    if (commandReleased && !execCompleted)
+      throw new Error("Private supervisor lost; owned cancellation remains pending");
   });
   return { ready, completion, cancel: async (_reason, graceMs = 0) => cancelAttempt(graceMs) };
 }

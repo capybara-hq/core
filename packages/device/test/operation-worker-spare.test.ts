@@ -14,6 +14,7 @@ import { fixedRules } from "../src/rules/fixed.js";
 /** How the next forked worker behaves. */
 type Behaviour =
   | "normal"
+  | "exit-after-cancel"
   | "exit-on-init"
   | "hang-on-load"
   // ends as soon as a command takes it, before that command sends its init
@@ -77,7 +78,11 @@ class FakeWorker extends EventEmitter {
     } else if (m.type === "wrap") this.reply({ event: "wrapped", script: m.script });
     else if (m.type === "prepare") {
       this.reply({ event: "launched", pid: this.pid + 1000, token: "t", launchedAtMs: Date.now() });
+    } else if (m.type === "cancel" && this.behaviour === "exit-after-cancel") {
+      this.reply({ event: "cancelled", ok: true });
+      setImmediate(() => this.end());
     } else if (m.type === "execute") {
+      if (this.behaviour === "exit-after-cancel") return true;
       this.reply({ event: "process-exit", code: 0 });
       this.reply({ event: "completed", code: 0, network: { asks: [], privateAccess: [] } });
     } else if (m.type === "release") this.reply({ event: "released" });
@@ -166,6 +171,15 @@ const spareForked = () =>
   });
 
 describe("the spare operation worker (Linux)", () => {
+  it("a worker lost after accepting cancel supplies no completion evidence", async () => {
+    behaviours.push("exit-after-cancel");
+    const handle = await startMacOperationWorker(request(), new AbortController().signal);
+    await handle.ready;
+    await expect(handle.cancel("Stop")).rejects.toThrow(/cancellation remains pending/);
+    await expect(handle.completion).rejects.toThrow(/exited/);
+    await expect(handle.cancel("Retry")).rejects.toThrow(/cancellation remains pending/);
+  });
+
   it("cannot dispatch execute before the launch identity commits", async () => {
     await expect(
       run({
