@@ -11,11 +11,13 @@ import {
   encodeConversationDeleted,
   encodeServiceEventFrame,
   encodeServiceMessage,
+  encodeServiceRequestEnvelope,
   encodeViewerContext,
   isRollCheck,
   parseConversationDeleted,
   parseRollCheck,
   parseServiceFrameFromService,
+  parseServiceRequestEnvelope,
   parseViewerContext,
   SERVICE_CONNECTION_KINDS,
   ServiceMessageDecoder,
@@ -40,6 +42,21 @@ describe("device service framing", () => {
     expect(DEVICE_SERVICE_STATE_ENV).toBe("CAPYBARA_SERVICE_STATE");
     expect(DEVICE_SERVICE_MAX_MESSAGE).toBe(8 * 1024 * 1024);
     expect(SERVICE_CONNECTION_KINDS).toEqual(["request", "stream"]);
+  });
+
+  it("accepts only a plain request envelope", () => {
+    const plain = { kind: "request" } as const;
+    expect(parseServiceRequestEnvelope(encodeServiceRequestEnvelope(plain))).toEqual(plain);
+    expect(parseServiceRequestEnvelope(bytes("{"))).toBeNull();
+    for (const envelope of [
+      { kind: "stream" },
+      { ...plain, extra: 1 },
+      { ...plain, approvals: [] },
+      { ...plain, approvals: [{}] },
+    ])
+      expect(parseServiceRequestEnvelope(bytes(JSON.stringify(envelope)))).toBeNull();
+    const obsolete = { ...plain, approvals: [] };
+    expect(() => encodeServiceRequestEnvelope(obsolete)).toThrow(TypeError);
   });
 
   it("encodes a 4-byte big-endian length before the body", () => {
@@ -207,6 +224,14 @@ describe("service event frames", () => {
   it("round-trips a service event frame", () => {
     const f = encodeServiceEventFrame({ seq: 7, body: new Uint8Array([1, 2]) });
     expect(parseServiceFrameFromService(f)).toEqual({ seq: 7, body: new Uint8Array([1, 2]) });
+  });
+  it("rejects verification and mixed event frames", () => {
+    for (const frame of [
+      { op: "verify", id: "a", approval: {} },
+      { op: "verified", id: "a", result: { valid: false, reason: "bad_signature" } },
+      { seq: 1, body: "", op: "verify" },
+    ])
+      expect(parseServiceFrameFromService(encodeRaw(frame))).toBeNull();
   });
   it("refuses a frame with a negative seq", () => {
     expect(parseServiceFrameFromService(encodeRaw({ seq: -1, body: "" }))).toBeNull();

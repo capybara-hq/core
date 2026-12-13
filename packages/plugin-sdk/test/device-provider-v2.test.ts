@@ -21,7 +21,6 @@ import {
   SandboxOperationOutcomeUnknownError,
   SandboxScopeDeniedError,
   SandboxWorkUnsettledError,
-  type SignedApproval,
 } from "../src/index.js";
 
 const none = {
@@ -227,11 +226,20 @@ describe("device-provider@2", () => {
       | "limitsApplyAt"
       | "update"
       | "appliedNetwork"
+      | "deliverSigned"
       | "killAll"
       | "killTagged"
       | "concurrentExec";
     expectTypeOf<Extract<Removed, keyof DeviceProvider>>().toEqualTypeOf<never>();
-    expectTypeOf<DeviceProvider["kill"]>().returns.resolves.toEqualTypeOf<{ killed: string[] }>();
+    expectTypeOf<DeviceProvider["kill"]>().returns.resolves.toEqualTypeOf<{
+      killed: string[];
+      stopped: string[];
+    }>();
+    expectTypeOf<Extract<"approvals", keyof ExecRequest["rules"]>>().toEqualTypeOf<never>();
+    expectTypeOf<Parameters<NonNullable<DeviceProvider["serviceRequest"]>>[3]>().toEqualTypeOf<{
+      timeoutMs: number;
+      signal: AbortSignal;
+    }>();
     expectTypeOf<Parameters<DeviceProvider["exec"]>[1]>().toEqualTypeOf<
       Omit<ExecRequest, "background">
     >();
@@ -246,7 +254,6 @@ describe("device-provider@2", () => {
     expectTypeOf<Parameters<NonNullable<DeviceProvider["ensureService"]>>[2]>().toEqualTypeOf<{
       rules: ExecRequest["rules"];
       ifRunning?: boolean;
-      approvals?: readonly SignedApproval[];
     }>();
   });
 });

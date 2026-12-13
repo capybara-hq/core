@@ -74,7 +74,7 @@ export const DEVICE_CLOSE_PROVIDER_OFF = 4004;
  *
  * - work, carrying the call's rules: `exec`, `backgroundStart`, `readFile`, `writeFile`, `stat`
  *   (`create` and `resume` carry the instance's network baseline the same way);
- * - on commands already started (by tag): `backgroundStatus`, `backgroundTail`, `kill`;
+ * - by command tag: `backgroundStatus`, `backgroundTail`, `kill` (including unseen tags);
  * - browsing for the project picker: `list`, `scan`;
  * - lifecycle: `create`, `resume`, `suspend`, `destroy`;
  * - control: `settings` for keep-awake preferences.
@@ -176,6 +176,10 @@ export interface DeviceBackgroundTailArgs {
 export interface DeviceKillArgs {
   tags: string[];
 }
+/**
+ * Each list holds up to 1,000 requested tags. The full reply must fit the negotiated
+ * frame size. Retry a lost reply with the same `stopped` tags, even after restart.
+ */
 export interface DeviceKillResult {
   /** Requested live commands actually stopped by this call. Informational only. */
   killed: string[];

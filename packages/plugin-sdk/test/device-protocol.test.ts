@@ -30,7 +30,7 @@ const consent = {
   services: [],
 };
 /** A protocol 9 hello body. */
-const hello = { roots, sessionIsolation: true, consent, keysRevision: { epoch: "e", revision: 1 } };
+const hello = { roots, sessionIsolation: true, consent };
 const parseHello = (o: unknown) => parseDeviceFrame(o, "hello");
 
 const rules = { writeRoots: ["/w"], privateHosts: [], publicNetwork: "open" };
@@ -71,6 +71,18 @@ describe("device protocol value guards", () => {
     }
     const ok = { workspace: "/Users/u/capybara-device/e1/workspace", skills: "/s", tmp: "/t" };
     expect(parseOpResult("create", { roots: ok }).roots).toEqual(ok);
+  });
+
+  it("rejects obsolete signing fields and events", () => {
+    const keysRevision = { epoch: "e", revision: 1 };
+    for (const fields of [{ keys: [] }, { keysRevision }, { keys: [], keysRevision }])
+      expect(() => parseHello({ ...hello, ...fields })).toThrow(DeviceProtocolError);
+    for (const event of [
+      { type: "keys", keys: [], keysRevision },
+      { type: "signature.refused", kind: "directory", reason: "bad_signature" },
+      { type: "consent", consent, keysRevision },
+    ])
+      expect(() => parseDeviceFrame(event, "event")).toThrow(DeviceProtocolError);
   });
 
   it("rejects bad hello fields", () => {
