@@ -198,9 +198,10 @@ Budgets (D3): warm p95 ≤ 5 ms and p99 ≤ 10 ms, cold p95 ≤ 20 ms and p99 �
 and revocation on the sibling replica within 5 s. The absolute budget for the isolated arm's
 member p95 rise is 20%. It is marked `invalid: host/harness saturated` when control rises by
 more than 20%. This also invalidates both model comparisons while retaining their measurements.
-Every profile offering model streams needs warm samples in each running arm and zero failed
-steady model calls, consistent with the zero-rejection budget. Missing or incomplete model data
-ends the run, including a capacity ramp.
+Without a heavy phase or a measured fairness rise, control first-delta p95 above four paced
+intervals invalidates both model budgets. Each arm needs one first-delta and throughput sample
+per successful warm model call whenever streams are offered. Missing or mismatched samples
+and control failures end the run. The CI profile requires zero failed steady model calls.
 The isolated-minus-control rise check always reports PASS or MISS against
 its 20 percentage point limit. Each arm's rise is shown overall and per replica, alongside
 the count of heavy calls on each replica.
@@ -288,8 +289,9 @@ pnpm --filter @capybara-hq/testing isolation-load --profile capacity --mixes ref
   Each window is judged on its own samples and host metrics. Lanes mostly start before the
   window, so a window in which no lane started passes the lane-start budgets.
 
-  When no model streams are offered, an isolated arm without a successful call counts as
-  overload. A broken control arm or missing or failed model traffic ends the run.
+  An isolated model failure with complete warm measurements counts as overload at a ramp
+  step, so the ramp can bisect. Missing measurements and control failures still end the run.
+  Without model traffic, an isolated arm with no successful calls also counts as overload.
 - **Stop.** The ramp stops at the first miss, measures once halfway between the last pass and the
   miss (`--no-bisect` turns that off), and never runs more than `--max-steps` (12) steps. The last
   passing step is the sustainable load, rated in members as the sustained runs ÷ 2% and ÷ 3%, the

@@ -688,6 +688,7 @@ describe("report", () => {
       expect(overhead.modelFirstDelta.p95).toBe(delay);
       expect(overhead.modelThroughputLoss).toBeCloseTo(1 - rate / 20, 12);
       const budgets = evaluateBudgets({
+        tokensPerSecond: 20,
         budgets: D3_BUDGETS,
         isolated,
         overhead,
@@ -711,6 +712,7 @@ describe("report", () => {
     for (const rise of [0.2, 0.201]) {
       control.fairness.rise = rise;
       const results = evaluateBudgets({
+        tokensPerSecond: 20,
         budgets: D3_BUDGETS,
         control,
         isolated,
@@ -731,6 +733,34 @@ describe("report", () => {
       }
     }
   });
+  it("uses four paced intervals for model saturation without a heavy phase", () => {
+    const control = arm("control", 0);
+    const isolated = arm("isolated", 0);
+    for (const rise of [null, 0]) {
+      control.fairness.rise = rise;
+      control.heavy.calls = rise === null ? 1 : 0;
+      for (const tokensPerSecond of [10, 20]) {
+        const bound = (4 * 1000) / tokensPerSecond;
+        for (const delay of [bound, bound + 1]) {
+          control.model.firstDelta = summarize([delay]);
+          const results = evaluateBudgets({
+            budgets: D3_BUDGETS,
+            tokensPerSecond,
+            control,
+            isolated,
+            overhead: overheadOf(isolated, control),
+            revocation: { status: "skipped", reason: "test" },
+          });
+          for (const id of ["model-first-delta", "model-throughput"]) {
+            expect(results.find((b) => b.id === id)?.status).toBe(
+              delay === bound ? "PASS" : "invalid: host/harness saturated",
+            );
+          }
+        }
+      }
+    }
+  });
+
   it("pairs IPC and replica latency before taking the p95 by phase and replica", () => {
     const samples = [
       sample({ phase: "warmup", driverRoundTripMs: 11 }),
@@ -790,6 +820,7 @@ describe("report", () => {
     const slow = arm("isolated", 30, 3);
     const revocation = { status: "skipped" as const, reason: "needs two replicas" };
     const passing = evaluateBudgets({
+      tokensPerSecond: 20,
       budgets: D3_BUDGETS,
       isolated: fast,
       overhead: overheadOf(fast, control),
@@ -807,6 +838,7 @@ describe("report", () => {
     expect(passing.find((b) => b.id === "revocation")?.note).toBe("needs two replicas");
     expect(passing.find((b) => b.id === "warm-p95")?.value).toBeCloseTo(1);
     const missing = evaluateBudgets({
+      tokensPerSecond: 20,
       budgets: D3_BUDGETS,
       isolated: slow,
       overhead: overheadOf(slow, control),
@@ -823,7 +855,12 @@ describe("report", () => {
     expect(missed["cold-p95"]?.status).toBe("MISS");
     expect(missed.rejections).toMatchObject({ status: "MISS", value: 3, note: "overloaded: 3" });
     expect(missed.revocation).toMatchObject({ status: "MISS", value: 7_000 });
-    const skipped = evaluateBudgets({ budgets: D3_BUDGETS, revocation, skipReason: "no Linux" });
+    const skipped = evaluateBudgets({
+      tokensPerSecond: 20,
+      budgets: D3_BUDGETS,
+      revocation,
+      skipReason: "no Linux",
+    });
     expect(skipped.every((b) => b.status === "SKIPPED" && b.note === "no Linux")).toBe(true);
     expect(new Set(skipped.map((b) => b.id)).size).toBe(skipped.length);
   });
@@ -901,6 +938,7 @@ describe("report", () => {
     isolated.fairness.principalDeferrals = 10;
     const budget = () =>
       evaluateBudgets({
+        tokensPerSecond: 20,
         budgets: D3_BUDGETS,
         control,
         isolated,
@@ -949,7 +987,13 @@ describe("report", () => {
       arms: { control, isolated },
       overhead,
       revocation,
-      budgets: evaluateBudgets({ budgets: D3_BUDGETS, isolated, overhead, revocation }),
+      budgets: evaluateBudgets({
+        tokensPerSecond: 20,
+        budgets: D3_BUDGETS,
+        isolated,
+        overhead,
+        revocation,
+      }),
       notes: ["Measured by the harness."],
     };
     const markdown = renderMarkdown(report);
@@ -975,7 +1019,16 @@ describe("report", () => {
         workloads: { ...arm.workloads, model: { ...arm.workloads.model, failures: 1 } },
       };
       for (const profile of ["ci", "capacity"]) {
-        for (const bad of [empty, partial]) {
+        const mismatched = (metric: keyof typeof arm.model) => ({
+          ...arm,
+          model: { ...arm.model, [metric]: summarize([1]) },
+        });
+        for (const bad of [
+          empty,
+          partial,
+          mismatched("firstDelta"),
+          mismatched("deltasPerSecond"),
+        ]) {
           const reason = brokenReason({
             ...report,
             profile,
@@ -992,6 +1045,9 @@ describe("report", () => {
         arms: { control, isolated: { ...isolated, samples: { ...isolated.samples, ok: 0 } } },
       }),
     ).toMatch(/isolated arm produced no successful calls \(overloaded: 1\)/);
+    expect(brokenReason({ ...report, arms: { control } })).toMatch(
+      /^model samples missing in the isolated arm/,
+    );
     expect(brokenReason({ ...report, arms: {} })).toMatch(/control arm/);
     expect(renderMarkdown({ ...report, status: "skipped", skipReason: "no Linux" })).toContain(
       "**SKIPPED:** no Linux",
@@ -1129,6 +1185,7 @@ describe("isolated host metrics (task 1.2c)", () => {
       }),
     };
     const budgets = evaluateBudgets({
+      tokensPerSecond: 20,
       budgets: D3_BUDGETS,
       isolated,
       overhead: overheadOf(isolated, control),

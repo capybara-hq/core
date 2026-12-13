@@ -16,7 +16,7 @@ import {
 import { callbacksPerCall, type HeavyInFlight, heavyCalls, heavyInFlight } from "./observations.js";
 import { defineProfile, type IsolationLoadProfile } from "./profile.js";
 import { type RampConfig, runRamp, type StepVerdict } from "./ramp.js";
-import { type IsolationLoadReport, stepMisses } from "./report.js";
+import { ISOLATED_MODEL_FAILURE, type IsolationLoadReport, stepMisses } from "./report.js";
 import { COLD_P99_MIN_SAMPLES, type RunOptions, type RunResult, runIsolationLoad } from "./run.js";
 
 /** Planned resident memory per lane (capacity spec §4): `standard` and `stream` lanes. */
@@ -321,8 +321,8 @@ export async function runCapacity(options: CapacityOptions): Promise<CapacityRep
   // The Engine must be entirely free before the first run; later runs follow the harness's own.
   let first = true;
   /**
-   * Runs one point. An isolated arm with no successful call is overload, a miss for a ramp step
-   * (`overload`); any other broken run is a harness failure and ends the capacity run.
+   * Only a ramp step can turn isolated load shedding into a miss and bisect.
+   * Missing measurements, control failures and broken fairness runs end the ramp.
    */
   const execute = async (
     runOptions: RunOptions,
@@ -337,7 +337,12 @@ export async function runCapacity(options: CapacityOptions): Promise<CapacityRep
       log,
     });
     first = false;
-    if (broken && overload && broken.startsWith("the isolated arm")) overload(broken);
+    if (
+      broken &&
+      overload &&
+      (broken.startsWith("the isolated arm") || broken.startsWith(ISOLATED_MODEL_FAILURE))
+    )
+      overload(broken);
     else if (broken) throw new Error(`The harness produced no usable data: ${broken}`);
     if (report.status === "skipped") skipped = report.skipReason ?? "skipped";
     if (!result.host.services && report.services) result.host.services = report.services;
