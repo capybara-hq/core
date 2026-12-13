@@ -421,6 +421,8 @@ function foldUsage(rows: Selectable<ExtensionUsageTable>[]): ExtensionUsageRow[]
     const key = JSON.stringify([row.org_id, row.plugin, hour.toISOString()]);
     let entry = out.get(key);
     if (!entry) {
+      // ExtensionUsageCounters.add records only positive increments. A missing scalar in
+      // this recorded group has zero recorded increments. Never synthesize absent groups.
       entry = {
         orgId: row.org_id,
         plugin: row.plugin,
@@ -442,6 +444,8 @@ function foldUsage(rows: Selectable<ExtensionUsageTable>[]): ExtensionUsageRow[]
     else if (row.counter === "net_bytes_in") entry.netBytesIn += amount;
     else if (row.counter.startsWith("broker.")) {
       const family = row.counter.slice("broker.".length);
+      // Migration 0238 keys rows by (org_id, plugin, hour, counter), so each broker
+      // family has a single accumulated amount per group and can be assigned directly.
       entry.brokerCallbacks[family] = amount;
     }
   }

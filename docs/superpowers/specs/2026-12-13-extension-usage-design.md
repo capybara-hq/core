@@ -29,10 +29,11 @@ ongoing work. Retries can change a completed hour and outages or crashes can los
 A completed hour describes the clock boundary only. No-org traffic is absent. Metered
 in-process network traffic can produce a row without isolated calls.
 
-Show only recorded groups. Never fill an absent hour or plugin with zeros. Keep the
-existing reader's zero defaults for absent scalar counters within a recorded group and
-show only recorded callback families. An empty window means no records. A failed read
-shows an error with retry. Neither establishes zero usage.
+Show only recorded groups. Never fill an absent hour or plugin with zeros.
+The recorder writes only positive increments. Within a recorded group, a missing
+scalar counter therefore defaults to zero recorded increments. Show only recorded
+callback families. An empty window means no records. A failed read shows an error
+with retry. Neither establishes zero usage.
 
 Busy seconds can exceed 3,600 when lanes overlap. The table has no history of available
 lane-seconds per organization. Neither the wall clock nor configuration ceilings supply
