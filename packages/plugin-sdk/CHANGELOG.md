@@ -1,5 +1,14 @@
 # @capybara-hq/plugin-sdk
 
+## 0.1.0-rc.126
+
+### Patch Changes
+
+- d2a6591: Allow UI actions to return `tone: "error"` for refusal toasts in schema views and client components. Toasts without a tone still indicate success.
+- 0e59b4b: Use lowercase private hosts across signing and device admission, including bracketed IPv6 addresses.
+  Verify deferred approvals in counter order when the same signature also authorizes the command.
+  Recheck fresh passkey counters under the machine lock before storing an approval.
+
 ## 0.1.0-rc.125
 
 ### Minor Changes

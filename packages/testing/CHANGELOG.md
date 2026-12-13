@@ -1,5 +1,20 @@
 # @capybara-hq/testing
 
+## 0.1.0-rc.86
+
+### Patch Changes
+
+- 4ce58d6: Drain child admission notifications before checking rolling load for missing or duplicate dispatches.
+- Updated dependencies [d2a6591]
+- Updated dependencies [0e59b4b]
+- Updated dependencies [2b60f29]
+- Updated dependencies [0e59b4b]
+- Updated dependencies [0f6c947]
+- Updated dependencies [3208c4b]
+  - @capybara-hq/plugin-sdk@0.1.0-rc.126
+  - @capybara-hq/kernel@0.1.0-rc.180
+  - @capybara-hq/plugin-tools@0.1.0-rc.46
+
 ## 0.1.0-rc.85
 
 ### Patch Changes
