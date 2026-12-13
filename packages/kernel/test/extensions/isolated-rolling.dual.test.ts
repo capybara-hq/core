@@ -14,6 +14,7 @@ import {
 } from "@capybara-hq/testing";
 import { expect, it, vi } from "vitest";
 import { closeKernelApp, startKernelApp } from "../../src/app.js";
+import type { IsolatedCapacity } from "../../src/config/capacity-presets.js";
 import { ConfiguredExtensionDbIdentity } from "../../src/db/extension-db.js";
 import { kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
@@ -28,6 +29,7 @@ import { startExtensionSandbox } from "../../src/extensions/isolated/sandbox.js"
 import { ExtensionLifecycle } from "../../src/extensions/lifecycle.js";
 import { ExtensionRegistry } from "../../src/extensions/registry.js";
 import { ExtensionRevisionGrants } from "../../src/extensions/revision-grants.js";
+import { ReplicaStatusStore, replicaReportId } from "../../src/extensions/sources.js";
 import { asPlatform, withOrgScope } from "../../src/infra/database/org-scope.js";
 import { prepareKernelDatabase } from "../../src/kernel.js";
 import { createLogger } from "../../src/log.js";
@@ -548,6 +550,40 @@ it("serves warm policy requests through real child processes across an install b
           .at(-1)
           ?.samples.some((s) => s.group.replica === replica && s.version === "4.0.0"),
       ).toBe(true);
+
+    // Only one replica is short. The CLI writer has no local lanes and must learn
+    // the reason from that replica, even if a sibling has already warmed.
+    const e = await prepare("5.0.0");
+    const host = second.get(ExtensionHost) as unknown as { capacity(): IsolatedCapacity };
+    const limits = host.capacity();
+    const cap = vi.spyOn(host, "capacity").mockReturnValue({ ...limits, servingLanes: 1 });
+    const replicaId = replicaReportId(second.get(ReplicaStatusStore).replicaId, config.masterKey);
+    try {
+      await expect(
+        asPlatform("attempt an upgrade without overlap", () => cli.ops.install(name, e, null)),
+      ).rejects.toMatchObject({
+        status: 409,
+        code: "extension.cutover_blocked",
+        details: [{ reason: "warm_capacity", missingWarmTargets: 1 }],
+      });
+      expect(await current()).toBe(d);
+      expect((await request(second, "still-live")).version).toBe("4.0.0");
+      const aborted = await db
+        .selectFrom("extension_install_attempts")
+        .select(["id", "phase"])
+        .where("target_sha", "=", e)
+        .executeTakeFirstOrThrow();
+      expect(aborted.phase).toBe("aborted");
+      const record = await db
+        .selectFrom("audit_events")
+        .select("detail")
+        .where("target", "=", aborted.id)
+        .where("action", "=", "extension.cutover_blocked")
+        .executeTakeFirstOrThrow();
+      expect(record.detail).toMatchObject({ plugin: name, replicaId, missingWarmTargets: 1 });
+    } finally {
+      cap.mockRestore();
+    }
   } finally {
     finishFirst.open();
     finishLookup.open();

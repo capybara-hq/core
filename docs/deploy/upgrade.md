@@ -45,6 +45,26 @@ Extension upgrades need no restart and are separate from kernel upgrades. Instal
 the admin console or with `capybara extensions install`. See
 [.agents/skills/writing-extensions](../../.agents/skills/writing-extensions/SKILL.md).
 
+### Upgrade capacity
+
+Each replica shares one `extensionHost.capacity.servingLanes` limit across both revisions
+of a plugin. Keep at least one lane for the serving revision and one free for the replacement.
+Size for all warm targets. For example, three serving lanes and three replacement lanes
+need a limit of at least six on that replica.
+
+If the two sets cannot fit together, the replica refuses the upgrade before waiting for
+prewarming. The old revision continues serving. There is no cold fallback. For a busy plugin,
+raise `servingLanes` if the node has room, or wait for load to drop and idle lanes to retire
+before retrying. A temporary wait for a retiring process can still use the upgrade budget.
+
+For HTTP 409 `extension.cutover_blocked`, check `error.details` for the reason.
+
+- `warm_capacity` gives the shortfall in `missingWarmTargets`. The platform audit event
+  `extension.cutover_blocked` and replica log identify the reporting replica and the count.
+- For `failing` or `not_configured`, restore the isolation checks or configure isolation
+  on all replicas. For `unknown_protocol`, finish rolling out compatible kernel versions.
+  Check the writer logs for the affected replicas before retrying.
+
 ### Policy hooks during an isolated upgrade
 
 When a plugin runs several policy hooks for the same action, each replica lets an active

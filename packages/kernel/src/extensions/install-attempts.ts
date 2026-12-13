@@ -2,7 +2,9 @@ import { createHash, randomUUID } from "node:crypto";
 import { Inject, Injectable } from "@nestjs/common";
 import { sql } from "kysely";
 import { ApiError } from "../errors.js";
+import { audit } from "../identity/audit.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
+import { asPlatform } from "../infra/database/org-scope.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { freshReplica, type InstallWarmPermit, warmInstallQuery } from "./approved-permissions.js";
@@ -250,7 +252,7 @@ export class InstallAttempts {
       return {
         id,
         incarnation,
-        reason: state && state !== "available" ? state : "unknown cutover protocol",
+        reason: state && state !== "available" ? state : "unknown_protocol",
       };
     });
   }
@@ -552,13 +554,58 @@ export class InstallAttempts {
   }
 
   @Transactional()
-  async abort(plugin: string, attemptId: string): Promise<void> {
-    await this.kdb.db
+  async abort(
+    plugin: string,
+    attemptId: string,
+    shortfall?: { replicaId: string; missingWarmTargets: number },
+  ): Promise<void> {
+    const result = await this.kdb.db
       .updateTable("extension_install_attempts")
       .where("plugin", "=", plugin)
       .where("id", "=", attemptId)
       .where("phase", "in", ["warming", "freezing"])
       .set({ phase: "aborted" })
-      .execute();
+      .executeTakeFirst();
+    // Only the replica that won the abort records its reason. The writer can be
+    // another process and can miss the bus hint, so commit both together.
+    if (shortfall && result.numUpdatedRows === 1n) {
+      await audit(this.kdb.db, {
+        action: "extension.cutover_blocked",
+        target: attemptId,
+        detail: { plugin, reason: "warm_capacity", ...shortfall },
+      });
+    }
+  }
+
+  /** Diagnostic only. The attempt id scopes this indexed lookup to one decision. */
+  async abortError(permit: InstallWarmPermit): Promise<ApiError> {
+    // org-filter: deployment-wide isolated installs never belong to an org.
+    const event = await asPlatform("Read the deployment cutover diagnosis", () =>
+      this.kdb.db
+        .selectFrom("audit_events")
+        .select("detail")
+        .where("org_id", "is", null)
+        .where("target", "=", permit.attemptId)
+        .where("action", "=", "extension.cutover_blocked")
+        .executeTakeFirst(),
+    );
+    const missing = event?.detail.missingWarmTargets;
+    if (typeof missing === "number" && missing > 0)
+      return new ApiError(
+        "extension.cutover_blocked",
+        "The prior revision is still installed. Increase extensionHost.capacity.servingLanes or retry when load drops.",
+        [{ reason: "warm_capacity", missingWarmTargets: missing }],
+      );
+    const blockers = await this.blockers(permit.plugin);
+    if (blockers.length)
+      return new ApiError(
+        "extension.cutover_blocked",
+        "The prior revision is still installed. Upgrade all replicas and restore isolation before retrying.",
+        blockers.map(({ reason }) => ({ reason })),
+      );
+    return new ApiError(
+      "conflict",
+      "The isolated update expired or was cancelled. The prior revision remains installed.",
+    );
   }
 }

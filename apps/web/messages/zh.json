@@ -621,6 +621,13 @@
       "config_declared": "同名扩展已由启动配置声明，不能在网页上安装。",
       "required": "这是部署必需的扩展（引导插件）：在每个组织都启用，不能停用或卸载。",
       "name_conflict": "这个扩展名之前属于另一个 npm 包，不能被别的包接手。",
+      "cutover_blocked": {
+        "warm_capacity": "旧版本仍在运行。预热新版本的容量不足，请等负载下降后重试，或请超级管理员调高平台的 extensionHost.capacity.servingLanes。",
+        "failing": "旧版本仍在运行。部分副本未通过隔离检查，请修复后重试。",
+        "not_configured": "旧版本仍在运行。请为所有副本配置隔离后重试。",
+        "unknown_protocol": "旧版本仍在运行。部分副本未报告兼容的升级协议，请升级所有副本后重试。",
+        "default": "插件升级受阻，旧版本仍在运行。请检查平台日志后重试。"
+      },
       "approval_stale": "审阅之后扩展包或权限已经变化，请刷新后重新审阅。",
       "permission_review_stale": "权限审阅已过期：版本、它的批准、主机隔离或范围有变化，请重新审阅。",
       "permission_review_unavailable": "这个扩展的权限审阅暂不可用（包摘要尚未记录，或包无法读取）。",

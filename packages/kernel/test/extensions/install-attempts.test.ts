@@ -378,6 +378,11 @@ it("binds migration, warm-only authority and the freeze to one reviewed attempt 
       replicaId: second.replicaId,
       reason: state,
     });
+    expect(await store.abortError(unknown)).toMatchObject({
+      status: 409,
+      code: "extension.cutover_blocked",
+      details: expect.arrayContaining([{ reason: state }]),
+    });
   }
   await db
     .updateTable("extension_replica_isolation")
@@ -398,6 +403,10 @@ it("binds migration, warm-only authority and the freeze to one reviewed attempt 
       unknown,
     ),
   ).toBe("migrated");
+  expect(await store.abortError(unknown)).toMatchObject({
+    code: "extension.cutover_blocked",
+    details: expect.arrayContaining([{ reason: "unknown_protocol" }]),
+  });
   expect(await store.acknowledge(unknown, first, "warming")).toBe(true);
   expect(await store.acknowledge(unknown, second, "warming")).toBe(false);
   expect(await store.freeze(unknown)).toBe(false);
