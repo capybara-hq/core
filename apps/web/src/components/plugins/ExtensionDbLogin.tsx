@@ -8,6 +8,7 @@ import {
   DangerConfirm,
   DataTable,
   initialOf,
+  ObjectMark,
   Stack,
   Text,
   TextLink,
@@ -260,7 +261,7 @@ export function DeleteDataConfirm({
           {pre?.enabled === true && (
             <Text tone="warn">{t("disableHint", { seconds: drainSeconds ?? 0 })}</Text>
           )}
-          {preflight.isPending && open && (
+          {(preflight.isPending || preflight.isFetching) && open && (
             <Text variant="small" tone="muted">
               {t("checking")}
             </Text>
@@ -275,10 +276,26 @@ export function DeleteDataConfirm({
       }
       confirmName={name}
       confirmLabel={t(installed ? "confirm" : "confirmKept")}
-      confirmDisabled={pre === undefined || pre.blockers.length > 0}
+      confirmDisabled={
+        !preflight.isSuccess ||
+        preflight.fetchStatus !== "idle" ||
+        preflight.data.blockers.length > 0
+      }
       onConfirm={() => stepUp.submit(name)}
     />
   );
+}
+
+function keptState(login: ExtensionDbLogin) {
+  const word = dbLoginWord(login);
+  if (word === "failed") return login.desired === "purged" ? "purgeFailed" : "loginFailed";
+  return word === "purging" ? "purging" : "kept";
+}
+
+function KeptState({ login }: { login: ExtensionDbLogin }) {
+  const t = useTranslations("admin.extensions.dbLogin.kept.state");
+  const label = t(keptState(login));
+  return <Text tone={login.state === "failed" ? "fail" : "ink"}>{label}</Text>;
 }
 
 /**
@@ -300,13 +317,15 @@ export function KeptDataStatus({
   const retry = useRetry(kept.name);
   const login = kept.dbLogin;
   const purging = login.desired === "purged";
+  const hint =
+    keptState(login) === "purgeFailed" ? "purgeFailedHint" : purging ? "purgingHint" : "keptHint";
   const [confirm, setConfirm] = useState(initialConfirm && !purging);
   return (
     <Stack gap={12}>
       <Stack gap={4}>
-        <Text>{t(`kept.state.${purging ? "purging" : "kept"}`)}</Text>
+        <KeptState login={login} />
         <Text variant="prose" tone="muted">
-          {t(purging ? "kept.purgingHint" : "kept.keptHint")}
+          {t(`kept.${hint}`)}
         </Text>
       </Stack>
       {(login.state === "failed" || login.errorCode !== null) && (
@@ -359,21 +378,37 @@ export function KeptDataExtensions({
       key: "name",
       header: t("kept.columns.name"),
       width: 320,
+      compact: "hidden",
       cell: (e) => <CellTitle title={e.name} initial={initialOf(e.name)} mono />,
+    },
+    {
+      key: "compactName",
+      header: t("kept.columns.name"),
+      compact: "title",
+      compactOnly: true,
+      cell: (e) => e.name,
     },
     {
       key: "state",
       header: t("kept.columns.state"),
-      cell: (e) => {
-        const word = dbLoginWord(e.dbLogin);
-        return word === "failed" ? (
-          <Text tone="fail">{t(`state.${word}`)}</Text>
-        ) : (
-          t(word === "purging" ? "state.purging" : "kept.state.kept")
-        );
-      },
+      compact: "subtitle",
+      wrap: true,
+      cell: (e) => <KeptState login={e.dbLogin} />,
+    },
+    {
+      key: "action",
+      header: t("kept.columns.action"),
+      interactive: true,
+      compact: "hidden",
+      wrap: true,
+      cell: (e) => (
+        <TextLink href={adminExtensionHref(e)}>
+          {t(keptState(e.dbLogin) === "kept" ? "kept.manage" : "kept.details")}
+        </TextLink>
+      ),
     },
   ];
+  if (rows.length === 0) return null;
   return (
     <Stack gap={8}>
       <Text variant="h2" as="h2">
@@ -389,7 +424,9 @@ export function KeptDataExtensions({
         paging={paged.paging}
         rowKey={(e) => e.name}
         rowLabel={(e) => e.name}
-        onOpen={(e) => router.push(adminExtensionHref({ name: e.name }))}
+        rowHeight="roomy"
+        compactLead={(e) => <ObjectMark size={40} text={e.name} />}
+        onOpen={(e) => router.push(adminExtensionHref(e))}
         empty={{ title: t("kept.listTitle") }}
       />
     </Stack>
