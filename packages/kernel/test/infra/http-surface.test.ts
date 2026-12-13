@@ -4,9 +4,10 @@ import { startTestPostgres, startTestRedis } from "@capybara-hq/testing";
 import { Body, Controller, Get, Module, Param, Post, Req } from "@nestjs/common";
 import { APP_FILTER, NestFactory } from "@nestjs/core";
 import { FastifyAdapter, type NestFastifyApplication } from "@nestjs/platform-fastify";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { type KernelConfig, KernelConfigSchema } from "../../src/config/schema.js";
+import { ExtensionHost } from "../../src/extensions/host.js";
 import { ErrorFilter } from "../../src/http/error.filter.js";
 import { dtoRef, setupSwagger } from "../../src/infra/swagger/swagger.js";
 import { KERNEL_LOGGER } from "../../src/infra/tokens.js";
@@ -109,7 +110,7 @@ describe.each(ROLES)("terminus health on roles %j", (...roles) => {
     return { pgc, rd, k, get };
   }
 
-  it("healthz is 200 { ok: true }; readyz is 200 with pg / redis ok", async () => {
+  it("reports local storage loss on readiness and keeps liveness independent", async () => {
     const { pgc, rd, k, get } = await boot();
     try {
       const h = await get("/healthz");
@@ -117,7 +118,18 @@ describe.each(ROLES)("terminus health on roles %j", (...roles) => {
       expect(h.json()).toEqual({ ok: true });
       const r = await get("/readyz");
       expect(r.statusCode).toBe(200);
-      expect(r.json()).toEqual({ ok: true, pg: "ok", redis: "ok" });
+      expect(r.json()).toEqual({ ok: true, pg: "ok", redis: "ok", storage: "ok" });
+      const check = vi
+        .spyOn(k.app.get(ExtensionHost), "assertStorageReady")
+        .mockImplementationOnce(() => {
+          throw new Error("storage unavailable");
+        });
+      const down = await get("/readyz");
+      expect(down.statusCode).toBe(503);
+      expect(down.json()).toEqual({ ok: false, pg: "ok", redis: "ok", storage: "error" });
+      expect((await get("/healthz")).statusCode).toBe(200);
+      check.mockRestore();
+      expect((await get("/readyz")).statusCode).toBe(200);
     } finally {
       await k.close();
       await Promise.all([pgc.stop(), rd.stop()]);
@@ -130,7 +142,7 @@ describe.each(ROLES)("terminus health on roles %j", (...roles) => {
       await pgc.stop();
       const r = await get("/readyz");
       expect(r.statusCode).toBe(503);
-      expect(r.json()).toEqual({ ok: false, pg: "error", redis: "ok" });
+      expect(r.json()).toEqual({ ok: false, pg: "error", redis: "ok", storage: "ok" });
       expect(r.body).not.toContain("postgres://");
       expect((await get("/healthz")).statusCode).toBe(200);
     } finally {
@@ -148,7 +160,7 @@ describe.each(ROLES)("terminus health on roles %j", (...roles) => {
       proxy.down();
       const r = await k.http.inject({ method: "GET", url: "/readyz" });
       expect(r.statusCode).toBe(503);
-      expect(r.json()).toEqual({ ok: false, pg: "ok", redis: "error" });
+      expect(r.json()).toEqual({ ok: false, pg: "ok", redis: "error", storage: "ok" });
       expect(r.body).not.toContain("redis://");
     } finally {
       proxy.up();

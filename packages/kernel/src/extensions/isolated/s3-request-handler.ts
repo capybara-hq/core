@@ -64,6 +64,7 @@ export function s3RequestHandler(
       // The object-store API and the multipart uploader both pass native abort signals.
       const signal = abortSignal as AbortSignal | undefined;
       const timeout = requestTimeout ? AbortSignal.timeout(requestTimeout) : undefined;
+      // abort-any(short): the bound step and optional SDK timeout cover only this request and body.
       const requestSignal =
         signal && timeout ? AbortSignal.any([signal, timeout]) : (signal ?? timeout);
       const init: RequestInit & { duplex?: "half" } = {

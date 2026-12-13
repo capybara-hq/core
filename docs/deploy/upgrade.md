@@ -375,6 +375,23 @@ redirects are disabled. The pinned SDK has no single client switch for all share
 reads. Keep the kernel environment free of AWS client overrides (`AWS_*`) and shared AWS profiles
 (`~/.aws/config`). Configure storage through the provider's platform settings.
 
+**Required isolated storage at startup.** Each replica must start a deployment lane and list
+at most one entry under the reserved readiness prefix before publishing the store. The kernel
+checks again before opening queues, schedules and gateway connections. This read checks backend
+access only. A fresh installation without saved or supplied settings can still open the admin
+console for configuration. An invalid, unreadable or partially supplied configuration blocks
+startup. Use `/admin/plugins` for imports that need isolated storage. The CLI cannot run its lane.
+
+If a replica exits before it listens, inspect its startup log for the plugin, revision and
+readiness phase. Check approval of that exact revision, split database login provisioning,
+migration status and the local isolation supervisor and capacity. For a backend failure, check
+the private endpoint allowlist, bucket, region, clock and list permission using the reported
+HTTP status and S3 code. Keep keys and signed instructions out of diagnostics. Restore the
+last approved package and matching settings if needed, then restart the failed replica.
+After startup, a lost required store fails readiness on that replica until reconciliation
+probes it successfully. Liveness remains independent. Check every replica before resuming
+a rollout. Never enable full access as an automatic fallback.
+
 **WebSockets and upgrades through an alias.** From the release that adds `ctx.net.websocket` and
 `ctx.net.upgrade`, an alias also says which operations it admits with `operations`: `fetch` (plain
 requests, the default, so existing aliases are unchanged), `websocket`, and `upgrade` (an HTTP/1.1

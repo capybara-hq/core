@@ -167,6 +167,26 @@ function fixture(
   };
 }
 
+function assertControlOnly(f: ReturnType<typeof fixture>) {
+  const captured = [
+    f.frames,
+    f.traces,
+    f.log.warn.mock.calls,
+    ...Object.values(f.observer).map((spy) => spy.mock.calls),
+  ];
+  const inspect = (value: unknown): void => {
+    if (!value || typeof value !== "object") return;
+    if (ArrayBuffer.isView(value) || value instanceof ArrayBuffer)
+      throw new Error("Unexpected binary payload in control or telemetry");
+    for (const field of Object.values(value)) inspect(field);
+  };
+  inspect(captured);
+  const encoded = JSON.stringify(captured);
+  expect(encoded).not.toMatch(/CANARY|Signature|Policy|X-Amz-Credential|https:/i);
+  expect(encoded).not.toContain(Buffer.from("FILE-CANARY").toString("base64"));
+  expect(encoded).not.toContain(JSON.stringify([...Buffer.from("FILE-CANARY")]));
+}
+
 describe("isolated object-store control", () => {
   it("requires a platform-only destination and both secret markers", () => {
     expect(() => reviewedStorageConfig(z.object(fields), config)).toThrow();
@@ -228,6 +248,8 @@ describe("isolated object-store control", () => {
         ]),
       );
       expect(JSON.stringify(signed)).not.toContain(config.secretAccessKey);
+      expect(JSON.stringify(signed)).toContain(config.accessKeyId);
+      assertControlOnly(f);
       await expect(f.binding.redeem(f.codec, instruction)).rejects.toThrow();
       expect(f.fetch).not.toHaveBeenCalled();
     } finally {
@@ -249,6 +271,8 @@ describe("isolated object-store control", () => {
       );
       expect(url.searchParams.get("response-content-type")).toBe("image/png");
       expect(url.searchParams.get("X-Amz-Expires")).toBe("30");
+      expect(url.searchParams.get("X-Amz-Credential")).toContain(config.accessKeyId);
+      assertControlOnly(f);
       expect(JSON.stringify(f.frames)).not.toMatch(/CANARY|Signature|https:/);
     } finally {
       f.close();
@@ -429,6 +453,7 @@ describe("host storage streams", () => {
       });
       expect(bridge.traces).toContainEqual({ action: "get", ok: true });
       expect(bridge.observer.streamFrame).toHaveBeenCalled();
+      assertControlOnly(bridge);
       expect(
         JSON.stringify([
           bridge.frames,
@@ -490,6 +515,7 @@ describe("host storage streams", () => {
           size,
         });
         expect(read).toBe(marker);
+        assertControlOnly(f);
         expect(f.frames).toContainEqual([f.request.handle, "put"]);
         expect(f.observer.streamFrame).toHaveBeenCalled();
         expect(JSON.stringify([f.frames, f.traces, f.observer.streamFrame.mock.calls])).not.toMatch(
@@ -521,6 +547,7 @@ describe("host storage streams", () => {
         { PartNumber: 2, ETag: "tag" },
       ]);
       expect(f.frames).toContainEqual({ done: false, count: 1 });
+      assertControlOnly(f);
       expect(JSON.stringify(f.frames)).not.toMatch(/PRIVATE-ID|CANARY|tag/);
     } finally {
       f.close();
@@ -560,7 +587,10 @@ describe("storage transfer fences", () => {
   it("stalls at one window and propagates cancellation to a blocked source", async () => {
     const cancel = vi.fn();
     let sent = 0;
-    const full = Promise.withResolvers<void>();
+    let reached!: () => void;
+    const full = new Promise<void>((resolve) => {
+      reached = resolve;
+    });
     const source = new ReadableStream<Uint8Array>({
       pull(c) {
         c.enqueue(new Uint8Array(STREAM_FRAME_BYTES));
@@ -575,11 +605,11 @@ describe("storage transfer fences", () => {
       STREAM_WINDOW_BYTES * 4,
       () => {
         sent += STREAM_FRAME_BYTES;
-        if (sent === STREAM_WINDOW_BYTES) full.resolve();
+        if (sent === STREAM_WINDOW_BYTES) reached();
       },
       () => stop.abort(),
     );
-    await full.promise;
+    await full;
     await new Promise<void>((resolve) => setImmediate(resolve));
     expect(sent).toBe(STREAM_WINDOW_BYTES);
     stop.abort();

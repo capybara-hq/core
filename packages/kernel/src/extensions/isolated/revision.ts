@@ -177,6 +177,7 @@ import { PushBroker, PushDeliveryBinding } from "./push-broker.js";
 import { IsolatedRpcError, MAX_RPC_LEASE_MS } from "./rpc.js";
 import { reviewedStorageConfig, StorageClients } from "./s3-transport.js";
 import { SANDBOX_POSTGRES_DIR } from "./sandbox.js";
+import type { StorageReadiness } from "./storage-readiness.js";
 
 const codecRegistry = new CodecRegistry();
 for (const codec of [
@@ -604,7 +605,11 @@ interface RevisionOptions {
   databaseTimeouts: { statementMs: number; idleInTransactionMs: number };
   roles: readonly ServingRole[];
   broker: Omit<BrokerOptions, "ctx" | "redactLog" | "revision">;
-  authorize: (orgId?: string) => Promise<IsolatedInvocationGrant | undefined>;
+  storageGate?: StorageReadiness | undefined;
+  authorize: (
+    orgId?: string,
+    storage?: { signal: AbortSignal | undefined },
+  ) => Promise<IsolatedInvocationGrant | undefined>;
   readOrgAdmissionPolicy?: ((orgId: string) => Promise<OrgAdmissionPolicy | undefined>) | undefined;
   effective: (
     orgId: string,
@@ -902,6 +907,7 @@ export async function isolatedRevision(options: RevisionOptions): Promise<Extens
             codecSinkBudget: options.codecSinkBudget,
             policyInputBudget: options.policyInputBudget,
             network: options.broker.network,
+            storageGate: options.storageGate,
             deploymentSchema: config?.deployment,
           },
         );
@@ -1002,6 +1008,7 @@ async function bind(
     pushBroker,
     network,
     deploymentSchema,
+    storageGate,
     readOrgAdmissionPolicy,
     webFetchMaxChars,
     codecSinkBudget,
@@ -1014,6 +1021,7 @@ async function bind(
     | "webFetchMaxChars"
     | "codecSinkBudget"
     | "policyInputBudget"
+    | "storageGate"
   > & {
     pushBroker: PushBroker | undefined;
     network: RevisionOptions["broker"]["network"];
@@ -1208,8 +1216,10 @@ async function bind(
           else await lanes.beforeAdmission(meta.signal, deadline);
         }
         grant = preflightTrace
-          ? await timeGrantCheck(preflightTrace, () => authorize(orgId))
-          : await authorize(orgId);
+          ? await timeGrantCheck(preflightTrace, () =>
+              authorize(orgId, codecCall?.storage ? { signal: meta.signal } : undefined),
+            )
+          : await authorize(orgId, codecCall?.storage ? { signal: meta.signal } : undefined);
         if (grant && orgId !== undefined && !setupCheck && readOrgAdmissionPolicy) {
           // Capacity reads may call through to PostgreSQL when the cache is unavailable.
           const read = linkSignals([grant.signal, meta.signal, codec?.signal]);
@@ -2009,7 +2019,9 @@ async function bind(
     case "object-store": {
       reviewedStorageConfig(deploymentSchema, ctx.config);
       const clients = new StorageClients(ctx.net, ctx.signal);
-      const point = storageAdapter(descriptor.uri, async (op, signal, io) => {
+      const call: Parameters<typeof storageAdapter>[1] = async (op, signal, io) => {
+        if (!storageGate || (!storageGate.isProbe(signal) && !storageGate.ready()))
+          throw new IsolatedRpcError("refused");
         const generation = ctx.config;
         const config = reviewedStorageConfig(deploymentSchema, generation);
         const owner = clients.acquire(config, generation);
@@ -2019,7 +2031,7 @@ async function bind(
           owner.transport,
           () => ctx.config === generation && !owner.stop.signal.aborted,
           io,
-          { log: ctx.log, observer },
+          { log: ctx.log, observer, unavailable: () => storageGate.lost() },
           owner.stop.signal,
         );
         try {
@@ -2040,7 +2052,12 @@ async function bind(
         } finally {
           await storage.close();
         }
-      });
+      };
+      storageGate?.bind(
+        (signal) => call({ method: "list", prefix: "deployment/.readiness/", limit: 1 }, signal),
+        () => ctx.config,
+      );
+      const point = storageAdapter(descriptor.uri, call);
       ctx.provide(objectStoreCodec.point, isolatedPoint(point));
       break;
     }

@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import type { StaticExtensionManifest } from "@capybara-hq/plugin-sdk";
+import { extensionPointRefs, type StaticExtensionManifest } from "@capybara-hq/plugin-sdk";
 import { type IsolatedCapacity, STANDARD_CAPACITY } from "../../config/capacity-presets.js";
 import { type LinkedSignal, linkSignals } from "../../linked-signal.js";
 import { canonicalJson } from "../../tools/canonical-json.js";
@@ -1274,6 +1274,8 @@ export class IsolatedLanes {
       this.options.demand?.configuredFloor() ?? (this.laneClass === "stream" ? 1 : 0);
     // A cold start can consume the entire policy deadline. Keep one lane for known
     // groups under the same authorization and capacity limits as other demand floors.
+    if (extensionPointRefs(this.options.manifest.provides ?? []).includes("object-store@1"))
+      return Math.max(1, configured);
     return active && this.options.manifest.permissions?.policyHooks?.length
       ? Math.max(1, configured)
       : configured;

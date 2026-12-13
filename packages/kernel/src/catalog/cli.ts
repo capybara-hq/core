@@ -16,7 +16,7 @@ import { loadBootstrapManifest } from "../extensions/bootstrap-extra.js";
 import { type ExtensionCli, openExtensionCli } from "../extensions/cli.js";
 import { assertSecretsReachable } from "../extensions/host.js";
 import { importExtensionModule, matchesSection } from "../extensions/instance.js";
-import { installedExtensionTier } from "../extensions/isolated/tier.js";
+import { installedExtensionTier, revisionPlacementOf } from "../extensions/isolated/tier.js";
 import { type PermissionSet, permissionKeys } from "../extensions/permission-set.js";
 import { type RevisionDecision, revisionServingKeys } from "../extensions/revision-approvals.js";
 import { packageRootOf, syncPackage } from "../extensions/sync.js";
@@ -89,6 +89,11 @@ export async function loadCliObjectStore(
     return { store: undefined, reason: "no object-store extension is declared or installed" };
   }
   // the replicas' admission: each revision by its own grant
+  const isolated = (name: string) => ({
+    store: undefined,
+    reason: `${name} requires isolated execution. Import from /admin/plugins in the admin console.`,
+  });
+  if (providers[0]?.isolated) return isolated(providers[0].manifest.name);
   const reasons: string[] = [];
   const admission =
     providers.length === 0
@@ -169,8 +174,7 @@ export async function loadCliObjectStore(
   for (const provider of admission === undefined ? [] : providers) {
     const name = provider.manifest.name;
     if (provider.isolated) {
-      reasons.push(`${name} requires isolated execution`);
-      continue;
+      return isolated(name);
     }
     const decision = admission?.decisions.find((d) => d.plugin === name);
     if (decision?.action === "pending") {
@@ -193,6 +197,11 @@ export async function loadCliObjectStore(
     if (store) return { store };
   }
   for (const d of installed) {
+    if (
+      cli.config.extensionHost?.isolation &&
+      revisionPlacementOf(d, "available", undefined).decision.server.mode !== "full-access"
+    )
+      return isolated(d.name);
     try {
       const tier = await installedExtensionTier(
         d,

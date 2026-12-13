@@ -26,6 +26,7 @@ type Transfer = {
   open?: (download: Download) => void;
 };
 type Telemetry = {
+  unavailable?: () => void;
   log: Pick<Logger, "warn">;
   observer?: Pick<IsolationObserver, "streamOpened" | "streamClosed" | "streamFrame"> | undefined;
 };
@@ -115,9 +116,19 @@ export class StorageBinding {
       return { done: true, instruction: codec.issueHandle(this) };
     } catch (error) {
       this.failed = true;
+      if (!(error instanceof IsolatedRpcError)) {
+        const failure = storageFailure(error);
+        if (
+          !active.signal.aborted &&
+          (failure.httpStatus === 0 ||
+            failure.httpStatus === 403 ||
+            failure.httpStatus >= 500 ||
+            failure.s3Code === "NoSuchBucket")
+        )
+          this.telemetry?.unavailable?.();
+        this.telemetry?.log.warn("Object storage request failed", failure);
+      }
       this.lifetime.abort();
-      if (!(error instanceof IsolatedRpcError))
-        this.telemetry?.log.warn("Object storage request failed", storageFailure(error));
       // Never pass vendor errors, headers, policies or response bodies back through RPC.
       throw error instanceof IsolatedRpcError ? error : new IsolatedRpcError("failed");
     } finally {
