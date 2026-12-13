@@ -111,6 +111,7 @@ export type RpcRequest = Message & {
   method: string;
   payload: unknown;
   timeoutMs: number;
+  hardMs?: number;
 };
 export type RpcFrame =
   | RpcRequest
@@ -147,7 +148,12 @@ export function validateDecoded(value: unknown, depth = 0): void {
   }
 }
 
-export function decodeFrame(body: Buffer, binary: boolean, timeoutMs: number): RpcFrame {
+export function decodeFrame(
+  body: Buffer,
+  binary: boolean,
+  timeoutMs: number,
+  transfers?: ReadonlyMap<string, number>,
+): RpcFrame {
   let json = body;
   let binaryPayload: Buffer | undefined;
   if (binary) {
@@ -186,14 +192,28 @@ export function decodeFrame(body: Buffer, binary: boolean, timeoutMs: number): R
         return { ...common, t: "credit", bytes: value.bytes, events: value.events };
       }
       break;
-    case "request":
-      if (
-        count === 6 &&
-        isMethod(value.method) &&
-        Object.hasOwn(value, "payload") &&
-        isId(value.timeoutMs) &&
-        value.timeoutMs <= timeoutMs
-      ) {
+    case "request": {
+      if (!isMethod(value.method) || !Object.hasOwn(value, "payload") || !isId(value.timeoutMs))
+        break;
+      const ceiling = transfers?.get(value.method);
+      if (ceiling !== undefined) {
+        if (
+          count !== 7 ||
+          !isId(value.hardMs) ||
+          value.hardMs > ceiling ||
+          value.timeoutMs > value.hardMs
+        )
+          break;
+        return {
+          ...common,
+          t: "request",
+          method: value.method,
+          payload,
+          timeoutMs: value.timeoutMs,
+          hardMs: value.hardMs,
+        };
+      }
+      if (count === 6 && value.timeoutMs <= timeoutMs) {
         return {
           ...common,
           t: "request",
@@ -203,6 +223,7 @@ export function decodeFrame(body: Buffer, binary: boolean, timeoutMs: number): R
         };
       }
       break;
+    }
     case "reply":
       if (count === 4 && Object.hasOwn(value, "payload")) {
         return { ...common, t: "reply", payload };

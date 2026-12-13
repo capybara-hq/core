@@ -44,6 +44,7 @@ import { installHostMetrics } from "../src/isolation-load/host-metrics.js";
 import {
   FIXTURE_NAMES,
   type Infra,
+  modelFixtureSeam,
   startInfra,
   upstreamUrls,
   WORKLOADS,
@@ -147,7 +148,7 @@ async function startCutoverFixture(
       ),
       extensionHost: {
         dir: join(workDir, "cutover-cache"),
-        capacity: { servingLanes, maxLanesPerGroup: 1 },
+        capacity: { laneClass: "standard", servingLanes, maxLanesPerGroup: 1 },
         isolation: {
           engineUrl: isolation.engineUrl,
           image: isolation.image,
@@ -161,6 +162,7 @@ async function startCutoverFixture(
     config,
     {
       env: {},
+      ...modelFixtureSeam(isolation.modelSha512),
       logger: createLogger("warn", {
         write: (line) => {
           warnings.push(line);
@@ -307,7 +309,7 @@ function expectShape(report: IsolationLoadReport, replicas = 2) {
   expect(report.budgets.map((b) => b.id)).toEqual(BUDGET_IDS);
   for (const budget of report.budgets) {
     if (
-      budget.id === "heavy-principal" &&
+      ["heavy-principal", "model-first-delta", "model-throughput"].includes(budget.id) &&
       report.arms.isolated &&
       (report.arms.control?.fairness.rise ?? 0) > 0.2
     ) {
@@ -318,6 +320,9 @@ function expectShape(report: IsolationLoadReport, replicas = 2) {
   }
   const extra = report.upstreamMode === "split" ? 1 : 0;
   for (const arm of Object.values(report.arms)) {
+    expect(arm.model.firstDelta.count).toBeGreaterThan(0);
+    expect(arm.model.firstDelta.count).toBe(arm.workloads.model.warm.count);
+    expect(arm.model.deltasPerSecond.count).toBe(arm.model.firstDelta.count);
     const processes = arm.processes ?? [];
     expect(processes).toHaveLength(replicas + 2 + extra);
     expect(new Set(processes.map((entry) => entry.pid)).size).toBe(replicas + 2 + extra);
@@ -1054,9 +1059,38 @@ describe.skipIf(isolationSkip !== null)(
     it("ramps the capacity profile, stops at its step cap and records the observations", async () => {
       const dir = await outDir();
       const report = await runCapacity({
-        profile: capacityProfile,
+        // The full profile would fence the single replica 40 times in six seconds.
+        // Leave room for several complete, unfenced streams even in the short burst.
+        profile: {
+          ...capacityProfile,
+          load: {
+            ...capacityProfile.load,
+            cold: { ...capacityProfile.load.cold, bursts: SMOKE.coldBursts },
+            model: { ...capacityProfile.load.model, streamLength: 8 },
+          },
+        },
         outDir: dir,
         mixes: ["reference"],
+        // A cold model lane can outlast the entire first window. Require one verified
+        // provider completion before collecting samples in each arm, including fairness.
+        runner: (options) =>
+          runIsolationLoad({
+            ...options,
+            async beforeDrive(arm, infra) {
+              const { model } = upstreamUrls(infra, arm.kind);
+              const ready = await arm.call(
+                0,
+                "model",
+                { url: `${model}/stream`, deltas: 8, intervalMs: 50 },
+                randomUUID(),
+              );
+              if (!ready.ok)
+                throw new Error(
+                  `${arm.kind} model startup failed (${ready.error.code ?? ready.error.name})`,
+                );
+              expect(ready.answer.deltas).toBe(8);
+            },
+          }),
         ramp: {
           startMembers: 200,
           growth: 2,
@@ -1097,6 +1131,13 @@ describe.skipIf(isolationSkip !== null)(
         .split("\n")
         .map((line) => JSON.parse(line) as Sample);
       expect(samples.some((sample) => sample.phase === "steady-b")).toBe(true);
+      const models = samples.filter(
+        (sample) => sample.phase !== "warmup" && sample.workload === "model",
+      );
+      expect(
+        models.some((sample) => sample.kind === "warm" && sample.ok && sample.deltas === 8),
+      ).toBe(true);
+      expect(models.filter((sample) => !sample.ok)).toEqual([]);
       // The fairness phase ran with the adaptive cap and without it, with the kernel trace on.
       expect(mix?.fairness?.members).toBe(200);
       expect(mix?.observations?.heavyCalls.capOn).toBeGreaterThan(0);

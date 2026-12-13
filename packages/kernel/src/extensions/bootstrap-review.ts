@@ -720,7 +720,10 @@ export class BootstrapReviewService {
         host,
         authority,
         previous: await this.previous(revision),
-        testIsolatedPoints: testIsolatedPointsFor(this.appOptions, input.name),
+        testIsolatedPoints: testIsolatedPointsFor(
+          this.appOptions,
+          input.origin === "config" ? revision : input.name,
+        ),
       },
     );
     const reviewHash = revisionReviewHash(display);

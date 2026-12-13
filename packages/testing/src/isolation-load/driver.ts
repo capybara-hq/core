@@ -53,7 +53,7 @@ export interface Sample {
   ok: boolean;
   /** Why the call failed: the isolated RPC error code when there is one. */
   reason?: string;
-  /** Replica acceptance to the fixture handler's first line: grant check, admission wait, lane start, transport. */
+  /** Replica acceptance to tool or model handler entry, including lane admission and transport. */
   dispatchMs?: number;
   timing?: InvocationTiming;
   /** Replica acceptance to the first streamed delta (model workload). */

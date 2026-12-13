@@ -28,8 +28,8 @@ const USAGE = `Usage: pnpm --filter @capybara-hq/testing isolation-load [options
                       profile's heavy concurrency becomes the in-flight cap) instead of the closed loop
   --stall             record and attribute isolated replica 0's heavy-phase stalls (CPU profile,
                       GC, timer gaps, scheduler samples) into <out>/stall
-  --capacity <json>   extensionHost.capacity of the isolated arm, e.g. '{"preset":"large"}' or
-                      '{"callsPerLane":16,"servingLanes":8}' (default: none, the standard preset)
+  --capacity <json>   extensionHost.capacity of both arms, e.g. '{"preset":"large"}' or
+                      '{"callsPerLane":16,"servingLanes":8}' (default: standard lane class)
   --reference-host    a run on a deployment host (e.g. prod): test containers only on the dedicated
                       dockerd named by DOCKER_HOST, no CAPYBARA_TEST_*_URL, an empty dedicated
                       isolation Engine and state directory; anything else refuses to start

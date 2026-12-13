@@ -2,6 +2,7 @@ import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { resolveCapacity } from "@capybara-hq/kernel";
+import type { ModelStreamEvent } from "@capybara-hq/plugin-sdk";
 import { describe, expect, it, vi } from "vitest";
 import {
   ENGINE_PROXY_CONFIG,
@@ -40,6 +41,7 @@ import type { MonitorResult } from "../src/isolation-load/monitor.js";
 import { LoadProcessGroup } from "../src/isolation-load/process-group.js";
 import { D3_BUDGETS, defineProfile, parseDuration } from "../src/isolation-load/profile.js";
 import { capacityProfile, ciProfile, profileNamed } from "../src/isolation-load/profiles/index.js";
+import { measureModelStream } from "../src/isolation-load/provider-stream.js";
 import {
   armReport,
   brokenReason,
@@ -606,6 +608,57 @@ describe("admission diagnostics", () => {
   });
 });
 
+describe("model provider delivery", () => {
+  const delta = { type: "text_delta", text: "token" } as const;
+  const terminal: ModelStreamEvent = {
+    type: "message_complete",
+    content: [
+      {
+        type: "text",
+        text: "tokentoken",
+        opaque: { provider: "isolation-load-model", model: "paced", data: 1 },
+      },
+    ],
+    stopReason: "end_turn",
+    usage: { inputTokens: 1, outputTokens: 2, cacheReadTokens: 0, cacheWriteTokens: 0 },
+  };
+  async function* events(...items: ModelStreamEvent[]) {
+    yield* items;
+  }
+  it("timestamps first delivery and waits for verified EOF", async () => {
+    let time = 2;
+    async function* paced() {
+      time = 4;
+      yield delta;
+      time = 12;
+      yield delta;
+      time = 18;
+      yield terminal;
+      time = 22;
+    }
+    expect(await measureModelStream(paced(), 2, () => time)).toEqual({
+      startedAt: 1,
+      firstDeltaAt: 4,
+      finishedAt: 22,
+      deltas: 2,
+    });
+  });
+  it("rejects truncation, wrong counts, events after completion and late transport errors", async () => {
+    async function* failed() {
+      yield* events(delta, delta, terminal);
+      throw new Error("lane lost");
+    }
+    for (const source of [
+      events(delta, delta),
+      events(delta, terminal),
+      events(delta, delta, terminal, delta),
+      failed(),
+    ]) {
+      await expect(measureModelStream(source, 2)).rejects.toThrow();
+    }
+  });
+});
+
 describe("report", () => {
   it("aggregates an arm without the warm-up", () => {
     const control = arm("control", 0, 2);
@@ -619,6 +672,93 @@ describe("report", () => {
     });
     expect(control.host).toBeUndefined();
     expect(control.model.deltasPerSecond.p50).toBeCloseTo(20);
+  });
+
+  it("compares first-delta p95 and logical throughput with the same-run control", () => {
+    const control = arm("control", 0);
+    const isolated = arm("isolated", 0);
+    for (const [delay, rate, status] of [
+      [10, 19, "PASS"],
+      [11, 18, "MISS"],
+      [10, 18.999, "MISS"],
+    ] as const) {
+      isolated.model.firstDelta = summarize([50 + delay]);
+      isolated.model.deltasPerSecond = summarize([rate]);
+      const overhead = overheadOf(isolated, control);
+      expect(overhead.modelFirstDelta.p95).toBe(delay);
+      expect(overhead.modelThroughputLoss).toBeCloseTo(1 - rate / 20, 12);
+      const budgets = evaluateBudgets({
+        tokensPerSecond: 20,
+        budgets: D3_BUDGETS,
+        isolated,
+        overhead,
+        revocation: { status: "skipped", reason: "test" },
+      });
+      expect(budgets.find((b) => b.id === "model-throughput")?.status).toBe(status);
+      expect(budgets.find((b) => b.id === "model-first-delta")?.status).toBe(
+        delay > 10 ? "MISS" : "PASS",
+      );
+    }
+    control.model.firstDelta = summarize([]);
+    control.model.deltasPerSecond = summarize([0]);
+    expect(overheadOf(isolated, control)).toMatchObject({
+      modelFirstDelta: { p95: null },
+      modelThroughputLoss: null,
+    });
+  });
+  it("invalidates both model comparisons only above the control saturation threshold", () => {
+    const control = arm("control", 0);
+    const isolated = arm("isolated", 0);
+    for (const rise of [0.2, 0.201]) {
+      control.fairness.rise = rise;
+      const results = evaluateBudgets({
+        tokensPerSecond: 20,
+        budgets: D3_BUDGETS,
+        control,
+        isolated,
+        overhead: overheadOf(isolated, control),
+        revocation: { status: "skipped", reason: "test" },
+      });
+      for (const id of ["model-first-delta", "model-throughput"]) {
+        const result = results.find((b) => b.id === id);
+        expect(result).toMatchObject(
+          rise === 0.2
+            ? { status: "PASS", value: 0 }
+            : {
+                status: "invalid: host/harness saturated",
+                value: 0,
+                note: expect.stringContaining("Control rose"),
+              },
+        );
+      }
+    }
+  });
+  it("uses four paced intervals for model saturation without a heavy phase", () => {
+    const control = arm("control", 0);
+    const isolated = arm("isolated", 0);
+    for (const rise of [null, 0]) {
+      control.fairness.rise = rise;
+      control.heavy.calls = rise === null ? 1 : 0;
+      for (const tokensPerSecond of [10, 20]) {
+        const bound = (4 * 1000) / tokensPerSecond;
+        for (const delay of [bound, bound + 1]) {
+          control.model.firstDelta = summarize([delay]);
+          const results = evaluateBudgets({
+            budgets: D3_BUDGETS,
+            tokensPerSecond,
+            control,
+            isolated,
+            overhead: overheadOf(isolated, control),
+            revocation: { status: "skipped", reason: "test" },
+          });
+          for (const id of ["model-first-delta", "model-throughput"]) {
+            expect(results.find((b) => b.id === id)?.status).toBe(
+              delay === bound ? "PASS" : "invalid: host/harness saturated",
+            );
+          }
+        }
+      }
+    }
   });
 
   it("pairs IPC and replica latency before taking the p95 by phase and replica", () => {
@@ -680,6 +820,7 @@ describe("report", () => {
     const slow = arm("isolated", 30, 3);
     const revocation = { status: "skipped" as const, reason: "needs two replicas" };
     const passing = evaluateBudgets({
+      tokensPerSecond: 20,
       budgets: D3_BUDGETS,
       isolated: fast,
       overhead: overheadOf(fast, control),
@@ -697,6 +838,7 @@ describe("report", () => {
     expect(passing.find((b) => b.id === "revocation")?.note).toBe("needs two replicas");
     expect(passing.find((b) => b.id === "warm-p95")?.value).toBeCloseTo(1);
     const missing = evaluateBudgets({
+      tokensPerSecond: 20,
       budgets: D3_BUDGETS,
       isolated: slow,
       overhead: overheadOf(slow, control),
@@ -713,7 +855,12 @@ describe("report", () => {
     expect(missed["cold-p95"]?.status).toBe("MISS");
     expect(missed.rejections).toMatchObject({ status: "MISS", value: 3, note: "overloaded: 3" });
     expect(missed.revocation).toMatchObject({ status: "MISS", value: 7_000 });
-    const skipped = evaluateBudgets({ budgets: D3_BUDGETS, revocation, skipReason: "no Linux" });
+    const skipped = evaluateBudgets({
+      tokensPerSecond: 20,
+      budgets: D3_BUDGETS,
+      revocation,
+      skipReason: "no Linux",
+    });
     expect(skipped.every((b) => b.status === "SKIPPED" && b.note === "no Linux")).toBe(true);
     expect(new Set(skipped.map((b) => b.id)).size).toBe(skipped.length);
   });
@@ -791,6 +938,7 @@ describe("report", () => {
     isolated.fairness.principalDeferrals = 10;
     const budget = () =>
       evaluateBudgets({
+        tokensPerSecond: 20,
         budgets: D3_BUDGETS,
         control,
         isolated,
@@ -839,7 +987,13 @@ describe("report", () => {
       arms: { control, isolated },
       overhead,
       revocation,
-      budgets: evaluateBudgets({ budgets: D3_BUDGETS, isolated, overhead, revocation }),
+      budgets: evaluateBudgets({
+        tokensPerSecond: 20,
+        budgets: D3_BUDGETS,
+        isolated,
+        overhead,
+        revocation,
+      }),
       notes: ["Measured by the harness."],
     };
     const markdown = renderMarkdown(report);
@@ -855,12 +1009,45 @@ describe("report", () => {
     );
     expect(markdown).toContain("- Measured by the harness.");
     expect(brokenReason(report)).toBeUndefined();
+    for (const arm of [control, isolated]) {
+      const empty = {
+        ...arm,
+        model: { firstDelta: summarize([]), deltasPerSecond: summarize([]) },
+      };
+      const partial = {
+        ...arm,
+        workloads: { ...arm.workloads, model: { ...arm.workloads.model, failures: 1 } },
+      };
+      for (const profile of ["ci", "capacity"]) {
+        const mismatched = (metric: keyof typeof arm.model) => ({
+          ...arm,
+          model: { ...arm.model, [metric]: summarize([1]) },
+        });
+        for (const bad of [
+          empty,
+          partial,
+          mismatched("firstDelta"),
+          mismatched("deltasPerSecond"),
+        ]) {
+          const reason = brokenReason({
+            ...report,
+            profile,
+            arms: { control, isolated, [arm.kind]: bad },
+          });
+          expect(reason).toMatch(/^model samples/);
+          expect(reason).toContain(arm.kind);
+        }
+      }
+    }
     expect(
       brokenReason({
         ...report,
         arms: { control, isolated: { ...isolated, samples: { ...isolated.samples, ok: 0 } } },
       }),
     ).toMatch(/isolated arm produced no successful calls \(overloaded: 1\)/);
+    expect(brokenReason({ ...report, arms: { control } })).toMatch(
+      /^model samples missing in the isolated arm/,
+    );
     expect(brokenReason({ ...report, arms: {} })).toMatch(/control arm/);
     expect(renderMarkdown({ ...report, status: "skipped", skipReason: "no Linux" })).toContain(
       "**SKIPPED:** no Linux",
@@ -998,6 +1185,7 @@ describe("isolated host metrics (task 1.2c)", () => {
       }),
     };
     const budgets = evaluateBudgets({
+      tokensPerSecond: 20,
       budgets: D3_BUDGETS,
       isolated,
       overhead: overheadOf(isolated, control),

@@ -1,9 +1,11 @@
 import { randomUUID } from "node:crypto";
 import { extensionPointRefs, type StaticExtensionManifest } from "@capybara-hq/plugin-sdk";
 import { type IsolatedCapacity, STANDARD_CAPACITY } from "../../config/capacity-presets.js";
+import type { KernelIsolationTestSeams } from "../../lifecycle/tokens.js";
 import { type LinkedSignal, linkSignals } from "../../linked-signal.js";
 import { canonicalJson } from "../../tools/canonical-json.js";
 import { untilAborted } from "../../until-aborted.js";
+import { modelFixtureFor } from "../isolation-test-seam.js";
 import {
   type CallbackAdmission,
   CallbackScheduler,
@@ -21,6 +23,7 @@ import {
   invocationUsesConfig,
 } from "./child-protocol.js";
 import type { CodecInvocation, CodecScope } from "./codecs/index.js";
+import { MODEL_TRANSFERS } from "./codecs/model-transfer.js";
 import { IsolatedLaneColdStart, LANE_COLD_START_BUDGET_MS } from "./cold-start.js";
 import type { CredentialConfig } from "./credential-broker.js";
 import {
@@ -80,6 +83,7 @@ import type {
   LaunchGiveUpReason,
   RejectionReason,
 } from "./metrics.js";
+import type { ModelCredentialConfig } from "./model-credentials.js";
 import {
   PG_ACQUIRE_MAX_SECONDS,
   PG_ACQUIRE_METRIC,
@@ -110,6 +114,7 @@ import {
   RpcByteChunk,
 } from "./rpc.js";
 import { LocalLaneDrain, SupersededBeforeAdmission } from "./rpc-frame.js";
+import type { StreamConsumer } from "./rpc-stream.js";
 import {
   ExtensionSandboxCapacityError,
   type ExtensionSandboxOptions,
@@ -127,7 +132,17 @@ export type ServingRole = "api" | "worker" | "gateway";
 
 type InvocationMode = "org" | "deployment" | "setupCheck";
 
+/** Invocation-local authority. No ticket or role lookup is shared across dispatches. */
+export interface ModelLaneCall {
+  readonly method: string;
+  readonly sha512: string;
+  readonly stream?: StreamConsumer;
+  confirm(): Promise<void>;
+  read(payload: unknown): unknown;
+  settle(reply: unknown, signal: AbortSignal): Promise<void>;
+}
 export interface Invocation {
+  model?: ModelLaneCall;
   orgId?: string | undefined;
   mode: InvocationMode;
   role?: ServingRole;
@@ -159,7 +174,7 @@ export interface Invocation {
   codec?: CodecInvocation<unknown, unknown>;
   target?: import("./target-exchange.js").TargetExchange;
   /** Trusted method policy for the live call. */
-  credentialConfig?: CredentialConfig;
+  credentialConfig?: CredentialConfig | ModelCredentialConfig;
   /** Host-only proof that this exact startup listing is still the gate's probe. */
   storageProbe?: () => boolean;
   providerProbe?: boolean;
@@ -226,6 +241,8 @@ export type BrokerCall = (
 ) => Promise<unknown>;
 
 export interface IsolatedLaneOptions {
+  /** Present only after configured fixture admission, from the captured archive. */
+  modelFixture?: { seams: KernelIsolationTestSeams; sha512: string; warmRole: ServingRole };
   staged?: boolean | undefined;
   sandbox: Omit<
     ExtensionSandboxOptions,
@@ -359,6 +376,7 @@ const SERVING_WAIT_METHODS: ReadonlySet<string> = new Set([
 /** The broker methods that take bytes beside their arguments (an `RpcByteChunk`). */
 const BINARY_BROKER_METHODS: ReadonlySet<string> = new Set([
   "broker.storage.write",
+  "broker.net.chunk",
   "broker.net.send",
   // an isolated route's written response and binary socket messages (plan task 3.2b)
   "broker.http.write",
@@ -779,6 +797,8 @@ export class IsolatedExtensionQuota {
 type BoundInvocation = Invocation & { readonly id: string };
 
 interface LaneIdentity {
+  readonly role?: ServingRole;
+  readonly modelFixtureSha512?: string;
   readonly lane: string;
   readonly mode: InvocationMode | "registration";
   readonly orgId: string | undefined;
@@ -852,7 +872,7 @@ interface Admission {
   cleanup(): void;
 }
 
-type ServingGroup = LaneGroup<ServingLane, Admission>;
+type ServingGroup = LaneGroup<ServingLane, Admission> & { readonly modelRole?: ServingRole };
 
 export interface WarmLaneTarget extends ServingGroupKey {
   count: number;
@@ -923,6 +943,8 @@ async function waitForLane<T>(opening: Promise<T>, signal: AbortSignal): Promise
 
 /** Owns only this revision's authenticated pipes, lanes and live invocation handles. */
 export class IsolatedLanes {
+  readonly modelFixtureDigest?: string;
+
   private readonly shutdown = new AbortController();
   private readonly lifetime: AbortSignal;
   private readonly groups = new Map<string, ServingGroup>();
@@ -946,6 +968,18 @@ export class IsolatedLanes {
   private multiplexer: Promise<PgMultiplexer> | undefined;
 
   constructor(private readonly options: IsolatedLaneOptions) {
+    const fixture = options.modelFixture;
+    if (fixture) {
+      if (
+        !modelFixtureFor(fixture.seams, {
+          plugin: options.manifest.name,
+          version: options.manifest.version,
+          sha512: fixture.sha512,
+        })
+      )
+        throw new IsolatedRpcError("refused");
+      this.modelFixtureDigest = fixture.sha512;
+    }
     this.staged = options.staged === true;
     this.laneClass = laneClassOf(options.manifest, options.quota.limits().laneClass);
     // abort-any(cached): built once in the constructor; lives as long as this revision's lanes
@@ -1132,11 +1166,26 @@ export class IsolatedLanes {
     return started;
   }
 
-  private getGroup(mode: ServingMode, orgId: string | undefined): ServingGroup {
-    const key = JSON.stringify([this.options.revision, mode, orgId]);
+  // Non-model lanes continue to multiplex roles. Warm targets have no caller context,
+  // so seed only the default role and start other fixture roles on demand.
+  private groupKey(mode: ServingMode, orgId: string | undefined, role?: ServingRole) {
+    const key = [this.options.revision, mode, orgId];
+    if (this.modelFixtureDigest) key.push(role ?? this.options.modelFixture?.warmRole);
+    return JSON.stringify(key);
+  }
+
+  private getGroup(
+    mode: ServingMode,
+    orgId: string | undefined,
+    role = this.options.modelFixture?.warmRole,
+  ): ServingGroup {
+    const key = this.groupKey(mode, orgId, role);
     const existing = this.groups.get(key);
     if (existing) return existing;
-    const group = new LaneGroup<ServingLane, Admission>(key, mode, orgId);
+    const group = Object.assign(
+      new LaneGroup<ServingLane, Admission>(key, mode, orgId),
+      this.modelFixtureDigest && role ? { modelRole: role } : {},
+    );
     this.startDemandHistory(group);
     this.groups.set(key, group);
     return group;
@@ -1160,6 +1209,7 @@ export class IsolatedLanes {
 
   warmTargets(): WarmLaneTarget[] {
     return [...this.groups.values()].flatMap((group) => {
+      if (group.modelRole && group.modelRole !== this.options.modelFixture?.warmRole) return [];
       const count = this.readyLanes(group);
       return count ? [{ mode: group.mode, orgId: group.orgId, count }] : [];
     });
@@ -1179,7 +1229,7 @@ export class IsolatedLanes {
   warmStatus(targets: readonly WarmLaneTarget[]): number {
     let ready = 0;
     for (const { mode, orgId, count } of targets) {
-      const group = this.groups.get(JSON.stringify([this.options.revision, mode, orgId]));
+      const group = this.groups.get(this.groupKey(mode, orgId));
       if (group) ready += Math.min(count, this.readyLanes(group));
     }
     return ready;
@@ -1777,21 +1827,57 @@ export class IsolatedLanes {
       this.pendingCalls.delete(call);
       this.dispatched.add(call);
       remainingCallMs(deadlineAt);
+      const scope = lane.invocations.get(invocation);
+      const model = scope?.model;
+      if (model) {
+        if (
+          !scope ||
+          model.sha512 !== lane.identity.modelFixtureSha512 ||
+          lane.identity.mode !== scope.mode ||
+          lane.identity.orgId !== scope.orgId ||
+          !MODEL_TRANSFERS.has(model.method) ||
+          callback !== `model-provider.${model.method.slice(6)}` ||
+          !!model.stream !== leased ||
+          (!leased && model.method !== "model.embed") ||
+          (scope.mode === "deployment" && model.method !== "model.listModels")
+        )
+          throw new IsolatedRpcError("refused");
+        // A mismatched role is a local routing fault. Fail before dispatch without
+        // classifying it as a refusal from the credential broker.
+        if (lane.identity.role !== scope.role) throw new IsolatedRpcError("failed");
+        call.follow(lane.ended);
+        await untilAborted(model.confirm(), signal);
+        if (signal.aborted || lane.invocations.get(invocation) !== scope)
+          throw new IsolatedRpcError("cancelled");
+        this.assertServing();
+      }
       const payload = typeof args === "function" ? args() : args;
       // a leased call's term is at most the unary ceiling; the kernel renews it up to the deadline
       const timeoutMs = remainingCallMs(deadlineAt);
       const lease = leased ? { hardMs: leaseRemainingMs(deadlineAt) } : undefined;
       onDispatch();
-      return lane.rpc.call(
-        "invoke",
+      const pending = lane.rpc.call(
+        model?.stream ? model.method : "invoke",
         {
           callback,
           invocation,
           args: payload,
           ...(configVersion !== undefined && { configVersion }),
         },
-        { signal, timeoutMs, cancelGraceMs: CANCELLATION_GRACE_MS, ...(lease && { lease }) },
+        {
+          signal,
+          timeoutMs,
+          cancelGraceMs: CANCELLATION_GRACE_MS,
+          ...(lease && { lease }),
+          ...(model?.stream && { stream: model.stream }),
+        },
       );
+      if (!model) return pending;
+      const reply = await pending;
+      await untilAborted(model.confirm(), signal);
+      if (signal.aborted || lane.rpc.closed) throw new IsolatedRpcError("closed");
+      await model.settle(reply, signal);
+      return reply;
     };
     return invocationUsesConfig(callback)
       ? lane.configs.withVersion(config, signal, dispatch, deadlineAt)
@@ -1891,7 +1977,7 @@ export class IsolatedLanes {
     const labels = this.servingLabels(mode, role, orgId);
     if (deadline.at <= performance.now()) return Promise.reject(this.expired(labels, deadline));
     if (signal.aborted) return Promise.reject(new IsolatedRpcError("cancelled"));
-    const key = JSON.stringify([this.options.revision, mode, orgId]);
+    const key = this.groupKey(mode, orgId, role);
     const group = this.groups.get(key);
     const fair = this.options.quota.admission;
     const identity = {
@@ -1912,7 +1998,7 @@ export class IsolatedLanes {
       return Promise.reject(this.reject(labels, "queue_full"));
     }
     return this.enqueue(
-      group ?? this.getGroup(mode, orgId),
+      group ?? this.getGroup(mode, orgId, role),
       signal,
       labels,
       deadline,
@@ -2228,7 +2314,7 @@ export class IsolatedLanes {
         group.orgId,
         {
           reason,
-          role: "none",
+          role: group.modelRole ?? "none",
           slots,
           onPressure: (sample, at) => {
             if (!slot.ready || slot.closing) return;
@@ -2640,7 +2726,7 @@ export class IsolatedLanes {
     orgId: string | undefined,
     measure: {
       reason: LaneStartReason;
-      role: string;
+      role: ServingRole | "none";
       /** A serving lane's slots, fixed at its creation (its RPC peer's limits). */
       slots?: Record<WorkKind, number>;
       onUnexpectedExit?: () => void;
@@ -2663,6 +2749,10 @@ export class IsolatedLanes {
     const nonce = randomUUID();
     const identity: LaneIdentity = Object.freeze({
       lane: nonce,
+      ...(this.modelFixtureDigest && {
+        modelFixtureSha512: this.modelFixtureDigest,
+        ...(measure.role !== "none" && { role: measure.role }),
+      }),
       mode,
       orgId,
       revision: this.options.revision,
@@ -2732,6 +2822,7 @@ export class IsolatedLanes {
       const rpc = new IsolatedRpcPeer(sandbox.output, sandbox.input, {
         // the kernel grants leases (calls beyond the unary ceiling) and enforces their hard limit
         lease: "grant",
+        ...(this.modelFixtureDigest && kind === "serving" && { transfers: MODEL_TRANSFERS }),
         // a `failed` call's child error message, kept for the warn log only (handlerFailed)
         acceptErrorDetail: true,
         ...(kind === "serving" && {
@@ -2876,6 +2967,26 @@ export class IsolatedLanes {
             if (traced) callbackDispatched(traced);
             let ok = false;
             try {
+              if (method === "broker.model.input") {
+                const model = scope.model;
+                if (!model || frame.args.length !== 1) throw new IsolatedRpcError("refused");
+                await untilAborted(model.confirm(), callback.signal);
+                if (
+                  requestSignal.aborted ||
+                  scope.signal?.aborted ||
+                  end.aborted ||
+                  invocations.get(scope.id) !== scope
+                )
+                  throw new IsolatedRpcError("cancelled");
+                const result = model.read(frame.args[0]);
+                ok = true;
+                return result;
+              }
+              if (scope.model) {
+                await untilAborted(scope.model.confirm(), callback.signal);
+                if (callback.signal.aborted || invocations.get(scope.id) !== scope)
+                  throw new IsolatedRpcError("cancelled");
+              }
               const result = await this.options.broker(
                 method,
                 binary ? [...frame.args, binary.bytes] : frame.args,
@@ -2935,6 +3046,7 @@ export class IsolatedLanes {
           "initialize",
           {
             entry: this.options.entry,
+            ...(this.modelFixtureDigest && { modelFixture: true }),
             nonce,
             mode,
             receiveBudget,

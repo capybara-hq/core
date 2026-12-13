@@ -178,6 +178,8 @@ function noOrgPrivateHint(url: string, plugin: string): string {
 
 /** Resolved only on the host, after the broker has claimed an invocation's reference. */
 export interface KernelNetCredential {
+  /** Set only by the isolated broker for platform model discovery. */
+  platformListing?: true;
   origin: string;
   placement?: CredentialPlacementDeclaration["placement"];
   authorityKey?: string;
@@ -830,7 +832,13 @@ export function createExtensionNet(
       const target = new URL(url);
       const headers = new Headers(init?.headers);
       if (
-        orgId === undefined ||
+        (credential.platformListing
+          ? orgId !== undefined ||
+            currentScope()?.kind !== "platform" ||
+            !deps.isolated ||
+            !credential.placement ||
+            !authorizeWithoutAlias
+          : orgId === undefined) ||
         target.protocol !== "https:" ||
         target.origin !== credential.origin ||
         target.username !== "" ||

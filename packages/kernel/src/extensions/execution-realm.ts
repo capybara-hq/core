@@ -139,8 +139,9 @@ function forcedRealm(
       const point = match.declaration;
       if (ISOLATED_EXTENSION_POINTS.includes(point)) return undefined;
       // tests only (the isolation test seam): a fixture point treated as isolatable
-      if (testIsolatedPoints?.includes(point)) return undefined;
       const provided = match.family === "provides" || match.family === "provides.standard";
+      if (testIsolatedPoints?.includes(point) && (point !== "model-provider@2" || provided))
+        return undefined;
       const contract = PROVIDER_CONTRACTS[point];
       return {
         realm: "server",

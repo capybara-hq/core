@@ -53,6 +53,7 @@ import { assertSameMigrationDatabase } from "../../db/migrator.js";
 import { ApiError } from "../../errors.js";
 import { asPlatform, currentScope, withOrgScope } from "../../infra/database/org-scope.js";
 import type { RlsMode } from "../../infra/database/scoped-dialect.js";
+import type { KernelIsolationTestSeams } from "../../lifecycle/tokens.js";
 import { linkSignals } from "../../linked-signal.js";
 import { createRedactor } from "../../log.js";
 import { logContext } from "../../log-context.js";
@@ -66,6 +67,7 @@ import { toolCallDeadlines } from "../../tools/call-deadline.js";
 import { callScopeOf } from "../../tools/call-scope.js";
 import { canonicalJson } from "../../tools/canonical-json.js";
 import { untilAborted } from "../../until-aborted.js";
+import { admitsModelFixture, modelFixtureFor } from "../isolation-test-seam.js";
 import { closeByKernel, ROUTE_SOCKET_CLOSE } from "../routes/socket.js";
 import {
   assertIsolatedSection,
@@ -184,6 +186,7 @@ import {
   type ServingRole,
 } from "./lanes.js";
 import type { IsolationObserver } from "./metrics.js";
+import { registryFixture } from "./model-lane.js";
 import { StorageBinding, storageAdapter } from "./object-store-broker.js";
 import { IsolatedDbCredential, refusalWarnings } from "./pg-credential.js";
 import {
@@ -617,7 +620,19 @@ function childSocketUrl(url: string, port: number): string {
   return parsed.href;
 }
 
+function reviewedSection(
+  section: PluginExtensionSection,
+): section is import("../package.js").ExtensionPackageSection {
+  return (
+    "name" in section &&
+    section.name === section.manifest.name &&
+    "version" in section &&
+    section.version === section.manifest.version
+  );
+}
+
 interface RevisionOptions {
+  modelFixture?: { seams: KernelIsolationTestSeams; sha512: string };
   manifest: ExtensionManifest;
   revision: string;
   section: PluginExtensionSection;
@@ -726,6 +741,19 @@ async function verifyDatabase(options: RevisionOptions, upstream: UpstreamTarget
 /** A manifest whose setup only installs reviewed kernel adapters and whose dispose closes its lanes. */
 export async function isolatedRevision(options: RevisionOptions): Promise<ExtensionManifest> {
   assertIsolatedSection(options.section, options.grant);
+  const fixture = options.modelFixture;
+  const warmRole = options.roles.includes("worker") ? "worker" : options.roles[0];
+  if (
+    fixture &&
+    (!warmRole ||
+      !admitsModelFixture(options.grant ?? {}, options.section) ||
+      !modelFixtureFor(fixture.seams, {
+        plugin: options.section.manifest.name,
+        version: options.section.manifest.version,
+        sha512: fixture.sha512,
+      }))
+  )
+    throw new IsolatedRpcError("refused");
   const { identity, section, manifest } = options;
   const { postgresSocket, ...sandbox } = options.sandbox;
   if (!identity.dedicated) {
@@ -817,6 +845,7 @@ export async function isolatedRevision(options: RevisionOptions): Promise<Extens
       // abort-any(cached): built once per revision setup (its credential broker's retirement)
       const broker = createIsolatedBroker({
         ...options.broker,
+        modelUploadBudget: options.codecSinkBudget,
         revision: options.revision,
         ...(pushBroker && { pushBroker }),
         ctx,
@@ -841,6 +870,10 @@ export async function isolatedRevision(options: RevisionOptions): Promise<Extens
                 if (!ctx.scopedSecrets) throw new IsolatedRpcError("refused");
                 return ctx.scopedSecrets.checkConfigReference(org, key);
               },
+              authorizePlatformListing: (declaration) => {
+                if (!ctx.scopedSecrets) throw new IsolatedRpcError("refused");
+                return ctx.scopedSecrets.checkPlatformListing(declaration);
+              },
               network: options.broker.network,
               fetch: ctx.net.fetch.bind(ctx.net),
             }),
@@ -850,6 +883,7 @@ export async function isolatedRevision(options: RevisionOptions): Promise<Extens
       });
       // abort-any(cached): built once per revision setup; lives as long as the instance
       const instance = new IsolatedLanes({
+        ...(fixture && warmRole && { modelFixture: { ...fixture, warmRole } }),
         sandbox,
         postgres: upstream,
         revision: options.revision,
@@ -912,8 +946,35 @@ export async function isolatedRevision(options: RevisionOptions): Promise<Extens
         dispose: () => instance.close().finally(() => credential.close()),
       });
       credential.open();
+      const callbacks = await instance.register();
+      if (fixture) {
+        if (!options.codecSinkBudget || !reviewedSection(section))
+          throw new IsolatedRpcError("refused");
+        const point = registryFixture(fixture.seams, section, fixture.sha512, callbacks, instance, {
+          revision: options.revision,
+          roles: options.roles,
+          quota: options.quota,
+          budget: options.codecSinkBudget,
+          draining: ctx.draining,
+          authorize: options.authorize,
+          config: async (orgId) =>
+            orgId === undefined
+              ? { ok: true, config: ctx.config, source: "platform" }
+              : options.effective(orgId),
+          policy: (orgId, signal, deadline) =>
+            readBoundedAdmissionPolicy(
+              () => options.readOrgAdmissionPolicy?.(orgId) ?? Promise.resolve(undefined),
+              signal,
+              deadline,
+              options.observer,
+            ),
+        });
+        await options.beforeBind?.(instance, false);
+        ctx.provide("model-provider@2", isolatedPoint({ ...point }));
+        return;
+      }
       const descriptors = registeredCallbacks(
-        await instance.register(),
+        callbacks,
         manifest.permissions?.tools ?? [],
         {
           refused: (descriptor, rule) =>

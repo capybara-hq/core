@@ -10,10 +10,15 @@ const projection = z.strictObject({
 export const providerConfig = (value: unknown) => codecValue(projection, value);
 
 /** Only reviewed public fields and presence flags belong in Control. */
-export function projectProviderConfig(schema: core.$ZodType | undefined, config: unknown) {
+export function projectProviderConfig(
+  schema: core.$ZodType | undefined,
+  config: unknown,
+  include?: (path: string) => boolean,
+) {
   const visible: Record<string, unknown> = Object.create(null);
   const credentialPresent: Record<string, boolean> = Object.create(null);
   for (const field of schema === undefined ? [] : configFields(schema)) {
+    if (include && !include(field.path)) continue;
     const value = getPath(config, field.path);
     if (field.meta?.secret) {
       credentialPresent[field.path] = value !== undefined && value !== null && value !== "";

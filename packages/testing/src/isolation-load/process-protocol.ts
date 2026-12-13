@@ -49,6 +49,7 @@ export type WorkerStart =
       role: "replica";
       kind: "control" | "isolated";
       config: KernelConfig;
+      modelSha512?: string;
       diagnostics?: true;
       /** Record the heavy phase's stalls into this directory (plan 2.7a-3). */
       stallDirectory?: string;

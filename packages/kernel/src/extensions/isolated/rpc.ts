@@ -188,6 +188,8 @@ export const MAX_RPC_LEASE_MS = 24 * 60 * 60 * 1000;
 
 export interface IsolatedRpcOptions {
   lease?: RpcLeaseRole;
+  /** Trusted stream method to maximum lifetime. Never inferred from a request payload. */
+  transfers?: ReadonlyMap<string, number>;
   limits?: Partial<RpcLimits>;
   budget?: RpcBudget;
   requestBudget?: RpcBudget;
@@ -223,11 +225,11 @@ export interface IsolatedRpcOptions {
 export interface RpcCallOptions {
   stream?: StreamConsumer;
   signal?: AbortSignal;
-  /** The unary deadline; with `lease`, the length of each term (at most the unary ceiling). */
+  /** Unary deadline or first lease term. Only a registered transfer may exceed the unary ceiling. */
   timeoutMs?: number;
   /**
-   * A leased call (granting peers only): it lives in terms of `timeoutMs`, renewed every half term
-   * while neither `signal` nor the peer ends it, and expires at `hardMs` from its start, which
+   * A granting peer renews when half a renewal term remains. Each renewal is bounded by the
+   * unary ceiling and the remaining lifetime. The call expires at `hardMs` from its start, which
    * this peer enforces whatever the other does (at most {@link MAX_RPC_LEASE_MS}).
    *
    * The peer knows nothing of revocation, drain or grant epochs: a leased call ends early only
@@ -243,6 +245,7 @@ export interface RpcCallOptions {
 
 interface Pending {
   reader?: StreamReader;
+  transferExpired?: () => boolean;
   replied?: boolean;
   resolve(value: unknown): void;
   reject(error: IsolatedRpcError): void;
@@ -255,6 +258,8 @@ interface Pending {
 export class IsolatedRpcPeer {
   private readonly limits: RpcLimits;
   private readonly budget: RpcBudget;
+  private readonly transfers = new Map<string, number>();
+  private readonly transferTerms = new Map<number, { hardAt: number; expiresAt: number }>();
   private readonly writers = new Map<number, StreamWriter>();
   private readonly outgoing = new Map<number, Pending>();
   private readonly incoming = new Map<number, AbortController>();
@@ -284,6 +289,7 @@ export class IsolatedRpcPeer {
         throw new IsolatedRpcError("invalid");
       }
     }
+    if (options.transfers) this.registerTransfers(options.transfers, options.streams);
     const waits = options.waits;
     if (waits && (!isId(waits.inFlight) || waits.inFlight > MAX_ISOLATED_RPC_WAITS)) {
       throw new IsolatedRpcError("invalid");
@@ -300,6 +306,42 @@ export class IsolatedRpcPeer {
     if (input.destroyed || input.readableEnded || output.destroyed || output.writableEnded) {
       disconnected();
     }
+  }
+
+  private accepted?: ReadonlyMap<string, StreamHandler>;
+
+  /** Install trusted child handlers once, after the parent's initialization selects a fixture. */
+  acceptTransfers(
+    limits: ReadonlyMap<string, number>,
+    streams: ReadonlyMap<string, StreamHandler>,
+  ) {
+    if (
+      this.options.lease !== "accept" ||
+      this.accepted ||
+      this.options.streams ||
+      this.transfers.size
+    )
+      throw new IsolatedRpcError("refused");
+    if (!limits.size || limits.size !== streams.size) throw new IsolatedRpcError("invalid");
+    this.registerTransfers(limits, streams);
+    this.accepted = new Map(streams);
+  }
+
+  private registerTransfers(
+    limits: ReadonlyMap<string, number>,
+    streams?: ReadonlyMap<string, StreamHandler>,
+  ) {
+    for (const [method, limit] of limits) {
+      if (
+        !this.options.lease ||
+        !isMethod(method) ||
+        !isId(limit) ||
+        limit > MAX_RPC_LEASE_MS ||
+        (this.options.lease === "accept" && typeof streams?.get(method) !== "function")
+      )
+        throw new IsolatedRpcError("invalid");
+    }
+    for (const [method, limit] of limits) this.transfers.set(method, limit);
   }
 
   get closed(): boolean {
@@ -319,10 +361,12 @@ export class IsolatedRpcPeer {
   ): Promise<unknown> {
     if (this.failure) throw this.failure;
     if (signal?.aborted) throw new IsolatedRpcError(cancellationCode(signal.reason));
+    const transfer = this.transfers.get(method);
     if (
       !isMethod(method) ||
       !isId(timeoutMs) ||
-      timeoutMs > this.limits.timeoutMs ||
+      timeoutMs > (transfer ?? this.limits.timeoutMs) ||
+      (transfer !== undefined && (!stream || !lease || lease.hardMs > transfer)) ||
       (cancelGraceMs !== undefined &&
         (!isId(cancelGraceMs) || cancelGraceMs > this.limits.timeoutMs)) ||
       (lease !== undefined &&
@@ -351,26 +395,28 @@ export class IsolatedRpcPeer {
       };
       let timer = setTimeout(expire, term);
       let renewal: ReturnType<typeof setTimeout> | undefined;
-      // Renew every half term until the hard limit: each renewal resets both peers' deadline to
-      // the next term (the last one ends exactly at the hard limit), so the call expires there.
+      // A long first term renews with half a unary term left. Subsequent renewals run at
+      // half-term intervals until the last one reaches the hard limit.
+      const renewable = Math.min(term, this.limits.timeoutMs);
       const renew = (current: number) => {
         renewal = setTimeout(
           () => {
             if (!this.outgoing.has(id) || hardAt === undefined) return;
             const now = performance.now();
             if (stream && !currentTerm(now)) return;
-            const next = Math.min(term, Math.floor(hardAt - now));
+            const next = Math.min(renewable, Math.floor(hardAt - now));
             if (next < 1) return;
             expiresAt = Math.min(now + next, hardAt);
             clearTimeout(timer);
             timer = setTimeout(expire, next);
             this.writeOrClose({ v: VERSION, t: "renew", id, timeoutMs: next });
-            if (next === term) renew(next);
+            if (next === renewable) renew(next);
           },
-          Math.max(1, Math.floor(current / 2)),
+          Math.max(1, current - Math.ceil(renewable / 2)),
         );
       };
       const pending: Pending = {
+        ...(transfer !== undefined && { transferExpired: () => performance.now() >= expiresAt }),
         resolve,
         reject,
         cleanup: () => {
@@ -405,6 +451,7 @@ export class IsolatedRpcPeer {
           method,
           payload: payload ?? null,
           timeoutMs: term,
+          ...(transfer !== undefined && lease && { hardMs: lease.hardMs }),
         });
         if (lease && term < lease.hardMs) renew(term);
       } catch (error) {
@@ -529,7 +576,12 @@ export class IsolatedRpcPeer {
         offset += copied;
         if (this.bodyLength === this.body.length) {
           const bytes = this.body.length + HEADER_BYTES;
-          const frame = decodeFrame(this.body, this.bodyIsBinary, this.limits.timeoutMs);
+          const frame = decodeFrame(
+            this.body,
+            this.bodyIsBinary,
+            this.limits.timeoutMs,
+            this.options.lease === "accept" ? this.transfers : undefined,
+          );
           this.body = undefined;
           this.receive(frame, bytes);
         }
@@ -589,10 +641,21 @@ export class IsolatedRpcPeer {
         const ctrl = this.incoming.get(frame.id);
         // a renewal racing the call's end is harmless
         if (!ctrl || ctrl.signal.aborted) return;
+        const term = this.transferTerms.get(frame.id);
+        let duration = frame.timeoutMs;
+        if (term) {
+          const now = performance.now();
+          if (now >= term.expiresAt) {
+            ctrl.abort(new IsolatedRpcError("deadline"));
+            return;
+          }
+          term.expiresAt = Math.min(term.hardAt, now + duration);
+          duration = Math.ceil(term.expiresAt - now);
+        }
         clearTimeout(this.incomingTimers.get(frame.id));
         this.incomingTimers.set(
           frame.id,
-          setTimeout(() => ctrl.abort(new IsolatedRpcError("deadline")), frame.timeoutMs),
+          setTimeout(() => ctrl.abort(new IsolatedRpcError("deadline")), duration),
         );
         return;
       }
@@ -606,9 +669,11 @@ export class IsolatedRpcPeer {
           live.reader.finish(frame.payload);
           return;
         }
-        // A reply to a cancelled outgoing request may already be in the pipe.
+        // A terminal frame already acknowledges handler exit. Do not send a new cancellation
+        // or start grace on a late error. Preserve a cancellation recorded before the frame.
         const pending = this.takeOutgoing(frame.id);
         if (pending?.cancellation) pending.reject(pending.cancellation);
+        else if (pending?.transferExpired?.()) pending.reject(new IsolatedRpcError("deadline"));
         else if (frame.t === "reply") pending?.resolve(frame.payload);
         else
           pending?.reject(
@@ -620,6 +685,13 @@ export class IsolatedRpcPeer {
 
   private async dispatch(frame: RpcRequest): Promise<void> {
     const ctrl = new AbortController();
+    if (frame.hardMs !== undefined) {
+      const now = performance.now();
+      this.transferTerms.set(frame.id, {
+        hardAt: now + frame.hardMs,
+        expiresAt: now + frame.timeoutMs,
+      });
+    }
     this.incomingTimers.set(
       frame.id,
       setTimeout(() => ctrl.abort(new IsolatedRpcError("deadline")), frame.timeoutMs),
@@ -628,13 +700,14 @@ export class IsolatedRpcPeer {
     const clear = () => {
       clearTimeout(this.incomingTimers.get(frame.id));
       this.incomingTimers.delete(frame.id);
+      this.transferTerms.delete(frame.id);
     };
     ctrl.signal.addEventListener("abort", clear, { once: true });
     this.incoming.set(frame.id, ctrl);
     if (this.options.waits?.methods.has(frame.method)) this.waiting.add(frame.id);
     let terminal: RpcFrame;
     try {
-      const handler = this.options.streams?.get(frame.method);
+      const handler = (this.accepted ?? this.options.streams)?.get(frame.method);
       let result: unknown;
       if (handler) {
         const writer = new StreamWriter(ctrl, (payload) =>
@@ -667,6 +740,10 @@ export class IsolatedRpcPeer {
         ...(detail !== undefined && { detail }),
       };
     } finally {
+      // Check both handler outcomes before clear drops the live term. An earlier abort
+      // already removed the term and its reason takes precedence below.
+      const term = this.transferTerms.get(frame.id);
+      if (term && performance.now() >= term.expiresAt) ctrl.abort(new IsolatedRpcError("deadline"));
       clear();
       this.incoming.delete(frame.id);
       this.waiting.delete(frame.id);

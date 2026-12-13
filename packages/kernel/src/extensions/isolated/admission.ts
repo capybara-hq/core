@@ -14,6 +14,7 @@ import { configFields, unreachableSecrets } from "../../config/fields.js";
 import type { OfficialNpmRevision } from "../../packages/official-publisher.js";
 import { UNTRUSTED_SCHEMA_MAX_BYTES } from "../../tools/validate.js";
 import { identitySourceShapeFits } from "../execution-realm.js";
+import { admitsModelFixture, type ModelFixtureGrant } from "../isolation-test-seam.js";
 import { fieldLevels, pathLevel } from "../org-levels.js";
 import { permissionSetOfSection } from "../package.js";
 import { permissionKeys } from "../permission-set.js";
@@ -379,7 +380,7 @@ export function unbrokeredSecretFields(
 /** The permission declarations an isolated identity source may carry beside its policy. */
 // capybara:allow-module-state read-only constant
 /** What the isolated server admission takes from a revision's grant. */
-export interface IsolatedSectionGrant {
+export interface IsolatedSectionGrant extends ModelFixtureGrant {
   /**
    * The revision's live grant covers browser full access (`execution.full-access:browser`): its
    * client entry, client permission and UI components run in the page beside the isolated server
@@ -423,7 +424,17 @@ export function assertIsolatedSection(
     );
   }
   const permissions = manifest.permissions;
-  const identitySource = extensionPointRefs(manifest.provides).includes("identity-source@1");
+  const provides = extensionPointRefs(manifest.provides);
+  const modelFixture = admitsModelFixture(grant, section);
+  if (
+    modelFixture &&
+    (provides.length !== 1 ||
+      provides[0] !== "model-provider@2" ||
+      manifest.requires.length ||
+      manifest.optional.length)
+  )
+    throw new Error("Expected only the model-provider@2 test fixture");
+  const identitySource = provides.includes("identity-source@1");
   const isolatedPoint = (point: string) =>
     ISOLATED_EXTENSION_POINTS.includes(point) ||
     (grant.identitySourceFixture === true && point === "identity-source@1" && identitySource) ||
@@ -443,7 +454,7 @@ export function assertIsolatedSection(
   const inPage = grant.browserFullAccess === true;
   if (
     (!inPage && (client !== undefined || permissions?.client)) ||
-    !extensionPointRefs(manifest.provides).every(isolatedPoint) ||
+    (!modelFixture && !provides.every(isolatedPoint)) ||
     !extensionPointRefs(manifest.requires ?? []).every(isolatedPoint) ||
     !extensionPointRefs(manifest.optional ?? []).every(isolatedPoint) ||
     manifest.ui?.some(

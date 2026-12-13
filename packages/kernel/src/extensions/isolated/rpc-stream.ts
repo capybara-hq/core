@@ -26,6 +26,8 @@ export interface StreamConsumer extends StreamLimits {
   /** Validate a record and its transition. Only the RPC result exposes the terminal. */
   decode(value: unknown): { terminal: boolean; value: unknown };
   consume(value: unknown): void | Promise<void>;
+  /** Local diagnosis only. An incomplete reply still fails the generic protocol check. */
+  incomplete?(reason: "missing_terminal" | "truncated_record"): void;
 }
 
 function checkLimits(limits: StreamLimits) {
@@ -305,14 +307,17 @@ export class StreamReader {
     const end = value as { frames?: unknown; bytes?: unknown; events?: unknown } | null;
     if (
       this.replied ||
-      !this.terminal ||
-      this.partial ||
       end?.frames !== this.frames ||
       end.bytes !== this.bytes ||
       end.events !== this.events ||
       Object.keys(end).length !== 3
     )
       invalid();
+    // Bad counts are framing errors, even if the peer also omitted the terminal.
+    if (!this.terminal || this.partial) {
+      this.consumer.incomplete?.(this.partial ? "truncated_record" : "missing_terminal");
+      invalid();
+    }
     this.replied = true;
     this.drain();
   }

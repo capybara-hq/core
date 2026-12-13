@@ -386,6 +386,11 @@ export class CodecInvocation<Handle, Callback> {
     return this.boundScope;
   }
 
+  /** Verify the live, bound lane before accepting a callback without a handle. */
+  accepts(requester: CodecScope): boolean {
+    return this.laneScope().lane === requester.lane && this.matchesInvocation(requester);
+  }
+
   /** Pass this budget to the transport at dispatch, after any admission wait. */
   remainingMs(): number {
     const now = this.now();

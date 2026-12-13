@@ -19,6 +19,8 @@ import {
 
 export const ISOLATED_PACKAGE_ROOT = "/app/extension";
 export const ISOLATED_STREAM_CHUNK = 64 * 1024;
+/** 24 MiB of request media as base64 plus 8 MiB for the serialized model request. */
+export const ISOLATED_MODEL_UPLOAD_BYTES = 40 * 1024 * 1024;
 export const ISOLATED_MODEL_RESULT_BYTES = 16 * 1024 * 1024;
 export const ISOLATED_MAX_CALLBACKS = 256;
 
@@ -52,6 +54,7 @@ export const ISOLATED_DB_LEASE = "db.lease";
 export const ISOLATED_DB_LEASE_MAX = 128;
 
 export const childInitSchema = z.strictObject({
+  modelFixture: z.literal(true).optional(),
   entry: z.string().refine(isSafePackagePath),
   nonce: boundedId,
   mode: z.enum(["registration", "org", "deployment", "setupCheck"]),
@@ -94,6 +97,7 @@ export function invocationUsesConfig(callback: string): boolean {
     callback !== "object-store" &&
     callback !== "push-provider.apps" &&
     callback !== "push-provider.send" &&
+    !callback.startsWith("model-provider.") &&
     !callback.startsWith("channel.") &&
     callback !== "directory.configured" &&
     callback !== "directory.listMembers" &&
@@ -182,7 +186,7 @@ export interface ChildRegistration {
   nonce: string;
   manifest: StaticExtensionManifest;
   configSchemas?: { deployment?: JsonSchema; channel?: JsonSchema };
-  callbacks: ChildCallback[];
+  callbacks: ChildCallback[] | [import("./child-model.js").RegisteredModel["descriptor"]];
 }
 
 export type ChildBrokerCall = (

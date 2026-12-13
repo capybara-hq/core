@@ -3,6 +3,7 @@ import { PassThrough } from "node:stream";
 import type { ModelStreamEvent } from "@capybara-hq/plugin-sdk";
 import { afterEach, expect, it, vi } from "vitest";
 import { writeModelStream } from "../../src/extensions/isolated/child-streams.js";
+import { MODEL_TRANSFERS } from "../../src/extensions/isolated/codecs/model-transfer.js";
 import { IsolatedRpcError, IsolatedRpcPeer } from "../../src/extensions/isolated/rpc.js";
 import {
   decodeFrame,
@@ -313,14 +314,24 @@ it.each(["before flush", "mid-record", "after terminal"])(
   },
 );
 
-function wire() {
+function wire(registered = false) {
   const input = new PassThrough(),
     output = new PassThrough();
-  const peer = new IsolatedRpcPeer(input, output, { lease: "grant" });
+  const peer = new IsolatedRpcPeer(input, output, {
+    lease: "grant",
+    ...(registered && { transfers: MODEL_TRANSFERS }),
+  });
   peers.push(peer);
   const sent: RpcFrame[] = [];
   output.on("data", (buf: Buffer) =>
-    sent.push(decodeFrame(buf.subarray(4), readFrameHeader(buf).binary, 60000)),
+    sent.push(
+      decodeFrame(
+        buf.subarray(4),
+        readFrameHeader(buf).binary,
+        60000,
+        registered ? MODEL_TRANSFERS : undefined,
+      ),
+    ),
   );
   const write = (...frames: RpcFrame[]) =>
     input.write(Buffer.concat(frames.map((frame) => encodeFrame(frame, 65536, 65536))));
@@ -719,4 +730,222 @@ it.each([11, 12])("uses the renewed hard-capped deadline for a drain at %i ms", 
   if (at === 11) await expect(call).resolves.toEqual(terminal);
   else await expect(call).rejects.toMatchObject({ code: "deadline" });
   expect(vi.getTimerCount()).toBe(0);
+});
+
+it("requires a registered leased transfer in both directions for long terms", async () => {
+  const input = new PassThrough(),
+    output = new PassThrough();
+  const caller = new IsolatedRpcPeer(input, output, { lease: "grant", transfers: MODEL_TRANSFERS });
+  peers.push(caller);
+  const lease = { hardMs: 60_001 };
+  for (const options of [{}, { stream: consumer }, { lease }, { lease, stream: consumer }]) {
+    await expect(
+      caller.call("invoke", null, { timeoutMs: 60_001, ...options }),
+    ).rejects.toMatchObject({ code: "invalid" });
+    if (!("lease" in options && "stream" in options)) {
+      await expect(
+        caller.call("model.stream", null, { timeoutMs: 60_001, ...options }),
+      ).rejects.toMatchObject({ code: "invalid" });
+    }
+  }
+  const request = {
+    v: 1,
+    t: "request",
+    id: 1,
+    method: "model.stream",
+    payload: null,
+    timeoutMs: 60_001,
+  };
+  const decode = (frame: unknown, transfers?: ReadonlyMap<string, number>) =>
+    decodeFrame(Buffer.from(JSON.stringify(frame)), false, 60_000, transfers);
+  expect(() => decode({ ...request, ...lease })).toThrow();
+  expect(() => decode(request, MODEL_TRANSFERS)).toThrow();
+  expect(() => decode({ ...request, method: "invoke" }, MODEL_TRANSFERS)).toThrow();
+  expect(() => decode({ ...request, method: "invoke", ...lease }, MODEL_TRANSFERS)).toThrow();
+  expect(() => decode({ ...request, hardMs: 60_000 }, MODEL_TRANSFERS)).toThrow();
+  expect(() =>
+    decode({ ...request, method: "model.listModels", hardMs: 300_001 }, MODEL_TRANSFERS),
+  ).toThrow();
+  expect(() => decode({ v: 1, t: "renew", id: 1, timeoutMs: 60_001 }, MODEL_TRANSFERS)).toThrow();
+  expect(
+    () => new IsolatedRpcPeer(output, input, { lease: "accept", transfers: MODEL_TRANSFERS }),
+  ).toThrow();
+  await expect(
+    caller.call("model.listModels", null, {
+      timeoutMs: 100,
+      lease: { hardMs: 300_001 },
+      stream: consumer,
+    }),
+  ).rejects.toMatchObject({ code: "invalid" });
+});
+it.each([...MODEL_TRANSFERS])(
+  "renews %s beyond a long first term without extending its hard deadline",
+  async (method, maximum) => {
+    vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout"] });
+    const input = new PassThrough(),
+      output = new PassThrough();
+    const release = gate();
+    let signal: AbortSignal | undefined;
+    const handler: StreamHandler = async (_, s, writer) => {
+      signal = s;
+      await release.promise;
+      await writer.append(recordEncoder(limits)("end"));
+    };
+    const caller = new IsolatedRpcPeer(input, output, {
+      lease: "grant",
+      transfers: MODEL_TRANSFERS,
+    });
+    const receiver = new IsolatedRpcPeer(output, input, {
+      lease: "accept",
+      transfers: MODEL_TRANSFERS,
+      streams: new Map([...MODEL_TRANSFERS.keys()].map((name) => [name, handler])),
+    });
+    peers.push(caller, receiver);
+    const hardMs = Math.min(150_000, maximum);
+    const call = caller.call(method, null, {
+      timeoutMs: 70_000,
+      lease: { hardMs },
+      stream: consumer,
+    });
+    const rejected = expect(call).rejects.toMatchObject({ code: "deadline" });
+    await vi.advanceTimersByTimeAsync(hardMs - 1);
+    expect(signal?.aborted).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    await rejected;
+    expect(signal?.aborted).toBe(true);
+    release.resolve();
+  },
+);
+
+it.each([
+  { at: 9, expected: "failed" },
+  { at: 10, expected: "deadline" },
+  { at: 11, expected: "deadline" },
+  { at: 11, renewed: true, expected: "failed" },
+  { at: 12, renewed: true, expected: "deadline" },
+  { at: 11, cancel: true, expected: "cancelled" },
+  { at: 11, unary: true, expected: "failed" },
+])(
+  "settles a remote error using the live transfer term ($at ms, $expected)",
+  async ({ at, renewed, cancel, unary, expected }) => {
+    vi.useFakeTimers();
+    let now = 0;
+    vi.spyOn(performance, "now").mockImplementation(() => now);
+    const { peer, write, sent } = wire(true);
+    const controller = new AbortController();
+    const call = peer.call(unary ? "ordinary" : "model.stream", null, {
+      timeoutMs: 10,
+      signal: controller.signal,
+      cancelGraceMs: 50,
+      ...(!unary && { lease: { hardMs: renewed ? 12 : 100 }, stream: consumer }),
+    });
+    const sibling = peer.call("other", null);
+    if (renewed) {
+      now = 5;
+      vi.advanceTimersByTime(5);
+      expect(sent.at(-1)).toMatchObject({ t: "renew", timeoutMs: 7 });
+    }
+    now = 8;
+    if (!unary) write(data(end));
+    if (cancel) controller.abort();
+    now = at;
+    write({ v: 1, t: "error", id: 1, code: "failed" });
+    await expect(call).rejects.toMatchObject({ code: expected });
+    expect(sent.filter((frame) => frame.t === "cancel")).toHaveLength(cancel ? 1 : 0);
+    vi.advanceTimersByTime(60);
+    write({ v: 1, t: "reply", id: 2, payload: "ok" });
+    await expect(sibling).resolves.toBe("ok");
+    expect(peer.closed).toBe(false);
+    expect(vi.getTimerCount()).toBe(0);
+  },
+);
+
+function receivingTransfer() {
+  const input = new PassThrough(),
+    output = new PassThrough();
+  const release = gate();
+  let signal!: AbortSignal;
+  const handler: StreamHandler = async (_, current) => {
+    signal = current;
+    await release.promise;
+    throw new Error("late handler failure");
+  };
+  const peer = new IsolatedRpcPeer(input, output, {
+    lease: "accept",
+    transfers: new Map([["model.stream", 100]]),
+    streams: new Map([["model.stream", handler]]),
+    handle: () => "ok",
+  });
+  peers.push(peer);
+  const write = (frame: RpcFrame) => input.write(encodeFrame(frame, 65536, 65536));
+  const read = () =>
+    new Promise<RpcFrame>((resolve) =>
+      output.once("data", (buf: Buffer) => resolve(decodeFrame(buf.subarray(4), false, 60000))),
+    );
+  write({
+    v: 1,
+    t: "request",
+    id: 1,
+    method: "model.stream",
+    payload: null,
+    timeoutMs: 10,
+    hardMs: 12,
+  });
+  return { write, read, release, signal };
+}
+it.each([
+  { at: 9, expected: "failed" },
+  { at: 10, expected: "deadline" },
+  { at: 13, expected: "deadline" },
+  { at: 13, cancel: true, expected: "cancelled" },
+])(
+  "checks a handler throw before clearing the transfer term ($at ms, $expected)",
+  async ({ at, cancel, expected }) => {
+    vi.useFakeTimers();
+    let now = 0;
+    vi.spyOn(performance, "now").mockImplementation(() => now);
+    const { write, read, release } = receivingTransfer();
+    if (cancel) write({ v: 1, t: "cancel", id: 1, code: "cancelled" });
+    const error = read();
+    now = at;
+    release.resolve();
+    await expect(error).resolves.toMatchObject({ t: "error", id: 1, code: expected });
+    const sibling = read();
+    write({ v: 1, t: "request", id: 2, method: "other", timeoutMs: 10, payload: null });
+    await expect(sibling).resolves.toMatchObject({ t: "reply", id: 2, payload: "ok" });
+    expect(vi.getTimerCount()).toBe(0);
+  },
+);
+it("clamps an incoming renewal to the hard end without a caller cancellation", async () => {
+  vi.useFakeTimers();
+  const { write, read, release, signal } = receivingTransfer();
+  vi.advanceTimersByTime(5);
+  write({ v: 1, t: "renew", id: 1, timeoutMs: 60_000 });
+  vi.advanceTimersByTime(6);
+  expect(signal.aborted).toBe(false);
+  vi.advanceTimersByTime(1);
+  expect(signal.reason).toMatchObject({ code: "deadline" });
+  const error = read();
+  release.resolve();
+  await expect(error).resolves.toMatchObject({ t: "error", code: "deadline" });
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+it("installs one complete child transfer table without changing unary peers", () => {
+  const create = (lease: "accept" | "grant") => {
+    const peer = new IsolatedRpcPeer(new PassThrough(), new PassThrough(), { lease });
+    peers.push(peer);
+    return peer;
+  };
+  const child = create("accept");
+  const table = new Map<string, StreamHandler>(
+    [...MODEL_TRANSFERS.keys()].map((key) => [key, async () => {}]),
+  );
+  expect(() => create("grant").acceptTransfers(MODEL_TRANSFERS, table)).toThrow();
+  expect(() => child.acceptTransfers(MODEL_TRANSFERS, new Map())).toThrow();
+  const bad = new Map(MODEL_TRANSFERS);
+  bad.set("model.embed", Number.MAX_SAFE_INTEGER);
+  expect(() => child.acceptTransfers(bad, table)).toThrow();
+  expect(() => child.acceptTransfers(MODEL_TRANSFERS, table)).not.toThrow();
+  expect(() => child.acceptTransfers(MODEL_TRANSFERS, table)).toThrow();
 });

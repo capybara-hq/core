@@ -223,7 +223,11 @@ import {
   revisionPlacementOf,
 } from "./isolated/tier.js";
 import { ExtensionUsageCounters, ExtensionUsageFlusher } from "./isolated/usage.js";
-import { testIsolatedPointsFor } from "./isolation-test-seam.js";
+import {
+  modelFixtureFor,
+  testIsolatedPointsFor,
+  testSectionGrantFor,
+} from "./isolation-test-seam.js";
 import { parseLoadGate } from "./org-levels.js";
 import { declaredDisplayName, permissionSetOfSection, readMigrationSql } from "./package.js";
 import { computePermissionSet, type PermissionSet, permissionKeys } from "./permission-set.js";
@@ -990,7 +994,7 @@ export class ExtensionHost {
                 { own },
                 host,
                 autoGrantRefusal(),
-                testIsolatedPointsFor(opts, manifest.name),
+                testIsolatedPointsFor(opts, facts.revision),
               ),
             ),
           );
@@ -1019,7 +1023,7 @@ export class ExtensionHost {
       }
       const source = isolation.get(name);
       if (source) {
-        assertIsolatedSection(source.section, opts[KERNEL_ISOLATION_TEST_SEAMS]?.admission?.[name]);
+        assertIsolatedSection(source.section, testSectionGrantFor(opts, name, source));
         if (!target.dedicated) {
           throw new Error("Isolated extension migrations require the dedicated login");
         }
@@ -1897,8 +1901,9 @@ export class ExtensionHost {
     );
     for (const { manifest, isolated } of entries) {
       if (!isolated) continue;
+      const test = testSectionGrantFor(this.options, manifest.name, isolated);
       try {
-        assertIsolatedSection(isolated.section, this.testAdmission(manifest.name));
+        assertIsolatedSection(isolated.section, test);
       } catch (cause) {
         await this.reportAdmissionRefusal(
           manifest.name,
@@ -1912,7 +1917,6 @@ export class ExtensionHost {
       }
       // the activation's admission check takes the same test admission (tests only; none without
       // the seam naming it, so a production archive keeps no grant here)
-      const test = this.testAdmission(manifest.name);
       this.declaredIsolation.set(
         manifest.name,
         test === undefined ? isolated : { ...isolated, grant: test },
@@ -2197,7 +2201,7 @@ export class ExtensionHost {
           keys: permissionKeys(info.facts.set),
           host: draft.host,
           grant: undefined,
-          testIsolatedPoints: this.testPoints(name),
+          testIsolatedPoints: testIsolatedPointsFor(this.options, info.facts.revision),
         }),
         uncovered: {},
         placement: mode,
@@ -2375,10 +2379,7 @@ export class ExtensionHost {
     );
   }
 
-  /**
-   * The isolated test harness's admission for a config-declared archive (tests only:
-   * `KERNEL_ISOLATION_TEST_SEAMS`, never config); undefined without the seam.
-   */
+  /** Installed revisions retain only the named test grants. The model pin is config-only. */
   private testAdmission(name: string): IsolatedSectionGrant | undefined {
     return this.options[KERNEL_ISOLATION_TEST_SEAMS]?.admission?.[name];
   }
@@ -2419,7 +2420,7 @@ export class ExtensionHost {
       { name: spec.manifest.name, version: spec.manifest.version, section: isolated.section },
       grant,
     );
-    const test = this.testAdmission(spec.manifest.name);
+    const test = testSectionGrantFor(this.options, spec.manifest.name, isolated);
     return test === undefined ? granted : { ...granted, ...test };
   }
 
@@ -5366,6 +5367,14 @@ export class ExtensionHost {
           revision,
           observer,
           section: spec.isolated.section,
+          ...(spec.source === "config" &&
+            spec.isolated.sha512 &&
+            spec.isolated.digest === revision &&
+            modelFixtureFor(this.options, {
+              plugin: name,
+              version: manifest.version,
+              sha512: spec.isolated.sha512,
+            }) && { modelFixture: { seams: this.options, sha512: spec.isolated.sha512 } }),
           grant: stage ? spec.isolated.grant : await this.isolatedGrantFor(spec),
           identity,
           // the revision's gate follows rotations: the hint and the 28P01 path re-read the row

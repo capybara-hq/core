@@ -6,7 +6,8 @@ import {
 } from "@capybara-hq/plugin-sdk";
 import { linkSignals } from "../../linked-signal.js";
 import { dialSocket, dialUpgrade } from "./child-net-handle.js";
-import { ISOLATED_STREAM_CHUNK } from "./child-protocol.js";
+import { ISOLATED_MODEL_UPLOAD_BYTES, ISOLATED_STREAM_CHUNK } from "./child-protocol.js";
+import type { ModelFailure } from "./codecs/model-events.js";
 import { IsolatedRpcError, RpcByteChunk } from "./rpc.js";
 import { recordEncoder, type StreamLimits, type StreamWriter } from "./rpc-stream.js";
 
@@ -57,26 +58,70 @@ interface NetReply {
   stream?: string;
 }
 
-async function requestBytes(body: ReadableStream<Uint8Array>, signal: AbortSignal) {
+/** Keep one staging chunk and the current source read. Never pull past an outstanding write. */
+async function requestBytes(
+  body: ReadableStream<Uint8Array>,
+  signal: AbortSignal,
+  call: InvokeBroker,
+  allowUpload: boolean,
+) {
   const reader = body.getReader();
-  const chunks: Uint8Array[] = [];
-  let size = 0;
   const abort = () => void reader.cancel().catch(() => {});
   signal.addEventListener("abort", abort, { once: true });
+  let id: string | undefined;
+  let sent = 0;
+  let used = 0;
+  let buffer = Buffer.alloc(0);
+  const flush = async () => {
+    signal.throwIfAborted();
+    await call("net", "chunk", [id, sent], signal, buffer.subarray(0, used));
+    signal.throwIfAborted();
+    sent += used;
+    used = 0;
+  };
   try {
-    signal.throwIfAborted();
     for (;;) {
+      signal.throwIfAborted();
       const part = await reader.read();
+      signal.throwIfAborted();
       if (part.done) break;
-      size += part.value.byteLength;
-      if (size > ISOLATED_STREAM_CHUNK) throw new Error("The HTTP request body exceeds 64 KiB");
-      chunks.push(part.value);
+      const total = sent + used + part.value.byteLength;
+      if (!allowUpload && total > ISOLATED_STREAM_CHUNK)
+        throw new Error("The HTTP request body exceeds 64 KiB");
+      if (total > ISOLATED_MODEL_UPLOAD_BYTES)
+        throw new Error("The model request exceeds the upload budget");
+      if (!id && total > ISOLATED_STREAM_CHUNK) {
+        // Keep the invocation signal on open so a racing request cancellation can discard the ID.
+        id = await call<string>("net", "upload", []);
+        signal.throwIfAborted();
+        if (used === ISOLATED_STREAM_CHUNK) await flush();
+      }
+      // Grow small inline bodies lazily. Once uploading, reuse a single full-sized chunk.
+      const needed = Math.min(ISOLATED_STREAM_CHUNK, used + part.value.byteLength);
+      if (buffer.length < needed) {
+        const next = Buffer.alloc(
+          Math.min(ISOLATED_STREAM_CHUNK, Math.max(needed, buffer.length * 2)),
+        );
+        buffer.copy(next, 0, 0, used);
+        buffer = next;
+      }
+      for (let offset = 0; offset < part.value.byteLength; ) {
+        const count = Math.min(buffer.length - used, part.value.byteLength - offset);
+        buffer.set(part.value.subarray(offset, offset + count), used);
+        used += count;
+        offset += count;
+        if (id && used === buffer.length) await flush();
+      }
     }
-    signal.throwIfAborted();
-    return Buffer.concat(chunks, size).toString("base64");
+    if (!id) return { body: buffer.toString("base64", 0, used) };
+    if (used) await flush();
+    return { upload: { id, size: sent } };
+  } catch (error) {
+    abort();
+    if (id) await call("net", "discard", [id]).catch(() => {});
+    throw error;
   } finally {
     signal.removeEventListener("abort", abort);
-    await reader.cancel().catch(() => {});
     reader.releaseLock();
   }
 }
@@ -85,6 +130,7 @@ export function childNet(
   call: InvokeBroker,
   currentSignal: () => AbortSignal,
   probeOnly: () => boolean,
+  modelUpload: () => boolean = () => false,
 ): ExtensionContext["net"] {
   return {
     exchangeIdentity: (exchange) => call("net", "exchangeIdentity", [exchange], currentSignal()),
@@ -124,21 +170,31 @@ export function childNet(
         const result = await call<{ status: number }>("net", "probe", [request.url], s);
         return new Response(null, { status: result.status });
       }
-      const response = await call<NetReply>(
-        "net",
-        "fetch",
-        [
-          request.url,
-          {
-            method: request.method,
-            headers: [...request.headers],
-            redirect: request.redirect,
-            ...(request.body && { body: await requestBytes(request.body, s) }),
-          },
-          opts,
-        ],
-        s,
-      );
+      const data = request.body
+        ? await requestBytes(request.body, s, call, modelUpload() && request.method === "POST")
+        : undefined;
+      let response: NetReply;
+      try {
+        s.throwIfAborted();
+        response = await call<NetReply>(
+          "net",
+          "fetch",
+          [
+            request.url,
+            {
+              method: request.method,
+              headers: [...request.headers],
+              redirect: request.redirect,
+              ...data,
+            },
+            opts,
+          ],
+          s,
+        );
+      } catch (error) {
+        if (data?.upload) await call("net", "discard", [data.upload.id]).catch(() => {});
+        throw error;
+      }
       return new Response(
         response.stream === undefined ? null : readStream(call, "net", response.stream, s),
         {
@@ -236,7 +292,7 @@ export function childStorage(
  * promptly but withhold the RPC reply until the iterator confirms EOF.
  */
 export async function writeModelStream(
-  source: AsyncIterable<ModelStreamEvent>,
+  source: AsyncIterable<ModelStreamEvent | ModelFailure>,
   writer: StreamWriter,
   signal: AbortSignal,
   limits: StreamLimits,
@@ -262,7 +318,7 @@ export async function writeModelStream(
       const event = next.value;
       const start = event.type === "tool_call_start";
       const current = event.type === "tool_call_delta" || start ? event.id : undefined;
-      terminal = event.type === "message_complete";
+      terminal = event.type === "message_complete" || event.type === "model_error";
       if (start || terminal || current !== tool) writer.flush();
       await writer.append(encode(event));
       if (first || start || terminal) writer.flush();

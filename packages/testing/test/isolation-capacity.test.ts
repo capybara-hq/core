@@ -23,7 +23,12 @@ import { memberRating, mixLoad } from "../src/isolation-load/load-model.js";
 import { heavyInFlight } from "../src/isolation-load/observations.js";
 import { capacityProfile } from "../src/isolation-load/profiles/index.js";
 import { runRamp, type StepVerdict, stepMembers } from "../src/isolation-load/ramp.js";
-import type { BudgetResult, IsolationLoadReport } from "../src/isolation-load/report.js";
+import {
+  type ArmReport,
+  type BudgetResult,
+  brokenReason,
+  type IsolationLoadReport,
+} from "../src/isolation-load/report.js";
 import { judgeWindow, type RunOptions } from "../src/isolation-load/run.js";
 
 const GIB = 1024 ** 3;
@@ -610,6 +615,58 @@ describe("capacity orchestration", () => {
       await rm(outDir, { recursive: true, force: true });
     }
   });
+
+  it.each(["overload", "control", "missing"] as const)(
+    "keeps the model ramp knee distinct from broken traffic (%s)",
+    async (scenario) => {
+      const outDir = await mkdtemp(join(tmpdir(), "capacity-"));
+      try {
+        const passing = fakeRunner(10_000, []);
+        const result = runCapacity({
+          profile: capacityProfile,
+          outDir,
+          mixes: ["model-heavy"],
+          ramp: { startMembers: 100, growth: 2, maxSteps: 5, bisect: true },
+          skipFairness: true,
+          runner: async (options) => {
+            const { report } = await passing(options);
+            if (options.step?.members !== 200) return { report };
+            const arm = (kind: ArmReport["kind"]) => {
+              const failedArm = scenario === "control" ? "control" : "isolated";
+              const failures = kind === failedArm ? 1 : 0;
+              const warm = { count: 10 - failures };
+              return {
+                kind,
+                samples: { ok: 20 },
+                workloads: { model: { calls: 10, failures, warm } },
+                model: {
+                  firstDelta: scenario === "missing" && kind === "isolated" ? { count: 0 } : warm,
+                  deltasPerSecond: warm,
+                },
+              } as ArmReport;
+            };
+            report.arms = { control: arm("control"), isolated: arm("isolated") };
+            const broken = brokenReason(report);
+            return { report, ...(broken && { broken }) };
+          },
+        });
+        if (scenario !== "overload") {
+          await expect(result).rejects.toThrow(/no usable data: model samples/);
+          return;
+        }
+        const [mix] = (await result).mixes;
+        expect(mix?.steps.map(({ members, pass }) => [members, pass])).toEqual([
+          [100, true],
+          [200, false],
+          [150, true],
+        ]);
+        expect(mix?.steps[1]?.misses[0]).toMatch(/^overloaded:/);
+        expect(mix?.sustainable?.members).toBe(150);
+      } finally {
+        await rm(outDir, { recursive: true, force: true });
+      }
+    },
+  );
 
   it("counts an isolated arm with no successful call as a miss, a broken control as a failure", async () => {
     const outDir = await mkdtemp(join(tmpdir(), "capacity-"));

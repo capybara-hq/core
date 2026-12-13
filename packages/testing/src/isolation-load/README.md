@@ -5,8 +5,8 @@ The acceptance harness of the [isolation capacity design](../../../../docs/super
 today's per-lane PostgreSQL gate) and compares each value with the D3 budgets. Plan task 1.1d
 built the `ci` profile; plan task 2.7a adds the `capacity` ramp (the `scale` profile follows).
 
-The isolated arm runs with `extensionHost.capacity` (plan task 1.2c): by default nothing is set,
-which selects the `standard` preset for replica-local lane groups and scaling.
+Both arms use the same `extensionHost.capacity` (plan task 1.2c). The harness selects the
+`standard` lane class explicitly and leaves the preset unchanged.
 `--capacity` passes a preset or explicit fields to compare.
 
 ## Running it
@@ -24,13 +24,13 @@ pnpm --filter @capybara-hq/testing isolation-load --profile ci --duration 60s --
 | `--out` | a new temp directory | Where `report.json`, `report.md`, `samples-<arm>.jsonl` and `logs/` go |
 | `--seed` | 1 | Seed of the schedule and the Zipf draws |
 | `--control-only` | off | Run only the in-process arm, for harness work on hosts without the isolation profile |
-| `--capacity` | none (`standard`) | `extensionHost.capacity` of the isolated arm as JSON, e.g. `'{"preset":"large"}'` or `'{"servingLanes":8,"callsPerLane":16}'`; the report names the config and the limits it resolved to |
+| `--capacity` | `{"laneClass":"standard"}` | `extensionHost.capacity` of both arms as JSON, e.g. `'{"preset":"large"}'` or `'{"servingLanes":8,"callsPerLane":16}'`; the report names the config and the limits it resolved to |
 
 A run takes about twice the steady duration plus start-up: the in-process control arm runs first,
 then the isolated arm runs on fresh replicas with the same schedule.
 
 Exit status: `0` when the run completed (whatever the budgets say) or was skipped, `1` when the
-harness failed to produce data (setup failure, crash, or an arm with no successful call), `2` on a
+harness failed to produce data (setup failure, crash, an arm with no successful call, or missing or failed steady model calls), `2` on a
 usage error. Budget misses are advisory (ruled 2026-12-04). The self-test is
 `packages/testing/test/isolation-load.container.test.ts` (testing-container project); with
 `CAPYBARA_TEST_REQUIRE_ISOLATION_LOAD=1` (set in CI) a missing isolation profile fails it with the
@@ -43,8 +43,8 @@ driver, upstream and replica PIDs and the warmup, baseline and heavy phase measu
 Kernel resource totals cover the replicas.
 
 The sample's member latency starts after receipt in the replica and ends when its handler settles,
-using the replica's monotonic clock. Dispatch and first delta use the same-host wall-clock stamp
-at replica acceptance and the fixture's own stamps. The driver records separate send and receive
+using the replica's monotonic clock. Dispatch uses replica acceptance and the fixture's entry stamp.
+First delta uses two replica timestamps, acceptance and consumer delivery. The driver records separate send and receive
 timestamps and a round trip for traffic classification. The process table reports the p95 of
 round trip minus replica latency for successful warm member connector calls, per replica and
 phase. The difference includes inbound scheduling and both directions of IPC. The fairness
@@ -141,18 +141,20 @@ on 127.0.0.1. It runs from a core checkout only.
 - **Infrastructure:** a PostgreSQL container whose Unix socket is bound to the host (the
   per-lane gates' upstream), Valkey, `startFakeModelServer`, `startFakeChannelServer` and
   `startFakeMcpServer`.
-- **Fixtures** (`fixtures/extensions/isolation-load-*`): one tool each, with the I/O shape of a
-  model provider (`stream`: paced server-sent deltas through `ctx.net`), a channel (`relay`: a card
-  and its updates through `ctx.net`) and a connector (`lookup`: `ctx.kv`, a counter table through
-  `ctx.db` and one MCP `tools/call` through `ctx.net`). Model providers and channels cannot run
-  isolated on this base, because their contracts have no codec yet. The tools carry their traffic
-  until the codec tasks land.
-- **Arms:** `replicas` kernel applications in separate processes per arm, one org with the
-  fixtures switched on through the org admin route, and the fake servers' loopback origins seeded
-  as org network allowances. The control arm loads the fixture sources in process. The isolated
-  arm declares the packed archives in `extensions`, without fixture trust and with
-  `extensionHost.isolation`. **Isolation is forced through test config only:** the capability
-  catalog is untouched.
+- **Lane class.** Both arms explicitly use `standard` unless overridden. The original sandbox
+  entry refused the stream limits selected by `auto` for model providers. After #1969, repeat
+  with `--capacity '{"laneClass":"auto"}'` before 4.4a. The standard
+  comparison only measures the provider mechanism under the stated limits.
+- **Fixtures** (`fixtures/extensions/isolation-load-*`). The model fixture registers a chat-only
+  `model-provider@2`. It reads the paced SSE response through `ctx.net` and emits a text delta per
+  event. The channel tool relays a card and updates, and the connector tool exercises `ctx.kv`,
+  `ctx.db` and one MCP `tools/call` through `ctx.net`.
+- **Arms.** Each arm has `replicas` kernel applications in separate processes and one org with
+  fixtures enabled through the org admin route. Both model arms use the same fake server URL
+  and org network allowance when isolation is present. A control-only run uses loopback.
+  The control loads fixture sources in process. Isolation uses packed archives, a dedicated
+  Engine and a test-only pin for the model archive's exact name, version, point and SHA-512.
+  The replica checks the actual provider placement before accepting samples.
 - **Load** (§1 rules, `load-model.ts`): one closed-loop model stream per steady run (2% of
   members), Poisson connector calls at 0.2 per run per second, Poisson inbound channel events at
   0.002 per member per second. Members are drawn from a Zipf distribution (exponent 1.1). The
@@ -160,9 +162,12 @@ on 127.0.0.1. It runs from a core checkout only.
   connector calls at a fixed concurrency. Cold-grant probes are spread over the window. Each fences
   one replica's cached grants for the org (the catalog-hint path) and fires a burst of concurrent
   connector calls.
-- **Calls** go to the registered tool handler on a replica, under the org scope, with the call
-  context and effective config the tool pipeline passes. Both arms run the same code with the
-  same config work.
+- **Calls.** Both model arms resolve the provider in the org and use `prepareModelStream`.
+  First-delta latency starts at replica acceptance and ends at the first text delta delivered
+  to the consumer. Dispatch ends at provider entry, timestamped in the terminal block. Throughput counts logical
+  deltas over the entire call, including verified completion and EOF. An incomplete stream,
+  unexpected event or wrong count fails the sample. Channel and connector calls keep their
+  registered tool handlers and org context.
 
 ## The report
 
@@ -192,7 +197,12 @@ report says so under "How this was measured".
 Budgets (D3): warm p95 ≤ 5 ms and p99 ≤ 10 ms, cold p95 ≤ 20 ms and p99 ≤ 40 ms, zero rejections,
 and revocation on the sibling replica within 5 s. The absolute budget for the isolated arm's
 member p95 rise is 20%. It is marked `invalid: host/harness saturated` when control rises by
-more than 20%. The isolated-minus-control rise check always reports PASS or MISS against
+more than 20%. This also invalidates both model comparisons while retaining their measurements.
+Without a heavy phase or a measured fairness rise, control first-delta p95 above four paced
+intervals invalidates both model budgets. Each arm needs one first-delta and throughput sample
+per successful warm model call whenever streams are offered. Missing or mismatched samples
+and control failures end the run. The CI profile requires zero failed steady model calls.
+The isolated-minus-control rise check always reports PASS or MISS against
 its 20 percentage point limit. Each arm's rise is shown overall and per replica, alongside
 the count of heavy calls on each replica.
 Also reported are the cold-wait ratio (≤ 0.1%), lane start p95 (≤ 1.5 s) and p99 (≤ 3 s),
@@ -279,8 +289,9 @@ pnpm --filter @capybara-hq/testing isolation-load --profile capacity --mixes ref
   Each window is judged on its own samples and host metrics. Lanes mostly start before the
   window, so a window in which no lane started passes the lane-start budgets.
 
-  An isolated arm without a single successful call counts as a miss (overload). A broken control
-  arm ends the run.
+  An isolated model failure with complete warm measurements counts as overload at a ramp
+  step, so the ramp can bisect. Missing measurements and control failures still end the run.
+  Without model traffic, an isolated arm with no successful calls also counts as overload.
 - **Stop.** The ramp stops at the first miss, measures once halfway between the last pass and the
   miss (`--no-bisect` turns that off), and never runs more than `--max-steps` (12) steps. The last
   passing step is the sustainable load, rated in members as the sustained runs ÷ 2% and ÷ 3%, the
@@ -613,8 +624,8 @@ failure too. The unpaced results are informational.
 For Linux regressions dispatch the Isolation load workflow with a full ancestor SHA in
 `stream_base`. This mode takes precedence over other manual comparisons. It adds the synthetic
 report, per-revision images, commit IDs and shortened ci and model-heavy capacity samples in
-AB/BA order on one runner. The existing SSE fixture measures the inbound tool path. Only the
-synthetic comparison exercises outbound events until the provider codec lands. These results
+AB/BA order on one runner. The provider fixture measures inbound SSE reads and outbound model
+events. Compare provider placements within a run, independently of the synthetic transport test. These results
 support relative comparisons only. They do not set deployment defaults or certify capacity.
 
 ## Policy hook RPC measurement (4.1c)
