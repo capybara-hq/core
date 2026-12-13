@@ -1429,7 +1429,7 @@ export interface DeviceAccessCtx {
         text: string;
         expiresInMs?: number;
     }): Promise<SignedApproval>;
-    requestSiteAccess(call: ToolCallContext, ask: SiteAccessAsk): void;
+    requestSiteAccess(call: ToolCallContext, ask: SiteAccessAsk): Promise<void>;
     revokeLoopbackPort(scope: DeviceAccessScope & {
         service: string;
         port: number;
@@ -1831,7 +1831,7 @@ export interface DialInConnectionInfo {
 
 // @public
 export interface DialInHandler {
-    onClose?(deviceId: string, reason: "offline" | "replaced" | "revoked" | "deleted", connection: DialInConnectionInfo): void;
+    onClose?(deviceId: string, reason: "offline" | "replaced" | "revoked" | "deleted", connection: DialInConnectionInfo): Promise<void>;
     onFrame?(deviceId: string, frame: unknown, connection: DialInConnectionInfo): Promise<void>;
     onHello(deviceId: string, hello: unknown, signal: AbortSignal, connection: DialInConnectionInfo): Promise<{
         ok: true;

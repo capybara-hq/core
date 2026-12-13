@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { connect as tcpConnect } from "node:net";
 import {
   FAKE_DIAL_IN_PROTOCOL,
@@ -17,13 +17,16 @@ import { DialInAccess } from "../../src/dial-in/access.js";
 import { DialInGateway } from "../../src/dial-in/gateway.js";
 import {
   deviceLeaseKey,
+  deviceReqTopic,
   deviceResKey,
   deviceResTopic,
   deviceRevokedTopic,
   deviceTakenKey,
+  deviceTakeoverTopic,
 } from "../../src/dial-in/keys.js";
 import { DialInMachines } from "../../src/dial-in/machines.js";
 import { DialInRelay } from "../../src/dial-in/relay.js";
+import { deviceJson } from "../../src/extensions/isolated/codecs/device-controls.js";
 import { currentScope, withOrgScope } from "../../src/infra/database/org-scope.js";
 import { TransactionHost } from "../../src/infra/database/transaction-host.js";
 import { DeviceProviders } from "../../src/sandbox/providers.js";
@@ -722,22 +725,91 @@ describe("GET /device/connect", () => {
     }
   });
 
+  it.each(["failed", "timeout", "codec"] as const)(
+    "logs only a bounded close failure code (%s)",
+    async (code) => {
+      const m = await connected();
+      const machine = new EnvelopeMachine(url, m.credential);
+      await machine.ready;
+      const gw = k.app.get(DialInGateway);
+      const handler = k.app.get(DeviceProviders).forDevice("fake-dial-in")?.impl.dialIn;
+      if (!handler?.onClose) throw new Error("the fixture has no close handler");
+      const hash = createHash("sha256").update(m.credential).digest("hex");
+      const logged = gate();
+      const warning = vi.spyOn(gw.log, "warn").mockImplementation((message, fields) => {
+        if (message === "device provider failed onClose" && fields?.deviceId === m.deviceId)
+          logged.open();
+      });
+      const fail = vi.spyOn(handler, "onClose").mockImplementation(async (id) => {
+        if (id !== m.deviceId) return;
+        if (code === "timeout") return new Promise<void>(() => {});
+        const detail = { authorization: `Bearer ${m.credential}`, hash, rawIdentity: m.accountId };
+        if (code === "codec") {
+          deviceJson(detail, 4096);
+          return;
+        }
+        throw new Error(JSON.stringify(detail));
+      });
+      try {
+        machine.close();
+        await logged.promise;
+        const output = JSON.stringify(warning.mock.calls);
+        expect(output).toContain(m.deviceId);
+        expect(output).not.toContain("Bearer ");
+        expect(output).not.toContain(m.credential);
+        expect(output).not.toContain(hash);
+        expect(output).not.toContain(m.accountId);
+        expect(warning).toHaveBeenCalledWith("device provider failed onClose", {
+          deviceId: m.deviceId,
+          code: code === "timeout" ? "timeout" : "failed",
+        });
+      } finally {
+        fail.mockRestore();
+        warning.mockRestore();
+      }
+    },
+  );
+
   it("stopping the kernel closes the socket with 1001 and releases the lease", async () => {
     const m = await connected();
     const machine = new EnvelopeMachine(url, m.credential);
     await machine.ready;
     const handler = k.app.get(DeviceProviders).forDevice("fake-dial-in")?.impl.dialIn;
     if (!handler?.onClose) throw new Error("the fixture has no close handler");
+    const topics = [deviceTakeoverTopic, deviceReqTopic, deviceRevokedTopic].map(
+      (topic) => `cap:kernel:${topic(m.deviceId)}`,
+    );
+    const counts = async () =>
+      (await redis.pubsub("NUMSUB", ...topics)).filter((_, i) => i % 2 === 1).map(Number);
+    expect(await counts()).toEqual([1, 1, 1]);
     const onClose = handler.onClose.bind(handler);
     const scopes: unknown[] = [];
-    const spy = vi.spyOn(handler, "onClose").mockImplementation((...args) => {
+    const entered = gate();
+    const finish = gate();
+    const spy = vi.spyOn(handler, "onClose").mockImplementation(async (...args) => {
+      entered.open();
+      await finish.promise;
       scopes.push(currentScope());
       return onClose(...args);
     });
     try {
-      await k.close();
+      const gw = k.app.get(DialInGateway);
+      const shutdown = k.close();
+      await entered.promise;
+      // A second drain must include the notification even after the socket is forgotten.
+      let stopped = false;
+      const stopping = gw.stop().then(() => {
+        stopped = true;
+      });
+      expect(await redis.get(deviceLeaseKey(m.deviceId))).toBeNull();
+      expect(await counts()).toEqual([0, 0, 0]);
+      expect(stopped).toBe(false);
+      finish.open();
+      await Promise.all([stopping, shutdown]);
+      expect(spy).toHaveBeenCalledTimes(1);
       expect(scopes).toEqual([{ kind: "org", orgId }]);
     } finally {
+      finish.open();
       spy.mockRestore();
     }
     expect((await machine.closed).code).toBe(1001);

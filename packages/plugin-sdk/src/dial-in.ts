@@ -267,12 +267,13 @@ export interface DialInHandler {
   /**
    * The connection whose hello this provider accepted closed. `connection` is that connection's,
    * so a `replaced` close names the old machine, never the one that replaced it.
+   * Resolve after cleanup. The gateway releases the lease before awaiting this notification.
    */
   onClose?(
     deviceId: string,
     reason: "offline" | "replaced" | "revoked" | "deleted",
     connection: DialInConnectionInfo,
-  ): void;
+  ): Promise<void>;
 }
 
 /** The authenticated identity for a {@link DialInHandler} call. */

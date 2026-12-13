@@ -420,8 +420,10 @@ export interface DeviceAccessCtx {
   /**
    * Asks the kernel for a profile decision on one action on a non-loopback origin. A later report
    * in the same call replaces the earlier one. Requires the approved siteAccess permission.
+   * Await before returning or throwing. Completion records a report only. The kernel decides
+   * whether to request approval or rerun the call after the handler settles.
    */
-  requestSiteAccess(call: ToolCallContext, ask: SiteAccessAsk): void;
+  requestSiteAccess(call: ToolCallContext, ask: SiteAccessAsk): Promise<void>;
   /** Lists the owner-approved grants held by this conversation's root. Empty when unattended. */
   siteGrants(scope: DeviceAccessScope & { service: string }): Promise<SiteGrantView[]>;
   /** Removes the matching root grant. Only the owner can remove it. */

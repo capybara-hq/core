@@ -473,7 +473,7 @@ The gate is derived from hardware. Reference class: 4 vCPU / 16 GiB per kernel a
 | P4.1 | Move the model SDK transports off global fetch to `ctx.net`, including platform endpoints, and compare deadlines, first delta, throughput and cancellation. | 4.3a + 4.3b | normal | Codex |
 | P4.2 | Republish the channel gateways (Slack, Lark, Telegram) and the Device Local controls. | 4.3a + 4.3b | normal | Codex |
 | 4.4a | Mark `model-provider@2` isolatable. | 4.3a + 4.3b + P4.1 evidence | high | Claude |
-| 4.4b | Mark `channel@1` and the device controls isolatable. | 4.3a + 4.3b + P4.2 evidence | high | Claude |
+| 4.4b | Mark only `channel@1` isolatable. Device controls move to 5.3a (coordinator decision 2026-12-13). Dial-in requires the provider and site reports require device access. The paired RPC evidence in 4.2c cannot establish production isolation. | 4.3a + 4.3b + P4.2 evidence | high | Claude |
 
 ## Phase 5: device streams, storage, conversation targets
 
@@ -486,7 +486,7 @@ The gate is derived from hardware. Reference class: 4 vCPU / 16 GiB per kernel a
 | 5.1 | 5.1e | Device-access controls (`ensureService`, host services and site grants) as kernel actions and handles, on the surface as it stands after #1556: no `grantLoopbackPort` (#1556 phase 4 removes loopback port grants), and the host service methods take the parameters of #1556 phase 2's new signatures. A `DeviceAccessError` crossing the codec, either way, keeps its structured `details` (added by #1556 phase 1; the kernel builds the host service consent copy from it), not only `code` and `message`: `reason` is the closed enum `never` / `declined` / `full` / `rate_limited` / `timeout`, and an unknown value is refused; `prompt` passes the existing length and content checks for text from the child. **Starts after #1556 phases 2 and 4.** | `codecs/device-access.ts`, `devices/access/**` | high | Claude |
 | 5.2 | P5.1 | Docker and E2B engine operations, conversation targets (Local Agents) and device access on their trains, with fixtures. It also carries Browser's isolated evidence (moved out of P3.2: Browser needs `deviceAccess`). | plugins repo | normal | Codex |
 | 5.2 | P5.2 | Object Store S3 startup and recovery proof on multiple replicas, then the required pin switch. | plugins repo, `bootstrap.json` | high | Claude (proof), Antigravity (pin) |
-| 5.3 | 5.3a | Mark device-provider, object-store, conversation-target and device access isolatable, per point. | — (gate: P5.1/P5.2 evidence) | high | Claude |
+| 5.3 | 5.3a | Mark device-provider, object-store, conversation-target and device access isolatable, per point. Mark device controls here only after both 5.1b and 5.1e have landed with production evidence for provider dial-in and device-access site reports (coordinator decision 2026-12-13, moved from 4.4b). | — (gate: P5.1/P5.2 evidence) | high | Claude |
 
 **Dependencies on #1556 (device model simplification; coordinator decision 2026-12-11).** #1556 runs four phases before 5.1b and 5.1e: (1) host-gate reordering, (2) host service signatures, (3) `device-provider@1` → `@2`, deleting `@1`, and (4) removal of loopback port grants. Phase 5 builds on the surface those phases leave:
 

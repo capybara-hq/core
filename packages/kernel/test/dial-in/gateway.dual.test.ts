@@ -14,11 +14,22 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import { DEVICE_CLOSE } from "../../src/dial-in/gateway.js";
-import { deviceLeaseKey } from "../../src/dial-in/keys.js";
+import {
+  deviceLeaseKey,
+  deviceReqTopic,
+  deviceRevokedTopic,
+  deviceTakeoverTopic,
+} from "../../src/dial-in/keys.js";
+import { DeviceControls } from "../../src/extensions/isolated/codecs/device-controls.js";
+import {
+  CodecInvocation,
+  type CodecScope,
+  CodecSinkBudget,
+} from "../../src/extensions/isolated/codecs/index.js";
 import { accountsFor } from "../helpers/identity.js";
 import { MODEL_FAKE } from "../helpers/model-plugins.js";
 import { bootstrapFixture, fakeDialInPkg } from "../helpers/plugin-packages.js";
-import { enableExtensions, PW, waitFor } from "../helpers/runs.js";
+import { enableExtensions, gate, PW, waitFor } from "../helpers/runs.js";
 
 /**
  * The generic dial-in channel across replicas (device provider spec §5, environments spec §13.4),
@@ -237,6 +248,123 @@ describe("the dial-in channel across replicas (dual replica)", () => {
     expect(first.requests).toEqual([]);
     expect(second.requests).toEqual([{ op: "ping" }]);
     expect(await onlineOnB(deviceId)).toBe(true);
+  });
+
+  it("fences an in-flight control after B takes over while A is still closing", async () => {
+    const { deviceId, credential, machine: first } = await onA();
+    const lease = await redis.get(deviceLeaseKey(deviceId));
+    if (!lease) throw new Error("A has no lease");
+    const old = JSON.parse((await kv(`hello-connection:${deviceId}`)) ?? "null");
+    expect(old.connectionId).toBe(first.connectionId);
+    await redis.set(`cap:${PLUGIN}:kv:hold-close:${deviceId}`, first.connectionId, "EX", 60);
+    const scope: CodecScope = {
+      mode: "org",
+      orgId,
+      role: "gateway",
+      revision: "test",
+      invocation: randomUUID(),
+      lane: "A",
+    };
+    const invocation = new CodecInvocation<unknown, unknown>(scope, {
+      parentDeadline: performance.now() + 30000,
+      maxTimeoutMs: 30000,
+      maxReferences: 4,
+    });
+    // The adapter runs in the test process. Both the relay and the generation fence use the
+    // real shared backend. Hold the result after A has answered and before the final check.
+    const controls = new DeviceControls(invocation, {
+      provider: PLUGIN,
+      deviceId,
+      generation: "test",
+      maxFrameBytes: first.maxFrameBytes,
+      connection: {
+        machineId: old.machineId,
+        connectionId: first.connectionId,
+        leaseGeneration: lease,
+      },
+      check: async (_, binding) =>
+        (await redis.get(deviceLeaseKey(binding.deviceId))) === binding.connection?.leaseGeneration,
+      budget: new CodecSinkBudget(),
+    });
+    const received = gate();
+    const resume = gate();
+    first.onRequest(() => "from A");
+    const ref = controls.request({ op: "ping" }, 5000, async (id, body) => {
+      const result = await requestOnB(id, body);
+      expect(result).toEqual({ ok: true, body: "from A" });
+      received.open();
+      await resume.promise;
+      return result;
+    });
+    const pending = controls.dispatch(scope, ref);
+    try {
+      await Promise.race([received.promise, pending]);
+      const second = await connect(1, credential, deviceId);
+      await until(`closing-connection:${deviceId}`, JSON.stringify(old));
+      expect(await kv(`closed:${deviceId}`)).toBeNull();
+      expect(second.connectionId).not.toBe(first.connectionId);
+      const newLease = await redis.get(deviceLeaseKey(deviceId));
+      expect(newLease).toBeTruthy();
+      expect(newLease).not.toBe(lease);
+      resume.open();
+      await expect(pending).rejects.toMatchObject({ code: "cancelled" });
+      expect(invocation.referenceCount).toBe(0);
+      second.onRequest(() => "from B");
+      expect(await requestOnB(deviceId, { op: "ping" })).toEqual({ ok: true, body: "from B" });
+      expect(first.requests).toEqual([{ op: "ping" }]);
+      expect(second.requests).toEqual([{ op: "ping" }]);
+      await redis.publish(`cap:${PLUGIN}:resume-close.${first.connectionId}`, "null");
+      await until(`closed:${deviceId}`, "replaced");
+      expect(await kv(`closed-connection:${deviceId}`)).toBe(JSON.stringify(old));
+      expect(await redis.get(deviceLeaseKey(deviceId))).toBe(newLease);
+    } finally {
+      resume.open();
+      await redis.publish(`cap:${PLUGIN}:resume-close.${first.connectionId}`, "null");
+      invocation.close();
+      await pending.catch(() => {});
+    }
+  });
+
+  it("does not acknowledge unfinished cleanup if the old gateway exits after takeover", async () => {
+    // Keep the two shared replicas available for the other tests in this file.
+    const { deviceId, credential } = await signIn({ name: `Box ${randomUUID().slice(0, 8)}` });
+    const holder = await h.startExtraReplica(["gateway"]);
+    try {
+      const old = await FakeDialInMachine.connect({
+        url: `ws://127.0.0.1:${holder.port}/device/connect`,
+        credential,
+        hello: HELLO,
+      });
+      open.push(old);
+      await redis.set(`cap:${PLUGIN}:kv:hold-close:${deviceId}`, old.connectionId, "EX", 60);
+      const current = await connect(1, credential, deviceId);
+      const closing = await waitFor(() => kv(`closing-connection:${deviceId}`));
+      expect(JSON.parse(closing)).toMatchObject({ orgId, connectionId: old.connectionId });
+      const lease = await redis.get(deviceLeaseKey(deviceId));
+      expect(lease).toBeTruthy();
+      const topics = [deviceTakeoverTopic, deviceReqTopic, deviceRevokedTopic].map(
+        (topic) => `cap:kernel:${topic(deviceId)}`,
+      );
+      const counts = async () =>
+        (await redis.pubsub("NUMSUB", ...topics)).filter((_, i) => i % 2 === 1).map(Number);
+      // NUMSUB counts both replicas. Only the new holder may remain, even before SIGKILL.
+      expect(await counts()).toEqual([1, 1, 1]);
+      await holder.kill();
+      expect(await counts()).toEqual([1, 1, 1]);
+      expect(await kv(`closed:${deviceId}`)).toBeNull();
+      expect(await kv(`closed-connection:${deviceId}`)).toBeNull();
+      expect(await redis.get(deviceLeaseKey(deviceId))).toBe(lease);
+      current.onRequest(() => "still serving");
+      expect(await requestOnB(deviceId, { op: "ping" })).toEqual({
+        ok: true,
+        body: "still serving",
+      });
+      await current.close();
+      await until(`closed:${deviceId}`, "offline");
+      expect(await counts()).toEqual([0, 0, 0]);
+    } finally {
+      await holder.kill();
+    }
   });
 
   it("a report revision told on replica A moves the device epoch every replica checks approvals against", async () => {
