@@ -1192,6 +1192,12 @@ describe("delivery reliability", () => {
 describe("the mirror", () => {
   it("rolls back both mirror transactions when the post-write fence fails", async () => {
     const conversationId = await startConversation("post-write fence");
+    // The fake target can still set idle after its echo. Snapshot only after it returns.
+    await waitFor(
+      async () => (await deliveredSeq(conversationId)) === "1",
+      30_000,
+      "start settled",
+    );
     const service = k.app.get(ExternalConversationsService);
     const before = await eventsOf(conversationId);
     const state = () =>
