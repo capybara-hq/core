@@ -54,6 +54,7 @@ import { createChildRequestBus } from "./child-request-bus.js";
 import { childNet, childStorage, type InvokeBroker } from "./child-streams.js";
 import { readPreview } from "./codecs/file-preview.js";
 import { storageNamingConfig } from "./codecs/object-store.js";
+import { ChildTarget } from "./codecs/target-wire.js";
 import {
   PG_ACQUIRE_MAX_SECONDS,
   PG_ACQUIRE_METRIC,
@@ -154,11 +155,15 @@ export function createChildSession(
     () => ({ lane: laneNonce, orgId, mode }),
     (id, payload) => broker("connector", "callback", payload === undefined ? [id] : [id, payload]),
   );
+  const target = new ChildTarget((domain, method, args, signal, bytes) =>
+    broker(domain, method, args, signal, bytes),
+  );
   const ledger = new ChildRegistrationLedger(
     (handle, size) => readPreview(size, () => broker("preview", "read", [handle])),
     (handle, template) => broker("push", "deliver", [handle, template]),
     (domain, method, args, signal, bytes) => broker(domain, method, args, signal, bytes),
     connectors,
+    target,
   );
   const transactions = new WeakMap<object, Kysely<unknown>>();
   // This session never changes its org or mode after initialization.
@@ -477,9 +482,9 @@ export function createChildSession(
       agents: { usableBy: (args) => broker("agents", "usableBy", [args]) },
       conversations: {
         bySubject: (args) => broker("conversations", "bySubject", [args]),
-        appendExternal: unsupported,
-        setExternalState: unsupported,
-        streamExternalText: unsupported,
+        appendExternal: (args) => target.write(invocation().signal, "appendExternal", args),
+        setExternalState: (args) => target.write(invocation().signal, "setExternalState", args),
+        streamExternalText: (args) => target.write(invocation().signal, "streamExternalText", args),
       },
       people: {
         get: (args) => broker("people", "get", [args]),

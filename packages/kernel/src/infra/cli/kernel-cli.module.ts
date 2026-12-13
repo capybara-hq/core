@@ -126,6 +126,9 @@ export class KernelCliModule {
         [KERNEL_ISOLATION_TEST_SEAMS]: opts[KERNEL_ISOLATION_TEST_SEAMS],
       }),
       logger: opts.logger,
+      ...(opts[KERNEL_ISOLATION_TEST_SEAMS] && {
+        [KERNEL_ISOLATION_TEST_SEAMS]: opts[KERNEL_ISOLATION_TEST_SEAMS],
+      }),
       ...(opts.env !== undefined && { env: opts.env }),
       ...(opts.resolveFrom !== undefined && { resolveFrom: opts.resolveFrom }),
     };

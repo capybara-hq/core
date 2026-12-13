@@ -585,6 +585,40 @@ describe("ctx 按权限清单构造", () => {
     expect(await denials()).toHaveLength(1);
   });
 
+  it.each([true, false])(
+    "denies external writes without a revision lease or isolated binding (inProcess=%s)",
+    async (inProcess) => {
+      const backend = {
+        appendExternal: vi.fn(),
+        setExternalState: vi.fn(),
+        authorizeDraft: vi.fn(),
+      };
+      const ctx = createExtensionContext(
+        { ...deps, externalConversations: () => backend },
+        mf({ provides: ["conversation-target@1"] }),
+        {},
+        undefined,
+        { sha256: inProcess ? "a".repeat(64) : null, inProcess },
+      );
+      const args = { orgId: "org", conversationId: "conversation" };
+      const refusal = inProcess ? "ExtensionPermissionError" : "CtxReadError";
+      try {
+        await expect(
+          ctx.conversations.appendExternal({ ...args, events: [] }),
+        ).rejects.toMatchObject({ name: refusal });
+        await expect(
+          ctx.conversations.setExternalState({ ...args, state: "idle" }),
+        ).rejects.toMatchObject({ name: refusal });
+        await expect(
+          ctx.conversations.streamExternalText({ ...args, messageId: "d", text: "x" }),
+        ).rejects.toMatchObject({ name: refusal });
+        for (const fn of Object.values(backend)) expect(fn).not.toHaveBeenCalled();
+      } finally {
+        await ctx.close();
+      }
+    },
+  );
+
   it.each(["partially_revoked", "revoked", "unavailable"] as const)(
     "checks the target lease on every external write (%s)",
     async (status) => {
@@ -611,11 +645,10 @@ describe("ctx 按权限清单构造", () => {
       const backend = {
         appendExternal: vi.fn(),
         setExternalState: vi.fn(),
-        streamExternalText: vi.fn(),
+        authorizeDraft: vi.fn(),
       };
-      const warn = vi.fn();
       const ctx = createExtensionContext(
-        { ...deps, log: { ...quiet, warn }, leases, externalConversations: () => backend },
+        { ...deps, leases, externalConversations: () => backend },
         mf({ provides: ["conversation-target@1"] }),
         {},
         undefined,
@@ -628,17 +661,10 @@ describe("ctx 按权限清单构造", () => {
         ctx.conversations.streamExternalText({ ...args, messageId: "draft", text: "partial" });
       await append();
       await update();
-      stream();
-      await vi.waitFor(() => expect(backend.streamExternalText).toHaveBeenCalledTimes(1));
+      await stream();
       epoch = "2";
-      stream();
-      await vi.waitFor(() =>
-        expect(warn).toHaveBeenCalledWith(
-          "external partial text failed",
-          expect.objectContaining({ err: expect.any(ExtensionPermissionError) }),
-        ),
-      );
-      expect(backend.streamExternalText).toHaveBeenCalledTimes(1);
+      await expect(stream()).rejects.toThrow(ExtensionPermissionError);
+      expect(backend.authorizeDraft).toHaveBeenCalledTimes(1);
       await expect(append()).rejects.toThrow(ExtensionPermissionError);
       await expect(update()).rejects.toThrow(ExtensionPermissionError);
       expect(backend.appendExternal).toHaveBeenCalledTimes(1);

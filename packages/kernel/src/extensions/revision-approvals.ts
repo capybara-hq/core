@@ -537,7 +537,7 @@ export class ExtensionRevisionApprovals implements ReviewedGrants {
    * The decision of every install record. A package that cannot be read is reported as
    * `unreadable` and never hides the others.
    */
-  async decisions(): Promise<RevisionDecision[]> {
+  async decisions(plugin?: string): Promise<RevisionDecision[]> {
     const installs = await this.kdb.db
       .selectFrom("extension_installs as i")
       .innerJoin("extension_packages as p", "p.sha256", "i.sha256")
@@ -551,6 +551,7 @@ export class ExtensionRevisionApprovals implements ReviewedGrants {
         "i.catalog_item_id",
         "p.sha512",
       ])
+      .$if(plugin !== undefined, (q) => q.where("i.name", "=", plugin as string))
       .orderBy("i.name")
       .execute();
     const out: RevisionDecision[] = [];
@@ -610,12 +611,14 @@ export class ExtensionRevisionApprovals implements ReviewedGrants {
     candidate: RevisionIdentity,
     set: PermissionSet,
     kind: PromotionKind,
+    recordPending = true,
   ): Promise<PromotionOutcome> {
     return this.promoteIn(
       candidate,
       { publisher: { evidence: "none" } },
       kind,
       promotionPurposes(set),
+      recordPending,
     );
   }
 
@@ -677,10 +680,11 @@ export class ExtensionRevisionApprovals implements ReviewedGrants {
     evidence: PromotionEvidence,
     kind: PromotionKind,
     purposes: PromotionPurposes,
+    recordPending = true,
   ): Promise<PromotionOutcome> {
     const result = await this.resolvePromotion(candidate, evidence, kind, purposes);
     if (result.status === "pending") {
-      await this.grants.setCandidate(candidate.plugin, candidate);
+      if (recordPending) await this.grants.setCandidate(candidate.plugin, candidate);
       return result;
     }
     try {
@@ -691,7 +695,7 @@ export class ExtensionRevisionApprovals implements ReviewedGrants {
         err instanceof RevisionGrantError &&
         (err.code === "not_found" || err.code === "terminal")
       ) {
-        await this.grants.setCandidate(candidate.plugin, candidate);
+        if (recordPending) await this.grants.setCandidate(candidate.plugin, candidate);
         return { status: "pending", reason: err.message };
       }
       throw err;

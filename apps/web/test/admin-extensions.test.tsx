@@ -2087,6 +2087,25 @@ describe("/admin/plugins/extensions/[name]: deployment state, permissions and co
     expect(browser).toEqual([]);
   });
 
+  it("offers recovery when the permission review package is unavailable", async () => {
+    let repaired = false;
+    detailRoutes(plugin(), {
+      "GET /api/v1/admin/extensions/demo": () => json(200, plugin()),
+      [`GET ${PERMISSION_API}/review`]: () =>
+        repaired
+          ? json(200, permissionReview([]))
+          : json(409, {
+              error: { code: "extension.permission_review_unavailable", message: "unavailable" },
+            }),
+    });
+    await renderRouteEmptyCache(APPROVE_PAGE, lastStubRoutes());
+    expect(await screen.findByText(/restore the plugin package/i)).toBeTruthy();
+    expect(screen.queryByText(en.errors.page.title)).toBeNull();
+    repaired = true;
+    fireEvent.click(screen.getByRole("button", { name: en.common.retry }));
+    expect(await screen.findByText(en.catalog.admin.permissionReview.placementTitle)).toBeTruthy();
+  });
+
   it("an empty cache shows the template's loading state, then the review", async () => {
     let release: () => void = () => {};
     const gate = new Promise<void>((r) => {

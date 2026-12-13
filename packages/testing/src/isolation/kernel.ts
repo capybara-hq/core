@@ -76,6 +76,7 @@ const ADMISSION_FLAGS = new Set([
   "identitySourceFixture",
   "pushProviderFixture",
   "objectStoreFixture",
+  "conversationTargetFixture",
   "httpRoutesFixture",
   "connectorFixture",
   "webFetchFixture",
@@ -251,6 +252,7 @@ function isolatedConfigArgs(
 export function admissionPoints(flags: IsolationTestAdmission | undefined): string[] | undefined {
   const points: string[] = [];
   if (flags?.identitySourceFixture === true) points.push("identity-source@1");
+  if (flags?.conversationTargetFixture === true) points.push("conversation-target@1");
   if (flags?.pushProviderFixture === true) points.push("push-provider@1");
   if (flags?.objectStoreFixture === true) points.push("object-store@1");
   return points.length > 0 ? points : undefined;

@@ -1072,7 +1072,7 @@ export interface ConversationsCtx {
         conversationId: string;
         messageId: string;
         text: string;
-    }): void;
+    }): Promise<void>;
 }
 
 // @public
@@ -1147,7 +1147,7 @@ export interface CounterProvider extends Partial<UsageCounterProvider>, Partial<
 }
 
 // @public
-export const CREDENTIAL_OPERATIONS: readonly ["directory.listMembers", "web-search.search", "web-fetch.fetch"];
+export const CREDENTIAL_OPERATIONS: readonly ["directory.listMembers", "web-search.search", "web-fetch.fetch", "model-provider.listModels", "model-provider.stream", "model-provider.embed", "model-provider.generateImage"];
 
 // @public
 export const CREDENTIAL_ORIGIN_KEYWORD = "x-capybara-credential-origin";
@@ -1161,6 +1161,9 @@ export type CredentialDestination = {
     origin: string;
 } | {
     kind: "config-url";
+    field: string;
+} | {
+    kind: "model-endpoint";
     field: string;
 };
 
@@ -4057,7 +4060,9 @@ export type ModelCacheMechanism = "explicit" | "implicit" | "none";
 // @public
 export interface ModelCallOptions {
     config?: unknown;
+    credentialPresent?: Readonly<Record<string, boolean>>;
     orgId?: string;
+    signal?: AbortSignal;
 }
 
 // @public

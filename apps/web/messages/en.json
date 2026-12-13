@@ -6141,6 +6141,8 @@
         "refresh": "Refresh and review again",
         "notApproved": "Not approved yet.",
         "pendingShort": "Waiting for permission approval",
+        "unavailable": "Permission review is unavailable. Try again shortly. If the problem persists, restore the plugin package by uploading the same version and files again.",
+        "pluginDetails": "Plugin details",
         "descriptionBlocked": "It cannot be approved until its purposes are added; what follows is for reading only.",
         "descriptionFullAccess": "This version needs full access. Read where it runs and the permissions to read, then confirm.",
         "restore": {
@@ -6332,17 +6334,24 @@
           "sectionDescription": "The extension is uninstalled. Its database data and login are kept, so reinstalling it picks them up again.",
           "state": {
             "kept": "Data kept",
-            "purging": "Deleting data"
+            "purging": "Deleting data",
+            "purgeFailed": "Deletion failed",
+            "loginFailed": "Database login failed"
           },
           "keptHint": "Reinstalling the extension picks up its data. Delete the data to remove it for good.",
           "purgingHint": "The platform deletes the data in the background.",
-          "action": "Delete data",
-          "listTitle": "Uninstalled extensions with kept data",
-          "listDescription": "Their database data is kept until you delete it.",
+          "action": "Delete retained data",
+          "listTitle": "Data from uninstalled extensions",
+          "listDescription": "Reinstalling an extension reuses its retained data. Open its details to check progress or delete data.",
           "columns": {
             "name": "Extension",
-            "state": "State"
-          }
+            "state": "Data status",
+            "action": "Action"
+          },
+          "manage": "Manage data",
+          "details": "View details",
+          "purgeFailedHint": "Review the cause and retry.",
+          "loadError": "Couldn’t load platform extensions and their retained data."
         }
       }
     }
@@ -6952,6 +6961,7 @@
         },
         "need": {
           "fullAccess": "Needs full access to {realms} confirmed",
+          "packageUnavailable": "Package temporarily unavailable. Retry the review.",
           "fullAccessAny": "Needs full access confirmed",
           "review": "Needs its permissions reviewed",
           "republish": "{count, plural, one {# permission lacks} other {# permissions lack}} a purpose; republish it",

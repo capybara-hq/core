@@ -1043,8 +1043,12 @@ describe("a placement's claim window and request budget (3.3a prerequisite (c))"
     { op: "web-search.search", budget: 30_000 },
     { op: "directory.listMembers", budget: 30_000 },
     { op: "web-fetch.fetch", budget: 600_000 },
+    { op: "model-provider.listModels", budget: 300_000 },
+    { op: "model-provider.stream", budget: 86_400_000 },
+    { op: "model-provider.embed", budget: 600_000 },
+    { op: "model-provider.generateImage", budget: 600_000 },
   ] as const)("lets a $op request run for its budget from the claim", async ({ op, budget }) => {
-    const { ref, auth, call } = await claimed(op, 900_000);
+    const { ref, auth, call } = await claimed(op, budget + 1_000);
     const resolved = await ref?.resolve();
     expect(resolved?.timeoutMs).toBe(budget);
     call.close();

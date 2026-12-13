@@ -204,6 +204,9 @@ describe("testIsolatedPointsFor", () => {
     ({ [KERNEL_ISOLATION_TEST_SEAMS]: { admission } }) as never;
 
   it("derives the points only from the named plugin's fixture flags", () => {
+    expect(testIsolatedPointsFor(seams({ p: { conversationTargetFixture: true } }), "p")).toEqual([
+      "conversation-target@1",
+    ]);
     expect(testIsolatedPointsFor(undefined, "p")).toBeUndefined();
     expect(testIsolatedPointsFor({}, "p")).toBeUndefined();
     expect(

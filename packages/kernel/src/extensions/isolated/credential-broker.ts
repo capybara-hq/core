@@ -13,6 +13,7 @@ import { isolatedConfigFingerprint } from "../effective-config.js";
 import { fieldLevels, pathLevel } from "../org-levels.js";
 import type { CodecInvocation, CodecScope } from "./codecs/index.js";
 import { WEB_FETCH_MAX_MS } from "./codecs/web-fetch.js";
+import { MAX_RPC_LEASE_MS } from "./rpc.js";
 import { IsolatedRpcError } from "./rpc-frame.js";
 
 const MAX_EXCHANGE_BYTES = 32 * 1024;
@@ -25,12 +26,17 @@ export const CONFIG_REFERENCE_TTL_MS = 30_000;
  * How long one credentialed request may run once its reference is claimed, by operation, the
  * response body read included; never past the invocation's own deadline. A new operation states
  * its budget here or the kernel does not compile (3.3a prerequisite (c)). `web-fetch.fetch` is a
- * leased codec method (`WEB_FETCH_MAX_MS`); the others are unary calls.
+ * leased codec method. Model ceilings follow the list, embedding and image config maxima
+ * and the stream lease ceiling. The invocation enforces the actual caller and idle limits.
  */
 export const CREDENTIAL_REQUEST_BUDGET_MS: Readonly<Record<CredentialOperationName, number>> = {
   "directory.listMembers": 30_000,
   "web-search.search": 30_000,
   "web-fetch.fetch": WEB_FETCH_MAX_MS,
+  "model-provider.listModels": 300_000,
+  "model-provider.stream": MAX_RPC_LEASE_MS,
+  "model-provider.embed": 600_000,
+  "model-provider.generateImage": 600_000,
 };
 
 const refuse = (): never => {
@@ -171,6 +177,8 @@ export class ConfigCredentialBroker {
       if (!isCanonicalSecretOrigin(target.origin)) return refuse();
       return new URL(target.origin);
     }
+    // A model endpoint needs the resolved model identity and cannot use a scalar URL lookup.
+    if (target.kind === "model-endpoint") return refuse();
     const level = this.level(target.field);
     if (this.fields.get(target.field) !== false) return refuse();
     if (

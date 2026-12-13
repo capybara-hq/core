@@ -135,6 +135,7 @@ export type ChildCallback =
       visibleId: "trigger-source.visible";
       subjectLinkId?: "trigger-source.subjectLink";
     }
+  | { kind: "conversation-target"; id: "conversation-target" }
   | { kind: "context"; id: "context.provide" }
   | {
       kind: "counter";

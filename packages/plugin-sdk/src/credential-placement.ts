@@ -44,6 +44,10 @@ export const CREDENTIAL_OPERATIONS = [
   "directory.listMembers",
   "web-search.search",
   "web-fetch.fetch",
+  "model-provider.listModels",
+  "model-provider.stream",
+  "model-provider.embed",
+  "model-provider.generateImage",
 ] as const;
 
 /** One of {@link CREDENTIAL_OPERATIONS}. */
@@ -76,14 +80,36 @@ const exchange = z
 
 const credentialPlacement = z
   .discriminatedUnion("scheme", [
-    base.extend({ scheme: z.literal("bearer"), field, placement }),
+    base.extend({
+      scheme: z.literal("bearer"),
+      field,
+      placement,
+      destination: z.union([
+        destination,
+        z.strictObject({ kind: z.literal("model-endpoint"), field }),
+      ]),
+    }),
     base.extend({
       scheme: z.literal("credential-exchange"),
       exchange,
       placement: z.strictObject({ kind: z.literal("bearer") }),
     }),
   ])
-  .refine((value) => value.placement.kind !== "body-field" || value.method === "POST");
+  .refine((value) => {
+    if (value.operation.startsWith("model-provider.")) {
+      // Catalog discovery has no resolved model from which to select an endpoint.
+      return (
+        value.scheme === "bearer" &&
+        value.placement.kind !== "body-field" &&
+        (value.destination.kind !== "model-endpoint" ||
+          value.operation !== "model-provider.listModels")
+      );
+    }
+    return (
+      value.destination.kind !== "model-endpoint" &&
+      (value.placement.kind !== "body-field" || value.method === "POST")
+    );
+  });
 
 export const credentialPlacementsSchema = z
   .array(credentialPlacement)
@@ -91,10 +117,16 @@ export const credentialPlacementsSchema = z
   .max(32)
   .refine((list) => new Set(list.map(({ id }) => id)).size === list.length);
 
-/** A reviewed literal origin or a URL taken from the invocation's effective config. */
+/**
+ * A reviewed origin or a destination from effective config. A model-endpoint field holds
+ * an array of named endpoints (name, baseUrl, models). The kernel matches the resolved
+ * model id to one endpoint and indexes the placement's secret record by the same name.
+ * The child supplies no endpoint selector.
+ */
 export type CredentialDestination =
   | { kind: "origin"; origin: string }
-  | { kind: "config-url"; field: string };
+  | { kind: "config-url"; field: string }
+  | { kind: "model-endpoint"; field: string };
 
 /** The host's request slot for a resolved credential. */
 export type CredentialPlacement =

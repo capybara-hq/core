@@ -1,12 +1,13 @@
 import { describeNestedBox, findNestedBoxes } from "@capybara-hq/design/reference";
-import { cleanup, screen, within } from "@testing-library/react";
+import { cleanup, fireEvent, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import en from "../messages/en.json";
 import zh from "../messages/zh.json";
+import { adminDeleteDataPreflightQuery } from "../src/lib/query/admin";
 import { bodyOf, type Call, json, lastStubRoutes, stubApi } from "./support/api";
 import { resetNavigation, router } from "./support/navigation";
-import { renderRouteWithCache } from "./support/query";
+import { renderRouteEmptyCache, renderRouteWithCache } from "./support/query";
 
 vi.mock("../src/i18n/navigation", () => import("./support/navigation"));
 vi.mock("next/navigation", () => ({
@@ -440,6 +441,9 @@ describe("an uninstalled extension whose data is kept", () => {
     expect(
       await screen.findByText(fill(d.cause, { cause: d.causes.owned_outside_schema })),
     ).toBeTruthy();
+    expect(screen.getByText(d.kept.state.purgeFailed)).toBeTruthy();
+    expect(screen.getByText(d.kept.purgeFailedHint)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: d.kept.action })).toBeNull();
     await userEvent.setup().click(screen.getByRole("button", { name: d.retry }));
     await vi.waitFor(() =>
       expect(calls.some((c) => c.method === "POST" && c.url.endsWith("/gone/db-login/retry"))).toBe(
@@ -455,6 +459,85 @@ describe("an uninstalled extension whose data is kept", () => {
     });
     await renderRouteWithCache(pageOf("nothing"), lastStubRoutes(), { locale: "en" });
     expect(await screen.findByRole("heading", { level: 1, name: en.notFound.title })).toBeTruthy();
+  });
+
+  function retainedOnly() {
+    routes([], [kept()], {
+      "GET /api/v1/admin/catalog/items": () => json(200, { items: [], nextOffset: null }),
+      "GET /api/v1/admin/catalog/items?pending=true": () =>
+        json(200, { items: [], nextOffset: null }),
+      "GET /api/v1/admin/catalog/requests": () => json(200, { requests: [] }),
+      "GET /api/v1/admin/marketplaces": () => json(200, { items: [], offline: false }),
+      "GET /api/v1/admin/orgs/directory": () => json(200, { orgs: [] }),
+    });
+  }
+
+  it("shows retained data instead of the empty plugins page when nothing is installed", async () => {
+    retainedOnly();
+    await renderRouteWithCache("/admin/plugins", lastStubRoutes(), { locale: "en" });
+    expect(screen.queryByText(en.catalog.admin.empty)).toBeNull();
+    expect(
+      screen.getByRole("table", { name: en.admin.extensions.dbLogin.kept.listTitle }),
+    ).toBeTruthy();
+  });
+
+  it("waits for extensions and offers retry on failure without declaring the page empty", async () => {
+    retainedOnly();
+    const k = en.admin.extensions.dbLogin.kept;
+    let finish!: (response: Response) => void;
+    const read = new Promise<Response>((resolve) => {
+      finish = resolve;
+    });
+    let available = false;
+    const extensions = vi
+      .fn()
+      .mockReturnValueOnce(read)
+      .mockImplementation(() =>
+        available
+          ? json(200, { extensions: [], drainSeconds: 30, dataKept: [kept()] })
+          : json(503, { error: { code: "internal", message: "offline" } }),
+      );
+    await renderRouteEmptyCache(
+      "/admin/plugins",
+      {
+        ...lastStubRoutes(),
+        "GET /api/v1/admin/extensions": extensions,
+      },
+      { locale: "en" },
+    );
+    await screen.findByRole("status", { name: en.common.loading });
+    expect(screen.queryByText(en.catalog.admin.empty)).toBeNull();
+    finish(json(503, { error: { code: "internal", message: "offline" } }));
+    expect(await screen.findByText(k.loadError)).toBeTruthy();
+    expect(screen.queryByText(en.catalog.admin.empty)).toBeNull();
+    available = true;
+    await userEvent.setup().click(screen.getByRole("button", { name: en.common.retry }));
+    expect(await screen.findByRole("table", { name: k.listTitle })).toBeTruthy();
+    expect(screen.queryByText(k.loadError)).toBeNull();
+  });
+
+  it("disables confirmation when refreshing a cached clear preflight fails", async () => {
+    let fail = false;
+    const d = en.admin.extensions.dbLogin;
+    routes([], [kept()], {
+      "GET /api/v1/admin/extensions/gone/delete-data": () =>
+        fail
+          ? json(503, { error: { code: "internal", message: "offline" } })
+          : json(200, { blockers: [], installed: false, enabled: false }),
+    });
+    const { client } = await renderRouteWithCache(pageOf("gone"), lastStubRoutes(), {
+      locale: "en",
+    });
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: d.kept.action }));
+    const dialog = within(await screen.findByRole("dialog"));
+    fireEvent.change(dialog.getByRole("textbox"), { target: { value: "gone" } });
+    const confirm = dialog.getByRole("button", { name: d.deleteData.confirmKept });
+    await vi.waitFor(() => expect(confirm).toHaveProperty("disabled", false));
+    fail = true;
+    await client.refetchQueries({ queryKey: adminDeleteDataPreflightQuery("gone").queryKey });
+    await dialog.findByRole("alert");
+    expect(confirm).toHaveProperty("disabled", true);
   });
 
   it("the Plugins list shows them in their own block; a row opens the page", async () => {
@@ -507,16 +590,27 @@ describe("an uninstalled extension whose data is kept", () => {
         json(200, {
           extensions: [],
           drainSeconds: 30,
-          dataKept: [kept(), kept({ desired: "purged", state: "pending" })].map((v, i) => ({
-            ...v,
-            name: i === 0 ? "gone" : "going",
-          })),
+          dataKept: [
+            kept(),
+            { ...kept({ desired: "purged", state: "pending" }), name: "going" },
+            { ...kept({ desired: "purged", state: "failed" }), name: "stuck" },
+            { ...kept({ state: "failed" }), name: "broken" },
+          ],
         }),
     });
     await renderRouteWithCache("/admin/plugins", lastStubRoutes(), { locale: "en" });
     const table = await screen.findByRole("table", { name: k.listTitle });
     const going = within(table).getByRole("row", { name: /going/ });
-    expect(within(going).getByText(en.admin.extensions.dbLogin.state.purging)).toBeTruthy();
+    expect(within(going).getByText(k.state.purging)).toBeTruthy();
+    expect(within(going).getByRole("link", { name: k.details }).getAttribute("href")).toBe(
+      "/admin/plugins/extensions/going",
+    );
+    expect(within(table).getByText(k.state.purgeFailed)).toBeTruthy();
+    expect(within(table).getByText(k.state.loginFailed)).toBeTruthy();
+    expect(within(table).getByRole("link", { name: k.manage }).getAttribute("href")).toBe(
+      "/admin/plugins/extensions/gone",
+    );
+    expect(findNestedBoxes(document.body).map(describeNestedBox)).toEqual([]);
     const gone = within(table).getByRole("row", { name: /gone/ });
     expect(within(gone).getByText(k.state.kept)).toBeTruthy();
     await userEvent.setup().click(within(gone).getByText("gone"));

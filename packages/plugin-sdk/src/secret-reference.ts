@@ -2,7 +2,7 @@ import type { PermissionPurpose } from "./permissions.js";
 
 declare const secretReference: unique symbol;
 
-/** A one-use reference owned by the current isolated org invocation. */
+/** A one-use reference bound to the current isolated invocation and its scope. */
 export type SecretReference = string & { readonly [secretReference]: true };
 
 /** A reviewed destination and credential use. The destination is a canonical HTTPS origin. */

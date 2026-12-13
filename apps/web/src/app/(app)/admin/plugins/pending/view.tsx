@@ -36,6 +36,7 @@ import {
   hasUnsupportedHost,
   inventoryActionHref,
   needsRepublish,
+  reviewCandidate,
 } from "../../../../../lib/admin-permission-inventory";
 import {
   type CatalogItem,
@@ -219,10 +220,10 @@ function Pending({
             name={revision.plugin}
             href={inventoryActionHref(revision)}
             description={pendingText(revision)}
-            meta={[versionLabel(revision.candidate?.version ?? revision.revision.version)]}
+            meta={[versionLabel(reviewCandidate(revision)?.version ?? revision.revision.version)]}
             state={{
               tone: "warn",
-              label: revision.candidate
+              label: reviewCandidate(revision)
                 ? ti("status.missing_grant")
                 : hasUnsupportedHost(revision)
                   ? ti("unsupportedHost")

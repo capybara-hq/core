@@ -78,6 +78,8 @@ const LOG_METHODS = {
 const UPGRADE_METHODS = new Set(["net.websocket", "net.upgrade"]);
 
 const ACKNOWLEDGED_WRITES = new Set([
+  "target.write",
+  "target.chunk",
   "bus.publish",
   "bus.unsubscribe",
   "inbox.post",
@@ -1000,6 +1002,11 @@ export function createIsolatedBroker(options: BrokerOptions): IsolatedBroker {
       if (!isCurrent(signal)) return refuse();
       // an HTTP route invocation's body, written response and socket (plan task 3.2b): only on
       // the invocation the kernel opened for that request
+      if (name.startsWith("target.")) {
+        if (!scope.target || !requester || scope.mode !== "org" || !org || requester.orgId !== org)
+          return refuse();
+        return scope.target.callback(name, args, requester, ctx.conversations, signal);
+      }
       if (name.startsWith("http.")) {
         if (!scope.http) return refuse();
         return scope.http.dispatch(name, args, signal);

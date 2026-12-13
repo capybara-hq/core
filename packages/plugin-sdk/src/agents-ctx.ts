@@ -96,14 +96,15 @@ export interface ConversationsCtx {
   }): Promise<void>;
   /**
    * A hint for live display: `text` is the full partial text of the message `messageId` so far.
-   * Lost without harm; the final text arrives through `appendExternal`.
+   * Await publication. Refusal or unavailability rejects. Delivery is best effort.
+   * Send the final text through `appendExternal`.
    */
   streamExternalText(args: {
     orgId: string;
     conversationId: string;
     messageId: string;
     text: string;
-  }): void;
+  }): Promise<void>;
 }
 
 /** A member as {@link PeopleCtx.get} returns it: no email or other profile field. */

@@ -85,6 +85,7 @@ function InventoryRead() {
             {candidate && (
               <Text tone="muted">
                 {t("candidate", { version: versionLabel(candidate.version) })}
+                {candidate.unavailable && ` · ${t("need.packageUnavailable")}`}
               </Text>
             )}
           </Stack>
