@@ -210,6 +210,11 @@ serving containers down ([upgrade.md](upgrade.md#docker-compose)).
   freeze budget. If it takes too long, the upgrade aborts. New chains wait under their own
   hook deadlines and can deny the protected action on timeout, even if the upgrade aborts.
   For long chains, [retry during quieter traffic](upgrade.md#policy-hooks-during-an-isolated-upgrade).
+  With the standard preset, each replica holds up to 6 policy checks at the freeze gate
+  and queues another `extensionHost.capacity.maxQueuedPerOrg` (256 by default) per org
+  and isolated extension. A backlog above `maxQueuedPerOrg + 6` produces immediate
+  `release_queue_full` denials. Raise `maxQueuedPerOrg` before upgrading if peak traffic
+  can exceed this limit during the 5-second freeze.
   While both revisions overlap, index builds are allowed only on tables created in the
   same pending batch. Defer indexes on existing tables until after the switch.
   Publication limits lock waits and individual statements to the remaining freeze budget.

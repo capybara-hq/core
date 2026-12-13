@@ -84,6 +84,20 @@ old version resumes. If an upgrade times out, check the writer logs and policy h
 Retry during a quieter period. If the same plugin repeatedly exhausts the budget, shorten
 its hook chain or reduce the time its hooks spend waiting on dependencies.
 
+Each replica limits the backlog separately for each org and isolated extension. With
+the `dev` and `standard` presets, 6 policy checks can hold release slots at once
+(12 with `large`). Another `extensionHost.capacity.maxQueuedPerOrg` checks can wait for
+a slot. This setting caps the release queue and the serving lane queue independently.
+With the standard defaults, the first `maxQueuedPerOrg + 6` requests (256 + 6 = 262)
+fit. While all slots and queue entries are occupied, the replica immediately denies
+further requests with `release_queue_full`.
+
+Size the queue for the busiest org on a single replica. At 40 requests per second for
+one extension, a 5-second freeze can collect 200 requests. At 60 per second it can
+collect 300. Raise `maxQueuedPerOrg` before upgrading if the expected backlog exceeds
+the available slots and queue space. A larger queue does not extend hook or caller
+deadlines.
+
 ### Extension admission
 
 The `0.1.0-rc.166` changelog summarizes extension isolation as *"Trusted bootstrap and verified

@@ -99,7 +99,8 @@ export const CAPACITY_FIELDS = {
     min: 1,
     max: 4_096,
     hot: true,
-    description: "Calls of one org that may wait per isolated extension and replica",
+    description:
+      "Maximum calls per org, isolated extension and replica in each of two separate queues, one for serving lanes and one for policy checks awaiting release during an upgrade freeze",
     presets: { dev: 256, standard: 256, large: 256 },
   },
   maxQueuedPerPrincipal: {
