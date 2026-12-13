@@ -11,9 +11,14 @@ export function modelFixtureFor(options: KernelIsolationTestSeams | undefined, r
   if (!seam || !Object.hasOwn(seam, "modelProviderFixture")) return undefined;
   const pin = seam.modelProviderFixture;
   if (
-    pin?.plugin !== "model-fake" ||
+    !pin ||
+    !(
+      (pin.plugin === "model-fake" && pin.embeddingModel === "emb-1") ||
+      (pin.plugin === "isolation-load-model" &&
+        pin.version === "0.1.0" &&
+        !Object.hasOwn(pin, "embeddingModel"))
+    ) ||
     pin.point !== "model-provider@2" ||
-    pin.embeddingModel !== "emb-1" ||
     typeof pin.version !== "string" ||
     !pin.version ||
     typeof pin.sha512 !== "string" ||

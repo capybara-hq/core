@@ -61,8 +61,10 @@ export function bindModelFixture(
   const parsed = z.tuple([descriptor]).safeParse(declarations);
   if (!parsed.success) refuse();
   const [methods] = parsed.data;
+  if (pin.plugin === "isolation-load-model" && (methods.embed || methods.generateImage)) refuse();
   const embed: NonNullable<ModelProvider["embed"]> = async (request, opts) => {
-    if (request.model !== pin.embeddingModel) throw modelError("invalid_request");
+    if (pin.plugin !== "model-fake" || request.model !== pin.embeddingModel)
+      throw modelError("invalid_request");
     // Fixed by the pinned test archive's script.ts and its emb-1 declaration.
     return (await resultRequest(
       {

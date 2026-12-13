@@ -60,12 +60,20 @@ export type KernelIsolationTestSeams = {
   readonly [KERNEL_ISOLATION_TEST_SEAMS]?: {
     /** One explicitly pinned, config-declared test archive. Never derived from the child. */
     readonly modelProviderFixture?: {
-      readonly plugin: "model-fake";
-      readonly version: string;
       readonly sha512: string;
       readonly point: "model-provider@2";
-      readonly embeddingModel: "emb-1";
-    };
+    } & (
+      | {
+          readonly plugin: "model-fake";
+          readonly version: string;
+          readonly embeddingModel: "emb-1";
+        }
+      | {
+          readonly plugin: "isolation-load-model";
+          readonly version: "0.1.0";
+          readonly embeddingModel?: never;
+        }
+    );
     readonly admission?: Readonly<Record<string, IsolationTestAdmission>>;
     /**
      * Reviewed hostnames the kernel's extension egress (`ctx.net`, the identity broker's exchange

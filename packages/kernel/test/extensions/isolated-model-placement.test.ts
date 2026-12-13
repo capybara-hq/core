@@ -92,6 +92,26 @@ const transport = {
   }),
 };
 
+it("admits the chat load archive only by exact identity and without embedding privileges", () => {
+  const identity = {
+    plugin: "isolation-load-model",
+    version: "0.1.0",
+    sha512: archive.sha512,
+  } as const;
+  const pin = { ...identity, point } as const;
+  const seam = { [KERNEL_ISOLATION_TEST_SEAMS]: { modelProviderFixture: pin } };
+  expect(testIsolatedPointsFor(seam, identity)).toEqual([point]);
+  expect(testIsolatedPointsFor(seam, identity.plugin)).toBeUndefined();
+  expect(testIsolatedPointsFor({}, identity)).toBeUndefined();
+  expect(testIsolatedPointsFor(seam, { ...identity, sha512: "0".repeat(128) })).toBeUndefined();
+  for (const change of [{ version: "0.1.1" }, { embeddingModel: "emb-1" }]) {
+    const altered = {
+      [KERNEL_ISOLATION_TEST_SEAMS]: { modelProviderFixture: { ...pin, ...change } },
+    } as KernelIsolationTestSeams;
+    expect(testIsolatedPointsFor(altered, { ...identity, ...change })).toBeUndefined();
+  }
+});
+
 it("admits only the pinned archive, without enabling default registration", async () => {
   const { section } = archive.review;
   expect(testIsolatedPointsFor(options, plugin)).toBeUndefined();

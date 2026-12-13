@@ -54,8 +54,8 @@ import { ChildRegistrationLedger, IsolatedContractRefusal } from "./child-regist
 import { createChildRequestBus } from "./child-request-bus.js";
 import { childNet, childStorage, type InvokeBroker } from "./child-streams.js";
 import { readPreview } from "./codecs/file-preview.js";
-import { storageNamingConfig } from "./codecs/object-store.js";
 import { MODEL_TRANSFERS } from "./codecs/model-transfer.js";
+import { storageNamingConfig } from "./codecs/object-store.js";
 import { ChildTarget } from "./codecs/target-wire.js";
 import {
   PG_ACQUIRE_MAX_SECONDS,
@@ -557,7 +557,10 @@ export function createChildSession(
     const staticManifest = staticManifestOf(manifest);
     const schema = manifest.config?.deployment;
     if (init.modelFixture) {
-      if (mode === "setupCheck" || manifest.name !== "model-fake")
+      if (
+        mode === "setupCheck" ||
+        (manifest.name !== "model-fake" && manifest.name !== "isolation-load-model")
+      )
         throw new IsolatedRpcError("refused");
       registration = modelFixtureRegistration();
     }

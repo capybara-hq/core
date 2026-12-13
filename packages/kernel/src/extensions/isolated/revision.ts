@@ -172,8 +172,8 @@ import {
   type ServingRole,
 } from "./lanes.js";
 import type { IsolationObserver } from "./metrics.js";
-import { StorageBinding, storageAdapter } from "./object-store-broker.js";
 import { registryFixture } from "./model-lane.js";
+import { StorageBinding, storageAdapter } from "./object-store-broker.js";
 import { IsolatedDbCredential, refusalWarnings } from "./pg-credential.js";
 import {
   PgUpstreamAuthError,

@@ -2379,6 +2379,11 @@ export class ExtensionHost {
     );
   }
 
+  /** Installed revisions retain only the named test grants. The model pin is config-only. */
+  private testAdmission(name: string): IsolatedSectionGrant | undefined {
+    return this.options[KERNEL_ISOLATION_TEST_SEAMS]?.admission?.[name];
+  }
+
   /**
    * The isolated test harness's isolatable fixture points of a plugin for its execution decision
    * (tests only: {@link testIsolatedPointsFor}); undefined without the seam naming it.
