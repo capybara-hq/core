@@ -202,7 +202,7 @@ export class ConnectorAccountPolicies {
     actorTokenId?: string,
   ): Promise<void> {
     await this.orgLock.lockAndAuthorize(orgId, accountId, "connectors.use");
-    await this.connector(orgId, connectorId);
+    const connector = await this.connector(orgId, connectorId);
     const pushSet = Object.keys(changes).filter(
       (n) => n.startsWith(GIT_PUSH_PREFIX) && changes[n] !== null,
     );
@@ -220,19 +220,42 @@ export class ConnectorAccountPolicies {
     const names = Object.keys(changes);
     if (names.length === 0) return;
     // a push decision has no connector_tools row: clearing one (or none) is always known
-    const known = new Set(
+    const known = new Map(
       (
         await this.db
           .selectFrom("connector_tools")
-          .select("name")
+          .select(["name", "default_policy"])
           .where("connector_id", "=", connectorId)
           .where("name", "in", names)
           .execute()
-      ).map((r) => r.name),
+      ).map((r) => [r.name, r.default_policy]),
     );
     const unknown = names.find((n) => !known.has(n) && !n.startsWith(GIT_PUSH_PREFIX));
     if (unknown !== undefined) {
       throw new ApiError("connector.tool_not_found", `No tool ${unknown} in this connector`);
+    }
+    if (actorTokenId !== undefined) {
+      const rows = await this.db
+        .selectFrom("connector_tool_account_policies")
+        .select(["tool_name", "policy"])
+        .where("org_id", "=", orgId)
+        .where("connector_id", "=", connectorId)
+        .where("account_id", "=", accountId)
+        .where("tool_name", "in", names)
+        .execute();
+      const mine = new Map(rows.map((r) => [r.tool_name, r.policy]));
+      const rank = { deny: 0, ask: 1, allow: 2 };
+      for (const name of names) {
+        const fallback = known.get(name) ?? connector.gitPushPolicy;
+        const before = mine.get(name) ?? fallback;
+        const after = changes[name] ?? fallback;
+        if (changes[name] === "allow" || rank[after] > rank[before]) {
+          throw new ApiError(
+            "auth.session_required",
+            "Use a web session to widen a connector policy",
+          );
+        }
+      }
     }
     const cleared = names.filter((n) => changes[n] === null);
     if (cleared.length > 0) {

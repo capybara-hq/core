@@ -16,6 +16,8 @@ export type OperationAuthz = { orgAction: OrgAction } | { superAdmin: true };
 
 /** What an operation's handler gets besides its input: the actor and where the call happens. */
 export interface OperationContext {
+  /** The pipeline resumed a person-only operation after approval. */
+  personallyConfirmed?: true;
   orgId: string;
   /** The run's trigger account (spec §6.1), the principal the handler acts as. */
   actorAccountId: string;

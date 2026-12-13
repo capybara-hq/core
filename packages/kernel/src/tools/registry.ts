@@ -153,6 +153,8 @@ export interface BuiltinCallContext extends ToolCallContext {
    * call that takes a file binds the bytes to the file its card showed.
    */
   approvalId?: string;
+  /** This exact call was approved once by the requesting account in an interactive session. */
+  personallyConfirmed?: true;
   /**
    * The submitted secure input request of this call (profiles govern every approval, R4): a
    * `Platform` call with person fields reads the person's sealed values by it.

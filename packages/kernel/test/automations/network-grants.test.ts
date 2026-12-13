@@ -494,7 +494,7 @@ describe("adding network grants", () => {
 describe("who may approve domains", () => {
   const refusal = "Network domains are approved on the task page by a person.";
 
-  it("a personal access token cannot add or create network grants", async () => {
+  it("a personal access token cannot add or create tool or network grants", async () => {
     const s = await setup();
     const taskId = await createTask(s);
     const pat = await apiTokensFor(db).createPersonal(s.accountId, { name: "cli" });
@@ -505,6 +505,19 @@ describe("who may approve domains", () => {
         headers: { authorization: `Bearer ${pat.token}`, "x-capybara-csrf": "1" },
         payload: payload as Record<string, unknown>,
       });
+    const grants = [{ toolKey: "AskUserQuestion" }];
+    const add = await viaPat(`${base()}/${taskId}/grants`, { grants });
+    expect(codeOf(add)).toBe("auth.session_required");
+    const create = await viaPat(base(), {
+      agentId: s.agentId,
+      name: "Nightly",
+      prompt: "Ask.",
+      trigger: { kind: "cron", expr: "0 9 * * *" },
+      mode: "new",
+      deviceId: s.deviceId,
+      grants,
+    });
+    expect(codeOf(create)).toBe("auth.session_required");
     let res = await viaPat(`${base()}/${taskId}/grants`, {
       grants: [{ toolKey: "network:files.example.com" }],
     });
@@ -525,7 +538,7 @@ describe("who may approve domains", () => {
     expect(await grantKeys(s, taskId)).toEqual([]);
   });
 
-  it("the Platform operations cannot add or create network grants", async () => {
+  it("the Platform operations cannot add or create tool or network grants", async () => {
     const s = await setup();
     const taskId = await createTask(s);
     const ops = k.app.get(PlatformOperations);

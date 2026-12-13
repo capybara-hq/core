@@ -121,6 +121,9 @@ beforeEach(async () => {
   agentId = (res.json() as { agent: { id: string } }).agent.id;
 });
 
+const createAsPerson = (org: string, account: string, input: CreateTaskInput, zone?: string) =>
+  svc.create(org, account, { approvedBy: "session" }, input, zone);
+
 const daily = (over: Partial<CreateTaskInput> = {}): CreateTaskInput => ({
   agentId,
   name: "Daily digest",
@@ -176,7 +179,7 @@ async function seedThread(
 describe("AutomationsService", () => {
   it("creates with the account zone, else the browser zone", async () => {
     const browser = await withOrgScope(orgId, () =>
-      svc.create(orgId, aliceId, daily(), "Europe/Berlin"),
+      createAsPerson(orgId, aliceId, daily(), "Europe/Berlin"),
     );
     expect(browser.trigger).toMatchObject({ timeZone: "Europe/Berlin" });
     await db
@@ -185,11 +188,11 @@ describe("AutomationsService", () => {
       .where("id", "=", aliceId)
       .execute();
     const own = await withOrgScope(orgId, () =>
-      svc.create(orgId, aliceId, daily(), "Europe/Berlin"),
+      createAsPerson(orgId, aliceId, daily(), "Europe/Berlin"),
     );
     expect(own.trigger).toMatchObject({ timeZone: "Asia/Shanghai" });
     const explicit = await withOrgScope(orgId, () =>
-      svc.create(orgId, aliceId, daily({ timeZone: "America/New_York" })),
+      createAsPerson(orgId, aliceId, daily({ timeZone: "America/New_York" })),
     );
     expect(explicit.trigger).toMatchObject({ timeZone: "America/New_York" });
     // 09:00 Shanghai is 01:00Z; the jitter is added on top
@@ -208,38 +211,42 @@ describe("AutomationsService", () => {
     expect(
       await codeOf(
         withOrgScope(orgId, () =>
-          svc.create(orgId, aliceId, daily({ trigger: { kind: "cron", expr: "*/30 * * * *" } })),
+          createAsPerson(
+            orgId,
+            aliceId,
+            daily({ trigger: { kind: "cron", expr: "*/30 * * * *" } }),
+          ),
         ),
       ),
     ).toBe("automation.interval_too_short");
     await setAutomations({ minIntervalMinutes: 30 });
     const ok = await withOrgScope(orgId, () =>
-      svc.create(orgId, aliceId, daily({ trigger: { kind: "cron", expr: "*/30 * * * *" } })),
+      createAsPerson(orgId, aliceId, daily({ trigger: { kind: "cron", expr: "*/30 * * * *" } })),
     );
     expect(ok.trigger).toMatchObject({ expr: "*/30 * * * *" });
     expect(
       await codeOf(
         withOrgScope(orgId, () =>
-          svc.create(orgId, aliceId, daily({ trigger: { kind: "cron", expr: "nope" } })),
+          createAsPerson(orgId, aliceId, daily({ trigger: { kind: "cron", expr: "nope" } })),
         ),
       ),
     ).toBe("automation.invalid_cron");
     expect(
       await codeOf(
-        withOrgScope(orgId, () => svc.create(orgId, aliceId, daily({ timeZone: "Mars/Base" }))),
+        withOrgScope(orgId, () => createAsPerson(orgId, aliceId, daily({ timeZone: "Mars/Base" }))),
       ),
     ).toBe("automation.invalid_time_zone");
   });
 
   it("lowered limit refuses new tasks only", async () => {
     await setAutomations({ maxTasksPerMember: 2 });
-    const a = await withOrgScope(orgId, () => svc.create(orgId, aliceId, daily()));
-    await withOrgScope(orgId, () => svc.create(orgId, aliceId, daily()));
-    expect(await codeOf(withOrgScope(orgId, () => svc.create(orgId, aliceId, daily())))).toBe(
+    const a = await withOrgScope(orgId, () => createAsPerson(orgId, aliceId, daily()));
+    await withOrgScope(orgId, () => createAsPerson(orgId, aliceId, daily()));
+    expect(await codeOf(withOrgScope(orgId, () => createAsPerson(orgId, aliceId, daily())))).toBe(
       "automation.limit_reached",
     );
     // bob is counted on his own
-    await withOrgScope(orgId, () => svc.create(orgId, bobId, daily()));
+    await withOrgScope(orgId, () => createAsPerson(orgId, bobId, daily()));
     await setAutomations({ maxTasksPerMember: 1 });
     // existing tasks keep working: pause, resume, edit
     await inOrg(() => svc.pause(orgId, me(aliceId), a.id));
@@ -247,31 +254,31 @@ describe("AutomationsService", () => {
     expect(
       (await withOrgScope(orgId, () => svc.update(orgId, aliceId, a.id, { name: "Renamed" }))).name,
     ).toBe("Renamed");
-    expect(await codeOf(withOrgScope(orgId, () => svc.create(orgId, aliceId, daily())))).toBe(
+    expect(await codeOf(withOrgScope(orgId, () => createAsPerson(orgId, aliceId, daily())))).toBe(
       "automation.limit_reached",
     );
     await setAutomations({ maxTasksPerMember: 20, maxTasksPerOrg: 3 });
-    expect(await codeOf(withOrgScope(orgId, () => svc.create(orgId, bobId, daily())))).toBe(
+    expect(await codeOf(withOrgScope(orgId, () => createAsPerson(orgId, bobId, daily())))).toBe(
       "automation.limit_reached",
     );
     await setAutomations({ enabled: false, maxTasksPerOrg: 200 });
-    expect(await codeOf(withOrgScope(orgId, () => svc.create(orgId, bobId, daily())))).toBe(
+    expect(await codeOf(withOrgScope(orgId, () => createAsPerson(orgId, bobId, daily())))).toBe(
       "automation.disabled",
     );
   });
 
   it("guest cannot create", async () => {
-    expect(await codeOf(withOrgScope(orgId, () => svc.create(orgId, guestId, daily())))).toBe(
+    expect(await codeOf(withOrgScope(orgId, () => createAsPerson(orgId, guestId, daily())))).toBe(
       "forbidden",
     );
-    expect(await codeOf(withOrgScope(orgId, () => svc.create(orgId, randomUUID(), daily())))).toBe(
-      "forbidden",
-    );
+    expect(
+      await codeOf(withOrgScope(orgId, () => createAsPerson(orgId, randomUUID(), daily()))),
+    ).toBe("forbidden");
   });
 
   it("task views name the creator as a person with an avatar URL", async () => {
-    const a = await withOrgScope(orgId, () => svc.create(orgId, aliceId, daily()));
-    const b = await withOrgScope(orgId, () => svc.create(orgId, bobId, daily()));
+    const a = await withOrgScope(orgId, () => createAsPerson(orgId, aliceId, daily()));
+    const b = await withOrgScope(orgId, () => createAsPerson(orgId, bobId, daily()));
     await giveUploadAvatar(db, aliceId);
     const listed = (await inOrg(() => svc.list(orgId, me(adminId, "admin"), { all: true, ...P1 })))
       .items;
@@ -288,8 +295,8 @@ describe("AutomationsService", () => {
   });
 
   it("admin lists, pauses, deletes others' tasks", async () => {
-    const a = await withOrgScope(orgId, () => svc.create(orgId, aliceId, daily()));
-    const b = await withOrgScope(orgId, () => svc.create(orgId, bobId, daily()));
+    const a = await withOrgScope(orgId, () => createAsPerson(orgId, aliceId, daily()));
+    const b = await withOrgScope(orgId, () => createAsPerson(orgId, bobId, daily()));
     expect((await inOrg(() => svc.list(orgId, me(aliceId), P1))).items.map((t) => t.id)).toEqual([
       a.id,
     ]);
@@ -340,7 +347,7 @@ describe("AutomationsService", () => {
   });
 
   it("admin cannot update another's task (automation.forbidden)", async () => {
-    const a = await withOrgScope(orgId, () => svc.create(orgId, aliceId, daily()));
+    const a = await withOrgScope(orgId, () => createAsPerson(orgId, aliceId, daily()));
     expect(
       await codeOf(
         withOrgScope(orgId, () => svc.update(orgId, adminId, a.id, { prompt: "Other" })),
@@ -349,7 +356,9 @@ describe("AutomationsService", () => {
     expect(
       await codeOf(
         withOrgScope(orgId, () =>
-          svc.addGrants(orgId, adminId, a.id, [{ toolKey: "AskUserQuestion" }]),
+          svc.addGrants(orgId, adminId, a.id, [{ toolKey: "AskUserQuestion" }], {
+            approvedBy: "session",
+          }),
         ),
       ),
     ).toBe("automation.forbidden");
@@ -366,27 +375,29 @@ describe("AutomationsService", () => {
     const conv = await createConv(alice, orgId, agentId);
     expect(
       await codeOf(
-        withOrgScope(orgId, () => svc.create(orgId, aliceId, daily({ conversationId: conv }))),
+        withOrgScope(orgId, () => createAsPerson(orgId, aliceId, daily({ conversationId: conv }))),
       ),
     ).toBe("automation.target_invalid");
     expect(
       await codeOf(
-        withOrgScope(orgId, () => svc.create(orgId, aliceId, daily({ mode: "conversation" }))),
+        withOrgScope(orgId, () => createAsPerson(orgId, aliceId, daily({ mode: "conversation" }))),
       ),
     ).toBe("automation.target_invalid");
     expect(
-      await codeOf(withOrgScope(orgId, () => svc.create(orgId, aliceId, daily({ mode: "chat" })))),
+      await codeOf(
+        withOrgScope(orgId, () => createAsPerson(orgId, aliceId, daily({ mode: "chat" }))),
+      ),
     ).toBe("automation.target_invalid");
     // someone else's conversation is not a target
     expect(
       await codeOf(
         withOrgScope(orgId, () =>
-          svc.create(orgId, bobId, daily({ mode: "conversation", conversationId: conv })),
+          createAsPerson(orgId, bobId, daily({ mode: "conversation", conversationId: conv })),
         ),
       ),
     ).toBe("automation.target_invalid");
     const t = await withOrgScope(orgId, () =>
-      svc.create(orgId, aliceId, daily({ mode: "conversation", conversationId: conv })),
+      createAsPerson(orgId, aliceId, daily({ mode: "conversation", conversationId: conv })),
     );
     expect(t).toMatchObject({ mode: "conversation", conversationId: conv, chat: null });
     expect(
@@ -408,12 +419,12 @@ describe("AutomationsService", () => {
     const dm = (chatId: string, connectionId = conn) =>
       daily({ mode: "chat", chat: { connectionId, chatId, chatType: "dm" } });
     // an archived DM row is enough
-    const t = await withOrgScope(orgId, () => svc.create(orgId, aliceId, dm("chat-a")));
+    const t = await withOrgScope(orgId, () => createAsPerson(orgId, aliceId, dm("chat-a")));
     expect(t.chat).toEqual({ connectionId: conn, chatId: "chat-a", chatType: "dm" });
     // bob's DM is not alice's
-    expect(await codeOf(withOrgScope(orgId, () => svc.create(orgId, aliceId, dm("chat-b"))))).toBe(
-      "automation.target_invalid",
-    );
+    expect(
+      await codeOf(withOrgScope(orgId, () => createAsPerson(orgId, aliceId, dm("chat-b")))),
+    ).toBe("automation.target_invalid");
     // a connection bound to another agent
     const other = await alice({
       method: "POST",
@@ -432,7 +443,7 @@ describe("AutomationsService", () => {
     const conn2 = await seedConnection(otherAgent);
     await seedThread(conn2, "chat-a", "dm:ext-alice", aliceId);
     expect(
-      await codeOf(withOrgScope(orgId, () => svc.create(orgId, aliceId, dm("chat-a", conn2)))),
+      await codeOf(withOrgScope(orgId, () => createAsPerson(orgId, aliceId, dm("chat-a", conn2)))),
     ).toBe("automation.target_invalid");
     // an inactive connection
     await db
@@ -440,9 +451,9 @@ describe("AutomationsService", () => {
       .set({ status: "disabled" })
       .where("id", "=", conn)
       .execute();
-    expect(await codeOf(withOrgScope(orgId, () => svc.create(orgId, aliceId, dm("chat-a"))))).toBe(
-      "automation.target_invalid",
-    );
+    expect(
+      await codeOf(withOrgScope(orgId, () => createAsPerson(orgId, aliceId, dm("chat-a")))),
+    ).toBe("automation.target_invalid");
     await db
       .updateTable("channel_connections")
       .set({ status: "active" })
@@ -451,22 +462,23 @@ describe("AutomationsService", () => {
     // a group needs alice's thread there (fake-im has threads)
     const group = (chatId: string) =>
       daily({ mode: "chat", chat: { connectionId: conn, chatId, chatType: "group" } });
-    expect(await codeOf(withOrgScope(orgId, () => svc.create(orgId, aliceId, group("grp"))))).toBe(
-      "automation.target_invalid",
-    );
+    expect(
+      await codeOf(withOrgScope(orgId, () => createAsPerson(orgId, aliceId, group("grp")))),
+    ).toBe("automation.target_invalid");
     await seedThread(conn, "grp", "om_root_1", aliceId);
     expect(
-      (await withOrgScope(orgId, () => svc.create(orgId, aliceId, group("grp")))).chat?.chatType,
+      (await withOrgScope(orgId, () => createAsPerson(orgId, aliceId, group("grp")))).chat
+        ?.chatType,
     ).toBe("group");
     // a DM chat type does not accept a group's thread row
-    expect(await codeOf(withOrgScope(orgId, () => svc.create(orgId, aliceId, dm("grp"))))).toBe(
+    expect(await codeOf(withOrgScope(orgId, () => createAsPerson(orgId, aliceId, dm("grp"))))).toBe(
       "automation.target_invalid",
     );
   });
 
   it("refuses a forbidden or role-escalated tool as a grant", async () => {
     const t = await withOrgScope(orgId, () =>
-      svc.create(orgId, aliceId, daily({ grants: [{ toolKey: "AskUserQuestion" }] })),
+      createAsPerson(orgId, aliceId, daily({ grants: [{ toolKey: "AskUserQuestion" }] })),
     );
     const grants = await withOrgScope(orgId, () => svc.grants(orgId, me(aliceId), t.id));
     expect(grants).toHaveLength(1);
@@ -479,7 +491,11 @@ describe("AutomationsService", () => {
       { toolKey: "AskUserQuestion", connectorId: randomUUID() },
     ]) {
       expect(
-        await codeOf(withOrgScope(orgId, () => svc.addGrants(orgId, aliceId, t.id, [g]))),
+        await codeOf(
+          withOrgScope(orgId, () =>
+            svc.addGrants(orgId, aliceId, t.id, [g], { approvedBy: "session" }),
+          ),
+        ),
       ).toBe("automation.grant_not_allowed");
     }
     await db
@@ -494,7 +510,7 @@ describe("AutomationsService", () => {
     expect(
       await codeOf(
         withOrgScope(orgId, () =>
-          svc.create(orgId, aliceId, daily({ grants: [{ toolKey: "AskUserQuestion" }] })),
+          createAsPerson(orgId, aliceId, daily({ grants: [{ toolKey: "AskUserQuestion" }] })),
         ),
       ),
     ).toBe("automation.grant_not_allowed");
@@ -545,12 +561,18 @@ describe("AutomationsService", () => {
   it("once in the past is refused", async () => {
     const once = (at: string) => daily({ trigger: { kind: "once", at }, timeZone: "UTC" });
     expect(
-      await codeOf(withOrgScope(orgId, () => svc.create(orgId, aliceId, once("2020-01-01T09:00")))),
+      await codeOf(
+        withOrgScope(orgId, () => createAsPerson(orgId, aliceId, once("2020-01-01T09:00"))),
+      ),
     ).toBe("automation.once_in_past");
     expect(
-      await codeOf(withOrgScope(orgId, () => svc.create(orgId, aliceId, once("2030-02-30T09:00")))),
+      await codeOf(
+        withOrgScope(orgId, () => createAsPerson(orgId, aliceId, once("2030-02-30T09:00"))),
+      ),
     ).toBe("automation.invalid_once_time");
-    const t = await withOrgScope(orgId, () => svc.create(orgId, aliceId, once("2030-01-01T09:00")));
+    const t = await withOrgScope(orgId, () =>
+      createAsPerson(orgId, aliceId, once("2030-01-01T09:00")),
+    );
     expect(t).toMatchObject({ jitterSeconds: 0, expiresAt: null });
     expect(t.nextRunAt?.toISOString()).toBe("2030-01-01T09:00:00.000Z");
   });
@@ -558,36 +580,36 @@ describe("AutomationsService", () => {
   it("expires_at: the creator's value wins, else the org default for a cron task", async () => {
     const until = new Date(Date.now() + 3 * 86_400_000);
     expect(
-      (await withOrgScope(orgId, () => svc.create(orgId, aliceId, daily({ expiresAt: until }))))
+      (await withOrgScope(orgId, () => createAsPerson(orgId, aliceId, daily({ expiresAt: until }))))
         .expiresAt,
     ).toEqual(until);
     expect(
-      (await withOrgScope(orgId, () => svc.create(orgId, aliceId, daily()))).expiresAt,
+      (await withOrgScope(orgId, () => createAsPerson(orgId, aliceId, daily()))).expiresAt,
     ).toBeNull();
     expect(
       await codeOf(
         withOrgScope(orgId, () =>
-          svc.create(orgId, aliceId, daily({ expiresAt: new Date(Date.now() - 1000) })),
+          createAsPerson(orgId, aliceId, daily({ expiresAt: new Date(Date.now() - 1000) })),
         ),
       ),
     ).toBe("validation_failed");
     await setAutomations({ defaultExpiryDays: 7 });
     // an explicit expiry beats the org default
     expect(
-      (await withOrgScope(orgId, () => svc.create(orgId, aliceId, daily({ expiresAt: until }))))
+      (await withOrgScope(orgId, () => createAsPerson(orgId, aliceId, daily({ expiresAt: until }))))
         .expiresAt,
     ).toEqual(until);
     // absent or null: the org default
     for (const over of [{}, { expiresAt: null }]) {
       const before = Date.now();
-      const t = await withOrgScope(orgId, () => svc.create(orgId, aliceId, daily(over)));
+      const t = await withOrgScope(orgId, () => createAsPerson(orgId, aliceId, daily(over)));
       const ms = (t.expiresAt?.getTime() ?? 0) - before;
       expect(ms).toBeGreaterThanOrEqual(7 * 86_400_000 - 1000);
       expect(ms).toBeLessThan(7 * 86_400_000 + 60_000);
     }
     // the default applies to recurring tasks only
     const once = await withOrgScope(orgId, () =>
-      svc.create(orgId, aliceId, daily({ trigger: { kind: "once", at: "2030-01-01T09:00" } })),
+      createAsPerson(orgId, aliceId, daily({ trigger: { kind: "once", at: "2030-01-01T09:00" } })),
     );
     expect(once.expiresAt).toBeNull();
   });
@@ -595,18 +617,18 @@ describe("AutomationsService", () => {
   it("caps the name and prompt lengths", async () => {
     expect(
       await codeOf(
-        withOrgScope(orgId, () => svc.create(orgId, aliceId, daily({ name: "n".repeat(201) }))),
+        withOrgScope(orgId, () => createAsPerson(orgId, aliceId, daily({ name: "n".repeat(201) }))),
       ),
     ).toBe("validation_failed");
     expect(
       await codeOf(
         withOrgScope(orgId, () =>
-          svc.create(orgId, aliceId, daily({ prompt: "p".repeat(20_001) })),
+          createAsPerson(orgId, aliceId, daily({ prompt: "p".repeat(20_001) })),
         ),
       ),
     ).toBe("validation_failed");
     const t = await withOrgScope(orgId, () =>
-      svc.create(orgId, aliceId, daily({ name: "n".repeat(200), prompt: "p".repeat(20_000) })),
+      createAsPerson(orgId, aliceId, daily({ name: "n".repeat(200), prompt: "p".repeat(20_000) })),
     );
     expect(
       await codeOf(withOrgScope(orgId, () => svc.update(orgId, aliceId, t.id, { name: "  " }))),
@@ -620,7 +642,7 @@ describe("AutomationsService", () => {
 
   it("changing the agent re-checks the task's grants", async () => {
     const t = await withOrgScope(orgId, () =>
-      svc.create(orgId, aliceId, daily({ grants: [{ toolKey: "AskUserQuestion" }] })),
+      createAsPerson(orgId, aliceId, daily({ grants: [{ toolKey: "AskUserQuestion" }] })),
     );
     const mkAgent = async (keep: string[]) => {
       const res = await alice({
@@ -659,7 +681,7 @@ describe("AutomationsService", () => {
   it("resume recomputes next_run_at from now", async () => {
     const trigger = { kind: "cron", expr: "0 * * * *" } as const;
     const t = await withOrgScope(orgId, () =>
-      svc.create(orgId, aliceId, daily({ trigger, timeZone: "UTC" })),
+      createAsPerson(orgId, aliceId, daily({ trigger, timeZone: "UTC" })),
     );
     const paused = await inOrg(() => svc.pause(orgId, me(aliceId), t.id));
     expect(paused).toMatchObject({ status: "paused", pauseReason: "creator", pausedBy: aliceId });
@@ -701,24 +723,30 @@ describe("AutomationsService", () => {
     // a conversation or chat task runs with that conversation's selection and device
     for (const over of [{ model: fake1 }, { effort: "high" }, { deviceId: randomUUID() }]) {
       expect(
-        await codeOf(withOrgScope(orgId, () => svc.create(orgId, aliceId, { ...inConv, ...over }))),
+        await codeOf(
+          withOrgScope(orgId, () => createAsPerson(orgId, aliceId, { ...inConv, ...over })),
+        ),
       ).toBe("validation_failed");
     }
     // a new-conversation task: the model must resolve and offer the effort
     expect(
       await codeOf(
         withOrgScope(orgId, () =>
-          svc.create(orgId, aliceId, daily({ model: { provider: "model-fake", model: "nope" } })),
+          createAsPerson(
+            orgId,
+            aliceId,
+            daily({ model: { provider: "model-fake", model: "nope" } }),
+          ),
         ),
       ),
     ).toBe("agent.model_unavailable");
     expect(
       await codeOf(
-        withOrgScope(orgId, () => svc.create(orgId, aliceId, daily({ effort: "xhigh" }))),
+        withOrgScope(orgId, () => createAsPerson(orgId, aliceId, daily({ effort: "xhigh" }))),
       ),
     ).toBe("validation_failed");
     const t = await withOrgScope(orgId, () =>
-      svc.create(orgId, aliceId, daily({ model: fake1, effort: "high" })),
+      createAsPerson(orgId, aliceId, daily({ model: fake1, effort: "high" })),
     );
     expect(t).toMatchObject({ model: fake1, effort: "high" });
     expect(
@@ -751,7 +779,7 @@ describe("AutomationsService", () => {
   });
 
   it("update with a null expiry falls back to the org default for a cron task", async () => {
-    const t = await withOrgScope(orgId, () => svc.create(orgId, aliceId, daily()));
+    const t = await withOrgScope(orgId, () => createAsPerson(orgId, aliceId, daily()));
     expect(t.expiresAt).toBeNull();
     await setAutomations({ defaultExpiryDays: 7 });
     const before = Date.now();
@@ -763,7 +791,7 @@ describe("AutomationsService", () => {
     expect(ms).toBeLessThan(7 * 86_400_000 + 60_000);
     // a one-off task has no default expiry
     const once = await withOrgScope(orgId, () =>
-      svc.create(orgId, aliceId, daily({ trigger: { kind: "once", at: "2030-01-01T09:00" } })),
+      createAsPerson(orgId, aliceId, daily({ trigger: { kind: "once", at: "2030-01-01T09:00" } })),
     );
     expect(
       (await withOrgScope(orgId, () => svc.update(orgId, aliceId, once.id, { expiresAt: null })))
@@ -772,7 +800,7 @@ describe("AutomationsService", () => {
   });
 
   it("a creator demoted to guest still lists, pauses and deletes their own tasks", async () => {
-    const t = await withOrgScope(orgId, () => svc.create(orgId, aliceId, daily()));
+    const t = await withOrgScope(orgId, () => createAsPerson(orgId, aliceId, daily()));
     await db
       .updateTable("memberships")
       .set({ role: "guest" })
@@ -788,7 +816,7 @@ describe("AutomationsService", () => {
   });
 
   it("pauseFor pauses an active task once, with the reason", async () => {
-    const t = await withOrgScope(orgId, () => svc.create(orgId, aliceId, daily()));
+    const t = await withOrgScope(orgId, () => createAsPerson(orgId, aliceId, daily()));
     await inOrg(() => svc.pauseFor(db, t.id, "agent_gone", null));
     await inOrg(() => svc.pauseFor(db, t.id, "failures", null));
     expect(await inOrg(() => svc.get(orgId, me(aliceId), t.id))).toMatchObject({
@@ -835,9 +863,9 @@ describe("AutomationsService.calendar", () => {
   };
 
   it("a member reads their own tasks only; all is for org admins", async () => {
-    const mine = await withOrgScope(orgId, () => svc.create(orgId, aliceId, daily()));
+    const mine = await withOrgScope(orgId, () => createAsPerson(orgId, aliceId, daily()));
     const theirs = await withOrgScope(orgId, () =>
-      svc.create(orgId, bobId, daily({ name: "Bob's" })),
+      createAsPerson(orgId, bobId, daily({ name: "Bob's" })),
     );
     const runId = await pastRun(mine.id);
     await pastRun(theirs.id);
@@ -857,9 +885,9 @@ describe("AutomationsService.calendar", () => {
 
   it("an admin's all sees every task, without another member's conversation, error or grants", async () => {
     const mine = await withOrgScope(orgId, () =>
-      svc.create(orgId, adminId, daily({ name: "Admin's" })),
+      createAsPerson(orgId, adminId, daily({ name: "Admin's" })),
     );
-    const theirs = await withOrgScope(orgId, () => svc.create(orgId, aliceId, daily()));
+    const theirs = await withOrgScope(orgId, () => createAsPerson(orgId, aliceId, daily()));
     await pastRun(mine.id);
     await pastRun(theirs.id);
     const a = await inOrg(() => svc.calendar(orgId, me(adminId, "admin"), week({ all: true })));
@@ -889,7 +917,7 @@ describe("AutomationsService.calendar", () => {
   });
 
   it("taskId must be a task the caller may see", async () => {
-    const theirs = await withOrgScope(orgId, () => svc.create(orgId, bobId, daily()));
+    const theirs = await withOrgScope(orgId, () => createAsPerson(orgId, bobId, daily()));
     const range = { ...week({ taskId: theirs.id }), to: new Date(week().from.getTime() + DAY) };
     expect(await codeOf(inOrg(() => svc.calendar(orgId, me(aliceId), range)))).toBe(
       "automation.not_found",
@@ -903,7 +931,7 @@ describe("AutomationsService.calendar", () => {
   });
 
   it("a creator demoted to guest still reads their own", async () => {
-    const t = await withOrgScope(orgId, () => svc.create(orgId, aliceId, daily()));
+    const t = await withOrgScope(orgId, () => createAsPerson(orgId, aliceId, daily()));
     await db
       .updateTable("memberships")
       .set({ role: "guest" })
@@ -919,7 +947,7 @@ describe("AutomationsService.calendar", () => {
   });
 
   it("the first occurrence is next_run_at - jitter, and its at is next_run_at", async () => {
-    const t = await withOrgScope(orgId, () => svc.create(orgId, aliceId, daily()));
+    const t = await withOrgScope(orgId, () => createAsPerson(orgId, aliceId, daily()));
     const a = await inOrg(() => svc.calendar(orgId, me(aliceId), week()));
     const first = a.items.find((i) => i.kind === "occurrence");
     const next = t.nextRunAt?.getTime() ?? 0;
@@ -933,17 +961,17 @@ describe("AutomationsService.calendar", () => {
 
   it("deleted tasks are hidden; paused tasks and an org turned off have runs but no occurrences", async () => {
     const gone = await withOrgScope(orgId, () =>
-      svc.create(orgId, aliceId, daily({ name: "Gone" })),
+      createAsPerson(orgId, aliceId, daily({ name: "Gone" })),
     );
     await pastRun(gone.id);
     await inOrg(() => svc.remove(orgId, me(aliceId), gone.id));
     const paused = await withOrgScope(orgId, () =>
-      svc.create(orgId, aliceId, daily({ name: "Paused" })),
+      createAsPerson(orgId, aliceId, daily({ name: "Paused" })),
     );
     await pastRun(paused.id);
     await inOrg(() => svc.pause(orgId, me(aliceId), paused.id));
     const live = await withOrgScope(orgId, () =>
-      svc.create(orgId, aliceId, daily({ name: "Live" })),
+      createAsPerson(orgId, aliceId, daily({ name: "Live" })),
     );
     const a = await inOrg(() => svc.calendar(orgId, me(aliceId), week()));
     expect(a.tasks.map((t) => t.id).sort()).toEqual([paused.id, live.id].sort());
@@ -976,7 +1004,7 @@ describe("AutomationsService.calendar", () => {
       ),
     ).toBe("validation_failed");
     await inOrg(() => svc.calendar(orgId, me(aliceId), q(new Date(from.getTime() + 43 * DAY))));
-    const t = await withOrgScope(orgId, () => svc.create(orgId, aliceId, daily()));
+    const t = await withOrgScope(orgId, () => createAsPerson(orgId, aliceId, daily()));
     expect(
       await codeOf(
         inOrg(() =>

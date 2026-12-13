@@ -416,6 +416,8 @@ export interface ApprovalRecord {
   supersededRevision?: number | null;
   supersededReason?: string | null;
   scope: ApprovalScope | null;
+  /** Only set for an explicit session decision by the requested account. */
+  sessionConfirmed?: true;
   decidedBy: string | null;
   decidedAt: string | null;
   /** The reason given with a denial (null otherwise). */
@@ -824,6 +826,10 @@ function toRecord(r: Selectable<ApprovalsTable>): ApprovalRecord {
     supersededRevision: r.superseded_revision,
     supersededReason: r.superseded_reason,
     scope: r.scope,
+    ...(r.kind === "tool" &&
+      (r.detail as { sessionConfirmed?: unknown } | null)?.sessionConfirmed === true && {
+        sessionConfirmed: true as const,
+      }),
     decidedBy: r.decided_by,
     decidedAt: r.decided_at === null ? null : iso(r.decided_at),
     denyReason: r.deny_reason,
@@ -1760,6 +1766,7 @@ export class ApprovalsService {
     body: DecisionInput,
     actorTokenId?: string,
     via: DecisionVia = "web",
+    sessionAccountId?: string,
   ): Promise<ApprovalRecord> {
     const kind = await this.db
       .selectFrom("approvals")
@@ -1782,7 +1789,15 @@ export class ApprovalsService {
     if (kind.kind === "command") {
       return this.decideCommand(orgId, id, accountId, body, actorTokenId, via);
     }
-    const outcome = await this.decideToolIn(orgId, id, accountId, body, actorTokenId, via);
+    const outcome = await this.decideToolIn(
+      orgId,
+      id,
+      accountId,
+      body,
+      actorTokenId,
+      via,
+      sessionAccountId,
+    );
     // a leak refusal committed only the leaked paths (the approval stays pending), then refuses
     if ("leaked" in outcome) {
       throw new ApiError(
@@ -2748,6 +2763,7 @@ export class ApprovalsService {
     body: DecisionInput,
     actorTokenId: string | undefined,
     via: DecisionVia,
+    sessionAccountId?: string,
   ): Promise<DecideOutcome> {
     return this.decideTx(
       orgId,
@@ -2759,6 +2775,7 @@ export class ApprovalsService {
       undefined,
       undefined,
       via,
+      sessionAccountId,
     );
   }
 
@@ -2777,6 +2794,7 @@ export class ApprovalsService {
     git?: GitDecision,
     command?: CommandDecision,
     via: DecisionVia = "web",
+    sessionAccountId?: string,
   ): Promise<DecideOutcome> {
     const t = this.db.db;
     // lock order: the conversation, the approval, then the run (as a stop of the waiting run)
@@ -2961,6 +2979,15 @@ export class ApprovalsService {
         status: approved ? "approved" : "denied",
         ...(callSignature && { signature: JSON.stringify(callSignature) }),
         scope,
+        ...(approved &&
+          before.kind === "tool" &&
+          via === "web" &&
+          actorTokenId === undefined &&
+          sessionAccountId === accountId &&
+          before.requestedFor === accountId &&
+          scope === "once" && {
+            detail: JSON.stringify({ ...(locked.detail as object | null), sessionConfirmed: true }),
+          }),
         decided_by: accountId,
         decided_at: sql<Date>`now()`,
         deny_reason: reason ?? null,

@@ -158,6 +158,8 @@ const callCtx = (accountId: string, conversationId: string): BuiltinCallContext 
   conversationId,
   rootConversationId: conversationId,
   callId: randomUUID(),
+  approvalId: randomUUID(),
+  personallyConfirmed: true,
   signal: new AbortController().signal,
 });
 const runTool = (name: string, input: unknown, ctx: BuiltinCallContext) =>
@@ -210,18 +212,45 @@ async function seedDm(conv: string, accountId: string): Promise<string> {
 
 const dailyTask = (accountId: string, name = "Digest"): Promise<Automation> =>
   withOrgScope(orgId, () =>
-    svc().create(orgId, accountId, {
-      agentId,
-      name,
-      prompt: "Summarize yesterday.",
-      trigger: { kind: "cron", expr: "0 9 * * *" },
-      timeZone: "UTC",
-      mode: "new",
-      grants: [{ toolKey: "CurrentTime" }],
-    }),
+    svc().create(
+      orgId,
+      accountId,
+      { approvedBy: "session" },
+      {
+        agentId,
+        name,
+        prompt: "Summarize yesterday.",
+        trigger: { kind: "cron", expr: "0 9 * * *" },
+        timeZone: "UTC",
+        mode: "new",
+        grants: [{ toolKey: "CurrentTime" }],
+      },
+    ),
   );
 
 describe("automation tools (spec §11)", () => {
+  it("a review model decision or an approval id alone cannot pre-approve automation tools", async () => {
+    const conv = await createConv(alice, orgId, agentId);
+    const { personallyConfirmed: _confirmed, approvalId: _id, ...ctx } = callCtx(aliceId, conv);
+    const input = {
+      name: "Nightly",
+      prompt: "Summarize",
+      cron: "0 9 * * *",
+      mode: "new",
+      approvedTools: ["CurrentTime"],
+    };
+    for (const evidence of [
+      { decision: { source: "review-model" as const } },
+      { approvalId: randomUUID() },
+      {},
+    ]) {
+      expect(await refusal(runTool("AutomationCreate", input, { ...ctx, ...evidence }))).toContain(
+        "web session",
+      );
+    }
+    expect(await db.selectFrom("automation_grants").selectAll().execute()).toEqual([]);
+  });
+
   it("AutomationCreate asks and the created task matches the approved input", async () => {
     await db
       .updateTable("accounts")

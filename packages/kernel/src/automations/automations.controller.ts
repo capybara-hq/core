@@ -182,9 +182,13 @@ export class AutomationsController {
     const { input, browserTimeZone } = createInputOf(body);
     // network domains only from a person's web session (never a personal access token)
     return {
-      task: await this.tasks.create(org.orgId, p.account.id, input, browserTimeZone, {
-        fromSession: p.via === "session",
-      }),
+      task: await this.tasks.create(
+        org.orgId,
+        p.account.id,
+        { approvedBy: p.via === "session" ? "session" : "none" },
+        input,
+        browserTimeZone,
+      ),
     };
   }
 
@@ -311,7 +315,7 @@ export class AutomationsController {
     const p = requireUser(principal);
     return {
       items: await this.tasks.addGrants(org.orgId, p.account.id, params.id, grantsOf(body.grants), {
-        fromSession: p.via === "session",
+        approvedBy: p.via === "session" ? "session" : "none",
       }),
     };
   }
