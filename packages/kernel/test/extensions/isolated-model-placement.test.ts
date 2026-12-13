@@ -112,6 +112,27 @@ it("admits the chat load archive only by exact identity and without embedding pr
   }
 });
 
+it.each(["embed", "generateImage"] as const)("rejects %s on the chat-only load pin", (method) => {
+  const plugin = "isolation-load-model";
+  const version = "0.1.0";
+  const { sha512 } = archive;
+  const pin = { plugin, version, sha512, point } as const;
+  const seam = { [KERNEL_ISOLATION_TEST_SEAMS]: { modelProviderFixture: pin } };
+  const { section } = archive.review;
+  const identity = { name: plugin, version };
+  const loadArchive = {
+    sha512,
+    review: {
+      section: { ...section, ...identity, manifest: { ...section.manifest, ...identity } },
+    },
+  };
+  const chat = { ...methods, embed: false, generateImage: false };
+  expect(() => bindModelFixture(seam, loadArchive, [chat], transport)).not.toThrow();
+  expect(() =>
+    bindModelFixture(seam, loadArchive, [{ ...chat, [method]: true }], transport),
+  ).toThrow();
+});
+
 it("admits only the pinned archive, without enabling default registration", async () => {
   const { section } = archive.review;
   expect(testIsolatedPointsFor(options, plugin)).toBeUndefined();

@@ -27,6 +27,7 @@ import { pinSigningKey } from "../../infra/database/extension-effect-key-lock.js
 import { appendEffect } from "../../infra/database/extension-handoff.js";
 import { withOrgScope } from "../../infra/database/org-scope.js";
 import { linkSignals } from "../../linked-signal.js";
+import { MODEL_FIXTURE_PLUGINS } from "../isolation-test-seam.js";
 import { ChildConnectorSessions } from "./child-connector.js";
 import { childDb, type DbInvocation } from "./child-db.js";
 import {
@@ -559,7 +560,7 @@ export function createChildSession(
     if (init.modelFixture) {
       if (
         mode === "setupCheck" ||
-        (manifest.name !== "model-fake" && manifest.name !== "isolation-load-model")
+        !Object.values(MODEL_FIXTURE_PLUGINS).some((name) => name === manifest.name)
       )
         throw new IsolatedRpcError("refused");
       registration = modelFixtureRegistration();

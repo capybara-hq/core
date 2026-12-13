@@ -2,6 +2,11 @@ import type { PluginExtensionSection } from "@capybara-hq/plugin-sdk";
 import { KERNEL_ISOLATION_TEST_SEAMS, type KernelIsolationTestSeams } from "../lifecycle/tokens.js";
 import type { IsolatedSectionGrant } from "./isolated/admission.js";
 
+export const MODEL_FIXTURE_PLUGINS = Object.freeze({
+  fake: "model-fake",
+  load: "isolation-load-model",
+} as const);
+
 type Revision = { plugin: string; version: string; sha512: string | null };
 
 /** The pin comes from the test host. The identity comes from the reviewed archive. */
@@ -13,8 +18,8 @@ export function modelFixtureFor(options: KernelIsolationTestSeams | undefined, r
   if (
     !pin ||
     !(
-      (pin.plugin === "model-fake" && pin.embeddingModel === "emb-1") ||
-      (pin.plugin === "isolation-load-model" &&
+      (pin.plugin === MODEL_FIXTURE_PLUGINS.fake && pin.embeddingModel === "emb-1") ||
+      (pin.plugin === MODEL_FIXTURE_PLUGINS.load &&
         pin.version === "0.1.0" &&
         !Object.hasOwn(pin, "embeddingModel"))
     ) ||
