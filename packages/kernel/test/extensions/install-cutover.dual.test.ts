@@ -4,12 +4,16 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { grantPackageRevision, startTestPostgres, startTestRedis } from "@capybara-hq/testing";
+import { sql } from "kysely";
 import { expect, it, vi } from "vitest";
 import { closeKernelApp, startKernelApp } from "../../src/app.js";
 import { ConfiguredExtensionDbIdentity } from "../../src/db/extension-db.js";
 import { kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import { openExtensionCli } from "../../src/extensions/cli.js";
+import { EffectiveConfigs } from "../../src/extensions/effective-config.js";
+import type { GrantEpoch } from "../../src/extensions/grant-epoch.js";
+import { ExtensionHost } from "../../src/extensions/host.js";
 import { isolatedRevision } from "../../src/extensions/isolated/revision.js";
 import { ExtensionRevisionGrants } from "../../src/extensions/revision-grants.js";
 import { asPlatform, withOrgScope } from "../../src/infra/database/org-scope.js";
@@ -26,7 +30,10 @@ vi.mock("../../src/extensions/isolated/sandbox.js", async (original) => ({
   probeExtensionSandboxChecks: async () => ({ ok: true }),
 }));
 
-it("holds both install generations behind durable warm and freeze receipts", async () => {
+it("holds both install generations behind durable warm and freeze receipts", () => cutover(false));
+it("aborts when the epoch actually changes inside the org check", () => cutover(true));
+
+async function cutover(changeDuringCheck: boolean) {
   const [postgres, redis] = await Promise.all([startTestPostgres(), startTestRedis()]);
   const root = await mkdtemp(join(tmpdir(), "capybara-isolated-revocation-"));
   const raw = createDb(postgres.url, 2);
@@ -184,6 +191,31 @@ it("holds both install generations behind durable warm and freeze receipts", asy
     const target = await asPlatform("store replacement", () =>
       cli.installs.ingest(null, bytes, { source: "file", ref: "replacement" }),
     );
+    // An approval advances the database epoch while the last local read is still
+    // fresh. Deliver the next poll during the org check, as on a busy replica.
+    const polls = new Set<number>();
+    for (const [index, app] of apps.entries()) {
+      const { grantEpoch } = app.get(ExtensionHost) as unknown as { grantEpoch: GrantEpoch };
+      grantEpoch.stop();
+      const prior = await grantEpoch.refresh();
+      expect(prior).toBeDefined();
+      const effective = app.get(EffectiveConfigs);
+      const get = effective.get.bind(effective);
+      vi.spyOn(effective, "get").mockImplementation(async (...args) => {
+        if (args[0] === orgId && args[1] === name && !polls.has(index)) {
+          polls.add(index);
+          if (changeDuringCheck)
+            await sql`update capybara.extension_grant_epoch set epoch=epoch+1 where id=1`.execute(
+              raw,
+            );
+          const now = await grantEpoch.refresh();
+          expect(now).toBeDefined();
+          expect(now).not.toBe(prior);
+          grantEpoch.start();
+        }
+        return get(...args);
+      });
+    }
     await asPlatform("review pending target", async () => {
       await expect(
         cli.ops.install(name, target.sha256, null, undefined, { catalogItemId: itemId }),
@@ -201,6 +233,30 @@ it("holds both install generations behind durable warm and freeze receipts", asy
     const update = asPlatform("publish replacement", () =>
       cli.ops.install(name, target.sha256, null, undefined, { catalogItemId: itemId }),
     );
+    if (changeDuringCheck) {
+      resume();
+      await expect(update).rejects.toMatchObject({
+        code: "extension.cutover_blocked",
+        details: [{ reason: "epoch_changed" }],
+      });
+      expect((await current()).sha256).toBe(old.sha256);
+      const events = await db
+        .selectFrom("audit_events")
+        .select("detail")
+        .where("action", "=", "extension.cutover_blocked")
+        .execute();
+      expect(events).toEqual([
+        {
+          detail: expect.objectContaining({
+            plugin: name,
+            reason: "epoch_changed",
+            phase: "warming",
+            replicaId: expect.any(String),
+          }),
+        },
+      ]);
+      return;
+    }
     await Promise.race([
       vi.waitFor(
         async () => {
@@ -242,6 +298,7 @@ it("holds both install generations behind durable warm and freeze receipts", asy
       expect(observations).toContain(`freeze-${index}`);
       expect(observations).toContain(`bind-${index}`);
     }
+    expect(polls.size).toBe(2);
     expect(replicas).toBe(2);
     await expect(issue(source)).rejects.toThrow();
     expect(held?.signal.aborted).toBe(false);
@@ -261,4 +318,4 @@ it("holds both install generations behind durable warm and freeze receipts", asy
     vi.restoreAllMocks();
     await Promise.all([postgres.stop(), redis.stop(), rm(root, { force: true, recursive: true })]);
   }
-});
+}

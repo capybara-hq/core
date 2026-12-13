@@ -61,6 +61,14 @@ For HTTP 409 `extension.cutover_blocked`, check `error.details` for the reason.
 
 - `warm_capacity` gives the shortfall in `missingWarmTargets`. The platform audit event
   `extension.cutover_blocked` and replica log identify the reporting replica and the count.
+- `timeout` means the warm-up deadline expired. `freeze_budget` means the final freeze
+  expired. Check the attempt's platform audit event for the phase, participant count
+  and pending receipts. The writer logs known blockers at the start of preparation.
+- `epoch_changed` means authorization changed during the checks. `epoch_unavailable`
+  means a replica could not confirm a fresh grant epoch. Check recent permission and
+  configuration changes or database connectivity. For `authority`, review the grants.
+- For `participant`, use the attempt ID and masked replica ID to find the failed step
+  in the replica logs. Writer failures record `preparation` or `publication`.
 - `unknown` means the attempt has no recorded cause. Check the writer logs for replica
   health at the time of the attempt. For `failing` or `not_configured`, restore the isolation
   checks or configure isolation. For `unknown_protocol`, finish rolling out compatible

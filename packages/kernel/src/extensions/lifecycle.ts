@@ -13,8 +13,8 @@ import { KERNEL_BUS, KERNEL_LOGGER } from "../infra/tokens.js";
 import type { KernelLogger } from "../log.js";
 import type { InstallWarmPermit } from "./approved-permissions.js";
 import type { HostIsolation } from "./execution-realm.js";
-import { CutoverCapacityError, ExtensionHost } from "./host.js";
-import { InstallAttempts } from "./install-attempts.js";
+import { CutoverAuthorityError, CutoverCapacityError, ExtensionHost } from "./host.js";
+import { type CutoverAbort, InstallAttempts } from "./install-attempts.js";
 import { ExtensionInstalls } from "./installs.js";
 import type { IsolatedRevocation } from "./isolated/authorization.js";
 import { ReplicaIsolationStore } from "./isolated/status.js";
@@ -340,7 +340,9 @@ export class ExtensionLifecycle {
     for (const row of await store.participating(replicaId, incarnation)) {
       if (!row.migrated_at || this.following.has(row.id)) continue;
       const follow = async () => {
-        let shortfall: { replicaId: string; missingWarmTargets: number } | undefined;
+        const replica = replicaReportId(replicaId, this.config.get().masterKey);
+        let failure: CutoverAbort = { reason: "timeout", replicaId: replica };
+        let step: "config" | "stage" | "receipt" = "config";
         let frozen = false;
         let warmed = false;
         let permit: InstallWarmPermit | undefined;
@@ -354,8 +356,10 @@ export class ExtensionLifecycle {
             }
             if (phase === "aborted") break;
             if (!warmed || (phase === "freezing" && !frozen)) {
+              step = "config";
               if (row.config_hash !== (await store.configHash(row.plugin)))
                 throw new Error("Deployment config changed");
+              step = "stage";
               const stage = await this.host.stageInstall(
                 {
                   ...row,
@@ -367,6 +371,7 @@ export class ExtensionLifecycle {
                 phase === "freezing",
               );
               permit = stage.permit;
+              step = "receipt";
               if (
                 !(await store.acknowledge(
                   permit,
@@ -381,20 +386,22 @@ export class ExtensionLifecycle {
             await sleep(frozen ? 25 : 100);
           }
         } catch (err) {
-          if (err instanceof CutoverCapacityError) {
-            shortfall = {
-              replicaId: replicaReportId(replicaId, this.config.get().masterKey),
-              missingWarmTargets: err.missingWarmTargets,
-            };
-          }
+          failure =
+            err instanceof CutoverCapacityError
+              ? { replicaId: replica, missingWarmTargets: err.missingWarmTargets }
+              : {
+                  replicaId: replica,
+                  step,
+                  reason: err instanceof CutoverAuthorityError ? err.reason : "participant",
+                };
           this.log.warn("Cannot stage extension install", {
-            ...shortfall,
+            ...failure,
             plugin: row.plugin,
             attemptId: row.id,
             err,
           });
         }
-        if (!this.stopped) await store.abort(row.plugin, row.id, shortfall);
+        if (!this.stopped) await store.abort(row.plugin, row.id, failure);
         if ((await store.phase(row.id)) === "published") {
           this.trigger("cutover-committed");
           return;

@@ -748,6 +748,20 @@ describe("confirm and the full-access acknowledgement (1.3d)", () => {
         } else {
           expect(result.statusCode).toBeGreaterThanOrEqual(400);
           expect(attempt.phase).toBe("aborted");
+          const records = await db
+            .selectFrom("audit_events")
+            .select("detail")
+            .where("action", "=", "extension.cutover_blocked")
+            .where("target", "=", attempt.id)
+            .execute();
+          expect(records).toEqual([
+            {
+              detail: expect.objectContaining({
+                reason: mode === "abort" ? "cancelled" : "publication",
+                phase: "freezing",
+              }),
+            },
+          ]);
           expect(await grantRows(name)).toEqual(before);
           expect((await installRow(name)).approved_version).toBe("1.1.0");
           if (mode === "scope") {

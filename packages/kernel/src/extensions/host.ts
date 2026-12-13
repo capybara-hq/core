@@ -839,6 +839,12 @@ function isolatedManifestOf(section: PluginExtensionSection): ExtensionManifest 
   return checked;
 }
 
+export class CutoverAuthorityError extends Error {
+  constructor(readonly reason: "epoch_changed" | "epoch_unavailable" | "authority") {
+    super(`Cannot confirm cutover authority (${reason})`);
+  }
+}
+
 /** Only the local host can diagnose a shortfall in the serving quota shared by A and B. */
 export class CutoverCapacityError extends Error {
   constructor(readonly missingWarmTargets: number) {
@@ -3640,7 +3646,18 @@ export class ExtensionHost {
       )
         throw new Error("The serving revision is not available for cutover");
       const db = kernelDb(this.deps.db);
-      await this.grantEpoch.ensureFresh();
+      // A still-fresh cache or an in-flight poll may predate this approval.
+      // Keep the two fences separate: setup between them may take seconds.
+      if ((await untilAborted(this.grantEpoch.refreshAfterCommit(), signal)) === undefined)
+        throw new CutoverAuthorityError("epoch_unavailable");
+      const confirm = async (permit: InstallWarmPermit, epoch: string | undefined) => {
+        if (epoch === undefined) throw new CutoverAuthorityError("epoch_unavailable");
+        const allowed = await mayPrewarmInstall(db, permit);
+        const current = this.grantEpoch.fresh();
+        if (current === undefined) throw new CutoverAuthorityError("epoch_unavailable");
+        if (current !== epoch) throw new CutoverAuthorityError("epoch_changed");
+        if (!allowed) throw new CutoverAuthorityError("authority");
+      };
       let stage = this.installStages.get(name);
       if (stage && stage.permit.attemptId !== input.id) {
         await this.discardStage(name);
@@ -3685,13 +3702,7 @@ export class ExtensionHost {
           configHash: input.config_hash,
           permissions,
         };
-        const epoch = this.grantEpoch.fresh();
-        if (
-          epoch === undefined ||
-          !(await mayPrewarmInstall(db, permit)) ||
-          this.grantEpoch.fresh() !== epoch
-        )
-          throw new Error("The staged grant could not be confirmed");
+        await confirm(permit, this.grantEpoch.fresh());
         const manifest = isolatedManifestOf(section);
         const schema = manifest.config?.deployment;
         const raw = await this.rawConfigOf(name, schema);
@@ -3821,12 +3832,7 @@ export class ExtensionHost {
         )
           eligible.push(t);
       }
-      if (
-        epoch === undefined ||
-        this.grantEpoch.fresh() !== epoch ||
-        !(await mayPrewarmInstall(db, permit))
-      )
-        throw new Error("The cutover epoch changed");
+      await confirm(permit, epoch);
       eligible.sort((a, b) => (a.orgId ?? "").localeCompare(b.orgId ?? ""));
       const targetsHash = createHash("sha256")
         .update(JSON.stringify([stage.configHash, eligible]))

@@ -208,6 +208,14 @@ export class GrantEpoch {
     return Promise.race([reading, deadline]).finally(() => clearTimeout(timer));
   }
 
+  /** Cutover has observed a committed attempt. A poll already in flight may
+   * still have a snapshot from before its approval. Serialize behind that poll
+   * and require a new read, even when the cached value is within its TTL. */
+  async refreshAfterCommit(): Promise<string | undefined> {
+    if (this.reading && (await this.reading) === undefined) return undefined;
+    return this.refresh();
+  }
+
   /** One read at a time; concurrent callers share it. It settles within the read timeout. */
   refresh(): Promise<string | undefined> {
     this.reading ??= this.readOnce().finally(() => {
