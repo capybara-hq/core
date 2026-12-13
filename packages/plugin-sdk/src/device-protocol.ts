@@ -47,7 +47,9 @@ import {
   APPROVAL_KINDS,
   type ApprovalKind,
   type DeviceSignedResult,
+  delegationAdmits,
   KEY_FINGERPRINT_RE,
+  parseDelegationBody,
   parseDeviceSignedOp,
   parseDeviceSignedResult,
   SIGNED_ADMISSION_REASONS,
@@ -373,11 +375,12 @@ function tags(o: Record<string, unknown>, k: string): string[] {
 }
 
 /** A `TypeError` from an SDK parser turned into a protocol error. */
-function wire<T>(parse: () => T): T {
+function wire<T>(parse: () => T, context?: string): T {
   try {
     return parse();
   } catch (e) {
-    if (e instanceof TypeError) throw new DeviceProtocolError(e.message);
+    if (e instanceof TypeError)
+      throw new DeviceProtocolError(context ? `${context}: ${e.message}` : e.message);
     throw e;
   }
 }
@@ -447,17 +450,66 @@ function absolutePath(v: unknown, what: string): string {
  * The rules of a work request. A device with an owner works only under write roots (instance
  * write roots would mean the whole machine) and keeps the public network open, never an allowlist.
  */
-function ownerRules(v: unknown): OperationRules {
+function ownerRules(
+  v: unknown,
+  op: "create" | "resume" | "service.ensure" | "readFile" | "writeFile" | "stat",
+): OperationRules {
   if (v === undefined) throw new DeviceProtocolError("A work request must carry its rules");
-  return checkOwnerRules(wire(() => parseOperationRules(v)));
+  const rules = wire(() => parseOperationRules(v));
+  checkOwnerRules(rules);
+  if (rules.outsideSandbox) throw new DeviceProtocolError(`${op} cannot carry outsideSandbox`);
+  if (!rules.approvals) return rules;
+  if (op === "create" || op === "resume" || op === "service.ensure")
+    throw new DeviceProtocolError(`${op} cannot carry rules.approvals`);
+
+  // Match candidates only. The machine still resolves roots and verifies signatures, time,
+  // revocation and the pinned keys. Pending remembers use the separate signed operation.
+  for (const { statement, rememberOnly } of rules.approvals) {
+    if (rememberOnly) throw new DeviceProtocolError(`${op} cannot carry rememberOnly proofs`);
+    const { kind, lifetime, subject } = statement;
+    if (kind === "directory" && lifetime === "conversation" && rules.writeRoots.includes(subject))
+      continue;
+    if (
+      kind === "private-host" &&
+      (lifetime === "conversation" || lifetime === "device") &&
+      rules.privateHosts.includes(subject)
+    )
+      continue;
+    if (kind === "delegation") {
+      const body = wire(() => parseDelegationBody(subject), "Invalid file delegation");
+      // Check coverage at the start of the declared interval. Only admission reads the clock.
+      if (
+        rules.writeRoots.some((path) =>
+          delegationAdmits(body, { kind: "directory", path }, body.notBefore),
+        ) ||
+        rules.privateHosts.some((host) =>
+          delegationAdmits(body, { kind: "private-host", host }, body.notBefore),
+        )
+      )
+        continue;
+    }
+    throw new DeviceProtocolError(
+      `${op} cannot use this ${kind} approval for its write roots or private hosts`,
+    );
+  }
+  return rules;
 }
 
-function checkOwnerRules(rules: OperationRules): OperationRules {
+/**
+ * Validates the rules in the machine's flat `service.ensure` body. A service has the instance's
+ * network baseline only. Its host-start approvals travel separately in the body's `approvals`.
+ */
+export function parseDeviceServiceRules(value: unknown): OperationRules {
+  return ownerRules(value, "service.ensure");
+}
+
+function checkOwnerRules(
+  rules: OperationRules,
+): asserts rules is OperationRules & { writeRoots: string[] } {
   if (rules.writeRoots === "instance")
     throw new DeviceProtocolError("A device with an owner takes write roots, never the instance");
   if (rules.publicNetwork !== "open")
     throw new DeviceProtocolError("A device with an owner keeps the public network open");
-  return rules;
 }
 
 /**
@@ -496,7 +548,7 @@ function parseArgs(op: DeviceOp, a: Record<string, unknown>): Record<string, unk
       if (
         op === "backgroundStart" &&
         req.rules.outsideSandbox &&
-        req.rules.approvals?.length &&
+        req.rules.approvals &&
         !req.background
       )
         throw new DeviceProtocolError("A signed outside-sandbox start needs background fields");
@@ -525,7 +577,7 @@ function parseArgs(op: DeviceOp, a: Record<string, unknown>): Record<string, unk
       return {
         path: absolutePath(a.path, 'field "path"'),
         maxBytes: nonNegativeInt(a, "maxBytes"),
-        rules: ownerRules(a.rules),
+        rules: ownerRules(a.rules, op),
       };
     case "writeFile":
       keys(a, ["path", "dataB64", "rules"]);
@@ -534,11 +586,11 @@ function parseArgs(op: DeviceOp, a: Record<string, unknown>): Record<string, unk
       return {
         path: absolutePath(a.path, 'field "path"'),
         dataB64: a.dataB64,
-        rules: ownerRules(a.rules),
+        rules: ownerRules(a.rules, op),
       };
     case "stat":
       keys(a, ["path", "rules"]);
-      return { path: absolutePath(a.path, 'field "path"'), rules: ownerRules(a.rules) };
+      return { path: absolutePath(a.path, 'field "path"'), rules: ownerRules(a.rules, op) };
     case "list": {
       keys(a, ["path", "limit"]);
       const limit = posInt(a, "limit");
@@ -552,12 +604,12 @@ function parseArgs(op: DeviceOp, a: Record<string, unknown>): Record<string, unk
       return { base: absolutePath(a.base, 'field "base"') };
     case "create":
       keys(a, ["limits", "rules"]);
-      return { limits: parseLimits(a.limits), rules: ownerRules(a.rules) };
+      return { limits: parseLimits(a.limits), rules: ownerRules(a.rules, op) };
     case "resume":
       keys(a, ["rules"]);
-      return { rules: ownerRules(a.rules) };
+      return { rules: ownerRules(a.rules, op) };
     case "signed":
-      return wire(() => parseDeviceSignedOp(a));
+      return wire(() => parseDeviceSignedOp(a), "Invalid signed operation");
     case "settings":
       keys(a, ["keepAwake"]);
       if (!(DEVICE_KEEP_AWAKE_MODES as readonly unknown[]).includes(a.keepAwake))
@@ -722,7 +774,7 @@ export function parseOpResult(op: DeviceOp, result: unknown): DeviceOpResults[De
     case "scan":
       return parseScanResult(result);
     case "signed":
-      return wire(() => parseDeviceSignedResult(result));
+      return wire(() => parseDeviceSignedResult(result), "Invalid signed result");
     case "settings":
     case "writeFile":
     case "suspend":

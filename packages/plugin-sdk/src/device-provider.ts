@@ -203,7 +203,9 @@ export interface ExecRequest {
   rules: OperationRules;
   /**
    * Only for a managed background start. A signed outside-sandbox start must include the
-   * output path and retention deadline the owner approved. The task id names the artifact.
+   * output path and retention deadline the owner approved. The task id (`bt_` then six
+   * lowercase base32 characters) is an unsigned label. Never derive a path from it.
+   * The machine checks that the retention deadline is in the future at admission.
    */
   background?: { outputPath: string; retainUntilMs: number; taskId: string };
 }
@@ -372,10 +374,14 @@ export function parseExecRequest(x: unknown): ExecRequest {
     const { outputPath, retainUntilMs, taskId } = x.background;
     if (typeof outputPath !== "string" || validateSandboxPathShape(outputPath).length)
       throw new TypeError("exec request background.outputPath must be an absolute path");
+    if (typeof taskId !== "string" || !/^bt_[a-z2-7]{6}$/.test(taskId))
+      throw new TypeError(
+        "exec request background.taskId must be bt_ followed by six lowercase base32 characters",
+      );
     background = Object.freeze({
       outputPath,
       retainUntilMs: positiveInteger(retainUntilMs, "exec request background.retainUntilMs"),
-      taskId: boundedId(taskId, "exec request background.taskId"),
+      taskId,
     });
   }
   const timeoutMs = positiveInteger(x.timeoutMs, "exec request timeoutMs");
@@ -1169,6 +1175,11 @@ export interface DeviceStream {
  * Reads are not governed by rules: a device without an owner is readable instance-wide, an owner
  * device as far as the machine's fixed deny list allows. Among the file calls only `readFile`,
  * `writeFile` and `stat` carry rules; `list` and `scan` carry none.
+ * File operations reject `outsideSandbox`. Owner devices verify only conversation directory
+ * approvals for the named write roots, conversation or device approvals for listed private hosts,
+ * and delegations covering at least one such root or host. Reject all other proofs, including
+ * `rememberOnly`. Deliver pending remembers separately before dispatch. Apply only the verified
+ * parts of the file call's rules, never the entire scope of a delegation.
  *
  * **Instance network.** Rules reach the provider with `create`, `resume`, `ensureService` and every
  * work call. The public network a provider applies to the whole instance (an egress proxy, a
@@ -1290,7 +1301,9 @@ export interface DeviceProvider {
    * published image. Throws {@link FileSystemGoneError} when the file system is gone.
    *
    * `rules`: the instance's network baseline (see "Instance network"), so a provider whose egress
-   * is fixed at creation applies it from the start.
+   * is fixed at creation applies it from the start. Reject `outsideSandbox` and `approvals`.
+   * On an owner device only previously recorded, valid machine authority can admit private
+   * hosts in this baseline. Naming a host in the baseline grants no access by itself.
    *
    * `fence`: the new instance starts with this token stored; a provider should throw
    * {@link StaleFenceError}, leaving everything as it is, when an instance it would replace under
@@ -1309,6 +1322,7 @@ export interface DeviceProvider {
    * Starts a suspended instance again, files kept. `gone` means the provider no longer has this
    * instance. `rules` is the network baseline the restarted instance applies (a resume may restart
    * the instance's egress components, which then apply these rules, never older ones).
+   * Enforce the same baseline restrictions as `create`. Reject `outsideSandbox` and `approvals`.
    */
   resume(
     h: SandboxHandle,
@@ -1330,8 +1344,12 @@ export interface DeviceProvider {
    * {@link DeviceProvider.destroy}.
    */
   destroyByName(name: string, signal: AbortSignal, fence: DeviceFence | null): Promise<void>;
-  /** Runs a command under its rules and waits for it ({@link ExecRequest}, {@link ExecResult}). */
-  exec(h: SandboxHandle, req: ExecRequest, signal: AbortSignal): Promise<ExecResult>;
+  /** Runs a foreground command and waits for it. Refuse any background fields. */
+  exec(
+    h: SandboxHandle,
+    req: Omit<ExecRequest, "background">,
+    signal: AbortSignal,
+  ): Promise<ExecResult>;
   /**
    * Starts a command in the background under its rules and returns once it runs, with the ISO 8601
    * time it started. A repeated start of a tag that already ran answers the first start's
@@ -1473,10 +1491,17 @@ export interface DeviceProvider {
    * it runs other files than the spec's: then it is stopped and started on them. The kernel has
    * passed the launch through the command review before it calls this.
    *
-   * `opts.rules`: the device's rules, the same the kernel computes for a work call of the calling
-   * conversation. The service runs under their network (see "Instance network"); a running service
-   * whose rules narrowed is held to the new ones at once, restarted if the provider cannot narrow
-   * it in place. For host starts relay signed authority in `opts.rules.approvals` unchanged.
+   * `opts.rules` carries the same network baseline as `create`. Reject `outsideSandbox` and
+   * `rules.approvals`. The machine checks this with `parseDeviceServiceRules`. A running
+   * service must apply a narrower network at once, restarting if needed. The service never
+   * inherits a calling conversation's authority, even when another conversation reuses it.
+   *
+   * Relay `opts.approvals` unchanged only for a host start (`spec.host` and no `ifRunning`).
+   * Reject this field on other calls. Before starting, the machine verifies a host-service
+   * approval for this service, files and arguments, an applied machine consent for that exact
+   * start, or a delegation listing the service. Refuse unrelated authority. Same-key
+   * `rememberOnly` proofs preserve counter order and confer no authority. Spend the approval
+   * only on admission. A later host call supplies its own proofs through `serviceRequest`.
    *
    * With `opts.ifRunning` it never starts anything and reads only `spec.name` (the kernel sends
    * `{ name, runtime: "node", entry: "", args: [], files: {} }`, which must not be refused): a
@@ -1488,7 +1513,7 @@ export interface DeviceProvider {
   ensureService?(
     h: SandboxHandle,
     spec: DeviceServiceSpec,
-    opts: { rules: OperationRules; ifRunning?: boolean },
+    opts: { rules: OperationRules; ifRunning?: boolean; approvals?: readonly SignedApproval[] },
     signal: AbortSignal,
   ): Promise<DeviceServiceStatus>;
   /** Stops the named service; succeeds when it is not running. */

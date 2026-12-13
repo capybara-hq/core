@@ -32,13 +32,14 @@ import {
  * - `privateHosts`: the private-network hosts the operation may reach (a hostname, an IP literal
  *   or `host:port`); every other private address stays closed. Metadata is never admitted.
  * - `publicNetwork`: `"open"`, or an allowlist (only for a device without an owner).
- * - `outsideSandbox`: present only for a call approved to run outside the sandbox, this call only.
+ * - `outsideSandbox`: present only on an approved exec or background start, for that call only.
  * - `approvals`: the signed approvals (and delegations) that admit the widening parts on a device
  *   with an owner and enrolled keys: write roots beyond the base, private hosts, outside the
  *   sandbox. The machine verifies each before acting (device model simplification §5.4). At most
  *   {@link OPERATION_RULES_MAX_APPROVALS}, and they must fit the connection's frame
  *   ({@link operationRulesApprovalsFit}): the kernel refuses an operation that would not before
- *   sending it.
+ *   sending it. Omit the field when empty and on all instance and service baselines. A host
+ *   start carries its own proofs separately. File proofs must match a listed root or host.
  */
 export interface OperationRules {
   writeRoots: string[] | "instance";
@@ -304,7 +305,7 @@ function normalizedPathProblems(p: string): string[] {
  * field. Write roots are `"instance"` or at most {@link OPERATION_RULES_MAX_WRITE_ROOTS} absolute,
  * normalized paths; private hosts at most {@link OPERATION_RULES_MAX_PRIVATE_HOSTS} entries
  * ({@link validatePrivateHost}); an allowlist at most {@link OPERATION_RULES_MAX_ALLOWLIST} hosts
- * (`validateAllowHost`); `outsideSandbox` is `true` or absent; `approvals` at most
+ * (`validateAllowHost`); `outsideSandbox` is `true` or absent; `approvals` absent or 1 to
  * {@link OPERATION_RULES_MAX_APPROVALS} well-shaped signed approvals (`parseSignedApproval`; the
  * machine verifies them). Unknown fields are refused.
  */
@@ -350,6 +351,8 @@ export function parseOperationRules(x: unknown): OperationRules {
   }
   if (o.outsideSandbox !== undefined && o.outsideSandbox !== true)
     throw new TypeError("outsideSandbox must be true or absent");
+  if (Array.isArray(o.approvals) && o.approvals.length === 0)
+    throw new TypeError("Omit approvals when there are no signed approvals");
   const approvals =
     o.approvals === undefined
       ? undefined

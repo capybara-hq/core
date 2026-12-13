@@ -5,9 +5,12 @@ import {
   DEVICE_PROTOCOL_VERSION,
   DeviceProtocolError,
   parseDeviceFrame,
+  parseDeviceServiceRules,
   parseOpResult,
 } from "../src/device-protocol.js";
 import {
+  type DelegationBody,
+  delegationSubject,
   machineConsentSubject,
   OPERATION_RULES_MAX_APPROVALS,
   operationRulesApprovalsFit,
@@ -103,6 +106,10 @@ describe("device protocol 9", () => {
   it("signed op and its result parse strictly", async () => {
     const auth = await createFakePasskey({ rpId: "capy.example.com", origin });
     const approval = await auth.sign(statement());
+    expect(() => parseDeviceFrame({ op: "signed", args: {} }, "req")).toThrow(
+      /^Invalid signed operation:/,
+    );
+    expect(() => parseOpResult("signed", {})).toThrow(/^Invalid signed result:/);
     const record = parseDeviceFrame({ op: "signed", args: { type: "record", approval } }, "req");
     expect(record.args).toEqual({ type: "record", approval });
     const revocations = { type: "revocations", digests: ["A".repeat(43)] };
@@ -200,12 +207,159 @@ describe("device protocol 9", () => {
       null,
       { ...background, extra: true },
       { ...background, taskId: "" },
+      { ...background, taskId: "../../x" },
+      { ...background, taskId: "bt_abcdefg" },
+      { ...background, taskId: "bt_000000" },
       { ...background, taskId: "x".repeat(129) },
       { ...background, outputPath: "relative" },
       { ...background, retainUntilMs: -1 },
       { ...background, retainUntilMs: 2 ** 53 },
     ])
       expect(() => parse(bad)).toThrow(DeviceProtocolError);
+  });
+
+  it("never treats an empty approval list as an unsigned outside start", () => {
+    const args = {
+      command: "echo ok",
+      tag: "tag",
+      maxOutputBytes: 10,
+      timeoutMs: 1000,
+      actor: { accountId: "a", conversationId: "c" },
+      rules: { writeRoots: [], privateHosts: [], publicNetwork: "open", outsideSandbox: true },
+    };
+    const op = "backgroundStart";
+    expect(parseDeviceFrame({ op, args }, "req").args).toEqual(args);
+    const rules = { ...args.rules, approvals: [] };
+    expect(() => parseOperationRules(rules)).toThrow(/approvals/);
+    expect(() => parseDeviceFrame({ op, args: { ...args, rules } }, "req")).toThrow(/approvals/);
+  });
+
+  it("keeps outside execution and per-call authority out of lifecycle and service baselines", async () => {
+    const auth = await createFakePasskey({ rpId: "capy.example.com", origin });
+    const approval = await auth.sign(statement({ kind: "private-host", subject: "nas.local" }));
+    const hostStart = await auth.sign(
+      statement({
+        kind: "host-service",
+        service: "demo.worker",
+        lifetime: "call",
+        subject: `sha256:${"a".repeat(64)}`,
+      }),
+    );
+    const baseline = { writeRoots: ["/w"], privateHosts: ["nas.local"], publicNetwork: "open" };
+    const limits = { cpu: 1, memoryMb: 512, diskMb: 1024, maxCommandSeconds: 600 };
+    for (const parse of [
+      (rules: unknown) =>
+        parseDeviceFrame({ op: "create", args: { rules, limits } }, "req").args.rules,
+      (rules: unknown) => parseDeviceFrame({ op: "resume", args: { rules } }, "req").args.rules,
+      parseDeviceServiceRules,
+    ]) {
+      expect(parse(baseline)).toEqual(baseline);
+      for (const extra of [
+        { outsideSandbox: true },
+        { approvals: [] },
+        { approvals: [approval] },
+        { approvals: [hostStart] },
+        { approvals: [{ ...approval, keyId: 1 }] },
+        { approvals: Array(OPERATION_RULES_MAX_APPROVALS + 1).fill(approval) },
+        { writeRoots: "instance" },
+        { publicNetwork: { allowlist: [] } },
+      ])
+        expect(() => parse({ ...baseline, ...extra })).toThrow(DeviceProtocolError);
+    }
+  });
+
+  it("accepts only file proofs covering a write root or private host in the call", async () => {
+    const auth = await createFakePasskey({ rpId: "capy.example.com", origin });
+    const proof = (over: Partial<SignedStatement>) => auth.sign(statement(over));
+    const delegate = (body: Pick<DelegationBody, "kinds" | "directories" | "hosts">) =>
+      proof({
+        kind: "delegation",
+        lifetime: "conversation",
+        subject: delegationSubject({
+          deviceId: "dev-1",
+          conversationId: "c",
+          notBefore: now,
+          expiresAt: now + 900_000,
+          ...body,
+        }),
+      });
+    const directory = await proof({
+      kind: "directory",
+      lifetime: "conversation",
+      subject: "/w/project",
+    });
+    const host = await proof({ kind: "private-host", subject: "nas.local" });
+    const delegated = await delegate({ kinds: ["directory"], directories: ["/w"] });
+    const valid = [
+      directory,
+      host,
+      delegated,
+      await delegate({ kinds: ["private-host"], hosts: ["nas.local"] }),
+      await proof({ kind: "private-host", lifetime: "conversation", subject: "nas.local" }),
+    ];
+    const bad = [
+      { ...host, keyId: 1 },
+      { ...delegated, rememberOnly: true },
+      await proof({ kind: "directory", subject: "/w/project", lifetime: "device" }),
+      await proof({ kind: "directory", subject: "/w", lifetime: "conversation" }),
+      await proof({ kind: "private-host", subject: "other.local" }),
+      await proof({ kind: "private-host", subject: "nas.local", lifetime: "call" }),
+      await delegate({ kinds: ["directory"], directories: ["/w/pro"] }),
+      await delegate({ kinds: ["private-host"], hosts: ["other.local"] }),
+      await delegate({ kinds: ["outside-sandbox"] }),
+      await proof({ kind: "delegation", subject: "not-json" }),
+      await proof({
+        kind: "outside-sandbox",
+        lifetime: "call",
+        subject: `sha256:${"a".repeat(64)}`,
+      }),
+      await proof({
+        kind: "host-service",
+        lifetime: "call",
+        service: "demo.worker",
+        subject: `sha256:${"a".repeat(64)}`,
+      }),
+      await proof({
+        kind: "host-call",
+        lifetime: "call",
+        service: "demo.worker",
+        subject: `sha256:${"a".repeat(64)}`,
+      }),
+      await proof({}),
+      await proof({ kind: "machine-consent-remove" }),
+      await proof({ kind: "key-add" }),
+      await proof({ kind: "key-remove" }),
+    ];
+    const baseline = {
+      writeRoots: ["/w/project"],
+      privateHosts: ["nas.local"],
+      publicNetwork: "open",
+    };
+    for (const [op, fields] of [
+      ["readFile", { maxBytes: 1 }],
+      ["writeFile", { dataB64: "" }],
+      ["stat", {}],
+    ] as const) {
+      const parse = (extra: object) =>
+        parseDeviceFrame(
+          {
+            op,
+            args: {
+              path: "/w/project/a",
+              ...fields,
+              rules: { ...baseline, ...extra },
+            },
+          },
+          "req",
+        );
+      expect(parse({ approvals: valid }).args.rules).toEqual({ ...baseline, approvals: valid });
+      expect(() => parse({ outsideSandbox: true })).toThrow(/outsideSandbox/);
+      expect(() =>
+        parse({ approvals: Array(OPERATION_RULES_MAX_APPROVALS + 1).fill(host) }),
+      ).toThrow(DeviceProtocolError);
+      for (const approval of bad)
+        expect(() => parse({ approvals: [host, approval] }), op).toThrow(DeviceProtocolError);
+    }
   });
 
   it("operation rules carry at most 32 approvals that fit the frame", async () => {

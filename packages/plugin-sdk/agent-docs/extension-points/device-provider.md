@@ -28,6 +28,10 @@ keeps the provider that made it and a file system that outlives its instances.
 - On an owner device, verify `rules.approvals` with `verifySignedApproval` against keys pinned on
   the machine. Refuse missing or invalid required authority with `approval_signature_invalid`.
   Report an invalid remembered private-host proof and remove access that depends on it.
+- Reject `outsideSandbox` on file operations and on the `create`, `resume` and `ensureService`
+  network baselines. Reject `rules.approvals` on these baselines. Relay host start authority
+  separately in `opts.approvals`. File proofs must cover a write root or private host listed
+  in the call. Deliver pending remembers separately before file calls.
 - Implement `report(device, signal)` for display. An optional project picker uses `list` and
   `scan`. Throw `ProjectPathRefusedError` when the directory cannot be served.
 

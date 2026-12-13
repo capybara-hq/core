@@ -19,6 +19,7 @@ import {
   SandboxOperationOutcomeUnknownError,
   SandboxScopeDeniedError,
   SandboxWorkUnsettledError,
+  type SignedApproval,
 } from "../src/index.js";
 
 const none = {
@@ -205,6 +206,10 @@ describe("device-provider@2", () => {
       | "concurrentExec";
     expectTypeOf<Extract<Removed, keyof DeviceProvider>>().toEqualTypeOf<never>();
     expectTypeOf<DeviceProvider["kill"]>().returns.resolves.toEqualTypeOf<{ killed: string[] }>();
+    expectTypeOf<Parameters<DeviceProvider["exec"]>[1]>().toEqualTypeOf<
+      Omit<ExecRequest, "background">
+    >();
+    expectTypeOf<Parameters<DeviceProvider["startBackground"]>[1]>().toEqualTypeOf<ExecRequest>();
     // the instance's network baseline comes with create, resume and every service start
     expectTypeOf<Parameters<DeviceProvider["create"]>[0]["rules"]>().toEqualTypeOf<
       ExecRequest["rules"]
@@ -215,6 +220,7 @@ describe("device-provider@2", () => {
     expectTypeOf<Parameters<NonNullable<DeviceProvider["ensureService"]>>[2]>().toEqualTypeOf<{
       rules: ExecRequest["rules"];
       ifRunning?: boolean;
+      approvals?: readonly SignedApproval[];
     }>();
   });
 });

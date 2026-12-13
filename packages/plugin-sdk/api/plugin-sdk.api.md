@@ -1604,8 +1604,9 @@ export interface DeviceProvider {
     ensureService?(h: SandboxHandle, spec: DeviceServiceSpec, opts: {
         rules: OperationRules;
         ifRunning?: boolean;
+        approvals?: readonly SignedApproval[];
     }, signal: AbortSignal): Promise<DeviceServiceStatus>;
-    exec(h: SandboxHandle, req: ExecRequest, signal: AbortSignal): Promise<ExecResult>;
+    exec(h: SandboxHandle, req: Omit<ExecRequest, "background">, signal: AbortSignal): Promise<ExecResult>;
     kill(h: SandboxHandle, args: {
         tags: string[];
     }, signal: AbortSignal): Promise<{

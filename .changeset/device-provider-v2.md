@@ -7,8 +7,10 @@ Replace `device-provider@1` with `device-provider@2`. Plugins must declare `owne
 `assertDeviceProviderDeclarations`. Both `outsideSandbox` and `hostServices` require `owner`.
 
 Pass `OperationRules` on `create`, `resume`, `ensureService`, `exec`, `startBackground`, `readFile`,
-`writeFile` and `stat`. Host starts carry approvals in `opts.rules.approvals`. Host calls still
-carry `opts.approvals`. Use tags with `backgroundStatus`, `backgroundTail` and `kill`. Use
+`writeFile` and `stat`. Keep `outsideSandbox` off file and lifecycle calls.
+File proofs must cover a listed write root or private host. Omit empty approval lists. Lifecycle
+and service rules carry no approvals. Host starts and host calls carry their own authority in
+`opts.approvals`. Use tags with `backgroundStatus`, `backgroundTail` and `kill`. Use
 `ExecActor`, `parseExecRequest` and `parseExecResult` for command attribution and validation.
 Managed background launches carry their task id, output path and retention deadline.
 A signed outside-sandbox start binds its output path and retention deadline.
