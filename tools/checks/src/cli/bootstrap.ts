@@ -5,7 +5,6 @@ import {
   loadBootstrapManifest,
   resolveBootstrapPackages,
 } from "@capybara-hq/kernel";
-import { SANDBOX_RUNTIME_SOURCE } from "@capybara-hq/plugin-sdk";
 import { DEFAULT_NPM_REGISTRY } from "@capybara-hq/plugin-tools/pack";
 import { BOOTSTRAP_COMPOSE_FILES, checkBootstrap, SANDBOX_PROXY_HAPROXY } from "../bootstrap.js";
 import { checkBootstrapPreseed, checkBootstrapPreseedHashes } from "../bootstrap-preseed.js";
@@ -17,9 +16,7 @@ import { report, root } from "./report.js";
 // (`--marketplace-url` reads it from a mirror repository instead of `marketplace.url`);
 // CAPYBARA_PACKAGES__NPM_TOKEN is sent to a private registry's origin. The compose files' git build
 // contexts of the plugins repository are checked against marketplace.commit (offline), and with
-// --network their Dockerfiles, the device-docker plugin's copy of the socket proxy config there and
-// the image's SHA256SUMS against the SDK runtime digests (SANDBOX_RUNTIME_SOURCE: the staged set
-// or a digest it accepts).
+// --network their Dockerfiles and the device-docker plugin's copy of the socket proxy config there.
 const { values } = parseArgs({
   options: {
     write: { type: "boolean", default: false },
@@ -42,10 +39,6 @@ report(
     fixedSet: true,
     composeFiles: BOOTSTRAP_COMPOSE_FILES.map((f) => join(root, f)),
     haproxyFile: join(root, SANDBOX_PROXY_HAPROXY),
-    sandboxRuntime: {
-      files: SANDBOX_RUNTIME_SOURCE.files,
-      accepted: SANDBOX_RUNTIME_SOURCE.accepted,
-    },
     ...((values.network || values.write) && {
       network: {
         registry,

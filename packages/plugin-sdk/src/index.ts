@@ -32,7 +32,6 @@ export {
   DEVICE_DENIED_SECRET_PATHS,
   DEVICE_WORKSPACES_PATH,
 } from "./device-denied-paths.js";
-export * from "./device-operation.js";
 export { DEVICE_CLOSE_PROVIDER_OFF } from "./device-protocol.js";
 export * from "./device-provider.js";
 export * from "./device-rules.js";
@@ -84,11 +83,6 @@ export {
   pushExchangeKey,
   pushPointer,
 } from "./push-delivery.js";
-export {
-  SANDBOX_RUNTIME_SOURCE,
-  type SandboxRuntimeFeature,
-  type SandboxRuntimeFile,
-} from "./sandbox-runtime-source.js";
 export {
   isSandboxHomeWriteDenied,
   isSandboxMoveDenied,

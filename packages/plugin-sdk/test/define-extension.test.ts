@@ -28,9 +28,9 @@ describe("defineExtension", () => {
   });
   it("checks permissions.dialIn against the manifest's provides", () => {
     const permissions = { dialIn: { protocol: "capybara-device/6" } };
-    const m = valid({ provides: ["device-provider@1"], permissions });
+    const m = valid({ provides: ["device-provider@2"], permissions });
     expect(defineExtension(m)).toBe(m);
-    expect(() => defineExtension(valid({ permissions }))).toThrow(/device-provider@1/);
+    expect(() => defineExtension(valid({ permissions }))).toThrow(/device-provider@2/);
   });
   it("accepts config.deployment and rejects any other key, config.org included", () => {
     const deployment = z.object({ region: z.string() });
@@ -107,8 +107,8 @@ describe("defineExtension", () => {
     expect(defineExtension(valid({ requires: ["model-provider@2"] })).requires).toEqual([
       "model-provider@2",
     ]);
-    expect(defineExtension(valid({ optional: ["device-provider@1"] })).optional).toEqual([
-      "device-provider@1",
+    expect(defineExtension(valid({ optional: ["device-provider@2"] })).optional).toEqual([
+      "device-provider@2",
     ]);
   });
   it.each(["config-source@1", "secret-store@1"] as const)(

@@ -7,9 +7,8 @@
  */
 
 import { canonicalHost } from "./canonical-host.js";
-import { isSandboxScopeDeniedError } from "./device-operation.js";
 import type { DeviceExecArgs } from "./device-protocol.js";
-import { DEVICE_SERVICE_ID_RE } from "./device-provider.js";
+import { DEVICE_SERVICE_ID_RE, isSandboxScopeDeniedError } from "./device-provider.js";
 import { MACHINE_CONSENT_EPOCH_RE, validatePrivateHost } from "./device-rules.js";
 import { base64url, fromBase64url, hex, sha256Bytes, utf8 } from "./device-signing-bytes.js";
 import { sortedJson } from "./sorted-json.js";
@@ -477,8 +476,8 @@ export const KEY_FINGERPRINT_RE = /^[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]
  *
  * Not bound, because they change no effect on the machine: `maxOutputBytes` (how much output
  * returns to the kernel, capped by the machine), `tag` (the kernel's label to stop its own
- * commands), `actor` (who asked, for the log) and the background `taskId` (the run's name for its
- * status and stop calls).
+ * commands), `actor` (who asked, for the log), `rules` (authority, verified separately) and the
+ * background `taskId` (the run's name for its status and stop calls).
  *
  * The map is checked against `DeviceExecArgs` at compile time: a field added there fails to
  * compile until it is classified here, and a bound one joins the subject in the same change.
@@ -488,9 +487,11 @@ export const OUTSIDE_SANDBOX_EXEC_FIELDS = Object.freeze({
   cwd: "bound",
   env: "bound",
   timeoutMs: "bound",
+  background: "bound",
   maxOutputBytes: "unbound",
   tag: "unbound",
   actor: "unbound",
+  rules: "unbound",
 } as const satisfies Record<keyof DeviceExecArgs, "bound" | "unbound">);
 
 /** The background start's own fields ({@link OUTSIDE_SANDBOX_EXEC_FIELDS}). */
@@ -498,7 +499,7 @@ export const OUTSIDE_SANDBOX_BACKGROUND_FIELDS = Object.freeze({
   outputPath: "bound",
   retainUntilMs: "bound",
   taskId: "unbound",
-} as const);
+} as const satisfies Record<keyof NonNullable<DeviceExecArgs["background"]>, "bound" | "unbound">);
 
 /**
  * The subject of an `outside-sandbox` statement: `sha256:` and the hex SHA-256 of the canonical

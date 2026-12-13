@@ -111,6 +111,7 @@ describe("subjects", () => {
       ["cwd", "bound"],
       ["env", "bound"],
       ["timeoutMs", "bound"],
+      ["background", "bound"],
     ]);
     expect(OUTSIDE_SANDBOX_BACKGROUND_FIELDS).toEqual({
       outputPath: "bound",

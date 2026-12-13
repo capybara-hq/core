@@ -165,6 +165,9 @@ export type ApprovalKind = "outside-sandbox" | "private-host" | "directory" | "h
 export function asCode(s: string): string;
 
 // @public
+export function assertDeviceProviderDeclarations(d: unknown): DeviceProviderDeclarations;
+
+// @public
 export function assertValidDeclarations(plugin: string, decl: ModelParameter[]): void;
 
 // @public
@@ -1270,6 +1273,12 @@ export const DEVICE_ACCESS_KEY_PREFIX = "permissions.deviceaccess:";
 export const DEVICE_ACCESS_MAX_SERVICES = 4;
 
 // @public
+export const DEVICE_BACKGROUND_TAIL_MAX_BYTES = 65536;
+
+// @public
+export const DEVICE_BACKGROUND_TAIL_MIN_BYTES = 4;
+
+// @public
 export const DEVICE_CLOSE_PROVIDER_OFF = 4004;
 
 // @public
@@ -1294,7 +1303,7 @@ export const DEVICE_METADATA_CIDRS: readonly string[];
 export const DEVICE_PRIVATE_CIDRS: readonly string[];
 
 // @public
-export const DEVICE_PROVIDER_EXTENSION_POINT = "device-provider@1";
+export const DEVICE_PROVIDER_EXTENSION_POINT = "device-provider@2";
 
 // @public
 export const DEVICE_REPORT_LIMITS: Readonly<{
@@ -1304,7 +1313,6 @@ export const DEVICE_REPORT_LIMITS: Readonly<{
     limitLabelChars: 60;
     limitValueChars: 60;
     homeChars: 4096;
-    changeHintChars: 400;
 }>;
 
 // @public
@@ -1564,14 +1572,19 @@ export interface DevicePersonScope {
 
 // @public
 export interface DeviceProvider {
-    appliedNetwork?(h: SandboxHandle, signal: AbortSignal): Promise<SandboxLimits["network"] | null>;
-    background?: SandboxBackground;
-    browse?(h: SandboxHandle, scope: SandboxBrowseScope, signal: AbortSignal): Promise<SandboxBrowse>;
-    readonly concurrentExec: true;
+    backgroundStatus(h: SandboxHandle, args: {
+        tag: string;
+    }, signal: AbortSignal): Promise<ExecStatus>;
+    backgroundTail(h: SandboxHandle, args: {
+        tag: string;
+        fromByte: number;
+        maxBytes: number;
+    }, signal: AbortSignal): Promise<ExecTail>;
     create(args: {
         name: string;
         image?: string;
         limits: SandboxLimits;
+        rules: OperationRules;
         fileSystem: FileSystemHandle_2;
         signal: AbortSignal;
         fence: DeviceFence;
@@ -1581,30 +1594,23 @@ export interface DeviceProvider {
         limits: SandboxLimits;
         signal: AbortSignal;
     }): Promise<FileSystemHandle_2>;
+    readonly declarations: DeviceProviderDeclarations;
     deliverSigned?(device: DeviceRef, op: DeviceSignedOp, signal: AbortSignal): Promise<DeviceSignedResult>;
     destroy(h: SandboxHandle, signal: AbortSignal, fence: DeviceFence | null): Promise<void>;
     destroyByName(name: string, signal: AbortSignal, fence: DeviceFence | null): Promise<void>;
     destroyFileSystem(fs: FileSystemHandle_2, signal: AbortSignal): Promise<void>;
     destroyFileSystemByName(name: string, signal: AbortSignal): Promise<void>;
     readonly dialIn?: DialInHandler;
-    ensureService?(h: SandboxHandle, spec: DeviceServiceSpec, signal: AbortSignal, opts?: {
+    ensureService?(h: SandboxHandle, spec: DeviceServiceSpec, opts: {
+        rules: OperationRules;
         ifRunning?: boolean;
-        loopbackPorts?: readonly number[];
-        approvals?: readonly SignedApproval[];
-    }): Promise<DeviceServiceStatus>;
-    exec(h: SandboxHandle, args: {
-        command: string;
-        cwd?: string;
-        env?: Record<string, string>;
-        timeoutMs: number;
-        maxOutputBytes: number;
-        signal: AbortSignal;
-        tag: string;
-        actor: SandboxActor;
-    }): Promise<ExecResult>;
-    killAll(h: SandboxHandle, signal: AbortSignal): Promise<void>;
-    killTagged(h: SandboxHandle, tags: string[], signal: AbortSignal): Promise<void>;
-    readonly limitsApplyAt?: "instance" | "fileSystem";
+    }, signal: AbortSignal): Promise<DeviceServiceStatus>;
+    exec(h: SandboxHandle, req: ExecRequest, signal: AbortSignal): Promise<ExecResult>;
+    kill(h: SandboxHandle, args: {
+        tags: string[];
+    }, signal: AbortSignal): Promise<{
+        killed: string[];
+    }>;
     list?(h: SandboxHandle, path: string, opts: {
         limit: number;
         signal: AbortSignal;
@@ -1615,23 +1621,21 @@ export interface DeviceProvider {
         }[];
         truncated: boolean;
     } | null>;
-    readonly networkAllowlist: true;
     openStream?(h: SandboxHandle, target: {
         service: string;
     }, signal: AbortSignal): Promise<DeviceStream>;
-    operation?(h: SandboxHandle, scope: SandboxOperationScope, signal: AbortSignal): Promise<SandboxOperation>;
-    permissionSupport?(h: SandboxHandle, signal: AbortSignal): Promise<SandboxPermissionSupport>;
-    prepare?(h: SandboxHandle, scope: SandboxPreparationScope, signal: AbortSignal): Promise<SandboxPreparation>;
-    readFile(h: SandboxHandle, path: string, opts: {
+    readFile(h: SandboxHandle, args: {
+        path: string;
         maxBytes: number;
-        signal: AbortSignal;
-    }): Promise<{
+        rules: OperationRules;
+    }, signal: AbortSignal): Promise<{
         data: Uint8Array;
         truncated: boolean;
     } | null>;
     report(device: DeviceRef, signal: AbortSignal): Promise<DeviceReport>;
-    resume(h: SandboxHandle, signal: AbortSignal): Promise<"resumed" | "gone">;
-    revokeOperation?(h: SandboxHandle, ref: SandboxOperationRef, signal: AbortSignal): Promise<void>;
+    resume(h: SandboxHandle, args: {
+        rules: OperationRules;
+    }, signal: AbortSignal): Promise<"resumed" | "gone">;
     scan?(h: SandboxHandle, base: string, opts: {
         signal: AbortSignal;
     }): Promise<{
@@ -1644,15 +1648,32 @@ export interface DeviceProvider {
         approvals?: readonly SignedApproval[];
     }): Promise<Uint8Array>;
     serviceStatus?(h: SandboxHandle, name: string, signal: AbortSignal): Promise<DeviceServiceStatus>;
-    readonly sessionIsolation?: boolean;
-    stat(h: SandboxHandle, path: string, signal: AbortSignal): Promise<{
+    startBackground(h: SandboxHandle, req: ExecRequest, signal: AbortSignal): Promise<{
+        startedAt: string;
+    }>;
+    stat(h: SandboxHandle, args: {
+        path: string;
+        rules: OperationRules;
+    }, signal: AbortSignal): Promise<{
         size: number;
         isDir: boolean;
     } | null>;
     stopService?(h: SandboxHandle, name: string, signal: AbortSignal): Promise<void>;
     suspend(h: SandboxHandle, signal: AbortSignal): Promise<void>;
-    update?(h: SandboxHandle, limits: SandboxLimits, signal: AbortSignal, fence: DeviceFence): Promise<"updated" | "recreate">;
-    writeFile(h: SandboxHandle, path: string, data: Uint8Array, signal: AbortSignal): Promise<void>;
+    writeFile(h: SandboxHandle, args: {
+        path: string;
+        bytes: Uint8Array;
+        rules: OperationRules;
+    }, signal: AbortSignal): Promise<void>;
+}
+
+// @public
+export interface DeviceProviderDeclarations {
+    egressAllowlist: boolean;
+    hostServices: boolean;
+    outsideSandbox: boolean;
+    owner: boolean;
+    privateHosts: boolean;
 }
 
 // @public
@@ -1664,7 +1685,6 @@ export interface DeviceRef {
 
 // @public
 export interface DeviceReport {
-    changeHint?: DeviceText;
     description: DeviceText;
     home: string | null;
     limits: DeviceReportLimit[];
@@ -1705,13 +1725,6 @@ export function deviceServiceFilesDigest(files: Record<string, Uint8Array>): str
 
 // @public
 export function deviceServiceId(extension: string, name: string): string;
-
-// @public
-export interface DeviceServiceNetwork {
-    hosts: string[];
-    kind: "open-public" | "allowlist";
-    loopbackPorts?: number[];
-}
 
 // @public
 export interface DeviceServiceRollCheck {
@@ -2239,6 +2252,9 @@ export interface EventFilterClause {
 export const EXEC_DROPPED_MAX = 20;
 
 // @public
+export const EXEC_ENV_MAX_ENTRIES = 256;
+
+// @public
 export const EXEC_MERGE_COUNT_MAX = 1000000;
 
 // @public
@@ -2248,9 +2264,33 @@ export const EXEC_MERGE_ERROR_MAX = 4096;
 export const EXEC_NETWORK_REPORT_MAX = 20;
 
 // @public
+export interface ExecActor {
+    accountId: string;
+    conversationId: string;
+    runId?: string;
+}
+
+// @public
 export interface ExecNetworkReport {
     asks: string[];
     privateAccess: string[];
+}
+
+// @public
+export interface ExecRequest {
+    actor: ExecActor;
+    background?: {
+        outputPath: string;
+        retainUntilMs: number;
+        taskId: string;
+    };
+    command: string;
+    cwd?: string;
+    env?: Record<string, string>;
+    maxOutputBytes: number;
+    rules: OperationRules;
+    tag: string;
+    timeoutMs: number;
 }
 
 // @public
@@ -2261,12 +2301,28 @@ export interface ExecResult {
     droppedCount?: number;
     exitCode: number | null;
     mergeError?: string;
-    network?: ExecNetworkReport | {
-        blocked: NetworkBlockedHost[];
-    };
+    network?: ExecNetworkReport;
     stderr: string;
     stdout: string;
     timedOut: boolean;
+    truncated: boolean;
+    writeRefused?: {
+        path: string;
+    };
+}
+
+// @public
+export interface ExecStatus extends ExecWriteMerge {
+    exitCode?: number | null;
+    network?: ExecNetworkReport;
+    state: "running" | "exited" | "unknown";
+}
+
+// @public
+export interface ExecTail {
+    nextByte: number;
+    stderr: string;
+    stdout: string;
     truncated: boolean;
 }
 
@@ -3565,9 +3621,6 @@ export interface InputRequired {
 }
 
 // @public
-export function instanceSupported(report: SandboxPermissionSupport): boolean;
-
-// @public
 export function isAttachmentId(s: unknown): s is string;
 
 // @public
@@ -3667,13 +3720,7 @@ export function isSandboxMoveDenied(source: string, destination: string, sourceI
 export function isSandboxOperationOutcomeUnknownError(e: unknown): e is SandboxOperationOutcomeUnknownError;
 
 // @public
-export function isSandboxPermissionUnsupportedError(e: unknown): e is SandboxPermissionUnsupportedError;
-
-// @public
 export function isSandboxScopeDeniedError(e: unknown): e is SandboxScopeDeniedError;
-
-// @public
-export function isSandboxScopeValidationError(e: unknown): e is SandboxScopeValidationError;
 
 // @public
 export function isSandboxWorkUnsettledError(e: unknown): e is SandboxWorkUnsettledError;
@@ -4308,13 +4355,6 @@ export class NetDeniedError extends Error {
 }
 
 // @public
-export interface NetworkBlockedHost {
-    host: string;
-    layer: NetworkBlockLayer;
-    port: number;
-}
-
-// @public
 export type NetworkBlockLayer = "device" | "org" | "address" | "unknown";
 
 // @public
@@ -4470,9 +4510,11 @@ export const OUTSIDE_SANDBOX_EXEC_FIELDS: Readonly<{
     readonly cwd: "bound";
     readonly env: "bound";
     readonly timeoutMs: "bound";
+    readonly background: "bound";
     readonly maxOutputBytes: "unbound";
     readonly tag: "unbound";
     readonly actor: "unbound";
+    readonly rules: "unbound";
 }>;
 
 // @public
@@ -4615,6 +4657,12 @@ export function parseEmbedChildMessage(m: unknown): EmbedChildMessage | null;
 export function parseExecNetworkReport(x: unknown): ExecNetworkReport;
 
 // @public
+export function parseExecRequest(x: unknown): ExecRequest;
+
+// @public
+export function parseExecResult(x: unknown): ExecResult;
+
+// @public
 export function parseExecWriteMerge(r: Readonly<Record<string, unknown>>): ExecWriteMerge;
 
 // @public
@@ -4630,9 +4678,6 @@ export function parseExternalEvents(x: unknown): ExternalEvent[];
 export function parseGitSource(git: unknown): GitSource | {
     errors: string[];
 };
-
-// @public
-export function parseLoopbackPorts(value: unknown, what: string): number[];
 
 // @public
 export function parseMachineConsent(x: unknown): MachineConsent;
@@ -4655,21 +4700,6 @@ export function parsePluginManifest(json: unknown): PluginManifest | {
 
 // @public
 export function parseRollCheck(body: Uint8Array | string): DeviceServiceRollCheck;
-
-// @public
-export function parseSandboxBrowseScope(value: unknown): SandboxBrowseScope;
-
-// @public
-export function parseSandboxExecutionRef(value: unknown): SandboxExecutionRef;
-
-// @public
-export function parseSandboxOperationRef(value: unknown): SandboxOperationRef;
-
-// @public
-export function parseSandboxOperationScope(value: unknown): SandboxOperationScope;
-
-// @public
-export function parseSandboxPreparationScope(value: unknown): SandboxPreparationScope;
 
 // @public
 export function parseServiceFrameFromMachine(b: Uint8Array): ServiceVerifiedFrame | null;
@@ -5826,107 +5856,10 @@ export const SANDBOX_ROOTS: readonly ["/workspace", "/skills", "/tmp"];
 export const SANDBOX_RUNTIME_DIRECTORIES: readonly string[];
 
 // @public
-export const SANDBOX_RUNTIME_SOURCE: {
-    readonly version: number;
-    readonly files: readonly SandboxRuntimeFile[];
-    readonly current: readonly SandboxRuntimeFile[];
-    readonly accepted: Readonly<Record<string, readonly string[]>>;
-};
-
-// @public
 export const SANDBOX_SYSTEM_WRITE_DENIES: readonly string[];
 
 // @public
 export const SANDBOX_TAG_RE: RegExp;
-
-// @public
-export interface SandboxActor {
-    accountId: string;
-    conversationId: string;
-    runId?: string;
-}
-
-// @public
-export interface SandboxBackground {
-    readOutput(h: SandboxHandle, ref: SandboxExecutionRef, opts: {
-        offset: number;
-        maxBytes: number;
-        signal: AbortSignal;
-    }): Promise<{
-        data: Uint8Array;
-        offset: number;
-        nextOffset: number;
-        totalBytes: number;
-    } | {
-        unavailable: "lost" | "expired";
-    }>;
-    start(h: SandboxHandle, scope: SandboxOperationScope, args: SandboxExecOptions & {
-        taskId: string;
-        outputPath: string;
-        retainUntilMs: number;
-        instanceGeneration?: string;
-    }): Promise<SandboxExecutionRef>;
-    status(h: SandboxHandle, ref: SandboxExecutionRef, signal: AbortSignal): Promise<SandboxExecutionStatus>;
-    stop(h: SandboxHandle, ref: SandboxExecutionRef, opts: {
-        graceMs: number;
-        signal: AbortSignal;
-    }): Promise<SandboxStopResult>;
-    tail(h: SandboxHandle, ref: SandboxExecutionRef, opts: {
-        maxBytes: number;
-        signal: AbortSignal;
-    }): Promise<{
-        data: Uint8Array;
-        truncated: boolean;
-    } | {
-        unavailable: "lost" | "expired";
-    }>;
-}
-
-// @public
-export type SandboxBoundary = "operation" | "instance";
-
-// @public
-export type SandboxBrowse = Pick<SandboxOperation, "stat"> & Required<Pick<SandboxOperation, "list" | "scan">>;
-
-// @public
-export interface SandboxBrowseScope extends SandboxOperationRef {
-    readonly accountId: string;
-    readonly ceilingRevision: string;
-    readonly deviceId: string;
-    readonly readRoots: readonly string[];
-    readonly tag: string;
-}
-
-// @public
-export type SandboxExecOptions = Omit<Parameters<DeviceProvider["exec"]>[1], "tag" | "actor">;
-
-// @public
-export interface SandboxExecutionRef {
-    readonly executionId: string;
-    readonly instanceGeneration: string;
-    readonly instanceId: string;
-    readonly operationId: string;
-}
-
-// @public
-export type SandboxExecutionStatus = {
-    state: "running";
-} | ({
-    state: "exited";
-    exitCode: number | null;
-    timedOut: boolean;
-} & ExecWriteMerge) | {
-    state: "lost";
-};
-
-// @public
-export type SandboxFileScope = {
-    readonly kind: "scoped";
-    readonly projectRoot: string | null;
-    readonly writeRoots: readonly string[];
-} | {
-    readonly kind: "device";
-};
 
 // @public
 export class SandboxGoneError extends Error {
@@ -5946,136 +5879,14 @@ export interface SandboxHandle {
 export interface SandboxLimits {
     cpu: number;
     diskMb: number;
+    maxCommandSeconds: number;
     memoryMb: number;
-    network: {
-        kind: "open-public" | "allowlist";
-        hosts: string[];
-    };
-}
-
-// @public
-export type SandboxNetworkScope = {
-    readonly kind: "none";
-} | {
-    readonly kind: "allowlist";
-    readonly hosts: readonly string[];
-}
-/**
-* The public internet, decided on the resolved address against `AddressClass`
-* (`network-classes.ts`): every class in `OPEN_PUBLIC_DENIED_CLASSES` stays closed.
-*/
-| {
-    readonly kind: "open-public";
-}
-/** Only with `filesystem: { kind: "device" }` (and the reverse): the escalated (outside) call. */
-| {
-    readonly kind: "environment";
-};
-
-// @public
-export interface SandboxOperation {
-    exec(args: SandboxExecOptions): Promise<ExecResult>;
-    list?(path: string, opts: {
-        limit: number;
-        signal: AbortSignal;
-    }): Promise<{
-        entries: {
-            name: string;
-            isDir: boolean;
-        }[];
-        truncated: boolean;
-    } | null>;
-    readFile(path: string, opts: {
-        maxBytes: number;
-        signal: AbortSignal;
-    }): Promise<{
-        data: Uint8Array;
-        truncated: boolean;
-    } | null>;
-    scan?(base: string, opts: {
-        signal: AbortSignal;
-    }): Promise<{
-        path: string;
-        suggestedName: string;
-    }[]>;
-    stat(path: string, signal: AbortSignal): Promise<{
-        size: number;
-        isDir: boolean;
-    } | null>;
-    writeFile(path: string, data: Uint8Array, signal: AbortSignal): Promise<void>;
 }
 
 // @public
 export class SandboxOperationOutcomeUnknownError extends Error {
     constructor(message: string, opts?: ErrorOptions);
     readonly sandboxOperationOutcomeUnknown: true;
-}
-
-// @public
-export interface SandboxOperationRef {
-    readonly admitBeforeMs: number;
-    readonly operationId: string;
-}
-
-// @public
-export type SandboxOperationScope = SandboxOperationScopeBase & ({
-    readonly rules: OperationRules;
-    readonly filesystem?: never;
-    readonly network?: never;
-} | {
-    readonly rules?: never;
-    readonly filesystem: SandboxFileScope;
-    readonly network: SandboxNetworkScope;
-});
-
-// @public
-export interface SandboxOperationScopeBase extends SandboxOperationRef {
-    readonly actor: Readonly<SandboxActor>;
-    readonly ceilingRevision: string;
-    readonly deviceId: string;
-    readonly profile: PermissionProfile;
-    readonly profileRevision: number;
-    readonly rootConversationId: string;
-    readonly tag: string;
-}
-
-// @public
-export interface SandboxPermissionSupport {
-    readonly background: boolean;
-    readonly boundary: SandboxBoundary;
-    readonly network: {
-        readonly openPublic: boolean;
-        readonly allowlist: boolean;
-        readonly perOperationHosts: boolean;
-        readonly loopbackPorts?: boolean;
-    };
-    readonly outsideSandbox: boolean;
-    readonly restricted: {
-        readonly filesystem: true;
-        readonly network: true;
-        readonly native: true;
-        readonly concurrentScopes: true;
-    } | null;
-    readonly unavailableReason?: string;
-    readonly version: 2;
-}
-
-// @public
-export class SandboxPermissionUnsupportedError extends Error {
-    constructor(message: string, opts?: ErrorOptions);
-    readonly sandboxPermissionUnsupported: true;
-}
-
-// @public
-export type SandboxPreparation = Pick<SandboxOperation, "readFile" | "writeFile" | "stat">;
-
-// @public
-export interface SandboxPreparationScope {
-    readonly deviceId: string;
-    readonly operationId: string;
-    readonly purpose: "skills" | "attachments";
-    readonly tag: string;
-    readonly writeRoots: readonly string[];
 }
 
 // @public
@@ -6092,43 +5903,13 @@ export interface SandboxRoots {
 export function sandboxRuntimeDirectoryOf(root: string): string | null;
 
 // @public
-export type SandboxRuntimeFeature = "fileReadRoots";
-
-// @public
-export interface SandboxRuntimeFile {
-    readonly features?: readonly SandboxRuntimeFeature[];
-    readonly name: string;
-    readonly sha256: string;
-    readonly source: string;
-}
-
-// @public
 export class SandboxScopeDeniedError extends Error {
     constructor(message: string, opts?: ErrorOptions);
     readonly sandboxScopeDenied: true;
 }
 
 // @public
-export class SandboxScopeValidationError extends Error {
-    constructor(message: string, opts?: ErrorOptions);
-    readonly sandboxScopeValidation: true;
-}
-
-// @public
-export type SandboxStopResult = ({
-    outcome: "already-exited";
-    exitCode: number | null;
-    timedOut: boolean;
-} & ExecWriteMerge) | ({
-    outcome: "stopped";
-} & ExecWriteMerge) | {
-    outcome: "cancel-pending";
-} | {
-    outcome: "lost";
-};
-
-// @public
-export class SandboxWorkUnsettledError extends SandboxPermissionUnsupportedError {
+export class SandboxWorkUnsettledError extends Error {
     constructor(message: string, opts?: ErrorOptions);
     readonly sandboxWorkUnsettled: true;
 }

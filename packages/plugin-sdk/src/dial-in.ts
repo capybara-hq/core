@@ -1,6 +1,6 @@
 /**
  * The dial-in channel: the kernel's generic way for a machine to connect to a deployment and
- * serve one device of a `device-provider@1` extension that declares `permissions.dialIn`. The
+ * serve one device of a `device-provider@2` extension that declares `permissions.dialIn`. The
  * kernel signs the machine in, holds its socket on the gateway role, bounds every frame by the
  * negotiated size and relays the frames' opaque `body` between the machine and the device's
  * provider. It never reads a body: what a body means is the provider's protocol, named by
@@ -346,15 +346,14 @@ export class DialInStreamElsewhereError extends Error {
 }
 
 /**
- * `ctx.devices` (requires `provides: ["device-provider@1"]`): what a device provider tells the
+ * `ctx.devices` (requires `provides: ["device-provider@2"]`): what a device provider tells the
  * kernel about its devices.
  */
 export interface DevicesCtx {
   /**
-   * The device's report (`DeviceProvider.report`) or its permission support may have changed: the
-   * kernel reads the report (and the permission support of the device's instance, if any) again
-   * and stores them. When the revision changed, it invalidates what was approved against the old
-   * one; when only display text changed under the same revision, the new text is stored and no
+   * The device's report (`DeviceProvider.report`) may have changed: the kernel reads the report
+   * again and stores it. When the revision changed, it invalidates what was approved against the
+   * old one; when only display text changed under the same revision, the new text is stored and no
    * approval is invalidated.
    */
   reportChanged(deviceId: string): Promise<void>;
