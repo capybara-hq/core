@@ -1,18 +1,15 @@
-import { prepareRlsTestDb, startTestPostgres } from "@capybara-hq/testing";
+import { startTestPostgres } from "@capybara-hq/testing";
 import { sql } from "kysely";
 import { afterAll, beforeAll, expect, it } from "vitest";
-import { KernelConfigSchema } from "../../src/config/schema.js";
-import { migrate } from "../../src/db/migrator.js";
 import { createDb } from "../../src/db/pool.js";
-import { KERNEL_MIGRATIONS_DIR } from "../../src/kernel.js";
+import { migrateThrough0264 } from "./through-0264.js";
 
 let pg: Awaited<ReturnType<typeof startTestPostgres>>;
 let db: ReturnType<typeof createDb>;
-let runtime: ReturnType<typeof createDb>;
 
 beforeAll(async () => {
   pg = await startTestPostgres();
-  await migrate(pg.url, { schema: "capybara", dir: KERNEL_MIGRATIONS_DIR });
+  await migrateThrough0264(pg.url);
   db = createDb(pg.url, 2);
   await sql`
     INSERT INTO capybara.orgs (id, slug, name) VALUES ('one', 'one', 'One'), ('two', 'two', 'Two');
@@ -27,14 +24,9 @@ beforeAll(async () => {
     INSERT INTO capybara.automations (id, org_id, account_id, agent_id, name, prompt, trigger, mode)
     VALUES ('task-a', 'one', 'alice', 'agent-a', 'Task', 'Prompt', '{"kind":"event"}', 'new');
   `.execute(db);
-  const config = await prepareRlsTestDb(
-    KernelConfigSchema.shape.db.parse({ url: pg.url, rls: "enforce" }),
-  );
-  runtime = createDb(config.url, 1);
 });
 
 afterAll(async () => {
-  await runtime?.destroy();
   await db?.destroy();
   await pg?.stop();
 });
@@ -88,7 +80,9 @@ it("hides each org's signed approval rows from the other org", async () => {
   `.execute(db);
 
   for (const orgId of ["one", "two"]) {
-    await runtime.transaction().execute(async (tx) => {
+    await db.transaction().execute(async (tx) => {
+      // Use a non-bypass role here. The shared RLS helper would migrate past 0264.
+      await sql`SET LOCAL ROLE pg_read_all_data`.execute(tx);
       await sql`SELECT set_config('capybara.rls', 'enforce', true),
         set_config('capybara.scope', 'org', true), set_config('capybara.org_id', ${orgId}, true)
       `.execute(tx);
@@ -132,7 +126,8 @@ it("refuses signed approval writes into another org", async () => {
   ];
   for (const write of writes) {
     await expect(
-      runtime.transaction().execute(async (tx) => {
+      db.transaction().execute(async (tx) => {
+        await sql`SET LOCAL ROLE pg_write_all_data`.execute(tx);
         await sql`SELECT set_config('capybara.rls', 'enforce', true),
           set_config('capybara.scope', 'org', true), set_config('capybara.org_id', 'one', true)
         `.execute(tx);
