@@ -42,6 +42,7 @@ import { isForbiddenAddress, isLoopbackHost, normalizeHost } from "../net/public
 import { OrgLock } from "../orgs/org-lock.js";
 import { can, type OrgRole } from "../orgs/roles.js";
 import { membersConnectChannels, readOrgSettings } from "../orgs/settings.service.js";
+import { bindChannelConfig } from "./broker.js";
 import { adaptTarget, adaptToFeatures, type ProcessDisplay } from "./features.js";
 import { ChannelJobs } from "./jobs.js";
 import type { ChannelLocale } from "./phrases.js";
@@ -1313,6 +1314,7 @@ export class ChannelConnections implements OnApplicationShutdown {
     for (const [p, v] of Object.entries(await this.readSecrets(row.orgId, id))) setDeep(full, p, v);
     const config = this.parse(row.plugin, channel.connectionSchema, full);
     this.reportSecrets(channel.connectionSchema, config);
+    bindChannelConfig(config, id);
     return { row, channel, config, inflight: entry.inflight };
   }
 

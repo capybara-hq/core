@@ -201,13 +201,32 @@ const IDENTITY_SLICE_FAMILIES: ReadonlySet<string> = new Set([
 
 /**
  * Whether a revision fits the isolated sign-in slice, from its canonical permission keys: one that
- * provides `identity-source@1` must declare a reviewed identity policy, provide nothing else, and
+ * provides `identity-source@1` must declare a reviewed identity policy. A reviewed channel may also provide directory and use KV. Other identity sources
  * declare only network permissions and setup checks (so no callback can request raw config; its
  * setup checks get the policy projection). Any other revision fits. The one predicate of the
  * execution decision ({@link IDENTITY_SHAPE_UNSUPPORTED_KEY}) and the isolated admission
  * (`assertIsolatedSection`): they never disagree.
  */
 export function identitySourceShapeFits(keys: readonly string[]): boolean {
+  const prefix = "permissions.net.credential-exchange:channel-v1:";
+  const channels = keys.filter((key) => key.startsWith(prefix));
+  const policies = keys.filter((key) => key.startsWith(IDENTITY_EXCHANGE_KEY_PREFIX));
+  const exchange = policies[0]?.slice(IDENTITY_EXCHANGE_KEY_PREFIX.length);
+  // Match the reviewed OAuth endpoint, never a plugin name or a socket destination.
+  const vendor = exchange?.startsWith("https://slack.com/")
+    ? "slack"
+    : exchange?.startsWith("https://open.larksuite.com/") ||
+        exchange?.startsWith("https://open.feishu.cn/")
+      ? "lark"
+      : undefined;
+  const mixed =
+    keys.includes("provides:channel@1") &&
+    policies.length === 1 &&
+    !!vendor &&
+    channels.length > 0 &&
+    channels.every((key) => key.startsWith(`${prefix}${vendor}-`)) &&
+    (vendor === "lark" ||
+      !keys.some((key) => key.startsWith("permissions.net.credential-exchange:identity-tenant:")));
   let identity = false;
   let policy = false;
   let outside = false;
@@ -217,10 +236,14 @@ export function identitySourceShapeFits(keys: readonly string[]): boolean {
     if (!match || more.length > 0) continue;
     if (match.family === "provides" || match.family === "provides.standard") {
       if (match.declaration === IDENTITY_SOURCE_POINT) identity = true;
-      else outside = true;
+      else if (!mixed || !["channel@1", "directory@1"].includes(match.declaration ?? ""))
+        outside = true;
     } else if (key.startsWith(IDENTITY_EXCHANGE_KEY_PREFIX)) {
       policy = true;
-    } else if (!IDENTITY_SLICE_FAMILIES.has(match.family)) {
+    } else if (
+      !IDENTITY_SLICE_FAMILIES.has(match.family) &&
+      !(mixed && match.family === "permissions.kv")
+    ) {
       outside = true;
     }
   }

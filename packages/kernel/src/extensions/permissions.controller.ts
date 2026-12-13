@@ -130,6 +130,12 @@ export class ExtensionPermissionsController {
     @ZBody(PermissionApproveBodyDto) body: z.infer<typeof PermissionApproveBody>,
   ): Promise<PermissionApproveResult> {
     const actor = requireUser(principal);
+    if (body.fullAccessAcknowledgement?.platformCredentialKeys?.length && actor.via !== "session") {
+      throw new ApiError(
+        "auth.session_required",
+        "Confirm platform credentials in the web console, signed in as a super admin",
+      );
+    }
     refuseTokenGrantConfirmation(patTokenId(actor), body.fullAccessAcknowledgement);
     return this.permissions.approve(actor.account.id, name, body, actorOpts(actor));
   }

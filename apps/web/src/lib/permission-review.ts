@@ -36,6 +36,7 @@ export type RealmPlacement = "none" | "isolated" | "full-access" | "unavailable"
 export type ReviewPlacement = Record<ReviewRealm, RealmPlacement>;
 
 export interface PermissionReviewRow {
+  platformCredential?: true;
   key: string;
   zh: string;
   en: string;
@@ -47,6 +48,7 @@ export interface PermissionReviewRow {
 }
 
 export interface RevisionPermissionReview {
+  consent?: { kind: "review" | "granted" | "continuity" };
   hash: string;
   acknowledge: ReviewRealm[];
   blocked?: string;
@@ -195,6 +197,7 @@ export function extensionPermissionConfirmHref(
 }
 
 export interface FullAccessAcknowledgement {
+  platformCredentialKeys?: string[];
   reviewHash: string;
   realms: ReviewRealm[];
 }

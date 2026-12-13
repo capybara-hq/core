@@ -335,7 +335,7 @@ it("builds no zod schema while serving callbacks (2.7c(a))", async () => {
   expect(increment).toHaveBeenCalledWith("org-a:count", { ttlSeconds: 10 });
 });
 
-it("refuses upgraded connections from an isolated child in every scope", async () => {
+it("refuses upgrades without a live org invocation", async () => {
   network.mockResolvedValue(true);
   for (const scope of [
     org,
@@ -1246,5 +1246,270 @@ it("shares a cold directory exchange while each caller keeps its own cancellatio
     lease.abort();
     for (const call of calls) call.close();
     resolveUpstream(Response.json({ token: "cleanup", expires: 30 }));
+  }
+});
+
+it("reserves a shared slot before dialing and fences duplex directions by invocation and sequence", async () => {
+  const owner: Invocation = { ...org, signal: current.signal, cleanup: new Set() };
+  const invoke = (method: string, ...args: unknown[]) =>
+    broker(`broker.net.${method}`, args, owner, current.signal);
+  const close = vi.fn(),
+    write = vi.fn();
+  const upgrade = vi.fn(async () => ({
+    status: 101,
+    headers: new Headers({ upgrade: "tcp", "set-cookie": "private", "x-debug": "hidden" }),
+    socket: {
+      close,
+      closed: Promise.resolve({ code: 1000, reason: "" }),
+      readable: new ReadableStream<Uint8Array>({
+        start(c) {
+          c.enqueue(new Uint8Array(70000));
+          c.close();
+        },
+      }),
+      writable: new WritableStream<Uint8Array>({ write }),
+    },
+  }));
+  ctx.net.upgrade = upgrade;
+  try {
+    const open = () =>
+      invoke("upgrade", "https://engine.example/socket", { protocol: "tcp", headers: [] });
+    await expect(open()).rejects.toMatchObject({ code: "refused" });
+    expect(upgrade).not.toHaveBeenCalled();
+    network.mockResolvedValue(true);
+    const pending = Array.from({ length: 4 }, open);
+    await expect(open()).rejects.toMatchObject({ code: "refused" });
+    const [first] = await Promise.all(pending);
+    expect(first).toMatchObject({ headers: [["upgrade", "tcp"]] });
+    const { id } = first as { id: string };
+    expect(upgrade).toHaveBeenCalledTimes(4);
+    await expect(
+      broker("broker.net.receive", [id, 0], { ...owner }, current.signal),
+    ).rejects.toMatchObject({ code: "refused" });
+    await expect(invoke("read", id)).rejects.toMatchObject({ code: "refused" });
+    await invoke("send", id, 0, 2, Buffer.from("hello"));
+    expect(write).toHaveBeenCalledTimes(1);
+    await expect(invoke("send", id, 0, 2, Buffer.from("again"))).rejects.toMatchObject({
+      code: "refused",
+    });
+    const part = (await invoke("receive", id, 0)) as RpcByteChunk;
+    expect(part.bytes.length).toBe(65536);
+    await expect(invoke("receive", id, 0)).rejects.toMatchObject({ code: "refused" });
+    expect(((await invoke("receive", id, 1)) as RpcByteChunk).bytes.length).toBe(4464);
+    expect(await invoke("receive", id, 2)).toMatchObject({ done: true });
+    for (const cleanup of owner.cleanup ?? []) await cleanup();
+    expect(close).toHaveBeenCalledTimes(4);
+    await expect(invoke("send", id, 1, 2, Buffer.from("late"))).rejects.toMatchObject({
+      code: "refused",
+    });
+  } finally {
+    delete ctx.net.upgrade;
+  }
+});
+
+it("refuses an upload until the invocation has pulled the entire host attachment", async () => {
+  const { ChannelExchange } = await import("../../src/extensions/isolated/codecs/channel.js");
+  const sender = {
+    mode: "org",
+    orgId: "org-a",
+    role: "worker",
+    lane: "file",
+    invocation: "upload",
+    revision: "test",
+  } as const;
+  const codec = new CodecInvocation<unknown, unknown>(sender, {
+    maxReferences: 1,
+    netFetchLimit: 64,
+    maxTimeoutMs: 15000,
+    parentDeadline: performance.now() + 15000,
+  });
+  const upload = vi.fn(async () => {});
+  const data = Buffer.alloc(65537, 4);
+  const channel = new ChannelExchange("sendFile", {
+    broker: {
+      configVersion: "v1",
+      credentialPresent: {},
+      request: vi.fn(),
+      upload,
+      openSocket: vi.fn(),
+    },
+    config: {},
+    signal: current.signal,
+    locale: "en",
+    target: { chatId: "chat", chatType: "dm" },
+    file: { name: "data", contentType: "text/plain", kind: "file", data },
+  });
+  channel.request(codec);
+  const owner: Invocation = {
+    ...org,
+    role: "worker",
+    channel,
+    codec,
+    channelConfirm: async () => true,
+  };
+  const call = (method: string, ...args: unknown[]) =>
+    broker(`broker.channel.${method}`, args, owner, current.signal, sender);
+  try {
+    await expect(call("pull", 65536)).rejects.toThrow();
+    await call("pull", 0);
+    await expect(call("upload", "handle", data.length)).rejects.toThrow();
+    expect(upload).not.toHaveBeenCalled();
+    await call("pull", 65536);
+    await call("upload", "handle", data.length);
+    expect(upload).toHaveBeenCalledExactlyOnceWith("handle", data, current.signal);
+  } finally {
+    codec.close();
+  }
+});
+
+it.each([
+  { label: "refuses a platform-only secret", restricted: true },
+  { label: "allows an inherited override-level Slack directory token", restricted: false },
+])("an unmarked fixed-origin org placement $label", async ({ restricted }) => {
+  const operation = restricted ? "web-search.search" : "directory.listMembers";
+  const scope: CodecScope = {
+    invocation: "org-call",
+    lane: "directory",
+    role: "worker",
+    mode: "org",
+    orgId: "org-a",
+    revision: "rev",
+  };
+  const call = new CodecInvocation(scope, {
+    parentDeadline: performance.now() + 5000,
+    maxTimeoutMs: 5000,
+    maxReferences: 1,
+  });
+  const credentials = new ConfigCredentialBroker({
+    revision: scope.revision,
+    schema: z.object({ key: restricted ? platformOnly(secret(z.string())) : secret(z.string()) }),
+    declarations: [{ ...configPolicy, operation, destination }],
+    authorize: async () => ({ signal: current.signal, generation: 1 }),
+    network: async () => true,
+    fetch: async () => new Response("unused"),
+    retired: current.signal,
+  });
+  try {
+    const result = credentials.issue(
+      "search",
+      { operation, config: { key: "fixture" }, source: "platform" },
+      call,
+      "org-a",
+      current.signal,
+    );
+    if (restricted) await expect(result).rejects.toMatchObject({ code: "refused" });
+    else await expect(result).resolves.toEqual(expect.any(String));
+  } finally {
+    call.close();
+  }
+});
+
+it("binds a reviewed platform exchange to one POST and one exact tenant query", async () => {
+  const scope: CodecScope = {
+    invocation: "tenant",
+    lane: "directory",
+    role: "worker",
+    mode: "org",
+    orgId: "org-a",
+    revision: "rev",
+  };
+  const call = new CodecInvocation(scope, {
+    parentDeadline: performance.now() + 5000,
+    maxTimeoutMs: 5000,
+    maxReferences: 1,
+  });
+  const target = { kind: "config-url", field: "apiUrl" } as const;
+  const path = "/open-apis/tenant/v2/tenant/query";
+  const policy: CredentialPlacementDeclaration = {
+    id: "login-app",
+    operation: "directory.listMembers",
+    platformCredential: true,
+    scheme: "credential-exchange",
+    destination: target,
+    pathPrefix: path,
+    method: "GET",
+    placement: { kind: "bearer" },
+    purpose: { en: "Compare tenants", zh: "核对租户" },
+    exchange: {
+      destination: target,
+      path: "/exchange",
+      fields: [
+        { name: "app_id", configField: "appId" },
+        { name: "app_secret", configField: "appSecret" },
+      ],
+      tokenPath: ["tenant_access_token"],
+      expiresInPath: ["expire"],
+    },
+  };
+  const fetch = vi.fn(async (_url: string, _init?: RequestInit) =>
+    Response.json({ tenant_access_token: "fixture", expire: 3600 }),
+  );
+  let generation = 1;
+  const credentials = new ConfigCredentialBroker({
+    revision: scope.revision,
+    schema: z.object({
+      apiUrl: platformOnly(z.string()),
+      appId: platformOnly(z.string()),
+      appSecret: platformOnly(secret(z.string())),
+    }),
+    declarations: [policy],
+    authorize: async () => ({ signal: current.signal, generation }),
+    network: async () => true,
+    fetch,
+    retired: current.signal,
+  });
+  async function claim(
+    suffix = "",
+    method = "GET",
+    redirect: "follow" | "manual" | "error" = "error",
+    afterIssue?: () => void,
+  ) {
+    const id = await credentials.issue(
+      "login-app",
+      {
+        operation: policy.operation,
+        config: { apiUrl: destination.origin, appId: "app", appSecret: "secret" },
+        source: "platform",
+      },
+      call,
+      "org-a",
+      current.signal,
+    );
+    afterIssue?.();
+    return credentials.claim(
+      id,
+      new URL(path + suffix, destination.origin),
+      method,
+      call,
+      scope,
+      current.signal,
+      () => {},
+      () => {},
+      redirect,
+    );
+  }
+  try {
+    for (const suffix of ["/", "/other", "?", "?x=1", "#fragment"])
+      await expect(claim(suffix)).rejects.toMatchObject({ code: "refused" });
+    await expect(claim("", "POST")).rejects.toMatchObject({ code: "refused" });
+    for (const mode of ["follow", "manual"] as const)
+      await expect(claim("", "GET", mode)).rejects.toMatchObject({ code: "refused" });
+    const revoked = await claim();
+    generation++;
+    await expect(revoked?.resolve()).rejects.toMatchObject({ code: "refused" });
+    expect(fetch).not.toHaveBeenCalled();
+    await expect((await claim())?.resolve()).resolves.toMatchObject({ value: "fixture" });
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(fetch.mock.calls[0]?.slice(0, 2)).toEqual([
+      `${destination.origin}/exchange`,
+      expect.objectContaining({ method: "POST", redirect: "error" }),
+    ]);
+    await expect(
+      claim("", "GET", "error", () => {
+        policy.id = "different";
+      }),
+    ).rejects.toMatchObject({ code: "refused" });
+  } finally {
+    call.close();
   }
 });

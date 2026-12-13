@@ -1940,6 +1940,52 @@ describe("/admin/plugins/extensions/[name]: deployment state, permissions and co
     expect(screen.queryByText(en.extensionPage.followsPackage)).toBeNull();
   });
 
+  it("requires a fresh platform decision for a withdrawn credential", async () => {
+    const key = "permissions.credentialPlacements:tenant";
+    const reviewHash = `restore:v1:${"b".repeat(64)}`;
+    const review = permissionReview(
+      [],
+      [
+        {
+          key,
+          platformCredential: true,
+          family: "permissions.credentialPlacements",
+          risk: "sensitive",
+          en: "Compare tenants",
+          zh: "核对租户",
+          reason: null,
+          change: "withdrawn",
+        },
+      ],
+    );
+    const restoration = {
+      hash: reviewHash,
+      generation: 1,
+      disabledKeys: [key],
+      choices: [{ key }],
+    };
+    const calls = detailRoutes(plugin(), {
+      "GET /api/v1/admin/extensions/demo": () => json(200, plugin()),
+      [`GET ${PERMISSION_API}/review`]: () => json(200, { ...review, restoration }),
+      [`POST ${PERMISSION_API}/restore`]: () => json(200, { restored: [key] }),
+    });
+    await renderRouteWithCache(APPROVE_PAGE, lastStubRoutes());
+    fireEvent.click(await screen.findByRole("button", { name: `Restore ${key}` }));
+    const dialog = within(screen.getByRole("dialog"));
+    const confirm = dialog.getByRole("button", { name: "Restore permissions" });
+    expect(confirm).toHaveProperty("disabled", true);
+    fireEvent.click(
+      dialog.getByRole("checkbox", { name: en.catalog.admin.permissionReview.platformConsent }),
+    );
+    expect(confirm).toHaveProperty("disabled", false);
+    fireEvent.click(confirm);
+    await vi.waitFor(() =>
+      expect(bodyOf(calls.find((c) => c.url.endsWith("/restore")))).toMatchObject({
+        fullAccessAcknowledgement: { reviewHash, realms: [], platformCredentialKeys: [key] },
+      }),
+    );
+  });
+
   it("offers individual restoration and confirms full access before restoring a batch", async () => {
     const server = "execution.full-access:server";
     const cache = "permissions.kv";
@@ -2266,6 +2312,54 @@ describe("/admin/plugins/extensions/[name]: deployment state, permissions and co
     expect(submit).toHaveProperty("disabled", true);
   });
 
+  it("requires a separate platform credential decision beside full access", async () => {
+    const key = "permissions.credentialPlacements:tenant";
+    const calls = detailRoutes(plugin(), {
+      "GET /api/v1/admin/extensions/demo": () => json(200, plugin()),
+      [`GET ${PERMISSION_API}/review`]: () =>
+        json(
+          200,
+          permissionReview(
+            ["server"],
+            [
+              {
+                key,
+                platformCredential: true,
+                family: "permissions.credentialPlacements",
+                risk: "sensitive",
+                en: "Compare tenants",
+                zh: "核对租户",
+                reason: null,
+                change: "added",
+              },
+            ],
+          ),
+        ),
+      [`POST ${PERMISSION_API}/approve`]: () =>
+        json(200, { plugin: "demo", revision, grant: { status: "granted", generation: 1 } }),
+    });
+    await renderRouteWithCache(APPROVE_PAGE, lastStubRoutes());
+    const submit = await screen.findByRole("button", { name: en.admin.extensions.approve.submit });
+    const platform = screen.getByRole("checkbox", {
+      name: en.catalog.admin.permissionReview.platformConsent,
+    });
+    const realm = screen.getAllByRole("checkbox").find((item) => item !== platform);
+    if (!realm) throw new Error("Expected realm checkbox");
+    fireEvent.click(realm);
+    expect(submit).toHaveProperty("disabled", true);
+    fireEvent.click(platform);
+    expect(submit).toHaveProperty("disabled", false);
+    fireEvent.click(submit);
+    await vi.waitFor(() =>
+      expect(bodyOf(calls.find((call) => call.url.endsWith("/approve")))).toMatchObject({
+        fullAccessAcknowledgement: {
+          reviewHash: permissionHash,
+          realms: ["server"],
+          platformCredentialKeys: [key],
+        },
+      }),
+    );
+  });
   it("a stale approval refreshes the review and clears its acknowledgement", async () => {
     const pending = plugin({ status: "pending_approval" });
     const calls = detailRoutes(pending, {

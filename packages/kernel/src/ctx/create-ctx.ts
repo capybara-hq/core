@@ -1,4 +1,6 @@
+import { createHmac } from "node:crypto";
 import type {
+  Channel,
   DurableEffectOptions,
   ExtensionOutbox,
   ExtensionOutboxEffect,
@@ -45,6 +47,7 @@ import {
   InboxError,
   type InboxPost,
   identityExchangeKey,
+  identityTenantExchangeKey,
   type Logger,
   MODEL_PROVIDER_EXTENSION_POINT_V2,
   OBJECT_STORE_EXTENSION_POINT,
@@ -89,6 +92,7 @@ import {
 import type { Redis } from "ioredis";
 import { type Kysely, sql } from "kysely";
 import type { TriggerEventsService } from "../automations/events/trigger-events.service.js";
+import { brokeredChannel, brokeredChannelCheck } from "../channels/broker.js";
 import { conversationTopic } from "../conversations/event-log.js";
 import { checkExternalText } from "../conversations/external/external-calls.js";
 import type { ExternalConversationsBackend } from "../conversations/external/external-conversations.service.js";
@@ -2198,6 +2202,37 @@ export function createExtensionContext(
     });
   }
 
+  const channelVersionKey = perms.channelCredentials?.length
+    ? deps.keyring.deriveKey("channel-config-version").current
+    : undefined;
+  function channelHost() {
+    if (!perms.channelCredentials || !channelVersionKey) throw new Error("No channel policy");
+    return {
+      net: ctx.net,
+      network: perms.network ?? [],
+      declarations: perms.channelCredentials,
+      org: () => {
+        const scope = currentScope();
+        if (scope?.kind !== "org") throw new Error("Channel requires an organization");
+        return scope.orgId;
+      },
+      deployment: () => live.value,
+      version: (value: unknown) =>
+        createHmac("sha256", channelVersionKey)
+          .update(
+            JSON.stringify([
+              name,
+              identity.sha256 ?? identity.revision?.sha512 ?? manifest.version,
+              value,
+            ]),
+          )
+          .digest("hex"),
+      grant: async (key: string) => {
+        if (!lease || !(await lease.check(key))) return refuse(key);
+        return leaseSignal(key);
+      },
+    };
+  }
   const ctx: Omit<KernelExtensionContext, GatedKey> = {
     ...(identity.inProcess === false && scopedSecrets !== undefined && { scopedSecrets }),
     ...(identity.inProcess === false &&
@@ -2212,7 +2247,8 @@ export function createExtensionContext(
           if (
             !lease ||
             !perms.identityPolicy ||
-            identityExchangeKey(perms.identityPolicy) !== key
+            (identityExchangeKey(perms.identityPolicy) !== key &&
+              identityTenantExchangeKey(perms.identityPolicy) !== key)
           ) {
             return refuse(key);
           }
@@ -2476,7 +2512,13 @@ export function createExtensionContext(
         }
         const check: RegisteredSetupCheck = Object.freeze({
           place: place as SetupGuidePlace,
-          run: gate(run as RegisteredSetupCheck["run"], `${SETUP_CHECK_KEY_PREFIX}${id}`),
+          run: gate(
+            place === "channel-connection" && perms.channelCredentials?.length
+              ? (args: SetupCheckArgs) =>
+                  brokeredChannelCheck(channelHost(), id, args, run as RegisteredSetupCheck["run"])
+              : (run as RegisteredSetupCheck["run"]),
+            `${SETUP_CHECK_KEY_PREFIX}${id}`,
+          ),
         });
         setupChecks.set(id, check);
         ledger.add({
@@ -2637,7 +2679,12 @@ export function createExtensionContext(
             ? checkDeviceProvider(name, impl, manifest.permissions?.dialIn)
             : impl;
       // every call into the provider passes the gate of its provides key
-      const gated = gateProvider(checked, extensionPoint);
+      const gated = gateProvider(
+        extensionPoint === CHANNEL_EXTENSION_POINT && perms.channelCredentials?.length
+          ? brokeredChannel(checked as Channel, channelHost())
+          : checked,
+        extensionPoint,
+      );
       const served = extensionPoint === PUSH_PROVIDER_EXTENSION_POINT ? brokeredPush(gated) : gated;
       // the gate and the push broker serve other objects than `impl` (gateProvider's shell is an
       // Object.create of it): they keep its isolated mark, so callers get the lane start budget

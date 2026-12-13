@@ -419,3 +419,59 @@ describe("revisionPlacement: where each realm runs on a host (#1512)", () => {
     );
   });
 });
+
+it("binds separate super-admin consent for platform credentials to the current review", () => {
+  const set = setOf();
+  set.permissions.credentialPlacements = [
+    {
+      platformCredential: true,
+      id: "login-app",
+      operation: "directory.listMembers",
+      scheme: "credential-exchange",
+      destination: { kind: "config-url", field: "apiUrl" },
+      pathPrefix: "/open-apis/tenant/v2/tenant/query",
+      method: "GET",
+      placement: { kind: "bearer" },
+      purpose: network,
+      exchange: {
+        destination: { kind: "config-url", field: "apiUrl" },
+        path: "/open-apis/auth/v3/tenant_access_token/internal",
+        fields: [
+          { name: "app_id", configField: "appId" },
+          { name: "app_secret", configField: "appSecret" },
+        ],
+        tokenPath: ["tenant_access_token"],
+        expiresInPath: ["expire"],
+      },
+    },
+  ];
+  const r = review({ set });
+  expect(r.consent).toMatchObject({ kind: "review", reason: expect.stringContaining("login-app") });
+  const row = r.display.rows.find((row) => row.platformCredential);
+  if (!row) throw new Error("Missing platform credential warning");
+  expect(row.en).toContain("Organization calls use a platform credential");
+  expect(row.zh).toContain("组织调用将使用平台凭据");
+  for (const text of [row.en, row.zh])
+    for (const detail of [
+      "directory.listMembers",
+      "appId",
+      "appSecret",
+      "GET",
+      "apiUrl",
+      "/open-apis/tenant/v2/tenant/query",
+      "POST",
+      "/open-apis/auth/v3/tenant_access_token/internal",
+    ])
+      expect(text).toContain(detail);
+  const ack = { reviewHash: r.hash, realms: r.acknowledge, platformCredentialKeys: [row.key] };
+  expect(() => checkAcknowledgement(r, undefined)).toThrow();
+  expect(() => checkAcknowledgement(r, { reviewHash: r.hash, realms: r.acknowledge })).toThrow();
+  expect(() => checkAcknowledgement(r, { ...ack, reviewHash: "old" })).toThrow();
+  expect(() => checkAcknowledgement(r, { ...ack, platformCredentialKeys: ["forged"] })).toThrow();
+  expect(() =>
+    checkAcknowledgement(r, { ...ack, platformCredentialKeys: [row.key, row.key] }),
+  ).toThrow();
+  expect(() => checkAcknowledgement(r, ack)).not.toThrow();
+  const operator = review({ set, authority: "operator" });
+  expect(() => checkAcknowledgement(operator, { ...ack, reviewHash: operator.hash })).toThrow();
+});

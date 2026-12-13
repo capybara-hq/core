@@ -23,6 +23,12 @@ import { enabledExtensionsByOrg, isExtensionEnabled } from "../../src/extensions
 import { ExtensionHost } from "../../src/extensions/host.js";
 import { ExtensionInstalls } from "../../src/extensions/installs.js";
 import {
+  assertIsolatedSection,
+  isolatedDeploymentSchema,
+} from "../../src/extensions/isolated/admission.js";
+import { CodecInvocation } from "../../src/extensions/isolated/codecs/index.js";
+import { ConfigCredentialBroker } from "../../src/extensions/isolated/credential-broker.js";
+import {
   IsolationStatusReader,
   ReplicaIsolationStore,
 } from "../../src/extensions/isolated/status.js";
@@ -30,6 +36,7 @@ import { permissionSetOfPackage, readExtensionPackage } from "../../src/extensio
 import type { PermissionReviewView } from "../../src/extensions/permissions.schemas.js";
 import { ExtensionPermissions } from "../../src/extensions/permissions.service.js";
 import { ExtensionRegistry } from "../../src/extensions/registry.js";
+import { ExtensionRevisionApprovals } from "../../src/extensions/revision-approvals.js";
 import {
   ExtensionRevisionGrants,
   effectiveKeys,
@@ -360,6 +367,273 @@ describe("private endpoints in the catalog import review (#1536)", () => {
     } finally {
       spy.mockRestore();
     }
+  });
+});
+
+describe("platform credential policy", () => {
+  const archive = (name: string, marked: boolean) =>
+    pluginTgz({
+      manifest: { name, version: "1.0.0" },
+      packageName: `@acme/plugin-${name}`,
+      extension: {
+        manifest: {
+          provides: ["directory@1"],
+          config: {
+            deployment: ["apiUrl", "appId", "appSecret"].map((path) => ({
+              path,
+              secret: path === "appSecret",
+              hot: false,
+            })),
+          },
+          permissions: {
+            credentialPlacements: [
+              {
+                id: "login-app",
+                operation: "directory.listMembers",
+                scheme: "credential-exchange",
+                ...(marked && { platformCredential: true }),
+                destination: { kind: "config-url", field: "apiUrl" },
+                pathPrefix: "/open-apis/tenant/v2/tenant/query",
+                method: "GET",
+                placement: { kind: "bearer" },
+                purpose,
+                exchange: {
+                  destination: { kind: "config-url", field: "apiUrl" },
+                  path: "/open-apis/auth/v3/tenant_access_token/internal",
+                  fields: [
+                    { name: "app_id", configField: "appId" },
+                    { name: "app_secret", configField: "appSecret" },
+                  ],
+                  tokenPath: ["tenant_access_token"],
+                  expiresInPath: ["expire"],
+                },
+              },
+            ],
+          },
+        } as never,
+        section: {
+          configSchemas: {
+            deployment: {
+              type: "object",
+              properties: {
+                apiUrl: { type: "string", "x-platform-only": true },
+                appId: { type: "string", "x-platform-only": true },
+                appSecret: { type: "string", "x-platform-only": true, "x-secret": true },
+              },
+            },
+          },
+        },
+      },
+    });
+
+  async function install(name: string, bytes: Uint8Array) {
+    await asPlatform("install a directory credential fixture", async () => {
+      const stored = await k.app
+        .get(ExtensionInstalls)
+        .ingest(null, bytes, { source: "file", ref: name });
+      await k.app.get(ExtensionAdminOps).install(name, stored.sha256, null);
+    });
+    return getReview(name);
+  }
+
+  async function bootstrapReview(bytes: Uint8Array, marked: boolean) {
+    const fixture = await bootstrapFixture([{ bytes, required: true }]);
+    try {
+      await asPlatform("review the directory pin", async () => {
+        const bootstrap = k.app.get(BootstrapReviewService);
+        const inputs = await bootstrap.collect({
+          manifest: fixture.manifest,
+          dir: fixture.dir,
+          network: false,
+          declared: false,
+        });
+        const batch = await bootstrap.review(inputs);
+        expect(batch.entries).toMatchObject([{ status: "approvable" }]);
+        if (marked)
+          await expect(bootstrap.approve(inputs, batch.hash, "config")).rejects.toThrow(
+            "signed-in super admin",
+          );
+      });
+    } finally {
+      await fixture.cleanup();
+    }
+  }
+
+  describe("unmarked Lark login-app", () => {
+    const name = "pr-old-login";
+    let bytes: Uint8Array;
+    let section: Awaited<ReturnType<typeof readExtensionPackage>>["section"];
+    beforeAll(async () => {
+      bytes = await archive(name, false);
+      ({ section } = await readExtensionPackage(bytes, {
+        maxBytes: MAX_BYTES,
+        hostSdkVersion: SDK_VERSION,
+      }));
+    });
+
+    it("keeps the archive readable in bootstrap, review and decisions", async () => {
+      await bootstrapReview(bytes, false);
+      const view = await install(name, bytes);
+      expect(view.review.blocked).toBeUndefined();
+      expect(view.review.display.rows.some((row) => row.key.includes("login-app"))).toBe(true);
+      const decisions = await asPlatform("read installed grants", () =>
+        k.app.get(ExtensionRevisionApprovals).decisions(name),
+      );
+      expect(decisions).toHaveLength(1);
+      expect(decisions[0]?.status).not.toBe("unreadable");
+    });
+
+    it("refuses isolated admission", () => {
+      expect(() => assertIsolatedSection(section)).toThrow(/override-level/);
+    });
+
+    function invocation() {
+      const controller = new AbortController();
+      const call = new CodecInvocation(
+        {
+          invocation: "test",
+          lane: "directory",
+          role: "worker",
+          mode: "org",
+          orgId: orgA,
+          revision: "rev",
+        },
+        { parentDeadline: performance.now() + 5000, maxTimeoutMs: 5000, maxReferences: 1 },
+      );
+      const broker = (schema: unknown) =>
+        new ConfigCredentialBroker({
+          revision: "rev",
+          schema: isolatedDeploymentSchema(schema),
+          declarations: section.manifest.permissions.credentialPlacements ?? [],
+          authorize: async () => ({ generation: 1, signal: controller.signal }),
+          network: async () => true,
+          fetch: async () => new Response("unused"),
+          retired: controller.signal,
+        });
+      const issue = (issuer: ConfigCredentialBroker) =>
+        issuer.issue(
+          "login-app",
+          {
+            operation: "directory.listMembers",
+            source: "platform",
+            config: { apiUrl: "https://vendor.example", appId: "app", appSecret: "secret" },
+          },
+          call,
+          orgA,
+          controller.signal,
+        );
+      const claim = (owner: ConfigCredentialBroker, id: string) =>
+        owner.claim(
+          id,
+          new URL("https://vendor.example/open-apis/tenant/v2/tenant/query"),
+          "GET",
+          call,
+          call.laneScope(),
+          controller.signal,
+          () => {},
+          () => {},
+        );
+      return {
+        archived: broker(section.configSchemas?.deployment),
+        broker,
+        issue,
+        claim,
+        close() {
+          call.close();
+          controller.abort();
+        },
+      };
+    }
+
+    it("refuses reference issue for the archived platform inputs", async () => {
+      const ctx = invocation();
+      try {
+        await expect(ctx.issue(ctx.archived)).rejects.toMatchObject({ code: "refused" });
+      } finally {
+        ctx.close();
+      }
+    });
+
+    it("refuses claim even for a live reference with the same placement key", async () => {
+      const ctx = invocation();
+      try {
+        // Issue against an override-level schema to reach claim independently. The declaration,
+        // invocation, scope, target and key stay identical. Only the input ownership changes.
+        const issuer = ctx.broker({
+          type: "object",
+          properties: {
+            apiUrl: { type: "string", "x-platform-only": true },
+            appId: { type: "string" },
+            appSecret: { type: "string", "x-secret": true },
+          },
+        });
+        const control = await ctx.issue(issuer);
+        expect(ctx.claim(issuer, control)).toBeDefined();
+        const id = await ctx.issue(issuer);
+        expect(() => ctx.claim(ctx.archived, id)).toThrow(
+          expect.objectContaining({ code: "refused" }),
+        );
+      } finally {
+        ctx.close();
+      }
+    });
+  });
+
+  it("skips automatic approval for a marked placement", async () => {
+    const name = "pr-auto-login";
+    const bytes = await archive(name, true);
+    const pkg = await readExtensionPackage(bytes, {
+      maxBytes: MAX_BYTES,
+      hostSdkVersion: SDK_VERSION,
+    });
+    const result = await asPlatform("try automatic grant", () =>
+      k.app.get(RevisionReviews).autoGrant({
+        revision: { plugin: name, version: "1.0.0", sha512: sha512(bytes) },
+        pkg,
+        set: permissionSetOfPackage(pkg),
+        approvalScope: { mode: "all" },
+      }),
+    );
+    expect(result).toMatchObject({
+      status: "skipped",
+      reason: expect.stringContaining("Platform credentials"),
+    });
+  });
+
+  it("refuses a bootstrap preseed for a marked placement", async () => {
+    await bootstrapReview(await archive("pr-pin-login", true), true);
+  });
+
+  it("requires a web session for platform credential confirmation", async () => {
+    const name = "pr-session-login";
+    const view = await install(name, await archive(name, true));
+    const keys = view.review.display.rows
+      .filter((row) => row.platformCredential)
+      .map((row) => row.key);
+    expect(keys).toHaveLength(1);
+    const payload = {
+      ...approveBody(view),
+      fullAccessAcknowledgement: {
+        reviewHash: view.review.hash,
+        realms: view.review.acknowledge,
+        platformCredentialKeys: keys,
+      },
+    };
+    const created = await admin({
+      method: "POST",
+      url: "/api/v1/me/tokens",
+      payload: { name: "platform-review" },
+    });
+    const denied = await k.http.inject({
+      method: "POST",
+      url: approveUrl(name),
+      payload,
+      headers: { authorization: `Bearer ${created.json().token}` },
+    });
+    expect(denied.statusCode, denied.body).toBe(403);
+    expect(denied.json().error.code).toBe("auth.session_required");
+    const approved = await admin({ method: "POST", url: approveUrl(name), payload });
+    expect(approved.statusCode, approved.body).toBe(200);
   });
 });
 

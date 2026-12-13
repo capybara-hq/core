@@ -2,6 +2,7 @@ import {
   type ChannelCredentialDeclaration,
   type CredentialOperationName,
   type CredentialPlacementDeclaration,
+  credentialPlacementConfigError,
   credentialPlacementKey,
   isCanonicalSecretOrigin,
 } from "@capybara-hq/plugin-sdk";
@@ -178,6 +179,16 @@ export class ConfigCredentialBroker {
     );
   }
 
+  private validate(declaration: CredentialPlacementDeclaration) {
+    const error = credentialPlacementConfigError(declaration, (path) => {
+      const secret = this.fields.get(path);
+      const level = pathLevel(this.levels, path);
+      if (secret === undefined || level === undefined) return;
+      return { secret, platformOnly: level === "platform" };
+    });
+    if (error) return refuse();
+  }
+
   private level(field: string) {
     const level = pathLevel(this.levels, field);
     if (level === undefined || !this.fields.has(field)) return refuse();
@@ -202,7 +213,7 @@ export class ConfigCredentialBroker {
     if (typeof value !== "string") return refuse();
     const url = new URL(value);
     checkedPath(url);
-    if (url.search) return refuse();
+    if (url.href.includes("?") || url.href.includes("#")) return refuse();
     return url;
   }
 
@@ -220,6 +231,7 @@ export class ConfigCredentialBroker {
       invocation.laneScope().orgId !== org
     )
       return refuse();
+    this.validate(declaration);
     const key = credentialPlacementKey(declaration);
     const lease = await this.options.authorize(org, key);
     // Only a check: each source is read, no composite is built over these long-lived signals.
@@ -274,17 +286,22 @@ export class ConfigCredentialBroker {
     signal: AbortSignal,
     protect: (value: string) => void,
     rewritten: () => void,
+    redirect: "follow" | "error" | "manual" = "error",
   ): KernelNetCredential | undefined {
     const ref = invocation.resolveHandle(id, requester);
     if (!(ref instanceof ConfigReference)) return;
     if (!invocation.releaseHandle(id, requester)) return refuse();
+    this.validate(ref.declaration);
+    if (credentialPlacementKey(ref.declaration) !== ref.key) return refuse();
     checkedPath(url);
     if (
       requester.revision !== this.options.revision ||
       requester.orgId !== ref.org ||
       ref.origin !== url.origin ||
       method !== ref.declaration.method ||
-      !containsPath(ref.prefix, url.pathname)
+      (ref.declaration.platformCredential
+        ? redirect !== "error" || url.href !== ref.origin + ref.prefix
+        : !containsPath(ref.prefix, url.pathname))
     )
       return refuse();
     // The request may run for its operation's budget from the claim, within the invocation's
@@ -469,6 +486,7 @@ export class ConfigCredentialBroker {
       url.href,
       {
         method: "POST",
+        redirect: "error",
         body: JSON.stringify(payload),
         headers: { "content-type": "application/json" },
         signal,

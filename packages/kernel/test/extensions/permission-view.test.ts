@@ -20,6 +20,7 @@ import {
   type StatusInput,
   warningsDigest,
 } from "../../src/extensions/permission-view.js";
+import { purposeRowsOf } from "../../src/extensions/revision-approvals.js";
 
 const base: PermissionSet = {
   provides: [],
@@ -715,6 +716,11 @@ it("reviews a channel credential separately from the declared destinations", () 
     expect(text).toContain("wss-");
     expect(text).toContain("5000");
     expect(text).toContain("30000");
+  }
+  const signed = purposeRowsOf(set).rows.find((entry) => entry.key === key);
+  for (const text of [signed?.en, signed?.zh]) {
+    expect(text).toContain("apps.connections.open");
+    expect(text).toContain("wss-");
   }
   // Simulate a revision with a different native heartbeat policy.
   const changed = structuredClone(item);
