@@ -1,0 +1,184 @@
+import { EventEmitter } from "node:events";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+  prepareRlsTestDb,
+  registerTestExtensionNames,
+  startTestPostgres,
+  startTestRedis,
+} from "@capybara-hq/testing";
+import { afterAll, beforeAll, expect, it, vi } from "vitest";
+import { closeKernelApp, KERNEL_ISOLATION_TEST_SEAMS, startKernelApp } from "../../src/app.js";
+import { ExtensionHost } from "../../src/extensions/host.js";
+import * as authorization from "../../src/extensions/isolated/authorization.js";
+import { isolatedRevision } from "../../src/extensions/isolated/revision.js";
+import { ExtensionRegistry } from "../../src/extensions/registry.js";
+import { createLogger } from "../../src/log.js";
+import { pluginTgz } from "../helpers/plugin-packages.js";
+import { gate, runConfig } from "../helpers/runs.js";
+
+vi.mock("../../src/extensions/isolated/revision.js", { spy: true });
+
+const name = "reload-store";
+let app: Awaited<ReturnType<typeof startKernelApp>>;
+let onProbe: (() => Promise<void>) | undefined;
+const revoke = vi.fn();
+const cleanups: (() => Promise<unknown>)[] = [];
+
+beforeAll(async () => {
+  const [postgres, redis] = await Promise.all([startTestPostgres(), startTestRedis()]);
+  const root = await mkdtemp(join(tmpdir(), "capybara-store-reload-"));
+  cleanups.push(
+    () => postgres.stop(),
+    () => redis.stop(),
+    () => rm(root, { recursive: true, force: true }),
+  );
+  const archive = join(root, "fixture.tgz");
+  await writeFile(
+    archive,
+    await pluginTgz({
+      manifest: { name },
+      extension: { manifest: { provides: ["object-store@1"] } as never },
+    }),
+  );
+  await registerTestExtensionNames([name]);
+  const base = runConfig(
+    { pg: postgres.url, redis: redis.url },
+    {
+      extensions: [archive],
+      extensionHost: {
+        dir: join(root, "cache"),
+        isolation: {
+          engineUrl: "http://127.0.0.1:1",
+          postgresSocket: join(root, "postgres"),
+          socketDir: join(root, "sockets"),
+          image: `sha256:${"0".repeat(64)}`,
+        },
+      },
+      roles: ["api"],
+    },
+  );
+  const config = { ...base, db: await prepareRlsTestDb({ ...base.db, rls: "enforce" }) };
+  // Substitute only the sandbox adapter. The host publishes a real generation and
+  // retains the probe's deployment grant for periodic revalidation.
+  vi.mocked(isolatedRevision).mockImplementation(async (options) => ({
+    ...options.manifest,
+    setup(ctx) {
+      ctx.provide("object-store@1", {} as never);
+      const probe = onProbe;
+      options.onLanes?.({
+        warmTargets: () => [{ mode: "deployment", count: 1 }],
+        warmStatus: () => 1,
+        prewarm: async () => true,
+        activate() {},
+        revokeOrg: probe ? revoke : vi.fn(),
+        beginDrain: async () => {},
+      } as never);
+      options.storageGate?.bind(
+        async (signal) => {
+          if (!probe || probe !== onProbe) return;
+          onProbe = undefined;
+          const call = await options.authorize(undefined, { signal });
+          if (!call) throw new Error("Storage probe refused");
+          call.release();
+          await probe();
+        },
+        () => ctx.config,
+      );
+    },
+  }));
+  app = await startKernelApp(
+    config,
+    {
+      env: {},
+      logger: createLogger("error"),
+      [KERNEL_ISOLATION_TEST_SEAMS]: { admission: { [name]: { objectStoreFixture: true } } },
+    },
+    { signals: new EventEmitter() },
+  );
+});
+
+afterAll(async () => {
+  if (app) await closeKernelApp(app);
+  await Promise.all(cleanups.map((cleanup) => cleanup()));
+});
+
+it.each([
+  "published",
+  "denied during probe",
+  "denied after publication",
+  "different generation",
+  "changed epoch",
+  "expired epoch",
+] as const)("rechecks a storage probe grant across reload: %s", async (scenario) => {
+  const host = app.get(ExtensionHost);
+  const registry = app.get(ExtensionRegistry);
+  // Drain recovery from the preceding case before arming the next probe.
+  await host.converge();
+  const before = host.current(name);
+  const release = gate();
+  let recheck: Promise<void> | undefined;
+  const read = authorization.readIsolatedGrant;
+  const grant = vi.spyOn(authorization, "readIsolatedGrant");
+  revoke.mockClear();
+  // Clear the old instance's idle entry so the delayed read belongs to the candidate.
+  // biome-ignore lint/complexity/useLiteralKeys: isolate the candidate's grant cache entry.
+  host["isolatedGrants"].revoke({ plugin: name });
+  onProbe = async () => {
+    const entered = gate();
+    grant.mockImplementationOnce(async (...args) => {
+      const allowed = await read(...args);
+      entered.open();
+      await release.promise;
+      return allowed && !scenario.startsWith("denied");
+    });
+    recheck = host.revalidateIsolatedInvocations();
+    await Promise.race([
+      entered.promise,
+      recheck.then(() => {
+        throw new Error("Periodic revalidation missed the replacement grant");
+      }),
+    ]);
+    if (scenario === "denied during probe") {
+      release.open();
+      await recheck;
+    }
+  };
+  const unsubscribe = registry.onChange((plugin, change) => {
+    if (plugin === name && change === "instance" && scenario === "published") release.open();
+  });
+  try {
+    if (scenario === "denied during probe") {
+      await expect(host.reload(name)).rejects.toThrow("generation or grant changed");
+      expect(host.current(name)?.generation).toBe(before?.generation);
+      expect(revoke).toHaveBeenCalledOnce();
+      return;
+    }
+    const after = await host.reload(name);
+    expect(after.generation).not.toBe(before?.generation);
+    expect(host.current(name)?.generation).toBe(after.generation);
+    expect(recheck).toBeDefined();
+    // Same name and revision, different instance. A name or digest comparison would accept it.
+    if (scenario === "different generation") vi.spyOn(registry, "current").mockReturnValue(before);
+    if (scenario === "changed epoch" || scenario === "expired epoch") {
+      // biome-ignore lint/complexity/useLiteralKeys: change the replica's observation while the read is pending.
+      vi.spyOn(host["grantEpoch"], "fresh").mockReturnValue(
+        scenario === "changed epoch" ? "next" : undefined,
+      );
+    }
+    release.open();
+    await recheck;
+    if (scenario === "published") {
+      expect(after.storageReady?.()).toBe(true);
+      expect(revoke).not.toHaveBeenCalled();
+    } else {
+      expect(revoke).toHaveBeenCalledOnce();
+    }
+  } finally {
+    release.open();
+    unsubscribe();
+    onProbe = undefined;
+    vi.restoreAllMocks();
+  }
+});
