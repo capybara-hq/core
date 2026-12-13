@@ -27,6 +27,37 @@ afterEach(() => m?.cleanup());
 const exec = { command: "make deploy", cwd: "/srv/me/src/app", timeoutMs: 60_000 };
 
 describe("the machine admits widening parts only by signatures", () => {
+  it("requires canonical IPv6 hosts in both the delegation and the admitted rules", async () => {
+    m = await machine();
+    const host = "[fd00::a]:5432";
+    const upper = "[FD00::A]:5432";
+    const subject = delegation({ kinds: ["private-host"], hosts: [host] }, T0);
+    const wrong = await m.passkey.sign({
+      ...subject,
+      subject: subject.subject.replace(host, upper),
+    });
+    const signed = await m.passkey.sign(subject);
+    const admit = (address: string, approval: SignedApproval) =>
+      m.signatures.admitWidening({}, rules({ privateHosts: [address], approvals: [approval] }));
+    expect((await admit(upper, wrong)).ok).toBe(false);
+    expect((await admit(upper, signed)).ok).toBe(false);
+    expect((await admit(host, signed)).ok).toBe(true);
+  });
+
+  it("orders a delegated command before a newer pending verification without a duplicate proof", async () => {
+    m = await machine();
+    const host = "db.lan:5432";
+    const first = await m.passkey.sign(delegation({ kinds: ["private-host"], hosts: [host] }, T0));
+    const later = await m.passkey.sign(delegation({ kinds: ["outside-sandbox"] }, T0));
+    const approvals = [first, { ...later, rememberOnly: true as const }];
+    expect(
+      await m.signatures.admitWidening({}, rules({ privateHosts: [host], approvals })),
+    ).toMatchObject({ ok: true, admitted: [{ via: "delegation" }] });
+    expect(
+      (await m.signatures.admitWidening({ exec }, rules({ outsideSandbox: true, approvals }))).ok,
+    ).toBe(false);
+  });
+
   it("remembers a delegation at count 10 before first use after count 11", async () => {
     m = await machine();
     const command = statement("outside-sandbox", await outsideSandboxSubject(exec), "call", T0);

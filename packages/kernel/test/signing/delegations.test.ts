@@ -335,7 +335,7 @@ it("full access switch on owner device waits for delegation", async () => {
         scope: expect.objectContaining({
           rules: expect.objectContaining({
             outsideSandbox: true,
-            approvals: [signed, { ...signed, rememberOnly: true }],
+            approvals: [signed],
           }),
         }),
       }),
@@ -613,8 +613,88 @@ it.each(automationScenarios)("automation delegation checks %s", async (scenario)
 const fetchPrivate = () => run({ command: "curl db", description: "Fetch" });
 const lastExec = () => machine.frames.findLast((f) => f.type === "req" && f.op === "exec");
 
+it("canonicalizes IPv6 before issuing a delegation and sends its proof", async () => {
+  await enroll();
+  const signed = await delegate({
+    conversationId,
+    kinds: ["private-host"],
+    hosts: ["[FD00::A]:5432"],
+  });
+  expect(JSON.parse(signed.statement.subject).hosts).toEqual(["[fd00::a]:5432"]);
+  expect(signed.statement.text?.en).toContain("[fd00::a]:5432");
+  expect((await change()).statusCode).toBe(200);
+  await run({ command: "echo ipv6", description: "Check IPv6 rules" });
+  await waitForTerminal(db, conversationId, 2, 20000);
+  expect(lastExec()).toMatchObject({
+    args: { scope: { rules: { privateHosts: ["[fd00::a]:5432"], approvals: [signed] } } },
+  });
+});
+
+it.each([1, 32])(
+  "fits 32 remembered hosts with a stalled delegation covering %i",
+  async (count) => {
+    await enroll();
+    vi.spyOn(kernel.app.get(SignedOps), "deliver").mockResolvedValue(undefined);
+    const hosts = Array.from({ length: 32 }, (_, i) => `db${i}.corp:5432`).sort();
+    const remembered = [];
+    for (const host of hosts) {
+      const proof = await signer.privateHost(host);
+      remembered.push(proof);
+      await db
+        .insertInto("device_private_hosts")
+        .values({
+          org_id: orgId,
+          device_id: deviceId,
+          granted_by: accountId,
+          id: randomUUID(),
+          host,
+          signature: JSON.stringify(proof),
+        })
+        .execute();
+    }
+    const signed = await delegate({
+      conversationId,
+      kinds: ["private-host"],
+      hosts: hosts.slice(0, count),
+    });
+    expect((await change()).statusCode).toBe(200);
+    await run({ command: "echo combined", description: "Check proof limit" });
+    await waitForTerminal(db, conversationId, 2, 20000);
+    const expected = [signed, ...remembered.slice(count)];
+    const frame = lastExec();
+    expect(frame).toMatchObject({
+      args: {
+        command: "echo combined",
+        scope: { rules: { privateHosts: hosts, approvals: expect.arrayContaining(expected) } },
+      },
+    });
+    expect(frame).toHaveProperty("args.scope.rules.approvals.length", expected.length);
+  },
+);
+
+it("replaces the signed hosts between runs and persists the dispatched rules", async () => {
+  await enroll();
+  for (const [index, address] of [host, "other.corp:5432"].entries()) {
+    const signed = await delegate({ conversationId, kinds: ["private-host"], hosts: [address] });
+    if (!index) expect((await change()).statusCode).toBe(200);
+    await run({ command: "echo replacement", description: "Check current hosts" });
+    await waitForTerminal(db, conversationId, index + 2, 20000);
+    const frame = lastExec();
+    if (frame?.type !== "req") throw new Error("Missing exec");
+    const { scope } = frame.args as { scope: { operationId: string; rules: unknown } };
+    expect(scope.rules).toMatchObject({ privateHosts: [address], approvals: [signed] });
+    const intent = await db
+      .selectFrom("sandbox_operation_intents")
+      .select("scope")
+      .where("operation_id", "=", scope.operationId)
+      .executeTakeFirstOrThrow();
+    expect(intent.scope).toHaveProperty("rules", scope.rules);
+  }
+});
+
 it("Full access sends the signed private host on the first exec of each user run", async () => {
   await enroll();
+  vi.spyOn(kernel.app.get(SignedOps), "deliver").mockResolvedValue(undefined);
   const signed = await delegate({
     conversationId,
     kinds: ["private-host"],
@@ -628,6 +708,12 @@ it("Full access sends the signed private host on the first exec of each user run
     expect((await waitForTerminal(db, conversationId, count, 20000)).at(-1)?.type).toBe(
       "run_finished",
     );
+    const frame = lastExec();
+    if (frame?.type !== "req") throw new Error("Missing exec");
+    const { approvals } = (
+      frame.args as { scope: { rules: { approvals: { rememberOnly?: true }[] } } }
+    ).scope.rules;
+    expect(approvals.filter((a) => !a.rememberOnly)).toEqual([signed]);
     expect(
       machine.frames.slice(start).filter((f) => f.type === "req" && f.op === "exec"),
     ).toMatchObject([

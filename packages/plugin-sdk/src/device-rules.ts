@@ -7,6 +7,7 @@
  * naming the field.
  */
 
+import { canonicalHost } from "./canonical-host.js";
 import { DEVICE_DEFAULT_STATE_PATH, DEVICE_DENIED_SECRET_PATHS } from "./device-denied-paths.js";
 import {
   DEVICE_SERVICE_ID_RE,
@@ -240,6 +241,7 @@ function isIpLiteral(ip: string): boolean {
 export function validatePrivateHost(h: string): string[] {
   if (typeof h !== "string" || h.length === 0) return ["host must be a non-empty string"];
   if (h.length > 261) return ["host must be at most 261 characters"];
+  if (h !== canonicalHost(h)) return ["host must be lowercase"];
   let host = h;
   let port: string | undefined;
   if (h.startsWith("[")) {

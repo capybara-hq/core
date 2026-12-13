@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
   canOfferConsent,
@@ -7,6 +9,13 @@ import {
 } from "../src/lib/signing";
 import { fakePasskey, signingRequest } from "./support/signing";
 
+it("mirrors the SDK host canonicalizer across the web dependency boundary", () => {
+  const source = (path: string) =>
+    readFileSync(fileURLToPath(new URL(path, import.meta.url)), "utf8");
+  expect(source("../src/lib/canonical-host.ts")).toEqual(
+    source("../../../packages/plugin-sdk/src/canonical-host.ts"),
+  );
+});
 const context = { orgId: "o1", deviceId: "e1" };
 it.each([
   "directory",
@@ -102,3 +111,19 @@ it("allow on this computer is not offered for never, full or unreadable", async 
     expect(canOfferConsent({ ...req, reason })).toBe(false);
   expect(canOfferConsent({ ...req, allowCredentials: [] })).toBe(false);
 });
+
+it.each(["private-host", "delegation"])(
+  "refuses a noncanonical %s before calling the passkey",
+  async (kind) => {
+    const key = fakePasskey();
+    const host = "[FD00::A]:5432";
+    const request = await signingRequest(
+      kind,
+      kind === "delegation"
+        ? JSON.stringify({ conversationId: "c1", kinds: ["private-host"], hosts: [host] })
+        : host,
+    );
+    await expect(signStatement(request, { ...context, conversationId: "c1" })).rejects.toThrow();
+    expect(key.get).not.toHaveBeenCalled();
+  },
+);

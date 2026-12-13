@@ -319,6 +319,9 @@ export interface CacheWriteByTtl {
 }
 
 // @public
+export function canonicalHost(host: string): string;
+
+// @public
 export function canonicalStatement(s: SignedStatement): string;
 
 // @public

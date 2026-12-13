@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import {
+  canonicalHost,
   parseSignedApproval,
   type SignedApproval,
   statementDigestId,
@@ -88,7 +89,7 @@ export class DevicePrivateHosts {
   }): Promise<DevicePrivateHost> {
     const { orgId, deviceId } = input;
     assertAuthorityWriteHeld({ orgId, deviceId }, "device");
-    const host = input.host.toLowerCase();
+    const host = canonicalHost(input.host);
     if (validatePrivateHost(host).length > 0)
       throw new ApiError("validation_failed", `${input.host} is not a private host`);
     const t = this.db.db;

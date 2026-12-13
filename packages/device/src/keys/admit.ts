@@ -257,6 +257,12 @@ export class MachineSignatures {
       const bytes = Buffer.from(a.signature.authenticatorData, "base64url");
       return bytes.length >= 37 ? bytes.readUInt32BE(33) : 0;
     };
+    // An authority proof can double as its pending remember. Include deferred authority
+    // for the same key in counter order, but never grant scope from a remember-only proof.
+    const pendingKeys = new Set(pending.map((a) => a.keyId));
+    pending.push(
+      ...own.filter((a) => pendingKeys.has(a.keyId) && isDeferredStatement(a.statement)),
+    );
     pending.sort((a, b) =>
       a.keyId === b.keyId ? count(a) - count(b) : a.keyId < b.keyId ? -1 : 1,
     );

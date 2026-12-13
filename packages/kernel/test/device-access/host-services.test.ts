@@ -866,7 +866,7 @@ describe("host signatures", () => {
     setFakeHostConsent(deviceId, KEY, true);
     await access.ensureHostService(CALLER, at, spec, { approvals });
     await access.hostRequest(CALLER, at, req);
-    expect(seen).toEqual([[signed, { ...signed, rememberOnly: true }], [signed]]);
+    expect(seen).toEqual([[signed], [signed]]);
     // Verification needs the original signed subject, including the other service's scope.
     const [delivered] = seen[1] as (typeof signed)[];
     expect(JSON.parse(delivered?.statement.subject ?? "{}").serviceScopes).toEqual({

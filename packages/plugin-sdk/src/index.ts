@@ -3,6 +3,7 @@ export * from "./agent-template.js";
 export * from "./agents-ctx.js";
 export * from "./avatar-presets.js";
 export * from "./bootstrap.js";
+export * from "./canonical-host.js";
 export * from "./cards.js";
 export * from "./channel.js";
 export * from "./client-css.js";

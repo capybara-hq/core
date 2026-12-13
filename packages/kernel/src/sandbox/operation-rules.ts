@@ -1,4 +1,5 @@
 import {
+  canonicalHost,
   delegationAdmits,
   machineWriteRootRefusal,
   OPERATION_RULES_MAX_APPROVALS,
@@ -137,7 +138,7 @@ export function ownerPrivateHosts(
 ): string[] {
   const hosts = new Set<string>();
   for (const h of [...remembered, ...runGrants]) {
-    const host = h.toLowerCase();
+    const host = canonicalHost(h);
     if (validatePrivateHost(host).length === 0) hosts.add(host);
   }
   return [...hosts].sort(permissionCodePointCompare).slice(0, OPERATION_RULES_MAX_PRIVATE_HOSTS);
@@ -282,15 +283,16 @@ export class OperationRulesService {
       remembered: signedHosts.map((r) => r.host),
       runGrants: delegatedHosts,
     });
+    // One delegation proves every covered host that survived the cap. Do not spend
+    // additional frame slots on remembered proofs for the same hosts.
+    const covered = new Set(delegatedHosts.filter((host) => rules.privateHosts.includes(host)));
     const approvals = [
-      ...(delegation && delegatedHosts.some((h) => rules.privateHosts.includes(h))
-        ? [delegation]
-        : []),
+      ...(delegation && covered.size ? [delegation] : []),
       ...signedDirectories
         .filter((row) => rules.writeRoots.includes(row.path))
         .map((row) => row.approval),
       ...signedHosts
-        .filter((row) => rules.privateHosts.includes(row.host))
+        .filter((row) => !covered.has(row.host) && rules.privateHosts.includes(row.host))
         .map((row) => row.approval),
     ];
     if (input.enforceFrame === false) return { ...rules, ...(approvals.length && { approvals }) };

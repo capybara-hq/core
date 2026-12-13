@@ -1,5 +1,6 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import {
+  canonicalHost,
   connectorToolKey,
   LIFETIME_MS,
   type LocalizedName,
@@ -1241,7 +1242,7 @@ export class ApprovalsService {
     const signingRequests =
       "class" in detail && detail.class === "private"
         ? await this.requestCrossingSignatures(input, approvalId, "private-host", [
-            ...new Set(detail.hosts.map(({ host }) => host.toLowerCase())),
+            ...new Set(detail.hosts.map(({ host }) => canonicalHost(host))),
           ])
         : undefined;
     const last = await t
@@ -1932,7 +1933,7 @@ export class ApprovalsService {
         const signatures = await this.crossingSignatures(
           ask,
           accountId,
-          granted.map((h) => h.toLowerCase()),
+          granted.map(canonicalHost),
         );
         for (const host of granted)
           await privateHosts.rememberLocked({
@@ -1942,7 +1943,7 @@ export class ApprovalsService {
             approvalId: id,
             grantedBy: accountId,
             signature:
-              signatures.find((approval) => approval.statement.subject === host.toLowerCase()) ??
+              signatures.find((approval) => approval.statement.subject === canonicalHost(host)) ??
               null,
           });
         for (const { keyId, statement } of signatures)

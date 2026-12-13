@@ -257,21 +257,28 @@ export class SignedOps {
       .limit(OPERATION_RULES_MAX_APPROVALS + 1)
       .execute();
     if (!rows.length) return send(approvals);
-    if (approvals.length + rows.length > OPERATION_RULES_MAX_APPROVALS)
+    // A deferred assertion can be both the operation's authority and an unacknowledged
+    // remember. Keep the authority copy and count each proof only once against the wire cap.
+    const proofs = new Map<string, SignedApproval>();
+    const proofId = async (a: SignedApproval) =>
+      `${a.keyId}:${await statementDigestId(a.statement)}`;
+    for (const approval of approvals) proofs.set(await proofId(approval), approval);
+    for (const { payload } of rows) {
+      const op = parseDeviceSignedOp(payload);
+      if (op.type !== "remember") throw new Error("Unexpected pending verification");
+      const id = await proofId(op.approval);
+      if (!proofs.has(id)) proofs.set(id, { ...op.approval, rememberOnly: true });
+    }
+    if (proofs.size > OPERATION_RULES_MAX_APPROVALS)
       throw new SandboxScopeDeniedError(
         signedApprovalRefusalMessage(
           { reason: "full", kind: first.statement.kind },
           "Pending verifications exceed the approval limit. Retry after delivery.",
         ),
       );
-    const pending = rows.map(({ payload }) => {
-      const op = parseDeviceSignedOp(payload);
-      if (op.type !== "remember") throw new Error("Unexpected pending verification");
-      return { ...op.approval, rememberOnly: true as const };
-    });
     // A successful response acknowledges every bundled verification. A lost or negative
     // answer leaves delivery to the ordered outbox, including after an acknowledgement write fails.
-    const result = await send([...approvals, ...pending]);
+    const result = await send([...proofs.values()]);
     try {
       await this.acknowledgeBundle(
         orgId,
