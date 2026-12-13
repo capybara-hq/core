@@ -12,12 +12,10 @@
 import {
   type ExecResult,
   type OperationRules,
-  type SandboxExecOptions,
-  type SandboxOperationScope,
-  SandboxPermissionUnsupportedError,
   SandboxScopeDeniedError,
 } from "@capybara-hq/plugin-sdk";
 import type { ConnectionNetns } from "../../src/exec/linux-netns.js";
+import { SandboxRuntimeError } from "../../src/exec/operation-types.js";
 import type { MacWorkerHandle, MacWorkerRequest } from "../../src/exec/operation-worker.js";
 import { MachineFiles } from "../../src/files/ops.js";
 import { coveredBy, type FixedRules, resolveMachinePath } from "../../src/rules/fixed.js";
@@ -26,8 +24,8 @@ import { effectiveWriteRoots } from "../../src/rules/write-roots.js";
 /** One command of an operation. */
 export interface RuntimeExecOp {
   /** The operation's identity (device, operation id). */
-  scope: SandboxOperationScope;
-  args: Omit<SandboxExecOptions, "signal">;
+  scope: Pick<MacWorkerRequest, "deviceId" | "tag">;
+  args: MacWorkerRequest["args"];
   /** A background command (Linux: its writes are merged into the machine while it runs too). */
   background?: boolean;
 }
@@ -46,9 +44,12 @@ export interface RuntimeBackendOptions {
    * call with `rules.outsideSandbox` reaches the worker; it throws when the call may not run.
    * Required, so no construction can run such a call ungated.
    */
-  outsideSandbox: (scope: SandboxOperationScope, signal?: AbortSignal) => Promise<void>;
+  outsideSandbox: (
+    scope: Pick<MacWorkerRequest, "deviceId" | "tag">,
+    signal?: AbortSignal,
+  ) => Promise<void>;
   stateDir: string;
-  /** The runtime hash the instance binding attested; sandboxed commands run only that runtime. */
+  /** The runtime hash this process verified; sandboxed commands run only that runtime. */
   runtimeHash?: string;
   /** The device's sandbox home (HOME of a sandboxed command); absent: the working directory. */
   sandboxHome?: string;
@@ -83,7 +84,7 @@ export function createRuntimeBackend(options: RuntimeBackendOptions): RuntimeBac
   const start = async (request: MacWorkerRequest, signal: AbortSignal) => {
     if (options.startWorker) return options.startWorker(request, signal);
     if (process.platform !== "darwin" && process.platform !== "linux")
-      throw new SandboxPermissionUnsupportedError(
+      throw new SandboxRuntimeError(
         "Sandboxed commands are not available on this platform; on Windows run capybara-device inside WSL2",
       );
     const { startMacOperationWorker } = await import("../../src/exec/operation-worker.js");
@@ -125,7 +126,7 @@ export function createRuntimeBackend(options: RuntimeBackendOptions): RuntimeBac
       let linuxNetnsPid: number | undefined;
       if (process.platform === "linux" && !rules.outsideSandbox) {
         if (!options.netns)
-          throw new SandboxPermissionUnsupportedError(
+          throw new SandboxRuntimeError(
             "Sandboxed commands on Linux need the connection's network namespace",
           );
         await options.netns.start();
@@ -137,7 +138,8 @@ export function createRuntimeBackend(options: RuntimeBackendOptions): RuntimeBac
       const worker = await start(
         {
           kind: "exec",
-          scope: op.scope,
+          ...op.scope,
+          admitBeforeMs: Date.now() + 30000,
           rules,
           fixed: options.fixed,
           args,

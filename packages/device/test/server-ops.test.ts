@@ -4,7 +4,6 @@ import { join } from "node:path";
 import {
   type OperationRules,
   outsideSandboxSubject,
-  type SandboxOperationScope,
   statementDigestId,
 } from "@capybara-hq/plugin-sdk";
 import type { KernelRequest } from "@capybara-hq/plugin-sdk/device-protocol";
@@ -14,12 +13,11 @@ import type { Dialog } from "../src/consent/dialog.js";
 import { DialogBudget } from "../src/consent/dialog-budget.js";
 import { outsideSandboxGate } from "../src/consent/outside-sandbox.js";
 import type { MacOperationBackend } from "../src/exec/mac-operation-backend.js";
-import { serveOperationV3 } from "../src/server-ops.js";
+import { serveOperationV9 } from "../src/server-ops.js";
 import { noWidening } from "./helpers/no-widening.js";
 import { predicate } from "./helpers/private-host-predicate.js";
 import {
   createFakePasskey,
-  DEVICE,
   delegation,
   type Machine,
   machine,
@@ -65,34 +63,34 @@ describe("signatures before anything runs", () => {
       dialog: () => dialog,
       budget: new DialogBudget(),
     });
-    const operation = vi.fn(async (_h: unknown, scope: SandboxOperationScope) => ({
-      exec: async () => {
-        if (scope.rules?.outsideSandbox) await gate({ admitBeforeMs: Date.now() + 60_000 });
-        return { stdout: "", stderr: "", exitCode: 0, truncated: false, timedOut: false };
-      },
-    }));
-    return { backend: { operation } as unknown as MacOperationBackend, operation, asked };
+    const operation = vi.fn(async (_input: unknown, { rules }: { rules: OperationRules }) => {
+      if (rules.outsideSandbox) await gate({ admitBeforeMs: Date.now() + 60_000 });
+      return { stdout: "", stderr: "", exitCode: 0, truncated: false, timedOut: false };
+    });
+    const backend = {
+      command: async (
+        input: unknown,
+        _bg: boolean,
+        _deadline: number,
+        _signal: AbortSignal,
+        admit: () => Promise<OperationRules>,
+      ) => operation(input, { rules: await admit() }),
+    } as unknown as MacOperationBackend;
+    return { backend, operation, asked };
   }
 
   const scopeWith = (r: OperationRules, operationId = "op-s") => ({
-    operationId,
-    admitBeforeMs: T0 + 60_000,
-    deviceId: DEVICE,
-    rootConversationId: "r",
-    profileRevision: 0,
-    ceilingRevision: "c",
-    profile: "approve-for-me",
     actor: { accountId: "a", conversationId: "r" },
-    tag: "t",
+    tag: operationId,
     rules: r,
   });
   const execArgs = { command: "make", timeoutMs: 1000 };
-  const req = (scope: unknown) =>
+  const req = (scope: object) =>
     ({
       type: "req",
       id: "q",
       op: "exec",
-      args: { scope, ...execArgs, maxOutputBytes: 100 },
+      args: { ...scope, ...execArgs, maxOutputBytes: 100 },
       deadlineMs: 1000,
     }) as KernelRequest;
 
@@ -103,12 +101,10 @@ describe("signatures before anything runs", () => {
     const subject = await outsideSandboxSubject(execArgs);
     const forged = await stranger.sign(statement("outside-sandbox", subject, "call", T0));
     const events: unknown[] = [];
-    const res = await serveOperationV3(
+    const res = await serveOperationV9(
       backend,
-      { id: DEVICE },
       req(scopeWith(rules({ outsideSandbox: true, approvals: [forged] }))),
       signal,
-      undefined,
       { log: m.log, signatures: m.signatures },
       (e) => events.push(e),
     );
@@ -130,12 +126,10 @@ describe("signatures before anything runs", () => {
     expect(m.logged().find((e) => e.op === "signature.refused")).toBeDefined();
     // the person's own signature reaches the dialog (the machine switch is still off)
     const signed = await m.passkey.sign(statement("outside-sandbox", subject, "call", T0));
-    const ok = await serveOperationV3(
+    const ok = await serveOperationV9(
       backend,
-      { id: DEVICE },
       req(scopeWith(rules({ outsideSandbox: true, approvals: [signed] }), "op-t")),
       signal,
-      undefined,
       { log: m.log, signatures: m.signatures },
     );
     expect(ok).toMatchObject({ ok: true });
@@ -160,9 +154,8 @@ describe("signatures before anything runs", () => {
           ),
         );
       const events: unknown[] = [];
-      const result = await serveOperationV3(
+      const result = await serveOperationV9(
         backend,
-        { id: DEVICE },
         req(
           scopeWith(
             rules({
@@ -173,7 +166,6 @@ describe("signatures before anything runs", () => {
           ),
         ),
         signal,
-        undefined,
         { log: m.log, signatures: m.signatures },
         (e) => events.push(e),
       );
@@ -225,9 +217,8 @@ describe("signatures before anything runs", () => {
     );
     const valid = alternative === "valid delegation";
     const events: unknown[] = [];
-    const result = await serveOperationV3(
+    const result = await serveOperationV9(
       backend,
-      { id: DEVICE },
       req(
         scopeWith(
           rules({
@@ -240,7 +231,6 @@ describe("signatures before anything runs", () => {
         ),
       ),
       signal,
-      undefined,
       { log: m.log, signatures: m.signatures },
       (e) => events.push(e),
     );
@@ -277,9 +267,8 @@ describe("signatures before anything runs", () => {
     const d = await m.passkey.sign(
       delegation({ kinds: ["directory"], directories: ["/srv/me/src"] }, T0),
     );
-    const res = await serveOperationV3(
+    const res = await serveOperationV9(
       backend,
-      { id: DEVICE },
       req(
         scopeWith(
           rules({
@@ -290,7 +279,6 @@ describe("signatures before anything runs", () => {
         ),
       ),
       signal,
-      undefined,
       { log: m.log, signatures: m.signatures },
     );
     expect(res).toMatchObject({ ok: true });
@@ -314,13 +302,6 @@ describe("signatures before anything runs", () => {
 
 describe("no operation is served unchecked", () => {
   const scopeOf = (r: OperationRules) => ({
-    operationId: "op-u",
-    admitBeforeMs: T0 + 60_000,
-    deviceId: DEVICE,
-    rootConversationId: "r",
-    profileRevision: 0,
-    ceilingRevision: "c",
-    profile: "approve-for-me",
     actor: { accountId: "a", conversationId: "r" },
     tag: "t",
     rules: r,
@@ -330,8 +311,15 @@ describe("no operation is served unchecked", () => {
     const operation = vi.fn();
     const start = vi.fn();
     const backend = {
-      operation,
-      background: { start },
+      command: async (
+        _i: unknown,
+        _b: boolean,
+        _d: number,
+        _s: unknown,
+        admit: () => Promise<OperationRules>,
+      ) => start(await admit()),
+      files: operation,
+      fileAdmission: (r: OperationRules) => r,
     } as unknown as MacOperationBackend;
     const checked: string[] = [];
     const signatures = noWidening();
@@ -346,28 +334,23 @@ describe("no operation is served unchecked", () => {
     };
     const widening = scopeOf(rules({ writeRoots: ["/srv/data"], privateHosts: ["db.lan:5432"] }));
     for (const [op, args] of [
-      ["exec", { scope: widening, command: "x", timeoutMs: 100, maxOutputBytes: 100 }],
+      ["exec", { ...widening, command: "x", timeoutMs: 100, maxOutputBytes: 100 }],
       [
         "backgroundStart",
         {
-          scope: widening,
+          ...widening,
           command: "x",
           timeoutMs: 100,
           maxOutputBytes: 100,
-          taskId: "t1",
-          outputPath: "/srv/data/out",
-          retainUntilMs: T0 + 120_000,
         },
       ],
-      ["writeFile", { scope: widening, path: "/srv/data/f", dataB64: "QQ==" }],
-      ["stat", { scope: widening, path: "/srv/data/f" }],
+      ["writeFile", { rules: widening.rules, path: "/srv/data/f", dataB64: "QQ==" }],
+      ["stat", { rules: widening.rules, path: "/srv/data/f" }],
     ] as const) {
-      const res = await serveOperationV3(
+      const res = await serveOperationV9(
         backend,
-        { id: DEVICE },
         { type: "req", id: op, op, args, deadlineMs: 1000 } as KernelRequest,
         signal,
-        undefined,
         owner,
       );
       expect([op, res]).toMatchObject([op, { ok: false, error: { kind: "denied" } }]);
@@ -381,8 +364,8 @@ describe("no operation is served unchecked", () => {
     const backend = {} as MacOperationBackend;
     const req = { type: "req", id: "x", op: "stat", args: {}, deadlineMs: 1 } as KernelRequest;
     // @ts-expect-error: no owner, so no signature checks: refused at compile time
-    void (() => serveOperationV3(backend, { id: DEVICE }, req, signal));
+    void (() => serveOperationV9(backend, req, signal));
     // @ts-expect-error: an owner without signature checks is not an owner
-    void (() => serveOperationV3(backend, { id: DEVICE }, req, signal, undefined, {}));
+    void (() => serveOperationV9(backend, req, signal, {}));
   });
 });

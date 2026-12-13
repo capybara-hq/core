@@ -5,12 +5,7 @@ import { createServer as createHttpServer, type Server } from "node:http";
 import { createServer as createNetServer, type Server as NetServer } from "node:net";
 import { homedir, networkInterfaces, tmpdir } from "node:os";
 import { join } from "node:path";
-import type {
-  ExecNetworkReport,
-  ExecResult,
-  OperationRules,
-  SandboxOperationScope,
-} from "@capybara-hq/plugin-sdk";
+import type { ExecNetworkReport, ExecResult, OperationRules } from "@capybara-hq/plugin-sdk";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { execTimingsOf } from "../src/exec/exec-timing.js";
 import { discardSpareWorker, spareWorkerLoaded } from "../src/exec/operation-worker.js";
@@ -105,10 +100,10 @@ function run(
   over: Partial<OperationRules> = {},
   signal: AbortSignal = AbortSignal.timeout(50_000),
 ): Promise<ExecResult> {
-  const scope = { operationId: `op-${++ops}`, tag: "t", deviceId: DEVICE_ID } as never;
+  const scope = { tag: `op-${++ops}`, deviceId: DEVICE_ID };
   return backend.exec(
     {
-      scope: scope as SandboxOperationScope,
+      scope,
       args: { command, cwd: project, timeoutMs: 40_000, maxOutputBytes: 1 << 16 },
     },
     rulesWith(over),
@@ -697,7 +692,7 @@ describe.skipIf(!darwin)("macOS commands through sandbox-runtime", () => {
       .join("; ");
     const r = await homeBackend.exec(
       {
-        scope: { operationId: "free", tag: "t", deviceId: DEVICE_ID } as never,
+        scope: { tag: "free", deviceId: DEVICE_ID },
         args: { command: script, cwd: home, timeoutMs: 40_000, maxOutputBytes: 1 << 16 },
       },
       // the home is dropped; its directories are roots

@@ -29,7 +29,7 @@ afterEach(async () => {
   await Promise.all(opened.splice(0).map((s) => s.close()));
   await Promise.all(roots.splice(0).map((p) => rm(p, { recursive: true, force: true })));
 });
-const ref = { executionId: "e", operationId: "o", instanceId: "d", instanceGeneration: "g" };
+const tag = "task";
 function gate() {
   let release!: () => void;
   const promise = new Promise<void>((r) => {
@@ -48,7 +48,7 @@ async function fixture(hook?: OutputSpoolOptions["barrier"]) {
     privateRoot: join(root, "private"),
     artifactRoot: join(root, "project"),
     outputPath: join(root, "project", "nested", "task.out"),
-    ref,
+    tag,
     helpers: hostHelperLauncher("/usr/bin/python3"),
     barrier: hook,
     publish: async (record) => {
@@ -302,21 +302,18 @@ it("one outstanding append bounds producer bytes while a sink is blocked", async
   expect((await s.read({ offset: 0, maxBytes: 65536, signal })).data.length).toBe(65536);
   await expect(s.append(Buffer.alloc(65537), signal)).rejects.toThrow(/bounded/);
 });
-it.each(["instanceGeneration", "executionId", "operationId"])(
-  "reopen rejects changed %s without discovering paths",
-  async (key) => {
-    const f = await fixture();
-    const s = await f.create();
-    await s.close();
-    await expect(
-      ManagedOutputSpool.openExisting({
-        ...f.opts,
-        ref: { ...ref, [key]: "other" },
-        locator: f.locator(),
-      }),
-    ).rejects.toThrow(/reference/);
-  },
-);
+it.each(["tag"])("reopen rejects changed %s without discovering paths", async (key) => {
+  const f = await fixture();
+  const s = await f.create();
+  await s.close();
+  await expect(
+    ManagedOutputSpool.openExisting({
+      ...f.opts,
+      [key]: "other",
+      locator: f.locator(),
+    }),
+  ).rejects.toThrow(/reference/);
+});
 it("reopen rejects a private replacement and expiry never unlinks it", async () => {
   const f = await fixture();
   const s = await f.create();
@@ -463,7 +460,7 @@ it.each(["short", "identity", "directory", "reference"])(
     if (kind === "short") await writeFile(join(f.opts.privateRoot, locator.name), "p");
     if (kind === "identity") locator.identity.ino++;
     if (kind === "directory") locator.directory.ino++;
-    if (kind === "reference") locator.ref = { ...locator.ref, instanceGeneration: "other" };
+    if (kind === "reference") locator.tag = "other";
     expect(() => finalizeRecoveredOutput(f.opts.privateRoot, f.opts.helpers, locator)).toThrow();
   },
 );

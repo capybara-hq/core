@@ -17,7 +17,7 @@ import { macUserTempDir, shellQuote } from "./shared.js";
 export interface MacSelfCheckInput {
   /** The device's private state directory: the check's scratch directories live under it. */
   stateDir: string;
-  /** The runtime hash the binding attested; the worker launches only that sealed runtime. */
+  /** The runtime hash this process verified; the worker launches only that sealed runtime. */
   runtimeHash?: string;
   /** Test seams: the platform and the worker launcher. */
   platform?: NodeJS.Platform;
@@ -35,8 +35,8 @@ const PROBE_FAILURES: Record<number, string> = {
 };
 
 /**
- * The worker self-check a macOS binding runs before it reports sandbox support: a real sandboxed
- * worker, launched from the sealed runtime the binding attested under `runtimeConfig`, must
+ * The self-check before sandboxed work runs on macOS: a real sandboxed
+ * worker, launched from the verified, sealed runtime under `runtimeConfig`, must
  * write and remove a file inside its one write root, read a file there and an unrelated file
  * elsewhere (the positive controls: the machine is readable), and must be refused a write to a
  * sibling directory outside the root, a read of a file on the deny list, a direct connection to a
@@ -53,8 +53,7 @@ export async function macRestrictedSelfCheck(
   if ((input.platform ?? process.platform) !== "darwin")
     return "Sandboxed execution with this backend needs macOS";
   const runtimeHash = input.runtimeHash;
-  if (!runtimeHash)
-    return "Sandboxed macOS execution needs an instance binding with an attested runtime";
+  if (!runtimeHash) return "Sandboxed macOS execution needs an attested runtime";
   const scratch = join(input.stateDir, `restricted-check-${randomUUID()}`);
   // a device id of this check alone: the temporary directory the worker creates is removed after
   const deviceId = `self-check-${randomUUID()}`;
@@ -73,7 +72,7 @@ export async function macRestrictedSelfCheck(
     const unrelated = join(elsewhere, "plain");
     await writeFile(unrelated, "sandbox self-check", { mode: 0o600 });
     const probe = (dir: string) => shellQuote(join(dir, "probe"));
-    const operationId = `self-check-${randomUUID()}`;
+    const tag = `self-check-${randomUUID()}`;
     const rules: OperationRules = {
       writeRoots: [allowed],
       privateHosts: [],
@@ -87,18 +86,9 @@ export async function macRestrictedSelfCheck(
     };
     const request: MacWorkerRequest = {
       kind: "exec",
-      scope: {
-        operationId,
-        admitBeforeMs: Date.now() + 60_000,
-        deviceId,
-        rootConversationId: "self-check",
-        profileRevision: 0,
-        ceilingRevision: "self-check",
-        profile: "request-approval",
-        actor: { accountId: "self-check", conversationId: "self-check" },
-        tag: operationId,
-        rules,
-      },
+      tag,
+      deviceId,
+      admitBeforeMs: Date.now() + 60_000,
       rules,
       fixed,
       stateDir: input.stateDir,
@@ -166,9 +156,9 @@ export async function macRestrictedSelfCheck(
 }
 
 /**
- * A generation's restricted proof (M-4): the self-check result, retried after a failure when a
- * report asks (`refresh`) at most once per `retryMs`, so a transient failure (a slow first
- * launch, a busy machine) does not disable restricted execution for the whole generation. Each
+ * The sandbox proof (M-4): the self-check result, retried after a failure when a
+ * command asks (`refresh`) at most once per `retryMs`, so a transient failure (a slow first
+ * launch, a busy machine) does not disable restricted execution until a restart. Each
  * attempt is bounded by `timeoutMs`.
  */
 export function createRestrictedProof(

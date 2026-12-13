@@ -16,7 +16,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CommandLog } from "../src/command-log.js";
 import { attachExecTimings } from "../src/exec/exec-timing.js";
 import type { MacOperationBackend } from "../src/exec/mac-operation-backend.js";
-import { type StagedOwner, serveOperationV3 } from "../src/server-ops.js";
+import { type StagedOwner, serveOperationV9 } from "../src/server-ops.js";
 import { testOwner } from "./helpers/no-widening.js";
 
 /** The widening parts these tests treat as signed (the signatures have their own tests). */
@@ -33,13 +33,6 @@ afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
 const never = new AbortController().signal;
 const scope = (profile: "approve-for-me" | "full-access", tag = "t1") => ({
-  operationId: `op-${tag}`,
-  admitBeforeMs: 1000,
-  deviceId: "d",
-  rootConversationId: "conv_1",
-  profileRevision: 0,
-  ceilingRevision: "c",
-  profile,
   actor: { accountId: "acc_1", conversationId: "conv_1" },
   tag,
   rules: {
@@ -71,16 +64,21 @@ function backend(result: unknown) {
     return result;
   };
   return {
-    operation: async () => ({ exec: run }),
-    background: {
-      start: async () => ({ id: "bg_1", operationId: "op-bg", deviceId: "d" }),
-      status: async () => ({ state: "running" }),
+    command: async (
+      _input: unknown,
+      bg: boolean,
+      _ms: number,
+      _signal: AbortSignal,
+      admit: () => Promise<unknown>,
+    ) => {
+      await admit();
+      return bg ? { startedAt: new Date().toISOString() } : run();
     },
   } as unknown as MacOperationBackend;
 }
 const OK = { stdout: "", stderr: "", exitCode: 3, truncated: false, timedOut: false };
 const execArgs = (profile: "approve-for-me" | "full-access", extra: object = {}) => ({
-  scope: scope(profile),
+  ...scope(profile),
   command: "echo $TOKEN",
   timeoutMs: 100,
   maxOutputBytes: 100,
@@ -88,14 +86,12 @@ const execArgs = (profile: "approve-for-me" | "full-access", extra: object = {})
   ...extra,
 });
 
-describe("protocol 3 operations in the command log", () => {
+describe("protocol 9 operations in the command log", () => {
   it("logs a restricted exec with its actor, tag and exit code; never the command or env", async () => {
-    const res = await serveOperationV3(
+    const res = await serveOperationV9(
       backend(OK),
-      { id: "d" },
       request("exec", execArgs("approve-for-me")),
       never,
-      undefined,
       owner(),
     );
     expect(res).toMatchObject({ ok: true });
@@ -123,22 +119,13 @@ describe("protocol 3 operations in the command log", () => {
       rules: { ...scope("approve-for-me").rules, outsideSandbox: true },
     };
     const o = owner();
-    await serveOperationV3(
+    await serveOperationV9(
       backend(OK),
-      { id: "d" },
-      request("exec", execArgs("approve-for-me", { scope: escalated })),
+      request("exec", execArgs("approve-for-me", escalated)),
       never,
-      undefined,
       o,
     );
-    await serveOperationV3(
-      backend(OK),
-      { id: "d" },
-      request("exec", execArgs("approve-for-me")),
-      never,
-      undefined,
-      o,
-    );
+    await serveOperationV9(backend(OK), request("exec", execArgs("approve-for-me")), never, o);
     const [first, second] = lines();
     expect(first).toMatchObject({
       op: "exec",
@@ -153,25 +140,18 @@ describe("protocol 3 operations in the command log", () => {
 
   it("logs a background start and a failed exec (the error kind only)", async () => {
     const o = owner();
-    await serveOperationV3(
+    await serveOperationV9(
       backend(OK),
-      { id: "d" },
       request("backgroundStart", {
         ...execArgs("approve-for-me"),
-        taskId: "task_1",
-        outputPath: "/work/out",
-        retainUntilMs: 2000,
       }),
       never,
-      undefined,
       o,
     );
-    await serveOperationV3(
+    await serveOperationV9(
       backend(new SandboxScopeDeniedError("/secret/path is outside")),
-      { id: "d" },
       request("exec", execArgs("approve-for-me")),
       never,
-      undefined,
       o,
     );
     expect(lines()).toEqual([
@@ -188,12 +168,10 @@ describe("protocol 3 operations in the command log", () => {
   it("logs where an exec's time went, and never sends it to the deployment", async () => {
     const result = { ...OK };
     attachExecTimings(result, { worker: 4, wrap: 2, run: 1, teardown: 1, total: 9, reused: true });
-    const res = await serveOperationV3(
+    const res = await serveOperationV9(
       backend(result),
-      { id: "d" },
       request("exec", execArgs("approve-for-me")),
       never,
-      undefined,
       owner(),
     );
     expect(res).toMatchObject({ ok: true });
@@ -215,23 +193,19 @@ describe("protocol 3 operations in the command log", () => {
     vi.spyOn(broken, "append").mockImplementation(() => {
       throw new Error("disk full");
     });
-    const res = await serveOperationV3(
+    const res = await serveOperationV9(
       backend(OK),
-      { id: "d" },
       request("exec", execArgs("approve-for-me")),
       never,
-      undefined,
       owner(broken),
     );
     expect(res).toMatchObject({ ok: true, result: { exitCode: 3 } });
     // a log path that is a directory: the real log swallows the failure too
     mkdirSync(join(dir, "commands.log"));
-    const real = await serveOperationV3(
+    const real = await serveOperationV9(
       backend(OK),
-      { id: "d" },
       request("exec", execArgs("approve-for-me")),
       never,
-      undefined,
       owner(),
     );
     expect(real).toMatchObject({ ok: true });

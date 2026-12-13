@@ -263,17 +263,8 @@ it("the staged session serves service bodies and stream frames on its socket", a
   const body: DeviceHello = {
     roots,
     sessionIsolation: false,
-    permissionSupport: {
-      version: 2,
-      restricted: null,
-      boundary: "operation",
-      network: { openPublic: false, allowlist: false, perOperationHosts: false },
-      outsideSandbox: false,
-      background: false,
-    },
     consent: { epoch: "e1", revision: 1, outsideSandbox: "off", hostServices: "off", services: [] },
     keysRevision: { epoch: "none", revision: 0 },
-    instanceGeneration: "g",
   };
   serveStagedSession(
     client,
@@ -281,9 +272,7 @@ it("the staged session serves service bodies and stream frames on its socket", a
     { maxFrameBytes: 69632 },
     // services and streams never reach the operation backend
     {} as MacOperationBackend,
-    { id: "d" },
     createStagedSessionState({ graceMs: 0 }),
-    undefined,
     testOwner(SIGNED),
     undefined,
     f.supervisor,
@@ -387,14 +376,6 @@ it("the staged session offers binary stream data and uses it once the ready agre
     stagedHello({
       roots: { workspace: "/w", skills: "/s", tmp: "/t" },
       sessionIsolation: false,
-      permissionSupport: {
-        version: 2,
-        restricted: null,
-        boundary: "operation",
-        network: { openPublic: false, allowlist: false, perOperationHosts: false },
-        outsideSandbox: false,
-        background: false,
-      },
       consent: {
         epoch: "e1",
         revision: 1,
@@ -403,13 +384,10 @@ it("the staged session offers binary stream data and uses it once the ready agre
         services: [],
       },
       keysRevision: { epoch: "none", revision: 0 },
-      instanceGeneration: "g",
     }),
     { maxFrameBytes: 69632 },
     {} as MacOperationBackend,
-    { id: "d" },
     createStagedSessionState({ graceMs: 0 }),
-    undefined,
     testOwner(SIGNED),
     undefined,
     f.supervisor,

@@ -7,7 +7,6 @@ import { arch, platform, release, version } from "node:os";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { SANDBOX_RUNTIME_SOURCE } from "@capybara-hq/plugin-sdk";
 import type { HelperLauncher } from "./helper-launcher.js";
 import { OVERLAY_LISTER, OVERLAY_MOUNTER, OVERLAY_REMOVER } from "./linux-overlay.js";
 import { WORKER } from "./operation-worker.js";
@@ -199,15 +198,11 @@ const HELPER_MODULES = [
 /** The shipped program's layout, resolved from this module's own installed location. */
 export function installedLayout(): ManifestLayout {
   const here = fileURLToPath(import.meta.url);
-  const native = SANDBOX_RUNTIME_SOURCE.current.find((f) => f.name === "native-files.py");
-  if (!native || sha256(native.source) !== native.sha256)
-    throw new RuntimeManifestError("Bundled native helper source does not match its hash");
   return {
     packageRoot: resolve(dirname(here), "..", ".."),
     helperModules: HELPER_MODULES,
     runtimePackages: ["@anthropic-ai/sandbox-runtime"],
     inline: {
-      "inline/native-files.py": native.source,
       "inline/output-spool-helper.py": OUTPUT_SPOOL_HELPER,
       "inline/overlay-lister.py": OVERLAY_LISTER,
       "inline/overlay-mounter.py": OVERLAY_MOUNTER,

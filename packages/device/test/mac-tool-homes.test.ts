@@ -46,11 +46,9 @@ it.runIf(process.platform === "darwin")(
     const worker = await startMacOperationWorker(
       {
         kind: "exec",
-        scope: {
-          operationId: "tool-homes",
-          tag: "tool-homes",
-          deviceId: DEVICE_ID,
-        } as never,
+        tag: "tool-homes",
+        deviceId: DEVICE_ID,
+        admitBeforeMs: Date.now() + 60000,
         rules: { writeRoots: [project], privateHosts: [], publicNetwork: "open" },
         fixed: {
           denyRead: [state, join(home, ".ssh")],
@@ -121,11 +119,9 @@ it.runIf(process.platform === "darwin")(
       const worker = await startMacOperationWorker(
         {
           kind: "exec",
-          scope: {
-            operationId: "sandbox-home",
-            tag: "sandbox-home",
-            deviceId: DEVICE_ID,
-          } as never,
+          tag: "sandbox-home",
+          deviceId: DEVICE_ID,
+          admitBeforeMs: Date.now() + 60000,
           rules: { writeRoots: [project], privateHosts: [], publicNetwork: "open" },
           fixed: {
             denyRead: [state],

@@ -146,6 +146,7 @@ const digestOf = (f: Record<string, string>) =>
   );
 const hostEnsure = (f: Record<string, string> = files(), extra: Record<string, unknown> = {}) => ({
   op: "service.ensure",
+  rules: { writeRoots: [], privateHosts: [], publicNetwork: "open" },
   host: true,
   spec: {
     name: KEY,
@@ -192,7 +193,12 @@ it("starts a host spec only after consent", async () => {
   expect(
     await serveServiceOp(
       supervisor,
-      { op: "service.ensure", spec: { name: KEY }, ifRunning: true },
+      {
+        op: "service.ensure",
+        rules: { writeRoots: [], privateHosts: [], publicNetwork: "open" },
+        spec: { name: KEY },
+        ifRunning: true,
+      },
       signal(),
     ),
   ).toMatchObject({ ok: true, result: { state: "running", filesDigest: digest } });
@@ -246,7 +252,13 @@ it("a host start on stored files checks the files on disk, not the digest it was
   const { files: _files, ...noFiles } = hostEnsure().spec;
   const res = await serveServiceOp(
     supervisor,
-    { op: "service.ensure", host: true, spec: noFiles, filesDigest: digestOf(files()) },
+    {
+      op: "service.ensure",
+      rules: { writeRoots: [], privateHosts: [], publicNetwork: "open" },
+      host: true,
+      spec: noFiles,
+      filesDigest: digestOf(files()),
+    },
     signal(),
   );
   expect(res).toMatchObject({
@@ -268,6 +280,7 @@ it("keeps host services across stopAll({ includeHost: false }) and stops them wi
     supervisor,
     {
       op: "service.ensure",
+      rules: { writeRoots: [], privateHosts: [], publicNetwork: "open" },
       spec: { name: "browser.browser", entry: "main.js", args: [], files: { "main.js": b64("x") } },
     },
     signal(),
@@ -709,6 +722,7 @@ it("a host entry with control or format characters is refused before any dialog"
         supervisor,
         {
           op: "service.ensure",
+          rules: { writeRoots: [], privateHosts: [], publicNetwork: "open" },
           host: true,
           spec: { name: KEY, entry, args: [] },
           filesDigest: digestOf(files()),
@@ -725,6 +739,7 @@ it("a digest-only start without stored files answers files_needed before asking"
   const { supervisor, asked, consent } = await fixture({ answers: ["allow"] });
   const digestOnly = (digest: string) => ({
     op: "service.ensure",
+    rules: { writeRoots: [], privateHosts: [], publicNetwork: "open" },
     host: true,
     spec: { name: KEY, entry: "main.js", args: [] },
     filesDigest: digest,
@@ -861,6 +876,7 @@ it("a digest-only start refuses the digest marker file as its entry", async () =
       supervisor,
       {
         op: "service.ensure",
+        rules: { writeRoots: [], privateHosts: [], publicNetwork: "open" },
         host: true,
         spec: { name: KEY, entry: ".files-digest", args: [] },
         filesDigest: digestOf(files()),
@@ -881,6 +897,7 @@ it("a digest-only start refuses an entry that is not among the stored files", as
   await supervisor.stop(KEY, signal());
   const digestOnly = (entry: string) => ({
     op: "service.ensure",
+    rules: { writeRoots: [], privateHosts: [], publicNetwork: "open" },
     host: true,
     spec: { name: KEY, entry, args: [] },
     filesDigest: digestOf(files()),
@@ -1229,7 +1246,7 @@ async function machineWithConnections(ids: string[]) {
       orgId: "org-1",
       deviceId: id,
       dir: join(home, "work", id),
-      protocol: 8,
+      protocol: 9,
       reconnectGraceSeconds: 90,
       maxFrameBytes: 16_777_216,
     });
@@ -1349,6 +1366,7 @@ it("a host service never reads the shared install cache", async () => {
     supervisor,
     {
       op: "service.ensure",
+      rules: { writeRoots: [], privateHosts: [], publicNetwork: "open" },
       spec: {
         name: "browser.browser",
         entry: "main.js",
@@ -1760,6 +1778,7 @@ it("relays frames and resends unacknowledged ones after reconnect", async () => 
     supervisor,
     {
       op: "service.ensure",
+      rules: { writeRoots: [], privateHosts: [], publicNetwork: "open" },
       spec: { name: "browser.browser", entry: "main.js", args: [], files: { "main.js": b64("x") } },
     },
     signal(),

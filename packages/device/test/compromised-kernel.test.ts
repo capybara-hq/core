@@ -5,7 +5,6 @@ import {
   CLOCK_SKEW_MS,
   keyFingerprint,
   machineConsentSubject,
-  type SandboxOperationRef,
   signingKeySubject,
   statementDigestId,
 } from "@capybara-hq/plugin-sdk";
@@ -321,9 +320,9 @@ describe("M1: delegated operations", () => {
       { operationId: "o", exec },
       rules({ outsideSandbox: true, approvals: [d] }),
     );
-    const ref = { operationId: "o", admitBeforeMs: T0 + 1 };
+    const ref = "o";
     m.signatures.track(ref, verdict.ok ? verdict.admitted : []);
-    const stopped: SandboxOperationRef[] = [];
+    const stopped: string[] = [];
     m.signatures.onRevokedOperations((refs) => stopped.push(...refs));
     const watch = m.signatures.watchKeys({ pollMs: 20 });
     try {
@@ -347,8 +346,7 @@ describe("M1: delegated operations", () => {
         via: "delegation" as const,
       },
     ];
-    for (let i = 0; i < DELEGATED_OPERATIONS_MAX; i++)
-      m.signatures.track({ operationId: `old-${i}`, admitBeforeMs: T0 }, admitted);
+    for (let i = 0; i < DELEGATED_OPERATIONS_MAX; i++) m.signatures.track(`old-${i}`, admitted);
     expect(
       await m.signatures.admitWidening(
         { operationId: "new", exec },
@@ -356,7 +354,7 @@ describe("M1: delegated operations", () => {
       ),
     ).toMatchObject({ ok: false, reason: "missing" });
     // the first one tracked is still stopped when its key goes
-    const stopped: SandboxOperationRef[] = [];
+    const stopped: string[] = [];
     m.signatures.onRevokedOperations((refs) => stopped.push(...refs));
     m.signatures.revokeAdmitted({ keyIds: [m.passkey.key.keyId] });
     expect(stopped).toHaveLength(DELEGATED_OPERATIONS_MAX);

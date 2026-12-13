@@ -2,7 +2,7 @@ import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { isSandboxScopeDeniedError, SandboxWorkUnsettledError } from "@capybara-hq/plugin-sdk";
-import { parseOperationResult } from "@capybara-hq/plugin-sdk/device-protocol";
+import { parseOpResult } from "@capybara-hq/plugin-sdk/device-protocol";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import {
   LEGACY_MARGIN_MS,
@@ -39,18 +39,7 @@ const rules = {
   outsideSandbox: true as const,
 };
 const fixed = { denyRead: [], protectedWrite: [], home: "/nonexistent", stateDir: "/nonexistent" };
-const scope = {
-  operationId: "op",
-  admitBeforeMs: 1000,
-  deviceId: "d",
-  rootConversationId: "r",
-  profileRevision: 0,
-  ceilingRevision: "c",
-  profile: "full-access" as const,
-  actor: { accountId: "a", conversationId: "r" },
-  tag: "op",
-  rules,
-};
+const identity = { tag: "op", deviceId: "d", admitBeforeMs: 1000 };
 const result = {
   exitCode: 0 as number | null,
   stdout: "hello",
@@ -75,7 +64,6 @@ async function fixture(
   const supervisor = new MacOperationSupervisor({
     stateDir,
     deviceId: "d",
-    instanceGeneration: "g",
     now: () => now,
     ...(outputBarrier ? { outputBarrier } : {}),
     start: async (request: MacWorkerRequest) => {
@@ -119,7 +107,7 @@ async function fixture(
 const request = (stateDir: string) => ({
   managedOutput: { artifactRoot: stateDir, outputPath: join(stateDir, "artifact.out") },
   kind: "exec" as const,
-  scope,
+  ...identity,
   rules,
   fixed,
   args: { command: "echo hello", timeoutMs: 1000, maxOutputBytes: 1000 },
@@ -143,12 +131,11 @@ it("reports a background command's merge with its exit, in its status and its st
   f.finishWith({ ...result, exitCode: 3, ...merge } as typeof result);
   await f.supervisor.settled("op");
   const status = await f.supervisor.status(ref, signal);
-  expect(status).toEqual({ state: "exited", exitCode: 3, timedOut: false, ...merge });
+  expect(status).toEqual({ state: "exited", exitCode: 3, ...merge });
   // what the session sends the deployment passes the protocol's strict parse unchanged
-  expect(parseOperationResult("backgroundStatus", status)).toEqual(status);
+  expect(parseOpResult("backgroundStatus", status)).toEqual(status);
   const stop = await f.supervisor.stop(ref, { graceMs: 0, signal });
   expect(stop).toEqual({ outcome: "already-exited", exitCode: 3, timedOut: false, ...merge });
-  expect(parseOperationResult("backgroundStop", stop)).toEqual(stop);
 });
 it("reports a stopped background command's merge with its stop", async () => {
   const f = await fixture();
@@ -158,7 +145,7 @@ it("reports a stopped background command's merge with its stop", async () => {
   f.setKilledResult({ ...result, exitCode: null, ...merge } as typeof result);
   const stop = await f.supervisor.stop(ref, { graceMs: 0, signal });
   expect(stop).toEqual({ outcome: "stopped", ...merge });
-  expect(parseOperationResult("backgroundStop", stop)).toEqual(stop);
+
   // a retry keeps the claimed outcome with its report
   expect(await f.supervisor.stop(ref, { graceMs: 0, signal })).toEqual(stop);
 });
@@ -174,7 +161,6 @@ it("consumes before launch, retains reference on retry, rejects changed input an
   expect(await f.supervisor.status(ref, signal)).toEqual({
     state: "exited",
     exitCode: 0,
-    timedOut: false,
   });
   expect(await f.supervisor.stop(ref, { graceMs: 0, signal })).toEqual({
     outcome: "already-exited",
@@ -182,34 +168,24 @@ it("consumes before launch, retains reference on retry, rejects changed input an
     timedOut: false,
   });
   f.setNow(2001);
-  expect(await f.supervisor.tail(ref, { maxBytes: 65536, signal })).toEqual({
-    unavailable: "expired",
+  expect(await f.supervisor.tail(ref, { fromByte: 0, maxBytes: 65536, signal })).toEqual({
+    stdout: "",
+    stderr: "",
+    nextByte: 0,
+    truncated: false,
   });
   const journal = (await readdir(f.stateDir)).find((name) => name.startsWith("operation-journal-"));
   expect(await readFile(join(f.stateDir, journal as string), "utf8")).not.toContain(
     '"stdout":"hello"',
   );
 });
-it("records revoke before start and rejects expired or wrong-generation references", async () => {
+it("only a never-seen tag is unknown; killing it does not stop a different worker", async () => {
   const f = await fixture();
-  await f.supervisor.revokeOperation(
-    { operationId: scope.operationId, admitBeforeMs: scope.admitBeforeMs },
-    signal,
-  );
-  await expect(f.supervisor.start(request(f.stateDir), "hash", 2000, signal)).rejects.toThrow(
-    /revoked/,
-  );
-  const other = {
-    ...request(f.stateDir),
-    managedOutput: { artifactRoot: f.stateDir, outputPath: join(f.stateDir, "other.out") },
-    scope: { ...scope, operationId: "other" },
-  };
-  const ref = await f.supervisor.start(other, "other", 2000, signal);
-  await expect(
-    f.supervisor.status({ ...ref, instanceGeneration: "wrong" }, signal),
-  ).rejects.toThrow(/reference/);
-  f.finish();
-  await f.supervisor.settled("other");
+  const tag = await f.supervisor.start(request(f.stateDir), "hash", 2000, signal);
+  expect(await f.supervisor.status("other", signal)).toEqual({ state: "unknown" });
+  expect(await f.supervisor.kill(["other"], signal)).toEqual({ killed: [] });
+  expect(await f.supervisor.status(tag, signal)).toEqual({ state: "running" });
+  await f.supervisor.stop(tag, { graceMs: 0, signal });
 });
 it("restart preserves consumed unknown and never replays effects", async () => {
   const f = await fixture();
@@ -217,26 +193,29 @@ it("restart preserves consumed unknown and never replays effects", async () => {
   const recovered = new MacOperationSupervisor({
     stateDir: f.stateDir,
     deviceId: "d",
-    instanceGeneration: "g",
     now: () => 1,
     start: async () => {
       throw Error("must not relaunch");
     },
   });
-  expect(await recovered.status(ref, signal)).toEqual({ state: "lost" });
+  await expect(recovered.status(ref, signal)).rejects.toThrow(/may still be running/);
   await expect(recovered.execute(request(f.stateDir), "hash", signal)).rejects.toThrow(/unknown/);
   await f.supervisor.stop(ref, { graceMs: 0, signal });
 });
 
 it("bounds tails to 65536 bytes and never splits a UTF-8 character", async () => {
   const f = await fixture();
-  const ref = await f.supervisor.start(request(f.stateDir), "hash", 2000, signal);
+  const req = request(f.stateDir);
+  req.args.maxOutputBytes = 100000;
+  const ref = await f.supervisor.start(req, "hash", 2000, signal);
   await f.emit(Buffer.from(`${"a".repeat(70000)}😀`));
-  const tail = await f.supervisor.tail(ref, { maxBytes: 3, signal });
-  expect(tail).toEqual({ data: Buffer.alloc(0), truncated: true });
-  const all = await f.supervisor.tail(ref, { maxBytes: 65536, signal });
-  expect("data" in all && all.data.byteLength).toBe(65536);
-  await expect(f.supervisor.tail(ref, { maxBytes: 65537, signal })).rejects.toThrow(/65536/);
+  const tail = await f.supervisor.tail(ref, { fromByte: 70000, maxBytes: 3, signal });
+  expect(tail).toMatchObject({ stdout: "", nextByte: 70000 });
+  const all = await f.supervisor.tail(ref, { fromByte: 0, maxBytes: 65536, signal });
+  expect(all.stdout.length).toBe(65536);
+  await expect(f.supervisor.tail(ref, { fromByte: 0, maxBytes: 65537, signal })).rejects.toThrow(
+    /65536/,
+  );
   await f.supervisor.stop(ref, { graceMs: 0, signal });
 });
 it("cancellation wins the terminal stop race and retries preserve its outcome", async () => {
@@ -297,16 +276,15 @@ it.runIf(process.platform === "darwin")(
     const supervisor = new MacOperationSupervisor({
       stateDir,
       deviceId: "d",
-      instanceGeneration: "g",
       start: startMacOperationWorker,
     });
-    const refs: import("@capybara-hq/plugin-sdk").SandboxExecutionRef[] = [];
+    const refs: string[] = [];
     try {
       for (const order of [
         [true, false],
         [false, true],
       ]) {
-        const current = new Map<boolean, import("@capybara-hq/plugin-sdk").SandboxExecutionRef>();
+        const current = new Map<boolean, string>();
         for (const full of order) {
           const id = `${order[0] ? "full-first" : "restricted-first"}-${full ? "full" : "restricted"}`;
           let arrived!: () => void;
@@ -317,7 +295,9 @@ it.runIf(process.platform === "darwin")(
           let runtimePid = 0;
           const request: MacWorkerRequest = {
             kind: "exec",
-            scope: { ...scope, operationId: id, admitBeforeMs: Date.now() + 30000 },
+            deviceId: "d",
+            tag: id,
+            admitBeforeMs: Date.now() + 30000,
             rules: {
               writeRoots: [],
               privateHosts: [],
@@ -382,33 +362,32 @@ it.runIf(process.platform === "darwin")(
             }),
           ]);
         }
-        const restricted = current.get(
-          false,
-        ) as import("@capybara-hq/plugin-sdk").SandboxExecutionRef;
-        const full = current.get(true) as import("@capybara-hq/plugin-sdk").SandboxExecutionRef;
+        const restricted = current.get(false) as string;
+        const full = current.get(true) as string;
         expect(await supervisor.stop(restricted, { graceMs: 0, signal })).toEqual({
           outcome: "stopped",
         });
         expect(await supervisor.status(full, signal)).toEqual({ state: "running" });
-        const restrictedTail = await supervisor.tail(restricted, { maxBytes: 65536, signal });
-        expect(
-          "data" in restrictedTail && Buffer.from(restrictedTail.data).toString(),
-        ).not.toContain("owned-full");
-        releases.get(`/${full.operationId}`)?.();
-        await supervisor.settled(full.operationId);
+        const restrictedTail = await supervisor.tail(restricted, {
+          fromByte: 0,
+          maxBytes: 65536,
+          signal,
+        });
+        expect(restrictedTail.stdout).not.toContain("owned-full");
+        releases.get(`/${full}`)?.();
+        await supervisor.settled(full);
         expect(await supervisor.status(full, signal)).toEqual({
           state: "exited",
           exitCode: 0,
-          timedOut: false,
         });
-        const fullTail = await supervisor.tail(full, { maxBytes: 65536, signal });
-        expect("data" in fullTail && Buffer.from(fullTail.data).toString()).toContain("owned-full");
-        releases.get(`/${restricted.operationId}`)?.();
+        const fullTail = await supervisor.tail(full, { fromByte: 0, maxBytes: 65536, signal });
+        expect(fullTail.stdout).toContain("owned-full");
+        releases.get(`/${restricted}`)?.();
       }
     } finally {
       for (const release of releases.values()) release();
       await Promise.all(refs.map((ref) => supervisor.stop(ref, { graceMs: 0, signal })));
-      await Promise.all(refs.map((ref) => supervisor.settled(ref.operationId)));
+      await Promise.all(refs.map((ref) => supervisor.settled(ref)));
       server.closeAllConnections();
       await new Promise<void>((resolve, reject) =>
         server.close((e) => (e ? reject(e) : resolve())),
@@ -427,7 +406,6 @@ it("a denied trusted cancellation remains durable cancel-pending without a false
   const recovered = new MacOperationSupervisor({
     stateDir: f.stateDir,
     deviceId: "d",
-    instanceGeneration: "g",
     now: () => 1,
   });
   expect(await recovered.stop(ref, { graceMs: 0, signal })).toEqual({ outcome: "cancel-pending" });
@@ -469,12 +447,9 @@ it.runIf(process.platform === "darwin")(
     const sealUrl = new URL("./runtime-seal.ts", import.meta.url).href;
     const request = {
       kind: "exec",
-      scope: {
-        ...scope,
-        operationId: "disconnect",
-        admitBeforeMs: Date.now() + 30000,
-        rules: { writeRoots: [], privateHosts: [], publicNetwork: "open" },
-      },
+      deviceId: "d",
+      tag: "disconnect",
+      admitBeforeMs: Date.now() + 30000,
       rules: { writeRoots: [], privateHosts: [], publicNetwork: "open" },
       fixed: { denyRead: [stateDir], protectedWrite: [stateDir], home: root, stateDir },
       args: {
@@ -537,17 +512,15 @@ it.runIf(process.platform === "darwin")(
   },
 );
 
-it("terminal tails preserve the existing final twenty-line limit", async () => {
+it("terminal tails page through all retained lines", async () => {
   const f = await fixture();
   const ref = await f.supervisor.start(request(f.stateDir), "hash", 2000, signal);
   await f.emit(Buffer.from(Array.from({ length: 30 }, (_, i) => `line-${i}\n`).join("")));
   f.finish();
   await f.supervisor.settled("op");
-  const tail = await f.supervisor.tail(ref, { maxBytes: 65536, signal });
-  expect("data" in tail && Buffer.from(tail.data).toString()).toBe(
-    Array.from({ length: 20 }, (_, i) => `line-${i + 10}\n`).join(""),
-  );
-  expect(tail).toMatchObject({ truncated: true });
+  const tail = await f.supervisor.tail(ref, { fromByte: 0, maxBytes: 65536, signal });
+  expect(tail.stdout).toBe(Array.from({ length: 30 }, (_, i) => `line-${i}\n`).join(""));
+  expect(tail).toMatchObject({ truncated: false });
 });
 
 it.runIf(process.platform === "darwin")(
@@ -566,14 +539,13 @@ it.runIf(process.platform === "darwin")(
     const supervisor = new MacOperationSupervisor({
       stateDir,
       deviceId: "d",
-      instanceGeneration: "g",
       start: startMacOperationWorker,
     });
     const script =
       "import signal,sys; signal.signal(signal.SIGTERM,lambda *args:(print('clean',flush=True),sys.exit(0))); print('armed',flush=True); signal.pause()";
     const req: MacWorkerRequest = {
       ...request(stateDir),
-      scope: { ...scope, admitBeforeMs: Date.now() + 30000 },
+      admitBeforeMs: Date.now() + 30000,
       stateDir,
       args: {
         command: `/usr/bin/python3 -I -c ${shellQuote(script)}`,
@@ -594,8 +566,8 @@ it.runIf(process.platform === "darwin")(
         }),
       ]);
       expect(await supervisor.stop(ref, { graceMs: 1000, signal })).toEqual({ outcome: "stopped" });
-      const tail = await supervisor.tail(ref, { maxBytes: 65536, signal });
-      expect("data" in tail && Buffer.from(tail.data).toString()).toContain("clean");
+      const tail = await supervisor.tail(ref, { fromByte: 0, maxBytes: 65536, signal });
+      expect(tail.stdout).toContain("clean");
     } finally {
       await supervisor.stop(ref, { graceMs: 0, signal });
     }
@@ -621,9 +593,9 @@ it("owner reconciliation retries already revoked work until exact cancellation s
   const f = await fixture(1);
   const ref = await f.supervisor.start(request(f.stateDir), "hash", 2000, signal);
   try {
-    await f.supervisor.reconcile(() => false, signal);
+    await f.supervisor.stop(ref, { graceMs: 0, signal });
     expect(f.cancelled()).toBe(1);
-    await f.supervisor.reconcile(() => true, signal);
+    await f.supervisor.reconcile(signal);
     expect(f.cancelled()).toBe(2);
     expect(await f.supervisor.stop(ref, { graceMs: 0, signal })).toEqual({ outcome: "stopped" });
   } finally {
@@ -672,20 +644,24 @@ it("live tails withhold a trailing partial UTF-8 character until its next chunk"
   try {
     const character = Buffer.from("😀");
     await f.emit(character.subarray(0, 2), "stdout");
-    expect(await f.supervisor.tail(ref, { maxBytes: 65536, signal })).toEqual({
-      data: Buffer.alloc(0),
+    expect(await f.supervisor.tail(ref, { fromByte: 0, maxBytes: 65536, signal })).toEqual({
+      stdout: "",
+      stderr: "",
+      nextByte: 0,
       truncated: false,
     });
     await f.emit(character.subarray(2), "stdout");
-    expect(await f.supervisor.tail(ref, { maxBytes: 65536, signal })).toEqual({
-      data: character,
+    expect(await f.supervisor.tail(ref, { fromByte: 0, maxBytes: 65536, signal })).toEqual({
+      stdout: character.toString(),
+      stderr: "",
+      nextByte: character.length,
       truncated: false,
     });
   } finally {
     await f.supervisor.stop(ref, { graceMs: 0, signal });
   }
 });
-it("merged output preserves bytes even when source fragments are invalid UTF-8", async () => {
+it("tail decodes fragmented UTF-8 independently for each stream", async () => {
   const f = await fixture();
   const ref = await f.supervisor.start(request(f.stateDir), "hash", 2000, signal);
   try {
@@ -694,20 +670,11 @@ it("merged output preserves bytes even when source fragments are invalid UTF-8",
     await f.emit(out.subarray(0, 2), "stdout");
     await f.emit(err.subarray(0, 1), "stderr");
     await f.emit(out.subarray(2), "stdout");
-    let tail = await f.supervisor.tail(ref, { maxBytes: 65536, signal });
-    expect("data" in tail && Buffer.from(tail.data).toString()).toBe(
-      Buffer.concat([out.subarray(0, 2), err.subarray(0, 1), out.subarray(2)]).toString(),
-    );
+    let tail = await f.supervisor.tail(ref, { fromByte: 0, maxBytes: 65536, signal });
+    expect(tail).toMatchObject({ stdout: "😀", stderr: "", nextByte: 4 });
     await f.emit(err.subarray(1), "stderr");
-    tail = await f.supervisor.tail(ref, { maxBytes: 65536, signal });
-    expect("data" in tail && Buffer.from(tail.data).toString()).toBe(
-      Buffer.concat([
-        out.subarray(0, 2),
-        err.subarray(0, 1),
-        out.subarray(2),
-        err.subarray(1),
-      ]).toString(),
-    );
+    tail = await f.supervisor.tail(ref, { fromByte: 4, maxBytes: 65536, signal });
+    expect(tail).toMatchObject({ stdout: "", stderr: "€", nextByte: 7 });
   } finally {
     await f.supervisor.stop(ref, { graceMs: 0, signal });
   }
@@ -730,7 +697,6 @@ it("concurrent stops retain the claimed winner after worker completion before ca
   const supervisor = new MacOperationSupervisor({
     stateDir,
     deviceId: "d",
-    instanceGeneration: "g",
     now: () => 1,
     onLiveChanged: (live) => {
       watched.push(live);
@@ -798,7 +764,6 @@ it.each([1, 2001])(
     const current = new MacOperationSupervisor({
       stateDir: f.stateDir,
       deviceId: "d",
-      instanceGeneration: "next",
       now: () => now,
       start: async (req) => {
         started++;
@@ -819,11 +784,12 @@ it.each([1, 2001])(
     const currentRequest = {
       ...request(f.stateDir),
       managedOutput: { artifactRoot: f.stateDir, outputPath: join(f.stateDir, "current.out") },
-      scope: { ...scope, operationId: "current", admitBeforeMs: 4000 },
+      tag: "current",
+      admitBeforeMs: 4000,
     };
     const ref = await current.start(currentRequest, "current-hash", 5000, signal);
     try {
-      await current.reconcile(() => false, signal);
+      await current.stop(ref, { graceMs: 0, signal });
       expect(cancelled).toBe(1);
       expect(started).toBe(1);
       expect(f.cancelled()).toBe(1);
@@ -836,12 +802,8 @@ it.each([1, 2001])(
         name.startsWith("operation-journal-"),
       );
       const journal = JSON.parse(await readFile(join(f.stateDir, file as string), "utf8"));
-      expect(
-        journal.entries.find(
-          (entry: { ref: { operationId: string } }) => entry.ref.operationId === "op",
-        ),
-      ).toMatchObject({
-        ref: oldRef,
+      expect(journal.entries.find((entry: { tag: string }) => entry.tag === "op")).toMatchObject({
+        tag: oldRef,
         revoked: true,
         state: "unknown",
         stop: { outcome: "cancel-pending" },
@@ -872,22 +834,27 @@ it.each(["stale", "invalid"])(
       join(f.stateDir, control),
       kind === "invalid"
         ? "{"
-        : JSON.stringify({ version: 1, ref, revoked: true, fault: false, stop: "cancel-pending" }),
+        : JSON.stringify({
+            version: 1,
+            tag: ref,
+            revoked: true,
+            fault: false,
+            stop: "cancel-pending",
+          }),
     );
     for (let i = 0; i < 2; i++) {
       const recovered = new MacOperationSupervisor({
         stateDir: f.stateDir,
         deviceId: "d",
-        instanceGeneration: "g",
         now: () => 1,
       });
       expect(await recovered.stop(ref, { graceMs: 0, signal })).toEqual({ outcome: "stopped" });
-      await recovered.settled(ref.operationId);
+      await recovered.settled(ref);
     }
     expect(f.cancelled()).toBe(1);
   },
 );
-it("endDrain ends only a kernel stop's drain, never a generation switch's", async () => {
+it("endDrain ends only a kernel stop's drain, never a graceful drain", async () => {
   const f = await fixture();
   const req = request(f.stateDir);
   // a kernel stop's drain ends when the provider-off close resumes admission
@@ -895,12 +862,12 @@ it("endDrain ends only a kernel stop's drain, never a generation switch's", asyn
   await expect(f.supervisor.start(req, "hash", 2000, signal)).rejects.toThrow(/draining/);
   f.supervisor.endDrain();
   await f.supervisor.start(req, "hash", 2000, signal);
-  // a generation switch keeps draining through endDrain
-  f.supervisor.beginDrain("generation");
+  // a graceful drain stays in force through endDrain
+  f.supervisor.beginDrain("drain");
   f.supervisor.endDrain();
   const fresh = {
     ...req,
-    scope: { ...scope, operationId: "fresh", tag: "fresh" },
+    tag: "fresh",
     managedOutput: { artifactRoot: f.stateDir, outputPath: join(f.stateDir, "fresh.out") },
   };
   await expect(f.supervisor.start(fresh, "hash", 2000, signal)).rejects.toThrow(/draining/);
@@ -920,7 +887,7 @@ it("drain refuses fresh admission, keeps admitted retries and exact controls, an
   f.supervisor.beginDrain();
   const fresh = {
     ...req,
-    scope: { ...scope, operationId: "fresh", tag: "fresh" },
+    tag: "fresh",
     managedOutput: { artifactRoot: f.stateDir, outputPath: join(f.stateDir, "fresh.out") },
   };
   await expect(f.supervisor.start(fresh, "hash", 2000, signal)).rejects.toThrow(/draining/);
@@ -950,7 +917,6 @@ it("drain refuses fresh admission, keeps admitted retries and exact controls, an
   expect(await f.supervisor.status(ref, signal)).toEqual({
     state: "exited",
     exitCode: 0,
-    timedOut: false,
   });
 });
 it("a drain that cannot settle reports what is still owned and stays draining", async () => {
@@ -972,14 +938,9 @@ it("a drain that cannot settle reports what is still owned and stays draining", 
   );
   expect(error).toMatchObject({ name: "DrainPendingError", pending: { workers: 1 } });
   // never reusable after a timed-out drain
-  await expect(
-    f.supervisor.start(
-      { ...req, scope: { ...scope, operationId: "later", tag: "later" } },
-      "hash",
-      2000,
-      signal,
-    ),
-  ).rejects.toThrow(/draining/);
+  await expect(f.supervisor.start({ ...req, tag: "later" }, "hash", 2000, signal)).rejects.toThrow(
+    /draining/,
+  );
   // a repeated cancellation delivery is still served by the exact owner
   expect(await f.supervisor.stop(ref, { graceMs: 0, signal })).toEqual({
     outcome: "cancel-pending",
@@ -1011,7 +972,6 @@ it("drain waits for a pending exact cancellation after its worker is gone", asyn
   const supervisor = new MacOperationSupervisor({
     stateDir,
     deviceId: "d",
-    instanceGeneration: "g",
     now: () => 1,
     start: async (r) => {
       await r.beforeLaunch();
@@ -1123,14 +1083,9 @@ it("drain retries dirty control persistence once and waits for it", async () => 
   expect(done()).toBe(true);
   expect(f.supervisor.ownership().persistence).toBe(0);
 });
-describe("expired entries of an earlier generation", () => {
+describe("expired entries from an earlier process", () => {
   const legacyEntry = (operationId: string, extra: Record<string, unknown> = {}) => ({
-    ref: {
-      executionId: `e-${operationId}`,
-      operationId,
-      instanceId: "d",
-      instanceGeneration: "old",
-    },
+    tag: operationId,
     admitBeforeMs: 100,
     hash: "h",
     retainUntilMs: 100,
@@ -1142,14 +1097,13 @@ describe("expired entries of an earlier generation", () => {
   const recovered = async (entries: unknown[], now = 1000) => {
     const stateDir = await mkdtemp(join(tmpdir(), "cap-supervisor-legacy-"));
     dirs.push(stateDir);
-    const file = join(stateDir, `operation-journal-${digest("d")}.json`);
+    const file = join(stateDir, `operation-journal-v9-${digest("d")}.json`);
     const text = JSON.stringify({ version: 1, entries });
     await writeFile(file, text);
     await writeFile(`${file}.rollback`, text);
     return new MacOperationSupervisor({
       stateDir,
       deviceId: "d",
-      instanceGeneration: "old",
       now: () => now,
       start: async () => {
         throw Error("must not launch");
@@ -1162,39 +1116,36 @@ describe("expired entries of an earlier generation", () => {
       legacyEntry("a"),
       legacyEntry("b", { stop: { outcome: "cancel-pending" } }),
     ]);
-    expect(supervisor.unsettledOtherGenerations("next")).toBe(0);
-    expect(supervisor.blockersBesidesLiveBackground("next")).toBe(0);
+    expect(supervisor.unsettled()).toBe(0);
   });
 
   it("an entry that still has a launch identity blocks, expired or not", async () => {
     const supervisor = await recovered([legacyEntry("a", { identity: { pid: 123, token: "t" } })]);
-    expect(supervisor.unsettledOtherGenerations("next")).toBe(1);
-    expect(supervisor.blockersBesidesLiveBackground("next")).toBe(1);
+    expect(supervisor.unsettled()).toBe(1);
   });
 
   it("an unknown entry within its retention blocks", async () => {
     const supervisor = await recovered([legacyEntry("a")], 50);
-    expect(supervisor.unsettledOtherGenerations("next")).toBe(1);
-    expect(supervisor.blockersBesidesLiveBackground("next")).toBe(1);
+    expect(supervisor.unsettled()).toBe(1);
   });
 
   it("an expired entry whose output was never cleaned blocks", async () => {
     const supervisor = await recovered([
       legacyEntry("a", {
         output: {
-          locator: { committed: 0 },
+          locator: { tag: "a", committed: 0 },
           state: "uncertain",
           interruptedCancellation: true,
         },
       }),
     ]);
-    expect(supervisor.unsettledOtherGenerations("next")).toBe(1);
+    expect(supervisor.unsettled()).toBe(1);
   });
 });
 
 const foreground = (stateDir: string, operationId: string, admitBeforeMs: number) => {
   const { managedOutput: _, ...rest } = request(stateDir);
-  return { ...rest, scope: { ...scope, operationId, tag: operationId, admitBeforeMs } };
+  return { ...rest, tag: operationId, admitBeforeMs };
 };
 it("a completed exec stays settled once its retained payload expired", async () => {
   const f = await fixture();
@@ -1210,15 +1161,14 @@ it("a completed exec stays settled once its retained payload expired", async () 
   f.finish();
   await second;
   const journal = (await readdir(f.stateDir)).find((name) =>
-    /^operation-journal-[a-f0-9]+\.json$/.test(name),
+    /^operation-journal-v9-[a-f0-9]+\.json$/.test(name),
   );
   const entries = JSON.parse(await readFile(join(f.stateDir, journal as string), "utf8")).entries;
-  const swept = entries.find((e: { ref: { operationId: string } }) => e.ref.operationId === "op");
+  const swept = entries.find((e: { tag: string }) => e.tag === "op");
   expect(swept).toMatchObject({ state: "completed" });
   expect(swept.result).toBeUndefined();
   expect(swept.request).toBeUndefined();
-  expect(f.supervisor.unsettledOtherGenerations("next")).toBe(0);
-  expect(f.supervisor.blockersBesidesLiveBackground("next")).toBe(0);
+  expect(f.supervisor.unsettled()).toBe(0);
   // a retry past retention reports an unknown outcome, never an empty result
   await expect(
     f.supervisor.execute(foreground(f.stateDir, "op", 1000), "hash", signal),
@@ -1233,7 +1183,6 @@ it("an unknown exec of a lost process keeps its identity past retention and keep
   const restarted = new MacOperationSupervisor({
     stateDir: f.stateDir,
     deviceId: "d",
-    instanceGeneration: "g",
     now: () => now,
     start: async (r: MacWorkerRequest) => {
       await r.beforeLaunch();
@@ -1250,14 +1199,13 @@ it("an unknown exec of a lost process keeps its identity past retention and keep
   await restarted.execute(foreground(f.stateDir, "op-2", 80_000), "h2", signal);
   await vi.waitFor(() => expect(restarted.ownership().workers).toBe(0));
   const journal = (await readdir(f.stateDir)).find((name) =>
-    /^operation-journal-[a-f0-9]+\.json$/.test(name),
+    /^operation-journal-v9-[a-f0-9]+\.json$/.test(name),
   );
   const entries = JSON.parse(await readFile(join(f.stateDir, journal as string), "utf8")).entries;
-  const lost = entries.find((e: { ref: { operationId: string } }) => e.ref.operationId === "op");
+  const lost = entries.find((e: { tag: string }) => e.tag === "op");
   expect(lost).toMatchObject({ state: "unknown", identity: { pid: 123 } });
   expect(lost.request).toBeUndefined();
-  expect(restarted.unsettledOtherGenerations("next")).toBe(1);
-  expect(restarted.blockersBesidesLiveBackground("next")).toBe(1);
+  expect(restarted.unsettled()).toBe(1);
   f.finish();
   await running;
 });
@@ -1272,7 +1220,6 @@ it("an admission that lapses while the device is busy is no scope refusal: nothi
   const supervisor = new MacOperationSupervisor({
     stateDir,
     deviceId: "d",
-    instanceGeneration: "g",
     now: () => now,
     start: async (r: MacWorkerRequest) => {
       // the device took past the admission deadline to reach the launch
@@ -1284,8 +1231,10 @@ it("an admission that lapses while the device is busy is no scope refusal: nothi
   });
   const request = {
     kind: "exec" as const,
+    deviceId: "d",
     args: { command: "true", timeoutMs: 1000, maxOutputBytes: 10 },
-    scope: { ...scope, operationId: "late", tag: "late", admitBeforeMs: 30_000 },
+    tag: "late",
+    admitBeforeMs: 30_000,
     rules,
     fixed,
     stateDir,
@@ -1306,7 +1255,7 @@ it("prunes settled entries past retention, keeps owed ones, and a restart accept
   dirs.push(stateDir);
   const hour = 60 * 60 * 1000;
   const entry = (operationId: string, extra: Record<string, unknown> = {}) => ({
-    ref: { executionId: `e-${operationId}`, operationId, instanceId: "d", instanceGeneration: "g" },
+    tag: operationId,
     admitBeforeMs: 100,
     hash: "h",
     retainUntilMs: 100,
@@ -1314,7 +1263,7 @@ it("prunes settled entries past retention, keeps owed ones, and a restart accept
     revoked: false,
     ...extra,
   });
-  const file = join(stateDir, `operation-journal-${digest("d")}.json`);
+  const file = join(stateDir, `operation-journal-v9-${digest("d")}.json`);
   const text = JSON.stringify({
     version: 1,
     entries: [
@@ -1339,7 +1288,11 @@ it("prunes settled entries past retention, keeps owed ones, and a restart accept
       }),
       entry("cancel-owed", { state: "unknown", stop: { outcome: "cancel-pending" } }),
       entry("uncleaned", {
-        output: { locator: { committed: 0 }, state: "complete", interruptedCancellation: false },
+        output: {
+          locator: { tag: "uncleaned", committed: 0 },
+          state: "complete",
+          interruptedCancellation: false,
+        },
       }),
     ],
   });
@@ -1349,7 +1302,6 @@ it("prunes settled entries past retention, keeps owed ones, and a restart accept
   const options = {
     stateDir,
     deviceId: "d",
-    instanceGeneration: "g",
     now: () => now,
     start: async (r: MacWorkerRequest) => {
       await r.beforeLaunch();
@@ -1363,8 +1315,10 @@ it("prunes settled entries past retention, keeps owed ones, and a restart accept
   };
   const stat = (operationId: string, admitBeforeMs: number) => ({
     kind: "exec" as const,
+    deviceId: "d",
     args: { command: "true", timeoutMs: 1000, maxOutputBytes: 10 },
-    scope: { ...scope, operationId, tag: operationId, admitBeforeMs },
+    tag: operationId,
+    admitBeforeMs,
     rules,
     fixed,
     stateDir,
@@ -1376,9 +1330,7 @@ it("prunes settled entries past retention, keeps owed ones, and a restart accept
   // an hour on: a retry's admission sweeps, so the journal's last commit is the pruning one
   now = hour + 10_000;
   await expect(supervisor.execute(stat("new", 30_000), "h-new", signal)).rejects.toThrow(/unknown/);
-  const kept = JSON.parse(await readFile(file, "utf8")).entries.map(
-    (e: { ref: { operationId: string } }) => e.ref.operationId,
-  );
+  const kept = JSON.parse(await readFile(file, "utf8")).entries.map((e: { tag: string }) => e.tag);
   expect(kept.sort()).toEqual([
     "cancel-owed",
     "lost",
@@ -1390,25 +1342,26 @@ it("prunes settled entries past retention, keeps owed ones, and a restart accept
   // the last commit on disk is a successor that dropped entries of its predecessor
   const restarted = new MacOperationSupervisor(options);
   expect(await restarted.execute(stat("after", now + 30_000), "h-after", signal)).toEqual(result);
-  // a duplicate delivery of a pruned operation carries its long-past deadline: never run again
-  await expect(restarted.execute(stat("settled", 100), "h", signal)).rejects.toThrow(/expired/);
-  // a pruned revocation too: its request arriving late is expired, never run
-  await expect(restarted.execute(stat("revoked-never-launched", 100), "h", signal)).rejects.toThrow(
-    /expired/,
-  );
+  // Even a fresh request deadline cannot make a consumed tag reusable.
+  for (const tag of ["settled", "revoked-never-launched"]) {
+    expect(await restarted.status(tag, signal)).toEqual({ state: "exited", exitCode: null });
+    await expect(restarted.execute(stat(tag, now + 10000), "h", signal)).rejects.toThrow(
+      /already ran/,
+    );
+  }
 });
 
 it("removes a pruned revocation's control file once the pruning commit landed", async () => {
   const stateDir = await mkdtemp(join(tmpdir(), "cap-supervisor-prune-control-"));
   dirs.push(stateDir);
   const hour = 60 * 60 * 1000;
-  const ref = { executionId: "e-r", operationId: "r", instanceId: "d", instanceGeneration: "g" };
-  const file = join(stateDir, `operation-journal-${digest("d")}.json`);
+  const ref = "r";
+  const file = join(stateDir, `operation-journal-v9-${digest("d")}.json`);
   const text = JSON.stringify({
     version: 1,
     entries: [
       {
-        ref,
+        tag: ref,
         admitBeforeMs: 100,
         hash: "revoked",
         retainUntilMs: 100,
@@ -1423,12 +1376,11 @@ it("removes a pruned revocation's control file once the pruning commit landed", 
   const control = join(stateDir, `operation-control-${digest(ref)}.json`);
   await writeFile(
     control,
-    JSON.stringify({ version: 1, ref, revoked: true, fault: false, stop: "cancel-pending" }),
+    JSON.stringify({ version: 1, tag: ref, revoked: true, fault: false, stop: "cancel-pending" }),
   );
   const supervisor = new MacOperationSupervisor({
     stateDir,
     deviceId: "d",
-    instanceGeneration: "g",
     now: () => 2 * hour,
     start: async (r: MacWorkerRequest) => {
       await r.beforeLaunch();
@@ -1444,8 +1396,10 @@ it("removes a pruned revocation's control file once the pruning commit landed", 
   await supervisor.execute(
     {
       kind: "exec" as const,
+      deviceId: "d",
       args: { command: "true", timeoutMs: 1000, maxOutputBytes: 10 },
-      scope: { ...scope, operationId: "next", tag: "next", admitBeforeMs: 3 * hour },
+      tag: "next",
+      admitBeforeMs: 3 * hour,
       rules,
       fixed,
       stateDir,
@@ -1455,9 +1409,7 @@ it("removes a pruned revocation's control file once the pruning commit landed", 
     "h-next",
     signal,
   );
-  const kept = JSON.parse(await readFile(file, "utf8")).entries.map(
-    (e: { ref: { operationId: string } }) => e.ref.operationId,
-  );
+  const kept = JSON.parse(await readFile(file, "utf8")).entries.map((e: { tag: string }) => e.tag);
   expect(kept).toEqual(["next"]);
   expect((await readdir(stateDir)).filter((n) => n.startsWith("operation-control-"))).toEqual([]);
 });
@@ -1488,12 +1440,7 @@ describe("orphans a lost device process left behind", () => {
     return { rows: live, signals, processes };
   };
   const entry = (operationId: string, extra: Record<string, unknown> = {}) => ({
-    ref: {
-      executionId: `e-${operationId}`,
-      operationId,
-      instanceId: "d",
-      instanceGeneration: "old",
-    },
+    tag: operationId,
     admitBeforeMs: 100_000,
     hash: "h",
     retainUntilMs: 100_000,
@@ -1504,7 +1451,7 @@ describe("orphans a lost device process left behind", () => {
   const journalAt = async (entries: unknown[]) => {
     const stateDir = await mkdtemp(join(tmpdir(), "cap-supervisor-orphans-"));
     dirs.push(stateDir);
-    const file = join(stateDir, `operation-journal-${digest("d")}.json`);
+    const file = join(stateDir, `operation-journal-v9-${digest("d")}.json`);
     const text = JSON.stringify({ version: 1, entries });
     await writeFile(file, text);
     await writeFile(`${file}.rollback`, text);
@@ -1514,15 +1461,14 @@ describe("orphans a lost device process left behind", () => {
     new MacOperationSupervisor({
       stateDir,
       deviceId: "d",
-      instanceGeneration: "old",
       now: () => 10_000_000,
       ...(processes ? { orphans: processes } : {}),
       start: async () => {
         throw Error("must not launch");
       },
     });
-  const byId = (entries: { ref: { operationId: string } }[], id: string) =>
-    entries.find((e) => e.ref.operationId === id) as Record<string, unknown>;
+  const byId = (entries: { tag: string }[], id: string) =>
+    entries.find((e) => e.tag === id) as Record<string, unknown>;
 
   it("settles the journal the observed device was stuck on: lost execs beside revoked never-launched ones", async () => {
     const { stateDir, file } = await journalAt([
@@ -1534,17 +1480,16 @@ describe("orphans a lost device process left behind", () => {
     ]);
     // without orphan reaping (the earlier behaviour) the three lost execs block for good
     const before = open(stateDir);
-    expect(before.unsettledOtherGenerations("next")).toBe(3);
+    expect(before.unsettled()).toBe(3);
     before.close();
     const t = table([]);
     const supervisor = open(stateDir, t.processes);
     await supervisor.settleOrphans();
-    expect(supervisor.unsettledOtherGenerations("next")).toBe(0);
-    expect(supervisor.blockersBesidesLiveBackground("next")).toBe(0);
+    expect(supervisor.unsettled()).toBe(0);
     expect(t.signals).toEqual([]);
     // durable: a restarted program without reaping finds them settled too
     supervisor.close();
-    expect(open(stateDir).unsettledOtherGenerations("next")).toBe(0);
+    expect(open(stateDir).unsettled()).toBe(0);
     const entries = JSON.parse(await readFile(file, "utf8")).entries;
     expect(byId(entries, "a")).toMatchObject({ state: "unknown", stop: { outcome: "stopped" } });
     expect(byId(entries, "a").identity).toBeUndefined();
@@ -1555,9 +1500,9 @@ describe("orphans a lost device process left behind", () => {
       entry("r1", { revoked: true, hash: "revoked", stop: { outcome: "cancel-pending" } }),
     ]);
     const supervisor = open(stateDir, table([]).processes);
-    expect(supervisor.unsettledOtherGenerations("next")).toBe(0);
+    expect(supervisor.unsettled()).toBe(0);
     await supervisor.settleOrphans();
-    expect(supervisor.unsettledOtherGenerations("next")).toBe(0);
+    expect(supervisor.unsettled()).toBe(0);
   });
 
   it("a revoked operation that never launched stops for good: the owner reconcile no longer rewrites the journal", async () => {
@@ -1570,16 +1515,14 @@ describe("orphans a lost device process left behind", () => {
     const supervisor = open(stateDir, table([]).processes);
     await supervisor.settleOrphans();
     // the reconcile the owner ceiling check runs every two seconds
-    await supervisor.reconcile(() => true, signal);
+    await supervisor.reconcile(signal);
     const entries = JSON.parse(await readFile(file, "utf8")).entries;
     expect(byId(entries, "r1")).toMatchObject({ revoked: true, stop: { outcome: "stopped" } });
     expect(byId(entries, "r2")).toMatchObject({ revoked: true, stop: { outcome: "stopped" } });
     const settled = await revision();
-    for (let i = 0; i < 5; i++) await supervisor.reconcile(() => true, signal);
+    for (let i = 0; i < 5; i++) await supervisor.reconcile(signal);
     expect(await revision()).toBe(settled);
-    expect(await supervisor.stop(byId(entries, "r1").ref as never, { graceMs: 0, signal })).toEqual(
-      { outcome: "stopped" },
-    );
+    expect(await supervisor.stop("r1", { graceMs: 0, signal })).toEqual({ outcome: "stopped" });
     expect(await revision()).toBe(settled);
   });
 
@@ -1595,9 +1538,9 @@ describe("orphans a lost device process left behind", () => {
       JSON.parse(await readFile(file, "utf8")).transaction?.revision as number | undefined;
     // its process is still there and not provably gone: the stop stays owed
     const supervisor = open(stateDir);
-    await supervisor.reconcile(() => true, signal);
+    await supervisor.reconcile(signal);
     const owed = await revision();
-    for (let i = 0; i < 5; i++) await supervisor.reconcile(() => true, signal);
+    for (let i = 0; i < 5; i++) await supervisor.reconcile(signal);
     expect(await revision()).toBe(owed);
     const entries = JSON.parse(await readFile(file, "utf8")).entries;
     expect(byId(entries, "lost")).toMatchObject({ stop: { outcome: "cancel-pending" } });
@@ -1619,7 +1562,7 @@ describe("orphans a lost device process left behind", () => {
     ]);
     const supervisor = open(stateDir, t.processes);
     await supervisor.settleOrphans();
-    expect(supervisor.unsettledOtherGenerations("next")).toBe(0);
+    expect(supervisor.unsettled()).toBe(0);
     expect(t.signals).toEqual([]);
   });
 
@@ -1640,7 +1583,7 @@ describe("orphans a lost device process left behind", () => {
     const supervisor = open(stateDir, t.processes);
     await supervisor.settleOrphans();
     expect(t.signals).toEqual([]);
-    expect(supervisor.unsettledOtherGenerations("next")).toBe(3);
+    expect(supervisor.unsettled()).toBe(3);
   });
 
   it("kills a provably ours process tree, settles once it is gone, and blocks while it is not", async () => {
@@ -1655,7 +1598,7 @@ describe("orphans a lost device process left behind", () => {
     const blocked = open(stubborn.stateDir, refused.processes);
     await blocked.settleOrphans();
     expect(refused.signals).toContain("SIGKILL 64001");
-    expect(blocked.unsettledOtherGenerations("next")).toBe(1);
+    expect(blocked.unsettled()).toBe(1);
     // nothing was written: the journal on disk keeps the entry unsettled, identity and all
     const kept = byId(JSON.parse(await readFile(stubborn.file, "utf8")).entries, "live");
     expect(kept).toMatchObject({ state: "unknown", identity: { pid: 64001, launchedAtMs } });
@@ -1667,7 +1610,7 @@ describe("orphans a lost device process left behind", () => {
     expect(() => blocked.close()).toThrow(SandboxWorkUnsettledError);
     owned.mockRestore();
     blocked.close();
-    expect(open(stubborn.stateDir).unsettledOtherGenerations("next")).toBe(1);
+    expect(open(stubborn.stateDir).unsettled()).toBe(1);
 
     const { stateDir } = await journalAt(journal);
     const t = table(rows());
@@ -1681,7 +1624,7 @@ describe("orphans a lost device process left behind", () => {
       "SIGKILL -64001",
     ]);
     expect(t.rows).toEqual([]);
-    expect(supervisor.unsettledOtherGenerations("next")).toBe(0);
+    expect(supervisor.unsettled()).toBe(0);
   });
 
   it("a settlement whose journal write fails is rolled back and retried by a later pass", async () => {
@@ -1692,7 +1635,6 @@ describe("orphans a lost device process left behind", () => {
     const supervisor = new MacOperationSupervisor({
       stateDir,
       deviceId: "d",
-      instanceGeneration: "old",
       now: () => 10_000_000,
       orphans: table([]).processes,
       beforePersist: () => {
@@ -1704,13 +1646,13 @@ describe("orphans a lost device process left behind", () => {
     });
     await supervisor.settleOrphans();
     // not durable, so not settled: neither in memory nor on disk
-    expect(supervisor.unsettledOtherGenerations("next")).toBe(1);
+    expect(supervisor.unsettled()).toBe(1);
     expect(byId(JSON.parse(await readFile(file, "utf8")).entries, "a")).toMatchObject({
       identity: { pid: 67001 },
     });
     failWrites = false;
     await supervisor.settleOrphans();
-    expect(supervisor.unsettledOtherGenerations("next")).toBe(0);
+    expect(supervisor.unsettled()).toBe(0);
     expect(byId(JSON.parse(await readFile(file, "utf8")).entries, "a")).toMatchObject({
       stop: { outcome: "stopped" },
     });
@@ -1723,7 +1665,6 @@ describe("orphans a lost device process left behind", () => {
     const options = {
       stateDir,
       deviceId: "d",
-      instanceGeneration: "g",
       orphans: t.processes,
       start: async (r: MacWorkerRequest) => {
         await r.beforeLaunch();
@@ -1740,8 +1681,10 @@ describe("orphans a lost device process left behind", () => {
     const supervisor = new MacOperationSupervisor(options);
     const write = {
       kind: "exec" as const,
+      deviceId: "d",
       args: { command: "true", timeoutMs: 1000, maxOutputBytes: 10 },
-      scope: { ...scope, operationId: "prep", tag: "prep", admitBeforeMs: Date.now() + 30_000 },
+      tag: "prep",
+      admitBeforeMs: Date.now() + 30_000,
       rules,
       fixed,
       stateDir,
@@ -1751,12 +1694,12 @@ describe("orphans a lost device process left behind", () => {
     await expect(supervisor.execute(write, "hash", signal)).rejects.toThrow(/ENOTDIR/);
     await vi.waitFor(() => expect(supervisor.ownership().workers).toBe(0));
     await supervisor.settleOrphans();
-    expect(supervisor.unsettledOtherGenerations("next")).toBe(0);
+    expect(supervisor.unsettled()).toBe(0);
     // a later program run (of another generation) finds it settled on disk
     supervisor.close();
     const { orphans: _, ...withoutReaping } = options;
     const next = new MacOperationSupervisor(withoutReaping);
-    expect(next.unsettledOtherGenerations("next")).toBe(0);
+    expect(next.unsettled()).toBe(0);
   });
 
   it("journals the launch time the spawner read next to its spawn, not a later one", async () => {
@@ -1765,7 +1708,6 @@ describe("orphans a lost device process left behind", () => {
     const supervisor = new MacOperationSupervisor({
       stateDir,
       deviceId: "d",
-      instanceGeneration: "g",
       start: async (r: MacWorkerRequest) => {
         await r.beforeLaunch();
         await r.onLaunch({ pid: 68001, token: "child", launchedAtMs: 42_000 });
@@ -1777,7 +1719,7 @@ describe("orphans a lost device process left behind", () => {
       },
     });
     void supervisor.execute(foreground(stateDir, "op", Date.now() + 30_000), "hash", signal);
-    const journal = join(stateDir, `operation-journal-${digest("d")}.json`);
+    const journal = join(stateDir, `operation-journal-v9-${digest("d")}.json`);
     await vi.waitFor(async () =>
       expect(byId(JSON.parse(await readFile(journal, "utf8")).entries, "op")).toMatchObject({
         state: "running",
@@ -1794,7 +1736,6 @@ describe("orphans a lost device process left behind", () => {
     const supervisor = new MacOperationSupervisor({
       stateDir,
       deviceId: "d",
-      instanceGeneration: "g",
       orphans: t.processes,
       start: async (r: MacWorkerRequest) => {
         await r.beforeLaunch();

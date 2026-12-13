@@ -2,7 +2,6 @@ import { EventEmitter } from "node:events";
 import { mkdir, mkdtemp, readdir, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { SandboxOperationScope } from "@capybara-hq/plugin-sdk";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { execTimingsOf } from "../src/exec/exec-timing.js";
 import type { MacWorkerRequest } from "../src/exec/operation-worker.js";
@@ -135,11 +134,9 @@ afterEach(async () => {
 
 const request = (over: Partial<MacWorkerRequest> = {}): MacWorkerRequest => ({
   kind: "exec",
-  scope: {
-    operationId: `op-${++ops}`,
-    tag: "t",
-    deviceId: "d",
-  } as unknown as SandboxOperationScope,
+  tag: `op-${++ops}`,
+  deviceId: "d",
+  admitBeforeMs: Date.now() + 60000,
   rules: { writeRoots: [], privateHosts: [], publicNetwork: "open" },
   fixed: fixedRules({
     home,

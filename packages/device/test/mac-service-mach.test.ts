@@ -173,18 +173,9 @@ describe.runIf(darwin)("real Seatbelt: Chromium's Mach services", () => {
     const worker = await startMacOperationWorker(
       {
         kind: "exec",
-        scope: {
-          operationId: id,
-          admitBeforeMs: Date.now() + 60_000,
-          deviceId: DEVICE_ID,
-          rootConversationId: "device-service",
-          profileRevision: 0,
-          ceilingRevision: "fixture",
-          profile: "request-approval",
-          actor: { accountId: "device-service", conversationId: "device-service" },
-          tag: id,
-          rules: { writeRoots: [], privateHosts: [], publicNetwork: { allowlist: [] } },
-        },
+        tag: id,
+        deviceId: DEVICE_ID,
+        admitBeforeMs: Date.now() + 60000,
         rules: {
           writeRoots: service ? [] : [state],
           privateHosts: [],

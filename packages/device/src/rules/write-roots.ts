@@ -54,6 +54,7 @@ export function machineRefusal(
 export function effectiveWriteRoots(
   rules: OperationRules,
   f: FixedRules,
+  ownRoots: readonly string[] = [],
 ): { roots: string[]; refused: { root: string; reason: string }[] } {
   if (rules.writeRoots === "instance")
     return { roots: [], refused: [{ root: "instance", reason: "instance" }] };
@@ -64,7 +65,7 @@ export function effectiveWriteRoots(
     let reason: string | null;
     try {
       resolved = resolveMachinePath(root);
-      reason = writeRootRefusal(resolved, f);
+      reason = writeRootRefusal(resolved, f, ownRoots);
     } catch {
       refused.push({ root, reason: "unresolvable" });
       continue;

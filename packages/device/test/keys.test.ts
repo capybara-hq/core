@@ -1,11 +1,6 @@
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import {
-  keyFingerprint,
-  machineConsentSubject,
-  type SandboxOperationRef,
-  signingKeySubject,
-} from "@capybara-hq/plugin-sdk";
+import { keyFingerprint, machineConsentSubject, signingKeySubject } from "@capybara-hq/plugin-sdk";
 import { afterEach, describe, expect, it } from "vitest";
 import { runCli } from "../src/cli.js";
 import { keysCommand } from "../src/commands/keys.js";
@@ -116,9 +111,9 @@ describe("keys on the machine", () => {
     const r = rules({ privateHosts: ["db.lan:5432"], approvals: [d] });
     const verdict = await m.signatures.admitWidening({ operationId: "op-d" }, r);
     expect(verdict).toMatchObject({ ok: true, admitted: [{ via: "delegation" }] });
-    const ref: SandboxOperationRef = { operationId: "op-d", admitBeforeMs: T0 + 5000 };
+    const ref = "op-d";
     m.signatures.track(ref, verdict.ok ? verdict.admitted : []);
-    const stopped: SandboxOperationRef[] = [];
+    const stopped: string[] = [];
     m.signatures.onRevokedOperations((refs) => stopped.push(...refs));
     // removed on the machine (another process): the running program follows the file
     const watch = m.signatures.watchKeys({ pollMs: 20 });
@@ -164,9 +159,9 @@ describe("keys on the machine", () => {
       { operationId: "o", exec },
       rules({ outsideSandbox: true, approvals: [d] }),
     );
-    const ref = { operationId: "o", admitBeforeMs: T0 + 1 };
+    const ref = "o";
     m.signatures.track(ref, verdict.ok ? verdict.admitted : []);
-    const stopped: SandboxOperationRef[] = [];
+    const stopped: string[] = [];
     m.signatures.onRevokedOperations((refs) => stopped.push(...refs));
     m.clock.now = T0 + 1000;
     await m.signatures.applySigned({
@@ -540,7 +535,7 @@ describe("enrollment", () => {
       orgId: ORG,
       deviceId: DEVICE,
       dir: join(home, "dev"),
-      protocol: 8,
+      protocol: 9,
       reconnectGraceSeconds: 1,
       maxFrameBytes: 1024,
     });
