@@ -162,6 +162,7 @@ export class UiController {
     const p = requireUser(principal);
     return this.views.act(
       {
+        fromSession: p.via === "session",
         ...clientBuildOf(req),
         orgId: org.orgId,
         accountId: p.account.id,
@@ -193,6 +194,7 @@ export class UiController {
     const p = requireUser(principal);
     return this.views.query(
       {
+        fromSession: p.via === "session",
         ...clientBuildOf(req),
         orgId: org.orgId,
         accountId: p.account.id,
