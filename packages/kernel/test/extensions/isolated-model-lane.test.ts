@@ -313,8 +313,9 @@ async function ready(orgId: string) {
 
 it("keeps each isolated catalog private even when both orgs follow platform config", async () => {
   const cache = new Map<string, string>();
+  let configHash = "initial";
   const cached = providerRegistryFor(
-    extensions,
+    { list: (point) => extensions.list(point).map((entry) => ({ ...entry, configHash })) },
     {
       get: async (key: string) => cache.get(key) ?? null,
       set: async (key: string, value: string) => cache.set(key, value),
@@ -333,6 +334,19 @@ it("keeps each isolated catalog private even when both orgs follow platform conf
   for (const org of ["b", "a", undefined])
     expect(await names(org)).toContain(`fake-1-${org ?? "platform"}`);
   expect(confirmations).toBe(before);
+  configHash = "next";
+  const priorKeys = [...cache.keys()].filter((key) => key.startsWith("cache:capk:models:"));
+  expect(priorKeys).toHaveLength(3);
+  barrier = async (org, n) => {
+    if (org === "a" && n === 3) grants.revoke({ plugin, orgId: org });
+  };
+  expect((await cached.listWithStatus("a"))[0]).toMatchObject({ errorKind: "aborted", models: [] });
+  expect([...cache.keys()].filter((key) => key.startsWith("cache:capk:models:"))).toEqual(
+    priorKeys,
+  );
+  expect(await names("b")).toContain("fake-1-b");
+  expect(await names()).toContain("fake-1-platform");
+  expect([...cache.keys()].filter((key) => key.startsWith("cache:capk:models:"))).toHaveLength(5);
 });
 
 it("refuses a worker invocation handed a lane with an API identity", async () => {
@@ -382,7 +396,25 @@ it("holds a pinned call during publication and resumes it on rollback", async ()
   }
 });
 
-storageComparison({ registry: () => registry, digests, limits: limits.attachments });
+storageComparison({
+  registry: () => registry,
+  digests,
+  limits: limits.attachments,
+  withdraw() {
+    const invoke = lanes.invoke.bind(lanes);
+    const spy = vi.spyOn(lanes, "invoke").mockImplementation((...args) => {
+      if (args[0] === "model-provider.embed") {
+        spy.mockRestore();
+        barrier = async (orgId, n) => {
+          if (n !== 4 || !orgId) return;
+          barrier = undefined;
+          grants.revoke({ plugin, orgId });
+        };
+      }
+      return invoke(...args);
+    });
+  },
+});
 
 it("charges overlapping orgs once, releases only the cancelled reader, then admits another call", async () => {
   const a = await ready("a");

@@ -22,8 +22,10 @@ import { LibraryFilesService } from "../../src/files/library-files.service.js";
 import { ReferencedFiles } from "../../src/files/referenced-files.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { TransactionHost } from "../../src/infra/database/transaction-host.js";
+import { OUTBOX_DISPATCH_FAILS } from "../../src/infra/outbox/outbox.dispatcher.js";
 import { buildModelRequest } from "../../src/runtime/context/build.js";
 import { ProviderRegistry, prepareModelStream } from "../../src/runtime/providers.js";
+import { USAGE_REPORT_QUEUE } from "../../src/runtime/usage-report-jobs.js";
 import { builtinsOff } from "../helpers/disabled-tools.js";
 import { accountsFor } from "../helpers/identity.js";
 import { MODEL_FAKE } from "../helpers/model-plugins.js";
@@ -39,6 +41,7 @@ import {
   type TestKernel,
   waitFor,
 } from "../helpers/runs.js";
+import { chatSettlement, rowSettlement } from "./isolated-model-settlement.js";
 
 const model = { provider: "model-fake", model: "fake-1" };
 const agent: AgentDefinition = {
@@ -65,6 +68,7 @@ const fx = (name: string) =>
 
 export function storageComparison(host: {
   registry(): ProviderRegistry;
+  withdraw(): void;
   digests: string[];
   limits: { requestMediaBytes: number };
 }) {
@@ -94,6 +98,7 @@ export function storageComparison(host: {
               MODEL_FAKE,
               fakeExtensionEntry("fake-object-store"),
               fx("embed-consumer"),
+              fx("image-consumer"),
               fx("usage-b"),
             ],
             extensionConfig: {
@@ -109,6 +114,14 @@ export function storageComparison(host: {
             },
           },
         ),
+        {
+          overrides: [
+            {
+              provide: OUTBOX_DISPATCH_FAILS,
+              useValue: (queue: string) => queue === USAGE_REPORT_QUEUE,
+            },
+          ],
+        },
       );
       ownerId = (
         await accountsFor(kernelDb(raw)).createLocal({
@@ -119,7 +132,18 @@ export function storageComparison(host: {
       ).id;
       const owner = await session(k, "owner");
       org = await createOrgWithProviders(k, owner);
-      await enableExtensions(raw, org, "model-fake", "usage-b", "embed-consumer");
+      await enableExtensions(raw, org, "model-fake", "usage-b", "embed-consumer", "image-consumer");
+      for (const [purpose, id] of [
+        ["embed-consumer.memory", "emb-1"],
+        ["image-consumer.art", "img-1"],
+      ] as const) {
+        const result = await owner({
+          method: "PUT",
+          url: `/api/v1/orgs/${org}/model-purposes/${purpose}`,
+          payload: { target: { model: { provider: model.provider, model: id }, params: {} } },
+        });
+        expect(result.statusCode, result.body).toBe(200);
+      }
       const id = await createAgent(owner, org);
       conv = await createConv(owner, org, id);
       other = await createConv(owner, org, id);
@@ -424,5 +448,25 @@ export function storageComparison(host: {
           host.limits.requestMediaBytes = old;
         }
       }));
+    it("settles a runtime chat only after retryable storage recovery", () =>
+      scoped(async () => {
+        const previous = host.limits.requestMediaBytes;
+        host.limits.requestMediaBytes = 1024 * 1024;
+        try {
+          await chatSettlement(
+            { k, raw, org, registry: host.registry() },
+            agent,
+            other,
+            ownerId,
+            image,
+          );
+        } finally {
+          host.limits.requestMediaBytes = previous;
+        }
+      }));
+    it("charges verified batches and images atomically with their outbox jobs", () =>
+      scoped(() =>
+        rowSettlement({ k, raw, org, registry: host.registry() }, thumbnail, host.withdraw),
+      ));
   });
 }
