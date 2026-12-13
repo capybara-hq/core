@@ -1,6 +1,11 @@
 import { Controller, HttpCode, Inject, Post } from "@nestjs/common";
 import type { z } from "zod";
-import { CurrentPrincipal, type Principal, requireUser } from "../identity/principal.js";
+import {
+  CurrentPrincipal,
+  type Principal,
+  requireUser,
+  SessionOnly,
+} from "../identity/principal.js";
 import { createZodDto } from "../infra/validation/create-zod-dto.js";
 import { ZBody, ZParam } from "../infra/validation/zod-params.js";
 import { CurrentOrg, OrgAction, type OrgContext } from "../orgs/org.guard.js";
@@ -32,6 +37,7 @@ export class InboxItemsController {
   ) {}
 
   @Post(":id/actions/:actionId")
+  @SessionOnly()
   @HttpCode(200)
   @OrgAction("ui.use")
   async act(
@@ -42,6 +48,7 @@ export class InboxItemsController {
   ): Promise<{ toast?: { zh: string; en: string } }> {
     const p = requireUser(principal);
     return this.actions.click({
+      fromSession: p.via === "session",
       orgId: org.orgId,
       accountId: p.account.id,
       role: org.role,

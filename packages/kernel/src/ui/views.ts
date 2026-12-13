@@ -189,6 +189,8 @@ interface UiViewsDeps {
 
 /** 取视图 / 执行动作的调用者与目标（身份来自内核鉴权）: an org route's. */
 export interface UiOrgTarget {
+  /** Set at the authenticated entry point. Missing evidence permits no device. */
+  fromSession?: boolean;
   scope?: "org";
   orgId: string;
   accountId: string;
@@ -764,7 +766,13 @@ export class UiViews {
     const action = entry.action as NonNullable<LoadedUiContribution["action"]>;
     // an org action runs for its person: a kernel-issued handle, live only while it runs
     const person =
-      args.scope === "platform" ? undefined : issuePersonHandle(args.orgId, args.accountId);
+      args.scope === "platform"
+        ? undefined
+        : issuePersonHandle(
+            args.orgId,
+            args.accountId,
+            t.scope !== "platform" && t.fromSession === true ? undefined : null,
+          );
     let r: unknown;
     try {
       r = await this.call(t, "action", (signal) =>
@@ -846,7 +854,14 @@ export class UiViews {
       fn: async (signal) => {
         const a = resolved.args;
         // an org query runs for its person: a kernel-issued handle, live only while it runs
-        const person = a.scope === "platform" ? undefined : issuePersonHandle(a.orgId, a.accountId);
+        const person =
+          a.scope === "platform"
+            ? undefined
+            : issuePersonHandle(
+                a.orgId,
+                a.accountId,
+                t.scope !== "platform" && t.fromSession === true ? undefined : null,
+              );
         try {
           return await handler({
             ...a,

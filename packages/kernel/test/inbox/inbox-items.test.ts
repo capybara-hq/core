@@ -18,7 +18,7 @@ import { createLogger } from "../../src/log.js";
 import { PUSH_QUEUE } from "../../src/push/jobs.js";
 import { resolveRecipients } from "../../src/push/recipients.js";
 import { truncateTables } from "../helpers/db.js";
-import { accountsFor } from "../helpers/identity.js";
+import { accountsFor, apiTokensFor } from "../helpers/identity.js";
 import {
   createOrg,
   PW,
@@ -458,6 +458,16 @@ describe("ctx.inbox.post", () => {
 describe("clicking an action", () => {
   it("calls the plugin's UI action as the clicking person, then resolves the item", async () => {
     const { itemId } = await postInbox(item());
+    const { token } = await apiTokensFor(db).createPersonal(memberId, { name: "cli" });
+    const denied = await k.http.inject({
+      method: "POST",
+      url: `/api/v1/orgs/${orgId}/inbox/items/${itemId}/actions/accept`,
+      headers: { authorization: `Bearer ${token}` },
+      payload: { locale: "en" },
+    });
+    expect(denied.statusCode).toBe(403);
+    expect(probe().actions).toEqual([]);
+    expect(await stateOf(itemId)).toBe("open");
     const res = await click(member, itemId);
     expect(res.statusCode, res.body).toBe(200);
     expect(res.json()).toEqual({ toast: { zh: "已接受", en: "Accepted" } });

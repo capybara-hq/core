@@ -80,7 +80,7 @@ import {
   echoServiceSpec,
 } from "../fixtures/extensions/fake-device-access/index.js";
 import { legacyDbFor } from "../helpers/conversations.js";
-import { accountsFor } from "../helpers/identity.js";
+import { accountsFor, apiTokensFor } from "../helpers/identity.js";
 import { testMembers } from "../helpers/members.js";
 import { MODEL_FAKE } from "../helpers/model-plugins.js";
 import { bootstrapFixture, fakeDialInPkg } from "../helpers/plugin-packages.js";
@@ -1063,6 +1063,20 @@ describe("host device services", () => {
     const me = await newMember();
     const { deviceId } = await machineOf(me);
     setFakeHostConsent(deviceId, KEY, true);
+    const { token } = await apiTokensFor(db).createPersonal(me.accountId, { name: "cli" });
+    const denied = await k.http.inject({
+      method: "POST",
+      url: `/api/v1/orgs/${orgId}/ui/actions/${EXT}/host-echo-page`,
+      headers: { authorization: `Bearer ${token}` },
+      payload: {
+        actionId: "consent-details",
+        payload: { deviceId, text: "from token", fromSession: true },
+      },
+    });
+    expect(denied.statusCode, denied.body).toBe(200);
+    expect(denied.json().toast.en).toContain("invalid_request");
+    expect(fakeHostServiceRunning(deviceId, KEY)).toBe(false);
+    expect(await startAudits(deviceId)).toHaveLength(0);
     // no conversation exists: the page action names the device, the kernel names the person
     const res = await me.req({
       method: "POST",

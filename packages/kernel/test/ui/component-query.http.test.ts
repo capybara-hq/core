@@ -6,9 +6,10 @@ import {
   type TestContainer,
 } from "@capybara-hq/testing";
 import { sql } from "kysely";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
+import * as handles from "../../src/device-access/person-handles.js";
 import { UI_QUERY_TIMEOUT_MS } from "../../src/ui/views.js";
 import { asUser, cookieJar } from "../helpers/http.js";
 import { accountsFor, apiTokensFor } from "../helpers/identity.js";
@@ -158,6 +159,25 @@ describe("component queries", () => {
     });
     expect(conv.statusCode, conv.body).toBe(400);
     expect(errCode(conv)).toBe("validation_failed");
+  });
+
+  it("binds token queries to no device and keeps session queries available", async () => {
+    const issue = vi.spyOn(handles, "issuePersonHandle");
+    try {
+      const { token } = await apiTokensFor(db).createPersonal(ownerId, { name: "cli" });
+      const res = await k.http.inject({
+        method: "POST",
+        url: `${ui}/query/fake-client-page/board`,
+        headers: { authorization: `Bearer ${token}` },
+        payload: { query: "items", params: { fromSession: true } },
+      });
+      expect(res.statusCode, res.body).toBe(200);
+      expect(issue).toHaveBeenCalledWith(orgId, ownerId, null);
+      await query(owner, { query: "items" });
+      expect(issue).toHaveBeenCalledWith(orgId, ownerId, undefined);
+    } finally {
+      issue.mockRestore();
+    }
   });
 
   it("service token refused", async () => {
