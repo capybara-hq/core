@@ -195,7 +195,7 @@ export function setupFor(
 
 export function sessionsFor(
   db: Kysely<any>,
-  redis: ConstructorParameters<typeof SessionService>[2],
+  redis: ConstructorParameters<typeof SessionService>[3],
   keyring: Keyring,
   opts: { accessTtlSeconds: number; refreshTtlDays: number },
 ): SessionService {
