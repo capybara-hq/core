@@ -11,7 +11,7 @@ import type { CodecInvocation, CodecScope } from "./index.js";
 
 type Invocation = CodecInvocation<unknown, unknown>;
 type Delivery = Exclude<keyof ConversationTarget, "targets">;
-type Dispatch =
+export type TargetDispatch =
   | { method: "targets"; args: ConversationTargetCall }
   | {
       method: Delivery;
@@ -54,7 +54,7 @@ function checkLive(codec: Invocation, authority: Authority): void {
 export function issueTargetHandles(
   codec: Invocation,
   authority: Authority,
-  dispatch: Dispatch,
+  dispatch: TargetDispatch,
 ): {
   person: CodecHandleId;
   mirror?: CodecHandleId;

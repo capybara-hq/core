@@ -154,6 +154,7 @@ export interface Invocation {
    */
   deadline?: number | undefined;
   codec?: CodecInvocation<unknown, unknown>;
+  target?: import("./target-exchange.js").TargetExchange;
   /** Trusted method policy for the live call. */
   credentialConfig?: CredentialConfig;
   providerProbe?: boolean;
@@ -357,6 +358,7 @@ const BINARY_BROKER_METHODS: ReadonlySet<string> = new Set([
   "broker.http.ws.send",
   // a codec invocation's result chunks (plan task 3.2e)
   "broker.codec.write",
+  "broker.target.chunk",
 ]);
 const CRASH_HISTORY_MS = 120_000;
 const CLEANUP_RETRY_MS = 250;

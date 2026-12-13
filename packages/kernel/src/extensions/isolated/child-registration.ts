@@ -5,6 +5,7 @@ import {
   COUNTER_PROVIDER_METHODS,
   type Connector,
   type ContextProvider,
+  type ConversationTarget,
   type CounterProvider,
   type Directory,
   type ExtensionContext,
@@ -45,6 +46,7 @@ import {
 } from "./codecs/identity-source.js";
 import { configuredReply, providerConfig } from "./codecs/provider-config.js";
 import { pushApps, pushChildAppsRequest, pushChildRequest } from "./codecs/push-provider.js";
+import { type ChildTarget, targetMethods } from "./codecs/target-wire.js";
 import { triggerLinkRequest, triggerVisibilityRequest } from "./codecs/trigger-source.js";
 import { fetchRequest, runFetch } from "./codecs/web-fetch.js";
 import { runSearch, searchRequest } from "./codecs/web-search.js";
@@ -77,6 +79,7 @@ export class ChildRegistrationLedger {
     private readonly invocationBroker?: InvokeBroker,
     /** The lane's connector sessions: `connector@1` registers only where the child has them. */
     private readonly connectors?: ChildConnectorSessions,
+    private readonly target?: ChildTarget,
   ) {}
 
   get declarations(): ChildCallback[] {
@@ -263,6 +266,20 @@ export class ChildRegistrationLedger {
         },
       },
       provide: (point, impl) => {
+        if (point === "conversation-target@1") {
+          const provider = impl as ConversationTarget;
+          const target = this.target;
+          if (!target || !targetMethods.every((method) => typeof provider?.[method] === "function"))
+            throw new Error("Invalid conversation target");
+          this.add(
+            { kind: "conversation-target", id: "conversation-target" },
+            targetMethods.map((method) => [
+              `conversation-target.${method}`,
+              ([value], signal, config) => target.invoke(provider, method, value, signal, config),
+            ]),
+          );
+          return;
+        }
         if (point === CONNECTOR_EXTENSION_POINT) {
           if (!this.connectors) throw new Error("Invalid connector");
           // one connector per extension: its handler IDs are fixed

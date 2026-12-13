@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { expect, it, vi } from "vitest";
 import { mirrorScope } from "../../src/conversations/external/mirror-scope.js";
 import { issuePersonHandle, revokePersonHandle } from "../../src/device-access/person-handles.js";
@@ -8,7 +9,13 @@ import {
   runTargetMirror,
   targetPersonFacade,
 } from "../../src/extensions/isolated/codecs/conversation-target.js";
-import { CodecInvocation, type CodecScope } from "../../src/extensions/isolated/codecs/index.js";
+import {
+  CodecInvocation,
+  type CodecScope,
+  CodecSinkBudget,
+} from "../../src/extensions/isolated/codecs/index.js";
+import { RpcByteChunk } from "../../src/extensions/isolated/rpc-frame.js";
+import { TargetExchange } from "../../src/extensions/isolated/target-exchange.js";
 
 function setup(role: CodecScope["role"] = "worker", deviceId: string | null = "d") {
   const lane: CodecScope = {
@@ -125,4 +132,65 @@ it("scopes a later service callback independently and refuses it after cancellat
   expect(run()?.accountId).toBe("owner");
   codec.close();
   expect(run).toThrow();
+});
+
+it("restricts input pulls to the issuing scope and exact offset and releases partial uploads", async () => {
+  const { lane, codec, args } = setup();
+  const budget = new CodecSinkBudget();
+  const exchange = new TargetExchange(
+    codec,
+    {
+      method: "send",
+      args: {
+        ...args,
+        ...{
+          text: "\u0001".repeat(60000),
+          messageId: "m",
+          interrupt: false,
+          internal: "must-not-cross",
+        },
+      },
+    },
+    "ext",
+    codec.signal,
+    budget,
+  );
+  const request = exchange.request();
+  expect(request.input.pull).toBeTruthy();
+  expect(codec.referenceCount).toBe(3);
+  const ctx = {
+    appendExternal: vi.fn(),
+    setExternalState: vi.fn(),
+    streamExternalText: vi.fn(),
+    bySubject: vi.fn(),
+  };
+  const pull = (offset: number, scope = lane) =>
+    exchange.callback("target.read", [request.input.pull, offset], scope, ctx, codec.signal);
+  await expect(pull(1)).rejects.toThrow();
+  await expect(pull(0, { ...lane, revision: "other" })).rejects.toThrow();
+  const parts: Uint8Array[] = [];
+  for (let offset = 0; offset < (request.input.size ?? 0); ) {
+    const part = await pull(offset);
+    if (!(part instanceof RpcByteChunk)) throw Error("missing input");
+    parts.push(part.bytes);
+    offset += part.bytes.length;
+  }
+  expect(JSON.parse(Buffer.concat(parts).toString())).not.toHaveProperty("internal");
+  await expect(pull(0)).rejects.toThrow();
+  expect(codec.referenceCount).toBe(2);
+  const transfer = randomUUID();
+  const chunk = (offset: number) =>
+    exchange.callback(
+      "target.chunk",
+      [request.mirror, "appendExternal", { transfer, offset, total: 70000 }, Buffer.alloc(65536)],
+      lane,
+      ctx,
+      codec.signal,
+    );
+  await chunk(0);
+  expect(budget.usedBytes).toBe(65536);
+  await expect(chunk(0)).rejects.toThrow();
+  expect(ctx.appendExternal).not.toHaveBeenCalled();
+  codec.close();
+  expect(budget.usedBytes).toBe(0);
 });
