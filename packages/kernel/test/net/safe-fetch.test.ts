@@ -554,34 +554,85 @@ class PoolReader extends MetricReader {
   protected async onShutdown(): Promise<void> {}
 }
 
+function servingPool(limit: number) {
+  const life = new AbortController();
+  const held: ServerResponse[] = [];
+  handler = (req, res) => {
+    if (req.url !== "/hold") return res.end("ok");
+    held.push(res);
+    res.write("held");
+  };
+  const settings = { allowInsecureLoopback: true, noProxy: [], maxConnectionsPerOrigin: limit };
+  const net = createExtensionNet({
+    config: { get: () => ({ net: settings }) } as unknown as Pick<KernelConfigService, "get">,
+    allowances: { policyFor: async () => LOOPBACK },
+    log: { warn: () => {} },
+    plugin: "pool-test",
+    privateEndpointDeclared: () => false,
+    privateEndpointGranted: () => ({ allowed: false, reason: "ungranted" }),
+    signal: life.signal,
+    reuseConnections: true,
+  });
+  settings.maxConnectionsPerOrigin = 8;
+  const request = (org: string, path: string, authority?: AbortSignal) =>
+    withOrgScope(org, () =>
+      net.fetch(`http://127.0.0.1:${port}/${path}`, {}, undefined, undefined, undefined, authority),
+    );
+  return { life, net, held, request };
+}
+
+it.each(["authority", "org fence", "instance retirement"])(
+  "never sends a queued H1 request after %s",
+  async (trigger) => {
+    const { life, net, held, request } = servingPool(1);
+    const authority = new AbortController();
+    const dispatch = vi.spyOn(Agent.prototype, "dispatch");
+    try {
+      // Both requests must share the same authority and origin to occupy one client.
+      const response = await request("a", "hold", authority.signal);
+      const body = response.text().catch(() => undefined);
+      const queued = request("a", "queued", authority.signal).then((r) => r.text());
+      const result = Promise.allSettled([queued]);
+      await vi.waitFor(() => expect(dispatch).toHaveBeenCalledTimes(2));
+      expect(seen.map((r) => r.url)).toEqual(["/hold"]);
+      if (trigger === "authority") authority.abort();
+      else if (trigger === "org fence") fenceExtensionNet(net, "a");
+      else life.abort();
+      held[0]?.end();
+      const [outcome] = await result;
+      await body;
+      if (trigger === "instance retirement") {
+        const replacement = servingPool(1);
+        try {
+          expect(await (await replacement.request("b", "independent")).text()).toBe("ok");
+        } finally {
+          replacement.life.abort();
+        }
+      } else {
+        expect(await (await request("b", "independent")).text()).toBe("ok");
+      }
+      expect(seen.map((r) => r.url)).toEqual(["/hold", "/independent"]);
+      // Instance shutdown retires the pool epoch before the individual request aborts.
+      const reason =
+        trigger === "instance retirement"
+          ? { message: "Egress client retired" }
+          : { name: "AbortError" };
+      expect(outcome).toMatchObject({ status: "rejected", reason });
+    } finally {
+      life.abort();
+      dispatch.mockRestore();
+    }
+  },
+);
+
 it.each([1, 2])(
   "queues only the next H1 request at a configured cap of %i per org",
   async (limit) => {
     const reader = new PoolReader();
     const provider = new MeterProvider({ readers: [reader] });
     expect(metrics.setGlobalMeterProvider(provider)).toBe(true);
-    const life = new AbortController();
     const dispatch = vi.spyOn(Agent.prototype, "dispatch");
-    const held: ServerResponse[] = [];
-    handler = (req, res) => {
-      if (req.url !== "/hold") return res.end("ok");
-      held.push(res);
-      res.write("held");
-    };
-    const settings = { allowInsecureLoopback: true, noProxy: [], maxConnectionsPerOrigin: limit };
-    const net = createExtensionNet({
-      config: { get: () => ({ net: settings }) } as unknown as Pick<KernelConfigService, "get">,
-      allowances: { policyFor: async () => LOOPBACK },
-      log: { warn: () => {} },
-      plugin: "pool-test",
-      privateEndpointDeclared: () => false,
-      privateEndpointGranted: () => ({ allowed: false, reason: "ungranted" }),
-      signal: life.signal,
-      reuseConnections: true,
-    });
-    settings.maxConnectionsPerOrigin = 8;
-    const request = (org: string, path: string) =>
-      withOrgScope(org, () => net.fetch(`http://127.0.0.1:${port}/${path}`, {}));
+    const { life, held, request } = servingPool(limit);
     try {
       const first = await Promise.all(Array.from({ length: limit }, () => request("a", "hold")));
       expect(held).toHaveLength(limit);

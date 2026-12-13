@@ -201,8 +201,9 @@ describe("resolveConfig", () => {
           CAPYBARA_NET__MAX_CONNECTIONS_PER_ORIGIN: limit,
         },
       );
-    expect(parse("2").net.maxConnectionsPerOrigin).toBe(2);
-    for (const limit of ["0", "-1", "1.5"])
+    for (const limit of [1, 2, 128])
+      expect(parse(String(limit)).net.maxConnectionsPerOrigin).toBe(limit);
+    for (const limit of ["0", "-1", "1.5", "129", "1000000"])
       expect(() => parse(limit)).toThrow(/maxConnectionsPerOrigin/);
   });
 
