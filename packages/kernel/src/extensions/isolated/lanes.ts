@@ -356,6 +356,7 @@ const SERVING_WAIT_METHODS: ReadonlySet<string> = new Set([
 /** The broker methods that take bytes beside their arguments (an `RpcByteChunk`). */
 const BINARY_BROKER_METHODS: ReadonlySet<string> = new Set([
   "broker.storage.write",
+  "broker.net.chunk",
   // an isolated route's written response and binary socket messages (plan task 3.2b)
   "broker.http.write",
   "broker.http.ws.send",

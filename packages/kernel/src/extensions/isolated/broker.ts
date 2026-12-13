@@ -35,11 +35,12 @@ import { CONNECTOR_CALLBACK_METHOD } from "./codecs/connector.js";
 import { pullPreview } from "./codecs/file-preview.js";
 import { pullPolicy } from "./codecs/hooks.js";
 import { consumeIdentityExchange } from "./codecs/identity-source.js";
-import type { CodecScope } from "./codecs/index.js";
+import type { CodecScope, CodecSinkBudget } from "./codecs/index.js";
 import type { ConfigCredentialBroker } from "./credential-broker.js";
 import type { BrokerCall, Invocation } from "./lanes.js";
 import type { CallLabels, IsolationObserver, StreamKind } from "./metrics.js";
 import { dispatchStorageStep } from "./object-store-broker.js";
+import { ModelUpload } from "./model-upload.js";
 import type { PushBroker } from "./push-broker.js";
 import { IsolatedRpcError, RpcByteChunk } from "./rpc.js";
 
@@ -230,6 +231,7 @@ const requestInit = z.strictObject({
   method: z.string().max(12),
   headers: z.array(z.tuple([z.string(), z.string()])).max(64),
   redirect: z.enum(["error", "manual", "follow"]).optional(),
+  upload: referenceId.optional(),
   body: z
     .string()
     .max(4 * Math.ceil(CHUNK_BYTES / 3))
@@ -278,6 +280,7 @@ export interface BrokerOptions {
   /** Exact package revision of this host broker. No reference operation without it. */
   revision?: string;
   credentials?: ConfigCredentialBroker;
+  modelUploadBudget?: CodecSinkBudget | undefined;
   /**
    * The connector credential references (`ccr_…`) the kernel issued for this revision's connector
    * sessions (`ConnectorOpenArgs.auth()`); absent: every such reference is refused.
@@ -320,6 +323,8 @@ export type IsolatedBroker = BrokerCall & {
 export function createIsolatedBroker(options: BrokerOptions): IsolatedBroker {
   const { ctx } = options;
   const now = options.secretClock ?? (() => performance.now());
+  // A model invocation may stage one large request. Polls keep their normal inline budget.
+  const modelUploads = new WeakMap<Invocation, ModelUpload>();
   const references = new WeakMap<Invocation, Map<string, IssuedSecret>>();
   const sensitive = new WeakMap<Invocation, Set<string> | true>();
   const custody = () => {
@@ -662,17 +667,28 @@ export function createIsolatedBroker(options: BrokerOptions): IsolatedBroker {
       }
       if (!isCurrent(signal)) return refuse();
     };
-    if (org !== undefined) await authorize();
-    if (!isCurrent(signal)) return refuse();
-    if (init.body !== undefined) observer?.netBytesOut(org, Buffer.byteLength(init.body, "base64"));
+    const staged = modelUploads.get(scope);
+    if (
+      init.upload &&
+      (!requester || !staged || init.method !== "POST" || init.body !== undefined)
+    ) {
+      if (requester) staged?.discard(init.upload, requester);
+      return refuse();
+    }
+    const upload = init.upload && requester ? staged?.take(init.upload, requester) : undefined;
     try {
+      if (org !== undefined) await authorize();
+      if (!isCurrent(signal)) return refuse();
+      if (upload) scope.codec?.remainingMs();
+      const body = upload?.body ?? (init.body !== undefined ? bytes(init.body) : undefined);
+      if (body) observer?.netBytesOut(org, body.byteLength);
       return await ctx.net.fetch(
         url.href,
         {
           method: init.method,
           headers: init.headers,
           redirect: init.redirect ?? "error",
-          ...(init.body !== undefined && { body: bytes(init.body) }),
+          ...(body && { body }),
           signal,
         },
         org === undefined ? {} : { orgId: org },
@@ -691,6 +707,8 @@ export function createIsolatedBroker(options: BrokerOptions): IsolatedBroker {
         throw new IsolatedRpcError("refused");
       }
       throw error;
+    } finally {
+      upload?.release();
     }
   };
   const dispatch: Record<string, Dispatch> = {
@@ -1070,6 +1088,40 @@ export function createIsolatedBroker(options: BrokerOptions): IsolatedBroker {
               config.source !== "platform")
         )
           return refuse();
+      }
+      if (name === "net.upload" || name === "net.chunk" || name === "net.discard") {
+        if (
+          !config ||
+          !("uploadBytes" in config) ||
+          ![
+            "model-provider.stream",
+            "model-provider.embed",
+            "model-provider.generateImage",
+          ].includes(config.operation) ||
+          config.scope !== "org" ||
+          !requester ||
+          !scope.codec ||
+          !options.modelUploadBudget
+        )
+          return refuse();
+        const upload = modelUploads.get(scope);
+        if (name === "net.upload") {
+          if (upload || args.length !== 1) return refuse();
+          const opened = new ModelUpload(
+            scope.codec,
+            options.modelUploadBudget,
+            config.uploadBytes,
+            args[0],
+          );
+          modelUploads.set(scope, opened);
+          return opened.handle;
+        }
+        if (!upload) return refuse();
+        if (name === "net.chunk" && args.length === 3)
+          upload.write(args[0], requester, args[1], args[2]);
+        else if (name === "net.discard" && args.length === 1) upload.discard(args[0], requester);
+        else return refuse();
+        return null;
       }
       if (platformListing) {
         if (name === "net.fetch") {

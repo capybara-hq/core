@@ -66,6 +66,7 @@ type Invocation = {
   id: string;
   active: boolean;
   providerProbe?: boolean;
+  modelUpload?: boolean;
   config: unknown;
   signal: AbortSignal;
 };
@@ -445,6 +446,7 @@ export function createChildSession(
         broker,
         () => invocation().signal,
         () => mode === "setupCheck",
+        () => invocation().modelUpload === true,
       ),
       storage: childStorage(broker, () => invocation().signal, unsupported),
       outbox: {
@@ -644,6 +646,10 @@ export function createChildSession(
           ? publicConfig
           : structuredClone(configs.get(call.configVersion)),
       active: true,
+      modelUpload:
+        call.callback === "model-provider.stream" ||
+        call.callback === "model-provider.embed" ||
+        call.callback === "model-provider.generateImage",
       providerProbe:
         call.callback === "directory.configured" ||
         call.callback === "web-search.configured" ||

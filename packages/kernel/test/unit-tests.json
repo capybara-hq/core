@@ -110,6 +110,7 @@
   "extensions/isolated-metrics-prometheus.test.ts",
   "extensions/isolated-metrics.test.ts",
   "extensions/isolated-model-credentials.test.ts",
+  "extensions/isolated-model-upload.test.ts",
   "extensions/isolated-network-policy-cache.test.ts",
   "extensions/isolated-node-budget.test.ts",
   "extensions/isolated-object-store.test.ts",

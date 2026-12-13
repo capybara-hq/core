@@ -5,7 +5,7 @@ import {
   type ObjectHead,
 } from "@capybara-hq/plugin-sdk";
 import { linkSignals } from "../../linked-signal.js";
-import { ISOLATED_STREAM_CHUNK } from "./child-protocol.js";
+import { ISOLATED_MODEL_UPLOAD_BYTES, ISOLATED_STREAM_CHUNK } from "./child-protocol.js";
 import { IsolatedRpcError, RpcByteChunk } from "./rpc.js";
 import { recordEncoder, type StreamLimits, type StreamWriter } from "./rpc-stream.js";
 
@@ -56,7 +56,11 @@ interface NetReply {
   stream?: string;
 }
 
-async function requestBytes(body: ReadableStream<Uint8Array>, signal: AbortSignal) {
+async function requestBytes(
+  body: ReadableStream<Uint8Array>,
+  signal: AbortSignal,
+  upload: boolean,
+) {
   const reader = body.getReader();
   const chunks: Uint8Array[] = [];
   let size = 0;
@@ -68,11 +72,14 @@ async function requestBytes(body: ReadableStream<Uint8Array>, signal: AbortSigna
       const part = await reader.read();
       if (part.done) break;
       size += part.value.byteLength;
-      if (size > ISOLATED_STREAM_CHUNK) throw new Error("The HTTP request body exceeds 64 KiB");
-      chunks.push(part.value);
+      if (!upload && size > ISOLATED_STREAM_CHUNK)
+        throw new Error("The HTTP request body exceeds 64 KiB");
+      if (size > ISOLATED_MODEL_UPLOAD_BYTES)
+        throw new Error("The model request exceeds the upload budget");
+      if (part.value.byteLength) chunks.push(part.value);
     }
     signal.throwIfAborted();
-    return Buffer.concat(chunks, size).toString("base64");
+    return Buffer.concat(chunks, size);
   } finally {
     signal.removeEventListener("abort", abort);
     await reader.cancel().catch(() => {});
@@ -104,6 +111,7 @@ export function childNet(
   call: InvokeBroker,
   currentSignal: () => AbortSignal,
   probeOnly: () => boolean,
+  modelUpload: () => boolean = () => false,
 ): ExtensionContext["net"] {
   return {
     exchangeIdentity: (exchange) => call("net", "exchangeIdentity", [exchange], currentSignal()),
@@ -139,21 +147,43 @@ export function childNet(
         const result = await call<{ status: number }>("net", "probe", [request.url], s);
         return new Response(null, { status: result.status });
       }
-      const response = await call<NetReply>(
-        "net",
-        "fetch",
-        [
-          request.url,
-          {
-            method: request.method,
-            headers: [...request.headers],
-            redirect: request.redirect,
-            ...(request.body && { body: await requestBytes(request.body, s) }),
-          },
-          opts,
-        ],
-        s,
-      );
+      const data = request.body
+        ? await requestBytes(request.body, s, modelUpload() && request.method === "POST")
+        : undefined;
+      let upload: string | undefined;
+      let response: NetReply;
+      try {
+        if (data && data.length > ISOLATED_STREAM_CHUNK) {
+          upload = await call<string>("net", "upload", [data.length], s);
+          for (let offset = 0; offset < data.length; offset += ISOLATED_STREAM_CHUNK) {
+            await call(
+              "net",
+              "chunk",
+              [upload, offset],
+              s,
+              data.subarray(offset, offset + ISOLATED_STREAM_CHUNK),
+            );
+          }
+        }
+        response = await call<NetReply>(
+          "net",
+          "fetch",
+          [
+            request.url,
+            {
+              method: request.method,
+              headers: [...request.headers],
+              redirect: request.redirect,
+              ...(upload ? { upload } : data && { body: data.toString("base64") }),
+            },
+            opts,
+          ],
+          s,
+        );
+      } catch (error) {
+        if (upload) await call("net", "discard", [upload]).catch(() => {});
+        throw error;
+      }
       return new Response(
         response.stream === undefined ? null : readStream(call, "net", response.stream, s),
         {

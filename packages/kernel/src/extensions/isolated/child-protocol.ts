@@ -19,6 +19,8 @@ import {
 
 export const ISOLATED_PACKAGE_ROOT = "/app/extension";
 export const ISOLATED_STREAM_CHUNK = 64 * 1024;
+/** 24 MiB of request media as base64 plus 8 MiB for the serialized model request. */
+export const ISOLATED_MODEL_UPLOAD_BYTES = 40 * 1024 * 1024;
 export const ISOLATED_MODEL_RESULT_BYTES = 16 * 1024 * 1024;
 export const ISOLATED_MAX_CALLBACKS = 256;
 

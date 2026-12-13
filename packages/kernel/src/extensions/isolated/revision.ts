@@ -774,6 +774,7 @@ export async function isolatedRevision(options: RevisionOptions): Promise<Extens
       // abort-any(cached): built once per revision setup (its credential broker's retirement)
       const broker = createIsolatedBroker({
         ...options.broker,
+        modelUploadBudget: options.codecSinkBudget,
         revision: options.revision,
         ...(pushBroker && { pushBroker }),
         ctx,

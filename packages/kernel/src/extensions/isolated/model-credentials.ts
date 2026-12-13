@@ -16,6 +16,8 @@ export type ModelCredentialConfig = {
       orgId: string;
       operation: "model-provider.stream" | "model-provider.embed" | "model-provider.generateImage";
       model: string;
+      /** Host-selected serialized request limit. Absence keeps the inline limit. */
+      uploadBytes?: number;
     }
 );
 
