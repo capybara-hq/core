@@ -230,10 +230,11 @@ interface Granted {
  * Signs a machine in to a new device named `name` of `fake-dial-in`, or of {@link OTHER_DIAL_IN}
  * (`other`: its protocol).
  */
-async function login(req: Req, name: string, other = false): Promise<Granted> {
+async function login(req: Req, name: string, other = false, targetOrg = orgId): Promise<Granted> {
   const a = await authorize(other ? { ...MACHINE, protocol: OTHER_PROTOCOL } : MACHINE);
   const c = await confirm(req, {
     userCode: a.userCode,
+    orgId: targetOrg,
     name,
     ...(other && { provider: OTHER_DIAL_IN }),
   });
@@ -523,6 +524,7 @@ describe("device authorization", () => {
       b = await member();
     const g = await login(a.req, "Signed out");
     const spare = await login(b.req, "Password changed");
+    const second = await login(b.req, "Second enrollment");
     await k.app.get(SessionService).revokeAllForAccount(a.id);
     expect(await authenticate(g.credential)).toBeNull();
     expect(await authenticate(spare.credential)).not.toBeNull();
@@ -533,6 +535,94 @@ describe("device authorization", () => {
     });
     expect(changed.statusCode, changed.body).toBe(204);
     expect(await authenticate(spare.credential)).toBeNull();
+    expect(await authenticate(second.credential)).toBeNull();
+  });
+
+  async function platformAdmin() {
+    const login = `admin-${randomUUID().slice(0, 8)}`;
+    await accountsFor(db).createLocal({
+      login,
+      password: PW,
+      displayName: login,
+      superAdmin: true,
+    });
+    return session(k, login);
+  }
+
+  async function disableAccount(id: string) {
+    const admin = await platformAdmin();
+    return () =>
+      admin({
+        method: "PATCH",
+        url: `/api/v1/admin/accounts/${id}`,
+        payload: { status: "disabled" },
+      });
+  }
+
+  it("changes a password while a platform writer narrows permission profiles", async () => {
+    const m = await member();
+    const first = await login(m.req, "Work");
+    const second = await login(m.req, "Home");
+    const admin = await platformAdmin();
+    const profiles = (value: string[] | null) =>
+      admin({
+        method: "PUT",
+        url: "/api/v1/admin/settings",
+        payload: { devicesAllowedProfiles: { value } },
+      });
+    try {
+      const [changed, narrowed] = await Promise.all([
+        m.req({
+          method: "PUT",
+          url: "/api/v1/me/password",
+          payload: { currentPassword: PW, newPassword: `${PW}race` },
+        }),
+        profiles(["request-approval", "approve-for-me"]),
+      ]);
+      expect(narrowed.statusCode, narrowed.body).toBe(200);
+      expect(changed.statusCode, changed.body).toBe(204);
+      expect(await authenticate(first.credential)).toBeNull();
+      expect(await authenticate(second.credential)).toBeNull();
+    } finally {
+      const restored = await profiles(null);
+      expect(restored.statusCode, restored.body).toBe(200);
+    }
+  });
+
+  it("disables multiple enrollments across organizations under one platform writer", async () => {
+    const m = await member();
+    const org2 = await createOrg(owner, "Machine revocation");
+    await testMembers(db).add(org2, m.id, "member", ownerId);
+    await enableExtensions(raw, org2, "fake-dial-in");
+    const grants = [
+      await login(m.req, "First"),
+      await login(m.req, "Second"),
+      await login(m.req, "Third", false, org2),
+    ];
+    const disable = await disableAccount(m.id);
+    const res = await disable();
+    expect(res.statusCode, res.body).toBe(200);
+    const rows = await machineRows(m.id);
+    expect(rows).toHaveLength(3);
+    for (const row of rows) expect(row.revoked_at).not.toBeNull();
+    for (const grant of grants) expect(await authenticate(grant.credential)).toBeNull();
+  });
+
+  it("serializes an org admin revoking one enrollment with account disablement", async () => {
+    const m = await member();
+    const g = await login(m.req, "Race");
+    const machine = (await envView(m.req, g.deviceId)).machine;
+    const disable = await disableAccount(m.id);
+    const [revoked, disabled] = await Promise.all([
+      owner({
+        method: "POST",
+        url: `/api/v1/orgs/${orgId}/devices/${g.deviceId}/machines/${machine?.id}/revoke`,
+      }),
+      disable(),
+    ]);
+    expect(disabled.statusCode, disabled.body).toBe(200);
+    expect(revoked.statusCode, revoked.body).toBe(204);
+    expect(await authenticate(g.credential)).toBeNull();
   });
 
   it("only the initiating reviewer can deny a device code", async () => {

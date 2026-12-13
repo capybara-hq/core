@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { ExtensionContext } from "@capybara-hq/plugin-sdk";
-import { Inject, Injectable, Module } from "@nestjs/common";
+import { Inject, Injectable, Module, Optional } from "@nestjs/common";
 import { type Selectable, sql, type Updateable } from "kysely";
 import { SetupLock, SetupLockModule } from "../admin/setup-lock.js";
 import type { AccountsTable } from "../db/kernel-schema.js";
@@ -157,6 +157,8 @@ async function prepareLocal(
   return { input, login, passwordHash: passwordHash ?? (await hashPassword(input.password)) };
 }
 
+type EnrolledDevice = { id: string; org_id: string };
+
 /**
  * Accounts: local account creation, authentication and administration. Every write is
  * `@Transactional` (joining the caller's transaction when there is one); scrypt runs before any
@@ -170,19 +172,31 @@ export class AccountsService {
     @Inject(SuperAdminLock) private readonly adminLock: SuperAdminLock,
     @Inject(SetupLock) private readonly setupLock: SetupLock,
     @Inject(PermissionCeilingWrites) private readonly ceilings: PermissionCeilingWrites,
-    @Inject(KERNEL_BUS) private readonly bus: Pick<ExtensionContext["bus"], "publish">,
+    @Optional()
+    @Inject(KERNEL_BUS)
+    private readonly bus: Pick<ExtensionContext["bus"], "publish"> | undefined,
     @Inject(OutboxService) private readonly outbox: Pick<OutboxService, "add">,
   ) {}
 
-  /** Account security events invalidate all enrollments in the caller's transaction. */
+  // Serialize against issuance's FOR SHARE without blocking foreign key checks.
+  private async lockAccountRow(accountId: string) {
+    await this.db
+      .selectFrom("accounts")
+      .select("id")
+      .where("id", "=", accountId)
+      .forNoKeyUpdate()
+      .executeTakeFirst();
+  }
+
+  // 2026-12-05-run-fence-lock-order-design §4: after fencing issuance on the account,
+  // take device rows by ID (5), then the super admin lock if needed (6), then platform
+  // authority (7). The platform writer covers all devices. Machine rows come last (10c).
   @Transactional({ propagation: "mandatory" })
-  async revokeMachines(
-    accountId: string,
-    reason: "password_changed" | "disabled" | "signed_out",
-  ): Promise<void> {
-    await asPlatform("Revoke an account's machine credentials in all its orgs", async () => {
+  async lockMachineRows(accountId: string): Promise<EnrolledDevice[]> {
+    await this.lockAccountRow(accountId);
+    return asPlatform("Lock the account's enrolled devices across orgs", async () => {
       // org-filter: deployment-wide revocation is restricted to this account in every org.
-      const devices = await this.db
+      return this.db
         .selectFrom("devices")
         .select(["id", "org_id"])
         .where("id", "in", (eb) =>
@@ -195,10 +209,30 @@ export class AccountsService {
         .orderBy("id")
         .forNoKeyUpdate()
         .execute();
+    });
+  }
+
+  @Transactional({ propagation: "mandatory" })
+  async revokeMachines(
+    accountId: string,
+    reason: "password_changed" | "signed_out",
+  ): Promise<void> {
+    const devices = await this.lockMachineRows(accountId);
+    if (!devices.length) return;
+    await this.ceilings.lock({}, "platform");
+    await this.revokeLockedMachines(accountId, reason, devices);
+  }
+
+  private async revokeLockedMachines(
+    accountId: string,
+    reason: "password_changed" | "signed_out" | "disabled",
+    devices: EnrolledDevice[],
+  ) {
+    await asPlatform("Revoke an account's machine credentials in all its orgs", async () => {
+      // org-filter: deployment-wide revocation is restricted to the locked account's devices.
       for (const d of devices) {
         const scope = { orgId: d.org_id, deviceId: d.id };
-        await this.ceilings.lock(scope, "device");
-        await this.ceilings.publishLocked(scope, "device", true, true);
+        await this.ceilings.publishDeviceUnderPlatform(scope);
         const row = await this.db
           .updateTable("device_machines")
           .set({ revoked_at: sql<Date>`now()` })
@@ -221,9 +255,12 @@ export class AccountsService {
           target: d.id,
           detail: { accountId, machineId: row.id, reason },
         });
-        afterCommit(() =>
-          this.bus.publish(deviceRevokedTopic(d.id), { machineId: row.id, reason: "revoked" }),
-        );
+        // The Redis-free admin CLI has no bus. Revocation is durable without this hint.
+        const bus = this.bus;
+        if (bus)
+          afterCommit(() =>
+            bus.publish(deviceRevokedTopic(d.id), { machineId: row.id, reason: "revoked" }),
+          );
       }
       if (devices.length && reason !== "disabled")
         await oweHostServicesStopOfAccount(this.db.db, this.outbox, accountId);
@@ -524,6 +561,7 @@ export class AccountsService {
     passwordHash: string,
     exceptSessionId: string,
   ): Promise<string[]> {
+    await this.revokeMachines(accountId, "password_changed");
     await this.writePassword(accountId, passwordHash);
     // the person set their own password: the generated one is no longer theirs to be shown
     await this.db
@@ -550,7 +588,6 @@ export class AccountsService {
       sessions.map((r) => r.id),
     );
     await revokePersonalTokens(this.db, accountId);
-    await this.revokeMachines(accountId, "password_changed");
     return sessions.map((r) => r.id);
   }
 
@@ -636,10 +673,10 @@ export class AccountsService {
     opts: { auditDetail?: Record<string, unknown> } = {},
   ): Promise<{ account: Account; revokedSessionIds: string[] }> {
     // filled by the prelude, which runs once the body's transaction opens (after the call)
-    const locked = { platform: false };
+    const locked = { platform: false, devices: [] as EnrolledDevice[] };
     return withOrderedLocks(
       async () => {
-        locked.platform = await this.lockForUpdate(id, patch, actorAccountId);
+        locked.platform = await this.lockForUpdate(id, patch, actorAccountId, locked.devices);
       },
       () => this.updateAccountIn(id, patch, actorAccountId, actorTokenId, opts, locked),
     );
@@ -654,7 +691,10 @@ export class AccountsService {
     id: string,
     patch: AccountPatch,
     actorAccountId: string,
+    devices: EnrolledDevice[],
   ): Promise<boolean> {
+    if (patch.status === "disabled") devices.push(...(await this.lockMachineRows(id)));
+    else await this.lockAccountRow(id);
     // Every super admin write is serialized by one lock and re-checks the actor under it: two
     // admins revoking each other concurrently cannot leave none, and a just-revoked admin's
     // request in flight fails
@@ -665,7 +705,7 @@ export class AccountsService {
       .select("status")
       .where("id", "=", id)
       .executeTakeFirst();
-    if (row === undefined || row.status === patch.status) return false;
+    if (row === undefined || (row.status === patch.status && !devices.length)) return false;
     await this.ceilings.lock({}, "platform");
     return true;
   }
@@ -677,7 +717,7 @@ export class AccountsService {
     actorAccountId: string,
     actorTokenId: string | undefined,
     opts: { auditDetail?: Record<string, unknown> },
-    locked: { readonly platform: boolean },
+    locked: { readonly platform: boolean; devices: EnrolledDevice[] },
   ): Promise<{ account: Account; revokedSessionIds: string[] }> {
     // held since the prelude; taking it again re-checks the actor
     await this.adminLock.lockAndAuthorize(actorAccountId);
@@ -690,11 +730,13 @@ export class AccountsService {
     // a status that changed since the prelude read it would need the platform lock it did not take
     if (patch.status !== undefined && patch.status !== before.status && !locked.platform)
       throw new ApiError("conflict", "The account's status changed; retry the change");
-    return this.applyUpdate(before, patch, {
+    const result = await this.applyUpdate(before, patch, {
       actorAccountId,
       ...(actorTokenId !== undefined && { actorTokenId }),
       detail: { ...patch, ...opts.auditDetail },
     });
+    if (locked.devices.length) await this.revokeLockedMachines(id, "disabled", locked.devices);
+    return result;
   }
 
   /**
@@ -723,15 +765,16 @@ export class AccountsService {
     external: string,
     isSuperAdmin: boolean,
   ): Promise<{ account: Account; changed: boolean }> {
-    await this.adminLock.lock();
     const before = await this.db
       .selectFrom("identities")
       .innerJoin("accounts", "accounts.id", "identities.account_id")
       .selectAll("accounts")
       .where("identities.source", "=", "local")
       .where("identities.external_id", "=", external)
+      .forNoKeyUpdate("accounts")
       .executeTakeFirst();
     if (!before) throw new ApiError("account.not_found", "Account not found");
+    await this.adminLock.lock();
     if (before.is_super_admin === isSuperAdmin) {
       return { account: toAccount(before), changed: false };
     }
@@ -894,7 +937,6 @@ export class AccountsService {
         .returning("id")
         .execute();
       await revokePersonalTokens(this.db, id);
-      await this.revokeMachines(id, "disabled");
       revokedSessionIds = sessions.map((r) => r.id);
       // a registration follows its session (push plan decision 3): a disabled account loses all
       await deletePushRegistrationsForSessions(this.db.db, revokedSessionIds);

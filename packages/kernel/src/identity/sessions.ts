@@ -283,12 +283,6 @@ export class SessionService {
 
   @Transactional()
   private async revokeAllIn(accountId: string, exceptSessionId?: string): Promise<string[]> {
-    await this.db
-      .selectFrom("accounts")
-      .select("id")
-      .where("id", "=", accountId)
-      .forUpdate()
-      .executeTakeFirst();
     await this.accounts.revokeMachines(accountId, "signed_out");
     let q = this.db
       .updateTable("sessions")
