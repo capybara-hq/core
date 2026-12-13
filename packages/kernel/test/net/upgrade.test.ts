@@ -23,6 +23,7 @@ import {
   UpgradeLimiter,
   type UpgradeLimitsConfig,
 } from "../../src/net/upgrade-limits.js";
+import { recordChannelMeasurement } from "../helpers/channel-measurement.js";
 import { selfSigned } from "./self-signed.js";
 
 // ctx.net.websocket / ctx.net.upgrade (plan task 3.1c): the destination authorized before any I/O,
@@ -1090,8 +1091,14 @@ it.each(["websocket", "upgrade"] as const)(
         id: string;
       };
       expect(closed).toBeDefined();
+      const start = performance.now();
       authority.abort();
       await closed;
+      if (process.env.CAPYBARA_TEST_CHANNEL_EVIDENCE)
+        recordChannelMeasurement("channel socket cleanup", {
+          kind,
+          elapsedMs: performance.now() - start,
+        });
       expect(signal.aborted).toBe(false);
       await expect(call("receive", opened.id, 0)).rejects.toMatchObject({ code: "refused" });
       await expect(call("send", opened.id, 0, 2, Buffer.from("late"))).rejects.toMatchObject({

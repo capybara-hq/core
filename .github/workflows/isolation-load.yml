@@ -10,6 +10,10 @@ on:
     branches: [main]
   workflow_dispatch:
     inputs:
+      channel_evidence:
+        description: Measure isolated channel leases, file and webhook streams, cancellation and replica takeover
+        type: boolean
+        default: false
       stream_base:
         description: Optional ancestor SHA for same-runner stream comparisons and paired ci and capacity samples
         type: string
@@ -196,6 +200,25 @@ jobs:
             echo "CAPYBARA_ISOLATION_LOAD_ENGINE_SOCKET=$ENGINE_SOCKET"
             echo "CAPYBARA_ISOLATION_LOAD_STATE_DIRECTORY=$STATE_DIRECTORY"
           } >> "$GITHUB_ENV"
+
+      - name: Measure channel behavior on Linux
+        if: github.event_name == 'workflow_dispatch' && inputs.channel_evidence
+        shell: bash
+        env:
+          CAPYBARA_TEST_CHANNEL_EVIDENCE: sandbox
+          CAPYBARA_TEST_CHANNEL_REPORT: /tmp/isolation-load/channel/measurements.jsonl
+          CAPYBARA_TEST_WORKERS: '2'
+        run: |
+          set -eo pipefail
+          mkdir -p "$OUT/channel"
+          git rev-parse HEAD > "$OUT/channel/revision.txt"
+          pnpm exec vitest run --maxWorkers=1 --reporter=verbose --testTimeout=240000 \
+            packages/kernel/test/extensions/isolated-channel.test.ts \
+            packages/kernel/test/extensions/isolated-revision.test.ts \
+            packages/kernel/test/ctx/provide-isolated-mark.test.ts \
+            packages/kernel/test/net/upgrade.test.ts \
+            packages/kernel/test/channels/m4-segment1.dual.test.ts \
+            2>&1 | tee "$OUT/channel/evidence.log"
 
       # CAPYBARA_TEST_REQUIRE_ISOLATION_LOAD turns the self-test's skip into a failure with the
       # probe's reason, so a broken setup here cannot pass as skipped.

@@ -15,9 +15,17 @@ import {
   startTestRedis,
   type TestContainer,
 } from "@capybara-hq/testing";
+import { Redis } from "ioredis";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import {
+  DEDUPE_DONE,
+  DEDUPE_PENDING,
+  DEDUPE_PENDING_TTL_SECONDS,
+  messageDedupeKey,
+} from "../../src/channels/inbound.js";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
+import { recordChannelMeasurement } from "../helpers/channel-measurement.js";
 import { onlyBuiltins } from "../helpers/disabled-tools.js";
 import { accountsFor } from "../helpers/identity.js";
 import { MODEL_FAKE } from "../helpers/model-plugins.js";
@@ -431,6 +439,19 @@ describe("M4 第一段验收（双副本）", () => {
     const holder = harness.replicas.find((r) => r.pid === im.active(connId)[0]?.pid);
     const survivor = harness.replicas.find((r) => r.pid !== holder?.pid);
     if (!holder || !survivor) throw new Error("cannot identify the replica holding the connection");
+    // Model the crash window between reserving the message and completing BullMQ.add.
+    const evidence = process.env.CAPYBARA_TEST_CHANNEL_EVIDENCE;
+    const interrupted = messageDedupeKey(connId, "a-after");
+    if (evidence) {
+      const redis = new Redis(harness.redisUrl);
+      try {
+        expect(
+          await redis.set(interrupted, DEDUPE_PENDING, "EX", DEDUPE_PENDING_TTL_SECONDS, "NX"),
+        ).toBe("OK");
+      } finally {
+        await redis.quit();
+      }
+    }
     const killedAt = Date.now();
     await harness.kill(holder.index);
     dead = holder.index;
@@ -457,6 +478,20 @@ describe("M4 第一段验收（双副本）", () => {
       20_000,
       "reply after takeover",
     );
+    if (evidence) {
+      const redis = new Redis(harness.redisUrl);
+      try {
+        expect(await redis.get(interrupted)).toBe(DEDUPE_DONE);
+        recordChannelMeasurement("channel replica takeover", {
+          leaseMs: LEASE_TTL_MS,
+          elapsedMs: takeover.openedAt - killedAt,
+          peakHolders: im.maxConcurrent(connId),
+          pendingRedelivered: true,
+        });
+      } finally {
+        await redis.quit();
+      }
+    }
     expect(afterReply.pid).toBe(survivor.pid);
     await sleep(1000);
     expect(sentTo("dm-u-alice").slice(dmSent)).toHaveLength(1);

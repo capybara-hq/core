@@ -16,12 +16,17 @@ import { z } from "zod";
 import { bindChannelConfig, brokeredChannel } from "../../src/channels/broker.js";
 import type { KernelExtensionContext } from "../../src/ctx/create-ctx.js";
 import { ChannelExchange, channelBody } from "../../src/extensions/isolated/codecs/channel.js";
-import { CodecInvocation } from "../../src/extensions/isolated/codecs/index.js";
+import {
+  CODEC_SINK_MAX_BYTES,
+  CodecInvocation,
+  CodecSinkBudget,
+} from "../../src/extensions/isolated/codecs/index.js";
 import { IsolatedExtensionQuota } from "../../src/extensions/isolated/lanes.js";
 import { isolatedRevision } from "../../src/extensions/isolated/revision.js";
 import { startExtensionSandbox } from "../../src/extensions/isolated/sandbox.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { createLogger } from "../../src/log.js";
+import { recordChannelMeasurement } from "../helpers/channel-measurement.js";
 
 vi.mock("pg", async (importOriginal) => {
   const real = (await importOriginal<typeof import("pg")>()).default;
@@ -210,9 +215,26 @@ it("requires a complete ordered file pull before a single multipart attachment",
   }
 });
 
+// Manual Linux evidence uses the same invocation and assertions as the fast child test.
+// Keep the database stub (the fixture never queries it) and replace only the launch transport.
+async function linuxChannelStack() {
+  const { probeIsolationProfile } = await import(
+    "../../../testing/src/isolation-load/environment.js"
+  );
+  const { startIsolationStack } = await import("../../../testing/src/isolation/stack.js");
+  const probe = await probeIsolationProfile();
+  if (!probe.ok) throw new Error(probe.reason);
+  const { engineSocket, image, stateDirectory } = probe.profile;
+  return startIsolationStack({ engineSocket, image, stateDir: stateDirectory, postgres: false });
+}
+
 it("reopens a failed gateway term and streams a bound multipart file over real child lanes", async () => {
   const root = await mkdtemp(join(tmpdir(), "cap-channel-"));
-  const zod = fileURLToPath(new URL("../../node_modules/zod/index.js", import.meta.url));
+  const evidence = process.env.CAPYBARA_TEST_CHANNEL_EVIDENCE;
+  const linux = evidence === "sandbox";
+  const zod = linux
+    ? "zod"
+    : fileURLToPath(new URL("../../node_modules/zod/index.js", import.meta.url));
   const manifest = {
     name: "test-channel",
     version: "1.0.0",
@@ -243,17 +265,31 @@ it("reopens a failed gateway term and streams a bound multipart file over real c
     join(root, "index.mjs"),
     `
  import {z} from "${zod}";
- import {secret} from "${new URL("../../../plugin-sdk/src/index.ts", import.meta.url).href}";
+ import {secret} from "${linux ? "@capybara-hq/plugin-sdk" : new URL("../../../plugin-sdk/src/index.ts", import.meta.url).href}";
  const connectionSchema=z.object({botToken:secret(z.string()),webhookSecret:secret(z.string())});
  export default {name:"test-channel",version:"1.0.0",sdk:"*",provides:["channel@1"],permissions:${JSON.stringify(manifest.permissions)},channelConnectionSchema:connectionSchema,
  setup(ctx){ctx.provide("channel@1",{connectionSchema,features:{cards:false,edit:false,threads:false,files:{maxBytes:500000}},
  async verify(){},async send(){},async update(){},
  webhook:{async handle({request,config,broker}){
  if(config.webhookSecret||request.headers["x-telegram-bot-api-secret-token"])throw new Error("Unexpected webhook secret");
+ const size=JSON.parse(Buffer.from(request.body).toString()).size;
+ if(size){
+   const events=Array.from({length:8},(_,i)=>({type:"message",messageId:String(i),
+     target:{chatId:"chat",chatType:"dm"},sender:{externalId:"one",tenantId:"tenant"},
+     text:"",mentionsBot:false}));
+   const result={kind:"events",events,ack:{status:200}};
+   let remaining=size-Buffer.byteLength(JSON.stringify(result));
+   for(const event of events){
+     event.text="x".repeat(Math.min(1048576,remaining));
+     remaining-=event.text.length;
+   }
+   return result;
+ }
  return {kind:"respond",response:{status:200,body:broker.configVersion}};
  }},
  async sendFile({file,broker,config}){
  if(config.botToken) throw new Error("Unexpected credential");
+ if(file.data.length!==300001||file.data.some((v,i)=>v!==i%251))throw new Error("Child file mismatch");
  const form=new FormData();
  form.append("document",new Blob([file.data]),file.name);
  const reply=await broker.request({platform:"telegram",method:"sendDocument"},form);
@@ -262,12 +298,40 @@ it("reopens a failed gateway term and streams a bound multipart file over real c
  },
  async connect({signal,onEvent}){
  try{await Promise.all(["first","second"].map(tenantId=>onEvent({type:"directory_changed",tenantId})));}catch{}
+ if(${!!evidence} && !signal.aborted){
+   const timer=setInterval(()=>onEvent({type:"directory_changed",tenantId:"heartbeat"}).catch(()=>{}),1000);
+   signal.addEventListener("abort",()=>clearInterval(timer),{once:true});
+ }
  if(!signal.aborted) await new Promise(resolve=>signal.addEventListener("abort",resolve,{once:true}));
  }
  });}};
  `,
   );
-  vi.mocked(startExtensionSandbox).mockImplementation(async () => {
+  const stack = linux ? await linuxChannelStack() : undefined;
+  const classes = new Set<string>();
+  const live = new Set<Awaited<ReturnType<typeof startExtensionSandbox>>>();
+  function track(sandbox: Awaited<ReturnType<typeof startExtensionSandbox>>) {
+    live.add(sandbox);
+    void sandbox.exited.then(() => live.delete(sandbox));
+    return sandbox;
+  }
+  vi.mocked(startExtensionSandbox).mockImplementation(async (options) => {
+    if (stack) {
+      const actual = await vi.importActual<
+        typeof import("../../src/extensions/isolated/sandbox.js")
+      >("../../src/extensions/isolated/sandbox.js");
+      const { postgresSocket: _gate, ...launch } = options;
+      classes.add(launch.laneClass);
+      return track(
+        await actual.startExtensionSandbox({
+          ...launch,
+          packageRoot: root,
+          stagingDir: stack.isolation.socketDir,
+          image: stack.isolation.image,
+          engineUrl: stack.isolation.engineUrl,
+        }),
+      );
+    }
     const child = spawn(
       process.execPath,
       [
@@ -286,7 +350,7 @@ it("reopens a failed gateway term and streams a bound multipart file over real c
       },
     );
     const exited = new Promise<void>((resolve) => child.once("exit", () => resolve()));
-    return {
+    return track({
       input: child.stdin,
       output: child.stdout,
       stderr: child.stderr,
@@ -295,7 +359,7 @@ it("reopens a failed gateway term and streams a bound multipart file over real c
         child.kill();
         await exited;
       },
-    };
+    });
   });
 
   const lifetime = new AbortController();
@@ -333,7 +397,24 @@ it("reopens a failed gateway term and streams a bound multipart file over real c
       });
     },
   } as unknown as KernelExtensionContext;
+  const budget = new CodecSinkBudget();
+  let interrupt: (() => void) | undefined;
+  let peak = 0;
+  const rss = process.memoryUsage().rss;
+  let peakRss = rss;
+  const reserve = budget.reserve.bind(budget);
+  budget.reserve = (n) => {
+    const ok = reserve(n);
+    peak = Math.max(peak, budget.usedBytes);
+    peakRss = Math.max(peakRss, process.memoryUsage().rss);
+    if (interrupt) {
+      queueMicrotask(interrupt);
+      interrupt = undefined;
+    }
+    return ok;
+  };
   const adapter = await isolatedRevision({
+    codecSinkBudget: budget,
     manifest,
     revision: "channel-test",
     section: {
@@ -382,6 +463,12 @@ it("reopens a failed gateway term and streams a bound multipart file over real c
   const config = { botToken: "123:hidden", webhookSecret: "test-header" };
   bindChannelConfig(config, "connection");
   const events: string[] = [];
+  const renewed = deferred();
+  let started = 0;
+  let beats = 0;
+  let releasedAt = 0;
+  let lastBeat = 0;
+  let maxBeatGapMs = 0;
   const accepted = deferred(),
     pending = deferred(),
     release = deferred();
@@ -394,25 +481,62 @@ it("reopens a failed gateway term and streams a bound multipart file over real c
         signal: holder.signal,
         onEvent: async (event) => {
           if (event.type !== "directory_changed") throw new Error("wrong event");
+          if (event.tenantId === "heartbeat") {
+            beats++;
+            const now = performance.now();
+            if (lastBeat) maxBeatGapMs = Math.max(maxBeatGapMs, now - lastBeat);
+            lastBeat = now;
+            if (performance.now() - started > 60000) renewed.resolve();
+            return;
+          }
           events.push(event.tenantId);
           if (events.length === 1) throw new Error("queue unavailable");
           if (events.length === 2) {
             pending.resolve();
             await release.promise;
           }
-          if (events.length === 3) accepted.resolve();
+          if (events.length === 3) {
+            started = performance.now();
+            accepted.resolve();
+          }
         },
       });
       try {
         await Promise.race([pending.promise, connection]);
         expect(events).toEqual(["first", "first"]);
+        releasedAt = performance.now();
         release.resolve();
         await Promise.race([accepted.promise, connection]);
         expect(events).toEqual(["first", "first", "second"]);
+        if (evidence) {
+          await Promise.race([renewed.promise, connection]);
+          expect(performance.now() - started).toBeGreaterThan(60000);
+          expect(events).toEqual(["first", "first", "second"]);
+          if (stack) {
+            const { readNodeBudget } = await vi.importActual<
+              typeof import("../../src/extensions/isolated/sandbox.js")
+            >("../../src/extensions/isolated/sandbox.js");
+            recordChannelMeasurement(
+              "sandbox resources",
+              (await readNodeBudget(stack.isolation.engineUrl)).classes,
+            );
+          }
+        }
       } finally {
         release.resolve();
+        const abortAt = performance.now();
         holder.abort();
         await connection;
+        if (evidence)
+          recordChannelMeasurement("channel lease", {
+            classes: [...classes],
+            elapsedMs: abortAt - started,
+            beats,
+            maxBeatGapMs,
+            releaseToNextEventMs: started - releasedAt,
+            abortToSettledMs: performance.now() - abortAt,
+            deliveryOrder: events,
+          });
       }
       if (!provider.sendFile || !provider.webhook) throw new Error("Missing channel methods");
       await expect(provider.sendFile(fileArgs(structuredClone(config)))).rejects.toThrow();
@@ -432,19 +556,71 @@ it("reopens a failed gateway term and streams a bound multipart file over real c
         kind: "respond",
         response: { body: "connection" },
       });
-      expect(await provider.sendFile(fileArgs(config))).toEqual({ messageId: "connection" });
+      const transfer = fileArgs(config);
+      const expected = Buffer.alloc(300001);
+      for (let at = 0; at < expected.length; at++) expected[at] = at % 251;
+      transfer.file.data = expected;
+      const pulls = vi.spyOn(ChannelExchange.prototype, "pull");
+      try {
+        await expect(provider.sendFile(transfer)).resolves.toEqual({ messageId: "connection" });
+        const offsets = pulls.mock.calls.map(([at]) => at);
+        expect(offsets).toEqual([0, 65536, 131072, 196608, 262144]);
+        if (evidence) recordChannelMeasurement("channel file", { offsets, bytes: expected.length });
+      } finally {
+        pulls.mockRestore();
+      }
       expect(versions).toEqual(["connection", "connection", "connection"]);
       expect(uploaded).toHaveLength(1);
       expect(uploaded[0]?.name).toBe("fixture.txt");
       if (!uploaded[0]) throw new Error("Missing file");
-      expect(Buffer.from(await uploaded[0].arrayBuffer()).equals(Buffer.alloc(300001, 7))).toBe(
-        true,
-      );
+      expect(Buffer.from(await uploaded[0].arrayBuffer()).equals(expected)).toBe(true);
+      if (evidence) {
+        const webhook = provider.webhook;
+        const deliver = (size: number, signal = hook.signal) =>
+          webhook.handle({
+            ...hook,
+            signal,
+            request: { ...hook.request, body: Buffer.from(JSON.stringify({ size })) },
+          });
+        const replies = await Promise.all([
+          deliver(CODEC_SINK_MAX_BYTES),
+          deliver(CODEC_SINK_MAX_BYTES),
+        ]);
+        expect(replies.map((reply) => reply.kind)).toEqual(["events", "events"]);
+        expect(peak).toBeGreaterThanOrEqual(CODEC_SINK_MAX_BYTES);
+        expect(budget.usedBytes).toBe(0);
+        await expect(deliver(CODEC_SINK_MAX_BYTES + 1)).rejects.toThrow();
+        expect(budget.usedBytes).toBe(0);
+        const cancel = new AbortController();
+        interrupt = () => cancel.abort();
+        await expect(deliver(CODEC_SINK_MAX_BYTES, cancel.signal)).rejects.toThrow();
+        expect(cancel.signal.aborted).toBe(true);
+        expect(budget.usedBytes).toBe(0);
+        let exited: Promise<void> | undefined;
+        interrupt = () => {
+          exited = Promise.all([...live].map((lane) => lane.close())).then(() => {});
+        };
+        await expect(deliver(CODEC_SINK_MAX_BYTES)).rejects.toThrow();
+        expect(exited).toBeDefined();
+        await exited;
+        expect(budget.usedBytes).toBe(0);
+        recordChannelMeasurement("channel webhook", {
+          abortAndExitReclaimed: true,
+          concurrent: 2,
+          bytes: CODEC_SINK_MAX_BYTES,
+          peakReserved: peak,
+          remaining: budget.usedBytes,
+          rssBefore: rss,
+          peakRss,
+          rssAfter: process.memoryUsage().rss,
+        });
+      }
     });
   } finally {
     holder.abort();
     lifetime.abort();
     await adapter.dispose?.(ctx);
+    await stack?.stop();
     await rm(root, { force: true, recursive: true });
   }
 });
