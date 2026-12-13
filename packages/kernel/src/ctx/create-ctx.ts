@@ -333,7 +333,6 @@ const PROVIDER_OBJECT_MEMBERS: Readonly<Record<string, readonly PropertyKey[]>> 
 
 /** SDK provider methods whose callers consume the result synchronously. */
 const SYNC_PROVIDER_METHODS: Readonly<Record<string, readonly PropertyKey[]>> = {
-  [OBJECT_STORE_EXTENSION_POINT]: ["uri"],
   [TRIGGER_SOURCE_EXTENSION_POINT]: ["events"],
   [PUSH_PROVIDER_EXTENSION_POINT]: ["apps"],
   [WEB_FETCH_EXTENSION_POINT]: ["configured"],

@@ -15,6 +15,7 @@ import { ExtensionDeviceAccessModule } from "./device-access/device-access.modul
 import { DeviceServiceEventsModule } from "./device-access/service-events.js";
 import { BootstrapDefaultsService } from "./extensions/bootstrap-defaults.js";
 import { ExtensionsModule } from "./extensions/extensions.module.js";
+import { ExtensionHost } from "./extensions/host.js";
 import { PluginRouteAccessModule } from "./extensions/routes/auth.js";
 import { ApiModule } from "./http/api.module.js";
 import { ErrorFilterModule } from "./http/error-filter.module.js";
@@ -163,9 +164,10 @@ export class KernelModule {
       providers: [
         {
           provide: HEALTH_CHECKS,
-          inject: [KERNEL_POOL, REDIS],
+          inject: [KERNEL_POOL, REDIS, ExtensionHost],
           // biome-ignore lint/suspicious/noExplicitAny: the pool carries no schema types
-          useFactory: (pool: Kysely<any>, redis: Redis) => ({
+          useFactory: (pool: Kysely<any>, redis: Redis, host: ExtensionHost) => ({
+            storage: async () => host.assertStorageReady(),
             pg: databaseCheck(pool),
             redis: redisCheck(redis),
           }),

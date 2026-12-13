@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import type { StaticExtensionManifest } from "@capybara-hq/plugin-sdk";
+import { extensionPointRefs, type StaticExtensionManifest } from "@capybara-hq/plugin-sdk";
 import { type IsolatedCapacity, STANDARD_CAPACITY } from "../../config/capacity-presets.js";
 import { type LinkedSignal, linkSignals } from "../../linked-signal.js";
 import { canonicalJson } from "../../tools/canonical-json.js";
@@ -157,6 +157,8 @@ export interface Invocation {
   target?: import("./target-exchange.js").TargetExchange;
   /** Trusted method policy for the live call. */
   credentialConfig?: CredentialConfig;
+  /** Host-only proof that this exact startup listing is still the gate's probe. */
+  storageProbe?: () => boolean;
   providerProbe?: boolean;
   privateSearch?: boolean;
   toolCall?: unknown;
@@ -1276,6 +1278,8 @@ export class IsolatedLanes {
       this.options.demand?.configuredFloor() ?? (this.laneClass === "stream" ? 1 : 0);
     // A cold start can consume the entire policy deadline. Keep one lane for known
     // groups under the same authorization and capacity limits as other demand floors.
+    if (extensionPointRefs(this.options.manifest.provides ?? []).includes("object-store@1"))
+      return Math.max(1, configured);
     return active && this.options.manifest.permissions?.policyHooks?.length
       ? Math.max(1, configured)
       : configured;
@@ -2380,11 +2384,15 @@ export class IsolatedLanes {
     this.clearWake();
     const now = performance.now();
     const limits = this.limits;
-    const backingOff = this.options.quota.inBackoff(this.options.revision);
     const quota = this.options.quota;
+    const backoff = quota.backoffRemaining(this.options.revision);
+    const backingOff = backoff > 0;
     let next = this.waitingControl.some(({ mode }) => !quota.atCapacity(mode))
       ? quota.nextStart("control", now)
       : Infinity;
+    // A required store cannot receive demand while unready. Its explicit prewarm needs
+    // a wake at backoff expiry even when there are no requests to drive the scheduler.
+    if (backingOff && this.warming.size) next = Math.min(next, now + backoff);
     // the node budget refused a scale-up start: no growth or warm-up until the recheck
     const budgetBlocked = now < this.budgetBlockedUntil;
     if (budgetBlocked) next = Math.min(next, this.budgetBlockedUntil);

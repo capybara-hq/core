@@ -62,7 +62,7 @@ export class ConversationMedia {
     const out = new Map<string, MediaInfo>();
     for (const f of files.values()) {
       // the uri and etag the model saw stay those of the blob the file was first stored on
-      const ref = this.files.modelRef(orgId, f);
+      const ref = await this.files.modelRef(orgId, f);
       out.set(f.id, { size: f.blob.size, pages: f.pages, etag: ref.etag, uri: ref.uri });
     }
     const rest = ids.filter((id) => !files.has(id));

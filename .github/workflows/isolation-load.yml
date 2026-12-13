@@ -69,6 +69,7 @@ on:
       - 'packages/testing/fixtures/extensions/isolation-directory/**'
       - 'packages/testing/fixtures/extensions/isolation-web-search/**'
       - 'packages/testing/fixtures/extensions/isolation-file-preview/**'
+      - 'packages/testing/fixtures/extensions/isolation-object-store/**'
       - 'packages/testing/fixtures/extensions/isolation-counter/**'
       - 'packages/testing/fixtures/extensions/isolation-identity/**'
       - 'packages/testing/fixtures/extensions/isolation-http/**'

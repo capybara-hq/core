@@ -7,6 +7,7 @@ import {
   type Directory,
   type ExtensionManifest,
   type ExtensionPointRef,
+  ExtensionPointUnavailableError,
   type FilePreviewProvider,
   HOOKS_AVAILABLE,
   type HookHandler,
@@ -118,6 +119,7 @@ import {
   CodecRegistry,
   type CodecSinkBudget,
 } from "./codecs/index.js";
+import { objectStoreCodec } from "./codecs/object-store.js";
 import {
   configuredReply,
   type ProviderConfigured,
@@ -168,6 +170,7 @@ import {
   type ServingRole,
 } from "./lanes.js";
 import type { IsolationObserver } from "./metrics.js";
+import { StorageBinding, storageAdapter } from "./object-store-broker.js";
 import { IsolatedDbCredential, refusalWarnings } from "./pg-credential.js";
 import {
   PgUpstreamAuthError,
@@ -178,7 +181,9 @@ import {
 import { resolveUpstreamTarget } from "./pg-upstream-target.js";
 import { PushBroker, PushDeliveryBinding } from "./push-broker.js";
 import { IsolatedRpcError, MAX_RPC_LEASE_MS } from "./rpc.js";
+import { reviewedStorageConfig, StorageClients } from "./s3-transport.js";
 import { SANDBOX_POSTGRES_DIR } from "./sandbox.js";
+import type { StorageReadiness } from "./storage-readiness.js";
 import { TargetExchange } from "./target-exchange.js";
 
 const codecRegistry = new CodecRegistry();
@@ -190,6 +195,7 @@ for (const codec of [
   directoryCodec,
   filePreviewCodec,
   identitySourceCodec,
+  objectStoreCodec,
   pushProviderCodec,
   triggerSourceCodec,
   webSearchCodec,
@@ -255,6 +261,12 @@ const endpoints = z.discriminatedUnion("kind", [
     events: z.array(z.unknown()).max(64),
     visibleId: z.literal("trigger-source.visible"),
     subjectLinkId: z.literal("trigger-source.subjectLink").optional(),
+  }),
+  z.strictObject({
+    kind: z.literal("object-store"),
+    id: z.literal("object-store"),
+    transport: z.literal("s3"),
+    uri: z.boolean(),
   }),
   z.strictObject({ kind: z.literal("context"), id: z.literal("context.provide") }),
   z
@@ -329,6 +341,7 @@ const KINDS = new Set([
   "counter",
   "conversation-target",
   "push-provider",
+  "object-store",
   "directory",
   "web-search",
   "web-fetch",
@@ -605,7 +618,11 @@ interface RevisionOptions {
   databaseTimeouts: { statementMs: number; idleInTransactionMs: number };
   roles: readonly ServingRole[];
   broker: Omit<BrokerOptions, "ctx" | "redactLog" | "revision">;
-  authorize: (orgId?: string) => Promise<IsolatedInvocationGrant | undefined>;
+  storageGate?: StorageReadiness | undefined;
+  authorize: (
+    orgId?: string,
+    storage?: { signal: AbortSignal | undefined },
+  ) => Promise<IsolatedInvocationGrant | undefined>;
   readOrgAdmissionPolicy?: ((orgId: string) => Promise<OrgAdmissionPolicy | undefined>) | undefined;
   effective: (
     orgId: string,
@@ -903,6 +920,7 @@ export async function isolatedRevision(options: RevisionOptions): Promise<Extens
             codecSinkBudget: options.codecSinkBudget,
             policyInputBudget: options.policyInputBudget,
             network: options.broker.network,
+            storageGate: options.storageGate,
             deploymentSchema: config?.deployment,
           },
         );
@@ -934,6 +952,7 @@ type CodecCall = {
   privateSearch?: boolean;
   credentialOperation?: CredentialConfig["operation"];
   confirmResult?: () => Promise<void>;
+  storage?: StorageBinding;
   /** The kernel's scheduling identity of a call without tool dispatch metadata (a sign-in's). */
   admission?: AdmissionIdentity;
   /** The invocation's result sink in bytes (a result larger than an RPC frame; plan task 3.2e). */
@@ -1003,6 +1022,7 @@ async function bind(
     pushBroker,
     network,
     deploymentSchema,
+    storageGate,
     readOrgAdmissionPolicy,
     webFetchMaxChars,
     codecSinkBudget,
@@ -1015,6 +1035,7 @@ async function bind(
     | "webFetchMaxChars"
     | "codecSinkBudget"
     | "policyInputBudget"
+    | "storageGate"
   > & {
     pushBroker: PushBroker | undefined;
     network: RevisionOptions["broker"]["network"];
@@ -1211,8 +1232,10 @@ async function bind(
           else await lanes.beforeAdmission(meta.signal, deadline);
         }
         grant = preflightTrace
-          ? await timeGrantCheck(preflightTrace, () => authorize(orgId))
-          : await authorize(orgId);
+          ? await timeGrantCheck(preflightTrace, () =>
+              authorize(orgId, codecCall?.storage ? { signal: meta.signal } : undefined),
+            )
+          : await authorize(orgId, codecCall?.storage ? { signal: meta.signal } : undefined);
         if (grant && orgId !== undefined && !setupCheck && readOrgAdmissionPolicy) {
           // Capacity reads may call through to PostgreSQL when the cache is unavailable.
           const read = linkSignals([grant.signal, meta.signal, codec?.signal]);
@@ -1298,6 +1321,17 @@ async function bind(
         // reservation exists yet. Drop this grant on handoff and start over on B.
         if (!setupCheck && lanes.frozen)
           await lanes.beforeAdmission(signal, codec?.deadline ?? facts?.deadlineAt);
+        const storage = codecCall?.storage;
+        if (storage) {
+          if (!codec) throw new IsolatedRpcError("refused");
+          const live = grant;
+          if (codecCall.method === "list" && storageGate?.isProbe(meta.signal))
+            scope.storageProbe = () => !signal.aborted && storageGate.isProbe(meta.signal);
+          const confirm = async () => (await live.confirm?.()) === true && !signal.aborted;
+          const reply = await lanes.invoke(id, () => [storage.request(codec, confirm)], scope);
+          // Redeem before releasing the grant. No signed result is a lane reply.
+          return (await storage.redeem(codec, reply)) as T;
+        }
         if (typeof args === "function") {
           if (!codec) throw new IsolatedRpcError("refused");
           const result = (await lanes.invoke(
@@ -2070,6 +2104,67 @@ async function bind(
           }),
         ),
       );
+      break;
+    }
+    case "object-store": {
+      reviewedStorageConfig(deploymentSchema, ctx.config);
+      const clients = new StorageClients(ctx.net, ctx.signal);
+      const call: Parameters<typeof storageAdapter>[1] = async (op, signal, io) => {
+        if (!storageGate || (!storageGate.isProbe(signal) && !storageGate.ready()))
+          throw new IsolatedRpcError("refused");
+        const generation = ctx.config;
+        const config = reviewedStorageConfig(deploymentSchema, generation);
+        const owner = clients.acquire(config, generation);
+        const storage = new StorageBinding(
+          op,
+          config,
+          owner.transport,
+          () => ctx.config === generation && !owner.stop.signal.aborted,
+          io,
+          {
+            log: ctx.log,
+            observer,
+            ...(!storageGate.isProbe(signal) && {
+              unavailable: () => storageGate.lost(),
+              transient: () => storageGate.transient(),
+            }),
+          },
+          owner.stop.signal,
+          codecSinkBudget,
+        );
+        try {
+          return await send(
+            id,
+            [],
+            { config: {}, signal },
+            {
+              codecCall: {
+                point: objectStoreCodec.point,
+                method: op.method,
+                roles: ["api", "worker", "gateway"],
+                deployment: true,
+                storage,
+              },
+            },
+          );
+        } catch (error) {
+          // Only host-observed backend failures can request a retry. The child
+          // sees the same opaque RPC failure for every vendor error.
+          if (storage.retryable)
+            throw new ExtensionPointUnavailableError(
+              "storage.unavailable: temporary object storage failure",
+            );
+          throw error;
+        } finally {
+          await storage.close();
+        }
+      };
+      storageGate?.bind(
+        (signal) => call({ method: "list", prefix: "deployment/.readiness/", limit: 1 }, signal),
+        () => ctx.config,
+      );
+      const point = storageAdapter(descriptor.uri, call);
+      ctx.provide(objectStoreCodec.point, isolatedPoint(point));
       break;
     }
     case "push-provider": {

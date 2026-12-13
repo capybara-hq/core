@@ -105,6 +105,7 @@ const EXPECTED: Record<FakeExtensionName, { provides: string[]; requires?: strin
   "fake-connector": { provides: ["connector@1"] },
   "fake-openapi": { provides: ["connector@1"] },
   "fake-object-store": { provides: ["object-store@1"] },
+  "isolation-object-store": { provides: ["object-store@1"] },
   "fake-tools-ui": { provides: [] },
   "fake-storage-user": { provides: [] },
   "fake-lifecycle": { provides: [] },

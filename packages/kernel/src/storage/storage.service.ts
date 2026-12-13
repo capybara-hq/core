@@ -131,7 +131,11 @@ export class PrefixedStorage {
     const provider = this.d.provider();
     const uri = provider?.uri;
     if (provider !== undefined && uri !== undefined) {
-      store.uri = (key) => uri.call(provider, ks.key(key));
+      store.uri = async (key) => {
+        const full = ks.key(key);
+        if (this.require() !== provider) throw new Error("Object storage provider changed");
+        return uri.call(provider, full);
+      };
     }
     return store;
   }

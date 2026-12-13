@@ -57,6 +57,14 @@ describe("executionDecision: spec rows", () => {
     expect(fullAccessKeys(d)).toEqual([]);
   });
 
+  it("keeps object storage outside production isolation until the separate rollout", () => {
+    expect(ISOLATED_EXTENSION_POINTS).not.toContain("object-store@1");
+    expect(
+      executionDecision({ keys: ["provides:object-store@1"], server: true, host: "available" })
+        .server.mode,
+    ).toBe("full-access");
+  });
+
   it("an isolated point (trigger-source@1) stays isolated", () => {
     expect(ISOLATED_EXTENSION_POINTS).toContain("trigger-source@1");
     const d = executionDecision({

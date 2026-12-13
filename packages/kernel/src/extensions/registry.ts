@@ -146,6 +146,7 @@ export class ExtensionRegistry {
     const out: ExtensionPointEntry[] = [];
     const tracked = TRACKED_EXTENSION_POINTS[extensionPointName];
     for (const i of this.instances.values()) {
+      if (extensionPointName === "object-store" && i.storageReady?.() === false) return [];
       for (const [cap, impl] of i.provided) {
         if (parseExtensionPoint(cap).name === extensionPointName) {
           const registered =

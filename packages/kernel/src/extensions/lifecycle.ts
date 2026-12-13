@@ -452,7 +452,7 @@ export class ExtensionLifecycle {
       await this.joinCutovers().catch((err: unknown) =>
         this.log.warn("Cannot read extension cutovers", { err }),
       );
-      await this.host.converge();
+      await this.host.converge(reason === "periodic");
     } catch (err) {
       if (this.stopped) return;
       this.log.error("plugin reconcile failed; retrying on the next cycle", { reason, err });

@@ -361,6 +361,56 @@ net:
 - The shipped `docker/compose.yaml` already defines `object-store` for the bundled SeaweedFS. Keep
   its origin equal to `CAPYBARA_EXTENSION_CONFIG__OBJECT_STORE_S3__ENDPOINT` if you change it.
 
+**Host signing for brokered S3 providers.** The host uses its guarded network client only for
+`endpoint` (including the configured bucket host for virtual hosting, or the regional S3 origin
+when unset). Redirects are refused. Set the final origin directly. `publicEndpoint` is exclusively
+for signing browser requests and is never contacted by the signer. Set both to root origins.
+The host holds the credentials and sends the signed result only to the authorized caller.
+The provider coordinates operations through handles. Object bodies stay between the kernel
+and the host transport. This contract does not change the bundled provider pin.
+
+The broker explicitly sets region, credentials, endpoint, standard defaults and retry mode,
+one attempt and checksums only when required. FIPS, dual-stack, acceleration and region
+redirects are disabled. The pinned SDK has no single client switch for all shared configuration
+reads. Keep the kernel environment free of AWS client overrides (`AWS_*`) and shared AWS profiles
+(`~/.aws/config`). Configure storage through the provider's platform settings.
+
+**Required isolated storage at startup.** Each replica must start a deployment lane and list
+at most one entry under the reserved readiness prefix before publishing the store. The kernel
+checks again before opening queues, schedules and gateway connections. This read checks backend
+access only. A fresh installation without saved or supplied settings can still open the admin
+console for configuration. An invalid, unreadable or partially supplied configuration blocks
+startup. Use `/admin/plugins` for imports that need isolated storage. The CLI cannot run its lane.
+
+If a replica exits before it listens, inspect its startup log for the plugin, revision and
+readiness phase. Check approval of that exact revision, split database login provisioning,
+migration status and the local isolation supervisor and capacity. For a backend failure, check
+the private endpoint allowlist, bucket, region, clock and list permission using the reported
+HTTP status and S3 code. Keep keys and signed instructions out of diagnostics. Restore the
+last approved package and matching settings if needed, then restart the failed replica.
+After startup, a lost required store fails readiness on that replica until reconciliation
+probes it successfully. Liveness remains independent. Check every replica before resuming
+a rollout. Never enable full access as an automatic fallback.
+
+**Upgrade a required store only through isolated cutover (#1919).** Keep the installed
+revision pointer on the approved version until publication. Moving it to an unapproved
+revision can make every replica unready and prevent new replicas from starting, even
+while the old generation can still serve calls. If this happens, restore the previous
+approved pointer through the deployment rollback procedure. Review the exact candidate
+at `/admin/plugins/pending` before attempting cutover again.
+
+A transient backend error fails that operation and triggers a local read-only check.
+Concurrent checks join the same probe. The first probe starts immediately, then a
+one-second minimum interval limits additional checks during throttling. Request counts
+never fence a replica. For a healthy store, a transient probe failure gets one confirmation
+after one second within the same deadline. Two failed probes fence it. Startup, lane loss,
+invalid credentials, denied access, signature mismatch and missing buckets fail closed
+immediately. For RequestTimeTooSkewed, check NTP on both the kernel and storage servers.
+Clock skew invalidates subsequent signed requests too, so this also fences immediately.
+Loss requests one local reconciliation. If immediate recovery fails, expect to wait for
+periodic reconciliation unless another change triggers it sooner. A retryable error does not guarantee that a write
+had no effect. Check the owning operation's intent before retrying a write.
+
 **WebSockets and upgrades through an alias.** From the release that adds `ctx.net.websocket` and
 `ctx.net.upgrade`, an alias also says which operations it admits with `operations`: `fetch` (plain
 requests, the default, so existing aliases are unchanged), `websocket`, and `upgrade` (an HTTP/1.1

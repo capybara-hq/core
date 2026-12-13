@@ -97,6 +97,8 @@ async function startIsolatedKernel(c: RunnerConfig, iso: IsolatedReplicaStart): 
       env: {},
       resolveFrom: c.resolveFrom,
       logger: createLogger("error"),
+      ...(c.bootstrap !== undefined && { bootstrap: c.bootstrap }),
+      ...(c.bootstrapManifest !== undefined && { bootstrapManifest: c.bootstrapManifest }),
       ...(seams !== undefined && { [KERNEL_ISOLATION_TEST_SEAMS]: seams }),
     },
     { signals, exit: (code) => process.exit(code) },

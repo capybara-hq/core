@@ -291,6 +291,15 @@ export interface BootstrapManifest {
 export const BootstrapManifestSchema: z.ZodType<BootstrapManifest>;
 
 // @public
+export interface BrokeredObjectStore {
+    execute(operation: Exclude<StorageOperation, {
+        method: "uri";
+    }>, step: (action: StorageStep) => Promise<StorageProgress>, signal: AbortSignal): Promise<StorageInstruction>;
+    readonly transport: "s3";
+    uri?(key: string): Promise<string>;
+}
+
+// @public
 export interface BrokeredPushProvider {
     apps(args: PushAppsRequest): readonly string[] | Promise<readonly string[]>;
     classify(args: {
@@ -4382,7 +4391,7 @@ export interface ObjectStore {
         size?: number;
         signal?: AbortSignal;
     }): Promise<ObjectHead>;
-    uri?(key: string): string;
+    uri?(key: string): Promise<string>;
 }
 
 // @public
@@ -6759,6 +6768,64 @@ export function staticPermissionDeclarations(m: StaticExtensionManifest): {
 
 // @public
 export type StopReason = "end_turn" | "tool_use" | "max_tokens" | "refusal" | "other";
+
+// @public
+export type StorageInstruction = string & {
+    readonly [instruction]: true;
+};
+
+// @public
+export type StorageOperation = {
+    method: "head" | "delete";
+    key: string;
+} | {
+    method: "uri";
+    key: string;
+} | {
+    method: "list";
+    prefix: string;
+    cursor?: string;
+    limit: number;
+} | {
+    method: "deletePrefix";
+    prefix: string;
+} | {
+    method: "get";
+    key: string;
+    range?: {
+        start: number;
+        end?: number;
+    };
+} | {
+    method: "put";
+    key: string;
+    contentType: string;
+    size?: number;
+} | {
+    method: "presignGet";
+    key: string;
+    options: PresignGetOptions;
+} | {
+    method: "presignPut";
+    key: string;
+    options: {
+        contentType: string;
+        maxSize: number;
+        ttlSeconds: number;
+    };
+};
+
+// @public
+export type StorageProgress = {
+    done: false;
+    count: number;
+} | {
+    done: true;
+    instruction: StorageInstruction;
+};
+
+// @public
+export type StorageStep = "head" | "delete" | "get" | "put" | "list" | "listForDeletion" | "deletePage" | "beginMultipart" | "uploadPart" | "completeMultipart" | "abortMultipart" | "presignGet" | "presignPut";
 
 // @public
 export interface SubjectConversation {

@@ -29,6 +29,8 @@ export interface IsolationTestAdmission {
    * stop passing it.
    */
   pushProviderFixture?: true;
+  /** Test-only admission for the brokered storage archive before catalog marking. */
+  objectStoreFixture?: true;
   /** Test-only admission before conversation-target@1 has catalog evidence. */
   conversationTargetFixture?: true;
   /** No-op since catalog 12. Kept for existing isolation harness callers. */

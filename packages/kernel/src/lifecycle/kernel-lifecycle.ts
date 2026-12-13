@@ -427,6 +427,7 @@ export class KernelLifecycle
     await this.revocations.start();
     this.checkpoint();
     await this.extensionLifecycle.reconcile("startup");
+    this.host.assertStorageReady();
     this.checkpoint();
     if (bootstrapAgain && opts.bootstrap !== undefined) {
       await this.runBootstrap(opts.bootstrap.dir, true);
@@ -436,6 +437,7 @@ export class KernelLifecycle
       // start loads them itself before it goes on (the template connectors plan against them) and
       // serves (an org's first request sees the builtin plugin's tools)
       await this.extensionLifecycle.reconcile("bootstrap");
+      this.host.assertStorageReady();
       this.checkpoint();
     }
     // The bootstrap review's start gate (plan task 1.5a): a matching `bootstrap.approvedReviews`
@@ -450,12 +452,14 @@ export class KernelLifecycle
       // Grants made now (a preseed, autoApprove) reach admission in this start: an extra-manifest
       // pin's tier reads them (#1371)
       await this.extensionLifecycle.reconcile("bootstrap-review");
+      this.host.assertStorageReady();
       this.checkpoint();
     }
     // Include revisions added or approved by the second pass before claiming work.
     await this.shutdown.trackInFlight(this.host.warmBeforeServing(this.shutdown.signal));
     this.checkpoint();
     // the extension queue workers the load defined start only now
+    this.host.assertStorageReady();
     this.shutdown.openStartupGate();
     this.host.openWorkers();
     // The role parts (nest kernel spec §4): the worker role's queue consumers and schedules (the

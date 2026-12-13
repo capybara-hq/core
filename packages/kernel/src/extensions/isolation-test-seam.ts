@@ -7,7 +7,8 @@ import { KERNEL_ISOLATION_TEST_SEAMS, type KernelIsolationTestSeams } from "../l
  *
  * The points are derived from the plugin's admission flags, never listed freely:
  * `conversationTargetFixture` gives `conversation-target@1`,
- * `identitySourceFixture` gives `identity-source@1`, `pushProviderFixture` gives `push-provider@1`.
+ * `identitySourceFixture` gives `identity-source@1`, `pushProviderFixture` gives `push-provider@1`,
+ * `objectStoreFixture` gives `object-store@1` with its two host-only credential fields.
  * The execution decision ({@link ExecutionInput.testIsolatedPoints}) only drops those points'
  * provider forcing keys; it never adds a realm. Undefined when the plugin is not named in the seam
  * or names no point flag, so every other plugin is decided exactly as without the seam.
@@ -23,5 +24,6 @@ export function testIsolatedPointsFor(
   if (flags?.identitySourceFixture === true) points.push("identity-source@1");
   if (flags?.conversationTargetFixture === true) points.push("conversation-target@1");
   if (flags?.pushProviderFixture === true) points.push("push-provider@1");
+  if (flags?.objectStoreFixture === true) points.push("object-store@1");
   return points.length > 0 ? points : undefined;
 }

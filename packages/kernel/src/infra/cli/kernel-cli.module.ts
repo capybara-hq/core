@@ -122,6 +122,9 @@ export interface KernelCliOptions extends KernelIsolationTestSeams {
 export class KernelCliModule {
   static forRoot(config: KernelConfig, opts: KernelCliOptions): DynamicModule {
     const appOptions: KernelAppOptions = {
+      ...(opts[KERNEL_ISOLATION_TEST_SEAMS] && {
+        [KERNEL_ISOLATION_TEST_SEAMS]: opts[KERNEL_ISOLATION_TEST_SEAMS],
+      }),
       logger: opts.logger,
       ...(opts[KERNEL_ISOLATION_TEST_SEAMS] && {
         [KERNEL_ISOLATION_TEST_SEAMS]: opts[KERNEL_ISOLATION_TEST_SEAMS],

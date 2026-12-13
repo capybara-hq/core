@@ -91,6 +91,7 @@ export type ChildConfigPrepare = z.infer<typeof childConfigPrepareSchema>;
 export function invocationUsesConfig(callback: string): boolean {
   return (
     callback !== "trigger-source.subjectLink" &&
+    callback !== "object-store" &&
     callback !== "push-provider.apps" &&
     callback !== "push-provider.send" &&
     callback !== "directory.configured" &&
@@ -149,6 +150,7 @@ export type ChildCallback =
       appsId: "push-provider.apps";
       sendId: "push-provider.send";
     }
+  | { kind: "object-store"; id: "object-store"; transport: "s3"; uri: boolean }
   | { kind: "directory"; id: "directory"; configured: boolean }
   | { kind: "web-search"; id: "web-search"; configured: boolean }
   | { kind: "web-fetch"; id: "web-fetch"; configured: boolean }

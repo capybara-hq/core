@@ -78,7 +78,7 @@ export interface ObjectStore {
    * event log and shown to a model, so it must stay valid and carry no secret. Optional: a store
    * with no notion of URIs leaves it out and the kernel falls back to its own reference.
    */
-  uri?(key: string): string;
+  uri?(key: string): Promise<string>;
 }
 
 /** Options of a presigned download. */
@@ -115,4 +115,55 @@ export interface PresignedUpload {
   headers: Record<string, string>;
   /** Always present for `POST`: the form fields (including policy and signature). */
   fields?: Record<string, string>;
+}
+
+/** Public control data. Only the host holds the deployment credentials and signed results. */
+export type StorageOperation =
+  | { method: "head" | "delete"; key: string }
+  | { method: "uri"; key: string }
+  | { method: "list"; prefix: string; cursor?: string; limit: number }
+  | { method: "deletePrefix"; prefix: string }
+  | { method: "get"; key: string; range?: { start: number; end?: number } }
+  | { method: "put"; key: string; contentType: string; size?: number }
+  | { method: "presignGet"; key: string; options: PresignGetOptions }
+  | {
+      method: "presignPut";
+      key: string;
+      options: { contentType: string; maxSize: number; ttlSeconds: number };
+    };
+
+declare const instruction: unique symbol;
+/** Single-use, invocation-bound instruction. Never a signed URL or a form. */
+export type StorageInstruction = string & { readonly [instruction]: true };
+
+/** A provider can select a step only within the current operation. The host derives its arguments. */
+export type StorageStep =
+  | "head"
+  | "delete"
+  | "get"
+  | "put"
+  | "list"
+  | "listForDeletion"
+  | "deletePage"
+  | "beginMultipart"
+  | "uploadPart"
+  | "completeMultipart"
+  | "abortMultipart"
+  | "presignGet"
+  | "presignPut";
+
+/** The host retains each page, object, upload ID and instruction until dispatch completes. */
+export type StorageProgress =
+  | { done: false; count: number }
+  | { done: true; instruction: StorageInstruction };
+
+/** Register at object-store@1. The caller-facing ObjectStore is resolved by the kernel. */
+export interface BrokeredObjectStore {
+  readonly transport: "s3";
+  execute(
+    operation: Exclude<StorageOperation, { method: "uri" }>,
+    step: (action: StorageStep) => Promise<StorageProgress>,
+    signal: AbortSignal,
+  ): Promise<StorageInstruction>;
+  uri?(key: string): Promise<string>;
 }

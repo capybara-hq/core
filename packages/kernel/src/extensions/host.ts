@@ -1,7 +1,9 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { dirname, isAbsolute, join, resolve as resolvePath } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import {
   type DroppedUiContribution,
@@ -205,6 +207,7 @@ import {
   sweepExtensionSandboxOrphans,
 } from "./isolated/sandbox.js";
 import type { ReplicaIsolationRecord } from "./isolated/status.js";
+import { loadStorageFirst, StorageReadiness } from "./isolated/storage-readiness.js";
 import {
   assertPlacementFits,
   BOOTSTRAP_PIN_MOVED,
@@ -375,7 +378,10 @@ function splitDeferred(
     );
     for (const m of manifests) {
       if (deferred.has(m.name) || !deferrable.has(m.name)) continue;
-      if ((m.requires ?? []).some((c) => !provided.has(c))) {
+      if (
+        (m.requires ?? []).some((c) => !provided.has(c)) ||
+        (m.permissions?.storage && !provided.has(OBJECT_STORE_EXTENSION_POINT))
+      ) {
         deferred.add(m.name);
         changed = true;
       }
@@ -806,6 +812,50 @@ interface InstallCandidate {
   migrationsDir: string | undefined;
 }
 
+/** Election precedes per-install admission. Leave broken optional records to applyInstalls
+ * so an unrelated rejected revision cannot block withdrawals or storage recovery. */
+export function storageCandidates(desired: DesiredExtension[]) {
+  return desired.filter((item) => {
+    try {
+      const points = extensionPointRefs(item.section.manifest.provides);
+      if (points.every((point) => typeof point === "string")) return true;
+    } catch {
+      // A missing manifest or non-declaration cannot participate in the election.
+    }
+    if (item.required !== false)
+      throw new Error(
+        `Cannot determine storage requirements for ${item.name}. Check the required plugin manifest.`,
+      );
+    return false;
+  });
+}
+
+/** Only the elected provider and its storage-independent prerequisites may run in this pass. */
+export function storagePrerequisites(
+  provider: DesiredExtension,
+  inventory: DesiredExtension[],
+  declared: ExtensionManifest[],
+) {
+  const selected = new Set<string>();
+  const visiting = new Set<string>();
+  const visit = (item: DesiredExtension) => {
+    if (selected.has(item.name)) return;
+    const manifest = manifestOfSection(item.section.manifest);
+    if (visiting.has(item.name) || item.blobStore !== "pg" || manifest.permissions?.storage)
+      throw new Error("Object storage bootstrap dependency cycle");
+    visiting.add(item.name);
+    for (const ref of manifest.requires ?? []) {
+      if (declared.some((m) => m.provides.includes(ref))) continue;
+      for (const next of inventory)
+        if (extensionPointRefs(next.section.manifest.provides).includes(ref)) visit(next);
+    }
+    visiting.delete(item.name);
+    selected.add(item.name);
+  };
+  visit(provider);
+  return inventory.filter((d) => selected.has(d.name));
+}
+
 /**
  * 由审阅过的静态清单拼出解析依赖、判定权限闸门用的清单（没有 setup 与配置 schema，不能用来加载）。
  * 闸门放行后导入的真实模块必须与静态清单一致（{@link matchesSection}），两者在依赖解析上等价。
@@ -1066,6 +1116,13 @@ export class ExtensionHost {
   // Web fetch results must not starve policy inputs of replica capacity.
   private readonly policyInputBudget = new CodecSinkBudget();
   private readonly isolatedAuthority = new WeakMap<ExtensionInstance, AbortController>();
+  private requiredStorage: { name: string; sha256: string | null; mayBeNew: boolean } | undefined;
+  private storageReason = "not registered";
+  // Recovery must not inherit an org, transaction or request from the failing call.
+  private readonly storageContext = AsyncLocalStorage.snapshot();
+  private readonly stopStorageProbes = new AbortController();
+  private initialStorage: { name: string; sha256: string | null } | undefined;
+  private readonly storageGates = new WeakMap<ExtensionInstance, StorageReadiness>();
   private readonly isolatedLanes = new WeakMap<ExtensionInstance, IsolatedLanes>();
   private readonly isolatedWarmChecks = new WeakMap<
     ExtensionInstance,
@@ -1872,6 +1929,25 @@ export class ExtensionHost {
           new Set(entries.map((e) => e.manifest.name)),
         )
       : { ready: entries.map((e) => e.manifest), deferred: [] };
+    const desired = await p.installs?.desired().catch((cause: unknown) => {
+      throw new Error("Extension policy inventory is unavailable during startup", { cause });
+    });
+    const inventory = (desired ?? []).filter((d) => !dirs.has(d.name));
+    const candidates = storageCandidates(inventory);
+    const declaredStore = entries.find((e) =>
+      e.manifest.provides.includes(OBJECT_STORE_EXTENSION_POINT),
+    );
+    const owner = electSingleProviders(candidates).owners.get(OBJECT_STORE_EXTENSION_POINT);
+    const provider = declaredStore ? undefined : inventory.find((d) => d.name === owner);
+    if (declaredStore?.isolated) {
+      if (declaredStore.manifest.permissions?.storage || deferred.includes(declaredStore.manifest))
+        throw new Error("Object storage bootstrap dependency cycle");
+      this.requiredStorage = {
+        name: declaredStore.manifest.name,
+        sha256: declaredStore.isolated.digest ?? null,
+        mayBeNew: !inventory.some((d) => d.blobStore === "object"),
+      };
+    } else this.trackInstalledStore(provider, inventory);
     const ordered = resolveExtensions(ready, SDK_VERSION);
     for (const e of entries)
       this.sources.set(e.manifest.name, { source: "config", sha256: e.isolated?.digest ?? null });
@@ -1890,6 +1966,12 @@ export class ExtensionHost {
     const decisions = new Map(planAdmission(ordered, grants).map((d) => [d.plugin, d]));
 
     for (const manifest of ordered) {
+      if (
+        declaredStore &&
+        manifest !== declaredStore.manifest &&
+        (manifest.permissions?.storage || manifest.requires?.includes(OBJECT_STORE_EXTENSION_POINT))
+      )
+        this.assertStorageReady();
       await this.activate({
         manifest,
         source: this.sourceOf(manifest.name) as ExtensionSource,
@@ -1907,26 +1989,20 @@ export class ExtensionHost {
       });
     }
 
+    if (declaredStore) this.assertStorageReady();
     let installProviders = new Map<ExtensionPointRef, string[]>();
-    let desired: DesiredExtension[] | undefined;
-    if (p.installs) {
-      // 与运行中的 reconcile 走同一条路径（{@link converge}）；启动时不做依赖方连锁
-      try {
-        desired = await p.installs.desired();
-      } catch (e) {
-        this.log.error("Cannot load the authoritative extension policy inventory", { err: e });
-        throw new Error("Extension policy inventory is unavailable during startup", { cause: e });
-      }
-      if (desired) {
-        // Packages kept in PG first: the object store serving the others may be one of them (a
-        // bootstrap plugin, e.g. object-store-s3). Nothing from install records is loaded yet, so
-        // the first pass unloads nothing; the second skips what the first loaded.
-        const inPg = desired.filter((d) => d.blobStore === "pg");
-        if (inPg.length > 0 && inPg.length < desired.length) {
-          await this.applyInstalls(p.installs, inPg, true, desired);
-        }
-        installProviders = await this.applyInstalls(p.installs, desired, true);
-      }
+    if (p.installs && desired) {
+      const loader = p.installs;
+      const early =
+        provider && this.isBrokeredStorage(provider)
+          ? storagePrerequisites(provider, candidates, ready)
+          : [];
+      installProviders = await loadStorageFirst(
+        desired,
+        early,
+        (pass) => this.applyInstalls(loader, pass, true, desired),
+        () => this.assertStorageReady(),
+      );
     }
     if (deferred.length > 0) {
       await this.loadDeferred(deferred, dirs, urls, installProviders);
@@ -2214,6 +2290,12 @@ export class ExtensionHost {
     if (decision.action === "pending") return decision;
     const provided = new Set(this.registry.all().flatMap((i) => [...i.provided.keys()]));
     const missing = (manifest.requires ?? []).filter((c) => !provided.has(c));
+    if (
+      manifest.permissions?.storage &&
+      !provided.has(OBJECT_STORE_EXTENSION_POINT) &&
+      !missing.includes(OBJECT_STORE_EXTENSION_POINT)
+    )
+      missing.push(OBJECT_STORE_EXTENSION_POINT);
     if (missing.length === 0) return decision;
     return {
       plugin: manifest.name,
@@ -2374,7 +2456,10 @@ export class ExtensionHost {
     if (tier !== "trusted" || !leaseStateOf(grant).realmsRevoked.includes("server")) return tier;
     if (realmAfterRevocation(grant, "server") === "isolated") {
       try {
-        assertIsolatedSection(revision.section, isolatedSectionGrant(revision, grant));
+        assertIsolatedSection(revision.section, {
+          ...isolatedSectionGrant(revision, grant),
+          ...this.testAdmission(revision.name),
+        });
         return "isolated";
       } catch {
         throw new RevocationPendingError(
@@ -2834,7 +2919,10 @@ export class ExtensionHost {
           isolated: {
             root: c.root,
             section: c.d.section,
-            grant: isolatedSectionGrant(c.d, grantsBySha?.get(c.d.sha256)),
+            grant: {
+              ...isolatedSectionGrant(c.d, grantsBySha?.get(c.d.sha256)),
+              ...this.testAdmission(c.d.name),
+            },
           },
         }),
         source: "install",
@@ -3221,6 +3309,10 @@ export class ExtensionHost {
 
   private async writeStatus(s: ExtensionLoadStatus): Promise<void> {
     const waiting = s.state === "failed" || s.state === "pending";
+    if (this.requiredStorage?.name === s.plugin && this.requiredStorage.sha256 === s.sha256) {
+      this.storageReason = waiting ? (s.reason ?? s.state) : "lane, backend or current grant";
+      if (waiting && this.storageReason !== "config") this.initialStorage = undefined;
+    }
     const cur = waiting ? this.registry.current(s.plugin) : undefined;
     const other = cur && (cur.sha256 !== s.sha256 || cur.version !== s.version) ? cur : null;
     s = {
@@ -3315,6 +3407,7 @@ export class ExtensionHost {
         });
       }
     }
+    if (this.initialStorage?.name === name) this.initialStorage = undefined;
     const schema = manifest.config?.deployment;
     const readConfig = !((a.importModule || a.isolated) && decision.action === "pending");
     let raw: unknown;
@@ -3368,6 +3461,21 @@ export class ExtensionHost {
     this.dropPending(name);
     if (schema && parsed) {
       if (!parsed.success) {
+        if (
+          this.requiredStorage?.name === name &&
+          this.requiredStorage.mayBeNew &&
+          this.requiredStorage.sha256 === a.sha256 &&
+          !this.registry.current(name) &&
+          !Object.hasOwn(this.extensionConfig, name) &&
+          !(await this.installs.hasStoredDeploymentConfig(name)) &&
+          parsed.error.issues.every(
+            (issue) =>
+              issue.code === "invalid_type" &&
+              getPath(raw, issue.path.map(String).join(".")) === undefined,
+          )
+        ) {
+          this.initialStorage = { name, sha256: a.sha256 };
+        }
         // Report schema paths and issue kinds only, since custom messages can expose input values.
         const issues = toIssues(parsed.error);
         const detail = issues.map((i) => `${i.path || "<root>"}: ${i.message}`).join("; ");
@@ -3465,7 +3573,27 @@ export class ExtensionHost {
         });
     this.migrating = migrating;
     try {
-      if ((await migrating) === "busy") {
+      let result = await migrating;
+      if (
+        result === "busy" &&
+        a.migrate &&
+        this.requiredStorage?.name === name &&
+        !this.workersOpen
+      ) {
+        const until =
+          performance.now() + this.config.get().extensionHost.migrationTimeoutSeconds * 1000;
+        for (
+          let pause = 50;
+          result === "busy" && performance.now() < until;
+          pause = Math.min(1000, pause * 2)
+        ) {
+          await delay(Math.min(pause, until - performance.now()), undefined, {
+            signal: this.abort.signal,
+          });
+          if (performance.now() < until) result = await a.migrate();
+        }
+      }
+      if (result === "busy") {
         await this.writeStatus({
           ...base,
           state: "pending",
@@ -3535,6 +3663,7 @@ export class ExtensionHost {
         stage.release(true);
         inst = await stage.instance;
       } else inst = await this.setupReplacement(spec, setupTimeoutMs, a.grant.lease);
+      await this.prepareStorage(inst);
     } catch (e) {
       if (this.closed) throw new Error(CLOSED_DURING_LOAD, { cause: e });
       if (a.fatal && !a.isolated) throw e;
@@ -3756,7 +3885,11 @@ export class ExtensionHost {
           source: "install",
           sha256: d.sha256,
           configHash: deploymentConfigHash(schema, config),
-          isolated: { root, section, grant: isolatedSectionGrant(d, surface) },
+          isolated: {
+            root,
+            section,
+            grant: { ...isolatedSectionGrant(d, surface), ...this.testAdmission(d.name) },
+          },
         };
         this.assertReloadDependencies(spec);
         let registered!: (value: { lanes: IsolatedLanes; policy: boolean }) => void;
@@ -3993,13 +4126,16 @@ export class ExtensionHost {
   /** Start at the shutdown signal while HTTP, grant confirmation and broker resources still work. */
   async drainReplica(remainingMs: number): Promise<void> {
     this.stopping = true;
+    this.stopStorageProbes.abort();
     const configuredMs = this.drainMs();
     const graceMs = Math.max(0, Math.min(configuredMs, remainingMs - 2000));
     const deadline = performance.now() + graceMs;
     const pending: Promise<void>[] = [];
+    const stores: ExtensionInstance[] = [];
     for (const inst of new Set([...this.registry.all(), ...this.drainingInstances])) {
       const lanes = this.isolatedLanes.get(inst);
-      if (lanes) pending.push(this.drainIsolated(inst, lanes, deadline));
+      if (this.storageGates.has(inst)) stores.push(inst);
+      else if (lanes) pending.push(this.drainIsolated(inst, lanes, deadline));
     }
     if (pending.length && graceMs < configuredMs)
       this.log.warn("Isolated drain shortened by shutdown budget", {
@@ -4008,6 +4144,11 @@ export class ExtensionHost {
         remainingMs,
       });
     await Promise.all(pending);
+    await Promise.all(
+      stores.map((inst) =>
+        this.drainIsolated(inst, this.isolatedLanes.get(inst) as IsolatedLanes, deadline),
+      ),
+    );
   }
 
   private startupReports?: Map<ExtensionInstance, { ready: () => number; report: () => void }>;
@@ -4015,9 +4156,115 @@ export class ExtensionHost {
   private startupWarmMs = CUTOVER_LANE_WARMUP_MS;
 
   private warmActivated(inst: ExtensionInstance): void {
-    if (!this.isolatedLanes.has(inst)) return;
+    if (!this.isolatedLanes.has(inst) || this.storageGates.has(inst)) return;
     if (!this.workersOpen) this.startupPending.add(inst);
     else void this.prewarmAtStartup([inst], AbortSignal.timeout(STARTUP_LANE_WARMUP_MS));
+  }
+
+  private isBrokeredStorage(provider: DesiredExtension) {
+    return (
+      revisionPlacementOf(provider, this.hostIsolation(), undefined, this.testPoints(provider.name))
+        .decision.server.mode !== "full-access"
+    );
+  }
+
+  private refreshStorageRequirement(desired: DesiredExtension[]) {
+    const declared = this.declared();
+    if (this.requiredStorage && declared.has(this.requiredStorage.name)) return;
+    const inventory = desired.filter((d) => !declared.has(d.name));
+    const candidates = storageCandidates(inventory);
+    const name = electSingleProviders(candidates).owners.get(OBJECT_STORE_EXTENSION_POINT);
+    this.trackInstalledStore(
+      inventory.find((d) => d.name === name),
+      inventory,
+    );
+  }
+
+  private trackInstalledStore(
+    provider: DesiredExtension | undefined,
+    inventory: DesiredExtension[],
+  ) {
+    if (!provider?.required) {
+      this.requiredStorage = undefined;
+      return;
+    }
+    this.requiredStorage = !this.isBrokeredStorage(provider)
+      ? undefined
+      : {
+          name: provider.name,
+          sha256: provider.sha256,
+          mayBeNew:
+            provider.migratedSha === null && !inventory.some((d) => d.blobStore === "object"),
+        };
+  }
+
+  assertStorageReady() {
+    const required = this.requiredStorage;
+    if (!required) return;
+    const current = this.registry.current(required.name);
+    if (
+      !current &&
+      required.mayBeNew &&
+      this.initialStorage?.name === required.name &&
+      this.initialStorage.sha256 === required.sha256
+    )
+      return;
+    if (
+      this.closed ||
+      this.stopping ||
+      !current ||
+      current.sha256 !== required.sha256 ||
+      !this.storageGates.get(current)?.ready() ||
+      this.grantEpoch.fresh() === undefined
+    ) {
+      if (this.storageReason === "approval")
+        throw new Error(
+          `Required object storage ${required.name} has no serving grant for its installed revision ${required.sha256}. Review it at /admin/plugins/pending. Upgrade required stores only through isolated cutover (#1919).`,
+        );
+      throw new Error(
+        `Required object storage ${required.name} is unavailable (${this.storageReason}). Check revision approval, deployment config, login, migrations, lane capacity and S3 endpoint access.`,
+      );
+    }
+  }
+
+  private async prepareStorage(inst: ExtensionInstance, recover = false, stop?: AbortSignal) {
+    const gate = this.storageGates.get(inst);
+    if (!gate) return;
+    const start = performance.now();
+    try {
+      const lanes = this.isolatedLanes.get(inst);
+      const check = this.isolatedWarmChecks.get(inst);
+      if (!lanes || !check) throw new Error("Object storage registration is missing");
+      this.grantEpoch.start();
+      await gate.verify(
+        lanes,
+        async () => {
+          await this.grantEpoch.ensureFresh();
+          return check(undefined);
+        },
+        this.reloadSetupTimeoutMs(),
+        // abort-any(rare): one per local storage verification
+        AbortSignal.any([
+          this.abort.signal,
+          this.stopStorageProbes.signal,
+          ...(stop ? [stop] : []),
+        ]),
+      );
+      if (!gate.ready() || this.closed || this.stopping)
+        throw new Error("Object storage generation is unavailable");
+    } catch (error) {
+      this.log.error("Object storage readiness failed", {
+        plugin: inst.name,
+        revision: inst.sha256,
+        replica: this.status.replicaId,
+        roles: this.config.get().roles,
+        phase: recover ? "revalidate" : "prepare",
+        elapsedMs: Math.round(performance.now() - start),
+        reason: errMsg(error),
+      });
+      if (!recover) await this.disposeQuietly(inst, 0);
+      throw error;
+    }
   }
 
   /** Both bootstrap passes share one budget. No lifecycle lock is held while waiting for lanes. */
@@ -4040,6 +4287,17 @@ export class ExtensionHost {
       this.startupPending.clear();
     }
     this.startupWarmMs = Math.max(0, this.startupWarmMs - (performance.now() - started));
+    // Lifecycle reconciliation is best effort. Re-read committed intent before opening service.
+    if (this.installLoader && this.hostIsolation() !== "not_configured")
+      this.refreshStorageRequirement(await untilAborted(this.installLoader.desired(), stop));
+    if (
+      this.initialStorage &&
+      (await untilAborted(this.installs.hasStoredDeploymentConfig(this.initialStorage.name), stop))
+    )
+      this.initialStorage = undefined;
+    const store = this.requiredStorage && this.registry.current(this.requiredStorage.name);
+    if (store) await this.prepareStorage(store, true, stop);
+    this.assertStorageReady();
   }
 
   private async prewarmAtStartup(
@@ -4468,6 +4726,7 @@ export class ExtensionHost {
     }
     for (const instance of new Set([...this.registry.all(), ...this.drainingInstances])) {
       if (scope.plugin !== undefined && scope.plugin !== instance.name) continue;
+      if (scope.orgId === undefined) this.storageGates.get(instance)?.lost();
       instance.fenceNetwork(scope.orgId);
       this.isolatedLanes.get(instance)?.revokeOrg(scope.orgId);
     }
@@ -4557,7 +4816,7 @@ export class ExtensionHost {
    * Publish approved policy expectations before doing work that might leave a handler temporarily
    * unavailable. Re-read after activation, which may have persisted new permission approvals.
    */
-  converge(): Promise<void> {
+  converge(periodic = false): Promise<void> {
     return this.serial(async () => {
       const retryStatus = [...this.failedStatusWrites.values()];
       const loader = this.installLoader;
@@ -4565,8 +4824,14 @@ export class ExtensionHost {
       await this.refreshPolicyExpectations(desired);
       await this.activatePendingNow();
       if (loader) {
+        this.refreshStorageRequirement(desired);
         await this.applyInstalls(loader, desired, false);
         if (this.pendingActivations.size > 0) await this.activatePendingNow();
+      }
+      for (const inst of this.registry.all()) {
+        const gate = this.storageGates.get(inst);
+        if (gate && (periodic || !gate.ready()))
+          await this.prepareStorage(inst, true).catch(() => {});
       }
       for (const status of retryStatus) {
         if (this.failedStatusWrites.get(status.plugin) === status) await this.persistStatus(status);
@@ -4899,6 +5164,34 @@ export class ExtensionHost {
     let lanes: IsolatedLanes | undefined;
     let warmCheck: ((orgId?: string) => Promise<boolean>) | undefined;
     const authority = spec.isolated ? new AbortController() : undefined;
+    const storageGate =
+      authority && spec.manifest.provides.includes(OBJECT_STORE_EXTENSION_POINT)
+        ? new StorageReadiness(authority.signal, {
+            probe: async () =>
+              this.storageContext(async () => {
+                if (
+                  active &&
+                  !this.closed &&
+                  !this.stopping &&
+                  this.registry.current(name) === active
+                )
+                  await this.prepareStorage(active, true);
+              }),
+            reconcile: () =>
+              this.storageContext(() => {
+                if (
+                  active &&
+                  this.workersOpen &&
+                  !this.closed &&
+                  !this.stopping &&
+                  this.registry.current(name) === active
+                )
+                  void this.converge().catch(() =>
+                    this.log.warn("Storage recovery reconciliation failed", { plugin: name }),
+                  );
+              }),
+          })
+        : undefined;
     const name = spec.manifest.name;
     let extensionDb: ReturnType<typeof extensionDbPool> | undefined;
     const p = (async () => {
@@ -4972,16 +5265,28 @@ export class ExtensionHost {
             this.drainingInstances.has(active) &&
             !authority.signal.aborted &&
             !this.closed);
-        const authorize = (orgId?: string) => {
+        const authorize = (orgId?: string, storage?: { signal: AbortSignal | undefined }) => {
+          const preparing = () =>
+            orgId === undefined &&
+            active !== undefined &&
+            storageGate?.isProbe(storage?.signal) === true &&
+            !authority.signal.aborted &&
+            !this.closed &&
+            !this.stopping;
           if (this.stopping || (active && this.drainingInstances.has(active)))
             return Promise.reject(new ExtensionDrainingError(name));
           if (active && this.predecessors.has(active))
             return Promise.reject(new ExtensionDrainingError(name));
-          if (!current() || !this.workersOpen) return Promise.resolve(undefined);
+          if (
+            (!current() || (!this.workersOpen && !(storage && storageGate?.ready()))) &&
+            !preparing()
+          )
+            return Promise.resolve(undefined);
           const scope = orgId === undefined ? { plugin: name } : { plugin: name, orgId };
           return this.isolatedGrants.issue(
             scope,
             async () => {
+              if (preparing()) return (await checkGrant()) && preparing();
               if (!canConfirm()) return false;
               const old = active && this.predecessors.get(active);
               if (!old?.publishedSha && (await checkGrant(orgId))) return canConfirm();
@@ -5005,6 +5310,7 @@ export class ExtensionHost {
               );
             },
             () => {
+              if (orgId === undefined) storageGate?.lost();
               lanes?.revokeOrg(orgId);
               const cutover = this.isolatedCutovers.get(name);
               if (orgId !== undefined && cutover !== undefined && cutover.previous === active)
@@ -5036,6 +5342,7 @@ export class ExtensionHost {
         // abort-any(cached): built once when an isolated instance is set up; lives as long as the
         // instance
         manifest = await isolatedRevision({
+          storageGate,
           staged: true,
           beforeBind: stage
             ? async (lanes, policy) => {
@@ -5098,6 +5405,7 @@ export class ExtensionHost {
             lanes = value;
           },
           onCrash: (retryAfterMs, cause) => {
+            storageGate?.lost();
             const exited = cause === "exited";
             this.log.warn(
               exited
@@ -5210,6 +5518,10 @@ export class ExtensionHost {
         },
       });
       if (authority) this.isolatedAuthority.set(active, authority);
+      if (storageGate) {
+        this.storageGates.set(active, storageGate);
+        active.storageReady = () => storageGate.ready() && this.grantEpoch.fresh() !== undefined;
+      }
       if (lanes) this.isolatedLanes.set(active, lanes);
       if (warmCheck) this.isolatedWarmChecks.set(active, warmCheck);
       return active;
@@ -6062,6 +6374,7 @@ export class ExtensionHost {
       await this.disposeQuietly(inst, 0);
       throw new Error("plugin host is closed");
     }
+    if (this.storageGates.has(inst)) await this.prepareStorage(inst);
     this.specs.set(plugin, spec);
     this.withdrawnCutovers.delete(plugin);
     this.unloadedForDependency.delete(plugin);
