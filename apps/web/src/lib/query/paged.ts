@@ -5,6 +5,7 @@ import {
   hashKey,
   keepPreviousData,
   type UseQueryOptions,
+  type UseQueryResult,
   useQueries,
   useQuery,
   useQueryClient,
@@ -72,6 +73,11 @@ export interface PagedQuery<T, F extends PagedFilters, A extends PagedAnswer<T> 
   retry(): void;
   /** The rows for `DataTable`: the pages read since the last jump (`paging.first` to `page`). */
   rows: T[];
+  /** Inspect individual reads only for live tables that reconcile changes across offset pages. */
+  pageReads(): readonly Pick<
+    UseQueryResult<A, ApiClientError>,
+    "data" | "error" | "isFetching" | "isPlaceholderData" | "refetch"
+  >[];
   /** The latest answer shown (its total, snapshot, `newer`, and what else the route answers). */
   answer: A | undefined;
   /** `DataTable`'s `paging`, spread as is. */
@@ -281,6 +287,7 @@ export function usePagedQuery<A extends PagedAnswer<unknown>, F extends PagedFil
     code: failed?.code ?? "",
     retry,
     rows,
+    pageReads: () => [...earlier, current],
     answer,
     paging,
     filters: url.filters,

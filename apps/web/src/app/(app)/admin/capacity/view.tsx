@@ -170,12 +170,54 @@ function Capacity() {
   );
 }
 
+const groupKey = (r: UsageRow) => JSON.stringify([r.hour, r.plugin]);
+
+function useUsagePages(initial: PagedUrl<UsageFilters>) {
+  const p = usePagedQuery(extensionUsageQuery, initial);
+  const reads = p.pageReads();
+  const failed = reads.filter((read) => read.error);
+  const fetching = reads.some((read) => read.isFetching);
+  const complete = reads.every((read) => read.data && !read.isPlaceholderData);
+  const pastEnd =
+    complete && p.paging.total > 0 && (p.paging.page - 1) * p.paging.size >= p.paging.total;
+  // Late inserts shift offset boundaries. Dropping duplicate rows would still lose the
+  // inserted group, so replace the whole displayed range with a fresh set of pages.
+  const shifted =
+    reads.length > 1 &&
+    (reads.some(
+      (read) => read.data && !read.isPlaceholderData && read.data.total !== p.paging.total,
+    ) ||
+      new Set(p.rows.map(groupKey)).size !== p.rows.length);
+  const [repairing, setRepairing] = useState(false);
+  const reload = () => {
+    for (const read of failed.length ? failed : reads) void read.refetch();
+  };
+  useEffect(() => {
+    if (failed.length || fetching) return;
+    if (pastEnd) p.paging.onPage(1);
+    else if (!shifted && repairing) setRepairing(false);
+    else if (shifted && !repairing) {
+      // Bound automatic recovery if writes keep moving the boundary.
+      setRepairing(true);
+      reload();
+    }
+  });
+  return {
+    ...p,
+    failed: failed.length > 0 || (shifted && repairing && !fetching),
+    retry: reload,
+    recovering: pastEnd || shifted || (!complete && p.rows.length === 0),
+  };
+}
+
 function UsageTable({ initial, org }: { org: string; initial: PagedUrl<UsageFilters> }) {
   const t = useTranslations("admin.extensionUsage");
   const label = usePathWord("admin")("capacity").label;
   const number = new Intl.NumberFormat(useLocale(), { maximumFractionDigits: 3 }).format;
-  const p = usePagedQuery(extensionUsageQuery, initial);
-  const [detail, setDetail] = useState<UsageRow | null>(null);
+  const p = useUsagePages(initial);
+  const [detailKey, setDetailKey] = useState<string | null>(null);
+  const detail =
+    detailKey && !p.recovering ? p.rows.find((row) => groupKey(row) === detailKey) : null;
   const columns: Column<UsageRow>[] = [
     { key: "hour", fit: true, header: t("hour"), tone: "muted", cell: (r) => utc(r.hour) },
     { key: "plugin", width: 140, header: t("plugin"), compact: "title", cell: (r) => r.plugin },
@@ -217,7 +259,7 @@ function UsageTable({ initial, org }: { org: string; initial: PagedUrl<UsageFilt
       cell: () => <Icon name="chevron-right" />,
     },
   ];
-  if (p.state === "error" || p.state === "notFound")
+  if (p.failed || p.state === "notFound" || p.state === "error")
     return (
       <EmptyState
         text={t("failed")}
@@ -232,14 +274,14 @@ function UsageTable({ initial, org }: { org: string; initial: PagedUrl<UsageFilt
       <DataTable<UsageRow>
         label={label}
         columns={columns}
-        rows={p.rows}
+        rows={p.recovering ? [] : p.rows}
         paging={p.paging}
-        state={p.state}
-        rowKey={(r) => JSON.stringify([r.hour, r.plugin])}
+        state={p.recovering ? "loading" : p.state}
+        rowKey={groupKey}
         rowLabel={(r) =>
           t("row", { plugin: r.plugin, hour: utc(r.hour), seconds: number(r.busyLaneSeconds) })
         }
-        onOpen={setDetail}
+        onOpen={(row) => setDetailKey(groupKey(row))}
         empty={{ title: t("empty") }}
       />
       {detail ? (
@@ -247,9 +289,9 @@ function UsageTable({ initial, org }: { org: string; initial: PagedUrl<UsageFilt
           title={detail.plugin}
           open
           onOpenChange={(open) => {
-            if (!open) setDetail(null);
+            if (!open) setDetailKey(null);
           }}
-          footer={<Button onClick={() => setDetail(null)}>{t("close")}</Button>}
+          footer={<Button onClick={() => setDetailKey(null)}>{t("close")}</Button>}
         >
           <Stack gap={16}>
             <KeyValue

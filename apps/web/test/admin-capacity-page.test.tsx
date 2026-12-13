@@ -1,9 +1,10 @@
-import { cleanup, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import en from "../messages/en.json";
 import zh from "../messages/zh.json";
 import { hourEnd, usageUrl } from "../src/lib/extension-usage";
+import { keys } from "../src/lib/query/keys";
 import { type Call, json, stubApi } from "./support/api";
 import { resetNavigation } from "./support/navigation";
 import { renderRouteEmptyCache, renderRouteWithCache } from "./support/query";
@@ -48,7 +49,7 @@ function answer(c: Call) {
     to: end,
     page: Number(q.get("page")),
     size: Number(q.get("size")),
-    total: 1,
+    total: (Number(q.get("page")) - 1) * Number(q.get("size")) + 1,
     items: [row],
   });
 }
@@ -202,4 +203,169 @@ it("clears the compact detail and rows when history selects a different organiza
   expect(await screen.findByText("b-search")).toBeTruthy();
   expect(screen.queryByRole("dialog")).toBeNull();
   expect(screen.queryByText("a-search")).toBeNull();
+});
+
+function groups(c: Call, count: number, inserted = false) {
+  const q = query(c);
+  const page = Number(q.get("page"));
+  const size = Number(q.get("size"));
+  const items = Array.from({ length: count }, (_, i) => ({
+    orgId: "a",
+    hour: "2025-12-13T15:00:00.000Z",
+    plugin: `group-${String(i + (inserted ? 0 : 1)).padStart(2, "0")}`,
+    busyLaneSeconds: inserted && i === 20 ? 70 : 1,
+    invocations: 1,
+    streamFrames: 0,
+    netBytesIn: 0,
+    netBytesOut: 0,
+    brokerCallbacks: {},
+  })).slice((page - 1) * size, page * size);
+  return json(200, { items, page, size, total: count, orgId: "a", to });
+}
+const unavailable = () =>
+  json(503, { error: { code: "admin.usage_unavailable", message: "timeout" } });
+
+function compactEnd() {
+  stubWindowWidth(390);
+  let show: (() => void) | undefined;
+  vi.stubGlobal(
+    "IntersectionObserver",
+    class {
+      constructor(private callback: IntersectionObserverCallback) {}
+      observe(target: Element) {
+        show = () =>
+          this.callback(
+            [{ target, isIntersecting: true } as IntersectionObserverEntry],
+            this as unknown as IntersectionObserver,
+          );
+      }
+      disconnect() {}
+    },
+  );
+  return () =>
+    act(() => {
+      if (!show) throw new Error("No page end");
+      show();
+    });
+}
+
+it.each([0, 1])(
+  "reports failed refresh after caching %i groups and retries the pinned read",
+  async (count) => {
+    let fail = true;
+    const calls = stubApi(routes((c) => (fail ? unavailable() : groups(c, 2))));
+    await renderRouteWithCache(
+      url,
+      routes((c) => groups(c, count)),
+    );
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: t.refresh }));
+    expect(await screen.findByText(t.failed)).toBeTruthy();
+    expect(screen.queryByText(t.empty)).toBeNull();
+    expect(screen.queryByText("group-01")).toBeNull();
+    fail = false;
+    await user.click(screen.getByRole("button", { name: t.retry }));
+    expect(await screen.findByText("group-02")).toBeTruthy();
+    // The query client retries a 503 once before the manual retry.
+    const attempts = calls.filter((c) => c.url.includes(api)).map((c) => query(c).toString());
+    expect(attempts).toEqual(
+      Array(3).fill(new URLSearchParams({ orgId: "a", to, page: "1", size: "20" }).toString()),
+    );
+  },
+);
+
+it.each([1440, 390])("recovers a pinned page past the last group at width %i", async (width) => {
+  stubWindowWidth(width);
+  const start = `${url}&size=50&page=3`;
+  at(start);
+  const data = routes((c) => groups(c, 61));
+  stubApi(data);
+  await renderRouteWithCache(start, data);
+  expect(screen.queryByText(t.empty)).toBeNull();
+  expect(await screen.findByText("group-01")).toBeTruthy();
+  const q = new URLSearchParams(location.search);
+  expect([q.get("orgId"), q.get("to"), q.get("size"), q.get("page")]).toEqual([
+    "a",
+    to,
+    "50",
+    null,
+  ]);
+});
+
+it("reports and retries a failed earlier compact page even when the last page refreshes", async () => {
+  const append = compactEnd();
+  let fail = false;
+  const data = routes((c) =>
+    fail && query(c).get("page") === "1" ? unavailable() : groups(c, 21),
+  );
+  stubApi(data);
+  const { client } = await renderRouteWithCache(url, data);
+  append();
+  expect(await screen.findByText("group-21")).toBeTruthy();
+  fail = true;
+  await act(async () => {
+    await client.invalidateQueries({ queryKey: keys.deployment().extensionUsageWindow("a", to) });
+  });
+  expect(await screen.findByText(t.failed)).toBeTruthy();
+  expect(screen.queryByText("group-01")).toBeNull();
+  fail = false;
+  await userEvent.setup().click(screen.getByRole("button", { name: t.retry }));
+  expect(await screen.findByText("group-01")).toBeTruthy();
+  expect(screen.getByText("group-21")).toBeTruthy();
+});
+
+it("reloads the compact prefix after a late group shifts offsets and keeps the updated counters", async () => {
+  const append = compactEnd();
+  stubApi(routes((c) => groups(c, 42, true)));
+  await renderRouteWithCache(
+    url,
+    routes((c) => groups(c, 41)),
+  );
+  append();
+  expect(await screen.findByText("group-00")).toBeTruthy();
+  expect(await screen.findByText("group-39")).toBeTruthy();
+  append();
+  expect(await screen.findByText("group-41")).toBeTruthy();
+  expect(screen.getAllByText(/^group-/).map((node) => node.textContent)).toEqual(
+    Array.from({ length: 42 }, (_, i) => `group-${String(i).padStart(2, "0")}`),
+  );
+  expect(screen.getAllByText("group-20")).toHaveLength(1);
+  expect(screen.getByText("70 s busy")).toBeTruthy();
+});
+
+it("keeps B visible after a pending read for A resolves", async () => {
+  let finish!: (response: Response) => void;
+  const pending = new Promise<Response>((resolve) => {
+    finish = resolve;
+  });
+  const { calls } = await renderRouteEmptyCache(
+    url,
+    routes((c) => (query(c).get("orgId") === "a" ? pending : answer(c))),
+  );
+  await waitFor(() => expect(reportCall(calls)).toBeTruthy());
+  await pickOption(screen.getByRole("combobox", { name: t.org }), "b");
+  expect(await screen.findByText("b-search")).toBeTruthy();
+  await act(async () => {
+    finish(answer(reportCall(calls)));
+    await pending;
+  });
+  expect(screen.getByText("b-search")).toBeTruthy();
+  expect(screen.queryByText("a-search")).toBeNull();
+});
+
+it("bounds automatic repair and offers retry if compact offsets keep changing", async () => {
+  const append = compactEnd();
+  let changed = true;
+  const data = routes((c) =>
+    changed && query(c).get("page") === "1" ? groups(c, 31) : groups(c, 32, true),
+  );
+  const calls = stubApi(data);
+  await renderRouteWithCache(url, data);
+  append();
+  expect(await screen.findByText(t.failed)).toBeTruthy();
+  expect(calls.filter((c) => c.url.includes(api) && query(c).get("page") === "1")).toHaveLength(1);
+  changed = false;
+  await userEvent.setup().click(screen.getByRole("button", { name: t.retry }));
+  expect(await screen.findByText("group-00")).toBeTruthy();
+  expect(screen.getAllByText(/^group-/)).toHaveLength(32);
 });
