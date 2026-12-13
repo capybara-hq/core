@@ -1059,7 +1059,16 @@ describe.skipIf(isolationSkip !== null)(
     it("ramps the capacity profile, stops at its step cap and records the observations", async () => {
       const dir = await outDir();
       const report = await runCapacity({
-        profile: capacityProfile,
+        // The full profile would fence the single replica 40 times in six seconds.
+        // Leave room for several complete, unfenced streams even in the short burst.
+        profile: {
+          ...capacityProfile,
+          load: {
+            ...capacityProfile.load,
+            cold: { ...capacityProfile.load.cold, bursts: SMOKE.coldBursts },
+            model: { ...capacityProfile.load.model, streamLength: 8 },
+          },
+        },
         outDir: dir,
         mixes: ["reference"],
         ramp: {
@@ -1102,6 +1111,13 @@ describe.skipIf(isolationSkip !== null)(
         .split("\n")
         .map((line) => JSON.parse(line) as Sample);
       expect(samples.some((sample) => sample.phase === "steady-b")).toBe(true);
+      const models = samples.filter(
+        (sample) => sample.phase !== "warmup" && sample.workload === "model",
+      );
+      expect(
+        models.some((sample) => sample.kind === "warm" && sample.ok && sample.deltas === 8),
+      ).toBe(true);
+      expect(models.filter((sample) => !sample.ok)).toEqual([]);
       // The fairness phase ran with the adaptive cap and without it, with the kernel trace on.
       expect(mix?.fairness?.members).toBe(200);
       expect(mix?.observations?.heavyCalls.capOn).toBeGreaterThan(0);

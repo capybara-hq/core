@@ -141,9 +141,9 @@ on 127.0.0.1. It runs from a core checkout only.
 - **Infrastructure:** a PostgreSQL container whose Unix socket is bound to the host (the
   per-lane gates' upstream), Valkey, `startFakeModelServer`, `startFakeChannelServer` and
   `startFakeMcpServer`.
-- **Lane class.** Both arms explicitly use `standard` unless overridden. The sandbox entry
-  currently refuses the stream limits selected by `auto` for model providers. Repeat with
-  `--capacity '{"laneClass":"auto"}'` after that check supports the stream class. The standard
+- **Lane class.** Both arms explicitly use `standard` unless overridden. The original sandbox
+  entry refused the stream limits selected by `auto` for model providers. After #1969, repeat
+  with `--capacity '{"laneClass":"auto"}'` before 4.4a. The standard
   comparison only measures the provider mechanism under the stated limits.
 - **Fixtures** (`fixtures/extensions/isolation-load-*`). The model fixture registers a chat-only
   `model-provider@2`. It reads the paced SSE response through `ctx.net` and emits a text delta per
