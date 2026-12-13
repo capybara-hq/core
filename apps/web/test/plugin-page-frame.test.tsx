@@ -507,6 +507,33 @@ describe("component queries", () => {
     expect(screen.queryByRole("alert")).toBeNull();
   });
 
+  it.each([
+    ["error", "error"],
+    [undefined, "success"],
+  ] as const)(
+    "displays a component toast with tone %s and returns the localized result",
+    async (tone, kind) => {
+      const received = vi.fn();
+      stubApi({ [ACTION]: () => json(200, { toast: { zh: "提示", en: "Notice" }, tone }) });
+      function Notice() {
+        const action = pc.useAction() as (id: string) => Promise<unknown>;
+        return (
+          <ListPage header={{ title: "Board", path: [{ label: "Open" }] }}>
+            <button type="button" onClick={() => void action("notice").then(received)}>
+              Notify
+            </button>
+          </ListPage>
+        );
+      }
+      renderBoard(Notice as ComponentType<never>);
+      fireEvent.click(await screen.findByRole("button", { name: "Notify" }));
+      expect(
+        (await screen.findByText("Notice")).closest("[data-kind]")?.getAttribute("data-kind"),
+      ).toBe(kind);
+      expect(received).toHaveBeenCalledWith({ toast: "Notice", tone });
+    },
+  );
+
   it("the org UI stream's queries frame and an action's invalidate read the queries again", async () => {
     renderBoard(Board as ComponentType<never>);
     await flush();

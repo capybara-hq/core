@@ -390,6 +390,8 @@ function actionResultProblems(r: unknown, component: boolean): string[] {
   }
   if (r.view !== undefined) return validateUiView(r.view, { component }).map((p) => `view: ${p}`);
   if (r.toast === undefined) return [];
+  if (r.tone !== undefined && r.tone !== "success" && r.tone !== "error")
+    return ["tone must be success or error"];
   if (!isObj(r.toast)) return ["toast must be an object with zh and en"];
   const out: string[] = [];
   for (const k of ["zh", "en"] as const) {
@@ -780,7 +782,12 @@ export class UiViews {
     }
     const component = entry.contribution.kind === "component";
     this.check(t, "action", actionResultProblems(r, component));
-    const res = r as { view?: UiView; toast?: { zh: string; en: string }; invalidate?: string[] };
+    const res = r as {
+      view?: UiView;
+      toast?: { zh: string; en: string };
+      tone?: "success" | "error";
+      invalidate?: string[];
+    };
     // the query names to refetch: a component's only (plugin full pages spec §4.1)
     const inv =
       component && res.invalidate !== undefined ? { invalidate: [...res.invalidate] } : {};
@@ -788,7 +795,11 @@ export class UiViews {
       return { view: dropForeignOpens(res.view, this.panels(t.plugin)), ...inv };
     }
     return res.toast !== undefined
-      ? { toast: { zh: res.toast.zh, en: res.toast.en }, ...inv }
+      ? {
+          toast: { zh: res.toast.zh, en: res.toast.en },
+          ...(res.tone !== undefined && { tone: res.tone }),
+          ...inv,
+        }
       : inv;
   }
 

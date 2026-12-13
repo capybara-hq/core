@@ -135,7 +135,7 @@ export type UiLocale = "zh" | "en";
  * query names to refetch (plugin full pages spec §4.1).
  */
 export type UiActionResult =
-  | { toast?: { zh: string; en: string }; invalidate?: string[] }
+  | { toast?: { zh: string; en: string }; tone?: "success" | "error"; invalidate?: string[] }
   | { view: UiView; invalidate?: string[] };
 
 /** 视图里的按钮或表单提交。 */

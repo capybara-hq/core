@@ -7550,6 +7550,7 @@ export type UiActionResult = {
         zh: string;
         en: string;
     };
+    tone?: "success" | "error";
     invalidate?: string[];
 } | {
     view: UiView;

@@ -32,7 +32,7 @@ export interface ViewState {
 export type ActionFn = (
   actionId: string,
   input?: { payload?: JsonValue; answer?: Record<string, unknown> },
-) => Promise<{ view?: UiView; toast?: string; invalidate?: string[] }>;
+) => Promise<{ view?: UiView; toast?: string; tone?: "success" | "error"; invalidate?: string[] }>;
 
 export interface QueryState<T = unknown> {
   data: T | undefined;

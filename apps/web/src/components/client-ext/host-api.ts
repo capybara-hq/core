@@ -110,7 +110,7 @@ export interface ViewState {
 export type ActionFn = (
   actionId: string,
   input?: { payload?: unknown; answer?: Record<string, unknown> },
-) => Promise<{ view?: UiView; toast?: string; invalidate?: string[] }>;
+) => Promise<{ view?: UiView; toast?: string; tone?: "success" | "error"; invalidate?: string[] }>;
 
 /** A component query's state (`usePluginQuery`). */
 export interface QueryState<T = unknown> {

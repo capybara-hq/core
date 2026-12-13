@@ -602,11 +602,11 @@ export interface UiPlatformQueryArgs extends UiPlatformRenderArgs, UiQueryInput 
 export type UiQueryArgs = UiOrgQueryArgs | UiPlatformQueryArgs;
 
 /**
- * An action result: a notice, or a new view. `invalidate` names queries the host refetches
+ * A toast defaults to success. Use tone "error" for a refusal, or return a new view. `invalidate` names queries the host refetches
  * (component actions only).
  */
 export type UiActionResult =
-  | { toast?: { zh: string; en: string }; invalidate?: string[] }
+  | { toast?: { zh: string; en: string }; tone?: "success" | "error"; invalidate?: string[] }
   | { view: UiView; invalidate?: string[] };
 
 /** The embed claims every scope shares. `exp` is Unix seconds. */

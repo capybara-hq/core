@@ -423,7 +423,7 @@ describe("插件视图接口", () => {
     expect((await post({ answer: longArray })).statusCode).toBe(400);
   });
 
-  it("执行动作：toast / 新视图；非法结果 502 ui.invalid_view；抛错 502 ui.action_failed；插件收到身份与 payload / answer", async () => {
+  it("passes identity and input to actions, forwards toasts and views, and rejects invalid results and throws", async () => {
     await enable(owner, orgId, "ui-probe");
     const act = (actionId: string, extra: Record<string, unknown> = {}) =>
       owner({
@@ -449,6 +449,13 @@ describe("插件视图接口", () => {
       // the kernel-issued person handle of the action (host device services)
       person: { kind: "device-person" },
     });
+    expect((await act("refuse")).json()).toEqual({
+      toast: { zh: "请登录", en: "Sign in" },
+      tone: "error",
+    });
+    const invalidTone = await act("bad-tone");
+    expect(invalidTone.statusCode).toBe(502);
+    expect(errCode(invalidTone)).toBe("ui.invalid_view");
     const view = await act("view");
     expect(view.statusCode).toBe(200);
     expect(view.json()).toEqual({

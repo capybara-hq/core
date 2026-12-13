@@ -179,6 +179,10 @@ export default defineExtension(
         switch (args.actionId) {
           case "toast":
             return { toast: t("好了", "Done") };
+          case "refuse":
+            return { toast: t("请登录", "Sign in"), tone: "error" };
+          case "bad-tone":
+            return { toast: t("请登录", "Sign in"), tone: "warning" } as never;
           case "view":
             return { view: { badge: "2/2", blocks: [{ type: "heading", text: "after" }] } };
           case "bad":
