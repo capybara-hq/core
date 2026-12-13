@@ -143,7 +143,7 @@ export function useUiAction(
         throw new Error(errorMessage(e));
       }
       if (result !== undefined && "view" in result) onView(targetKey(target), result.view);
-      else if (result?.toast) toast.success(result.toast[locale]);
+      else if (result?.toast) toast[result.tone ?? "success"](result.toast[locale]);
     },
     [mutateAsync, locale, onView, toast, errorMessage],
   );

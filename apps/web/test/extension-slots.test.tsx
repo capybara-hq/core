@@ -104,6 +104,29 @@ afterEach(() => {
 });
 
 describe("extension slots fail alone (review focus 3)", () => {
+  it.each([
+    ["error", "error"],
+    [undefined, "success"],
+  ] as const)("displays a schema action toast with tone %s", async (tone, kind) => {
+    api({
+      [`GET ${BASE}/events`]: () => json(200, { events: [] }),
+      [`GET ${UI}/views/todo/tasks-section`]: () =>
+        json(200, {
+          view: {
+            blocks: [{ type: "actions", buttons: [{ actionId: "notice", label: "Notify" }] }],
+          },
+        }),
+      [`POST ${UI}/actions/todo/tasks-section`]: () =>
+        json(200, { toast: { zh: "提示", en: "Notice" }, tone }),
+    });
+    window.history.replaceState(null, "", "/chat/c1#properties");
+    await renderChatRoute({ locale: "zh" });
+    await userEvent.setup().click(await screen.findByRole("button", { name: "Notify" }));
+    expect(
+      (await screen.findByText("提示")).closest("[data-kind]")?.getAttribute("data-kind"),
+    ).toBe(kind);
+  });
+
   it("a section whose view times out shows Failed to load · Retry while the stream keeps updating", async () => {
     let fail = true;
     api({

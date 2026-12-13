@@ -385,8 +385,12 @@ export function ComponentHost({
       }
       if (r?.toast) {
         // shown by the host, as for a view's action; the component gets the text too
-        show.success(r.toast[locale]);
-        return { toast: r.toast[locale], ...invalidate };
+        show[r.tone ?? "success"](r.toast[locale]);
+        return {
+          toast: r.toast[locale],
+          ...(r.tone !== undefined && { tone: r.tone }),
+          ...invalidate,
+        };
       }
       return invalidate;
     },

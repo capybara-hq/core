@@ -14,6 +14,7 @@ export type ActionFn = (actionId: string, input?: {
 }) => Promise<{
     view?: UiView;
     toast?: string;
+    tone?: "success" | "error";
     invalidate?: string[];
 }>;
 
