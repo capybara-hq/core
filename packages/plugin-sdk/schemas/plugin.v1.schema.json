@@ -915,34 +915,60 @@
                             "enum": [
                               "directory.listMembers",
                               "web-search.search",
-                              "web-fetch.fetch"
+                              "web-fetch.fetch",
+                              "model-provider.listModels",
+                              "model-provider.stream",
+                              "model-provider.embed",
+                              "model-provider.generateImage"
                             ]
                           },
                           "destination": {
-                            "oneOf": [
+                            "anyOf": [
                               {
-                                "type": "object",
-                                "properties": {
-                                  "kind": {
-                                    "type": "string",
-                                    "const": "origin"
+                                "oneOf": [
+                                  {
+                                    "type": "object",
+                                    "properties": {
+                                      "kind": {
+                                        "type": "string",
+                                        "const": "origin"
+                                      },
+                                      "origin": {
+                                        "type": "string"
+                                      }
+                                    },
+                                    "required": [
+                                      "kind",
+                                      "origin"
+                                    ],
+                                    "additionalProperties": false
                                   },
-                                  "origin": {
-                                    "type": "string"
+                                  {
+                                    "type": "object",
+                                    "properties": {
+                                      "kind": {
+                                        "type": "string",
+                                        "const": "config-url"
+                                      },
+                                      "field": {
+                                        "type": "string",
+                                        "maxLength": 160
+                                      }
+                                    },
+                                    "required": [
+                                      "kind",
+                                      "field"
+                                    ],
+                                    "additionalProperties": false
                                   }
-                                },
-                                "required": [
-                                  "kind",
-                                  "origin"
-                                ],
-                                "additionalProperties": false
+                                ]
                               },
                               {
                                 "type": "object",
                                 "properties": {
                                   "kind": {
                                     "type": "string",
-                                    "const": "config-url"
+                                    "const": "model-endpoint"
                                   },
                                   "field": {
                                     "type": "string",
@@ -1082,7 +1108,11 @@
                             "enum": [
                               "directory.listMembers",
                               "web-search.search",
-                              "web-fetch.fetch"
+                              "web-fetch.fetch",
+                              "model-provider.listModels",
+                              "model-provider.stream",
+                              "model-provider.embed",
+                              "model-provider.generateImage"
                             ]
                           },
                           "destination": {
