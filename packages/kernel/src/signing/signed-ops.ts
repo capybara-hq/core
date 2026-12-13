@@ -20,9 +20,7 @@ import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { LockService } from "../infra/lock/lock.service.js";
 import { OutboxService } from "../infra/outbox/outbox.service.js";
-import { KERNEL_LOGGER } from "../infra/tokens.js";
 import { linkSignals } from "../linked-signal.js";
-import type { KernelLogger } from "../log.js";
 import { MAINTENANCE_QUEUE_NAME } from "../runtime/maintenance-queue.js";
 import { DeviceProviders } from "../sandbox/providers.js";
 import { SandboxProviderRegistryModule } from "../sandbox/providers.module.js";
@@ -46,7 +44,6 @@ export class SignedOps {
     @Inject(OutboxService) private readonly outbox: OutboxService,
     @Inject(DeviceProviders) private readonly providers: DeviceProviders,
     @Inject(LockService) private readonly locks: LockService,
-    @Inject(KERNEL_LOGGER) private readonly log: KernelLogger,
   ) {}
 
   @Transactional({ propagation: "mandatory" })
@@ -240,7 +237,7 @@ export class SignedOps {
     const keys = [...new Set(approvals.map((a) => a.keyId))];
     const rows = await this.kdb.db
       .selectFrom("device_signed_ops")
-      .select(["seq", "payload"])
+      .select("payload")
       .where("org_id", "=", orgId)
       .where("device_id", "=", deviceId)
       .where("kind", "=", "remember")
@@ -276,37 +273,9 @@ export class SignedOps {
           "Pending verifications exceed the approval limit. Retry after delivery.",
         ),
       );
-    // A successful response acknowledges every bundled verification. A lost or negative
-    // answer leaves delivery to the ordered outbox, including after an acknowledgement write fails.
-    const result = await send([...proofs.values()]);
-    try {
-      await this.acknowledgeBundle(
-        orgId,
-        deviceId,
-        rows.map((r) => r.seq),
-      );
-    } catch (error) {
-      this.log.warn("Could not acknowledge bundled device verifications", {
-        orgId,
-        deviceId,
-        error,
-      });
-    }
-    return result;
-  }
-
-  @Transactional()
-  private async acknowledgeBundle(orgId: string, deviceId: string, seq: string[]) {
-    await this.kdb.db
-      .updateTable("device_signed_ops")
-      .set({ acked_at: new Date() })
-      .where("org_id", "=", orgId)
-      .where("device_id", "=", deviceId)
-      .where("kind", "=", "remember")
-      .where("seq", "in", seq)
-      .where("acked_at", "is", null)
-      .where("failed_reason", "is", null)
-      .execute();
+    // Bundling only preserves counter order. An already-running service can ignore the
+    // proof, so only the dedicated, single-statement delivery below can acknowledge it.
+    return send([...proofs.values()]);
   }
 
   async deliver(data: SignedOpsJobData): Promise<void> {

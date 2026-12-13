@@ -58,6 +58,60 @@ describe("the machine admits widening parts only by signatures", () => {
     ).toBe(false);
   });
 
+  it("acknowledges ordered redelivery after a bundle already stored the earlier proof", async () => {
+    m = await machine();
+    const earlier = await m.passkey.sign(delegation({ kinds: ["outside-sandbox"] }, T0));
+    const direct = await m.passkey.sign(
+      statement("outside-sandbox", await outsideSandboxSubject(exec), "call", T0),
+    );
+    expect(
+      (
+        await m.signatures.admitWidening(
+          { exec },
+          rules({ outsideSandbox: true, approvals: [direct, { ...earlier, rememberOnly: true }] }),
+        )
+      ).ok,
+    ).toBe(true);
+    const digest = await statementDigestId(earlier.statement);
+    const stored = m.signatures.signed.verified(digest, earlier.keyId);
+    expect(stored?.signCount).toBe(1);
+    expect(await m.signatures.applySigned({ type: "remember", approval: earlier })).toEqual({
+      applied: true,
+    });
+    expect(m.signatures.signed.verified(digest, earlier.keyId)).toEqual(stored);
+    expect(m.signatures.keys.keys()[0]?.signCount).toBe(2);
+  });
+
+  it("rejects a fresh count 10 when count 11 commits between verification and storage", async () => {
+    let interleave: (() => Promise<void>) | undefined;
+    m = await machine({
+      beforeApply: async () => {
+        const next = interleave;
+        interleave = undefined;
+        await next?.();
+      },
+    });
+    const s = delegation({ kinds: ["outside-sandbox"] }, T0);
+    for (let i = 0; i < 9; i++) await m.passkey.sign(s);
+    const older = await m.passkey.sign(s);
+    const newer = await m.passkey.sign(
+      delegation({ kinds: ["directory"], directories: ["/srv/me/src"] }, T0),
+    );
+    interleave = async () => {
+      expect(await m.signatures.applySigned({ type: "remember", approval: newer })).toEqual({
+        applied: true,
+      });
+    };
+    expect(await m.signatures.applySigned({ type: "remember", approval: older })).toEqual({
+      applied: false,
+      reason: "bad_signature",
+    });
+    expect(m.signatures.keys.keys()[0]?.signCount).toBe(11);
+    expect(
+      m.signatures.signed.verified(await statementDigestId(older.statement), older.keyId),
+    ).toBeUndefined();
+  });
+
   it("remembers a delegation at count 10 before first use after count 11", async () => {
     m = await machine();
     const command = statement("outside-sandbox", await outsideSandboxSubject(exec), "call", T0);

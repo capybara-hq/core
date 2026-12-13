@@ -279,7 +279,7 @@ it("re-offers a stale replacement with a new challenge and the current grant ide
   await assertRequest(refreshed);
   expect((await req({ method: "POST", url: `${path}/review` })).statusCode).toBe(409);
 });
-it("bundles only pending same-key remembers and acknowledges only successful dispatch", async () => {
+it("keeps a bundled remember pending until its dedicated delivery succeeds", async () => {
   await enroll();
   const ops = kernel.app.get(SignedOps);
   const stalled = vi.spyOn(ops, "deliver").mockResolvedValue(undefined);
@@ -298,6 +298,20 @@ it("bundles only pending same-key remembers and acknowledges only successful dis
     await expect(dispatch()).rejects.toThrow("offline");
     expect(await dispatch()).toBe("ok");
     expect(send).toHaveBeenLastCalledWith([direct, { ...d, rememberOnly: true }]);
+    // A running service may return success without looking at its authority.
+    await dispatch(d);
+    expect(send).toHaveBeenLastCalledWith([d]);
+    await dispatch();
+    expect(send).toHaveBeenLastCalledWith([direct, { ...d, rememberOnly: true }]);
+    const row = await db
+      .selectFrom("device_signed_ops")
+      .select(["seq", "acked_at"])
+      .where("device_id", "=", deviceId)
+      .where("kind", "=", "remember")
+      .executeTakeFirstOrThrow();
+    expect(row.acked_at).toBeNull();
+    stalled.mockRestore();
+    await withOrgScope(orgId, () => ops.deliver({ orgId, deviceId, seq: row.seq }));
     await dispatch();
     expect(send).toHaveBeenLastCalledWith([direct]);
   } finally {

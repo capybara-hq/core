@@ -865,8 +865,18 @@ describe("host signatures", () => {
     }
     setFakeHostConsent(deviceId, KEY, true);
     await access.ensureHostService(CALLER, at, spec, { approvals });
+    // The running ensure and an opaque request can both ignore the authority proof.
+    await access.ensureHostService(CALLER, at, spec, { approvals });
     await access.hostRequest(CALLER, at, req);
     expect(seen).toEqual([[signed], [signed]]);
+    expect(
+      await db
+        .selectFrom("device_signed_ops")
+        .select("acked_at")
+        .where("device_id", "=", deviceId)
+        .where("kind", "=", "remember")
+        .execute(),
+    ).toEqual([{ acked_at: null }]);
     // Verification needs the original signed subject, including the other service's scope.
     const [delivered] = seen[1] as (typeof signed)[];
     expect(JSON.parse(delivered?.statement.subject ?? "{}").serviceScopes).toEqual({

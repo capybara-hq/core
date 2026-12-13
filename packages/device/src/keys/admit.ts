@@ -150,6 +150,14 @@ interface Verified {
   retired: boolean;
 }
 
+// WebAuthn stores the unsigned counter at offset 33. A zero counter is unsupported
+// by the authenticator and exempt from the monotonicity check.
+function assertedCount(a: SignedApproval): number {
+  if (a.signature.type !== "webauthn") return 0;
+  const bytes = Buffer.from(a.signature.authenticatorData, "base64url");
+  return bytes.length >= 37 ? bytes.readUInt32BE(33) : 0;
+}
+
 function verificationEntry(v: Verified, now: number): VerifiedStatement {
   const s = v.approval.statement;
   return {
@@ -252,11 +260,6 @@ export class MachineSignatures {
     ) {
       return this.refusal("malformed", pending[0]?.statement.kind ?? "delegation");
     }
-    const count = (a: SignedApproval) => {
-      if (a.signature.type !== "webauthn") return 0;
-      const bytes = Buffer.from(a.signature.authenticatorData, "base64url");
-      return bytes.length >= 37 ? bytes.readUInt32BE(33) : 0;
-    };
     // An authority proof can double as its pending remember. Include deferred authority
     // for the same key in counter order, but never grant scope from a remember-only proof.
     const pendingKeys = new Set(pending.map((a) => a.keyId));
@@ -264,7 +267,7 @@ export class MachineSignatures {
       ...own.filter((a) => pendingKeys.has(a.keyId) && isDeferredStatement(a.statement)),
     );
     pending.sort((a, b) =>
-      a.keyId === b.keyId ? count(a) - count(b) : a.keyId < b.keyId ? -1 : 1,
+      a.keyId === b.keyId ? assertedCount(a) - assertedCount(b) : a.keyId < b.keyId ? -1 : 1,
     );
     for (const { rememberOnly: _marker, ...approval } of pending) {
       const answer = await this.applySigned({ type: "remember", approval }, now);
@@ -928,9 +931,13 @@ export class MachineSignatures {
     const file = this.keys.readSafe();
     if (!file || file.epoch !== v.epoch) return "revoked";
     const held = v.retired
-      ? file.retired.some((r) => r.key.keyId === v.keyId)
-      : file.keys.some((k) => k.keyId === v.keyId);
+      ? file.retired.find((r) => r.key.keyId === v.keyId)?.key
+      : file.keys.find((k) => k.keyId === v.keyId);
     if (!held) return "unknown_key";
+    // Another operation can advance the pinned counter during async verification.
+    // A remembered digest still uses its original count, just as in verify().
+    const count = assertedCount(v.approval);
+    if (v.fresh && count !== 0 && count < held.signCount) return "bad_signature";
     if (this.revocations.isRevoked(v.digest)) return "revoked";
     const s = v.approval.statement;
     const at = this.revocations.revokedBefore(s, v.retired ? undefined : v.keyId);
