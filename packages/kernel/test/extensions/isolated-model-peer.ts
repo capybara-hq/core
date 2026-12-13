@@ -1,4 +1,5 @@
 /** Child end of the codec tests. The inherited socket is private to this process pair. */
+import { createHash } from "node:crypto";
 import { Socket } from "node:net";
 import {
   type ExtensionContext,
@@ -13,6 +14,7 @@ import {
   checkedModelEvents,
   MODEL_EVENTS,
 } from "../../src/extensions/isolated/codecs/model-events.js";
+import { readModelInput } from "../../src/extensions/isolated/codecs/model-input.js";
 import {
   type ModelResultCall,
   writeInlineEmbedding,
@@ -27,9 +29,13 @@ let provider!: ModelProvider;
 await fake.setup({
   config: {
     models: [
-      { id: "fake-1" },
-      { id: "emb-1", kind: "embedding" },
-      { id: "img-1", kind: "image_generation" },
+      { id: "fake-1", vision: process.argv.includes("vision") },
+      ...(process.argv.includes("chatOnly")
+        ? []
+        : [
+            { id: "emb-1", kind: "embedding", maxBatch: 160 },
+            { id: "img-1", kind: "image_generation" },
+          ]),
     ],
   },
   kv: {
@@ -104,6 +110,20 @@ function withCapabilities(base: ModelProvider, samples: Sample[]): ModelProvider
     },
   };
 }
+if (process.argv.includes("noEmbed")) delete provider.embed;
+if (process.argv.includes("noImage")) delete provider.generateImage;
+async function receive(input: unknown, signal: AbortSignal) {
+  const value = await readModelInput(input, (payload) =>
+    peer.call("fixture.pull", payload, { signal }),
+  );
+  if (process.argv.includes("digest"))
+    await peer.call(
+      "fixture.digest",
+      createHash("sha256").update(JSON.stringify(value)).digest("hex"),
+      { signal },
+    );
+  return value;
+}
 const socket = new Socket({ fd: 3, readable: true, writable: true });
 const handlers = new Map<string, StreamHandler>();
 const peer: IsolatedRpcPeer = new IsolatedRpcPeer(socket, socket, {
@@ -124,9 +144,14 @@ const peer: IsolatedRpcPeer = new IsolatedRpcPeer(socket, socket, {
       provider = withCapabilities(provider, payload as Sample[]);
       return null;
     }
-    if (method === "fixture.ready") return process.pid;
+    if (method === "fixture.ready")
+      return {
+        pid: process.pid,
+        embed: typeof provider.embed === "function",
+        generateImage: typeof provider.generateImage === "function",
+      };
     if (method === "fixture.inline") {
-      const call = payload as ModelResultCall;
+      const call = (await receive(payload, signal)) as ModelResultCall;
       if (call.method !== "embed" || !provider.embed) throw new Error("Invalid embedding call");
       const embed = provider.embed;
       return writeInlineEmbedding(() => embed(call.request, { signal }));
@@ -142,7 +167,8 @@ async function barrier(stage: string, signal: AbortSignal) {
     );
 }
 handlers.set("model.stream", async (payload, signal, writer) => {
-  const { request, pause } = payload as { request: ModelRequest; pause?: string };
+  const { input, pause } = payload as { input: unknown; pause?: string };
+  const request = (await receive(input, signal)) as ModelRequest;
   const source = checkedModelEvents(async function* () {
     if (pause === "credential")
       await peer.call("broker.secrets.configReference", ["chat"], { signal });
@@ -160,7 +186,7 @@ handlers.set("model.stream", async (payload, signal, writer) => {
 });
 for (const method of ["listModels", "embed", "generateImage"]) {
   handlers.set(`model.${method}`, async (payload, signal, writer) => {
-    const call = payload as ModelResultCall;
+    const call = (await receive(payload, signal)) as ModelResultCall;
     if (call.method !== method) throw new Error("Mismatched fixture request");
     await writeModelResult(
       call,
