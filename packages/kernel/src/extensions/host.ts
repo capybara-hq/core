@@ -812,6 +812,24 @@ interface InstallCandidate {
   migrationsDir: string | undefined;
 }
 
+/** Election precedes per-install admission. Leave broken optional records to applyInstalls
+ * so an unrelated rejected revision cannot block withdrawals or storage recovery. */
+export function storageCandidates(desired: DesiredExtension[]) {
+  return desired.filter((item) => {
+    try {
+      const points = extensionPointRefs(item.section.manifest.provides);
+      if (points.every((point) => typeof point === "string")) return true;
+    } catch {
+      // A missing manifest or non-declaration cannot participate in the election.
+    }
+    if (item.required !== false)
+      throw new Error(
+        `Cannot determine storage requirements for ${item.name}. Check the required plugin manifest.`,
+      );
+    return false;
+  });
+}
+
 /** Only the elected provider and its storage-independent prerequisites may run in this pass. */
 export function storagePrerequisites(
   provider: DesiredExtension,
@@ -1915,10 +1933,11 @@ export class ExtensionHost {
       throw new Error("Extension policy inventory is unavailable during startup", { cause });
     });
     const inventory = (desired ?? []).filter((d) => !dirs.has(d.name));
+    const candidates = storageCandidates(inventory);
     const declaredStore = entries.find((e) =>
       e.manifest.provides.includes(OBJECT_STORE_EXTENSION_POINT),
     );
-    const owner = electSingleProviders(inventory).owners.get(OBJECT_STORE_EXTENSION_POINT);
+    const owner = electSingleProviders(candidates).owners.get(OBJECT_STORE_EXTENSION_POINT);
     const provider = declaredStore ? undefined : inventory.find((d) => d.name === owner);
     if (declaredStore?.isolated) {
       if (declaredStore.manifest.permissions?.storage || deferred.includes(declaredStore.manifest))
@@ -1976,7 +1995,7 @@ export class ExtensionHost {
       const loader = p.installs;
       const early =
         provider && this.isBrokeredStorage(provider)
-          ? storagePrerequisites(provider, inventory, ready)
+          ? storagePrerequisites(provider, candidates, ready)
           : [];
       installProviders = await loadStorageFirst(
         desired,
@@ -4153,7 +4172,8 @@ export class ExtensionHost {
     const declared = this.declared();
     if (this.requiredStorage && declared.has(this.requiredStorage.name)) return;
     const inventory = desired.filter((d) => !declared.has(d.name));
-    const name = electSingleProviders(inventory).owners.get(OBJECT_STORE_EXTENSION_POINT);
+    const candidates = storageCandidates(inventory);
+    const name = electSingleProviders(candidates).owners.get(OBJECT_STORE_EXTENSION_POINT);
     this.trackInstalledStore(
       inventory.find((d) => d.name === name),
       inventory,

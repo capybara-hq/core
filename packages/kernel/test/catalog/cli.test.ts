@@ -11,7 +11,11 @@ import { KERNEL_FIXTURE_TRUST } from "../../src/app.js";
 import { loadCliObjectStore } from "../../src/catalog/cli.js";
 import { admissionGrantOf, planAdmission } from "../../src/extensions/admission.js";
 import type { ExtensionCli } from "../../src/extensions/cli.js";
-import { ExtensionHost, storagePrerequisites } from "../../src/extensions/host.js";
+import {
+  ExtensionHost,
+  storageCandidates,
+  storagePrerequisites,
+} from "../../src/extensions/host.js";
 import type { DesiredExtension } from "../../src/extensions/installs.js";
 import { permissionSetOfPackage, readExtensionPackage } from "../../src/extensions/package.js";
 import type { RevisionDecision, RevisionFacts } from "../../src/extensions/revision-approvals.js";
@@ -171,6 +175,16 @@ describe("loadCliObjectStore", () => {
     });
     expect(read).not.toHaveBeenCalled();
     expect(grant).not.toHaveBeenCalled();
+  });
+
+  it("keeps invalid optional installs out of storage election and fails closed for required ones", async () => {
+    const store = (await installedStore("store-pg")).desired;
+    const broken = (await installedStore("other-store")).desired;
+    Object.assign(broken, { section: {}, required: false });
+    expect(storageCandidates([broken, store])).toEqual([store]);
+    expect(() => storageCandidates([{ ...broken, required: true }, store])).toThrow(
+      "required plugin manifest",
+    );
   });
 
   it("loads only the provider closure from PG and rejects recursive or object-backed startup", async () => {
