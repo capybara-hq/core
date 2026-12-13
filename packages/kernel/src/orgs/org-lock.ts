@@ -34,10 +34,12 @@ export interface LockedOrg {
  * admission, `RunExecution`) → this org row lock (also the run fence's exclusive admission) → a
  * membership row → a device row (`DevicesService.lockOwn`, the device project writes, the cloud
  * permission snapshot) → the super admin advisory lock (`SuperAdminLock`) → the permission
- * authority locks (`PermissionAuthorityLock`: platform, org, device, root; inside a run's fence
- * an ordered prelude takes them and the locks before them, `withOrderedLocks` /
- * `withTransactionFencePrelude`) → the root conversation → the conversation (then what a writer
- * locks under its conversation: an approval, a run, a machine row). A writer that locks several
+ * authority locks (`PermissionAuthorityLock`: platform, org, device, root) → agent rows (several
+ * in id order: Agent dispatch `FOR SHARE`, an agent save, a skill change decision and offboarding
+ * `FOR NO KEY UPDATE`) → the root conversation → the conversation (then what a writer locks under
+ * its conversation: an approval, a run, a machine row). Inside a run's fence an ordered prelude
+ * takes the locks from the membership to the agent rows (`withOrderedLocks` /
+ * `withTransactionFencePrelude`), after the fence's admission and before its root. A writer that locks several
  * conversation or run rows of one tree locks the tree's root conversation first. A transaction
  * the run fence admitted shared takes none of these org-level locks (each method throws in one,
  * `assertNotSharedAdmission`).

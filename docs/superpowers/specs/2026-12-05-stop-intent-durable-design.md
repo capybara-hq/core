@@ -46,8 +46,8 @@ Verified on core `origin/main` at `d5ac3cee5` on December 5.
 A stop is a column set on the `runs` row, written in the stop request's transaction under the
 kernel's one global lock order, defined in
 [run fence lock order §4](2026-12-05-run-fence-lock-order-design.md#4-global-lock-order): a stop
-takes level 8 (tree root conversation), 9 (conversation), 10a (decided rows) and 10b (run), in that
-order, and nothing else. The worker learns of it at the next fence it passes; the bus message only makes that sooner.
+takes level 9 (tree root conversation), 10 (conversation), 11a (decided rows) and 11b (run), in
+that order, and nothing else. The worker learns of it at the next fence it passes; the bus message only makes that sooner.
 
 ### Schema
 
@@ -82,7 +82,7 @@ Reads by run are by primary key; the one partial index serves account deletion. 
 
 `request(runId, cause, byAccountId, { ifAbsent })` — joins the caller's transaction or opens one;
 locks the tree root, the run's conversation, the run's open decided rows (its approvals and
-questions, needed when it is waiting) and then the run row (levels 8, 9, 10a, 10b of the global
+questions, needed when it is waiting) and then the run row (levels 9, 10, 11a, 11b of the global
 order); returns the run's status after the write. A stop never locks rows of another tree: a
 caller stopping runs in several trees (offboarding) opens one transaction per run.
 
