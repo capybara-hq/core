@@ -1,11 +1,14 @@
 "use client";
 
 import {
+  Callout,
   CellTitle,
   type Column,
   DataTable,
   initialOf,
   ListPage,
+  SkeletonGroup,
+  SkeletonText,
   Stack,
   Switch,
   Text,
@@ -137,12 +140,15 @@ function AdminPlugins({
   const td = useTranslations("catalog");
   const tc = useTranslations("plugins.columns");
   const te = useTranslations("extensions");
+  const tx = useTranslations("admin.extensions");
+  const common = useTranslations("common");
   const locale = useLocale();
   const lang = labelLocale(locale);
   const mq = marketplacesQuery();
   const marketplaces = useQuery({ ...mq, retryOnMount: retryOnMountOf(mq.queryKey) }).data?.items;
   const xq = adminExtensionsQuery();
-  const extensionsRead = useQuery({ ...xq, retryOnMount: retryOnMountOf(xq.queryKey) }).data;
+  const extensionQuery = useQuery({ ...xq, retryOnMount: retryOnMountOf(xq.queryKey) });
+  const extensionsRead = extensionQuery.data;
   const extensions = extensionsRead?.extensions;
   const sourceLabel = useSourceLabel(marketplaces ?? []);
   const scopeLabel = useScopeLabel();
@@ -222,11 +228,9 @@ function AdminPlugins({
   ).filter((e) => matchesSearch(needle, extensionLabel(e, lang), e.name));
   // Uninstalled extensions whose data is kept (split database mode); they run nothing, so a
   // capability filter leaves them out
-  const kept =
-    capability === "all"
-      ? (extensionsRead?.dataKept ?? []).filter((e) => matchesSearch(needle, e.name))
-      : [];
-  // both tables load whole and page on the client; the filters send them back to page 1
+  const dataKept = extensionsRead?.dataKept ?? [];
+  const kept = capability === "all" ? dataKept.filter((e) => matchesSearch(needle, e.name)) : [];
+  // all three tables load whole and page on the client; the filters send them back to page 1
   const resetKey = `${capability}|${needle}`;
   const paged = useClientPaging(rows, { resetKey });
   // A refused update is the list's fail callout; the extensions needing attention say so in the
@@ -296,10 +300,12 @@ function AdminPlugins({
       cell: (i) => <PluginStatusText status={status(i)} name={displayNameOf(i, locale)} />,
     },
   ];
-  // Nothing installed and no deployment extension either: the page's empty state; a deployment
-  // that only runs config-declared or bootstrap extensions still lists them
+  // Only a successful read of all three collections can establish a page-wide empty state.
   const empty =
-    all.length === 0 && (extensions ?? []).length === 0
+    all.length === 0 &&
+    extensionQuery.isSuccess &&
+    extensions?.length === 0 &&
+    dataKept.length === 0
       ? {
           text: t("empty"),
           action: {
@@ -309,6 +315,8 @@ function AdminPlugins({
           },
         }
       : undefined;
+  const showPlugins =
+    rows.length > 0 || (extensionQuery.isSuccess && deployment.length === 0 && kept.length === 0);
   return (
     <ListPage
       header={{
@@ -336,45 +344,60 @@ function AdminPlugins({
       {...(callout !== undefined ? { callout } : {})}
     >
       <Stack gap={24}>
-        <DataTable<CatalogItem>
-          label={t("title")}
-          columns={columns}
-          rows={paged.rows}
-          paging={paged.paging}
-          rowKey={(i) => i.id}
-          rowLabel={(i) => displayNameOf(i, locale)}
-          rowHeight="roomy"
-          onOpen={(i) => router.push(`/admin/plugins/${encodeURIComponent(i.id)}`)}
-          rowMenu={(i) => {
-            const to = updatableTo(i);
-            return i.pending
-              ? [{ label: t("rowConfirm"), href: "/admin/plugins/pending" }]
-              : to !== null
-                ? [
-                    {
-                      label: t("detail.actions.update", { version: versionLabel(to.version) }),
-                      onSelect: () => void update(i, to),
+        {extensionQuery.isPending && (
+          <SkeletonGroup label={common("loading")}>
+            <SkeletonText width="55%" size="small" />
+          </SkeletonGroup>
+        )}
+        {extensionQuery.isError && (
+          <Callout
+            tone="fail"
+            action={{ label: common("retry"), onSelect: () => void extensionQuery.refetch() }}
+          >
+            {tx("dbLogin.kept.loadError")}
+          </Callout>
+        )}
+        {showPlugins && (
+          <DataTable<CatalogItem>
+            label={t("title")}
+            columns={columns}
+            rows={paged.rows}
+            paging={paged.paging}
+            rowKey={(i) => i.id}
+            rowLabel={(i) => displayNameOf(i, locale)}
+            rowHeight="roomy"
+            onOpen={(i) => router.push(`/admin/plugins/${encodeURIComponent(i.id)}`)}
+            rowMenu={(i) => {
+              const to = updatableTo(i);
+              return i.pending
+                ? [{ label: t("rowConfirm"), href: "/admin/plugins/pending" }]
+                : to !== null
+                  ? [
+                      {
+                        label: t("detail.actions.update", { version: versionLabel(to.version) }),
+                        onSelect: () => void update(i, to),
+                      },
+                    ]
+                  : [];
+            }}
+            empty={{ title: t("noResults") }}
+            {...(needle !== "" || capability !== "all"
+              ? {
+                  noResults: {
+                    description: t("noResults"),
+                    onClear: () => {
+                      setQ("");
+                      setCapability("all");
                     },
-                  ]
-                : [];
-          }}
-          empty={{ title: all.length === 0 ? t("empty") : t("noResults") }}
-          {...(needle !== "" || capability !== "all"
-            ? {
-                noResults: {
-                  description: t("noResults"),
-                  onClear: () => {
-                    setQ("");
-                    setCapability("all");
                   },
-                },
-              }
-            : {})}
-        />
+                }
+              : {})}
+          />
+        )}
         {deployment.length > 0 && (
           <DeploymentExtensions extensions={deployment} resetKey={resetKey} />
         )}
-        {kept.length > 0 && <KeptDataExtensions rows={kept} resetKey={resetKey} />}
+        {dataKept.length > 0 && <KeptDataExtensions rows={kept} resetKey={resetKey} />}
       </Stack>
     </ListPage>
   );

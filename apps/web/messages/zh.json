@@ -6320,17 +6320,24 @@
           "sectionDescription": "扩展已卸载，它的数据库数据和登录仍保留，重新安装时会继续使用。",
           "state": {
             "kept": "数据保留",
-            "purging": "正在删除数据"
+            "purging": "正在删除数据",
+            "purgeFailed": "删除失败",
+            "loginFailed": "数据库登录失败"
           },
           "keptHint": "重新安装扩展会继续使用这些数据。删除数据可将其彻底移除。",
           "purgingHint": "平台正在后台删除数据。",
-          "action": "删除数据",
-          "listTitle": "已卸载但保留数据的扩展",
-          "listDescription": "在你删除之前，它们的数据库数据会一直保留。",
+          "action": "删除保留的数据",
+          "listTitle": "已卸载扩展的数据",
+          "listDescription": "重新安装扩展可继续使用保留的数据。打开详情可查看进度或删除数据。",
           "columns": {
             "name": "扩展",
-            "state": "状态"
-          }
+            "state": "数据状态",
+            "action": "操作"
+          },
+          "manage": "管理数据",
+          "details": "查看详情",
+          "purgeFailedHint": "请查看失败原因，然后重试。",
+          "loadError": "无法加载平台扩展及其保留的数据。"
         }
       }
     }

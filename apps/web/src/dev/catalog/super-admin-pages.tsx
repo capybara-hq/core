@@ -884,6 +884,21 @@ function seededSuper(page: SuperAdminPage): QueryClient {
         }
       : modelExtension;
   qc.setQueryData(adminExtensionsQuery().queryKey, {
+    dataKept:
+      page === "plugins"
+        ? [
+            {
+              name: "sandbox-docker",
+              dbLogin: {
+                desired: "disabled",
+                state: "disabled",
+                errorCode: null,
+                generation: 1,
+                provisionedAt: null,
+              },
+            },
+          ]
+        : [],
     extensions: EXTENSIONS.map((extension) =>
       extension === modelExtension ? (modelWithGrants ?? extension) : extension,
     ),
