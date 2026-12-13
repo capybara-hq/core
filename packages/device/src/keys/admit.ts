@@ -80,6 +80,13 @@ export function signatureContext(cred: {
  * host-service start (the service and the SDK digest of its files).
  */
 export interface WideningOp {
+  /** Only a caller that strips the refused host before dispatch may continue without it. */
+  onRememberedHostRefused?: (
+    host: string,
+    drop: boolean,
+    reason: VerifyReason,
+    digest?: string,
+  ) => void;
   operationId?: string;
   exec?: {
     command: string;
@@ -286,8 +293,8 @@ export class MachineSignatures {
    * delegation admitting it; each private host a `private-host` approval or a delegation; running
    * outside the sandbox an `outside-sandbox` approval whose subject is this exec's, or a delegation
    * with that kind; a host start a `host-service` approval for exactly this service and files, or a
-   * delegation listing the service. The first part refused refuses the operation. On success the
-   * `call` nonces are spent and fresh sign counts stored.
+   * delegation listing the service. The dispatcher may drop a refused remembered host.
+   * On success the `call` nonces are spent and fresh sign counts stored.
    */
   async admitWidening(
     op: WideningOp,
@@ -372,6 +379,8 @@ export class MachineSignatures {
       let firstFailure: { reason: VerifyReason; digest?: string } | undefined;
       let ok: Admission | undefined;
       let earlier = false;
+      let alternateFailure: Exclude<VerifyOutcome, { ok: true }> | undefined;
+      let refusedHost: Exclude<VerifyOutcome, { ok: true }> | undefined;
       for (const a of approvals) {
         const expect = candidate(part, a);
         if (expect === undefined) continue;
@@ -396,6 +405,8 @@ export class MachineSignatures {
           ok = { keyId: out.v.keyId, kind: part.kind, digest: out.v.digest, via: "approval" };
           break;
         }
+        if (expect.kind === "private-host" && expect.lifetime === "device") refusedHost ??= out;
+        else if (expect.kind === "private-host") alternateFailure ??= out;
         firstFailure ??= out;
       }
       if (!ok && part.kind === "directory") {
@@ -410,6 +421,15 @@ export class MachineSignatures {
         for (const d of delegations) {
           const out = await d.out;
           if (!out.ok) {
+            if (part.kind === "private-host" && refusedHost) {
+              try {
+                if (parseDelegationBody(d.a.statement.subject).hosts?.includes(part.host))
+                  alternateFailure ??= out;
+              } catch {
+                // An unparseable delegation cannot be ruled out as a competing proof.
+                alternateFailure ??= out;
+              }
+            }
             firstFailure ??= out;
             continue;
           }
@@ -419,6 +439,15 @@ export class MachineSignatures {
           ok = { keyId: out.v.keyId, kind: part.kind, digest: out.v.digest, via: "delegation" };
           break;
         }
+      // Try every alternative proof first. Missing authority and other crossings still fail closed.
+      if (part.kind === "private-host" && refusedHost && op.onRememberedHostRefused) {
+        const { reason, digest } = refusedHost;
+        this.noteRefused(part.kind, reason, digest, part.host);
+        op.onRememberedHostRefused(part.host, !ok, reason, digest);
+        if (alternateFailure)
+          return this.refusal(alternateFailure.reason, part.kind, alternateFailure.digest);
+        if (!ok) continue;
+      }
       // a project directory signed for an earlier enrollment: say so, so it is signed again
       if (!ok && earlier && firstFailure === undefined)
         return this.refusal(
@@ -1230,10 +1259,17 @@ export class MachineSignatures {
     };
   }
 
-  private noteRefused(kind: ApprovalKind, reason: SignedAdmissionReason, digest?: string): void {
+  private noteRefused(
+    kind: ApprovalKind,
+    reason: SignedAdmissionReason,
+    digest?: string,
+    host?: string,
+  ): void {
     this.note({
       op: "signature.refused",
-      detail: `refused ${kind}: ${reason}`,
+      detail: host
+        ? `The remembered approval for ${host} was refused (${reason}). Please remove and re-approve it on the device page.`
+        : `refused ${kind}: ${reason}`,
       ...(digest !== undefined && { signatures: [{ keyId: "", kind, digest }] }),
     });
   }

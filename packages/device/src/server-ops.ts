@@ -3,6 +3,7 @@ import type {
   OperationRules,
   SandboxExecutionRef,
   SandboxHandle,
+  SandboxOperationScope,
 } from "@capybara-hq/plugin-sdk";
 import type {
   BindInstanceRequest,
@@ -139,42 +140,67 @@ function operationEntry(
 
 /**
  * Admits the widening parts of an operation's rules by their signatures (§5.4), in this process,
- * before the backend, any consent dialog or any worker sees the operation: a forged approval is
- * refused here as a scope denial with the SDK's head, logged, and reported as a
- * `signature.refused` event. Returns the admitting signatures.
+ * before the backend, any consent dialog or any worker sees the operation. Return only
+ * the scope the backend may use, with refused remembered hosts and their proofs removed.
  */
 async function admitSigned(
   sdk: typeof import("@capybara-hq/plugin-sdk"),
   owner: StagedOwner,
-  scope: import("@capybara-hq/plugin-sdk").SandboxOperationScope,
+  scope: SandboxOperationScope,
   op: WideningOp,
   emit: ((e: DeviceSignatureRefused) => void) | undefined,
-): Promise<Admission[]> {
+): Promise<{ scope: SandboxOperationScope; admitted: Admission[] }> {
   const signatures = owner.signatures;
-  // a scope without rules (a device without an owner) is refused by the backend itself
-  if (!scope.rules) return [];
+  const { rules } = scope;
+  if (!rules) return { scope, admitted: [] };
+  const rejected = new Map<string, boolean>();
+  function report(event: DeviceSignatureRefused) {
+    try {
+      emit?.(event);
+    } catch {
+      // The event is a report. The refusal stands even if delivery fails.
+    }
+  }
   const verdict = await signatures.admitWidening(
-    { ...op, operationId: scope.operationId },
-    scope.rules,
+    {
+      ...op,
+      operationId: scope.operationId,
+      onRememberedHostRefused(host, drop, reason, digest) {
+        rejected.set(host, drop);
+        report({
+          type: "signature.refused",
+          kind: "private-host",
+          reason,
+          ...(digest && { digest }),
+        });
+      },
+    },
+    rules,
   );
-  if (verdict.ok) {
-    signatures.track(
-      { operationId: scope.operationId, admitBeforeMs: scope.admitBeforeMs },
-      verdict.admitted,
+  if (!verdict.ok) {
+    const { kind, reason, digest } = verdict;
+    report({ type: "signature.refused", kind, reason, ...(digest && { digest }) });
+    throw new sdk.SandboxScopeDeniedError(verdict.message);
+  }
+  if (rejected.size) {
+    const approvals = rules.approvals?.filter(
+      ({ statement: s }) =>
+        s.kind !== "private-host" || s.lifetime !== "device" || !rejected.has(s.subject),
     );
-    return verdict.admitted;
-  }
-  try {
-    emit?.({
-      type: "signature.refused",
-      kind: verdict.kind,
-      reason: verdict.reason,
-      ...(verdict.digest !== undefined && { digest: verdict.digest }),
+    scope = sdk.parseSandboxOperationScope({
+      ...scope,
+      rules: {
+        ...rules,
+        privateHosts: rules.privateHosts.filter((host) => !rejected.get(host)),
+        ...(approvals && { approvals }),
+      },
     });
-  } catch {
-    // the event is a report; the refusal stands either way
   }
-  throw new sdk.SandboxScopeDeniedError(verdict.message);
+  signatures.track(
+    { operationId: scope.operationId, admitBeforeMs: scope.admitBeforeMs },
+    verdict.admitted,
+  );
+  return { scope, admitted: verdict.admitted };
 }
 
 /**
@@ -247,12 +273,10 @@ export async function serveOperationV3(
       const prep = parsed.op.startsWith("prepare"),
         browse = parsed.op.startsWith("browse");
       if (parsed.op === "exec" || parsed.op === "backgroundStart") {
-        const scope = sdk.parseSandboxOperationScope(a.scope);
-        // the signatures first: a forged approval never reaches a dialog or a worker
-        const admitted = await admitSigned(
+        const { scope, admitted } = await admitSigned(
           sdk,
           owner,
-          scope,
+          sdk.parseSandboxOperationScope(a.scope),
           {
             exec: {
               command: a.command as string,
@@ -348,9 +372,13 @@ export async function serveOperationV3(
             signal,
           )) as unknown as typeof operation;
         else {
-          const scope = sdk.parseSandboxOperationScope(a.scope);
-          // a file operation's write roots are admitted by their signatures too
-          await admitSigned(sdk, owner, scope, {}, emit);
+          const { scope } = await admitSigned(
+            sdk,
+            owner,
+            sdk.parseSandboxOperationScope(a.scope),
+            {},
+            emit,
+          );
           operation = await backend.operation(handle, scope, signal);
         }
         const suffix = prep ? parsed.op.slice(7) : browse ? parsed.op.slice(6) : parsed.op;

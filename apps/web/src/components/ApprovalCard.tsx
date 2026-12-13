@@ -415,7 +415,12 @@ export function ApprovalCard({
             title: t("network.serviceTitle", { host: netAsk.hosts.join(", ") }),
             body: t("network.serviceNote"),
           }
-        : netAsk;
+        : netAsk?.replacingHosts?.length
+          ? {
+              ...netAsk,
+              body: t("network.replacePrivate", { hosts: netAsk.replacingHosts.join(", ") }),
+            }
+          : netAsk;
   const asked = commandAskOf(item, view);
   const lead = asked === undefined ? undefined : commandLeadOf(item, view);
   // the card words the ask in the UI's language; the kernel's reason stays model-facing text
@@ -812,7 +817,7 @@ export function commandLeadOf(
 export function networkAskOf(
   item: Pick<ApprovalItem, "network" | "input" | "toolKey">,
   view: Approval | null | undefined,
-): (NetworkAsk & { service?: true }) | undefined {
+): (NetworkAsk & { service?: true; replacingHosts?: string[] }) | undefined {
   const detail = view?.kind === "network" ? view.detail : undefined;
   // Loopback and site approvals have their own cards.
   if (detail?.kind === "loopback" || detail?.kind === "site") return undefined;
@@ -830,7 +835,9 @@ export function networkAskOf(
       command: detail.command,
       ...(detail.description ? { description: detail.description } : {}),
       ...(detail.appliesAt ? { appliesAt: detail.appliesAt } : {}),
-      ...(detail.class === "private" ? { variant: "private" as const } : {}),
+      ...(detail.class === "private"
+        ? { variant: "private" as const, replacingHosts: detail.replacingHosts }
+        : {}),
     };
   }
   if (item.network === undefined) return undefined;

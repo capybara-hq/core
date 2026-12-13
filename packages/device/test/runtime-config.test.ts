@@ -12,32 +12,17 @@ import {
   gitWriteRules,
   mandatoryDenyPatterns,
   networkReport,
-  PRIVATE_HOST_GUARD_SOURCE,
-  privateHostSpec,
   runtimeConfig,
   SANDBOX_NO_PROXY,
   sandboxEnv,
   sandboxShellPrefix,
 } from "../src/exec/runtime-config.js";
 import { type FixedRules, fixedRules } from "../src/rules/fixed.js";
+import { predicate } from "./helpers/private-host-predicate.js";
 
 // The sandbox runtime's configuration of a device with an owner (device model simplification
 // design, §6.1): what Seatbelt and bubblewrap enforce for Bash, and the worker's private-host
 // predicate. Real Seatbelt runs: runtime-backend-mac.test.ts.
-
-/** The worker's predicate over `privateHosts`, with what it recorded. */
-function predicate(privateHosts: string[]) {
-  const recorded: Record<string, string[]> = { asks: [], privateAccess: [] };
-  const make = new Function(`return ${PRIVATE_HOST_GUARD_SOURCE}`)() as (
-    spec: unknown,
-    n: typeof net,
-    record: (list: string, host: string) => void,
-  ) => (host: string, address: string, port: number) => boolean;
-  const allow = make(privateHostSpec(privateHosts), net, (list, host) =>
-    recorded[list]?.push(host),
-  );
-  return { allow, recorded };
-}
 
 describe("the private-host predicate", () => {
   it("refuses an unlisted private address and records it as an ask", () => {

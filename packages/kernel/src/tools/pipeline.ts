@@ -127,6 +127,7 @@ import type {
   PermissionCandidate,
 } from "../sandbox/permission-call-types.js";
 import { PermissionFacts, permissionScopeHash } from "../sandbox/permission-facts.js";
+import { privateHostProofDigest } from "../sandbox/private-host-proof.js";
 import {
   type CommandReview,
   isSessionGrantableRule,
@@ -4213,13 +4214,14 @@ export class ToolPipeline {
             taskId: ctx.unattended.taskId,
           })
         : undefined;
+    const remembered = privateCommand
+      ? await this.rememberedPrivateHosts(ctx.orgId, report.deviceId)
+      : undefined;
     const plan = planNetworkAsk(hosts, run, {
       unattended: ctx.unattended,
       taskCoversPrivateHost: (host) =>
         coversExpansion(taskDelegation, false, { writeDirectories: [], hosts: [host] }),
-      ...(privateCommand && {
-        privateHostsFull: await this.privateHostsFull(ctx.orgId, report.deviceId),
-      }),
+      ...(remembered && { privateHostsFull: remembered.size >= OPERATION_RULES_MAX_PRIVATE_HOSTS }),
       outsideCeiling: (h) => orgHostOutsideCeiling(limits, h),
       ...(sandbox !== undefined &&
         (service !== undefined
@@ -4232,6 +4234,13 @@ export class ToolPipeline {
             })),
       ...(service === undefined && escalationRefusal !== undefined && { escalationRefusal }),
     });
+    // A sandbox can block a host despite its saved approval. Preserve the normal ask.
+    for (const { host, layer } of hosts) {
+      if (layer === "private" && remembered?.has(canonicalHost(host)))
+        plan.notes.push(
+          `[network] This computer blocked remembered private host ${host}. Ask the user to remove and re-approve it on the device page.`,
+        );
+    }
     if (ctx.unattended != null) {
       for (const key of plan.missingGrants) {
         await appendMissingGrant(this.deps.db, ctx.unattended.taskRunId, key);
@@ -4314,6 +4323,7 @@ export class ToolPipeline {
     await this.deps.eventLog.notify(ctx.conversationId, Math.max(...written.map((e) => e.seq)));
     const given = (input ?? {}) as { command?: unknown; description?: unknown };
     let ask: ApprovalRecord;
+    const predecessors = plan.ask.flatMap(({ host }) => remembered?.get(canonicalHost(host)) ?? []);
     try {
       ask = await this.deps.approvals.requestNetwork({
         orgId: ctx.orgId,
@@ -4328,6 +4338,10 @@ export class ToolPipeline {
             ? {
                 kind: "command",
                 ...(offer === PRIVATE_ASK_OFFER && { class: "private" as const }),
+                ...(predecessors.length && {
+                  replacingHosts: predecessors.map((p) => p.host),
+                  predecessors,
+                }),
                 deviceId: report.deviceId,
                 hosts: plan.ask,
                 command: typeof given.command === "string" ? clipText(given.command, 2000) : "",
@@ -4383,22 +4397,21 @@ export class ToolPipeline {
    * Only signed addresses take space in an owner device's rules. A row cleared at re-enrollment
    * can be signed again even if the remembered list was full before re-enrollment.
    */
-  private async privateHostsFull(orgId: string, deviceId: string): Promise<boolean> {
+  private async rememberedPrivateHosts(orgId: string, deviceId: string) {
     const remembered = await this.deps.db
       .selectFrom("device_private_hosts")
-      .select("host")
+      .select(["id", "host", privateHostProofDigest.as("digest")])
       .where("org_id", "=", orgId)
       .where("device_id", "=", deviceId)
       .where("revoked_at", "is", null)
       .where("signature", "is not", null)
       .execute();
-    const all = new Set(
-      remembered
-        .map((r) => r.host)
-        .map(canonicalHost)
-        .filter((h) => validatePrivateHost(h).length === 0),
+    return new Map(
+      remembered.flatMap((row) => {
+        const host = canonicalHost(row.host);
+        return validatePrivateHost(host).length ? [] : [[host, { ...row, host }] as const];
+      }),
     );
-    return all.size >= OPERATION_RULES_MAX_PRIVATE_HOSTS;
   }
 
   /**

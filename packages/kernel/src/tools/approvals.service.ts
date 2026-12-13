@@ -87,6 +87,7 @@ import type {
   PermissionEscalation,
   PermissionExpansion,
 } from "../sandbox/permission-call-types.js";
+import type { PrivateHostPredecessor } from "../sandbox/private-host-proof.js";
 import type { DevicePrivateHosts } from "../sandbox/private-hosts.js";
 import { DEVICE_PRIVATE_HOSTS } from "../sandbox/private-hosts.token.js";
 import { isSessionGrantableRule } from "../sandbox/review/types.js";
@@ -196,6 +197,8 @@ export interface CommandNetworkAskDetail extends NetworkAskDetailBase {
    * this device?" (and its Chinese translation). Absent: a public host.
    */
   class?: "private";
+  replacingHosts?: string[];
+  predecessors?: PrivateHostPredecessor[];
   hosts: { host: string; port: number }[];
   command: string;
   description: string | null;
@@ -265,7 +268,7 @@ export type NetworkAskDetail =
 type OmitEach<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;
 
 /** A network ask's detail as the API shows it: without the kept call result. */
-export type NetworkAskView = OmitEach<NetworkAskDetail, "result">;
+export type NetworkAskView = OmitEach<NetworkAskDetail, "result" | "predecessors">;
 
 /** The hosts a network ask asked about, whichever kind it is (a loopback port ask: none). */
 export function networkAskHosts(
@@ -471,9 +474,11 @@ function publicCommand({ outsideSubject: _subject, ...command }: CommandAskDetai
 }
 
 export function publicRecord(r: ApprovalRecord): ApprovalPublicRecord {
-  const strip = <T extends { result: KeptToolResult }>(d: T | null): Omit<T, "result"> | null => {
+  const strip = <T extends { result: KeptToolResult; predecessors?: PrivateHostPredecessor[] }>(
+    d: T | null,
+  ): Omit<T, "result" | "predecessors"> | null => {
     if (d === null) return null;
-    const { result: _result, ...rest } = d;
+    const { result: _result, predecessors: _predecessors, ...rest } = d;
     return rest;
   };
   const { orgAskRevisions: _internalBinding, ...visible } = r;
@@ -1926,6 +1931,15 @@ export class ApprovalsService {
       const locks = this.permissionLocks;
       if (!privateHosts || !locks) throw new ApiError("conflict", "Private hosts are unavailable");
       decided = await withOrderedLocks(async () => {
+        // As in revoke(), take the signed-op sequence lock before the authority lock.
+        if (detail.replacingHosts?.length)
+          await this.db
+            .selectFrom("devices")
+            .select("id")
+            .where("org_id", "=", orgId)
+            .where("id", "=", detail.deviceId)
+            .forUpdate()
+            .executeTakeFirst();
         await locks.acquire(
           { orgId, deviceId: detail.deviceId },
           { kind: "write", level: "device" },
@@ -1942,6 +1956,10 @@ export class ApprovalsService {
             host,
             approvalId: id,
             grantedBy: accountId,
+            ...(detail.replacingHosts?.includes(canonicalHost(host)) && {
+              // Older pending recovery asks lack a binding and must be requested again.
+              replace: detail.predecessors?.find((p) => p.host === canonicalHost(host)) ?? null,
+            }),
             signature:
               signatures.find((approval) => approval.statement.subject === canonicalHost(host)) ??
               null,
@@ -2531,7 +2549,7 @@ export class ApprovalsService {
       conversationId: string;
       requestedFor: string;
       callId: string;
-      detail: { deviceId: string; outsideExec?: OutsideSandboxExec };
+      detail: { deviceId: string; outsideExec?: OutsideSandboxExec; replacingHosts?: string[] };
     },
     approvalId: string,
     kind: "outside-sandbox" | "private-host" | "directory",
@@ -2575,10 +2593,15 @@ export class ApprovalsService {
                 en: `Allow writing in ${subject} for this conversation.`,
                 zh: `允许在本次会话中写入 ${subject}。`,
               }
-            : {
-                en: `Allow reaching private host ${subject} on this computer.`,
-                zh: `允许在这台电脑上访问内网地址 ${subject}。`,
-              };
+            : input.detail.replacingHosts?.includes(subject)
+              ? {
+                  en: `Replace the invalid remembered approval and allow reaching private host ${subject} on this computer.`,
+                  zh: `替换已失效的授权，允许在这台电脑上访问内网地址 ${subject}。`,
+                }
+              : {
+                  en: `Allow reaching private host ${subject} on this computer.`,
+                  zh: `允许在这台电脑上访问内网地址 ${subject}。`,
+                };
       if (text.en.length > 4000 || text.zh.length > 4000)
         throw new ApiError(
           "approval_signature_invalid",

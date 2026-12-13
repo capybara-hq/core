@@ -2877,6 +2877,7 @@
     "network": {
       "otherApprover": "The agent wants to reach {hosts}; waiting for the device owner.",
       "serviceTitle": "The agent's browser wants to reach {host}",
+      "replacePrivate": "The remembered approval for {hosts} is invalid. Approving replaces it.",
       "serviceNote": "Open network mode stops these asks",
       "serviceOtherApprover": "The agent's browser wants to reach {hosts}; waiting for the device owner.",
       "loopbackTitle": "Allow the browser to reach port {port} on this device?",
