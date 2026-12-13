@@ -16,6 +16,8 @@ interface Sample {
   group: Serving;
   outcome: "completed" | "draining" | "overloaded" | "failed";
   error?: string;
+  reason?: string;
+  limit?: string;
   admissionsMs?: number[];
   version?: string;
   pid?: number;
@@ -36,7 +38,13 @@ interface Driver {
 
 /** Fixed-rate arrivals continue while a transition is running. Never retry, back off,
  * or wait for an earlier response to schedule the next request. */
-export async function runRollingLoad(driver: Driver) {
+export async function runRollingLoad(
+  driver: Driver,
+  clock: { now(): number; delay(ms: number): Promise<void> } = {
+    now: () => performance.now(),
+    delay,
+  },
+) {
   const { rate, minimumMs } = driver;
   if (
     !Number.isInteger(rate) ||
@@ -55,14 +63,19 @@ export async function runRollingLoad(driver: Driver) {
     const pending: Promise<void>[] = [];
     const first = new Set<string>();
     const starts = driver.starts();
-    const start = performance.now();
-    const now = () => performance.now() - start;
+    const start = clock.now();
+    const now = () => clock.now() - start;
     const tick = 1000 / rate;
     let transitionEnd: number | undefined;
     let transition: Promise<void> | undefined;
     let failure: unknown;
+    let scheduleShift = 0;
     const arrival = async (group: Serving, id: string, offeredMs: number) => {
       const sentMs = now();
+      // Starting another kernel can block this same event loop. Keep the original
+      // offers and measure their lag, but never flush overdue ticks as a burst.
+      // Keep sub-tick timer jitter on the fixed schedule so it cannot accumulate.
+      if (sentMs >= offeredMs + scheduleShift + tick) scheduleShift = sentMs - offeredMs;
       try {
         const response = await driver.send(group.replica, id);
         if (response.id !== id) throw new Error("Mismatched response id");
@@ -85,7 +98,20 @@ export async function runRollingLoad(driver: Driver) {
       } catch (err) {
         const code = err && typeof err === "object" && "code" in err ? err.code : undefined;
         const outcome = code === "draining" || code === "overloaded" ? code : "failed";
-        samples.push({ id, group, offeredMs, sentMs, doneMs: now(), outcome, error: String(err) });
+        const sample: Sample = {
+          id,
+          group,
+          offeredMs,
+          sentMs,
+          doneMs: now(),
+          outcome,
+          error: String(err),
+        };
+        if (outcome === "overloaded" && err instanceof Error) {
+          if ("reason" in err && typeof err.reason === "string") sample.reason = err.reason;
+          if ("limit" in err && typeof err.limit === "string") sample.limit = err.limit;
+        }
+        samples.push(sample);
       }
     };
     let offered = 0;
@@ -95,8 +121,8 @@ export async function runRollingLoad(driver: Driver) {
       (change && (transitionEnd === undefined || offered * tick < transitionEnd + 500))
     ) {
       const due = offered * tick;
-      const wait = due - now();
-      if (wait > 0) await delay(wait);
+      const wait = due + scheduleShift - now();
+      if (wait > 0) await clock.delay(wait);
       if (change && !transition && due >= 250) {
         transition = change()
           .catch((err: unknown) => {

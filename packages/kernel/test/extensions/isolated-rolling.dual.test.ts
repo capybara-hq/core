@@ -588,6 +588,21 @@ it("serves warm policy requests through real child processes across an install b
     const incomplete = cutover?.samples.filter((s) => s.outcome !== "completed");
     expect.soft(cutover?.completed, JSON.stringify(incomplete)).toBe(cutover?.offered);
     expect.soft(cutover?.frozenCompleted).toBe(cutover?.frozenOffers);
+    // CI does not archive the optional measurement report. Include sample IDs,
+    // schedule lag and typed refusals from any failing phase in the job log.
+    for (const phase of report.phases) {
+      if (!report.violations.includes(phase.name)) continue;
+      const { samples, capacity: _capacity, ...summary } = phase;
+      const affected = samples.filter(
+        (s) =>
+          s.outcome !== "completed" ||
+          s.admissionsMs?.length !== 1 ||
+          !s.group.ready ||
+          (s.launchedMs !== undefined && s.launchedMs > s.sentMs) ||
+          (s.group.frozen && s.version !== "4.0.0"),
+      );
+      console.error("Rolling load violation", JSON.stringify({ ...summary, affected }));
+    }
     expect(report.violations).toEqual([]);
     expect(report.phases.map((p) => p.laneStarts)).toEqual([0, 1, 2]);
     for (const replica of [1, 2])

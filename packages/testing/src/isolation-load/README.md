@@ -654,6 +654,9 @@ CAPYBARA_TEST_ROLLING_REPORT=/tmp/rolling.json pnpm exec vitest run packages/ker
 The portable driver in `rolling.ts` sends 40 policy calls per second to one org, round robin,
 without waiting for replies or retrying. Each arm lasts at least five seconds with a report
 path, one second in the normal container suite, and includes half a second after the transition.
+If kernel startup blocks the driver's event loop, overdue offers keep their original
+timestamps and resume at the configured spacing. The phase can take longer. Its elapsed
+time and schedule lag include the stall. No offers are skipped or sent in a catch-up burst.
 First measure two serving replicas. Then add a third, observe its first real reply, stop routing to the first, drain its outstanding requests and retire
 the first. Finally publish a new install while arrivals continue through the freeze.
 
@@ -669,6 +672,7 @@ include the whole transition in elapsed time. Every offer must complete with exa
 admission. The response must come from a prewarmed child on the sampled revision or, during
 publication, its exact successor. Frozen arrivals must all finish on the successor. Any drain
 counts as a violation in this workload. Separate reservation tests cover bound calls that
-must drain. The short CI scenario waits for a frozen offer on each replica before publication.
+must drain. The short CI scenario waits for at least seven frozen offers on each
+replica before publication and logs affected samples for any failing phase.
 The measurement run leaves the freeze duration untouched. The ready count samples physical warm lanes per offer,
 including lanes temporarily frozen for admission. Frozen offers are reported separately.

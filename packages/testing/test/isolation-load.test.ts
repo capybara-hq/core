@@ -50,6 +50,7 @@ import {
   renderMarkdown,
 } from "../src/isolation-load/report.js";
 import { checkSiblingRevocation } from "../src/isolation-load/revocation.js";
+import { runRollingLoad } from "../src/isolation-load/rolling.js";
 import { assertRunnable, runIsolationLoad } from "../src/isolation-load/run.js";
 import { added, percentile, summarize } from "../src/isolation-load/stats.js";
 
@@ -113,6 +114,82 @@ describe("isolation load child processes", () => {
       await rm(dir, { recursive: true, force: true });
     }
   });
+});
+
+describe("rolling policy arrivals", () => {
+  async function stalled(fault?: "missing" | "duplicate" | "overloaded") {
+    let time = 0;
+    const sends = new Map<string, number[]>();
+    return runRollingLoad(
+      {
+        rate: 40,
+        minimumMs: 1000,
+        targetVersion: "B",
+        snapshot: () => [{ replica: 1, version: "A", ready: 1, frozen: false }],
+        starts: () => 0,
+        launchedAt: () => 0,
+        dispatches: (id) => sends.get(id) ?? [],
+        send: async (_replica, id) => {
+          if (id === "load-add-before-remove-11" && fault) {
+            if (fault === "overloaded")
+              throw Object.assign(new Error("budget exhausted"), {
+                code: "overloaded",
+                reason: "preflight_limit",
+                limit: "principal",
+              });
+            if (fault === "duplicate") sends.set(id, [time, time]);
+            return { id, version: "A", pid: 1 };
+          }
+          const calls = sends.get(id) ?? [];
+          sends.set(id, [...calls, time]);
+          return { id, version: "A", pid: 1 };
+        },
+        replace: async () => {
+          time += 500;
+        },
+        upgrade: async () => {},
+      },
+      {
+        now: () => time,
+        delay: async (ms) => {
+          await new Promise<void>((resolve) => setImmediate(resolve));
+          // Overshoot each baseline timer by 1 ms, then use an exact clock.
+          time += ms + (time < 975 ? 1 : 0);
+        },
+      },
+    );
+  }
+
+  it("keeps every offer spaced after a synchronous replica startup stall", async () => {
+    const report = await stalled();
+    expect(report.phases[0]?.samples.at(-1)?.sentMs).toBe(976);
+    const replacement = report.phases[1];
+    if (!replacement) throw new Error("Missing replacement phase");
+    // The original schedule still owes 40/s through 500 ms after the change.
+    expect(replacement.offered).toBe(50);
+    expect(replacement.completed).toBe(50);
+    expect(report.violations).toEqual([]);
+    expect(replacement.samples[10]).toMatchObject({ offeredMs: 250, sentMs: 750 });
+    expect(replacement.samples.map((s) => s.sentMs)).toEqual(
+      Array.from({ length: 50 }, (_, i) => i * 25 + (i >= 10 ? 500 : 0)),
+    );
+  });
+
+  it.each(["missing", "duplicate", "overloaded"] as const)(
+    "still fails on a %s dispatch after a stall",
+    async (fault) => {
+      const report = await stalled(fault);
+      expect(report.violations).toEqual(["add-before-remove"]);
+      if (fault === "overloaded")
+        expect(report.phases[1]?.samples[11]).toMatchObject({
+          id: "load-add-before-remove-11",
+          outcome: "overloaded",
+          reason: "preflight_limit",
+          limit: "principal",
+          admissionsMs: [],
+        });
+    },
+  );
 });
 
 describe("load model (isolation capacity spec §1)", () => {
