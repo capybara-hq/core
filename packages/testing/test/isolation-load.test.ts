@@ -964,6 +964,53 @@ describe("report", () => {
     expect(budget()).toMatchObject({ status: "invalid: host/harness saturated", value: 0.25 });
   });
 
+  it.each([
+    [20, "model samples missing in the isolated arm"],
+    [0, "the isolated arm produced no successful calls"],
+  ] as const)(
+    "keeps control evidence when the isolated arm is missing (%i streams)",
+    (modelStreams, reason) => {
+      const control = arm("control", 0);
+      const revocation = { status: "skipped", reason: "missing arm" } as const;
+      const report: IsolationLoadReport = {
+        harness: "isolation-load",
+        version: 1,
+        profile: "ci",
+        status: "completed",
+        startedAt: "2026-12-04T00:00:00.000Z",
+        finishedAt: "2026-12-04T00:10:00.000Z",
+        host: { platform: "linux", arch: "x64", node: "v24", cpus: 4, memoryBytes: 8 * 1024 ** 3 },
+        isolation: { available: true, image: "sha256:test" },
+        load: {
+          org: "test",
+          members: 1000,
+          heavyPrincipals: 1,
+          replicas: 2,
+          seed: 1,
+          durationMs: ciProfile.durationMs,
+          warmupMs: ciProfile.warmupMs,
+          offered: { ...steadyLoad(1000), modelStreams, heavyConcurrency: 12 },
+          model: ciProfile.load.model,
+          cold: ciProfile.load.cold,
+        },
+        arms: { control },
+        budgets: evaluateBudgets({ tokensPerSecond: 20, budgets: D3_BUDGETS, control, revocation }),
+        revocation,
+        notes: ["Partial run."],
+      };
+      expect(brokenReason(report)).toBe(reason);
+      const markdown = renderMarkdown(report);
+      expect(markdown).toContain("# Isolation load: `ci` profile");
+      expect(markdown).toContain("Host: linux/x64");
+      expect(markdown).toContain("| Added warm p95");
+      expect(markdown).toContain("| connector | control |");
+      expect(markdown).toContain("| control | all |");
+      expect(markdown).toContain("Partial run.");
+      expect(markdown.split(reason)).toHaveLength(2);
+      if (!modelStreams) expect(markdown).not.toContain("model samples missing");
+    },
+  );
+
   it("renders the budget table and says why a run was skipped", () => {
     const control = arm("control", 0);
     const isolated = arm("isolated", 2, 1);

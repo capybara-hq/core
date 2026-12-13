@@ -884,7 +884,6 @@ export function renderMarkdown(report: IsolationLoadReport): string {
     "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |",
   );
   for (const workload of WORKLOAD_NAMES) {
-    if (report.isolation.available && !isolated) return "model samples missing in the isolated arm";
     for (const arm of [control, isolated]) {
       if (!arm) continue;
       const w = arm.workloads[workload];
@@ -981,7 +980,6 @@ export function renderMarkdown(report: IsolationLoadReport): string {
       "| Arm | Replica | Heavy calls | Member p95 baseline | Member p95 heavy | Member p95 rise |",
       "| --- | ---: | ---: | ---: | ---: | ---: |",
     );
-    if (report.isolation.available && !isolated) return "model samples missing in the isolated arm";
     for (const arm of [control, isolated]) {
       if (!arm) continue;
       lines.push(
@@ -1071,6 +1069,8 @@ export function renderMarkdown(report: IsolationLoadReport): string {
     lines.push("", "## How this was measured", "");
     for (const note of report.notes) lines.push(`- ${note}`);
   }
+  const reason = brokenReason(report);
+  if (reason) lines.push("", `**Incomplete run:** ${reason}.`);
   lines.push("");
   return lines.join("\n");
 }
