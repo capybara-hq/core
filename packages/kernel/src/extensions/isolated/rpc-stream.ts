@@ -7,8 +7,10 @@ import {
   validateDecoded,
 } from "./rpc-frame.js";
 
-const BYTES = 64 * 1024;
-const EVENTS = 64;
+export const STREAM_WINDOW_BYTES = 64 * 1024;
+const BYTES = STREAM_WINDOW_BYTES;
+export const STREAM_WINDOW_EVENTS = 64;
+const EVENTS = STREAM_WINDOW_EVENTS;
 const utf8 = new TextDecoder("utf-8", { fatal: true });
 function invalid(): never {
   throw new IsolatedRpcError("invalid");
@@ -111,6 +113,16 @@ export class StreamWriter {
     }
     this.check();
   }
+  /** A local binary sink uses the same cumulative window without a JSON record prefix. */
+  async binary(data: Uint8Array) {
+    this.check();
+    if (this.size || !data.length || data.length > STREAM_FRAME_BYTES) invalid();
+    await this.wait(data.length, 1);
+    this.check();
+    this.events++;
+    this.emit(Buffer.from(data));
+  }
+
   /** One serial producer. The four-byte record prefix never straddles frames. */
   async append(record: Buffer) {
     this.check();

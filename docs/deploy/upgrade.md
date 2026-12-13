@@ -361,6 +361,20 @@ net:
 - The shipped `docker/compose.yaml` already defines `object-store` for the bundled SeaweedFS. Keep
   its origin equal to `CAPYBARA_EXTENSION_CONFIG__OBJECT_STORE_S3__ENDPOINT` if you change it.
 
+**Host signing for brokered S3 providers.** The host uses its guarded network client only for
+`endpoint` (including the configured bucket host for virtual hosting, or the regional S3 origin
+when unset). Redirects are refused. Set the final origin directly. `publicEndpoint` is exclusively
+for signing browser requests and is never contacted by the signer. Set both to root origins.
+The host holds the credentials and sends the signed result only to the authorized caller.
+The provider coordinates operations through handles. Object bodies stay between the kernel
+and the host transport. This contract does not change the bundled provider pin.
+
+The broker explicitly sets region, credentials, endpoint, standard defaults and retry mode,
+one attempt and checksums only when required. FIPS, dual-stack, acceleration and region
+redirects are disabled. The pinned SDK has no single client switch for all shared configuration
+reads. Keep the kernel environment free of AWS client overrides (`AWS_*`) and shared AWS profiles
+(`~/.aws/config`). Configure storage through the provider's platform settings.
+
 **WebSockets and upgrades through an alias.** From the release that adds `ctx.net.websocket` and
 `ctx.net.upgrade`, an alias also says which operations it admits with `operations`: `fetch` (plain
 requests, the default, so existing aliases are unchanged), `websocket`, and `upgrade` (an HTTP/1.1

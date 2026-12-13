@@ -1,13 +1,20 @@
 // AWS SDK v3 (Apache-2.0) owns SigV4 request signing, GET presigning and POST policy signing.
 // The kernel constructs each command and guards the sole HTTP handler.
+import { Readable } from "node:stream";
+import type { ReadableStream as NodeStream } from "node:stream/web";
 import {
+  AbortMultipartUploadCommand,
+  CompleteMultipartUploadCommand,
+  CreateMultipartUploadCommand,
   DeleteObjectCommand,
   DeleteObjectsCommand,
   GetObjectCommand,
   HeadObjectCommand,
   ListObjectsV2Command,
+  PutObjectCommand,
   S3Client,
   S3ServiceException,
+  UploadPartCommand,
 } from "@aws-sdk/client-s3";
 import { createPresignedPost } from "@aws-sdk/s3-presigned-post";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
@@ -105,6 +112,13 @@ export class S3Transport {
         forcePathStyle: config.forcePathStyle,
         credentials: { accessKeyId: config.accessKeyId, secretAccessKey: config.secretAccessKey },
         requestHandler: s3RequestHandler(net, browser ? refuseStore : check),
+        useFipsEndpoint: false,
+        useDualstackEndpoint: false,
+        useArnRegion: false,
+        defaultsMode: "standard",
+        retryMode: "standard",
+        useAccelerateEndpoint: false,
+        disableMultiregionAccessPoints: true,
         maxAttempts: 1,
         followRegionRedirects: false,
         expectContinueHeader: false,
@@ -193,6 +207,139 @@ export class S3Transport {
     return { method: "POST", url, headers: {}, fields };
   }
 
+  async get(op: Extract<StorageOperation, { method: "get" }>, signal: AbortSignal) {
+    const { key, range } = op;
+    const response = await this.backend
+      .send(
+        new GetObjectCommand({
+          Bucket: this.bucket,
+          Key: key,
+          ...(range && { Range: `bytes=${range.start}-${range.end ?? ""}` }),
+        }),
+        { abortSignal: signal },
+      )
+      .catch((error) => {
+        if (
+          error instanceof S3ServiceException &&
+          error.name === "NoSuchKey" &&
+          error.$metadata.httpStatusCode === 404
+        )
+          return null;
+        throw error;
+      });
+    if (!response) return null;
+    const body = response.Body;
+    if (!body) return refuseStore();
+    try {
+      let size = response.ContentLength;
+      if (size === undefined || !Number.isSafeInteger(size) || size < 0) return refuseStore();
+      const length = size;
+      if (range) {
+        const match = response.ContentRange?.match(/^bytes (\d+)-(\d+)\/(\d+)$/);
+        if (!match || response.$metadata.httpStatusCode !== 206) return refuseStore();
+        size = Number(match[3]);
+        const last = Math.min(range.end ?? size - 1, size - 1);
+        if (
+          !Number.isSafeInteger(size) ||
+          size <= range.start ||
+          Number(match[1]) !== range.start ||
+          Number(match[2]) !== last ||
+          length !== last - range.start + 1
+        )
+          return refuseStore();
+      } else if (response.ContentRange || response.$metadata.httpStatusCode !== 200)
+        return refuseStore();
+      const head = {
+        key,
+        size,
+        contentType: response.ContentType ?? "",
+        ...(response.ETag && { etag: response.ETag.replaceAll('"', "") }),
+        ...(response.LastModified && { lastModified: response.LastModified.toISOString() }),
+      };
+      return { head, length, body: body.transformToWebStream() as ReadableStream<Uint8Array> };
+    } catch (error) {
+      if (body instanceof Readable) body.destroy();
+      throw error;
+    }
+  }
+
+  async put(
+    key: string,
+    contentType: string,
+    size: number,
+    body: ReadableStream<Uint8Array>,
+    signal: AbortSignal,
+  ) {
+    // The source can fail before SDK middleware attaches the HTTP consumer. The
+    // transfer completion promise independently propagates every source failure.
+    const input =
+      size === 0
+        ? new Uint8Array()
+        : Readable.fromWeb(body as unknown as NodeStream<Uint8Array>).on("error", () => {});
+    const response = await this.backend.send(
+      new PutObjectCommand({
+        Bucket: this.bucket,
+        Key: key,
+        ContentType: contentType,
+        ContentLength: size,
+        Body: input,
+      }),
+      { abortSignal: signal },
+    );
+    return {
+      key,
+      size,
+      contentType,
+      ...(response.ETag && { etag: response.ETag.replaceAll('"', "") }),
+    };
+  }
+
+  async begin(key: string, contentType: string, signal: AbortSignal) {
+    const response = await this.backend.send(
+      new CreateMultipartUploadCommand({ Bucket: this.bucket, Key: key, ContentType: contentType }),
+      { abortSignal: signal },
+    );
+    return response.UploadId || refuseStore();
+  }
+  async upload(key: string, id: string, part: number, data: Uint8Array, signal: AbortSignal) {
+    const response = await this.backend.send(
+      new UploadPartCommand({
+        Bucket: this.bucket,
+        Key: key,
+        UploadId: id,
+        PartNumber: part,
+        Body: data,
+        ContentLength: data.length,
+      }),
+      { abortSignal: signal },
+    );
+    return response.ETag || refuseStore();
+  }
+  async complete(
+    key: string,
+    id: string,
+    parts: { ETag: string; PartNumber: number }[],
+    signal: AbortSignal,
+  ) {
+    const response = await this.backend.send(
+      new CompleteMultipartUploadCommand({
+        Bucket: this.bucket,
+        Key: key,
+        UploadId: id,
+        MultipartUpload: { Parts: parts },
+      }),
+      { abortSignal: signal },
+    );
+    return response.ETag?.replaceAll('"', "");
+  }
+  async abort(key: string, id: string) {
+    // A cancelled upload has lost its request signal. Only cleanup can use this bounded call.
+    await this.backend.send(
+      new AbortMultipartUploadCommand({ Bucket: this.bucket, Key: key, UploadId: id }),
+      { abortSignal: AbortSignal.timeout(5000) },
+    );
+  }
+
   async head(key: string, signal: AbortSignal): Promise<ObjectHead | null> {
     try {
       const r = await this.backend.send(new HeadObjectCommand({ Bucket: this.bucket, Key: key }), {
@@ -267,4 +414,70 @@ export class S3Transport {
     );
     if (result.Errors?.length) refuseStore();
   }
+}
+
+/** One pair per isolated generation. Retiring it invalidates every in-flight operation. */
+export class StorageClients {
+  private active?:
+    | { config: Config; source: unknown; transport: S3Transport; stop: AbortController }
+    | undefined;
+  constructor(
+    private readonly net: Pick<ExtensionNet, "fetch">,
+    private readonly lifetime: AbortSignal,
+  ) {
+    lifetime.addEventListener("abort", () => this.clear(), { once: true });
+  }
+  acquire(config: Config, source: unknown) {
+    this.lifetime.throwIfAborted();
+    const old = this.active;
+    if (
+      old &&
+      old.source === source &&
+      Object.keys(schema.shape).every(
+        (k) => old.config[k as keyof Config] === config[k as keyof Config],
+      )
+    )
+      return old;
+    this.clear();
+    this.active = {
+      config: { ...config },
+      source,
+      transport: new S3Transport(config, this.net),
+      stop: new AbortController(),
+    };
+    return this.active;
+  }
+  private clear() {
+    const previous = this.active;
+    this.active = undefined;
+    previous?.stop.abort();
+    previous?.transport.close();
+  }
+}
+
+export function storageFailure(error: unknown) {
+  const status = error instanceof S3ServiceException ? error.$metadata.httpStatusCode : undefined;
+  const code = error instanceof S3ServiceException ? error.name : "";
+  const known = [
+    "AccessDenied",
+    "InvalidAccessKeyId",
+    "SignatureDoesNotMatch",
+    "RequestTimeTooSkewed",
+    "NoSuchBucket",
+    "NoSuchKey",
+    "NoSuchUpload",
+    "InvalidRange",
+    "SlowDown",
+    "ServiceUnavailable",
+    "InternalError",
+    "InvalidPart",
+    "InvalidPartOrder",
+    "EntityTooSmall",
+    "RequestTimeout",
+    "NotFound",
+  ];
+  return {
+    httpStatus: status && Number.isInteger(status) && status >= 100 && status <= 599 ? status : 0,
+    s3Code: known.includes(code) ? code : "Unknown",
+  };
 }

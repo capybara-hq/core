@@ -351,6 +351,20 @@ AWS S3), leave `CAPYBARA_WEB_OBJECT_STORE_URL` unset. Set the extension's `publi
 endpoint, or leave it empty for AWS, and allow the web origin in the bucket's CORS rules. The README
 section on object storage has CORS examples.
 
+**Host signing for brokered S3 providers.** The host uses its guarded network client only for
+`endpoint` (including the configured bucket host for virtual hosting, or the regional S3 origin
+when unset). Redirects are refused. Set the final origin directly. `publicEndpoint` is exclusively
+for signing browser requests and is never contacted by the signer. Set both to root origins.
+The host holds the credentials and sends the signed result only to the authorized caller.
+The provider coordinates operations through handles. Object bodies stay between the kernel
+and the host transport. This contract does not change the bundled provider pin.
+
+The broker explicitly sets region, credentials, endpoint, standard defaults and retry mode,
+one attempt and checksums only when required. FIPS, dual-stack, acceleration and region
+redirects are disabled. The pinned SDK has no single client switch for all shared configuration
+reads. Keep the kernel environment free of AWS client overrides (`AWS_*`) and shared AWS profiles
+(`~/.aws/config`). Configure storage through the provider's platform settings.
+
 ### More kernel settings: `compose.override.yaml`
 
 `compose.yaml` passes the kernel only the variables listed in its `x-kernel-env` block. To set any

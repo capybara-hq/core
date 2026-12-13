@@ -175,7 +175,7 @@ import {
 import { resolveUpstreamTarget } from "./pg-upstream-target.js";
 import { PushBroker, PushDeliveryBinding } from "./push-broker.js";
 import { IsolatedRpcError, MAX_RPC_LEASE_MS } from "./rpc.js";
-import { reviewedStorageConfig } from "./s3-transport.js";
+import { reviewedStorageConfig, StorageClients } from "./s3-transport.js";
 import { SANDBOX_POSTGRES_DIR } from "./sandbox.js";
 
 const codecRegistry = new CodecRegistry();
@@ -2008,10 +2008,20 @@ async function bind(
     }
     case "object-store": {
       reviewedStorageConfig(deploymentSchema, ctx.config);
-      const point = storageAdapter(descriptor.uri, async (op, signal) => {
+      const clients = new StorageClients(ctx.net, ctx.signal);
+      const point = storageAdapter(descriptor.uri, async (op, signal, io) => {
         const generation = ctx.config;
         const config = reviewedStorageConfig(deploymentSchema, generation);
-        const storage = new StorageBinding(op, config, ctx.net, () => ctx.config === generation);
+        const owner = clients.acquire(config, generation);
+        const storage = new StorageBinding(
+          op,
+          config,
+          owner.transport,
+          () => ctx.config === generation && !owner.stop.signal.aborted,
+          io,
+          { log: ctx.log, observer },
+          owner.stop.signal,
+        );
         try {
           return await send(
             id,
@@ -2028,7 +2038,7 @@ async function bind(
             },
           );
         } finally {
-          storage.close();
+          await storage.close();
         }
       });
       ctx.provide(objectStoreCodec.point, isolatedPoint(point));
