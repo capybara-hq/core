@@ -99,6 +99,7 @@
   "extensions/isolated-connector-child.test.ts",
   "extensions/isolated-connector-destinations.test.ts",
   "extensions/isolated-connector-codec.test.ts",
+  "extensions/isolated-conversation-target.test.ts",
   "extensions/isolated-demand.test.ts",
   "extensions/isolated-engine-admission.test.ts",
   "extensions/isolated-fair-queue.test.ts",
