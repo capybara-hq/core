@@ -58,6 +58,7 @@ export class GatewayRole {
       webhookMaxBodyBytes: config.channels.webhookMaxBodyBytes,
       devices: {
         gateway: this.devices,
+        throttler: this.throttler,
         maxFrameBytes: config.devices.dialIn.maxFrameBytes,
         streams: {
           viewers: this.viewers,

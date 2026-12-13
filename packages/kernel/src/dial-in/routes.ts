@@ -6,7 +6,7 @@ import {
   type DeviceStreamRoutesOptions,
   registerDeviceStreamRoutes,
 } from "../device-access/viewer-routes.js";
-import { errorBody } from "../errors.js";
+import { ApiError, errorBody } from "../errors.js";
 import { UpgradeServer, upgradeHandler } from "../http/upgrades.js";
 import { isEmbedTicket } from "../ui/embed-tickets.js";
 import type { DialInAdmission } from "./gateway.js";
@@ -18,6 +18,7 @@ export const DEVICE_PROTOCOL_HEADER = "x-capybara-device-protocol";
 
 /** What the route needs from the gateway (`DialInGateway`). */
 export interface DeviceRoutesGateway {
+  allowConnect(deviceId: string): Promise<boolean>;
   /** Who the credential stands for and the provider serving its device; null when unknown. */
   admit(credential: string): Promise<DialInAdmission>;
   /** Serves the upgraded socket (re-checks the credential with the socket paused). */
@@ -31,6 +32,7 @@ export interface DeviceRoutesGateway {
 
 export interface DeviceRoutesOptions {
   gateway: DeviceRoutesGateway;
+  throttler: NonNullable<DeviceStreamRoutesOptions["throttler"]>;
   /** `devices.dialIn.maxFrameBytes`: a larger incoming frame closes the socket (1009). */
   maxFrameBytes: number;
   /**
@@ -104,6 +106,14 @@ export async function registerDeviceConnectRoute(
     DEVICE_CONNECT_ROUTE,
     {
       preValidation: async (req, reply) => {
+        const limits = ["device-connect-ip"];
+        try {
+          await opts.throttler.reserve(limits, req, reply);
+        } catch (e) {
+          if (e instanceof ApiError && e.code === "rate_limited")
+            return reply.code(429).send(errorBody(e.code, e.message));
+          throw e;
+        }
         const cred = bearer(req);
         // an embed ticket is refused by its type before any lookup (plan task 3.2c)
         const admission =
@@ -116,6 +126,14 @@ export async function registerDeviceConnectRoute(
                 "device.credential_invalid",
                 "The machine credential is unknown or revoked. Run capybara-device logout, then capybara-device login.",
               ),
+            );
+        }
+        await opts.throttler.succeeded(limits, req);
+        if (!(await opts.gateway.allowConnect(admission.identity.deviceId))) {
+          return reply
+            .code(429)
+            .send(
+              errorBody("rate_limited", "Too many connections for this device. Try again later."),
             );
         }
         // switched off (in the org or on the deployment): the upgrade goes ahead and the

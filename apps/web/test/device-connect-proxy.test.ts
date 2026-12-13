@@ -211,7 +211,7 @@ describe("handleUpgrade", () => {
     expect(seen[0]?.headers.upgrade).toBe("websocket");
     expect(seen[0]?.headers.host).toBe(`127.0.0.1:${gw}`);
     expect(seen[0]?.headers.cookie).toBeUndefined();
-    expect(seen[0]?.headers["x-forwarded-for"]).toBeUndefined();
+    expect(seen[0]?.headers["x-forwarded-for"]).toBe("127.0.0.1");
 
     const reply = nextData(res.socket);
     res.socket.write("frame-1");

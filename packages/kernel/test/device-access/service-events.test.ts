@@ -420,6 +420,27 @@ it("a gap is waited out one stall window, then skipped with a warning", async ()
   ).toBe(true);
 });
 
+it("preserves retries at the backlog cap and rolls back excessive events", async () => {
+  const deviceId = await deviceWithHostService();
+  await expect(report(deviceId, 4097, "far")).rejects.toThrow(/delivery window/);
+  await db
+    .insertInto("device_service_events")
+    .values(
+      Array.from({ length: 1024 }, (_, i) => ({
+        org_id: orgId,
+        device_id: deviceId,
+        extension: EXT,
+        service: SERVICE,
+        seq: i + 2,
+        body: Buffer.from("copy"),
+      })),
+    )
+    .execute();
+  await expect(report(deviceId, 1026, "extra")).rejects.toThrow(/backlog/);
+  expect(await rowsOf(deviceId)).toHaveLength(1024);
+  expect(await report(deviceId, 2, "copy")).toBe("stored");
+});
+
 it("refuses a seq below 1", async () => {
   const deviceId = await deviceWithHostService();
   await expect(report(deviceId, 0, "e0")).rejects.toThrow(/positive safe integer/);

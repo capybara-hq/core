@@ -1375,6 +1375,26 @@ export class ExternalConversationsService {
     fence();
     const r = await this.eventLog.appendInReport(conversationId, appends);
     const written = r.events.filter((_, i) => r.fresh[i] === true);
+    // The conversation is locked. Count after deduplication and roll back a fresh batch
+    // above the daily budget before posting inbox items. Always let a request close.
+    if (written.some((e) => e.type !== "external_request_closed")) {
+      const excess = await this.db
+        .selectFrom("conversation_events")
+        .select("seq")
+        .where("org_id", "=", orgId)
+        .where("conversation_id", "=", conversationId)
+        .where("type", "in", [
+          "external_message",
+          "external_activity",
+          "external_request",
+          "external_turn",
+        ])
+        .where("created_at", ">=", sql<Date>`now() - interval '24 hours'`)
+        .offset(10000)
+        .limit(1)
+        .executeTakeFirst();
+      if (excess) throw new RangeError("Daily external event quota reached for this conversation");
+    }
     // a new request also reaches the owner's inbox (spec call 8), and a closed one leaves it (as
     // an answer does), in the same transaction
     for (const e of written) {

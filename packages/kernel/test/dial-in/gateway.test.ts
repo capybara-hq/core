@@ -29,6 +29,8 @@ import { DialInRelay } from "../../src/dial-in/relay.js";
 import { deviceJson } from "../../src/extensions/isolated/codecs/device-controls.js";
 import { currentScope, withOrgScope } from "../../src/infra/database/org-scope.js";
 import { TransactionHost } from "../../src/infra/database/transaction-host.js";
+import { credentialRedisKey } from "../../src/infra/throttler/credential-throttler.js";
+import { NAMED_THROTTLERS } from "../../src/infra/throttler/named-throttlers.js";
 import { DeviceProviders } from "../../src/sandbox/providers.js";
 import { DeviceProgramRestartedError } from "../../src/sandbox/request-not-sent.js";
 import { legacyDbFor } from "../helpers/conversations.js";
@@ -204,6 +206,22 @@ const held = async (deviceId: string) => {
 const codeOf = (body: string) => (JSON.parse(body) as { error: { code: string } }).error.code;
 
 describe("GET /device/connect", () => {
+  it("reserves the address budget before checking the machine credential", async () => {
+    const limit = NAMED_THROTTLERS.find((t) => t.name === "device-connect-ip");
+    if (!limit) throw new Error("Missing device connect limit");
+    const key = credentialRedisKey(limit, "127.0.0.1");
+    await redis.set(key, String(limit.limit), "PX", limit.ttl);
+    const admit = vi.spyOn(k.app.get(DialInGateway), "admit");
+    try {
+      const r = await refusal(url, { Authorization: "Bearer invalid" });
+      expect(r?.status).toBe(429);
+      expect(admit).not.toHaveBeenCalled();
+    } finally {
+      admit.mockRestore();
+      await redis.del(key);
+    }
+  });
+
   it("unknown credential is 401 before upgrade", async () => {
     const r = await refusal(url, {
       Authorization: `Bearer cap_dev_${"A".repeat(43)}`,
@@ -213,6 +231,39 @@ describe("GET /device/connect", () => {
     expect(codeOf(r?.body ?? "")).toBe("device.credential_invalid");
     const none = await refusal(url, { "X-Capybara-Device-Protocol": FAKE_DIAL_IN_PROTOCOL });
     expect(none?.status).toBe(401);
+  });
+
+  it("refuses excessive reconnects before taking over the live connection", async () => {
+    const m = await connected();
+    const key = `capk:device-rate:connect:${m.deviceId}`;
+    await redis.set(key, "30", "PX", 60000);
+    const r = await refusal(url, {
+      Authorization: `Bearer ${m.credential}`,
+      "X-Capybara-Device-Protocol": FAKE_DIAL_IN_PROTOCOL,
+    });
+    expect(r?.status).toBe(429);
+    expect(codeOf(r?.body ?? "")).toBe("rate_limited");
+  });
+
+  it("closes an over-budget security report before dispatch", async () => {
+    const m = await connected();
+    const machine = new EnvelopeMachine(url, m.credential);
+    await machine.opened;
+    await held(m.deviceId);
+    await redis.set(`capk:device-rate:report:${m.deviceId}`, "10", "PX", 60000);
+    machine.event({
+      type: "consent",
+      consent: {
+        epoch: "epoch-1",
+        revision: 1,
+        outsideSandbox: "off",
+        hostServices: "off",
+        services: [],
+      },
+    });
+    const closed = await machine.closed;
+    expect(closed.code).toBe(4400);
+    expect(closed.reason).toBe("too many device reports");
   });
 
   it("protocol 1 is 426 program_outdated", async () => {

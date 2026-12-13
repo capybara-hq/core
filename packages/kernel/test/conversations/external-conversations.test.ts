@@ -1340,6 +1340,32 @@ describe("the mirror", () => {
     expect(await echoes(id)).toEqual(["echo: mine", "sneaky"]);
   });
 
+  it("rolls back new external events over the daily budget and admits a retry", async () => {
+    const id = await startConversation("quota");
+    const ctx = fakeTargetConversations();
+    const append = (messageId: string) =>
+      withOrgScope(orgId, () =>
+        ctx.appendExternal({
+          orgId,
+          conversationId: id,
+          events: [
+            { type: "external_message", payload: { messageId, role: "assistant", text: "quota" } },
+          ],
+        }),
+      );
+    await append("kept");
+    await sql`INSERT INTO capybara.conversation_events (org_id, conversation_id, seq, type, payload)
+      SELECT ${orgId}, ${id}, n, 'external_activity', '{}'::jsonb FROM generate_series(100001,110000) AS n`.execute(
+      db,
+    );
+    await append("kept");
+    await expect(append("refused")).rejects.toThrow(/quota/);
+    await sql`DELETE FROM capybara.conversation_events WHERE org_id = ${orgId} AND conversation_id = ${id} AND seq >= 100001`.execute(
+      db,
+    );
+    await append("refused");
+  });
+
   it("appendExternal stores known fields only and enforces the event limits", async () => {
     const id = await startConversation("limits");
     const ctx = fakeTargetConversations();

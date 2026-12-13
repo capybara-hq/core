@@ -14,10 +14,10 @@
  *   (101, or 401 / 426 with JSON) itself.
  * - `Host` is the gateway's; forwarding headers, cookies and this server's peer marker are not
  *   sent.
- *   A `/device/stream` upgrade alone gets one `X-Forwarded-For`: the client address this server
+ *   Each upgrade gets one `X-Forwarded-For`: the client address this server
  *   derived ({@link GatewayProxy.clientOf}), replacing whatever the client sent, so the kernel's
- *   per-address viewer limit (trusted under its `http.trustProxy`, as for `/api`) counts each
- *   client, not this server. `/device/connect` gets none.
+ *   per-address upgrade limit (trusted under its `http.trustProxy`, as for `/api`) counts each
+ *   client separately.
  * - An error on either side destroys both sockets; a gateway that can't be reached gets 502.
  * - The gateway is CAPYBARA_WEB_GATEWAY_URL, else the kernel at CAPYBARA_KERNEL_URL.
  *
@@ -146,12 +146,10 @@ export function proxyDeviceConnect(
       const name = raw[i] as string;
       if (!DROP_REQUEST.has(name.toLowerCase())) lines.push(`${name}: ${raw[i + 1]}`);
     }
-    if ((req.url ?? "").split("?")[0] === DEVICE_STREAM_PATH) {
-      const client = cfg.clientOf ? cfg.clientOf(req) : req.socket.remoteAddress;
-      // an address only (no header injection through a malformed value)
-      if (client !== undefined && /^[0-9A-Fa-f:.]{2,45}$/.test(client))
-        lines.push(`X-Forwarded-For: ${client}`);
-    }
+    const client = cfg.clientOf ? cfg.clientOf(req) : req.socket.remoteAddress;
+    // an address only (no header injection through a malformed value)
+    if (client !== undefined && /^[0-9A-Fa-f:.]{2,45}$/.test(client))
+      lines.push(`X-Forwarded-For: ${client}`);
     up.write(`${lines.join("\r\n")}\r\n\r\n`);
     if (head.length > 0) up.write(head);
     up.pipe(socket);
