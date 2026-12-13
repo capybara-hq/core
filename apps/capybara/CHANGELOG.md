@@ -1,5 +1,19 @@
 # @capybara-hq/capybara
 
+## 0.1.0-rc.209
+
+### Patch Changes
+
+- dafda9f: Show retained extension data even when no plugins remain, link to data management, and block deletion when the preflight refresh fails.
+- 811bc4b: Start owner-device conversations in Request approval and show when a grant has ended. Show device names with IDs, compact empty permission lists, and localize login guidance and runtime cache cleanup messages.
+- Updated dependencies [4fc39b0]
+- Updated dependencies [cb8b5e5]
+- Updated dependencies [4fc39b0]
+- Updated dependencies [b823a45]
+- Updated dependencies [811bc4b]
+- Updated dependencies [34f0baa]
+  - @capybara-hq/kernel@0.1.0-rc.181
+
 ## 0.1.0-rc.208
 
 ### Patch Changes

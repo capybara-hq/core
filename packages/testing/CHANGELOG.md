@@ -1,5 +1,24 @@
 # @capybara-hq/testing
 
+## 0.1.0-rc.87
+
+### Minor Changes
+
+- 4fc39b0: Exercise the isolated `conversation-target@1` adapter with the test-only
+  `conversationTargetFixture` admission. Production catalog placement is unchanged.
+
+### Patch Changes
+
+- Updated dependencies [4fc39b0]
+- Updated dependencies [cb8b5e5]
+- Updated dependencies [4fc39b0]
+- Updated dependencies [b823a45]
+- Updated dependencies [811bc4b]
+- Updated dependencies [34f0baa]
+  - @capybara-hq/plugin-sdk@0.1.0-rc.127
+  - @capybara-hq/kernel@0.1.0-rc.181
+  - @capybara-hq/plugin-tools@0.1.0-rc.46
+
 ## 0.1.0-rc.86
 
 ### Patch Changes

@@ -6161,7 +6161,7 @@ export const SCOPED_SECRET_NAME_RE: RegExp;
 export function scopeIssue(scope: JsonValue): string | null;
 
 // @public
-export const SDK_VERSION = "0.1.0-rc.126";
+export const SDK_VERSION = "0.1.0-rc.127";
 
 // @public
 export function secret<T extends z.ZodTypeAny>(schema: T): T;

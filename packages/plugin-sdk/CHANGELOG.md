@@ -1,5 +1,16 @@
 # @capybara-hq/plugin-sdk
 
+## 0.1.0-rc.127
+
+### Minor Changes
+
+- 4fc39b0: Await `ctx.conversations.streamExternalText` to observe publication or rejection.
+  Drafts are disposable. Keep appending the final message through `appendExternal`.
+- b823a45: Declare reviewed credentials for model discovery, chat, embedding and image generation.
+  Model call options carry cancellation for discovery and credential presence for isolated
+  calls. The kernel reserves request budgets for these operations. Model providers still
+  require server full access until the isolation rollout reaches this point.
+
 ## 0.1.0-rc.126
 
 ### Patch Changes
