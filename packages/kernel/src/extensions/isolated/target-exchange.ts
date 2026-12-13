@@ -32,6 +32,7 @@ function refuse(): never {
 
 /** One broker endpoint per dispatch. Only the kernel selects the method and the dispatch owner. */
 export class TargetExchange {
+  private cachedRequest?: ReturnType<TargetExchange["buildRequest"]>;
   private upload?: { key: string; offset: number; sink: CodecSink } | undefined;
   constructor(
     private readonly codec: CodecInvocation<unknown, unknown>,
@@ -40,10 +41,23 @@ export class TargetExchange {
     private readonly signal: AbortSignal,
     private readonly budget: CodecSinkBudget | undefined,
   ) {
-    codec.signal.addEventListener("abort", () => this.upload?.sink.close(), { once: true });
+    codec.signal.addEventListener("abort", () => this.discardUpload(), { once: true });
+  }
+
+  private discardUpload() {
+    const upload = this.upload;
+    this.upload = undefined;
+    upload?.sink.close();
   }
 
   request() {
+    this.codec.remainingMs();
+    this.signal.throwIfAborted();
+    this.cachedRequest ??= this.buildRequest();
+    return this.cachedRequest;
+  }
+
+  private buildRequest() {
     const { codec, dispatch, signal, extension } = this;
     const handles = issueTargetHandles(
       codec,
@@ -61,6 +75,21 @@ export class TargetExchange {
   }
 
   async callback(
+    name: string,
+    args: unknown[],
+    requester: CodecScope,
+    ctx: ConversationsCtx,
+    signal: AbortSignal,
+  ) {
+    try {
+      return await this.receive(name, args, requester, ctx, signal);
+    } catch (error) {
+      this.discardUpload();
+      throw error;
+    }
+  }
+
+  private async receive(
     name: string,
     args: unknown[],
     requester: CodecScope,
@@ -100,13 +129,16 @@ export class TargetExchange {
         upload.sink.write(chunk);
         upload.offset += chunk.length;
         if (upload.offset < total) return null;
-        this.upload = undefined;
         try {
           body = parseBytes(upload.sink.take());
         } finally {
-          upload.sink.close();
+          this.discardUpload();
         }
-      } else if (name !== "target.write" || args.length !== 3 || this.upload) refuse();
+      } else {
+        if (name !== "target.write" || args.length !== 3) refuse();
+        // Writes are serialized by the child. A complete inline write abandons any partial body.
+        this.discardUpload();
+      }
       try {
         // These are the instance's gated ctx methods. They recheck the live row and the
         // provides lease after queueing and inside the durable transactions.

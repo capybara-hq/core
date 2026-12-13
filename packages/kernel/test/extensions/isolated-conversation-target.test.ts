@@ -1,7 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { expect, it, vi } from "vitest";
 import { mirrorScope } from "../../src/conversations/external/mirror-scope.js";
+import type { KernelExtensionContext } from "../../src/ctx/create-ctx.js";
 import { issuePersonHandle, revokePersonHandle } from "../../src/device-access/person-handles.js";
+import { createIsolatedBroker } from "../../src/extensions/isolated/broker.js";
 import {
   issueServiceMirror,
   issueTargetHandles,
@@ -29,7 +31,7 @@ function setup(role: CodecScope["role"] = "worker", deviceId: string | null = "d
   const codec = new CodecInvocation<unknown, unknown>(lane, {
     parentDeadline: performance.now() + 10000,
     maxTimeoutMs: 10000,
-    maxReferences: 4,
+    maxReferences: 3,
   });
   const revoked = new AbortController();
   const authority = { extension: "ext", signal: revoked.signal, check: vi.fn() };
@@ -156,6 +158,7 @@ it("restricts input pulls to the issuing scope and exact offset and releases par
     budget,
   );
   const request = exchange.request();
+  expect(exchange.request()).toBe(request);
   expect(request.input.pull).toBeTruthy();
   expect(codec.referenceCount).toBe(3);
   const ctx = {
@@ -190,7 +193,63 @@ it("restricts input pulls to the issuing scope and exact offset and releases par
   await chunk(0);
   expect(budget.usedBytes).toBe(65536);
   await expect(chunk(0)).rejects.toThrow();
+  expect(budget.usedBytes).toBe(0);
   expect(ctx.appendExternal).not.toHaveBeenCalled();
+  const write = () =>
+    exchange.callback(
+      "target.write",
+      [request.mirror, "setExternalState", { orgId: "org", conversationId: "c", state: "idle" }],
+      lane,
+      ctx,
+      codec.signal,
+    );
+  await expect(write()).resolves.toBeNull();
+  await chunk(0);
+  // An inline write supersedes an abandoned upload on this serialized channel.
+  await expect(write()).resolves.toBeNull();
+  expect(ctx.setExternalState).toHaveBeenCalledTimes(2);
+  expect(budget.usedBytes).toBe(0);
+  await chunk(0);
+  expect(budget.usedBytes).toBe(65536);
   codec.close();
   expect(budget.usedBytes).toBe(0);
+});
+
+it("rejects unknown target broker methods and wrong arities before reaching ctx", async () => {
+  const { lane, codec, args } = setup();
+  const target = new TargetExchange(
+    codec,
+    { method: "stop", args },
+    "ext",
+    codec.signal,
+    undefined,
+  );
+  const { mirror } = target.request();
+  const setExternalState = vi.fn();
+  const broker = createIsolatedBroker({
+    ctx: { conversations: { setExternalState } } as unknown as KernelExtensionContext,
+    plugin: "ext",
+    current: () => true,
+    network: async () => false,
+    effects: vi.fn(),
+    keys: vi.fn(),
+  });
+  const call = (method: string, values: unknown[]) =>
+    broker(
+      `broker.target.${method}`,
+      values,
+      { mode: "org", orgId: "org", target, codec },
+      codec.signal,
+      lane,
+    );
+  const valid = [mirror, "setExternalState", { orgId: "org", conversationId: "c", state: "idle" }];
+  await expect(call("publish", valid)).rejects.toThrow();
+  await expect(call("read", valid)).rejects.toThrow();
+  await expect(call("write", valid.slice(0, 2))).rejects.toThrow();
+  await expect(call("write", [...valid, null])).rejects.toThrow();
+  await expect(call("chunk", valid)).rejects.toThrow();
+  expect(setExternalState).not.toHaveBeenCalled();
+  await expect(call("write", valid)).resolves.toBeNull();
+  expect(setExternalState).toHaveBeenCalledOnce();
+  codec.close();
 });
