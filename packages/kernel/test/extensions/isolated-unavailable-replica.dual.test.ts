@@ -48,8 +48,9 @@ import { PrefixedStorage } from "../../src/storage/storage.service.js";
 import { ToolRegistry } from "../../src/tools/registry.js";
 import { clientPlugin } from "../client/client-env.js";
 import { expectSilentCallbackFenced, seedTwoToolCalls } from "../helpers/extension-tool-step.js";
+import { accountsFor } from "../helpers/identity.js";
 import { pluginTgz } from "../helpers/plugin-packages.js";
-import { eventsOf, runConfig } from "../helpers/runs.js";
+import { eventsOf, PW, runConfig } from "../helpers/runs.js";
 import { MemoryObjectStore } from "../storage/memory-store.js";
 
 vi.mock("../../src/extensions/isolated/revision.js", { spy: true });
@@ -161,10 +162,10 @@ async function startIsolatedReplicas(o: {
     .get(ClientBuilds)
     .useCliStorage(new PrefixedStorage({ provider: () => objects, plugins: async () => [] }));
   /** Installs a package and grants its revision on the isolation profile (`grant` false: none). */
-  const install = (bytes: Uint8Array, grant = true) =>
+  const install = (bytes: Uint8Array, grant = true, actor: string | null = null) =>
     asPlatform("stage the isolated extension", async () => {
       const review = await cli.installs.ingest(null, bytes, { source: "file", ref: "replica" });
-      await cli.ops.install(name, review.sha256, null);
+      await cli.ops.install(name, review.sha256, actor);
       if (grant) await grantPackageRevision(cli.app as never, bytes, { host: "available" });
       return review.sha256;
     });
@@ -733,6 +734,17 @@ it("keeps a plugin with client code serving while its upgrade waits for a grant"
     await expect(r.install(v2, false)).rejects.toMatchObject({
       code: "extension.permission_review_stale",
     });
+    const lower = await clientPlugin({
+      name,
+      version: "1.5.0",
+      components: [
+        { id: "board", slot: "org.page" },
+        { id: "panel", slot: "org.page" },
+      ],
+    });
+    await expect(r.install(lower, false)).rejects.toMatchObject({
+      code: "extension.permission_review_stale",
+    });
     await host.converge();
     const install = await r.db
       .selectFrom("extension_installs")
@@ -745,6 +757,39 @@ it("keeps a plugin with client code serving while its upgrade waits for a grant"
       candidate_version: "2.0.0",
       candidate_sha512: createHash("sha512").update(v2).digest("hex"),
     });
+    const admin = await accountsFor(r.db).createLocal({
+      login: "build-admin",
+      password: PW,
+      displayName: "Build admin",
+      superAdmin: true,
+    });
+    const build = (version: string) =>
+      clientPlugin({
+        name,
+        version,
+        components: [
+          { id: "board", slot: "org.page" },
+          { id: "panel", slot: "org.page" },
+        ],
+      });
+    const stageBuild = async (version: string, actor: string | null) => {
+      await expect(r.install(await build(version), false, actor)).rejects.toMatchObject({
+        code: "extension.permission_review_stale",
+      });
+      return (
+        await r.db
+          .selectFrom("extension_installs")
+          .select("candidate_version")
+          .where("name", "=", name)
+          .executeTakeFirstOrThrow()
+      ).candidate_version;
+    };
+    const b = "3.0.0+git.bbbbbbbbbbbb";
+    const c = "3.0.0+git.cccccccccccc";
+    expect(await stageBuild(b, null)).toBe(b);
+    expect(await stageBuild(c, null)).toBe(b);
+    expect(await stageBuild(c, admin.id)).toBe(c);
+    expect(await stageBuild("2.5.0", admin.id)).toBe(c);
     expect(host.current(name)?.version).toBe("1.0.0");
     expect(await r.statusRows()).toEqual([
       expect.objectContaining({

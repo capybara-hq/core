@@ -6141,6 +6141,8 @@
         "refresh": "Refresh and review again",
         "notApproved": "Not approved yet.",
         "pendingShort": "Waiting for permission approval",
+        "unavailable": "Permission review is unavailable. Try again shortly. If the problem persists, restore the plugin package by uploading the same version and files again.",
+        "pluginDetails": "Plugin details",
         "descriptionBlocked": "It cannot be approved until its purposes are added; what follows is for reading only.",
         "descriptionFullAccess": "This version needs full access. Read where it runs and the permissions to read, then confirm.",
         "restore": {
@@ -6959,6 +6961,7 @@
         },
         "need": {
           "fullAccess": "Needs full access to {realms} confirmed",
+          "packageUnavailable": "Package temporarily unavailable. Retry the review.",
           "fullAccessAny": "Needs full access confirmed",
           "review": "Needs its permissions reviewed",
           "republish": "{count, plural, one {# permission lacks} other {# permissions lack}} a purpose; republish it",

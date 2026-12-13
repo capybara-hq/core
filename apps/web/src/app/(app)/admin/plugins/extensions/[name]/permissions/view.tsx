@@ -128,8 +128,10 @@ function Review({
   });
 
   if (read.kind === "notFound" || live.kind === "notFound") return <NotFound />;
-  if (read.kind === "error") return <ErrorFrame reset={read.retry} />;
-  if (live.kind === "error") return <ErrorFrame reset={live.retry} />;
+  const unavailable =
+    read.kind === "error" && read.code === "extension.permission_review_unavailable";
+  if (read.kind === "error" && !unavailable) return <ErrorFrame reset={read.retry} />;
+  if (live.kind === "error" && !unavailable) return <ErrorFrame reset={live.retry} />;
 
   const data = read.kind === "ready" && live.kind === "ready" ? read.data : undefined;
   const review = data?.review;
@@ -211,24 +213,32 @@ function Review({
           }),
         ...(blocked && { note: t("blockedNote") }),
         cancel: { label: common("cancel"), onSelect: () => router.push(returnTo ?? back) },
-        primary: {
-          label: t("submit"),
-          onSelect: () => void submit(),
-          loading: approval.isPending,
-          disabled:
-            data === undefined ||
-            read.kind !== "ready" ||
-            read.refreshing ||
-            (live.kind === "ready" && live.refreshing) ||
-            stale ||
-            restore.isPending ||
-            blocked ||
-            warningsPending ||
-            (data.review.acknowledge.length > 0 && acknowledgement === undefined),
-        },
+        primary: unavailable
+          ? { label: common("retry"), onSelect: read.retry }
+          : {
+              label: t("submit"),
+              onSelect: () => void submit(),
+              loading: approval.isPending,
+              disabled:
+                data === undefined ||
+                read.kind !== "ready" ||
+                read.refreshing ||
+                (live.kind === "ready" && live.refreshing) ||
+                stale ||
+                restore.isPending ||
+                blocked ||
+                warningsPending ||
+                (data.review.acknowledge.length > 0 && acknowledgement === undefined),
+            },
       }}
-      {...(data === undefined && { loading: { content: [{ kind: "lines" as const, lines: 4 }] } })}
+      {...(data === undefined &&
+        !unavailable && { loading: { content: [{ kind: "lines" as const, lines: 4 }] } })}
     >
+      {unavailable && (
+        <Callout tone="warn" action={{ label: t("pluginDetails"), href: back }}>
+          {t("unavailable")}
+        </Callout>
+      )}
       {data && review && (
         <Stack gap={16}>
           {target !== undefined && (

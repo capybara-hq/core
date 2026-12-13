@@ -249,7 +249,9 @@ export interface PermissionInventoryEntry {
   /** The install's approved revision when it is another one (an upgrade waiting for review). */
   approved: (PermissionRevision & { generation: number }) | null;
   /** The install's candidate revision, waiting for review. */
-  candidate: PermissionRevision | null;
+  candidate:
+    | (PermissionRevision & { unavailable?: "unreadable"; reviewAfterInstall?: true })
+    | null;
   /** Per live replica, the placement from its last convergence (empty until it ran). */
   placements: PermissionReplicaPlacement[];
 }

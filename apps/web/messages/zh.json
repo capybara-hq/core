@@ -6129,6 +6129,8 @@
         "refresh": "刷新后重新审阅",
         "notApproved": "尚未批准。",
         "pendingShort": "等待确认权限",
+        "unavailable": "暂时无法审阅权限，请稍后重试。如果仍然无法审阅，请重新上传同一版本的原始插件包。",
+        "pluginDetails": "插件详情",
         "descriptionBlocked": "补充用途前不能批准；下面的内容只供查看。",
         "descriptionFullAccess": "这个版本需要完全访问权限。阅读运行位置和需要注意的权限后确认。",
         "restore": {
@@ -6947,6 +6949,7 @@
         },
         "need": {
           "fullAccess": "需要确认{realms}完全访问权限",
+          "packageUnavailable": "插件包暂时不可用，请稍后重试审阅。",
           "fullAccessAny": "需要确认完全访问权限",
           "review": "需要审阅权限",
           "republish": "{count} 项权限缺少用途，需重新发布",

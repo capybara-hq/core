@@ -50,6 +50,7 @@ import { type LoadedBootstrapManifest, loadBootstrapManifest } from "./bootstrap
 import { recordedBootstrapPins } from "./bootstrap-recorded-pins.js";
 import { ExtensionDbLogins } from "./db-logins.js";
 import { InstallAttempts } from "./install-attempts.js";
+import { supersedesCandidate } from "./install-candidate.js";
 import type { DesiredExtension } from "./installs.js";
 import { IsolationStatusReader } from "./isolated/status.js";
 import {
@@ -346,7 +347,7 @@ export class ExtensionAdminOps {
     sha256: string,
     version: string,
     target: { migrationSql: { file: string; sql: string }[]; section: PluginExtensionSection },
-    previous: { version: string } | undefined,
+    previous: { version: string; candidate_version: string | null } | undefined,
   ): Promise<void> {
     const pkg = await this.db
       .selectFrom("extension_packages")
@@ -358,6 +359,8 @@ export class ExtensionAdminOps {
       { plugin: name, version, sha512: pkg.sha512 },
       permissionSetOfSection(target.section, target.migrationSql),
       previous && isDowngrade(version, previous.version) ? "rollback" : "upgrade",
+      // The locked install already has a candidate. The upsert keeps it only if newer.
+      previous?.candidate_version == null,
     );
   }
 
@@ -642,6 +645,11 @@ export class ExtensionAdminOps {
       }
     }
     const row = await this.lockRow(name);
+    const staged =
+      row?.candidate_version && row.candidate_sha512
+        ? { version: row.candidate_version, sha512: row.candidate_sha512 }
+        : undefined;
+    const superseded = staged && supersedesCandidate(pkg, staged);
     if (publish && row?.desired_state !== "enabled")
       throw new ApiError("conflict", "The install is no longer enabled");
     await opts.checkTargetConsent?.();
@@ -881,7 +889,19 @@ export class ExtensionAdminOps {
           review?.consent.kind === "review" ||
           after.placement === "pending_review"
         ) {
-          await this.grants.setCandidate(name, revision);
+          // A super admin may explicitly select a different build at the same precedence.
+          const explicitBuild =
+            staged &&
+            actor !== null &&
+            !actorTokenId &&
+            !opts.owner &&
+            !opts.bootstrap &&
+            semver.valid(pkg.version) &&
+            semver.valid(staged.version) &&
+            semver.eq(pkg.version, staged.version);
+          if (!staged || superseded || supersedesCandidate(row, staged) || explicitBuild) {
+            await this.grants.setCandidate(name, revision);
+          }
           return { changed: false, state: "enabled", pending: true };
         }
         const permit = await this.attempts.prepare({
@@ -915,6 +935,8 @@ export class ExtensionAdminOps {
           oc.column("name").doUpdateSet({
             sha256,
             version: pkg.version,
+            // Both ordinary installs and isolated publication persist under the install lock.
+            ...(superseded ? { candidate_version: null, candidate_sha512: null } : {}),
             source,
             updated_by: actor,
             catalog_item_id: catalogItemId,
@@ -1501,6 +1523,8 @@ export class ExtensionAdminOps {
       .select([
         "extension_installs.sha256",
         "extension_installs.install_generation",
+        "extension_installs.candidate_version",
+        "extension_installs.candidate_sha512",
         "extension_installs.version",
         "extension_installs.source",
         "extension_installs.desired_state",

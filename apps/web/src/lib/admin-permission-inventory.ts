@@ -54,7 +54,7 @@ export interface PermissionInventoryEntry {
   grant: { withdrawn: string[]; serving: string[] } | null;
   /** The install's approved revision when it is another one (an upgrade waiting for review). */
   approved: (Revision & { generation: number }) | null;
-  candidate: Revision | null;
+  candidate: (Revision & { unavailable?: "unreadable"; reviewAfterInstall?: true }) | null;
   placements: RevisionPlacement[];
 }
 
@@ -70,7 +70,7 @@ export const hasUnsupportedHost = (entry: PermissionInventoryEntry) =>
   entry.placements.some((execution) => execution.placement === "unavailable");
 
 export const isPendingRevision = (entry: PermissionInventoryEntry) =>
-  entry.candidate !== null ||
+  pendingCandidate(entry) !== null ||
   !entry.decision.wouldServe ||
   entry.placements.some(
     ({ placement }) => placement === "unavailable" || placement === "pending_review",
@@ -83,7 +83,8 @@ export const inventoryPluginHref = (entry: PermissionInventoryEntry) =>
 
 /** A held-back revision that cannot be confirmed: it must be republished with its purposes. */
 export const needsRepublish = (entry: PermissionInventoryEntry) =>
-  entry.status === "missing_purposes" || entry.decision.missingPurposes.length > 0;
+  !reviewCandidate(entry) &&
+  (entry.status === "missing_purposes" || entry.decision.missingPurposes.length > 0);
 
 /**
  * Where a held-back revision is acted on (#1512): the confirm page, unless it cannot be confirmed
@@ -110,6 +111,10 @@ export const pendingCandidate = (entry: PermissionInventoryEntry) =>
     entry.candidate.sha512 !== entry.revision.sha512)
     ? entry.candidate
     : null;
+
+/** The review endpoint addresses a blocked install before its staged update. */
+export const reviewCandidate = (entry: PermissionInventoryEntry) =>
+  entry.candidate?.reviewAfterInstall ? null : pendingCandidate(entry);
 
 /** Every replica of every entry lacks an isolation supervisor: a condition of the host, not a row. */
 export const hostWithoutSupervisor = (entries: PermissionInventoryEntry[]) => {
