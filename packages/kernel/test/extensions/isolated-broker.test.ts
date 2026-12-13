@@ -1426,7 +1426,7 @@ it("binds a reviewed platform exchange to one POST and one exact tenant query", 
   });
   const target = { kind: "config-url", field: "apiUrl" } as const;
   const path = "/open-apis/tenant/v2/tenant/query";
-  const policy: CredentialPlacementDeclaration = {
+  const policy = {
     id: "login-app",
     operation: "directory.listMembers",
     platformCredential: true,
@@ -1446,7 +1446,7 @@ it("binds a reviewed platform exchange to one POST and one exact tenant query", 
       tokenPath: ["tenant_access_token"],
       expiresInPath: ["expire"],
     },
-  };
+  } satisfies CredentialPlacementDeclaration;
   const fetch = vi.fn(async (_url: string, _init?: RequestInit) =>
     Response.json({ tenant_access_token: "fixture", expire: 3600 }),
   );
