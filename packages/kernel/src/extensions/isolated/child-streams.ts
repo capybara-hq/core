@@ -56,33 +56,70 @@ interface NetReply {
   stream?: string;
 }
 
+/** Keep one staging chunk and the current source read. Never pull past an outstanding write. */
 async function requestBytes(
   body: ReadableStream<Uint8Array>,
   signal: AbortSignal,
-  upload: boolean,
+  call: InvokeBroker,
+  allowUpload: boolean,
 ) {
   const reader = body.getReader();
-  const chunks: Uint8Array[] = [];
-  let size = 0;
   const abort = () => void reader.cancel().catch(() => {});
   signal.addEventListener("abort", abort, { once: true });
+  let id: string | undefined;
+  let sent = 0;
+  let used = 0;
+  let buffer = Buffer.alloc(0);
+  const flush = async () => {
+    signal.throwIfAborted();
+    await call("net", "chunk", [id, sent], signal, buffer.subarray(0, used));
+    signal.throwIfAborted();
+    sent += used;
+    used = 0;
+  };
   try {
-    signal.throwIfAborted();
     for (;;) {
+      signal.throwIfAborted();
       const part = await reader.read();
+      signal.throwIfAborted();
       if (part.done) break;
-      size += part.value.byteLength;
-      if (!upload && size > ISOLATED_STREAM_CHUNK)
+      const total = sent + used + part.value.byteLength;
+      if (!allowUpload && total > ISOLATED_STREAM_CHUNK)
         throw new Error("The HTTP request body exceeds 64 KiB");
-      if (size > ISOLATED_MODEL_UPLOAD_BYTES)
+      if (total > ISOLATED_MODEL_UPLOAD_BYTES)
         throw new Error("The model request exceeds the upload budget");
-      if (part.value.byteLength) chunks.push(part.value);
+      if (!id && total > ISOLATED_STREAM_CHUNK) {
+        // Keep the invocation signal on open so a racing request cancellation can discard the ID.
+        id = await call<string>("net", "upload", []);
+        signal.throwIfAborted();
+        if (used === ISOLATED_STREAM_CHUNK) await flush();
+      }
+      // Grow small inline bodies lazily. Once uploading, reuse a single full-sized chunk.
+      const needed = Math.min(ISOLATED_STREAM_CHUNK, used + part.value.byteLength);
+      if (buffer.length < needed) {
+        const next = Buffer.alloc(
+          Math.min(ISOLATED_STREAM_CHUNK, Math.max(needed, buffer.length * 2)),
+        );
+        buffer.copy(next, 0, 0, used);
+        buffer = next;
+      }
+      for (let offset = 0; offset < part.value.byteLength; ) {
+        const count = Math.min(buffer.length - used, part.value.byteLength - offset);
+        buffer.set(part.value.subarray(offset, offset + count), used);
+        used += count;
+        offset += count;
+        if (id && used === buffer.length) await flush();
+      }
     }
-    signal.throwIfAborted();
-    return Buffer.concat(chunks, size);
+    if (!id) return { body: buffer.toString("base64", 0, used) };
+    if (used) await flush();
+    return { upload: { id, size: sent } };
+  } catch (error) {
+    abort();
+    if (id) await call("net", "discard", [id]).catch(() => {});
+    throw error;
   } finally {
     signal.removeEventListener("abort", abort);
-    await reader.cancel().catch(() => {});
     reader.releaseLock();
   }
 }
@@ -148,23 +185,11 @@ export function childNet(
         return new Response(null, { status: result.status });
       }
       const data = request.body
-        ? await requestBytes(request.body, s, modelUpload() && request.method === "POST")
+        ? await requestBytes(request.body, s, call, modelUpload() && request.method === "POST")
         : undefined;
-      let upload: string | undefined;
       let response: NetReply;
       try {
-        if (data && data.length > ISOLATED_STREAM_CHUNK) {
-          upload = await call<string>("net", "upload", [data.length], s);
-          for (let offset = 0; offset < data.length; offset += ISOLATED_STREAM_CHUNK) {
-            await call(
-              "net",
-              "chunk",
-              [upload, offset],
-              s,
-              data.subarray(offset, offset + ISOLATED_STREAM_CHUNK),
-            );
-          }
-        }
+        s.throwIfAborted();
         response = await call<NetReply>(
           "net",
           "fetch",
@@ -174,14 +199,14 @@ export function childNet(
               method: request.method,
               headers: [...request.headers],
               redirect: request.redirect,
-              ...(upload ? { upload } : data && { body: data.toString("base64") }),
+              ...data,
             },
             opts,
           ],
           s,
         );
       } catch (error) {
-        if (upload) await call("net", "discard", [upload]).catch(() => {});
+        if (data?.upload) await call("net", "discard", [data.upload.id]).catch(() => {});
         throw error;
       }
       return new Response(

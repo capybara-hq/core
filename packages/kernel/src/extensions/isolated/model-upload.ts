@@ -18,16 +18,10 @@ export class ModelUpload {
     private readonly codec: CodecInvocation<unknown, unknown>,
     private readonly budget: CodecSinkBudget,
     limit: number,
-    size: unknown,
   ) {
-    if (
-      !Number.isSafeInteger(limit) ||
-      typeof size !== "number" ||
-      !Number.isSafeInteger(size) ||
-      size <= ISOLATED_STREAM_CHUNK ||
-      size > Math.min(limit, ISOLATED_MODEL_UPLOAD_BYTES)
-    )
-      refuse();
+    // Unknown wire length. Reserve the whole trusted allowance before accepting any chunk.
+    const size = Math.min(limit, ISOLATED_MODEL_UPLOAD_BYTES);
+    if (!Number.isSafeInteger(limit) || size <= ISOLATED_STREAM_CHUNK) refuse();
     if (!budget.reserve(size)) throw new IsolatedRpcError("overloaded");
     try {
       this.body = new Uint8Array(size);
@@ -66,7 +60,10 @@ export class ModelUpload {
       offset !== this.offset ||
       !(chunk instanceof Uint8Array) ||
       chunk.byteLength === 0 ||
-      chunk.byteLength !== Math.min(ISOLATED_STREAM_CHUNK, body.byteLength - this.offset)
+      chunk.byteLength > ISOLATED_STREAM_CHUNK ||
+      (this.offset === 0 && chunk.byteLength !== ISOLATED_STREAM_CHUNK) ||
+      this.offset % ISOLATED_STREAM_CHUNK !== 0 ||
+      this.offset + chunk.byteLength > body.byteLength
     ) {
       this.discard(id, requester);
       return refuse();
@@ -75,15 +72,15 @@ export class ModelUpload {
     this.offset += chunk.byteLength;
   }
 
-  take(id: string, requester: CodecScope) {
+  take(id: string, requester: CodecScope, size: number) {
     const body = this.active(id, requester);
-    if (this.offset !== body.byteLength) {
+    if (this.offset <= ISOLATED_STREAM_CHUNK || this.offset !== size) {
       this.discard(id, requester);
       return refuse();
     }
     if (!this.codec.releaseHandle(this.id, requester)) return refuse();
     // From here the fetch owns the reservation until it settles, even during cancellation.
     this.codec.signal.removeEventListener("abort", this.release);
-    return { body, release: this.release };
+    return { body: body.subarray(0, this.offset), release: this.release };
   }
 }

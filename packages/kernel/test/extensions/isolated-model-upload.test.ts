@@ -172,6 +172,102 @@ describe("model vendor uploads", () => {
       codec.close();
     }
   });
+  it.each([
+    { offset: 0, expectedReads: 5, cancel: false },
+    { offset: 0, expectedReads: 5, cancel: true },
+    { offset: chunk, expectedReads: 8, cancel: false },
+  ])(
+    "stops source reads at a delayed acknowledgement (offset=$offset, cancel=$cancel)",
+    async ({ offset, expectedReads, cancel }) => {
+      const { codec, send, budget, sent } = setup();
+      const controller = new AbortController();
+      let resume!: () => void;
+      const gate = new Promise<void>((resolve) => {
+        resume = resolve;
+      });
+      let ack!: () => void;
+      const waiting = new Promise<void>((resolve) => {
+        ack = resolve;
+      });
+      const slow: InvokeBroker = async <T>(...args: Parameters<InvokeBroker>) => {
+        const result = await send<T>(...args);
+        if (args[1] === "chunk" && args[2][1] === offset) {
+          ack();
+          await gate;
+        }
+        return result;
+      };
+      const net = childNet(
+        slow,
+        () => codec.signal,
+        () => false,
+        () => true,
+      );
+      let reads = 0;
+      let bytes = 0;
+      const cancelled = vi.fn();
+      // No stream-level prefetch. The fifth quarter-chunk distinguishes a large body from inline.
+      const body = new ReadableStream<Uint8Array>(
+        {
+          pull(source) {
+            reads++;
+            const part = new Uint8Array(chunk / 4).fill(reads);
+            bytes += part.byteLength;
+            source.enqueue(part);
+            if (reads === 12) source.close();
+          },
+          cancel: cancelled,
+        },
+        { highWaterMark: 0 },
+      );
+      const init = { method: "POST", body, duplex: "half", signal: controller.signal };
+      const request = net.fetch(url, init);
+      try {
+        await Promise.race([
+          waiting,
+          request.then(() => {
+            throw new Error("missing credit");
+          }),
+        ]);
+        expect([reads, bytes]).toEqual([expectedReads, expectedReads * (chunk / 4)]);
+        expect(budget.usedBytes).toBe(size);
+        expect(sent).not.toHaveBeenCalled();
+        if (cancel) controller.abort();
+        resume();
+        if (cancel) {
+          await expect(request).rejects.toThrow();
+          expect(cancelled).toHaveBeenCalledOnce();
+          expect([reads, bytes]).toEqual([expectedReads, expectedReads * (chunk / 4)]);
+          expect(sent).not.toHaveBeenCalled();
+        } else {
+          await request;
+          expect([reads, bytes]).toEqual([12, 3 * chunk]);
+          const data = sent.mock.calls[0]?.[1].body as Uint8Array;
+          expect(data.byteLength).toBe(3 * chunk);
+          expect(data.at(-1)).toBe(12);
+        }
+        expect(budget.usedBytes).toBe(0);
+        expect(codec.referenceCount).toBe(0);
+      } finally {
+        resume();
+        await request.catch(() => {});
+        codec.close();
+      }
+    },
+  );
+  it("keeps an exact inline model body off the shared pool even without spare capacity", async () => {
+    const { net, codec, sent, budget } = setup(new CodecSinkBudget(1));
+    try {
+      const data = new Uint8Array(chunk).fill(19);
+      await net.fetch(url, { method: "POST", body: data });
+      const delivered = sent.mock.calls[0]?.[1].body;
+      expect(delivered instanceof Uint8Array && Buffer.from(delivered).equals(data)).toBe(true);
+      expect(budget.usedBytes).toBe(0);
+      expect(codec.referenceCount).toBe(0);
+    } finally {
+      codec.close();
+    }
+  });
   it("keeps inline bodies available and the ordinary 64 KiB ceiling unchanged", async () => {
     const { send, call, scope, codec, sent } = setup();
     try {
@@ -185,7 +281,7 @@ describe("model vendor uploads", () => {
         ordinary.fetch(url, { method: "POST", body: new Uint8Array(chunk + 1) }),
       ).rejects.toThrow("64 KiB");
       delete scope.credentialConfig;
-      await expect(call("upload", [size])).rejects.toThrow();
+      await expect(call("upload", [])).rejects.toThrow();
       expect(sent).toHaveBeenCalledOnce();
     } finally {
       codec.close();
@@ -196,14 +292,14 @@ describe("model vendor uploads", () => {
     const b = setup(a.budget);
     try {
       await expect(a.call("upload", [size + 1])).rejects.toThrow();
-      const handle = await a.call("upload", [size]);
+      const handle = await a.call("upload", []);
       await a.call("chunk", [handle, 0, new Uint8Array(chunk)]);
       expect(a.budget.usedBytes).toBe(size);
-      await expect(b.call("upload", [size])).rejects.toMatchObject({ code: "overloaded" });
+      await expect(b.call("upload", [])).rejects.toMatchObject({ code: "overloaded" });
       a.parent.abort();
       expect(a.budget.usedBytes).toBe(0);
       await expect(a.call("chunk", [handle, chunk, new Uint8Array(chunk)])).rejects.toThrow();
-      await b.call("upload", [size]);
+      await b.call("upload", []);
     } finally {
       a.codec.close();
       b.codec.close();
@@ -233,11 +329,79 @@ describe("model vendor uploads", () => {
       codec.close();
     }
   });
-  it("rejects excess transport size and denied network access before dispatch", async () => {
-    const limit = ISOLATED_MODEL_UPLOAD_BYTES + 1;
-    const { codec, call, net, sent, network, budget } = setup(new CodecSinkBudget(limit), limit);
+  it("reserves the smaller of the trusted method limit and the transport ceiling", async () => {
+    const budget = new CodecSinkBudget(ISOLATED_MODEL_UPLOAD_BYTES - 1);
+    const reserve = vi.spyOn(budget, "reserve");
+    const a = setup(budget, ISOLATED_MODEL_UPLOAD_BYTES + 1);
     try {
-      await expect(call("upload", [limit])).rejects.toMatchObject({ code: "refused" });
+      await expect(a.call("upload", [])).rejects.toMatchObject({ code: "overloaded" });
+      expect(reserve).toHaveBeenCalledWith(ISOLATED_MODEL_UPLOAD_BYTES);
+      expect(budget.usedBytes).toBe(0);
+    } finally {
+      a.codec.close();
+    }
+  });
+  it("refuses an actual body above the method limit and returns the reservation", async () => {
+    const { net, codec, sent, budget } = setup();
+    try {
+      await expect(
+        net.fetch(url, { method: "POST", body: new Uint8Array(size + 1) }),
+      ).rejects.toThrow();
+      expect(budget.usedBytes).toBe(0);
+      expect(codec.referenceCount).toBe(0);
+      expect(sent).not.toHaveBeenCalled();
+    } finally {
+      codec.close();
+    }
+  });
+  it.each(["cancel", "error"])(
+    "releases a staged upload on a pending source read (%s)",
+    async (exit) => {
+      const { net, codec, sent, budget } = setup();
+      const controller = new AbortController();
+      let pending!: (source: ReadableStreamDefaultController<Uint8Array>) => void;
+      const waiting = new Promise<ReadableStreamDefaultController<Uint8Array>>((resolve) => {
+        pending = resolve;
+      });
+      const cancel = vi.fn();
+      let reads = 0;
+      const body = new ReadableStream<Uint8Array>(
+        {
+          pull(source) {
+            if (++reads === 1) source.enqueue(new Uint8Array(chunk + 1));
+            else pending(source);
+          },
+          cancel,
+        },
+        { highWaterMark: 0 },
+      );
+      const init = { method: "POST", body, duplex: "half", signal: controller.signal };
+      const request = net.fetch(url, init);
+      try {
+        const source = await Promise.race([
+          waiting,
+          request.then(() => {
+            throw new Error("missing read");
+          }),
+        ]);
+        expect(budget.usedBytes).toBe(size);
+        if (exit === "cancel") controller.abort();
+        else source.error(new Error("stream failed"));
+        await expect(request).rejects.toThrow();
+        if (exit === "cancel") expect(cancel).toHaveBeenCalledOnce();
+        expect(budget.usedBytes).toBe(0);
+        expect(codec.referenceCount).toBe(0);
+        expect(sent).not.toHaveBeenCalled();
+      } finally {
+        controller.abort();
+        codec.close();
+      }
+    },
+  );
+  it("rejects a forged upload length and denied network access before dispatch", async () => {
+    const { codec, call, net, sent, network, budget } = setup();
+    try {
+      await expect(call("upload", [size])).rejects.toMatchObject({ code: "refused" });
       network.mockResolvedValue(false);
       await expect(
         net.fetch(url, { method: "POST", body: new Uint8Array(size) }),
@@ -253,7 +417,7 @@ describe("model vendor uploads", () => {
     async (fault) => {
       const { codec, call, sent, budget } = setup();
       try {
-        const id = await call("upload", [size]);
+        const id = await call("upload", []);
         const result =
           fault === "truncated" || fault === "mixed"
             ? call("fetch", [
@@ -261,7 +425,7 @@ describe("model vendor uploads", () => {
                 {
                   method: "POST",
                   headers: [],
-                  upload: id,
+                  upload: { id, size },
                   ...(fault === "mixed" && { body: "AA==" }),
                 },
               ])
@@ -278,19 +442,37 @@ describe("model vendor uploads", () => {
       }
     },
   );
+  it.each(["wrong total", "after tail"])("rejects malformed completion (%s)", async (fault) => {
+    const { codec, call, budget, sent } = setup();
+    try {
+      const id = await call("upload", []);
+      await call("chunk", [id, 0, new Uint8Array(chunk)]);
+      await call("chunk", [id, chunk, new Uint8Array(1)]);
+      const invalid =
+        fault === "wrong total"
+          ? call("fetch", [url, { method: "POST", headers: [], upload: { id, size: chunk + 2 } }])
+          : call("chunk", [id, chunk + 1, new Uint8Array(1)]);
+      await expect(invalid).rejects.toThrow();
+      expect(budget.usedBytes).toBe(0);
+      expect(sent).not.toHaveBeenCalled();
+    } finally {
+      codec.close();
+    }
+  });
   it("rejects another lane and consumes the completed handle once", async () => {
     const { lane, codec, call, sent, budget } = setup();
     try {
-      const id = await call("upload", [chunk + 1]);
+      const id = await call("upload", []);
       await expect(
         call("chunk", [id, 0, new Uint8Array(chunk)], { ...lane, lane: "other" }),
       ).rejects.toThrow();
       await call("chunk", [id, 0, new Uint8Array(chunk)]);
       await call("chunk", [id, chunk, new Uint8Array(1)]);
-      const args = [url, { method: "POST", headers: [], upload: id }];
+      const args = [url, { method: "POST", headers: [], upload: { id, size: chunk + 1 } }];
       await call("fetch", args);
       await expect(call("fetch", args)).rejects.toThrow();
       expect(sent).toHaveBeenCalledOnce();
+      expect(sent.mock.calls[0]?.[1].body).toHaveLength(chunk + 1);
       expect(budget.usedBytes).toBe(0);
     } finally {
       codec.close();

@@ -231,7 +231,7 @@ const requestInit = z.strictObject({
   method: z.string().max(12),
   headers: z.array(z.tuple([z.string(), z.string()])).max(64),
   redirect: z.enum(["error", "manual", "follow"]).optional(),
-  upload: referenceId.optional(),
+  upload: z.strictObject({ id: referenceId, size: z.number().int().positive() }).optional(),
   body: z
     .string()
     .max(4 * Math.ceil(CHUNK_BYTES / 3))
@@ -672,10 +672,13 @@ export function createIsolatedBroker(options: BrokerOptions): IsolatedBroker {
       init.upload &&
       (!requester || !staged || init.method !== "POST" || init.body !== undefined)
     ) {
-      if (requester) staged?.discard(init.upload, requester);
+      if (requester) staged?.discard(init.upload.id, requester);
       return refuse();
     }
-    const upload = init.upload && requester ? staged?.take(init.upload, requester) : undefined;
+    const upload =
+      init.upload && requester
+        ? staged?.take(init.upload.id, requester, init.upload.size)
+        : undefined;
     try {
       if (org !== undefined) await authorize();
       if (!isCurrent(signal)) return refuse();
@@ -1106,12 +1109,11 @@ export function createIsolatedBroker(options: BrokerOptions): IsolatedBroker {
           return refuse();
         const upload = modelUploads.get(scope);
         if (name === "net.upload") {
-          if (upload || args.length !== 1) return refuse();
+          if (upload || args.length !== 0) return refuse();
           const opened = new ModelUpload(
             scope.codec,
             options.modelUploadBudget,
             config.uploadBytes,
-            args[0],
           );
           modelUploads.set(scope, opened);
           return opened.handle;
