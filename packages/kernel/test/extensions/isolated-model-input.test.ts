@@ -1,7 +1,9 @@
 import { randomUUID } from "node:crypto";
+import type { ModelInfo, ModelRequest } from "@capybara-hq/plugin-sdk";
 import { expect, it, vi } from "vitest";
 import { CodecSinkBudget } from "../../src/extensions/isolated/codecs/index.js";
 import { ModelInputs, readModelInput } from "../../src/extensions/isolated/codecs/model-input.js";
+import { chatRequest, resultRequest } from "../../src/extensions/isolated/codecs/model-request.js";
 import { RpcByteChunk } from "../../src/extensions/isolated/rpc-frame.js";
 
 const large = { input: ["🌐".repeat(80_000)] };
@@ -91,3 +93,80 @@ it("keeps small inputs inline and rejects oversized inputs before dispatch", asy
   expect(send).toHaveBeenCalledOnce();
   expect(read).not.toHaveBeenCalled();
 });
+
+const info: ModelInfo = {
+  id: "chat",
+  displayName: "Chat",
+  contextWindow: 8192,
+  maxOutputTokens: 1024,
+  parameters: [],
+  capabilities: { vision: true, tools: false, reasoning: false, midConversationSystem: false },
+};
+function dispatch() {
+  return {
+    inputs: new ModelInputs(new CodecSinkBudget()),
+    signal: live,
+    deadline: until(),
+    send: vi.fn(),
+  };
+}
+it.each(["ref", "budget", "vision", "encoding"])(
+  "rejects unservable media before invoking the child (%s)",
+  async (problem) => {
+    const target = dispatch();
+    const request: ModelRequest = {
+      model: info.id,
+      system: [],
+      tools: [],
+      params: {},
+      maxOutputTokens: 100,
+      messages: [
+        {
+          role: "user",
+          content: [
+            {
+              type: "image",
+              mediaType: "image/png",
+              source:
+                problem === "ref"
+                  ? { kind: "ref", fileId: randomUUID() }
+                  : { kind: "base64", data: problem === "encoding" ? "AB==" : "AAAA" },
+            },
+          ],
+        },
+      ],
+    };
+    const chat = chatRequest(
+      request,
+      { ...info, capabilities: { ...info.capabilities, vision: problem !== "vision" } },
+      problem === "budget" ? 2 : 3,
+      5000,
+      target,
+    );
+    await expect(chat.next()).rejects.toMatchObject({ kind: "invalid_request" });
+    expect(target.send).not.toHaveBeenCalled();
+  },
+);
+it.each([11, Number.NaN, -1, 0.5])(
+  "checks every input before dispatch even if aggregate usage would fit (%s)",
+  async (tokens) => {
+    const target = dispatch();
+    const count = vi.fn((_model: string, text: string) => (text === "second" ? tokens : 1));
+    await expect(
+      resultRequest(
+        {
+          method: "embed",
+          request: { model: "emb", input: ["first", "second"] },
+          info: { maxBatch: 2, maxInputTokens: 10, dimensions: [2], defaultDimensions: 2 },
+        },
+        count,
+        target,
+      ),
+    ).rejects.toMatchObject({ kind: "invalid_request" });
+    expect(count.mock.calls).toEqual([
+      ["emb", "first"],
+      ["emb", "second"],
+    ]);
+    expect(target.send).not.toHaveBeenCalled();
+  },
+);

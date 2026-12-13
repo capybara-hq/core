@@ -40,6 +40,7 @@ export class ModelInputs {
     signal: AbortSignal,
     deadline: number,
     send: (input: Input) => Promise<T>,
+    requireHandle = false,
   ): Promise<T> {
     const check = () => {
       checkModelCancellation(signal);
@@ -55,7 +56,7 @@ export class ModelInputs {
     if (size > ISOLATED_MODEL_UPLOAD_BYTES || value === undefined)
       throw modelError("invalid_request");
     // Leave room for the method, lease and invocation envelope.
-    if (size <= CODEC_CONTROL_BYTES / 2) {
+    if (!requireHandle && size <= CODEC_CONTROL_BYTES / 2) {
       check();
       const result = await send({ inline: value });
       check();
