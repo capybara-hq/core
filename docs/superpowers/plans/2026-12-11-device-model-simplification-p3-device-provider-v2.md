@@ -15,7 +15,7 @@ the operation-scoped surface, the SDK runtime sources and the providers' staged 
   proofs and owed kills are kept, but keyed by the `@2` exec tag instead of `SandboxExecutionRef`
   and the operation scope.
 - **Dial-in providers.** `capybara-device` stays the machine half of the dial-in protocol, which
-  takes major version 8. `device-local` maps `@2` one-to-one onto protocol 8. The machine is the
+  takes major version 9. `device-local` relays work over protocol 9. The machine is the
   `owner` provider's side of the trust boundary, so it verifies signed approvals with phase 2's
   `verifySignedApproval`. `device-local` passes them through unread.
 - **Instance providers.** `device-docker` and `device-e2b` run commands directly as their
@@ -29,6 +29,23 @@ the operation-scoped surface, the SDK runtime sources and the providers' staged 
 §7 (SDK and plugins lists) and §8 phase 3. The overview is
 [2026-12-11-device-model-simplification.md](2026-12-11-device-model-simplification.md).
 
+## Starting point and execution order (2026-12-13)
+
+Start each repository from current `origin/main`. Core at `d40419259` includes phases 1 and 2
+(#1914, #1934, #1935), protocol 8 and SDK rc.126. The specification's earlier wire number
+was consumed by signed approvals. Only phase 3 uses protocol **9**.
+
+- Port the Task 1 and 2 changes from `feat/1556-p3-prep` (through `9652120b6`) onto this
+  baseline. Redo the separate protocol commit (`9b0466c69`) against the signed protocol.
+  Do not replace current files wholesale with the phase 1 draft.
+- Reapply Task 8 through plugins `2ed1616a`, excluding the local SDK link commit `1f628ee6`.
+  No local links or draft lockfile resolutions may reach the PR.
+- Review Task 1 first, then Tasks 2 and 6 in parallel, then Tasks 3, 7 and 8 in parallel.
+  Task 4 follows Task 3. Task 9 can run alongside Task 4 after the provider reviews.
+  Task 5 follows Task 4. Task 10 integrates both repositories. Review each trust boundary
+  and migration separately. Use temporary local builds for cross-repository tests until
+  the SDK is published. Run the changed tests and `pnpm verify --fast` before each PR.
+
 ## Global Constraints
 
 The overview's global constraints apply. In addition:
@@ -41,7 +58,10 @@ The overview's global constraints apply. In addition:
   provider.
 - An `owner` provider verifies every approval in `rules.approvals` with `verifySignedApproval`
   against keys pinned on its side of the trust boundary. A failed check refuses the call with the
-  phase 2 code `approval_signature_invalid`. `device-local`'s side is the machine.
+  phase 2 code `approval_signature_invalid` for required authority. Preserve #1935 for
+  remembered private hosts. Strip an invalid remembered proof and any access depending on it,
+  report the refusal and let unrelated work continue. Keep #1934's delegated hosts on the
+  first command of every run. `device-local`'s side is the machine.
 - **Kept from `@1`:**
   - the multi, brokered, org-scoped point;
   - `createFileSystem` / `destroyFileSystem[ByName]` / `create` / `resume` / `suspend` /
@@ -89,7 +109,7 @@ The overview's global constraints apply. In addition:
 **Files:**
 - Modify: `packages/plugin-sdk/src/device-provider.ts`. Rewrite it as `@2`:
   `DEVICE_PROVIDER_EXTENSION_POINT = "device-provider@2"`.
-- Modify: `packages/plugin-sdk/src/device-operation.ts`. Delete it. Move the kept error classes
+- Delete: `packages/plugin-sdk/src/device-operation.ts`. Move the kept errors and profile type
   into `device-provider.ts`: `SandboxWorkUnsettledError`, `SandboxScopeDeniedError`,
   `DeviceRequestNotSentError`, `SandboxOperationOutcomeUnknownError` and `PermissionProfile`.
 - Delete: `packages/plugin-sdk/src/sandbox-runtime-source.ts`,
@@ -98,10 +118,17 @@ The overview's global constraints apply. In addition:
 - Modify: `packages/plugin-sdk/src/sandbox-write-denies.ts`. Delete `SANDBOX_WRITE_POLICY_PYTHON`
   and the Python-only helpers. Keep the TypeScript deny tables, which phase 1's machine rules use.
 - Modify: `packages/plugin-sdk/src/device-protocol.ts`:
-  - `DEVICE_PROTOCOL_VERSION = 8`;
+  - `DEVICE_PROTOCOL_VERSION = 9`;
   - delete `DeviceOperation`, the `prepare*` / `browse*` / `background*` / `revokeOperation` /
     `bindInstance` ops, `parseSandboxPermissionSupport` and `permissionSupport` on the hello;
-  - add the protocol 8 ops of Task 6.
+  - add the protocol 9 ops of Task 6. Retain strict parsing of the `signed` request and result,
+    hello `keys` and `keysRevision`, the `keys` and `signature.refused` events, consent and
+    `OperationRules.approvals` including frame bounds. Test round trips and malformed inputs.
+    Keep phase 2's `device-signed-approval.ts` and shared `outsideExecSigningText` on rebase.
+- Preserve the 4.2c `Promise<void>` contracts in `dial-in.ts` (`onClose`) and `ctx.ts`
+  (`requestSiteAccess`). Both are already on main. Task 7 updates the consumers.
+- Port the removal of the obsolete runtime-source check and its fixtures, including the
+  matching changes in `tools/checks` and `tools/ci`. Keep bootstrap integrity checks.
 - Modify: `packages/plugin-sdk/src/device-service.ts`. Remove `DeviceServiceNetwork.loopbackPorts`
   and `parseLoopbackPorts`. The kernel stops sending them (see Task 3); the grant tables go in
   phase 4.
@@ -126,7 +153,7 @@ The overview's global constraints apply. In addition:
     These are three named methods rather than an overloaded `exec`, so that the types stay simple
     for an enterprise implementer.
   - `kill(h, { tags: string[] }, signal): Promise<{ killed: string[] }>`.
-  - `readFile(h, { path, rules }, signal)`, `writeFile(h, { path, bytes, rules }, signal)` and
+  - `readFile(h, { path, maxBytes, rules }, signal)`, `writeFile(h, { path, bytes, rules }, signal)` and
     `stat(h, { path, rules }, signal)`. A write outside `rules.writeRoots` throws
     `SandboxScopeDeniedError`.
   - `interface DeviceProvider` with `declarations`, the kept lifecycle, `report`, `exec`, the
@@ -151,8 +178,8 @@ it("refuses outsideSandbox or hostServices without owner", () => {
     .toThrow(/hostServices requires owner/);
 });
 it("names the point @2", () => expect(DEVICE_PROVIDER_EXTENSION_POINT).toBe("device-provider@2"));
-it("protocol is 8 and has no scoped operations", () => {
-  expect(DEVICE_PROTOCOL_VERSION).toBe(8);
+it("protocol is 9 and has no scoped operations", () => {
+  expect(DEVICE_PROTOCOL_VERSION).toBe(9);
   expect(() => parseDeviceFrame({ type: "req", body: { op: "prepareReadFile" } })).toThrow();
 });
 it("parses an exec result's network report, capped at 20 per list", () => { /* 25 asks → TypeError */ });
@@ -160,7 +187,7 @@ it("parses an exec result's network report, capped at 20 per list", () => { /* 2
 
 - [ ] **Step 2: Run** `pnpm exec vitest run packages/plugin-sdk/test/device-provider-v2.test.ts`.
   Expected: FAIL, because `assertDeviceProviderDeclarations` is not exported.
-- [ ] **Step 3: Implement** the types and parsers above. Move the kept error classes, and delete
+- [ ] **Step 3: Implement** the types and parsers above. Move the kept errors and profile type, and delete
   the files and exports listed.
 - [ ] **Step 4: Run** the test, then `pnpm typecheck`. Expected: the test passes. Typecheck fails
   only in the kernel, testing, device and fixtures, which Tasks 2–6 fix. The work lands on one
@@ -188,12 +215,14 @@ it("parses an exec result's network report, capped at 20 per list", () => { /* 2
 
 **Interfaces:**
 - Consumes: Task 1 types; phase 2 `SignedApproval`, `PinnedKey`, `canonicalJson`.
-- Produces: `runDeviceProviderConformance(opts: { provider: () => DeviceProvider; handle: () => Promise<{ h: unknown; dispose(): Promise<void> }>; privateTarget?: { host: string; port: number }; signing?: { key: ReturnType<typeof fakeSigningKey>; deviceId: string } }): void`.
-  It registers `describe` blocks. `privateTarget` is a reachable private-range echo server the
-  test harness provides; `signing` is required when `declarations.owner`.
+- Produces: `runDeviceProviderConformance(opts: DeviceProviderConformanceOptions)`.
+  Preserve the prep harness with fresh providers, `handle(provider, { rules })`, disposal,
+  token-bearing private targets and positive controls. Replace its pending owner cases with
+  actual signed operations using the phase 2 key and statement types. Exercise replay of a
+  single-use call with a fresh tag, while preserving reusable grants.
 
 - [ ] **Step 1: Write the suite's self-test** in `packages/testing/test/device-provider-conformance.test.ts`.
-  It runs the suite against the device-fake `@2` fixture (Task 3) and against a deliberately
+  It runs the suite against the new `packages/kernel/test/fixtures/plugins/device-fake/v2.ts` (wired in Task 3) and against a deliberately
   broken provider that ignores `rules.writeRoots`. Expect the broken one to fail exactly
   `writes are refused outside writeRoots` (the suite exposes `collectFailures()` for this
   self-test).
@@ -222,12 +251,14 @@ it("parses an exec result's network report, capped at 20 per list", () => { /* 2
     { allowlist: ["example.com"] }` reaches example.com through the proxy and refuses
     `example.org`.
 - [ ] **Step 3: Run** `pnpm exec vitest run packages/testing/test/device-provider-conformance.test.ts`.
-  Expected: PASS for device-fake. The broken provider fails only the named case.
+  Retain the prep checks for tag status, restart, gone, network narrowing and cutting open
+  connections. Recheck all 18 broken variants against their named cases and add owner failures.
+  Record skips separately. The policy fake alone cannot establish provider conformance.
 - [ ] **Step 4:** Commit `feat(testing): device-provider@2 conformance suite`.
 
 ### Task 3: The kernel loads only `@2` and reads declarations
 
-**Repository:** core.
+**Repository:** core. **Review:** independent (loading and owner authority).
 
 **Files:**
 - Modify: `packages/kernel/src/sandbox/providers.ts`. Accept only `DEVICE_PROVIDER_EXTENSION_POINT`
@@ -239,8 +270,16 @@ it("parses an exec result's network report, capped at 20 per list", () => { /* 2
   not declare it. For a provider without `egressAllowlist` in an org whose effective device
   network is an allowlist, throw the `unavailable` reason (`provider_no_allowlist`, English
   actionable text naming the org setting).
-  Once the owner declaration exists, the owner device's workspace must equal
-  `<home>/.capybara/workspace/<deviceId>` when the home is known; refuse otherwise.
+  For owner devices always use open public networking. Apply the allowlist refusal only to
+  non-owner providers. Validate the workspace at admission and independently in
+  `ownerWriteRoots`, passing the authoritative device ID into the root facts. Require an absolute
+  normalized path ending in `/.capybara/workspace/<deviceId>` with the exact device ID as the
+  final segment. With a known home require the entire path to equal
+  `<home>/.capybara/workspace/<deviceId>`. With unknown home keep the workspace-only restriction.
+  Test another device's ID, malformed paths, wrong home and valid free/project roots directly
+  and through admission. A rejected workspace must never become a write root.
+- Update `packages/kernel/src/ctx/device-provider-check.ts` and the extension point registration
+  checks. Test rejection through actual extension loading as well as the provider registry.
 - Modify: `packages/kernel/src/sandbox/device-services.ts`. Stop sending `loopbackPorts`, and
   drop `knownLoopbackRefusal`. Loopback grants become inert; phase 4 deletes them.
 - Modify: `packages/kernel/test/fixtures/plugins/device-fake/index.ts`,
@@ -291,7 +330,10 @@ it("parses an exec result's network report, capped at 20 per list", () => { /* 2
 - Modify: `packages/kernel/src/db/kernel-schema.ts` (`SandboxOperationIntentsTable`, `:88`).
 - Modify: `packages/kernel/src/sandbox/operation-intents.ts` (1923 lines). Make it one intent per
   `(device, tag)`, written before the provider call, inside the device lease. Delete the
-  scope-based admission. Phase 1's rule revision and epoch decide admission.
+  scope-based admission. Preserve the rule revision, key epoch, signing fail-fast checks,
+  delegation revocation and admission deadlines. Never persist raw proofs in audit output.
+  Scope settlement to the device and org. A file write has no provider exec tag to query.
+  Record its uncertain outcome without replaying the write.
 - Modify: `packages/kernel/src/sandbox/operation-reconcile.job.ts`. Settle an intent whose outcome
   is unknown with `backgroundStatus({ tag })`. For a foreground exec, `unknown` is recorded as
   failed and is never re-run.
@@ -313,7 +355,7 @@ it("parses an exec result's network report, capped at 20 per list", () => { /* 2
 - Consumes: Task 1 `startBackground` / `backgroundStatus` / `kill`; phase 1
   `OperationRulesService.forOperation`.
 - Produces: `SandboxOperationIntents.begin({ orgId, deviceId, tag, method, rules, inputHash, runId, callId }): Promise<IntentRow>`,
-  `settle(tag, outcome)` and `oweKill(trx, { deviceId, tags | "all", reason })`.
+  `settle({ deviceId, tag }, outcome)` and `oweKill(trx, { deviceId, tags | "all", reason })`.
 
 - [ ] **Step 1: Write the failing tests:**
   - `exec intent outcome unknown settles by tag status`: the fake provider drops the relay after
@@ -334,7 +376,7 @@ it("parses an exec result's network report, capped at 20 per list", () => { /* 2
 
 ### Task 5: Delete `permissionSupport` from the kernel
 
-**Repository:** core.
+**Repository:** core. **Review:** independent (migration and admission).
 
 **Files:**
 - Delete: `packages/kernel/src/sandbox/permission-runtime-reports.ts` and its tests.
@@ -372,23 +414,24 @@ it("parses an exec result's network report, capped at 20 per list", () => { /* 2
   Expected: PASS.
 - [ ] **Step 5:** Commit `refactor(kernel): drop permissionSupport; devices report declarations`.
 
-### Task 6: `capybara-device` on protocol 8
+### Task 6: `capybara-device` on protocol 9
 
 **Repository:** core. **Review:** independent (machine trust boundary).
 
 **Decision:** the machine half of `@2` lives in `capybara-device`. `device-local` is a relay: it
-maps each `@2` call to one protocol 8 request and adds nothing. Signed approvals in `rules` are
+maps work calls to protocol 9 requests and retains fencing and stream handling. Signed approvals in `rules` are
 verified on the machine. This is the "keys pinned on its side of the trust boundary" of §6.4.
 
 **Files:**
-- Modify: `packages/plugin-sdk/src/device-protocol.ts` (Task 1). Protocol 8 request ops are:
+- Modify: `packages/plugin-sdk/src/device-protocol.ts` (Task 1). Protocol 9 request ops are:
   - `exec`, `backgroundStart`, `backgroundStatus`, `backgroundTail`, `kill`;
   - `readFile`, `writeFile`, `stat`, `list`, `scan`;
   - `create`, `resume`, `suspend`, `destroy`;
-  - the `service.*` ops.
+  - the `service.*` ops and phase 2’s `signed` op.
 
-  Each work op carries `rules: OperationRules`.
-- Modify: `packages/device/src/server-ops.ts`. Replace `serveOperationV3` with `serveOperationV8`,
+  Exec, background start, file operations, create, resume and service ensure carry rules.
+  Status, tail and kill address existing tags. Keep control operations separate.
+- Modify: `packages/device/src/server-ops.ts`. Replace `serveOperationV3` with `serveOperationV9`,
   which dispatches the ops above to the phase 1 backend and the in-process file ops. Delete the
   scope, browse, prepare, `revokeOperation` and `bindInstance` paths.
 - Modify: `packages/device/src/exec/operation-supervisor.ts`. Key the journal by tag. Delete the
@@ -396,35 +439,47 @@ verified on the machine. This is the "keys pinned on its side of the trust bound
 - Delete: `packages/device/src/exec/instance-binding.ts`, if nothing but `bindInstance` uses it.
   Verify with grep first.
 - Modify: `packages/device/src/staged-device.ts` and `staged-session.ts`. Use the hello for
-  protocol 8, with no `permissionSupport`.
-- Test: `packages/device/test/server-ops-v8.test.ts`, plus a device-local test running
+  protocol 9, with no `permissionSupport`.
+- Test: `packages/device/test/server-ops-v9.test.ts`, plus a device-local test running
   `runDeviceProviderConformance` against a real `capybara-device` (Task 7).
-- Add `.changeset/device-protocol-8.md` (`@capybara-hq/device`).
+- Prepare the `@capybara-hq/device` changeset for the last release PR in Task 10.
 
 **Interfaces:**
-- Consumes: Task 1 protocol types; phase 2 machine verification (`verifyApprovalsForOperation` in
-  `packages/device/src/keys/`).
-- Produces: protocol 8 on the wire, `capybara-device/8`.
+- Consumes: Task 1 protocol types; phase 2 machine verification (`MachineSignatures.admitWidening`
+  in `packages/device/src/keys/admit.ts`). Adapt tracking and revocation to tags. Reconcile the
+  phase 2 consent changes in that file, `keys/revocations.ts` and the SDK signing text. Preserve
+  exact command verification, revocation when the switch is turned off and spending the nonce
+  under lock before setting consent. Test concurrent replay, switch revocation and mismatched
+  command text. Retain the signed host-service and key-management flows.
+- Produces: protocol 9 on the wire, `capybara-device/9`.
 
-- [ ] **Step 1: Write the failing test** `server-ops-v8.test.ts`:
-  - `refuses a protocol 6 or 7 hello with an update hint`;
+- [ ] **Step 1: Write the failing test** `server-ops-v9.test.ts`:
+  - `refuses a protocol 8 or older hello with an update hint`;
   - `exec carries rules and returns a network report`;
   - `an exec with outsideSandbox and no valid approval is refused approval_signature_invalid and
     logged in commands.log`;
   - `kill by tag stops a background start`.
-- [ ] **Step 2: Run** `pnpm exec vitest run packages/device/test/server-ops-v8.test.ts`.
+- [ ] **Step 2: Run** `pnpm exec vitest run packages/device/test/server-ops-v9.test.ts`.
   Expected: FAIL.
 - [ ] **Step 3: Implement.**
 - [ ] **Step 4: Run** it, then `pnpm exec vitest run packages/device`. Expected: PASS. The OS
   tests run in CI.
-- [ ] **Step 5:** Commit `feat(device)!: protocol 8 for device-provider@2`.
+- [ ] **Step 5:** Commit `feat(device)!: protocol 9 for device-provider@2`.
 
 ### Task 7: `device-local` on `@2`
 
 **Repository:** plugins. **Review:** independent (relay of signed approvals).
 
 **Files (plugins `origin/main` paths):**
-- Modify: `plugins/device-local/src/provider.ts`. Map each `@2` method to the protocol 8 op.
+- Modify `plugins/device-local/src/hello.ts`. Await cleanup in async `onClose`. Preserve the
+  signed relay, keys and revision reporting and signature refusal events. Test failure and
+  ordering through the relay, including rejection of protocol 8.
+- Modify `plugins/browser/src/browser.ts` and tests to await `requestSiteAccess` and propagate
+  its rejection through the tool call. Update mocks and add a Browser changeset.
+- Carry plugins `fix/action-toast` commit `3e3f2949` with its local-agents regression tests and
+  changeset. Check that `refuse` returns `tone: "error"`. Use one published SDK across the train,
+  at least `0.1.0-rc.126` for `UiActionResult.tone` and containing the Task 1 contract.
+- Modify: `plugins/device-local/src/provider.ts`. Map wire operations to protocol 9.
   Delete `refuseRaw`, `scopedCall`, `native`, `prepare`, `browse`, `revokeOperation`, the
   `background` mapping, `update` and `commandLimits`.
 - Modify: `plugins/device-local/src/index.ts`. Set `declarations: { owner: true, outsideSandbox:
@@ -432,7 +487,7 @@ verified on the machine. This is the "keys pinned on its side of the trust bound
   `permissionSupport`.
 - Modify: `plugins/device-local/src/report.ts`. Delete `supportOf`, `closedSupport` and
   `localChangeHint`. Keep `describeLocalDevice` with the §5.2 wording.
-- Modify: `plugins/device-local/src/frames.ts`. Use protocol 8 frame shapes.
+- Modify: `plugins/device-local/src/frames.ts`. Use protocol 9 frame shapes.
 - Modify: `plugins/device-local/src/bindings.ts`. Keep the instance generation for `resume`.
   Remove everything `bindInstance` needed only for the scoped surface.
 - Modify: `plugins/device-local/package.json`. Bump the SDK. Use the root `pnpm.overrides` per
@@ -502,7 +557,7 @@ verified on the machine. This is the "keys pinned on its side of the trust bound
 
 ### Task 9: READMEs and guides for `@2` (small)
 
-**Repository:** plugins. Antigravity.
+**Repository:** plugins.
 
 **Files:** `plugins/device-docker/README.md`, `plugins/device-e2b/README.md`,
 `plugins/device-local/README.md` and `plugins/device-local/guides/connect.md` / `connect.zh.md`.
@@ -517,12 +572,22 @@ verified on the machine. This is the "keys pinned on its side of the trust bound
 
 **Repository:** core and plugins.
 
-- [ ] **Step 1:** Merge the core PR (Tasks 1–6), then the core version PR, which publishes the
-  SDK, device, testing and images.
-- [ ] **Step 2:** Plugins PR (Tasks 7–9) with the SDK override, then the plugins version PR.
-- [ ] **Step 3:** Core bumps `bootstrap.json` pins. `pnpm check:bootstrap --network` is green.
-- [ ] **Step 4:** Live acceptance, on a real Mac and a real Linux box with `capybara-device login`
-  again:
+- [ ] **Step 1:** The coordinator merges the core PR (Tasks 1–6), then the version PR for the SDK,
+  testing and affected core packages. Inspect the generated version diff for an implicit device
+  bump from the SDK dependency. Hold any release that would publish protocol 9 devices early.
+- [ ] **Step 2:** Test Tasks 7–9 against the published SDK and testing packages. Verify one SDK
+  resolution, no local links and the local-agents regression. Release the plugins train including
+  Browser, local-agents and all three providers through the plugins PR and version PR.
+- [ ] **Step 3:** Refresh core `packages/kernel/bootstrap.json` pins and run
+  `pnpm check:bootstrap --network`. After the plugins and pins are available, ship the device
+  changeset and release **device last**. Verify the published versions and protocol together.
+  Protocol 8 devices (including rc.66) cannot connect to deployments running the new
+  `device-local`. This brief gap is accepted before 0.1.0. Release device immediately after
+  the pins land.
+- [ ] **Step 4:** Schedule acceptance with the maintainer. Have the super admin review the pending
+  local-agents revision on each deployment before testing (#1940). Use an isolated Mac setup and
+  local Docker for Linux, with fresh `capybara-device login` and key enrollment. Keep live E2B
+  checks separately gated on the approved environment. Record any unavailable cases explicitly.
   - `next dev` in the background, then `curl localhost:3000`, then the browser opens the page;
   - a private host ask, then remembered;
   - a signed outside-sandbox call;
