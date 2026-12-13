@@ -638,7 +638,12 @@ describe("device stream viewer", () => {
         async () => {},
       );
       await registerDeviceConnectRoute(app, {
-        gateway: { admit: async () => null, accept: async () => {} },
+        throttler: { reserve: async () => {}, succeeded: async () => {} },
+        gateway: {
+          allowConnect: async () => true,
+          admit: async () => null,
+          accept: async () => {},
+        },
         maxFrameBytes: 1024 * 1024,
         streams: {
           viewers: {

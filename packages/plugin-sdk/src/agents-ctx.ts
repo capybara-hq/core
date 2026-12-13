@@ -138,7 +138,7 @@ export interface PeopleCtx {
 }
 
 /** Why a read of `ctx.agents`, `ctx.conversations` or `ctx.people` was refused. */
-export type CtxReadErrorCode = "invalid_args" | "org_disabled";
+export type CtxReadErrorCode = "invalid_args" | "org_disabled" | "external_event_limit";
 
 /** A call of `ctx.agents` / `ctx.conversations` / `ctx.people` was refused. */
 export class CtxReadError extends Error {

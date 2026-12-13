@@ -193,6 +193,17 @@ export const NAMED_THROTTLERS: readonly NamedThrottler[] = [
     message: "Too many device sign-in polls; try again later",
     getTracker: ip,
   },
+  // Count failed credentials per address. Valid machines share no failure budget.
+  {
+    name: "device-connect-ip",
+    group: "device-connect",
+    onSuccess: "refund",
+    limit: 120,
+    ttl: 60_000,
+    code: "rate_limited",
+    message: "Too many device connection attempts. Try again later.",
+    getTracker: ip,
+  },
   // device stream viewer upgrades per client address (`GET /device/stream`, a raw gateway route
   // reserving through CredentialThrottler before the upgrade): every attempt costs a ticket
   // GETDEL, so an unauthenticated flood is bounded; a panel reconnects a few times a minute

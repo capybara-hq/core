@@ -1340,6 +1340,71 @@ describe("the mirror", () => {
     expect(await echoes(id)).toEqual(["echo: mine", "sneaky"]);
   });
 
+  it("pauses mirroring once per UTC day, preserves retries and closes, then resumes", async () => {
+    const id = await startConversation("quota");
+    const ctx = fakeTargetConversations();
+    const append = (messageId: string) =>
+      withOrgScope(orgId, () =>
+        ctx.appendExternal({
+          orgId,
+          conversationId: id,
+          events: [
+            { type: "external_message", payload: { messageId, role: "assistant", text: "quota" } },
+          ],
+        }),
+      );
+    const send = (events: ExternalEvent[]) =>
+      withOrgScope(orgId, () => ctx.appendExternal({ orgId, conversationId: id, events }));
+    await send([
+      {
+        type: "external_request",
+        payload: {
+          requestId: "pending",
+          title: "Continue?",
+          options: [{ id: "yes", label: { en: "Yes", zh: "是" } }],
+        },
+      },
+    ]);
+    await append("kept");
+    const bucket = () =>
+      db.updateTable("conversations").where("org_id", "=", orgId).where("id", "=", id);
+    await bucket().set({ external_event_count: 4_000_000 }).execute();
+    await append("kept");
+    for (const message of ["refused", "again"])
+      await expect(append(message)).rejects.toMatchObject({ code: "external_event_limit" });
+    await expect(
+      send([
+        { type: "external_request_closed", payload: { requestId: "pending", reason: "cancelled" } },
+        { type: "external_turn", payload: { state: "failed", error: "test" } },
+      ]),
+    ).rejects.toMatchObject({ code: "external_event_limit" });
+    const log = await eventsOf(id);
+    expect(log.filter((e) => e.type === "external_request_closed")).toHaveLength(1);
+    expect(
+      log.filter(
+        (e) =>
+          e.type === "external_activity" &&
+          (e.payload as { title: string }).title.startsWith("Mirroring paused"),
+      ),
+    ).toHaveLength(1);
+    expect(
+      log.some(
+        (e) =>
+          e.type === "external_message" &&
+          (e.payload as { messageId: string }).messageId === "refused",
+      ),
+    ).toBe(false);
+    await bucket().set({ external_event_day: 0 }).execute();
+    await append("refused");
+    expect(
+      (await eventsOf(id)).some(
+        (e) =>
+          e.type === "external_message" &&
+          (e.payload as { messageId: string }).messageId === "refused",
+      ),
+    ).toBe(true);
+  });
+
   it("appendExternal stores known fields only and enforces the event limits", async () => {
     const id = await startConversation("limits");
     const ctx = fakeTargetConversations();

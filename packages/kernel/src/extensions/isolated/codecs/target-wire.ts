@@ -153,7 +153,7 @@ export class ChildTarget {
           );
         }
       }
-      if (reply === "invalid_args" || reply === "org_disabled")
+      if (reply === "invalid_args" || reply === "org_disabled" || reply === "external_event_limit")
         throw new CtxReadError(reply, "External conversation write refused");
       if (reply !== null) throw new IsolatedRpcError("refused");
     };

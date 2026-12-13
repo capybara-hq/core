@@ -1227,7 +1227,7 @@ export class CtxReadError extends Error {
 }
 
 // @public
-export type CtxReadErrorCode = "invalid_args" | "org_disabled";
+export type CtxReadErrorCode = "invalid_args" | "org_disabled" | "external_event_limit";
 
 // @public
 export function decodeDialInStreamData(message: Uint8Array): {

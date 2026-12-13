@@ -60,6 +60,8 @@ import type { KernelSchemaDb } from "../db/kernel-schema.js";
 // revision, carries no account reference and is erased with the org's override row.
 // 0266 adds deployment install attempts and receipts. Account erasure clears the reviewer.
 // Named review scope is represented by attempt-specific digests. No org rows are owned here.
+// 0267 adds the UTC day and event count to conversations. Both counters are erased with the
+// conversation and introduce no new references.
 // The fingerprint includes relation/column identities and ordered PK, UNIQUE and inbound/outbound FK
 // columns and actions, including FKs from outside the kernel schema.
 export async function orgCatalogDrift(db: KernelSchemaDb): Promise<string | undefined> {
@@ -90,5 +92,5 @@ WITH catalog AS (
 )
 SELECT md5(string_agg(entry, chr(10) ORDER BY entry COLLATE "C")) AS fingerprint FROM catalog
 `.execute(db);
-  return rows[0]?.fingerprint === "c8305976cdcd797d76882c551780cc20" ? undefined : "schema-drift";
+  return rows[0]?.fingerprint === "6c926241fd6c3f6224e9afc1499e2cc4" ? undefined : "schema-drift";
 }
