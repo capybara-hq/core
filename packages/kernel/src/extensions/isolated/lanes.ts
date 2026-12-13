@@ -80,6 +80,7 @@ import type {
   LaunchGiveUpReason,
   RejectionReason,
 } from "./metrics.js";
+import type { ModelCredentialConfig } from "./model-credentials.js";
 import {
   PG_ACQUIRE_MAX_SECONDS,
   PG_ACQUIRE_METRIC,
@@ -156,7 +157,7 @@ export interface Invocation {
   codec?: CodecInvocation<unknown, unknown>;
   target?: import("./target-exchange.js").TargetExchange;
   /** Trusted method policy for the live call. */
-  credentialConfig?: CredentialConfig;
+  credentialConfig?: CredentialConfig | ModelCredentialConfig;
   /** Host-only proof that this exact startup listing is still the gate's probe. */
   storageProbe?: () => boolean;
   providerProbe?: boolean;

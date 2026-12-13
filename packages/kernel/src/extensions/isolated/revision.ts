@@ -798,6 +798,10 @@ export async function isolatedRevision(options: RevisionOptions): Promise<Extens
                 if (!ctx.scopedSecrets) throw new IsolatedRpcError("refused");
                 return ctx.scopedSecrets.checkConfigReference(org, key);
               },
+              authorizePlatformListing: (declaration) => {
+                if (!ctx.scopedSecrets) throw new IsolatedRpcError("refused");
+                return ctx.scopedSecrets.checkPlatformListing(declaration);
+              },
               network: options.broker.network,
               fetch: ctx.net.fetch.bind(ctx.net),
             }),

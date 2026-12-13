@@ -1002,7 +1002,7 @@ describe("a placement's claim window and request budget (3.3a prerequisite (c))"
     });
     const credentials = new ConfigCredentialBroker({
       revision: scope.revision,
-      schema: z.object({ key: secret(z.string()), url: platformOnly(z.string()) }),
+      schema: z.object({ key: secret(z.string()), url: z.string() }),
       declarations: [{ ...configPolicy, operation: op }],
       authorize: async () => ({ signal: auth.signal, generation: 1 }),
       network: async () => true,
@@ -1012,9 +1012,15 @@ describe("a placement's claim window and request budget (3.3a prerequisite (c))"
     const id = await credentials.issue(
       "search",
       {
-        operation: op,
+        ...(op === "model-provider.stream" ||
+        op === "model-provider.generateImage" ||
+        op === "model-provider.embed"
+          ? { operation: op, scope: "org" as const, orgId: "org-a", model: "m" }
+          : op === "model-provider.listModels"
+            ? { operation: op, scope: "org" as const, orgId: "org-a" }
+            : { operation: op }),
         config: { key: "fixture-token", url: destination.origin },
-        source: "platform",
+        source: "copy",
       },
       call,
       "org-a",
@@ -1159,7 +1165,7 @@ it("shares a cold directory exchange while each caller keeps its own cancellatio
       return reads();
     },
   };
-  const policy: CredentialPlacementDeclaration = {
+  const policy = {
     id: "tenant",
     scheme: "credential-exchange",
     operation: "directory.listMembers",
@@ -1178,7 +1184,7 @@ it("shares a cold directory exchange while each caller keeps its own cancellatio
       tokenPath: ["token"],
       expiresInPath: ["expires"],
     },
-  };
+  } satisfies CredentialPlacementDeclaration;
   const fetch = vi.fn(async (_url: string, _init?: RequestInit) => upstream);
   const credentials = new ConfigCredentialBroker({
     revision: "rev",

@@ -919,8 +919,8 @@ export function createIsolatedBroker(options: BrokerOptions): IsolatedBroker {
     "lock.release": ([id], _org, scope) => leases.close(scope, id),
   };
   const read =
-    (kind: "net" | "storage" | "models"): Dispatch =>
-    async ([id], org, scope) => {
+    (kind: "net" | "storage" | "models") =>
+    async ([id]: unknown[], org: string | undefined, scope: Invocation) => {
       const stream = readers.get<Reader>(scope, id);
       if (stream.reading || stream.lifetime?.aborted) return refuse();
       stream.reading = true;
@@ -946,7 +946,8 @@ export function createIsolatedBroker(options: BrokerOptions): IsolatedBroker {
         stream.reading = false;
       }
     };
-  dispatch["net.read"] = read("net");
+  const readNet = read("net");
+  dispatch["net.read"] = readNet;
   dispatch["storage.read"] = read("storage");
   dispatch["models.read"] = read("models");
   dispatch["models.close"] = ([id], _org, scope) => readers.close(scope, id);
@@ -1052,11 +1053,43 @@ export function createIsolatedBroker(options: BrokerOptions): IsolatedBroker {
         });
         return refuse();
       }
+      const config = scope.credentialConfig;
+      const platformListing = config && "scope" in config && config.scope === "platform";
+      if (config && "scope" in config) {
+        if (
+          !requester ||
+          !scope.codec?.accepts(requester) ||
+          scope.providerProbe ||
+          requester.mode !== scope.mode ||
+          requester.orgId !== org ||
+          (config.scope === "org"
+            ? scope.mode !== "org" || org !== config.orgId
+            : scope.mode !== "deployment" ||
+              org !== undefined ||
+              config.operation !== "model-provider.listModels" ||
+              config.source !== "platform")
+        )
+          return refuse();
+      }
+      if (platformListing) {
+        if (name === "net.fetch") {
+          const opts = netOptions.parse(args[2]);
+          if (
+            args.length !== 3 ||
+            opts.orgId !== undefined ||
+            !opts.secretRef ||
+            isConnectorReference(opts.secretRef)
+          )
+            return refuse();
+          return fetch(args[0], args[1], undefined, signal, scope, opts.secretRef, requester);
+        }
+        if (name === "net.read") return readNet(args, undefined, scope);
+        if (name === "net.close") return readers.close(scope, args[0]);
+      }
       if (name === "secrets.configReference") {
         if (
           args.length !== 1 ||
-          org === undefined ||
-          scope.mode !== "org" ||
+          (!platformListing && (org === undefined || scope.mode !== "org")) ||
           scope.providerProbe ||
           !requester ||
           !scope.codec ||

@@ -23,6 +23,7 @@ import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { migrate } from "../../src/db/migrator.js";
 import { createDb } from "../../src/db/pool.js";
 import type { KernelConfigService } from "../../src/infra/config/kernel-config.service.js";
+import { asPlatform, withOrgScope } from "../../src/infra/database/org-scope.js";
 import { proxyAgent } from "../../src/net/proxy.js";
 import type { LookupFn } from "../../src/net/public-address.js";
 import { OrgNetworkAllowances } from "../../src/orgs/network-allowances.service.js";
@@ -116,12 +117,14 @@ function makeNet(
   signal: AbortSignal = new AbortController().signal,
   reuseConnections = false,
   resolve = lookup,
+  isolated = false,
 ) {
   return createExtensionNet({
     config,
     allowances,
     log: { warn: (msg, fields) => warnings.push({ msg, fields }) },
     plugin: "connector-test",
+    isolated,
     privateEndpointDeclared: () => false,
     privateEndpointGranted: () => ({ allowed: false, reason: "ungranted" }),
     signal,
@@ -534,6 +537,34 @@ describe("credentialed extension requests", () => {
   const credential = () => ({
     origin: `https://public.example:${tlsPort}`,
     resolve: async () => ({ value, sources: [new AbortController().signal] }),
+  });
+
+  it("requires a platform invocation and a reviewed listing credential for isolated deployment discovery", async () => {
+    const net = makeNet(undefined, false, lookup, true);
+    const auth = {
+      ...credential(),
+      platformListing: true as const,
+      placement: { kind: "bearer" as const },
+    };
+    const authorize = vi.fn(async () => {});
+    const sent = vi.fn();
+    handler = (req, res) => {
+      sent(req.headers.authorization);
+      res.end("ok");
+    };
+    const list = () => net.fetch(auth.origin, {}, {}, authorize, auth);
+    await expect(withOrgScope(orgA, list)).rejects.toThrow();
+    await expect(
+      asPlatform("test discovery", () => net.fetch(auth.origin, {}, {}, authorize, credential())),
+    ).rejects.toThrow();
+    await expect(
+      asPlatform("test discovery", () =>
+        net.fetch(auth.origin, {}, { orgId: orgA }, authorize, auth),
+      ),
+    ).rejects.toThrow();
+    const response = await asPlatform("test discovery", list);
+    expect(await response.text()).toBe("ok");
+    expect(sent).toHaveBeenCalledExactlyOnceWith(`Bearer ${value}`);
   });
 
   it("sends the Bearer credential and strips authentication and reflected secret headers", async () => {
