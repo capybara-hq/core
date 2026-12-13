@@ -3,7 +3,6 @@ import { describe, expect, it, vi } from "vitest";
 import { ChannelCardActions, type ChannelCardActionsDeps } from "../../src/channels/actions.js";
 import { approvalCard, CARD_SUMMARY_MAX, commandCardText } from "../../src/channels/cards.js";
 import type { KernelSchemaDb } from "../../src/db/kernel-schema.js";
-import { ApiError } from "../../src/errors.js";
 import { escalationAskReason } from "../../src/sandbox/review/permission-candidate.js";
 
 /**
@@ -224,71 +223,16 @@ describe("a command ask's click in IM", () => {
     expect(reply[2].text).toBe("你不能处理这条请求。");
   });
 
-  it("a bound clicker is re-authorized by the approval service with the clicked scope", async () => {
-    const a = actions({ card: CARD }, { accountId: "a1", threadAccount: "a1" });
-    await a.handler.handle("conn1", click());
-    expect(a.decide).toHaveBeenCalledWith(
-      "o1",
-      "ca1",
-      "a1",
-      { decision: "approve", scope: "session" },
-      undefined,
-      "im",
-    );
-    expect(a.enqueue).toHaveBeenCalledWith("c1");
-  });
-
-  it("an anonymous click on a tool approval still decides, as once only", async () => {
-    const a = actions(
-      { card: CARD, thread: { conversation_id: "c1" }, approvalKind: "tool" },
-      { accountId: "guest", threadAccount: null },
-    );
-    await a.handler.handle("conn1", click());
-    expect(a.decide).toHaveBeenCalledWith(
-      "o1",
-      "ca1",
-      "guest",
-      { decision: "approve", scope: "once" },
-      undefined,
-      "im",
-    );
-  });
-});
-
-describe("a network ask's add to this device's list refused in IM", () => {
-  const replyText = (a: ReturnType<typeof actions>) =>
-    (a.send.mock.calls[0] as unknown as [string, unknown, { text: string }])[2].text;
-
-  it("the device can no longer take the host: an invalid action reply, nothing thrown", async () => {
-    const a = actions(
-      { card: CARD, approvalKind: "network" },
-      { accountId: "a1", threadAccount: "a1" },
-      new ApiError("device.network_not_allowed", "b.dev cannot be added to this device's list"),
-    );
-    await a.handler.handle(
-      "conn1",
-      click({
-        action: { cardKind: "approval", cardId: "ca1", action: "approve", scope: "always" },
-      }),
-    );
-    expect(replyText(a)).toBe("无法完成这个操作，请到网页上处理。");
-    expect(a.enqueue).not.toHaveBeenCalled();
-  });
-
-  it("the device is gone or no longer the clicker's: a cannot-handle reply", async () => {
-    const a = actions(
-      { card: CARD, approvalKind: "network" },
-      { accountId: "a1", threadAccount: "a1" },
-      new ApiError("device.not_found", "Device not found"),
-    );
-    await a.handler.handle(
-      "conn1",
-      click({
-        action: { cardKind: "approval", cardId: "ca1", action: "approve", scope: "always" },
-      }),
-    );
-    expect(replyText(a)).toBe("你不能处理这条请求。");
-  });
+  it.each(["tool", "network", "command", "git"] as const)(
+    "never decides a %s approval from a stale button",
+    async (approvalKind) => {
+      const a = actions({ card: CARD, approvalKind }, { accountId: "a1", threadAccount: "a1" });
+      await a.handler.handle("conn1", click());
+      expect(a.decide).not.toHaveBeenCalled();
+      expect(a.enqueue).not.toHaveBeenCalled();
+      expect(a.send).toHaveBeenCalledOnce();
+    },
+  );
 });
 
 describe("a per-call sandbox escalation ask card", () => {

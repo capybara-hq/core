@@ -1,6 +1,5 @@
 import { fileURLToPath } from "node:url";
 import {
-  fakeCardAction as cardAction,
   createDualReplicaHarness,
   fakeDm as dm,
   type FakeChannelSent,
@@ -20,6 +19,7 @@ import { onlyBuiltins } from "../helpers/disabled-tools.js";
 import { accountsFor } from "../helpers/identity.js";
 import { MODEL_FAKE } from "../helpers/model-plugins.js";
 import { enableExtensions, eventsOf, PW, sleep, waitFor } from "../helpers/runs.js";
+import { reviewId, reviewLink } from "./review-link.js";
 
 /**
  * Review Focus 3（双副本 + 杀副本）：出站投递进行中，负责投递的 worker 被 SIGKILL——
@@ -143,12 +143,12 @@ async function bootstrap(platform: FakeChannelServer, appId: string) {
   expect(ch.status, JSON.stringify(ch.json)).toBe(201);
   const connId = (ch.json.channel as { id: string }).id;
   await waitFor(async () => platform.active(connId)[0], 15_000, "long connection");
-  return { harness, raw, db, connId };
+  return { harness, raw, db, connId, call, base };
 }
 
 describe("渠道出站投递（双副本）", () => {
-  it("投递中杀掉负责投递的 worker：另一副本从 last_seq 续投，卡片不重发、草稿续写并定稿，无重复", async () => {
-    const { harness, raw, db, connId } = await bootstrap(im, "cli_rf3");
+  it("Another worker resumes from last_seq after failover and finishes the draft without resending the review link", async () => {
+    const { harness, raw, db, connId, call, base } = await bootstrap(im, "cli_rf3");
 
     const chat = "dm-u-owner";
     const mine = () => im.sent.filter((s) => s.appId === "cli_rf3" && s.target.chatId === chat);
@@ -156,20 +156,15 @@ describe("渠道出站投递（双副本）", () => {
     // ---- 审批卡片（崩溃前已投递）→ 在卡片上批准 → 续跑回复 ----
     expect(im.push(connId, dm("m1", "u-owner", ECHO))).toBe(1);
     const cardMsg = await waitFor(
-      async () => mine().find((s) => cardOf(s)?.kind === "approval"),
+      async () => mine().find((s) => reviewLink(s)?.kind === "approval"),
       20_000,
       "approval card",
     );
-    const approvalId = cardOf(cardMsg)?.id as string;
-    im.push(
-      connId,
-      cardAction(
-        "m1-ok",
-        "u-owner",
-        { cardKind: "approval", cardId: approvalId, action: "approve" },
-        cardMsg.target,
-      ),
-    );
+    const approvalId = reviewId(cardMsg);
+    expect(
+      (await call("POST", `${base}/approvals/${approvalId}/decision`, { decision: "approve" }))
+        .status,
+    ).toBe(200);
     await waitFor(
       async () => mine().some((s) => finalText(s).startsWith("Tool result:")),
       20_000,
@@ -240,7 +235,7 @@ describe("渠道出站投递（双副本）", () => {
     await sleep(1500);
     // 整个会话：一张审批卡片、一条工具结果回复、一条流式回复（草稿）——没有任何重复
     const all = mine();
-    expect(all.filter((s) => cardOf(s)?.kind === "approval")).toHaveLength(1);
+    expect(all.filter((s) => reviewLink(s)?.kind === "approval")).toHaveLength(1);
     expect(all.filter((s) => finalText(s).startsWith("Tool result:"))).toHaveLength(1);
     expect(all.slice(sentBefore)).toHaveLength(1);
     expect(all).toHaveLength(sentBefore + 1);
@@ -261,13 +256,14 @@ describe("渠道出站投递（双副本）", () => {
     const chat = "dm-u-owner";
     const cards = () =>
       platform.sent.filter(
-        (s) => s.appId === "cli_t5a" && s.target.chatId === chat && cardOf(s)?.kind === "approval",
+        (s) =>
+          s.appId === "cli_t5a" && s.target.chatId === chat && reviewLink(s)?.kind === "approval",
       );
     // The card reaches the platform, but the delivering replica never sees the response
     platform.delayNext("/send", 30_000, { onlyCards: true });
     expect(platform.push(connId, dm("t5a-1", "u-owner", ECHO))).toBe(1);
     const cardMsg = await waitFor(async () => cards()[0], 20_000, "approval card");
-    const approvalId = cardOf(cardMsg)?.id as string;
+    const approvalId = reviewId(cardMsg);
     const row = async () =>
       (
         await sql<{ message_id: string | null; status: string }>`SELECT message_id, status

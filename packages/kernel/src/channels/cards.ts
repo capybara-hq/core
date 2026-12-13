@@ -580,8 +580,12 @@ export function questionCard(
   };
 }
 
-/** 一条只带一张卡片的消息（随附文本为固定话术）。 */
-export const cardMessage = (text: string, card: ChannelCard): OutboundMessage => ({
-  text,
-  cards: [card],
-});
+/** Present pending approvals as web links and retain inline question forms. */
+export function cardMessage(text: string, card: ChannelCard): OutboundMessage {
+  if (card.kind === "approval" && card.state === "pending") {
+    const separator = card.webUrl.includes("?") ? "&" : "?";
+    const url = `${card.webUrl}${separator}${card.kind}=${encodeURIComponent(card.id)}`;
+    return { text, cards: [{ kind: "bind", text, url }] };
+  }
+  return { text, cards: [card] };
+}

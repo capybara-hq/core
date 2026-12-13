@@ -36,13 +36,13 @@ import {
   waitForEvent,
   waitForTerminal,
 } from "../helpers/runs.js";
+import { reviewId, reviewLink } from "./review-link.js";
 
 /**
  * A Platform call whose target has secret fields is web-only: its secure input request gets a
  * `bind` card in a channel-bound conversation (the count and the conversation link), never an
- * approval card; an ordinary approval still gets its card (platform web parity spec, Task 6;
- * profiles govern every approval, R4). The probe's consent is allowed by the decision seam: it is
- * an ordinary approval, which this file does not test. A Platform result's handoff card is a
+ * approval card. An ordinary approval has a distinct review link recorded for outcome updates.
+ * The probe's consent is allowed by the decision seam. A Platform result's handoff card is a
  * `bind` card too: a `link` card with the page's absolute URL, a `connect` card linking the
  * conversation, whose web card starts the OAuth flow (spec §6, Task 13).
  */
@@ -258,17 +258,29 @@ describe("approvals in IM: person fields", () => {
     expect(sentTo("dm-u-owner").some((s) => cardOf(s)?.kind === "approval")).toBe(false);
   });
 
-  it("an ordinary approval still sends the approval card", async () => {
+  it("an ordinary approval links to the pending decision on the web", async () => {
     const before = sentTo("dm-u-owner").length;
     im.push(connId, dm("pf2", "u-owner", "/new"));
     await waitFor(async () => sentTo("dm-u-owner").length > before, 10_000, "new conversation");
     im.push(connId, dm("pf3", "u-owner", ECHO));
     const sent = await waitFor(
-      async () => im.sent.find((s) => cardOf(s)?.kind === "approval"),
+      async () =>
+        sentTo("dm-u-owner")
+          .slice(before)
+          .find((s) => reviewLink(s)),
       10_000,
-      "approval card",
+      "approval review link",
     );
-    expect(cardOf(sent)).toMatchObject({ kind: "approval", state: "pending" });
+    const id = reviewId(sent);
+    const approval = await db
+      .selectFrom("approvals")
+      .select(["conversation_id", "status"])
+      .where("id", "=", id)
+      .executeTakeFirstOrThrow();
+    expect(approval.status).toBe("pending");
+    expect(reviewLink(sent)?.url).toBe(
+      `https://cap.example/chat/${approval.conversation_id}?approval=${id}`,
+    );
   });
 
   it("the secure input stays pending and records no approval card (nothing to update on a decision)", async () => {
@@ -284,13 +296,14 @@ describe("approvals in IM: person fields", () => {
     expect(Number(cards.rows[0]?.n)).toBe(0);
   });
 
-  it("the bind card is delivered once", () => {
-    expect(sentTo("dm-u-owner").filter((s) => cardOf(s)?.kind === "bind")).toHaveLength(1);
+  it("delivers the secure input link and the ordinary review link once each", () => {
+    const links = sentTo("dm-u-owner").filter((s) => cardOf(s)?.kind === "bind");
+    expect(links.filter((s) => !reviewLink(s))).toHaveLength(1);
+    expect(links.filter((s) => reviewLink(s))).toHaveLength(1);
   });
 
-  it("the ordinary approval card is recorded for decision updates", async () => {
-    const sent = im.sent.find((s) => cardOf(s)?.kind === "approval");
-    const id = (cardOf(sent as FakeChannelSent) as { id: string }).id;
+  it("records the ordinary review link for decision updates", async () => {
+    const id = reviewId(sentTo("dm-u-owner").find((s) => reviewLink(s)));
     const cards = await sql<{ n: string }>`SELECT count(*) AS n FROM capybara.channel_card_messages
       WHERE card_kind = 'approval' AND card_id = ${id}`.execute(raw);
     expect(Number(cards.rows[0]?.n)).toBe(1);

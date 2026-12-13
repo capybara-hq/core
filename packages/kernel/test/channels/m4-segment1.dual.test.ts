@@ -22,6 +22,7 @@ import { onlyBuiltins } from "../helpers/disabled-tools.js";
 import { accountsFor } from "../helpers/identity.js";
 import { MODEL_FAKE } from "../helpers/model-plugins.js";
 import { enableExtensions, eventsOf, PW, sleep, waitFor } from "../helpers/runs.js";
+import { reviewId, reviewLink } from "./review-link.js";
 
 /**
  * M4 第一段验收（双副本）：两个独立进程的内核副本（都含 api / worker / gateway 角色）加载 fake-im 测试插件
@@ -91,7 +92,7 @@ const cookieHeader = (jar: Jar) => [...jar].map(([k, v]) => `${k}=${v}`).join(";
 const cardOf = (s: FakeChannelSent | undefined) => s?.message.cards?.[0] as Json | undefined;
 
 describe("M4 第一段验收（双副本）", () => {
-  it("渠道 → 绑定 → 流式对话 → IM 审批 → 杀副本接管 → SSO 登录 → 通讯录加入与离职", async () => {
+  it("Channel binding, web approval, replica failover, SSO and directory membership", async () => {
     h = await createDualReplicaHarness({
       extensions: [MODEL_FAKE, FAKE_IM],
       pgUrl: pgc.url,
@@ -353,15 +354,13 @@ describe("M4 第一段验收（双副本）", () => {
     const tool = 'tool:plugin__fake-im__post_announcement:{"text":"Office closed on Friday"}';
     im.push(connId, fakeGroupMessage("g1", "u-alice", tool, { chatId: "grp-ops" }));
     const cardMsg = await waitFor(
-      async () => sentTo("grp-ops").find((s) => cardOf(s)?.kind === "approval"),
+      async () => sentTo("grp-ops").find((s) => reviewLink(s)?.kind === "approval"),
       20_000,
       "approval card",
     );
     expect(cardMsg.target).toEqual({ chatId: "grp-ops", chatType: "group", threadId: "g1" });
-    const card = cardOf(cardMsg) as Json;
-    expect(card).toMatchObject({ state: "pending", toolName: "fake-im [post_announcement]" });
-    expect(String(card.inputPreview)).toContain("Office closed on Friday");
-    const approvalId = card.id as string;
+    const approvalId = reviewId(cardMsg);
+    expect(JSON.stringify(cardMsg.message)).not.toContain("Office closed on Friday");
     const approval = () =>
       db
         .selectFrom("approvals")
@@ -394,16 +393,13 @@ describe("M4 第一段验收（双副本）", () => {
     expect(im.posts).toEqual([]);
     expect(im.updated.filter((u) => u.messageId === cardMsg.messageId)).toEqual([]);
 
-    // ================= 7. 发起人 alice 批准 → 续跑完成、最终回复投到话题 =================
-    im.push(
-      connId,
-      fakeCardAction(
-        "g1-alice",
-        "u-alice",
-        { cardKind: "approval", cardId: approvalId, action: "approve" },
-        cardMsg.target,
-      ),
-    );
+    expect(
+      (
+        await call(aliceJar, "POST", `/api/v1/orgs/${orgId}/approvals/${approvalId}/decision`, {
+          decision: "approve",
+        })
+      ).status,
+    ).toBe(200);
     await waitFor(
       async () =>
         im.updated.some(
