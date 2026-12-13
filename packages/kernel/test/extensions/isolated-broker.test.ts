@@ -1257,7 +1257,7 @@ it("reserves a shared slot before dialing and fences duplex directions by invoca
     write = vi.fn();
   const upgrade = vi.fn(async () => ({
     status: 101,
-    headers: new Headers(),
+    headers: new Headers({ upgrade: "tcp", "set-cookie": "private", "x-debug": "hidden" }),
     socket: {
       close,
       closed: Promise.resolve({ code: 1000, reason: "" }),
@@ -1280,6 +1280,7 @@ it("reserves a shared slot before dialing and fences duplex directions by invoca
     const pending = Array.from({ length: 4 }, open);
     await expect(open()).rejects.toMatchObject({ code: "refused" });
     const [first] = await Promise.all(pending);
+    expect(first).toMatchObject({ headers: [["upgrade", "tcp"]] });
     const { id } = first as { id: string };
     expect(upgrade).toHaveBeenCalledTimes(4);
     await expect(
@@ -1303,5 +1304,60 @@ it("reserves a shared slot before dialing and fences duplex directions by invoca
     });
   } finally {
     delete ctx.net.upgrade;
+  }
+});
+
+it("refuses an upload until the invocation has pulled the entire host attachment", async () => {
+  const { ChannelExchange } = await import("../../src/extensions/isolated/codecs/channel.js");
+  const sender = {
+    mode: "org",
+    orgId: "org-a",
+    role: "worker",
+    lane: "file",
+    invocation: "upload",
+    revision: "test",
+  } as const;
+  const codec = new CodecInvocation<unknown, unknown>(sender, {
+    maxReferences: 1,
+    netFetchLimit: 64,
+    maxTimeoutMs: 15000,
+    parentDeadline: performance.now() + 15000,
+  });
+  const upload = vi.fn(async () => {});
+  const data = Buffer.alloc(65537, 4);
+  const channel = new ChannelExchange("sendFile", {
+    broker: {
+      configVersion: "v1",
+      credentialPresent: {},
+      request: vi.fn(),
+      upload,
+      openSocket: vi.fn(),
+    },
+    config: {},
+    signal: current.signal,
+    locale: "en",
+    target: { chatId: "chat", chatType: "dm" },
+    file: { name: "data", contentType: "text/plain", kind: "file", data },
+  });
+  channel.request(codec);
+  const owner: Invocation = {
+    ...org,
+    role: "worker",
+    channel,
+    codec,
+    channelConfirm: async () => true,
+  };
+  const call = (method: string, ...args: unknown[]) =>
+    broker(`broker.channel.${method}`, args, owner, current.signal, sender);
+  try {
+    await expect(call("pull", 65536)).rejects.toThrow();
+    await call("pull", 0);
+    await expect(call("upload", "handle", data.length)).rejects.toThrow();
+    expect(upload).not.toHaveBeenCalled();
+    await call("pull", 65536);
+    await call("upload", "handle", data.length);
+    expect(upload).toHaveBeenCalledExactlyOnceWith("handle", data, current.signal);
+  } finally {
+    codec.close();
   }
 });

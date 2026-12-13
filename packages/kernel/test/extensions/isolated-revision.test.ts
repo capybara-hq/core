@@ -2062,47 +2062,51 @@ it.each([
   }
 });
 
+async function channelAdapter(role: ServingRole) {
+  const connectionSchema = z.object({});
+  const schema = configJsonSchema(connectionSchema);
+  transport.register.mockResolvedValue([
+    {
+      kind: "channel",
+      id: "channel",
+      schema,
+      features: { cards: false, threads: false, edit: false },
+      webhook: false,
+      sendFile: false,
+    },
+  ]);
+  const adapter = await fixture(
+    [role],
+    undefined,
+    async () => ({
+      signal: new AbortController().signal,
+      confirm: async () => true,
+      release() {},
+    }),
+    undefined,
+    {
+      section: {
+        entry: "./index.mjs",
+        manifest: staticManifestOf({
+          name: "isolated",
+          sdk: "*",
+          version: "1.0.0",
+          provides: ["channel@1"],
+          channelConnectionSchema: connectionSchema,
+          setup() {},
+        }),
+        configSchemas: { channel: schema },
+      },
+      context: { net: { fetch: vi.fn() }, identityExchangeGrant: vi.fn() },
+      network: async () => false,
+    },
+  );
+  return adapter;
+}
 it.each(["api", "gateway"] as const)(
   "leases a channel connection only on a gateway (local role %s)",
   async (role) => {
-    const connectionSchema = z.object({});
-    const schema = configJsonSchema(connectionSchema);
-    transport.register.mockResolvedValue([
-      {
-        kind: "channel",
-        id: "channel",
-        schema,
-        features: { cards: false, threads: false, edit: false },
-        webhook: false,
-        sendFile: false,
-      },
-    ]);
-    const adapter = await fixture(
-      [role],
-      undefined,
-      async () => ({
-        signal: new AbortController().signal,
-        confirm: async () => true,
-        release() {},
-      }),
-      undefined,
-      {
-        section: {
-          entry: "./index.mjs",
-          manifest: staticManifestOf({
-            name: "isolated",
-            sdk: "*",
-            version: "1.0.0",
-            provides: ["channel@1"],
-            channelConnectionSchema: connectionSchema,
-            setup() {},
-          }),
-          configSchemas: { channel: schema },
-        },
-        context: { net: { fetch: vi.fn() }, identityExchangeGrant: vi.fn() },
-        network: async () => false,
-      },
-    );
+    const adapter = await channelAdapter(role);
     try {
       await adapter.setup();
       const provider = adapter.providers.get(
@@ -2128,6 +2132,102 @@ it.each(["api", "gateway"] as const)(
           lease: { hardMs: expect.any(Number) },
         });
     } finally {
+      await adapter.dispose();
+    }
+  },
+);
+
+it.each(["deadline", "budget"])(
+  "waits for the previous gateway term to settle before renewal on %s",
+  async (cause) => {
+    const adapter = await channelAdapter("gateway");
+    await adapter.setup();
+    const channel = adapter.providers.get("channel@1") as import("@capybara-hq/plugin-sdk").Channel;
+    const holder = new AbortController();
+    let release!: () => void;
+    const cleanup = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const active: string[] = [];
+    let overlap = false;
+    const request = vi.fn(async () => Response.json({ ok: true }));
+    const api = {
+      configVersion: "one",
+      credentialPresent: {},
+      request,
+      upload: vi.fn(),
+      openSocket: vi.fn(),
+    };
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    const invoke = async (_id: string, _args: readonly unknown[], scope: Invocation) => {
+      if (active.length) overlap = true;
+      if (!scope.codec || !scope.signal) throw new Error("Missing term");
+      active.push(scope.codec.scope.invocation);
+      await new Promise<void>((resolve) =>
+        scope.signal?.addEventListener("abort", () => resolve(), { once: true }),
+      );
+      await cleanup;
+      active.pop();
+      throw new Error("term ended");
+    };
+    transport.invoke.mockImplementationOnce(invoke).mockImplementationOnce(invoke);
+    const running = withOrgScope("org-a", () =>
+      channel.connect({
+        signal: holder.signal,
+        connectionId: "one",
+        config: {},
+        broker: api,
+        onEvent: async () => {},
+      }),
+    );
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      const first = transport.invoke.mock.lastCall?.[2];
+      if (!first?.codec || !first.signal) throw new Error("Missing initial term");
+      const codec = first.codec;
+      const sender = { ...codec.scope, lane: "lane" };
+      codec.laneReady();
+      codec.bindLane(sender);
+      if (cause === "deadline") {
+        await vi.advanceTimersByTimeAsync(24 * 60 * 60 * 1000 - 60001);
+        expect(first.signal.aborted).toBe(false);
+        await vi.advanceTimersByTimeAsync(1);
+      } else {
+        const broker = transport.broker;
+        if (!broker) throw new Error("Missing broker");
+        const call = (source: typeof sender) =>
+          broker(
+            "broker.channel.request",
+            [{ platform: "telegram", method: "getUpdates" }, null],
+            first,
+            holder.signal,
+            source,
+          );
+        await expect(call({ ...sender, orgId: "foreign" })).rejects.toThrow();
+        await expect(call({ ...sender, role: "api" })).rejects.toThrow();
+        expect(codec.netFetchCount.count).toBe(0);
+        for (let n = 0; n < 65535; n++) codec.takeNetFetch();
+        expect(first.signal.aborted).toBe(false);
+        await expect(call(sender)).rejects.toThrow();
+        expect(codec.netFetchCount.count).toBe(65536);
+        expect(request).not.toHaveBeenCalled();
+      }
+      expect(first.signal.aborted).toBe(true);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(transport.invoke).toHaveBeenCalledTimes(1);
+      release();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(transport.invoke).toHaveBeenCalledTimes(2);
+      expect(overlap).toBe(false);
+      const next = transport.invoke.mock.lastCall?.[2];
+      if (!next?.codec) throw new Error("Missing replacement term");
+      expect(next.codec.scope.invocation).not.toBe(sender.invocation);
+      expect(next.codec.netFetchCount.count).toBe(0);
+    } finally {
+      release();
+      holder.abort();
+      vi.useRealTimers();
+      await running;
       await adapter.dispose();
     }
   },

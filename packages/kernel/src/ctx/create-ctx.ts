@@ -1,4 +1,4 @@
-import { createHmac, randomBytes } from "node:crypto";
+import { createHmac } from "node:crypto";
 import type {
   Channel,
   DurableEffectOptions,
@@ -2202,7 +2202,9 @@ export function createExtensionContext(
     });
   }
 
-  const channelVersionKey = perms.channelCredentials?.length ? randomBytes(32) : undefined;
+  const channelVersionKey = perms.channelCredentials?.length
+    ? deps.keyring.deriveKey("channel-config-version").current
+    : undefined;
   function channelHost() {
     if (!perms.channelCredentials || !channelVersionKey) throw new Error("No channel policy");
     return {
@@ -2216,7 +2218,15 @@ export function createExtensionContext(
       },
       deployment: () => live.value,
       version: (value: unknown) =>
-        createHmac("sha256", channelVersionKey).update(JSON.stringify(value)).digest("hex"),
+        createHmac("sha256", channelVersionKey)
+          .update(
+            JSON.stringify([
+              name,
+              identity.sha256 ?? identity.revision?.sha512 ?? manifest.version,
+              value,
+            ]),
+          )
+          .digest("hex"),
       grant: async (key: string) => {
         if (!lease || !(await lease.check(key))) return refuse(key);
         return leaseSignal(key);

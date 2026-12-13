@@ -1043,3 +1043,63 @@ it("meters multi-frame WebSocket messages once through the isolated child and br
   expect((await read.next()).done).toBe(true);
   expect(scope.cleanup?.size).toBe(0);
 });
+
+it.each(["websocket", "upgrade"] as const)(
+  "closes an established isolated %s when its authority is withdrawn",
+  async (kind) => {
+    const authority = new AbortController();
+    const signal = new AbortController().signal;
+    const scope: Invocation = {
+      mode: "org",
+      orgId: "org-a",
+      signal,
+      authoritySignal: authority.signal,
+      cleanup: new Set(),
+    };
+    const net = makeNet({ isolated: true });
+    let closed: Promise<unknown> | undefined;
+    const originalWs = net.websocket.bind(net);
+    const originalUpgrade = net.upgrade.bind(net);
+    net.websocket = async (...args) => {
+      const ws = await originalWs(...args);
+      closed = closeEvent(ws);
+      return ws;
+    };
+    net.upgrade = async (...args) => {
+      const reply = await originalUpgrade(...args);
+      closed = reply.socket?.closed;
+      return reply;
+    };
+    const unavailable = (): never => {
+      throw new Error("unused");
+    };
+    const broker = createIsolatedBroker({
+      ctx: { net } as KernelExtensionContext,
+      plugin: "slack",
+      current: () => true,
+      network: async (url) => url.hostname === "ws.example",
+      effects: unavailable,
+      keys: unavailable,
+    });
+    const call = (method: string, ...args: unknown[]) =>
+      broker(`broker.net.${method}`, args, scope, signal);
+    try {
+      const opened = (await (kind === "websocket"
+        ? call(kind, wsUrl(), { headers: [] })
+        : call(kind, `https://ws.example:${tlsPort}/tcp`, { headers: [], protocol: "tcp" }))) as {
+        id: string;
+      };
+      expect(closed).toBeDefined();
+      authority.abort();
+      await closed;
+      expect(signal.aborted).toBe(false);
+      await expect(call("receive", opened.id, 0)).rejects.toMatchObject({ code: "refused" });
+      await expect(call("send", opened.id, 0, 2, Buffer.from("late"))).rejects.toMatchObject({
+        code: "refused",
+      });
+    } finally {
+      authority.abort();
+      for (const close of scope.cleanup ?? []) await close();
+    }
+  },
+);

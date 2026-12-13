@@ -103,11 +103,33 @@ export async function runChannel(
   };
   if (method === "connect") {
     let next = callback;
+    // Snapshot at admission and retain only bounded serialized events. Each caller
+    // awaits its own durable result. A failed predecessor cannot authorize a send.
+    let tail = Promise.resolve();
+    let pending = 0;
+    let queuedBytes = 0;
     const onEvent = async (event: InboundEvent) => {
-      if (!next) throw new Error("Event callback unavailable");
-      const token = next;
-      next = undefined;
-      next = await call<string>("channel", "event", [token, event], signal);
+      signal.throwIfAborted();
+      if (pending >= 32) throw new Error("Channel event queue full");
+      const payload = JSON.stringify(event);
+      const size = Buffer.byteLength(payload);
+      if (queuedBytes + size > 2 * 1024 * 1024) throw new Error("Channel event queue full");
+      pending++;
+      queuedBytes += size;
+      const result = tail.then(async () => {
+        signal.throwIfAborted();
+        if (!next) throw new Error("Event callback unavailable");
+        const token = next;
+        next = undefined;
+        next = await call<string>("channel", "event", [token, JSON.parse(payload)], signal);
+      });
+      tail = result.catch(() => {});
+      try {
+        await result;
+      } finally {
+        pending--;
+        queuedBytes -= size;
+      }
     };
     await provider.connect({ ...args, onEvent } as Parameters<Channel["connect"]>[0]);
     return null;

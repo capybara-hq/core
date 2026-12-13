@@ -141,6 +141,12 @@ it("projects verified Telegram and Lark webhooks and handles the Lark challenge 
   const event = lark({ header: { token: "verified", event_id: "1" } });
   if (!("body" in event)) throw new Error("rejected");
   expect(JSON.parse(Buffer.from(event.body).toString())).toEqual({ header: { event_id: "1" } });
+  expect(lark({ header: { token: "verified" }, echo: "verified" })).toMatchObject({
+    kind: "reject",
+  });
+  expect(
+    lark({ type: "url_verification", token: "verified", challenge: "verified" }),
+  ).toMatchObject({ kind: "reject" });
   expect(lark({ header: { token: "wrong" } })).toEqual({ kind: "reject", status: 401 });
 });
 

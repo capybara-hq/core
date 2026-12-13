@@ -774,7 +774,12 @@ export function createIsolatedBroker(options: BrokerOptions): IsolatedBroker {
         if (!result.socket) await readers.close(scope, id);
         return {
           status: result.status,
-          headers: [...result.headers],
+          // Only return the negotiated protocol. Never project arbitrary peer metadata.
+          headers:
+            result.socket &&
+            result.headers.get("upgrade")?.toLowerCase() === init.protocol.toLowerCase()
+              ? [["upgrade", init.protocol]]
+              : [],
           ...(result.socket && { id }),
         };
       } catch {

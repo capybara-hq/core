@@ -4021,7 +4021,7 @@
     "syncHint": "Directory sync adds and removes organization members from the platform's directory.",
     "syncStarted": "Directory sync started.",
     "review": {
-      "network": "Declared network destinations. Isolated extensions use the platform network broker.",
+      "network": "Declared network destinations. Isolated extensions use the platform network broker. Extensions with full access can bypass the broker and reach other destinations.",
       "clientItem": "Runs plugin code in the browser",
       "loopbackItem": "Ports on the device (loopback)",
       "siteAccessItem": "Website actions with approval",

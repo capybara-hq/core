@@ -186,6 +186,10 @@ export function authenticate(
       )
         return rejected;
     }
+    const privateValues = Object.values(sources)
+      .flat()
+      .map((key) => c[key])
+      .filter((v): v is string => typeof v === "string" && !!v);
     if (
       (scheme === "slack-signature" || scheme === "lark-event") &&
       payload.type === "url_verification"
@@ -196,7 +200,7 @@ export function authenticate(
         response: {
           status: 200,
           headers: { "content-type": "application/json" },
-          body: JSON.stringify({ challenge: payload.challenge }),
+          body: sanitized({ challenge: payload.challenge }, privateValues),
         },
       };
     }
@@ -204,7 +208,7 @@ export function authenticate(
       method: "POST",
       receivedAt: r.receivedAt,
       headers: { "content-type": "application/json" },
-      body: Buffer.from(sanitized(payload)),
+      body: Buffer.from(sanitized(payload, privateValues)),
     };
   } catch {
     return scheme === "lark-event" && c.encryptKey ? rejected : { kind: "reject", status: 400 };
@@ -661,7 +665,14 @@ export function brokeredChannel(provider: Channel, host: Host): Channel {
   ) {
     const config = connectionSchema.parse(args.config);
     const org = host.org();
-    const connection = (args.config as { [runtimeId]?: string })?.[runtimeId] ?? randomUUID();
+    const connection = (args.config as { [runtimeId]?: string })?.[runtimeId];
+    // Only pre-save verification may lack a runtime binding. Reject a cloned
+    // config or a connection ID inconsistent with the host's runtime object.
+    if (
+      (!connection && operation !== "channel.verify") ||
+      ("connectionId" in args && args.connectionId !== connection)
+    )
+      return deny();
     const authority = channelAuthority({
       ...host,
       org,
@@ -669,7 +680,7 @@ export function brokeredChannel(provider: Channel, host: Host): Channel {
       config,
       signal: args.signal,
       operation,
-      version: host.version([org, connection, config]),
+      version: host.version([org, connection ?? randomUUID(), config]),
     });
     try {
       return await run(authority);

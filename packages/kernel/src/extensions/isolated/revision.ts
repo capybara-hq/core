@@ -1217,6 +1217,7 @@ async function bind(
           conversationId: dispatchCall.rootConversationId,
         }
       : codecCall?.admission;
+    let gatewaySettled: Promise<void> | undefined;
     const invoke = async (): Promise<T> => {
       // Reserve against the same callback quota before decrypted config or grant queries can queue.
       let releaseAdmission: () => void;
@@ -1391,11 +1392,19 @@ async function bind(
         }
         if (typeof args === "function") {
           if (!codec) throw new IsolatedRpcError("refused");
-          const result = (await lanes.invoke(
+          const pending = lanes.invoke(
             id,
             () => (scope.target ? [scope.target.request()] : args(codec, config)),
             scope,
-          )) as T;
+          );
+          // codec.run races cancellation, which can win before the lane releases
+          // its invocation. A new gateway term must wait for that release.
+          if (scope.channel?.method === "connect")
+            gatewaySettled = pending.then(
+              () => {},
+              () => {},
+            );
+          const result = (await pending) as T;
           if ((scope.target || scope.channel) && (!(await grant.confirm?.()) || signal.aborted))
             throw new IsolatedRpcError("refused");
           if (descriptor.kind === "hook.policy") {
@@ -1431,6 +1440,7 @@ async function bind(
       return value;
     } finally {
       codec.close();
+      if (gatewaySettled) await gatewaySettled;
     }
   };
   const id = descriptor.id;
@@ -1828,17 +1838,17 @@ async function bind(
           while (!args.signal.aborted) {
             const term = linkSignals([args.signal]);
             term.deadline(MAX_RPC_LEASE_MS - 60000);
-            const exhausted = new Error("Channel term exhausted");
+            const renew = new Error("Renew channel term");
             try {
               await invoke<void>("connect", { ...args, signal: term.signal }, () =>
-                term.abort(exhausted),
+                term.abort(renew),
               );
               throw new IsolatedRpcError("closed");
             } catch (error) {
               if (args.signal.aborted) return;
               if (
                 !term.signal.aborted ||
-                (term.signal.reason !== exhausted && term.signal.reason?.name !== "TimeoutError")
+                (term.signal.reason !== renew && term.signal.reason?.name !== "TimeoutError")
               )
                 throw error;
             } finally {

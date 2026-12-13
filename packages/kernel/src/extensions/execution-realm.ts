@@ -208,9 +208,25 @@ const IDENTITY_SLICE_FAMILIES: ReadonlySet<string> = new Set([
  * (`assertIsolatedSection`): they never disagree.
  */
 export function identitySourceShapeFits(keys: readonly string[]): boolean {
+  const prefix = "permissions.net.credential-exchange:channel-v1:";
+  const channels = keys.filter((key) => key.startsWith(prefix));
+  const policies = keys.filter((key) => key.startsWith(IDENTITY_EXCHANGE_KEY_PREFIX));
+  const exchange = policies[0]?.slice(IDENTITY_EXCHANGE_KEY_PREFIX.length);
+  // Match the reviewed OAuth endpoint, never a plugin name or a socket destination.
+  const vendor = exchange?.startsWith("https://slack.com/")
+    ? "slack"
+    : exchange?.startsWith("https://open.larksuite.com/") ||
+        exchange?.startsWith("https://open.feishu.cn/")
+      ? "lark"
+      : undefined;
   const mixed =
     keys.includes("provides:channel@1") &&
-    keys.some((key) => key.startsWith("permissions.net.credential-exchange:channel-v1:"));
+    policies.length === 1 &&
+    !!vendor &&
+    channels.length > 0 &&
+    channels.every((key) => key.startsWith(`${prefix}${vendor}-`)) &&
+    (vendor === "lark" ||
+      !keys.some((key) => key.startsWith("permissions.net.credential-exchange:identity-tenant:")));
   let identity = false;
   let policy = false;
   let outside = false;

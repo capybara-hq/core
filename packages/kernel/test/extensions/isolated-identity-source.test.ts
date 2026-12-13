@@ -768,7 +768,7 @@ it("permits KV and directory only beside a reviewed channel and keeps the produc
   const keys = permissionKeys({
     provides: ["identity-source@1", "channel@1", "directory@1"],
     permissions: {
-      identityPolicy: policy,
+      identityPolicy: { ...policy, tokenUrl: "https://slack.com/api/openid.connect.token" },
       kv: true,
       channelCredentials: [
         { scheme: "slack-bot", operation: "channel.verify", purpose: policy.purpose },
@@ -776,6 +776,16 @@ it("permits KV and directory only beside a reviewed channel and keeps the produc
     },
   });
   expect(identitySourceShapeFits(keys)).toBe(true);
+  expect(
+    identitySourceShapeFits(
+      keys.map((key) => key.replace("channel-v1:slack-bot", "channel-v1:lark-tenant")),
+    ),
+  ).toBe(false);
+  expect(
+    identitySourceShapeFits(
+      keys.map((key) => key.replace("https://slack.com/", "https://slack.com.other/")),
+    ),
+  ).toBe(false);
   for (const key of ["permissions.bus", "permissions.queue", "permissions.tools:extra"])
     expect(identitySourceShapeFits([...keys, key])).toBe(false);
   expect(executionDecision({ keys, server: true, host: "available" }).server.mode).toBe(

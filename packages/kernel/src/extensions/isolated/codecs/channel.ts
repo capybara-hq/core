@@ -210,7 +210,14 @@ export class ChannelExchange {
     try {
       const parsed = codecValue(event, value) as InboundEvent;
       if (!(await confirm()) || signal.aborted || this.args.signal.aborted) return refuse();
-      await this.onEvent(parsed);
+      try {
+        await this.onEvent(parsed);
+      } catch (error) {
+        // The consumed callback can never be replayed. Retire the whole invocation
+        // so redelivery gets a fresh callback under the supervisor's existing lease.
+        this.renew?.();
+        throw error;
+      }
       if (!(await confirm()) || signal.aborted || this.args.signal.aborted) return refuse();
       codec.remainingMs();
       return codec.issueCallback(this);
