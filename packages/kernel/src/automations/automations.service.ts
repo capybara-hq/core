@@ -1724,6 +1724,10 @@ export class AutomationsService {
     }
     const toolGrants = grants.filter((g) => !isNonToolGrantKey(g.toolKey));
     if (toolGrants.length === 0) return [...out.values()];
+    // HTTP supplies a boolean. Internal revalidation and personally confirmed operations omit it.
+    if (source.fromSession === false) {
+      throw new ApiError("auth.session_required", "Use a web session to approve automation tools");
+    }
     const d = agent.definition;
     const { tools } = await this.tools.forAgent(orgId, {
       disabledTools: d.disabledTools ?? [],

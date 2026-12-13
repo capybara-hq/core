@@ -320,6 +320,7 @@ export class AutomationsOperations implements OnModuleInit {
         mirrors: ["POST /api/v1/orgs/:orgId/automations"],
         confirm: "personal",
         // an unattended run must never create or widen a task through a remembered approval
+        personOnly: true,
         rememberable: false,
         errors: [
           {
@@ -604,6 +605,7 @@ export class AutomationsOperations implements OnModuleInit {
         mirrors: ["POST /api/v1/orgs/:orgId/automations/:id/grants"],
         renames: { automationId: "id" },
         confirm: "personal",
+        personOnly: true,
         rememberable: false,
         errors: [
           {

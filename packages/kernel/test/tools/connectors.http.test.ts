@@ -1044,6 +1044,27 @@ describe("a member's own tool policies (the card's 权限, decision 2026-11-09)"
     policy: string | null;
     locked: string | null;
   };
+  it("personal tokens may only narrow connector policies, including resets", async () => {
+    const req = await session("owner");
+    const orgId = await createOrg(req);
+    const { connector } = await createConnector(req, orgId, {
+      auth: { type: "bearer", ownership: "personal" },
+      credential: { token: TOKEN },
+    });
+    const pat = await apiTokensFor(db).createPersonal(owner.id, { name: "cli" });
+    const put = (tools: Record<string, string | null>) =>
+      k.http.inject({
+        method: "PUT",
+        url: `/api/v1/orgs/${orgId}/connectors/${connector.id}/tool-policies/me`,
+        headers: { authorization: `Bearer ${pat.token}`, "x-capybara-csrf": "1" },
+        payload: { tools },
+      });
+    expect((await put({ search: "ask", delete_doc: "deny" })).statusCode).toBe(200);
+    expect(errCode(await put({ search: null }))).toBe("auth.session_required");
+    expect(errCode(await put({ delete_doc: "ask" }))).toBe("auth.session_required");
+    expect(errCode(await put({ search: "allow" }))).toBe("auth.session_required");
+  });
+
   it("each account reads and writes only its own settings on a personal connector", async () => {
     const req = await session("owner");
     const orgId = await createOrg(req);
