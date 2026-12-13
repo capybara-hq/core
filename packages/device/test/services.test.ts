@@ -1503,6 +1503,8 @@ it("refuses legacy service network fields and per-call grants", () => {
     { ...body, rules: undefined },
     { ...body, rules: { ...rules, privateHosts: ["db.lan:123"] } },
     { ...body, rules: { ...rules, approvals: [] } },
+    { ...body, host: true, approvals: [] },
+    { op: "service.request", name: "test.echo", body: "QQ==", timeoutMs: 100, approvals: [] },
     { ...body, rules: { ...rules, outsideSandbox: true } },
   ])
     expect(() => parseServiceOpBody(value)).toThrow();

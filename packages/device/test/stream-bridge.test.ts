@@ -15,11 +15,7 @@ import { DialInStreamBridge } from "../src/services/stream-bridge.js";
 import { ServiceSupervisor } from "../src/services/supervisor.js";
 import { createStagedSessionState, serveStagedSession } from "../src/staged-session.js";
 import { readyFrame, stagedHello } from "./dial-in-wire.js";
-import { testOwner } from "./helpers/no-widening.js";
 import { bytes, echoLauncher } from "./service-fixture.js";
-
-/** The widening parts these tests treat as signed (the signatures have their own tests). */
-const SIGNED = {};
 
 const cleanups: (() => Promise<unknown>)[] = [];
 afterEach(async () => {
@@ -264,7 +260,6 @@ it("the staged session serves service bodies and stream frames on its socket", a
     roots,
     sessionIsolation: false,
     consent: { epoch: "e1", revision: 1, outsideSandbox: "off", hostServices: "off", services: [] },
-    keysRevision: { epoch: "none", revision: 0 },
   };
   serveStagedSession(
     client,
@@ -273,7 +268,7 @@ it("the staged session serves service bodies and stream frames on its socket", a
     // services and streams never reach the operation backend
     {} as MacOperationBackend,
     createStagedSessionState({ graceMs: 0 }),
-    testOwner(SIGNED),
+    {},
     undefined,
     f.supervisor,
   );
@@ -383,12 +378,11 @@ it("the staged session offers binary stream data and uses it once the ready agre
         hostServices: "off",
         services: [],
       },
-      keysRevision: { epoch: "none", revision: 0 },
     }),
     { maxFrameBytes: 69632 },
     {} as MacOperationBackend,
     createStagedSessionState({ graceMs: 0 }),
-    testOwner(SIGNED),
+    {},
     undefined,
     f.supervisor,
   );

@@ -13,6 +13,7 @@ import {
 import { join } from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import {
+  CLOCK_SKEW_MS,
   deviceExecTagTime,
   type ExecResult,
   type ExecStatus,
@@ -640,6 +641,16 @@ export class MacOperationSupervisor {
     this.judgedAt = Math.max(this.judgedAt, this.now());
     return this.judgedAt;
   }
+  private remember(tag: string, record: Spent): void {
+    this.history.set(tag, record);
+    if (this.history.size > HISTORY_LIMIT) {
+      const oldest = this.history.keys().next().value as string;
+      const issued = deviceExecTagTime(oldest);
+      if (issued === null) throw Error("Cannot retire a command without an issue time");
+      this.watermark = Math.max(this.watermark, issued);
+      this.history.delete(oldest);
+    }
+  }
   private expireRetained(): void {
     let changed = false;
     const at = this.judge();
@@ -656,14 +667,7 @@ export class MacOperationSupervisor {
       ) {
         if (entry.revoked) garbage.push(this.controlFile(entry));
         if (entry.background) garbage.push(this.tailFile(id));
-        this.history.set(id, spent(entry));
-        if (this.history.size > HISTORY_LIMIT) {
-          const oldest = this.history.keys().next().value as string;
-          const issued = deviceExecTagTime(oldest);
-          if (issued === null) throw Error("Cannot retire a command without an issue time");
-          this.watermark = Math.max(this.watermark, issued);
-          this.history.delete(oldest);
-        }
+        this.remember(id, spent(entry));
         this.entries.delete(id);
         changed = true;
       }
@@ -706,7 +710,7 @@ export class MacOperationSupervisor {
     return this.entries.get(tag);
   }
 
-  /** A retry never spends a second nonce or changes the signers of a live command. */
+  /** A retry may recover a prior start only for the same input. */
   priorStart(tag: string, hash: string): string | undefined {
     const entry = this.validate(tag);
     const record = entry ? spent(entry) : this.history.get(tag);
@@ -786,7 +790,7 @@ export class MacOperationSupervisor {
     });
     void completion.catch(() => {});
     const decoders = { stdout: new StringDecoder("utf8"), stderr: new StringDecoder("utf8") };
-    // Retain a UTF-8 prefix in arrival order. The signed managed artifact still receives
+    // Retain a UTF-8 prefix in arrival order. The managed artifact still receives
     // the full byte stream even past maxOutputBytes.
     let remaining = request.args.maxOutputBytes;
     const appendTail = (stream: "stdout" | "stderr", text: string) => {
@@ -1033,6 +1037,11 @@ export class MacOperationSupervisor {
               }),
           });
           this.spools.set(entry.tag, spool);
+          // An exact stop can settle while the artifact helper opens its files.
+          // Acknowledged cancellation must never dispatch a later worker.
+          signal.throwIfAborted();
+          if (entry.revoked)
+            throw new SandboxScopeDeniedError("Command revoked during output setup");
         }
         await this.launch(entry, request, signal, true);
       } catch (error) {
@@ -1043,6 +1052,7 @@ export class MacOperationSupervisor {
           await this.serial(() => {
             entry.state = "unknown";
             entry.stop = { outcome: "stopped" };
+            if (entry.output) entry.output.interruptedCancellation = false;
             this.persist();
           });
         }
@@ -1501,22 +1511,82 @@ export class MacOperationSupervisor {
       throw new SandboxOperationOutcomeUnknownError("Retained output is uncertain", { cause });
     }
   }
-  async kill(tags: string[], signal: AbortSignal): Promise<{ killed: string[] }> {
+  /**
+   * Reserve never-seen tags in the same queue that admits commands. A stop can arrive
+   * before its start, even on another socket. The compact record (or the watermark
+   * after eviction) must prevent that start after a restart too.
+   */
+  private fenceStarts(tags: string[]): void {
+    const unseen = tags.filter((tag) => !this.has(tag) && !covered(tag, this.watermark));
+    if (!unseen.length) return;
+    const previous = new Map(this.history);
+    const watermark = this.watermark;
+    try {
+      for (const tag of unseen) this.remember(tag, { hash: "stopped", startedAt: null });
+      this.persist();
+    } catch (cause) {
+      this.history = previous;
+      this.watermark = watermark;
+      throw new SandboxOperationOutcomeUnknownError("Cannot persist command stops", { cause });
+    }
+  }
+
+  validateKill(tags: string[]): void {
+    if (tags.length > 1000) throw new SandboxScopeDeniedError("Too many command tags");
+    for (const tag of tags) {
+      this.validate(tag);
+      if (this.has(tag) || covered(tag, this.watermark)) continue;
+      const issued = deviceExecTagTime(tag);
+      if (issued === null || issued > this.now() + CLOCK_SKEW_MS)
+        throw new SandboxScopeDeniedError("Invalid or future command tag");
+    }
+  }
+
+  async kill(
+    tags: string[],
+    signal: AbortSignal,
+  ): Promise<{ killed: string[]; stopped: string[] }> {
     signal.throwIfAborted();
-    // Start every exact stop even when a sibling fails or takes time to exit. Revocation
-    // dispatch uses this path too, and one failure must not leave another tag untouched.
-    const results = await Promise.all(
-      [...new Set(tags)].map(async (tag) => {
-        const live = this.owns(tag);
-        const entry = this.validate(tag);
-        if (!entry || (!live && this.settledEntry(entry))) return;
-        const stop = await this.stop(tag, { graceMs: 0, signal });
-        if (stop.outcome === "cancel-pending")
+    this.validateKill(tags);
+    const unique = [...new Set(tags)];
+    const fenced = this.serial(() => this.fenceStarts(unique));
+    // Dispatch every exact cancellation, even when the shared journal or a sibling
+    // fails. Only durable settlement counts as a stop acknowledgment.
+    const attempts = unique.map(async (tag) => {
+      const entry = this.validate(tag);
+      const live = this.owns(tag);
+      if (!entry || (!live && this.settledEntry(entry))) return;
+      const stop = await this.stop(tag, { graceMs: 0, signal });
+      if (stop.outcome === "cancel-pending")
+        throw new SandboxWorkUnsettledError("A tagged command has not stopped yet");
+      if (live && stop.outcome === "stopped") return tag;
+    });
+    const [, results] = await Promise.all([fenced, Promise.all(attempts)]);
+    return this.serial(() => {
+      signal.throwIfAborted();
+      const records = unique.map((tag) => this.entries.get(tag));
+      for (const [i, tag] of unique.entries()) {
+        const entry = records[i];
+        if (
+          this.owns(tag) ||
+          (entry
+            ? !this.settledEntry(entry)
+            : !this.history.has(tag) && !covered(tag, this.watermark))
+        )
           throw new SandboxWorkUnsettledError("A tagged command has not stopped yet");
-        if (live && stop.outcome === "stopped") return tag;
-      }),
-    );
-    return { killed: results.filter((tag): tag is string => tag !== undefined) };
+      }
+      if (this.journalBlocked) {
+        // An independent control file can still confirm an owned stop against a
+        // previously committed launch. No inference from an uncertain journal.
+        const committed = new Set(parseJournal(this.verifiedJournal).entries.map((e) => e.tag));
+        for (const entry of records) {
+          if (!entry || !committed.has(entry.tag) || entry.stop?.outcome !== "stopped")
+            throw new SandboxOperationOutcomeUnknownError("Command journal is uncertain");
+          this.persistControl(entry);
+        }
+      } else this.persist();
+      return { killed: results.filter((tag): tag is string => tag !== undefined), stopped: unique };
+    });
   }
   async stop(tag: string, opts: { graceMs: number; signal: AbortSignal }): Promise<StopResult> {
     opts.signal.throwIfAborted();

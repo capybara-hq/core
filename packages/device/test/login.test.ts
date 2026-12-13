@@ -203,8 +203,6 @@ describe("login --json", () => {
         dir: join(home, ".capybara", "devices", "env-1"),
         workspace: join(home, ".capybara", "workspace", "env-1"),
         replaced: false,
-        // the link result carried no signing key: none pinned
-        keys: [],
       },
     ]);
     expect(opened).toEqual([]);

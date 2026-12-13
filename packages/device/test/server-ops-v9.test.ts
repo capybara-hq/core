@@ -2,19 +2,23 @@ import { randomUUID } from "node:crypto";
 import {
   existsSync,
   mkdirSync,
+  mkdtempSync,
   readFileSync,
   realpathSync,
+  rmSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { CLOCK_SKEW_MS, deviceExecTag, outsideSandboxSubject } from "@capybara-hq/plugin-sdk";
+import { CLOCK_SKEW_MS, deviceExecTag, type OperationRules } from "@capybara-hq/plugin-sdk";
 import {
   DEVICE_DIAL_IN_PROTOCOL,
   type KernelRequest,
 } from "@capybara-hq/plugin-sdk/device-protocol";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { deploymentOutdatedMessage, outdatedMessage } from "../src/client.js";
+import { CommandLog } from "../src/command-log.js";
 import {
   createMacOperationBackend,
   type MacOperationBackend,
@@ -22,15 +26,14 @@ import {
 import { digest } from "../src/exec/operation-types.js";
 import { serveOperationV9 } from "../src/server-ops.js";
 import { commandTag } from "./helpers/command-tag.js";
-import {
-  DEVICE,
-  type Machine,
-  machine,
-  rules,
-  statement,
-  T0,
-  WORKSPACE,
-} from "./helpers/signing.js";
+
+const DEVICE = "device-1";
+const rules = (over: Partial<OperationRules>): OperationRules => ({
+  writeRoots: [],
+  privateHosts: [],
+  publicNetwork: "open",
+  ...over,
+});
 
 const exec = {
   command: "true",
@@ -59,13 +62,12 @@ const done = {
 };
 const outsideSandbox = vi.fn(async () => {});
 let home: string, skills: string;
-let m: Machine;
+let log: CommandLog;
 let backend: MacOperationBackend;
 beforeEach(async () => {
-  const base = [WORKSPACE];
-  m = await machine({ base });
-  home = realpathSync(m.dir);
-  base.push(join(home, "project"));
+  home = realpathSync(mkdtempSync(join(tmpdir(), "cap-v9-")));
+  mkdirSync(join(home, "state"), { mode: 0o700 });
+  log = new CommandLog(join(home, "state"));
   mkdirSync(join(home, "project"));
   skills = join(home, ".capybara", "devices", DEVICE, "skills");
   mkdirSync(skills, { recursive: true });
@@ -76,11 +78,11 @@ function createBackend(now = Date.now()) {
   return createMacOperationBackend(
     {
       deviceId: DEVICE,
-      stateDir: m.dir,
-      roots: { workspace: WORKSPACE, skills, tmp: "/tmp" },
+      stateDir: join(home, "state"),
+      roots: { workspace: join(home, "project"), skills, tmp: "/tmp" },
       fixed: () => ({
         home,
-        stateDir: m.dir,
+        stateDir: join(home, "state"),
         denyRead: [],
         protectedWrite: [join(home, "project", "private")],
       }),
@@ -109,14 +111,23 @@ function createBackend(now = Date.now()) {
 }
 afterEach(() => {
   backend?.lifecycle.dispose();
-  m?.cleanup();
+  rmSync(home, { recursive: true, force: true });
 });
+function logged() {
+  const file = join(home, "state", "commands.log");
+  return existsSync(file)
+    ? readFileSync(file, "utf8")
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line))
+    : [];
+}
 function serve(op: KernelRequest["op"], args: Record<string, unknown>) {
   return serveOperationV9(
     backend,
     { type: "req", id: "req", op, args, deadlineMs: 30000 },
     new AbortController().signal,
-    m,
+    { log },
   );
 }
 describe("protocol 9", () => {
@@ -169,7 +180,7 @@ describe("protocol 9", () => {
 
     // Checkpoint two batches of settled entries with the original command first.
     // A single admission then performs the real prune, eviction and durable commit.
-    const file = join(m.dir, `operation-journal-v9-${digest(DEVICE)}.json`);
+    const file = join(join(home, "state"), `operation-journal-v9-${digest(DEVICE)}.json`);
     const journal = JSON.parse(readFileSync(file, "utf8"));
     const tags = Array.from({ length: 8192 }, () => deviceExecTag(1, randomUUID()));
     // Issue order can differ from settlement order. Keep the greatest eviction time.
@@ -208,6 +219,10 @@ describe("protocol 9", () => {
         ok: true,
         result: { state: "too_old" },
       });
+      expect(await serve("kill", { tags: [tag] })).toMatchObject({
+        ok: true,
+        result: { killed: [], stopped: [tag] },
+      });
       for (const op of ["exec", "backgroundStart"] as const)
         expect(await serve(op, { ...exec, tag })).toMatchObject({
           ok: false,
@@ -227,7 +242,7 @@ describe("protocol 9", () => {
   });
   it("exec carries rules and returns a network report", async () => {
     expect(await serve("exec", exec)).toMatchObject({ ok: true, result: { network, ...merge } });
-    expect(m.logged()).toContainEqual(
+    expect(logged()).toContainEqual(
       expect.objectContaining({
         op: "exec",
         dropped: merge.dropped,
@@ -236,13 +251,98 @@ describe("protocol 9", () => {
       }),
     );
   });
-  it("an exec with outsideSandbox and no valid approval is refused approval_signature_invalid and logged in commands.log", async () => {
-    expect(await serve("exec", { ...exec, rules: rules({ outsideSandbox: true }) })).toMatchObject({
-      ok: false,
-      error: { kind: "denied", message: expect.stringContaining("approval_signature_invalid") },
-    });
-    expect(m.logged()).toContainEqual(expect.objectContaining({ op: "signature.refused" }));
+  it("rejects obsolete approvals and never interprets a server flag as machine consent", async () => {
+    outsideSandbox.mockRejectedValueOnce(new Error("outside_sandbox_refused"));
+    const input = { ...exec, rules: rules({ outsideSandbox: true }) };
+    expect(
+      await serve("exec", { ...input, rules: { ...input.rules, approvals: [] } }),
+    ).toMatchObject({ ok: false, error: { kind: "invalid" } });
     expect(outsideSandbox).not.toHaveBeenCalled();
+    expect(await serve("exec", input)).toMatchObject({
+      ok: false,
+      error: { message: "outside_sandbox_refused" },
+    });
+    expect(outsideSandbox).toHaveBeenCalledOnce();
+    expect(logged()).toContainEqual(
+      expect.objectContaining({ op: "exec", isolation: "full", tag: exec.tag }),
+    );
+  });
+  it("acknowledges cancelled starts even after a lost reply and restart", async () => {
+    const live = commandTag("live"),
+      unseen = commandTag("unseen");
+    const tags = [unseen, live, unseen];
+    expect(await serve("backgroundStart", { ...exec, tag: live })).toMatchObject({ ok: true });
+    expect(await serve("kill", { tags })).toMatchObject({
+      ok: true,
+      result: { killed: [live], stopped: [unseen, live] },
+    });
+    backend.lifecycle.dispose();
+    backend = await createBackend();
+    expect(await serve("kill", { tags })).toMatchObject({
+      ok: true,
+      result: { killed: [], stopped: [unseen, live] },
+    });
+    for (const op of ["exec", "backgroundStart"] as const)
+      expect(await serve(op, { ...exec, tag: unseen })).toMatchObject({ ok: false });
+    expect(await serve("backgroundStatus", { tag: live })).toMatchObject({
+      ok: true,
+      result: { state: "exited" },
+    });
+  });
+  it("a kill racing local consent prevents the pending worker and any delayed retry", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((r) => {
+      release = r;
+    });
+    outsideSandbox.mockImplementationOnce(() => gate);
+    const input = { ...exec, rules: rules({ outsideSandbox: true }) };
+    const pending = serve("exec", input);
+    await expect.poll(() => outsideSandbox.mock.calls.length).toBe(1);
+    try {
+      expect(await serve("kill", { tags: [exec.tag] })).toMatchObject({
+        ok: true,
+        result: { killed: [], stopped: [exec.tag] },
+      });
+    } finally {
+      release();
+    }
+    expect(await pending).toMatchObject({ ok: false });
+    expect(await serve("exec", input)).toMatchObject({ ok: false });
+    expect(outsideSandbox).toHaveBeenCalledOnce();
+  });
+  it("accepts at most 1000 tags and never tombstones a bad or future batch", async () => {
+    const tag = commandTag("valid");
+    for (const invalid of [
+      "bad",
+      randomUUID(),
+      deviceExecTag(Date.now() + CLOCK_SKEW_MS + 5000, randomUUID()),
+    ]) {
+      expect(await serve("kill", { tags: [tag, invalid] })).toMatchObject({ ok: false });
+    }
+    expect(await serve("backgroundStatus", { tag })).toMatchObject({
+      ok: true,
+      result: { state: "unknown" },
+    });
+    const tags = Array.from({ length: 1000 }, () => deviceExecTag(1, randomUUID()));
+    expect(await serve("kill", { tags: [...tags, tag] })).toMatchObject({ ok: false });
+    expect(await serve("kill", { tags })).toMatchObject({
+      ok: true,
+      result: { killed: [], stopped: tags },
+    });
+  });
+  it("accepts authenticated project roots and private hosts while enforcing local path restrictions", async () => {
+    const project = join(home, "project");
+    const allowed = rules({ writeRoots: [project], privateHosts: ["db.lan:443"] });
+    const write = (path: string) => serve("writeFile", { path, rules: allowed, dataB64: "QQ==" });
+    expect(await write(join(project, "file"))).toMatchObject({ ok: true });
+    expect(await write(join(project, "private", "file"))).toMatchObject({
+      ok: false,
+      error: { kind: "denied" },
+    });
+    expect(await serve("exec", { ...exec, rules: allowed })).toMatchObject({ ok: true });
+    expect(logged()).toContainEqual(
+      expect.objectContaining({ op: "exec", detail: expect.stringContaining("db.lan:443") }),
+    );
   });
   it("kill by tag stops a background start", async () => {
     const started = await serve("backgroundStart", exec);
@@ -252,9 +352,9 @@ describe("protocol 9", () => {
       ok: true,
       result: { state: "running" },
     });
-    expect(await serve("kill", { tags: ["tes", commandTag("test")] })).toMatchObject({
+    expect(await serve("kill", { tags: [commandTag("other"), commandTag("test")] })).toMatchObject({
       ok: true,
-      result: { killed: [commandTag("test")] },
+      result: { killed: [commandTag("test")], stopped: [commandTag("other"), commandTag("test")] },
     });
     expect(await serve("backgroundStatus", { tag: commandTag("test") })).toMatchObject({
       ok: true,
@@ -318,7 +418,7 @@ describe("protocol 9", () => {
       ok: false,
       error: { kind: "invalid" },
     });
-    expect(m.logged()).toEqual([]);
+    expect(logged()).toEqual([]);
   });
   it("allows file staging only at the explicit machine skills root and refuses links and sibling roots", async () => {
     const path = join(skills, "hello", "SKILL.md");
@@ -332,10 +432,6 @@ describe("protocol 9", () => {
     expect(await serve("readFile", { ...options, maxBytes: 4 })).toMatchObject({
       ok: true,
       result: { dataB64, truncated: false },
-    });
-    expect(await serve("exec", { ...exec, rules: options.rules })).toMatchObject({
-      ok: false,
-      error: { kind: "denied" },
     });
     const sibling = `${skills}-other`;
     mkdirSync(sibling);
@@ -352,6 +448,29 @@ describe("protocol 9", () => {
       await serve("writeFile", { ...options, path: join(link, "file"), dataB64 }),
     ).toMatchObject({ ok: false, error: { kind: "denied" } });
     expect(existsSync(join(sibling, "file"))).toBe(false);
+  });
+  it("rejects linked project roots and linked artifact parents without touching their targets", async () => {
+    const target = join(home, "other"),
+      project = join(home, "project");
+    mkdirSync(target);
+    const link = join(project, "link");
+    symlinkSync(target, link);
+    const path = join(link, "file");
+    for (const root of [project, link]) {
+      const projectRules = rules({ writeRoots: [root] });
+      expect(
+        await serve("writeFile", { path, rules: projectRules, dataB64: "QQ==" }),
+      ).toMatchObject({ ok: false, error: { kind: "denied" } });
+      const background = {
+        taskId: "bt_abcdef",
+        outputPath: path,
+        retainUntilMs: Date.now() + 60000,
+      };
+      expect(
+        await serve("backgroundStart", { ...exec, rules: projectRules, background }),
+      ).toMatchObject({ ok: false, error: { kind: "denied" } });
+    }
+    expect(existsSync(join(target, "file"))).toBe(false);
   });
   it("vets all managed artifact components before creating a directory or file", async () => {
     const project = join(home, "project");
@@ -400,49 +519,5 @@ describe("protocol 9", () => {
       error: { kind: "denied", message: expect.stringContaining("future") },
     });
     expect(existsSync(background.outputPath)).toBe(false);
-  });
-  it("binds the exact command and managed output, spending one nonce across concurrent starts", async () => {
-    const command = "printf 'exact  command'";
-    const outputPath = join(home, "signed-output");
-    const background = { taskId: "bt_abc234", outputPath, retainUntilMs: Date.now() + 60000 };
-    const subject = await outsideSandboxSubject({
-      command,
-      timeoutMs: exec.timeoutMs,
-      background: { outputPath, retainUntilMs: background.retainUntilMs },
-    });
-    const signed = await m.passkey.sign(statement("outside-sandbox", subject, "call", T0));
-    const input = {
-      ...exec,
-      command,
-      background,
-      rules: rules({ outsideSandbox: true, approvals: [signed] }),
-    };
-    for (const change of [
-      { command: "printf 'exact command'" },
-      { background: { ...background, outputPath: `${outputPath}.other` } },
-      { background: { ...background, retainUntilMs: background.retainUntilMs + 1 } },
-    ]) {
-      expect(await serve("backgroundStart", { ...input, ...change })).toMatchObject({
-        ok: false,
-        error: { kind: "denied", message: expect.stringContaining("approval_signature_invalid") },
-      });
-    }
-    expect(outsideSandbox).not.toHaveBeenCalled();
-    expect(existsSync(outputPath)).toBe(false);
-    const tags = [commandTag("first"), commandTag("second")];
-    try {
-      const results = await Promise.all(
-        tags.map((tag) => serve("backgroundStart", { ...input, tag })),
-      );
-      expect(results.filter((r) => r.ok)).toHaveLength(1);
-      expect(results.find((r) => !r.ok)).toMatchObject({
-        error: { kind: "denied", message: expect.stringContaining("approval_signature_invalid") },
-      });
-      expect(outsideSandbox).toHaveBeenCalledOnce();
-      expect(existsSync(outputPath)).toBe(true);
-      expect(existsSync(join(home, background.taskId))).toBe(false);
-    } finally {
-      await serve("kill", { tags });
-    }
   });
 });

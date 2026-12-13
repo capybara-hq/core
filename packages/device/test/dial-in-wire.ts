@@ -1,6 +1,6 @@
 import { parseDialInMachineFrame } from "@capybara-hq/plugin-sdk";
 import {
-  type DeviceBodies,
+  type DeviceConsentChanged,
   type DeviceHello,
   type DeviceResponse,
   parseDeviceFrame,
@@ -13,7 +13,7 @@ import type { StagedHello } from "../src/staged-session.js";
 export type MachineFrame =
   | { type: "hello"; hello: DeviceHello; program: StagedHello["envelope"]["program"] }
   | { type: "res"; res: DeviceResponse }
-  | { type: "event"; event: DeviceBodies["event"] };
+  | { type: "event"; event: DeviceConsentChanged };
 
 export function readMachineFrame(raw: string, maxBytes: number): MachineFrame {
   const frame = parseDialInMachineFrame(raw, maxBytes);

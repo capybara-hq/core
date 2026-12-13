@@ -195,17 +195,17 @@ export async function createMacOperationBackend(
   };
   const now = dependencies.now ?? Date.now;
   const pending = new Map<string, AbortController>();
-  // Reserve a tag before the first await, including signature verification and a dialog.
-  // A kill during either prevents launch. Duplicate deliveries cannot untrack a live signer.
+  // Reserve a tag before the first await, including the local consent dialog.
+  // A kill during either prevents launch. Duplicate deliveries cannot remove a running command.
   const command = async (
     input: ExecRequest,
     backgroundStart: boolean,
     deadlineMs: number,
     caller: AbortSignal,
-    admit: () => Promise<OperationRules>,
+    onReserved?: () => void,
   ): Promise<ExecResult | { startedAt: string }> => {
     caller.throwIfAborted();
-    const { tag, actor: _actor, background, rules: _raw, ...args } = input;
+    const { tag, actor: _actor, background, rules, ...args } = input;
     const hash = digest({ input, backgroundStart });
     if (backgroundStart) {
       const startedAt = supervisor.priorStart(tag, hash);
@@ -231,7 +231,7 @@ export async function createMacOperationBackend(
     pending.set(tag, ctl);
     let started = false;
     try {
-      const rules = await admit();
+      onReserved?.();
       signal.throwIfAborted();
 
       const outside = rules.outsideSandbox === true;
@@ -337,12 +337,9 @@ export async function createMacOperationBackend(
   const stagingRoot = (root: string) => within(root, skills) && resolveMachinePath(root) === root;
   return {
     command,
-    fileAdmission(rules: OperationRules): OperationRules {
-      if (rules.writeRoots === "instance")
-        throw new SandboxScopeDeniedError("A machine requires explicit write roots");
-      return { ...rules, writeRoots: rules.writeRoots.filter((root) => !stagingRoot(root)) };
-    },
     files(rules?: OperationRules) {
+      if (rules?.writeRoots === "instance")
+        throw new SandboxScopeDeniedError("A machine requires explicit write roots");
       if (disposed || supervisor.isDraining)
         throw new SandboxRuntimeError("The device is draining; retry after it reconnects");
       const fixed = options.fixed();
@@ -359,6 +356,7 @@ export async function createMacOperationBackend(
     tail: (tag: string, opts: Parameters<typeof supervisor.tail>[1]) => supervisor.tail(tag, opts),
     kill(tags: string[], signal: AbortSignal) {
       signal.throwIfAborted();
+      supervisor.validateKill(tags);
       for (const tag of tags) if (!supervisor.ownsWorker(tag)) pending.get(tag)?.abort();
       return supervisor.kill(tags, signal);
     },

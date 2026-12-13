@@ -70,8 +70,7 @@ export function effectiveWriteRoots(
       refused.push({ root, reason: "unresolvable" });
       continue;
     }
-    // a root reached through a link is refused: the signatures that admit a root name the
-    // directory itself (`MachineSignatures`), so the backend writes only where they were checked
+    // A root reached through a link must not grant access to the link target.
     if (reason === null && resolved !== root) reason = "link";
     if (reason !== null) refused.push({ root, reason });
     else if (!roots.includes(resolved)) roots.push(resolved);

@@ -1,24 +1,10 @@
 import type { ExecRequest, ExecResult, OperationRules } from "@capybara-hq/plugin-sdk";
-import type {
-  DeviceResponse,
-  DeviceSignatureRefused,
-  KernelRequest,
-} from "@capybara-hq/plugin-sdk/device-protocol";
+import type { DeviceResponse, KernelRequest } from "@capybara-hq/plugin-sdk/device-protocol";
 import type { RunningOperations } from "./activity.js";
 import type { CommandLog, CommandLogEntry } from "./command-log.js";
 import { execTimingsOf } from "./exec/exec-timing.js";
 
 import type { MacOperationBackend } from "./exec/mac-operation-backend.js";
-import type { Admission, MachineSignatures, WideningOp } from "./keys/admit.js";
-
-/**
- * What the session needs of the machine's signature checks ({@link MachineSignatures}): the
- * admission of operations and the `signed` operation.
- */
-export type SignatureAdmission = Pick<
-  MachineSignatures,
-  "admitWidening" | "track" | "untrack" | "applySigned"
->;
 
 /** A deployment-supplied string fit for the local log: no control or format characters. */
 function clean(s: unknown, max: number): string {
@@ -34,11 +20,6 @@ function clean(s: unknown, max: number): string {
 export interface StagedOwner {
   log?: CommandLog;
   running?: RunningOperations;
-  /**
-   * The machine's signature checks (§5.4): every operation's widening parts are admitted by them
-   * before anything else runs. Required, so no construction can serve an operation unchecked.
-   */
-  signatures: SignatureAdmission;
 }
 
 /** Appends one line to the local command log: best effort, never fails or delays an operation. */
@@ -89,7 +70,6 @@ function operationEntry(
   outcome: WriteOutcome & {
     failure?: string;
     timings?: CommandLogEntry["timings"];
-    admitted?: readonly Admission[];
   } = {},
 ): Omit<CommandLogEntry, "time"> {
   const outside = command.rules?.outsideSandbox === true;
@@ -119,72 +99,7 @@ function operationEntry(
     ...(dropped.length > 0 && { dropped: dropped.map((p) => clean(p, 4096)) }),
     ...(conflicts.length > 0 && { conflicts: conflicts.map((p) => clean(p, 4096)) }),
     ...(outcome.timings && { timings: outcome.timings }),
-    ...(outcome.admitted &&
-      outcome.admitted.length > 0 && {
-        signatures: outcome.admitted.map((a) => ({
-          keyId: a.keyId,
-          kind: a.kind,
-          digest: a.digest,
-          via: a.via,
-        })),
-      }),
   };
-}
-
-/**
- * Admits the widening parts of an operation's rules by their signatures (§5.4), in this process,
- * before the backend, any consent dialog or any worker sees the operation. Return only
- * the rules the backend may use, with refused remembered hosts and their proofs removed.
- */
-async function admitSigned(
-  sdk: typeof import("@capybara-hq/plugin-sdk"),
-  owner: StagedOwner,
-  rules: OperationRules,
-  op: WideningOp,
-  emit: ((e: DeviceSignatureRefused) => void) | undefined,
-): Promise<{ rules: OperationRules; admitted: Admission[] }> {
-  const signatures = owner.signatures;
-  const rejected = new Map<string, boolean>();
-  function report(event: DeviceSignatureRefused) {
-    try {
-      emit?.(event);
-    } catch {
-      // The event is a report. The refusal stands even if delivery fails.
-    }
-  }
-  const verdict = await signatures.admitWidening(
-    {
-      ...op,
-
-      onRememberedHostRefused(host, drop, reason, digest) {
-        rejected.set(host, drop);
-        report({
-          type: "signature.refused",
-          kind: "private-host",
-          reason,
-          ...(digest && { digest }),
-        });
-      },
-    },
-    rules,
-  );
-  if (!verdict.ok) {
-    const { kind, reason, digest } = verdict;
-    report({ type: "signature.refused", kind, reason, ...(digest && { digest }) });
-    throw new sdk.SandboxScopeDeniedError(verdict.message);
-  }
-  if (rejected.size) {
-    const approvals = rules.approvals?.filter(
-      ({ statement: s }) =>
-        s.kind !== "private-host" || s.lifetime !== "device" || !rejected.has(s.subject),
-    );
-    rules = sdk.parseOperationRules({
-      ...rules,
-      privateHosts: rules.privateHosts.filter((host) => !rejected.get(host)),
-      ...(approvals?.length ? { approvals } : { approvals: undefined }),
-    });
-  }
-  return { rules, admitted: verdict.admitted };
 }
 
 /** Strictly parse each work request before reaching the backend. Controls run in the session. */
@@ -193,7 +108,6 @@ export async function serveOperationV9(
   request: KernelRequest,
   signal: AbortSignal,
   owner: StagedOwner,
-  emit?: (e: DeviceSignatureRefused) => void,
 ): Promise<DeviceResponse> {
   const sdk = await import("@capybara-hq/plugin-sdk");
   const proto = await import("@capybara-hq/plugin-sdk/device-protocol");
@@ -219,41 +133,17 @@ export async function serveOperationV9(
       case "exec":
       case "backgroundStart": {
         const input = a as unknown as ExecRequest;
-        const { tag, actor, command, cwd, env, timeoutMs, background } = input;
+        const { tag, actor, rules } = input;
         const received = performance.now();
-        let admitted: Admission[] | undefined;
-        let rules = input.rules;
+        let reserved = false;
         try {
           result = await backend.command(
             input,
             op === "backgroundStart",
             request.deadlineMs,
             signal,
-            async () => {
-              const verdict = await admitSigned(
-                sdk,
-                owner,
-                rules,
-                {
-                  operationId: tag,
-                  exec: {
-                    command,
-                    timeoutMs,
-                    ...(cwd !== undefined && { cwd }),
-                    ...(env && { env }),
-                    ...(background && {
-                      background: {
-                        outputPath: background.outputPath,
-                        retainUntilMs: background.retainUntilMs,
-                      },
-                    }),
-                  },
-                },
-                emit,
-              );
-              admitted = verdict.admitted;
-              rules = verdict.rules;
-              owner.signatures.track(tag, admitted);
+            () => {
+              reserved = true;
               owner.running?.begin(
                 {
                   tag,
@@ -264,7 +154,6 @@ export async function serveOperationV9(
                 },
                 tag,
               );
-              return rules;
             },
           );
         } catch (error) {
@@ -272,24 +161,21 @@ export async function serveOperationV9(
             owner.log,
             operationEntry(op, { tag, actor, rules }, null, {
               failure: errorKind(sdk, error),
-              ...(admitted && { admitted }),
             }),
           );
           throw error;
         } finally {
           // A duplicate never owned this tag. Live backgrounds release it at worker completion.
-          if (admitted && (op === "exec" || result === undefined)) {
+          if (reserved && (op === "exec" || result === undefined)) {
             owner.running?.endOperation(tag);
-            owner.signatures.untrack(tag);
           }
         }
-        if (admitted) {
+        if (reserved) {
           const exec = op === "exec" ? (result as ExecResult) : undefined;
           note(
             owner.log,
             operationEntry(op, { tag, actor, rules }, exec?.exitCode ?? null, {
               ...exec,
-              admitted,
               ...(exec && {
                 timings: {
                   ...execTimingsOf(exec),
@@ -311,7 +197,6 @@ export async function serveOperationV9(
       case "writeFile":
       case "stat": {
         const rules = a.rules as OperationRules;
-        const { admitted } = await admitSigned(sdk, owner, backend.fileAdmission(rules), {}, emit);
         const files = backend.files(rules);
         const path = a.path as string;
         if (op === "stat") result = await files.stat(path, signal);
@@ -331,7 +216,6 @@ export async function serveOperationV9(
           actor: null,
           exitCode: null,
           detail: rulesDetail(rules),
-          signatures: admitted,
         });
         break;
       }

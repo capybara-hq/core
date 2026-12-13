@@ -10,11 +10,9 @@ import {
   DEVICE_DIAL_IN_PROTOCOL,
   type DeviceConsentChanged,
   type DeviceHello,
-  type DeviceKeysChanged,
   type DeviceResponse,
   type DeviceResponseBody,
   type DeviceSettings,
-  type DeviceSignatureRefused,
   type KernelRequest,
   parseDeviceFrame,
 } from "@capybara-hq/plugin-sdk/device-protocol";
@@ -186,44 +184,8 @@ const REFUSED_WHILE_DRAINING = new Set([
 ]);
 const CONTROLS = new Set(["create", "resume", "suspend", "destroy", "settings"]);
 
-/** The events a session sends: consent, pinned keys, refused signatures, host service events. */
-export type StagedEvent =
-  | DeviceConsentChanged
-  | DeviceKeysChanged
-  | DeviceSignatureRefused
-  | ServiceEventMessage;
-
-/**
- * The `signed` operation (§5.4): a revocation, a deferred approval or a recorded statement, verified and applied by the
- * machine's signature checks in this process. Its result is the SDK's `DeviceSignedResult`.
- */
-async function serveSigned(
-  owner: StagedOwner,
-  req: { id: string; args: Readonly<Record<string, unknown>> },
-): Promise<DeviceResponse> {
-  const sdk = await import("@capybara-hq/plugin-sdk");
-  const proto = await import("@capybara-hq/plugin-sdk/device-protocol");
-  try {
-    const op = sdk.parseDeviceSignedOp(req.args);
-    const result = await owner.signatures.applySigned(op);
-    return {
-      type: "res",
-      id: req.id,
-      ok: true,
-      result: proto.parseOpResult("signed", result),
-    };
-  } catch (error) {
-    return {
-      type: "res",
-      id: req.id,
-      ok: false,
-      error: {
-        kind: "error",
-        message: error instanceof Error ? error.message : String(error),
-      },
-    };
-  }
-}
+/** The events a session sends. */
+export type StagedEvent = DeviceConsentChanged | ServiceEventMessage;
 
 /** The instance lifecycle. The envelope's stop and drain apply to the entire connection. */
 export interface StagedMachineControl {
@@ -244,7 +206,7 @@ export interface StagedSession {
    * Sends an event body on this connection once it is ready. False when it is not ready or the
    * frame does not fit the connection's capacity (nothing is sent).
    */
-  event(body: StagedEvent): boolean;
+  event(body: DeviceConsentChanged | ServiceEventMessage): boolean;
 }
 
 /** The program facts a hello's envelope carries (`DialInMachineFrame`'s `program`). */
@@ -366,7 +328,7 @@ export async function drainStagedSession(
 
 /**
  * Serves one authenticated socket with the dial-in envelope: sends the hello (protocol
- * `capybara-device/7`, this run's id, the program facts, the credential's frame capacity and the
+ * `capybara-device/9`, this run's id, the program facts, the credential's frame capacity and the
  * device protocol body), waits for `ready`, then answers each `req` body with a `res` body and
  * honours `cancel` and the kernel's `stop`. Every frame from the kernel is parsed strictly (the
  * envelope, then the request body) and bounded by the connection's capacity (the credential's
@@ -385,10 +347,7 @@ export function serveStagedSession(
   backend: MacOperationBackend,
   /** Required: from {@link StagedSessionStates}, so the grace and the credential are explicit. */
   state: StagedSessionState,
-  /**
-   * The owner's local records (the command log, the running operations it lists) and the
-   * machine's signature checks: required, so no session serves an operation unchecked.
-   */
+  /** The command log and the list of running operations. */
   owner: StagedOwner,
   /** Serves the machine lifecycle and settings; without it they are unsupported. */
   machine?: StagedMachineControl,
@@ -419,7 +378,7 @@ export function serveStagedSession(
   } satisfies DialInMachineFrame;
   let ready: { connectionId: string; maxFrameBytes: number; binary: boolean } | undefined;
   /** Sends an event body once the connection is ready; false when it is not or does not fit. */
-  const sendEvent = (body: StagedEvent): boolean => {
+  const sendEvent = (body: DeviceConsentChanged | ServiceEventMessage): boolean => {
     if (ready === undefined || socket.readyState !== socket.OPEN) return false;
     const raw = JSON.stringify({ type: "event", body });
     if (Buffer.byteLength(raw) > limit()) return false;
@@ -635,14 +594,19 @@ export function serveStagedSession(
         });
       }, frame.deadlineMs);
       const done = (
-        frame.op === "signed"
-          ? serveSigned(owner, frame)
-          : CONTROLS.has(frame.op)
-            ? serveMachineControl(machine, frame, ctl.signal)
-            : serveOperationV9(backend, frame, ctl.signal, owner, (e) => sendEvent(e))
+        CONTROLS.has(frame.op)
+          ? serveMachineControl(machine, frame, ctl.signal)
+          : serveOperationV9(backend, frame, ctl.signal, owner)
       )
         .then((res) => {
           if (overdue || ctl.signal.aborted) return;
+          // Only the durable acknowledgments are required. A full batch can fit
+          // inbound yet exceed the negotiated limit when live tags appear twice.
+          if (frame.op === "kill" && res.ok && !fit(res).ok) {
+            const { stopped } = res.result as { stopped: string[] };
+            deliver({ ...res, result: { killed: [], stopped } });
+            return;
+          }
           deliver(res);
         })
         // work that fails after its overdue answer went out has nothing left to tell

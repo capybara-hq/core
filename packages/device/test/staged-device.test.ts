@@ -15,7 +15,6 @@ import {
   DEVICE_SERVICE_SOCKET_ENV,
   deviceServiceFilesDigest,
   FileSystemGoneError,
-  keyFingerprint,
   parseDialInMachineFrame,
 } from "@capybara-hq/plugin-sdk";
 import {
@@ -55,8 +54,6 @@ import { PROGRAM_RUN_ID } from "../src/staged-session.js";
 import { type Credential, writeCredential } from "../src/state.js";
 import { FakeKernel } from "./fake-kernel.js";
 import { commandTag } from "./helpers/command-tag.js";
-import { signedHostStarts } from "./helpers/no-widening.js";
-import { createFakePasskey } from "./helpers/signing.js";
 import { listenEcho } from "./service-fixture.js";
 
 /** The home: `~/.capybara/device` (state), `devices/<id>`, `workspace/<id>` beside it. */
@@ -180,8 +177,6 @@ function staged(
     sandboxCheck?: () => { ok: true } | { ok: false; reason: string };
     netns?: ConnectionNetns;
     log?: (line: string) => void;
-    /** Host starts treated as signed (the lifecycle tests; the gate has its own). */
-    signedHostStarts?: boolean;
   } = {},
 ) {
   const w = workers({ ...(o.cancelRejects && { cancelRejects: o.cancelRejects }) });
@@ -203,7 +198,6 @@ function staged(
     sandboxCheck: o.sandboxCheck ?? (() => ({ ok: true })),
     ...(o.netns && { netns: o.netns }),
     ...(o.log && { log: o.log }),
-    ...(o.signedHostStarts && { hostSignatures: signedHostStarts() }),
     platform: o.platform ?? "darwin",
     startWorker: w.startWorker,
     // host services start with this environment, never the login shell's
@@ -244,7 +238,6 @@ function staged(
       bg,
       100_000,
       signal(),
-      async () => rules,
     );
   };
   const startTask = (tag: string) => run(tag, true);
@@ -266,9 +259,14 @@ describe("staged device parts (W3-M)", () => {
     expect(s.device.roots.skills).toBe(skills);
     const backend = s.device.backend();
     const rules = { ...baseline, writeRoots: [skills] };
-    expect(backend.fileAdmission(rules).writeRoots).toEqual([]);
+    const path = join(skills, "file");
+    await backend.files(rules).writeFile(path, Buffer.from("content"), signal());
+    expect(readFileSync(path, "utf8")).toBe("content");
+    rmSync(skills, { recursive: true });
     symlinkSync(workspace, skills);
-    expect(backend.fileAdmission(rules).writeRoots).toEqual([skills]);
+    await expect(
+      backend.files(rules).writeFile(path, Buffer.from("denied"), signal()),
+    ).rejects.toThrow();
   });
   it("verifies the installed runtime staging it in the state directory, and uses only the verified hash throughout the session", async () => {
     let hash = "a".repeat(64);
@@ -764,36 +762,13 @@ describe("staged connection (W3-M)", () => {
     expect(next.body.consent.epoch).not.toBe(hello.body.consent.epoch);
   });
 
-  it("the hello carries the pinned keys and their revision; a change sends the keys event", async () => {
-    const k = await kernel();
-    const s = staged({ cred: credential({ connectUrl: k.url }) });
-    const conn = connectStaged(s.device, { err: () => {}, bootId: null, consentPollMs: 10 });
-    cleanups.push(() => {
-      conn.stop();
-      return conn.done;
-    });
-    const hello = await k.waitFor("hello", () => k.of("hello")[0]);
-    // no keys yet: none listed, the empty revision
-    expect(hello.body.keys).toBeUndefined();
-    expect(hello.body.keysRevision).toEqual({ epoch: "none", revision: 0 });
-    ready(k, 0);
-    const laptop = await createFakePasskey({ rpId: "x.test", origin: "https://x.test" });
-    s.device.signatures.keys.enroll([laptop.key], Date.now());
-    const event = await k.waitFor("keys event", () =>
-      k.of("event").find((e) => e.body.type === "keys"),
-    );
-    const body = parseDeviceFrame(event.body, "event");
-    expect(body).toEqual({
-      type: "keys",
-      keys: [
-        { keyId: laptop.key.keyId, fingerprint: await keyFingerprint(laptop.key.publicKeySpki) },
-      ],
-      keysRevision: s.device.signatures.keys.revision(),
-    });
-    // the next hello reports them too
-    const next = await s.device.report();
-    expect(next.body.keys).toEqual((body as { keys: unknown }).keys);
-    expect(next.body.keysRevision).toEqual(s.device.signatures.keys.revision());
+  it("reports local consent without key enrollment fields", async () => {
+    const s = staged();
+    await s.device.initialize();
+    const { body } = await s.device.report();
+    expect(body).toHaveProperty("consent");
+    expect(body).not.toHaveProperty("keys");
+    expect(body).not.toHaveProperty("keysRevision");
   });
 
   it("a kernel stop frame (drain) refuses new work, waits for the owned work and exits 0", async () => {
@@ -1045,7 +1020,7 @@ describe("staged connection (W3-M)", () => {
     const k = await kernel();
     const cred = credential({ connectUrl: k.url });
     let current = cred;
-    const s = staged({ cred, signedHostStarts: true });
+    const s = staged({ cred });
     const errs: string[] = [];
     const conn = connectStaged(s.device, {
       err: (l) => errs.push(l),
@@ -1269,7 +1244,7 @@ process.on("SIGTERM", () => process.exit(0));
     cleanups.push(() => k.stop());
     const cred = credential({ connectUrl: k.url });
     writeCredential(state, cred);
-    const s = staged({ cred, signedHostStarts: true });
+    const s = staged({ cred });
     // the owner allowed host services and these files on the machine
     const consent = new ConsentStore(state);
     consent.set("hostServices", "on");
