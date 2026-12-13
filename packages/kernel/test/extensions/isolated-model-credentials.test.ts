@@ -56,6 +56,7 @@ function setup(
   }) as z.ZodTypeAny,
   parent?: AbortSignal,
   orgId = "one",
+  declaration: CredentialPlacementDeclaration = { ...stream, field: "keys" },
 ) {
   const signal = new AbortController();
   const authority = new AbortController();
@@ -73,7 +74,7 @@ function setup(
     maxReferences: 4,
     signal: parent ?? signal.signal,
   });
-  const declaration = { ...stream, field: "keys" };
+
   const generation = vi.fn(() => 1);
   const vendor = vi.fn();
   const scoped = createScopedSecrets({
@@ -190,6 +191,46 @@ describe("model credential scope", () => {
       keys: false,
     });
   });
+  it.each([
+    "model-provider.stream",
+    "model-provider.embed",
+    "model-provider.generateImage",
+  ] as const)(
+    "refuses a same-operation platform-only key at a fixed origin for %s",
+    async (operation) => {
+      const placement = {
+        ...stream,
+        operation,
+        destination: { kind: "origin", origin: new URL(url).origin },
+      } as const;
+      for (const platformKey of [false, true]) {
+        const schema = z.object({
+          key: platformKey ? platformOnly(secret(z.string())) : secret(z.string()),
+        });
+        const { scope, codec, call, vendor } = setup(false, schema, undefined, "one", placement);
+        try {
+          scope.credentialConfig = { ...modelConfig, operation };
+          const issue = call("secrets.configReference", placement.id);
+          if (platformKey) {
+            await expect(issue).rejects.toThrow();
+            expect(codec.referenceCount).toBe(0);
+          } else {
+            const secretRef = await issue;
+            const result = (await call(
+              "net.fetch",
+              new URL("/chat", url).href,
+              { method: "POST", headers: [] },
+              { secretRef },
+            )) as { stream: string };
+            await call("net.close", result.stream);
+            expect(vendor).toHaveBeenCalledOnce();
+          }
+        } finally {
+          codec.close();
+        }
+      }
+    },
+  );
   it("refuses a platform-only listing key on an org lane", async () => {
     const { call, codec } = setup();
     try {

@@ -269,10 +269,8 @@ export class ConfigCredentialBroker {
     if (modelCall) {
       if (declaration.scheme !== "bearer" || declaration.placement.kind === "body-field")
         return refuse();
-      if (
-        config.operation === "model-provider.listModels" &&
-        this.level(declaration.field) !== (config.scope === "platform" ? "platform" : "override")
-      )
+      // A fixed origin still requires a secret belonging to the invoking model scope.
+      if (this.level(declaration.field) !== (config.scope === "platform" ? "platform" : "override"))
         return refuse();
     }
     const lease = await this.authorize(config, org, declaration);
