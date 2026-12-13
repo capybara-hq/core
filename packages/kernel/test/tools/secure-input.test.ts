@@ -326,7 +326,7 @@ describe("submitting and cancelling a secure input", () => {
     expect(await sealedFor(a.id)).toHaveLength(1);
   });
 
-  it("a PAT cannot submit but can cancel", async () => {
+  it("a PAT cannot submit or cancel secure input and the owner session can cancel", async () => {
     const pat = await person.req({
       method: "POST",
       url: "/api/v1/me/tokens",
@@ -350,7 +350,11 @@ describe("submitting and cancelling a secure input", () => {
       headers,
       payload: { decision: "deny" },
     });
-    expect(no.statusCode, no.body).toBe(200);
+    expect(no.statusCode, no.body).toBe(403);
+    expect(errorOf(no).code).toBe("auth.session_required");
+    expect(await statusOf(a.id)).toBe("pending");
+    const cancel = await decide(person.req, a.id, { decision: "deny" });
+    expect(cancel.statusCode, cancel.body).toBe(200);
     expect(await statusOf(a.id)).toBe("denied");
     expect(await sealedFor(a.id)).toEqual([]);
   });
