@@ -558,15 +558,13 @@ export function answerSummary(answer: FormAnswer | null): string | undefined {
   return parts.length === 0 ? undefined : parts.join("; ");
 }
 
-/** 提问卡片。不能在 IM 内作答的表单（`questionRenderableInline` 为 false）由渠道只渲染网页链接。 */
+/** Pending forms become review links in cardMessage. */
 export function questionCard(
   questionId: string,
   form: InputForm,
   state: Extract<ChannelCard, { kind: "question" }>["state"],
   webUrl: string,
   answer: FormAnswer | null = null,
-  /** A pending card of the delivered conversation's own run: a text reply also works (§10.2). */
-  textReply?: "plain" | "mention",
 ): Extract<ChannelCard, { kind: "question" }> {
   const summary = answerSummary(answer);
   return {
@@ -576,7 +574,6 @@ export function questionCard(
     state,
     ...(summary !== undefined && { answerSummary: summary }),
     webUrl,
-    ...(state === "pending" && textReply !== undefined && { textReply }),
   };
 }
 

@@ -1581,18 +1581,7 @@ class Delivery {
       await this.send({ text: phrase("handleOnWeb", this.locale, this.product()) }, this.key(seq));
       return this.advance(seq);
     }
-    // the person can skip the conversation's own question by replying; a sub-agent's question
-    // stays answerable on its card only (reply-while-question spec §4.3)
-    const textReply =
-      child === undefined ? (this.target.chatType === "dm" ? "plain" : "mention") : undefined;
-    const card = questionCard(
-      questionId,
-      form,
-      "pending",
-      this.questionUrl(this.base, child),
-      null,
-      textReply,
-    );
+    const card = questionCard(questionId, form, "pending", this.questionUrl(this.base, child));
     await this.recordCard("question", card.id);
     const { messageId } = await this.send(
       cardMessage(phrase("questionTitle", this.locale), card),
