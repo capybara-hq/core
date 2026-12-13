@@ -322,6 +322,10 @@ it("reopens a failed gateway term and streams a bound multipart file over real c
       >("../../src/extensions/isolated/sandbox.js");
       const { postgresSocket: _gate, ...launch } = options;
       classes.add(launch.laneClass);
+      recordChannelMeasurement("channel lane start", {
+        laneClass: launch.laneClass,
+        priority: launch.priority,
+      });
       return track(
         await actual.startExtensionSandbox({
           ...launch,
@@ -414,6 +418,13 @@ it("reopens a failed gateway term and streams a bound multipart file over real c
     return ok;
   };
   const adapter = await isolatedRevision({
+    onStartFailure: ({ mode, failure, category, isolationCheck }) =>
+      recordChannelMeasurement("channel lane startup failure", {
+        mode,
+        failure,
+        category,
+        isolationCheck,
+      }),
     codecSinkBudget: budget,
     manifest,
     revision: "channel-test",
@@ -474,6 +485,7 @@ it("reopens a failed gateway term and streams a bound multipart file over real c
     release = deferred();
   try {
     await adapter.setup(ctx);
+    recordChannelMeasurement("channel registration", { ready: true });
     await withOrgScope("org", async () => {
       const connection = provider.connect({
         connectionId: "connection",

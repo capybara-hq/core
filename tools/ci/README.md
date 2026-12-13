@@ -88,8 +88,9 @@ An optional manual `stream_base` ancestor SHA selects the
 [stream comparison](../../packages/testing/src/isolation-load/README.md#comparing-child-event-streams-1519-41a).
 It runs synthetic streams and paired base/head ci and single-step capacity samples on the same
 runner. Keep the results for relative comparisons only.
-A manual dispatch with `channel_evidence` first runs the channel lane fixture in the
-CPU-limited runtime with a stub database gate, plus gateway rotation, socket and dual-replica
+
+A manual dispatch with `channel_evidence` replaces the load profile and host self-tests with
+the channel lane fixture in the CPU-limited runtime with a stub database gate, plus gateway rotation, socket and dual-replica
 tests. The `channel/` artifact records the revision, measurements and assertions. The replica
 test uses fake-im and seeds the pending dedupe key to represent a crash during enqueue.
 The sandbox uses the container suite time budget so a connection can outlive a unary call.
