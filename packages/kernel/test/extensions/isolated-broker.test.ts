@@ -335,7 +335,7 @@ it("builds no zod schema while serving callbacks (2.7c(a))", async () => {
   expect(increment).toHaveBeenCalledWith("org-a:count", { ttlSeconds: 10 });
 });
 
-it("refuses upgraded connections from an isolated child in every scope", async () => {
+it("refuses upgrades without a live org invocation", async () => {
   network.mockResolvedValue(true);
   for (const scope of [
     org,
@@ -1246,5 +1246,62 @@ it("shares a cold directory exchange while each caller keeps its own cancellatio
     lease.abort();
     for (const call of calls) call.close();
     resolveUpstream(Response.json({ token: "cleanup", expires: 30 }));
+  }
+});
+
+it("reserves a shared slot before dialing and fences duplex directions by invocation and sequence", async () => {
+  const owner: Invocation = { ...org, signal: current.signal, cleanup: new Set() };
+  const invoke = (method: string, ...args: unknown[]) =>
+    broker(`broker.net.${method}`, args, owner, current.signal);
+  const close = vi.fn(),
+    write = vi.fn();
+  const upgrade = vi.fn(async () => ({
+    status: 101,
+    headers: new Headers(),
+    socket: {
+      close,
+      closed: Promise.resolve({ code: 1000, reason: "" }),
+      readable: new ReadableStream<Uint8Array>({
+        start(c) {
+          c.enqueue(new Uint8Array(70000));
+          c.close();
+        },
+      }),
+      writable: new WritableStream<Uint8Array>({ write }),
+    },
+  }));
+  ctx.net.upgrade = upgrade;
+  try {
+    const open = () =>
+      invoke("upgrade", "https://engine.example/socket", { protocol: "tcp", headers: [] });
+    await expect(open()).rejects.toMatchObject({ code: "refused" });
+    expect(upgrade).not.toHaveBeenCalled();
+    network.mockResolvedValue(true);
+    const pending = Array.from({ length: 4 }, open);
+    await expect(open()).rejects.toMatchObject({ code: "refused" });
+    const [first] = await Promise.all(pending);
+    const { id } = first as { id: string };
+    expect(upgrade).toHaveBeenCalledTimes(4);
+    await expect(
+      broker("broker.net.receive", [id, 0], { ...owner }, current.signal),
+    ).rejects.toMatchObject({ code: "refused" });
+    await expect(invoke("read", id)).rejects.toMatchObject({ code: "refused" });
+    await invoke("send", id, 0, 2, Buffer.from("hello"));
+    expect(write).toHaveBeenCalledTimes(1);
+    await expect(invoke("send", id, 0, 2, Buffer.from("again"))).rejects.toMatchObject({
+      code: "refused",
+    });
+    const part = (await invoke("receive", id, 0)) as RpcByteChunk;
+    expect(part.bytes.length).toBe(65536);
+    await expect(invoke("receive", id, 0)).rejects.toMatchObject({ code: "refused" });
+    expect(((await invoke("receive", id, 1)) as RpcByteChunk).bytes.length).toBe(4464);
+    expect(await invoke("receive", id, 2)).toMatchObject({ done: true });
+    for (const cleanup of owner.cleanup ?? []) await cleanup();
+    expect(close).toHaveBeenCalledTimes(4);
+    await expect(invoke("send", id, 1, 2, Buffer.from("late"))).rejects.toMatchObject({
+      code: "refused",
+    });
+  } finally {
+    delete ctx.net.upgrade;
   }
 });

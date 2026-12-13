@@ -5,6 +5,7 @@ import {
   type ObjectHead,
 } from "@capybara-hq/plugin-sdk";
 import { linkSignals } from "../../linked-signal.js";
+import { dialSocket, dialUpgrade } from "./child-net-handle.js";
 import { ISOLATED_STREAM_CHUNK } from "./child-protocol.js";
 import { IsolatedRpcError, RpcByteChunk } from "./rpc.js";
 import { recordEncoder, type StreamLimits, type StreamWriter } from "./rpc-stream.js";
@@ -80,26 +81,6 @@ async function requestBytes(body: ReadableStream<Uint8Array>, signal: AbortSigna
   }
 }
 
-/**
- * What an isolated child's `ctx.net.websocket` / `ctx.net.upgrade` reject with (plan task 3.1c):
- * upgraded connections from isolated code wait for invocation-scoped frames over the RPC (plan row
- * 4.2b, `channel@1` over RPC). The same text as the kernel's `ISOLATED_UPGRADE_MESSAGE`.
- */
-const ISOLATED_UPGRADE_REFUSAL =
-  "Isolated extensions cannot open WebSocket or upgraded connections yet: run the extension in process (a super admin's choice) or use ctx.net.fetch";
-
-function refuseUpgrade(url: string): Promise<never> {
-  let host = "";
-  try {
-    host = new URL(url).hostname.toLowerCase();
-  } catch {
-    // an invalid URL is refused the same way
-  }
-  return Promise.reject(
-    new NetDeniedError("egress.upgrade_isolated_unsupported", host, ISOLATED_UPGRADE_REFUSAL),
-  );
-}
-
 export function childNet(
   call: InvokeBroker,
   currentSignal: () => AbortSignal,
@@ -107,8 +88,6 @@ export function childNet(
 ): ExtensionContext["net"] {
   return {
     exchangeIdentity: (exchange) => call("net", "exchangeIdentity", [exchange], currentSignal()),
-    // never sent to the broker: no RPC frame carries an upgraded connection (the broker refuses
-    // `net.websocket` / `net.upgrade` too)
     deviceEngine: () => ({
       async fetch() {
         throw new NetDeniedError(
@@ -117,10 +96,16 @@ export function childNet(
           "Isolated extensions cannot use device Engines.",
         );
       },
-      upgrade: () => refuseUpgrade(""),
+      async upgrade() {
+        throw new NetDeniedError(
+          "egress.upgrade_isolated_unsupported",
+          "device-engine",
+          "Isolated extensions cannot use device Engines.",
+        );
+      },
     }),
-    websocket: (url) => refuseUpgrade(url),
-    upgrade: (url) => refuseUpgrade(url),
+    websocket: (url, opts) => dialSocket(call, currentSignal(), url, opts),
+    upgrade: (url, opts) => dialUpgrade(call, currentSignal(), url, opts),
     probeIdentityPolicy: () => call("net", "probeIdentityPolicy", [], currentSignal()),
     async fetch(url, init, opts) {
       const active = currentSignal();

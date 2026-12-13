@@ -828,15 +828,12 @@ describe("ctx.net.websocket: lifetime", () => {
     );
   });
 
-  it("refuses an isolated instance with egress.upgrade_isolated_unsupported", async () => {
+  it("applies the same upgrade transport to brokered isolated calls", async () => {
     const net = makeNet({ isolated: true });
-    expect((await refused(net.websocket(wsUrl()))).code).toBe(
-      "egress.upgrade_isolated_unsupported",
-    );
-    expect((await refused(net.upgrade(wsUrl("/tcp"), { protocol: "tcp" }))).code).toBe(
-      "egress.upgrade_isolated_unsupported",
-    );
-    expect(dialed).toEqual([]);
+    track(await net.websocket(wsUrl()));
+    const result = await net.upgrade(wsUrl("/tcp").replace("wss:", "https:"), { protocol: "tcp" });
+    result.socket?.close();
+    expect(dialed).toHaveLength(2);
   });
 });
 
@@ -941,4 +938,108 @@ describe("metering of in-process egress", () => {
       ["org-a", "slack", "in", 7],
     ]);
   });
+});
+
+import { vi } from "vitest";
+import { ConnectionGuard } from "../../src/net/upgrade.js";
+import { ByteBucket } from "../../src/net/upgrade-limits.js";
+
+it("keeps Slack control deadlines separate from traffic and other sockets", () => {
+  vi.useFakeTimers();
+  try {
+    const make = () => {
+      const close = vi.fn(),
+        ping = vi.fn();
+      const guard = new ConnectionGuard(
+        {
+          plugin: "slack",
+          kind: "websocket",
+          maxMessageBytes: 1024,
+          idleMs: 60000,
+          bucket: new ByteBucket(100000),
+          meter: vi.fn(),
+          slackHeartbeat: true,
+        },
+        close,
+        ping,
+      );
+      guard.start();
+      return { guard, close, ping };
+    };
+    const a = make(),
+      b = make();
+    b.guard.serverPing();
+    for (let tick = 1; tick <= 6; tick++) {
+      a.guard.received(1);
+      b.guard.pong();
+      vi.advanceTimersByTime(5000);
+      if (tick === 3) expect(a.close).not.toHaveBeenCalled();
+      if (tick === 4) expect(a.close).toHaveBeenCalledTimes(1);
+      if (tick < 6) expect(b.close).not.toHaveBeenCalled();
+    }
+    expect(b.close).toHaveBeenCalledTimes(1);
+    expect(a.ping).toHaveBeenCalledTimes(3);
+    a.guard.stop();
+    b.guard.stop();
+    expect(vi.getTimerCount()).toBe(0);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+import type { KernelExtensionContext } from "../../src/ctx/create-ctx.js";
+import { createIsolatedBroker } from "../../src/extensions/isolated/broker.js";
+import { childNet } from "../../src/extensions/isolated/child-streams.js";
+import type { Invocation } from "../../src/extensions/isolated/lanes.js";
+
+it("meters multi-frame WebSocket messages once through the isolated child and broker", async () => {
+  const controller = new AbortController();
+  const scope: Invocation = {
+    mode: "org",
+    orgId: "org-a",
+    cleanup: new Set(),
+    signal: controller.signal,
+  };
+  const unavailable = (): never => {
+    throw new Error("unused");
+  };
+  const broker = createIsolatedBroker({
+    ctx: { net: makeNet({ isolated: true }) } as KernelExtensionContext,
+    plugin: "slack",
+    current: () => true,
+    network: async (url) => url.hostname === "ws.example",
+    effects: unavailable,
+    keys: unavailable,
+  });
+  const net = childNet(
+    async <T>(
+      domain: string,
+      method: string,
+      args: unknown[],
+      signal?: AbortSignal | null,
+      bytes?: Uint8Array,
+    ) =>
+      (await broker(
+        `broker.${domain}.${method}`,
+        bytes ? [...args, bytes] : args,
+        scope,
+        signal ?? controller.signal,
+      )) as T,
+    () => controller.signal,
+    () => false,
+  );
+  const ws = await net.websocket?.(wsUrl());
+  if (!ws) throw new Error("missing socket");
+  const value = "字".repeat(30000);
+  const read = ws[Symbol.asyncIterator]();
+  ws.send(value);
+  await ws.drain();
+  expect((await read.next()).value).toBe(value);
+  expect(usage).toEqual([
+    ["org-a", "slack", "out", 90000],
+    ["org-a", "slack", "in", 90000],
+  ]);
+  ws.close();
+  expect((await read.next()).done).toBe(true);
+  expect(scope.cleanup?.size).toBe(0);
 });

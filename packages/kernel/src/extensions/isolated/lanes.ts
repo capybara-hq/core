@@ -350,11 +350,13 @@ const HTTP_WAIT_METHODS: ReadonlySet<string> = new Set([
  */
 const SERVING_WAIT_METHODS: ReadonlySet<string> = new Set([
   ...HTTP_WAIT_METHODS,
+  "broker.net.receive",
   REQUEST_BUS_WAIT_METHOD,
 ]);
 /** The broker methods that take bytes beside their arguments (an `RpcByteChunk`). */
 const BINARY_BROKER_METHODS: ReadonlySet<string> = new Set([
   "broker.storage.write",
+  "broker.net.send",
   // an isolated route's written response and binary socket messages (plan task 3.2b)
   "broker.http.write",
   "broker.http.ws.send",
@@ -2792,6 +2794,7 @@ export class IsolatedLanes {
           try {
             if (
               (scope.http && HTTP_WAIT_METHODS.has(method)) ||
+              method === "broker.net.receive" ||
               method === REQUEST_BUS_WAIT_METHOD
             ) {
               // an HTTP route's waits (write credit, socket messages) hold no loop work while
