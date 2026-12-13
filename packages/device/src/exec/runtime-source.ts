@@ -97,7 +97,7 @@ export async function stagePrivateSource(
  * executed. Every launch also checks, cheaply by file identity, that the installed closure still
  * holds the verified bytes (a changed identity is hashed again) and that the staged copy is
  * untouched; otherwise it is refused, because the attested runtime identity no longer describes
- * the install. Recovery is a new verification: a restart or a rebind.
+ * the install. Restart the device to verify it again.
  */
 export const fileIdentity = (s: BigIntStats) =>
   `${s.dev}:${s.ino}:${s.size}:${s.mode}:${s.mtimeNs}:${s.ctimeNs}`;

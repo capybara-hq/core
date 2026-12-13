@@ -715,7 +715,8 @@ describe("environment covers every helper import (fix round 1, M2)", () => {
       pythonImports("import os, sys as s\n  from urllib.parse import quote\nimport a.b # c\n"),
     ).toEqual(["a.b", "os", "sys", "urllib.parse"]);
     const all = new Set(helperPythonSources().flatMap(pythonImports));
-    for (const m of ["base64", "json", "errno", "stat"]) expect(all).toContain(m);
+    for (const m of ["base64", "ctypes", "json", "os", "resource", "stat", "sys"])
+      expect(all).toContain(m);
   });
   it("fingerprints the file of every module a helper imports", async () => {
     const { execFile } = await import("node:child_process");
