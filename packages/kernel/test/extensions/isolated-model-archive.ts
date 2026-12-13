@@ -21,9 +21,13 @@ export default defineExtension({...manifest,setup(ctx){
    kv:ctx.kv,models:[{id:"fake-1",vision:true,documents:true,cache:"none"},{id:"emb-1",kind:"embedding"},{id:"img-1",kind:"image_generation"}]
   });
   ctx.provide(MODEL_PROVIDER_EXTENSION_POINT_V2,{...provider,
-  stream(request,call){
+  async *stream(request,call){
+    if(request.params?.phase==="callbacks"){
+      await ctx.kv.get("probe-1");
+      await ctx.kv.get("probe-2");
+    }
     process.send?.({digest:createHash("sha256").update(JSON.stringify(request)).digest("hex")});
-    return provider.stream(request,call);
+    yield* provider.stream(request,call);
   },
   async listModels(call){
     const models=await provider.listModels(call);

@@ -163,6 +163,29 @@ const modelConfig = {
 } as const;
 
 describe("model credential scope", () => {
+  it("projects effective public fields but only the current scope and operation's secret flags", () => {
+    const schema = z.object({
+      publicLabel: platformOnly(z.string()),
+      key: platformOnly(secret(z.string())),
+      orgKey: secret(z.string()),
+      other: secret(z.string()),
+    });
+    const snapshot = { publicLabel: "public", key: "platform", orgKey: "org", other: "unrelated" };
+    const declarations = [
+      listing,
+      { ...listing, id: "org", field: "orgKey" },
+      { ...stream, field: "other", destination: { kind: "origin", origin: new URL(url).origin } },
+    ] as const;
+    const shared = { operation: listing.operation, source: "platform", config: snapshot } as const;
+    expect(projectModelConfig(schema, { ...shared, ...platform }, declarations)).toEqual({
+      config: { publicLabel: "public" },
+      credentialPresent: { key: true },
+    });
+    expect(projectModelConfig(schema, { ...shared, ...org }, declarations)).toEqual({
+      config: { publicLabel: "public" },
+      credentialPresent: { orgKey: true },
+    });
+  });
   it("projects only platform fields for deployment and only the selected key flag for a model", () => {
     const schema = z.object({
       url: platformOnly(z.string()),

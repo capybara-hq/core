@@ -76,7 +76,7 @@ export default defineExtension({...original,
   async function fetchFor(id,opts){
     const {config,orgId,credentialPresent}=opts;
     if(config.publicLabel!=="public" || config.key!==undefined || config.platformKey!==undefined ||
-       (orgId ? config.label!=="private" || credentialPresent.key!==true : config.label!==undefined || credentialPresent.key!==undefined || credentialPresent.platformKey!==true))throw new Error("projection");
+       (orgId ? config.label!=="private" || credentialPresent.key!==true || Object.hasOwn(credentialPresent,"platformKey") : config.label!==undefined || credentialPresent.key!==undefined || credentialPresent.platformKey!==true))throw new Error("projection");
     if(id==="platform"||id==="org"){
       const refused=await ctx.secrets.configReference(id==="platform"?"org":"platform").then(()=>false,()=>true);
       if(!refused)throw new Error("cross-scope reference");

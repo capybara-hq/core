@@ -79,12 +79,19 @@ export function projectModelConfig(
     call.config,
     (path) => call.scope !== "platform" || pathLevel(levels, path) === "platform",
   );
+  // Public org fields inherit platform defaults. Presence flags follow issuance authority.
+  const allowed = new Set<string>();
   const selected = new Map<string, string>();
   for (const placement of placements) {
-    if (placement.scheme !== "bearer" || placement.destination.kind !== "model-endpoint") continue;
-    if (placement.operation !== call.operation) {
+    if (
+      placement.scheme !== "bearer" ||
+      placement.placement.kind === "body-field" ||
+      placement.operation !== call.operation ||
+      pathLevel(levels, placement.field) !== (call.scope === "platform" ? "platform" : "override")
+    )
       continue;
-    }
+    allowed.add(placement.field);
+    if (placement.destination.kind !== "model-endpoint") continue;
     const field = placement.destination.field;
     if (
       !Object.hasOwn(view.credentialPresent, placement.field) ||
@@ -97,13 +104,8 @@ export function projectModelConfig(
     view.credentialPresent[placement.field] =
       selectedModelKey(call.config, placement.field, name) !== undefined;
   }
-  for (const placement of placements) {
-    if (
-      placement.scheme === "bearer" &&
-      placement.destination.kind === "model-endpoint" &&
-      !selected.has(placement.field)
-    )
-      delete view.credentialPresent[placement.field];
+  for (const field of Object.keys(view.credentialPresent)) {
+    if (!allowed.has(field)) delete view.credentialPresent[field];
   }
   return view;
 }

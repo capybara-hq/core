@@ -2976,7 +2976,7 @@ export class IsolatedLanes {
                 ok = true;
                 return result;
               }
-              if (scope.model && scope.credentialConfig) {
+              if (scope.model) {
                 await untilAborted(scope.model.confirm(), callback.signal);
                 if (callback.signal.aborted || invocations.get(scope.id) !== scope)
                   throw new IsolatedRpcError("cancelled");

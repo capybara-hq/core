@@ -112,6 +112,7 @@ let epoch = "one";
 let allowed = true;
 let active = 0;
 let confirmations = 0;
+const probes: number[] = [];
 let barrier: ((org: string | undefined, n: number) => Promise<void>) | undefined;
 function gate() {
   let open!: () => void;
@@ -213,7 +214,15 @@ beforeAll(async () => {
   const { instance, revision, section, archive, seams, declarations } = await launch(
     await packModelFixture(),
     5,
-    () => async () => {
+    () => async (method, args, scope) => {
+      if (
+        method === "broker.kv.get" &&
+        !scope.credentialConfig &&
+        args[0] === `probe-${probes.length + 1}`
+      ) {
+        probes.push(confirmations);
+        return null;
+      }
       throw new Error("Unexpected broker request");
     },
   );
@@ -303,6 +312,18 @@ it("uses deployment and org lanes and settles all four methods under the issuing
   expect(active).toBe(0);
   expect(budget.usedBytes).toBe(0);
   expect(getEventListeners(signal, "abort")).toHaveLength(0);
+});
+
+it("reconfirms each broker callback even without a deployment schema", async () => {
+  const { provider } = await registry.resolve("a", ref("fake-1"));
+  for await (const _event of provider.stream(
+    { ...request("echo:probe"), params: { phase: "callbacks" } },
+    { signal },
+  )) {
+    // Both callbacks run before the first delta.
+  }
+  expect(probes).toHaveLength(2);
+  expect(probes[1]).toBeGreaterThan(probes[0] ?? 0);
 });
 
 afterEach(() => {
