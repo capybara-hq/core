@@ -339,6 +339,11 @@ net:
       plugins: [anthropic, openai]
 ```
 
+- When providers share `llm-gateway`, give each provider a distinct base URL path prefix
+  under the alias's `pathPrefix` (for example, `/v1/anthropic` and `/v1/openai` above).
+  Configure the gateway to route each prefix only to that provider's upstream and reject
+  unmatched paths. Never forward one provider's API key to another upstream. The kernel
+  checks the approved destination and prefix. The gateway controls forwarding beyond it.
 - Alias requests connect directly and never use `net.httpsProxy`, so an alias host needs no
   `net.noProxy` entry. The kernel resolves and checks the host itself and pins the connection to
   the checked addresses.

@@ -640,8 +640,19 @@ export function createIsolatedBroker(options: BrokerOptions): IsolatedBroker {
     secretRef?: string,
     requester?: CodecScope,
   ) => {
-    const url = new URL(string(urlValue));
+    const requested = new URL(string(urlValue));
     const init = requestInit.parse(initValue);
+    const config = scope.credentialConfig;
+    const gateway =
+      config && "scope" in config
+        ? ctx.modelGateway?.select(config, requested, init.method)
+        : undefined;
+    const url = gateway?.url ?? requested;
+    if (
+      gateway &&
+      (!scope.model || !org || (secretRef !== undefined && isConnectorReference(secretRef)))
+    )
+      return refuse();
     let loggedRewrite = false;
     const connectorCredential =
       secretRef !== undefined && isConnectorReference(secretRef)
@@ -697,7 +708,7 @@ export function createIsolatedBroker(options: BrokerOptions): IsolatedBroker {
         ? staged?.take(init.upload.id, requester, init.upload.size)
         : undefined;
     try {
-      if (org !== undefined) await authorize();
+      if (org !== undefined && !gateway) await authorize();
       const inherited = inheritedOrgModel(scope.credentialConfig);
       // Placed credentials recheck the same snapshot during resolution, after network authorization.
       if (inherited && !placement) {
@@ -708,15 +719,20 @@ export function createIsolatedBroker(options: BrokerOptions): IsolatedBroker {
       if (upload) scope.codec?.remainingMs();
       const body = upload?.body ?? (init.body !== undefined ? bytes(init.body) : undefined);
       if (body) observer?.netBytesOut(org, body.byteLength);
+      const request: RequestInit = {
+        method: init.method,
+        headers: init.headers,
+        redirect: init.redirect ?? "error",
+        ...(body && { body }),
+        signal,
+      };
+      if (gateway) {
+        if (!scope.model || (secretRef !== undefined && !placement)) return refuse();
+        return await gateway.send(request, placement, scope.model.confirm, scope.authoritySignal);
+      }
       return await ctx.net.fetch(
         url.href,
-        {
-          method: init.method,
-          headers: init.headers,
-          redirect: init.redirect ?? "error",
-          ...(body && { body }),
-          signal,
-        },
+        request,
         org === undefined ? {} : { orgId: org, ...(inherited && { publicOnly: true as const }) },
         // A platform setup probe must satisfy broker policy unless the host uses a live alias.
         org === undefined ? authorize : undefined,
@@ -1348,6 +1364,10 @@ export function createIsolatedBroker(options: BrokerOptions): IsolatedBroker {
           !options.credentials
         )
           return refuse();
+        if (ctx.modelGateway && "scope" in scope.credentialConfig) {
+          if (!scope.model) return refuse();
+          await ctx.modelGateway.beforeIssue(scope.credentialConfig, args[0], scope.model.confirm);
+        }
         return options.credentials.issue(args[0], scope.credentialConfig, scope.codec, org, signal);
       }
       if (name === "objectStore.step") {
@@ -1433,9 +1453,20 @@ export function createIsolatedBroker(options: BrokerOptions): IsolatedBroker {
         return refuse();
       return dispatch[name]?.(args, org, scope, signal, requester);
     };
+    const dispatchCall = async () => {
+      const config = scope.credentialConfig;
+      if (
+        !ctx.modelGateway ||
+        !config ||
+        !("scope" in config) ||
+        (name !== "net.fetch" && name !== "secrets.configReference")
+      )
+        return run();
+      return ctx.modelGateway.guard(config, name === "net.fetch" ? args[0] : undefined, run);
+    };
     const result = await (org === undefined
-      ? asPlatform("Dispatch an isolated deployment callback", run)
-      : withOrgScope(org, run));
+      ? asPlatform("Dispatch an isolated deployment callback", dispatchCall)
+      : withOrgScope(org, dispatchCall));
     if (name === "net.fetch" || name === "channel.request") {
       const response = result as Response;
       const credentialLifetime = credentialResponseSignals.get(response);

@@ -2,6 +2,7 @@ import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { describe, expect, it, vi } from "vitest";
 import { createExtensionNet } from "../../src/ctx/net.js";
+import { readPlatformReview } from "../../src/extensions/platform-route-review.js";
 import type { KernelConfigService } from "../../src/infra/config/kernel-config.service.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import {
@@ -12,6 +13,7 @@ import {
   platformOrigin,
   platformOriginKey,
   platformPurpose,
+  platformPurposes,
   platformRoute,
   reviewedOrigins,
   telegramRoute,
@@ -168,5 +170,99 @@ describe("platform routes", () => {
       server.closeAllConnections();
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
+  });
+});
+
+describe("model platform routes", () => {
+  const gateway = { "llm-gateway": { ...endpoint, plugins: ["openai-compatible", "anthropic"] } };
+  const perms = {
+    net: { privateEndpoints: [{ alias: "llm-gateway", purpose }] },
+    credentialPlacements: [
+      {
+        id: "chat",
+        scheme: "bearer",
+        field: "apiKeys",
+        operation: "model-provider.stream",
+        method: "POST",
+        pathPrefix: "/chat/completions",
+        destination: { kind: "model-endpoint", field: "endpoints" },
+        placement: { kind: "bearer" },
+        purpose,
+      } as const,
+    ],
+  };
+  const config = (prefix = "/v1") => ({
+    endpoints: ["west", "east"].map((name) => ({
+      name,
+      baseUrl: origin + prefix,
+      models: [{ id: "chat" }],
+    })),
+  });
+  it("binds separate consent to each named endpoint and its exact prefix", () => {
+    const rows = (prefix: string) =>
+      platformPurposes(
+        "openai-compatible",
+        perms,
+        reviewedOrigins("openai-compatible", () => gateway, config(prefix)),
+      );
+    const before = rows("/v1");
+    expect(before).toHaveLength(2);
+    expect(before[0]?.key).not.toBe(before[1]?.key);
+    expect(rows("/v2").some((row) => before.some((b) => b.key === row.key))).toBe(false);
+    expect(
+      platformPurposes(
+        "openai-compatible",
+        { ...perms, credentialPlacements: [] },
+        reviewedOrigins("openai-compatible", () => gateway, config()),
+      ),
+    ).toEqual([]);
+  });
+  it("reviews the effective file prefix ahead of the stored prefix and excludes secrets", async () => {
+    const plugin = "openai-compatible";
+    const query = {
+      selectFrom: () => query,
+      select: () => query,
+      where: () => query,
+      executeTakeFirst: async () => ({ config: config("/stored") }),
+    };
+    const review = (file: object) =>
+      readPlatformReview(
+        plugin,
+        { net: { privateEndpoints: gateway }, extensionConfig: { [plugin]: file } } as never,
+        () => query as never,
+      );
+    for (const [file, prefix] of [
+      [{}, "/stored"],
+      [config("/file"), "/file"],
+    ] as const) {
+      expect(await review({ ...file, apiKeys: { west: "hidden" } })).toEqual({
+        modelBindings: ["west", "east"].map((endpoint) => ({ endpoint, origin, prefix })),
+      });
+    }
+  });
+  it("refuses ambiguous names and noncanonical prefixes at review", () => {
+    const review = (fields: object) => reviewedOrigins("openai-compatible", () => gateway, fields);
+    const [west] = config().endpoints;
+    expect(review({ endpoints: [west, west] })).toEqual({});
+    for (const path of ["/v1/../v2", "//v2", "/v2?", "/v2#fragment", "/%76"]) {
+      expect(review(config(path))).toEqual({});
+    }
+  });
+  it("chooses credential placement solely from the operation table", () => {
+    expect(telegramRoute.policy("channel.verify", "getMe", call.credential, "POST")).toEqual({
+      path: "/bot123:fixture/getMe",
+      placement: { kind: "path" },
+    });
+    expect(
+      platformRoute("openai-compatible")?.policy(
+        "model-provider.stream",
+        "/chat/completions",
+        "",
+        "POST",
+      ),
+    ).toEqual({ path: "/chat/completions", placement: { kind: "bearer" } });
+    expect(
+      platformRoute("anthropic")?.policy("model-provider.stream", "/v1/messages", "", "POST"),
+    ).toEqual({ path: "/v1/messages", placement: { kind: "named-header", name: "x-api-key" } });
   });
 });

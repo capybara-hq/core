@@ -13,7 +13,7 @@ import { XactLock } from "../infra/database/xact-lock.js";
 import { KERNEL_LOGGER } from "../infra/tokens.js";
 import { KERNEL_APP_OPTIONS, type KernelIsolationTestSeams } from "../lifecycle/tokens.js";
 import type { KernelLogger } from "../log.js";
-import { type PlatformReview, reviewedOrigins } from "../net/platform-routes.js";
+import type { PlatformReview } from "../net/platform-routes.js";
 import { unpackPackageTgz } from "../packages/tgz.js";
 import { canonicalJson } from "../tools/canonical-json.js";
 import { autoGrantRefusal } from "./auto-grant.js";
@@ -33,6 +33,7 @@ import {
   permissionSetOfPackage,
   readExtensionPackage,
 } from "./package.js";
+import { readPlatformReview } from "./platform-route-review.js";
 import { type ReviewDisplay, reviewDisplay, revisionReviewHash } from "./review-hash.js";
 import { ExtensionRevisionApprovals } from "./revision-approvals.js";
 import {
@@ -723,7 +724,7 @@ export class BootstrapReviewService {
         host,
         authority,
         previous: await this.previous(revision),
-        origins: reviewedOrigins(input.name, () => this.config.get().net.privateEndpoints),
+        origins: await readPlatformReview(input.name, this.config.get(), () => this.kdb.db),
         testIsolatedPoints: testIsolatedPointsFor(
           this.appOptions,
           input.origin === "config" ? revision : input.name,

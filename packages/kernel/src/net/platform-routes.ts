@@ -1,9 +1,21 @@
 import { createHash } from "node:crypto";
 import type { ExtensionPermissions } from "@capybara-hq/plugin-sdk";
+import type { KernelNetCredential } from "../ctx/net.js";
+import {
+  type ModelBinding,
+  type ModelPlacement,
+  type ModelRoute,
+  modelBindings,
+  modelConsentKey,
+  modelRoutes,
+} from "./model-routes.js";
 import type { PrivateEndpoint } from "./private-endpoints.js";
 
 type Endpoints = Readonly<Record<string, PrivateEndpoint>> | undefined;
-type Permissions = Pick<ExtensionPermissions, "channelCredentials" | "net">;
+type Permissions = Pick<
+  ExtensionPermissions,
+  "channelCredentials" | "net" | "credentialPlacements"
+>;
 export interface PlatformRoute {
   readonly plugin: string;
   readonly alias: string;
@@ -19,7 +31,7 @@ export interface PlatformRoute {
     method: string,
     credential: string,
     verb: string | undefined,
-  ): string | undefined;
+  ): { path: string; placement: { kind: "path" } | ModelPlacement } | undefined;
 }
 
 const methods: Readonly<Record<string, readonly string[]>> = {
@@ -48,7 +60,7 @@ export const telegramRoute = {
       !methods[operation]?.includes(method)
     )
       return;
-    return `/bot${credential}/${method}`;
+    return { path: `/bot${credential}/${method}`, placement: { kind: "path" as const } };
   },
   purpose(origin) {
     const plain = origin.startsWith("http:");
@@ -61,17 +73,24 @@ export const telegramRoute = {
 export { methods as telegramMethods };
 
 // A revision has at most one platform route. No lookup takes a caller-selected alias.
-const routes = [telegramRoute] as const;
-export type PlatformReview = { [K in (typeof routes)[number]["reviewField"]]?: string | undefined };
+const routes = [telegramRoute, ...modelRoutes] as const;
+export type PlatformReview = {
+  telegramOrigin?: string | undefined;
+  modelBindings?: ModelBinding[] | undefined;
+};
 export function platformRoute(
   plugin: string,
   permissions?: Permissions,
 ): PlatformRoute | undefined {
   return routes.find((row) => row.plugin === plugin && (!permissions || row.declared(permissions)));
 }
-export function platformHiddenPaths(plugin: string, permissions: Permissions | undefined) {
+export function platformHiddenPaths(
+  plugin: string,
+  permissions: Permissions | undefined,
+  isolated = false,
+) {
   const row = platformRoute(plugin, permissions ?? {});
-  return row ? [row.field] : [];
+  return row && (isolated || !("model" in row)) ? [row.field] : [];
 }
 export function platformOrigin(route: PlatformRoute, endpoints: Endpoints) {
   const endpoint = endpoints?.[route.alias];
@@ -85,20 +104,50 @@ export function platformOriginKey(route: PlatformRoute, origin: string) {
 export function isPlatformOriginKey(key: string) {
   return routes.some((row) => key.startsWith(row.consentPrefix));
 }
-export function reviewedOrigins(plugin: string, read: () => Endpoints): PlatformReview {
-  const row = platformRoute(plugin);
-  return row ? { [row.reviewField]: platformOrigin(row, read()) } : {};
+export function modelRoute(plugin: string, permissions?: Permissions): ModelRoute | undefined {
+  return modelRoutes.find((r) => r.plugin === plugin && (!permissions || r.declared(permissions)));
+}
+// Before adding a third route shape, move review generation onto each route row.
+export function reviewedOrigins(
+  plugin: string,
+  read: () => Endpoints,
+  config?: unknown,
+): PlatformReview {
+  const route = modelRoute(plugin);
+  if (route) {
+    const origin = platformOrigin(route, read());
+    const bindings = origin ? modelBindings(route, origin, config) : [];
+    return bindings.length ? { modelBindings: bindings } : {};
+  }
+  return plugin === telegramRoute.plugin
+    ? { telegramOrigin: platformOrigin(telegramRoute, read()) }
+    : {};
 }
 export function reviewOriginsFor(plugin: string, review: PlatformReview): PlatformReview {
-  const row = routes.find((route) => route.plugin === plugin);
-  return row ? { [row.reviewField]: review[row.reviewField] } : {};
+  if (modelRoute(plugin))
+    return review.modelBindings ? { modelBindings: review.modelBindings } : {};
+  return plugin === telegramRoute.plugin ? { telegramOrigin: review.telegramOrigin } : {};
 }
 export function platformPurpose(plugin: string, permissions: Permissions, review: PlatformReview) {
-  const row = routes.find((route) => route.plugin === plugin && route.declared(permissions));
-  if (!row || !permissions.net?.privateEndpoints?.some((e) => e.alias === row.alias)) return;
-  const origin = review[row.reviewField];
-  if (!origin) return;
-  return { key: platformOriginKey(row, origin), ...row.purpose(origin) };
+  const row = telegramRoute;
+  if (
+    plugin !== row.plugin ||
+    !row.declared(permissions) ||
+    !permissions.net?.privateEndpoints?.some((e) => e.alias === row.alias)
+  )
+    return;
+  const origin = review.telegramOrigin;
+  if (origin) return { key: platformOriginKey(row, origin), ...row.purpose(origin) };
+}
+export function platformPurposes(plugin: string, permissions: Permissions, review: PlatformReview) {
+  const single = platformPurpose(plugin, permissions, review);
+  if (single) return [single];
+  const route = modelRoute(plugin, permissions);
+  if (!route || !permissions.net?.privateEndpoints?.some((e) => e.alias === route.alias)) return [];
+  return (review.modelBindings ?? []).map((b) => ({
+    key: modelConsentKey(route, b),
+    ...route.purpose((b.endpoint ? b.endpoint + " @ " : "") + b.origin + b.prefix),
+  }));
 }
 
 export type PlatformCall = {
@@ -107,6 +156,12 @@ export type PlatformCall = {
   operation: string;
   method: string;
   credential: string;
+  model?: {
+    keyless: boolean;
+    binding: ModelBinding;
+    credential: KernelNetCredential;
+    authority?: AbortSignal | undefined;
+  };
   init: RequestInit;
 };
 export type PlatformTransport = (call: PlatformCall, current: () => boolean) => Promise<Response>;
@@ -126,9 +181,19 @@ export function bindPlatformRoute(
     // The broker owns this input. Capture it before any asynchronous grant check.
     const request = { ...call, init: { ...call.init } };
     const { origin, operation, method, credential, init } = request;
+    const binding = request.model?.binding;
+    const model = modelRoute(route.plugin);
     const current = () => {
       const value = readLive();
-      return value === origin || value === `${origin}/`;
+      if (model)
+        return (
+          !!binding &&
+          binding.origin === origin &&
+          modelBindings(model, origin, value).some(
+            (b) => b.endpoint === binding.endpoint && b.prefix === binding.prefix,
+          )
+        );
+      return !binding && (value === origin || value === `${origin}/`);
     };
     try {
       if (
@@ -139,9 +204,12 @@ export function bindPlatformRoute(
         !route.policy(operation, method, credential, init.method)
       )
         throw new Error(route.error);
-      await bindGrant(platformOriginKey(route, origin));
+      await bindGrant(
+        model && binding ? modelConsentKey(model, binding) : platformOriginKey(route, origin),
+      );
       if (!current()) throw new Error(route.error);
-      privateValues.push(origin, new URL(origin).hostname, credential);
+      privateValues.push(origin, new URL(origin).hostname);
+      if (credential) privateValues.push(credential);
       return await send(request, current);
     } catch {
       // Neither the operator origin nor credential-bearing paths belong in broker errors.

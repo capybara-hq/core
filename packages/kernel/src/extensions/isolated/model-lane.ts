@@ -22,6 +22,7 @@ import { LANE_COLD_START_BUDGET_MS } from "./cold-start.js";
 import { fairnessKey, type OrgAdmissionPolicy } from "./fair-queue.js";
 import type { IsolatedExtensionQuota, IsolatedLanes, ServingRole } from "./lanes.js";
 import { type ModelCredentialConfig, projectModelConfig } from "./model-credentials.js";
+import type { ModelGateway } from "./model-gateway.js";
 import { MODEL_RESOLUTION, type ModelResolution } from "./model-resolution.js";
 import { IsolatedRpcError } from "./rpc-frame.js";
 import type { StreamConsumer } from "./rpc-stream.js";
@@ -29,6 +30,7 @@ import type { StreamConsumer } from "./rpc-stream.js";
 type Options = ModelCallOptions & { [MODEL_RESOLUTION]?: ModelResolution };
 type Method = "listModels" | "stream" | "embed" | "generateImage";
 export interface FixtureHost {
+  modelGateway?: ModelGateway | undefined;
   revision: string;
   roles: readonly ServingRole[];
   quota: IsolatedExtensionQuota;
@@ -201,6 +203,7 @@ function dispatch(
           if (project) {
             credentialConfig = credentialCall(method, resolution, snapshot);
             view = project(credentialConfig);
+            if (host.modelGateway) view.config = host.modelGateway.project(view.config);
           }
           const original = grant;
           verify = async () => {

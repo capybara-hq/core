@@ -9,7 +9,7 @@ import { KernelDb } from "../infra/database/kernel-db.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { KERNEL_APP_OPTIONS, type KernelIsolationTestSeams } from "../lifecycle/tokens.js";
-import { type PlatformReview, reviewedOrigins, reviewOriginsFor } from "../net/platform-routes.js";
+import { type PlatformReview, reviewOriginsFor } from "../net/platform-routes.js";
 import { refuseTokenGrantConfirmation } from "./ack-token.js";
 import { autoGrantRefusal } from "./auto-grant.js";
 import { ExtensionDbLogins } from "./db-logins.js";
@@ -25,6 +25,7 @@ import { unreviewedForcing } from "./isolated/tier.js";
 import { testIsolatedPointsFor } from "./isolation-test-seam.js";
 import type { ExtensionPackage } from "./package.js";
 import { type PermissionSet, permissionKeys } from "./permission-set.js";
+import { readPlatformReview } from "./platform-route-review.js";
 import {
   grantPurposeRows,
   type ReviewDisplay,
@@ -465,7 +466,7 @@ export class RevisionReviews {
   }
 
   private reviewedOrigin(plugin: string) {
-    return reviewedOrigins(plugin, () => this.config.get().net.privateEndpoints);
+    return readPlatformReview(plugin, this.config.get(), () => this.kdb.db);
   }
 
   /** The review of a revision as prepare shows it. */
@@ -474,7 +475,7 @@ export class RevisionReviews {
   ): Promise<RevisionReview> {
     return buildRevisionReview({
       ...input,
-      ...this.reviewedOrigin(input.revision.plugin),
+      ...(await this.reviewedOrigin(input.revision.plugin)),
       testIsolatedPoints: this.testPoints(input.revision),
       host: await this.isolation.reviewProfile(),
       previous: await this.previousGrant(input.revision.plugin, input.revision),
@@ -519,7 +520,7 @@ export class RevisionReviews {
     const autoRefused = autoGrantRefusal();
     const testIsolatedPoints = this.testPoints(prepared.revision);
     const base = {
-      ...this.reviewedOrigin(prepared.revision.plugin),
+      ...(await this.reviewedOrigin(prepared.revision.plugin)),
       autoRefused,
       testIsolatedPoints,
       revision: prepared.revision,
@@ -690,7 +691,7 @@ export class RevisionReviews {
     const testIsolatedPoints = this.testPoints(input.revision);
     const review = buildRevisionReview({
       ...input,
-      ...this.reviewedOrigin(input.revision.plugin),
+      ...(await this.reviewedOrigin(input.revision.plugin)),
       testIsolatedPoints,
       host,
       publisher: { evidence: "none" },

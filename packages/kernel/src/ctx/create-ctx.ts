@@ -109,9 +109,10 @@ import { checkHookRegistration, type RegisteredHook } from "../extensions/hooks.
 import { InflightTracker } from "../extensions/inflight.js";
 import { assertIsolatedToolSchema } from "../extensions/isolated/admission.js";
 import { inheritIsolatedPoint } from "../extensions/isolated/cold-start.js";
+import { createModelGateway, type ModelGateway } from "../extensions/isolated/model-gateway.js";
 import { PushBroker } from "../extensions/isolated/push-broker.js";
 import { RegistrationLedger } from "../extensions/ledger.js";
-import { platformField } from "../extensions/org-levels.js";
+import { fieldLevels, platformField } from "../extensions/org-levels.js";
 import { platformAllowsCapability } from "../extensions/platform-capability-policy.js";
 import type {
   AdmissionLeaseState,
@@ -129,9 +130,11 @@ import type { ModelEmbeddings } from "../models/embeddings.js";
 import type { ModelImages } from "../models/images.js";
 import {
   bindPlatformRoute,
+  modelRoute,
   type PlatformBoundFetch,
   type PlatformTransport,
   platformHiddenPaths,
+  platformOrigin,
   platformRoute,
 } from "../net/platform-routes.js";
 import { can, type OrgRole } from "../orgs/roles.js";
@@ -648,6 +651,7 @@ export type UiResolution = ReturnType<typeof resolveUiSlots>;
 export type KernelExtensionContext = Omit<ExtensionContext, "net"> & {
   net: KernelExtensionNet;
   scopedSecrets?: ScopedSecrets;
+  modelGateway?: ModelGateway;
   pushEgress?: ReturnType<typeof createPushEgress>;
   checkPushPermission?(key: string): Promise<{ signal: AbortSignal; generation: number }>;
   identityExchangeGrant?(key: string): Promise<AbortSignal>;
@@ -2209,6 +2213,34 @@ export function createExtensionContext(
     ? deps.keyring.deriveKey("channel-config-version").current
     : undefined;
   let platformFetch: PlatformBoundFetch | undefined;
+  let modelSend: PlatformTransport | undefined;
+  const gateway = modelRoute(name, perms);
+  const gatewayLevels = gateway && fieldLevels(manifest.config?.deployment);
+  const modelGateway =
+    identity.inProcess === false && gateway && privateEndpointDeclared(gateway.alias) && deps.net
+      ? createModelGateway({
+          route: gateway,
+          read: () => live.value,
+          origin: () => platformOrigin(gateway, deps.net?.config.get().net.privateEndpoints),
+          declarations: perms.credentialPlacements ?? [],
+          send: (request, current) => {
+            if (!modelSend) throw new Error(gateway.error);
+            return modelSend(request, current);
+          },
+          generation: () => lease?.current()?.generation,
+          grant: async (key) => {
+            if (
+              gatewayLevels?.get(gateway.field) !== "override" ||
+              gatewayLevels.get(gateway.model.key) !== "override" ||
+              !lease ||
+              !(await lease.confirm(key))
+            )
+              throw new Error(gateway.error);
+            return lease.signal(key);
+          },
+          warn: (orgId, reason) => deps.log.warn(gateway.error, { plugin: name, orgId, reason }),
+        })
+      : undefined;
   function channelHost() {
     if (!perms.channelCredentials || !channelVersionKey) throw new Error("No channel policy");
     return {
@@ -2240,6 +2272,7 @@ export function createExtensionContext(
   }
   const ctx: Omit<KernelExtensionContext, GatedKey> = {
     ...(identity.inProcess === false && scopedSecrets !== undefined && { scopedSecrets }),
+    ...(modelGateway && { modelGateway }),
     ...(identity.inProcess === false &&
       deps.net !== undefined &&
       perms.pushDelivery?.length && {
@@ -2287,7 +2320,13 @@ export function createExtensionContext(
           plugin: name,
           signal: lifecycle.signal,
           privateEndpointDeclared,
-          ...(route &&
+          ...(modelGateway && {
+            bindPlatform(send: PlatformTransport) {
+              modelSend = send;
+            },
+          }),
+          ...(!gateway &&
+            route &&
             privateEndpointDeclared(route.alias) &&
             platformField(manifest.config?.deployment)(route.field) && {
               bindPlatform(send: PlatformTransport) {
