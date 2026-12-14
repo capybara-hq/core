@@ -1639,7 +1639,13 @@ describe("host-only inherited model gateway", () => {
   });
 });
 
-it("uses the serving model lease for one named keyless endpoint and fences its open response", async () => {
+async function withKeylessEndpoint(
+  check: (
+    run: (name: string, headers?: Headers) => Promise<Response>,
+    revoke: () => Promise<void>,
+    logs: unknown[],
+  ) => Promise<void>,
+) {
   const origin = `https://gw.internal:${tlsPort}`;
   const plugin = "openai-compatible";
   const aliasName = "llm-gateway";
@@ -1741,34 +1747,62 @@ it("uses the serving model lease for one named keyless endpoint and fences its o
           undefined,
         );
       };
-      let auth: string | undefined;
-      handler = (req, res) => {
-        auth = req.headers.authorization;
-        res.writeHead(200);
-        res.write("first");
-      };
-      await expect(run("east")).rejects.toThrow("Model request refused");
-      await expect(run("west", new Headers({ Authorization: "Bearer injected" }))).rejects.toThrow(
-        "Model request refused",
+      await check(
+        run,
+        async () => {
+          grant.disabledKeys = [consent];
+          grant.state = "partially_revoked";
+          await leases.fence(plugin);
+        },
+        logs,
       );
-      expect(seen).toHaveLength(0);
-      const response = await run("west");
-      expect(auth).toBeUndefined();
-      const reader = response.body?.getReader();
-      expect((await reader?.read())?.done).toBe(false);
-      grant.disabledKeys = [consent];
-      grant.state = "partially_revoked";
-      await leases.fence(plugin);
-      await expect(reader?.read()).rejects.toThrow();
-      await expect(run("west")).rejects.toThrow("Model request refused");
-      expect(seen).toEqual([`POST gw.internal:${tlsPort}/v1/chat/completions`]);
-      expect(JSON.stringify(logs)).not.toMatch(/gw\.internal|llm-gateway|injected/);
-      expect(logs).toContainEqual([
-        "Model request refused",
-        expect.objectContaining({ orgId: "one", reason: "consent" }),
-      ]);
     });
   } finally {
     await ctx.close();
   }
+}
+
+it("rejects child Authorization on a keyless endpoint and sends no authentication headers", async () => {
+  await withKeylessEndpoint(async (run, _revoke, logs) => {
+    const received: string[][] = [];
+    handler = (req, res) => {
+      received.push(
+        req.rawHeaders.filter((_, index) => index % 2 === 0).map((name) => name.toLowerCase()),
+      );
+      res.end("ok");
+    };
+    await expect(run("west", new Headers({ Authorization: "Bearer injected" }))).rejects.toThrow(
+      "Model request refused",
+    );
+    expect(seen).toHaveLength(0);
+    expect(JSON.stringify(logs)).not.toContain("injected");
+    expect(await (await run("west")).text()).toBe("ok");
+    expect(received).toHaveLength(1);
+    for (const name of ["authorization", "proxy-authorization", "x-api-key"]) {
+      expect(received[0]).not.toContain(name);
+    }
+  });
+});
+
+it("uses the serving model lease for one named keyless endpoint and fences its open response", async () => {
+  await withKeylessEndpoint(async (run, revoke, logs) => {
+    handler = (_req, res) => {
+      res.writeHead(200);
+      res.write("first");
+    };
+    await expect(run("east")).rejects.toThrow("Model request refused");
+    expect(seen).toHaveLength(0);
+    const response = await run("west");
+    const reader = response.body?.getReader();
+    expect((await reader?.read())?.done).toBe(false);
+    await revoke();
+    await expect(reader?.read()).rejects.toThrow();
+    await expect(run("west")).rejects.toThrow("Model request refused");
+    expect(seen).toEqual([`POST gw.internal:${tlsPort}/v1/chat/completions`]);
+    expect(JSON.stringify(logs)).not.toMatch(/gw\.internal|llm-gateway|injected/);
+    expect(logs).toContainEqual([
+      "Model request refused",
+      expect.objectContaining({ orgId: "one", reason: "consent" }),
+    ]);
+  });
 });

@@ -107,6 +107,7 @@ export function isPlatformOriginKey(key: string) {
 export function modelRoute(plugin: string, permissions?: Permissions): ModelRoute | undefined {
   return modelRoutes.find((r) => r.plugin === plugin && (!permissions || r.declared(permissions)));
 }
+// Before adding a third route shape, move review generation onto each route row.
 export function reviewedOrigins(
   plugin: string,
   read: () => Endpoints,
