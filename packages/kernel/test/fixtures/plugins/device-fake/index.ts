@@ -266,6 +266,15 @@ function connectSocket(path: string, signal: AbortSignal): Promise<Socket> {
   });
 }
 
+/** Rules observed by running-service refreshes, in dispatch order. */
+export async function readFakeServiceRules(root: string): Promise<OperationRules[]> {
+  const text = await readFile(join(root, "service-rules.log"), "utf8").catch(() => "");
+  return text
+    .split("\n")
+    .filter(Boolean)
+    .map((line) => JSON.parse(line) as OperationRules);
+}
+
 /** The device service methods of the fake (see the file header). */
 function serviceSurface(
   base: DeviceProvider,
@@ -402,7 +411,7 @@ function serviceSurface(
       await requireRunning(h);
       await base.stat(h, { path: "/workspace", rules: opts.rules }, signal);
       if (opts?.ifRunning === true) {
-        // never starts one; a running one would get the device's current limits again
+        await appendFile(join(root, "service-rules.log"), `${JSON.stringify(opts.rules)}\n`);
         const status = await statusOf(h, spec.name);
         await log(`service-if-running ${h.id} ${spec.name} ${status.state}`);
         return status;
