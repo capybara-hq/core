@@ -1018,13 +1018,20 @@ export class SandboxOperationIntents {
   }
   /** Cleanup association only: a claimed dead holder can never authorize dispatch. */
   @Transactional({ propagation: "requires_new" })
-  async revokeHolders(deviceId: string, tokens: readonly string[]): Promise<void> {
+  async revokeHolders(
+    deviceId: string,
+    tokens: readonly string[],
+    expectedOrgId?: string,
+  ): Promise<void> {
     if (!tokens.length) return;
-    await this.revokeMatching(deviceId, (eb) =>
-      eb.and([
-        eb("holder_token", "in", [...tokens]),
-        eb("state", "in", ["admitted", "dispatching", "started-or-unknown"]),
-      ]),
+    await this.revokeMatching(
+      deviceId,
+      (eb) =>
+        eb.and([
+          eb("holder_token", "in", [...tokens]),
+          eb("state", "in", ["admitted", "dispatching", "started-or-unknown"]),
+        ]),
+      expectedOrgId,
     );
   }
   /**
@@ -1051,6 +1058,7 @@ export class SandboxOperationIntents {
     where: (
       eb: ExpressionBuilder<KernelDatabase, "sandbox_operation_intents">,
     ) => Expression<SqlBool>,
+    expectedOrgId?: string,
   ): Promise<void> {
     // org-filter: reads the device's own org to lock its subject; deviceId is the lifecycle
     // holder's leased device, not caller input
@@ -1059,7 +1067,7 @@ export class SandboxOperationIntents {
       .select("org_id")
       .where("id", "=", deviceId)
       .executeTakeFirst();
-    if (!device) return;
+    if (!device || (expectedOrgId !== undefined && device.org_id !== expectedOrgId)) return;
     await this.locks.acquire({ orgId: device.org_id, deviceId }, { kind: "admit" });
     const rows = await this.db
       .updateTable("sandbox_operation_intents")

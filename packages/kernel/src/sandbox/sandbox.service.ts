@@ -2631,8 +2631,8 @@ export class SandboxService {
    * The owed revocation job of one crashed holder (`sandbox-holder-revoke`): revokes its intents
    * still admitted, dispatching or started-or-unknown and owes each its exact revoke job.
    */
-  async revokeDeadHolder(deviceId: string, token: string): Promise<void> {
-    await this.operationIntents.revokeHolders(deviceId, [token]);
+  async revokeDeadHolder(deviceId: string, token: string, orgId: string): Promise<void> {
+    await this.operationIntents.revokeHolders(deviceId, [token], orgId);
   }
 
   /**

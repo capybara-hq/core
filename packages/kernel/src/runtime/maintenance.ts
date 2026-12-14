@@ -312,8 +312,8 @@ export class MaintenanceProcessor extends WorkerHost<Worker> {
       }
       case HOLDER_REVOKE: {
         const data = job.data as { orgId?: string; deviceId: string; token: string };
-        return this.inOwnerScope(job, this.recoveryOwner(data), () =>
-          this.sandbox.revokeDeadHolder(data.deviceId, data.token),
+        return this.inOwnerScope(job, this.recoveryOwner(data), (orgId) =>
+          this.sandbox.revokeDeadHolder(data.deviceId, data.token, orgId),
         );
       }
       case STOP_DELETED_ORG_JOB:
