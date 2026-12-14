@@ -339,7 +339,7 @@ export class LoopbackGrants {
     const refused = knownLoopbackRefusal(
       await this.facts.deviceSandboxFacts(data.orgId, data.deviceId),
     );
-    if (refused !== null) await this.revokeRefused(data, refused);
+    if (refused !== null) await this.revokeRefused(data);
     signal.throwIfAborted();
     try {
       await this.services.refreshLoopback(data.orgId, data.deviceId, data.serviceId, signal);
@@ -362,10 +362,13 @@ export class LoopbackGrants {
   }
 
   @Transactional()
-  private async revokeRefused(
-    data: LoopbackRefreshJobData,
-    cause: "ceiling" | "provider-support",
-  ): Promise<void> {
+  private async revokeRefused(data: LoopbackRefreshJobData): Promise<void> {
+    // Consent may have been restored and a fresh grant issued since the refresh began.
+    await this.authority.acquire(data, { kind: "admit" });
+    const cause = knownLoopbackRefusal(
+      await this.facts.deviceSandboxFacts(data.orgId, data.deviceId),
+    );
+    if (cause === null) return;
     const rows = await this.db
       .updateTable("device_loopback_grants")
       .set({ revoked_at: sql<Date>`now()`, revoke_reason: "outside-sandbox-off" })

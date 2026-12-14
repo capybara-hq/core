@@ -515,6 +515,35 @@ describe("loopback port grants", () => {
     },
   );
 
+  it("a delayed refresh preserves a fresh grant after the owner enables access again", async () => {
+    failing = true;
+    const {
+      deviceId,
+      enrollment: { machineId, epoch },
+    } = s;
+    const report = (revision: number, outsideSandbox: boolean) =>
+      inOrg(() =>
+        k.app
+          .get(MachineConsents)
+          .record(machineId, { epoch, revision, outsideSandbox, hostServices: false }),
+      );
+    const original = await grant(3999);
+    expect(await report(2, false)).toBe(true);
+    const facts = k.app.get(PermissionFacts);
+    const read = facts.deviceSandboxFacts.bind(facts);
+    // The old refresh resumes with its original refusal after both intervening commits.
+    vi.spyOn(facts, "deviceSandboxFacts").mockImplementationOnce(async (...args) => {
+      const disabled = await read(...args);
+      expect(disabled.box.loopbackPorts).toBe(false);
+      expect(await report(3, true)).toBe(true);
+      expect((await grant(3999)).id).not.toBe(original.id);
+      return disabled;
+    });
+    await refresh({ orgId, deviceId, serviceId: SERVICE, change: `r${original.id}` });
+    expect(await inOrg(() => grants.livePorts(orgId, deviceId, SERVICE))).toEqual([3999]);
+    expect(await audits("device.loopback_revoked")).toHaveLength(1);
+  });
+
   it("ceiling publication owes a refresh and the job revokes", async () => {
     await withOrgScope(orgId, () =>
       k.app.get(DeviceServices).ensure(use(), spec(), AbortSignal.timeout(30_000)),
