@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { configJsonSchema } from "@capybara-hq/plugin-sdk";
+import { configJsonSchema, secret } from "@capybara-hq/plugin-sdk";
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
 import { OFFICIAL_MARKETPLACE_ID } from "../../src/catalog/publisher-policy.js";
@@ -8,8 +8,10 @@ import type { DesiredExtension } from "../../src/extensions/installs.js";
 import {
   assertIsolatedToolSchema,
   isolatedDeploymentSchema,
+  isolatedEndpointSchema,
   isTrustedPublisherRevision,
 } from "../../src/extensions/isolated/admission.js";
+import { projectModelConfig } from "../../src/extensions/isolated/model-credentials.js";
 import {
   BootstrapPinMovedError,
   installedExtensionTier,
@@ -117,7 +119,7 @@ it("accepts numeric exclusive bounds in a tool schema", () => {
     assertIsolatedToolSchema(toolSchema({ type: "integer", exclusiveMinimum: true })),
   ).toThrow("Unsupported isolated extension tool schema");
   expect(() =>
-    isolatedDeploymentSchema(toolSchema({ type: "number", exclusiveMinimum: 0 })),
+    isolatedDeploymentSchema(toolSchema({ type: "number", exclusiveMaximum: 0 })),
   ).toThrow("Unsupported isolated extension config schema");
 });
 
@@ -295,5 +297,110 @@ describe("a bootstrap install on another version than the kernel's pin", () => {
     const action = (err as BootstrapPinMovedError).action;
     expect(action).toContain("Move alpha to 1.1.0");
     expect(action).toContain("capybara bootstrap approve --review-hash");
+  });
+});
+
+describe("isolated model deployment fields", () => {
+  it.each(["integer", "number"])("enforces a finite exclusive minimum on %s", (type) => {
+    const field = { type, exclusiveMinimum: 0 };
+    const schema = isolatedDeploymentSchema(toolSchema(field));
+    expect(schema.safeParse({ field: 0 }).success).toBe(false);
+    expect(schema.safeParse({ field: 1 }).success).toBe(true);
+    expect(schema.safeParse({ field: 0.5 }).success).toBe(type === "number");
+    for (const exclusiveMinimum of [true, Infinity, NaN, "0"]) {
+      expect(() => isolatedDeploymentSchema(toolSchema({ type, exclusiveMinimum }))).toThrow();
+    }
+    expect(() => isolatedDeploymentSchema(toolSchema({ ...field, default: 0 }))).toThrow();
+    expect(() => isolatedEndpointSchema(toolSchema(field))).toThrow();
+  });
+
+  it.each([
+    [/^[A-Za-z0-9][A-Za-z0-9-]{0,62}$/, 63, "a.b"],
+    [/^[A-Za-z0-9][A-Za-z0-9._-]*$/, 4096, "a/b"],
+  ] as const)(
+    "validates the reviewed pattern %s before accepting a deployment",
+    (pattern, limit, invalid) => {
+      const raw = configJsonSchema(z.object({ field: z.string().regex(pattern) }));
+      const schema = isolatedDeploymentSchema(raw);
+      expect(schema.safeParse({ field: "x".repeat(limit) }).success).toBe(true);
+      for (const field of ["", invalid, "-a", "x".repeat(limit + 1)])
+        expect(schema.safeParse({ field }).success).toBe(false);
+      expect(() => isolatedEndpointSchema(raw)).toThrow();
+      expect(() =>
+        isolatedDeploymentSchema(
+          toolSchema({ type: "string", pattern: pattern.source, default: invalid }),
+        ),
+      ).toThrow();
+    },
+  );
+
+  it("admits only a whole secret string record and projects only the selected presence flag", () => {
+    const raw = configJsonSchema(
+      z.object({
+        endpoints: z.array(
+          z.object({
+            name: z.string(),
+            baseUrl: z.string(),
+            models: z.array(z.object({ id: z.string() })),
+          }),
+        ),
+        apiKeys: secret(z.record(z.string(), z.string().min(1))),
+      }),
+    );
+    const schema = isolatedDeploymentSchema(raw);
+    const endpoints = [
+      { name: "west", baseUrl: "https://models.example", models: [{ id: "chat" }] },
+    ];
+    for (const apiKeys of [{ west: "fixture", other: "hidden" }, { other: "hidden" }]) {
+      const config = schema.parse({ endpoints, apiKeys });
+      expect(
+        projectModelConfig(
+          schema,
+          {
+            scope: "org",
+            orgId: "one",
+            source: "copy",
+            operation: "model-provider.stream",
+            model: "west/chat",
+            config,
+          },
+          [
+            {
+              id: "chat",
+              scheme: "bearer",
+              operation: "model-provider.stream",
+              field: "apiKeys",
+              destination: { kind: "model-endpoint", field: "endpoints" },
+              method: "POST",
+              pathPrefix: "/chat",
+              placement: { kind: "bearer" },
+              purpose: { en: "Chat", zh: "对话" },
+            },
+          ],
+        ),
+      ).toEqual({ config: { endpoints }, credentialPresent: { apiKeys: "west" in apiKeys } });
+    }
+    expect(schema.safeParse({ endpoints, apiKeys: { west: "" } }).success).toBe(false);
+  });
+
+  it("keeps unreviewed patterns and arbitrary maps outside deployment configs", () => {
+    const map = {
+      type: "object",
+      "x-secret": true,
+      propertyNames: { type: "string" },
+      additionalProperties: { type: "string" },
+    };
+    for (const field of [
+      ...["(", "x".repeat(1025), "^[a-z]+$", 42].map((pattern) => ({ type: "string", pattern })),
+      { ...map, "x-secret": false },
+      { ...map, additionalProperties: { type: "object" } },
+      { ...map, properties: { mixed: { type: "string" } } },
+      { ...map, propertyNames: { type: "string", pattern: "x" } },
+      { ...map, required: ["mixed"] },
+      { type: "array", items: map },
+    ])
+      expect(() => isolatedDeploymentSchema(toolSchema(field))).toThrow();
+    expect(() => isolatedDeploymentSchema(map)).toThrow();
+    expect(() => assertIsolatedToolSchema(toolSchema(map))).toThrow();
   });
 });

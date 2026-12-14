@@ -106,6 +106,19 @@ type Subset = { tool: boolean; endpoint?: boolean };
 /** The longest `pattern` a tool schema may carry; it is never compiled by the kernel. */
 const MAX_PATTERN = 1024;
 
+// Only these kernel-owned, single-repetition expressions run on deployment values.
+// Never construct a RegExp from a supplied schema. Check the input bound before testing.
+const DEPLOYMENT_PATTERNS = [
+  { expression: /^[A-Za-z0-9][A-Za-z0-9-]{0,62}$/, limit: 63 },
+  { expression: /^[A-Za-z0-9][A-Za-z0-9._-]*$/, limit: 4096 },
+] as const;
+
+const DEPLOYMENT_KEYWORDS: Record<string, readonly string[]> = {
+  string: ["pattern"],
+  number: ["exclusiveMinimum"],
+  integer: ["exclusiveMinimum"],
+};
+
 const TOOL_KEYWORDS: Record<string, readonly string[]> = {
   string: ["pattern"],
   number: ["exclusiveMinimum", "exclusiveMaximum"],
@@ -143,8 +156,26 @@ function fields(raw: Record<string, unknown>, depth: number, subset: Subset) {
   if (raw.propertyNames !== undefined) {
     // only the string keys of a string map (what zod emits for `z.record(z.string(), …)`)
     const names = object(raw.propertyNames);
-    if (!subset.endpoint || Object.keys(names).length !== 1 || names.type !== "string")
-      return unsupported();
+    if (Object.keys(names).length !== 1 || names.type !== "string") return unsupported();
+    if (!subset.endpoint) {
+      // A record must remain a single secret leaf, never an object with individually
+      // projected keys. Only admit the string record emitted for model endpoint keys.
+      if (
+        subset.tool ||
+        depth === 0 ||
+        raw.properties !== undefined ||
+        raw.required !== undefined ||
+        (raw["x-secret"] !== true && raw.secret !== true)
+      )
+        return unsupported();
+      const value = object(raw.additionalProperties);
+      if (
+        value.type !== "string" ||
+        Object.keys(value).some((key) => !["type", "minLength", "maxLength"].includes(key))
+      )
+        return unsupported();
+      return z.record(z.string(), compile(value, depth + 1, subset));
+    }
   }
   if (raw.additionalProperties === false) return z.strictObject(shape);
   if (raw.additionalProperties === undefined || raw.additionalProperties === true)
@@ -162,7 +193,12 @@ function compile(input: unknown, depth: number, subset: Subset): z.ZodType {
   const nullable = nullableType(raw.type, subset);
   const type = nullable ?? raw.type;
   if (typeof type !== "string" || !Object.hasOwn(KEYWORDS, type)) return unsupported();
-  const accepted = [...(KEYWORDS[type] ?? []), ...(subset.tool ? (TOOL_KEYWORDS[type] ?? []) : [])];
+  const extra = subset.tool
+    ? TOOL_KEYWORDS[type]
+    : subset.endpoint
+      ? undefined
+      : DEPLOYMENT_KEYWORDS[type];
+  const accepted = [...(KEYWORDS[type] ?? []), ...(extra ?? [])];
   if (
     Object.keys(raw).some(
       (key) =>
@@ -195,12 +231,19 @@ function compile(input: unknown, depth: number, subset: Subset): z.ZodType {
       if (max !== undefined) string = string.max(max);
       const options = z.array(z.string()).min(1).max(100).safeParse(raw.enum);
       if (raw.enum !== undefined && !options.success) return unsupported();
-      // data only: never compiled here, and stripped before the pipeline validates the input
+      // Tool patterns stay data only and are stripped before pipeline validation.
       if (
         raw.pattern !== undefined &&
         (typeof raw.pattern !== "string" || raw.pattern.length > MAX_PATTERN)
       )
         return unsupported();
+      if (raw.pattern !== undefined && !subset.tool) {
+        const profile = DEPLOYMENT_PATTERNS.find((p) => p.expression.source === raw.pattern);
+        if (!profile) return unsupported();
+        string = string.refine(
+          (value) => value.length <= profile.limit && profile.expression.test(value),
+        );
+      }
       schema = options.success ? string.pipe(z.enum(options.data)) : string;
       break;
     }
