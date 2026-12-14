@@ -131,6 +131,12 @@ macOS, a missing variable, the wrong Engine or a missing image.
 | `CAPYBARA_ISOLATION_LOAD_IMAGE` | Local image ID (`sha256:…`) of the runtime built from this checkout and loaded on that Engine: `docker build --target extension-runtime -f docker/kernel.Dockerfile .` |
 | `CAPYBARA_ISOLATION_LOAD_STATE_DIRECTORY` | Canonical guard state directory with `stage` and `binds` on one filesystem, prepared as in the deploy guide's "Supervised third-party extensions". The harness user must be able to write `stage`, and the Engine's remapped sandbox user must be able to traverse `binds`. |
 
+Each infrastructure instance creates a short, private state directory inside the configured
+`binds` directory. Keep the configured path short enough for Unix sockets. The harness records
+the directory identity and removes that tree after shutdown only if the dedicated Engine is
+empty. A failed check leaves the tree for inspection and blocks strict reference-host reuse.
+The harness never sweeps a prior run's state.
+
 The harness runs the guard from `packages/kernel/src/extensions/isolated/engine-proxy-main.ts` as its
 own process on 127.0.0.1:2376 and puts HAProxy with `docker/extension-engine-proxy/haproxy.cfg` in
 front of it, as production does: on the host's network, its one `bind` line changed to a free port

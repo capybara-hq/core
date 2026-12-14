@@ -13,6 +13,7 @@ import { TSX_LOADER } from "../dual-replica.js";
 import { packFixture } from "../fixtures.js";
 import { freeLoopbackPort, GUARD_PORT, startEngineProxy } from "../isolation/stack.js";
 import type { IsolationProfile } from "./environment.js";
+import { guardState } from "./guard-state.js";
 import { LoadProcessGroup, type LoadWorker } from "./process-group.js";
 
 /** The fixture plugins of the three workloads (`fixtures/extensions/isolation-load-*`). */
@@ -202,9 +203,14 @@ export async function startInfra(opts: {
 }): Promise<Infra> {
   const processes = new LoadProcessGroup(opts.shared !== undefined);
   const stops: (() => Promise<unknown>)[] = [];
+  let state: Awaited<ReturnType<typeof guardState>> | undefined;
   const stop = async () => {
     await processes.close();
     for (const fn of stops.reverse()) await fn().catch(() => {});
+    // Only after the replicas, proxy and guard are gone. Surface any cleanup refusal.
+    const owned = state;
+    state = undefined;
+    await owned?.close();
   };
   try {
     let socketDir: string | undefined;
@@ -255,7 +261,8 @@ export async function startInfra(opts: {
 
     let isolation: IsolationStack | undefined;
     if (opts.isolation) {
-      isolation = await startIsolation(opts.isolation, socketDir, opts.workDir, stops);
+      state = await guardState(opts.isolation);
+      isolation = await startIsolation(state.profile, socketDir, opts.workDir, stops);
     }
     return {
       pgAdminUrl: pg.value.url,

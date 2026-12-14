@@ -1,4 +1,15 @@
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import {
+  lstat,
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  realpath,
+  rename,
+  rm,
+  symlink,
+} from "node:fs/promises";
+import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { resolveCapacity } from "@capybara-hq/kernel";
@@ -29,6 +40,7 @@ import {
   scheduleArrivals,
 } from "../src/isolation-load/driver.js";
 import { probeIsolationProfile } from "../src/isolation-load/environment.js";
+import { guardState } from "../src/isolation-load/guard-state.js";
 import {
   bucketSummary,
   type HostSnapshot,
@@ -2376,4 +2388,68 @@ it("keeps concurrent and repeated model load members local to each driver call",
   expect(observed).toEqual(ids.map((accountId) => ({ orgId: "org", accountId })));
   expect(members.read()).toBeUndefined();
   expect(() => members.run("org", "", async () => {})).toThrow("Missing driver member");
+});
+
+describe("isolation-load guard ownership", () => {
+  async function fixture() {
+    const root = await realpath(await mkdtemp(join(tmpdir(), "guard-")));
+    await mkdir(join(root, "stage"));
+    await mkdir(join(root, "binds"));
+    const engineSocket = join(root, "engine.sock");
+    let containers: unknown[] = [];
+    const server = createServer((req, res) => {
+      if (req.url !== "/v1.44/containers/json?all=1") res.writeHead(404);
+      res.end(JSON.stringify(containers));
+    });
+    await new Promise<void>((resolve, reject) =>
+      server.once("error", reject).listen(engineSocket, resolve),
+    );
+    return {
+      root,
+      open: () => guardState({ stateDirectory: root, engineSocket, image: "fixture" }),
+      occupy: () => {
+        containers = [{}];
+      },
+      async [Symbol.asyncDispose]() {
+        await new Promise<void>((resolve) => server.close(() => resolve()));
+        await rm(root, { recursive: true, force: true });
+      },
+    };
+  }
+
+  it("removes only this run's empty owners and leftover bind links without following them", async () => {
+    await using run = await fixture();
+    const state = await run.open();
+    const other = await run.open();
+    const binds = join(state.profile.stateDirectory, "binds");
+    const sibling = join(other.profile.stateDirectory, "binds", "other");
+    await mkdir(sibling);
+    await mkdir(join(binds, "empty"));
+    await symlink(sibling, join(binds, "stale"));
+    await state.close();
+    expect(await readdir(join(run.root, "binds"))).not.toContain("empty");
+    await expect(lstat(binds)).rejects.toMatchObject({ code: "ENOENT" });
+    expect((await lstat(sibling)).isDirectory()).toBe(true);
+    await other.close();
+    expect(await readdir(join(run.root, "binds"))).toEqual([]);
+  });
+
+  it("refuses a replaced run directory even at the recorded path", async () => {
+    await using run = await fixture();
+    const state = await run.open();
+    const dir = state.profile.stateDirectory;
+    expect(dir).not.toBe(run.root);
+    await rename(dir, join(run.root, "moved"));
+    await mkdir(dir);
+    await expect(state.close()).rejects.toThrow(/identity/);
+    expect((await lstat(dir)).isDirectory()).toBe(true);
+  });
+
+  it("retains guard state when the Engine still holds a container", async () => {
+    await using run = await fixture();
+    const state = await run.open();
+    run.occupy();
+    await expect(state.close()).rejects.toThrow(/Engine/);
+    expect((await lstat(state.profile.stateDirectory)).isDirectory()).toBe(true);
+  });
 });
