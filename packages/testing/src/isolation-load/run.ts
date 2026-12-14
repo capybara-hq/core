@@ -211,6 +211,7 @@ function skippedReport(
     arms: {},
     revocation: { status: "skipped", reason },
     budgets: evaluateBudgets({
+      profile: profile.name,
       tokensPerSecond: profile.load.model.tokensPerSecond,
       budgets: profile.budgets,
       revocation: { status: "skipped", reason },
@@ -551,6 +552,7 @@ export async function runIsolationLoad(options: RunOptions): Promise<RunResult> 
       const isolatedWindow = windowArms.isolated?.[window];
       const controlWindow = windowArms.control?.[window];
       const budgets = evaluateBudgets({
+        profile: profile.name,
         tokensPerSecond: profile.load.model.tokensPerSecond,
         budgets: profile.budgets,
         isolated: isolatedWindow,
@@ -608,6 +610,7 @@ export async function runIsolationLoad(options: RunOptions): Promise<RunResult> 
       ...(windows && { windows }),
       services,
       budgets: evaluateBudgets({
+        profile: profile.name,
         tokensPerSecond: profile.load.model.tokensPerSecond,
         budgets: profile.budgets,
         isolated: arms.isolated,

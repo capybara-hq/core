@@ -15,17 +15,18 @@ export function percentile(sorted: readonly number[], p: number): number | null 
   return sorted[Math.min(sorted.length, Math.max(1, rank)) - 1] ?? null;
 }
 
+// These summaries feed budget and saturation decisions. Round only at the display boundary.
 export function summarize(values: readonly number[]): Summary {
   const finite = values.filter((value) => Number.isFinite(value));
   const sorted = [...finite].sort((a, b) => a - b);
   const total = sorted.reduce((sum, value) => sum + value, 0);
   return {
     count: sorted.length,
-    p50: round(percentile(sorted, 50)),
-    p95: round(percentile(sorted, 95)),
-    p99: round(percentile(sorted, 99)),
-    mean: round(sorted.length === 0 ? null : total / sorted.length),
-    max: round(sorted.at(-1) ?? null),
+    p50: percentile(sorted, 50),
+    p95: percentile(sorted, 95),
+    p99: percentile(sorted, 99),
+    mean: sorted.length === 0 ? null : total / sorted.length,
+    max: sorted.at(-1) ?? null,
   };
 }
 
@@ -40,8 +41,7 @@ export interface Added {
 }
 
 export function added(isolated: Summary, control: Summary): Added {
-  const minus = (a: number | null, b: number | null) =>
-    a === null || b === null ? null : round(a - b);
+  const minus = (a: number | null, b: number | null) => (a === null || b === null ? null : a - b);
   return {
     p50: minus(isolated.p50, control.p50),
     p95: minus(isolated.p95, control.p95),

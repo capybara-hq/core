@@ -721,15 +721,22 @@ describe("report", () => {
     connector = 12,
     first = 50,
     baseline = 10,
+    options: {
+      crossings?: [number, number];
+      slowTail?: boolean;
+      isolatedFirst?: number;
+      isolatedRate?: number;
+      slowCrossing?: boolean;
+    } = {},
   ): IsolationLoadReport {
     function measured(kind: "control" | "isolated") {
       const control = kind === "control";
       const stream = sample({
         arm: kind,
         workload: "model",
-        firstDeltaMs: control ? first : 52,
+        firstDeltaMs: control ? first : (options.isolatedFirst ?? 52),
         deltas: 40,
-        latencyMs: 2000,
+        latencyMs: control ? 2000 : 40000 / (options.isolatedRate ?? 20),
         endedAt: 3000,
       });
       const samples = [
@@ -737,8 +744,17 @@ describe("report", () => {
         sample({ latencyMs: connector }),
         sample({ phase: "steady-b", latencyMs: 100 }),
         sample({ phase: "steady-b", principal: "heavy" }),
-        ...Array.from({ length: control ? 1000 : count }, () => stream),
-        { ...stream, endedAt: 5001, firstDeltaMs: 500 },
+        ...Array.from({ length: control ? 1000 : count }, (_, i) =>
+          !control && options.slowTail && i >= 950 ? { ...stream, firstDeltaMs: 80 } : stream,
+        ),
+        ...Array.from({ length: options.crossings?.[control ? 0 : 1] ?? 1 }, () => ({
+          ...stream,
+          issuedAt: 3500,
+          endedAt: 3500 + stream.latencyMs,
+          ...(!control && options.slowTail && { firstDeltaMs: 80 }),
+          ...(!control && options.slowCrossing && { latencyMs: 10000, endedAt: 13500 }),
+        })),
+        { ...stream, kind: "fenced" as const },
         ...Array.from({ length: 200 }, () => ({
           ...stream,
           phase: "steady-b" as const,
@@ -780,6 +796,7 @@ describe("report", () => {
       overhead,
       revocation,
       budgets: evaluateBudgets({
+        profile: "ci",
         tokensPerSecond: 20,
         budgets: D3_BUDGETS,
         control,
@@ -790,6 +807,62 @@ describe("report", () => {
       notes: [],
     };
   }
+
+  const modelBudgets = (report: IsolationLoadReport) =>
+    report.budgets.filter((b) => b.id.startsWith("model-"));
+
+  it("invalidates equal exclusions that hide an isolated p95 tail", () => {
+    const report = comparison(1000, 12, 50, 10, {
+      crossings: [14, 14],
+      slowTail: true,
+      isolatedFirst: 50,
+    });
+    expect(report.overhead?.modelFirstDelta.p95).toBe(0);
+    expect(modelBudgets(report).map((b) => b.status)).toEqual(
+      Array(2).fill("invalid: boundary sensitive"),
+    );
+    expect(report.overhead?.sensitivity).toMatchObject({ addedP95Ms: 30, upperP95Ms: 30 });
+    expect(report.arms.isolated?.modelWindows).toMatchObject({
+      crossing: 14,
+      fenced: 1,
+      issued: { firstDelta: { count: 1014 } },
+    });
+    expect(renderMarkdown(report)).toContain("| isolated | 1014 | 1000 | 14 | 1 |");
+  });
+
+  it("invalidates an asymmetric crossing slowdown that changes throughput alone", () => {
+    const report = comparison(1000, 12, 50, 10, {
+      crossings: [0, 14],
+      isolatedRate: 19.2,
+      slowCrossing: true,
+    });
+    expect(report.overhead?.modelThroughputLoss).toBeCloseTo(0.04);
+    expect(modelBudgets(report).map((b) => b.status)).toEqual(
+      Array(2).fill("invalid: boundary sensitive"),
+    );
+    expect(report.overhead?.sensitivity?.throughputLoss).toBeGreaterThan(0.05);
+  });
+
+  it("allows exactly five percent crossings and rejects a larger share in either arm", () => {
+    const statuses = (pairs: [number, number]) =>
+      modelBudgets(comparison(1007, 12, 50, 10, { crossings: pairs })).map((b) => b.status);
+    expect(statuses([0, 53])).toEqual(["PASS", "PASS"]);
+    for (const pair of [
+      [0, 54],
+      [53, 0],
+    ] as const)
+      expect(statuses([...pair])).toEqual(Array(2).fill("invalid: boundary sensitive"));
+  });
+
+  it("compares unrounded first delta and throughput against inclusive limits", () => {
+    const result = (isolatedFirst: number, isolatedRate: number) =>
+      modelBudgets(comparison(1000, 12, 50, 10, { isolatedFirst, isolatedRate })).map(
+        (b) => b.status,
+      );
+    expect(result(60, 19)).toEqual(["PASS", "PASS"]);
+    expect(result(60.0004, 18.9996)).toEqual(["MISS", "MISS"]);
+    expect(modelBudgets(comparison(1000, 12, 200)).map((b) => b.status)).toEqual(["PASS", "PASS"]);
+  });
 
   it("keeps the pre-heavy budget independent of heavy saturation and crossing streams", () => {
     const report = comparison();
@@ -814,8 +887,8 @@ describe("report", () => {
   });
 
   it.each([
-    [12.01, 50, 10],
-    [10, 201, 10],
+    [12.0004, 50, 10],
+    [10, 200.0004, 10],
     [10, 50, 0],
   ])(
     "rejects a saturated or uncalibrated pre-heavy window (%s, %s, %s)",
@@ -1139,6 +1212,8 @@ describe("report", () => {
       overhead,
       revocation,
       budgets: evaluateBudgets({
+        profile: "ci",
+        control,
         tokensPerSecond: 20,
         budgets: D3_BUDGETS,
         isolated,
@@ -1160,6 +1235,10 @@ describe("report", () => {
     );
     expect(markdown).toContain("- Measured by the harness.");
     expect(brokenReason(report)).toMatch(/Missing pre-heavy model window/);
+    expect(modelBudgets(JSON.parse(JSON.stringify(report)))).toMatchObject([
+      { status: "SKIPPED", value: null, note: expect.stringContaining("Missing pre-heavy") },
+      { status: "SKIPPED", value: null, note: expect.stringContaining("Missing pre-heavy") },
+    ]);
     expect(brokenReason({ ...report, profile: "capacity" })).toBeUndefined();
     for (const arm of [control, isolated]) {
       const empty = {

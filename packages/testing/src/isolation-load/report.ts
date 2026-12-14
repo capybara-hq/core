@@ -35,10 +35,16 @@ export interface CapacityReport {
   resolved: IsolatedCapacity;
 }
 
-export type BudgetStatus = "PASS" | "MISS" | "SKIPPED" | "invalid: host/harness saturated";
+export type BudgetStatus =
+  | "PASS"
+  | "MISS"
+  | "SKIPPED"
+  | "invalid: host/harness saturated"
+  | "invalid: boundary sensitive";
 const FAIRNESS_RISE_LIMIT = 0.2;
 // Keep at least 50 observations in the slowest five percent per comparison arm.
 const MIN_PRE_HEAVY = 1000;
+const MAX_CROSSING_SHARE = 0.05;
 
 export interface BudgetResult {
   id: string;
@@ -90,6 +96,11 @@ export interface ArmReport {
   modelWindows?: {
     heavyStartedAt: number;
     preHeavy: ModelSummary;
+    issued: ModelSummary;
+    crossing: number;
+    fenced: number;
+    p95Lower: number | null;
+    p95Upper: number | null;
     heavy: ModelSummary;
     warmupConnector: Summary;
     preHeavyConnector: Summary;
@@ -136,6 +147,11 @@ export interface Overhead {
   byWorkload: Record<Workload, { warm: Added; dispatch: Added }>;
   modelFirstDelta: Added;
   modelThroughputLoss: number | null;
+  sensitivity?: {
+    addedP95Ms: number | null;
+    throughputLoss: number | null;
+    upperP95Ms: number | null;
+  };
   heavyModel?: { addedP95Ms: number | null; throughputLoss: number | null; saturated: boolean };
 }
 
@@ -223,16 +239,31 @@ function modelSummary(streams: Sample[]): ModelSummary {
 
 function modelWindows(
   streams: Sample[],
+  members: Sample[],
   connectors: Sample[],
   heavyStartedAt: number,
   start: number,
 ) {
   // A stream issued before heavy traffic can finish under it. Keep it in the integrity
-  // checks but out of both comparisons so the throughput denominator stays uncontaminated.
+  // checks and the all-issued sensitivity calculation, outside the primary estimate.
   const before = (s: Sample) => s.phase === "steady-a" && s.endedAt <= heavyStartedAt;
+  const issued = streams.filter((s) => s.phase === "steady-a");
+  const complete = issued.filter(before);
+  const crossing = issued.length - complete.length;
+  // Put every crossing below or above the observed complete cohort. An unbounded rank
+  // is reported as null. These are diagnostic extremes, independent of the actual values.
+  const sorted = latencies(complete, (s) => s.firstDeltaMs).sort((a, b) => a - b);
+  const index = Math.ceil(0.95 * issued.length) - 1;
   return {
     heavyStartedAt,
-    preHeavy: modelSummary(streams.filter(before)),
+    issued: modelSummary(issued),
+    crossing,
+    fenced: members.filter(
+      (s) => s.workload === "model" && s.phase === "steady-a" && s.kind === "fenced",
+    ).length,
+    p95Lower: sorted[index - crossing] ?? null,
+    p95Upper: sorted[index] ?? null,
+    preHeavy: modelSummary(complete),
     heavy: modelSummary(streams.filter((s) => s.phase === "steady-b")),
     warmupConnector: summarize(
       connectors.filter((s) => s.phase === "warmup" && s.endedAt <= start).map((s) => s.latencyMs),
@@ -328,6 +359,7 @@ export function armReport(
       driven.heavyStartedAt !== undefined && {
         modelWindows: modelWindows(
           streams,
+          members,
           warmConnectors,
           driven.heavyStartedAt,
           driven.window.start,
@@ -410,8 +442,8 @@ export function overheadOf(isolated: ArmReport, control: ArmReport): Overhead {
       dispatch: added(isolated.workloads[workload].dispatch, control.workloads[workload].dispatch),
     };
   }
-  const heavy = isolated.modelWindows?.heavy;
-  const baseline = control.modelWindows?.heavy;
+  const candidate = isolated.modelWindows;
+  const baseline = control.modelWindows;
   return {
     warm: added(isolated.workloads.connector.warm, control.workloads.connector.warm),
     cold: added(isolated.workloads.connector.cold, control.workloads.connector.cold),
@@ -419,11 +451,19 @@ export function overheadOf(isolated: ArmReport, control: ArmReport): Overhead {
     byWorkload,
     modelFirstDelta: added(modelBasis(isolated).firstDelta, modelBasis(control).firstDelta),
     modelThroughputLoss: throughputLoss(modelBasis(isolated), modelBasis(control)),
-    ...(heavy &&
+    ...(candidate &&
       baseline && {
+        sensitivity: {
+          addedP95Ms: added(candidate.issued.firstDelta, baseline.issued.firstDelta).p95,
+          throughputLoss: throughputLoss(candidate.issued, baseline.issued),
+          upperP95Ms:
+            candidate.p95Upper === null || baseline.p95Lower === null
+              ? null
+              : candidate.p95Upper - baseline.p95Lower,
+        },
         heavyModel: {
-          addedP95Ms: added(heavy.firstDelta, baseline.firstDelta).p95,
-          throughputLoss: throughputLoss(heavy, baseline),
+          addedP95Ms: added(candidate.heavy.firstDelta, baseline.heavy.firstDelta).p95,
+          throughputLoss: throughputLoss(candidate.heavy, baseline.heavy),
           saturated: (control.fairness.rise ?? 0) > FAIRNESS_RISE_LIMIT,
         },
       }),
@@ -493,7 +533,7 @@ function compareFairness(
 
 function shortWindow(arm: ArmReport): string | undefined {
   const window = arm.modelWindows?.preHeavy;
-  if (!window) return;
+  if (!window) return `Missing pre-heavy model window in the ${arm.kind} arm`;
   const count = Math.min(window.firstDelta.count, window.deltasPerSecond.count);
   if (count < MIN_PRE_HEAVY)
     return `Too few pre-heavy model samples in the ${arm.kind} arm (${count} of ${MIN_PRE_HEAVY} required)`;
@@ -513,8 +553,34 @@ function preHeavySaturation(control: ArmReport, bound: number): string | undefin
     return `Pre-heavy control connector p95 ${ms(before)} exceeded warmup ${ms(baseline)} by more than ${ratio(FAIRNESS_RISE_LIMIT)}`;
 }
 
+function boundaryRisk(
+  control: ArmReport,
+  isolated: ArmReport,
+  overhead: Overhead,
+  budgets: Budgets,
+) {
+  for (const arm of [control, isolated]) {
+    const w = arm.modelWindows;
+    if (!w || w.crossing > MAX_CROSSING_SHARE * w.issued.firstDelta.count)
+      return `More than ${ratio(MAX_CROSSING_SHARE)} of ${arm.kind} streams crossed the heavy boundary`;
+  }
+  const all = overhead.sensitivity;
+  if (!all) return "Missing all-issued model comparison";
+  for (const [metric, primary, restored, limit] of [
+    ["first delta", overhead.modelFirstDelta.p95, all.addedP95Ms, budgets.modelFirstDeltaP95Ms],
+    ["throughput", overhead.modelThroughputLoss, all.throughputLoss, budgets.modelThroughputLoss],
+  ] as const) {
+    if (primary === null || restored === null) return `Missing ${metric} measurement`;
+    const primaryPass = primary <= limit;
+    const restoredPass = restored <= limit;
+    if (primaryPass !== restoredPass)
+      return `Restoring crossing streams changes the ${metric} verdict`;
+  }
+}
+
 /** Compare the measured values with advisory D3 budgets. */
 export function evaluateBudgets(input: {
+  profile?: string;
   tokensPerSecond: number;
   budgets: Budgets;
   isolated?: ArmReport | undefined;
@@ -678,8 +744,15 @@ export function evaluateBudgets(input: {
   const pacingBoundMs = 4 * Math.round(1000 / input.tokensPerSecond);
   // A ramp can have two windows without a heavy principal. Their rise is not a fairness probe.
   const saturated = controlRise != null && controlRise > FAIRNESS_RISE_LIMIT;
-  const shortage =
-    (input.control && shortWindow(input.control)) ?? (isolated && shortWindow(isolated));
+  let shortage: string | undefined;
+  let risk: string | undefined;
+  if (input.profile === "ci" && isolated && overhead) {
+    const control = input.control;
+    shortage = control
+      ? (shortWindow(control) ?? shortWindow(isolated))
+      : "Missing pre-heavy control arm";
+    if (!shortage && control) risk = boundaryRisk(control, isolated, overhead, budgets);
+  }
   const saturation = input.control && preHeavySaturation(input.control, pacingBoundMs);
   for (const result of results) {
     if (result.status === "SKIPPED") continue;
@@ -690,9 +763,13 @@ export function evaluateBudgets(input: {
     } else if (model && shortage) {
       result.status = "SKIPPED";
       result.note = shortage;
+      result.value = null;
     } else if (model && saturation) {
       result.status = "invalid: host/harness saturated";
       result.note = saturation;
+    } else if (model && risk) {
+      result.status = "invalid: boundary sensitive";
+      result.note = risk;
     }
   }
   return results;
@@ -748,7 +825,6 @@ export function brokenReason(report: IsolationLoadReport): string | undefined {
     }
     if (isolated && report.profile === "ci") {
       for (const arm of [control, isolated]) {
-        if (!arm.modelWindows) return `Missing pre-heavy model window in the ${arm.kind} arm`;
         const shortage = shortWindow(arm);
         if (shortage) return shortage;
       }
@@ -992,9 +1068,27 @@ export function renderMarkdown(report: IsolationLoadReport): string {
         ["Heavy phase (diagnostic only)", arm.modelWindows.heavy],
       ] as const)
         lines.push(
-          `| ${label} | ${arm.kind} | ${window.firstDelta.count} | ${ms(window.firstDelta.p95)} | ${window.deltasPerSecond.mean ?? "n/a"} |`,
+          `| ${label} | ${arm.kind} | ${window.firstDelta.count} | ${ms(window.firstDelta.p95)} | ${round(window.deltasPerSecond.mean) ?? "n/a"} |`,
         );
     }
+    lines.push(
+      "",
+      "| Arm | Warm issued | Completed before heavy | Crossing | Fenced |",
+      "| --- | ---: | ---: | ---: | ---: |",
+    );
+    for (const arm of [control, isolated]) {
+      if (!arm?.modelWindows) continue;
+      const w = arm.modelWindows;
+      lines.push(
+        `| ${arm.kind} | ${w.issued.firstDelta.count} | ${w.preHeavy.firstDelta.count} | ${w.crossing} | ${w.fenced} |`,
+      );
+    }
+    const check = report.overhead?.sensitivity;
+    if (check)
+      lines.push(
+        "",
+        `All issued: added p95 ${ms(check.addedP95Ms)}, throughput loss ${ratio(check.throughputLoss)}. Extreme-rank upper bound for added p95 (diagnostic only): ${ms(check.upperP95Ms)}. Maximum crossing share per arm: ${ratio(MAX_CROSSING_SHARE)}.`,
+      );
     const diagnostic = report.overhead?.heavyModel;
     if (diagnostic)
       lines.push(

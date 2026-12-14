@@ -207,7 +207,13 @@ fails for insufficient data. Control-only smoke runs skip comparison. The contro
 must stay within four paced intervals (200 ms at 20/s, zero scripted initial delay). The control
 warm member connector p95 in that window must stay within 20% of its warmup p95. A missing or
 zero baseline invalidates the comparison. The heavy numbers remain diagnostic only. Streams
-crossing the boundary still count toward whole-run integrity checks. Capacity steps keep their
+crossing the boundary still count toward whole-run integrity checks. The report lists warm
+streams issued, completed and crossing, and counts fenced streams separately. It recomputes both
+budgets with all successful warm streams issued in steady-a. If either verdict changes, or more
+than 5% of either arm's warm streams cross the boundary, both model results are invalid. The
+extreme-rank diagnostic assigns every isolated crossing the highest rank and every control
+crossing the lowest. It does not decide the budgets. Thresholds use unrounded measurements.
+Capacity steps keep their
 own steady and burst windows. Each arm needs one first-delta and throughput sample
 per successful warm model call whenever streams are offered. Missing or mismatched samples
 and control failures end the run. The CI profile requires zero failed steady model calls.
