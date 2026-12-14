@@ -25,6 +25,7 @@ import {
   type ConformanceOutcome,
   checkE2BMetadata,
   checkExpectedSkips,
+  checkLegacyOperationKill,
   checkMetadataControl,
   collectFailures,
   DEVICE_PROVIDER_BYPASS_PROBES,
@@ -215,6 +216,7 @@ const NON_BYPASS = [
   "a tag that never ran answers unknown",
   "a tag that ran never answers unknown, also across suspend and resume",
   "kill durably stops live and unseen tags across restart",
+  "kill never proves an unseen protocol-8 operation stopped",
   "kill refuses more than 1000 tags",
   "kill matches whole tags only",
   "every work call on a gone instance throws gone",
@@ -230,6 +232,70 @@ const PAUSED_CASE = "E2B keeps paused live kills owed until resume";
 const RESIDUAL =
   "E2B metadata service reachable, returns 401 without a token; full isolation not claimed (plugins#521)";
 const PRIVATE_CASE = "a private host is refused, then admitted";
+
+describe("legacy operation stop evidence", () => {
+  const h = { id: "unused" };
+  it("detects a provider minting stopped from an unseen-tag tombstone", async () => {
+    const mutant: Pick<DeviceProvider, "kill"> = {
+      async kill(_, { tags }) {
+        return { killed: [], stopped: [...tags] };
+      },
+    };
+    await expect(checkLegacyOperationKill(mutant, h)).rejects.toThrow(/wrong stopped/);
+  });
+
+  it("rejects a tombstone returned only on a repeated kill", async () => {
+    let first: string | undefined;
+    await expect(
+      checkLegacyOperationKill(
+        {
+          async kill(_, { tags }) {
+            if (!first) {
+              first = tags[0];
+              return { killed: [], stopped: [] };
+            }
+            expect(tags).toEqual([first]);
+            return { killed: [], stopped: tags };
+          },
+        },
+        h,
+      ),
+    ).rejects.toThrow(/legacy kill retry: wrong stopped/);
+  });
+
+  it("probes fresh protocol-8 IDs and accepts an empty reply or explicit rejection", async () => {
+    const seen = new Set<string>();
+    const provider: Pick<DeviceProvider, "kill"> = {
+      async kill(_, { tags }) {
+        expect(tags).toHaveLength(1);
+        const id = tags[0] as string;
+        expect(id).toMatch(/^[0-9a-f]{64}$/);
+        expect(deviceExecTagTime(id)).toBeNull();
+        seen.add(id);
+        if (seen.size === 2) throw new TypeError("kill tags must be UUIDv7");
+        return { killed: [], stopped: [] };
+      },
+    };
+    await checkLegacyOperationKill(provider, h);
+    await checkLegacyOperationKill(provider, h);
+    expect(seen.size).toBe(2);
+  });
+
+  it("refuses transport failures, malformed replies and unrelated claimed stops", async () => {
+    for (const kill of [
+      async () => {
+        throw new Error("connection lost");
+      },
+      async () => ({ killed: [] }),
+      async () => ({ killed: [], stopped: [randomUUID()] }),
+      async () => ({ killed: [randomUUID()], stopped: [] }),
+    ]) {
+      await expect(
+        checkLegacyOperationKill({ kill: kill as DeviceProvider["kill"] }, h),
+      ).rejects.toThrow();
+    }
+  });
+});
 
 it("the bypass probes are exactly the cases flagged bypass", () => {
   expect(DEVICE_PROVIDER_BYPASS_PROBES).toEqual([
