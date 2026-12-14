@@ -326,7 +326,10 @@ export class DeviceProjectsService {
     );
     if (scope.owner && resolved.path !== input.confirmedPath) throw staleDecision();
     return withOrderedLocks(
-      () => this.lockSubject(orgId, accountId, deviceId),
+      async () => {
+        if (scope.owner) await this.owners.lock({ orgId, deviceId, accountId });
+        else await this.lockSubject(orgId, accountId, deviceId);
+      },
       () =>
         this.insert(
           orgId,

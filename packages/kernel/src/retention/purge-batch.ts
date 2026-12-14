@@ -69,6 +69,24 @@ export async function prepareConversationBatch(
   return { leaf: leaf.id, checked: ids, clear: await reports.clear(target.orgId, ids) };
 }
 
+/** A host revocation needs the original journal row until its own receipt is durable. */
+const pendingHostStop = (orgId: string) => sql<boolean>`EXISTS (
+ SELECT FROM capybara.device_private_hosts h
+ WHERE h.org_id=${orgId} AND h.device_id=sandbox_operation_intents.device_id
+   AND h.revoked_at IS NOT NULL AND h.kill_acked_at IS NULL
+   AND (sandbox_operation_intents.tag=ANY(h.kill_tags)
+        OR (sandbox_operation_intents.legacy AND sandbox_operation_intents.operation_id=ANY(h.kill_tags)))
+)`;
+
+// A retired operation quarantines its original instance until that instance is replaced.
+const instanceQuarantined = (orgId: string) => sql<boolean>`(
+ sandbox_operation_intents.owner_acknowledged_uncertain AND EXISTS (
+   SELECT FROM capybara.device_instances d
+   WHERE d.org_id=${orgId} AND d.device_id=sandbox_operation_intents.device_id
+     AND date_trunc('milliseconds',d.created_at)=sandbox_operation_intents.instance_created_at
+ )
+)`;
+
 async function obligationsCleared(db: KernelSchemaDb, orgId: string, id: string): Promise<boolean> {
   const runs = await db
     .selectFrom("runs")
@@ -100,27 +118,14 @@ async function obligationsCleared(db: KernelSchemaDb, orgId: string, id: string)
     .where((eb) => eb.or([eb("conversation_id", "=", id), eb("root_conversation_id", "=", id)]))
     .where((eb) =>
       eb.or([
+        pendingHostStop(orgId),
         eb("state", "not in", ["completed", "revoked"]),
         eb.and([
           eb("owner_acknowledged_uncertain", "=", false),
           eb("state", "=", "revoked"),
           eb("revoke_acknowledged", "=", false),
         ]),
-        // A retired operation can still quarantine its original instance. Keep its marker
-        // until the instance is replaced, even if the conversation has passed retention.
-        eb.and([
-          eb("owner_acknowledged_uncertain", "=", true),
-          eb.exists(
-            eb
-              .selectFrom("device_instances as d")
-              .select("d.device_id")
-              .where("d.org_id", "=", orgId)
-              .whereRef("d.device_id", "=", "sandbox_operation_intents.device_id")
-              .where(
-                sql<boolean>`date_trunc('milliseconds',d.created_at)=sandbox_operation_intents.instance_created_at`,
-              ),
-          ),
-        ]),
+        instanceQuarantined(orgId),
       ]),
     )
     .limit(1)
@@ -201,6 +206,8 @@ async function removeDependentBatch(
   const intents = await db
     .deleteFrom("sandbox_operation_intents")
     .where("org_id", "=", orgId)
+    .where((eb) => eb.not(pendingHostStop(orgId)))
+    .where((eb) => eb.not(instanceQuarantined(orgId)))
     .where((eb) =>
       eb.or([
         eb("state", "=", "completed"),
