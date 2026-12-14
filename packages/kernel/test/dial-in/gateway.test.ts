@@ -567,6 +567,54 @@ describe("protocol 9 admission", () => {
       f.cleanup();
     }
   });
+  it.each(["revocation", "lease takeover"])(
+    "keeps detached debt if %s races a valid signed exit",
+    async (race) => {
+      const f = await fixture();
+      const accept = machines.acceptDebt.bind(machines);
+      const spy = vi
+        .spyOn(machines, "acceptDebt")
+        .mockImplementationOnce(async (who, key, snapshot, receipt, live) => {
+          if (race === "revocation") {
+            await db
+              .updateTable("device_machines")
+              .set({ revoked_at: new Date() })
+              .where("org_id", "=", orgId)
+              .where("id", "=", who.machineId)
+              .execute();
+          }
+          let reads = 0;
+          return accept(who, key, snapshot, receipt, async () => {
+            // Lose the lease at the final check after the tentative deletes and audit.
+            if (race === "lease takeover" && ++reads === 2)
+              await redis.set(deviceLeaseKey(f.deviceId), randomUUID(), "PX", 6000);
+            return live();
+          });
+        });
+      try {
+        const r = await replacement(f);
+        const c = await r.open();
+        const frames: unknown[] = [];
+        c.ws.on("message", (data) => frames.push(JSON.parse(data.toString())));
+        c.ws.send(JSON.stringify(r.old.receipt(c.challenge)));
+        expect(await c.closed).toBe(1011);
+        expect(spy).toHaveBeenCalledOnce();
+        expect(frames).toEqual([]);
+        expect(await r.rows()).toHaveLength(2);
+        expect(
+          await db
+            .selectFrom("audit_events")
+            .select("action")
+            .where("target", "=", f.deviceId)
+            .where("action", "=", "device.enrollment_debt_settled")
+            .execute(),
+        ).toEqual([]);
+      } finally {
+        spy.mockRestore();
+        f.cleanup();
+      }
+    },
+  );
   function answer(frame: Record<string, unknown>, ok = true) {
     return {
       type: "settled",
