@@ -19,6 +19,7 @@ import { useState } from "react";
 import {
   type Device,
   type DeviceKeepAwake,
+  type DeviceMachine,
   type DeviceNetworkMode,
   type DeviceNetworkSetting,
   type DeviceProviderDeclarations,
@@ -65,7 +66,13 @@ export function DeviceOverviewSection({ orgId, device: e }: { orgId: string; dev
                 }))}
               />
             )}
-            {declarations && <Capabilities deviceId={e.id} declarations={declarations} />}
+            {declarations && (
+              <Capabilities
+                deviceId={e.id}
+                declarations={declarations}
+                containment={e.machine?.containment}
+              />
+            )}
           </Stack>
         </FormSection>
       )}
@@ -99,13 +106,21 @@ const OWNER_RULES = {
 function Capabilities({
   deviceId,
   declarations,
+  containment,
 }: {
   deviceId: string;
   declarations: DeviceProviderDeclarations;
+  containment: DeviceMachine["containment"];
 }) {
   const labels = useTranslations("devices");
   const t = useTranslations("devices.overview.rules");
   const dir = `~/.capybara/workspace/${deviceId}`;
+  const isolation =
+    containment === "cgroup"
+      ? t("cgroup")
+      : containment === "process-group"
+        ? t("processGroup")
+        : null;
   const value = (r: string) =>
     r === "writeFree"
       ? t("writeFreeValue", { dir })
@@ -121,10 +136,23 @@ function Capabilities({
               <ItemListItem
                 key={group}
                 title={t(group as "groupFiles")}
-                meta={rules.map((r) => (
-                  <span key={r}>{t("line", { rule: t(r), value: value(r) })}</span>
-                ))}
-              />
+                meta={
+                  <>
+                    {rules.map((r) => (
+                      <span key={r}>{t("line", { rule: t(r), value: value(r) })}</span>
+                    ))}
+                    {group === "groupPrograms" && isolation && (
+                      <span>{t("line", { rule: t("containment"), value: isolation })}</span>
+                    )}
+                  </>
+                }
+              >
+                {group === "groupPrograms" && containment === "process-group" && (
+                  <Text variant="prose" tone="warn">
+                    {t("processGroupLimit")}
+                  </Text>
+                )}
+              </ItemListItem>
             ))}
           </ItemList>
         )}

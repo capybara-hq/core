@@ -2479,6 +2479,10 @@
         "metadataValue": "Always closed",
         "outside": "Run outside the sandbox",
         "outsideValue": "Off until permitted locally and on the server. Each command needs approval or a grant.",
+        "containment": "Process isolation",
+        "cgroup": "cgroup",
+        "processGroup": "Process group",
+        "processGroupLimit": "A process that deliberately leaves its group may keep running until reboot.",
         "services": "Host services",
         "servicesValue": "Each service needs approval for its exact files."
       }

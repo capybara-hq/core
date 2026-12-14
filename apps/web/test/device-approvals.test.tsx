@@ -139,6 +139,44 @@ describe("the approvals of a device with an owner", () => {
     expect(findNestedBoxes(document.body)).toEqual([]);
   });
 
+  it.each([
+    ["en", "cgroup", "Process isolation", "cgroup", "until reboot"],
+    ["en", "process-group", "Process isolation", "Process group", "until reboot"],
+    ["zh", "cgroup", "进程隔离", "cgroup", "重启"],
+    ["zh", "process-group", "进程隔离", "进程组", "重启"],
+  ] as const)(
+    "discloses %s process isolation for %s on the owner's computer",
+    async (locale, containment, label, mode, residual) => {
+      const machine = { ...dev(true).machine, id: "private-machine-id", containment };
+      await render(dev(true, { machine }), { locale });
+      const about = document.getElementById("about") as HTMLElement;
+      const programs = within(about)
+        .getByText((locale === "zh" ? Z : E).overview.rules.groupPrograms)
+        .closest("li");
+      expect(programs?.textContent).toContain(label);
+      expect(programs?.textContent).toContain(mode);
+      expect(programs?.textContent?.includes(residual)).toBe(containment === "process-group");
+      expect(about.textContent).not.toContain(machine.id);
+      expect(about.textContent).not.toContain("process-group");
+      expect(findNestedBoxes(document.body)).toEqual([]);
+    },
+  );
+
+  it.each([
+    [true, null],
+    [true, undefined],
+    [true, "unrecognized"],
+    [false, "process-group"],
+  ] as const)(
+    "does not infer isolation from OS or connection (owner %s, report %s)",
+    async (owner, containment) => {
+      await render(dev(owner, { machine: { ...dev(true).machine, containment } }));
+      const about = document.getElementById("about") as HTMLElement;
+      expect(about.textContent).not.toContain("Process isolation");
+      expect(about.textContent).not.toContain("until reboot");
+    },
+  );
+
   it("a device without an owner keeps the network section and has no approvals", async () => {
     await render(dev(false));
     await screen.findByRole("tab", { name: E.detail.tabOverview });

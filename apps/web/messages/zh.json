@@ -2467,6 +2467,10 @@
         "metadataValue": "始终关闭",
         "outside": "在沙箱外运行",
         "outsideValue": "默认关闭，须在电脑和服务端允许。每条命令都须审批或授权。",
+        "containment": "进程隔离",
+        "cgroup": "cgroup",
+        "processGroup": "进程组",
+        "processGroupLimit": "主动脱离进程组的进程可能会一直运行到电脑重启。",
         "services": "主机服务",
         "servicesValue": "每项服务均须核对并批准其文件。"
       }

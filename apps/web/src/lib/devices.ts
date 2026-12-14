@@ -21,6 +21,7 @@ export interface DeviceMachine {
   /** As the program reports it: `darwin`, `linux`. */
   os: string;
   programVersion: string | null;
+  containment?: "cgroup" | "process-group" | null;
   lastSeenAt: string | null;
 }
 
