@@ -872,7 +872,9 @@ describe("staged connection (W3-M)", () => {
         kind.endsWith("replaced") ? { ...cred, credential: "replacement" } : cred,
       );
       if (kind === "verified" || kind === "partial" || kind === "replaced") legacyJournal(state);
-      const s = staged({ cred, log: () => {} });
+      // Settlement inspects the real process table. Linux kernel threads can
+      // have session ID zero, which would invalidate a Darwin snapshot.
+      const s = staged({ cred, platform: process.platform, log: () => {} });
       const conn = connectStaged(s.device, { err: () => {}, sleep: async () => {} });
       cleanups.push(() => {
         conn.stop();
