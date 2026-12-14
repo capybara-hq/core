@@ -53,6 +53,7 @@ import {
 } from "../sandbox/loopback-grants.js";
 import { DeviceProviders } from "../sandbox/providers.js";
 import { CommandReviewService, LOOPBACK_UNATTENDED_WHY } from "../sandbox/review/review.service.js";
+import { BROWSER_SERVICE } from "../sandbox/service-networks.js";
 import type { SandboxUseContext } from "../sandbox/use-context.js";
 import { ApprovalsService } from "../tools/approvals.service.js";
 import { mapSandboxError } from "../tools/builtins/sandbox/common.js";
@@ -344,7 +345,20 @@ export class DeviceAccessService {
     const ensure = async (ifRunning: boolean): Promise<DeviceServiceStatus> => {
       try {
         return asNamed(
-          await this.services.ensure(use, providerSpec, call.signal, { ifRunning }),
+          await this.services.ensure(use, providerSpec, call.signal, {
+            ifRunning,
+            ...(caller.extension === "browser" &&
+              name === "browser" && {
+                browser: {
+                  orgId: use.orgId,
+                  deviceId: use.deviceId,
+                  conversationId: use.holderConversationId,
+                  accountId: call.accountId,
+                  caller,
+                  attended: !facts.unattended,
+                },
+              }),
+          }),
           name,
         );
       } catch (e) {
@@ -612,7 +626,20 @@ export class DeviceAccessService {
         req.body,
         req.timeoutMs,
         call.signal,
-        { ifRunning },
+        {
+          ifRunning,
+          ...(caller.extension === "browser" &&
+            req.service === "browser" && {
+              browser: {
+                orgId: use.orgId,
+                deviceId: use.deviceId,
+                conversationId: use.holderConversationId,
+                accountId: call.accountId,
+                caller,
+                attended: scope.facts?.unattended === false,
+              },
+            }),
+        },
       );
     } catch (e) {
       throw refusal(e, this.log);
@@ -1069,6 +1096,11 @@ export class DeviceAccessService {
         d.provider !== t.providerName
       )
         return "revoked";
+      if (
+        deviceServiceId(t.extension, t.service) === BROWSER_SERVICE &&
+        d.provider === "device-local"
+      )
+        await this.services.checkBrowserViewer(t);
       const currentReach = await this.services.projectReachCeiling(d.orgId, d.deviceId);
       const ticketReach = t.projectReach ?? "machine";
       return narrowerProjectReach(currentReach, ticketReach) === ticketReach ? "stands" : "revoked";

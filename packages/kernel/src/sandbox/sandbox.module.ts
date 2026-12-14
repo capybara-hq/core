@@ -22,6 +22,9 @@ import { PermissionFactsModule } from "./permission-facts.module.js";
 import { SandboxProviderRegistryModule } from "./providers.module.js";
 import { CommandReviewService } from "./review/review.service.js";
 import { SandboxService } from "./sandbox.service.js";
+import { ServiceNetworkAuthority } from "./service-network-authority.js";
+import { ServiceNetworkDelivery } from "./service-network-delivery.js";
+import { NetworkLedger } from "./service-network-ledger.js";
 
 /**
  * Sandboxes: the one {@link SandboxService} (a device's file system and instance over the
@@ -57,6 +60,9 @@ import { SandboxService } from "./sandbox.service.js";
     SandboxLeases,
     SandboxJobs,
     CommandReviewService,
+    ServiceNetworkAuthority,
+    ServiceNetworkDelivery,
+    NetworkLedger,
     DeviceServices,
     LoopbackLivePorts,
     LoopbackGrantLock,
@@ -67,6 +73,7 @@ import { SandboxService } from "./sandbox.service.js";
     PermissionAuthorityModule,
     SandboxService,
     SandboxLeases,
+    ServiceNetworkDelivery,
     DeviceServices,
     LoopbackGrants,
     OperationIntentsModule,

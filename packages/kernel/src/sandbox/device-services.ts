@@ -3,8 +3,10 @@ import {
   DeviceAccessError,
   type DeviceServiceSpec,
   type DeviceServiceStatus,
+  deviceServiceFilesDigest,
   type OperationRules,
   type SandboxHandle,
+  type ServiceNetworkRoute,
 } from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable } from "@nestjs/common";
 import { runOutsideTransaction, TransactionHost } from "../infra/database/transaction-host.js";
@@ -16,6 +18,10 @@ import { PermissionAuthorityLock } from "./permission-authority-lock.js";
 import { PermissionConfigPublication } from "./permission-config-publication.js";
 import { PermissionFacts, permissionScopeHash } from "./permission-facts.js";
 import { type DeviceServiceMethods, SandboxService } from "./sandbox.service.js";
+import type { BrowserCall } from "./service-network-authority.js";
+import { ServiceNetworkDelivery } from "./service-network-delivery.js";
+import { unavailable } from "./service-network-snapshot.js";
+import { BROWSER_SERVICE } from "./service-networks.js";
 import type { SandboxUseContext } from "./use-context.js";
 
 /** The budget of the `ifRunning` ensure after a refresh applied new limits (a service restart). */
@@ -53,20 +59,40 @@ export class DeviceServices {
     private readonly epochs: Pick<PermissionAuthorityEpochStore, "readLocked">,
     @Inject(PermissionConfigPublication)
     private readonly publication: Pick<PermissionConfigPublication, "assertCurrent">,
+    @Inject(ServiceNetworkDelivery) private readonly networks?: ServiceNetworkDelivery,
   ) {}
+
+  private get browserNetwork() {
+    if (!this.networks) throw unavailable();
+    return this.networks;
+  }
+
+  async checkBrowserViewer(ticket: {
+    orgId: string;
+    deviceId: string;
+    conversationId: string;
+    accountId: string;
+  }) {
+    await this.serviceTransactions.run(
+      () => this.browserNetwork.route({ ...ticket, attended: true }),
+      { propagation: "requires_new" },
+    );
+  }
 
   private atServiceAdmission<T>(
     orgId: string,
     deviceId: string,
-    read: (subject: { orgId: string; deviceId: string }) => Promise<T>,
+    read: (subject: { orgId: string; deviceId: string }, route?: ServiceNetworkRoute) => Promise<T>,
+    browser?: BrowserCall,
   ): Promise<T> {
     const subject = { orgId, deviceId };
     return runOutsideTransaction(() =>
       this.serviceTransactions.run(
         async () => {
+          const route = browser ? await this.browserNetwork.route(browser) : undefined;
           await this.authority.acquire(subject, { kind: "admit" });
           await this.publication.assertCurrent();
-          return read(subject);
+          return read(subject, route);
         },
         { propagation: "requires_new" },
       ),
@@ -119,7 +145,7 @@ export class DeviceServices {
     use: SandboxUseContext,
     spec: DeviceServiceSpec,
     signal: AbortSignal,
-    opts: { ifRunning?: boolean } = {},
+    opts: { ifRunning?: boolean; browser?: BrowserCall } = {},
   ): Promise<DeviceServiceStatus> {
     assertServiceSpec(spec);
     // a host service starts only through its own admission (`HostServiceAccess`), never here
@@ -133,11 +159,21 @@ export class DeviceServices {
       requireServices,
       (h, p, sig) => {
         const ensure = p.ensureService as NonNullable<typeof p.ensureService>;
-        return this.withBaseline(use.orgId, use.deviceId, spec.name, p, sig, (rules, s) =>
-          opts.ifRunning === true
+        return this.withBaseline(use.orgId, use.deviceId, spec.name, p, sig, async (rules, s) => {
+          const status = await (opts.ifRunning === true
             ? ensure(h, nameOnlySpec(spec.name), { ifRunning: true, rules }, s)
-            : ensure(h, spec, { rules }, s),
-        );
+            : ensure(h, spec, { rules }, s));
+          if (spec.name === BROWSER_SERVICE && opts.browser)
+            await this.browserNetwork.ensured(
+              opts.browser,
+              status,
+              deviceServiceFilesDigest(spec.files),
+              p,
+              h,
+              s,
+            );
+          return status;
+        });
       },
       signal,
     );
@@ -235,7 +271,8 @@ export class DeviceServices {
     h: SandboxHandle,
     p: Pick<DeviceServiceMethods, "declarations" | "ensureService">,
     signal: AbortSignal,
-    send: () => Promise<T>,
+    send: (route?: ServiceNetworkRoute) => Promise<T>,
+    browser?: BrowserCall,
   ): Promise<T> {
     const initial = await this.atServiceAdmission(orgId, deviceId, () =>
       this.readReachAdmission(orgId, deviceId),
@@ -252,15 +289,20 @@ export class DeviceServices {
       );
       if (status.state !== "running") throw notRunning();
     }
-    const { pending } = await this.atServiceAdmission(orgId, deviceId, async () => {
-      const current = await this.readReachAdmission(orgId, deviceId);
-      if (current.revision !== initial.revision)
-        throw new DeviceAccessError(
-          "not_running",
-          "Device service authority changed. Retry with its current settings.",
-        );
-      return this.dispatch(signal, send);
-    });
+    const { pending } = await this.atServiceAdmission(
+      orgId,
+      deviceId,
+      async (_, route) => {
+        const current = await this.readReachAdmission(orgId, deviceId);
+        if (current.revision !== initial.revision)
+          throw new DeviceAccessError(
+            "not_running",
+            "Device service authority changed. Retry with its current settings.",
+          );
+        return this.dispatch(signal, () => send(route));
+      },
+      name === BROWSER_SERVICE ? browser : undefined,
+    );
     return pending;
   }
 
@@ -277,19 +319,29 @@ export class DeviceServices {
     body: Uint8Array,
     timeoutMs: number,
     signal: AbortSignal,
-    opts: { ifRunning?: boolean } = {},
+    opts: { ifRunning?: boolean; browser?: BrowserCall } = {},
   ): Promise<Uint8Array> {
     assertServiceName(name);
-    if (opts.ifRunning === true) return this.requestIfRunning(use, name, body, timeoutMs, signal);
+    if (opts.ifRunning === true)
+      return this.requestIfRunning(use, name, body, timeoutMs, signal, opts.browser);
     return this.sandbox.withDeviceServices(
       use,
       requireServices,
       async (h, p, sig) => {
-        return this.withConfirmedReach(use.orgId, use.deviceId, name, h, p, sig, () =>
-          (p.serviceRequest as NonNullable<typeof p.serviceRequest>)(h, name, body, {
-            timeoutMs,
-            signal: sig,
-          }),
+        return this.withConfirmedReach(
+          use.orgId,
+          use.deviceId,
+          name,
+          h,
+          p,
+          sig,
+          (route) =>
+            (p.serviceRequest as NonNullable<typeof p.serviceRequest>)(h, name, body, {
+              ...(route && { route }),
+              timeoutMs,
+              signal: sig,
+            }),
+          opts.browser,
         );
       },
       signal,
@@ -302,6 +354,7 @@ export class DeviceServices {
     body: Uint8Array,
     timeoutMs: number,
     signal: AbortSignal,
+    browser?: BrowserCall,
   ): Promise<Uint8Array> {
     const current = await this.sandbox.currentInstance(use.deviceId);
     if (!current) throw notRunning();
@@ -314,11 +367,20 @@ export class DeviceServices {
           const st = await p.serviceStatus(h, name, sig);
           if (st !== null && st.state !== "running") throw notRunning();
         }
-        return this.withConfirmedReach(use.orgId, use.deviceId, name, h, p, sig, () =>
-          (p.serviceRequest as NonNullable<typeof p.serviceRequest>)(h, name, body, {
-            timeoutMs,
-            signal: sig,
-          }),
+        return this.withConfirmedReach(
+          use.orgId,
+          use.deviceId,
+          name,
+          h,
+          p,
+          sig,
+          (route) =>
+            (p.serviceRequest as NonNullable<typeof p.serviceRequest>)(h, name, body, {
+              ...(route && { route }),
+              timeoutMs,
+              signal: sig,
+            }),
+          browser,
         );
       },
       signal,

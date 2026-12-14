@@ -346,7 +346,12 @@ export type TaggedProvider = Omit<DeviceProvider, "exec"> & {
 /** The device service methods of a provider ({@link SandboxService.withDeviceServices}), bound. */
 export type DeviceServiceMethods = Pick<
   DeviceProvider,
-  "declarations" | "ensureService" | "stopService" | "serviceRequest" | "openStream"
+  | "declarations"
+  | "ensureService"
+  | "stopService"
+  | "serviceRequest"
+  | "openStream"
+  | "syncServiceNetwork"
 >;
 
 function serviceMethodsOf(impl: DeviceProvider): DeviceServiceMethods {
@@ -354,6 +359,7 @@ function serviceMethodsOf(impl: DeviceProvider): DeviceServiceMethods {
     declarations: impl.declarations,
     ...(impl.ensureService && { ensureService: impl.ensureService.bind(impl) }),
     ...(impl.stopService && { stopService: impl.stopService.bind(impl) }),
+    ...(impl.syncServiceNetwork && { syncServiceNetwork: impl.syncServiceNetwork.bind(impl) }),
     ...(impl.serviceRequest && { serviceRequest: impl.serviceRequest.bind(impl) }),
     ...(impl.openStream && { openStream: impl.openStream.bind(impl) }),
   };
