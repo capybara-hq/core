@@ -285,6 +285,27 @@ describe("Telegram webhook identity", () => {
       a.close();
     }
   });
+  it("keeps a token-bearing Telegram transport error out of logs and the webhook reply", async () => {
+    const a = fixture();
+    const logs = [
+      vi.spyOn(console, "warn").mockImplementation(() => {}),
+      vi.spyOn(console, "error").mockImplementation(() => {}),
+      vi.spyOn(console, "log").mockImplementation(() => {}),
+    ];
+    try {
+      await a.webhook(incoming);
+      a.fetch.mockImplementationOnce(async (url) => {
+        throw new Error(url);
+      });
+      const error = await a.broker.request(api).catch((e: unknown) => e);
+      expect(error).toBeInstanceOf(Error);
+      expect(String(error)).toBe("Error: Channel operation refused");
+      expect(JSON.stringify(logs.map((log) => log.mock.calls))).not.toContain("42:fixture");
+    } finally {
+      for (const log of logs) log.mockRestore();
+      a.close();
+    }
+  });
   it("rejects a prefixed Bot API path", async () => {
     const a = fixture("channel.webhook", "https://api.telegram.org/extra");
     try {

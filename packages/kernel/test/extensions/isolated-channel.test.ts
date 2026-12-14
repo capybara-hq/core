@@ -21,7 +21,8 @@ import {
   CodecInvocation,
   CodecSinkBudget,
 } from "../../src/extensions/isolated/codecs/index.js";
-import { IsolatedExtensionQuota } from "../../src/extensions/isolated/lanes.js";
+import { IsolatedLaneConfig } from "../../src/extensions/isolated/lane-config.js";
+import { IsolatedExtensionQuota, IsolatedLanes } from "../../src/extensions/isolated/lanes.js";
 import { isolatedRevision } from "../../src/extensions/isolated/revision.js";
 import { startExtensionSandbox } from "../../src/extensions/isolated/sandbox.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
@@ -236,7 +237,7 @@ it("reopens a failed gateway term and streams a bound multipart file over real c
     ? "zod"
     : fileURLToPath(new URL("../../node_modules/zod/index.js", import.meta.url));
   const manifest = {
-    name: "test-channel",
+    name: "telegram",
     version: "1.0.0",
     sdk: "*",
     provides: ["channel@1"],
@@ -267,8 +268,10 @@ it("reopens a failed gateway term and streams a bound multipart file over real c
  import {z} from "${zod}";
  import {secret} from "${linux ? "@capybara-hq/plugin-sdk" : new URL("../../../plugin-sdk/src/index.ts", import.meta.url).href}";
  const connectionSchema=z.object({botToken:secret(z.string()),webhookSecret:secret(z.string())});
- export default {name:"test-channel",version:"1.0.0",sdk:"*",provides:["channel@1"],permissions:${JSON.stringify(manifest.permissions)},channelConnectionSchema:connectionSchema,
- setup(ctx){ctx.provide("channel@1",{connectionSchema,features:{cards:false,edit:false,threads:false,files:{maxBytes:500000}},
+ export default {name:"telegram",version:"1.0.0",sdk:"*",provides:["channel@1"],permissions:${JSON.stringify(manifest.permissions)},channelConnectionSchema:connectionSchema,
+ setup(ctx){
+ if ("apiUrl" in ctx.config) throw new Error("Private endpoint during registration");
+ ctx.provide("channel@1",{connectionSchema,features:{cards:false,edit:false,threads:false,files:{maxBytes:500000}},
  async verify(){},async send(){},async update(){},
  webhook:{async handle({request,config,broker}){
  if(config.webhookSecret||request.headers["x-telegram-bot-api-secret-token"])throw new Error("Unexpected webhook secret");
@@ -288,6 +291,7 @@ it("reopens a failed gateway term and streams a bound multipart file over real c
  return {kind:"respond",response:{status:200,body:broker.configVersion}};
  }},
  async sendFile({file,broker,config}){
+ if ("apiUrl" in ctx.config) throw new Error("Incorrect config.prepare projection");
  if(config.botToken) throw new Error("Unexpected credential");
  if(file.data.length!==300001||file.data.some((v,i)=>v!==i%251))throw new Error("Child file mismatch");
  const form=new FormData();
@@ -455,7 +459,10 @@ it("reopens a failed gateway term and streams a bound multipart file over real c
     databaseTimeouts: { statementMs: 60000, idleInTransactionMs: 30000 },
 
     roles: ["gateway", "worker"],
-    effective: async () => ({ ok: true, config: {} }),
+    effective: async () => ({
+      ok: true,
+      config: { apiUrl: "http://gw.internal", region: "public" },
+    }),
     authorize: async () => ({ signal: authority.signal, confirm: async () => true, release() {} }),
     broker: {
       plugin: manifest.name,
@@ -572,13 +579,33 @@ it("reopens a failed gateway term and streams a bound multipart file over real c
       const expected = Buffer.alloc(300001);
       for (let at = 0; at < expected.length; at++) expected[at] = at % 251;
       transfer.file.data = expected;
+      const invokes = vi.spyOn(IsolatedLanes.prototype, "invoke");
       const pulls = vi.spyOn(ChannelExchange.prototype, "pull");
       try {
         await expect(provider.sendFile(transfer)).resolves.toEqual({ messageId: "connection" });
+        // Channel callbacks skip config versions. Exercise the actual prepare encoder
+        // with the projected lane input as well, so a versioned callback stays safe.
+        const scope = invokes.mock.calls.find(([name]) => name === "channel.sendFile")?.[2];
+        expect(scope?.config).toEqual({ region: "public" });
+        const frames: unknown[] = [];
+        const lane = new IsolatedLaneConfig(
+          {
+            async call(method, frame) {
+              if (method === "config.prepare") frames.push(frame);
+              return null;
+            },
+            close() {},
+          },
+          "org",
+        );
+        await lane.withVersion(scope?.config, lifetime.signal, async () => {});
+        expect(frames).toEqual([expect.objectContaining({ config: { region: "public" } })]);
+        expect(JSON.stringify(frames)).not.toContain("gw.internal");
         const offsets = pulls.mock.calls.map(([at]) => at);
         expect(offsets).toEqual([0, 65536, 131072, 196608, 262144]);
         if (evidence) recordChannelMeasurement("channel file", { offsets, bytes: expected.length });
       } finally {
+        invokes.mockRestore();
         pulls.mockRestore();
       }
       expect(versions).toEqual(["connection", "connection", "connection"]);

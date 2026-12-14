@@ -16,9 +16,11 @@ import {
   NetDeniedError as SdkNetDeniedError,
   secret,
 } from "@capybara-hq/plugin-sdk";
+import { metrics } from "@opentelemetry/api";
 import { Agent, buildConnector } from "undici";
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
+import * as auditWriter from "../../src/audit/full-access.js";
 import { envOverrides } from "../../src/config/env.js";
 import { resolveConfig } from "../../src/config/load.js";
 import { KernelConfigSchema } from "../../src/config/schema.js";
@@ -1408,12 +1410,30 @@ it("binds the Telegram channel to platform config and the separately approved or
     onRestored() {},
   });
   const db = createDb("postgres://unused@127.0.0.1:1/unused", 1);
+  const audit = vi.spyOn(auditWriter, "writeAuditEvent").mockResolvedValue(undefined);
+  const labels: unknown[] = [];
+  const meter = metrics.getMeter("test");
+  const counter = meter.createCounter("test");
+  const getMeter = vi.spyOn(metrics, "getMeter").mockReturnValue(
+    new Proxy(meter, {
+      get(target, key) {
+        if (key === "createCounter")
+          return (name: string) => ({
+            ...counter,
+            add(_value: number, attributes: unknown) {
+              labels.push([name, attributes]);
+            },
+          });
+        return Reflect.get(target, key);
+      },
+    }),
+  );
   const records: unknown[] = [];
   const deps = {
     db,
     net: { ...netServices, usage: (...args: unknown[]) => records.push(args) },
     keyring: { deriveKey: () => ({ current: Buffer.alloc(32, 1) }) },
-    locks: { lease: async () => false },
+    locks: { lease: async () => true },
     leases,
     runWorkers: false,
     log: {
@@ -1459,6 +1479,18 @@ it("binds the Telegram channel to platform config and the separately approved or
     expect(seen).toHaveLength(0);
   } finally {
     await ctx.close();
+    getMeter.mockRestore();
+    const rows = audit.mock.calls.map(([, row]) => row);
+    audit.mockRestore();
+    expect(rows).toContainEqual(
+      expect.objectContaining({ action: "extension.permission_denied", target: "telegram" }),
+    );
+    expect(JSON.stringify(rows)).not.toContain(sentinel);
+    expect(labels).toContainEqual([
+      "capybara.extension.net.bytes",
+      { plugin: "telegram", direction: "in" },
+    ]);
+    expect(JSON.stringify(labels)).not.toContain(sentinel);
   }
   expect(JSON.stringify(records)).not.toContain(sentinel);
 });
