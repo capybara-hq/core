@@ -118,22 +118,26 @@ export class SandboxOperationReconcileJob {
         await killTag(provider, handle, original.tag, AbortSignal.timeout(30000));
         await this.intents.verifyReply(original);
       }
-      await this.intents.acknowledgeRevocation(original, async () => {
-        if (original.method !== "background") return;
-        const task = await this.tasks.byOperation(id);
-        if (!task) return;
-        if (
-          task.orgId !== original.org_id ||
-          task.deviceId !== original.device_id ||
-          (!original.legacy &&
-            (task.instanceId !== original.instance_id ||
-              task.instanceGeneration !== String(original.instance_created_at?.getTime()) ||
-              task.taskTag !== original.tag))
-        )
-          throw new Error("The task no longer matches the stopped command");
-        await this.stopper.settleStopped(task, destroyed);
-        await this.tasks.settleOwedCancel(task.id);
-      });
+      await this.intents.acknowledgeRevocation(
+        original,
+        destroyed ? undefined : "stopped",
+        async () => {
+          if (original.method !== "background") return;
+          const task = await this.tasks.byOperation(id);
+          if (!task) return;
+          if (
+            task.orgId !== original.org_id ||
+            task.deviceId !== original.device_id ||
+            (!original.legacy &&
+              (task.instanceId !== original.instance_id ||
+                task.instanceGeneration !== String(original.instance_created_at?.getTime()) ||
+                task.taskTag !== original.tag))
+          )
+            throw new Error("The task no longer matches the stopped command");
+          await this.stopper.settleStopped(task, destroyed);
+          await this.tasks.settleOwedCancel(task.id);
+        },
+      );
     } catch {
       await this.intents.defer(original, true);
     }

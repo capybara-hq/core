@@ -69,6 +69,7 @@
   "devices/label.test.ts",
   "devices/project-paths.test.ts",
   "devices/sandbox-state.test.ts",
+  "devices/stop-control.test.ts",
   "dial-in/envelope.test.ts",
   "dial-in/machine-consent.test.ts",
   "evals/diff.test.ts",

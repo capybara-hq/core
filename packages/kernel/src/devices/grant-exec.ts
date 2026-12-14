@@ -4,6 +4,7 @@ import type { KernelSchemaDb, SandboxOperationIntentsTable } from "../db/kernel-
 import { UNKNOWN_ENROLLMENT } from "./enrollment-debt.js";
 import { bindWork, type Dependency } from "./grant-lifecycle.js";
 import type { LiveDelegation } from "./live-delegation.js";
+import { recordStop, tagStopTarget } from "./stop-evidence.js";
 
 type Intent = Selectable<SandboxOperationIntentsTable>;
 export async function bindExec(
@@ -115,7 +116,10 @@ export async function trackExec(
     .where("tag", "=", row.tag)
     .where("status", "!=", "stopped");
   if (status !== "stopped") q = q.where("status", "!=", "stopping");
-  const changed = await q.returning("id").executeTakeFirst();
+  const changed = await q
+    .returning(["id", "org_id", "device_id", "machine_id", "epoch"])
+    .executeTakeFirst();
+  if (status === "stopping" && changed) await recordStop(db, tagStopTarget(changed, row));
   if (status === "stopped" && changed)
     await db
       .deleteFrom("device_work_dependencies")
@@ -138,4 +142,5 @@ export async function trackExec(
       .where("instance_id", "=", row.instance_id)
       .where("tag", "=", row.tag)
       .execute();
+  return changed;
 }

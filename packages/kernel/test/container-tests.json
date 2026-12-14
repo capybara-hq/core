@@ -31,6 +31,7 @@
   "device-access/viewer.dual.test.ts",
   "devices/grant-debt.container.test.ts",
   "devices/grant-delivery.container.test.ts",
+  "devices/stop-evidence.container.test.ts",
   "devices/grant-lifecycle.container.test.ts",
   "devices/grant-races.dual.test.ts",
   "devices/grant-revocation.container.test.ts",

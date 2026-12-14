@@ -21,6 +21,7 @@ import { DeviceProviders } from "../sandbox/providers.js";
 import { ServiceNetworks } from "../sandbox/service-networks.js";
 import {
   abandonedLaunch,
+  type Binding,
   changeAuthority,
   databaseNow,
   deadlineFor,
@@ -34,6 +35,7 @@ import {
 } from "./grant-lifecycle.js";
 import { liveDelegation } from "./live-delegation.js";
 import { serverAllows } from "./owner-consent.js";
+import { settleStop, treeStopTarget } from "./stop-evidence.js";
 
 type Device = { orgId: string; deviceId: string };
 type Reduction = Device & { machineId: string; epoch: string; revision: number };
@@ -124,7 +126,7 @@ export class GrantWorker {
           if (!impl.stopTree || work.treeId === undefined) throw deferred();
           parseTreeStop(await impl.stopTree(handle, { ...work }, signal), work);
         }
-        await this.receipt(job, b.instance_id, result.machineId);
+        await this.receipt(job, b);
       }
     }
   }
@@ -451,24 +453,20 @@ export class GrantWorker {
     return {
       b,
       handle: h.handle,
-      machineId: m.id,
       provider: h.provider,
       deadline: job.kind === "refresh" ? deadlineFor(b, await databaseNow(this.db.db)) : undefined,
     };
   }
   @Transactional()
-  private async receipt(
-    job: Extract<GrantJob, { kind: "refresh" | "stop" }>,
-    instance: string,
-    machineId: string,
-  ) {
-    if (!(await this.lock(job))) return;
+  private async receipt(job: Extract<GrantJob, { kind: "refresh" | "stop" }>, sent: Binding) {
+    const { instance_id: instance, machine_id: machineId } = sent;
+    if (!machineId || !(await this.lock(job))) return;
     const current = await this.db
       .selectFrom("device_machines as m")
       .leftJoin("device_instances as i", (j) =>
         j.onRef("i.org_id", "=", "m.org_id").onRef("i.device_id", "=", "m.device_id"),
       )
-      .select("i.handle")
+      .select(["i.handle", "m.consent"])
       .where("m.id", "=", machineId)
       .where("m.org_id", "=", job.orgId)
       .where("m.device_id", "=", job.deviceId)
@@ -482,6 +480,12 @@ export class GrantWorker {
       !b ||
       b.instance_id !== instance ||
       b.machine_id !== machineId ||
+      (job.kind === "stop" &&
+        (b.epoch !== sent.epoch ||
+          parseMachineConsent(current.consent).epoch !== sent.epoch ||
+          b.service !== sent.service ||
+          b.placement_id !== sent.placement_id ||
+          b.tree_id !== sent.tree_id)) ||
       b.status === "stopped" ||
       (b.status === "stopping") !== (job.kind === "stop")
     )
@@ -498,12 +502,14 @@ export class GrantWorker {
       .where("org_id", "=", job.orgId)
       .where("id", "=", b.id)
       .execute();
-    if (job.kind === "stop")
+    if (job.kind === "stop") {
+      await settleStop(this.db.db, treeStopTarget(b));
       await this.db
         .deleteFrom("device_work_dependencies")
         .where("org_id", "=", job.orgId)
         .where("binding_id", "=", b.id)
         .execute();
+    }
   }
   async lower(job: Reduction) {
     const pending = await this.reduction(job);
