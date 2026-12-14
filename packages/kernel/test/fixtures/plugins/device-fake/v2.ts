@@ -33,7 +33,6 @@ import {
   type OperationRules,
   parseExecRequest,
   parseOperationRules,
-  SANDBOX_TAG_RE,
   SandboxGoneError,
   type SandboxHandle,
   type SandboxLimits,
@@ -1153,7 +1152,11 @@ export function createDeviceFakeV2(options: DeviceFakeV2Options): DeviceProvider
     async kill(h, { tags }, signal) {
       signal.throwIfAborted();
       if (tags.length > 1000) throw new TypeError("device-fake: at most 1000 tags");
-      for (const t of tags) if (!SANDBOX_TAG_RE.test(t)) throw new Error("invalid sandbox tag");
+      // Validate the whole batch before writing tombstones. Legacy operation IDs
+      // cannot prove a command stopped. A UUIDv7 stays cancellable regardless of age.
+      for (const tag of tags)
+        if (deviceExecTagTime(tag) === null)
+          throw new TypeError("device-fake: kill requires UUIDv7 command tags");
       await requireExists(h);
       const killed: string[] = [];
       const stopped: string[] = [];
