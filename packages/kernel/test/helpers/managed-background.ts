@@ -402,7 +402,10 @@ export async function managedTaskFixture(opts: {
     : undefined;
   await db
     .updateTable("conversations")
-    .set({ device_id: deviceId, ...(machine && { permission_profile: "request-approval" as const }) })
+    .set({
+      device_id: deviceId,
+      ...(machine && { permission_profile: "request-approval" as const }),
+    })
     .where("id", "=", conversationId)
     .execute();
   const roots = { ...DEFAULT_SANDBOX_ROOTS, workspace: machine?.workspace ?? "/work" };

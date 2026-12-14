@@ -199,12 +199,10 @@ it("human decision survives loss immediately after commit without profile change
     return grant;
   });
   await withOrgScope(f.orgId, () =>
-    a.app
-      .get(ApprovalsService)
-      .decide(f.orgId, f.ask.id, sessionPrincipal(f.accountId), {
-        decision: "approve",
-        scope: "once",
-      }),
+    a.app.get(ApprovalsService).decide(f.orgId, f.ask.id, sessionPrincipal(f.accountId), {
+      decision: "approve",
+      scope: "once",
+    }),
   );
   expect(
     (await f.db.selectFrom("runs").select("status").where("id", "=", f.runId).executeTakeFirst())
@@ -239,12 +237,10 @@ it("profile writer wins before late click", async () => {
     return acquire(subject, intent);
   });
   const click = withOrgScope(f.orgId, () =>
-    a.app
-      .get(ApprovalsService)
-      .decide(f.orgId, f.ask.id, sessionPrincipal(f.accountId), {
-        decision: "approve",
-        scope: "once",
-      }),
+    a.app.get(ApprovalsService).decide(f.orgId, f.ask.id, sessionPrincipal(f.accountId), {
+      decision: "approve",
+      scope: "once",
+    }),
   );
   const outcome = click.catch((e) => e);
   await entered.promise;
@@ -263,12 +259,10 @@ it("profile writer wins before late click", async () => {
 it("click wins but resume sees newer profile", async () => {
   const f = await pending();
   await withOrgScope(f.orgId, () =>
-    a.app
-      .get(ApprovalsService)
-      .decide(f.orgId, f.ask.id, sessionPrincipal(f.accountId), {
-        decision: "approve",
-        scope: "once",
-      }),
+    a.app.get(ApprovalsService).decide(f.orgId, f.ask.id, sessionPrincipal(f.accountId), {
+      decision: "approve",
+      scope: "once",
+    }),
   );
   await withOrgScope(f.orgId, () =>
     b.app.get(PermissionProfilesService).set(f.orgId, f.conversationId, f.accountId, {
@@ -519,12 +513,10 @@ it("duplicate reordered recheck and lost response converge while a mandatory wai
   expect(current.status).toBe("pending");
   expect(current.command?.permissionCandidate?.binding.profileRevision).toBe(2);
   await withOrgScope(f.orgId, () =>
-    b.app
-      .get(ApprovalsService)
-      .decide(f.orgId, current.id, sessionPrincipal(f.accountId), {
-        decision: "approve",
-        scope: "once",
-      }),
+    b.app.get(ApprovalsService).decide(f.orgId, current.id, sessionPrincipal(f.accountId), {
+      decision: "approve",
+      scope: "once",
+    }),
   );
   await runOwed(f);
   await withOrgScope(f.orgId, () =>
@@ -821,12 +813,10 @@ it("system reset reaches scheduled child without lending interactive call author
   const parentCandidate = f.ask.command?.permissionCandidate;
   if (!parentCandidate) throw new Error("Missing parent permission candidate");
   await withOrgScope(f.orgId, () =>
-    a.app
-      .get(ApprovalsService)
-      .decide(f.orgId, f.ask.id, sessionPrincipal(f.accountId), {
-        decision: "approve",
-        scope: "once",
-      }),
+    a.app.get(ApprovalsService).decide(f.orgId, f.ask.id, sessionPrincipal(f.accountId), {
+      decision: "approve",
+      scope: "once",
+    }),
   );
   const childId = randomUUID(),
     childRunId = randomUUID(),

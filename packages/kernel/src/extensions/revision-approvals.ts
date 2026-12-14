@@ -206,8 +206,7 @@ export function purposeRowsOf(set: PermissionSet): { rows: PurposeRow[]; missing
     else if (purpose) out.push({ key, zh: purpose.zh, en: purpose.en });
     else missing.push(key);
   }
-  // Bind the text to grant continuity as well as the display. A revision changing what
-  // people are asked to sign must go back through review.
+  // A revision that changes a declared purpose requires a new review.
   return { rows: out, missing };
 }
 

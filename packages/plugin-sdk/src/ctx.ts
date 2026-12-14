@@ -315,13 +315,14 @@ export interface DeviceAccessCtx {
   /**
    * The service saw requests to `hosts` refused by the device's network during this call, each
    * with the layer that refused it (`sandboxProxyRefusalLayer` reads it from the device's
-   * proxy): once the handler returns, the kernel raises the network ask in the call's
-   * conversation for `device` hosts it can offer (and runs the call again once the person
-   * approves), and writes a note for the others (an `address` host: a private or local address,
-   * which no host grant reaches). Only an ask: a layer never widens access, and the kernel's own
-   * planning still applies (a host the device list cannot take is never asked about; an IP
-   * literal is always `address`). A host reported twice keeps its most restrictive layer.
-   * `opts.url` is the page the refusals came from, shown with the ask.
+   * proxy). The kernel evaluates the reports after the handler returns. An eligible
+   * device refusal can prompt for access and the kernel can retry after approval.
+   * An address refusal normally produces a note. For Browser, the kernel can propose
+   * a private host and port for explicit approval by the owner in a web session.
+   * That approval applies only to the conversation's isolated browser context.
+   * Metadata, link-local and the device's own interface addresses stay closed.
+   * A report grants no authority. The most restrictive layer wins for repeated hosts.
+   * The prompt can show the page URL supplied in `opts.url`.
    *
    * A loopback refusal (`layer: "address"`, a loopback grant host with its `port`) of an extension
    * that declares `permissions.deviceAccess.loopbackPorts` raises a loopback port ask instead,

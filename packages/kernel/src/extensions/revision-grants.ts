@@ -292,7 +292,7 @@ function checkRevision({ plugin, version, sha512 }: RevisionIdentity): void {
 }
 
 /** Check the recorded surface, independent of today's supervisor and any later revocations.
- * Review metadata (full access acknowledgements, signing text) is not a permission declaration.
+ * Review metadata (full access acknowledgements, purpose text) is not a permission declaration.
  */
 export function missingGrantRealms(
   keys: readonly string[],
