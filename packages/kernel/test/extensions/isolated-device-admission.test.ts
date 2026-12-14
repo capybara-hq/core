@@ -214,8 +214,9 @@ it("reaches stop and cancellation callbacks with every ordinary RPC and service 
 });
 it("rejects mismatched or unbound control, ordinary calls impersonating controls and duplicate callbacks", async () => {
   const held = gate();
-  const lanes = await start(undefined, "one", async () => {
-    await held.promise;
+  const lanes = await start(undefined, "one", async (method) => {
+    // Keep only the first control callback live while its duplicate is checked.
+    if (method === "broker.device.control") await held.promise;
     return true;
   });
   handle = async (call, peer) => {
