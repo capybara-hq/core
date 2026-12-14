@@ -19,6 +19,7 @@ import {
   type ReplicaOp,
   replicaOps,
 } from "./isolation/replica-ops.js";
+import { type SourceFixtureGrant, sourceFixtureOptions } from "./source-fixture-grant.js";
 import { unscopedQueryReporter } from "./unscoped-query-report.js";
 
 // The test file's unscoped-query guard covers this replica's kernel too (set before it starts).
@@ -37,6 +38,7 @@ interface RunnerConfig {
   /** Whether the kernel trusts the test fixtures (see `DualReplicaOptions.fixtureTrust`). */
   fixtureTrust?: boolean;
   channelFixture?: ChannelFixture;
+  sourceFixtureGrant?: SourceFixtureGrant;
   resolveFrom: string;
   extensionConfig: Record<string, unknown>;
   roles: string[];
@@ -145,6 +147,7 @@ async function startKernel(c: RunnerConfig): Promise<void> {
       resolveFrom: c.resolveFrom,
       ...(c.fixtureTrust !== false && {
         [KERNEL_FIXTURE_TRUST]: true,
+        ...(await sourceFixtureOptions(c.sourceFixtureGrant, c.extensions)),
         ...(await channelFixtureOptions(c.channelFixture, c.extensions)),
       }),
       ...(c.bootstrap !== undefined && { bootstrap: c.bootstrap }),

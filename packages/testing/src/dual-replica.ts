@@ -25,6 +25,7 @@ import {
   TEST_MASTER_KEY,
   testDbModeEnv,
 } from "./rls-test-db.js";
+import type { SourceFixtureGrant } from "./source-fixture-grant.js";
 
 /** 双副本测试工具的选项。 */
 export interface DualReplicaOptions {
@@ -42,6 +43,7 @@ export interface DualReplicaOptions {
   resolveFrom?: string;
   /** Explicit test transport pin, sent by IPC only. */
   channelFixture?: ChannelFixture;
+  sourceFixtureGrant?: SourceFixtureGrant;
   /** Deployment config keyed by plugin name. */
   extensionConfig?: Record<string, unknown>;
   /**
@@ -535,6 +537,7 @@ export async function createDualReplicaHarness(opts: DualReplicaOptions): Promis
       // 副本进程的 cwd 不是调用方的 cwd，相对路径必须先按调用方 cwd 绝对化再经 IPC 传过去
       resolveFrom: resolve(opts.resolveFrom ?? process.cwd()),
       extensionConfig: opts.extensionConfig ?? {},
+      ...(opts.sourceFixtureGrant && { sourceFixtureGrant: opts.sourceFixtureGrant }),
       ...(opts.channelFixture && { channelFixture: opts.channelFixture }),
       overrides: replicaDb ? { ...overrides, db: replicaDb } : overrides,
       stoppedCrons: opts.stoppedCrons ?? [],

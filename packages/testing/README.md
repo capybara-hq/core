@@ -58,3 +58,14 @@ test option to `startTestKernel` or the dual-replica harness. Use the absolute e
 from `extensions` and the fake server's exact `http://127.0.0.1:<port>` origin without a path.
 Each replica pins the loaded setup function. Deployment config alone cannot enable the pin.
 Installed packages and isolated revisions cannot use this transport.
+
+## Sensitive permissions in source fixture tests
+
+Use only fake credentials and a disposable database. A trusted test may pass
+`sourceFixtureGrant: { entry, plugin, version, expectedKeys }` to `startTestKernel` or the
+dual-replica harness. Use the exact absolute filename from `extensions` and a fixed list of
+reviewed sensitive permission keys. Never derive that list from the plugin under test.
+Both symbol checks, the local module identity, and the entire sensitive key list must match.
+The grant uses a distinct test revision and the automatic test authority. Configured archives,
+bootstrap and catalog installs, and isolated revisions cannot use it. Production entry points
+do not forward the test symbol.
