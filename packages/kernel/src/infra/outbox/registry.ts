@@ -608,6 +608,28 @@ export const OUTBOX_JOBS = {
       removeOnFail: true,
     },
   },
+  "service-access-minute": {
+    queue: "cap-kernel-maintenance",
+    idempotent: "Only one transaction closes a minute and writes its immutable access counts.",
+    processedIn: "packages/kernel/src/runtime/maintenance.ts",
+    opts: {
+      attempts: 10,
+      backoff: { type: "exponential", delay: 5000 },
+      removeOnComplete: true,
+      removeOnFail: true,
+    },
+  },
+  "service-network-prune": {
+    queue: "cap-kernel-maintenance",
+    idempotent: "Deletes only expired evidence and already published minutes under a device lock.",
+    processedIn: "packages/kernel/src/runtime/maintenance.ts",
+    opts: {
+      attempts: 10,
+      backoff: { type: "exponential", delay: 5000 },
+      removeOnComplete: true,
+      removeOnFail: true,
+    },
+  },
   "service-network": {
     queue: "cap-kernel-maintenance",
     idempotent:

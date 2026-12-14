@@ -225,6 +225,7 @@ export class ServiceNetworkDelivery {
     const { pending, active } = await this.txHost.run(
       async () => {
         const row = await this.checked(target, intent, status, call);
+        await this.ledger.issued(row);
         const { snapshot } = stored(row);
         signal.throwIfAborted();
         // A mid-sync abort can stop every Browser context. Refuse before sending

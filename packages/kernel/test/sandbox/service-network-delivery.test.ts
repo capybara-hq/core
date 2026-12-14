@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import type { ServiceNetworkSnapshot } from "@capybara-hq/plugin-sdk";
 import { startTestPostgres, type TestContainer } from "@capybara-hq/testing";
@@ -173,6 +174,80 @@ it("binds the authenticated owner to live approvals, retries a lost receipt and 
     }
     await delivery.deliver(retry);
     expect(sent.map((s) => s.revision)).toEqual([1, 2]);
+    const machine = await db
+      .selectFrom("device_machines")
+      .select("id")
+      .where("org_id", "=", "o")
+      .executeTakeFirstOrThrow();
+    const who = { ...target, accountId: "a", machineId: machine.id };
+    const scope = sent[0]?.scopes[0];
+    const clockNow = vi.spyOn(Date, "now").mockReturnValue(Date.now());
+    const access = {
+      type: "service.network.access" as const,
+      epoch: "test",
+      service: "browser.browser",
+      revision: 1,
+      scopeId: scope?.scopeId ?? "",
+      hostIndex: 0,
+      operationId: randomUUID(),
+    };
+    expect(await networks.access({ ...who, accountId: "other" }, access)).toBe(false);
+    expect(await networks.access({ ...who, machineId: randomUUID() }, access)).toBe(false);
+    for (const change of [
+      { scopeId: randomUUID() },
+      { hostIndex: 1 },
+      { epoch: "old" },
+      { revision: 99 },
+      { url: "private" },
+    ])
+      expect(await networks.access(who, { ...access, ...change })).toBe(false);
+    expect(await Promise.all([networks.access(who, access), networks.access(who, access)])).toEqual(
+      [true, true],
+    );
+    expect(await networks.access(who, { ...access, revision: 2 })).toBe(false);
+    expect(await networks.access(who, { ...access, operationId: randomUUID() })).toBe(true);
+    const minute = await db
+      .selectFrom("device_service_access_minutes")
+      .select("minute")
+      .where("org_id", "=", "o")
+      .executeTakeFirstOrThrow();
+    const at = Number(minute.minute);
+    clockNow.mockReturnValue(at + 61_000);
+    try {
+      await Promise.all([
+        networks.flushAccessMinute({ ...target, minute: at }),
+        networks.flushAccessMinute({ ...target, minute: at }),
+      ]);
+      clockNow.mockReturnValue(at + 26 * 3600_000);
+      expect(await networks.access(who, access)).toBe(false);
+      await networks.pruneHistory(target);
+      expect(
+        await db
+          .selectFrom("device_service_network_history")
+          .select("epoch")
+          .where("org_id", "=", "o")
+          .execute(),
+      ).toEqual([]);
+    } finally {
+      clockNow.mockRestore();
+    }
+    const audits = await db
+      .selectFrom("audit_events")
+      .select("detail")
+      .where("org_id", "=", "o")
+      .where("action", "=", "device.private_host_accessed")
+      .execute();
+    expect(audits).toEqual([
+      {
+        detail: {
+          host: "10.0.0.1:443",
+          conversationId: "one",
+          scopeId: access.scopeId,
+          minute: at,
+          count: 2,
+        },
+      },
+    ]);
     const route = await tx.run(() => delivery.route(call));
     expect(route?.conversationId).toBe("one");
     await expect(tx.run(() => delivery.route({ ...call, accountId: "other" }))).rejects.toThrow();

@@ -5,6 +5,7 @@ import { KernelDb } from "../infra/database/kernel-db.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { OutboxService } from "../infra/outbox/outbox.service.js";
+import { rememberIssued } from "./service-network-access.js";
 import { type NetworkRow, type Replacement, unavailable } from "./service-network-snapshot.js";
 import { NETWORK_JOB_MS, NETWORK_RENEW_AHEAD_MS } from "./service-network-timing.js";
 import { BROWSER_SERVICE, networkJob, type ServiceNetworkJob } from "./service-networks.js";
@@ -70,6 +71,11 @@ export class NetworkLedger {
       networkJob({ orgId, deviceId, generation }, new Date(Date.now() + NETWORK_JOB_MS)),
     );
     return row;
+  }
+
+  @Transactional({ propagation: "mandatory" })
+  async issued(row: NetworkRow) {
+    await rememberIssued(this.db.db, this.outbox, row);
   }
 
   @Transactional({ propagation: "mandatory" })

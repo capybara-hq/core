@@ -2888,6 +2888,9 @@ export interface KernelDatabase {
   device_conversation_notices: DeviceConversationNoticesTable;
   device_loopback_grants: DeviceLoopbackGrantsTable;
   device_site_grants: DeviceSiteGrantsTable;
+  device_service_network_history: ServiceNetworkHistoryTable;
+  device_service_access_minutes: ServiceAccessMinutesTable;
+  device_service_access_events: ServiceAccessEventsTable;
   device_service_networks: DeviceServiceNetworksTable;
   device_private_hosts: DevicePrivateHostsTable;
   conversation_device_directories: ConversationDeviceDirectoriesTable;
@@ -3690,6 +3693,9 @@ export function kernelDb(db: Kysely<any>): KernelSchemaDb {
 
 /** 0271. One full replacement per device service, bound to its authenticated enrollment. */
 export interface DeviceServiceNetworksTable {
+  confirmed: Json<{ conversationId: string; scopeId: string }[]>;
+  confirmed_until: TsNullable;
+  attempts: Generated<number>;
   org_id: string;
   device_id: string;
   account_id: string;
@@ -3702,4 +3708,36 @@ export interface DeviceServiceNetworksTable {
   pending: boolean;
   provenance: string;
   scopes: Json<{ conversationId: string; scopeId: string; hosts: string[]; authority: string }[]>;
+}
+
+interface ServiceNetworkOwner {
+  org_id: string;
+  device_id: string;
+  account_id: string;
+}
+interface ServiceNetworkHistoryTable extends ServiceNetworkOwner {
+  machine_id: string;
+  epoch: string;
+  first_revision: Int8;
+  last_revision: Int8;
+  issued_ms: Json<number[]>;
+  scopes: Json<{ conversationId: string; scopeId: string; hosts: string[] }[]>;
+  bytes: number;
+  last_issued_at: Ts;
+}
+interface ServiceAccessMinutesTable extends ServiceNetworkOwner {
+  minute: Int8;
+  count: number;
+  flushed: Generated<boolean>;
+}
+interface ServiceAccessEventsTable extends ServiceNetworkOwner {
+  machine_id: string;
+  epoch: string;
+  revision: Int8;
+  scope_id: string;
+  host_index: number;
+  operation_id: string;
+  minute: Int8;
+  conversation_id: string;
+  host: string;
 }
