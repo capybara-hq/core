@@ -156,6 +156,8 @@ export type NetworkAppliesAt = "next-command" | "next-use" | "files-reset";
 
 /** What every network ask's `detail` holds ({@link NetworkAskDetail}). */
 interface NetworkAskDetailBase {
+  /** The exact live private host row returned during this human decision. */
+  rememberedHostId?: string;
   machineId?: string;
   epoch?: string;
   ceilingRevision?: number;
@@ -677,6 +679,7 @@ export interface NetworkAskInput {
 
 /** What a network ask's decision took effect as, passed to the decision's transaction. */
 interface NetworkDecision {
+  rememberedHostId?: string;
   /** The hosts the owner chose to allow (empty when denied). */
   wanted: string[];
   /** The hosts allowed (empty when denied or refused by the device). */
@@ -1235,6 +1238,7 @@ export class ApprovalsService {
     if (existing !== null) return { record: existing, toSeq: null };
     // Evidence is minted by this transaction and the session decision, never by the caller.
     const {
+      rememberedHostId: _remembered,
       sessionConfirmed: _confirmed,
       machineId: _machine,
       epoch: _epoch,
@@ -1954,15 +1958,20 @@ export class ApprovalsService {
           { orgId, deviceId: detail.deviceId },
           { kind: "write", level: "device" },
         );
-        if (network.outcome === "always")
-          for (const host of granted)
-            await privateHosts.rememberLocked({
-              orgId,
-              deviceId: detail.deviceId,
-              host,
-              approvalId: id,
-              grantedBy: accountId,
-            });
+        if (network.outcome === "always") {
+          // Each private ask covers one destination. Every conversation records its
+          // own decision even when another has already remembered this same host.
+          const [host] = granted;
+          if (!host || granted.length !== 1) throw staleDecision();
+          const live = await privateHosts.rememberLocked({
+            orgId,
+            deviceId: detail.deviceId,
+            host,
+            approvalId: id,
+            grantedBy: accountId,
+          });
+          network.rememberedHostId = live.id;
+        }
       }, decide);
     } else if (network.outcome === "always") {
       const granted = network.granted;
@@ -2994,6 +3003,7 @@ export class ApprovalsService {
                   : {
                       ...before.detail,
                       grantedHosts: network.granted,
+                      rememberedHostId: network.rememberedHostId,
                       sessionConfirmed: ownerDecision === true,
                       outcome: network.outcome === "always" ? "always" : "once",
                     }) satisfies NetworkAskDetail,

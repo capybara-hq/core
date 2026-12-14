@@ -333,7 +333,7 @@ export async function browserPrivateHosts(
     .innerJoin("runs as r", "r.id", "a.run_id")
     .leftJoin("device_private_hosts as h", (j) =>
       j
-        .onRef("h.approval_id", "=", "a.id")
+        .on("h.id", "=", sql<string>`a.detail->>'rememberedHostId'`)
         .on("h.org_id", "=", orgId)
         .on("h.device_id", "=", deviceId)
         .on("h.granted_by", "=", accountId)

@@ -164,6 +164,13 @@ it("requires the owner in the current org, including when the caller administers
     payload: consent,
   });
   expect(res.json().error.code).toBe("auth.session_required");
+  const mixed = await owner({
+    method: "POST",
+    url: url(path),
+    headers: { authorization: "Bearer " + token },
+    payload: consent,
+  });
+  expect(mixed.json().error.code).toBe("auth.session_required");
   expect(
     (await owner({ method: "POST", url: url(path), payload: { ...consent, initiator: "person" } }))
       .statusCode,
@@ -214,7 +221,44 @@ it("checks the task owner and revision and serializes competing renewals", async
       })
     ).statusCode,
   ).toBe(204);
-  expect((await post(payload)).statusCode).toBe(409);
+  expect((await post({ ...renew, expectedRevision: 2 })).statusCode).toBe(409);
+  const regrant = await post({ ...renew, expectedRevision: 3 });
+  expect(regrant.statusCode, regrant.body).toBe(201);
+  expect(regrant.json().delegation).toMatchObject({
+    revision: 4,
+    id: expect.not.stringMatching(id),
+  });
+});
+it("invalidates an outstanding renewal when the conversation switches back to asking", async () => {
+  const conversationId = randomUUID();
+  await sql`INSERT INTO capybara.conversations(id,org_id,account_id,agent_id,device_id,permission_profile)
+ VALUES(${conversationId},${orgId},${accountId},${agentId},${deviceId},'approve-for-me')`.execute(
+    raw,
+  );
+  const grant = (expectedRevision: number) =>
+    owner({
+      method: "POST",
+      url: url("delegations"),
+      payload: {
+        ...enrollment,
+        conversationId,
+        expectedRevision,
+        kinds: [],
+        expiresAt: Date.now() + 600000,
+      },
+    });
+  const prior = await grant(0);
+  expect(prior.statusCode, prior.body).toBe(201);
+  const patch = await owner({
+    method: "PATCH",
+    url: "/api/v1/orgs/" + orgId + "/conversations/" + conversationId + "/permissions",
+    payload: { profile: "request-approval", expectedRevision: 0 },
+  });
+  expect(patch.statusCode, patch.body).toBe(200);
+  expect((await grant(1)).statusCode).toBe(409);
+  const renewed = await grant(2);
+  expect(renewed.statusCode, renewed.body).toBe(201);
+  expect(renewed.json().delegation.id).not.toBe(prior.json().delegation.id);
 });
 it("a first-run task grant admits only its exact host and stops authorizing after an edit", async () => {
   const payload = await task(accountId);
@@ -320,6 +364,65 @@ it("only an interactive owner can approve the Browser's private host for this ex
   expect(accepted.statusCode, accepted.body).toBe(200);
   expect(await browserPrivateHosts(db, who)).toEqual([{ id: req.id, host }]);
   expect(await browserPrivateHosts(db, { ...who, conversationId: randomUUID() })).toEqual([]);
+});
+it("remembers a Browser destination per approving conversation and never revives an old grant", async () => {
+  const host = "db.test:8445";
+  const remember = async () => {
+    const conversationId = randomUUID(),
+      runId = randomUUID();
+    await sql`INSERT INTO capybara.conversations(id,org_id,account_id,agent_id,device_id)
+ VALUES(${conversationId},${orgId},${accountId},${agentId},${deviceId})`.execute(raw);
+    await sql`INSERT INTO capybara.runs(id,conversation_id,status,agent_version,trigger_account_id,trigger_seq,waiting_since)
+ VALUES(${runId},${conversationId},'waiting',1,${accountId},0,now())`.execute(raw);
+    const req = await withOrgScope(orgId, () =>
+      kernel.app.get(ApprovalsService).requestNetwork({
+        orgId,
+        conversationId,
+        runId,
+        step: 1,
+        callId: randomUUID(),
+        requestedFor: accountId,
+        toolKey: "browser_navigate",
+        scopes: ["once", "always"],
+        detail: {
+          kind: "service",
+          service: "browser",
+          class: "private",
+          deviceId,
+          hosts: [host],
+          attempt: 1,
+          url: null,
+          appliesAt: "next-command",
+          result: { content: "blocked", isError: true },
+        },
+      }),
+    );
+    const accepted = await owner({
+      method: "POST",
+      url: "/api/v1/orgs/" + orgId + "/approvals/" + req.id + "/decision",
+      payload: { decision: "approve", scope: "always" },
+    });
+    expect(accepted.statusCode, accepted.body).toBe(200);
+    return {
+      id: req.id,
+      hosts: () => browserPrivateHosts(db, { orgId, deviceId, accountId, conversationId }),
+    };
+  };
+  const first = await remember(),
+    second = await remember();
+  const live = await first.hosts();
+  expect(live).toEqual([{ id: expect.any(String), host }]);
+  expect(await second.hosts()).toEqual(live);
+  await db.deleteFrom("approvals").where("org_id", "=", orgId).where("id", "=", first.id).execute();
+  expect(await second.hosts()).toEqual(live);
+  expect(
+    (await owner({ method: "DELETE", url: url("private-hosts/" + live[0]?.id) })).statusCode,
+  ).toBe(204);
+  expect(await second.hosts()).toEqual([]);
+  const third = await remember();
+  expect(await third.hosts()).toHaveLength(1);
+  expect(await third.hosts()).not.toEqual(live);
+  expect(await second.hosts()).toEqual([]);
 });
 it("lowers authority immediately and owes the original machine an exact reduction", async () => {
   const post = (payload: object) => owner({ method: "POST", url: url("lower-ceiling"), payload });

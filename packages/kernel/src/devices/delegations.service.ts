@@ -238,7 +238,13 @@ export class Delegations {
   private async retire({ orgId, accountId, deviceId }: DeviceOwner, id: string, reason: string) {
     await this.db
       .updateTable("device_delegations")
-      .set({ revoked_at: sql`clock_timestamp()`, revoked_reason: reason })
+      // A delayed renewal must fail against the last live revision after a withdrawal.
+      // Expiry inside grant() already advances the revision on the new lineage.
+      .set({
+        revoked_at: sql`clock_timestamp()`,
+        revoked_reason: reason,
+        ...(reason === "owner" && { revision: sql<number>`revision + 1` }),
+      })
       .where("org_id", "=", orgId)
       .where("id", "=", id)
       .execute();
