@@ -169,7 +169,7 @@ function readers(cfg = config(), env: NodeJS.ProcessEnv = {}) {
   );
   return { service, facts, publication, authority };
 }
-async function consentFixture() {
+async function consentFixture(network: "open" | "allowlist" = "open") {
   const accountId = randomUUID(),
     orgId = randomUUID(),
     agentId = randomUUID(),
@@ -206,6 +206,8 @@ async function consentFixture() {
         owner_kind: "personal",
         owner_account_id: accountId,
         provider: "@activation-test",
+        network_mode: network === "allowlist" ? network : null,
+        network_hosts: JSON.stringify(network === "allowlist" ? ["a.example"] : []),
       })
       .execute();
     await db
@@ -243,13 +245,19 @@ async function consentFixture() {
       },
     } as unknown as DeviceProvider,
   });
-  // a provisioned instance (created under the open default) with its cloud evidence (B-15)
+  // Provision the instance with the same network as its device.
   await seedCloudInstance(k, {
     orgId,
     deviceId,
     provider: "@activation-test",
     version: "test",
-    applied: { mode: "auto", network: { kind: "open-public", hosts: [] } },
+    applied: {
+      mode: "auto",
+      network:
+        network === "allowlist"
+          ? { kind: "allowlist", hosts: ["a.example"] }
+          : { kind: "open-public", hosts: [] },
+    },
   });
   const a = readers();
   await a.publication.initialize();
@@ -518,10 +526,29 @@ async function intent(
 it.each(["exec", "backgroundStart"] as const)(
   "a host removal revokes the affected %s intents under every profile with one epoch and durable outbox",
   async (method) => {
-    const full = await consentFixture(),
-      restricted = await consentFixture();
+    const full = await consentFixture("allowlist"),
+      restricted = await consentFixture("allowlist"),
+      open = await consentFixture();
     const fullId = await intent(full, false, method),
-      restrictedId = await intent(restricted, true, method);
+      restrictedId = await intent(restricted, true, method),
+      openId = await intent(open, false, method);
+    const operation = (orgId: string, id: string) =>
+      withOrgScope(orgId, () =>
+        db
+          .selectFrom("sandbox_operation_intents")
+          .select(["state", "rules", "revoke_acknowledged", "outcome_unknown"])
+          .where("operation_id", "=", id)
+          .executeTakeFirstOrThrow(),
+      );
+    const affected = [
+      [full.orgId, fullId],
+      [restricted.orgId, restrictedId],
+    ] as const;
+    for (const [orgId, id] of affected)
+      expect((await operation(orgId, id)).rules.publicNetwork).toEqual({
+        allowlist: ["a.example"],
+      });
+    expect((await operation(open.orgId, openId)).rules.publicNetwork).toBe("open");
     const epoch = await db
       .selectFrom("permission_authority_epochs")
       .selectAll()
@@ -537,38 +564,29 @@ it.each(["exec", "backgroundStart"] as const)(
       .executeTakeFirstOrThrow();
     expect(after.revision).toBe(epoch.revision + 1);
     expect(after.full_revision).toBe(epoch.full_revision);
-    expect(
-      (
-        await withOrgScope(full.orgId, () =>
-          db
-            .selectFrom("sandbox_operation_intents")
-            .select("state")
-            .where("operation_id", "=", fullId)
-            .executeTakeFirstOrThrow(),
+    // Revocation owes an exact stop. No provider has acknowledged it here.
+    for (const [orgId, id] of affected) {
+      expect(await operation(orgId, id)).toMatchObject({
+        state: "revoked",
+        revoke_acknowledged: false,
+        outcome_unknown: false,
+      });
+    }
+    expect((await operation(open.orgId, openId)).state).toBe("admitted");
+    const jobs = await asPlatform("Read the deployment-wide operation revocation fixture", () =>
+      db
+        .selectFrom("outbox")
+        .select("job_id")
+        .where(
+          "job_id",
+          "in",
+          [fullId, restrictedId, openId].map((id) => `sandbox-operation-revoke-${id}`),
         )
-      ).state,
-      // the sandbox is the same under every profile: Full access work used the removed host too
-    ).toBe("revoked");
-    expect(
-      (
-        await withOrgScope(restricted.orgId, () =>
-          db
-            .selectFrom("sandbox_operation_intents")
-            .select("state")
-            .where("operation_id", "=", restrictedId)
-            .executeTakeFirstOrThrow(),
-        )
-      ).state,
-    ).toBe("revoked");
-    expect(
-      await asPlatform("Read the deployment-wide operation revocation fixture", () =>
-        db
-          .selectFrom("outbox")
-          .select("job_id")
-          .where("job_id", "=", `sandbox-operation-revoke-${restrictedId}`)
-          .execute(),
-      ),
-    ).toHaveLength(1);
+        .execute(),
+    );
+    expect(jobs.map((job) => job.job_id).sort()).toEqual(
+      affected.map(([, id]) => `sandbox-operation-revoke-${id}`).sort(),
+    );
   },
 );
 it.each(["before-outbox", "before-commit"])(

@@ -52,7 +52,10 @@ const fixture = (
 
 import { outsideExecSubject } from "../../src/background/launch.js";
 import { PermissionProfileStore } from "../../src/conversations/permission-profile-store.js";
-import { PermissionAuthorityEpochStore } from "../../src/sandbox/permission-authority-epochs.js";
+import {
+  authorityVectorFor,
+  PermissionAuthorityEpochStore,
+} from "../../src/sandbox/permission-authority-epochs.js";
 import { PermissionAuthorityLock } from "../../src/sandbox/permission-authority-lock.js";
 import {
   confirmedOwnerCall,
@@ -258,6 +261,7 @@ it("independent classifier receives the same normalized object and refuses repla
 
 it("exact binding is required for expansion and exact evidence retries are immutable", async () => {
   const f = await fixture();
+  await f.delegate({ directories: ["/outside/reports"] });
   const grants = k.app.get(PermissionCallGrants);
   let binding!: import("../../src/sandbox/permission-call-types.js").PermissionCallBinding;
   await orgKernelTransaction(k, f.orgId, async () => {
@@ -271,7 +275,10 @@ it("exact binding is required for expansion and exact evidence retries are immut
       .get(PermissionProfileStore)
       .readOwnedRoot(f.orgId, f.conversationId, f.accountId);
     const view = await k.app.get(PermissionFacts).view(f.orgId, f.accountId, root);
-    const vector = await k.app.get(PermissionAuthorityEpochStore).readLocked(subject);
+    const vector = authorityVectorFor(
+      await k.app.get(PermissionAuthorityEpochStore).readLocked(subject),
+      view.owner,
+    );
     const { policy } = await k.app.get(PermissionFacts).readDevice(f.orgId, f.deviceId);
     const input = { file_path: "/outside/reports/report.txt" };
     // This second logged call is the actual input consumed by the trusted builder.
@@ -672,7 +679,7 @@ describe("per-call hosts within the device sandbox's host ceiling", () => {
       ).toEqual({ kind: "in-scope" });
   });
 
-  it("issuance re-checks the live host ceiling: beyond an org allowlist ceiling it refuses", async () => {
+  it("issuance refuses a stale per-call host proposal on an owner device even under an org allowlist", async () => {
     const f = await fixture("Bash", { command: "curl https://evil.test/x" });
     await sql`UPDATE capybara.orgs SET settings = ${JSON.stringify({
       deviceNetwork: { ceiling: "allowlist" },
@@ -689,7 +696,10 @@ describe("per-call hosts within the device sandbox's host ceiling", () => {
         .get(PermissionProfileStore)
         .readOwnedRoot(f.orgId, f.conversationId, f.accountId);
       const view = await k.app.get(PermissionFacts).view(f.orgId, f.accountId, root);
-      const vector = await k.app.get(PermissionAuthorityEpochStore).readLocked(subject);
+      const vector = authorityVectorFor(
+        await k.app.get(PermissionAuthorityEpochStore).readLocked(subject),
+        view.owner,
+      );
       const { policy } = await k.app.get(PermissionFacts).readDevice(f.orgId, f.deviceId);
       const input = { command: "curl https://evil.test/x" };
       await k.app.get(EventLog).appendIn(f.conversationId, [
@@ -739,10 +749,15 @@ describe("per-call hosts within the device sandbox's host ceiling", () => {
           approvalId: randomUUID(),
           decidedBy: f.accountId,
         }),
-      ).rejects.toThrow(
-        "an organization admin adds evil.test to the organization's device network list",
-      );
+      ).rejects.toThrow("evil.test needs no grant on this device: its internet is open");
     });
+    expect(
+      await f.db
+        .selectFrom("permission_call_grants")
+        .select("id")
+        .where("run_id", "=", f.runId)
+        .execute(),
+    ).toEqual([]);
   });
 });
 
