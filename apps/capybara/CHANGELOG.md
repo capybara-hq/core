@@ -1,5 +1,27 @@
 # @capybara-hq/capybara
 
+## 0.1.0-rc.213
+
+### Patch Changes
+
+- Updated dependencies [eb508bb]
+- Updated dependencies [eb508bb]
+- Updated dependencies [eb508bb]
+- Updated dependencies [eb508bb]
+- Updated dependencies [eb508bb]
+- Updated dependencies [eb508bb]
+- Updated dependencies [fe9b436]
+- Updated dependencies [c347cc0]
+- Updated dependencies [eb508bb]
+- Updated dependencies [a2371af]
+- Updated dependencies [eb508bb]
+- Updated dependencies [eb508bb]
+- Updated dependencies [eb508bb]
+- Updated dependencies [eb508bb]
+- Updated dependencies [6b63091]
+- Updated dependencies [6b63091]
+  - @capybara-hq/kernel@0.1.0-rc.185
+
 ## 0.1.0-rc.212
 
 ### Patch Changes

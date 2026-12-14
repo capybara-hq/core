@@ -1,5 +1,57 @@
 # @capybara-hq/kernel
 
+## 0.1.0-rc.185
+
+### Minor Changes
+
+- eb508bb: Remove device signing helpers, permission templates and test authenticators. Host operations use kernel admissions and local machine consent. Remove signingTexts from extension manifests before upgrading.
+
+### Patch Changes
+
+- eb508bb: Report a confirmed background command timeout with `timedOut: true` on an exited status
+  with a null exit code. The kernel records `timed_out` with task code 124. A command that
+  exits with 124 on its own still counts as a failure.
+- eb508bb: Show incompatible bootstrap plugins in the super admin inventory and explain why affected
+  devices are unavailable on the device list and detail pages.
+- eb508bb: Revoke local port grants and refresh Browser access when the owner withdraws permission to run outside the sandbox or lowers the machine limit. Turning access back on requires a fresh port grant.
+- eb508bb: Record device commands before dispatch and recover their results by tag. Keep cancellations
+  owed until the original device confirms an exact stop. Preserve outstanding work across the
+  upgrade and never replay commands or file writes with an uncertain outcome.
+- eb508bb: Require a signed-in device owner to confirm project paths, approve device access and retire uncertain work from older enrollments. Bind decisions to current device and task revisions and queue machine ceiling reductions durably.
+- eb508bb: Keep outstanding tree and host service stops pending if device enrollment changes before the reply arrives.
+- fe9b436: Centralize private endpoint consent, configuration masking and request validation for the Telegram channel's host-bound Bot API calls.
+- c347cc0: Show public platform defaults in isolated local model catalogs without revealing org-overridable credential presence. Allow isolated org model calls to inherit a public endpoint and its matching overridable credential from the same confirmed platform configuration. Inherited calls cannot use private network exemptions.
+- eb508bb: Limit private Browser traffic on owner devices to individually approved destinations in
+  the requesting conversation. Renew the reviewed service's network lease and persist
+  revocations for delivery across worker restarts.
+- a2371af: Isolated deployments now validate numeric exclusive minima, two reviewed identifier patterns
+  and whole-field secret string maps. **OpenAI-compatible endpoint names longer than 4096
+  characters fail deployment validation in isolation.** Shorten any longer names and update
+  their matching key entries before switching to isolation. Tool inputs and connector endpoint
+  schemas keep their existing rules.
+- eb508bb: Report truncated background output when the device retained only part of the command output,
+  even if the entire retained portion fits in the HTTP response.
+- eb508bb: Require an authenticated session for human tool approvals, external request answers and local agent mode changes. A channel account binding alone cannot approve a request.
+- eb508bb: Require protocol 9 machines to settle outstanding work before reconnecting. Fence device
+  requests and streams to the expected connection and bound deadline delivery with a socket ping.
+- 6b63091: Bind the Telegram channel's self-hosted Bot API to the platform-configured private endpoint and require separate super-admin consent for its exact origin. Warn when HTTP carries the bot token in clear text.
+- 6b63091: Allow one bodyless Telegram getMe request after the host authenticates a webhook, so a cold bot identity cache can be populated without exposing the bot token.
+- Updated dependencies [eb508bb]
+- Updated dependencies [eb508bb]
+- Updated dependencies [eb508bb]
+- Updated dependencies [eb508bb]
+- Updated dependencies [eb508bb]
+- Updated dependencies [eb508bb]
+- Updated dependencies [eb508bb]
+- Updated dependencies [eb508bb]
+- Updated dependencies [eb508bb]
+- Updated dependencies [eb508bb]
+- Updated dependencies [eb508bb]
+- Updated dependencies [eb508bb]
+- Updated dependencies [eb508bb]
+- Updated dependencies [eb508bb]
+  - @capybara-hq/plugin-sdk@0.1.0-rc.130
+
 ## 0.1.0-rc.184
 
 ### Minor Changes
