@@ -100,5 +100,5 @@ WITH catalog AS (
 SELECT md5(string_agg(entry, chr(10) ORDER BY entry COLLATE "C")) AS fingerprint FROM catalog
 `.execute(db);
 
-  return rows[0]?.fingerprint === "acba1c6e6940c61ae921eef13f8be6c3" ? undefined : "schema-drift";
+  return rows[0]?.fingerprint === "0d849439054e70b934f55db47456a244" ? undefined : "schema-drift";
 }
