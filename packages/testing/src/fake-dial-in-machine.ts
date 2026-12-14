@@ -3,6 +3,7 @@ import {
   type DeviceConsentRefusalReason,
   type DialInKernelFrame,
   parseDialInKernelFrame,
+  parseHostServiceStop,
   parseRefresh,
   parseTreeStop,
 } from "@capybara-hq/plugin-sdk";
@@ -182,7 +183,11 @@ type StreamHandler = (open: unknown, stream: FakeMachineStream) => void;
 
 interface FakeHostState {
   allowed: Set<string>;
-  running: Map<string, { startedAt: string; digest: string; placementId?: string }>;
+  running: Map<
+    string,
+    { startedAt: string; digest: string; placementId: string; machineId: string | undefined }
+  >;
+  retired: Map<string, { placementId: string; machineId: string }>;
   refusal: Map<string, FakeHostRefusal>;
 }
 export interface FakeHostRefusal {
@@ -194,7 +199,7 @@ const fakeHostStates = new Map<string, FakeHostState>();
 function hostState(deviceId: string): FakeHostState {
   let s = fakeHostStates.get(deviceId);
   if (s === undefined) {
-    s = { allowed: new Set(), running: new Map(), refusal: new Map() };
+    s = { allowed: new Set(), running: new Map(), retired: new Map(), refusal: new Map() };
     fakeHostStates.set(deviceId, s);
   }
   return s;
@@ -206,6 +211,9 @@ export function setFakeHostConsent(deviceId: string, key: string, allowed: boole
   if (allowed) state.allowed.add(key);
   else {
     state.allowed.delete(key);
+    const run = state.running.get(key);
+    if (run?.machineId)
+      state.retired.set(key, { placementId: run.placementId, machineId: run.machineId });
     state.running.delete(key);
   }
 }
@@ -233,6 +241,7 @@ export function fakeHostServiceHandler(
   deviceId: string,
   extension: string,
   fallback: RequestHandler = () => ({}),
+  machineId?: string,
 ): RequestHandler {
   const keyOf = (name: string) => (name.includes(".") ? name : `${extension}.${name}`);
   return (body) => {
@@ -298,17 +307,54 @@ export function fakeHostServiceHandler(
         if (!b.placement?.placementId)
           return { ok: false, error: { kind: "invalid", message: "Missing host placement" } };
         const run = state.running.get(key);
-        if (!run || run.digest !== digest || run.placementId !== b.placement.placementId)
+        if (
+          state.retired.get(key)?.placementId === b.placement.placementId ||
+          (run &&
+            (run.machineId !== machineId ||
+              run.placementId !== b.placement.placementId ||
+              run.digest !== digest))
+        )
+          return {
+            ok: false,
+            error: { kind: "invalid", message: "Host placement must retire first" },
+          };
+        if (!run)
           state.running.set(key, {
             startedAt: new Date().toISOString(),
             digest,
             placementId: b.placement.placementId,
+            machineId,
           });
         return { ok: true, result: status(name) };
       }
+      case "service.stopHost": {
+        const denied = {
+          ok: false,
+          error: { kind: "invalid", message: "Unverified host placement" },
+        };
+        const { op: _, ...fields } = b;
+        let stop: ReturnType<typeof parseHostServiceStop>;
+        try {
+          stop = parseHostServiceStop(fields);
+        } catch {
+          return denied;
+        }
+        if (stop.machineId !== machineId) return denied;
+        const key = stop.service;
+        const retired = state.retired.get(key);
+        if (retired?.machineId === machineId && retired.placementId === stop.placementId)
+          return { ok: true, result: stop };
+        const run = state.running.get(key);
+        if (!run || run.machineId !== machineId || run.placementId !== stop.placementId)
+          return denied;
+        state.running.delete(key);
+        state.retired.set(key, stop);
+        return { ok: true, result: stop };
+      }
       case "service.stop":
-        state.running.delete(keyOf(b.name as string));
-        return { ok: true, result: null };
+        if (state.running.has(keyOf(b.name as string)))
+          return { ok: false, error: { kind: "invalid", message: "Host stop requires placement" } };
+        return fallback(body);
       case "service.status":
         return { ok: true, result: status(b.name as string) };
       case "service.request":

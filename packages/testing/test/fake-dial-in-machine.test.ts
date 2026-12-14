@@ -177,3 +177,33 @@ it("matches host controls to the installed placement and echoes only application
     error: { kind: "gone" },
   });
 });
+
+it("requires original enrollment and exact placement for a host retirement", async () => {
+  const device = randomUUID(),
+    machineId = randomUUID(),
+    service = "local-agents.agents";
+  const handle = fakeHostServiceHandler(device, "local-agents", undefined, machineId);
+  const replacement = randomUUID();
+  const other = fakeHostServiceHandler(device, "local-agents", undefined, replacement);
+  setFakeHostConsent(device, service, true);
+  const start = (placementId: string, generation: number) =>
+    handle({
+      op: "service.ensure",
+      spec: { name: service },
+      host: true,
+      placement: { placementId, generation },
+    });
+  expect(await start("p1", 1)).toMatchObject({ ok: true });
+  const stop = { service, placementId: "p1", machineId };
+  const request = { op: "service.stopHost", ...stop };
+  expect(await handle({ op: "service.stop", name: service })).toMatchObject({ ok: false });
+  expect(await other(request)).toMatchObject({ ok: false });
+  expect(await other({ ...request, machineId: replacement })).toMatchObject({ ok: false });
+  expect(await handle({ ...request, placementId: "p2" })).toMatchObject({ ok: false });
+  expect(await handle(request)).toEqual({ ok: true, result: stop });
+  expect(await start("p2", 2)).toMatchObject({ ok: true });
+  expect(await handle(request)).toEqual({ ok: true, result: stop });
+  expect(await handle({ op: "service.status", name: service })).toMatchObject({
+    result: { state: "running" },
+  });
+});

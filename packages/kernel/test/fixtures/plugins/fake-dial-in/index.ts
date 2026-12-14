@@ -12,6 +12,7 @@ import {
   type FileSystemHandle,
   isDeviceOfflineError,
   ProjectPathRefusedError,
+  parseHostServiceStop,
   parseMachineConsent,
   parseRefreshAck,
   parseTreeStop,
@@ -151,8 +152,10 @@ export default defineExtension(
         body: Record<string, unknown>,
         signal: AbortSignal,
         timeoutMs = DEFAULT_TIMEOUT_MS,
+        expectedConnectionId?: string,
       ): Promise<unknown> => {
         const answer = await ctx.dialIn.request(deviceId, body, {
+          ...(expectedConnectionId && { expectedConnectionId }),
           timeoutMs: timeoutMs + SLACK_MS,
           signal,
         });
@@ -386,6 +389,31 @@ export default defineExtension(
             signal,
             spec.host === true ? HOST_START_TIMEOUT_MS : DEFAULT_TIMEOUT_MS,
           )) as DeviceServiceStatus;
+        },
+        async stopHostService(h, input, signal) {
+          const stop = parseHostServiceStop(input);
+          const pin = async () => {
+            const raw = await ctx.kv.get(`hello-connection:${h.id}`);
+            const info: unknown = raw && JSON.parse(raw);
+            if (
+              !isRecord(info) ||
+              info.machineId !== stop.machineId ||
+              typeof info.connectionId !== "string"
+            )
+              throw new SandboxGoneError("Host stop enrollment changed");
+            return info.connectionId;
+          };
+          const connectionId = await pin();
+          const result = await serviceCall(
+            h.id,
+            { op: "service.stopHost", ...stop },
+            signal,
+            DEFAULT_TIMEOUT_MS,
+            connectionId,
+          );
+          if ((await pin()) !== connectionId)
+            throw new SandboxGoneError("Host stop connection changed");
+          return parseHostServiceStop(result, stop);
         },
         async stopService(h, name, signal) {
           await serviceCall(h.id, { op: "service.stop", name }, signal);
