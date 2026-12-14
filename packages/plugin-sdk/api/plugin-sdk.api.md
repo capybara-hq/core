@@ -1737,6 +1737,7 @@ export interface DeviceProvider {
         size: number;
         isDir: boolean;
     } | null>;
+    stopHostService?(h: SandboxHandle, stop: HostServiceStop, signal: AbortSignal): Promise<HostServiceStop>;
     stopService?(h: SandboxHandle, name: string, signal: AbortSignal): Promise<void>;
     stopTree?(h: SandboxHandle, tree: TreeStop, signal: AbortSignal): Promise<TreeStop>;
     suspend(h: SandboxHandle, signal: AbortSignal): Promise<void>;
@@ -3300,6 +3301,13 @@ export const HOST_PROVIDED_PACKAGES: readonly ["@capybara-hq/plugin-sdk", "zod"]
 export function hostSdkProblem(sdk: string, hostSdkVersion: string): string | undefined;
 
 // @public
+export interface HostServiceStop {
+    machineId: string;
+    placementId: string;
+    service: string;
+}
+
+// @public
 export const HTTP_ACCESS: readonly ["public", "embed", "member", "admin"];
 
 // @public
@@ -4729,6 +4737,9 @@ export function parseExternalEvents(x: unknown): ExternalEvent[];
 export function parseGitSource(git: unknown): GitSource | {
     errors: string[];
 };
+
+// @public
+export function parseHostServiceStop(value: unknown, expected?: HostServiceStop): HostServiceStop;
 
 // @public
 export function parseLowerCeiling(value: unknown): LowerCeiling;
