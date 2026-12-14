@@ -20,7 +20,6 @@ import {
   stopTreeBinding,
   type TreeKey,
 } from "../devices/grant-lifecycle.js";
-import { liveDelegation } from "../devices/live-delegation.js";
 import { type DeviceOwner, readEnrollment, serverAllows } from "../devices/owner-consent.js";
 import { audit } from "../identity/audit.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
@@ -28,7 +27,6 @@ import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { OutboxService } from "../infra/outbox/outbox.service.js";
 import { PermissionAuthorityLock } from "../sandbox/permission-authority-lock.js";
-import { callScopeOf } from "../tools/call-scope.js";
 import {
   closed,
   closeTreeRequests,
@@ -39,7 +37,6 @@ import {
 } from "./host-decisions.js";
 import { lockHostDevice } from "./host-gate.js";
 import { missing, restarting } from "./host-intents.js";
-import { coversLocalAgent } from "./host-scope.js";
 import type { HostInvocation } from "./person-handles.js";
 
 const id = z.string().min(1).max(256);
@@ -73,6 +70,36 @@ export function localRequest(body: Uint8Array) {
     throw reject();
   }
 }
+/** Only the correlated response from serviceRequest can release a message claim. */
+export function dispatchReceipt(raw?: Uint8Array) {
+  let reply: unknown;
+  try {
+    reply = raw && JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(raw));
+  } catch {
+    return "uncertain";
+  }
+  if (z.strictObject({ ok: z.literal(true) }).safeParse(reply).success) return "accepted";
+  if (
+    z.strictObject({ ok: z.literal(true), code: z.literal("already_handled") }).safeParse(reply)
+      .success
+  )
+    return "already_handled";
+  if (
+    z
+      .strictObject({ ok: z.literal(false), code: z.literal("tree_gone"), error: z.string() })
+      .safeParse(reply).success
+  )
+    return "tree_gone";
+  const refused = z
+    .strictObject({
+      ok: z.literal(false),
+      code: z.literal("service_restarting"),
+      reason: z.enum(["placement_sealed", "reconciliation_pending"]),
+      error: z.string(),
+    })
+    .safeParse(reply);
+  return refused.success ? refused.data.reason : "uncertain";
+}
 type Prepared = { admission: ServiceAdmission; id: string; bindingId: string; revision: number };
 type Owner = DeviceOwner & { call: ToolCallContext | null };
 type Owed = Pick<OutboxService, "add">;
@@ -105,6 +132,62 @@ export async function endLocalTree(
   await closeTreeRequests(db, who.orgId, tree.treeId);
 }
 
+/** Caller holds the device, authority and conversation locks. */
+export async function archiveLocalAgent(db: KernelSchemaDb, outbox: Owed, who: LocalOwner) {
+  const { orgId, accountId, deviceId, conversationId } = who;
+  const last = await db
+    .selectFrom("device_person_modes")
+    .selectAll()
+    .where("org_id", "=", orgId)
+    .where("conversation_id", "=", conversationId)
+    .orderBy("revision", "desc")
+    .forUpdate()
+    .executeTakeFirst();
+  if (last) {
+    await db
+      .updateTable("device_person_modes")
+      .set({ revoked_at: new Date(), revoked_reason: "archived" })
+      .where("org_id", "=", orgId)
+      .where("conversation_id", "=", conversationId)
+      .where("revoked_at", "is", null)
+      .execute();
+    await db
+      .insertInto("device_person_modes")
+      .values({
+        id: randomUUID(),
+        org_id: orgId,
+        account_id: accountId,
+        conversation_id: conversationId,
+        device_id: deviceId,
+        root: last.root,
+        agent: last.agent,
+        mode: last.mode,
+        revision: last.revision + 1,
+        decision: JSON.stringify({ archived: true }),
+        revoked_at: new Date(),
+        revoked_reason: "archived",
+      })
+      .execute();
+  }
+  const trees = await db
+    .selectFrom("device_work_bindings")
+    .select(["placement_id", "tree_id"])
+    .where("org_id", "=", orgId)
+    .where("device_id", "=", deviceId)
+    .where("account_id", "=", accountId)
+    .where("conversation_id", "=", conversationId)
+    .where("service", "=", LOCAL_SERVICE)
+    .where("status", "!=", "stopped")
+    .forUpdate()
+    .execute();
+  for (const t of trees)
+    if (t.tree_id && t.placement_id)
+      await endLocalTree(db, outbox, who, {
+        treeId: t.tree_id,
+        placementId: t.placement_id,
+        service: LOCAL_SERVICE,
+      });
+}
 @Injectable()
 export class LocalAdmissions {
   constructor(
@@ -138,25 +221,6 @@ export class LocalAdmissions {
       throw missing();
     if (p.status !== "ready" && p.status !== "sealed") throw restarting();
   }
-  private async grant(w: Owner, root: string, agent: string, mode: string) {
-    if (!w.call) return;
-    const facts = callScopeOf(w.call)?.facts;
-    if (!facts?.runId) throw reject();
-    const g = await liveDelegation(this.db, {
-      orgId: w.orgId,
-      deviceId: w.deviceId,
-      accountId: w.accountId,
-      rootConversationId: facts.rootConversationId,
-      runId: facts.runId,
-    });
-    if (
-      !g?.scope.kinds.includes("host-service") ||
-      !g.scope.services.includes(LOCAL_SERVICE) ||
-      !coversLocalAgent(g.scope.serviceScopes[LOCAL_SERVICE], { root, agent, mode })
-    )
-      throw reject();
-    return g;
-  }
   @Transactional()
   async prepare(
     w: Owner,
@@ -167,13 +231,14 @@ export class LocalAdmissions {
     invocation?: HostInvocation,
   ): Promise<Prepared | undefined> {
     const { orgId, deviceId, accountId, call } = w;
-    if (service !== LOCAL_SERVICE) throw reject();
+    // No agent-facing local target tool or invocation-to-target relationship exists yet.
+    if (call || service !== LOCAL_SERVICE) throw reject();
     const req = localRequest(body);
     if (req.op === "detect" || req.op === "usage") return;
     const { conversationId } = req;
-    if (!call && invocation?.conversationId !== conversationId) throw reject();
+    if (invocation?.conversationId !== conversationId) throw reject();
     if (req.op === "stop" || req.op === "delete") {
-      if (call || invocation?.call !== (req.op === "stop" ? "stop" : "deleted")) throw reject();
+      if (invocation?.call !== (req.op === "stop" ? "stop" : "deleted")) throw reject();
       return;
     }
     await lockHostDevice(this.db, this.authority, { orgId, deviceId });
@@ -185,10 +250,10 @@ export class LocalAdmissions {
       .where("account_id", "=", accountId)
       .where("device_id", "=", deviceId)
       .where("deleted_at", "is", null)
+      .where("archived_at", "is", null)
       .forUpdate()
       .executeTakeFirst();
-    if (!conv || (!call && conv.external?.extension !== "local-agents")) throw reject();
-    if (call && conversationId !== call.rootConversationId) throw reject();
+    if (conv?.external?.extension !== "local-agents") throw reject();
     await this.checkPlacement(w, service, placementId);
     const root = conv.project_path ?? `~/.capybara/workspace/${deviceId}`;
     if (
@@ -227,7 +292,7 @@ export class LocalAdmissions {
     const scope = b?.required_scope as
       | { agent: string; mode: string; root: string; initiator: string }
       | undefined;
-    const initiator = call ? "agent" : "person";
+    const initiator = "person";
     const person = await this.db
       .selectFrom("device_person_modes")
       .selectAll()
@@ -238,15 +303,10 @@ export class LocalAdmissions {
       .where("revoked_at", "is", null)
       .forShare()
       .executeTakeFirst();
-    const agent = scope?.agent ?? (call && req.op === "start" ? req.kind : person?.agent);
+    const agent = scope?.agent ?? person?.agent;
     if (!agent || (scope && scope.root !== root)) throw reject();
-    const { mode } = localAgentModePolicy(
-      agent,
-      initiator,
-      scope?.mode ?? (call && req.op === "start" ? req.mode : person?.mode),
-    );
+    const { mode } = localAgentModePolicy(agent, initiator, scope?.mode ?? person?.mode);
     if (
-      !call &&
       scope?.initiator !== "agent" &&
       (!person || person.root !== root || person.agent !== agent || person.mode !== mode)
     )
@@ -256,23 +316,6 @@ export class LocalAdmissions {
       (req.kind !== agent ||
         req.cwd !== conv.project_path ||
         localAgentModePolicy(req.kind, initiator, req.mode).mode !== mode)
-    )
-      throw reject();
-    const grant = await this.grant(w, root, agent, mode);
-    if (
-      b &&
-      call &&
-      (!grant ||
-        scope?.initiator !== "agent" ||
-        !(await this.db
-          .selectFrom("device_work_dependencies")
-          .select("binding_id")
-          .where("org_id", "=", orgId)
-          .where("binding_id", "=", b.id)
-          .where("authority_kind", "=", "delegation")
-          .where("authority_id", "=", grant.id)
-          .where("revision", "=", grant.revision)
-          .executeTakeFirst()))
     )
       throw reject();
     const key: TreeKey = {
@@ -287,7 +330,7 @@ export class LocalAdmissions {
     let action: ServiceAdmission["action"];
     let id = randomUUID() as string;
     if (req.op === "answer") {
-      if (call || invocation?.call !== "answer" || !invocation.decisionId || !b) throw reject();
+      if (invocation?.call !== "answer" || !invocation.decisionId || !b) throw reject();
       id = invocation.decisionId;
       const r = await this.db
         .updateTable("device_host_decisions")
@@ -332,45 +375,37 @@ export class LocalAdmissions {
       };
     } else {
       if (
-        !call &&
-        (!invocation ||
-          !["start", "send"].includes(invocation.call) ||
-          invocation.messageId !== req.messageId)
+        !invocation ||
+        !["start", "send"].includes(invocation.call) ||
+        invocation.messageId !== req.messageId
       )
         throw reject();
-      if (!call) {
-        // An old queue entry cannot borrow a subsequent mode decision or a different message.
-        const message = await this.db
-          .selectFrom("conversation_events")
-          .select(["payload", "created_at"])
-          .where("conversation_id", "=", conversationId)
-          .where("org_id", "=", orgId)
-          .where("type", "=", "external_user_message")
-          .where(sql<string>`payload->>'messageId'`, "=", req.messageId)
-          .executeTakeFirst();
-        const payload = message?.payload as { text?: string; interrupt?: boolean } | undefined;
-        if (
-          !message ||
-          payload?.text !== req.text ||
-          (req.op === "send" && req.interrupt !== payload.interrupt) ||
-          (person && message.created_at < person.created_at)
-        )
-          throw reject();
-        if (
-          !b &&
-          person &&
-          (await this.db
-            .selectFrom("device_work_bindings")
-            .select("id")
-            .where("org_id", "=", orgId)
-            .where("conversation_id", "=", conversationId)
-            .where("service", "=", service)
-            .where("created_at", ">=", person.created_at)
-            .where(sql<string>`required_scope->>'initiator'`, "=", "agent")
-            .executeTakeFirst())
-        )
-          throw reject();
-      }
+      // A queued message is bound to the exact decision at ingress, never a clock comparison.
+      const message = await this.db
+        .selectFrom("conversation_events")
+        .select("payload")
+        .where("conversation_id", "=", conversationId)
+        .where("org_id", "=", orgId)
+        .where("type", "=", "external_user_message")
+        .where(sql<string>`payload->>'messageId'`, "=", req.messageId)
+        .executeTakeFirst();
+      const payload = message?.payload as
+        | {
+            text: string;
+            interrupt: boolean;
+            localAuthority?: { bindingId?: string; revision?: number; modeId?: string };
+          }
+        | undefined;
+      const origin = payload?.localAuthority;
+      if (
+        !origin ||
+        payload?.text !== req.text ||
+        (req.op === "send" && payload.interrupt !== req.interrupt) ||
+        (b?.deadline
+          ? origin.bindingId !== b.id || origin.revision !== b.revision
+          : !person || origin.modeId !== person.id)
+      )
+        throw reject();
       action = { kind: b ? "turn" : "launch", messageId: req.messageId };
       const inserted = await this.db
         .insertInto("device_host_decisions")
@@ -390,7 +425,34 @@ export class LocalAdmissions {
         .onConflict((oc) => oc.doNothing())
         .returning("id")
         .executeTakeFirst();
-      if (!inserted) throw reject();
+      if (!inserted) {
+        // An immutable claim survives arbitrary redelivery. Only the exact prior refusal can be reclaimed.
+        const retry = await this.db
+          .updateTable("device_host_decisions")
+          .set({
+            id,
+            tree_id: key.treeId,
+            placement_id: placementId,
+            dispatched_at: new Date(),
+            closed_at: null,
+            decision: null,
+          })
+          .where("org_id", "=", orgId)
+          .where("account_id", "=", accountId)
+          .where("device_id", "=", deviceId)
+          .where("conversation_id", "=", conversationId)
+          .where("kind", "=", "message")
+          .where("turn_id", "=", req.messageId)
+          .where(sql<string>`decision->>'outcome'`, "in", [
+            "tree_gone",
+            "placement_sealed",
+            "reconciliation_pending",
+            "unsent",
+          ])
+          .returning("id")
+          .executeTakeFirst();
+        if (!retry) throw reject();
+      }
     }
     const { bindingId, deadline } = b
       ? { bindingId: b.id, deadline: await installedTreeDeadline(this.db, key) }
@@ -402,8 +464,7 @@ export class LocalAdmissions {
           mode,
           root,
           initiator,
-          grant,
-          personModeId: call ? undefined : person?.id,
+          personModeId: person?.id,
         });
     const admission = parseServiceAdmission({
       ...key,
@@ -414,7 +475,6 @@ export class LocalAdmissions {
       cwd: root,
       action,
       ...(deadline && { deadline }),
-      ...(grant?.taskId && { taskId: grant.taskId }),
     });
     await audit(this.db, {
       orgId,
@@ -426,6 +486,7 @@ export class LocalAdmissions {
     return { id, bindingId, admission, revision: b?.revision ?? 1 };
   }
   async validate(w: Owner, service: string, placementId: string, p?: Prepared) {
+    if (w.call) throw reject();
     await this.checkPlacement(w, service, placementId);
     if (!p) return;
     const a = p.admission;
@@ -448,6 +509,7 @@ export class LocalAdmissions {
         .where("account_id", "=", w.accountId)
         .where("id", "=", a.conversationId)
         .where("deleted_at", "is", null)
+        .where("archived_at", "is", null)
         .forShare()
         .executeTakeFirst())
     )
@@ -474,20 +536,6 @@ export class LocalAdmissions {
         .executeTakeFirst())
     )
       throw reject();
-    const g = await this.grant(w, a.root, a.agent, a.mode);
-    if (
-      g &&
-      !(await this.db
-        .selectFrom("device_work_dependencies")
-        .select("binding_id")
-        .where("org_id", "=", w.orgId)
-        .where("binding_id", "=", b.id)
-        .where("authority_id", "=", g.id)
-        .where("authority_kind", "=", "delegation")
-        .where("revision", "=", g.revision)
-        .executeTakeFirst())
-    )
-      throw reject();
     const d = await this.db
       .selectFrom("device_host_decisions")
       .select("id")
@@ -503,32 +551,36 @@ export class LocalAdmissions {
     if (a.action.kind === "answer") await currentTurn(this.db, a, a.treeId, a.action.turnId);
   }
   @Transactional()
-  async finish(p: Prepared, raw?: Uint8Array) {
+  async finish(p: Prepared, raw?: Uint8Array, unsent = false) {
     const a = p.admission;
     const { orgId, deviceId } = a;
     await lockHostDevice(this.db, this.authority, { orgId, deviceId });
-    let reply: unknown;
-    try {
-      reply = raw && JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(raw));
-    } catch {
-      reply = undefined;
+    const outcome = unsent ? "unsent" : dispatchReceipt(raw);
+    if (a.action.kind !== "answer") {
+      const recorded = await this.db
+        .updateTable("device_host_decisions")
+        .set({
+          decision: JSON.stringify({
+            outcome,
+            ...(a.action.kind === "launch" && { launch: true }),
+          }),
+        })
+        .where("org_id", "=", orgId)
+        .where("id", "=", p.id)
+        .where("tree_id", "=", a.treeId)
+        .where("placement_id", "=", a.placementId)
+        .where("kind", "=", "message")
+        .where("decision", "is", null)
+        .returning("id")
+        .executeTakeFirst();
+      if (!recorded) return;
     }
-    const accepted = z.strictObject({ ok: z.literal(true) }).safeParse(reply).success;
-    if (accepted && (a.action.kind !== "launch" || (await confirmTree(this.db, a, p.revision))))
-      return;
-    const refusal = z
-      .strictObject({
-        ok: z.literal(false),
-        code: z.enum(["tree_gone", "service_restarting"]),
-        reason: z.enum(["placement_sealed", "reconciliation_pending"]).optional(),
-        error: z.string(),
-      })
-      .safeParse(reply);
     if (
-      refusal.success &&
-      refusal.data.code === "service_restarting" &&
-      refusal.data.reason === "placement_sealed"
+      outcome === "accepted" &&
+      (a.action.kind !== "launch" || (await confirmTree(this.db, a, p.revision)))
     )
+      return;
+    if (outcome === "placement_sealed")
       await sealPlacement(this.db, this.outbox, {
         orgId,
         deviceId,
@@ -536,7 +588,15 @@ export class LocalAdmissions {
         service: "agents",
         placementId: a.placementId,
       });
-    if (a.action.kind === "launch" || refusal.success) {
+    if (a.action.kind !== "answer" && outcome !== "uncertain") {
+      await this.db
+        .updateTable("device_host_decisions")
+        .set({ closed_at: new Date() })
+        .where("org_id", "=", orgId)
+        .where("id", "=", p.id)
+        .execute();
+    }
+    if (a.action.kind === "launch" || outcome === "tree_gone") {
       await stopTreeBinding(this.db, this.outbox, a, "unconfirmed_delivery");
       await closeTreeRequests(this.db, orgId, a.treeId);
     }

@@ -132,6 +132,14 @@ export async function mirrorDecision(db: KernelSchemaDb, who: LocalOwner, event:
       .where("closed_at", "is", null);
     if (event.type === "external_request_closed")
       q = q.where("request_id", "=", event.payload.requestId);
+    else {
+      const { treeId, turnId } = event.payload;
+      if (!treeId || !turnId) return;
+      q = q
+        .where("tree_id", "=", treeId)
+        .where("turn_id", "=", turnId)
+        .where("kind", "in", ["message", "request"]);
+    }
     await q.execute();
   }
 }

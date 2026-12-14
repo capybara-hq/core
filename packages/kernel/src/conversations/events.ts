@@ -2358,6 +2358,12 @@ export const ConversationEventSchema = z.discriminatedUnion("type", [
       text: externalText,
       interrupt: z.boolean(),
       deliverySeq: z.number().int().positive(),
+      localAuthority: z
+        .union([
+          z.object({ modeId: z.string() }),
+          z.object({ bindingId: z.string(), revision: z.number().int() }),
+        ])
+        .optional(),
     }),
   ),
   /**
@@ -2442,7 +2448,12 @@ export const ConversationEventSchema = z.discriminatedUnion("type", [
    */
   ev(
     "external_turn",
-    z.object({ state: z.enum(["ended", "failed"]), error: externalText.optional() }),
+    z.object({
+      state: z.enum(["ended", "failed"]),
+      treeId: externalId.optional(),
+      turnId: externalId.optional(),
+      error: externalText.optional(),
+    }),
   ),
 ]);
 

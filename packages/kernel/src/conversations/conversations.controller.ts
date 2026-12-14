@@ -324,6 +324,7 @@ class ExternalRequestParamsDto extends createZodDto(
   "ConversationExternalRequestParams",
 ) {}
 const LocalMode = z.strictObject({
+  expectedRevision: z.number().int().nonnegative().max(2147483646),
   deviceId: z.string().min(1),
   agent: z.string().min(1),
   mode: z.string().min(1),

@@ -142,6 +142,7 @@ afterAll(async () => {
 interface Device {
   orgId: string;
   deviceId: string;
+  machineId: string;
   credential: string;
 }
 
@@ -153,7 +154,7 @@ async function connect(device: Device): Promise<FakeDialInMachine> {
     hello: { consent: hostCeiling },
   });
   open.push(machine);
-  machine.onRequest(fakeHostServiceHandler(device.deviceId, EXT));
+  machine.onRequest(fakeHostServiceHandler(device.deviceId, EXT, undefined, device.machineId));
   await waitFor(
     async () => (await redis.get(deviceLeaseKey(device.deviceId))) !== null,
     10_000,
@@ -182,7 +183,7 @@ async function placed(org = orgId) {
         arch: "arm64",
         programVersion: "0.1.0",
       });
-      return { orgId: org, deviceId, credential: issued.credential };
+      return { orgId: org, deviceId, credential: issued.credential, machineId: issued.machineId };
     }),
   );
   const machine = await connect(device);
@@ -232,7 +233,8 @@ async function stopDelivered(deviceId: string, machine: FakeDialInMachine) {
     async () =>
       machine.requests.some(
         (r) =>
-          (r as { op?: unknown }).op === "service.stop" && (r as { name?: unknown }).name === KEY,
+          (r as { op?: unknown }).op === "service.stopHost" &&
+          (r as { service?: unknown }).service === KEY,
       ),
     30_000,
     "the machine received service.stop",

@@ -26,3 +26,6 @@ ALTER TABLE device_service_placements ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL
 DROP POLICY IF EXISTS org_scope ON device_host_decisions;
 CREATE POLICY org_scope ON device_host_decisions USING (rls_admits(org_id)) WITH CHECK (rls_admits(org_id));
 ALTER TABLE device_host_decisions ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY;
+
+-- Unattributed legacy debt can only be settled by the original authenticated machine.
+ALTER TABLE device_host_services ADD COLUMN IF NOT EXISTS placement_id text;

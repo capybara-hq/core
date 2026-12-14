@@ -60,6 +60,7 @@ import { canonicalJson } from "./canonical-json.js";
 import { connectorSetups } from "./connector-setup.js";
 import { type ConnectorAuth, Credentials } from "./credentials.js";
 import { extensionToolPolicies } from "./default-policy.js";
+import { bindHostCall } from "./host-call.js";
 import { toolKeyIssue } from "./naming.js";
 import type { DenialHint, ReportedHost } from "./network-asks.js";
 import { OrgToolSwitches, toolTurnedOffReason } from "./org-tool-switches.js";
@@ -617,7 +618,15 @@ export class ToolRegistry {
     const invoke = (selected: typeof tool, context: BuiltinCallContext) =>
       selected.inflight.run(
         context.signal,
-        (signal) => whileLive({ ...context, signal }, (call) => run(selected, call)),
+        (signal) =>
+          whileLive({ ...context, signal }, (call) => {
+            bindHostCall(
+              call,
+              selected.plugin,
+              extensionToolKey(selected.plugin, selected.spec.name),
+            );
+            return run(selected, call);
+          }),
         registrationKeys.tool(selected.spec.name),
       );
     const deadline = callScopeOf(ctx)?.facts?.deadlineAt;

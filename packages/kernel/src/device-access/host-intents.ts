@@ -1,6 +1,3 @@
-import {sealPlacement} from "../devices/grant-lifecycle.js";
-import {PermissionAuthorityLock} from "../sandbox/permission-authority-lock.js";
-import {lockHostDevice} from "./host-gate.js";
 import { randomUUID } from "node:crypto";
 import {
   DeviceAccessError,
@@ -10,6 +7,7 @@ import {
 } from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable } from "@nestjs/common";
 import { sql } from "kysely";
+import { changeAuthority, sealPlacement } from "../devices/grant-lifecycle.js";
 import {
   type DeviceOwner,
   readEnrollment,
@@ -24,7 +22,9 @@ import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { OutboxService } from "../infra/outbox/outbox.service.js";
 import { MAINTENANCE_QUEUE_NAME } from "../runtime/maintenance-queue.js";
+import { PermissionAuthorityLock } from "../sandbox/permission-authority-lock.js";
 import type { DeviceAccessCaller } from "./device-access.service.js";
+import { lockHostDevice } from "./host-gate.js";
 
 export function hostPlan(caller: DeviceAccessCaller, spec: DeviceServiceSpec) {
   const { extension, services, hostServices, sha256, revision } = caller;
@@ -79,7 +79,7 @@ export class HostIntents {
   constructor(
     @Inject(KernelDb) private readonly db: KernelDb,
     @Inject(TransactionHost) readonly txHost: TransactionHost,
-    @Inject(PermissionAuthorityLock)private readonly authority:PermissionAuthorityLock,
+    @Inject(PermissionAuthorityLock) private readonly authority: PermissionAuthorityLock,
     @Inject(OwnerLock) private readonly owners: OwnerLock,
     @Inject(OutboxService) private readonly outbox: OutboxService,
   ) {}
@@ -103,7 +103,7 @@ export class HostIntents {
   }
   @Transactional()
   async prepare(w: DeviceOwner, plan: HostPlan, interactive: boolean, rotation?: string) {
-    await lockHostDevice(this.db.db,this.authority,w);
+    await lockHostDevice(this.db.db, this.authority, w);
     const current = await readEnrollment(this.db.db, w);
     if (!current?.ceiling.hostServices) throw missing();
     const {
@@ -154,10 +154,11 @@ export class HostIntents {
       .where("service", "=", spec.name)
       .forUpdate()
       .executeTakeFirst();
-    if(rotation && old?.placement_id!==rotation&&old?.rotation_from!==rotation)throw staleDecision();
-    if(old?.status==="retired"&&!rotation)throw restarting();
+    if (rotation && old?.placement_id !== rotation && old?.rotation_from !== rotation)
+      throw staleDecision();
+    if (old?.status === "retired" && !rotation) throw restarting();
     if (old && old.status !== "retired") {
-      if (old.status === "sealed" || old.status === "retiring") throw restarting();
+      if (old.status === "retiring") throw restarting();
       const prior = old.spec as HostPlan;
       if (
         old.machine_id !== machineId ||
@@ -168,14 +169,35 @@ export class HostIntents {
         prior.caller.revision?.sha512 !== plan.caller.revision?.sha512 ||
         prior.spec.entry !== spec.entry ||
         JSON.stringify(prior.spec.args) !== JSON.stringify(spec.args)
-      )
-{
- if(old.status!=="ready")throw staleDecision();
- await this.db.updateTable("device_service_placements").set({next_spec:JSON.stringify(plan)}).where("org_id","=",w.orgId).where("placement_id","=",old.placement_id).execute();
- await sealPlacement(this.db.db,this.outbox,{orgId:w.orgId,deviceId:w.deviceId,extension,service:spec.name,placementId:old.placement_id},old.machine_id!==machineId||old.epoch!==epoch?"enrollment_changed":"digest_changed");
- return "rotating" as const;
- }
-      return { placementId: old.placement_id, generation: old.generation };
+      ) {
+        if (old.status !== "ready") throw staleDecision();
+        await this.db
+          .updateTable("device_service_placements")
+          .set({ next_spec: JSON.stringify(plan) })
+          .where("org_id", "=", w.orgId)
+          .where("placement_id", "=", old.placement_id)
+          .execute();
+        await sealPlacement(
+          this.db.db,
+          this.outbox,
+          {
+            orgId: w.orgId,
+            deviceId: w.deviceId,
+            extension,
+            service: spec.name,
+            placementId: old.placement_id,
+          },
+          old.machine_id !== machineId || old.epoch !== epoch
+            ? "enrollment_changed"
+            : "digest_changed",
+        );
+        return "rotating" as const;
+      }
+      return {
+        placementId: old.placement_id,
+        generation: old.generation,
+        sealed: old.status === "sealed",
+      };
     }
     if (rotation && old?.placement_id !== rotation) throw staleDecision();
     const placementId = randomUUID(),
@@ -187,7 +209,9 @@ export class HostIntents {
       digest,
       placement_id: placementId,
       generation,
-      rotation_from:rotation??null,next_spec:null,spec: JSON.stringify(plan),
+      rotation_from: rotation ?? null,
+      next_spec: null,
+      spec: JSON.stringify(plan),
       status: "installing" as const,
       reservations: 0,
       updated_at: new Date(),
@@ -210,7 +234,7 @@ export class HostIntents {
           service: spec.name,
         })
         .execute();
-    return { placementId, generation };
+    return { placementId, generation, sealed: false };
   }
 
   async list(w: DeviceOwner) {
@@ -269,6 +293,14 @@ export class HostIntents {
             .where("org_id", "=", w.orgId)
             .where("id", "=", prev.id)
             .execute();
+          await changeAuthority(
+            this.db.db,
+            this.outbox,
+            w.orgId,
+            "service-consent",
+            prev.id,
+            "consent_superseded",
+          );
         }
         await this.db
           .insertInto("device_owner_consents")
@@ -285,6 +317,39 @@ export class HostIntents {
             ...(index === 1 && { service, files_digest: digest }),
           })
           .execute();
+      }
+      // Rotation must remain owed even if the one-shot start job never reaches prepare.
+      const extension = scope.caller.extension;
+      const old = await this.db
+        .selectFrom("device_service_placements")
+        .selectAll()
+        .where("org_id", "=", w.orgId)
+        .where("device_id", "=", w.deviceId)
+        .where("extension", "=", extension)
+        .where("service", "=", scope.spec.name)
+        .forUpdate()
+        .executeTakeFirst();
+      if (old && (old.digest !== digest || old.machine_id !== machineId || old.epoch !== epoch)) {
+        await this.db
+          .updateTable("device_service_placements")
+          .set({ next_spec: JSON.stringify(scope) })
+          .where("org_id", "=", w.orgId)
+          .where("placement_id", "=", old.placement_id)
+          .execute();
+        await sealPlacement(
+          this.db.db,
+          this.outbox,
+          {
+            orgId: w.orgId,
+            deviceId: w.deviceId,
+            extension,
+            service: scope.spec.name,
+            placementId: old.placement_id,
+          },
+          old.machine_id !== machineId || old.epoch !== epoch
+            ? "enrollment_changed"
+            : "digest_changed",
+        );
       }
       await this.outbox.add({
         queue: MAINTENANCE_QUEUE_NAME,

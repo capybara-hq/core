@@ -79,3 +79,71 @@ it.each([
     ).toThrow();
   },
 );
+
+import { dispatchReceipt } from "../../src/device-access/local-admissions.js";
+import { attachCallScope, endCall, markCallLive } from "../../src/tools/call-scope.js";
+import { bindHostCall, hostCall } from "../../src/tools/host-call.js";
+
+it("requires correlated strict receipts and treats malformed responses as uncertain", () => {
+  const receipt = (r: unknown) => dispatchReceipt(Buffer.from(JSON.stringify(r)));
+  expect(dispatchReceipt()).toBe("uncertain");
+  expect(receipt({ code: "tree_gone" })).toBe("uncertain");
+  expect(receipt({ ok: false, code: "tree_gone", error: "gone", reported: true })).toBe(
+    "uncertain",
+  );
+  expect(receipt({ ok: false, code: "tree_gone", error: "gone" })).toBe("tree_gone");
+  for (const reason of ["placement_sealed", "reconciliation_pending"])
+    expect(receipt({ ok: false, code: "service_restarting", reason, error: "busy" })).toBe(reason);
+  expect(receipt({ ok: false, code: "service_restarting", error: "busy" })).toBe("uncertain");
+  expect(receipt({ ok: true, code: "already_handled" })).toBe("already_handled");
+  expect(receipt({ ok: true })).toBe("accepted");
+});
+it("binds the live principal, root, plugin and invocation before handing the call to a tool", () => {
+  const call = {
+    orgId: "o",
+    accountId: "a",
+    ownerAccountId: "a",
+    agentId: "agent",
+    conversationId: "c",
+    rootConversationId: "root",
+    callId: "id",
+    idempotencyKey: "key",
+    signal: new AbortController().signal,
+  };
+  const facts = {
+    toolKey: "tool",
+    runId: "r",
+    step: 1,
+    agentVersion: 1,
+    unattended: true,
+    rootConversationId: "root",
+  };
+  const scope = attachCallScope(call, facts);
+  markCallLive(call);
+  bindHostCall(call, "plugin", "wrong");
+  expect(hostCall(call, "plugin")).toBeUndefined();
+  bindHostCall(call, "plugin", "tool");
+  expect(hostCall(call, "plugin")?.runId).toBe("r");
+  expect(hostCall(call, "other")).toBeUndefined();
+  for (const field of [
+    "accountId",
+    "ownerAccountId",
+    "conversationId",
+    "rootConversationId",
+    "callId",
+    "idempotencyKey",
+  ] as const) {
+    const old = call[field];
+    call[field] = "other";
+    expect(hostCall(call, "plugin")).toBeUndefined();
+    call[field] = old;
+  }
+  scope.facts = { ...facts, runId: "other" };
+  expect(hostCall(call, "plugin")).toBeUndefined();
+  scope.facts = facts;
+  scope.watch = true;
+  expect(hostCall(call, "plugin")).toBeUndefined();
+  delete scope.watch;
+  endCall(call);
+  expect(hostCall(call, "plugin")).toBeUndefined();
+});

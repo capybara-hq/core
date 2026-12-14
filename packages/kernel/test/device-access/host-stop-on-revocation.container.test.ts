@@ -134,7 +134,7 @@ afterAll(async () => {
  * of its program (a fresh one unless given).
  */
 async function connectToB(
-  device: { deviceId: string; credential: string },
+  device: { deviceId: string; machineId: string; credential: string },
   consent?: MachineConsent,
   programRunId?: string,
 ): Promise<FakeDialInMachine> {
@@ -145,7 +145,7 @@ async function connectToB(
     hello: { consent: consent ?? hostCeiling },
   });
   open.push(machine);
-  machine.onRequest(fakeHostServiceHandler(device.deviceId, EXT));
+  machine.onRequest(fakeHostServiceHandler(device.deviceId, EXT, undefined, device.machineId));
   await waitFor(
     async () => (await redis.get(deviceLeaseKey(device.deviceId))) !== null,
     10_000,
@@ -179,7 +179,7 @@ async function placed(
         arch: "arm64",
         programVersion: "0.1.0",
       });
-      return { deviceId, credential: issued.credential };
+      return { deviceId, credential: issued.credential, machineId: issued.machineId };
     }),
   );
   const machine = await connectToB(device, opts.consent, opts.programRunId);
@@ -253,7 +253,8 @@ async function stopDelivered(m: { deviceId: string; machine: FakeDialInMachine }
     async () =>
       m.machine.requests.some(
         (r) =>
-          (r as { op?: unknown }).op === "service.stop" && (r as { name?: unknown }).name === KEY,
+          (r as { op?: unknown }).op === "service.stopHost" &&
+          (r as { service?: unknown }).service === KEY,
       ),
     30_000,
     "the machine received service.stop",
@@ -445,8 +446,28 @@ describe("host services across a program restart", () => {
       .where("device_id", "=", deviceId)
       .execute();
   /** The machine goes away; `stopped`: its program ended and stopped its host services. */
-  async function away(m: { deviceId: string; machine: FakeDialInMachine }, stopped: boolean) {
-    if (stopped) await fakeHostServiceHandler(m.deviceId, EXT)({ op: "service.stop", name: KEY });
+  async function away(
+    m: { deviceId: string; machineId: string; machine: FakeDialInMachine },
+    stopped: boolean,
+  ) {
+    if (stopped) {
+      const row = await db
+        .selectFrom("device_host_services")
+        .select("placement_id")
+        .where("device_id", "=", m.deviceId)
+        .executeTakeFirstOrThrow();
+      await fakeHostServiceHandler(
+        m.deviceId,
+        EXT,
+        undefined,
+        m.machineId,
+      )({
+        op: "service.stopHost",
+        machineId: m.machineId,
+        placementId: row.placement_id,
+        service: KEY,
+      });
+    }
     await m.machine.close();
     await waitFor(
       async () => (await redis.get(deviceLeaseKey(m.deviceId))) === null,

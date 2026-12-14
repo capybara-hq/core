@@ -178,7 +178,7 @@ const signIn = (accountId: string, deviceId: string) =>
         arch: "arm64",
         programVersion: "0.1.0",
       });
-      return issued.credential;
+      return issued;
     }),
   );
 
@@ -188,18 +188,18 @@ const signIn = (accountId: string, deviceId: string) =>
  */
 async function connectMachine(
   deviceId: string,
-  credential: string,
+  credential: { credential: string; machineId: string },
   consent: MachineConsent | undefined,
   before?: (body: unknown) => Promise<void>,
 ) {
   const requests: string[] = [];
   const machine = await FakeDialInMachine.connect({
     url: wsUrl,
-    credential,
+    credential: credential.credential,
     hello: { ...(consent !== undefined && { consent }) },
   });
   open.push(machine);
-  const handler = fakeHostServiceHandler(deviceId, EXT);
+  const handler = fakeHostServiceHandler(deviceId, EXT, undefined, credential.machineId);
   machine.onRequest(async (body) => {
     const op = (body as { op?: unknown }).op;
     if (typeof op === "string") requests.push(op);
@@ -398,17 +398,21 @@ describe("machine consent reports", () => {
     );
     expect((await stored(m.deviceId)).consent).toEqual(closed);
     await stoppedOn(m.deviceId);
-    expect(again.requests).toContain("service.stop");
+    expect(again.requests).toContain("service.stopHost");
   });
 
-  it("a new sign-in's first report owes the stops of placed services it does not list", async () => {
+  it("a new enrollment cannot acknowledge an old enrollment stop", async () => {
     const m = await started();
     // the machine signs in again (a new credential and machine row, no consent stored yet) and
     // reports a consent that no longer lists the service
     const credential = await signIn(m.me.accountId, m.deviceId);
     const again = await connectMachine(m.deviceId, credential, consentOf());
-    await stoppedOn(m.deviceId);
-    expect(again.requests).toContain("service.stop");
+    await waitFor(
+      async () => (await placements(m.deviceId)).some((row) => row.stop_owed_at !== null),
+      10000,
+      "original enrollment stop remains owed",
+    );
+    expect(again.requests).not.toContain("service.stopHost");
   });
 
   it("personalDevices shows a stored consent it cannot read as unknown", async () => {

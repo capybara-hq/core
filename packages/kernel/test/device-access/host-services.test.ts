@@ -65,6 +65,7 @@ import { DeviceServices } from "../../src/sandbox/device-services.js";
 import { DeviceProviders } from "../../src/sandbox/providers.js";
 import { CommandReviewService } from "../../src/sandbox/review/review.service.js";
 import { attachCallScope, markCallLive } from "../../src/tools/call-scope.js";
+import { bindHostCall } from "../../src/tools/host-call.js";
 import {
   echoHostServiceSpec,
   echoServiceSpec,
@@ -206,6 +207,7 @@ const newMember = async (): Promise<Member> => {
 /** A device of a member's and its machine credential. */
 interface Machine {
   deviceId: string;
+  machineId: string;
   credential: string;
 }
 
@@ -227,7 +229,7 @@ async function connect(
     hello: { consent: consentOf({ outsideSandbox }), ...extra },
   });
   open.push(machine);
-  machine.onRequest(wrap(fakeHostServiceHandler(m.deviceId, EXT)));
+  machine.onRequest(wrap(fakeHostServiceHandler(m.deviceId, EXT, undefined, m.machineId)));
   await waitFor(
     async () => (await redis.get(deviceLeaseKey(m.deviceId))) !== null,
     10_000,
@@ -277,7 +279,7 @@ async function machineOf(
         arch: "arm64",
         programVersion: "0.1.0",
       });
-      return { deviceId, credential: issued.credential };
+      return { deviceId, credential: issued.credential, machineId: issued.machineId };
     }),
   );
   if (opts.connect !== false)
@@ -318,6 +320,7 @@ function callIn(
     ...over,
   };
   attachCallScope(call, {
+    toolKey: "fixture",
     runId: randomUUID(),
     step: 0,
     rootConversationId: conv.conversationId,
@@ -326,6 +329,7 @@ function callIn(
   });
   // live as while the pipeline runs the call's handler
   markCallLive(call);
+  bindHostCall(call, CALLER.extension, "fixture");
   return call;
 }
 
@@ -621,7 +625,32 @@ describe("host device services", () => {
       turnId: turn_id,
     });
     await expect(decideAnswer(db, who, "one", "no", "web")).rejects.toThrow();
-    await ask("two");
+    const queued = randomUUID();
+    await db
+      .insertInto("device_host_decisions")
+      .values({
+        ...binding,
+        id: randomUUID(),
+        turn_id: queued,
+        kind: "message",
+        scope: "{}",
+        dispatched_at: new Date(),
+      })
+      .execute();
+    await ask("two", queued);
+    for (const payload of [
+      { state: "ended" as const },
+      { state: "ended" as const, treeId: randomUUID(), turnId: queued },
+      { state: "failed" as const, treeId: tree_id, turnId: turn_id },
+    ])
+      await mirrorDecision(db, who, { type: "external_turn", payload });
+    await ask("still-live", queued);
+    await expect(ask("closed", turn_id)).rejects.toThrow();
+    await mirrorDecision(db, who, {
+      type: "external_request_closed",
+      payload: { requestId: "still-live", reason: "expired" },
+    });
+    await expect(decideAnswer(db, who, "still-live", "yes", "web")).rejects.toThrow();
     await closeTreeRequests(db, orgId, tree_id);
     await expect(decideAnswer(db, who, "two", "no", "web")).rejects.toThrow();
   });
@@ -1058,7 +1087,7 @@ describe("host device services", () => {
     let first = true;
     const slow = await machineOf(me, {
       wrap: (h) => async (body) => {
-        if ((body as { op?: string }).op === "service.stop" && first) {
+        if ((body as { op?: string }).op === "service.stopHost" && first) {
           first = false;
           entered();
           await held;
@@ -1380,7 +1409,7 @@ describe("owed host service stops", () => {
     let stopsTried = 0;
     const { m } = await running({
       wrap: (h) => async (body) => {
-        if ((body as { op?: string }).op === "service.stop") {
+        if ((body as { op?: string }).op === "service.stopHost") {
           stopsTried++;
           if (failing) throw new Error("the machine could not stop it");
         }
@@ -1529,15 +1558,13 @@ describe("owed host service stops", () => {
     // the deletion's transaction marked the placement owed and owed its delivery
     await waitFor(async () => seen.length > 0, 30_000, "delivery owed");
     expect(seen[0]).toEqual([expect.objectContaining({ stop_owed_at: expect.any(Date) })]);
-    // the machine is closed as deleted, and the delivery settles the placement of the deleted
-    // device: capybara-device stops every host service at that terminal close (packages/device,
-    // "start: the program's end stops host services")
     expect((await machine.closed).reason).toMatch(/deleted/);
-    await waitFor(
-      async () => (await placements(m.deviceId)).length === 0,
-      10_000,
-      "placement settled",
+    await inOrg(() =>
+      k.app.get(HostServiceAccess).deliverOwedStops({ orgId, deviceId: m.deviceId }),
     );
+    expect(await placements(m.deviceId)).toEqual([
+      expect.objectContaining({ stop_owed_at: expect.any(Date) }),
+    ]);
   });
 
   it("removing the person from the org owes their host services' stop", async () => {
@@ -1550,11 +1577,12 @@ describe("owed host service stops", () => {
     expect(res.statusCode, res.body).toBe(204);
     await waitFor(async () => seen.length > 0, 30_000, "delivery owed");
     expect(seen[0]).toEqual([expect.objectContaining({ stop_owed_at: expect.any(Date) })]);
-    await waitFor(
-      async () => (await placements(m.deviceId)).length === 0,
-      10_000,
-      "placement settled",
+    await inOrg(() =>
+      k.app.get(HostServiceAccess).deliverOwedStops({ orgId, deviceId: m.deviceId }),
     );
+    expect(await placements(m.deviceId)).toEqual([
+      expect.objectContaining({ stop_owed_at: expect.any(Date) }),
+    ]);
   });
 
   it("disabling the account revokes the live socket and owes its host service stop", async () => {

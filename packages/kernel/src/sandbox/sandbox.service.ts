@@ -336,6 +336,7 @@ export type DeviceServiceMethods = Pick<
   | "declarations"
   | "ensureService"
   | "stopService"
+  | "stopHostService"
   | "serviceRequest"
   | "openStream"
   | "syncServiceNetwork"
@@ -345,6 +346,7 @@ function serviceMethodsOf(impl: DeviceProvider): DeviceServiceMethods {
   return {
     declarations: impl.declarations,
     ...(impl.ensureService && { ensureService: impl.ensureService.bind(impl) }),
+    ...(impl.stopHostService && { stopHostService: impl.stopHostService.bind(impl) }),
     ...(impl.stopService && { stopService: impl.stopService.bind(impl) }),
     ...(impl.syncServiceNetwork && { syncServiceNetwork: impl.syncServiceNetwork.bind(impl) }),
     ...(impl.serviceRequest && { serviceRequest: impl.serviceRequest.bind(impl) }),

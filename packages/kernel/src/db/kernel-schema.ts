@@ -1737,6 +1737,7 @@ export interface DeviceSiteGrantsTable {
  * confirms it.
  */
 export interface DeviceHostServicesTable {
+  placement_id: NullableText;
   org_id: string;
   device_id: string;
   extension: string;

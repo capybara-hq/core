@@ -4,6 +4,7 @@ import {
   type ConversationTargetCall,
   type ConversationTargetInfo,
   CtxReadError,
+  DeviceAccessError,
   EXTERNAL_EVENT_LIMITS,
   type ExternalConversationState,
   type ExternalEvent,
@@ -23,6 +24,7 @@ import {
   decideAnswer,
   mirrorDecision,
 } from "../../device-access/host-decisions.js";
+import { lockHostDevice } from "../../device-access/host-gate.js";
 import { endLocalTree } from "../../device-access/local-admissions.js";
 import { issuePersonHandle, revokePersonHandle } from "../../device-access/person-handles.js";
 import { ConversationDevices } from "../../devices/conversation-devices.js";
@@ -51,6 +53,8 @@ import { QueueModule } from "../../infra/queue/queue.module.js";
 import { KERNEL_LOGGER } from "../../infra/tokens.js";
 import { linkSignals } from "../../linked-signal.js";
 import type { KernelLogger } from "../../log.js";
+import { PermissionCeilingWritesModule } from "../../sandbox/permission-authority.module.js";
+import { PermissionAuthorityLock } from "../../sandbox/permission-authority-lock.js";
 import { untilAborted } from "../../until-aborted.js";
 import { type ConversationView, toView, viewColumns } from "../conversations.service.js";
 import { type AppendEvent, EventLog, EventLogModule } from "../event-log.js";
@@ -78,7 +82,9 @@ export interface ConversationTargetItem {
   label: string;
   /** The extension's display name, for `lib/extension-label.ts`; null when it has none. */
   displayName: LocalizedName | null;
-  target: ConversationTargetInfo;
+  target: Omit<ConversationTargetInfo, "devices"> & {
+    devices: (ConversationTargetInfo["devices"][number] & { restarting?: boolean })[];
+  };
 }
 
 /** A first message that starts an external conversation (`POST …/conversations/first-message`). */
@@ -277,8 +283,16 @@ function projectExternal(
       return { type: e.type, payload: { requestId, reason } };
     }
     case "external_turn": {
-      const { state, error } = e.payload;
-      return { type: e.type, payload: { state, ...(error !== undefined && { error }) } };
+      const { state, error, treeId, turnId } = e.payload;
+      return {
+        type: e.type,
+        payload: {
+          state,
+          ...(treeId && { treeId }),
+          ...(turnId && { turnId }),
+          ...(error !== undefined && { error }),
+        },
+      };
     }
   }
 }
@@ -348,6 +362,7 @@ export class ExternalConversationsService {
     /** The owner's inbox item for each request (spec call 8). */
     @Inject(InboxItemsService)
     private readonly inbox: Pick<InboxItemsService, "post" | "resolveKernelItem">,
+    @Inject(PermissionAuthorityLock) private readonly authority: PermissionAuthorityLock,
   ) {}
 
   // ---- targets ----
@@ -532,7 +547,15 @@ export class ExternalConversationsService {
     assertOptionsFit(target, deviceId, req);
     const label = target.label[req.locale ?? "en"] || target.label.en || req.targetKey;
     const offered = target.devices.find((d) => d.deviceId === deviceId);
-    const choice = offered?.modes.find((o) => o.id === (req.mode ?? offered.defaults.mode));
+    let selected = req.mode ?? offered?.defaults.mode;
+    if (!selected && req.extension === "local-agents") {
+      try {
+        selected = localAgentModePolicy(req.targetKey, "person").mode;
+      } catch {
+        throw targetUnavailable("unsupported local agent");
+      }
+    }
+    const choice = offered?.modes.find((o) => o.id === selected);
     const id = randomUUID();
     let event: ConversationEvent | undefined;
     try {
@@ -669,6 +692,7 @@ export class ExternalConversationsService {
       .returning("id")
       .executeTakeFirst();
     if (!row) return undefined;
+    const modeId = randomUUID();
     if (launch && req.extension === "local-agents") {
       const evidence = {
         accountId,
@@ -681,7 +705,7 @@ export class ExternalConversationsService {
       await this.db
         .insertInto("device_person_modes")
         .values({
-          id: randomUUID(),
+          id: modeId,
           org_id: orgId,
           account_id: accountId,
           device_id: deviceId,
@@ -704,7 +728,13 @@ export class ExternalConversationsService {
       {
         type: "external_user_message",
         idemKey: userMessageIdemKey(req.clientMessageId),
-        payload: { messageId: randomUUID(), text: req.text, interrupt: false, deliverySeq: 1 },
+        payload: {
+          messageId: randomUUID(),
+          text: req.text,
+          interrupt: false,
+          deliverySeq: 1,
+          ...(req.extension === "local-agents" && { localAuthority: { modeId } }),
+        },
       },
     ]);
     await this.outbox.add(externalCallJob({ orgId, conversationId: id, call: "start", seq: 1 }));
@@ -805,6 +835,7 @@ export class ExternalConversationsService {
     // a session that never started takes no messages: none would reach it as a `send`
     if (startDropped(live)) throw externalEnded();
     if (live.account_id !== accountId) throw notFound();
+    let localAuthority: { modeId: string } | { bindingId: string; revision: number } | undefined;
     if (live.external?.extension === "local-agents") {
       if (
         !live.device_id ||
@@ -813,7 +844,7 @@ export class ExternalConversationsService {
         throw closed();
       const active = await this.db
         .selectFrom("device_work_bindings")
-        .select(["status", "deadline", "acked_revision", "revision"])
+        .select(["id", "status", "deadline", "acked_revision", "revision"])
         .where("org_id", "=", orgId)
         .where("device_id", "=", live.device_id)
         .where("account_id", "=", accountId)
@@ -828,19 +859,20 @@ export class ExternalConversationsService {
             (active.deadline.getTime() <= Date.now() || active.acked_revision !== active.revision)))
       )
         throw closed();
-      if (
-        !active &&
-        !(await this.db
+      if (active?.deadline) localAuthority = { bindingId: active.id, revision: active.revision };
+      else {
+        const person = await this.db
           .selectFrom("device_person_modes")
           .select("id")
           .where("org_id", "=", orgId)
-          .where("conversation_id", "=", conversationId)
           .where("account_id", "=", accountId)
           .where("device_id", "=", live.device_id)
+          .where("conversation_id", "=", conversationId)
           .where("revoked_at", "is", null)
-          .executeTakeFirst())
-      )
-        throw closed();
+          .executeTakeFirst();
+        if (!person) throw closed();
+        localAuthority = { modeId: person.id };
+      }
     }
 
     const { max } = await this.db
@@ -862,6 +894,7 @@ export class ExternalConversationsService {
           text: input.text,
           interrupt: input.interrupt,
           deliverySeq: seq,
+          ...(localAuthority && { localAuthority }),
         },
       },
     ]);
@@ -909,7 +942,7 @@ export class ExternalConversationsService {
     orgId: string,
     conversationId: string,
     principal: Principal,
-    body: { deviceId: string; agent: string; mode: string; root: string },
+    body: { deviceId: string; agent: string; mode: string; root: string; expectedRevision: number },
   ) {
     const accountId = decisionSessionAccountId(principal);
     await this.writableExternal(orgId, conversationId, accountId);
@@ -926,9 +959,10 @@ export class ExternalConversationsService {
     orgId: string,
     conversationId: string,
     accountId: string,
-    body: { deviceId: string; agent: string; mode: string; root: string },
+    body: { deviceId: string; agent: string; mode: string; root: string; expectedRevision: number },
   ) {
     const { deviceId, agent, mode, root } = body;
+    await lockHostDevice(this.db.db, this.authority, { orgId, deviceId });
     const c = await this.lockLive(orgId, conversationId);
     const who = { orgId, conversationId, deviceId, accountId };
     if (
@@ -963,6 +997,8 @@ export class ExternalConversationsService {
       .where("conversation_id", "=", conversationId)
       .orderBy("revision", "desc")
       .executeTakeFirst();
+    if ((prior?.revision ?? 0) !== body.expectedRevision)
+      throw new ApiError("conflict", "Refresh the current mode before confirming.");
     await this.db
       .updateTable("device_person_modes")
       .set({ revoked_at: new Date(), revoked_reason: "mode_change" })
@@ -977,7 +1013,7 @@ export class ExternalConversationsService {
           placementId: b.placement_id,
           service: b.service,
         });
-    if (active.length) return false;
+
     const revision = (prior?.revision ?? 0) + 1;
     const evidence = { ...body, accountId, conversationId, revision, initiator: "person" };
     await this.db
@@ -992,6 +1028,7 @@ export class ExternalConversationsService {
         mode,
         root,
         revision,
+        ...(active.length && { revoked_at: new Date(), revoked_reason: "waiting_for_stop" }),
         decision: JSON.stringify(evidence),
       })
       .execute();
@@ -1002,7 +1039,7 @@ export class ExternalConversationsService {
       target: conversationId,
       detail: evidence,
     });
-    return true;
+    return active.length === 0;
   }
 
   @Transactional()
@@ -1122,6 +1159,7 @@ export class ExternalConversationsService {
       .where("org_id", "=", orgId)
       .where("kind", "=", "external")
       .where("deleted_at", "is", null)
+      .where("archived_at", "is", null)
       .forUpdate()
       .executeTakeFirst();
     if (!row) throw notFound();
@@ -1280,6 +1318,19 @@ export class ExternalConversationsService {
       }
     }
     const ext = conv.external;
+    const localMessage = ext.extension === "local-agents" ? message?.messageId : undefined;
+    if (localMessage) {
+      const previous = await this.localReceipt(d, localMessage);
+      if (previous === "accepted" || previous === "already_handled") {
+        await this.markDelivered(d, seq);
+        return;
+      }
+      if (previous === "uncertain") {
+        const toSeq = await this.dropIn(d, seq);
+        if (toSeq !== null) await this.eventLog.notify(d.conversationId, toSeq);
+        return;
+      }
+    }
     if (ext.extension === "local-agents" && d.call === "answer") {
       if (!conv.device_id || !d.decisionId) return;
       const decision = await this.db
@@ -1390,6 +1441,18 @@ export class ExternalConversationsService {
           : Math.max(EXTERNAL_CALL_TIMEOUT_MS, this.config.get().tools.timeoutMs),
       );
     } catch (err) {
+      if (localMessage) {
+        const receipt = await this.localReceipt(d, localMessage);
+        if (receipt === "accepted" || receipt === "already_handled") {
+          await this.markDelivered(d, seq);
+          return;
+        }
+        if (
+          receipt === "retry" ||
+          (!receipt && err instanceof DeviceAccessError && err.code === "host_service_restarting")
+        )
+          return;
+      }
       if (!last) throw err;
       this.log.error("external call dropped after its retries", {
         ...fields,
@@ -1402,7 +1465,37 @@ export class ExternalConversationsService {
       await this.eventLog.publishChanged(d.conversationId, "external_state");
       return;
     }
+    if (localMessage) {
+      // A target result is presentation, never proof of acceptance or a safe retry.
+      const receipt = await this.localReceipt(d, localMessage);
+      if (receipt === "retry") return;
+      if (receipt !== "accepted" && receipt !== "already_handled") {
+        const toSeq = await this.dropIn(d, seq);
+        if (toSeq !== null) await this.eventLog.notify(d.conversationId, toSeq);
+        return;
+      }
+    }
     if (d.call === "start" || d.call === "send") await this.markDelivered(d, seq);
+  }
+
+  private async localReceipt(d: ExternalCallJobData, messageId: string) {
+    const row = await this.db
+      .selectFrom("device_host_decisions")
+      .select("decision")
+      .where("org_id", "=", d.orgId)
+      .where("conversation_id", "=", d.conversationId)
+      .where("kind", "=", "message")
+      .where("turn_id", "=", messageId)
+      .executeTakeFirst();
+    if (!row) return;
+    const outcome = (row.decision as { outcome?: string } | null)?.outcome;
+    if (outcome === "accepted" || outcome === "already_handled") return outcome;
+    if (
+      outcome &&
+      ["tree_gone", "placement_sealed", "reconciliation_pending", "unsent"].includes(outcome)
+    )
+      return "retry";
+    return "uncertain";
   }
 
   /** The `external_user_message` of `deliverySeq`, as the target receives it. */
@@ -1596,8 +1689,10 @@ export class ExternalConversationsService {
       }
     }
     fence();
-    if (!appends.length) return { toSeq: null, limited };
-    const r = await this.eventLog.appendInReport(conversationId, appends);
+
+    const r = appends.length
+      ? await this.eventLog.appendInReport(conversationId, appends)
+      : { events: [], fresh: [] };
     const written = r.events.filter((_, i) => r.fresh[i] === true);
     // A value above the limit marks a paused bucket, even when a whole batch did not fit.
     const count = limited
@@ -1613,13 +1708,7 @@ export class ExternalConversationsService {
     // a new request also reaches the owner's inbox (spec call 8), and a closed one leaves it (as
     // an answer does), in the same transaction
     for (const e of written) {
-      if (
-        extension === "local-agents" &&
-        deviceId &&
-        (e.type === "external_request" ||
-          e.type === "external_turn" ||
-          e.type === "external_request_closed")
-      )
+      if (extension === "local-agents" && deviceId && e.type === "external_request")
         await mirrorDecision(
           this.db.db,
           { orgId, accountId, deviceId, conversationId },
@@ -1634,6 +1723,12 @@ export class ExternalConversationsService {
           requestItemKey(conversationId, e.payload.requestId),
         );
     }
+    // Terminal evidence survives presentation deduplication and the daily log budget.
+    if (extension === "local-agents" && deviceId)
+      for (const event of events) {
+        if (event.type === "external_turn" || event.type === "external_request_closed")
+          await mirrorDecision(this.db.db, { orgId, deviceId, accountId, conversationId }, event);
+      }
     fence();
     return { toSeq: written.length === 0 ? null : Math.max(...written.map((e) => e.seq)), limited };
   }
@@ -1843,6 +1938,7 @@ const EXTERNAL_CALLS_QUEUE_MODULE = QueueModule.registerQueue(EXTERNAL_CALLS_QUE
 @Module({
   imports: [
     ExtensionsModule,
+    PermissionCeilingWritesModule,
     CapabilityAvailabilityModule,
     EventLogModule,
     DevicesModule,
