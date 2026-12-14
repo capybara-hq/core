@@ -274,9 +274,14 @@ describe("keep awake", () => {
   });
 });
 
-it.each(["zh", "en"] as const)(
-  "retirement hides internal IDs and submits the exact old snapshot in %s",
-  async (locale) => {
+it.each([
+  ["zh", true],
+  ["en", true],
+  ["zh", false],
+  ["en", undefined],
+] as const)(
+  "retirement hides internal IDs and submits only the snapshot (%s, sign-in %s)",
+  async (locale, retirementRequiresSignIn) => {
     const copy = locale === "zh" ? zh.owner : en.owner;
     const retirement = { machineId: "old", fence: "old-fence" };
     await render(dev(true), {
@@ -286,6 +291,7 @@ it.each(["zh", "en"] as const)(
           json(200, {
             machineId: "other",
             retirement,
+            retirementRequiresSignIn,
             pending: false,
             consents: [],
             ceiling: null,
@@ -299,7 +305,7 @@ it.each(["zh", "en"] as const)(
     await user.click(screen.getByRole("button", { name: copy.retire }));
     const dialog = await screen.findByRole("dialog");
     expect(dialog.textContent).toContain(copy.retireWarning.replace("{product}", "Capybara"));
-    expect(dialog.textContent).toContain(copy.retireSignIn);
+    expect(dialog.textContent?.includes(copy.retireSignIn)).toBe(retirementRequiresSignIn === true);
     expect(document.body.textContent).not.toContain("old-fence");
     expect(dialog.textContent).not.toContain("e1");
     expect(calls.some((c) => c.method === "POST")).toBe(false);
@@ -353,6 +359,7 @@ it("reviews the complete changed digest and decides only its pending intent", as
       [`GET ${BASE}/e1/host-decisions`]: () =>
         json(200, {
           pending: [
+            { intentId: "no-expiry", service: "browser.worker", digest },
             { intentId: "review", service: "browser.main", digest, expiresAt: Date.now() + 60000 },
           ],
         }),
@@ -360,6 +367,7 @@ it("reviews the complete changed digest and decides only its pending intent", as
     },
   });
   const user = userEvent.setup();
+  expect(await screen.findByText("browser.worker")).toBeTruthy();
   await user.click(await screen.findByText(en.owner.allow));
   const dialog = await screen.findByRole("dialog");
   expect(dialog.textContent).toContain(digest);

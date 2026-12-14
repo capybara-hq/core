@@ -7,6 +7,7 @@ export interface Machine {
   machineId: string | null;
   ceiling: ({ epoch: string; revision: number } & Record<Gate, boolean>) | null;
   pending: boolean;
+  retirementRequiresSignIn?: boolean;
   retirement?: { machineId: string | null; fence: string };
   consents: {
     id: string;
@@ -61,7 +62,7 @@ export const hostDecisionsQuery = (org: string, id: string) =>
     freshness: "live",
     fn: () =>
       apiFetch<{
-        pending: { intentId: string; service: string; digest: string; expiresAt: number }[];
+        pending: { intentId: string; service: string; digest: string; expiresAt?: number }[];
       }>(`${base(org, id)}/host-decisions`),
   });
 export const issueGrant = (org: string, id: string, input: GrantInput, target: Target) =>

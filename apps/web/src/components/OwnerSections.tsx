@@ -109,9 +109,10 @@ export function OwnerSections({ orgId, device }: { orgId: string; device: Device
                 onClick={() =>
                   setDecision({
                     title: t("retire"),
-                    detail: debt.machineId
-                      ? [t("retireWarning"), t("retireSignIn")].join(" ")
-                      : t("retireWarning"),
+                    detail:
+                      m?.retirementRequiresSignIn === true
+                        ? [t("retireWarning"), t("retireSignIn")].join(" ")
+                        : t("retireWarning"),
                     run: () => retire(orgId, id, debt),
                   })
                 }
@@ -166,9 +167,14 @@ export function OwnerSections({ orgId, device }: { orgId: string; device: Device
             {hosts.data?.pending.map((p) => (
               <Subsection key={p.intentId} title={p.service} description={p.digest}>
                 <Text variant="prose">{t("digest")}</Text>
-                <Expiry expiresAt={p.expiresAt} />
+                {p.expiresAt === undefined ? (
+                  <Text tone="warn">{t("unavailable")}</Text>
+                ) : (
+                  <Expiry expiresAt={p.expiresAt} />
+                )}
                 <Stack direction="row" gap={8} wrap>
                   {m.ceiling?.hostServices &&
+                    p.expiresAt !== undefined &&
                     p.expiresAt > now &&
                     ask(t("allow"), [p.service, p.digest, t("digest")].join(" "), () =>
                       decideHost(orgId, id, p.intentId, true),
