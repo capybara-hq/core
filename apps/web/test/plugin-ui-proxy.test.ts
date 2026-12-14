@@ -67,6 +67,53 @@ function expectSecurityHeaders(res: Response) {
   expect(res.headers.get("access-control-allow-credentials")).toBeNull();
 }
 
+it("matches a normalized loopback listener without allowing a different port", async () => {
+  vi.stubEnv("CAPYBARA_HTTP__PUBLIC_URL", undefined);
+  vi.stubEnv("PORT", "4310");
+  try {
+    for (const host of ["127.0.0.1:4310", "127.0.0.1:4311", "other.example:4310"]) {
+      const response = await GET(
+        new Request("http://localhost:4310/plugin-ui/browser/page", {
+          headers: { host },
+        }),
+      );
+      expect(response.headers.get("content-security-policy")?.match(/connect-src [^;]+/)?.[0]).toBe(
+        host === "127.0.0.1:4310"
+          ? "connect-src 'self' http://127.0.0.1:4310"
+          : "connect-src 'self'",
+      );
+    }
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});
+
+it("pins connect-src to the public origin and ignores untrusted request headers", async () => {
+  vi.stubEnv("CAPYBARA_HTTP__PUBLIC_URL", "https://web.example:8443/");
+  try {
+    for (const host of ["web.example:8443", "other.example"]) {
+      const response = await GET(
+        new Request("https://internal:3000/plugin-ui/browser/page", {
+          headers: {
+            host,
+            origin: "https://other.example",
+            "x-forwarded-host": "other.example",
+            "x-forwarded-proto": "http",
+          },
+        }),
+      );
+      const csp = response.headers.get("content-security-policy");
+      expect(csp?.split("; ").find((d) => d.startsWith("connect-src"))).toBe(
+        host === "web.example:8443"
+          ? "connect-src 'self' https://web.example:8443"
+          : "connect-src 'self'",
+      );
+    }
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});
+
 describe("/plugin-ui/[...path] 代理", () => {
   it("强制动态渲染；只导出 GET / POST / OPTIONS", () => {
     expect(route.dynamic).toBe("force-dynamic");

@@ -281,6 +281,9 @@ serving containers down ([upgrade.md](upgrade.md#docker-compose)).
   pages allow scripts only from that host (their content security policy), so a rewritten `Host`
   leaves the pages without their scripts. `web` drops `X-Forwarded-Host` like every forwarding
   header, so it can't stand in for `Host` here.
+- Compose also passes `CAPYBARA_PUBLIC_URL` to `web` as `CAPYBARA_HTTP__PUBLIC_URL`. Preserve
+  the public Host including any nonstandard port. WebKit needs this exact origin in the plugin
+  panel connection policy. If the host or scheme differs, the policy falls back to `'self'`.
 - **`CAPYBARA_WEB_TRUST_PROXY`** behind a TLS proxy or load balancer: without it, every client looks
   like the proxy's address and all clients share one login rate limit, and `web` takes every request
   for plain http. With it, `web` also keeps the trusted proxy's `X-Forwarded-Proto` (nginx:

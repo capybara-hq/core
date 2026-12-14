@@ -478,6 +478,7 @@ services:
         condition: service_healthy
     environment:
       CAPYBARA_KERNEL_URL: http://api:8080
+      CAPYBARA_HTTP__PUBLIC_URL: ${CAPYBARA_PUBLIC_URL:-http://localhost:${CAPYBARA_WEB_PORT:-3000}}
       # Behind a TLS proxy (or load balancer) every client would look like the proxy's address and
       # share one login rate limit: set CAPYBARA_WEB_TRUST_PROXY in .env. A proxy on this host with
       # CAPYBARA_WEB_BIND=127.0.0.1: use 1 (one hop; nothing else can reach the port). A proxy on

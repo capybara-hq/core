@@ -312,7 +312,9 @@ describe("the CSPs the document policy leaves alone", () => {
     const embed = await (pluginUiRoute.GET as (req: Request) => Promise<Response>)(
       new Request(`${WEB}/plugin-ui/fake-embed/panel?token=t`),
     );
-    expect(embed.headers.get("content-security-policy")).toBe(EMBED_CSP);
+    expect(embed.headers.get("content-security-policy")).toBe(
+      EMBED_CSP.replace("connect-src 'self'", "connect-src 'self' http://web.example"),
+    );
 
     // server.mjs answers object-store paths before Next: its `sandbox` CSP is all they get
     const cfg = parseObjectStoreProxy({

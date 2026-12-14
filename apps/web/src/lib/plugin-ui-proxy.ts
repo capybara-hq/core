@@ -32,9 +32,8 @@ const BAD_SEGMENT = /[\u0000-\u001f\u007f/\\]/;
  *   页面也是不透明源，拿不到 Web 源的 Cookie / 存储，也不能以 Web 源的身份调 `/api`；
  * - `frame-ancestors 'self'`：只能被我们自己的网页嵌入；
  * - 资源只来自本源（即经本代理的插件路由）；允许内联脚本 / 样式，插件页面可以是单个 HTML；
- * - `connect-src 'self'` 与 `form-action 'self'`：只能连 / 提交到本源。'self' 是整个 Web 源，也包括 `/api`，
- *   CSP 的源表达式不能只写路径（要写绝对源，而代理拿到的 Host 在反向代理后面不可靠），所以没有收窄到
- *   `/plugin-ui/<plugin>/`。`/api` 对嵌入页仍然无用：
+ * - Connections and forms stay on the web origin, which also serves /api. The sandbox,
+ *   cookie policy, CORS and kernel authentication still protect /api:
  *   1. 页面是不透明源（sandbox），它发的请求（fetch 与 iframe 内的表单导航）都是跨站请求，
  *      `SameSite=Lax` 的会话 Cookie `cap_at` 不会带上（Lax 只在顶层 GET 导航时带，沙箱又不给 top-navigation）；
  *   2. 内核对 Cookie 认证的非安全方法还要求 `X-Capybara-Csrf` 头，跨源请求带这个头要预检，`/api` 不应答 CORS；
@@ -169,8 +168,42 @@ function locationInPlugin(location: string, plugin: string): boolean {
   return kernelPathOf(u.pathname)?.startsWith(`/plugins/${plugin}/ui/`) === true;
 }
 
-function withSecurity(headers: Headers): Headers {
+// Next can use the internal listener URL behind a proxy. Only use Host to check a known
+// authority, never as a CSP source. Ignore Origin and all forwarding headers.
+function embedOrigin(req: Request): string | undefined {
+  const url = new URL(req.url);
+  const host = req.headers.get("host")?.toLowerCase() ?? url.host;
+  const configured = process.env.CAPYBARA_HTTP__PUBLIC_URL;
+  const publicUrl = configured ? URL.parse(configured) : url;
+  if (!publicUrl || !["http:", "https:"].includes(publicUrl.protocol)) return;
+  if (publicUrl.protocol !== url.protocol) return;
+  if (host === publicUrl.host && /^[a-z0-9.-]+$/.test(publicUrl.hostname)) return publicUrl.origin;
+
+  // Next normalizes loopback to localhost and uses http://n when it lacks an absolute base.
+  // In local development match only loopback on the listener port (server.mjs).
+  if (
+    !configured &&
+    url.protocol === "http:" &&
+    ["localhost", "127.0.0.1", "0.0.0.0", "n"].includes(url.hostname)
+  ) {
+    for (const name of ["127.0.0.1", "localhost"]) {
+      const local = URL.parse(`http://${name}:${process.env.PORT ?? (url.port || "3000")}`);
+      if (local && host === local.host) return local.origin;
+    }
+  }
+  return;
+}
+
+function withSecurity(headers: Headers, req?: Request): Headers {
   for (const [k, v] of Object.entries(SECURITY_HEADERS)) headers.set(k, v);
+  // WebKit rejects sandboxed fetch under 'self' alone. Keep 'self' for same-host WebSockets.
+  const origin = req && embedOrigin(req);
+  if (origin) {
+    headers.set(
+      "content-security-policy",
+      EMBED_CSP.replace("connect-src 'self'", `connect-src 'self' ${origin}`),
+    );
+  }
   return headers;
 }
 
@@ -234,14 +267,14 @@ export async function proxyPluginUi(req: Request): Promise<Response> {
   return new Response(upstream.body, {
     status: upstream.status,
     statusText: upstream.statusText,
-    headers: withSecurity(out),
+    headers: withSecurity(out, req),
   });
 }
 
 /** CORS 预检：嵌入页带 Authorization 头的请求会先发 OPTIONS。路径不合规同样 404。 */
 export async function preflightPluginUi(req: Request): Promise<Response> {
   if (kernelPathOf(new URL(req.url).pathname) === undefined) return notFound();
-  const headers = withSecurity(new Headers());
+  const headers = withSecurity(new Headers(), req);
   for (const [k, v] of Object.entries(PREFLIGHT_HEADERS)) headers.set(k, v);
   return new Response(null, { status: 204, headers });
 }
