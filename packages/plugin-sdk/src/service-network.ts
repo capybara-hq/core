@@ -5,6 +5,7 @@ import { classifyAddress } from "./network-classes.js";
 
 export const SERVICE_NETWORK_MAX_SCOPES = 64;
 export const SERVICE_NETWORK_MAX_HOSTS = 64;
+export const SERVICE_NETWORK_MAX_LOOPBACK_PORTS = 64;
 export const SERVICE_NETWORK_MAX_LEASE_MS = 60_000;
 
 /** Exact receipt after blocking old connections and closing retired contexts and tunnels. */
@@ -17,17 +18,37 @@ export interface ServiceNetworkAck {
 
 /**
  * Only the kernel selects the route for a sandbox service request. Never accept a
- * plugin-chosen route. Use a fresh UUID v4 or v7 on every authority change.
+ * plugin-chosen route. Use the trusted original call for watches and resumed calls.
+ * Bind viewers to their exact verified conversation and live scope. Generate a fresh
+ * UUID v4 or v7 when private host authority changes. Port-only updates retain the ID.
  */
 export interface ServiceNetworkRoute {
   conversationId: string;
   scopeId: string;
 }
 
+/**
+ * A live kernel grant for this conversation only. Match literal `localhost`, `127.0.0.1`
+ * or `[::1]` and this port exactly. Never accept a DNS alias, private host entry or
+ * plugin payload as loopback authority.
+ */
+export interface ServiceNetworkLoopbackPort {
+  port: number;
+  /** Absolute Unix milliseconds. Enforce the earlier of wall and monotonic expiry
+   * independently per port and for the enclosing lease. Close only expired grants. */
+  expiresAt: number;
+}
+
 /** Exact owner-approved destinations, each including a port. Check every resolved address
  * before dialing it. Preserve public policy and all fixed denials, including loopback. */
 export interface ServiceNetworkScope extends ServiceNetworkRoute {
   hosts: string[];
+  /**
+   * Omission grants no ports. Port-only changes preserve the context and proxy credentials.
+   * Publish port gates atomically, enabling new ports only at commit. Close revoked and
+   * expired sockets before acknowledging the replacement. Keep unrelated ports live.
+   */
+  loopbackPorts?: ServiceNetworkLoopbackPort[];
 }
 
 /**
@@ -145,13 +166,37 @@ function destination(value: unknown): string {
   return value;
 }
 
+function loopbackPorts(value: unknown): ServiceNetworkLoopbackPort[] {
+  const seen = new Set<number>();
+  const ports = boundedArray(value, SERVICE_NETWORK_MAX_LOOPBACK_PORTS, "loopbackPorts").map(
+    (entry) => {
+      const o = strictRecord(entry, ["port", "expiresAt"], "loopback grant");
+      const port = positive(o.port);
+      if (port > 65535 || seen.has(port))
+        throw new TypeError("Expected distinct loopback ports in 1..65535");
+      seen.add(port);
+      return Object.freeze({ port, expiresAt: positive(o.expiresAt) });
+    },
+  );
+  Object.freeze(ports);
+  return ports;
+}
+
 function scope(value: unknown): ServiceNetworkScope {
-  const o = strictRecord(value, [...routeFields, "hosts"], "service network scope");
+  const o = strictRecord(
+    value,
+    [...routeFields, "hosts", "loopbackPorts"],
+    "service network scope",
+  );
   const hosts = boundedArray(o.hosts, SERVICE_NETWORK_MAX_HOSTS, "hosts").map(destination);
   if (!hosts.length || new Set(hosts).size !== hosts.length)
     throw new TypeError("Expected distinct private destinations");
   Object.freeze(hosts);
-  return Object.freeze({ ...route(o), hosts });
+  return Object.freeze({
+    ...route(o),
+    hosts,
+    ...(o.loopbackPorts !== undefined && { loopbackPorts: loopbackPorts(o.loopbackPorts) }),
+  });
 }
 
 function binding(value: unknown): ServiceNetworkBinding {

@@ -1,14 +1,21 @@
 import { expect, it } from "vitest";
+import { DeviceProtocolError, parseDeviceFrame } from "../src/device-protocol.js";
 import {
+  DialInProtocolError,
   decodeServiceNetworkAck,
   encodeServiceNetworkAck,
   encodeServiceNetworkEnvelope,
   encodeServiceRequestEnvelope,
+  parseDialInKernelFrame,
+  parseDialInMachineFrame,
   parseServiceControlEnvelope,
+  parseServiceNetworkAccess,
+  parseServiceNetworkAccessAck,
   parseServiceNetworkAck,
   parseServiceNetworkEnvelope,
   parseServiceNetworkSnapshot,
   parseServiceRequestEnvelope,
+  type ServiceNetworkAccess,
   type ServiceNetworkEnvelope,
 } from "../src/index.js";
 
@@ -57,11 +64,11 @@ it("refuses ambiguous, malformed or oversized snapshots without reading accessor
     ...[
       Array(1),
       accessor,
-      Array(65).fill(scope),
+
       [binding],
       [{ ...scope, proxy }],
       [{ ...scope, hosts: [] }],
-      [{ ...scope, hosts: Array(65).fill("nas:80") }],
+
       [{ ...scope, hosts: ["nas:80", "nas:80"] }],
       [scope, { ...scope, conversationId: "other" }],
       [scope, { ...scope, scopeId: "44ff9411-743e-4e40-b648-493cad44a26c" }],
@@ -156,4 +163,131 @@ it("rejects malformed bytes, duplicate keys and reused proxy bindings", () => {
     expect(parseServiceNetworkEnvelope(bad)).toBeNull();
     expect(decodeServiceNetworkAck(bad, ack)).toBeNull();
   }
+});
+
+it("checks limits independently of uniqueness and JSON syntax", () => {
+  const scopes = Array.from({ length: 65 }, (_, i) => ({
+    ...scope,
+    conversationId: `c${i}`,
+    scopeId: route.scopeId.slice(0, -2) + String(i).padStart(2, "0"),
+  }));
+  const hosts = scopes.map((_, i) => `nas:${i + 1}`);
+  const ports = scopes.map((_, i) => ({ port: i + 1, expiresAt: snapshot.expiresAt + i }));
+  for (const n of [64, 65]) {
+    for (const items of [
+      scopes.slice(0, n),
+      [{ ...scope, hosts: hosts.slice(0, n) }],
+      [{ ...scope, loopbackPorts: ports.slice(0, n) }],
+    ]) {
+      const read = () => parseServiceNetworkSnapshot({ ...snapshot, scopes: items });
+      if (n === 64) expect(read().scopes).toEqual(items);
+      else expect(read).toThrow(TypeError);
+    }
+  }
+  for (const n of [65536, 65537]) {
+    const body = new TextEncoder().encode(JSON.stringify(ack).padEnd(n));
+    expect(decodeServiceNetworkAck(body, ack)).toEqual(n === 65536 ? ack : null);
+  }
+});
+
+it("keeps independent port deadlines on existing private scopes only", () => {
+  const entry = { port: 65535, expiresAt: snapshot.expiresAt + 1 };
+  const parse = (loopbackPorts: unknown, hosts = scope.hosts) =>
+    parseServiceNetworkSnapshot({ ...snapshot, scopes: [{ ...scope, hosts, loopbackPorts }] });
+  const allowed = [entry, { port: 1, expiresAt: 1 }];
+  const parsed = parse(allowed).scopes[0];
+  expect(parsed?.loopbackPorts).toEqual(allowed);
+  expect(Object.isFrozen(parsed?.loopbackPorts)).toBe(true);
+  expect(Object.isFrozen(parsed?.loopbackPorts?.[0])).toBe(true);
+  expect(() => parse([])).not.toThrow();
+  expect(() => parse(allowed, [])).toThrow();
+  for (const bad of [
+    null,
+    Array(1),
+    [entry, { ...entry, expiresAt: 2 }],
+    [{ ...entry, host: "localhost" }],
+    ...[0, -1, 0.5, "80", null, undefined, 2 ** 53].flatMap((value) => [
+      [{ ...entry, port: value }],
+      [{ ...entry, expiresAt: value }],
+    ]),
+    [{ ...entry, port: 65536 }],
+  ]) {
+    expect(() => parse(bad)).toThrow(TypeError);
+  }
+  expect(
+    parseServiceNetworkEnvelope(
+      json({ ...envelope, scopes: [{ ...binding, loopbackPorts: allowed }] }),
+    ),
+  ).toBeNull();
+  expect(
+    parseServiceRequestEnvelope(
+      json({ kind: "request", route: { ...route, loopbackPorts: allowed } }),
+    ),
+  ).toBeNull();
+});
+
+const event: ServiceNetworkAccess = {
+  ...ack,
+  type: "service.network.access",
+  scopeId: route.scopeId,
+  operationId: "019abcde-3456-7c2e-9f00-1234567890ab",
+  hostIndex: 0,
+};
+const receipt = { ...event, type: "service.network.access.ack" } as const;
+it("separates untrusted connection observations from direct kernel receipts", () => {
+  const frame = { type: "event", body: event };
+  expect(parseDialInMachineFrame(JSON.stringify(frame), 1024)).toEqual(frame);
+  expect(parseDeviceFrame(event, "event")).toEqual(event);
+  expect(Object.isFrozen(parseServiceNetworkAccess(event))).toBe(true);
+  expect(parseServiceNetworkAccess({ ...event, hostIndex: 63 }).hostIndex).toBe(63);
+  expect(parseDialInKernelFrame(JSON.stringify(receipt), 1024)).toEqual(receipt);
+  expect(parseServiceNetworkAccessAck(receipt, event)).toEqual(receipt);
+  expect(() => parseServiceNetworkAck(receipt, ack)).toThrow();
+  expect(() => parseServiceNetworkAccessAck(ack, event)).toThrow();
+  expect(() => parseDeviceFrame(receipt, "event")).toThrow(DeviceProtocolError);
+  expect(() => parseDialInMachineFrame(JSON.stringify(receipt), 1024)).toThrow(DialInProtocolError);
+  for (const changed of [
+    { epoch: "other" },
+    { revision: 43 },
+    { service: "other.svc" },
+    { scopeId: event.operationId },
+    { operationId: event.scopeId },
+    { hostIndex: 1 },
+  ]) {
+    expect(() => parseServiceNetworkAccessAck({ ...receipt, ...changed }, event)).toThrow(
+      TypeError,
+    );
+  }
+});
+
+it("rejects extra data, bad references, malformed IDs and repeated audit fields", () => {
+  for (const bad of [
+    { url: "x" },
+    { ip: "x" },
+    { headers: {} },
+    { credentials: "x" },
+    { content: "x" },
+    { toolCallId: "x" },
+    { conversationId: "x" },
+    { epoch: "" },
+    { service: "browser" },
+    { revision: 0 },
+    { revision: 2 ** 53 },
+    { scopeId: "bad" },
+    { operationId: "" },
+    { operationId: event.operationId.toUpperCase() },
+    ...[-1, 64, 0.5, "0", null, undefined].map((hostIndex) => ({ hostIndex })),
+  ]) {
+    expect(() => parseServiceNetworkAccess({ ...event, ...bad })).toThrow(TypeError);
+    expect(() => parseDeviceFrame({ ...event, ...bad }, "event")).toThrow(DeviceProtocolError);
+    expect(() => parseDialInKernelFrame(JSON.stringify({ ...receipt, ...bad }), 1024)).toThrow(
+      DialInProtocolError,
+    );
+  }
+  const repeated = (o: unknown) =>
+    JSON.stringify(o).replace('"hostIndex"', '"host\\u0049ndex":2,"hostIndex"');
+  expect(() => parseDialInMachineFrame(repeated({ type: "event", body: event }), 1024)).toThrow(
+    DialInProtocolError,
+  );
+  expect(() => parseDialInKernelFrame(repeated(receipt), 1024)).toThrow(DialInProtocolError);
 });

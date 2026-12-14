@@ -111,6 +111,12 @@ export {
 export * from "./secret.js";
 export * from "./secret-reference.js";
 export * from "./service-network.js";
+export {
+  parseServiceNetworkAccess,
+  parseServiceNetworkAccessAck,
+  type ServiceNetworkAccess,
+  type ServiceNetworkAccessAck,
+} from "./service-network-access.js";
 export * from "./setup-check.js";
 export * from "./setup-guide.js";
 export {

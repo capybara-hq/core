@@ -2067,7 +2067,7 @@ export type DialInKernelFrame =
     type: "stream-open";
     streamId: string;
     body: unknown;
-} | DialInStreamFrame;
+} | ServiceNetworkAccessAck | DialInStreamFrame;
 
 // @public
 export type DialInMachineFrame = {
@@ -4951,6 +4951,12 @@ export function parseServiceControlEnvelope(body: Uint8Array): ServiceControlEnv
 export function parseServiceFrameFromService(b: Uint8Array): ServiceEventFrame | null;
 
 // @public
+export function parseServiceNetworkAccess(value: unknown): ServiceNetworkAccess;
+
+// @public
+export function parseServiceNetworkAccessAck(value: unknown, expected: ServiceNetworkAccess): ServiceNetworkAccessAck;
+
+// @public
 export function parseServiceNetworkAck(value: unknown, expected: ServiceNetworkAck): ServiceNetworkAck;
 
 // @public
@@ -6279,6 +6285,9 @@ export const SERVICE_NETWORK_MAX_HOSTS = 64;
 export const SERVICE_NETWORK_MAX_LEASE_MS = 60000;
 
 // @public
+export const SERVICE_NETWORK_MAX_LOOPBACK_PORTS = 64;
+
+// @public
 export const SERVICE_NETWORK_MAX_SCOPES = 64;
 
 // @public
@@ -6338,6 +6347,22 @@ export class ServiceMessageDecoder {
 }
 
 // @public
+export interface ServiceNetworkAccess extends ServiceNetworkAck {
+    hostIndex: number;
+    operationId: string;
+    scopeId: string;
+    type: "service.network.access";
+}
+
+// @public
+export interface ServiceNetworkAccessAck extends ServiceNetworkAck {
+    hostIndex: number;
+    operationId: string;
+    scopeId: string;
+    type: "service.network.access.ack";
+}
+
+// @public
 export interface ServiceNetworkAck {
     epoch: string;
     revision: number;
@@ -6357,6 +6382,12 @@ export interface ServiceNetworkEnvelope extends ServiceNetworkAck {
 }
 
 // @public
+export interface ServiceNetworkLoopbackPort {
+    expiresAt: number;
+    port: number;
+}
+
+// @public
 export interface ServiceNetworkProxy {
     password: string;
     server: string;
@@ -6372,6 +6403,7 @@ export interface ServiceNetworkRoute {
 // @public
 export interface ServiceNetworkScope extends ServiceNetworkRoute {
     hosts: string[];
+    loopbackPorts?: ServiceNetworkLoopbackPort[];
 }
 
 // @public
