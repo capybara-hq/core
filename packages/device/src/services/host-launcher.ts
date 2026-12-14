@@ -394,6 +394,7 @@ export function hostServiceLauncher(o: HostServiceLauncherOptions): ServiceLaunc
       const token = randomBytes(16).toString("hex");
       // the guard runs first: a node option, set here, never from the request
       const guard = lifelineImport(o.lifelineGraceMs ?? groupGraceMs, token);
+      req.verifyBeforeSpawn?.();
       const child = spawn(command, [guard, ...args], {
         cwd: req.cwd,
         env: { ...login, ...req.env, [HOST_SERVICE_TOKEN_ENV]: token },

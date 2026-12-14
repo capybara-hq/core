@@ -508,11 +508,12 @@ export function serveStagedSession(
           throw Error("Unexpected settlement");
         challenged = true;
         const { fence, challenge } = envelope;
-        state.settling ??= Promise.resolve()
+        if (state.settling) throw Error("Settlement already in progress");
+        state.settling = Promise.resolve()
           .then(async () => {
             if (state.discarded || state.admitted || state.running.size || !owner.settle)
               return false;
-            return owner.settle();
+            return owner.settle(envelope);
           })
           .catch(() => false);
         const task = state.settling;

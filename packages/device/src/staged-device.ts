@@ -338,11 +338,11 @@ export function createStagedDevice(o: StagedDeviceOptions): StagedDevice {
       roots,
       fixed,
       outsideSandbox,
-      ceilingEnabled: () => {
+      outsideBinding: () => {
         try {
-          return consent.read().outsideSandbox;
+          return consent.binding("outsideSandbox");
         } catch {
-          return false;
+          return undefined;
         }
       },
       // HOME of a sandboxed command: the device's own, next to its roots
@@ -457,6 +457,7 @@ export function createStagedDevice(o: StagedDeviceOptions): StagedDevice {
     hostLauncher: () => (hostServices ? hostLauncher : undefined),
     // host services depend only on the consent's hostServices switch
     hostConsent: new HostConsent(consent),
+    verifyHostExit: sweep,
     installCache,
     warn: o.log ?? ((line) => console.error(line)),
   });
@@ -472,13 +473,22 @@ export function createStagedDevice(o: StagedDeviceOptions): StagedDevice {
     if (!current) throw Error("Verify the device runtime before use");
     return current;
   };
+  let reductions = Promise.resolve();
   const owner: StagedOwner = {
     log: commandLog,
     running,
-    async settle() {
+    async settle(proof) {
       // The gateway separately checks the enrollment against the migration fence.
-      const original = () =>
-        cred.protocol === 8 && readCredential(stateDir)?.credential === cred.credential;
+      const original = () => {
+        const stored = readCredential(stateDir);
+        return (
+          cred.protocol === 8 &&
+          stored?.protocol === 8 &&
+          stored.deviceId === cred.deviceId &&
+          stored.orgId === cred.orgId &&
+          stored.credential === cred.credential
+        );
+      };
       if (!original()) return false;
       const life = backend().lifecycle;
       const signal = AbortSignal.timeout(25000);
@@ -490,22 +500,33 @@ export function createStagedDevice(o: StagedDeviceOptions): StagedDevice {
       await life.settle(signal);
       await life.checkSettled();
       const hostsGone = sweep();
-      const commandsGone = await settleLegacyOperations(stateDir, cred.deviceId, platform);
+      const commandsGone = await settleLegacyOperations(
+        stateDir,
+        cred.deviceId,
+        platform,
+        proof,
+        cred.credential,
+      );
       if (!hostsGone || !commandsGone || !original() || signal.aborted) return false;
       life.endDrain("stop");
       return true;
     },
-    async lower(lower, signal) {
-      const applied = consent.lower(lower);
-      await Promise.all([
-        lower.hostServices === false && services.stopHosts(signal),
-        lower.outsideSandbox === false && backend().stopOutside(signal),
-      ]);
-      signal.throwIfAborted();
-      const current = consent.read();
-      if (current.epoch !== applied.epoch || current.revision !== applied.revision)
-        throw Error("Local ceiling changed");
-      return current;
+    lower(lower, signal) {
+      const run = reductions.then(async () => {
+        const applied = consent.lower(lower);
+        if (applied.complete) return applied.reply;
+        await Promise.all([
+          lower.hostServices === false && services.stopHosts(signal),
+          lower.outsideSandbox === false && backend().stopOutside(signal),
+        ]);
+        signal.throwIfAborted();
+        return consent.complete(lower);
+      });
+      reductions = run.then(
+        () => {},
+        () => {},
+      );
+      return run;
     },
   };
   // The provider fences instance changes. Here every change waits for exact cancellation,

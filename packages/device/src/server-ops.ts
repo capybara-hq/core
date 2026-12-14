@@ -27,7 +27,7 @@ function clean(s: unknown, max: number): string {
  */
 export interface StagedOwner {
   log?: CommandLog;
-  settle?: () => Promise<boolean>;
+  settle?: (proof: import("./legacy-settlement.js").SettlementProof) => Promise<boolean>;
   lower?: (lower: LowerCeiling, signal: AbortSignal) => Promise<MachineConsent>;
   running?: RunningOperations;
 }

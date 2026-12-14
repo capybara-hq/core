@@ -52,6 +52,7 @@ export type StopResult = (
 interface Entry {
   grant?: InstalledDeadline;
   outside?: boolean;
+  outsideBinding?: string;
   startedAt?: string;
   background?: boolean;
   tailBytes?: number;
@@ -773,6 +774,7 @@ export class MacOperationSupervisor {
         tag: id,
         ...(request.grant && { grant: request.grant }),
         ...(request.rules.outsideSandbox && { outside: true }),
+        ...(request.outsideBinding && { outsideBinding: request.outsideBinding }),
         admitBeforeMs: deadline,
         hash,
         retainUntilMs,
@@ -1158,6 +1160,21 @@ export class MacOperationSupervisor {
     // is awaited by append, failure credit or cancellation; a failed write remains retryable.
     this.scheduleControl(entry);
   }
+  private recordStop(entry: Entry) {
+    let saved = false;
+    try {
+      this.persistControl(entry);
+      saved = true;
+    } catch {}
+    try {
+      this.persist();
+      saved = true;
+    } catch {}
+    if (saved) this.dirtyControls.delete(entry.tag);
+    else this.dirtyControls.add(entry.tag);
+    this.notifyOwned();
+    return saved;
+  }
   private scheduleControl(entry: Entry): void {
     const id = entry.tag;
     const previous = this.controlWrites.get(id) ?? Promise.resolve();
@@ -1186,6 +1203,7 @@ export class MacOperationSupervisor {
       .catch(() => {})
       .finally(() => {
         if (this.controlWrites.get(id) === writing) this.controlWrites.delete(id);
+        this.notifyOwned();
       });
     this.controlWrites.set(id, writing);
   }
@@ -1305,6 +1323,7 @@ export class MacOperationSupervisor {
    * an exact cancellation still settling (an idle socket or a disconnect does not end it).
    */
 
+  private readonly refreshes = new Map<string, Promise<void>>();
   private readonly timers = new Map<string, NodeJS.Timeout>();
   private arm(entry: Entry) {
     const { tag } = entry;
@@ -1323,10 +1342,11 @@ export class MacOperationSupervisor {
     tick();
   }
   async refresh(tag: string, next: InstalledDeadline) {
-    return this.serial(() => {
+    const result = await this.serial(() => {
       const entry = this.entries.get(tag);
       if (
         !entry?.grant ||
+        (!entry.startedAt && entry.background) ||
         entry.revoked ||
         entry.stop ||
         entry.state !== "running" ||
@@ -1354,13 +1374,38 @@ export class MacOperationSupervisor {
           throw error;
         }
         this.arm(entry);
+        const worker = this.live.get(tag)?.worker;
+        if (worker?.refreshDeadline) {
+          const ack = worker.refreshDeadline(next);
+          this.refreshes.set(tag, ack);
+          void ack
+            .catch(() => this.stop(tag, { graceMs: 0, signal: new AbortController().signal }))
+            .catch(() => {});
+        }
       }
-      return { work: { tag }, lineageId, revision };
+      return { ack: this.refreshes.get(tag), reply: { work: { tag }, lineageId, revision } };
     });
+    await result.ack;
+    const live = this.entries.get(tag);
+    if (
+      !live?.grant ||
+      live.revoked ||
+      live.stop ||
+      !this.live.has(tag) ||
+      live.grant.deadline.revision !== result.reply.revision
+    )
+      throw Error("Worker grant no longer active");
+    budgetLeft(live.grant);
+    return result.reply;
   }
-  async stopOutside(signal: AbortSignal) {
+  async stopOutside(signal: AbortSignal, current?: string) {
     const tags = [...this.entries.values()]
-      .filter((e) => e.outside && !this.settledEntry(e))
+      .filter(
+        (e) =>
+          e.outside &&
+          (!current || e.outsideBinding !== current) &&
+          (!this.settledEntry(e) || this.dirtyControls.has(e.tag)),
+      )
       .map((e) => e.tag);
     const batches = [];
     for (let i = 0; i < tags.length; i += 1000)
@@ -1370,6 +1415,7 @@ export class MacOperationSupervisor {
   private liveEnded(tag: string): void {
     clearTimeout(this.timers.get(tag));
     this.timers.delete(tag);
+    this.refreshes.delete(tag);
 
     try {
       this.options.onLiveEnded?.(tag);
@@ -1379,7 +1425,10 @@ export class MacOperationSupervisor {
   }
   private notifyOwned(): void {
     this.options.onLiveChanged?.(
-      this.live.size > 0 || this.faultOwners.size > 0 || this.cancellations.size > 0,
+      this.live.size > 0 ||
+        this.faultOwners.size > 0 ||
+        this.cancellations.size > 0 ||
+        this.dirtyControls.size > 0,
     );
   }
   ownership(): SupervisorOwnership {
@@ -1750,6 +1799,7 @@ export class MacOperationSupervisor {
         return;
       }
       if (e.stop && e.stop.outcome !== "cancel-pending") {
+        if (this.dirtyControls.has(tag) && !this.recordStop(e)) return;
         outcome = e.stop;
         return;
       }
@@ -1779,43 +1829,37 @@ export class MacOperationSupervisor {
       }
       e.revoked = true;
       e.stop = { outcome: "cancel-pending" };
-      this.persistControl(e);
-      // Independent intent is durable. Shared publication cannot veto cancellation of
-      // an already-owned worker, including when another execution's commit is uncertain.
-      try {
-        this.persist();
-      } catch {}
-      if (!live) return;
-      // Claim inside the journal queue before invoking cancellation or observing completion.
-      // Do not return this promise from the queue callback: settlement also journals its result.
-      const attempt = Promise.resolve()
-        .then(async (): Promise<StopResult> => {
-          if (live.worker) {
-            try {
-              await live.worker.cancel("Stopped", opts.graceMs);
-            } catch {
-              return { outcome: "cancel-pending" };
-            }
-          } else live.controller.abort("Stopped");
-          await live.completion.catch(() => {});
-          await live.finished;
-          await this.serial(() => {
-            if (e.stop?.outcome === "cancel-pending") {
-              // the killed command's writes were merged as it ended: its report goes with the stop
-              e.stop = { outcome: "stopped", ...mergeOf(e.result) };
-              if (e.output) e.output.interruptedCancellation = false;
-              this.faultOwners.delete(tag);
-              this.notifyOwned();
-              try {
-                this.persistControl(e);
-              } catch {}
-              try {
-                this.persist();
-              } catch {}
-            }
-          });
-          return e.stop ?? { outcome: "cancel-pending" };
-        })
+      // Dispatch before any synchronous filesystem work. The cancellation is owned
+      // until exit, even when neither durable store accepts the stop intent.
+      if (!live) {
+        this.recordStop(e);
+        return;
+      }
+      const dispatched = (async () => {
+        if (live.worker) await live.worker.cancel("Stopped", opts.graceMs);
+        else live.controller.abort("Stopped");
+      })();
+      const attempt = dispatched
+        .then(
+          async (): Promise<StopResult> => {
+            await live.completion.catch(() => {});
+            await live.finished;
+            await this.serial(() => {
+              if (e.stop?.outcome === "cancel-pending") {
+                // the killed command's writes were merged as it ended: its report goes with the stop
+                e.stop = { outcome: "stopped", ...mergeOf(e.result) };
+                if (e.output) e.output.interruptedCancellation = false;
+                this.faultOwners.delete(tag);
+                this.notifyOwned();
+                this.recordStop(e);
+              }
+            });
+            return this.dirtyControls.has(tag)
+              ? { outcome: "cancel-pending" }
+              : (e.stop ?? { outcome: "cancel-pending" });
+          },
+          (): StopResult => ({ outcome: "cancel-pending" }),
+        )
         .finally(async () => {
           await this.serial(() => {
             this.cancellations.delete(tag);
@@ -1834,7 +1878,7 @@ export class MacOperationSupervisor {
           });
         });
       this.cancellations.set(tag, attempt);
-      this.notifyOwned();
+      this.recordStop(e);
       outcome = attempt;
     });
     return outcome;
@@ -1875,6 +1919,7 @@ export class MacOperationSupervisor {
       signal.throwIfAborted();
       if (e.output?.state === "fault" || e.output?.state === "uncertain" || e.output?.unavailable)
         this.scheduleControl(e);
+      if (this.dirtyControls.has(e.tag) && !this.controlWrites.has(e.tag)) this.scheduleControl(e);
       if (e.stop?.outcome === "cancel-pending") await this.stop(e.tag, { graceMs: 0, signal });
       if (e.output && e.retainUntilMs <= this.now()) await this.expireOutput(e.tag);
     }

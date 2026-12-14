@@ -68,7 +68,7 @@ export interface MacOperationBackendOptions {
    * resolves when this call may run outside, when the local switch is on;
    * throws (`outside_sandbox_refused`) otherwise. Called before anything of the call is admitted.
    */
-  ceilingEnabled?: () => boolean;
+  outsideBinding?: () => string | undefined;
   outsideSandbox: (deadline: { admitBeforeMs: number }, signal?: AbortSignal) => Promise<void>;
   /** The runtime hash this process verified; sandboxed launches run only it. */
   runtimeHash?: string;
@@ -174,8 +174,12 @@ export async function createMacOperationBackend(
           if (ticking) return;
           ticking = true;
           try {
-            if (options.ceilingEnabled && !options.ceilingEnabled())
-              await supervisor.stopOutside(new AbortController().signal);
+            if (options.outsideBinding) {
+              const binding = options.outsideBinding();
+              for (const [tag, at] of outsidePending)
+                if (!binding || binding !== at) pending.get(tag)?.abort();
+              await supervisor.stopOutside(new AbortController().signal, binding);
+            }
             await supervisor.reconcile(new AbortController().signal);
           } finally {
             ticking = false;
@@ -201,7 +205,7 @@ export async function createMacOperationBackend(
     if (!restrictedNow()) throw new SandboxRuntimeError(refusal());
   };
   const now = dependencies.now ?? Date.now;
-  const outsidePending = new Set<string>();
+  const outsidePending = new Map<string, string | undefined>();
   const pending = new Map<string, AbortController>();
   // Reserve a tag before the first await, including the local ceiling check.
   // A kill during either prevents launch. Duplicate deliveries cannot remove a running command.
@@ -239,7 +243,12 @@ export async function createMacOperationBackend(
     const signal = AbortSignal.any([caller, ctl.signal]);
     const admitBeforeMs = now() + deadlineMs;
     pending.set(tag, ctl);
-    if (rules.outsideSandbox) outsidePending.add(tag);
+    const binding = rules.outsideSandbox ? options.outsideBinding?.() : undefined;
+    if (rules.outsideSandbox) outsidePending.set(tag, binding);
+    const checkBinding = () => {
+      if (options.outsideBinding && (!binding || binding !== options.outsideBinding()))
+        throw new SandboxScopeDeniedError("Outside execution disabled or withdrawn");
+    };
     let started = false;
     try {
       onReserved?.();
@@ -277,8 +286,10 @@ export async function createMacOperationBackend(
       }
       // a call outside the sandbox runs only with the owner's consent on this machine, asked
       // (when off) before anything of the call is admitted or launched
-      if (outside) await options.outsideSandbox({ admitBeforeMs }, signal);
-      else
+      if (outside) {
+        await options.outsideSandbox({ admitBeforeMs }, signal);
+        checkBinding();
+      } else
         for (const r of refused)
           options.onDiagnostic?.(`Write root ${r.root} refused on this machine (${r.reason})`);
       signal.throwIfAborted();
@@ -298,6 +309,7 @@ export async function createMacOperationBackend(
       const request: MacWorkerRequest = {
         kind: "exec",
         ...(grant && { grant }),
+        ...(binding && { outsideBinding: binding }),
         deviceId: options.deviceId,
         tag,
         admitBeforeMs,
@@ -322,9 +334,14 @@ export async function createMacOperationBackend(
         ...(dependencies.overlaySeams ? { overlaySeams: dependencies.overlaySeams } : {}),
         beforeLaunch: async () => {
           signal.throwIfAborted();
-          if (outside) await options.outsideSandbox({ admitBeforeMs }, signal);
+          if (outside) {
+            await options.outsideSandbox({ admitBeforeMs }, signal);
+            checkBinding();
+          }
         },
-        onLaunch: async () => {},
+        onLaunch: async () => {
+          if (outside) checkBinding();
+        },
         // no spare for the next command once this backend is superseded
         spareWorker: () => !disposed,
       };
@@ -356,7 +373,7 @@ export async function createMacOperationBackend(
     refresh: (tag: string, grant: ReturnType<typeof installDeadline>) =>
       supervisor.refresh(tag, grant),
     async stopOutside(signal: AbortSignal) {
-      for (const tag of outsidePending) pending.get(tag)?.abort();
+      for (const tag of outsidePending.keys()) pending.get(tag)?.abort();
       await supervisor.stopOutside(signal);
     },
     files(rules?: OperationRules) {

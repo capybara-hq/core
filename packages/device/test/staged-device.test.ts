@@ -38,7 +38,7 @@ import { ConsentStore } from "../src/consent/consent-store.js";
 import { installDeadline } from "../src/deadlines.js";
 import type { ConnectionNetns } from "../src/exec/linux-netns.js";
 import type { MacSelfCheckInput } from "../src/exec/mac-self-check.js";
-import { digest, SandboxRuntimeError } from "../src/exec/operation-types.js";
+import { SandboxRuntimeError } from "../src/exec/operation-types.js";
 import type { MacWorkerRequest } from "../src/exec/operation-worker.js";
 import type { EnvironmentInputs } from "../src/exec/runtime-manifest.js";
 import { serveServiceOp } from "../src/services/ops.js";
@@ -53,6 +53,7 @@ import { PROGRAM_RUN_ID } from "../src/staged-session.js";
 import { type Credential, writeCredential } from "../src/state.js";
 import { FakeKernel } from "./fake-kernel.js";
 import { commandTag } from "./helpers/command-tag.js";
+import { legacyJournal, proof } from "./helpers/legacy-journal.js";
 import { listenEcho } from "./service-fixture.js";
 
 /** The home: `~/.capybara/device` (state), `devices/<id>`, `workspace/<id>` beside it. */
@@ -182,6 +183,7 @@ function staged(
     log?: (line: string) => void;
   } = {},
 ) {
+  let tick: () => Promise<void> = async () => {};
   const w = workers({ ...(o.cancelRejects && { cancelRejects: o.cancelRejects }) });
   // the owner allowed running approved calls outside the sandbox (the fixture's tasks do)
   const consent = new ConsentStore(state);
@@ -197,7 +199,13 @@ function staged(
     stateDir: state,
     home: o.home ?? root,
     tempBase: o.tempBase ?? join(root, "tmp"),
-    backendDependencies: { now: () => 1, watch: () => () => {} },
+    backendDependencies: {
+      now: () => 1,
+      watch: (fn) => {
+        tick = fn;
+        return () => {};
+      },
+    },
     sandboxCheck: o.sandboxCheck ?? (() => ({ ok: true })),
     ...(o.netns && { netns: o.netns }),
     ...(o.log && { log: o.log }),
@@ -246,7 +254,17 @@ function staged(
   cleanups.push(() => {
     for (const f of w.finishers) f();
   });
-  return { device, ...w, checks, verifications, environments, startTask, startExec, run };
+  return {
+    device,
+    ...w,
+    tick: () => tick(),
+    checks,
+    verifications,
+    environments,
+    startTask,
+    startExec,
+    run,
+  };
 }
 
 describe("staged device parts (W3-M)", () => {
@@ -546,7 +564,50 @@ describe("staged device parts (W3-M)", () => {
     expect(s.cancelled).toEqual([commandTag("native")]);
     expect(await s.device.owner.lower?.(lower, signal())).toEqual(receipt);
     await expect(s.startTask("late")).rejects.toThrow(/disabled/);
+    s.device.consent.set("outsideSandbox", true);
+    await s.startTask("fresh");
+    expect(await s.device.owner.lower?.(lower, signal())).toEqual(receipt);
+    expect(s.cancelled).toEqual([commandTag("native")]);
     await s.device.cancelOwners(signal());
+  });
+  it("observes a local off/on between disconnected watcher ticks without cancelling fresh work", async () => {
+    const s = staged();
+    await s.startTask("old");
+    const store = s.device.consent;
+    store.set("hostServices", true);
+    await s.tick();
+    expect(s.cancelled).toEqual([]);
+    store.set("outsideSandbox", false);
+    store.set("outsideSandbox", true);
+    await s.startTask("new");
+    await s.tick();
+    expect(s.cancelled).toEqual([commandTag("old")]);
+    await s.device.cancelOwners(signal());
+  });
+  it("refuses a reserved launch after off/on before the gate", async () => {
+    const s = staged();
+    await s.device.initialize();
+    const store = s.device.consent;
+    await expect(
+      s.device.backend().command(
+        {
+          actor: { accountId: "a", conversationId: "r" },
+          tag: commandTag("pending"),
+          rules: { ...baseline, outsideSandbox: true },
+          command: "fixture",
+          timeoutMs: 10000,
+          maxOutputBytes: 4,
+        },
+        true,
+        10000,
+        signal(),
+        () => {
+          store.set("outsideSandbox", false);
+          store.set("outsideSandbox", true);
+        },
+      ),
+    ).rejects.toThrow(/withdrawn/);
+    expect(s.launched).toHaveLength(0);
   });
   it("expires disconnected work after refresh without resetting the timer on duplicate delivery", async () => {
     const s = staged();
@@ -664,19 +725,7 @@ describe("staged connection (W3-M)", () => {
       const k = await kernel();
       const cred = credential({ protocol: 8, connectUrl: k.url });
       writeCredential(state, kind === "replaced" ? { ...cred, credential: "replacement" } : cred);
-      const file = join(state, "operation-journal-" + digest("d") + ".json");
-      if (kind !== "missing")
-        for (const path of [file, file + ".rollback"])
-          writeFileSync(
-            path,
-            JSON.stringify({
-              version: 1,
-              entries: [
-                { ref: { instanceId: "d", operationId: randomUUID() }, state: "completed" },
-              ],
-            }),
-            { mode: 0o600 },
-          );
+      if (kind !== "missing") legacyJournal(state);
       const s = staged({ cred, log: () => {} });
       const conn = connectStaged(s.device, { err: () => {}, bootId: null });
       cleanups.push(() => {
@@ -684,10 +733,15 @@ describe("staged connection (W3-M)", () => {
         return conn.done;
       });
       await k.waitFor("hello", () => k.of("hello")[0]);
-      const frame = { type: "settle", challenge: randomUUID(), fence: randomUUID() };
+      const frame = { type: "settle", challenge: randomUUID(), ...proof() };
       k.send(0, frame);
       const receipt = await k.waitFor("receipt", () => k.of("settled")[0]);
-      expect(receipt).toEqual({ ...frame, type: "settled", ok: kind === "verified" });
+      expect(receipt).toEqual({
+        challenge: frame.challenge,
+        fence: frame.fence,
+        type: "settled",
+        ok: kind === "verified",
+      });
       expect(s.launched).toEqual([]);
     },
   );

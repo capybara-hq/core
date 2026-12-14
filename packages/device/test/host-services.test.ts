@@ -1,4 +1,5 @@
 import { type ChildProcess, spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
 import { mkdir, mkdtemp, readdir, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { createConnection } from "node:net";
@@ -36,6 +37,7 @@ import {
 } from "../src/services/host-launcher.js";
 import { defaultInstallCacheRoot, type InstallCache } from "../src/services/install-cache.js";
 import { serveServiceOp } from "../src/services/ops.js";
+import { Placements } from "../src/services/placements.js";
 import {
   HOST_SERVICE_START_TIMEOUT_MS,
   type ServiceLauncher,
@@ -64,6 +66,7 @@ function deferred<T = void>() {
 
 async function fixture(
   o: {
+    verifyHostExit?: () => boolean;
     hostLauncher?: ServiceLauncher;
     root?: string;
     pollMs?: number;
@@ -94,6 +97,7 @@ async function fixture(
     workspace,
     launcher: () => sandboxed.launcher,
     hostConsent: new HostConsent(consent),
+    ...(o.verifyHostExit && { verifyHostExit: o.verifyHostExit }),
     hostLauncher: () => o.hostLauncher ?? host.launcher,
     ...(o.installCache && { installCache: o.installCache }),
     ...(o.pollMs !== undefined && { hostConsentPollMs: o.pollMs }),
@@ -1299,4 +1303,79 @@ it("switching the event sink mid-resend stops the stale pass and resets the wait
 
   await ack(1);
   supervisor.setEventSink(undefined);
+});
+
+it.each(["withdraw", "stop"])(
+  "settles outstanding queues when %s comes first without reviving the daemon",
+  async (first) => {
+    const { deviceDir, supervisor, host, consent, root } = await fixture({ watch: false });
+    allow(consent);
+    await serveServiceOp(supervisor, hostEnsure(), signal());
+    const tree = { service: KEY, placementId: "p", treeId: "owed" };
+    const stop = { kind: "stopTree", ...tree } as const;
+    new Placements(deviceDir).reserve(tree);
+    if (first === "stop") expect(await supervisor.control(stop, signal())).toEqual(tree);
+    consent.set("hostServices", false);
+    await supervisor.stopHosts(signal());
+    expect(host.stopped).toBe(1);
+    const restarted = await fixture({ root, watch: false });
+    expect(await restarted.supervisor.control(stop, signal())).toEqual(tree);
+    expect(restarted.host.calls).toHaveLength(0);
+    const store = new Placements(deviceDir);
+    store.install(KEY, { placementId: "next", generation: 2 }, "digest", "entry");
+    expect(store.read(KEY)?.placementId).toBe("next");
+  },
+);
+it("requires a private exact daemon receipt and clean sweep after losing a stop reply", async () => {
+  let gone = false;
+  const f = await fixture({ watch: false, verifyHostExit: () => gone });
+  allow(f.consent);
+  await serveServiceOp(f.supervisor, hostEnsure(), signal());
+  const tree = { service: KEY, placementId: "p", treeId: "pending" };
+  const store = new Placements(f.deviceDir);
+  store.reserve(tree);
+  store.fence(tree);
+  await f.supervisor.stop(KEY, signal());
+  f.consent.set("hostServices", false);
+  const restart = await fixture({ root: f.root, watch: false, verifyHostExit: () => gone });
+  const cleanup = () => restart.supervisor.stopHosts(signal());
+  await expect(cleanup()).rejects.toThrow(/sweep/);
+  gone = true;
+  await expect(cleanup()).rejects.toThrow(/pending/);
+  const hash = (id: string) => createHash("sha256").update(id).digest("hex");
+  const dir = join(f.deviceDir, "svc-host", KEY, ".cap-tree-stops", hash("p"));
+  await mkdir(dir, { recursive: true, mode: 0o700 });
+  const path = join(dir, hash(tree.treeId));
+  await writeFile(path, JSON.stringify({ ...tree, treeId: "wrong" }), { mode: 0o600 });
+  await expect(cleanup()).rejects.toThrow(/pending/);
+  await writeFile(path, JSON.stringify(tree));
+  await cleanup();
+  expect(await restart.supervisor.control({ kind: "stopTree", ...tree }, signal())).toEqual(tree);
+  expect(restart.host.calls).toHaveLength(0);
+  store.install(KEY, { placementId: "new", generation: 2 }, "digest", "entry");
+  await expect(stat(dir)).rejects.toMatchObject({ code: "ENOENT" });
+});
+it("cannot retain an old host across local off/on even when both notifications coalesce", async () => {
+  const f = await fixture({ watch: false });
+  allow(f.consent);
+  await serveServiceOp(f.supervisor, hostEnsure(), signal());
+  f.consent.set("outsideSandbox", true);
+  await f.supervisor.stopRevokedHostServices();
+  expect(f.host.stopped).toBe(0);
+  f.consent.set("hostServices", false);
+  allow(f.consent);
+  await f.supervisor.stopRevokedHostServices();
+  expect(f.host.stopped).toBe(1);
+});
+it("cannot launch a pending host across off/on", async () => {
+  const f = await fixture({
+    watch: false,
+    beforeLaunch: async () => {
+      f.consent.set("hostServices", false);
+      allow(f.consent);
+    },
+  });
+  allow(f.consent);
+  expect(await serveServiceOp(f.supervisor, hostEnsure(), signal())).toMatchObject({ ok: false });
+  expect(f.host.calls).toHaveLength(0);
 });

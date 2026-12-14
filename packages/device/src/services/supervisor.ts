@@ -42,6 +42,7 @@ import {
   type ServiceNetworkRoute,
   type ServiceNetworkSnapshot,
   type ServicePlacement,
+  type TreeStop,
 } from "@capybara-hq/plugin-sdk";
 import { validHostPath } from "../consent/consent-store.js";
 import { isSafeText } from "../consent/texts.js";
@@ -198,6 +199,7 @@ export interface LocalServiceSpec {
  * ignores the roots and the network: it runs the process as the machine's user).
  */
 export interface ServiceLaunch {
+  verifyBeforeSpawn?: () => void;
   name: string;
   /** `process.execPath`, the script, then the spec's arguments. */
   argv: string[];
@@ -275,6 +277,7 @@ export class ServiceSpecError extends Error {
 }
 
 interface Running {
+  hostBinding?: string | undefined;
   proc: ServiceProcess;
   /** The effective network it was started with ({@link ServiceLauncher.networkKey}). */
   network: string;
@@ -307,6 +310,7 @@ export interface ServiceSupervisorOptions {
   networkEpoch?: () => string;
   runtimeHash?: () => string | undefined;
   dialLoopback?: (port: number) => Socket;
+  verifyHostExit?: () => boolean;
   enrollment?: { orgId: string; deviceId: string };
   /** The device directory (`<dir>/svc/<name>` holds each service's state). */
   deviceDir: string;
@@ -615,6 +619,7 @@ export class ServiceSupervisor {
       host: spec.host,
       ifRunning: opts.ifRunning,
     });
+    const hostBinding = hostRequest ? this.o.hostConsent?.binding() : undefined;
     let launchCommitted = false;
     const startDeadline = hostRequest && new AbortController();
     const run = this.serialize(name, async () => {
@@ -636,6 +641,8 @@ export class ServiceSupervisor {
           await this.checkStoredEntry(name, spec.entry);
         }
         this.requireConsent(name, hostDigest);
+        if (!hostBinding || hostBinding !== this.o.hostConsent?.binding())
+          throw Error("Host authority withdrawn");
         if (!placement) throw Error("Missing host placement");
         this.placements.check(name, placement, hostRequest.service.digest, spec.entry);
         signal.throwIfAborted();
@@ -646,6 +653,10 @@ export class ServiceSupervisor {
         : (hostDigest ??
           opts.filesDigest ??
           (spec.files ? deviceServiceFilesDigest(spec.files) : undefined));
+      if (current?.spec.host && !this.hostHolds(name, current)) {
+        await this.withdraw(name, current, signal);
+        throw new ServiceNotRunningError(name);
+      }
       if (
         current?.network === key &&
         host === (current.spec.host === true) &&
@@ -682,6 +693,7 @@ export class ServiceSupervisor {
         host,
         (startSignal) =>
           this.start(launch, network, key, startSignal, {
+            hostBinding: hostRequest ? hostBinding : current?.hostBinding,
             ...(opts.ifRunning ? { storedCode: true, runningDigest: current?.filesDigest } : {}),
             ...(filesDigest !== undefined && { filesDigest }),
           }),
@@ -830,6 +842,7 @@ export class ServiceSupervisor {
     const key = await this.keyOf(host, was.launchNetwork);
     await this.controlledStart(name, host, (startSignal) =>
       this.start({ ...was.spec }, was.launchNetwork, key, startSignal, {
+        hostBinding: was.hostBinding,
         storedCode: true,
         runningDigest: was.filesDigest,
       }),
@@ -875,9 +888,7 @@ export class ServiceSupervisor {
             // the owner's consent: host services on and these files approved
             holds = this.hostHolds(name, r);
             if (holds) return;
-            r.stopping = true;
-            await r.proc.stop(SERVICE_STOP_GRACE_MS);
-            await r.gone;
+            await this.withdraw(name, r, signal);
             return;
           }
           const launcher = this.o.launcher();
@@ -907,7 +918,8 @@ export class ServiceSupervisor {
   private hostHolds(name: string, r: Running): boolean {
     return (
       !!this.o.hostConsent &&
-      !this.o.hostConsent.refusal() &&
+      !!r.hostBinding &&
+      this.o.hostConsent.binding() === r.hostBinding &&
       this.placements.read(name)?.digest === r.filesDigest
     );
   }
@@ -919,13 +931,69 @@ export class ServiceSupervisor {
    * connected or not. A service whose start is in flight is left to that start, which checks
    * itself right before the launch.
    */
+  // Caller holds the service queue. Only stop controls bypass the withdrawn ceiling.
+  private async withdraw(name: string, r: Running, signal: AbortSignal) {
+    r.stopping = true;
+    try {
+      const b = this.placements.read(name);
+      if (!b) throw Error("Missing host placement");
+      let pending = false;
+      for (const treeId of b.pending) {
+        signal.throwIfAborted();
+        const tree = { service: name, placementId: b.placementId, treeId };
+        try {
+          if (this.placements.fence(tree) || this.placements.recover(tree)) continue;
+          await this.sendTreeStop(r, tree, signal);
+        } catch {
+          pending = true;
+        }
+      }
+      if (pending) throw Error("Host tree cleanup pending");
+    } finally {
+      await r.proc.stop(SERVICE_STOP_GRACE_MS);
+      await r.gone;
+    }
+  }
+  private async sendTreeStop(r: Running, tree: TreeStop, signal: AbortSignal) {
+    const conn = await this.dial(r, signal);
+    try {
+      const data = await this.exchange(
+        tree.service,
+        conn,
+        encodeServiceControlEnvelope({ kind: "stopTree", ...tree }),
+        { signal, timeoutMs: 30000 },
+      );
+      const ack = parseTreeStop(JSON.parse(Buffer.from(data).toString("utf8")), tree);
+      this.placements.settled(tree);
+      return ack;
+    } finally {
+      conn.destroy();
+    }
+  }
   async stopHosts(signal: AbortSignal) {
     for (const { ctl, host } of this.startCtl.values()) if (host) ctl.abort();
     await Promise.allSettled([...this.starting.values()]);
-    await Promise.all(
-      [...this.running].filter(([, r]) => r.spec.host).map(([name]) => this.stop(name, signal)),
+    const results = await Promise.allSettled(
+      [...this.running]
+        .filter(([, r]) => r.spec.host)
+        .map(([name, r]) =>
+          this.serialize(name, async () => {
+            if (this.running.get(name) === r) await this.withdraw(name, r, signal);
+          }),
+        ),
     );
     signal.throwIfAborted();
+    if (this.o.verifyHostExit && !this.o.verifyHostExit()) throw Error("Host sweep pending");
+    for (const name of this.placements.names()) {
+      const b = this.placements.read(name);
+      if (!b) throw Error("Missing host placement");
+      for (const treeId of b.pending) {
+        const tree = { service: name, placementId: b.placementId, treeId };
+        if (!this.placements.fence(tree) && !this.placements.recover(tree))
+          throw Error("Host tree cleanup pending");
+      }
+    }
+    if (results.some((r) => r.status === "rejected")) throw Error("Host cleanup pending");
   }
   async stopRevokedHostServices(): Promise<void> {
     const revoked = [...this.running].filter(
@@ -934,9 +1002,10 @@ export class ServiceSupervisor {
     await Promise.all(
       revoked.map(async ([name, r]) => {
         if (this.running.get(name) !== r) return;
-        r.stopping = true;
-        await r.proc.stop(SERVICE_STOP_GRACE_MS);
-        await r.gone;
+        await this.serialize(name, async () => {
+          if (this.running.get(name) === r)
+            await this.withdraw(name, r, AbortSignal.timeout(30000));
+        });
       }),
     );
     if (![...this.running.values()].some((r) => r.spec.host === true)) this.unwatchHostConsent();
@@ -1130,31 +1199,39 @@ export class ServiceSupervisor {
       )
         return tree;
       const r = this.running.get(name);
-      if (!bucket || bucket.placementId !== tree.placementId || !r?.spec.host || r.stopping)
+      if (!bucket || bucket.placementId !== tree.placementId)
         throw Error("Unverified service placement");
+      if (control.kind === "stopTree") {
+        if (!r && !bucket.pending.includes(tree.treeId)) {
+          // Only the machine can admit a tree. This ID never crossed that boundary.
+          this.placements.settled(tree);
+          return tree;
+        }
+        if (this.placements.recover(tree)) return tree;
+        if (!r?.spec.host || r.stopping) throw Error("Host tree cleanup pending");
+        return this.sendTreeStop(r, tree, signal);
+      }
       if (
-        control.kind === "refreshDeadline" &&
-        (!this.hostHolds(name, r) ||
-          !bucket.pending.includes(tree.treeId) ||
-          bucket.stopping.includes(tree.treeId))
+        !grant ||
+        !r?.spec.host ||
+        r.stopping ||
+        !this.hostHolds(name, r) ||
+        !bucket.pending.includes(tree.treeId) ||
+        bucket.stopping.includes(tree.treeId)
       )
         throw Error("No live tree");
       const conn = await this.dial(r, signal);
       try {
-        const message =
-          control.kind === "refreshDeadline" && grant
-            ? { ...control, deadline: forwarded(grant) }
-            : control;
+        if (!this.hostHolds(name, r)) throw Error("Host authority withdrawn");
+        const message = { ...control, deadline: forwarded(grant) };
         const data = await this.exchange(name, conn, encodeServiceControlEnvelope(message), {
           signal,
           timeoutMs: 30000,
         });
-        const answer = JSON.parse(Buffer.from(data).toString("utf8"));
-        if (control.kind === "refreshDeadline")
-          return parseRefreshAck(answer, { work: tree, deadline: control.deadline });
-        const ack = parseTreeStop(answer, tree);
-        this.placements.settled(tree);
-        return ack;
+        return parseRefreshAck(JSON.parse(Buffer.from(data).toString("utf8")), {
+          work: tree,
+          deadline: control.deadline,
+        });
       } finally {
         conn.destroy();
       }
@@ -1253,9 +1330,7 @@ export class ServiceSupervisor {
       // a host service whose consent no longer holds (revoked, host services turned off) is
       // never reached, even in the moment before the consent watch stops it
       if (r.spec.host === true && !this.hostHolds(name, r)) {
-        r.stopping = true;
-        await r.proc.stop(SERVICE_STOP_GRACE_MS);
-        await r.gone;
+        await this.withdraw(name, r, signal);
         this.requireConsent(name, r.filesDigest);
         // allowed again meanwhile: it was stopped all the same, so it starts with the next ensure
         throw new ServiceNotRunningError(name);
@@ -1284,6 +1359,9 @@ export class ServiceSupervisor {
         signal.throwIfAborted();
         if (route && (!r.scopes?.allows(route) || r.stopping || this.running.get(name) !== r))
           throw new ServiceSpecError("Service network scope retired");
+        const active = this.running.get(name);
+        if (active?.spec.host && !this.hostHolds(name, active))
+          throw Error("Host authority withdrawn");
         const envelope =
           kind === "request"
             ? encodeServiceRequestEnvelope({
@@ -1343,6 +1421,7 @@ export class ServiceSupervisor {
      * against a digest or written.
      */
     o: {
+      hostBinding?: string | undefined;
       filesDigest?: string;
       storedCode?: boolean;
       runningDigest?: string | undefined;
@@ -1478,6 +1557,7 @@ export class ServiceSupervisor {
     key: string,
     signal: AbortSignal,
     o: {
+      hostBinding?: string | undefined;
       filesDigest?: string;
       storedCode?: boolean;
       runningDigest?: string | undefined;
@@ -1535,6 +1615,8 @@ export class ServiceSupervisor {
       signal.throwIfAborted();
       if (spec.host) {
         this.requireConsent(spec.name, o.filesDigest ?? this.placements.read(spec.name)?.digest);
+        if (!o.hostBinding || o.hostBinding !== this.o.hostConsent?.binding())
+          throw Error("Host authority withdrawn");
         const current = this.placements.read(spec.name);
         if (!current) throw Error("Missing placement");
         env[DEVICE_SERVICE_PLACEMENT_ENV] = current.placementId;
@@ -1542,6 +1624,12 @@ export class ServiceSupervisor {
       proc = await launcher.launch(
         {
           name: spec.name,
+          ...(spec.host && {
+            verifyBeforeSpawn: () => {
+              if (!o.hostBinding || o.hostBinding !== this.o.hostConsent?.binding())
+                throw Error("Host authority withdrawn");
+            },
+          }),
           // the code directory exactly as the status reports it (the kernel reviews that path); it
           // was checked link-free above and resolves inside the code root
           argv: [process.execPath, join(codeDir, spec.entry), ...spec.args],
@@ -1572,6 +1660,7 @@ export class ServiceSupervisor {
       proc,
       network: key,
       launchNetwork: network,
+      hostBinding: o.hostBinding,
       spec: launched,
       filesDigest:
         o.hostDigest ??
@@ -1608,6 +1697,7 @@ export class ServiceSupervisor {
         exited: () => exited,
       });
       signal.throwIfAborted();
+      if (spec.host && !this.hostHolds(spec.name, record)) throw Error("Host authority withdrawn");
     } catch (error) {
       await proc.stop(0).catch(() => {});
       await record.gone;

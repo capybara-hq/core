@@ -1,6 +1,8 @@
-import { readFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { lstatSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import {
+  DEVICE_SERVICE_ID_RE,
   LOCAL_AGENT_PLACEMENT_TREE_LIMIT,
   parseServicePlacement,
   type ServicePlacement,
@@ -8,6 +10,7 @@ import {
 } from "@capybara-hq/plugin-sdk";
 import { writePrivate } from "../state.js";
 
+const hash = (id: string) => createHash("sha256").update(id).digest("hex");
 interface Bucket extends ServicePlacement {
   digest: string;
   entry: string;
@@ -23,6 +26,67 @@ export class Placements {
   private file(name: string) {
     return join(this.dir, "placements", `${name}.json`);
   }
+  names() {
+    let files: string[];
+    try {
+      files = readdirSync(join(this.dir, "placements"));
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+      throw error;
+    }
+    return files
+      .filter((f) => f.endsWith(".json"))
+      .map((f) => {
+        const name = f.slice(0, -5);
+        if (!DEVICE_SERVICE_ID_RE.test(name)) throw Error("Invalid placement file");
+        return name;
+      });
+  }
+  private receipts(name: string, id: string) {
+    let dir = this.dir;
+    for (const part of ["svc-host", name, ".cap-tree-stops", hash(id)]) {
+      dir = join(dir, part);
+      let st: ReturnType<typeof lstatSync>;
+      try {
+        st = lstatSync(dir);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
+        throw error;
+      }
+      if (
+        !st.isDirectory() ||
+        st.uid !== process.getuid?.() ||
+        st.mode & 0o022 ||
+        ((part === ".cap-tree-stops" || part === hash(id)) && (st.mode & 0o777) !== 0o700)
+      )
+        throw Error("Unsafe receipt directory");
+    }
+    return dir;
+  }
+  recover(tree: TreeStop) {
+    const { service, placementId, treeId } = tree;
+    const dir = this.receipts(service, placementId);
+    if (!dir) return false;
+    const file = join(dir, hash(treeId));
+    try {
+      const st = lstatSync(file);
+      const expected = JSON.stringify({ service, placementId, treeId });
+      if (
+        !st.isFile() ||
+        st.uid !== process.getuid?.() ||
+        st.nlink !== 1 ||
+        (st.mode & 0o777) !== 0o600 ||
+        st.size !== Buffer.byteLength(expected) ||
+        readFileSync(file, "utf8") !== expected
+      )
+        return false;
+      this.settled(tree);
+      return true;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+      throw error;
+    }
+  }
   read(name: string): Bucket | undefined {
     let text: string;
     try {
@@ -37,6 +101,8 @@ export class Placements {
       [b.pending, b.stopping, b.stopped].some(
         (ids) => !Array.isArray(ids) || ids.some((id) => typeof id !== "string"),
       ) ||
+      b.stopping.some((id) => !b.pending.includes(id)) ||
+      new Set([...b.pending, ...b.stopped]).size !== b.pending.length + b.stopped.length ||
       b.pending.length + b.stopped.length > LOCAL_AGENT_PLACEMENT_TREE_LIMIT ||
       typeof b.digest !== "string" ||
       typeof b.entry !== "string"
@@ -65,6 +131,11 @@ export class Placements {
   install(name: string, p: ServicePlacement, digest: string, entry: string) {
     if (this.check(name, p, digest, entry)) return;
     const retired = this.read(name)?.placementId;
+    // Called only after the previous daemon exited and every reserved tree settled.
+    if (retired) {
+      const dir = this.receipts(name, retired);
+      if (dir) rmSync(dir, { recursive: true });
+    }
     writePrivate(
       this.file(name),
       JSON.stringify({ ...p, digest, entry, retired, pending: [], stopping: [], stopped: [] }),

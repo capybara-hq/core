@@ -12,6 +12,13 @@ export class HostConsentNeededError extends Error {
 }
 export class HostConsent {
   constructor(readonly store: ConsentStore) {}
+  binding() {
+    try {
+      return this.store.binding("hostServices");
+    } catch {
+      return undefined;
+    }
+  }
   refusal(): HostConsentReason | undefined {
     try {
       return this.store.read().hostServices ? undefined : "disabled";

@@ -34,7 +34,24 @@ export function validHostPath(path: unknown): path is string {
   );
 }
 
-type RecordOnDisk = { consent: MachineConsent; reduction?: LowerCeiling; enrollment?: string };
+type Switch = "outsideSandbox" | "hostServices";
+interface Receipt {
+  lower: LowerCeiling;
+  reply: MachineConsent;
+  complete: boolean;
+}
+interface RecordOnDisk {
+  consent: MachineConsent;
+  withdrawals: Record<Switch, number>;
+  receipts: Receipt[];
+  enrollment?: string;
+}
+const same = (a: LowerCeiling, b: LowerCeiling) => JSON.stringify(a) === JSON.stringify(b);
+const initial = (): RecordOnDisk => ({
+  consent: empty(),
+  withdrawals: { outsideSandbox: 0, hostServices: 0 },
+  receipts: [],
+});
 const empty = () => ({
   epoch: newConsentEpoch(),
   revision: 1,
@@ -62,7 +79,7 @@ export class ConsentStore {
   read(): MachineConsent {
     return (
       this.load()?.consent ??
-      withStateLock(this.dir, () => this.load()?.consent ?? this.persist(empty()))
+      withStateLock(this.dir, () => this.load()?.consent ?? this.persist(initial()))
     );
   }
   readFile(): MachineConsent {
@@ -70,36 +87,71 @@ export class ConsentStore {
   }
   initialize(outsideSandbox: boolean, hostServices: boolean, credential?: string) {
     return withStateLock(this.dir, () =>
-      this.persist({ ...empty(), outsideSandbox, hostServices }, undefined, credential),
+      this.persist(
+        { ...initial(), consent: { ...empty(), outsideSandbox, hostServices } },
+        credential,
+      ),
     );
   }
-  set(key: "outsideSandbox" | "hostServices", value: boolean) {
+  /** A raise cannot make work from before a withdrawal current again. */
+  binding(key: Switch) {
+    const record = this.load();
+    if (!record?.consent[key]) return undefined;
+    return record.consent.epoch + "." + record.withdrawals[key];
+  }
+  set(key: Switch, value: boolean) {
     return withStateLock(this.dir, () => {
-      const old = this.readFile();
+      const record = this.load() ?? initial();
+      const old = record.consent;
       if (old[key] === value) return old;
-      return this.persist({ ...old, [key]: value, revision: old.revision + 1 });
+      if (value && record.receipts.some((r) => !r.complete && r.lower[key] === false))
+        throw Error("Withdrawal cleanup pending");
+      record.consent = { ...old, [key]: value, revision: old.revision + 1 };
+      if (!value) record.withdrawals[key] = record.consent.revision;
+      return this.persist(record);
     });
   }
-  lower(input: LowerCeiling) {
+  lower(input: LowerCeiling): Receipt {
     const lower = parseLowerCeiling(input);
     return withStateLock(this.dir, () => {
       const record = this.load();
       if (!record || record.consent.epoch !== lower.epoch) throw Error("Wrong ceiling epoch");
-      const { consent, reduction } = record;
-      if (JSON.stringify(reduction) === JSON.stringify(lower)) return consent;
-      if (lower.revision !== consent.revision + 1) throw Error("Unexpected ceiling revision");
-      return this.persist({ ...consent, ...lower }, lower);
+      const prior = record.receipts.find((r) => same(r.lower, lower));
+      if (prior) return prior;
+      if (
+        lower.revision !== record.consent.revision + 1 ||
+        record.receipts.some((r) => !r.complete)
+      )
+        throw Error("Unexpected ceiling revision");
+      const reply = parseMachineConsent({ ...record.consent, ...lower });
+      for (const key of ["outsideSandbox", "hostServices"] as const)
+        if (lower[key] === false) record.withdrawals[key] = reply.revision;
+      const receipt = { lower, reply, complete: false };
+      record.consent = reply;
+      record.receipts = [...record.receipts.slice(-15), receipt];
+      this.persist(record);
+      return receipt;
+    });
+  }
+  complete(input: LowerCeiling) {
+    const lower = parseLowerCeiling(input);
+    return withStateLock(this.dir, () => {
+      const record = this.load();
+      const receipt = record?.receipts.find((r) => same(r.lower, lower));
+      if (!record || !receipt) throw Error("Missing withdrawal");
+      receipt.complete = true;
+      this.persist(record);
+      return receipt.reply;
     });
   }
   private persist(
-    value: MachineConsent,
-    reduction?: LowerCeiling,
+    record: RecordOnDisk,
     credential = this.credential ?? readCredential(this.dir)?.credential,
   ) {
-    const consent = parseMachineConsent(value);
+    const consent = parseMachineConsent(record.consent);
     writePrivate(
       this.file,
-      JSON.stringify({ consent, reduction, ...(credential && { enrollment: digest(credential) }) }),
+      JSON.stringify({ ...record, consent, ...(credential && { enrollment: digest(credential) }) }),
     );
     return consent;
   }
@@ -131,11 +183,29 @@ export class ConsentStore {
         throw new ConsentFileError(this.file, "different enrollment");
     }
     const consent = parseMachineConsent(record.consent);
-    if (record.reduction === undefined) return { consent };
-    const reduction = parseLowerCeiling(record.reduction);
-    if (Object.entries(reduction).some(([k, v]) => consent[k as keyof MachineConsent] !== v))
-      throw new ConsentFileError(this.file, "invalid receipt");
-    return { consent, reduction };
+    const { receipts, withdrawals } = record;
+    for (const key of ["outsideSandbox", "hostServices"] as const) {
+      const value = withdrawals?.[key];
+      if (!Number.isSafeInteger(value) || value < 0 || value > consent.revision)
+        throw new ConsentFileError(this.file, "invalid withdrawal");
+    }
+    if (!Array.isArray(receipts) || receipts.length > 16)
+      throw new ConsentFileError(this.file, "invalid receipts");
+    let last = 0;
+    for (const r of receipts) {
+      const lower = parseLowerCeiling(r.lower),
+        reply = parseMachineConsent(r.reply);
+      if (
+        lower.epoch !== consent.epoch ||
+        lower.revision <= last ||
+        lower.revision > consent.revision ||
+        typeof r.complete !== "boolean" ||
+        Object.entries(lower).some(([k, v]) => reply[k as keyof MachineConsent] !== v)
+      )
+        throw new ConsentFileError(this.file, "invalid receipt");
+      last = lower.revision;
+    }
+    return { consent, withdrawals, receipts };
   }
   watch(
     cb: (consent: MachineConsent | undefined) => void,

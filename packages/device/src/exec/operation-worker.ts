@@ -4,6 +4,7 @@ import { mkdir, realpath } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ExecRequest, ExecResult, OperationRules } from "@capybara-hq/plugin-sdk";
+import { type InstalledDeadline, remaining } from "../deadlines.js";
 import type { FixedRules } from "../rules/fixed.js";
 import { effectiveWriteRoots } from "../rules/write-roots.js";
 import { attachExecTimings, phaseClock } from "./exec-timing.js";
@@ -65,7 +66,10 @@ export interface TrustedLaunchIdentity {
  * before the request is built.
  */
 export interface MacWorkerRequest {
-  grant?: import("../deadlines.js").InstalledDeadline;
+  grant?: InstalledDeadline;
+  outsideBinding?: string;
+  /** Test seam at the final private IPC boundary. */
+  beforeExecuteSend?: () => Promise<void>;
   kind: "exec";
   /** The operation's identity (its id and admission deadline, read by the supervisor). */
   deviceId: string;
@@ -154,6 +158,7 @@ export interface MacWorkerHandle {
   ready: Promise<void>;
   completion: Promise<ExecResult>;
   cancel(reason: string, graceMs?: number): Promise<void>;
+  refreshDeadline?: (grant: InstalledDeadline) => Promise<void>;
 }
 /** Coalesce an active owned cancellation; a failed attempt never becomes a cached outcome. */
 export function createCancellationAttempt(
@@ -268,6 +273,21 @@ const interfaces=()=>Object.values(networkInterfaces()).flatMap(entries=>entries
 const gate=${JSON.stringify(LAUNCH_GATE)};
 let permitted=false,guarded=false,guardianEvidence='';
 let manager,initialized=false,wrapped=false,closing=false,full=false,child,childClosed,timer,timedOut=false,killed=false,exited=false,forced=false,settling=false,settleTimer,closed=false,loaded;
+let cutoff,expiry,withdrawal;
+function left(c){
+ const dt=Number(process.hrtime.bigint())/1e6-c.mono;
+ const wall=Date.now()-c.wall;
+ if(!(dt>=0&&wall>=0&&Math.abs(wall-dt)<=50))return 0;
+ return Math.floor(c.ms-Math.max(wall,dt));
+}
+function enforce(){
+ clearTimeout(expiry);
+ if(!cutoff||closed)return;
+ const ms=left(cutoff);
+ if(ms>0){expiry=setTimeout(enforce,Math.min(250,ms));return;}
+ timedOut=true;
+ try{signalOwned();settle();}catch{expiry=setTimeout(enforce,100);}
+}
 const owned=new Map(),signaled=new Set(),report={asks:new Set(),privateAccess:new Set()};
 const record=(list,host)=>{const s=report[list];if(s&&s.size<20)s.add(host);};
 let credit,sequence=0,outputFailed=false,outputDone=Promise.resolve();
@@ -361,7 +381,7 @@ process.on('message',async message=>{try{
   owned.set(identity.pid,identity.token);
   child.stdio[4].on('error',()=>{});
   child.stdio[4].once('data',data=>{if(permitted&&data.toString()==='R')send({event:'started',token:identity.token});});
-  childClosed=new Promise(resolve=>child.once('close',async code=>{closed=true;clearTimeout(timer);clearTimeout(settleTimer);await outputDone;
+  childClosed=new Promise(resolve=>child.once('close',async code=>{closed=true;clearTimeout(expiry);clearTimeout(timer);clearTimeout(settleTimer);await outputDone;
    if(guarded&&(guardianEvidence.length!==65||!['!','S'].includes(guardianEvidence[64]))){send({event:'error',message:'Linux guardian did not confirm process-tree exit'});resolve();return;}
    send({event:'completed',code:guardianEvidence[64]==='S'?null:code,timedOut,killed,outputFailed,network:full?undefined:{asks:[...report.asks],privateAccess:[...report.privateAccess]}});resolve();}));
   child.once('exit',code=>{exited=true;send({event:'process-exit',code,timedOut,killed});try{signalOwned();}catch(error){send({event:'error',message:'Owned group cleanup pending: '+error.code});}settle();});
@@ -370,6 +390,8 @@ process.on('message',async message=>{try{
     outputDone=collect(child.stdout);let diagnosticBytes=0;child.stderr.on('data',bytes=>{diagnosticBytes+=bytes.length;if(diagnosticBytes<=65536)send({event:'diagnostic',text:bytes.toString()});});
   }else for(const stream of ['stdout','stderr'])child[stream].on('data',bytes=>{child[stream].pause();if(!process.connected){child[stream].resume();return;}process.send({event:'output',stream,data:bytes.toString('base64')},()=>child[stream].resume());});
   timer=setTimeout(()=>{timedOut=true;try{signalOwned();}catch(error){send({event:'error',message:'Owned timeout cancellation pending: '+error.code});}settle();},message.timeoutMs);
+  withdrawal=message.withdrawal;cutoff=message.cutoff;
+  enforce();
   if(!guarded)send({event:'launched',...identity});
   else{
    const boot=readFileSync('/proc/sys/kernel/random/boot_id','utf8').trim();
@@ -384,8 +406,19 @@ process.on('message',async message=>{try{
  }else if(message.type==='execute'){
   if(!child||permitted||owned.get(child.pid)!==message.token)throw Error('Invalid launch permission');
   if(killed||closing||timedOut||exited)return;
+  if(withdrawal){
+    const {consent,withdrawals}=JSON.parse(readFileSync(withdrawal.file,'utf8'));
+    if(!consent.outsideSandbox||consent.epoch+'.'+withdrawals.outsideSandbox!==withdrawal.binding)throw Error('Outside execution withdrawn');
+  }
+  if(cutoff&&!(left(cutoff)>0)){enforce();return;}
   permitted=true;
   child.stdio[3].end(Object.entries(message.extraEnv).map(([key,value])=>key+'='+value+'\\0').join('')+'\\0');
+ }else if(message.type==='refresh-deadline'){
+  const next=message.cutoff;
+  if(!permitted||closing||killed||exited||timedOut||!cutoff||!(left(cutoff)>0)||!(left(next)>0)||
+    next.lineageId!==cutoff.lineageId||!(next.revision>cutoff.revision)||next.expiresAt<cutoff.expiresAt)
+      throw Error('Invalid or expired worker refresh');
+  cutoff=next;enforce();send({event:'refreshed-'+next.revision});
  }else if(message.type==='cancel'){
   killed=true;try{if(message.graceMs>0&&child){signalOwned('SIGTERM');const force=setTimeout(()=>{try{signalOwned();}catch(error){send({event:'error',message:'Owned graceful cancellation pending: '+error.code});}},message.graceMs);childClosed.finally(()=>clearTimeout(force));}else signalOwned();send({event:'cancelled',ok:true});}catch(error){send({event:'cancelled',ok:false,message:'Owned cancellation pending: '+error.code});}settle();
  }else if(message.type==='register'){
@@ -684,6 +717,13 @@ async function startSpareWorker(
 const spareKey = (source: string, runtime: string, cwd: string | undefined) =>
   JSON.stringify([source, runtime, cwd ?? null]);
 
+function workerCutoff(grant: InstalledDeadline) {
+  // hrtime uses a machine-wide monotonic origin shared by both processes.
+  const mono = Number(process.hrtime.bigint()) / 1e6;
+  const wall = Date.now();
+  const { lineageId, revision, expiresAt } = grant.deadline;
+  return { mono, wall, ms: remaining(grant), lineageId, revision, expiresAt };
+}
 export async function startMacOperationWorker(
   request: MacWorkerRequest,
   signal: AbortSignal,
@@ -1089,6 +1129,13 @@ export async function startMacOperationWorker(
       if (request.background || request.managedOutput) overlay?.startPeriodic();
       worker.send({
         type: "prepare",
+        ...(request.outsideBinding && {
+          withdrawal: {
+            binding: request.outsideBinding,
+            file: join(request.stateDir, "ceiling.json"),
+          },
+        }),
+        ...(request.grant && { cutoff: workerCutoff(request.grant) }),
         linuxReceiptPrefix: request.linuxReceiptPrefix,
         script,
         cwd: args.cwd,
@@ -1115,6 +1162,7 @@ export async function startMacOperationWorker(
         // cannot turn a delayed prepare message into a command on its own.
         await request.onLaunch(registered);
         controller.signal.throwIfAborted();
+        if (request.beforeExecuteSend) await request.beforeExecuteSend();
         commandReleased = true;
         worker.send({
           type: "execute",
@@ -1229,5 +1277,17 @@ export async function startMacOperationWorker(
     if (commandReleased && !execCompleted)
       throw new Error("Private supervisor lost; owned cancellation remains pending");
   });
-  return { ready, completion, cancel: async (_reason, graceMs = 0) => cancelAttempt(graceMs) };
+  return {
+    ready,
+    completion,
+    cancel: async (_reason, graceMs = 0) => cancelAttempt(graceMs),
+    async refreshDeadline(grant) {
+      if (!runtime?.connected || !commandReleased || finished || cancelled)
+        throw Error("Worker unavailable");
+      const cutoff = workerCutoff(grant);
+      const ack = message(runtime, "refreshed-" + cutoff.revision);
+      runtime.send({ type: "refresh-deadline", cutoff });
+      await ack;
+    },
+  };
 }
