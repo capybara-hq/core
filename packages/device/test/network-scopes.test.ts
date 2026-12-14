@@ -67,6 +67,12 @@ it("renews only a live scope, rejects equivocation and retires before delivery",
   await sync();
   expect(publish).toHaveBeenCalledTimes(1);
   await expect(sync({ ...state, scopes: [] })).rejects.toThrow();
+  expect(manager.allows(route)).toBe(true);
+  expect(closed).not.toHaveBeenCalled();
+  publish.mockImplementationOnce(async (e) => {
+    expect(manager.allows(route)).toBe(true);
+    return { service: e.service, epoch: e.epoch, revision: e.revision };
+  });
   await sync({ ...state, revision: 2 });
   expect(open).toHaveBeenCalledTimes(1);
   expect(manager.allows(route)).toBe(true);

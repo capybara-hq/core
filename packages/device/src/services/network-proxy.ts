@@ -1,6 +1,8 @@
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingHttpHeaders, type IncomingMessage, request } from "node:http";
+import * as net from "node:net";
 import { connect, isIP, type Socket } from "node:net";
+import { networkInterfaces } from "node:os";
 import { setTimeout as delay } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import {
@@ -11,6 +13,8 @@ import {
   type ServiceNetworkProxy,
   validatePrivateHost,
 } from "@capybara-hq/plugin-sdk";
+import { isDeviceAddress } from "../exec/local-address.js";
+import { privateHostSpec } from "../exec/runtime-config.js";
 
 interface Guard {
   literalDenial(address: string, port: number): string | undefined;
@@ -54,13 +58,46 @@ const key = (host: string, port: number) =>
   isIP(host) === 6 ? `[${host}]:${port}` : `${host}:${port}`;
 const privateIP = (ip: string) => ["private", "cgnat", "ula"].includes(classifyAddress(ip));
 
-/** Each listener owns exactly one scope. Never forward proxy authentication to an origin. */
+// Process-wide bounds across every enrollment, service and scope. A timed-out OS
+// lookup still counts until its callback returns, so hung DNS cannot queue unlimited work.
+const MAX_SOCKETS = 512;
+const MAX_LOOKUPS = 32;
+const CONNECT_MS = 10000;
+const IDLE_MS = 90000;
+let socketCount = 0;
+let lookups = 0;
+const metadataNames = new Set(privateHostSpec([]).unreportable);
+
+function resolveOnce(guard: Guard, host: string, port: number) {
+  return new Promise<string>((resolve, reject) => {
+    if (lookups >= MAX_LOOKUPS) return reject(Error("Browser DNS capacity reached"));
+    const timer = setTimeout(() => reject(Error("Browser DNS timeout")), CONNECT_MS);
+    lookups++;
+    try {
+      guard.lookupFor(port)(host, {}, (err, address) => {
+        clearTimeout(timer);
+        lookups--;
+        if (err) reject(err);
+        else resolve(address);
+      });
+    } catch (e) {
+      clearTimeout(timer);
+      lookups--;
+      reject(e);
+    }
+  });
+}
+
+/** Each listener owns exactly one scope. Name approvals bind to the requested name and
+ * port. Resolve afresh and dial only that checked IP. No proxy credentials reach origins. */
 export async function createNetworkProxy(
   hosts: readonly string[],
   network: OperationRules["publicNetwork"],
   factory: GuardFactory,
   live: () => boolean,
   dial = (ip: string, port: number) => connect(port, ip),
+  interfaces = () =>
+    Object.values(networkInterfaces()).flatMap((entries) => entries?.map((e) => e.address) ?? []),
 ): Promise<NetworkProxy> {
   const challenge = `Basic realm="${token()}"`;
   const username = token(),
@@ -73,11 +110,25 @@ export async function createNetworkProxy(
   const sockets = new Set<Socket>();
   let closed = false;
   function track(s: Socket) {
+    if (socketCount >= MAX_SOCKETS) return s.destroy();
+    socketCount++;
     sockets.add(s);
-    s.once("close", () => sockets.delete(s));
+    s.setTimeout(IDLE_MS, () => s.destroy());
+    s.once("close", () => {
+      socketCount--;
+      sockets.delete(s);
+    });
     s.on("error", () => s.destroy());
     if (closed) s.destroy();
     return s;
+  }
+  function upstreamSocket(ip: string, port: number) {
+    if (socketCount >= MAX_SOCKETS) throw Error("Browser destination refused");
+    const socket = track(dial(ip, port));
+    const timer = setTimeout(() => socket.destroy(), CONNECT_MS);
+    socket.once("connect", () => clearTimeout(timer));
+    socket.once("close", () => clearTimeout(timer));
+    return socket;
   }
   function authenticated(req: IncomingMessage) {
     const supplied = Buffer.from(req.headers["proxy-authorization"] ?? "");
@@ -86,7 +137,7 @@ export async function createNetworkProxy(
   async function destination(req: IncomingMessage, tunnel: boolean) {
     if (closed || !live()) throw Error();
     const raw = req.url ?? "";
-    if (tunnel && !/^(?:\[[0-9a-f:]+\]|[a-z0-9.-]+):[1-9][0-9]{0,4}$/i.test(raw)) throw Error();
+    if (tunnel && !/^(?:\[[0-9a-f:]+\]|[a-z0-9_.-]+):[1-9][0-9]{0,4}$/i.test(raw)) throw Error();
     const url = new URL(tunnel ? `http://${raw}` : raw);
     const host = url.hostname.replace(/^\[|\]$/g, "");
     const port = Number(url.port || 80);
@@ -95,26 +146,27 @@ export async function createNetworkProxy(
       url.protocol !== "http:" ||
       url.username ||
       url.password ||
-      validatePrivateHost(authority).length
+      metadataNames.has(host.replace(/\.$/, "")) ||
+      (!isIP(host) &&
+        (host.length > 253 || !host.split(".").every((label) => /^[a-z0-9_-]{1,63}$/.test(label))))
     )
       throw Error();
     const publicAllowed =
       network === "open" ||
       network.allowlist.some((h) => (h.startsWith("*.") ? host.endsWith(h.slice(1)) : h === host));
     if (!publicAllowed && !allowed.has(authority)) throw Error();
-    const ip = isIP(host)
-      ? host
-      : await new Promise<string>((resolve, reject) =>
-          guard.lookupFor(port)(host, {}, (err, address) => (err ? reject(err) : resolve(address))),
-        );
+    const ip = isIP(host) ? host : await resolveOnce(guard, host, port);
     if (
       !isIP(ip) ||
       ip.includes("%") ||
+      isDeviceAddress(net, ip, interfaces()) ||
       (isIP(host) && guard.literalDenial(ip, port) !== undefined)
     )
       throw Error();
     if (
-      !(classifyAddress(ip) === "public" ? publicAllowed : privateIP(ip) && allowed.has(authority))
+      !(classifyAddress(ip) === "public"
+        ? publicAllowed
+        : privateIP(ip) && !validatePrivateHost(authority).length && allowed.has(authority))
     )
       throw Error();
     return { ip, port, url };
@@ -126,6 +178,18 @@ export async function createNetworkProxy(
       return;
     }
     try {
+      const transfer = req.headers["transfer-encoding"];
+      const hop = (req.headers.connection ?? "").split(",").map((h) => h.trim().toLowerCase());
+      if (
+        hop.includes("content-length") ||
+        hop.includes("transfer-encoding") ||
+        (transfer !== undefined &&
+          (transfer.toLowerCase() !== "chunked" ||
+            ["GET", "HEAD", "OPTIONS", "DELETE"].includes(req.method ?? "")))
+      ) {
+        res.writeHead(400).end();
+        return;
+      }
       const { ip, port, url } = await destination(req, false);
       if (closed || !live() || req.socket.destroyed) return res.destroy();
       const headers: IncomingHttpHeaders = { ...req.headers, host: url.host, connection: "close" };
@@ -140,6 +204,10 @@ export async function createNetworkProxy(
         "transfer-encoding",
       ] as const)
         delete headers[h];
+      for (const h of hop) delete headers[h];
+      headers.host = url.host;
+      headers.connection = "close";
+      if (transfer) headers["transfer-encoding"] = "chunked";
       const upstream = request(
         {
           host: ip,
@@ -147,7 +215,7 @@ export async function createNetworkProxy(
           method: req.method,
           path: url.pathname + url.search,
           headers,
-          createConnection: () => track(dial(ip, port)),
+          createConnection: () => upstreamSocket(ip, port),
         },
         (response) => {
           const headers = { ...response.headers, connection: "close" };
@@ -168,14 +236,14 @@ export async function createNetworkProxy(
   server.on("connect", async (req, client, head) => {
     if (!authenticated(req)) {
       client.end(
-        'HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm="browser"\r\nConnection: close\r\n\r\n',
+        `HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: ${challenge}\r\nConnection: close\r\n\r\n`,
       );
       return;
     }
     try {
       const { ip, port } = await destination(req, true);
       if (closed || !live() || client.destroyed) return client.destroy();
-      const remote = track(dial(ip, port));
+      const remote = upstreamSocket(ip, port);
       client.once("close", () => remote.destroy());
       remote.once("close", () => client.destroy());
       remote.once("connect", () => {

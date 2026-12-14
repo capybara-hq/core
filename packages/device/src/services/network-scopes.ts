@@ -20,6 +20,7 @@ export interface NetworkTiming {
 }
 interface Scope {
   id: string;
+  confirmed: boolean;
   hosts: string;
   listener: NetworkProxy;
 }
@@ -78,9 +79,8 @@ export class NetworkScopes {
     return false;
   }
   allows(route: ServiceNetworkRoute) {
-    return (
-      !this.pending && this.scopes.get(route.conversationId)?.id === route.scopeId && this.live()
-    );
+    const scope = this.scopes.get(route.conversationId);
+    return !!scope?.confirmed && scope.id === route.scopeId && this.live();
   }
   private watch() {
     clearTimeout(this.timer);
@@ -128,6 +128,7 @@ export class NetworkScopes {
       invalid();
     const digest = createHash("sha256").update(JSON.stringify(state)).digest("hex");
     const floor = this.floor(epoch);
+    // Stale or conflicting input cannot alter a confirmed lease or its original expiry.
     if (floor && revision <= floor.revision) {
       if (
         revision !== floor.revision ||
@@ -191,7 +192,12 @@ export class NetworkScopes {
             listener.close();
             invalid();
           }
-          current = { listener, id: scopeId, hosts: JSON.stringify([...hosts].sort()) };
+          current = {
+            listener,
+            confirmed: false,
+            id: scopeId,
+            hosts: JSON.stringify([...hosts].sort()),
+          };
           this.scopes.set(conversationId, current);
         }
         frame.scopes.push({ conversationId, scopeId, proxy: current.listener.proxy });
@@ -207,6 +213,7 @@ export class NetworkScopes {
       const receipt = parseServiceNetworkAck(await publish(frame, this.controller.signal), ack);
       if (!this.live() || !this.valid(lease)) invalid();
       this.lease = lease;
+      for (const scope of this.scopes.values()) scope.confirmed = true;
       this.pending = false;
       this.watch();
       return receipt;
