@@ -113,7 +113,7 @@ export class MachineConsents {
       );
     await assertDeviceSettled(this.kdb.db, row.org_id, row.device_id);
     const expected = parseMachineConsent({ ...before, ...change });
-    if (!(await this.record(machineId, expected)))
+    if (!(await this.write(machineId, expected, true)))
       throw new Error("Ceiling reduction lost its enrollment");
     return expected;
   }
@@ -124,9 +124,13 @@ export class MachineConsents {
    * Takes the device's exclusive authority lock before any row lock of the machine: a caller must
    * not hold the machine's row lock (lock order: authority, then `device_machines`).
    */
-  // org-filter: machineId is the connection's authenticated machine credential, not caller input
   @Transactional()
   async record(machineId: string, consent: MachineConsent): Promise<boolean> {
+    return this.write(machineId, consent, false);
+  }
+
+  // org-filter: machineId belongs to the authenticated connection or locked owner decision
+  private async write(machineId: string, consent: MachineConsent, ownerReduction: boolean) {
     const db = this.kdb.db;
     const machine = await db
       .selectFrom("device_machines")
@@ -142,13 +146,14 @@ export class MachineConsents {
     await assertDeviceSettled(db, subject.orgId, subject.deviceId);
     const row = await db
       .selectFrom("device_machines")
-      .select(["account_id", "consent", "consent_revision"])
+      .select(["account_id", "consent", "consent_revision", "pending_ceiling_reductions"])
       .where("id", "=", machineId)
       .where("revoked_at", "is", null)
       .forUpdate()
       .executeTakeFirst();
     const before = readStored(row?.consent);
     if (row === undefined || !replacesConsent(before, consent)) return false;
+    if (!ownerReduction && row.pending_ceiling_reductions.length) return false;
     await db
       .updateTable("device_machines")
       .set({ consent: JSON.stringify(consent), consent_revision: consent.revision })

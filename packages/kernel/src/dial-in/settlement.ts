@@ -70,17 +70,26 @@ export async function finishLegacyHostDebt(
       .executeTakeFirstOrThrow();
   }
   for (const row of debt.privateHosts) {
-    const query =
-      mode === "retire"
-        ? db.deleteFrom("device_private_hosts")
-        : db.updateTable("device_private_hosts").set({ kill_acked_at: sql<Date>`now()` });
-    await query
-      .where("org_id", "=", orgId)
-      .where("device_id", "=", deviceId)
-      .where("id", "=", row.id)
-      .where("kill_acked_at", "is", null)
-      .returning("id")
-      .executeTakeFirstOrThrow();
+    if (mode === "retire") {
+      await db
+        .deleteFrom("device_private_hosts")
+        .where("org_id", "=", orgId)
+        .where("device_id", "=", deviceId)
+        .where("id", "=", row.id)
+        .where("kill_acked_at", "is", null)
+        .returning("id")
+        .executeTakeFirstOrThrow();
+    } else {
+      await db
+        .updateTable("device_private_hosts")
+        .set({ kill_acked_at: sql<Date>`now()` })
+        .where("org_id", "=", orgId)
+        .where("device_id", "=", deviceId)
+        .where("id", "=", row.id)
+        .where("kill_acked_at", "is", null)
+        .returning("id")
+        .executeTakeFirstOrThrow();
+    }
   }
 }
 

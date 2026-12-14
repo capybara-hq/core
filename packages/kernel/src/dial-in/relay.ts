@@ -31,6 +31,7 @@ import {
   deviceReqTopic,
   deviceResKey,
   deviceResTopic,
+  deviceTransportKey,
 } from "./keys.js";
 import { type DeviceConnectionInfo, type DeviceTargetState, DeviceTargets } from "./targets.js";
 
@@ -134,6 +135,7 @@ type Outcome =
 
 /** The options of {@link DialInRelay.request}. */
 export interface DialInRequestOptions {
+  expectedConnectionId?: string;
   /** How long the machine may take (sent to it as `deadlineMs`). */
   timeoutMs: number;
   /** The caller's signal: aborting gives the request up and rejects with its reason. */
@@ -193,7 +195,12 @@ export class DialInRelay {
 
   /** Whether a gateway replica holds the machine's connection now. */
   async online(deviceId: string): Promise<boolean> {
-    return (await this.locks.holderOf(deviceLeaseKey(deviceId))) !== null;
+    const lease = await this.locks.holderOf(deviceLeaseKey(deviceId));
+    return (
+      lease !== null &&
+      !!(await this.redis.exists(deviceTransportKey(deviceId, lease))) &&
+      (await this.locks.holderOf(deviceLeaseKey(deviceId))) === lease
+    );
   }
 
   /**
@@ -216,10 +223,8 @@ export class DialInRelay {
    * keeps, never put into a frame.
    */
   async connection(deviceId: string): Promise<DeviceConnectionInfo> {
-    if (await this.online(deviceId)) {
-      const current = await this.targets.current(deviceId);
-      if (current) return current;
-    }
+    const current = await this.targets.current(deviceId);
+    if (current) return current;
     throw this.goneError(await this.targetState(deviceId)) ?? deviceOffline();
   }
 
@@ -264,6 +269,7 @@ export class DialInRelay {
         id,
         deadlineMs,
         body,
+        queuedAt: Date.now(),
         connectionId: current.connectionId,
         maxFrameBytes: current.maxFrameBytes,
       };
@@ -292,6 +298,7 @@ export class DialInRelay {
    * answering. On abort the abort reason is thrown.
    */
   async request(deviceId: string, body: unknown, opts: DialInRequestOptions): Promise<unknown> {
+    const queuedAt = Date.now();
     const signal = opts.signal ?? new AbortController().signal;
     signal.throwIfAborted();
     let current: DeviceConnectionInfo;
@@ -308,9 +315,11 @@ export class DialInRelay {
       maxFrameBytes: current.maxFrameBytes,
     };
     if (
-      opts.connection &&
-      (connection.connectionId !== opts.connection.connectionId ||
-        connection.maxFrameBytes !== opts.connection.maxFrameBytes)
+      (opts.expectedConnectionId !== undefined &&
+        opts.expectedConnectionId !== connection.connectionId) ||
+      (opts.connection &&
+        (connection.connectionId !== opts.connection.connectionId ||
+          connection.maxFrameBytes !== opts.connection.maxFrameBytes))
     )
       // nothing was queued: the request was definitely not sent
       throw new DeviceRequestNotSentError(
@@ -319,7 +328,7 @@ export class DialInRelay {
     // the program run the request goes to: the drain sends it only on this connection (a newer
     // one refuses it as not sent), so a later connection of another run proves its result lost
     const sentToRun = current.programRunId;
-    const fenced = opts.fenced === true;
+    const fenced = opts.fenced === true || opts.expectedConnectionId !== undefined;
     if (!Number.isFinite(opts.timeoutMs) || opts.timeoutMs <= 0)
       throw new RangeError(`timeoutMs must be a positive number, got ${opts.timeoutMs}`);
     if (body === undefined) throw new TypeError("a dial-in request needs a body");
@@ -331,7 +340,7 @@ export class DialInRelay {
     const wire = JSON.stringify({ type: "req", id, deadlineMs, body });
     if (Buffer.byteLength(wire) > connection.maxFrameBytes)
       throw new DialInFrameTooLargeError(connection.maxFrameBytes);
-    const queued: QueuedRequest = { type: "req", id, deadlineMs, body, ...connection };
+    const queued: QueuedRequest = { type: "req", id, deadlineMs, body, queuedAt, ...connection };
     const reqJson = JSON.stringify(queued);
     signal.throwIfAborted();
 

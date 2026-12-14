@@ -1,4 +1,5 @@
 import type { DialInHandler } from "@capybara-hq/plugin-sdk";
+import { DEVICE_DIAL_IN_PROTOCOL } from "@capybara-hq/plugin-sdk/device-protocol";
 import { Inject, Injectable } from "@nestjs/common";
 import { DeviceProviderSelection } from "../devices/device-provider-selection.js";
 import { isExtensionEnabled } from "../extensions/enabled.js";
@@ -134,6 +135,9 @@ export class DialInHandlers {
    */
   private protocolOf(entry: DeviceProviderEntry): string | undefined {
     if (entry.impl.dialIn === undefined) return undefined;
-    return this.registry.current(entry.plugin)?.manifest.permissions?.dialIn?.protocol;
+    const protocol = this.registry.current(entry.plugin)?.manifest.permissions?.dialIn?.protocol;
+    if (protocol?.startsWith("capybara-device/") && protocol !== DEVICE_DIAL_IN_PROTOCOL)
+      return undefined;
+    return protocol;
   }
 }

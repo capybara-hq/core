@@ -102,7 +102,7 @@ import { pluginSchemaName } from "../db/extension-db.js";
 import { kernelDb } from "../db/kernel-schema.js";
 import type { DeviceAccessService } from "../device-access/device-access.service.js";
 import type { ServiceEventHandler, ServiceEventsBackend } from "../device-access/service-events.js";
-import type { DialInAccess } from "../dial-in/access.js";
+import { type DialInAccess, expectedConnection } from "../dial-in/access.js";
 import { ApiError } from "../errors.js";
 import { enabledExtensionsQuery } from "../extensions/enabled.js";
 import { checkHookRegistration, type RegisteredHook } from "../extensions/hooks.js";
@@ -1332,8 +1332,9 @@ export function createExtensionContext(
             inServedOrg(deviceId, async (dialIn) => {
               const call = leaseLink(dialInKey, opts?.signal);
               try {
-                // Only the options an extension may pass, excluding the kernel's connection fences.
+                const expectedConnectionId = expectedConnection(opts?.expectedConnectionId);
                 return await dialIn.request(deviceId, frame, {
+                  ...(expectedConnectionId !== undefined && { expectedConnectionId }),
                   timeoutMs: Number(opts?.timeoutMs),
                   signal: call?.signal ?? lifecycle.signal,
                 });
@@ -1361,7 +1362,12 @@ export function createExtensionContext(
               const link = linkSignals([held, opts.signal]);
               let stream: Awaited<ReturnType<typeof dialIn.openStream>>;
               try {
-                stream = await dialIn.openStream(deviceId, body, link.signal);
+                stream = await dialIn.openStream(
+                  deviceId,
+                  body,
+                  link.signal,
+                  expectedConnection(opts.expectedConnectionId),
+                );
               } catch (error) {
                 link.dispose();
                 throw error;

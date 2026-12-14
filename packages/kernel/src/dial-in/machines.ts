@@ -1,5 +1,10 @@
 import { randomBytes } from "node:crypto";
-import type { ExtensionContext, MachineConsent } from "@capybara-hq/plugin-sdk";
+import { isDeepStrictEqual } from "node:util";
+import {
+  type ExtensionContext,
+  type MachineConsent,
+  parseMachineConsent,
+} from "@capybara-hq/plugin-sdk";
 import { isDeviceBootId } from "@capybara-hq/plugin-sdk/device-protocol";
 import { Inject, Injectable } from "@nestjs/common";
 import { sql } from "kysely";
@@ -19,11 +24,24 @@ import { Transactional } from "../infra/database/transactional.decorator.js";
 import { OutboxService } from "../infra/outbox/outbox.service.js";
 import { KERNEL_BUS, KERNEL_LOGGER } from "../infra/tokens.js";
 import type { KernelLogger } from "../log.js";
+import { settleLegacyOperations, snapshotLegacyOperations } from "../sandbox/legacy-settlement.js";
 import { PermissionCeilingWrites } from "../sandbox/permission-ceiling-writes.js";
+import { ServiceNetworks } from "../sandbox/service-networks.js";
 import { deviceRevokedTopic } from "./keys.js";
 import { MachineConsents } from "./machine-consent.js";
 import { DialInRelay } from "./relay.js";
-import { assertDeviceSettled } from "./settlement.js";
+import {
+  assertDeviceSettled,
+  finishLegacyHostDebt,
+  type LegacyHostDebt,
+  snapshotLegacyHostDebt,
+} from "./settlement.js";
+
+export interface SettlementSnapshot {
+  fence: string;
+  hosts: LegacyHostDebt;
+  operations: string[];
+}
 
 /** The machine credential's prefix (`cap_dev_` plus 32 random bytes, base64url). */
 export const MACHINE_CREDENTIAL_PREFIX = "cap_dev_";
@@ -79,6 +97,7 @@ export interface ActiveMachine {
 @Injectable()
 export class DialInMachines {
   constructor(
+    @Inject(ServiceNetworks) private readonly networks: ServiceNetworks,
     @Inject(KernelDb) private readonly db: KernelDb,
     @Inject(TransactionHost) readonly txHost: TransactionHost,
     @Inject(DialInRelay) private readonly relay: Pick<DialInRelay, "stop">,
@@ -180,7 +199,19 @@ export class DialInMachines {
    */
   async authenticate(credential: string): Promise<MachineIdentity | null> {
     if (!CREDENTIAL_RE.test(credential)) return null;
-    const row = await this.db
+    const row = await this.liveCredential(credential).executeTakeFirst();
+    return row
+      ? {
+          machineId: row.id,
+          orgId: row.org_id,
+          deviceId: row.device_id,
+          accountId: row.account_id,
+        }
+      : null;
+  }
+
+  private liveCredential(credential: string) {
+    return this.db
       .selectFrom("device_machines as m")
       .innerJoin("devices as e", "e.id", "m.device_id")
       .innerJoin("orgs as o", "o.id", "m.org_id")
@@ -196,16 +227,129 @@ export class DialInMachines {
       .whereRef("e.owner_account_id", "=", "m.account_id")
       .where("e.deleted_at", "is", null)
       .where("o.deleted_at", "is", null)
+      .where("a.status", "=", "active");
+  }
+
+  /** No network call under these locks. Reacquire and compare the snapshot after the receipt. */
+  @Transactional()
+  async settlement(
+    identity: MachineIdentity,
+    credential: string,
+  ): Promise<SettlementSnapshot | null> {
+    const { orgId, deviceId, machineId, accountId } = identity;
+    const device = await this.lockDeviceOf(machineId);
+    if (
+      !device ||
+      device.org_id !== orgId ||
+      device.id !== deviceId ||
+      device.account_id !== accountId
+    )
+      throw new Error("Device enrollment changed");
+    await this.ceilings.lock({ orgId, deviceId }, "device");
+    const rows = await this.db
+      .selectFrom("device_machines")
+      .select(["id", "account_id", "revoked_at", "credential_hash", "legacy_settlement_fence"])
+      .where("org_id", "=", orgId)
+      .where("device_id", "=", deviceId)
+      .where((eb) =>
+        eb.or([eb("revoked_at", "is", null), eb("legacy_settlement_fence", "is not", null)]),
+      )
+      .orderBy("id")
+      .forUpdate()
+      .execute();
+    const current = rows.find((m) => m.id === machineId);
+    if (
+      rows.length !== 1 ||
+      !current ||
+      current.revoked_at !== null ||
+      current.account_id !== accountId ||
+      current.credential_hash !== sha256Hex(credential)
+    )
+      throw new Error("Original enrollment required");
+    const fence = current.legacy_settlement_fence;
+    if (!fence) return null;
+    await this.db
+      .selectFrom("memberships as ms")
+      .innerJoin("accounts as a", "a.id", "ms.account_id")
+      .innerJoin("orgs as o", "o.id", "ms.org_id")
+      .select("ms.account_id")
+      .where("ms.org_id", "=", orgId)
+      .where("ms.account_id", "=", accountId)
       .where("a.status", "=", "active")
+      .where("o.deleted_at", "is", null)
+      .forShare()
+      .executeTakeFirstOrThrow();
+    const operations = await snapshotLegacyOperations(this.db.db, orgId, deviceId);
+    const hosts = await snapshotLegacyHostDebt(this.db.db, orgId, deviceId);
+    return { fence, operations, hosts };
+  }
+
+  @Transactional()
+  async confirmSettlement(
+    identity: MachineIdentity,
+    credential: string,
+    expected: SettlementSnapshot,
+    signal: AbortSignal,
+  ): Promise<void> {
+    const { orgId, deviceId, machineId } = identity;
+    const current = await this.settlement(identity, credential);
+    if (!current || !isDeepStrictEqual(current, expected))
+      throw new Error("Settlement obligations changed");
+    signal.throwIfAborted();
+    await settleLegacyOperations(this.db.db, orgId, deviceId, current.operations);
+    await finishLegacyHostDebt(this.db.db, orgId, deviceId, current.hosts, "stopped");
+    await this.db
+      .updateTable("device_machines")
+      .set({ legacy_settlement_fence: null, legacy_settlement_boot_id: null })
+      .where("org_id", "=", orgId)
+      .where("device_id", "=", deviceId)
+      .where("id", "=", machineId)
+      .where("revoked_at", "is", null)
+      .where("legacy_settlement_fence", "=", current.fence)
+      .returning("id")
+      .executeTakeFirstOrThrow();
+    await audit(this.db.db, {
+      orgId,
+      action: "device.legacy_work_stopped",
+      target: deviceId,
+      detail: {
+        machineId,
+        operations: current.operations.length,
+        services: current.hosts.services.length,
+        privateHosts: current.hosts.privateHosts.length,
+      },
+    });
+    signal.throwIfAborted();
+  }
+
+  /** Read live at dispatch. Even a missed revocation hint cannot route to a replacement. */
+  async dispatchable(
+    identity: MachineIdentity,
+    credential: string,
+    cleanup: boolean,
+  ): Promise<boolean> {
+    const row = await this.liveCredential(credential)
+      .where("m.account_id", "=", identity.accountId)
+      .where("m.org_id", "=", identity.orgId)
+      .where("m.device_id", "=", identity.deviceId)
+      .$if(!cleanup, (q) =>
+        q.where(sql<boolean>`jsonb_array_length(m.pending_ceiling_reductions) = 0`),
+      )
+      .where("m.id", "=", identity.machineId)
+      .where((eb) =>
+        eb.not(
+          eb.exists(
+            eb
+              .selectFrom("device_machines as f")
+              .select("f.id")
+              .where("f.org_id", "=", identity.orgId)
+              .where("f.device_id", "=", identity.deviceId)
+              .where("f.legacy_settlement_fence", "is not", null),
+          ),
+        ),
+      )
       .executeTakeFirst();
-    return row
-      ? {
-          machineId: row.id,
-          orgId: row.org_id,
-          deviceId: row.device_id,
-          accountId: row.account_id,
-        }
-      : null;
+    return !!row;
   }
 
   /** Whether the device is deleted (soft-deleted, or gone): why its credential stopped working. */
@@ -260,7 +404,22 @@ export class DialInMachines {
     await assertDeviceSettled(this.db.db, identity.org_id, identity.id);
     // the consent first: it takes the device's authority lock, which comes before the machine's
     // row lock (revokeActive and the sign-out take them in that order)
-    if (consent !== undefined) await this.consents.record(machineId, consent);
+    if (consent !== undefined) {
+      await this.consents.record(machineId, consent);
+      const report = await this.db
+        .selectFrom("device_machines")
+        .select(["consent", "pending_ceiling_reductions"])
+        .where("org_id", "=", identity.org_id)
+        .where("id", "=", machineId)
+        .where("revoked_at", "is", null)
+        .forUpdate()
+        .executeTakeFirstOrThrow();
+      if (
+        parseMachineConsent(report.consent).epoch !== consent.epoch ||
+        (!report.pending_ceiling_reductions.length && !isDeepStrictEqual(report.consent, consent))
+      )
+        throw new Error("Stale enrollment report");
+    }
     const machine = await this.db
       .updateTable("device_machines")
       .set({
@@ -277,6 +436,7 @@ export class DialInMachines {
       .returning(["org_id", "device_id"])
       .executeTakeFirst();
     if (machine === undefined) throw new Error("Inactive enrollment");
+    await this.networks.invalidate(machine.org_id, machine.device_id);
     // a machine connected with its credential ends the device's logged-out state (a sign-in
     // confirmed on the web whose credential never reached a program leaves it)
     await this.db
@@ -306,7 +466,6 @@ export class DialInMachines {
   /**
    * The device row precedes its authority lock and the machine row.
    */
-  // org-filter: machineId is the connection's authenticated machine credential, not caller input
   private lockDeviceOf(machineId: string) {
     return this.db
       .selectFrom("devices")
@@ -315,6 +474,7 @@ export class DialInMachines {
       .where("device_machines.id", "=", machineId)
       .where("device_machines.revoked_at", "is", null)
       .where("devices.deleted_at", "is", null)
+      .where("devices.owner_kind", "=", "personal")
       .whereRef("devices.owner_account_id", "=", "device_machines.account_id")
       .whereRef("devices.org_id", "=", "device_machines.org_id")
       .forNoKeyUpdate("devices")
@@ -388,6 +548,7 @@ export class DialInMachines {
       .where("revoked_at", "is", null)
       .returning("id")
       .executeTakeFirst();
+    await this.networks.invalidate(device.org_id, deviceId);
     if (!row) return null;
     const machineId = row.id;
     afterCommit(() => this.disconnect(deviceId, machineId, reason));
@@ -423,6 +584,7 @@ export class DialInMachines {
       .executeTakeFirst();
     if (!row) return false;
     const deviceId = row.device_id;
+    await this.networks.invalidate(machine.org_id, deviceId);
     afterCommit(() => this.disconnect(deviceId, machineId, "revoked", { stop: false }));
     return true;
   }
@@ -485,6 +647,7 @@ export class DialInMachines {
       .where("id", "=", deviceId)
       .where("org_id", "=", orgId)
       .execute();
+    await this.networks.invalidate(orgId, deviceId);
     await this.revokeDelegations(orgId, deviceId, "logout");
     await oweHostServicesStopOnDevices(this.db.db, this.outbox, { orgId, deviceIds: [deviceId] });
     await audit(this.db.db, {
