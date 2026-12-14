@@ -153,18 +153,6 @@ export type AnswerDecision = "allow" | "allow-session" | "deny" | "cancel" | "ch
 export function appearanceIssues(manifest: PluginManifest, themeIds: readonly string[]): string[];
 
 // @public
-export type AppKeySignature = {
-    type: "app";
-    signature: string;
-};
-
-// @public
-export const APPROVAL_KINDS: readonly ApprovalKind[];
-
-// @public
-export type ApprovalKind = "outside-sandbox" | "private-host" | "directory" | "host-service" | "host-call" | "machine-consent" | "machine-consent-remove" | "delegation" | "key-add" | "key-remove";
-
-// @public
 export function asCode(s: string): string;
 
 // @public
@@ -335,9 +323,6 @@ export interface CacheWriteByTtl {
 
 // @public
 export function canonicalHost(host: string): string;
-
-// @public
-export function canonicalStatement(s: SignedStatement): string;
 
 // @public
 export function canonicalThemeValue(group: "color" | "shadow", value: unknown): string | undefined;
@@ -1375,40 +1360,6 @@ export const DEFAULT_SANDBOX_ROOTS: Readonly<SandboxRoots>;
 export function defineExtension(input: ExtensionDefinition): ExtensionManifest;
 
 // @public
-export const DELEGATION_MAX_MS: Readonly<{
-    conversation: 86400000;
-    task: 2592000000;
-}>;
-
-// @public
-export function delegationAdmits(body: DelegationBody, request: {
-    kind: DelegationKind;
-    path?: string;
-    host?: string;
-    service?: string;
-}, now: number): boolean;
-
-// @public
-export interface DelegationBody {
-    conversationId?: string;
-    deviceId: string;
-    directories?: string[];
-    expiresAt: number;
-    hosts?: string[];
-    kinds: DelegationKind[];
-    notBefore: number;
-    services?: string[];
-    serviceScopes?: Record<string, JsonValue>;
-    taskId?: string;
-}
-
-// @public
-export type DelegationKind = "outside-sandbox" | "directory" | "private-host" | "host-service";
-
-// @public
-export function delegationSubject(body: DelegationBody): string;
-
-// @public
 export const DEVICE_ACCESS_KEY_PREFIX = "permissions.deviceaccess:";
 
 // @public
@@ -1536,9 +1487,6 @@ export interface DeviceAccessCtx {
         handoffConversationId: string;
         done: boolean;
     }): Promise<void>;
-    delegations(at: DeviceToolScope | DevicePersonScope, req: {
-        service: string;
-    }): Promise<SignedApproval[]>;
     ensureHostService(at: DeviceToolScope | DevicePersonScope, spec: DeviceServiceSpec): Promise<DeviceServiceStatus>;
     ensureService(call: ToolCallContext, spec: DeviceServiceSpec): Promise<DeviceServiceStatus>;
     grantLoopbackPort(scope: DeviceAccessScope & {
@@ -1575,13 +1523,6 @@ export interface DeviceAccessCtx {
         timeoutMs: number;
         ifRunning?: boolean;
     }): Promise<Uint8Array>;
-    requestSignature(at: DeviceToolScope, req: {
-        service: string;
-        kind: "host-call" | "delegation";
-        scope: JsonValue;
-        text: string;
-        expiresInMs?: number;
-    }): Promise<SignedApproval>;
     requestSiteAccess(call: ToolCallContext, ask: SiteAccessAsk): Promise<void>;
     revokeLoopbackPort(scope: DeviceAccessScope & {
         service: string;
@@ -1638,18 +1579,7 @@ export type DeviceAccessErrorCode = "no_device" | "provider_unavailable" | "capa
 /** Rotation alone blocked `ensureHostService` or `hostRequest` before dispatch. */
 | "host_service_restarting"
 /** A host service call for a device that is not the person's own personal device. */
-| "not_personal_device"
-/** The machine refused the signed approval that came with the call (device model §5.4). */
-| "approval_signature_invalid"
-/**
-* A signature is needed and cannot be made: the device has no owner, or no enrolled signing key
-* (connect one: `capybara-device keys add` on the computer).
-*/
-| "signature_unavailable"
-/** A host start begun outside a conversation needs a signature or a delegation first. */
-| "signature_required"
-/** The person declined to sign. */
-| "approval_denied";
+| "not_personal_device";
 
 // @public
 export type DeviceAccessScope = {
@@ -1916,26 +1846,6 @@ export interface DeviceServiceViewerContext {
     kind: "viewer";
     rootConversationId: string;
 }
-
-// @public
-export type DeviceSignedOp = {
-    type: "revocations";
-    digests: string[];
-} | {
-    type: "remember";
-    approval: SignedApproval;
-} | {
-    type: "record";
-    approval: SignedApproval;
-};
-
-// @public
-export type DeviceSignedResult = {
-    applied: true;
-} | {
-    applied: false;
-    reason: VerifyReason | "never" | "full";
-};
 
 // @public
 export interface DeviceStream {
@@ -2538,15 +2448,6 @@ export interface ExecTail {
 export type ExecWriteMerge = Pick<ExecResult, "dropped" | "droppedCount" | "conflicts" | "conflictCount" | "mergeError">;
 
 // @public
-export type ExpectedSubject = {
-    kind: Exclude<ApprovalKind, "delegation">;
-    subject: string;
-    lifetime: Lifetime;
-} | {
-    kind: "delegation";
-};
-
-// @public
 export const EXTENSION_NAME_RE: RegExp;
 
 // @public
@@ -2807,7 +2708,6 @@ export interface ExtensionPermissionDeclarations extends Omit<ExtensionPermissio
         hostServices?: PermissionDeclaration<string>[];
         loopbackPorts?: PermissionFlagDeclaration;
         siteAccess?: PermissionFlagDeclaration;
-        signingTexts?: NonNullable<ExtensionPermissions["deviceAccess"]>["signingTexts"];
     };
     // Warning: (ae-forgotten-export) The symbol "WithPurpose" needs to be exported by the entry point index.d.ts
     //
@@ -2852,7 +2752,6 @@ export interface ExtensionPermissions {
         loopbackPorts?: boolean;
         siteAccess?: boolean;
         hostServices?: string[];
-        signingTexts?: Record<string, SigningTextTemplate>;
     };
     dialIn?: {
         protocol: string;
@@ -3397,19 +3296,7 @@ export type HookVerdict = void | {
 export const HOST_PROVIDED_PACKAGES: readonly ["@capybara-hq/plugin-sdk", "zod"];
 
 // @public
-export function hostCallSubject(scope: JsonValue): Promise<string>;
-
-// @public
 export function hostSdkProblem(sdk: string, hostSdkVersion: string): string | undefined;
-
-// @public
-export function hostServiceArgsDigest(args: readonly string[]): Promise<string>;
-
-// @public
-export function hostServiceStartSubject(start: {
-    filesDigest: string;
-    argsDigest: string;
-}): Promise<string>;
 
 // @public
 export const HTTP_ACCESS: readonly ["public", "embed", "member", "admin"];
@@ -3850,9 +3737,6 @@ export function isChannelSendError(e: unknown): e is ChannelSendError;
 export function isCompactForm(v: unknown): v is CompactForm;
 
 // @public
-export function isDeferredStatement(s: Pick<SignedStatement, "kind">): boolean;
-
-// @public
 export function isDeviceOfflineError(e: unknown): e is DeviceOfflineError;
 
 // @public
@@ -3916,9 +3800,6 @@ export function isProjectPathRefusedError(e: unknown): e is ProjectPathRefusedEr
 export function isPublicHostname(host: string): boolean;
 
 // @public
-export function isRecordedStatement(s: Pick<SignedStatement, "kind" | "lifetime">): boolean;
-
-// @public
 export function isRetryableKind(kind: ModelErrorKind): boolean;
 
 // @public
@@ -3978,12 +3859,6 @@ export type JsonValue = string | number | boolean | null | JsonValue[] | {
 export type KernelCloseCode = 1001 | 1008 | 1009 | 1011;
 
 // @public
-export const KEY_FINGERPRINT_RE: RegExp;
-
-// @public
-export function keyFingerprint(spki: string | Uint8Array): Promise<string>;
-
-// @public
 export interface Lease {
     release(): Promise<void>;
     renew(): Promise<boolean>;
@@ -3991,15 +3866,6 @@ export interface Lease {
 
 // @public
 export const LIFECYCLE_HOOKS: readonly ["org.member_removed", "agent.deleted", "org.deleted"];
-
-// @public
-export type Lifetime = "call" | "conversation" | "device";
-
-// @public
-export const LIFETIME_MS: Readonly<{
-    call: 900000;
-    conversation: 86400000;
-}>;
 
 // @public
 export function lintPermissionPurposes(input: PermissionKeyInput, inline?: ReadonlyMap<string, PermissionPurpose>): {
@@ -4097,25 +3963,6 @@ export interface MachineConsent {
     outsideSandbox: boolean;
     revision: number;
 }
-
-// @public
-export type MachineConsentSubject = {
-    switch: "outside-sandbox";
-} | {
-    switch: "host-services";
-    service: string;
-    digest: string;
-    entry: string;
-    argsDigest: string;
-} | {
-    service: string;
-    digest: string;
-    entry: string;
-    argsDigest: string;
-};
-
-// @public
-export function machineConsentSubject(subject: MachineConsentSubject): string;
 
 // @public
 export type MachineWriteRootRefusal = "root" | "system" | "home" | "home-ancestor" | "denied" | "protected";
@@ -4737,27 +4584,6 @@ export interface OutboundMessage {
 }
 
 // @public
-export const OUTSIDE_SANDBOX_BACKGROUND_FIELDS: Readonly<{
-    readonly outputPath: "bound";
-    readonly retainUntilMs: "bound";
-    readonly taskId: "unbound";
-}>;
-
-// @public
-export const OUTSIDE_SANDBOX_EXEC_FIELDS: Readonly<{
-    readonly command: "bound";
-    readonly cwd: "bound";
-    readonly env: "bound";
-    readonly timeoutMs: "bound";
-    readonly background: "bound";
-    readonly maxOutputBytes: "unbound";
-    readonly tag: "unbound";
-    readonly actor: "unbound";
-    readonly rules: "unbound";
-    readonly deadline: "unbound";
-}>;
-
-// @public
 export function outsideSandboxConsentMessage(refusal: OutsideSandboxConsentRefusal, text: string): string;
 
 // @public
@@ -4770,18 +4596,6 @@ export type OutsideSandboxConsentReason = "disabled" | "unreadable";
 export interface OutsideSandboxConsentRefusal {
     reason: OutsideSandboxConsentReason;
 }
-
-// @public
-export function outsideSandboxSubject(args: {
-    command: string;
-    cwd?: string;
-    env?: Record<string, string>;
-    timeoutMs: number;
-    background?: {
-        outputPath: string;
-        retainUntilMs: number;
-    };
-}): Promise<string>;
 
 // @public
 export interface ParamIssue {
@@ -4841,16 +4655,7 @@ export function parseConversationTargetResult(value: unknown): ConversationTarge
 export function parseDeadline(value: unknown): Deadline;
 
 // @public
-export function parseDelegationBody(subject: string): DelegationBody;
-
-// @public
 export function parseDeviceReport(value: unknown): DeviceReport;
-
-// @public
-export function parseDeviceSignedOp(x: unknown): DeviceSignedOp;
-
-// @public
-export function parseDeviceSignedResult(x: unknown): DeviceSignedResult;
 
 // @public
 export function parseDialInKernelFrame(text: string, maxBytes: number): DialInKernelFrame;
@@ -4934,9 +4739,6 @@ export function parseLowerCeilingAck(value: unknown, expected: MachineConsent): 
 export function parseMachineConsent(value: unknown): MachineConsent;
 
 // @public
-export function parseMachineConsentSubject(subject: string): MachineConsentSubject;
-
-// @public
 export function parseMarketplaceManifest(json: unknown, opts?: MarketplaceParseOptions): MarketplaceManifest | {
     errors: string[];
 };
@@ -4999,12 +4801,6 @@ export function parseServiceRequestEnvelope(body: Uint8Array): ServiceRequestEnv
 
 // @public
 export function parseSetupGuide(source: string): ParsedSetupGuide;
-
-// @public
-export function parseSignedApproval(x: unknown): SignedApproval;
-
-// @public
-export function parseSigningKeySubject(subject: string): SigningKeySubject;
 
 // @public
 export function parseSkillArguments(args: string): string[];
@@ -5514,16 +5310,6 @@ export function pickImageSize(info: ModelImageGenerationInfo, opts: {
 };
 
 // @public
-export interface PinnedKey {
-    alg: -7 | -257 | -8;
-    clientName: string;
-    keyId: string;
-    kind: "webauthn" | "app";
-    publicKeySpki: string;
-    signCount: number;
-}
-
-// @public
 export interface PlatformEmbedClaims extends EmbedClaimsBase {
     accountId: string;
     agentId?: undefined;
@@ -5946,9 +5732,6 @@ export type ReadabilityIssue = {
 };
 
 // @public
-export const RECORDED_DELIVERY_MS = 900000;
-
-// @public
 export interface Refresh {
     deadline: Deadline;
     work: Work;
@@ -5994,9 +5777,6 @@ export function renderSetupGuide(source: string, input: {
     audience: SetupGuideAudience;
     values: Readonly<Record<string, string | null | undefined>>;
 }): RenderedSetupGuideDoc;
-
-// @public
-export function renderSigningText(template: SigningTextTemplate, scope: JsonValue, locale: keyof SigningTextTemplate): string;
 
 // @public
 export function renderSkillBody(body: string, invocation: SkillInvocation, args: string, skillName: string, digest: string, skillsRoot?: string): string;
@@ -6249,9 +6029,6 @@ export const SCOPED_SECRET_DECLARATIONS_MAX = 64;
 
 // @public
 export const SCOPED_SECRET_NAME_RE: RegExp;
-
-// @public
-export function scopeIssue(scope: JsonValue): string | null;
 
 // @public
 export const SDK_VERSION = "0.1.0-rc.129";
@@ -6693,84 +6470,8 @@ export interface ShellChromeTokens {
 }
 
 // @public
-export const SIGNED_ADMISSION_REASONS: readonly SignedAdmissionReason[];
-
-// @public
-export const SIGNED_SCOPE_MAX_BYTES = 4096;
-
-// @public
-export type SignedAdmissionReason = VerifyReason | "missing" | "full" | "rate_limited";
-
-// @public
-export interface SignedApproval {
-    keyId: string;
-    rememberOnly?: true;
-    signature: WebAuthnSignature | AppKeySignature;
-    statement: SignedStatement;
-}
-
-// @public
-export function signedApprovalRefusalMessage(r: {
-    reason: SignedAdmissionReason;
-    kind: ApprovalKind;
-}, text: string): string;
-
-// @public
-export function signedApprovalRefusalOf(e: unknown): {
-    reason: SignedAdmissionReason;
-    kind: ApprovalKind;
-} | undefined;
-
-// @public
-export interface SignedStatement {
-    conversationId?: string;
-    deviceId: string;
-    expiresAt: number;
-    issuedAt: number;
-    keysEpoch: string;
-    kind: ApprovalKind;
-    lifetime: Lifetime;
-    nonce: string;
-    orgId: string;
-    origin: string;
-    scope?: JsonValue;
-    service?: string;
-    subject: string;
-    text?: {
-        zh: string;
-        en: string;
-    };
-    toolCallId?: string;
-    v: 1;
-}
-
-// @public
 export interface SignInCapabilityV1 {
     start(): Promise<"signedIn" | "cancelled">;
-}
-
-// @public
-export const SIGNING_KEY_ID_RE: RegExp;
-
-// @public
-export const SIGNING_KEY_MIN_RSA_BITS = 2048;
-
-// @public
-export const SIGNING_TEXT_ID_RE: RegExp;
-
-// @public
-export function signingKeyIssue(key: Pick<PinnedKey, "alg" | "publicKeySpki">): Promise<string | null>;
-
-// @public
-export type SigningKeySubject = Omit<PinnedKey, "signCount">;
-
-// @public
-export function signingKeySubject(key: SigningKeySubject): string;
-
-// @public
-export interface SigningTextTemplate {
-    en: string;
-    zh: string;
 }
 
 // @public
@@ -6906,18 +6607,6 @@ export const STANDARD_KNOBS: readonly StandardKnob[];
 
 // @public
 export type StandardKnob = "effort" | "thinking" | "temperature" | "maxOutputTokens";
-
-// @public
-export const STATEMENT_DIGEST_ID_RE: RegExp;
-
-// @public
-export function statementDigest(s: SignedStatement): Promise<Uint8Array>;
-
-// @public
-export function statementDigestId(s: SignedStatement): Promise<string>;
-
-// @public
-export function statementIssue(s: SignedStatement): string | null;
 
 // @public
 export interface StaticConfigField {
@@ -8285,73 +7974,6 @@ export function validateUiView(v: unknown, opts?: {
 }): string[];
 
 // @public
-export const VERIFY_REASONS: readonly VerifyReason[];
-
-// @public
-export type VerifyBinding = {
-    expect: ExpectedSubject;
-    service?: never;
-    recorded?: never;
-} | {
-    service: string;
-    expect?: never;
-    recorded?: never;
-} | {
-    recorded: true;
-    expect?: never;
-    service?: never;
-};
-
-// @public
-export interface VerifyContext {
-    deviceId: string;
-    enrolledAt?: number;
-    keys: PinnedKey[];
-    keysEpoch: string;
-    now: number;
-    orgId: string;
-    origin: string;
-    revokedBefore?: (s: SignedStatement) => number | undefined;
-    rpId: string;
-    seen?: (nonce: string) => boolean;
-}
-
-// @public
-export type VerifyOptions = VerifyContext & VerifyBinding;
-
-// @public
-export type VerifyReason = "bad_signature" | "unknown_key" | "wrong_device" | "wrong_service" | "expired" | "not_yet_valid" | "replayed" | "revoked" | "malformed";
-
-// @public
-export type VerifyResult = {
-    valid: true;
-    keyId: string;
-    clientName: string;
-    newSignCount: number;
-} | {
-    valid: false;
-    reason: VerifyReason;
-};
-
-// @public
-export function verifySignedApproval(a: SignedApproval, opts: VerifyOptions): Promise<VerifyResult>;
-
-// Warning: (ae-internal-missing-underscore) The name "verifyWebAuthnAssertion" should be prefixed with an underscore because the declaration is marked as @internal
-//
-// @internal
-export function verifyWebAuthnAssertion(signature: WebAuthnSignature, key: Pick<PinnedKey, "alg" | "publicKeySpki">, opts: {
-    challenge: Uint8Array;
-    origin: string;
-    rpId: string;
-    requireUserVerification?: boolean;
-}): Promise<{
-    valid: true;
-    signCount: number;
-} | {
-    valid: false;
-}>;
-
-// @public
 export const WARNINGS_KEY_PREFIX = "migration.warnings:";
 
 // @public
@@ -8359,15 +7981,6 @@ export const WEB_FETCH_EXTENSION_POINT = "web-fetch@1";
 
 // @public
 export const WEB_SEARCH_EXTENSION_POINT = "web-search@1";
-
-// @public
-export type WebAuthnSignature = {
-    type: "webauthn";
-    credentialId: string;
-    authenticatorData: string;
-    clientDataJSON: string;
-    signature: string;
-};
 
 // @public
 export interface WebFetchPage {

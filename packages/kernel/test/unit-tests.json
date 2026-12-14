@@ -141,7 +141,6 @@
   "extensions/pg-upstream-target.test.ts",
   "extensions/push-broker.test.ts",
   "extensions/resolve.test.ts",
-  "extensions/review-hash-signing-texts.unit.test.ts",
   "extensions/review-hash.test.ts",
   "extensions/revision-decisions.test.ts",
   "extensions/revision-review.test.ts",

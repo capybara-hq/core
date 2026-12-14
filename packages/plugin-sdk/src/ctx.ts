@@ -5,7 +5,6 @@ import type {
   DeviceServiceStatus,
   ServiceBlockedHost,
 } from "./device-provider.js";
-import type { SignedApproval } from "./device-signed-approval.js";
 import type { SiteAccessAction, SiteAccessAsk, SiteGrantView } from "./device-site-access.js";
 import type { DevicesCtx, DialInChannel } from "./dial-in.js";
 import type { ExtensionOutbox } from "./durable-effects.js";
@@ -292,34 +291,6 @@ export interface DeviceAccessCtx {
     },
   ): Promise<Uint8Array>;
   /**
-   * Asks the person to sign a statement for this host service in the tool call's conversation.
-   * Use the local name from `permissions.deviceAccess.hostServices`; the kernel qualifies it as
-   * `<extension>.<service>` in the statement. A `host-call` lasts at most 15 minutes and can
-   * be used once. A `delegation` has conversation lifetime (at most 24 hours), grants only
-   * `host-service` for the named service, and binds the supplied scope to that service.
-   * `text` names a template in `permissions.deviceAccess.signingTexts`. Throws
-   * `approval_denied` when the person declines or `signature_unavailable` when the device has
-   * no owner or enrolled key.
-   */
-  requestSignature(
-    at: DeviceToolScope,
-    req: {
-      service: string;
-      kind: "host-call" | "delegation";
-      scope: JsonValue;
-      text: string;
-      expiresInMs?: number;
-    },
-  ): Promise<SignedApproval>;
-  /**
-   * The person's live delegations for the device and the local host service named in
-   * `permissions.deviceAccess.hostServices`. Returned approvals name the qualified service.
-   */
-  delegations(
-    at: DeviceToolScope | DevicePersonScope,
-    req: { service: string },
-  ): Promise<SignedApproval[]>;
-  /**
    * Registers the handler of the events a host service of this extension emits (the service
    * writes frames to the socket named by `DEVICE_SERVICE_EVENT_SOCKET_ENV`; the kernel delivers
    * each stored event, at least once, in `seq` order per device and service). `seq` is the
@@ -487,18 +458,7 @@ export type DeviceAccessErrorCode =
   /** Rotation alone blocked `ensureHostService` or `hostRequest` before dispatch. */
   | "host_service_restarting"
   /** A host service call for a device that is not the person's own personal device. */
-  | "not_personal_device"
-  /** The machine refused the signed approval that came with the call (device model §5.4). */
-  | "approval_signature_invalid"
-  /**
-   * A signature is needed and cannot be made: the device has no owner, or no enrolled signing key
-   * (connect one: `capybara-device keys add` on the computer).
-   */
-  | "signature_unavailable"
-  /** A host start begun outside a conversation needs a signature or a delegation first. */
-  | "signature_required"
-  /** The person declined to sign. */
-  | "approval_denied";
+  | "not_personal_device";
 
 /** The machine cannot admit a host start under its local maximum. */
 export type DeviceConsentRefusalReason = "disabled" | "unreadable";

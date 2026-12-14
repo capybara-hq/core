@@ -22,7 +22,7 @@ import { type ReviewedGrants, uncoveredForcing } from "./isolated/tier.js";
 import { testIsolatedPointsFor } from "./isolation-test-seam.js";
 import { type ExtensionPackage, permissionSetOfPackage, readExtensionPackage } from "./package.js";
 import { type PermissionSet, permissionKeys, WARNINGS_KEY_PREFIX } from "./permission-set.js";
-import { reviewPermissionRows, signingTextRows } from "./permission-view.js";
+import { reviewPermissionRows } from "./permission-view.js";
 import {
   type ApprovalScope,
   continuityProblem,
@@ -208,7 +208,7 @@ export function purposeRowsOf(set: PermissionSet): { rows: PurposeRow[]; missing
   }
   // Bind the text to grant continuity as well as the display. A revision changing what
   // people are asked to sign must go back through review.
-  return { rows: [...out, ...signingTextRows(set)], missing };
+  return { rows: out, missing };
 }
 
 /**

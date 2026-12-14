@@ -358,7 +358,7 @@ describe("planFromFiles: by diff", () => {
       "packages/plugin-sdk/src/dial-in.ts",
       "packages/plugin-sdk/src/network-classes.ts",
       "packages/plugin-sdk/src/sandbox-write-denies.ts",
-      "packages/plugin-sdk/src/device-signed-approval.ts",
+      "packages/plugin-sdk/src/device-provider.ts",
     ]) {
       expect(devicePlan(f).deviceOs, f).toBe(true);
     }
