@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import {
   DeviceAccessError,
   parseServiceNetworkSnapshot,
@@ -57,6 +58,10 @@ export function reviewedBrowser(grant: {
   );
 }
 
+function destinations({ decisions }: Decisions) {
+  return [...new Set(decisions.map((d) => d.host))].sort();
+}
+
 function authority({ decisions }: Decisions) {
   return createHash("sha256")
     .update(JSON.stringify(decisions.map(({ id, host }) => JSON.stringify([id, host])).sort()))
@@ -70,7 +75,12 @@ export function exactRoute(
 ): ServiceNetworkRoute | undefined {
   const scope = scopes.find((s) => s.conversationId === input.conversationId);
   if (!scope && !input.decisions.length) return undefined;
-  if (!scope || !input.decisions.length || scope.authority !== authority(input))
+  if (
+    !scope ||
+    !input.decisions.length ||
+    scope.authority !== authority(input) ||
+    !isDeepStrictEqual(scope.hosts, destinations(input))
+  )
     throw unavailable();
   return { conversationId: input.conversationId, scopeId: scope.scopeId };
 }
@@ -100,7 +110,7 @@ export function buildReplacement(
         conversationId: input.conversationId,
         scopeId: old?.scopeId ?? randomUUID(),
         authority: digest,
-        hosts: [...new Set(input.decisions.map((d) => d.host))].sort(),
+        hosts: destinations(input),
       };
     })
     .sort((a, b) =>

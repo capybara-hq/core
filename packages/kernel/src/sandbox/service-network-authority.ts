@@ -42,7 +42,7 @@ export class ServiceNetworkAuthority {
       .where("owner_kind", "=", "personal")
       .forNoKeyUpdate()
       .executeTakeFirst();
-    if (!device || device.provider !== "device-local") return;
+    if (device?.provider !== "device-local") return;
     const who = { orgId, deviceId, accountId: device.owner_account_id };
     await this.locks.acquire({ orgId, deviceId }, { kind: "admit" });
     const machines = await db
@@ -201,7 +201,10 @@ export class ServiceNetworkAuthority {
           .onRef("m.org_id", "=", "conversations.org_id")
           .onRef("m.account_id", "=", "conversations.account_id"),
       )
+      .innerJoin("accounts as a", "a.id", "m.account_id")
       .select("conversations.id")
+      .where("a.status", "=", "active")
+      .where("a.erasure_requested", "=", false)
       .where("conversations.org_id", "=", orgId)
       .where("m.org_id", "=", orgId)
       .where("conversations.id", "=", conversationId)

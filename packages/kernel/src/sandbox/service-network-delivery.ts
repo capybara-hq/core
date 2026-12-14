@@ -47,7 +47,7 @@ function identity(grant: string | undefined, status: DeviceServiceStatus | undef
     status?.name === BROWSER_SERVICE &&
     status.state === "running" &&
     status.filesDigest
-    ? JSON.stringify([grant, status.filesDigest])
+    ? JSON.stringify([grant, status.filesDigest, status.startedAt])
     : "";
 }
 
@@ -125,6 +125,14 @@ export class ServiceNetworkDelivery {
     const row = await this.ledger.locked(target);
     if ("job" in work && row?.generation !== work.job.generation) return;
     if (call && who.accountId !== call.accountId) throw unavailable();
+    // A replacement machine cannot settle a previous enrollment's outstanding lease.
+    if (
+      row &&
+      (row.machine_id !== who.machineId || row.epoch !== who.epoch) &&
+      (row.pending || row.scopes.length) &&
+      row.expires_at.getTime() > Date.now()
+    )
+      throw unavailable();
     const requested = call?.attended
       ? await this.authority.decisions(who, call.conversationId)
       : undefined;
@@ -173,8 +181,7 @@ export class ServiceNetworkDelivery {
     const row = await this.ledger.locked(target);
     if (
       !who ||
-      !row ||
-      !row.pending ||
+      !row?.pending ||
       row.generation !== expected.generation ||
       row.revision !== expected.revision ||
       row.account_id !== who.accountId ||
