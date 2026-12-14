@@ -1,29 +1,30 @@
-import { createHash, randomBytes, randomUUID } from "node:crypto";
+import {currentTurn} from "../../device-access/host-decisions.js";
+import { randomUUID } from "node:crypto";
 import {
   type ConversationTarget,
   type ConversationTargetCall,
   type ConversationTargetInfo,
   CtxReadError,
-  deviceServiceId,
   EXTERNAL_EVENT_LIMITS,
   type ExternalConversationState,
   type ExternalEvent,
-  hostCallSubject,
   INBOX_LIMITS,
   InboxError,
   type LocalizedName,
+  localAgentModePolicy,
   parseExternalEvents,
-  type SignedApproval,
   type TargetOption,
 } from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable, Module } from "@nestjs/common";
 import { sql } from "kysely";
 import type { ExternalRef } from "../../db/kernel-schema.js";
+import { closed, decideAnswer, mirrorDecision } from "../../device-access/host-decisions.js";
+import { endLocalTree } from "../../device-access/local-admissions.js";
 import { issuePersonHandle, revokePersonHandle } from "../../device-access/person-handles.js";
-import { renderClaims } from "../../device-access/signature-asks.js";
 import { ConversationDevices } from "../../devices/conversation-devices.js";
 import { DeviceProjectsService } from "../../devices/device-projects.service.js";
 import { DevicesModule } from "../../devices/devices.module.js";
+import { readEnrollment } from "../../devices/owner-consent.js";
 import { ApiError } from "../../errors.js";
 import {
   CapabilityAvailability,
@@ -32,7 +33,7 @@ import {
 import { ExtensionDisplayNames } from "../../extensions/display-name.js";
 import { ExtensionsModule } from "../../extensions/extensions.module.js";
 import { ExtensionPointDefaults, type PointProvider } from "../../extensions/point-defaults.js";
-import { ExtensionRegistry, ExtensionRegistryModule } from "../../extensions/registry.js";
+import { audit } from "../../identity/audit.js";
 import { InboxItemsModule, InboxItemsService } from "../../inbox/inbox-items.service.js";
 import { KernelConfigService } from "../../infra/config/kernel-config.service.js";
 import { KernelDb } from "../../infra/database/kernel-db.js";
@@ -45,10 +46,6 @@ import { QueueModule } from "../../infra/queue/queue.module.js";
 import { KERNEL_LOGGER } from "../../infra/tokens.js";
 import { linkSignals } from "../../linked-signal.js";
 import type { KernelLogger } from "../../log.js";
-import { SigningModule } from "../../signing/signing.module.js";
-import { signingOrigin } from "../../signing/signing-keys.service.js";
-import { SigningRequests } from "../../signing/signing-requests.service.js";
-import { canonicalJson } from "../../tools/canonical-json.js";
 import { untilAborted } from "../../until-aborted.js";
 import { type ConversationView, toView, viewColumns } from "../conversations.service.js";
 import { type AppendEvent, EventLog, EventLogModule } from "../event-log.js";
@@ -81,8 +78,7 @@ export interface ConversationTargetItem {
 
 /** A first message that starts an external conversation (`POST …/conversations/first-message`). */
 export interface ExternalFirstMessage {
-  signingRequestId?: string;
-  conversationId?: string;
+  confirmedLaunch?: { deviceId: string; agent: string; mode: string; root: string };
   extension: string;
   targetKey: string;
   deviceId?: string;
@@ -237,7 +233,9 @@ function externalIdemKey(e: ExternalEvent): string | undefined {
  * object carried (`parseExternalEvents` already drops unknown keys; this is the kernel's own
  * projection, so nothing an extension adds reaches the log).
  */
-function projectExternal(e: ExternalEvent): ExternalEvent {
+function projectExternal(
+  e: Exclude<ExternalEvent, { type: "tree_ended" }>,
+): Exclude<ExternalEvent, { type: "tree_ended" }> {
   switch (e.type) {
     case "external_message": {
       const { messageId, text } = e.payload;
@@ -254,12 +252,19 @@ function projectExternal(e: ExternalEvent): ExternalEvent {
       const { requestId, title, detail } = e.payload;
       const options = e.payload.options.map((o) => ({
         id: o.id,
-        ...(o.signing && { signing: o.signing }),
+        ...(o.answer && { answer: o.answer }),
         label: { zh: o.label.zh, en: o.label.en },
       }));
       return {
         type: e.type,
-        payload: { requestId, title, ...(detail !== undefined && { detail }), options },
+        payload: {
+          treeId: e.payload.treeId,
+          turnId: e.payload.turnId,
+          requestId,
+          title,
+          ...(detail !== undefined && { detail }),
+          options,
+        },
       };
     }
     case "external_request_closed": {
@@ -314,8 +319,6 @@ const titleOf = (text: string): string | null => {
 @Injectable()
 export class ExternalConversationsService {
   constructor(
-    @Inject(ExtensionRegistry) private readonly registry: ExtensionRegistry,
-    @Inject(SigningRequests) private readonly signing: SigningRequests,
     @Inject(KernelDb) private readonly db: KernelDb,
     @Inject(TransactionHost) readonly txHost: TransactionHost,
     @Inject(EventLog)
@@ -363,7 +366,28 @@ export class ExternalConversationsService {
       providers.map(async (p) => {
         try {
           const raw = await this.call(p, { orgId, accountId }, (a) => p.impl.targets(a));
-          return { p, targets: this.validTargets(p.extension, raw) };
+          const targets = this.validTargets(p.extension, raw);
+          if (p.extension === "local-agents") {
+            const placements = await this.db
+              .selectFrom("device_service_placements")
+              .select(["device_id", "status", "generation"])
+              .where("org_id", "=", orgId)
+              .where("account_id", "=", accountId)
+              .where("extension", "=", p.extension)
+              .where("service", "=", "agents")
+              .execute();
+            const restarting = new Set(
+              placements
+                .filter(
+                  (r) => r.status !== "ready" && (r.status !== "installing" || r.generation > 1),
+                )
+                .map((r) => r.device_id),
+            );
+            for (const target of targets)
+              for (const device of target.devices)
+                Object.assign(device, { restarting: restarting.has(device.deviceId) });
+          }
+          return { p, targets };
         } catch (err) {
           this.log.warn("conversation target provider left out of the list", {
             orgId,
@@ -415,7 +439,7 @@ export class ExternalConversationsService {
    */
   private async call<T>(
     provider: PointProvider<ConversationTarget>,
-    who: { orgId: string; accountId: string; deviceId?: string | null },
+    who: import("../../device-access/person-handles.js").PersonHandleScope,
     fn: (a: ConversationTargetCall) => Promise<T>,
     outer?: AbortSignal,
     timeoutMs: number = this.config.get().tools.timeoutMs,
@@ -424,7 +448,7 @@ export class ExternalConversationsService {
     const bounded = linkSignals([outer]);
     bounded.deadline(timeoutMs);
     const signal = bounded.signal;
-    const person = issuePersonHandle(who.orgId, who.accountId, who.deviceId);
+    const person = issuePersonHandle(who.orgId, who.accountId, who.deviceId, who.invocation);
     try {
       return await untilAborted(
         Promise.resolve().then(() =>
@@ -504,12 +528,7 @@ export class ExternalConversationsService {
     const label = target.label[req.locale ?? "en"] || target.label.en || req.targetKey;
     const offered = target.devices.find((d) => d.deviceId === deviceId);
     const choice = offered?.modes.find((o) => o.id === (req.mode ?? offered.defaults.mode));
-    if (!!req.conversationId !== !!req.signingRequestId)
-      throw new ApiError(
-        "validation_failed",
-        "Supply both the reserved conversation and signing request.",
-      );
-    const id = req.conversationId ?? randomUUID();
+    const id = randomUUID();
     let event: ConversationEvent | undefined;
     try {
       event = await this.createIn({ id, orgId, accountId, deviceId, label }, req, choice);
@@ -560,109 +579,6 @@ export class ExternalConversationsService {
     return id;
   }
 
-  /** The Redis request reserves the account's id for ten minutes. The conversation primary
-   * key and the answer event's idempotency key consume the reservation in the outbox transaction. */
-  private async optionApproval(
-    orgId: string,
-    accountId: string,
-    conversationId: string,
-    deviceId: string | null,
-    extension: string,
-    path: string | null,
-    option: TargetOption | undefined,
-    id: string | undefined,
-    operation: unknown,
-    reserve: boolean,
-  ): Promise<SignedApproval | undefined> {
-    const mismatch = () =>
-      new ApiError(
-        "approval_signature_invalid",
-        "This signature does not cover the selected option.",
-      );
-    if (!option?.signing || !deviceId) {
-      if (id) throw mismatch();
-      return;
-    }
-    const access = this.registry.current(extension)?.manifest.permissions?.deviceAccess;
-    const [local] = access?.hostServices ?? [];
-    if (!local || access?.hostServices?.length !== 1)
-      throw new ApiError(
-        "conversation.target_fields",
-        "signed options need a single host service until a selector exists",
-      );
-    const service = deviceServiceId(extension, local);
-    const templates = access.signingTexts;
-    const { scope: raw, text: key } = option.signing;
-    let claims: ReturnType<typeof renderClaims>;
-    try {
-      claims = renderClaims(
-        templates && Object.hasOwn(templates, key) ? templates[key] : undefined,
-        raw,
-        conversationId,
-        deviceId,
-        path,
-      );
-    } catch {
-      throw new ApiError(
-        "conversation.target_fields",
-        "The option needs a valid reviewed signing text and scope.",
-      );
-    }
-    const subject = await hostCallSubject(claims.scope);
-    const binding = createHash("sha256")
-      .update(
-        canonicalJson({
-          operation,
-          conversationId,
-          deviceId,
-          service,
-          subject,
-          text: claims.text,
-          option: option.id,
-        }),
-      )
-      .digest("hex");
-    if (id) {
-      const result = await this.signing.externalResult(orgId, accountId, id, binding);
-      if (!result) throw mismatch();
-      return result;
-    }
-    if ((await this.signing.ownerOf(orgId, deviceId)) !== accountId) return;
-    try {
-      await this.signing.assertAvailable(orgId, accountId, deviceId);
-    } catch (e) {
-      if (e instanceof ApiError && e.code === "signature_unavailable") return;
-      throw e;
-    }
-    const issuedAt = Date.now();
-
-    const signingRequest = await this.signing.create({
-      orgId,
-      accountId,
-      deviceId,
-      conversationId,
-      external: { binding, reserve },
-      answerBy: issuedAt + 600_000,
-      statement: {
-        v: 1,
-        orgId,
-        deviceId,
-        conversationId,
-        origin: signingOrigin(this.config).origin,
-        kind: "host-call",
-        lifetime: "call",
-        service,
-        subject,
-        ...claims,
-        issuedAt,
-        expiresAt: issuedAt + 900_000,
-        nonce: randomBytes(16).toString("base64url"),
-      },
-    });
-    throw new ApiError("signature_required", "Sign the selected option.", [
-      { signingRequest, ...(reserve && { conversationId }) },
-    ]);
-  }
   private async assertCanBind(extension: string): Promise<void> {
     if (!(await this.availability.platformAllows(TARGET_POINT, extension))) {
       throw targetUnavailable(
@@ -684,22 +600,33 @@ export class ExternalConversationsService {
       project = await this.projects.resolveForBinding(orgId, deviceId, accountId, req.project);
     }
     await this.assertCanBind(req.extension);
-    const { signingRequestId, conversationId: _reserved, ...fields } = req;
-    const startApproval = await this.optionApproval(
-      orgId,
-      accountId,
-      id,
-      deviceId,
-      req.extension,
-      project?.path ?? null,
-      option,
-      signingRequestId,
-      { start: fields },
-      true,
-    );
+    const launch = option?.launch;
+    const root = project?.path ?? `~/.capybara/workspace/${deviceId}`;
+    if (req.extension === "local-agents") {
+      if (
+        !launch ||
+        launch.agent !== req.targetKey ||
+        launch.mode !== option?.id ||
+        !(await readEnrollment(this.db.db, { orgId, accountId, deviceId }))
+      )
+        throw new ApiError("forbidden", "Select an available local agent on your own device.");
+      const confirmation = req.confirmedLaunch;
+      if (
+        localAgentModePolicy(launch.agent, "person", launch.mode).requiresOwnerReview &&
+        (!confirmation ||
+          confirmation.deviceId !== deviceId ||
+          confirmation.agent !== launch.agent ||
+          confirmation.mode !== launch.mode ||
+          confirmation.root !== root)
+      )
+        throw new ApiError(
+          "forbidden",
+          "Confirm this local agent mode and starting directory first.",
+        );
+    }
     const title = titleOf(req.text);
     // kept with the target: every delivery of the start (a retry, the stall sweep's) reads them
-    const mode = startApproval ? option?.id : req.mode;
+    const mode = launch?.mode ?? req.mode;
     const options = {
       ...(req.model !== undefined && { model: req.model }),
       ...(req.effort !== undefined && { effort: req.effort }),
@@ -724,7 +651,7 @@ export class ExternalConversationsService {
           extension: req.extension,
           targetKey: req.targetKey,
           label: conv.label,
-          ...(startApproval && { startApproval }),
+          ...(launch && { launch }),
           options,
         } satisfies ExternalRef),
       })
@@ -737,6 +664,37 @@ export class ExternalConversationsService {
       .returning("id")
       .executeTakeFirst();
     if (!row) return undefined;
+    if (launch && req.extension === "local-agents") {
+      const evidence = {
+        accountId,
+        deviceId,
+        conversationId: id,
+        root,
+        ...launch,
+        initiator: "person",
+      };
+      await this.db
+        .insertInto("device_person_modes")
+        .values({
+          id: randomUUID(),
+          org_id: orgId,
+          account_id: accountId,
+          device_id: deviceId,
+          conversation_id: id,
+          agent: launch.agent,
+          mode: launch.mode,
+          root,
+          decision: JSON.stringify(evidence),
+        })
+        .execute();
+      await audit(this.db.db, {
+        orgId,
+        actorAccountId: accountId,
+        action: "device.local_agent.mode",
+        target: id,
+        detail: evidence,
+      });
+    }
     const [event] = await this.eventLog.appendIn(id, [
       {
         type: "external_user_message",
@@ -880,19 +838,132 @@ export class ExternalConversationsService {
     accountId: string,
     requestId: string,
     optionId: string,
-    signingRequestId?: string,
   ): Promise<ConversationEvent> {
     await this.writableExternal(orgId, conversationId, accountId);
-    const event = await this.answerIn(
-      orgId,
-      conversationId,
-      accountId,
-      requestId,
-      optionId,
-      signingRequestId,
-    );
+    const event = await this.answerIn(orgId, conversationId, accountId, requestId, optionId);
     await this.eventLog.notify(conversationId, event.seq);
     return event;
+  }
+
+  /** Channel ingress must reauthorize the bound identity before calling this denial-only path. */
+  async denyFromCard(orgId:string,conversationId:string,accountId:string,requestId:string,optionId:string){
+    await this.writableExternal(orgId,conversationId,accountId);
+    const event=await this.answerIn(orgId,conversationId,accountId,requestId,optionId,"im");
+    await this.eventLog.notify(conversationId,event.seq);
+    return event;
+  }
+
+  async changeLocalMode(
+    orgId: string,
+    conversationId: string,
+    accountId: string,
+    body: { deviceId: string; agent: string; mode: string; root: string },
+  ) {
+    await this.writableExternal(orgId, conversationId, accountId);
+    if (!(await this.confirmMode(orgId, conversationId, accountId, body)))
+      throw new ApiError(
+        "conflict",
+        "Wait for the previous local agent to stop, then confirm the mode again.",
+      );
+    return { changed: true };
+  }
+
+  @Transactional()
+  private async confirmMode(
+    orgId: string,
+    conversationId: string,
+    accountId: string,
+    body: { deviceId: string; agent: string; mode: string; root: string },
+  ) {
+    const { deviceId, agent, mode, root } = body;
+    const c = await this.lockLive(orgId, conversationId);
+    const who = { orgId, conversationId, deviceId, accountId };
+    if (
+      c.account_id !== accountId ||
+      c.device_id !== deviceId ||
+      c.external?.extension !== "local-agents" ||
+      c.external.targetKey !== agent ||
+      root !== (c.project_path ?? `~/.capybara/workspace/${deviceId}`) ||
+      !(await readEnrollment(this.db.db, who))
+    )
+      throw notFound();
+    let launch:import("@capybara-hq/plugin-sdk").TargetLaunch;
+    try {
+      const policy = localAgentModePolicy(agent, "person", mode);
+      launch = { agent: policy.agent, mode: policy.mode };
+    } catch {
+      throw new ApiError("validation_failed", "Invalid local agent mode.");
+    }
+    const active = await this.db
+      .selectFrom("device_work_bindings")
+      .select(["tree_id", "placement_id", "service"])
+      .where("org_id", "=", orgId)
+      .where("conversation_id", "=", conversationId)
+      .where("device_id", "=", deviceId)
+      .where("account_id", "=", accountId)
+      .where("service", "=", "local-agents.agents")
+      .where("status", "!=", "stopped")
+      .forUpdate()
+      .execute();
+    const prior = await this.db
+      .selectFrom("device_person_modes")
+      .select("revision")
+      .where("org_id", "=", orgId)
+      .where("conversation_id", "=", conversationId)
+      .orderBy("revision", "desc")
+      .executeTakeFirst();
+    await this.db
+      .updateTable("device_person_modes")
+      .set({ revoked_at: new Date(), revoked_reason: "mode_change" })
+      .where("org_id", "=", orgId)
+      .where("conversation_id", "=", conversationId)
+      .where("revoked_at", "is", null)
+      .execute();
+    for (const b of active)
+      if (b.tree_id && b.placement_id && b.service)
+        await endLocalTree(this.db.db, this.outbox, who, {
+          treeId: b.tree_id,
+          placementId: b.placement_id,
+          service: b.service,
+        });
+    if (active.length) return false;
+    const revision = (prior?.revision ?? 0) + 1;
+    const evidence = { ...body, accountId, conversationId, revision, initiator: "person" };
+    await this.db
+      .insertInto("device_person_modes")
+      .values({
+        org_id: orgId,
+        id: randomUUID(),
+        device_id: deviceId,
+        account_id: accountId,
+        conversation_id: conversationId,
+        agent,
+        mode,
+        root,
+        revision,
+        decision: JSON.stringify(evidence),
+      })
+      .execute();
+    await this.db
+      .updateTable("conversations")
+      .set({
+        external: JSON.stringify({
+          ...c.external,
+          launch,
+          options: { ...c.external.options, mode },
+        }),
+      })
+      .where("org_id", "=", orgId)
+      .where("id", "=", conversationId)
+      .execute();
+    await audit(this.db.db, {
+      orgId,
+      actorAccountId: accountId,
+      action: "device.local_agent.mode",
+      target: conversationId,
+      detail: evidence,
+    });
+    return true;
   }
 
   @Transactional()
@@ -901,8 +972,7 @@ export class ExternalConversationsService {
     conversationId: string,
     accountId: string,
     requestId: string,
-    optionId: string,
-    signingRequestId?: string,
+    optionId: string,route:"web"|"im"="web",
   ): Promise<ConversationEvent> {
     const conv = await this.lockLive(orgId, conversationId);
     const req = await this.db
@@ -930,18 +1000,19 @@ export class ExternalConversationsService {
       );
     if (resolved)
       throw new ApiError("conversation.request_answered", "The request was already answered");
-    const approval = await this.optionApproval(
-      orgId,
-      accountId,
-      conversationId,
-      conv.device_id,
-      conv.external?.extension ?? "",
-      conv.project_path,
-      options.find((o) => o.id === optionId),
-      signingRequestId,
-      { requestId, optionId },
-      false,
-    );
+    if (conv.account_id !== accountId) throw notFound();
+    if(route==="im"&&conv.external?.extension!=="local-agents")throw closed();
+    let decisionId: string | undefined;
+    if (conv.external?.extension === "local-agents") {
+      if (!conv.device_id) throw closed();
+      decisionId = await decideAnswer(
+        this.db.db,
+        { orgId, accountId, deviceId: conv.device_id, conversationId },
+        requestId,
+        optionId,
+        route,
+      );
+    }
     const r = await this.eventLog.appendInReport(conversationId, [
       {
         type: "external_request_answered",
@@ -965,7 +1036,7 @@ export class ExternalConversationsService {
         call: "answer",
         requestId,
         optionId,
-        ...(approval && { approval }),
+        ...(decisionId && { decisionId }),
       }),
     );
     return r.events[0] as ConversationEvent;
@@ -988,6 +1059,7 @@ export class ExternalConversationsService {
     orgId: string,
     conversationId: string,
   ): Promise<{
+    account_id: string;
     lastSeq: number;
     external_state: string;
     external_delivered_seq: string;
@@ -998,6 +1070,7 @@ export class ExternalConversationsService {
     const row = await this.db
       .selectFrom("conversations")
       .select([
+        "account_id",
         "last_seq",
         "external_state",
         "external_delivered_seq",
@@ -1167,6 +1240,13 @@ export class ExternalConversationsService {
       }
     }
     const ext = conv.external;
+    if(ext.extension==="local-agents"&&d.call==="answer"){
+      if(!conv.device_id||!d.decisionId)return;
+      const decision=await this.db.selectFrom("device_host_decisions").select(["tree_id","turn_id","placement_id","decision"]).where("id","=",d.decisionId).where("org_id","=",d.orgId).where("account_id","=",conv.account_id).where("device_id","=",conv.device_id).where("conversation_id","=",d.conversationId).where("request_id","=",d.requestId??"").where("closed_at","is",null).where("dispatched_at","is",null).where("expires_at",">",new Date()).executeTakeFirst();
+      const evidence=decision?.decision as {actor?:string;optionId?:string}|null;
+      if(!decision?.tree_id||!decision.turn_id||evidence?.actor!==conv.account_id||evidence.optionId!==d.optionId)return;
+      if(await currentTurn(this.db.db,{orgId:d.orgId,conversationId:d.conversationId,accountId:conv.account_id,deviceId:conv.device_id},decision.tree_id,decision.turn_id)!==decision.placement_id)return;
+    }
     try {
       if ((d.call === "answer" || d.call === "stop") && cursor < 1)
         throw new Error("the conversation's start is not delivered yet");
@@ -1177,7 +1257,17 @@ export class ExternalConversationsService {
       );
       if (!provider)
         throw new Error(`${ext.extension} does not serve conversation-target@1 in the org`);
-      const who = { orgId: d.orgId, accountId: conv.account_id, deviceId: conv.device_id };
+      const who = {
+        orgId: d.orgId,
+        accountId: conv.account_id,
+        deviceId: conv.device_id,
+        invocation: {
+          conversationId: d.conversationId,
+          call: d.call,
+          messageId: message?.messageId,
+          decisionId: d.decisionId,
+        },
+      };
       const at = { conversationId: d.conversationId, deviceId: conv.device_id };
       await this.call(
         provider,
@@ -1195,7 +1285,7 @@ export class ExternalConversationsService {
                     ? { name: conv.project_name, path: conv.project_path }
                     : null,
                 ...ext.options,
-                ...(ext.startApproval && { approval: ext.startApproval }),
+
                 text: m.text,
                 messageId: m.messageId,
               });
@@ -1216,7 +1306,6 @@ export class ExternalConversationsService {
                 ...at,
                 requestId: d.requestId ?? "",
                 optionId: d.optionId ?? "",
-                ...(d.approval && { approval: d.approval }),
               });
             case "stop":
               return provider.impl.stop({ ...a, ...at });
@@ -1373,10 +1462,20 @@ export class ExternalConversationsService {
     events: ExternalEvent[],
     fence: () => void,
   ): Promise<{ toSeq: number | null; limited: boolean }> {
-    const { accountId } = await this.ownRow(extension, orgId, conversationId, true);
+    const { accountId, deviceId } = await this.ownRow(extension, orgId, conversationId, true);
     fence();
     const known = await this.knownRequests(orgId, conversationId, events);
+    for (const e of events)
+      if (e.type === "tree_ended" && extension === "local-agents" && deviceId) {
+        await endLocalTree(
+          this.db.db,
+          this.outbox,
+          { orgId, accountId, deviceId, conversationId },
+          e.payload,
+        );
+      }
     let appends: AppendEvent[] = events
+      .filter((e) => e.type !== "tree_ended")
       // closing a request the conversation never had is a no-op (one answered already shares the
       // resolution key with its answer, so it is not written either)
       .filter((e) => e.type !== "external_request_closed" || known.has(e.payload.requestId))
@@ -1443,6 +1542,18 @@ export class ExternalConversationsService {
     // a new request also reaches the owner's inbox (spec call 8), and a closed one leaves it (as
     // an answer does), in the same transaction
     for (const e of written) {
+      if (
+        extension === "local-agents" &&
+        deviceId &&
+        (e.type === "external_request" ||
+          e.type === "external_turn" ||
+          e.type === "external_request_closed")
+      )
+        await mirrorDecision(
+          this.db.db,
+          { orgId, accountId, deviceId, conversationId },
+          e as ExternalEvent,
+        );
       if (e.type === "external_request")
         await this.postRequestItem(orgId, accountId, conversationId, e.payload);
       else if (e.type === "external_request_closed")
@@ -1618,7 +1729,7 @@ export class ExternalConversationsService {
     orgId: string,
     conversationId: string,
     lock: boolean,
-  ): Promise<{ state: ExternalConversationState; accountId: string }> {
+  ): Promise<{ state: ExternalConversationState; accountId: string; deviceId: string | null }> {
     let q = this.db
       .selectFrom("conversations")
       .select(["external_state", "account_id", "device_id"])
@@ -1635,7 +1746,7 @@ export class ExternalConversationsService {
         "invalid_args",
         "conversationId is not a live external conversation of this extension in the organization",
       );
-    return { state: row.external_state, accountId: row.account_id };
+    return { state: row.external_state, accountId: row.account_id, deviceId: row.device_id };
   }
 }
 
@@ -1661,8 +1772,6 @@ const EXTERNAL_CALLS_QUEUE_MODULE = QueueModule.registerQueue(EXTERNAL_CALLS_QUE
 @Module({
   imports: [
     ExtensionsModule,
-    SigningModule,
-    ExtensionRegistryModule,
     CapabilityAvailabilityModule,
     EventLogModule,
     DevicesModule,

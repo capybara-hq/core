@@ -32,6 +32,16 @@ export const PLATFORM_EXCLUSIONS: readonly {
     reason: "Human security consent requires the device owner in an interactive session.",
   },
   {
+    route: "GET /api/v1/orgs/:orgId/devices/:id/host-decisions",
+    category: "human-only",
+    reason: "Only the device owner can review pending host service starts.",
+  },
+  {
+    route: "POST /api/v1/orgs/:orgId/devices/:id/host-decisions",
+    category: "human-only",
+    reason: "Only the device owner can review pending host service starts.",
+  },
+  {
     route: "GET /api/v1/orgs/:orgId/devices/:id/machine-consents",
     category: "human-only",
     reason: "Human security consent requires the device owner in an interactive session.",
@@ -107,6 +117,11 @@ export const PLATFORM_EXCLUSIONS: readonly {
     route: "GET /api/v1/orgs/:orgId/conversation-targets",
     category: "human-only",
     reason: "lists the person's local agents for the web new conversation page",
+  },
+  {
+    route: "POST /api/v1/orgs/:orgId/conversations/:id/local-mode",
+    category: "human-only",
+    reason: "An owner confirms the local agent mode and starting directory in a session.",
   },
   {
     route: "POST /api/v1/orgs/:orgId/conversations/:id/external-requests/:requestId",

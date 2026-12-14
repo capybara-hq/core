@@ -1,0 +1,190 @@
+import { randomUUID } from "node:crypto";
+import {
+  type AnswerDecision,
+  type ExternalEvent,
+  parsePendingAnswer,
+  type TargetOption,
+} from "@capybara-hq/plugin-sdk";
+import { sql } from "kysely";
+import type { KernelSchemaDb } from "../db/kernel-schema.js";
+import { type DeviceOwner, readEnrollment } from "../devices/owner-consent.js";
+import { ApiError } from "../errors.js";
+import { audit } from "../identity/audit.js";
+
+export const LOCAL_SERVICE = "local-agents.agents";
+export const closed = () =>
+  new ApiError("conversation.request_closed", "The local agent request is no longer active.");
+export type LocalOwner = DeviceOwner & { conversationId: string };
+
+export function offeredDecision(
+  options: TargetOption[],
+  optionId: string,
+  route: "web" | "im",
+): AnswerDecision {
+  const matches = options.filter((o) => o.id === optionId);
+  if (matches.length !== 1 || options.some((o) => o.launch || !o.answer)) throw closed();
+  try {
+    for (const o of options) parsePendingAnswer(o.answer);
+    const { decision } = parsePendingAnswer(matches[0]?.answer);
+    if (route === "im" && decision !== "deny") throw closed();
+    return decision;
+  } catch {
+    throw closed();
+  }
+}
+
+export async function closeTreeRequests(db: KernelSchemaDb, orgId: string, treeId: string) {
+  await db
+    .updateTable("device_host_decisions")
+    .set({ closed_at: new Date() })
+    .where("org_id", "=", orgId)
+    .where("tree_id", "=", treeId)
+    .where("closed_at", "is", null)
+    .execute();
+}
+
+export async function currentTurn(
+  db: KernelSchemaDb,
+  who: LocalOwner,
+  treeId: string,
+  turnId: string,
+) {
+  const row = await db
+    .selectFrom("device_work_bindings as b")
+    .innerJoin("device_service_placements as p", "p.placement_id", "b.placement_id")
+    .innerJoin("device_host_decisions as m", "m.tree_id", "b.tree_id")
+    .select(["b.placement_id", "b.id", "p.machine_id", "p.epoch"])
+    .where("b.org_id", "=", who.orgId)
+    .where("p.org_id", "=", who.orgId)
+    .where("m.org_id", "=", who.orgId)
+    .where("b.device_id", "=", who.deviceId)
+    .where("p.device_id", "=", who.deviceId)
+    .where("m.device_id", "=", who.deviceId)
+    .where("b.account_id", "=", who.accountId)
+    .where("p.account_id", "=", who.accountId)
+    .where("m.account_id", "=", who.accountId)
+    .where("b.service", "=", LOCAL_SERVICE)
+    .where("p.extension", "=", "local-agents")
+    .where("p.service", "=", "agents")
+    .where("b.conversation_id", "=", who.conversationId)
+    .where("m.conversation_id", "=", who.conversationId)
+    .where("p.status", "in", ["ready", "sealed"])
+    .where("b.status", "=", "running")
+    .where("b.tree_id", "=", treeId)
+    .where((eb) =>
+      eb.or([
+        eb("b.deadline", "is", null),
+        eb.and([
+          eb("b.deadline", ">", sql<Date>`clock_timestamp()`),
+          eb("b.acked_revision", "=", eb.ref("b.revision")),
+        ]),
+      ]),
+    )
+    .whereRef("m.placement_id", "=", "b.placement_id")
+    .where("m.kind", "=", "message")
+    .where("m.turn_id", "=", turnId)
+    .where("m.dispatched_at", "is not", null)
+    .where("m.closed_at", "is", null)
+    .forShare()
+    .executeTakeFirst();
+  const enrollment = await readEnrollment(db, who);
+  if (
+    !row?.placement_id ||
+    !enrollment?.ceiling.hostServices ||
+    row.machine_id !== enrollment.machineId ||
+    row.epoch !== enrollment.ceiling.epoch
+  )
+    throw closed();
+  return row.placement_id;
+}
+
+export async function mirrorDecision(db: KernelSchemaDb, who: LocalOwner, event: ExternalEvent) {
+  if (event.type === "external_request") {
+    const { treeId, turnId, requestId, options } = event.payload;
+    offeredDecision(options, options[0]?.id ?? "", "web");
+    const placementId = await currentTurn(db, who, treeId, turnId);
+    await db
+      .insertInto("device_host_decisions")
+      .values({
+        id: randomUUID(),
+        org_id: who.orgId,
+        device_id: who.deviceId,
+        account_id: who.accountId,
+        conversation_id: who.conversationId,
+        kind: "request",
+        tree_id: treeId,
+        turn_id: turnId,
+        placement_id: placementId,
+        request_id: requestId,
+        scope: JSON.stringify(options),
+        expires_at: new Date(Date.now() + 600000),
+      })
+      .execute();
+  } else if (event.type === "external_turn" || event.type === "external_request_closed") {
+    let q = db
+      .updateTable("device_host_decisions")
+      .set({ closed_at: new Date() })
+      .where("org_id", "=", who.orgId)
+      .where("device_id", "=", who.deviceId)
+      .where("account_id", "=", who.accountId)
+      .where("conversation_id", "=", who.conversationId)
+      .where("closed_at", "is", null);
+    if (event.type === "external_request_closed")
+      q = q.where("request_id", "=", event.payload.requestId);
+    await q.execute();
+  }
+}
+
+export async function decideAnswer(
+  db: KernelSchemaDb,
+  who: LocalOwner,
+  requestId: string,
+  optionId: string,
+  route: "web" | "im",
+) {
+  const row = await db
+    .selectFrom("device_host_decisions")
+    .selectAll()
+    .where("org_id", "=", who.orgId)
+    .where("device_id", "=", who.deviceId)
+    .where("account_id", "=", who.accountId)
+    .where("conversation_id", "=", who.conversationId)
+    .where("request_id", "=", requestId)
+    .where("kind", "=", "request")
+    .where("closed_at", "is", null)
+    .where("decision", "is", null)
+    .where("expires_at", ">", sql<Date>`clock_timestamp()`)
+    .forUpdate()
+    .executeTakeFirst();
+  if (
+    !row?.tree_id ||
+    !row.turn_id ||
+    row.placement_id !== (await currentTurn(db, who, row.tree_id, row.turn_id))
+  )
+    throw closed();
+  const decision = offeredDecision(row.scope as TargetOption[], optionId, route);
+  const evidence = {
+    actor: who.accountId,
+    route,
+    optionId,
+    decision,
+    requestId,
+    treeId: row.tree_id,
+    turnId: row.turn_id,
+    placementId: row.placement_id,
+  };
+  await db
+    .updateTable("device_host_decisions")
+    .set({ decision: JSON.stringify(evidence) })
+    .where("org_id", "=", who.orgId)
+    .where("id", "=", row.id)
+    .execute();
+  await audit(db, {
+    orgId: who.orgId,
+    actorAccountId: who.accountId,
+    action: "device.local_agent.answer",
+    target: who.conversationId,
+    detail: evidence,
+  });
+  return row.id;
+}

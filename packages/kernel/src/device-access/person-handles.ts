@@ -16,7 +16,14 @@ const persons = new WeakMap<object, PersonHandleScope>();
  * What a live handle stands for; `deviceId` only for a handle bound to one device (null: bound to
  * none, so no device is reached with it).
  */
+export interface HostInvocation {
+  conversationId: string;
+  call: "start" | "send" | "answer" | "stop" | "deleted";
+  messageId?: string | undefined;
+  decisionId?: string | undefined;
+}
 export interface PersonHandleScope {
+  invocation?: HostInvocation;
   orgId: string;
   accountId: string;
   deviceId?: string | null;
@@ -30,9 +37,15 @@ export function issuePersonHandle(
   orgId: string,
   accountId: string,
   deviceId?: string | null,
+  invocation?: HostInvocation,
 ): DevicePersonHandle {
   const handle: DevicePersonHandle = Object.freeze({ kind: "device-person" as const });
-  persons.set(handle, { orgId, accountId, ...(deviceId !== undefined && { deviceId }) });
+  persons.set(handle, {
+    ...(invocation && { invocation: Object.freeze({ ...invocation }) }),
+    orgId,
+    accountId,
+    ...(deviceId !== undefined && { deviceId }),
+  });
   return handle;
 }
 

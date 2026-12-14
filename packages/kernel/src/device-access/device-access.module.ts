@@ -4,12 +4,14 @@ import { ExtensionRegistryModule } from "../extensions/registry.js";
 import { PermissionAuthorityModule } from "../sandbox/permission-authority.module.js";
 import { SandboxProviderRegistryModule } from "../sandbox/providers.module.js";
 import { SandboxModule } from "../sandbox/sandbox.module.js";
-import { SigningModule } from "../signing/signing.module.js";
 import { ToolsModule } from "../tools/tools.module.js";
 import { DeviceAccessService } from "./device-access.service.js";
+import { HostDecisionsController } from "./host-decisions.controller.js";
 import { HostServiceGate } from "./host-gate.js";
+import { HostIntents } from "./host-intents.js";
+import { HostPlacements } from "./host-placements.js";
 import { HostServiceAccess } from "./host-services.js";
-import { SignatureAsks } from "./signature-asks.js";
+import { LocalAdmissions } from "./local-admissions.js";
 import { DeviceSiteGrantsModule } from "./site-grants.module.js";
 import { DEVICE_ACCESS_BACKEND } from "./token.js";
 
@@ -29,18 +31,20 @@ import { DEVICE_ACCESS_BACKEND } from "./token.js";
     SandboxProviderRegistryModule,
     DevicesModule,
     ToolsModule,
-    SigningModule,
     ExtensionRegistryModule,
     DeviceSiteGrantsModule,
     PermissionAuthorityModule,
   ],
+  controllers: [HostDecisionsController],
   providers: [
-    SignatureAsks,
+    HostPlacements,
+    LocalAdmissions,
+    HostIntents,
     HostServiceGate,
     HostServiceAccess,
     DeviceAccessService,
     { provide: DEVICE_ACCESS_BACKEND, useExisting: DeviceAccessService },
   ],
-  exports: [DeviceAccessService, HostServiceAccess, DEVICE_ACCESS_BACKEND],
+  exports: [HostPlacements, DeviceAccessService, HostServiceAccess, DEVICE_ACCESS_BACKEND],
 })
 export class ExtensionDeviceAccessModule {}

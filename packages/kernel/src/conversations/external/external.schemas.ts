@@ -1,9 +1,7 @@
 import {
   EXTERNAL_EVENT_ID_RE,
   EXTERNAL_OPTION_ID_RE,
-  type JsonValue,
-  SIGNING_TEXT_ID_RE,
-  scopeIssue,
+  parseTargetLaunch,
 } from "@capybara-hq/plugin-sdk";
 import { z } from "zod";
 
@@ -35,22 +33,25 @@ export const ExternalRequestParams = z.object({
 /** `POST …/conversations/:id/external-requests/:requestId`: the chosen option. */
 export const ExternalAnswerBody = z
   .object({
-    signingRequestId: z.string().uuid().optional(),
     optionId: z.string().regex(EXTERNAL_OPTION_ID_RE, "optionId is not an option id"),
   })
   .strict();
 
 const LocalizedNameSchema = z.object({ zh: z.string().max(200), en: z.string().max(200) });
 const TargetOptionSchema = z.object({ id: TargetOptionId, label: LocalizedNameSchema });
-export const TargetSigningSchema = z
-  .object({
-    scope: z.custom<JsonValue>((value) => scopeIssue(value as JsonValue) === null, {
-      message: "Expected a canonical JSON scope of at most 4 KiB with integers only",
-    }),
-    text: z.string().regex(SIGNING_TEXT_ID_RE),
-  })
-  .strict();
-const TargetModeSchema = TargetOptionSchema.extend({ signing: TargetSigningSchema.optional() });
+const TargetModeSchema = TargetOptionSchema.extend({
+  launch: z
+    .unknown()
+    .transform((value, ctx) => {
+      try {
+        return parseTargetLaunch(value);
+      } catch {
+        ctx.addIssue({ code: "custom", message: "Invalid agent mode" });
+        return z.NEVER;
+      }
+    })
+    .optional(),
+}).strict();
 
 /**
  * One target as a provider's `targets()` returns it (`ConversationTargetInfo`); a target that does

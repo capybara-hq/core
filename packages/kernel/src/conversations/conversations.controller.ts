@@ -19,7 +19,12 @@ import type { DeviceView } from "../devices/devices.service.js";
 import { ApiError } from "../errors.js";
 import { requestSignal } from "../http/request-signal.js";
 import type { PersonRef } from "../identity/account-avatar.js";
-import { CurrentPrincipal, type Principal, requireUser } from "../identity/principal.js";
+import {
+  CurrentPrincipal,
+  type Principal,
+  requireUser,
+  SessionOnly,
+} from "../identity/principal.js";
 import { createZodDto } from "../infra/validation/create-zod-dto.js";
 import { ZBody, ZParam, ZQuery } from "../infra/validation/zod-params.js";
 import { CurrentOrg, OrgAction, type OrgContext } from "../orgs/org.guard.js";
@@ -318,6 +323,13 @@ class ExternalRequestParamsDto extends createZodDto(
   ExternalRequestParams,
   "ConversationExternalRequestParams",
 ) {}
+const LocalMode = z.strictObject({
+  deviceId: z.string().min(1),
+  agent: z.string().min(1),
+  mode: z.string().min(1),
+  root: z.string().min(1),
+});
+class LocalModeDto extends createZodDto(LocalMode, "LocalAgentMode") {}
 class ExternalAnswerBodyDto extends createZodDto(
   ExternalAnswerBody,
   "ConversationExternalAnswer",
@@ -341,7 +353,7 @@ export class ConversationsController {
     @Inject(ExternalConversationsService)
     private readonly external: Pick<
       ExternalConversationsService,
-      "find" | "send" | "stop" | "answer"
+      "find" | "send" | "stop" | "answer" | "changeLocalMode"
     >,
   ) {}
 
@@ -751,6 +763,11 @@ export class ConversationsController {
     const p = requireUser(principal);
     const toExternal = async (): Promise<{ event: ConversationEvent } | null> => {
       if (!(await this.external.find(org.orgId, id, p.account.id))) return null;
+      if (p.via !== "session")
+        throw new ApiError(
+          "auth.session_required",
+          "Send local agent messages in a signed-in session.",
+        );
       const extra = NOT_EXTERNAL_FIELDS.filter((k) => body[k] !== undefined);
       if (extra.length > 0)
         throw new ApiError(
@@ -924,7 +941,20 @@ export class ConversationsController {
    * `conversation.request_closed`) and the target's `answer` owed. An unknown request → 404
    * `conversation.request_not_found`; an option it does not offer → 400.
    */
+  @Post(":id/local-mode")
+  @SessionOnly()
+  @OrgAction("agents.use")
+  async localMode(
+    @CurrentPrincipal() p: Principal,
+    @CurrentOrg() org: OrgContext,
+    @Param("id") id: string,
+    @ZBody(LocalModeDto) body: z.infer<typeof LocalMode>,
+  ) {
+    return this.external.changeLocalMode(org.orgId, id, requireUser(p).account.id, body);
+  }
+
   @Post(":id/external-requests/:requestId")
+  @SessionOnly()
   @HttpCode(202)
   @OrgAction("agents.use")
   async answerExternal(
@@ -941,7 +971,6 @@ export class ConversationsController {
         p.account.id,
         params.requestId,
         body.optionId,
-        body.signingRequestId,
       ),
     };
   }
