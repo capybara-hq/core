@@ -56,6 +56,7 @@
   "extensions/isolated-conversation-target.dual.test.ts",
   "extensions/isolated-rolling.dual.test.ts",
   "extensions/isolated-secret-reference.dual.test.ts",
+  "extensions/isolated-storage-startup.dual.test.ts",
   "extensions/isolated-unavailable-replica.dual.test.ts",
   "extensions/lifecycle-hooks.dual.test.ts",
   "extensions/lifecycle.dual.test.ts",

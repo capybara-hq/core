@@ -22,6 +22,7 @@ vi.mock("../../src/extensions/isolated/revision.js", { spy: true });
 
 const name = "reload-store";
 let app: Awaited<ReturnType<typeof startKernelApp>>;
+let beforeAdmission: (() => void) | undefined;
 let onProbe: (() => Promise<void>) | undefined;
 const revoke = vi.fn();
 const cleanups: (() => Promise<unknown>)[] = [];
@@ -79,6 +80,7 @@ beforeAll(async () => {
         async (signal) => {
           if (!probe || probe !== onProbe) return;
           onProbe = undefined;
+          beforeAdmission?.();
           const call = await options.authorize(undefined, { signal });
           if (!call) throw new Error("Storage probe refused");
           call.release();
@@ -205,3 +207,65 @@ it.each([
     vi.restoreAllMocks();
   }
 });
+
+it.each(["expired", "stopping", "denied", "revoked after read"] as const)(
+  "refuses the first private storage admission when %s",
+  async (scenario) => {
+    const host = app.get(ExtensionHost);
+    await host.converge();
+    // biome-ignore lint/complexity/useLiteralKeys: control when the replica observes a commit or expiry.
+    const epochs = host["grantEpoch"];
+    const read = authorization.readIsolatedGrant;
+    const grant = vi.spyOn(authorization, "readIsolatedGrant");
+    const admitted = vi.fn(async () => {});
+    const decisions: boolean[] = [];
+    let restoreGrant: (() => Promise<unknown>) | undefined;
+    revoke.mockClear();
+    onProbe = admitted;
+    beforeAdmission = () => {
+      grant
+        .mockImplementationOnce(async (db, scope) => {
+          const withdraw = async () => {
+            const change = (state: "approved" | "revoked") =>
+              db
+                .updateTable("extension_revision_grants")
+                .set({ state })
+                .where("plugin", "=", name)
+                .where("state", "=", state === "approved" ? "revoked" : "approved")
+                .executeTakeFirstOrThrow();
+            await change("revoked");
+            restoreGrant = () => change("approved");
+            await epochs.refreshAfterCommit();
+          };
+          if (scenario === "denied") await withdraw();
+          const ok = await read(db, scope);
+          decisions.push(ok);
+          if (scenario === "revoked after read") await withdraw();
+          if (scenario === "expired") vi.spyOn(epochs, "fresh").mockReturnValue(undefined);
+          // biome-ignore lint/complexity/useLiteralKeys: stop before returning the positive decision.
+          if (scenario === "stopping") host["stopping"] = true;
+          return ok;
+        })
+        .mockImplementationOnce(async (db, scope) => {
+          const ok = await read(db, scope);
+          decisions.push(ok);
+          return ok;
+        });
+    };
+    try {
+      await expect(host.reload(name).then((i) => i.generation)).rejects.toThrow("during backend");
+      expect(admitted).not.toHaveBeenCalled();
+      expect(revoke).toHaveBeenCalledOnce();
+      expect(decisions).toEqual(
+        scenario === "revoked after read" ? [true, false] : [scenario !== "denied"],
+      );
+    } finally {
+      // biome-ignore lint/complexity/useLiteralKeys: restore the shared host after the stop case.
+      if (scenario === "stopping") host["stopping"] = false;
+      onProbe = undefined;
+      beforeAdmission = undefined;
+      vi.restoreAllMocks();
+      await restoreGrant?.();
+    }
+  },
+);
