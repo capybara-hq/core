@@ -25,7 +25,6 @@ import { startClaimedRun } from "../helpers/managed-calls.js";
 import { testMembers } from "../helpers/members.js";
 import { MODEL_FAKE } from "../helpers/model-plugins.js";
 import {
-  createConv,
   createOrgWithProviders,
   PW,
   postMessage,
@@ -79,7 +78,7 @@ let ownerId: string;
 let ownerCookie: () => string;
 let orgId: string;
 let agentId: string;
-let used: string[] = [];
+let testDevice: string | undefined;
 
 beforeAll(async () => {
   [pgc, rd] = await Promise.all([startTestPostgres(), startTestRedis()]);
@@ -146,30 +145,49 @@ afterAll(async () => {
 });
 
 afterEach(async () => {
-  for (const e of new Set(used))
-    await withOrgScope(orgId, () => sandbox.destroyDevice(e)).catch(() => {});
-  used = [];
+  const deviceId = testDevice;
+  testDevice = undefined;
+  if (deviceId) {
+    // Terminal teardown must release the owner's device slot as well as the instance.
+    await db
+      .updateTable("devices")
+      .set({ deleted_at: new Date() })
+      .where("org_id", "=", orgId)
+      .where("id", "=", deviceId)
+      .where("deleted_at", "is", null)
+      .execute();
+    await withOrgScope(orgId, () => sandbox.destroyDevice(deviceId));
+  }
   await sql`UPDATE capybara.background_tasks SET status = 'lost', finished_at = now()
     WHERE status = 'running'`.execute(raw);
 });
 
 const base = (conv: string) => `/api/v1/orgs/${orgId}/conversations/${conv}/background-tasks`;
 
-/** A new conversation of the owner (in the owner's default device). */
+/** One device per test. Terminal teardown deletes its row, but the provider retains its fence. */
 async function conversation(): Promise<{
   orgId: string;
   conversationId: string;
   accountId: string;
   deviceId: string;
 }> {
-  const conversationId = await createConv(owner, orgId, agentId);
-  const { device_id } = await db
-    .selectFrom("conversations")
-    .select("device_id")
-    .where("id", "=", conversationId)
-    .executeTakeFirstOrThrow();
-  const deviceId = device_id as string;
-  used.push(deviceId);
+  if (!testDevice) {
+    const device = await owner({
+      method: "POST",
+      url: `/api/v1/orgs/${orgId}/devices`,
+      payload: { name: `Background ${randomUUID().slice(0, 8)}` },
+    });
+    expect(device.statusCode, device.body).toBe(201);
+    testDevice = (device.json() as { device: { id: string } }).device.id;
+  }
+  const deviceId = testDevice;
+  const res = await owner({
+    method: "POST",
+    url: `/api/v1/orgs/${orgId}/conversations`,
+    payload: { agentId, deviceId },
+  });
+  expect(res.statusCode, res.body).toBe(201);
+  const conversationId = (res.json() as { conversation: { id: string } }).conversation.id;
   return { orgId, conversationId, accountId: ownerId, deviceId };
 }
 
@@ -483,26 +501,9 @@ describe("background task routes", () => {
   });
 
   it("without access to the device any more answers from the finished event or 409, never live", async () => {
-    const env = await owner({
-      method: "POST",
-      url: `/api/v1/orgs/${orgId}/devices`,
-      payload: { name: `Revoked ${randomUUID().slice(0, 6)}` },
-    });
-    expect(env.statusCode, env.body).toBe(201);
-    const deviceId = (env.json() as { device: { id: string } }).device.id;
-    used.push(deviceId);
-    const inEnv = async () => {
-      const res = await owner({
-        method: "POST",
-        url: `/api/v1/orgs/${orgId}/conversations`,
-        payload: { agentId, deviceId },
-      });
-      expect(res.statusCode, res.body).toBe(201);
-      const conversationId = (res.json() as { conversation: { id: string } }).conversation.id;
-      return { orgId, conversationId, accountId: ownerId, deviceId };
-    };
-    const c = await inEnv();
-    const c2 = await inEnv();
+    const c = await conversation();
+    const c2 = await conversation();
+    const { deviceId } = c;
     const done = await launch(c, "echo finished-line");
     const running = await launch(c2, "sleep 329");
     await waitFor(
