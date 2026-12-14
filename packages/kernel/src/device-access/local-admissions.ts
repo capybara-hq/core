@@ -357,7 +357,7 @@ export class LocalAdmissions {
       id = invocation.decisionId;
       const r = await this.db
         .updateTable("device_host_decisions")
-        .set({ dispatched_at: new Date() })
+        .set({ dispatched_at: sql<Date>`clock_timestamp()` })
         .where("org_id", "=", orgId)
         .where("account_id", "=", accountId)
         .where("device_id", "=", deviceId)
@@ -456,7 +456,7 @@ export class LocalAdmissions {
           placement_id: placementId,
           turn_id: req.messageId,
           scope: JSON.stringify({ agent, mode, root, initiator }),
-          dispatched_at: new Date(),
+          dispatched_at: sql<Date>`clock_timestamp()`,
         })
         .onConflict((oc) => oc.doNothing())
         .returning("id")
@@ -487,7 +487,7 @@ export class LocalAdmissions {
             id,
             tree_id: key.treeId,
             placement_id: placementId,
-            dispatched_at: new Date(),
+            dispatched_at: sql<Date>`clock_timestamp()`,
             closed_at: null,
             decision: null,
             scope: JSON.stringify({

@@ -440,12 +440,8 @@ describe("host service stops across replicas", () => {
   });
 });
 
-/**
- * A machine's program restarted while it was away (acceptance #1556 e5): `capybara-device stop`
- * ends the program, which stops its host services, and a new run connects again. Its hello names
- * another program run, so the kernel forgets the device's placements no stop is owed for (it never
- * takes a service of the old run for running), and the next ensure, through replica A, starts the
- * service again on the machine. A reconnect of the same run (a network loss) keeps them.
+/** A new program run alone cannot settle an earlier placement. The original
+ * enrollment must still acknowledge its exact retired placement before replacement.
  */
 describe("host services across a program restart", () => {
   const started = (deviceId: string) =>
@@ -485,7 +481,7 @@ describe("host services across a program restart", () => {
     );
   }
 
-  it("a new program run forgets the old run's placement; the next ensure through A starts it again", async () => {
+  it("keeps the old placement until an exact stop receipt after a program restart", async () => {
     const m = await placed({ via: a, programRunId: "run-1" });
     expect(await started(m.deviceId)).toEqual([
       { started_at: expect.any(Date), stop_owed_at: null },
@@ -495,6 +491,19 @@ describe("host services across a program restart", () => {
     expect(await started(m.deviceId)).toHaveLength(1);
     // the kernel sends its ready only after it recorded the hello
     const again = await connectToB(m, undefined, "run-2");
+    expect(await started(m.deviceId)).toHaveLength(1);
+    await withOrgScope(orgId, () =>
+      a.app
+        .get(DeviceAccessService)
+        .stopHostService(
+          CALLER,
+          { person: issuePersonHandle(orgId, m.accountId), deviceId: m.deviceId },
+          "echo-host",
+        ),
+    );
+    expect(again.requests).toContainEqual(
+      expect.objectContaining({ op: "service.stopHost", machineId: m.machineId, service: KEY }),
+    );
     expect(await started(m.deviceId)).toEqual([]);
     expect(await m.ensure(a)).toMatchObject({ state: "running" });
     expect(
@@ -522,7 +531,7 @@ describe("host services across a program restart", () => {
   });
 });
 
-it("delivers the owner's exact local launch and answer across replicas and fences stale mode confirmations", async () => {
+async function localStart(reply: (admission: ServiceAdmission) => unknown = () => ({ ok: true })) {
   const m = await placed({ via: a });
   const service = "local-agents.agents";
   const { deviceId, accountId, machineId } = m;
@@ -536,7 +545,10 @@ it("delivers the owner's exact local launch and answer across replicas and fence
       return result;
     const admission = parseServiceAdmission(body.admission);
     received.push(admission);
-    return { ok: true, result: { body: Buffer.from('{"ok":true}').toString("base64") } };
+    return {
+      ok: true,
+      result: { body: Buffer.from(JSON.stringify(reply(admission))).toString("base64") },
+    };
   });
   const first = await session(a, m.login),
     second = await session(b, m.login);
@@ -586,6 +598,120 @@ it("delivers the owner's exact local launch and answer across replicas and fence
   );
   expect(received).toHaveLength(0);
   expect(await delivered(0)).toBe(true);
+  const redeliver = (seq: number) =>
+    withOrgScope(orgId, () =>
+      a.app
+        .get(ExternalConversationsService)
+        .deliver(
+          { orgId, conversationId, seq, call: seq === 1 ? "start" : "send" },
+          false,
+          AbortSignal.timeout(10000),
+        ),
+    );
+  return {
+    deviceId,
+    accountId,
+    service,
+    first,
+    second,
+    url,
+    conversationId,
+    messageId,
+    decisions,
+    pending,
+    received,
+    delivered,
+    redeliver,
+  };
+}
+
+it.each(["deny", "expire"])("closes the first start without dispatch on %s", async (outcome) => {
+  const { second, decisions, pending, received, delivered, redeliver } = await localStart();
+  if (outcome === "deny") {
+    const denied = await second({
+      method: "POST",
+      url: decisions,
+      payload: { intentId: pending.id, allow: false },
+    });
+    expect(denied.statusCode, denied.body).toBe(201);
+  } else {
+    await db
+      .updateTable("device_host_decisions")
+      .set({ expires_at: sql<Date>`clock_timestamp()-interval '1 minute'` })
+      .where("org_id", "=", orgId)
+      .where("id", "=", pending.id)
+      .execute();
+  }
+  await waitFor(
+    async () => {
+      await redeliver(1);
+      return delivered(-1);
+    },
+    30000,
+    "first message closed",
+  );
+  const row = await db
+    .selectFrom("device_host_decisions")
+    .select("closed_at")
+    .where("org_id", "=", orgId)
+    .where("id", "=", pending.id)
+    .executeTakeFirstOrThrow();
+  expect(row.closed_at).toBeInstanceOf(Date);
+  expect(received).toHaveLength(0);
+});
+
+it("allows one settled tree_gone relaunch and closes the second refusal", async () => {
+  let launched = false;
+  const { second, decisions, pending, received, delivered, redeliver, url, conversationId } =
+    await localStart(() => {
+      if (launched) return { ok: false, code: "tree_gone", error: "gone" };
+      launched = true;
+      return { ok: true };
+    });
+  const approved = await second({
+    method: "POST",
+    url: decisions,
+    payload: { intentId: pending.id, allow: true },
+  });
+  expect(approved.statusCode, approved.body).toBe(201);
+  await waitFor(() => delivered(1), 30000, "initial launch");
+  const sent = await second({
+    method: "POST",
+    url: `${url}/${conversationId}/messages`,
+    payload: { text: "next", clientMessageId: randomUUID() },
+  });
+  expect(sent.statusCode, sent.body).toBe(202);
+  await waitFor(
+    async () => {
+      await redeliver(2);
+      return delivered(2);
+    },
+    30000,
+    "second rejection closed",
+  );
+  await redeliver(2);
+  expect(received.map((a) => a.action.kind)).toEqual(["launch", "turn", "launch"]);
+  expect(received[2]?.treeId).not.toBe(received[1]?.treeId);
+  const refused = received[1]?.action;
+  if (refused?.kind !== "turn") throw Error("Missing refused turn");
+  expect(received[2]?.action).toMatchObject({ messageId: refused.messageId });
+});
+
+it("delivers the owner's exact local launch and answer across replicas and fences stale mode confirmations", async () => {
+  const {
+    deviceId,
+    accountId,
+    service,
+    first,
+    second,
+    url,
+    conversationId,
+    messageId,
+    decisions,
+    pending,
+    received,
+    delivered,
+  } = await localStart();
   const approved = await second({
     method: "POST",
     url: decisions,

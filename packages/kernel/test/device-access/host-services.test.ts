@@ -588,10 +588,7 @@ describe("host device services", () => {
     const recover = (outcome: string) =>
       recoverMessage(db, { ...binding, scope: {}, decision: { outcome } });
     expect(await recover("tree_gone")).toBe("uncertain");
-    expect(await recover("reconciliation_pending")).toMatchObject({
-      relaunch: false,
-      placementId: placement_id,
-    });
+    expect(await recover("reconciliation_pending")).toBe("pending");
     expect(await recover("placement_sealed")).toBe("pending");
     const modes = {
       ...owner,
@@ -619,6 +616,29 @@ describe("host device services", () => {
       .where("tree_id", "=", tree_id)
       .execute();
     expect(await recover("tree_gone")).toMatchObject({ relaunch: true, treeGoneRetried: true });
+    expect(await recover("reconciliation_pending")).toMatchObject({
+      relaunch: true,
+      placementId: placement_id,
+    });
+    expect(await recover("placement_sealed")).toBe("pending");
+    const replacement = randomUUID();
+    await db
+      .updateTable("device_service_placements")
+      .set({ placement_id: replacement, status: "installing", generation: 2 })
+      .where("org_id", "=", orgId)
+      .where("placement_id", "=", placement_id)
+      .execute();
+    expect(await recover("placement_sealed")).toBe("pending");
+    await db
+      .updateTable("device_service_placements")
+      .set({ status: "ready" })
+      .where("org_id", "=", orgId)
+      .where("placement_id", "=", replacement)
+      .execute();
+    expect(await recover("placement_sealed")).toMatchObject({
+      relaunch: true,
+      placementId: replacement,
+    });
     await db
       .updateTable("device_person_modes")
       .set({ revoked_at: new Date(), revoked_reason: "delegated" })
@@ -802,9 +822,10 @@ describe("host device services", () => {
     expect((await me.req({ method: "POST", url, payload })).statusCode).toBe(201);
     expect((await me.req({ method: "POST", url, payload })).statusCode).toBe(409);
     await waitFor(
-      async () => fakeHostServiceRunning(deviceId, KEY),
+      async () =>
+        fakeHostServiceRunning(deviceId, KEY) && (await startAudits(deviceId)).length === 1,
       10000,
-      "reviewed start delivered",
+      "reviewed start and audit committed",
     );
     expect(await startAudits(deviceId)).toHaveLength(1);
   });
@@ -1185,6 +1206,71 @@ describe("host device services", () => {
     });
     expect(consentDetailsOf({ details: { reason: "prompt" } })).toBeUndefined();
   });
+  it("settles a late original stop receipt without removing a replacement placement", async () => {
+    const me = await newMember();
+    const replacement = randomUUID();
+    const { deviceId } = await machineOf(me, {
+      wrap: (h) => async (body) => {
+        const result = await h(body);
+        const stop = body as {
+          op: string;
+          placementId: string;
+          machineId: string;
+          service: string;
+        };
+        if (stop.op === "service.stopHost") {
+          // Model the committed enrollment transition between the device exit and receipt delivery.
+          await db
+            .insertInto("device_enrollment_debts")
+            .values({
+              id: randomUUID(),
+              org_id: orgId,
+              device_id: deviceId,
+              account_id: me.accountId,
+              machine_id: stop.machineId,
+              epoch: hostCeiling.epoch,
+              service: stop.service,
+              placement_id: stop.placementId,
+            })
+            .execute();
+          await db
+            .updateTable("device_service_placements")
+            .set({ placement_id: replacement, generation: 2, rotation_from: null })
+            .where("org_id", "=", orgId)
+            .where("placement_id", "=", stop.placementId)
+            .execute();
+          await db
+            .updateTable("device_host_services")
+            .set({ placement_id: replacement, stop_owed_at: null })
+            .where("org_id", "=", orgId)
+            .where("placement_id", "=", stop.placementId)
+            .execute();
+        }
+        return result;
+      },
+    });
+    setFakeHostConsent(deviceId, KEY, true);
+    const at = person(me, deviceId);
+    await access.ensureHostService(CALLER, at, echoHostServiceSpec());
+    await access.stopHostService(CALLER, at, "echo-host");
+    expect(
+      await db
+        .selectFrom("device_enrollment_debts")
+        .select("id")
+        .where("org_id", "=", orgId)
+        .where("device_id", "=", deviceId)
+        .execute(),
+    ).toEqual([]);
+    expect(
+      await db
+        .selectFrom("device_host_services")
+        .select("placement_id")
+        .where("org_id", "=", orgId)
+        .where("device_id", "=", deviceId)
+        .execute(),
+    ).toEqual([{ placement_id: replacement }]);
+  });
+
   it("a stop owed while the delivery job runs is still delivered", async () => {
     const me = await newMember();
     // the first machine holds its first stop until the test releases it
@@ -1362,7 +1448,7 @@ describe("host device services", () => {
     const first = await access.ensureHostService(CALLER, at, echoHostServiceSpec());
     expect(first.state).toBe("running");
     // the consent was for the old files: the new ones need it again, the old process keeps running
-    expect(await refusal(access.ensureHostService(CALLER, at, v2()))).toEqual({
+    expect(await refusal(access.ensureHostService(CALLER, at, v2()))).toMatchObject({
       code: "host_consent_missing",
     });
     expect(fakeHostServiceRunning(deviceId, KEY)).toBe(true);

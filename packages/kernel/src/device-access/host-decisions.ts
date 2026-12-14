@@ -287,7 +287,12 @@ export async function recoverMessage(db: KernelSchemaDb, row: RefusedMessage) {
     .where("tree_id", "=", row.tree_id)
     .executeTakeFirst();
   if (!old) return "uncertain";
-  const relaunch = prior.launch || prior.reason === "tree_gone";
+  // A restarting daemon cannot prove an old session ready. Wait for settlement
+  // of this conversation only. A sealed placement must additionally rotate.
+  const restarting =
+    prior.reason === "reconciliation_pending" || prior.reason === "placement_sealed";
+  if (restarting && old.status !== "stopped") return "pending";
+  const relaunch = prior.launch || restarting || prior.reason === "tree_gone";
   if (relaunch ? old.status !== "stopped" : old.status !== "running")
     return old.status === "stopping" ? "pending" : "uncertain";
   const current = await db

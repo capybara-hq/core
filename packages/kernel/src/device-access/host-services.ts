@@ -27,7 +27,10 @@ import { grantCoversHostServiceLocked, instanceRevision } from "../extensions/re
 import { audit } from "../identity/audit.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import { withOrgScope } from "../infra/database/org-scope.js";
-import { TransactionHost } from "../infra/database/transaction-host.js";
+import {
+  TransactionHost,
+  withTransactionFencePrelude,
+} from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { LockService } from "../infra/lock/lock.service.js";
 import { OutboxService } from "../infra/outbox/outbox.service.js";
@@ -302,12 +305,14 @@ export class HostServiceAccess {
           const denied = await this.startRefusal(caller, a.orgId, name);
           if (denied) throw denied;
         }
-        const placement = await this.intents.prepare(
-          a,
-          hostPlan(caller, spec),
-          !r.call && !rotation,
-          rotation,
-          r.invocation,
+        const placement = await this.orderedHostWrite(a, () =>
+          this.intents.prepare(
+            a,
+            hostPlan(caller, spec),
+            !r.call && !rotation,
+            rotation,
+            r.invocation,
+          ),
         );
         if (!placement) throw missing();
         if (placement === "rotating") throw restarting();
@@ -368,12 +373,16 @@ export class HostServiceAccess {
         // intent first: the row exists before the machine is asked to start anything, so a
         // switch-off, revocation or promotion committing from here on marks it owed; one
         // committed before is seen below
-        await this.place(a, caller.extension, name, placement.placementId, null);
+        await this.orderedHostWrite(a, () =>
+          this.place(a, caller.extension, name, placement.placementId, null),
+        );
         const refused = await this.startRefusal(caller, a.orgId, name);
         if (refused !== null) {
           // nothing ran: no row; a service running on other files: its stop is owed
           if (found.state !== "running")
-            await this.unplace(a, caller.extension, name, placement.placementId);
+            await this.orderedHostWrite(a, () =>
+              this.unplace(a, caller.extension, name, placement.placementId),
+            );
           else await this.oweStop(a.orgId, a.deviceId, caller.extension, name);
           throw refused;
         }
@@ -397,10 +406,12 @@ export class HostServiceAccess {
         );
         if (started.state === "running" && started.filesDigest === digest) {
           await this.installed(a.orgId, placement.placementId);
-          await this.place(a, caller.extension, name, placement.placementId, {
-            digest,
-            startedAt: started.startedAt,
-          });
+          await this.orderedHostWrite(a, () =>
+            this.place(a, caller.extension, name, placement.placementId, {
+              digest,
+              startedAt: started.startedAt,
+            }),
+          );
           if (started.startedAt !== found.startedAt)
             await this.auditStart(caller, a, name, id, digest, started);
         }
@@ -410,6 +421,14 @@ export class HostServiceAccess {
       });
     };
     return r.call !== null ? whileDeviceStarting(r.call, start) : start();
+  }
+
+  /** Each tool write opens its own run-fenced transaction. Lock the chosen
+   * device and its authority before the fence locks any conversation rows. */
+  private orderedHostWrite<T>(a: Admitted, write: () => Promise<T>): Promise<T> {
+    return a.call
+      ? withTransactionFencePrelude(() => lockHostDevice(this.db, this.authority, a), write)
+      : write();
   }
 
   /** Commit the possible-send fence before any non-probe provider call. */
@@ -1231,7 +1250,8 @@ export class HostServiceAccess {
         a.use,
         requireHostServices,
         async (h, p, sig) => {
-          if (a.install) await this.beginInstall(a.install);
+          const install = a.install;
+          if (install) await this.orderedHostWrite(a, () => this.beginInstall(install));
           return a.gate
             ? this.gate.admit(
                 a,
