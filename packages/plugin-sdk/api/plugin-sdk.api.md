@@ -6162,6 +6162,7 @@ export class SandboxGoneError extends Error {
 // @public
 export interface SandboxHandle {
     id: string;
+    networkFence?: DeviceFence;
     roots?: SandboxRoots;
 }
 
