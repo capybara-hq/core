@@ -52,6 +52,7 @@ describe("checkPlatformOps", () => {
         "platform-op-missing",
         "platform-op-orphan",
         "platform-op-orphan",
+        "platform-op-human-only",
         "platform-op-session-only",
         "platform-op-session-only",
         "platform-op-upload",
@@ -107,6 +108,7 @@ describe("checkPlatformOps", () => {
     has("platform-op-exclusion-reason", exc, lineOf(exc, 'skills/a"'), "reason");
     has("platform-op-later", exc, lineOf(exc, 'skills/b"'), "exclude it for good");
     has("platform-op-later", exc, lineOf(exc, "even with an issue URL") + 1, "skills/c");
+    has("platform-op-human-only", exc, lineOf(exc, "sessions/unguarded"), "@SessionOnly");
     // a @SessionOnly route is human-only or secret: never mirrored, never another category
     has(
       "platform-op-session-only",

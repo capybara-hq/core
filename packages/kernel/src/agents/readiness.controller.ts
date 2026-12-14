@@ -1,5 +1,10 @@
 import { Controller, Get, HttpCode, Inject, Post } from "@nestjs/common";
-import { CurrentPrincipal, type Principal, requireUser } from "../identity/principal.js";
+import {
+  CurrentPrincipal,
+  type Principal,
+  requireUser,
+  SessionOnly,
+} from "../identity/principal.js";
 import { CurrentOrg, OrgAction, type OrgContext } from "../orgs/org.guard.js";
 import { type OrgReadiness, ReadinessService } from "./readiness.service.js";
 
@@ -28,6 +33,7 @@ export class ReadinessController {
   }
 
   @Post("dismiss")
+  @SessionOnly()
   @OrgAction("org.onboarding.dismiss")
   @HttpCode(204)
   dismiss(@CurrentPrincipal() principal: Principal, @CurrentOrg() org: OrgContext): Promise<void> {

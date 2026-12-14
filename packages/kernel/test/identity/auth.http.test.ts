@@ -894,7 +894,7 @@ describe("M2 收尾：登录限流按登录名 + IP、改密码吊销 PAT、守�
     expect((await login(cookieJar(), "nobody-x", "wrong password!!")).statusCode).toBe(429);
   });
 
-  it("Bearer 与 Cookie 同时出现时以 Bearer 为准，且仍不检查 CSRF", async () => {
+  it("Bearer takes precedence over a cookie without borrowing its session or requiring CSRF", async () => {
     const { token } = await apiTokensFor(db).createPersonal(alice.id, { name: "ci" });
     const jar = cookieJar();
     await login(jar, "admin");
@@ -906,19 +906,28 @@ describe("M2 收尾：登录限流按登录名 + IP、改密码吊销 PAT、守�
     });
     expect(me.statusCode).toBe(200);
     expect(me.json()).toMatchObject({ account: { id: alice.id }, via: "pat" });
+    const preferences = await k.http.inject({
+      method: "PUT",
+      url: "/api/v1/me/preferences",
+      payload: { timeZone: "Asia/Shanghai" },
+      headers: { cookie, authorization: `Bearer ${token}` },
+    });
+    expect(preferences.statusCode, preferences.body).toBe(200);
+    expect(preferences.json()).toMatchObject({ timeZone: "Asia/Shanghai" });
     const created = await k.http.inject({
       method: "POST",
       url: "/api/v1/orgs",
       payload: { name: "Bearer Org", slug: "bearer-org" },
       headers: { cookie, authorization: `Bearer ${token}` },
     });
-    expect(created.statusCode).toBe(201);
+    expect(created.statusCode).toBe(403);
+    expect(errCode(created)).toBe("auth.session_required");
     const row = await db
       .selectFrom("orgs")
       .select("created_by")
       .where("slug", "=", "bearer-org")
-      .executeTakeFirstOrThrow();
-    expect(row.created_by).toBe(alice.id);
+      .executeTakeFirst();
+    expect(row).toBeUndefined();
   });
 
   it("clearing cookies uses the right Paths (cap_at on /, cap_rt on / and the old /api/v1/auth)", async () => {

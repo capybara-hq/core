@@ -14,6 +14,7 @@ import type { FastifyReply } from "fastify";
 import { z } from "zod";
 import { sendCatalogIcon } from "../catalog/org-catalog.controller.js";
 import type { TemplateDescription } from "../catalog/template-description.js";
+import { SessionOnly } from "../identity/principal.js";
 
 /**
  * The description of the platform connector template a connector was made from (its current
@@ -258,6 +259,7 @@ export class ConnectorsController {
   }
 
   @Post()
+  @SessionOnly()
   @OrgAction("connectors.manage")
   async create(
     @CurrentPrincipal() principal: Principal,
@@ -368,6 +370,7 @@ export class ConnectorsController {
 
   /** 复核待复核的工具（漂移检测，spec 7.3）：approve 采用新定义并启用，reject 停用并保留旧定义。 */
   @Post(":connectorId/tools/:name/review")
+  @SessionOnly()
   @HttpCode(200)
   @OrgAction("connectors.manage")
   async review(

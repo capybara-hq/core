@@ -19,7 +19,12 @@ import type { DeviceView } from "../devices/devices.service.js";
 import { ApiError } from "../errors.js";
 import { requestSignal } from "../http/request-signal.js";
 import type { PersonRef } from "../identity/account-avatar.js";
-import { CurrentPrincipal, type Principal, requireUser } from "../identity/principal.js";
+import {
+  CurrentPrincipal,
+  type Principal,
+  requireUser,
+  SessionOnly,
+} from "../identity/principal.js";
 import { createZodDto } from "../infra/validation/create-zod-dto.js";
 import { ZBody, ZParam, ZQuery } from "../infra/validation/zod-params.js";
 import { CurrentOrg, OrgAction, type OrgContext } from "../orgs/org.guard.js";
@@ -925,6 +930,7 @@ export class ConversationsController {
    * `conversation.request_not_found`; an option it does not offer → 400.
    */
   @Post(":id/external-requests/:requestId")
+  @SessionOnly()
   @HttpCode(202)
   @OrgAction("agents.use")
   async answerExternal(

@@ -2365,7 +2365,7 @@ describe("catalog: the org disclosure and the scope edit", () => {
         });
       const refused = await viaToken(url, true);
       expect(refused.statusCode, refused.body).toBe(403);
-      expect(refused.json().error.code).toBe("plugin.scope_widening_not_allowed");
+      expect(refused.json().error.code).toBe("auth.session_required");
       const decide = () => admin({ method: "POST", url, payload: { approve: true } });
       const decision = await decide();
       expect(decision.statusCode, decision.body).toBe(409);
@@ -2540,7 +2540,7 @@ describe("catalog: the org disclosure and the scope edit", () => {
       headers,
     });
     expect(tokenApproval.statusCode, tokenApproval.body).toBe(403);
-    expect(tokenApproval.json().error.code).toBe("forbidden");
+    expect(tokenApproval.json().error.code).toBe("auth.session_required");
     const missingConsent = await admin({
       method: "POST",
       url: approveUrl("pr-catalog"),
