@@ -127,25 +127,25 @@ describe("DevicesService.modeLevel", () => {
     });
   });
 
-  it("the device's own network choice reaches the level, the same setting for every provider", async () => {
+  it("an owner device ignores a stored cloud allowlist", async () => {
     const deviceId = await localDevice();
     await sql`UPDATE capybara.devices SET network_mode = 'allowlist',
       network_hosts = ${JSON.stringify(["api.example.com"])}::jsonb WHERE id = ${deviceId}`.execute(
       raw,
     );
-    // the device's list narrows the org's hosts (`*.example.com`)
+    // Cloud allowlist settings do not apply to an owner device.
     expect((await modeLevel(deviceId))?.network).toEqual({
-      kind: "allowlist",
-      hosts: ["api.example.com"],
+      kind: "open-public",
+      hosts: [],
     });
   });
 
-  it("a device whose own network is closed reaches the level as an allowlist with no host", async () => {
+  it("an owner device ignores a closed cloud network setting", async () => {
     const deviceId = await localDevice();
     await sql`UPDATE capybara.devices SET network_mode = 'none', network_hosts = '[]'::jsonb
       WHERE id = ${deviceId}`.execute(raw);
     expect((await modeLevel(deviceId))?.network).toEqual({
-      kind: "allowlist",
+      kind: "open-public",
       hosts: [],
     });
   });
