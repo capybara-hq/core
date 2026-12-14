@@ -1,5 +1,19 @@
 # @capybara-hq/kernel
 
+## 0.1.0-rc.188
+
+### Patch Changes
+
+- a067169: Fix an internal error when an owner denies or approves a command that also asks to enable
+  outside-sandbox access. Denying the command leaves the device setting unchanged.
+- 77bf303: Count extension HTTP response bodies once at their compressed wire size across isolated and in-process execution. Count in-process uploads by bytes sent, including streamed bodies.
+- ef48bab: Reduce isolated extension startup work by keeping database services and host identity verification out of the worker's static imports.
+- 7ea435a: Return the current local agent mode and explain device protocol mismatches during sign-in.
+- 4bd48ab: Schedule isolated model calls by the account behind the run, including when member run limits are disabled. Keep accountless calls on the bounded service queue and preserve organization limits.
+- 94e9184: Apply a device owner's remembered private destinations to new Browser conversations while keeping each login isolated. One-time approvals remain scoped to their original run.
+- Updated dependencies [a4c1871]
+  - @capybara-hq/plugin-sdk@0.1.0-rc.133
+
 ## 0.1.0-rc.187
 
 ### Patch Changes

@@ -1,5 +1,11 @@
 # @capybara-hq/plugin-sdk
 
+## 0.1.0-rc.133
+
+### Minor Changes
+
+- a4c1871: Export the frozen `DEVICE_CONSENT_REFUSAL_REASONS` tuple so plugins can validate host consent refusal reasons at runtime.
+
 ## 0.1.0-rc.132
 
 ### Patch Changes
