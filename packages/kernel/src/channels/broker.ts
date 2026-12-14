@@ -249,7 +249,7 @@ const allowed: Record<
   telegram: {
     "channel.verify": ["getMe", "getWebhookInfo"],
     "channel.connect": ["getMe", "getWebhookInfo", "getUpdates", "answerCallbackQuery"],
-    "channel.webhook": ["answerCallbackQuery"],
+    "channel.webhook": ["getMe", "answerCallbackQuery"],
     "channel.send": ["sendMessage", "sendRichMessage"],
     "channel.update": ["editMessageText"],
     "channel.sendFile": ["sendPhoto", "sendDocument"],
@@ -441,6 +441,9 @@ export function channelAuthority(env: Environment) {
     );
     return { response, value: await read(response) };
   };
+  // A webhook may need the bot identity on a KV miss. Only the host authenticates
+  // the incoming update, and the permission ends with this invocation.
+  let telegramIdentityAvailable = false;
   const request: ChannelBroker["request"] = async (input, body, signal) => {
     const api = structuredClone(input);
     if (
@@ -449,6 +452,20 @@ export function channelAuthority(env: Environment) {
       !allowed[api.platform][env.operation]?.includes(api.method)
     )
       return deny();
+    if (
+      api.platform === "telegram" &&
+      api.method === "getMe" &&
+      env.operation === "channel.webhook"
+    ) {
+      if (
+        !telegramIdentityAvailable ||
+        body !== undefined ||
+        Object.keys(api).length !== 2 ||
+        new URL(apiRoot("telegram")).pathname !== "/"
+      )
+        return deny();
+      telegramIdentityAvailable = false;
+    }
     const login = api.method === "login-tenant.query";
     const scheme =
       api.platform === "lark"
@@ -627,6 +644,7 @@ export function channelAuthority(env: Environment) {
       uploads.clear();
     },
     async webhook(request: ChannelWebhookRequest) {
+      telegramIdentityAvailable = false;
       const auth = env.declarations.find(
         (d) =>
           d.operation === "channel.webhook" &&
@@ -634,7 +652,9 @@ export function channelAuthority(env: Environment) {
       );
       if (!auth) return deny();
       await authorize(auth.scheme);
-      return authenticate(auth.scheme, c, request);
+      const verified = authenticate(auth.scheme, c, request);
+      telegramIdentityAvailable = auth.scheme === "telegram-secret-header" && "body" in verified;
+      return verified;
     },
   };
 }
