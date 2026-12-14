@@ -148,7 +148,7 @@ it.each([
   ["::a01:203", "10.1.2.3"],
   ["2002:a01:203::1", "10.1.2.3"],
 ])("rechecks interface addresses before dialing %s", async (ip, local) => {
-  const interfaces: string[] = [];
+  const interfaces: string[] = ["127.0.0.1"];
   const { proxy, seen } = await fixture(["nas:80"], ip, () => interfaces);
   expect((await get(proxy, "nas")).status).toBe(200);
   interfaces.push(local);
@@ -156,7 +156,7 @@ it.each([
   expect(seen).toHaveLength(1);
 });
 it("refuses approved device literals and names on a shared proxy", async () => {
-  const local = (await fixture(["10.1.2.3:80"], "10.1.2.3", () => ["10.1.2.3"])).proxy;
+  const local = (await fixture(["10.1.2.3:80"], "10.1.2.3", () => ["::1", "10.1.2.3"])).proxy;
   expect((await get(local, "10.1.2.3")).status).toBe(403);
   const shared = (await fixture([])).proxy;
   expect((await get(shared, "a.example.org")).status).toBe(403);
@@ -242,4 +242,39 @@ it("bounds pending DNS across listeners and never dials a timed out answer", asy
   } finally {
     vi.useRealTimers();
   }
+});
+
+it.each([[], ["192.168.4.2"]].map((values) => ({ values })))(
+  "denies private dials with an incomplete interface list $values",
+  async ({ values }) => {
+    const { proxy, seen } = await fixture(["nas:80"], "10.1.2.3", () => values);
+    expect((await get(proxy, "nas")).status).toBe(403);
+    expect(seen).toEqual([]);
+    const shared = await loadNetworkGuard(guardPath);
+    const { allow } = predicate(["10.1.2.3:80"], () => values);
+    expect(shared(allow).literalDenial("10.1.2.3", 80)).toBeTypeOf("string");
+    expect(allow("localhost", "127.0.0.1", 80)).toBe(true);
+  },
+);
+
+it("counts both sides of each tunnel against the scope share without starving another", async () => {
+  // Sixteen active scopes get 32 sockets apiece. A CONNECT tunnel holds two.
+  const guard = await loadNetworkGuard(guardPath);
+  const extra = await Promise.all(
+    Array.from({ length: 14 }, () => createNetworkProxy([], "open", guard, () => true)),
+  );
+  cleanup.push(() => {
+    for (const p of extra) p.close();
+  });
+  const { proxy } = await fixture(["nas:443"]);
+  const other = (await fixture(["nas:443"])).proxy;
+  const held = await Promise.all(Array.from({ length: 16 }, () => tunnel(proxy)));
+  cleanup.push(() => {
+    for (const t of held) t.socket.destroy();
+  });
+  expect(held.every((t) => t.status === 200)).toBe(true);
+  const next = await tunnel(other);
+  next.socket.destroy();
+  expect(next.status).toBe(200);
+  await expect(tunnel(proxy)).rejects.toThrow();
 });

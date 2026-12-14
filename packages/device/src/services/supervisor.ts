@@ -1229,9 +1229,7 @@ export class ServiceSupervisor {
     route?: ServiceNetworkRoute,
   ): Promise<Socket> {
     signal.throwIfAborted();
-    // Keep a socket revival and an authority refresh in order. A request must never revive
-    // a wider launch after a refresh has acknowledged that the service is stopped.
-    const run = this.serialize(name, async () => {
+    const open = async () => {
       signal.throwIfAborted();
       const r = this.running.get(name);
       if (!r) throw new ServiceNotRunningError(name);
@@ -1287,7 +1285,11 @@ export class ServiceSupervisor {
         throw error;
       }
       return conn;
-    });
+    };
+    // A routed request cannot revive a process. Its confirmed scope and process
+    // are checked on both sides of the dial, even during a renewal. Serialize
+    // everything that can revive a socket with starts and authority changes.
+    const run = route ? open() : this.serialize(name, open);
     return withSignal(run, signal);
   }
 

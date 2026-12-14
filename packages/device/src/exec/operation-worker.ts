@@ -261,7 +261,7 @@ export const JAVA_PROXY_AGENT_JAR = "vendor/java-proxy-agent/srt-proxy-agent.jar
 export const WORKER = `import {pathToFileURL} from 'node:url';
 import {spawn,spawnSync} from 'node:child_process';
 import {randomUUID} from 'node:crypto';
-import {readFileSync} from 'node:fs';
+import {readFileSync,readlinkSync} from 'node:fs';
 import * as net from 'node:net';
 import {networkInterfaces} from 'node:os';
 const interfaces=()=>Object.values(networkInterfaces()).flatMap(entries=>entries?.map(e=>e.address)??[]);
@@ -338,6 +338,9 @@ process.on('message',async message=>{try{
   if(initialized)throw Error('Worker initialization is immutable');initialized=true;full=message.full;
   const t={};let at=performance.now();
   if(full&&loaded)throw Error('An outside-sandbox call never enters a runtime worker');
+  // Only the sandboxed command joins the connection namespace. The proxy needs the device's interfaces.
+  if(!full&&process.platform==='linux'&&readlinkSync('/proc/self/ns/net')!==readlinkSync('/proc/'+process.ppid+'/ns/net'))
+    throw Error('Sandbox proxy worker is outside the device network namespace');
   if(!full){if(loaded===undefined){await load(message);t.import=performance.now()-at;}else if(loaded!==message.runtime)throw Error('Preloaded runtime mismatch');at=performance.now();message.config.network.allowResolved=${PRIVATE_HOST_GUARD_SOURCE}(message.privateHosts,net,record,interfaces);const deps=manager.checkDependencies();if(!manager.isSupportedPlatform()||deps.errors?.length)throw Error('Unsupported sandbox runtime: '+(deps.errors||[]).join('; '));await manager.initialize(message.config,message.askAll?async()=>true:undefined,false);t.initialize=performance.now()-at;}
   send({event:'ready',t,proxyUrl:full?'':'http://srt:'+manager.getProxyAuthToken()+'@127.0.0.1:'+manager.getProxyPort()});
  }else if(message.type==='wrap'){

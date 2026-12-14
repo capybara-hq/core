@@ -40,7 +40,7 @@ afterEach(async () => {
   for (const f of cleanups.splice(0)) await f();
   vi.restoreAllMocks();
 });
-async function fixture() {
+async function fixture(beforeAck?: (rev: number) => Promise<void>) {
   const deviceDir = await realpath(await mkdtemp(join(tmpdir(), "net-")));
   const workspace = join(deviceDir, "workspace");
   await mkdir(workspace);
@@ -63,11 +63,12 @@ async function fixture() {
         c.on("close", () => sockets.delete(c));
         c.on("error", () => {});
         const decoder = new ServiceMessageDecoder();
-        c.on("data", (data: Buffer) => {
+        c.on("data", async (data: Buffer) => {
           for (const frame of decoder.push(data)) {
             const control = parseServiceNetworkEnvelope(frame);
             if (control) {
               frames.push(control);
+              await beforeAck?.(control.revision);
               c.end(
                 encodeServiceMessage(
                   encodeServiceNetworkAck({ ...ack, revision: control.revision }),
@@ -217,4 +218,29 @@ it("requires a fresh delivery proof and fences the live generation on socket los
   await closed;
   expect(stop).toHaveBeenCalledOnce();
   expect(state.pending.size).toBe(0);
+});
+
+it("serves confirmed routes while the daemon is acknowledging an unchanged renewal", async () => {
+  let entered!: () => void, release!: () => void;
+  const pending = new Promise<void>((resolve) => {
+    entered = resolve;
+  });
+  const hold = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const { send } = await fixture(async (revision) => {
+    if (revision === 2) {
+      entered();
+      await hold;
+    }
+  });
+  expect(await send(snapshot())).toMatchObject({ ok: true });
+  const renewal = send({ ...snapshot(), revision: 2 });
+  await pending;
+  try {
+    expect(await send(request)).toMatchObject({ ok: true });
+  } finally {
+    release();
+  }
+  expect(await renewal).toMatchObject({ ok: true });
 });

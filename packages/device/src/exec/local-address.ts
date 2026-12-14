@@ -6,6 +6,9 @@ export function isDeviceAddress(
   address: string,
   interfaces: readonly string[],
 ): boolean {
+  // A missing loopback entry signals an incomplete OS interface enumeration.
+  if (!interfaces.includes("127.0.0.1") && !interfaces.includes("::1"))
+    throw Error("Cannot verify device network interfaces");
   const local = new net.BlockList();
   for (const value of interfaces) {
     const ip = value.replace(/%.+$/, "");

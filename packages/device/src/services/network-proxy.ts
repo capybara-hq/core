@@ -64,6 +64,7 @@ const MAX_SOCKETS = 512;
 const MAX_LOOKUPS = 32;
 const CONNECT_MS = 10000;
 const IDLE_MS = 90000;
+let listeners = 0;
 let socketCount = 0;
 let lookups = 0;
 const metadataNames = new Set(privateHostSpec([]).unreportable);
@@ -109,8 +110,17 @@ export async function createNetworkProxy(
   const guard = factory((host, ip, port) => privateIP(ip) && allowed.has(key(host, port)));
   const sockets = new Set<Socket>();
   let closed = false;
+  // Charge both ends of a tunnel. When another listener starts, let existing
+  // connections drain and apply the smaller share to new admissions.
+  function atCapacity() {
+    return (
+      closed ||
+      socketCount >= MAX_SOCKETS ||
+      sockets.size >= Math.min(128, Math.floor(MAX_SOCKETS / Math.max(1, listeners)))
+    );
+  }
   function track(s: Socket) {
-    if (socketCount >= MAX_SOCKETS) return s.destroy();
+    if (atCapacity()) return s.destroy();
     socketCount++;
     sockets.add(s);
     s.setTimeout(IDLE_MS, () => s.destroy());
@@ -119,11 +129,10 @@ export async function createNetworkProxy(
       sockets.delete(s);
     });
     s.on("error", () => s.destroy());
-    if (closed) s.destroy();
     return s;
   }
   function upstreamSocket(ip: string, port: number) {
-    if (socketCount >= MAX_SOCKETS) throw Error("Browser destination refused");
+    if (atCapacity()) throw Error("Browser destination refused");
     const socket = track(dial(ip, port));
     const timer = setTimeout(() => socket.destroy(), CONNECT_MS);
     socket.once("connect", () => clearTimeout(timer));
@@ -262,6 +271,7 @@ export async function createNetworkProxy(
   });
   const address = server.address();
   if (!address || typeof address === "string") throw Error("Browser proxy failed to listen");
+  listeners++;
   return {
     proxy: { server: `http://127.0.0.1:${address.port}`, username, password },
     // Linux mirrors host listeners asynchronously. Probe without credentials and
@@ -295,6 +305,7 @@ export async function createNetworkProxy(
     close() {
       if (closed) return;
       closed = true;
+      listeners--;
       server.close();
       for (const socket of sockets) socket.destroy();
     },
