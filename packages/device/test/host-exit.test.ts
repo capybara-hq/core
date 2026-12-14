@@ -331,7 +331,9 @@ it.runIf(process.platform === "linux")(
         denied.path = `/proc/${process.pid}/environ`;
         recordHostProcess(records, KEY, rec);
         expect(() => readSweepProcesses()).toThrow();
-        expect(sweep()).toEqual([]);
+        // An unrelated process may vanish during the session scan. Only a
+        // complete scan can confirm that the protected process is unrelated.
+        await vi.waitFor(() => expect(sweep()).toEqual([]));
         expect(confirmExit).toHaveBeenCalledWith(KEY, rec.token);
         confirmExit.mockClear();
 
@@ -579,7 +581,11 @@ require("node:net").createServer().listen(process.env.${DEVICE_SERVICE_SOCKET_EN
     process.kill(pid, "SIGKILL");
   }
   await vi.waitFor(() => expect(() => process.kill(pid, 0)).toThrow());
-  expect(await serveServiceOp(restart, stopHost, signal())).toMatchObject({ ok: true });
+  // PID disappearance precedes the complete session snapshot needed for a receipt.
+  // The same qualified stop remains owed until that snapshot is available.
+  await vi.waitFor(async () => {
+    expect(await serveServiceOp(restart, stopHost, signal())).toMatchObject({ ok: true });
+  });
 });
 
 it("keeps complete identity pairs when a token disappears and recovers after reboot", async () => {
