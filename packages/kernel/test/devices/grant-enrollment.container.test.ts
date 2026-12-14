@@ -35,6 +35,8 @@ it("archives under an inherited run fence and detaches old trees on logout witho
    VALUES ('direct','o','d','a','two',${JSON.stringify(g.scope)}::jsonb,'{}',now()+interval '5 minutes')`.execute(
       db.db,
     );
+    await sql`UPDATE capybara.device_machines SET legacy_settlement_fence=gen_random_uuid()
+      WHERE org_id='o' AND id=${machineId}`.execute(db.db);
     let prelude = false;
     await withTransactionFence(
       async ({ prelude: beforeRows }) => {
@@ -45,6 +47,9 @@ it("archives under an inherited run fence and detaches old trees on logout witho
       () => conversations.setArchived("o", "two", "a", true),
     );
     expect(prelude).toBe(true);
+    const cleared = await sql`UPDATE capybara.device_machines SET legacy_settlement_fence=NULL
+      WHERE org_id='o' AND id=${machineId} AND legacy_settlement_fence IS NOT NULL`.execute(db.db);
+    expect(cleared.numAffectedRows).toBe(1n);
     expect(
       await db
         .selectFrom("device_delegations")

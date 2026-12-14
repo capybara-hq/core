@@ -31,7 +31,6 @@ import { DeviceProjectsService } from "../devices/device-projects.service.js";
 import { changeAuthority, stopBinding } from "../devices/grant-lifecycle.js";
 import { projectFilePath } from "../devices/project-paths.js";
 import { clipped } from "../devices/project-rules.js";
-import { assertDeviceSettled } from "../dial-in/settlement.js";
 import { ApiError } from "../errors.js";
 import { ExtensionPointDefaults } from "../extensions/point-defaults.js";
 import { LibraryFilesService } from "../files/library-files.service.js";
@@ -1247,7 +1246,7 @@ export class ConversationsService {
             .orderBy("id")
             .forUpdate()
             .execute();
-          await assertDeviceSettled(this.db.db, orgId, deviceId);
+          // Archiving only withdraws authority. Keep legacy settlement debt intact.
         }
       },
       () => this.writeArchive(orgId, conversationId, accountId, archived, deviceId),

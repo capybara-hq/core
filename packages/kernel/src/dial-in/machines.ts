@@ -633,7 +633,7 @@ export class DialInMachines {
         // reconnect (including a legacy upgrade), but must re-enroll to pin one.
         // Every accepted hello sets program_run_id here. Traffic can set last_seen_at earlier.
         debt_commitment: sql<string | null>`CASE
-          WHEN debt_commitment IS NULL AND program_run_id IS NULL
+          WHEN debt_commitment IS NULL AND program_run_id IS NULL AND NOT debt_key_unavailable
           THEN ${program.debtCommitment ?? null}::text ELSE debt_commitment END`,
         // A lost continuity key never invalidates the login credential. Once lost, require
         // a new enrollment for automatic settlement and keep the original verifier intact.

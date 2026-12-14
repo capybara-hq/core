@@ -202,6 +202,13 @@ it("rejects changed locked evidence and rotates bounded work pages across refusa
     ).toBe(false);
     const second = await begin(bootId, 700);
     expect(second.challenge.work).not.toEqual(first.challenge.work);
+    const offPage = first.challenge.work.filter(
+      (w) => !second.challenge.work.some((item) => JSON.stringify(item) === JSON.stringify(w)),
+    );
+    expect(offPage.length).toBeGreaterThan(0);
+    expect(() => proof(second, offPage)).toThrow("ordered subset");
+    const valid = proof(second);
+    expect(valid.ok && (await commit(second, { ...valid, work: offPage }))).toBe(false);
     expect(await rows()).toHaveLength(2);
   }));
 

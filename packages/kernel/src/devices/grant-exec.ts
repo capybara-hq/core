@@ -36,8 +36,9 @@ export async function bindExec(
       (d) => rules.writeRoots === "instance" || rules.writeRoots.includes(d),
     ),
   );
-  // Remembered permissions are not available to unattended tasks. Persist only actual inputs.
-  if (!unattended && rules.privateHosts.length) {
+  // Bind each remembered host in the final rules even when the conversation originated
+  // in an automation and the current run is attended.
+  if (rules.privateHosts.length) {
     const remembered = await db
       .selectFrom("device_private_hosts")
       .select(["id", "host"])
