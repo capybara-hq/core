@@ -42,6 +42,7 @@ import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import { personOf } from "../../src/device-access/person-handles.js";
 import { ConversationDevices } from "../../src/devices/conversation-devices.js";
+import { ExtensionHost } from "../../src/extensions/host.js";
 import { ExtensionPointDefaults } from "../../src/extensions/point-defaults.js";
 import { KernelConfigService } from "../../src/infra/config/kernel-config.service.js";
 import { asPlatform, withOrgScope } from "../../src/infra/database/org-scope.js";
@@ -1277,16 +1278,18 @@ describe("the mirror", () => {
       withOrgScope(orgId, () => ctx.appendExternal({ orgId, conversationId: id, events: [event] })),
     ).rejects.toMatchObject({ name: "CtxReadError", code: "org_disabled" });
     await setFixtureExtensionEnabled(k, raw, orgId, EXT, true);
-    // a malformed event names its field
-    await expect(
-      withOrgScope(orgId, () =>
-        ctx.appendExternal({
-          orgId,
-          conversationId: id,
-          events: [{ type: "external_message", payload: { messageId: "", role: "assistant" } }],
-        } as never),
-      ),
-    ).rejects.toMatchObject({ code: "invalid_args" });
+    // A previous epoch's settle deadline can fire after the call captures its
+    // authority signal but before the restored lease finishes confirming.
+    const malformed = withOrgScope(orgId, () =>
+      ctx.appendExternal({
+        orgId,
+        conversationId: id,
+        events: [{ type: "external_message", payload: { messageId: "", role: "assistant" } }],
+      } as never),
+    );
+    // biome-ignore lint/complexity/useLiteralKeys: deliver the replica's real settle deadline.
+    k.app.get(ExtensionHost)["revisionLeases"].fenceStale();
+    await expect(malformed).rejects.toMatchObject({ code: "invalid_args" });
     expect(await echoes(foreign)).toEqual([]);
     expect(await echoes(id)).toEqual(["echo: mine"]);
     // the same event twice is written once (idempotent by its id)
