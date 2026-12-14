@@ -60,7 +60,7 @@ export class NetworkLedger {
         c
           .columns(["org_id", "device_id", "service"])
           .doUpdateSet(values)
-          .where("device_service_networks.revision", "=", snapshot.revision - 1)
+          .where("device_service_networks.revision", "=", String(snapshot.revision - 1))
           .where("device_service_networks.account_id", "=", accountId),
       )
       .returningAll()

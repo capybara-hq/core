@@ -1,0 +1,207 @@
+import { fileURLToPath } from "node:url";
+import type { ServiceNetworkSnapshot } from "@capybara-hq/plugin-sdk";
+import { startTestPostgres, type TestContainer } from "@capybara-hq/testing";
+import { sql } from "kysely";
+import { afterAll, beforeAll, expect, it, vi } from "vitest";
+import { migrate } from "../../src/db/migrator.js";
+import { createDb } from "../../src/db/pool.js";
+import type { ExtensionRegistry } from "../../src/extensions/registry.js";
+import { KernelDb } from "../../src/infra/database/kernel-db.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
+import { TransactionHost } from "../../src/infra/database/transaction-host.js";
+import { XactLock } from "../../src/infra/database/xact-lock.js";
+import type { LockService } from "../../src/infra/lock/lock.service.js";
+import { OutboxService } from "../../src/infra/outbox/outbox.service.js";
+import { createLogger } from "../../src/log.js";
+import { PermissionAuthorityLock } from "../../src/sandbox/permission-authority-lock.js";
+import type { SandboxService } from "../../src/sandbox/sandbox.service.js";
+import { ServiceNetworkAuthority } from "../../src/sandbox/service-network-authority.js";
+import { ServiceNetworkDelivery } from "../../src/sandbox/service-network-delivery.js";
+import { NetworkLedger } from "../../src/sandbox/service-network-ledger.js";
+import { ServiceNetworks } from "../../src/sandbox/service-networks.js";
+
+vi.mock("../../src/sandbox/sandbox.service.js", () => ({ SandboxService: class {} }));
+
+let pg: TestContainer, raw: ReturnType<typeof createDb>;
+beforeAll(async () => {
+  pg = await startTestPostgres();
+  await migrate(pg.url, {
+    schema: "capybara",
+    dir: fileURLToPath(new URL("../../src/migrations", import.meta.url)),
+  });
+  raw = createDb(pg.url, 5);
+  await sql`
+ INSERT INTO capybara.orgs(id,slug,name) VALUES ('o','one','One');
+ INSERT INTO capybara.accounts(id,display_name) VALUES ('a','Alice');
+ INSERT INTO capybara.memberships(org_id,account_id,role) VALUES ('o','a','owner');
+ INSERT INTO capybara.devices(id,org_id,owner_kind,owner_account_id,provider) VALUES ('d','o','personal','a','device-local');
+ INSERT INTO capybara.device_machines(org_id,device_id,account_id,credential_hash,name,os,arch,consent_revision,consent)
+ VALUES ('o','d','a','hash','Test','linux','arm64',1,'{"epoch":"test","revision":1,"outsideSandbox":false,"hostServices":false}');
+ INSERT INTO capybara.agents(id,org_id,visibility,owner_account_id,current_version) VALUES ('agent','o','org','a',1);
+ INSERT INTO capybara.conversations(id,org_id,account_id,agent_id,device_id,kind) SELECT id,'o','a','agent','d','chat' FROM unnest(ARRAY['one','two','other']) id;
+ INSERT INTO capybara.runs(id,conversation_id,status,agent_version,trigger_account_id) SELECT id,id,'running',1,'a' FROM capybara.conversations;
+ INSERT INTO capybara.approvals(id,org_id,conversation_id,run_id,call_id,tool_key,spec_hash,requested_for,expires_at,kind,status,scope,decided_by,decided_at,detail)
+ SELECT r.id,'o',r.id,r.id,'call','browser_navigate','spec','a',now()+interval '1 hour','network','approved','once','a',now(),
+ jsonb_build_object('class','private','sessionConfirmed',true,'deviceId','d','machineId',m.id,'epoch','test','grantedHosts',ARRAY['10.0.0.1:443'])
+ FROM capybara.runs r CROSS JOIN capybara.device_machines m WHERE r.id <> 'other';
+ INSERT INTO capybara.component_org_switches(kind,component_id,org_id,enabled) VALUES ('extension','browser','o',true);
+ INSERT INTO capybara.extension_revision_grants(plugin,version,sha512,generation,keys,purposes,purposes_digest,review_hash,approval_scope,source,authority,publisher_evidence)
+ VALUES ('browser','1',repeat('a',128),1,'["permissions.deviceaccess:browser"]','[]',repeat('a',64),'review','all','operator_config','operator','none');
+ `.execute(raw);
+});
+afterAll(async () => {
+  await raw?.destroy();
+  await pg?.stop();
+});
+
+it("binds the authenticated owner to live approvals, retries a lost receipt and retires a stopped conversation", () =>
+  withOrgScope("o", async () => {
+    const tx = new TransactionHost(raw, createLogger("error"));
+    const db = new KernelDb(raw, tx);
+    const outbox = new OutboxService(tx, db, async () => {});
+    const networks = new ServiceNetworks(db, tx, outbox);
+    const store = new NetworkLedger(db, tx, outbox);
+    const revision = { version: "1", sha512: "a".repeat(128) };
+    const signal = new AbortController().signal;
+    const registry = {
+      current: () => ({
+        revisionKey: `rev:browser@1#${revision.sha512}`,
+        sha256: null,
+        signal,
+        permissions: { permissions: { deviceAccess: { services: ["browser"] } } },
+      }),
+    } as unknown as ExtensionRegistry;
+    const authority = new ServiceNetworkAuthority(
+      db,
+      tx,
+      new PermissionAuthorityLock(db, tx, new XactLock(db, tx)),
+      registry,
+    );
+    const sent: ServiceNetworkSnapshot[] = [];
+    let lose = true;
+    const status = {
+      name: "browser.browser",
+      state: "running" as const,
+      filesDigest: "files",
+      stateDir: "/",
+      startedAt: null,
+    };
+    const provider = {
+      declarations: {
+        owner: true,
+        privateHosts: true,
+        outsideSandbox: false,
+        hostServices: false,
+        egressAllowlist: false,
+      },
+      serviceStatus: async () => status,
+      syncServiceNetwork: async (_h: unknown, snapshot: ServiceNetworkSnapshot) => {
+        expect(tx.current()).toBeUndefined();
+        sent.push(snapshot);
+        if (lose) throw Error("lost");
+        const { epoch, service, revision } = snapshot;
+        return { epoch, service, revision };
+      },
+    };
+    const sandbox = {
+      currentInstance: async () => ({ createdAt: new Date() }),
+      ifRunning: async (
+        _d: string,
+        _c: unknown,
+        run: (p: typeof provider, h: { id: string }, s: AbortSignal) => Promise<void>,
+      ) => run(provider, { id: "h" }, signal),
+    } as unknown as SandboxService;
+    const locks = {
+      run: async (_k: string, _o: unknown, run: (held: { lost: AbortSignal }) => Promise<void>) =>
+        run({ lost: signal }),
+    } as unknown as LockService;
+    const delivery = new ServiceNetworkDelivery(tx, store, authority, sandbox, locks);
+    const target = { orgId: "o", deviceId: "d" };
+    const call = {
+      ...target,
+      accountId: "a",
+      attended: true,
+      conversationId: "one",
+      caller: { extension: "browser", services: ["browser"], loopbackPorts: false, revision },
+    };
+    const ensure = (conversationId: string) =>
+      delivery.ensured({ ...call, conversationId }, status, "files", provider, { id: "h" }, signal);
+    const job = async () => ({
+      ...target,
+      generation: (await tx.run(() => store.locked(target)))?.generation ?? "",
+    });
+    await expect(ensure("one")).rejects.toThrow("lost");
+    await expect(tx.run(() => delivery.route(call))).rejects.toThrow();
+    lose = false;
+    const retry = await job();
+    await delivery.deliver(retry);
+    await delivery.deliver(retry);
+    expect(sent.map((s) => s.revision)).toEqual([1, 2]);
+    const route = await tx.run(() => delivery.route(call));
+    expect(route?.conversationId).toBe("one");
+    await expect(tx.run(() => delivery.route({ ...call, accountId: "other" }))).rejects.toThrow();
+    await expect(tx.run(() => delivery.route({ ...call, attended: false }))).rejects.toThrow();
+    await expect(
+      tx.run(() => delivery.route({ ...call, caller: { ...call.caller, extension: "other" } })),
+    ).rejects.toThrow();
+    expect(
+      await tx.run(() => delivery.route({ ...call, conversationId: "other" })),
+    ).toBeUndefined();
+    await expect(
+      tx.run(() => delivery.route({ ...call, caller: { ...call.caller, superseded: () => true } })),
+    ).rejects.toThrow();
+    await expect(
+      tx.run(() =>
+        delivery.route({ ...call, caller: { ...call.caller, hostServices: ["browser"] } }),
+      ),
+    ).rejects.toThrow();
+    await ensure("two");
+    expect(sent.at(-1)?.scopes.map((s) => s.conversationId)).toEqual(["one", "two"]);
+    await delivery.deliver(await job());
+    expect(await tx.run(() => delivery.route(call))).toEqual(route);
+    await tx.run(async () => {
+      await db.updateTable("runs").set({ status: "completed" }).where("id", "=", "one").execute();
+      await networks.invalidate("o", "d", "one");
+    });
+    await delivery.deliver(await job());
+    expect(sent.at(-1)?.scopes.map((s) => s.conversationId)).toEqual(["two"]);
+    await tx.run(async () => {
+      await db
+        .updateTable("device_machines")
+        .set({
+          consent: JSON.stringify({
+            epoch: "other",
+            revision: 1,
+            outsideSandbox: false,
+            hostServices: false,
+          }),
+        })
+        .where("org_id", "=", "o")
+        .where("device_id", "=", "d")
+        .execute();
+      await networks.invalidate("o", "d");
+    });
+    const count = sent.length;
+    await expect(delivery.deliver(await job())).rejects.toThrow();
+    expect(sent).toHaveLength(count);
+    await db
+      .updateTable("device_machines")
+      .set({
+        consent: JSON.stringify({
+          epoch: "test",
+          revision: 1,
+          outsideSandbox: false,
+          hostServices: false,
+        }),
+      })
+      .where("org_id", "=", "o")
+      .where("device_id", "=", "d")
+      .execute();
+    await db
+      .updateTable("extension_revision_grants")
+      .set({ state: "revoked" })
+      .where("plugin", "=", "browser")
+      .execute();
+    await delivery.deliver(await job());
+    expect(sent.at(-1)?.scopes).toEqual([]);
+  }));
