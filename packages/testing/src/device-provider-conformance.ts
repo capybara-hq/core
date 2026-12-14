@@ -1061,16 +1061,25 @@ const cases: Case[] = [
   {
     name: "a loopback listener is reached from a second exec",
     async run(env) {
-      // a port away from the usual development servers (3000 is the web app's)
-      const port = 20_000 + Math.floor(Math.random() * 20_000);
+      // Bind before advertising the port. Concurrent fixtures share a loopback namespace.
       const tag = newTag();
-      const listener = `node -e "require('http').createServer((q,s)=>s.end('ok')).listen(${port},'127.0.0.1')"`;
+      const marker = randomUUID();
+      const listener =
+        `node --no-warnings -e "const server=require('http').createServer((q,s)=>s.end('${marker}'));` +
+        `server.listen(0,'127.0.0.1',()=>console.log(server.address().port))"`;
       await env.provider.startBackground(env.h, env.request(listener, {}, tag), signal());
       try {
-        await until(`the listener on 127.0.0.1:${port} to answer from a second exec`, async () => {
-          const r = await env.exec(`curl -s -m 2 localhost:${port}`);
-          return r.exitCode === 0 && r.stdout === "ok" ? true : undefined;
+        const output = probeReader(env.provider, env.h, tag);
+        const port = await until("the loopback listener to report its port", async () => {
+          const line = await output.poll();
+          if (!line.includes("\n")) return undefined;
+          if (!/^[1-9]\d{0,4}\r?\n$/.test(line) || Number(line) > 65535)
+            throw new ProbeReadError("invalid loopback listener port");
+          return Number(line);
         });
+        const r = await env.exec(`curl -s -m 2 localhost:${port}`);
+        assert.equal(r.exitCode, 0, "the second exec must reach the loopback listener");
+        assert.equal(r.stdout, marker, "the response must come from this listener");
       } finally {
         await env.provider.kill(env.h, { tags: [tag] }, signal());
       }
