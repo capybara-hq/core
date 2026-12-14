@@ -13,6 +13,13 @@ import {
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { fixture, id, machineId, service, tree } from "./grant-fixture.js";
 
+function barrier() {
+  let resolve!: () => void;
+  const promise = new Promise<void>((done) => {
+    resolve = done;
+  });
+  return { resolve, promise };
+}
 const replica = fixture();
 
 it("serializes admission with renewal, narrows only uncovered work and retains debt after deletion", () =>
@@ -23,8 +30,8 @@ it("serializes admission with renewal, narrows only uncovered work and retains d
       two = tree("two"),
       other = { ...tree("other"), initiator: "person" as const };
     const grant = await a.grant();
-    const entered = Promise.withResolvers<void>(),
-      release = Promise.withResolvers<void>();
+    const entered = barrier(),
+      release = barrier();
     const admission = a.tx.run(async () => {
       await sql`INSERT INTO capybara.device_person_modes
         (id,org_id,device_id,account_id,conversation_id,agent,mode,root,revision,decision)
@@ -75,7 +82,7 @@ it("serializes admission with renewal, narrows only uncovered work and retains d
       await release.promise;
     });
     await Promise.race([entered.promise, admission]);
-    const started = Promise.withResolvers<void>();
+    const started = barrier();
     const renew = (narrow: boolean) =>
       b.tx.run(async () => {
         const prior = await b.grant();
