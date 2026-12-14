@@ -4,7 +4,6 @@ import {
   DEVICE_CLOSE_PROVIDER_OFF,
   DEVICE_HOST_KEY_PREFIX,
   DeviceAccessError,
-  deviceServiceFilesDigest,
   type MachineConsent,
 } from "@capybara-hq/plugin-sdk";
 import {
@@ -18,16 +17,14 @@ import {
 } from "@capybara-hq/testing";
 import { Redis } from "ioredis";
 import { sql } from "kysely";
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import type { KernelSchemaDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import {
   type DeviceAccessCaller,
   DeviceAccessService,
 } from "../../src/device-access/device-access.service.js";
-import { HOST_CONSENT_NEVER_TEXT } from "../../src/device-access/host-services.js";
 import { issuePersonHandle } from "../../src/device-access/person-handles.js";
-import { SignatureAsks } from "../../src/device-access/signature-asks.js";
 import { DevicesService } from "../../src/devices/devices.service.js";
 import { deviceLeaseKey } from "../../src/dial-in/keys.js";
 import { DialInMachines } from "../../src/dial-in/machines.js";
@@ -57,6 +54,7 @@ import {
   type TestKernel,
   waitFor,
 } from "../helpers/runs.js";
+import { approveFixture, hostCeiling } from "./host-fixture.js";
 
 /**
  * Host service stops across replicas (device model simplification phase 1, review focus 5):
@@ -118,11 +116,6 @@ beforeAll(async () => {
   await waitFor(async () => a.app.get(DeviceProviders).forDevice("fake-dial-in") ?? null);
 });
 
-// These placement, consent and stop scenarios assume an already authorized start.
-beforeEach(() => {
-  const start = vi.spyOn(SignatureAsks.prototype, "start").mockResolvedValue([]);
-  return () => start.mockRestore();
-});
 afterEach(async () => {
   for (const m of open.splice(0)) await m.close();
 });
@@ -149,7 +142,7 @@ async function connectToB(
     url: `ws://127.0.0.1:${b.port}/device/connect`,
     credential: device.credential,
     ...(programRunId !== undefined && { programRunId }),
-    hello: { revision: "r1", outsideSandbox: true, ...(consent !== undefined && { consent }) },
+    hello: { consent: consent ?? hostCeiling },
   });
   open.push(machine);
   machine.onRequest(fakeHostServiceHandler(device.deviceId, EXT));
@@ -190,6 +183,7 @@ async function placed(
     }),
   );
   const machine = await connectToB(device, opts.consent, opts.programRunId);
+  await approveFixture(db, orgId, device.deviceId, accountId, KEY, echoHostServiceSpec());
   setFakeHostConsent(device.deviceId, KEY, true);
   const at = { person: issuePersonHandle(orgId, accountId), deviceId: device.deviceId };
   const ensure = (via: TestKernel, caller = CALLER) =>
@@ -411,17 +405,11 @@ describe("host service stops across replicas", () => {
   });
 
   it("a consent report through replica B refuses the next start on replica A and stops the running one", async () => {
-    const consent: MachineConsent = {
-      epoch: "epoch-1",
-      revision: 1,
-      outsideSandbox: "off",
-      hostServices: "on",
-      services: [{ id: KEY, digest: deviceServiceFilesDigest(echoHostServiceSpec().files) }],
-    };
+    const consent: MachineConsent = hostCeiling;
     const m = await placed({ consent });
     await m.machine.send({
       type: "consent",
-      consent: { ...consent, revision: 2, hostServices: "never" },
+      consent: { ...consent, revision: 2, hostServices: false },
     });
     await stopDelivered(m);
     const before = m.machine.requests.length;
@@ -432,7 +420,6 @@ describe("host service stops across replicas", () => {
     expect(refused).toBeInstanceOf(DeviceAccessError);
     expect(refused).toMatchObject({
       code: "host_consent_missing",
-      message: HOST_CONSENT_NEVER_TEXT,
     });
     // refused on A from the consent in PG: no service op reached the machine
     expect(

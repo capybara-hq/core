@@ -55,6 +55,7 @@ import { OwnerLock } from "./owner-lock.js";
     DeviceProjectFilesService,
   ],
   exports: [
+    OwnerLock,
     OwnerDecisions,
     Delegations,
     DeviceAccessModule,

@@ -12,7 +12,7 @@ import {
 } from "@capybara-hq/testing";
 import { Redis } from "ioredis";
 import { sql } from "kysely";
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { CatalogScopeService } from "../../src/catalog/catalog-scope.service.js";
 import { OrgCatalogService } from "../../src/catalog/org-catalog.service.js";
 import type { KernelSchemaDb } from "../../src/db/kernel-schema.js";
@@ -26,7 +26,6 @@ import {
   HOST_SERVICES_STOP_JOB,
 } from "../../src/device-access/host-service-stop.js";
 import { issuePersonHandle } from "../../src/device-access/person-handles.js";
-import { SignatureAsks } from "../../src/device-access/signature-asks.js";
 import { DevicesService } from "../../src/devices/devices.service.js";
 import { DialInGateway, PING_INTERVAL_MS } from "../../src/dial-in/gateway.js";
 import { DialInHandlers } from "../../src/dial-in/handlers.js";
@@ -58,6 +57,7 @@ import {
   type TestKernel,
   waitFor,
 } from "../helpers/runs.js";
+import { approveFixture, hostCeiling } from "./host-fixture.js";
 
 /**
  * A device provider switched off (device model simplification design §5.2: the org's one control
@@ -123,11 +123,6 @@ beforeAll(async () => {
   wsUrl = `ws://127.0.0.1:${k.port}/device/connect`;
 });
 
-// These placement, consent and stop scenarios assume an already authorized start.
-beforeEach(() => {
-  const start = vi.spyOn(SignatureAsks.prototype, "start").mockResolvedValue([]);
-  return () => start.mockRestore();
-});
 afterEach(async () => {
   vi.restoreAllMocks();
   const gw = k.app.get(DialInGateway);
@@ -155,7 +150,7 @@ async function connect(device: Device): Promise<FakeDialInMachine> {
   const machine = await FakeDialInMachine.connect({
     url: wsUrl,
     credential: device.credential,
-    hello: { revision: "r1", outsideSandbox: true },
+    hello: { consent: hostCeiling },
   });
   open.push(machine);
   machine.onRequest(fakeHostServiceHandler(device.deviceId, EXT));
@@ -191,6 +186,7 @@ async function placed(org = orgId) {
     }),
   );
   const machine = await connect(device);
+  await approveFixture(db, org, device.deviceId, accountId, KEY, echoHostServiceSpec());
   setFakeHostConsent(device.deviceId, KEY, true);
   const at = { person: issuePersonHandle(org, accountId), deviceId: device.deviceId };
   const ensure = () =>
@@ -283,7 +279,7 @@ describe("a device provider switched off", () => {
       const refused = await FakeDialInMachine.connect({
         url: wsUrl,
         credential: m.credential,
-        hello: { revision: "r1", outsideSandbox: true },
+        hello: { consent: hostCeiling },
       }).then(
         () => null,
         (e: unknown) => e as Error,
@@ -501,7 +497,7 @@ describe("a device provider switched off", () => {
     const refused = await FakeDialInMachine.connect({
       url: wsUrl,
       credential: m.credential,
-      hello: { revision: "r1", outsideSandbox: true },
+      hello: { consent: hostCeiling },
     }).then(
       () => null,
       (e: unknown) => e as Error,
@@ -688,7 +684,7 @@ describe("a device provider switched off", () => {
     const refused = await FakeDialInMachine.connect({
       url: wsUrl,
       credential: m.credential,
-      hello: { revision: "r1", outsideSandbox: true },
+      hello: { consent: hostCeiling },
     }).then(
       () => null,
       (e: unknown) => e as Error,

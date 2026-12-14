@@ -3,7 +3,7 @@ import {
   type ConversationTarget,
   CtxReadError,
   EXTERNAL_EVENT_LIMITS,
-  parseSignedApproval,
+  parseConversationTargetResult,
 } from "@capybara-hq/plugin-sdk";
 import { z } from "zod";
 import type { InvokeBroker } from "../child-streams.js";
@@ -27,10 +27,6 @@ export const transferLimit = EXTERNAL_EVENT_LIMITS.callBytes + 4096;
 const id = z.string().min(1).max(256);
 const owner = z.object({ orgId: id, accountId: id });
 const at = owner.extend({ conversationId: id, deviceId: id.nullable() });
-const approved = z
-  .unknown()
-  .transform((value) => parseSignedApproval(value))
-  .optional();
 const text = z.string().refine((s) => Buffer.byteLength(s) <= EXTERNAL_EVENT_LIMITS.textBytes);
 const schemas = {
   targets: owner,
@@ -42,10 +38,9 @@ const schemas = {
     mode: id.optional(),
     text,
     messageId: id,
-    approval: approved,
   }),
   send: at.extend({ text, messageId: id, interrupt: z.boolean() }),
-  answer: at.extend({ requestId: id, optionId: id, approval: approved }),
+  answer: at.extend({ requestId: id, optionId: id }),
   stop: at,
   deleted: at,
 };
@@ -109,6 +104,8 @@ export class ChildTarget {
         config,
         signal,
       } as never);
+      if (method === "send" || method === "answer")
+        return parseConversationTargetResult(result) ?? null;
       if (method !== "targets") return null;
       if (!Array.isArray(result)) throw new IsolatedRpcError("invalid");
       const bytes = Buffer.from(JSON.stringify(result));

@@ -18,6 +18,7 @@ import {
   identityTenantExchangeKey,
   type PluginExtensionSection,
   POLICY_HOOKS,
+  parseConversationTargetResult,
   type RouteCaller,
   type RouteHandler,
   type RouteInput,
@@ -2074,6 +2075,8 @@ async function bind(
             },
             finish: (value, codec) => {
               if (!list) {
+                if (value !== null && (method === "send" || method === "answer"))
+                  return parseConversationTargetResult(value);
                 if (value !== null) throw new IsolatedRpcError("invalid");
                 return;
               }
