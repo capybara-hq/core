@@ -122,7 +122,7 @@ export interface HostProcessRecord {
   /** Observed descendants are vetoes only, never authority to signal a reused PID. */
   tracked?: number[];
   /** A clean scan after reparenting cannot reconstruct lost parent links. */
-  observation?: "pending" | "complete";
+  observation?: "pending" | "quiesced" | "neverReleased";
   bootId?: string;
   /** Its process group (it leads its own: equal to `pid`). */
   pgid: number;
@@ -261,6 +261,95 @@ export function parseLinuxHostRow(pid: number, stat: string): HostRow | undefine
   return { pid, ppid, pgid, sid };
 }
 
+// A suspended service cannot handle EOF on its own lifeline. Arm an
+// independent reader before SIGSTOP so supervisor death during the scan
+// cannot strand it. This is cleanup only, never an exit receipt.
+const FREEZE_GUARD = `
+const {execFileSync}=require("node:child_process");
+const [pid,start,left,right]=process.argv.slice(1);
+let disarmed=false;
+process.stdin.on("data",()=>{disarmed=true});
+process.stdin.on("error",()=>{});
+process.stdin.on("close",()=>{
+  if(disarmed)return;
+  try {
+    const text=execFileSync("/bin/ps",["-ww","-p",pid,"-o","pid=,pgid=,lstart=,command="],
+      {encoding:"utf8",env:{LC_ALL:"C",TZ:"UTC0"},timeout:5000});
+    const fields=text.trim().split(/\\s+/);
+    if(fields[0]===pid && fields[1]===pid &&
+       Date.parse(fields.slice(2,7).join(" ")+" GMT")===Number(start) &&
+       fields.slice(7).join(" ").includes(left+right))
+      process.kill(Number(pid),"SIGKILL");
+  } catch {}
+});
+process.stdin.resume();
+`;
+
+export function guardFrozenLeader(rec: HostProcessRecord) {
+  // Keep the complete token out of the guard's command line and environment.
+  const guard = spawn(
+    process.execPath,
+    [
+      "-e",
+      FREEZE_GUARD,
+      String(rec.pid),
+      String(rec.startMs),
+      rec.token.slice(0, 16),
+      rec.token.slice(16),
+    ],
+    {
+      detached: true,
+      env: {},
+      stdio: ["pipe", "ignore", "ignore"],
+    },
+  );
+  guard.on("error", () => {});
+  guard.stdin.on("error", () => {});
+  if (!guard.pid) throw Error("Cannot protect host suspension");
+  return guard;
+}
+
+// The direct child has not been reaped. Check identity and the kernel job
+// control stop before enumerating children, then again before terminating it.
+function stoppedLeader(rec: HostProcessRecord): boolean {
+  const line = execFileSync(
+    "/bin/ps",
+    ["-o", "pid=,ppid=,pgid=,stat=,lstart=", "-p", String(rec.pid)],
+    {
+      encoding: "utf8",
+      env: { LC_ALL: "C", TZ: "UTC0" },
+      timeout: 5000,
+      stdio: ["ignore", "pipe", "ignore"],
+    },
+  );
+  const [row] = parseProcessTable(line);
+  if (
+    !row ||
+    row.pid !== rec.pid ||
+    row.ppid !== process.pid ||
+    row.pgid !== rec.pgid ||
+    row.startMs !== rec.startMs ||
+    !/^T/.test(line.trim().split(/\s+/)[3] ?? "")
+  )
+    return false;
+  if (process.platform === "linux") {
+    const tasks = join("/proc", String(rec.pid), "task");
+    const ids = readdirSync(tasks);
+    return (
+      ids.includes(String(rec.pid)) &&
+      ids.every((id) => {
+        const stat = readFileSync(join(tasks, id, "stat"), "utf8");
+        return (
+          stat.startsWith(id + " (") &&
+          stat.lastIndexOf(") ") > 0 &&
+          stat.slice(stat.lastIndexOf(") ") + 2).startsWith("T ")
+        );
+      })
+    );
+  }
+  return process.platform === "darwin";
+}
+
 function hostSessions(): HostRow[] {
   if (process.platform === "darwin") {
     const ps = spawnSync("/usr/bin/python3", ["-I", "-S", "-c", DARWIN_SNAPSHOT], {
@@ -370,7 +459,8 @@ export function sweepHostLeftovers(
       rec.pgid !== rec.pid ||
       (rec.observation !== undefined &&
         rec.observation !== "pending" &&
-        rec.observation !== "complete")
+        rec.observation !== "quiesced" &&
+        rec.observation !== "neverReleased")
     )
       return null;
     if (
@@ -488,7 +578,8 @@ export function sweptHostLauncher(
  * only for a spec whose files the owner allowed (`HostConsent`).
  *
  * It runs in its own process group, and the group is what ends. However the service ends (a stop,
- * a revoke, a reconcile, the program's end, its own exit, the lifeline closing), the group gets
+ * a revoke, a reconcile, the program's end, its own exit, the lifeline closing), a recorded
+ * sole leader is killed while stopped so a shutdown handler cannot fork. Otherwise the group gets
  * SIGTERM and then, after the grace, SIGKILL if any member is left, whether or not the service
  * process itself is still alive. A descendant that ignores SIGTERM never outlives it.
  *
@@ -550,7 +641,7 @@ export function hostServiceLauncher(o: HostServiceLauncherOptions): ServiceLaunc
         // a spawn that failed (a missing runtime) emits error and no exit
         child.once("error", (error) => {
           keep(Buffer.from(String(error.message)));
-          resolve({ code: null });
+          if (child.pid === undefined) resolve({ code: null });
         });
       });
       o.onSpawn?.(child);
@@ -562,40 +653,83 @@ export function hostServiceLauncher(o: HostServiceLauncherOptions): ServiceLaunc
           process.kill(-pgid, sig);
           return true;
         } catch (error) {
-          return (error as NodeJS.ErrnoException).code === "EPERM";
+          const code = (error as NodeJS.ErrnoException).code;
+          if (code === "ESRCH") return false;
+          if (code === "EPERM") return true;
+          throw error;
         }
       };
       /**
-       * Ends the group: SIGTERM now; then, once the group is empty or `graceMs` passed, SIGKILL to
-       * whatever of it is left, whether or not the service process itself is still alive (a
-       * descendant that ignores SIGTERM). Resolves once the service process is gone and the group
-       * was emptied or killed.
+       * A verified sole leader is killed while stopped. Otherwise dispatch
+       * group cleanup without certifying that no unobserved launcher survived.
        */
+      let releaseAttempted = false;
+      let released = false;
+      let quiesced = false;
       let reaping: Promise<void> | undefined;
       const reapGroup = (graceMs: number): Promise<void> => {
         reaping ??= (async () => {
           const deadline = Date.now() + graceMs;
-          if (registered && o.recordDir) {
+          if (
+            registered &&
+            o.recordDir &&
+            released &&
+            child.exitCode === null &&
+            child.signalCode === null
+          ) {
+            let frozen = false;
+            let guard: ReturnType<typeof guardFrozenLeader> | undefined;
             try {
+              const leader = processRow(registered.pid);
+              if (
+                !leader ||
+                leader.ppid !== process.pid ||
+                leader.pgid !== registered.pgid ||
+                leader.startMs !== registered.startMs ||
+                child.pid !== leader.pid
+              )
+                throw Error("Host identity changed");
+              guard = guardFrozenLeader(registered);
+              frozen = child.kill("SIGSTOP");
+              if (!frozen || !stoppedLeader(registered)) throw Error("Host leader not stopped");
               const rows = (o.observeSessions ?? hostSessions)();
               if (
-                !rows.some((r) => r.pid === registered?.pid && r.pgid === r.pid && r.sid === r.pid)
+                !rows.some(
+                  (r) =>
+                    r.pid === leader.pid &&
+                    r.ppid === process.pid &&
+                    r.pgid === r.pid &&
+                    r.sid === r.pid,
+                )
               )
                 throw Error("Host leader unavailable before stop");
-              const observed: HostProcessRecord = { ...registered, observation: "complete" };
-              track(observed, rows, []);
-              (o.saveObservation ?? recordHostProcess)(o.recordDir, req.name, observed);
-              registered = observed;
+              // This write remains pending even if the supervisor crashes immediately
+              // afterwards. A descendant can itself launch more work until its exit.
+              track(registered, rows, readSweepProcesses());
+              (o.saveObservation ?? recordHostProcess)(o.recordDir, req.name, registered);
+              if (!registered.tracked?.length && stoppedLeader(registered))
+                quiesced = child.kill("SIGKILL");
             } catch {
-              // Still dispatch the stop. The later session sweep retains the proof obligation.
+              // Dispatch cleanup even on a failed observation or durable write.
+            } finally {
+              if (frozen && !quiesced) {
+                try {
+                  if (!child.kill("SIGCONT")) signalGroup("SIGKILL");
+                } catch {
+                  signalGroup("SIGKILL");
+                }
+              }
+              guard?.stdin.end("done");
             }
           }
-          signalGroup("SIGTERM");
-          while (Date.now() < deadline && signalGroup(0))
-            await new Promise((resolve) =>
-              setTimeout(resolve, Math.min(GROUP_CHECK_MS, deadline - Date.now())),
-            );
-          if (signalGroup(0)) signalGroup("SIGKILL");
+          if (!quiesced) {
+            signalGroup(released || !registered ? "SIGTERM" : "SIGKILL");
+            while (Date.now() < deadline && signalGroup(0))
+              await new Promise((resolve) =>
+                setTimeout(resolve, Math.min(GROUP_CHECK_MS, deadline - Date.now())),
+              );
+            if (signalGroup(0)) signalGroup("SIGKILL");
+          }
           await exited;
           while (signalGroup(0))
             await new Promise((resolve) => setTimeout(resolve, GROUP_CHECK_MS));
@@ -613,19 +747,25 @@ export function hostServiceLauncher(o: HostServiceLauncherOptions): ServiceLaunc
             if (o.recordDir) recordHostProcess(o.recordDir, req.name, registered);
             throw Error("Host session exit pending");
           }
-          if (registered.observation !== "complete")
+          if (releaseAttempted && (!quiesced || child.signalCode !== "SIGKILL"))
             throw Error("Host pre-stop observation unavailable");
           if (o.recordDir) {
             const persisted = JSON.parse(
               readFileSync(join(o.recordDir, req.name + ".json"), "utf8"),
             ) as HostProcessRecord;
             if (
-              persisted.observation !== "complete" ||
+              persisted.observation !== "pending" ||
               persisted.token !== token ||
               persisted.pid !== registered.pid ||
               persisted.startMs !== registered.startMs
             )
               throw Error("Host registration changed during exit");
+            // Only publish a recoverable result after the child and group have exited.
+            // A thrown write of G is ambiguous and cannot reach this point.
+            recordHostProcess(o.recordDir, req.name, {
+              ...registered,
+              observation: releaseAttempted ? "quiesced" : "neverReleased",
+            });
           }
           req.hostLifecycle?.confirmExit(req.name, token);
           if (o.recordDir) rmSync(join(o.recordDir, req.name + ".json"), { force: true });
@@ -653,9 +793,11 @@ export function hostServiceLauncher(o: HostServiceLauncherOptions): ServiceLaunc
         registered = rec;
         signal.throwIfAborted();
         req.verifyBeforeSpawn?.();
+        releaseAttempted = true;
         lifeline.write("G");
+        released = true;
       } catch (error) {
-        // Without the release byte the guard cannot run any service entry.
+        // Once a write was attempted its delivery may be uncertain.
         signalGroup("SIGKILL");
         await ended.catch(() => {});
         if (!registered) req.hostLifecycle?.confirmExit(req.name, token);

@@ -687,9 +687,12 @@ export class ServiceSupervisor {
       if (current) {
         if (hostRequest) signal.throwIfAborted();
         current.scopes?.reset(true);
-        current.stopping = true;
-        await current.proc.stop(SERVICE_STOP_GRACE_MS);
-        await current.gone;
+        if (current.spec.host) await this.withdraw(name, current, signal);
+        else {
+          current.stopping = true;
+          await current.proc.stop(SERVICE_STOP_GRACE_MS);
+          await current.gone;
+        }
       }
       const filesDigest = hostDigest ?? opts.filesDigest;
       if (hostRequest) {
@@ -842,6 +845,9 @@ export class ServiceSupervisor {
     ]);
     clearTimeout(timer);
     if (exited) return;
+    // A lost socket cannot stand in for a queue receipt.
+    if (r.spec.host && this.placements.read(name)?.pending.length)
+      return this.withdraw(name, r, AbortSignal.timeout(30000));
     // it was stopping on its own: still not a stop by this program, so a request revives it
     await r.proc.stop(SERVICE_STOP_GRACE_MS);
     await r.gone;
@@ -919,6 +925,10 @@ export class ServiceSupervisor {
     const r = this.running.get(name);
     if (!r) return;
     signal.throwIfAborted();
+    if (r.spec.host)
+      return this.serialize(name, async () => {
+        if (this.running.get(name) === r) await this.withdraw(name, r, signal, graceMs);
+      });
     r.stopping = true;
     r.scopes?.reset(true);
     await r.proc.stop(graceMs);
@@ -993,25 +1003,41 @@ export class ServiceSupervisor {
    * itself right before the launch.
    */
   // Caller holds the service queue. Only stop controls bypass the withdrawn ceiling.
-  private async withdraw(name: string, r: Running, signal: AbortSignal) {
+  private async withdraw(
+    name: string,
+    r: Running,
+    signal: AbortSignal,
+    graceMs = SERVICE_STOP_GRACE_MS,
+  ) {
     r.stopping = true;
     try {
       const b = this.placements.read(name);
       if (!b) throw Error("Missing host placement");
       let pending = false;
+      const stops: TreeStop[] = [];
+      // Fence all reserved queues before the first potentially blocking dial.
       for (const treeId of b.pending) {
-        signal.throwIfAborted();
         const tree = { service: name, placementId: b.placementId, treeId };
         try {
-          if (this.placements.fence(tree) || this.placements.recover(tree)) continue;
+          if (!this.placements.fence(tree) && !this.placements.recover(tree)) stops.push(tree);
+        } catch {
+          pending = true;
+        }
+      }
+      for (const tree of stops) {
+        try {
           await this.sendTreeStop(r, tree, signal);
         } catch {
+          // An interrupted exchange may have already produced an exact receipt.
+          try {
+            if (this.placements.recover(tree)) continue;
+          } catch {}
           pending = true;
         }
       }
       if (pending) throw Error("Host tree cleanup pending");
     } finally {
-      await r.proc.stop(SERVICE_STOP_GRACE_MS);
+      await r.proc.stop(graceMs);
       await r.gone;
     }
   }
@@ -1113,7 +1139,15 @@ export class ServiceSupervisor {
       if (opts.includeHost || !host) ctl.abort(new Error("Device services were stopped"));
     await Promise.allSettled([...this.starting.values()]);
     const closing = [...this.running].filter(([, r]) => opts.includeHost || !r.spec.host);
-    const results = await Promise.allSettled(closing.map(([name]) => this.stop(name, signal)));
+    const results = await Promise.allSettled(
+      closing.map(([name, r]) =>
+        r.spec.host
+          ? this.serialize(name, async () => {
+              if (this.running.get(name) === r) await this.withdraw(name, r, signal);
+            })
+          : this.stop(name, signal),
+      ),
+    );
     if (opts.includeHost) this.unwatchHostConsent();
     // A live exit can lose its process table during shutdown. After every stop
     // has settled, reconcile that exact launch through the restart path. A
@@ -1139,11 +1173,15 @@ export class ServiceSupervisor {
     // A previous failed stop may already have removed its running entry.
     if (opts.includeHost)
       for (const name of this.placements.names()) {
-        if (typeof this.placements.read(name)?.launch !== "object") continue;
+        const bucket = this.placements.read(name);
+        if (typeof bucket?.launch !== "object") {
+          if (bucket?.pending.length) this.recoverStops(name);
+          continue;
+        }
         signal.throwIfAborted();
         if (this.running.has(name) || this.starting.has(name) || !this.o.verifyHostExit?.(name))
           throw Error("Host exit unverified");
-        this.placements.requireExit(name);
+        this.recoverStops(name);
       }
   }
 

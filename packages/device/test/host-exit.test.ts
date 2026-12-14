@@ -1,4 +1,4 @@
-import type { ChildProcess } from "node:child_process";
+import { type ChildProcess, spawn } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { mkdir, mkdtemp, realpath, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -10,6 +10,7 @@ import { currentBootId } from "../src/boot-id.js";
 import { ConsentStore } from "../src/consent/consent-store.js";
 import { HostConsent } from "../src/services/host-consent.js";
 import {
+  guardFrozenLeader,
   hostServiceLauncher,
   parseLinuxHostRow,
   readProcessTable,
@@ -83,6 +84,17 @@ async function fixture(onSpawn?: (c: ChildProcess) => void, failure?: string) {
           }),
           loginEnv: async () => ({}),
           ...(onSpawn && { onSpawn }),
+          ...(failure === "withdraw" && { onSpawn: () => consent.set("hostServices", false) }),
+          ...(failure === "ambiguous" && {
+            onSpawn: (c: ChildProcess) => {
+              const pipe = c.stdio[3] as Writable;
+              const write = pipe.write.bind(pipe);
+              pipe.write = () => {
+                write("G");
+                throw Error("release uncertain");
+              };
+            },
+          }),
         }),
       verifyHostExit: (service) =>
         sweepHostLeftovers(records, {
@@ -92,7 +104,7 @@ async function fixture(onSpawn?: (c: ChildProcess) => void, failure?: string) {
     });
     cleanups.push(async () => {
       const stop = supervisor.stopAll({ includeHost: true, signal: signal() });
-      if (typeof ledger.read(KEY)?.launch === "object" && (failure || onSpawn))
+      if (typeof ledger.read(KEY)?.launch === "object")
         await expect(stop).rejects.toThrow(/unverified/);
       else await stop;
     });
@@ -139,10 +151,10 @@ it("gates entry across a crash before registration and keeps missing evidence ow
   }
   await expect(stat(marker)).rejects.toMatchObject({ code: "ENOENT" });
 });
-it.each(["group", "session", "scan", "write"])(
+it.each(["group", "session", "scan", "write", "shutdown"])(
   "keeps a tokenless helper owed across leader exit, restart and retry (%s)",
   async (mode) => {
-    const failed = mode === "scan" || mode === "write";
+    const failed = mode === "scan" || mode === "write" || mode === "shutdown";
     const { root, records, ledger, open, supervisor, lostObservation } = await fixture(
       undefined,
       failed ? mode : undefined,
@@ -150,27 +162,35 @@ it.each(["group", "session", "scan", "write"])(
     const marker = join(root, "helper");
     const helper = `import os,signal; os.${mode === "group" ? "setpgrp" : "setsid"}(); signal.alarm(120); print(os.getpid(),flush=True); signal.pause()`;
     const source = `
+${mode === "shutdown" ? 'require("node:child_process").spawn("/bin/sleep",["120"]);process.on("SIGTERM",()=>{' : ""}
 const child = require("node:child_process").spawn("/usr/bin/python3",["-I","-S","-c",${JSON.stringify(helper)}],{env:{},stdio:["ignore","pipe","ignore"]});
 child.stdout.once("data",pid=>{
   require("node:fs").writeFileSync(${JSON.stringify(marker)},pid);
-  require("node:net").createServer().listen(process.env.${DEVICE_SERVICE_SOCKET_ENV});
-});`;
+  ${mode === "shutdown" ? "process.exit(0)" : ""}
+});
+${mode === "shutdown" ? "});" : ""}
+require("node:net").createServer().listen(process.env.${DEVICE_SERVICE_SOCKET_ENV});`;
     let pid: number | undefined;
     try {
       const launched = await serveServiceOp(supervisor, hostEnsure(source), signal());
       if (!launched.ok) throw Error(launched.error.message);
+      if (mode !== "shutdown")
+        await vi.waitFor(() => expect(Number(readFileSync(marker, "utf8"))).toBeGreaterThan(1));
+      expect(await serveServiceOp(supervisor, stopHost, signal())).toMatchObject({ ok: false });
       pid = Number(readFileSync(marker, "utf8"));
       expect(readProcessTable(pid)[0]?.pgid).toBe(pid);
-      expect(await serveServiceOp(supervisor, stopHost, signal())).toMatchObject({ ok: false });
       expect(ledger.read(KEY)?.launch).toMatchObject({ token: expect.any(String) });
       const file = join(records, KEY + ".json");
       const record = JSON.parse(readFileSync(file, "utf8"));
       if (failed) {
-        expect(lostObservation).toHaveBeenCalledOnce();
+        if (mode === "shutdown") {
+          expect(lostObservation).not.toHaveBeenCalled();
+          expect(record.tracked.length).toBeGreaterThan(0);
+        } else expect(lostObservation).toHaveBeenCalledOnce();
         if (mode === "write")
           expect(lostObservation).toHaveBeenCalledWith(expect.arrayContaining([pid]));
         expect(record.observation).toBe("pending");
-        expect(record.tracked ?? []).not.toContain(pid);
+        if (mode !== "write") expect(record.tracked ?? []).not.toContain(pid);
         expect(readProcessTable(pid)[0]?.ppid).not.toBe(record.pid);
         await expect(supervisor.stopAll({ includeHost: true })).rejects.toThrow(/unverified/);
       } else expect(record.tracked).toContain(pid);
@@ -192,20 +212,9 @@ child.stdout.once("data",pid=>{
       process.kill(pid, "SIGKILL");
       await vi.waitFor(() => expect(() => process.kill(pid as number, 0)).toThrow());
       pid = undefined;
-      if (failed) {
-        expect(await serveServiceOp(restart, stopHost, signal())).toMatchObject({ ok: false });
-        expect(JSON.parse(readFileSync(file, "utf8")).observation).toBe("pending");
-        expect(ledger.read(KEY)).toMatchObject({
-          placementId: "p",
-          launch: { token: record.token },
-        });
-        return;
-      }
-      expect(await serveServiceOp(restart, stopHost, signal())).toEqual({
-        ok: true,
-        result: hostStop,
-      });
-      expect(ledger.read(KEY)).toMatchObject({ launch: "exited", retiredCurrent: true });
+      expect(await serveServiceOp(restart, stopHost, signal())).toMatchObject({ ok: false });
+      expect(JSON.parse(readFileSync(file, "utf8")).observation).toBe("pending");
+      expect(ledger.read(KEY)).toMatchObject({ placementId: "p", launch: { token: record.token } });
     } finally {
       if (pid && pid > 1)
         try {
@@ -262,4 +271,82 @@ it("requires independent boot evidence for an unobserved exit", async () => {
   });
   expect(sweep()).toEqual([]);
   expect(confirmExit).toHaveBeenCalledWith(KEY, rec.token);
+});
+
+it("persists a never-released exit when consent changes at the final gate", async () => {
+  const { root, records, supervisor, ledger, open } = await fixture(undefined, "withdraw");
+  const marker = join(root, "executed");
+  const confirm = vi.spyOn(Placements.prototype, "confirmExit").mockImplementationOnce(() => {
+    throw Error("restart before confirmation");
+  });
+  try {
+    const result = await serveServiceOp(
+      supervisor,
+      hostEnsure(`require("node:fs").writeFileSync(${JSON.stringify(marker)},"ran")`),
+      signal(),
+    );
+    expect(result).toMatchObject({
+      ok: false,
+      error: { message: expect.stringContaining("Host authority withdrawn") },
+    });
+    expect(confirm).toHaveBeenCalledOnce();
+  } finally {
+    confirm.mockRestore();
+  }
+  const rec = JSON.parse(readFileSync(join(records, KEY + ".json"), "utf8"));
+  expect(rec.observation).toBe("neverReleased");
+  expect(ledger.read(KEY)?.launch).toEqual({ token: rec.token });
+  expect(() => process.kill(rec.pid, 0)).toThrow();
+  await expect(stat(marker)).rejects.toMatchObject({ code: "ENOENT" });
+  const restart = open();
+  await restart.stopAll({ includeHost: true });
+  expect(await serveServiceOp(restart, stopHost, signal())).toEqual({ ok: true, result: hostStop });
+});
+it("keeps an ambiguous release byte pending even after group exit", async () => {
+  const { records, supervisor, open } = await fixture(undefined, "ambiguous");
+  expect(await serveServiceOp(supervisor, hostEnsure("// entry"), signal())).toMatchObject({
+    ok: false,
+    error: { message: expect.stringContaining("release uncertain") },
+  });
+  expect(JSON.parse(readFileSync(join(records, KEY + ".json"), "utf8")).observation).toBe(
+    "pending",
+  );
+  await expect(open().stopAll({ includeHost: true })).rejects.toThrow(/unverified/);
+});
+it("terminates the sole stopped leader without a shutdown fork window", async () => {
+  const { root, supervisor, open } = await fixture();
+  const marker = join(root, "shutdown");
+  const source = `process.on("SIGTERM",()=>{require("node:fs").writeFileSync(${JSON.stringify(marker)},"ran");process.exit(0)});
+require("node:net").createServer().listen(process.env.${DEVICE_SERVICE_SOCKET_ENV});`;
+  expect(await serveServiceOp(supervisor, hostEnsure(source), signal())).toMatchObject({
+    ok: true,
+  });
+  expect(await serveServiceOp(supervisor, stopHost, signal())).toEqual({
+    ok: true,
+    result: hostStop,
+  });
+  await expect(stat(marker)).rejects.toMatchObject({ code: "ENOENT" });
+  await open().stopAll({ includeHost: true });
+});
+
+it("cleans up a frozen leader when the supervisor pipe closes without disarming", async () => {
+  const token = "34".repeat(16);
+  const child = spawn(process.execPath, ["-e", "setInterval(()=>{},1000)", token], {
+    detached: true,
+    stdio: "ignore",
+  });
+  const exit = new Promise((resolve) => child.once("exit", resolve));
+  try {
+    const row = child.pid && readProcessTable(child.pid)[0];
+    if (!row) throw Error("Missing test leader");
+    const guard = guardFrozenLeader({ ...row, entry: "test", token });
+    const finished = new Promise((resolve) => guard.once("exit", resolve));
+    child.kill("SIGSTOP");
+    guard.stdin.destroy();
+    await finished;
+    await vi.waitFor(() => expect(child.signalCode).toBe("SIGKILL"));
+  } finally {
+    if (!child.signalCode) child.kill("SIGKILL");
+    await exit;
+  }
 });

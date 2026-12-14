@@ -1107,7 +1107,7 @@ async function recordsOf(token: string, startMs = Date.now()) {
     pid: 500,
     pgid: 500,
     startMs,
-    observation: "complete",
+    observation: "quiesced",
     entry: "/x/main.cjs",
     token,
   });
@@ -1517,7 +1517,7 @@ it("qualifies host stops before touching an installed or replacing daemon", asyn
   expect(restart.host.calls).toHaveLength(0);
 });
 
-it.each(["withdraw", "stop"])(
+it.each(["withdraw", "stop", "dispose"])(
   "settles outstanding queues when %s comes first without reviving the daemon",
   async (first) => {
     const { deviceDir, supervisor, host, consent, root } = await fixture({ watch: false });
@@ -1528,7 +1528,8 @@ it.each(["withdraw", "stop"])(
     new Placements(deviceDir).reserve(tree);
     if (first === "stop") expect(await supervisor.control(stop, signal())).toEqual(tree);
     consent.set("hostServices", false);
-    await supervisor.stopHosts(signal());
+    if (first === "dispose") await supervisor.stopAll({ includeHost: true });
+    else await supervisor.stopHosts(signal());
     expect(host.stopped).toBe(1);
     const restarted = await fixture({ root, watch: false });
     expect(await restarted.supervisor.control(stop, signal())).toEqual(tree);
@@ -1642,7 +1643,8 @@ it.each(["failed dial", "crash", "retry"])(
     const store = new Placements(f.deviceDir);
     if (mode === "crash") {
       store.reserve(tree, true);
-      await f.supervisor.stop(KEY, signal());
+      f.host.exitAll(1);
+      await f.supervisor.exited(KEY);
     } else {
       if (mode === "retry") store.reserve(tree);
       const dial = vi
@@ -1656,7 +1658,10 @@ it.each(["failed dial", "crash", "retry"])(
         }),
       ).rejects.toThrow("dial failed");
       dial.mockRestore();
-      if (mode === "retry") await f.supervisor.stop(KEY, signal());
+      if (mode === "retry") {
+        f.host.exitAll(1);
+        await f.supervisor.exited(KEY);
+      }
     }
     f.consent.set("hostServices", false);
     if (mode === "failed dial") await f.supervisor.stopHosts(signal());
@@ -1666,6 +1671,8 @@ it.each(["failed dial", "crash", "retry"])(
     if (mode === "retry") {
       await expect(restarted.supervisor.stopHosts(signal())).rejects.toThrow(/pending/);
       expect(rotate).toThrow(/unsettled/);
+      await expect(restarted.supervisor.stopAll({ includeHost: true })).rejects.toThrow(/pending/);
+      store.settled(tree);
     } else {
       await restarted.supervisor.stopHosts(signal());
       expect(await restarted.supervisor.control({ kind: "stopTree", ...tree }, signal())).toEqual(
@@ -1686,7 +1693,8 @@ it("requires a private exact daemon receipt and clean sweep after losing a stop 
   const store = new Placements(f.deviceDir);
   store.reserve(tree);
   store.fence(tree);
-  await f.supervisor.stop(KEY, signal());
+  f.host.exitAll(1);
+  await f.supervisor.exited(KEY);
   f.consent.set("hostServices", false);
   const restart = await fixture({ root: f.root, watch: false, verifyHostExit: () => gone });
   const cleanup = () => restart.supervisor.stopHosts(signal());
@@ -1729,4 +1737,29 @@ it("cannot launch a pending host across off/on", async () => {
   allow(f.consent);
   expect(await serveServiceOp(f.supervisor, hostEnsure(), signal())).toMatchObject({ ok: false });
   expect(f.host.calls).toHaveLength(0);
+});
+
+it("fences all queues before disposal dials and keeps missing receipts owed", async () => {
+  const f = await fixture({ watch: false });
+  allow(f.consent);
+  await serveServiceOp(f.supervisor, hostEnsure(), signal());
+  const store = new Placements(f.deviceDir);
+  const trees = ["first", "second"].map((treeId) => ({ service: KEY, placementId: "p", treeId }));
+  for (const tree of trees) store.reserve(tree);
+  const snapshots: string[][] = [];
+  const dial = vi
+    .spyOn(f.supervisor as unknown as { dial(): Promise<never> }, "dial")
+    .mockImplementation(async () => {
+      snapshots.push(store.read(KEY)?.stopping ?? []);
+      throw Error("lost stop");
+    });
+  await expect(f.supervisor.stopAll({ includeHost: true })).rejects.toThrow(/pending/);
+  dial.mockRestore();
+  expect(snapshots).toEqual([
+    ["first", "second"],
+    ["first", "second"],
+  ]);
+  expect(f.host.stopped).toBe(1);
+  await expect(f.supervisor.stopAll({ includeHost: true })).rejects.toThrow(/pending/);
+  for (const tree of trees) store.settled(tree);
 });
