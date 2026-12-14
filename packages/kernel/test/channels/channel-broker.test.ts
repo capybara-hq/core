@@ -1,4 +1,5 @@
 import { createHmac } from "node:crypto";
+import { inspect } from "node:util";
 import { type ChannelCredentialDeclaration, SLACK_SOCKET_PROFILE } from "@capybara-hq/plugin-sdk";
 import { describe, expect, it, vi } from "vitest";
 import {
@@ -306,6 +307,54 @@ describe("Telegram webhook identity", () => {
       a.close();
     }
   });
+  it.each(["success", "transport failure", "refused"] as const)(
+    "keeps the getMe token out of logs and errors on %s",
+    async (outcome) => {
+      const sentinel = "42:fixture";
+      const logs = (["debug", "info", "log", "warn", "error"] as const).map((level) =>
+        vi.spyOn(console, level).mockImplementation(() => {}),
+      );
+      const a = fixture();
+      try {
+        if (outcome !== "refused") await a.webhook(incoming);
+        if (outcome === "transport failure")
+          a.fetch.mockImplementationOnce(async (url) => {
+            throw new Error("transport failure", { cause: new Error(url) });
+          });
+        const errors: unknown[] = [];
+        const attempt = () =>
+          a.broker.request(api).catch((error: unknown) => {
+            errors.push(error);
+          });
+        const result = await attempt();
+        if (outcome === "success") {
+          expect(await result?.json()).toEqual({ ok: true, result: { id: 42, username: "bot" } });
+          expect(errors).toHaveLength(0);
+        } else {
+          expect(result).toBeUndefined();
+          expect(errors).toHaveLength(1);
+        }
+        // A failed lookup consumes the same single-use permission as a successful one.
+        expect(await attempt()).toBeUndefined();
+        expect(errors).toHaveLength(outcome === "success" ? 1 : 2);
+        for (const error of errors) {
+          expect(error).toBeInstanceOf(Error);
+          expect(inspect(error, { depth: null })).not.toContain(sentinel);
+        }
+        expect(a.fetch).toHaveBeenCalledTimes(outcome === "refused" ? 0 : 1);
+        if (outcome !== "refused") expect(a.fetch.mock.calls[0]?.[0]).toContain(sentinel);
+        expect(
+          inspect(
+            logs.map((log) => log.mock.calls),
+            { depth: null, maxArrayLength: null, maxStringLength: null },
+          ),
+        ).not.toContain(sentinel);
+      } finally {
+        a.close();
+        for (const log of logs) log.mockRestore();
+      }
+    },
+  );
   it("rejects a prefixed Bot API path", async () => {
     const a = fixture("channel.webhook", "https://api.telegram.org/extra");
     try {
