@@ -9,7 +9,7 @@
 
 import { z } from "zod";
 import { memberCount } from "./device-control-fields.js";
-import type { DeviceStream } from "./device-provider.js";
+import { DEVICE_SERVICE_ID_RE, type DeviceStream, deviceExecTagTime } from "./device-provider.js";
 import {
   type ServiceNetworkAccessAck,
   serviceNetworkAccessAckSchema,
@@ -42,8 +42,36 @@ export type DialInStreamFrame =
   /** Either side ends the stream; no frame of it follows. */
   | { type: "stream-close"; streamId: string; reason: string };
 
+/** A command tag, installed service or tree from the original enrollment. */
+export type DebtWork = { tag: string } | { service: string; placementId: string; treeId?: string };
+/** A fresh, bounded challenge. A reboot covers the locked snapshot without enumerating work. */
+export interface DebtChallenge {
+  type: "debt.settle";
+  attempt: string;
+  machineId: string;
+  newMachineId: string;
+  bootId: string;
+  currentBootId: string;
+  work: DebtWork[];
+}
+/** Individually proven exits in challenge order, or reboot with an empty list. */
+export interface DebtEvidence {
+  type: "debt.settled";
+  attempt: string;
+  machineId: string;
+  ok: true;
+  mode: "reboot" | "exact";
+  bootId: string;
+  work: DebtWork[];
+}
+/** The proof is a lowercase hex Ed25519 signature over debtProofBytes. */
+export type DebtReceipt =
+  | { type: "debt.settled"; attempt: string; machineId: string; ok: false }
+  | (DebtEvidence & { proof: string });
+
 /** A frame from the machine. The kernel checks the envelope; `body` is the provider's. */
 export type DialInMachineFrame =
+  | DebtReceipt
   | {
       /** The first frame after the socket opens. */
       type: "hello";
@@ -56,6 +84,10 @@ export type DialInMachineFrame =
         os: string;
         arch: string;
         bootId?: string;
+        /** Raw Ed25519 public key in lowercase hex, pinned for settlement only. */
+        debtCommitment?: string;
+        /** At most 16 prior machine IDs with local evidence. Hints only. */
+        debtOrigins?: string[];
         /**
          * Display only. Absence means unknown. This report never authorizes a start or
          * proves an exit. Linux tries a systemd user scope, then a writable, owned cgroup
@@ -98,6 +130,9 @@ export type DialInMachineFrame =
 
 /** A frame from the kernel to the machine. */
 export type DialInKernelFrame =
+  | DebtChallenge
+  /** Only a final committed proof permits deleting the corresponding local key. */
+  | { type: "debt.complete"; attempt: string; machineId: string; newMachineId: string }
   /**
    * Protocol 9 only, after hello validation and before provider admission or `ready`.
    * The kernel supplies the enrollment fence and a fresh challenge for this attempt.
@@ -116,6 +151,8 @@ export type DialInKernelFrame =
    */
   | {
       type: "ready";
+      /** Authenticated enrollment for the protocol 9 settlement key. */
+      machineId?: string;
       connectionId: string;
       maxFrameBytes: number;
       /**
@@ -159,6 +196,101 @@ const settlement = { fence: settlementId, challenge: settlementId };
 const osBoot = z
   .string()
   .regex(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i);
+const workId = z.string().regex(/^[A-Za-z0-9_-]{1,128}$/);
+const debtWork = z.union([
+  z.strictObject({ tag: z.string().refine((tag) => deviceExecTagTime(tag) !== null) }),
+  z.strictObject({
+    service: z.string().regex(DEVICE_SERVICE_ID_RE),
+    placementId: workId,
+    treeId: workId.optional(),
+  }),
+]);
+function workKey(item: z.infer<typeof debtWork>) {
+  return JSON.stringify(
+    "tag" in item ? [item.tag] : [item.service, item.placementId, item.treeId ?? null],
+  );
+}
+const workList = z
+  .array(debtWork)
+  .max(4096)
+  .refine((items) => new Set(items.map(workKey)).size === items.length);
+const debtIds = { attempt: settlementId, machineId: settlementId };
+const debtPair = { ...debtIds, newMachineId: settlementId };
+const debtChallenge = z
+  .strictObject({
+    type: z.literal("debt.settle"),
+    ...debtPair,
+    bootId: osBoot,
+    currentBootId: osBoot,
+    work: workList,
+  })
+  .refine(
+    (c) =>
+      c.machineId !== c.newMachineId &&
+      (c.bootId.toLowerCase() === c.currentBootId.toLowerCase()) === c.work.length > 0,
+  );
+const debtResponse = { type: z.literal("debt.settled"), ...debtIds };
+const debtSuccess = {
+  ...debtResponse,
+  ok: z.literal(true),
+  mode: z.enum(["reboot", "exact"]),
+  bootId: osBoot,
+  work: workList,
+};
+const debtReceipt = z.union([
+  z.strictObject({ ...debtResponse, ok: z.literal(false) }),
+  z
+    .strictObject({ ...debtSuccess, proof: z.string().regex(/^[a-f0-9]{128}$/) })
+    .refine((r) => (r.mode === "exact") === r.work.length > 0),
+]);
+
+/**
+ * Domain-separated bytes for the settlement-only Ed25519 key. Bind both
+ * enrollments, both boots, the single-use attempt and the ordered work sets.
+ * Never sign an unverified exit. The caller checks local proof or the pinned key.
+ */
+export function debtProofBytes(challenge: DebtChallenge, evidence: DebtEvidence): Uint8Array {
+  const c = debtChallenge.parse(challenge);
+  const e = z
+    .strictObject({
+      ...debtSuccess,
+      proof: z
+        .string()
+        .regex(/^[a-f0-9]{128}$/)
+        .optional(),
+    })
+    .parse(evidence);
+  if (
+    e.attempt !== c.attempt ||
+    e.machineId !== c.machineId ||
+    e.bootId.toLowerCase() !== c.currentBootId.toLowerCase() ||
+    (e.mode === "exact") !== c.work.length > 0 ||
+    (e.mode === "exact") !== e.work.length > 0
+  )
+    throw new TypeError("Debt evidence does not match challenge");
+  const keys = c.work.map(workKey);
+  let index = 0;
+  for (const item of e.work) {
+    const key = workKey(item);
+    while (index < keys.length && keys[index] !== key) index++;
+    if (index++ === keys.length) throw new TypeError("Debt evidence must be an ordered subset");
+  }
+  return new TextEncoder().encode(
+    JSON.stringify([
+      "capybara-device/9/debt.settled",
+      c.attempt,
+      c.machineId,
+      c.newMachineId,
+      c.bootId,
+      c.currentBootId,
+      keys,
+      e.mode,
+      e.bootId,
+      e.work.map(workKey),
+    ]),
+  );
+}
+
 const operationIds = z
   .array(id)
   .max(4096)
@@ -202,6 +334,15 @@ const machineFrame = z.discriminatedUnion("type", [
       os: label,
       arch: label,
       bootId: id.optional(),
+      debtCommitment: z
+        .string()
+        .regex(/^[a-f0-9]{64}$/)
+        .optional(),
+      debtOrigins: z
+        .array(settlementId)
+        .max(16)
+        .refine((ids) => new Set(ids).size === ids.length)
+        .optional(),
       containment: z.enum(["cgroup", "process-group"]).optional(),
     }),
     transport: z.strictObject({
@@ -280,7 +421,30 @@ function parseFrame(schema: z.ZodType, text: string, maxBytes: number): unknown 
     typeof parsed === "object" &&
     "type" in parsed &&
     parsed.type === "settled";
-  const r = (isReceipt ? settledFrame : schema).safeParse(parsed);
+  const kind =
+    typeof parsed === "object" && parsed !== null && "type" in parsed ? parsed.type : undefined;
+  const isDebtReceipt = schema === machineFrame && kind === "debt.settled";
+  const r = (isReceipt ? settledFrame : isDebtReceipt ? debtReceipt : schema).safeParse(parsed);
+  if (
+    kind === "debt.settled" ||
+    kind === "debt.settle" ||
+    kind === "debt.complete" ||
+    kind === "ready" ||
+    kind === "hello"
+  ) {
+    if (!r.success) throw new DialInProtocolError("Invalid connection or debt frame");
+    const stack: unknown[] = [parsed];
+    let members = 0;
+    while (stack.length) {
+      const value = stack.pop();
+      if (value === null || typeof value !== "object") continue;
+      if (!Array.isArray(value)) members += Object.keys(value).length;
+      for (const child of Object.values(value))
+        if (child !== null && typeof child === "object") stack.push(child);
+    }
+    if (memberCount(text) !== members)
+      throw new DialInProtocolError("Duplicate connection or debt member");
+  }
   if (!r.success) {
     const issue = r.error.issues[0];
     const at = issue?.path.length ? ` at ${issue.path.join(".")}` : "";
@@ -299,6 +463,10 @@ function parseFrame(schema: z.ZodType, text: string, maxBytes: number): unknown 
 }
 
 const kernelFrame = z.discriminatedUnion("type", [
+  debtChallenge,
+  z
+    .strictObject({ type: z.literal("debt.complete"), ...debtPair })
+    .refine((c) => c.machineId !== c.newMachineId),
   z.strictObject({
     type: z.literal("settle"),
     ...settlement,
@@ -306,6 +474,7 @@ const kernelFrame = z.discriminatedUnion("type", [
   }),
   z.strictObject({
     type: z.literal("ready"),
+    machineId: settlementId.optional(),
     connectionId: id,
     maxFrameBytes: z.number().int().min(1024).max(Number.MAX_SAFE_INTEGER),
     binaryStreamData: z.literal(true).optional(),
