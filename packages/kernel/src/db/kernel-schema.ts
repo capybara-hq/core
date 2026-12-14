@@ -1497,6 +1497,8 @@ export interface DeviceInstancesTable {
  * what the kernel's former local provider kept here (a provider keeps its own machine facts).
  */
 export interface DeviceMachinesTable {
+  pending_ceiling_reductions: ColumnType<{lower:import("@capybara-hq/plugin-sdk").LowerCeiling;expected:import("@capybara-hq/plugin-sdk").MachineConsent}[], string | undefined, string>;
+  legacy_retirement: ColumnType<unknown | null, string | null | undefined, string | null>;
   /** 0268: reject new work until this enrollment proves legacy work has stopped. */
   legacy_settlement_fence: NullableText;
   /** The boot at cutover, independent of subsequent authenticated reports. */
@@ -2301,6 +2303,7 @@ type NullableTs = ColumnType<Date | null, Date | string | null | undefined, Date
 
 /** 0113 (renamed in 0188 from the scheduled tasks table): an automation (scheduled tasks spec §4). */
 export interface AutomationsTable {
+  device_grant_revision: Generated<number>;
   id: string;
   org_id: string;
   account_id: string;
