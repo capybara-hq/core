@@ -127,6 +127,7 @@ it("binds the authenticated owner to live approvals, retries a lost receipt and 
       ...target,
       accountId: "a",
       attended: true,
+      trusted: () => true,
       conversationId: "one",
       caller: { extension: "browser", services: ["browser"], loopbackPorts: false, revision },
     };
@@ -251,7 +252,20 @@ it("binds the authenticated owner to live approvals, retries a lost receipt and 
     const route = await tx.run(() => delivery.route(call));
     expect(route?.conversationId).toBe("one");
     await expect(tx.run(() => delivery.route({ ...call, accountId: "other" }))).rejects.toThrow();
-    await expect(tx.run(() => delivery.route({ ...call, attended: false }))).rejects.toThrow();
+    expect(await tx.run(() => delivery.route({ ...call, attended: false }))).toEqual(route);
+    await expect(
+      tx.run(() => delivery.route({ ...call, attended: false, trusted: () => false })),
+    ).rejects.toThrow();
+    const sentBefore = sent.length;
+    await delivery.ensured(
+      { ...call, attended: false, conversationId: "two" },
+      status,
+      "files",
+      provider,
+      { id: "h" },
+      signal,
+    );
+    expect(sent).toHaveLength(sentBefore);
     await expect(
       tx.run(() => delivery.route({ ...call, caller: { ...call.caller, extension: "other" } })),
     ).rejects.toThrow();

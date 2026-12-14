@@ -31,3 +31,37 @@ describe("refused-host layers of a device service's call", () => {
     ]);
   });
 });
+
+import type { ToolCallContext } from "@capybara-hq/plugin-sdk";
+import {
+  attachCallScope,
+  endCall,
+  liveCallIdentity,
+  markCallLive,
+} from "../../src/tools/call-scope.js";
+
+it("binds a watcher to its original kernel identity, never a copy or later mutation", () => {
+  const call = {
+    orgId: "o",
+    accountId: "a",
+    ownerAccountId: "a",
+    conversationId: "c",
+  } as ToolCallContext;
+  attachCallScope(
+    call,
+    { unattended: true, rootConversationId: "c", runId: "r", step: 1, agentVersion: 1 },
+    { watch: true },
+  );
+  markCallLive(call);
+  expect(liveCallIdentity(call)).toMatchObject({
+    conversationId: "c",
+    attended: false,
+    watch: true,
+  });
+  expect(liveCallIdentity({ ...call })).toBeUndefined();
+  Object.assign(call, { conversationId: "other" });
+  expect(liveCallIdentity(call)).toBeUndefined();
+  Object.assign(call, { conversationId: "c" });
+  endCall(call);
+  expect(liveCallIdentity(call)).toBeUndefined();
+});

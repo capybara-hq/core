@@ -84,6 +84,8 @@ export class ServiceNetworkDelivery {
       status.filesDigest !== expectedDigest
     )
       return;
+    if (!call.trusted()) throw unavailable();
+    if (!call.attended) return;
     await this.replace({ call }, status, p, h, signal);
   }
 
@@ -131,7 +133,7 @@ export class ServiceNetworkDelivery {
     if (!who) return;
     const row = await this.ledger.locked(target);
     if ("job" in work && row?.generation !== work.job.generation) return;
-    if (call && who.accountId !== call.accountId) throw unavailable();
+    if (call && (!call.trusted() || who.accountId !== call.accountId)) throw unavailable();
     // A replacement machine cannot settle a previous enrollment's outstanding lease.
     if (
       row &&
@@ -277,7 +279,8 @@ export class ServiceNetworkDelivery {
     const route = exactRoute(row.scopes, input);
     if (route) {
       const grant = await this.authority.provenance(who.orgId, call.caller);
-      if (!call.attended || !grant || JSON.parse(row.provenance)[0] !== grant) throw unavailable();
+      if ((call.caller && !call.trusted()) || !grant || JSON.parse(row.provenance)[0] !== grant)
+        throw unavailable();
     }
     return route;
   }

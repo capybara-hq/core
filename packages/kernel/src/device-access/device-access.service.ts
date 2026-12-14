@@ -62,6 +62,7 @@ import {
   attachCallScope,
   type CallScope,
   callScopeOf,
+  liveCallIdentity,
   serviceHostKey,
   strongerLayer,
   whileDeviceStarting,
@@ -330,23 +331,33 @@ export class DeviceAccessService {
       throw new Error(
         `plugin ${caller.extension}: ctx.deviceAccess.ensureService needs the tool call context the kernel passed to the handler`,
       );
+    const browser = providerSpec.name === BROWSER_SERVICE;
+    const identity = browser ? liveCallIdentity(call) : undefined;
+    if (
+      browser &&
+      (!identity || identity.watch || identity.rootConversationId !== facts.rootConversationId)
+    )
+      throw new DeviceAccessError("not_owner", DEVICE_ACCESS_NOT_OWNER_TEXT);
     const use = await this.callUse(call, facts.rootConversationId, scope);
     const ensure = async (ifRunning: boolean): Promise<DeviceServiceStatus> => {
       try {
         return asNamed(
           await this.services.ensure(use, providerSpec, call.signal, {
             ifRunning,
-            ...(caller.extension === "browser" &&
-              name === "browser" && {
-                browser: {
-                  orgId: use.orgId,
-                  deviceId: use.deviceId,
-                  conversationId: use.holderConversationId,
-                  accountId: call.accountId,
-                  caller,
-                  attended: !facts.unattended,
-                },
-              }),
+            ...(identity && {
+              browser: {
+                orgId: use.orgId,
+                deviceId: use.deviceId,
+                conversationId: use.holderConversationId,
+                accountId: identity.accountId,
+                caller,
+                attended: identity.attended,
+                trusted: () =>
+                  liveCallIdentity(call) === identity &&
+                  use.orgId === identity.orgId &&
+                  use.holderConversationId === identity.conversationId,
+              },
+            }),
           }),
           name,
         );
@@ -600,34 +611,60 @@ export class DeviceAccessService {
     call: ToolCallContext,
     req: { service: string; body: Uint8Array; timeoutMs: number; ifRunning?: boolean },
   ): Promise<Uint8Array> {
-    assertDeclared(caller, req.service);
+    const service = req.service;
+    assertDeclared(caller, service);
     assertCallOwner(call);
     const scope = callScopeOf(call) ?? attachCallScope(call);
-    const ifRunning = req.ifRunning === true || scope.watch === true;
-    const root = scope.facts?.rootConversationId ?? (await this.rootOf(call.conversationId));
+    const browser = caller.extension === "browser" && service === "browser";
+    const identity = browser ? liveCallIdentity(call) : undefined;
+    const origin = {
+      orgId: call.orgId,
+      accountId: call.accountId,
+      conversationId: call.conversationId,
+    };
+    // Panel refreshes have no tool invocation. Require the exact authenticated
+    // viewer origin, never the synthetic call object's claim of ownership.
+    const panel =
+      browser && !identity ? await viewerBinding(this.redis, origin, caller.extension) : null;
+    if (
+      browser &&
+      !identity &&
+      (!panel || !(await this.liveViewer(panel.sessionId, origin.accountId)))
+    )
+      throw new DeviceAccessError("not_owner", DEVICE_ACCESS_NOT_OWNER_TEXT);
+    const ifRunning =
+      req.ifRunning === true || scope.watch === true || identity?.watch === true || !!panel;
+    const root = browser
+      ? (identity?.rootConversationId ?? (await this.rootOf(origin.conversationId)))
+      : (scope.facts?.rootConversationId ?? (await this.rootOf(call.conversationId)));
     const use = await this.callUse(call, root, scope);
     // from here the service may act: a timeout of this call never says nothing was sent
     scope.reached = true;
     try {
       return await this.services.request(
         use,
-        deviceServiceId(caller.extension, req.service),
+        deviceServiceId(caller.extension, service),
         req.body,
         req.timeoutMs,
         call.signal,
         {
           ifRunning,
-          ...(caller.extension === "browser" &&
-            req.service === "browser" && {
-              browser: {
-                orgId: use.orgId,
-                deviceId: use.deviceId,
-                conversationId: use.holderConversationId,
-                accountId: call.accountId,
-                caller,
-                attended: scope.facts?.unattended === false,
-              },
-            }),
+          ...(browser && {
+            browser: {
+              orgId: use.orgId,
+              deviceId: use.deviceId,
+              conversationId: use.holderConversationId,
+              accountId: origin.accountId,
+              caller,
+              attended: identity?.attended === true,
+              trusted: () =>
+                use.orgId === origin.orgId &&
+                use.holderConversationId === origin.conversationId &&
+                (identity
+                  ? liveCallIdentity(call) === identity
+                  : !!panel && panel.proofExp * 1000 > Date.now()),
+            },
+          }),
         },
       );
     } catch (e) {

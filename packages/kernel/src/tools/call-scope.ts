@@ -125,14 +125,46 @@ export function callScopeOf(ctx: ToolCallContext): CallScope | null {
  * when the handler settles or the kernel gives up on it (its signal aborts); each watcher run of a
  * watched wait gets its own mark the same way. A
  * copy of a context (`{ ...call }`), one kept past its handler, or one built from strings is not
- * live. Host device services admit a tool scope only for a live call. A `WeakSet` keyed by the
+ * live. Host device services admit a tool scope only for a live call. A `WeakMap` keyed by the
  * object: per call and per process, like the scope itself.
  */
-const liveCalls = new WeakSet<object>();
+interface LiveIdentity {
+  orgId: string;
+  accountId: string;
+  conversationId: string;
+  rootConversationId: string;
+  attended: boolean;
+  watch: boolean;
+}
+const liveCalls = new WeakMap<object, Readonly<LiveIdentity>>();
+
+/** Captured before plugin code runs. A spread context can carry the scope symbol,
+ * but cannot reuse a different invocation's owner or conversation. */
+export function liveCallIdentity(call: ToolCallContext) {
+  const identity = liveCalls.get(call);
+  return identity &&
+    identity.orgId === call.orgId &&
+    identity.accountId === call.accountId &&
+    identity.accountId === call.ownerAccountId &&
+    identity.conversationId === call.conversationId
+    ? identity
+    : undefined;
+}
 
 /** Marks `ctx` live while the kernel runs its handler ({@link isLiveCall}). */
 export function markCallLive(ctx: ToolCallContext): void {
-  liveCalls.add(ctx);
+  const scope = callScopeOf(ctx);
+  liveCalls.set(
+    ctx,
+    Object.freeze({
+      orgId: ctx.orgId,
+      accountId: ctx.accountId,
+      conversationId: ctx.conversationId,
+      rootConversationId: scope?.facts?.rootConversationId ?? ctx.conversationId,
+      attended: scope?.facts?.unattended === false,
+      watch: scope?.watch === true,
+    }),
+  );
 }
 
 /** Ends the live mark of `ctx`: its handler settled, or the kernel gave up on it. */
