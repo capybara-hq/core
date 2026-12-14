@@ -84,7 +84,7 @@ export async function onManagedInstance<T>(
   const { ref, deviceId, generation } = exactRefOf(task);
   return ifRunning(
     deviceId,
-    { createdAt: new Date(generation) },
+    { createdAt: new Date(generation), maintenance: true },
     async (p, h, sig) => {
       if (h.id !== ref.instanceId) throw new ManagedInstanceMismatchError();
       return fn(p, h, ref, sig);

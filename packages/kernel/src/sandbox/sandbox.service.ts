@@ -1087,10 +1087,13 @@ export class SandboxService {
    * (`sandbox.busy`); `signal` (optional) ends the wait with its abort reason. The signal passed
    * to `fn` aborts with `signal` or when the lease is lost. Errors of `fn` (`SandboxGoneError`
    * too) are thrown as they are.
+   *
+   * Only rules-free stop, status and cleanup callers opt into maintenance. They must
+   * remain usable with a disabled provider and cannot publish rules or wake a machine.
    */
   async ifRunning<T>(
     deviceId: string,
-    instance: { createdAt: Date },
+    instance: { createdAt: Date; maintenance?: true },
     fn: (p: TaggedProvider, h: SandboxHandle, signal: AbortSignal) => Promise<T>,
     signal: AbortSignal = new AbortController().signal,
   ): Promise<IfRunningResult<T>> {
@@ -1099,7 +1102,7 @@ export class SandboxService {
 
   private async ifRunningAs<T>(
     deviceId: string,
-    instance: { createdAt: Date },
+    instance: { createdAt: Date; maintenance?: true },
     fn: (
       p: TaggedProvider,
       h: SandboxHandle,
@@ -1113,8 +1116,12 @@ export class SandboxService {
     const env = deviceId;
     const deadline = Date.now() + this.config.get().sandbox.lockWaitSeconds * 1000;
     const token = randomUUID();
-    for (;;) {
+    const maintenance = instance.maintenance === true;
+    const published = (row: Row) =>
+      networkGeneration(row) !== undefined && !readInstanceLimits(row.instance_limits).pending;
+    for (let retry = false; ; retry = true) {
       if (signal.aborted) throw abortReason(signal);
+      if (retry && Date.now() >= deadline) throw sandboxBusy();
       // org-filter: deviceId comes from an org-scoped background task row or a kernel-written
       // operation intent, never caller input; the instance row is keyed by its device
       const row = await this.db
@@ -1127,13 +1134,10 @@ export class SandboxService {
         return { kind: "other_instance" };
       }
       if (!this.usable(row, p, null)) return { kind: "not_running", status: row.status };
-      // Legacy ready rows must publish under the exclusive lease before shared access.
-      // Pending rows may still be needed for stop/status, but confer no rules token.
-      if (
-        networkGeneration(row) === undefined &&
-        !readInstanceLimits(row.instance_limits).pending
-      ) {
-        await this.applyLimitsIfRunning({ deviceId, orgId: row.org_id }, signal);
+      // A stat can wake a remotely paused device. Never send one for cleanup.
+      if (!maintenance && !published(row)) {
+        const result = await this.applyLimitsIfRunning({ deviceId, orgId: row.org_id }, signal);
+        if (result === "not_running") return { kind: "not_running", status: "gone" };
         continue;
       }
       // the instance this check saw: its handle plus `created_at` (never `generation`, which
@@ -1146,7 +1150,7 @@ export class SandboxService {
           p,
           lease,
           (r): r is Row & { handle: SandboxHandle } =>
-            this.usable(r, p, null) && isInstance(r, want),
+            this.usable(r, p, null) && isInstance(r, want) && (maintenance || published(r)),
           signal,
         );
         if (e) {
@@ -1155,7 +1159,8 @@ export class SandboxService {
             // abort-any(short): roots are the caller's signal and a per-hold lease signal
             const sig = AbortSignal.any([signal, lease.signal]);
             try {
-              return { kind: "ran", value: await fn(impl, e.handle, sig, e) };
+              const handle = maintenance ? bareHandle(e.handle) : e.handle;
+              return { kind: "ran", value: await fn(impl, handle, sig, e) };
             } catch (err) {
               if (isFileSystemGoneError(err)) throw await this.filesGone(env, p, e);
               throw err;
