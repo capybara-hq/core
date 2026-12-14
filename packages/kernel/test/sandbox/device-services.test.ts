@@ -43,6 +43,7 @@ import {
   readFakeSandboxLimits,
   readFakeSandboxOps,
 } from "../fixtures/plugins/device-fake/index.js";
+import { fakeNetwork } from "../fixtures/plugins/device-fake/v2.js";
 import { truncateTables } from "../helpers/db.js";
 import { sandboxServiceFor, seedDevice } from "../helpers/sandbox.js";
 import { seedConversation } from "../helpers/tool-fixtures.js";
@@ -492,7 +493,7 @@ describe("refresh after an allowlist change", () => {
     })}::jsonb WHERE id = ${seed.orgId}`.execute(raw);
   const updates = async () => (await readFakeSandboxOps(root)).filter((o) => o[0] === "stat");
   const appliedNetwork = async () =>
-    JSON.parse(await readFile(join(root, "instances", await instanceId(), "network.json"), "utf8"));
+    fakeNetwork(root, await instanceId()) as { allowlist: string[] };
   const hold = () => svc.holdForStream(deviceId, seed.orgId, signal());
 
   it.each(["use", "refresh"])(

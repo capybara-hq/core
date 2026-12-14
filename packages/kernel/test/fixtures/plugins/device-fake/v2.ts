@@ -1,5 +1,5 @@
 import { type ChildProcess, type ChildProcessByStdio, spawn } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { lookup } from "node:dns/promises";
 import {
   appendFileSync,
@@ -89,8 +89,8 @@ import {
  * - `root/filesystems/<fsId>/{workspace,skills,meta.json}`: a device's files (`meta.json`:
  *   `{ name }`), kept until `destroyFileSystem`; `create` on a missing one throws
  *   `FileSystemGoneError`;
- * - `root/instances/<id>/{meta.json,state,tmp,network.json,tags}`: an instance (`meta.json`:
- *   `{ name, fileSystem, fence }`; `state`: `running` / `suspended`; `network.json`: the latest
+ * - `root/instances/<id>/{meta.json,state,tmp,tags}`: an instance (`meta.json`:
+ *   `{ name, fileSystem, fence }`; `state`: `running` / `suspended`; `../network-<digest>.json`: the latest fenced
  *   public network). A suspended instance is started by the work calls (auto-start); a missing one
  *   makes them throw `SandboxGoneError`. `create` seeds the fence token, `destroy` /
  *   `destroyByName` refuse a lower one with `StaleFenceError`;
@@ -369,6 +369,24 @@ function addCapped(set: Set<string>, host: string) {
   if (set.size < EXEC_NETWORK_REPORT_MAX && validatePrivateHost(host).length === 0) set.add(host);
 }
 
+interface Publication {
+  token: number;
+  id: string;
+  network: OperationRules["publicNetwork"];
+}
+
+function networkPath(root: string, name: string): string {
+  return join(root, `network-${createHash("sha256").update(name).digest("hex")}.json`);
+}
+
+export function fakeNetwork(root: string, id: string): Publication["network"] | null {
+  const meta: InstanceMeta = JSON.parse(
+    readFileSync(join(root, "instances", id, "meta.json"), "utf8"),
+  );
+  const current: Publication = JSON.parse(readFileSync(networkPath(root, meta.name), "utf8"));
+  return current.id === id ? current.network : null;
+}
+
 /** Creates a device-fake `@2` provider whose provider side lives under `options.root`. */
 export function createDeviceFakeV2(options: DeviceFakeV2Options): DeviceProvider {
   mkdirSync(options.root, { recursive: true });
@@ -393,7 +411,11 @@ export function createDeviceFakeV2(options: DeviceFakeV2Options): DeviceProvider
           options.mutation === "open-network-on-start"
             ? JSON.stringify("open")
             : readFileSync(join(instDir(id), "create-network.json"), "utf8");
-        writeFileSync(join(instDir(id), "network.json"), network);
+        const meta: InstanceMeta = JSON.parse(readFileSync(join(instDir(id), "meta.json"), "utf8"));
+        const file = networkPath(root, meta.name);
+        const current: Publication = JSON.parse(readFileSync(file, "utf8"));
+        if (current.id === id)
+          writeFileSync(file, JSON.stringify({ ...current, network: JSON.parse(network) }));
       } catch {
         // removed meanwhile
       }
@@ -421,14 +443,38 @@ export function createDeviceFakeV2(options: DeviceFakeV2Options): DeviceProvider
     return meta;
   };
   /** Like requireExists, and starts a suspended instance (the contract's auto-start). */
-  const requireRunning = async (h: SandboxHandle): Promise<InstanceMeta> => {
+  const requireRunning = async (h: SandboxHandle, rules: OperationRules): Promise<InstanceMeta> => {
     const meta = await requireExists(h);
+    applyRules(h, meta, rules);
     const state = await readFile(join(instDir(h.id), "state"), "utf8").catch(() => "running");
     if (state !== "running") await writeFile(join(instDir(h.id), "state"), "running");
     return meta;
   };
-  const applyRules = async (id: string, rules: OperationRules) => {
-    await writeAtomic(join(instDir(id), "network.json"), JSON.stringify(rules.publicNetwork));
+  // One atomic rename publishes both policy and token. A device name survives replacement.
+  // The exclusive file serializes independent workers sharing a root. Contention or a
+  // crashed writer fails closed, and the test's temporary root owns the lock's lifetime.
+  const applyRules = (h: SandboxHandle, meta: InstanceMeta, rules: OperationRules) => {
+    const id = h.id;
+    const token = h.networkFence?.token;
+    if (token === undefined || !Number.isSafeInteger(token) || token < 0)
+      throw new Error("device-fake needs a valid network fence");
+    const file = networkPath(root, meta.name);
+    const lock = `${file}.lock`;
+    writeFileSync(lock, "", { flag: "wx" });
+    try {
+      if (existsSync(file)) {
+        const current: Publication = JSON.parse(readFileSync(file, "utf8"));
+        if (token < current.token)
+          throw new StaleFenceError("device-fake refused stale network rules", {
+            current: current.token,
+          });
+      }
+      const temp = `${file}.tmp`;
+      writeFileSync(temp, JSON.stringify({ token, id, network: rules.publicNetwork }));
+      renameSync(temp, file);
+    } finally {
+      unlinkSync(lock);
+    }
     // a narrowing cuts the open connections to public hosts it no longer allows, before the call
     // that brought it returns
     const network = rules.publicNetwork;
@@ -454,13 +500,13 @@ export function createDeviceFakeV2(options: DeviceFakeV2Options): DeviceProvider
     };
   };
   /**
-   * The latest public network of an instance, read from its `network.json` at every connection (so
+   * The latest public network of an instance, read from its device's publication at every connection (so
    * a narrowing another provider object applied holds at once); null (nothing public) before any
    * rules.
    */
   const publicNetworkOf = (id: string): OperationRules["publicNetwork"] | null => {
     try {
-      return JSON.parse(readFileSync(join(instDir(id), "network.json"), "utf8"));
+      return fakeNetwork(root, id);
     } catch {
       return null;
     }
@@ -855,7 +901,7 @@ export function createDeviceFakeV2(options: DeviceFakeV2Options): DeviceProvider
   };
   /** Checks a file call's path against its rules and returns the host path. */
   const writablePath = async (h: SandboxHandle, path: string, rules: OperationRules) => {
-    const meta = await requireRunning(h);
+    const meta = await requireRunning(h, rules);
     const m = mounts(h.id, meta);
     const p = hostPath(m, path);
     const refuse = () =>
@@ -919,6 +965,8 @@ export function createDeviceFakeV2(options: DeviceFakeV2Options): DeviceProvider
     async create({ name, image, limits, rules, fileSystem, signal, fence }) {
       signal.throwIfAborted();
       const parsed = parseOperationRules(rules);
+      if (!Number.isSafeInteger(fence?.token) || fence.token < 0)
+        throw new Error("device-fake needs a valid create fence");
       if (!(await stat(fsDir(fileSystem.id)).catch(() => null)))
         throw new FileSystemGoneError(`device-fake file system ${fileSystem.id} is gone`);
       const id = `fake-${randomUUID().slice(0, 8)}`;
@@ -932,20 +980,27 @@ export function createDeviceFakeV2(options: DeviceFakeV2Options): DeviceProvider
         fence: fence.token,
       };
       await writeAtomic(join(instDir(id), "meta.json"), JSON.stringify(meta));
-      await writeFile(join(instDir(id), "state"), "running");
-      await applyRules(id, parsed);
+
       // only `reapply-create-network-on-start` reads it
       await writeFile(
         join(instDir(id), "create-network.json"),
         JSON.stringify(parsed.publicNetwork),
       );
+      try {
+        applyRules({ id, networkFence: fence }, meta, parsed);
+      } catch (error) {
+        await rm(instDir(id), { recursive: true, force: true });
+        throw error;
+      }
+      await writeFile(join(instDir(id), "state"), "running");
       return { id };
     },
 
     async resume(h, { rules }, signal) {
       signal.throwIfAborted();
-      if ((await readMeta(h.id)) === null) return "gone";
-      await applyRules(h.id, parseOperationRules(rules));
+      const meta = await readMeta(h.id);
+      if (!meta) return "gone";
+      applyRules(h, meta, parseOperationRules(rules));
       await writeFile(join(instDir(h.id), "state"), "running");
       return "resumed";
     },
@@ -982,8 +1037,7 @@ export function createDeviceFakeV2(options: DeviceFakeV2Options): DeviceProvider
       signal.throwIfAborted();
       const req = parseStart(rawReq);
       checkStart(h.id, req.tag);
-      const meta = await requireRunning(h);
-      await applyRules(h.id, req.rules);
+      const meta = await requireRunning(h, req.rules);
       const m = mounts(h.id, meta);
       let stdout = Buffer.alloc(0);
       let stderr = Buffer.alloc(0);
@@ -1013,10 +1067,9 @@ export function createDeviceFakeV2(options: DeviceFakeV2Options): DeviceProvider
       signal.throwIfAborted();
       const req = parseStart(rawReq);
       checkStart(h.id, req.tag);
-      const meta = await requireRunning(h);
+      const meta = await requireRunning(h, req.rules);
       const existing = await readRecord(h.id, req.tag);
       if (existing !== null) return { startedAt: existing.startedAt };
-      await applyRules(h.id, req.rules);
       const file = join(tagsDir(h.id), `${req.tag}.out`);
       writeFileSync(file, "");
       let kept = 0;
@@ -1135,9 +1188,8 @@ export function createDeviceFakeV2(options: DeviceFakeV2Options): DeviceProvider
 
     async readFile(h, { path, maxBytes, rules }, signal) {
       signal.throwIfAborted();
-      const meta = await requireRunning(h);
+      const meta = await requireRunning(h, parseOperationRules(rules));
       // reads are not governed by rules, but the rules they carry are the latest the instance got
-      await applyRules(h.id, parseOperationRules(rules));
       const data = await readFile(hostPath(mounts(h.id, meta), path)).catch(() => null);
       if (data === null) return null;
       const truncated = data.byteLength > maxBytes;
@@ -1151,15 +1203,13 @@ export function createDeviceFakeV2(options: DeviceFakeV2Options): DeviceProvider
       signal.throwIfAborted();
       const parsed = parseOperationRules(rules);
       const p = await writablePath(h, path, parsed);
-      await applyRules(h.id, parsed);
       await mkdir(posix.dirname(p), { recursive: true });
       await writeFile(p, bytes);
     },
 
     async stat(h, { path, rules }, signal) {
       signal.throwIfAborted();
-      const meta = await requireRunning(h);
-      await applyRules(h.id, parseOperationRules(rules));
+      const meta = await requireRunning(h, parseOperationRules(rules));
       const s = await stat(hostPath(mounts(h.id, meta), path)).catch(() => null);
       return s === null ? null : { size: s.size, isDir: s.isDirectory() };
     },
