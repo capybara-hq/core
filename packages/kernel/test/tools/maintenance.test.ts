@@ -8,6 +8,8 @@ import { KernelConfigSchema } from "../../src/config/schema.js";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { migrate } from "../../src/db/migrator.js";
 import { createDb } from "../../src/db/pool.js";
+import { GrantRepair } from "../../src/devices/grant-repair.js";
+import { GrantWorker } from "../../src/devices/grant-worker.js";
 import { currentScope } from "../../src/infra/database/org-scope.js";
 import { LockService } from "../../src/infra/lock/lock.service.js";
 import { KernelModule } from "../../src/kernel.module.js";
@@ -130,7 +132,7 @@ describe("output-cleanup", () => {
     }
   });
 
-  it("未启动 worker 的实例（非 worker 角色）不处理维护任务", async () => {
+  it("only the worker role processes maintenance jobs", async () => {
     // the maintenance processor's module is imported by the worker role only
     const config = (roles: string[]) =>
       KernelConfigSchema.parse({
@@ -150,7 +152,13 @@ describe("output-cleanup", () => {
       (Reflect.getMetadata("providers", MaintenanceModule) as { provide: unknown }[]).map(
         (p) => p.provide ?? p,
       ),
-    ).toEqual([SandboxOperationReconcileJob, SandboxStopSweep, MaintenanceProcessor]);
+    ).toEqual([
+      GrantRepair,
+      GrantWorker,
+      SandboxOperationReconcileJob,
+      SandboxStopSweep,
+      MaintenanceProcessor,
+    ]);
   });
 });
 
