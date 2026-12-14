@@ -1812,3 +1812,39 @@ it("fits exact exits to the frame and refuses changed credentials during verific
     }),
   ).toMatchObject({ ok: false });
 });
+
+it("replays only a committed completion for the same original attempt and replacement key before ready", async () => {
+  const prior = randomUUID(),
+    boot = randomUUID(),
+    machineId = randomUUID(),
+    newMachineId = randomUUID();
+  const old = credential();
+  writeCredential(state, old);
+  new DebtKeys(state, old, () => prior).open(prior)?.ready(machineId);
+  const cred = { ...old, credential: "replacement" };
+  writeCredential(state, cred);
+  const session = () => new DebtKeys(state, cred, () => boot).open(boot);
+  const challenge = {
+    type: "debt.settle" as const,
+    machineId,
+    newMachineId,
+    attempt: randomUUID(),
+    work: [],
+    bootId: prior,
+    currentBootId: boot,
+  };
+  expect(await session()?.settle(challenge, async () => [])).toMatchObject({
+    ok: true,
+    mode: "reboot",
+  });
+  const replay = { machineId, newMachineId, attempt: challenge.attempt };
+  session()?.complete({ ...replay, attempt: randomUUID() });
+  session()?.complete({ ...replay, newMachineId: randomUUID() });
+  const foreign = { ...cred, credential: "foreign" };
+  writeCredential(state, foreign);
+  new DebtKeys(state, foreign, () => boot).open(boot)?.complete(replay);
+  writeCredential(state, cred);
+  expect(session()?.program.debtOrigins).toEqual([machineId]);
+  session()?.complete(replay);
+  expect(session()?.program.debtOrigins).toBeUndefined();
+});

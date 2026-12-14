@@ -25,6 +25,7 @@ interface KeyRecord {
   key: string;
   machineId?: string;
   bootId?: string;
+  pending?: { attempt: string; newMachineId: string; replacement: string; origin: string };
 }
 function privateKey(record: KeyRecord) {
   const key = createPrivateKey({
@@ -150,7 +151,6 @@ export class DebtKeys {
       }
       const debtOrigins = ids.slice(offset).concat(ids.slice(0, offset)).slice(0, 16);
       let target = own.machineId;
-      const signed = new Map<string, { path: string; machineId: string; recordHash: string }>();
       const attempts = new Set<string>();
       let expires = 0;
       const validate = () => {
@@ -235,20 +235,55 @@ export class DebtKeys {
               debtProofBytes(challenge, evidence),
               privateKey(record),
             ).toString("hex");
-            signed.set(attempt, { machineId, path, recordHash: hash(record) });
+            // The gateway can commit and lose its reply before ready. Record the
+            // exact replacement key as well as its ID before sending any proof.
+            withStateLock(this.stateDir, () => {
+              validate();
+              if (hash(read(path, scope)) !== hash(record)) throw Error("Origin changed");
+              writePrivate(
+                path,
+                JSON.stringify({
+                  ...record,
+                  pending: {
+                    attempt,
+                    newMachineId,
+                    replacement: debtCommitment,
+                    origin: hash(record.key),
+                  },
+                }),
+              );
+            });
+            if (performance.now() >= expires) return no;
             return { ...evidence, proof };
           } catch {
             return no;
           }
         },
         complete: (frame: { attempt: string; machineId: string; newMachineId: string }) => {
-          const result = signed.get(frame.attempt);
-          if (!result || frame.newMachineId !== target || frame.machineId !== result.machineId)
-            return;
-          validate();
-          if (hash(read(result.path, scope)) !== result.recordHash) return;
-          unlinkSync(result.path);
-          signed.delete(frame.attempt);
+          const { machineId, newMachineId, attempt } = frame;
+          if (!debtOrigins.includes(machineId) || (target && newMachineId !== target)) return;
+          const path = available.get(machineId);
+          if (!path) return;
+          try {
+            withStateLock(this.stateDir, () => {
+              validate();
+              const old = read(path, scope);
+              const pending = old.pending;
+              if (
+                old.machineId !== machineId ||
+                !pending ||
+                pending.attempt !== attempt ||
+                pending.newMachineId !== newMachineId ||
+                pending.replacement !== debtCommitment ||
+                pending.origin !== hash(old.key)
+              )
+                return;
+              target = newMachineId;
+              unlinkSync(path);
+            });
+          } catch {
+            // A missing key or failed local erase cannot prevent new admission.
+          }
         },
       };
     });
