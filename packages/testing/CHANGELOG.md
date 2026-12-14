@@ -1,5 +1,25 @@
 # @capybara-hq/testing
 
+## 0.1.0-rc.92
+
+### Minor Changes
+
+- f3cb97c: Check foreground command output and terminal status on nonzero exit, timeout and kill. Verify that a killed command cannot run again under its original tag.
+
+### Patch Changes
+
+- a4fb39f: Drive channel load through a gateway connection, inbound callbacks and channel sends and edits in both benchmark arms.
+- 0a83c2f: Pin a trusted source fixture and its exact sensitive permissions in a disposable test kernel or dual replica harness.
+- d74e704: Allow test kernels and dual replicas to pin a source channel fixture to its local fake service.
+- Updated dependencies [86cebe4]
+- Updated dependencies [4279a90]
+- Updated dependencies [0a83c2f]
+- Updated dependencies [d74e704]
+- Updated dependencies [b001599]
+  - @capybara-hq/kernel@0.1.0-rc.186
+  - @capybara-hq/plugin-sdk@0.1.0-rc.131
+  - @capybara-hq/plugin-tools@0.1.0-rc.47
+
 ## 0.1.0-rc.91
 
 ### Minor Changes

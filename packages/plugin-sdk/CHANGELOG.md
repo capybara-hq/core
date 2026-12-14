@@ -1,5 +1,11 @@
 # @capybara-hq/plugin-sdk
 
+## 0.1.0-rc.131
+
+### Patch Changes
+
+- 4279a90: Distinguish approval, input and general web links from account linking on channel cards.
+
 ## 0.1.0-rc.130
 
 ### Minor Changes
