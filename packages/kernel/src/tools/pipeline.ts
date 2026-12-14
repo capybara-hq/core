@@ -3593,7 +3593,9 @@ export class ToolPipeline {
       // that needs more reach is refused now: admission could never run what an approval allowed
       const unverified = buildPermissionCandidate(
         { toolKey: tool.key, specHash: tool.specHash, rawInput: call.input, validatedInput: input },
-        facts,
+        // Whole-instance reach requires verified support. Do not ask for a directory grant
+        // while the provider cannot confirm the instance boundary.
+        facts.owner ? facts : { ...facts, baseWriteDirectories: [facts.workingRoot] },
         [device.home, device.deviceHome],
         {
           backgroundMaxSeconds: backgroundMaxSeconds(this.config.get()),

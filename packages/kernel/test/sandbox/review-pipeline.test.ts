@@ -853,42 +853,20 @@ describe("the command review in the pipeline", () => {
     expect((await decide(ask.id, { decision: "deny" })).statusCode).toBe(200);
   });
 
-  it("file writes: outside the workspace asks (once), Capybara's own files are denied", async () => {
+  it("cloud writes respect provider mounts and the review still denies tooling edits", async () => {
     const conv = await createConv(owner, orgId, agentId);
-    await postMessage(
-      owner,
-      orgId,
+    // The instance boundary needs no directory approval. The fake mounts still exclude /etc.
+    const refused = await call(
       conv,
-      `tool:Write:${JSON.stringify({ file_path: "/etc/capybara-t7/note.txt", content: "x" })}`,
+      "Write",
+      { file_path: "/etc/capybara-t7/note.txt", content: "x" },
+      1,
     );
-    const ask = await pendingCommandAsk(conv);
-    await waitRunWaiting(conv);
-    expect(ask.tool_key).toBe("Write");
-    expect(ask.detail as Record<string, unknown>).toMatchObject({
-      kind: "write",
-      command: "Write",
-      path: "/etc/capybara-t7/note.txt",
-      rule: "ask.outside-write",
-    });
-    // the ask is about the proposed directory: a grant belongs to this one call, never the session
-    expect(ask.scopes).toEqual(["once"]);
-    expect(ask.detail as Record<string, unknown>).toMatchObject({
-      permissionScope: {
-        writeDirectories: ["/etc/capybara-t7"],
-        hosts: [],
-      },
-    });
-    expect((await decide(ask.id, { decision: "approve", scope: "once" })).statusCode).toBe(200);
-    await waitForTerminal(db, conv, 1, 30_000);
-    // The approval cannot make /etc accessible on the fake provider's three mounts.
-    const refused = (await results(conv)).at(-1) as ToolResult;
     expect(refused.payload.isError).toBe(true);
     expect(refused.payload.content).toContain(SCOPE_DENIED_TOOL_TEXT);
-    expect(refused.payload.review).toMatchObject({
-      decision: "allow",
-      by: "person",
-      rule: "ask.outside-write",
-    });
+    expect(
+      await db.selectFrom("approvals").select("id").where("conversation_id", "=", conv).execute(),
+    ).toEqual([]);
 
     // Capybara's own device files: denied by the review, never a card
     const denied = await call(
@@ -1280,35 +1258,15 @@ describe("the permission review order", () => {
     expect(asks).toEqual([]);
   });
 
-  it("an outside Write asks with the directory proposal; approved, the grant lets it write", async () => {
+  it("cloud writes outside the working directory use instance rules without a grant", async () => {
     const conv = await createConv(owner, orgId, agentId);
     const target = "/tmp/capybara-grant/note.txt";
-    await postMessage(
-      owner,
-      orgId,
-      conv,
-      `tool:Write:${JSON.stringify({ file_path: target, content: "granted" })}`,
-    );
-    const ask = await pendingCommandAsk(conv);
-    await waitRunWaiting(conv);
-    expect(ask.detail as Record<string, unknown>).toMatchObject({
-      kind: "write",
-      targetPath: target,
-      permissionScope: {
-        writeDirectories: ["/tmp/capybara-grant"],
-        hosts: [],
-      },
-    });
-    expect((await decide(ask.id, { decision: "approve", scope: "once" })).statusCode).toBe(200);
-    await waitForTerminal(db, conv, 1, 30_000);
-    const r = (await results(conv)).at(-1) as ToolResult;
+    const r = await call(conv, "Write", { file_path: target, content: "inside" }, 1);
     expect(r.payload.isError, r.payload.content).toBe(false);
     expect(r.payload.content).toContain(`Created ${target}`);
-    expect(r.payload.review).toMatchObject({ decision: "allow", by: "person" });
-    const [grant] = await grantsOf(conv);
-    expect(grant).toMatchObject({ source: "human" });
+    expect(await grantsOf(conv)).toEqual([]);
     const write = (await intentsOf(conv)).find((i) => i.method === "writeFile");
-    expect(write?.call_id).toBe(grant?.call_id);
+    expect(write?.rules).toMatchObject({ writeRoots: "instance" });
   });
 });
 
@@ -1363,25 +1321,14 @@ describe("the first managed call of a device", () => {
     expect(await asksOf(conv)).toEqual([]);
   });
 
-  it("a fresh cloud device's first outside Write asks with the proposal; approved, the grant lets it write", async () => {
+  it("the first cloud write uses the whole instance without an approval", async () => {
     const conv = await createConv(owner, orgId, agentId);
     await freshDevice(conv);
     const target = "/tmp/capybara-first/note.txt";
-    await postMessage(
-      owner,
-      orgId,
-      conv,
-      `tool:Write:${JSON.stringify({ file_path: target, content: "first" })}`,
-    );
-    const ask = await pendingCommandAsk(conv);
-    expect(ask.detail as Record<string, unknown>).toMatchObject({
-      permissionScope: { writeDirectories: ["/tmp/capybara-first"] },
-    });
-    expect((await decide(ask.id, { decision: "approve", scope: "once" })).statusCode).toBe(200);
-    await waitForTerminal(db, conv, 1, 30_000);
-    const r = (await results(conv)).at(-1) as ToolResult;
+    const r = await call(conv, "Write", { file_path: target, content: "first" }, 1);
     expect(r.payload.isError, r.payload.content).toBe(false);
     expect(r.payload.content).toContain(`Created ${target}`);
+    expect(await asksOf(conv)).toEqual([]);
   });
 
   it("a device whose instance stays unverified refuses an outside Write with no ask", async () => {
