@@ -148,14 +148,14 @@ interface Setup {
   enrollment: ExpectedEnrollment;
 }
 
-function answer(dev: Device, deviceId: string) {
+function answer(dev: Device, workspace: string) {
   return (req: KernelReq) => {
     switch (req.op) {
       case "create":
         return {
           roots: {
             ...DEFAULT_SANDBOX_ROOTS,
-            workspace: `/home/me/.capybara/workspace/${deviceId}`,
+            workspace,
           },
         };
       case "resume":
@@ -219,7 +219,7 @@ afterAll(async () => {
   await Promise.all([pgc?.stop(), rd?.stop()]);
 });
 
-async function setup(): Promise<Setup> {
+async function setup(workspace?: string): Promise<Setup> {
   const login = `m-${randomUUID().slice(0, 8)}`;
   const accountId = (
     await accountsFor(db).createLocal({ login, password: PW, displayName: `Dev ${login}` })
@@ -245,9 +245,14 @@ async function setup(): Promise<Setup> {
   );
   const dev: Device = { private: new Set([DB, "10.0.0.9"]) };
   const consent = { epoch: randomUUID(), revision: 1, outsideSandbox: false, hostServices: false };
-  const machine = new FakeMachine(wsUrl, device.credential, answer(dev, device.deviceId), {
-    hello: false,
-  });
+  const machine = new FakeMachine(
+    wsUrl,
+    device.credential,
+    answer(dev, workspace ?? `/home/me/.capybara/workspace/${device.deviceId}`),
+    {
+      hello: false,
+    },
+  );
   open.push(machine);
   await machine.opened;
   machine.hello({ home: "/home/me", consent });
@@ -615,7 +620,22 @@ describe("unattended runs", () => {
     ).toEqual([]);
   });
 
-  it("an explicit private host delegation reaches the unattended exec without an ask or a missing grant", async () => {
+  it.each(["/workspace", "/home/me/.capybara/workspace/another-device"])(
+    "refuses the first command when the machine returns %s as its workspace",
+    async (workspace) => {
+      const s = await setup(workspace);
+      const taskId = await createTask(s);
+      await delegateTask(s, taskId, [DB]);
+      const run = await taskRun(s, taskId, false);
+      expect(await curlStep(s, run, taskId, [DB], false)).toEqual({ kind: "done" });
+      expect(s.machine.frames.some((f) => f.type === "req" && f.op === "create")).toBe(true);
+      expect(curlExecs(s.machine)).toEqual([]);
+      const [result] = await results(s.conversationId);
+      expect(result?.content).toContain("The reported workspace does not match this device");
+    },
+  );
+
+  it("the first command commits the owner's workspace and uses the explicit task host grant without asking", async () => {
     const s = await setup();
     const taskId = await createTask(s);
     const { delegation } = await delegateTask(s, taskId, [DB]);
@@ -623,6 +643,16 @@ describe("unattended runs", () => {
     expect(await curlStep(s, run, taskId, [DB, "files.example.com"], false)).toEqual({
       kind: "done",
     });
+    const ops = s.machine.frames.flatMap((f) =>
+      f.type === "req" && (f.op === "create" || f.op === "exec") ? [f.op] : [],
+    );
+    expect(ops).toEqual(["create", "exec"]);
+    const instance = await db
+      .selectFrom("device_instances")
+      .select("permission_roots")
+      .where("device_id", "=", s.deviceId)
+      .executeTakeFirstOrThrow();
+    expect(instance.permission_roots?.workspace).toBe(`/home/me/.capybara/workspace/${s.deviceId}`);
     const [request] = curlExecs(s.machine);
     if (!request) throw new Error("Missing delegated command");
     expect(request.rules.privateHosts).toEqual([DB]);

@@ -86,6 +86,8 @@ export interface WorkingFacts {
   /** The root conversation's latest project snapshot; null: free, or none recorded yet. */
   project: WorkingProject | null;
   declarations?: DeviceProviderDeclarations;
+  /** Historical paths and the cloud default cannot establish an owner workspace for review. */
+  needsOwnerStart?: true;
 }
 
 export const permissionScopeHash = (value: unknown): string =>
@@ -401,7 +403,13 @@ export class PermissionFacts {
       : reported?.startsWith("/")
         ? reported
         : homeOf(workspace);
-    return { workspace, home, project, ...(declarations && { declarations }) };
+    return {
+      workspace,
+      home,
+      project,
+      ...(declarations && { declarations }),
+      ...(declarations?.owner && !applied && { needsOwnerStart: true as const }),
+    };
   }
 
   /**

@@ -69,6 +69,7 @@ export interface NewConversationDevice {
 
 /** What the command review needs to know about a call's device (auto mode spec §5.1, §5.4). */
 export interface CommandReviewFacts {
+  needsOwnerStart?: true;
   deviceId: string;
   deviceName: string;
   /** The device owner: a run the owner started itself is attended (spec §3, decision 3). */
@@ -169,7 +170,7 @@ export class ConversationDevices {
     ]);
     if (device === undefined) return null;
     const mode = level?.mode ?? "sandbox";
-    const { workspace, home, project } = await this.workingFacts(
+    const { workspace, home, project, needsOwnerStart } = await this.workingFacts(
       orgId,
       rootConversationId,
       conversationId,
@@ -178,6 +179,7 @@ export class ConversationDevices {
     return {
       deviceId,
       deviceName: device.name ?? deviceId,
+      ...(needsOwnerStart && { needsOwnerStart }),
       ownerAccountId: conv.account_id,
       mode,
       allowedMode: level?.allowedMode ?? "sandbox",

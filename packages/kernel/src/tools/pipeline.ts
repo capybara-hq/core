@@ -886,6 +886,7 @@ const FAIL_CLOSED_CODES: ReadonlySet<string> = new Set([
   "forbidden",
   "conflict",
   "conversation.not_found",
+  "device.unavailable",
 ]);
 /** What the model gets when the permission check of its call refused (fail closed). */
 export const permissionCheckFailedText = (why: string): string =>
@@ -3469,11 +3470,14 @@ export class ToolPipeline {
     // A settled refusal belongs to this call, not to a replaceable permission revision.
     if (previous && !["pending", "approved", "superseded"].includes(previous.status))
       return this.settledCommandAsk(previous, tool.key);
-    const device = await this.deps.devices.reviewFacts(
-      ctx.orgId,
-      ctx.parent?.rootConversationId ?? ctx.conversationId,
-      ctx.conversationId,
-    );
+    const devices = this.deps.devices;
+    const readDevice = () =>
+      devices.reviewFacts(
+        ctx.orgId,
+        ctx.parent?.rootConversationId ?? ctx.conversationId,
+        ctx.conversationId,
+      );
+    let device = await readDevice();
     if (!device) return null;
     // a run another account triggered never uses the owner's device (the tool refuses it): there
     // is no permission authority of that account here to review against
@@ -3484,6 +3488,46 @@ export class ToolPipeline {
       holderConversationId: ctx.conversationId,
       actor: { accountId: ctx.accountId, conversationId: ctx.conversationId, runId: ctx.runId },
     };
+    // The first owner call has no committed roots. Establish them under the lifecycle
+    // lease before preview, then read the same binding again for command review.
+    if (device.needsOwnerStart) {
+      if (
+        !this.sandboxes ||
+        !(await this.permissionAuthority.isActiveMember(ctx.orgId, ctx.accountId))
+      )
+        throw new ApiError("forbidden", "The device owner is no longer authorized.");
+      if (
+        unattendedRules(ctx.unattended) &&
+        !(await liveDelegation(this.deps.db, {
+          orgId: ctx.orgId,
+          deviceId: device.deviceId,
+          accountId: ctx.accountId,
+          taskId: ctx.unattended.taskId,
+        }))
+      )
+        throw new ApiError("forbidden", "Confirm an active device grant for this task.");
+      try {
+        await this.sandboxes.ensureRunning(use, ctx.signal);
+      } catch (err) {
+        ctx.signal.throwIfAborted();
+        this.deps.log.warn("cannot start the owner device before review", {
+          deviceId: device.deviceId,
+          err,
+        });
+        throw new ApiError(
+          "device.unavailable",
+          "The device could not start. Check its connection and try again.",
+        );
+      }
+      device = await readDevice();
+      if (
+        !device ||
+        device.deviceId !== use.deviceId ||
+        device.ownerAccountId !== ctx.accountId ||
+        device.needsOwnerStart
+      )
+        throw new ApiError("conflict", "The device workspace changed or could not be verified.");
+    }
     const preview = () =>
       (this.permissionAuthority as SandboxOperationAuthority).previewCall(
         use,
