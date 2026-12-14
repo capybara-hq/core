@@ -122,6 +122,8 @@ beforeAll(async () => {
   });
   k.app.get(LockedIntervalScheduler).stop(RELAY);
   k.app.get(LockedIntervalScheduler).stop(OUTBOX_RELAY_JOB);
+  // Both overdue cases drive the sweep themselves and assert which rows they claim.
+  k.app.get(LockedIntervalScheduler).stop(EXTENSION_DB_LOGIN_SWEEP_JOB);
   logins = k.app.get(ExtensionDbLogins);
   reconciler = k.app.get(ExtensionDbLoginReconciler);
   identity = k.app.get(ConfiguredExtensionDbIdentity);
@@ -797,11 +799,8 @@ it("still purges after the sweep moved a pending purge to a new generation", asy
     .set({ updated_at: sql<Date>`now() - interval '2 hours'` })
     .where("name", "=", name)
     .execute();
-  // Reproduce a five-minute tick landing after the row becomes overdue.
-  const sweep = k.app.get(ExtensionDbLoginSweep);
-  if (k.app.get(LockedIntervalScheduler).names().includes(EXTENSION_DB_LOGIN_SWEEP_JOB))
-    await sweep.sweep();
-  expect(await sweep.oweOverdue()).toContain(name);
+  expect(k.app.get(LockedIntervalScheduler).names()).not.toContain(EXTENSION_DB_LOGIN_SWEEP_JOB);
+  expect(await k.app.get(ExtensionDbLoginSweep).oweOverdue()).toContain(name);
   expect(await row(name)).toMatchObject({ generation: generation + 1 });
   expect(
     await db
