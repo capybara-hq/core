@@ -697,7 +697,10 @@ describe("runModelStep", () => {
     });
     await say("hi");
     const timers = captureRetryWait();
+    // Simulate LockedInterval rearming on a 30 s boundary while capture is active.
+    const background = setTimeout(() => {}, 30_000);
     try {
+      background.unref();
       const pending = step({
         agent: agentWith({ model: { provider: "stub", model: "flaky" } }),
         deadline: Date.now() + 120_000,
@@ -709,6 +712,7 @@ describe("runModelStep", () => {
       expect(n).toBe(2);
       expect(r.content).toEqual([{ type: "text", text: "after the wait" }]);
     } finally {
+      clearTimeout(background);
       timers.restore();
     }
   });
