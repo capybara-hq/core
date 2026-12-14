@@ -39,23 +39,19 @@ interface NetworkApprovalDetailBase {
 /**
  * A network ask's detail (network ask spec §6.1): a command on a device was refused these hosts by
  * the device's own policy (`kind` absent or `command`), or a device service such as the agent's
- * browser was (`service`, browser use spec §7.1: offers only "always").
+ * browser was (`service`).
  */
 export type NetworkApprovalDetail =
   | (NetworkApprovalDetailBase & {
       kind?: "command";
-      /**
-       * `private`: private addresses a device with an owner refused (device model simplification
-       * §5.2): offers only "Allow on this device" (`always`, remembered on the device) and "Deny".
-       */
       class?: "private";
-      replacingHosts?: string[];
       hosts: { host: string; port: number }[];
       command: string;
       description: string | null;
     })
   | (NetworkApprovalDetailBase & {
       kind: "service";
+      class?: "private";
       /** The extension whose service asked. */
       service: string;
       /** The page the service was loading, when known. */
@@ -94,7 +90,8 @@ export interface SiteApprovalDetail extends SiteApprovalSummary {
  * timeline event keeps only a clipped copy).
  */
 export interface CommandAskDetail {
-  outsideExec?: import("./signing").OutsideExec;
+  enableOutsideSandbox?: boolean;
+  outsideExec?: { command: string; cwd?: string; timeoutMs: number };
   /** The exact reach this ask grants (absent on older asks). */
   permissionScope?: PermissionScope;
   /**
@@ -158,12 +155,11 @@ export interface Approval {
    * `network`: a device refused a command network hosts; `command`: a command review ask;
    * `secure_input`: the person types a call's secret fields (`input` is null).
    */
-  kind?: "tool" | "network" | "git" | "command" | "secure_input" | "signature";
+  kind?: "tool" | "network" | "git" | "command" | "secure_input";
   /** A network ask's detail; null for other approvals. */
   detail?: NetworkApprovalDetail | null;
   /** A command review ask's detail; null for other approvals. */
   command?: CommandAskDetail | null;
-  signingRequests?: import("./signing").SigningRequest[];
   conversationId: string;
   runId: string;
   callId: string;

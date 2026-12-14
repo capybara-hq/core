@@ -9,10 +9,10 @@ import { RESET_POLL_DEADLINE_MS, RESET_POLL_MS, resetPollInterval } from "../src
 import { keys } from "../src/lib/query/keys";
 import { bodyOf, type Call, json, lastStubRoutes, stubApi } from "./support/api";
 import { resetNavigation } from "./support/navigation";
+import { ownerRoutes } from "./support/owner";
 import { personAvatarSrc } from "./support/person";
 import { renderRouteEmptyCache, renderRouteWithCache } from "./support/query";
 import { expectNoFirstPaintFetch } from "./support/server";
-import { signingRoutes } from "./support/signing";
 
 vi.mock("../src/i18n/navigation", () => import("./support/navigation"));
 vi.mock("next/navigation", () => ({
@@ -71,10 +71,6 @@ const dev = (over: Record<string, unknown> = {}) => {
     name: "Build box",
     isDefault: false,
     ownerKind: "personal",
-    provider: "sandbox-docker",
-    providerDisplayName: dialIn
-      ? { en: "Local machine", zh: "本机" }
-      : { en: "Docker devices", zh: "Docker 设备" },
     dialIn,
     available: true,
     report: REPORT,
@@ -83,11 +79,23 @@ const dev = (over: Record<string, unknown> = {}) => {
     sandbox: sandbox(),
     filesLost: false,
     instance: null,
-    limits: { cpu: 2, memoryMb: 2048, diskMb: 10240, network: { kind: "open-public", hosts: [] } },
+    limits: { cpu: 2, memoryMb: 2048, diskMb: 10240 },
     keepAwake: dialIn ? "while-busy" : null,
-    hostServices: dialIn ? { state: null, services: [] } : null,
     createdAt: T,
     ...over,
+    provider: {
+      id: over.provider ?? "sandbox-docker",
+      displayName: dialIn
+        ? { en: "Local machine", zh: "本机" }
+        : { en: "Docker devices", zh: "Docker 设备" },
+      declarations: {
+        owner: dialIn,
+        outsideSandbox: dialIn,
+        privateHosts: dialIn,
+        hostServices: dialIn,
+        egressAllowlist: !dialIn,
+      },
+    },
   };
 };
 
@@ -110,7 +118,7 @@ const renderDevice = async (
   calls = stubApi({
     [`GET ${BASE}/e1`]: () => json(200, { device }),
     [`GET ${PROJECTS}`]: () => json(200, projectList()),
-    ...signingRoutes(`${BASE}/e1`),
+    ...ownerRoutes(`${BASE}/e1`),
     [`GET ${BASE}/e1/private-hosts`]: () => json(200, { items: [] }),
     [`PATCH ${BASE}/e1`]: () => json(200, { device }),
     ...opts.routes,
@@ -201,23 +209,8 @@ describe("one device page for every provider", () => {
   it("概览 speaks the UI language and has no limits block without limits", async () => {
     await renderDevice(dev(), { locale: "zh" });
     expect(await screen.findByText(REPORT.description.zh)).toBeTruthy();
-    expect(document.querySelector('[data-part="key-value-row"]')).toBeNull();
+    expect(screen.getByText(Z.declarations.owner)).toBeTruthy();
     expect(screen.getByText(Z.detail.filesAndSuspendNote)).toBeTruthy();
-  });
-
-  it("概览 shows the provider's change hint in the page language, and none without one", async () => {
-    const changeHint = {
-      en: "Only the computer's owner changes these, on the computer.",
-      zh: "只有电脑的所有者能在电脑上更改这些。",
-    };
-    const { unmount } = await renderDevice(dev({ report: { ...REPORT, changeHint } }), {
-      locale: "zh",
-    });
-    expect(await screen.findByText(changeHint.zh)).toBeTruthy();
-    expect(screen.queryByText(changeHint.en)).toBeNull();
-    unmount();
-    await renderDevice(dev({ report: { ...REPORT, changeHint } }));
-    expect(await screen.findByText(changeHint.en)).toBeTruthy();
   });
 
   it.each([
@@ -314,12 +307,12 @@ describe("one device page for every provider", () => {
     expect(findNestedBoxes(document.body)).toEqual([]);
   });
 
-  it("an owner device starts with keys, delegations and consents when no signatures are pending", async () => {
+  it("an owner device starts with local permissions and grants", async () => {
     await renderDevice(dev({ provider: "device-local", online: true, report: REPORT }));
     await screen.findByRole("tab", { name: E.detail.tabOverview });
     await vi.waitFor(() =>
       expect([...document.querySelectorAll('[data-part="form-section"]')].map((s) => s.id)).toEqual(
-        ["keys", "delegations", "consents", "about", "approvals", "keep-awake", "files"],
+        ["consents", "delegations", "about", "approvals", "keep-awake", "files"],
       ),
     );
     const template = document.querySelector('[data-template="DetailPage"]') as HTMLElement;

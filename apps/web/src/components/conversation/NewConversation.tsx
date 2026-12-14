@@ -21,7 +21,12 @@ import { type ReactNode, useEffect, useRef, useState } from "react";
 import { useRouter } from "../../i18n/navigation";
 import { avatarValue, setupReady } from "../../lib/agents";
 import { targetRowId } from "../../lib/conversation-targets";
-import { type FirstMessageRequest, submitFirstMessage } from "../../lib/conversations";
+import {
+  type FirstMessageRequest,
+  type LocalLaunch,
+  submitFirstMessage,
+} from "../../lib/conversations";
+import { deviceHasOwner } from "../../lib/devices";
 import { extensionLabel } from "../../lib/extension-label";
 import { type GreetingLines, greetingBucket, pickGreeting } from "../../lib/greeting";
 import { orderAgents } from "../../lib/new-conversation-agent";
@@ -38,6 +43,7 @@ import { devicesQuery } from "../../lib/query/devices";
 import { keys } from "../../lib/query/keys";
 import { libraryFileQuery } from "../../lib/query/library";
 import { useAppMutation } from "../../lib/query/mutation";
+import { type GrantInput, issueGrant } from "../../lib/query/owner";
 import { conversationGroupsQuery, readinessQuery } from "../../lib/query/shell";
 import { conversationTargetsQuery } from "../../lib/query/targets";
 import { useWorkspace } from "../../lib/query/workspace";
@@ -46,7 +52,6 @@ import { DeviceCreateDialog } from "../DeviceCreateDialog";
 import { ExtensionSlot } from "../extension-ui/ExtensionSlot";
 import { FormError } from "../form-error";
 import { NoAccess } from "../NoAccess";
-import { useSigningRetry } from "../SigningCard";
 import { useSession } from "../shell/session";
 import { useDeviceName } from "../use-device-name";
 import { useEnableAsk } from "../use-enable-ask";
@@ -68,6 +73,7 @@ import {
   settleFirstMessage,
   startFirstMessage,
 } from "./first-message-attempt";
+import { LaunchReview } from "./LocalMode";
 import { PendingBubbles, usePendingSends } from "./PendingBubbles";
 import { PROFILE_KEY, usePermissionChoice } from "./PermissionPicker";
 import { PlanningBlock } from "./Thread";
@@ -218,35 +224,33 @@ export function useNewConversationPage(
     ?.providers;
   // The answer seeds the new conversation's cache; the sidebar's groups are read again without
   // the navigation waiting for them (they show the new conversation when they land).
-  const signing = useSigningRetry(orgId);
   const create = useAppMutation({
-    fn: async (v: { orgId: string; serializedBody: string; sentAt: number; files: boolean }) => {
+    fn: async (v: {
+      orgId: string;
+      serializedBody: string;
+      sentAt: number;
+      files: boolean;
+      grant: GrantInput | undefined;
+    }) => {
       const body = JSON.parse(v.serializedBody);
       const automatic =
-        body.permission &&
-        body.permission.profile !== "request-approval" &&
-        devices?.items.some((d) => d.id === body.deviceId && d.dialIn);
+        body.permission && body.permission.profile !== "request-approval" && v.grant;
       const serialized = automatic
         ? JSON.stringify({ ...body, permission: { profile: "request-approval" } })
         : v.serializedBody;
-      const r = await signing.retry(
-        (proof) =>
-          submitFirstMessage(v.orgId, proof ? JSON.stringify({ ...body, ...proof }) : serialized),
-        { deviceId: body.deviceId },
-      );
+      const r = await submitFirstMessage(v.orgId, serialized);
       // Creation has committed. Never resubmit a message if the profile change is cancelled.
       if (automatic && alive.current) {
         try {
           const id = r.conversation.id;
           const current = await getConversationPermissions(v.orgId, id);
-          await signing.retry(
-            () =>
-              setConversationPermissions(v.orgId, id, {
-                ...body.permission,
-                expectedRevision: current.revision,
-              }),
-            { deviceId: current.deviceId ?? undefined, conversationId: id },
-          );
+          if (current.deviceId !== body.deviceId || !current.owner)
+            throw new Error("Device changed");
+          await issueGrant(v.orgId, body.deviceId, automatic, { conversationId: id });
+          await setConversationPermissions(v.orgId, id, {
+            ...body.permission,
+            expectedRevision: current.revision,
+          });
         } catch (error) {
           toast.error(errorMessage(error));
         }
@@ -281,7 +285,8 @@ export function useNewConversationPage(
     project: device.project,
     deviceLabel: chosenDevice ? nameOf(chosenDevice) : "—",
     context: "new",
-    ...(chosenDevice?.dialIn && { initial: "request-approval" as const }),
+    ...(chosenDevice &&
+      deviceHasOwner(chosenDevice) && { ownerDevice: true, initial: "request-approval" as const }),
   });
   /** This page's first-send attempts, oldest first (they outlive the composer's remounts). */
   const [attempts, setAttempts] = useState<FirstMessageAttempt[]>([]);
@@ -325,6 +330,7 @@ export function useNewConversationPage(
       const { conversation } = await create.mutateAsync({
         orgId: attempt.orgId,
         serializedBody: attempt.serializedBody,
+        grant: attempt.grant,
         files: (attempt.message.files?.length ?? 0) > 0,
         // this tab's clock at the send: the working line's backstop counts from it
         sentAt: Date.now(),
@@ -369,6 +375,7 @@ export function useNewConversationPage(
     }
   };
 
+  const [review, setReview] = useState<{ launch: LocalLaunch; answer: (yes: boolean) => void }>();
   const send = async (m: ComposerMessage): Promise<SendResult> => {
     if (!agent && !pickedTarget) return { ok: false, error: new Error("no agent") };
     if (inFlight.current) return { ok: false, error: new Error("a first message is on its way") };
@@ -386,6 +393,36 @@ export function useNewConversationPage(
         ...(device.project !== undefined ? { project: device.project } : {}),
         ...targetChoice.picks,
       };
+      if (pickedTarget.extension === "local-agents") {
+        const mode = targetChoice.picks.mode;
+        const targetDevice = pickedTarget.target.devices.find(
+          (d) => d.deviceId === device.deviceId,
+        );
+        const launch = targetDevice?.modes.find((m) => m.id === mode)?.launch;
+        if (
+          targetDevice?.restarting ||
+          !launch ||
+          launch.agent !== pickedTarget.target.key ||
+          launch.mode !== mode ||
+          (device.project && !device.projectPath)
+        ) {
+          setError(t(targetDevice?.restarting ? "restarting" : "noLaunch"));
+          return { ok: false, error: new Error("No matching local mode") };
+        }
+        const confirmedLaunch = {
+          deviceId: device.deviceId,
+          agent: launch.agent,
+          mode: launch.mode,
+          root: device.projectPath ?? `~/.capybara/workspace/${device.deviceId}`,
+        };
+        inFlight.current = true;
+        const accepted = await new Promise<boolean>((answer) =>
+          setReview({ launch: confirmedLaunch, answer }),
+        );
+        inFlight.current = false;
+        if (!accepted || !alive.current) return { ok: false, error: new Error("Cancelled") };
+        request.confirmedLaunch = confirmedLaunch;
+      }
     } else {
       // never reached here (no recorded profile is passed): an Auto choice without consent never sends
       if (!agent || permission.selection === null)
@@ -406,11 +443,12 @@ export function useNewConversationPage(
     }
     // The same request again is the original's retry (same id, same bytes); anything changed is
     // a new logical request with an id of its own, even when the composer kept its draft's id.
-    const original = recoverableFor(attempts, firstMessageIntent(orgId, request));
+    const grant = pickedTarget ? undefined : permission.grant;
+    const original = recoverableFor(attempts, firstMessageIntent(orgId, request, grant));
     if (original) return run(retryFirstMessage(original), m);
     const taken = attempts.some((a) => a.clientMessageId === m.clientMessageId);
     return run(
-      startFirstMessage(orgId, request, m, taken ? newClientMessageId() : m.clientMessageId),
+      startFirstMessage(orgId, request, m, taken ? newClientMessageId() : m.clientMessageId, grant),
       m,
     );
   };
@@ -426,13 +464,17 @@ export function useNewConversationPage(
           ...targetChoice.picks,
         })
       : agent && permission.selection !== null
-        ? firstMessageControls(orgId, {
-            agentId: agent.id,
-            message: { text: "", ...selection.pending },
-            permission: permission.selection,
-            ...(device.deviceId !== undefined ? { deviceId: device.deviceId } : {}),
-            ...(device.project !== undefined ? { project: device.project } : {}),
-          })
+        ? firstMessageControls(
+            orgId,
+            {
+              agentId: agent.id,
+              message: { text: "", ...selection.pending },
+              permission: permission.selection,
+              ...(device.deviceId !== undefined ? { deviceId: device.deviceId } : {}),
+              ...(device.project !== undefined ? { project: device.project } : {}),
+            },
+            permission.grant,
+          )
         : undefined;
   /** A recovery line names its attempt: the start of its text, its profile and its device. */
   const summaryOf = (a: FirstMessageAttempt) => {
@@ -591,7 +633,23 @@ export function useNewConversationPage(
             {device.unavailable}
           </Text>
         ) : null}
-        {signing.dialog}
+        {review && (
+          <LaunchReview
+            launch={review.launch}
+            name={chosenDevice ? nameOf(chosenDevice) : review.launch.deviceId}
+            cancel={() => {
+              review.answer(false);
+              setReview(undefined);
+            }}
+            confirm={() => {
+              review.answer(true);
+              setReview(undefined);
+            }}
+          />
+        )}
+        {pickedTarget?.target.devices.some((d) => d.restarting) && !device.deviceId && (
+          <Text tone="warn">{t("restarting")}</Text>
+        )}
         {permission.dialog}
         {device.create && devices ? (
           // the device picker's "New device": the Devices page's dialog (it opens the new device)

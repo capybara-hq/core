@@ -17,8 +17,7 @@ const dev = (o: Partial<Device>): Device =>
     filesLost: false,
     online: null,
     instance: null,
-    provider: "device-e2b",
-    providerDisplayName: null,
+    provider: { id: "device-e2b", displayName: null, declarations: null },
     ...o,
   }) as Device;
 const list = (o: Partial<DeviceList>): DeviceList =>
@@ -59,16 +58,22 @@ describe("devices model", () => {
   });
   it("providerLabel uses the display name in the UI language, the plugin name without one", () => {
     const name = { zh: "E2B 云端", en: "E2B cloud" };
-    expect(providerLabel({ provider: "device-e2b", providerDisplayName: name }, "zh")).toBe(
-      "E2B 云端",
-    );
-    expect(providerLabel({ provider: "device-e2b", providerDisplayName: name }, "en")).toBe(
-      "E2B cloud",
-    );
-    expect(providerLabel({ provider: "device-x", providerDisplayName: null }, "en")).toBe(
-      "device-x",
-    );
-    expect(providerLabel({ provider: null, providerDisplayName: null }, "en")).toBe("");
+    expect(
+      providerLabel(
+        { provider: { id: "device-e2b", displayName: name, declarations: null } },
+        "zh",
+      ),
+    ).toBe("E2B 云端");
+    expect(
+      providerLabel(
+        { provider: { id: "device-e2b", displayName: name, declarations: null } },
+        "en",
+      ),
+    ).toBe("E2B cloud");
+    expect(
+      providerLabel({ provider: { id: "device-x", displayName: null, declarations: null } }, "en"),
+    ).toBe("device-x");
+    expect(providerLabel({ provider: null }, "en")).toBe("");
   });
   it("deviceChoiceShown: providers or devices", () => {
     expect(deviceChoiceShown(list({ providers: [], items: [] }))).toBe(false);

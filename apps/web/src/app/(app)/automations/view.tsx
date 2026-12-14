@@ -259,7 +259,6 @@ function AutomationList({
           ]}
         />
       </ListPage>
-      {actions.dialog}
       {deleting !== null && (
         <DeleteAutomationDialog
           name={deleting.name}

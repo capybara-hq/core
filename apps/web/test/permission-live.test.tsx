@@ -103,6 +103,27 @@ async function choose(user: ReturnType<typeof userEvent.setup>, name: RegExp | s
 }
 
 describe("live profile change of an interactive root (Task 10D)", () => {
+  it("shows the ended grant in the composer without recreating authority", async () => {
+    const view = permissionsView({
+      owner: true,
+      deviceId: "e1",
+      scopeRevision: "scope",
+      availability: permissionAvailability("supported"),
+    });
+    const url = "/api/v1/orgs/o1/devices/e1/delegations";
+    const calls = stubApi({
+      [`GET ${url}`]: () =>
+        json(200, {
+          delegations: [{ conversationId: "c1", revision: 2, expiresAt: 1, revokedAt: null }],
+        }),
+    });
+    await renderRouteWithCache("/chat/c1", chatRoutes("c1", { deviceId: "e1" }, view), {
+      locale: "en",
+    });
+    await waitFor(() => expect(editable()?.textContent).toContain("Grant ended"));
+    expect(calls.some((c) => c.url === url && c.method === "GET")).toBe(true);
+    expect(calls.some((c) => c.url === url && c.method === "POST")).toBe(false);
+  });
   it("PATCH sends expectedRevision and holds the revision watermark through a failed GET", async () => {
     const user = userEvent.setup();
     let after = 0;

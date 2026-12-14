@@ -6,12 +6,12 @@ import { WAIT_POLL_MS } from "../src/components/DeviceCreateDialog";
 import { RESET_POLL_MS } from "../src/lib/devices";
 import { bodyOf, json, lastStubRoutes, stubApi } from "./support/api";
 import { resetNavigation, router } from "./support/navigation";
+import { ownerRoutes } from "./support/owner";
 import { renderRouteEmptyCache, renderRouteWithCache } from "./support/query";
 import { ME } from "./support/render";
 import { fieldOptionLabels, pickOption } from "./support/select";
 import { expectNoFirstPaintFetch } from "./support/server";
 import { NOT_READY } from "./support/shell";
-import { signingRoutes } from "./support/signing";
 import { stubWindowWidth } from "./support/width";
 
 vi.mock("../src/i18n/navigation", () => import("./support/navigation"));
@@ -33,7 +33,7 @@ const BASE = "/api/v1/orgs/o1/devices";
 const NO_PROJECTS = {
   [`GET ${BASE}/e1/projects`]: () =>
     json(200, { projects: [], base: "/workspace", supported: true }),
-  ...signingRoutes(`${BASE}/e1`),
+  ...ownerRoutes(`${BASE}/e1`),
   [`GET ${BASE}/e1/private-hosts`]: () => json(200, { items: [] }),
 };
 const T = "2026-11-07T08:00:00.000Z";
@@ -43,7 +43,6 @@ const LIMITS = {
   cpu: 2,
   memoryMb: 2048,
   diskMb: 10240,
-  network: { kind: "open-public", hosts: [] },
 };
 /** A device's sandbox (kernel `DeviceSandboxView`): a cloud device following its org's open network. */
 const SANDBOX = {
@@ -72,8 +71,7 @@ const env = (id: string, name: string | null, over: Record<string, unknown> = {}
   isDefault: name === null,
   ownerKind: "personal",
   dialIn: false,
-  provider: "sandbox-docker",
-  providerDisplayName: null,
+  provider: { id: "sandbox-docker", displayName: null, declarations: { owner: false } },
   available: true,
   online: null,
   machine: null,
@@ -83,7 +81,6 @@ const env = (id: string, name: string | null, over: Record<string, unknown> = {}
   report: REPORT,
   sandbox: SANDBOX,
   keepAwake: over.dialIn === true ? "while-busy" : null,
-  hostServices: over.dialIn === true ? { state: null, services: [] } : null,
   createdAt: T,
   ...over,
 });
@@ -273,11 +270,19 @@ describe("devices list", () => {
       [`GET ${BASE}`]: () =>
         json(
           200,
-          list([env("e1", "Old box", { available: false, provider: "sandbox-gone" })], {
-            providers: [],
-            defaultProvider: null,
-            defaultId: null,
-          }),
+          list(
+            [
+              env("e1", "Old box", {
+                available: false,
+                provider: { id: "sandbox-gone", displayName: null, declarations: null },
+              }),
+            ],
+            {
+              providers: [],
+              defaultProvider: null,
+              defaultId: null,
+            },
+          ),
         ),
     });
     await renderList();
@@ -407,7 +412,12 @@ describe("device detail", () => {
     stubApi({
       ...NO_PROJECTS,
       [`GET ${BASE}/e1`]: () =>
-        json(200, { device: env("e1", "Old box", { available: false, provider: "sandbox-gone" }) }),
+        json(200, {
+          device: env("e1", "Old box", {
+            available: false,
+            provider: { id: "sandbox-gone", displayName: null, declarations: null },
+          }),
+        }),
     });
     await renderDetail({ locale: "zh" });
     expect(
@@ -662,8 +672,11 @@ describe("local devices (environments spec §6, §9)", () => {
   const device = (id: string, name: string, over: Record<string, unknown> = {}) =>
     env(id, name, {
       dialIn: true,
-      provider: "device-local",
-      providerDisplayName: LOCAL.displayName,
+      provider: {
+        id: "device-local",
+        displayName: LOCAL.displayName,
+        declarations: { owner: true },
+      },
       online: true,
       machine: MACHINE,
       ...over,
@@ -692,8 +705,11 @@ describe("local devices (environments spec §6, §9)", () => {
           200,
           list([
             env("e1", "Cloud box", {
-              provider: "device-e2b",
-              providerDisplayName: { zh: "E2B 云端", en: "E2B" },
+              provider: {
+                id: "device-e2b",
+                displayName: { zh: "E2B 云端", en: "E2B" },
+                declarations: { owner: false },
+              },
             }),
           ]),
         ),

@@ -3,12 +3,13 @@ import { describeNestedBox, findNestedBoxes } from "@capybara-hq/design/referenc
 import { act, cleanup, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import en from "../messages/en.json";
 import {
   modeMenuFromPickers,
   usePermissionChoice,
 } from "../src/components/conversation/PermissionPicker";
 import type { PermissionPreview, PermissionProfile } from "../src/lib/permissions";
-import { bodyOf, json, noContent, stubApi } from "./support/api";
+import { bodyOf, json, stubApi } from "./support/api";
 import {
   AGENTS,
   CONV,
@@ -25,10 +26,10 @@ import {
 } from "./support/conversation";
 import { resetNavigation, router } from "./support/navigation";
 import { orgSettingsReply } from "./support/org-settings";
+import { ownerRoutes } from "./support/owner";
 import { preloadRoute, renderRouteWithCache } from "./support/query";
 import { ME, pageElement, renderPage, testQueryClient } from "./support/render";
 import { expectNoFirstPaintFetch } from "./support/server";
-import { fakePasskey, signingRequest } from "./support/signing";
 
 vi.mock("../src/i18n/navigation", () => import("./support/navigation"));
 beforeAll(() => preloadRoute("/", "/chat/c1"));
@@ -106,6 +107,7 @@ function mount(
       : preview === null
         ? {}
         : {
+            ...ownerRoutes(`/api/v1/orgs/o1/devices/${where.deviceId}`),
             [previewUrl(where.deviceId, where.project)]: () =>
               json(
                 200,
@@ -288,8 +290,11 @@ describe("unavailable choices and their reasons", () => {
       {
         availability: {
           state: "supported" as const,
-          report: {
-            ...(permissionAvailability("supported") as { report: object }).report,
+          declarations: {
+            owner: false,
+            hostServices: false,
+            privateHosts: false,
+            egressAllowlist: true,
             outsideSandbox: false,
           },
         },
@@ -361,16 +366,22 @@ describe("unavailable choices and their reasons", () => {
     expect(menu.textContent).not.toContain("can't enforce its sandbox");
   });
 
-  it("a boundary report without restricted execution keeps every profile selectable", async () => {
+  it("a provider without an egress allowlist keeps every profile selectable", async () => {
     const user = userEvent.setup();
-    const supported = permissionAvailability("supported") as { report: object };
+
     const { calls } = mount(
       { deviceId: "d1" },
       {
         availability: {
           state: "supported",
-          report: { ...supported.report, boundary: "operation", restricted: null },
-        } as never,
+          declarations: {
+            owner: false,
+            outsideSandbox: false,
+            hostServices: false,
+            privateHosts: false,
+            egressAllowlist: false,
+          },
+        },
       },
     );
     await waitFor(() => expect(calls).toHaveLength(1));
@@ -469,10 +480,8 @@ describe("Auto consent", () => {
       },
     );
     const dialog = await chooseFull(user);
-    expect(dialog.textContent).toContain(
-      "Running commands outside the sandbox also requires this computer’s permission and a separate opt-in when you sign.",
-    );
-    expect(dialog.textContent).not.toContain("(including running commands outside the sandbox)");
+    expect(dialog.textContent).toContain(en.owner.full);
+    expect(dialog.textContent).toContain(en.owner.excluded);
   });
 
   it("an owner device whose machine never runs commands outside the sandbox leaves it out (zh)", async () => {
@@ -495,7 +504,7 @@ describe("Auto consent", () => {
     await waitFor(() => expect(fullOption.getAttribute("aria-disabled")).toBeNull());
     await user.click(fullOption);
     const dialog = screen.getByRole("dialog");
-    expect(dialog.textContent).toContain("命令仍在这台设备的沙箱中运行");
+    expect(dialog.textContent).toContain("默认仅授权沙箱内访问");
     expect(dialog.textContent).not.toContain("每条需要在沙箱外运行的命令");
     expect(dialog.textContent).not.toMatch(/agent|企业/i);
   });
@@ -549,10 +558,12 @@ describe("Auto consent", () => {
       {
         availability: {
           state: "supported" as const,
-          report: {
-            ...(permissionAvailability("supported") as { report: object }).report,
-            boundary: "instance",
-            restricted: null,
+          declarations: {
+            owner: false,
+            hostServices: false,
+            privateHosts: false,
+            egressAllowlist: true,
+
             outsideSandbox: false,
           },
         },
@@ -911,71 +922,6 @@ describe("where the choice shows (editable in a new conversation and an owner's 
   });
 });
 
-it("full access asks for delegation and offers narrower first", async () => {
-  resetNavigation("/chat/c1");
-  fakePasskey();
-  const view = permissionsView({
-    profile: "request-approval",
-    owner: true,
-    deviceId: "e1",
-    scopeRevision: "r1",
-    availability: permissionAvailability("supported"),
-  });
-  const narrow = await signingRequest(
-    "delegation",
-    JSON.stringify({ conversationId: "c1", kinds: ["directory"] }),
-  );
-  const wider = await signingRequest(
-    "delegation",
-    JSON.stringify({ conversationId: "c1", kinds: ["directory", "outside-sandbox"] }),
-  );
-  narrow.replacesDelegationId = "req";
-  wider.replacesDelegationId = "req";
-  const previous = await signingRequest(
-    "delegation",
-    JSON.stringify({ conversationId: "c1", kinds: ["directory"], directories: ["/removed"] }),
-  );
-  let patches = 0;
-  const routes = {
-    ...chatRoutes("c1", { deviceId: "e1" }, view),
-    "GET /api/v1/orgs/o1/conversations/c1/device": () => json(200, { device: DEVICES.items[0] }),
-    "PATCH /api/v1/orgs/o1/conversations/c1/permissions": () =>
-      ++patches === 1
-        ? json(409, {
-            error: {
-              code: "delegation_required",
-              message: "Sign",
-              details: [{ signingRequest: narrow }],
-            },
-          })
-        : json(200, { revision: 1 }),
-    "GET /api/v1/orgs/o1/devices/e1/delegations": () => json(200, { delegations: [previous] }),
-    "POST /api/v1/orgs/o1/devices/e1/delegations": () => json(201, { signingRequest: wider }),
-    "POST /api/v1/orgs/o1/signing-requests/req/assertion": () => noContent(),
-  };
-  const calls = stubApi(routes);
-  await renderRouteWithCache("/chat/c1", routes);
-  const user = userEvent.setup();
-  await user.click(full(await openMenu(user)));
-  await user.click(await screen.findByRole("button", { name: "Use Auto" }));
-  const opt = await screen.findByRole("checkbox", {
-    name: "Also allow commands outside the sandbox",
-  });
-  expect((opt as HTMLInputElement).checked).toBe(false);
-  expect(await screen.findByText(/removed/)).toBeTruthy();
-  await user.click(opt);
-  await screen.findByText(/Commands outside the sandbox/);
-  expect(bodyOf(calls.find((c) => c.method === "POST"))).toMatchObject({
-    conversationId: "c1",
-    kinds: ["directory", "outside-sandbox"],
-  });
-  await user.click(screen.getByRole("button", { name: "Sign" }));
-  await waitFor(() => expect(patches).toBe(2));
-  expect(bodyOf(calls.find((c) => c.url.endsWith("/assertion")))).toMatchObject({
-    statement: wider.statement,
-  });
-});
-
 it.each(["revocation", "expiry"])(
   "offers another authorization for the same Auto profile after %s",
   async (reason) => {
@@ -987,18 +933,12 @@ it.each(["revocation", "expiry"])(
       scopeRevision: "r1",
       availability: permissionAvailability("supported"),
     });
-    const expired = await signingRequest(
-      "delegation",
-      JSON.stringify({
-        conversationId: "c1",
-        kinds: ["directory"],
-        notBefore: Date.now() - 60000,
-        expiresAt: Date.now() - 1,
-      }),
-    );
+    const expired = { conversationId: "c1", expiresAt: Date.now() - 2000, revision: 2 };
     const routes = {
       ...chatRoutes("c1", { deviceId: "e1" }, view),
       "GET /api/v1/orgs/o1/conversations/c1/device": () => json(200, { device: DEVICES.items[0] }),
+      ...ownerRoutes("/api/v1/orgs/o1/devices/e1"),
+      "POST /api/v1/orgs/o1/devices/e1/delegations": () => json(201, {}),
       "GET /api/v1/orgs/o1/devices/e1/delegations": () =>
         json(200, { delegations: reason === "expiry" ? [expired] : [] }),
       "PATCH /api/v1/orgs/o1/conversations/c1/permissions": () => json(200, { revision: 1 }),
@@ -1011,7 +951,7 @@ it.each(["revocation", "expiry"])(
     const menu = screen.getByRole("menu");
     expect(within(menu).getByRole("menuitemradio", { name: /^Request approval/ })).toBeTruthy();
     await user.click(full(menu));
-    await user.click(await screen.findByRole("button", { name: "Use Auto" }));
+    await user.click(await screen.findByRole("button", { name: en.owner.grant }));
     await waitFor(() =>
       expect(bodyOf(calls.find((c) => c.method === "PATCH"))).toMatchObject({
         profile: "full-access",

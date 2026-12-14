@@ -30,7 +30,6 @@ export interface DeviceProviderChoice {
 
 /** Confirm into an existing device of the provider (`deviceId`) or a new one (`name`). */
 export type DeviceConfirmInput = {
-  keyIds?: string[];
   userCode: string;
   orgId: string;
   provider: string;

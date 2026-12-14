@@ -78,6 +78,7 @@ import {
 import { retryOnMountOf } from "../lib/query/client";
 import { devicesQuery } from "../lib/query/devices";
 import { ApiErrorDetail } from "./ApiErrorDetail";
+import { TaskGrant } from "./Grant";
 
 /** The fields the task form edits (the approved tools are their own section). */
 export interface AutomationDraft {
@@ -293,7 +294,7 @@ export function AutomationFormSections({
 }) {
   const t = useTranslations("automations.form");
   const tw = useTranslations("automations");
-  const ts = useTranslations("signing");
+  const ts = useTranslations("owner");
   const link = useTranslations("deviceLink");
   const devices = devicesQuery(orgId);
   const options =
@@ -541,7 +542,9 @@ export function AutomationFormSections({
           {draft.mode === "new" && options.length > 0 && (
             <Field
               label={link("device")}
-              {...(options.some((d) => d.id === draft.deviceId && d.dialIn) && {
+              {...(options.some(
+                (d) => d.id === draft.deviceId && d.provider?.declarations?.owner,
+              ) && {
                 help: ts("grantHint"),
               })}
             >
@@ -556,6 +559,13 @@ export function AutomationFormSections({
               />
             </Field>
           )}
+          {!readOnly &&
+            existing &&
+            existing.deviceId === draft.deviceId &&
+            draft.mode === "new" &&
+            options
+              .filter((d) => d.id === existing.deviceId && d.provider?.declarations?.owner)
+              .map((d) => <TaskGrant key={d.id} orgId={orgId} device={d} task={existing} />)}
           {draft.mode === "conversation" && (
             <TargetConversation
               orgId={orgId}

@@ -10,8 +10,6 @@ import type { PermissionProfile, PermissionSelection } from "./permissions";
  * 与内核 `packages/kernel/src/conversations/events.ts` 的事件形状对应。Web 层不 import 内核代码。
  */
 
-type ConversationSigningRequest = import("./signing").SigningRequest;
-
 export type ContentBlock =
   | { type: "text"; text: string }
   | { type: "thinking"; text: string }
@@ -451,26 +449,8 @@ type EventBody =
       payload: { step: number; callId: string; appId: string; appName: string; reconnect?: true };
     }
   | {
-      type: "machine_consent_requested";
-      payload: {
-        kind: "machine-consent";
-        signingRequest: ConversationSigningRequest;
-      };
-    }
-  | { type: "project_signature_completed"; payload: { signingRequestId: string } }
-  | { type: "machine_consent_signed"; payload: { signingRequestId: string } }
-  | {
-      type: "project_signature_requested";
-      payload: {
-        projectName: string;
-        reason: "missing" | "failed";
-        signingRequest: ConversationSigningRequest;
-      };
-    }
-  | {
       type: "approval_requested";
       payload: {
-        signatureRequired?: boolean;
         step: number;
         callId: string;
         approvalId: string;
@@ -1192,7 +1172,16 @@ export interface AgentFirstMessageRequest {
  * `model`, `effort` and `mode` at the top level, a plain text message (no tokens, files, skill or
  * message-level model), and no permission profile.
  */
+export interface LocalLaunch {
+  deviceId: string;
+  agent: string;
+  mode: string;
+  root: string;
+}
+export const setLocalMode = (orgId: string, id: string, launch: LocalLaunch) =>
+  apiFetch(`${one(orgId, id)}/local-mode`, { method: "POST", body: JSON.stringify(launch) });
 export interface TargetFirstMessageRequest {
+  confirmedLaunch?: LocalLaunch;
   target: { extension: string; targetKey: string };
   message: { text: string };
   deviceId?: string;
@@ -1226,6 +1215,7 @@ export function serializeFirstMessage(r: FirstMessageRequest, clientMessageId: s
   if (isTargetRequest(r))
     return JSON.stringify({
       target: r.target,
+      confirmedLaunch: r.confirmedLaunch,
       message: { text: r.message.text, clientMessageId, ...browserContext() },
       ...(r.deviceId !== undefined ? { deviceId: r.deviceId } : {}),
       ...(r.project !== undefined ? { project: r.project } : {}),
@@ -1627,11 +1617,10 @@ export const answerExternalRequest = (
   id: string,
   requestId: string,
   optionId: string,
-  signingRequestId?: string,
 ) =>
   apiFetch<{ event: ConversationEvent }>(
     `${one(orgId, id)}/external-requests/${encodeURIComponent(requestId)}`,
-    { method: "POST", body: JSON.stringify({ optionId, signingRequestId }) },
+    { method: "POST", body: JSON.stringify({ optionId }) },
   );
 
 /** 会话事件流的 URL（SSE，经同源代理）。 */

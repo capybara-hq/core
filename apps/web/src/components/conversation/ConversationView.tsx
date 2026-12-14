@@ -88,6 +88,7 @@ import {
   type ComposerMessage,
   newClientMessageId,
 } from "./ComposerBar";
+import { LocalMode } from "./LocalMode";
 import { LeftoverBubbles, PendingBubbles, usePendingSends } from "./PendingBubbles";
 import { useConversationPermission } from "./PermissionPicker";
 import { useDeviceRefresh } from "./PropertiesSections";
@@ -674,6 +675,22 @@ export function useConversationPage(
     composer: ({ sendDisabled }) => (
       <Stack gap={8}>
         {conv.error !== undefined && <FormError message={conv.error} />}
+        {external?.extension === "local-agents" &&
+          conv.conversation?.accountId === session.me.account.id &&
+          conv.conversation.deviceId && (
+            <LocalMode
+              key={conversationId}
+              orgId={orgId}
+              id={conversationId}
+              deviceId={conv.conversation.deviceId}
+              name={device.data ? deviceName(device.data) : conv.conversation.deviceId}
+              root={
+                conv.conversation.project?.path ??
+                `~/.capybara/workspace/${conv.conversation.deviceId}`
+              }
+              agent={external.targetKey}
+            />
+          )}
         {permission.notice}
         <ComposerBar
           orgId={orgId}

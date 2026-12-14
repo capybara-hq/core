@@ -5,6 +5,7 @@ import {
   serializeFirstMessage,
 } from "../../lib/conversations";
 import type { PermissionProfile } from "../../lib/permissions";
+import type { GrantInput } from "../../lib/query/owner";
 import type { ComposerMessage } from "./ComposerBar";
 
 /**
@@ -23,6 +24,7 @@ import type { ComposerMessage } from "./ComposerBar";
 export type FirstMessageAttemptState = "sending" | "outcome-unknown" | "rejected" | "resolved";
 
 export interface FirstMessageAttempt {
+  grant?: GrantInput;
   state: FirstMessageAttemptState;
   orgId: string;
   /** The agent the request names (null: a local agent, see `target`). */
@@ -52,12 +54,17 @@ export interface FirstMessageAttempt {
  * profile with its consent revision, model and effort (a local agent: model, effort and mode). The page knows these without the draft, so it can tell that
  * an unchanged-looking send would still be a new request.
  */
-export function firstMessageControls(orgId: string, r: FirstMessageRequest): string {
+export function firstMessageControls(
+  orgId: string,
+  r: FirstMessageRequest,
+  grant?: GrantInput,
+): string {
   if (isTargetRequest(r))
     return JSON.stringify([
       orgId,
       r.target.extension,
       r.target.targetKey,
+      r.confirmedLaunch ?? null,
       r.model ?? null,
       r.effort ?? null,
       r.mode ?? null,
@@ -73,6 +80,7 @@ export function firstMessageControls(orgId: string, r: FirstMessageRequest): str
     r.project ?? null,
     r.permission.profile,
     r.permission.consentScopeRevision ?? null,
+    grant ?? null,
   ]);
 }
 
@@ -81,12 +89,17 @@ export function firstMessageControls(orgId: string, r: FirstMessageRequest): str
  * uploads, skill, device, project, profile with its consent revision, model and effort. Any change makes a new logical request with a new id; the
  * composer's narrower draft key is not the authority here.
  */
-export function firstMessageIntent(orgId: string, r: FirstMessageRequest): string {
+export function firstMessageIntent(
+  orgId: string,
+  r: FirstMessageRequest,
+  grant?: GrantInput,
+): string {
   if (isTargetRequest(r))
     return JSON.stringify([
       orgId,
       r.target.extension,
       r.target.targetKey,
+      r.confirmedLaunch ?? null,
       r.message.text,
       r.model ?? null,
       r.effort ?? null,
@@ -108,6 +121,7 @@ export function firstMessageIntent(orgId: string, r: FirstMessageRequest): strin
     r.project ?? null,
     r.permission.profile,
     r.permission.consentScopeRevision ?? null,
+    grant ?? null,
   ]);
 }
 
@@ -117,20 +131,22 @@ export function startFirstMessage(
   r: FirstMessageRequest,
   message: ComposerMessage,
   clientMessageId: string,
+  grant?: GrantInput,
 ): FirstMessageAttempt {
   return {
     state: "sending",
     orgId,
     agentId: isTargetRequest(r) ? null : r.agentId,
     clientMessageId,
-    intentKey: firstMessageIntent(orgId, r),
+    ...(grant && { grant }),
+    intentKey: firstMessageIntent(orgId, r, grant),
     serializedBody: serializeFirstMessage(r, clientMessageId),
     hadUnknownOutcome: false,
     conflict: false,
     message: { ...message, clientMessageId },
     deviceId: r.deviceId ?? null,
     profile: isTargetRequest(r) ? null : r.permission.profile,
-    controlsKey: firstMessageControls(orgId, r),
+    controlsKey: firstMessageControls(orgId, r, grant),
   };
 }
 

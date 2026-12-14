@@ -1,0 +1,263 @@
+"use client";
+import {
+  Button,
+  Dialog,
+  FormSection,
+  ItemList,
+  ItemListItem,
+  Stack,
+  Subsection,
+  Text,
+  TextLink,
+  useNow,
+  useToast,
+} from "@capybara-hq/design";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useTranslations } from "next-intl";
+import { useState } from "react";
+import { type Device, deviceHasOwner } from "../lib/devices";
+import { keys } from "../lib/query/keys";
+import { useAppMutation } from "../lib/query/mutation";
+import {
+  changeConsent,
+  decideHost,
+  delegationsQuery,
+  type Gate,
+  hostDecisionsQuery,
+  lower,
+  machineQuery,
+  retire,
+  revokeGrant,
+} from "../lib/query/owner";
+import { useErrorMessage } from "../lib/use-error-message";
+import { Expiry, GrantSummary } from "./Grant";
+
+type Decision = { title: string; detail: string; run: () => Promise<unknown> };
+export function OwnerSections({ orgId, device }: { orgId: string; device: Device }) {
+  const t = useTranslations("owner");
+  const toast = useToast();
+  const errorMessage = useErrorMessage();
+  const qc = useQueryClient();
+  const { id } = device;
+  const owner = deviceHasOwner(device);
+  const [decision, setDecision] = useState<Decision>();
+  const machine = useQuery({ ...machineQuery(orgId, id), retry: false, refetchInterval: 10000 });
+  const grants = useQuery({
+    ...delegationsQuery(orgId, id),
+    enabled: owner,
+    retry: false,
+    refetchInterval: 10000,
+  });
+  const hosts = useQuery({
+    ...hostDecisionsQuery(orgId, id),
+    enabled: owner,
+    retry: false,
+    refetchInterval: 10000,
+  });
+  const now = useNow(1000);
+  const write = useAppMutation({
+    fn: (d: Decision) => d.run(),
+    invalidates: () => [keys.org(orgId).device(id), keys.org(orgId).devices()],
+    onSuccess: () => setDecision(undefined),
+    onError: (e) => {
+      setDecision(undefined);
+      toast.error(errorMessage(e));
+      void qc.invalidateQueries({ queryKey: keys.org(orgId).device(id) });
+    },
+  });
+  const m = machine.data;
+  const failure = machine.error ?? (owner ? (grants.error ?? hosts.error) : null);
+  if (failure && (failure.status === 403 || failure.status === 404) && !m) return null;
+  const debt = m?.retirement;
+  const identity = t("identity", { device: device.name ?? id, id });
+  const ask = (title: string, detail: string, run: Decision["run"]) => (
+    <Button density="dense" onClick={() => setDecision({ title, detail, run })}>
+      {title}
+    </Button>
+  );
+  const gates: Gate[] = ["outsideSandbox", "hostServices"];
+  const live = grants.data?.delegations.filter((g) => !g.revokedAt && g.expiresAt > now) ?? [];
+  return (
+    <>
+      {failure && (
+        <FormSection id="permissions-error" title={t("unavailable")}>
+          <Text tone="warn">{errorMessage(failure)}</Text>
+          <Button
+            onClick={() => void qc.invalidateQueries({ queryKey: keys.org(orgId).device(id) })}
+          >
+            {t("retry")}
+          </Button>
+        </FormSection>
+      )}
+      {debt && (
+        <FormSection id="pending-stop" title={t("debt")}>
+          <Stack gap={8}>
+            <Text variant="prose" tone="warn">
+              {t("pendingStop")}
+            </Text>
+            {debt.machineId && (
+              <>
+                <Text variant="h3">{t("reboot")}</Text>
+                <Text variant="prose">{t("restart")}</Text>
+              </>
+            )}
+            <Text variant="small">
+              {t("snapshot", { machine: debt.machineId ?? id, fence: debt.fence })}
+            </Text>
+            {!machine.isError &&
+              !machine.isFetching &&
+              ask(
+                t("retire"),
+                [
+                  t("retireWarning"),
+                  t("snapshot", { machine: debt.machineId ?? id, fence: debt.fence }),
+                ].join(" "),
+                () => retire(orgId, id, debt),
+              )}
+          </Stack>
+        </FormSection>
+      )}
+      {owner && m && !debt && (
+        <FormSection id="consents" title={t("ceiling")} description={identity}>
+          <Stack gap={12}>
+            {m.pending && <Text tone="warn">{t("pending")}</Text>}
+            {!m.ceiling ? (
+              <Text variant="prose">{t("unknown")}</Text>
+            ) : (
+              gates.map((gate) => {
+                const allowed = m.ceiling?.[gate] && device.provider?.declarations?.[gate];
+                const enabled = m.consents.some((c) => c.kind === gate && !c.revokedAt);
+                return (
+                  <Subsection
+                    key={gate}
+                    title={t(gate)}
+                    description={allowed ? t(enabled ? "on" : "off") : t("blocked")}
+                  >
+                    <Stack direction="row" wrap gap={8}>
+                      {(enabled || allowed) &&
+                        ask(
+                          t(enabled ? "disable" : "enable"),
+                          t(enabled ? "withdraw" : "enableHint", { gate: t(gate) }),
+                          () => changeConsent(orgId, id, m, gate, !enabled),
+                        )}
+                      {m.ceiling?.[gate] &&
+                        ask(t("lower"), t("lowerWarning", { gate: t(gate) }), () =>
+                          lower(orgId, id, m, gate),
+                        )}
+                    </Stack>
+                  </Subsection>
+                );
+              })
+            )}
+            {m.consents
+              .filter((c) => c.kind === "service" && !c.revokedAt && c.service)
+              .map((c) => (
+                <Subsection key={c.id} title={c.service ?? ""} description={c.filesDigest ?? ""}>
+                  {ask(t("revoke"), t("withdraw", { gate: c.service ?? "" }), () =>
+                    changeConsent(orgId, id, m, "service", false, c.service ?? undefined),
+                  )}
+                </Subsection>
+              ))}
+            {hosts.data?.pending.map((p) => (
+              <Subsection key={p.intentId} title={p.service} description={p.digest}>
+                <Text variant="prose">{t("digest")}</Text>
+                <Expiry expiresAt={p.expiresAt} />
+                <Stack direction="row" gap={8} wrap>
+                  {m.ceiling?.hostServices &&
+                    p.expiresAt > now &&
+                    ask(t("allow"), [p.service, p.digest, t("digest")].join(" "), () =>
+                      decideHost(orgId, id, p.intentId, true),
+                    )}
+                  <Button
+                    density="dense"
+                    onClick={() =>
+                      write.mutate({
+                        title: p.service,
+                        detail: p.digest,
+                        run: () => decideHost(orgId, id, p.intentId, false),
+                      })
+                    }
+                  >
+                    {t("deny")}
+                  </Button>
+                </Stack>
+              </Subsection>
+            ))}
+          </Stack>
+        </FormSection>
+      )}
+      {owner && grants.data && (
+        <FormSection id="delegations" title={t("grants")}>
+          <ItemList label={t("grants")} empty={t("empty")}>
+            {live.map((g) => (
+              <ItemListItem
+                key={g.id}
+                title={t(g.taskId ? "task" : "conversation", {
+                  id: g.taskId ?? g.conversationId ?? "",
+                })}
+                actions={
+                  <Button
+                    density="dense"
+                    disabled={write.isPending}
+                    onClick={() =>
+                      write.mutate({
+                        title: t("revoke"),
+                        detail: g.id,
+                        run: () => revokeGrant(orgId, id, g),
+                      })
+                    }
+                  >
+                    {t("revoke")}
+                  </Button>
+                }
+              >
+                <GrantSummary grant={g} />
+                <TextLink
+                  href={
+                    g.taskId
+                      ? `/automations/${encodeURIComponent(g.taskId)}`
+                      : `/chat/${encodeURIComponent(g.conversationId ?? "")}`
+                  }
+                >
+                  {t("renew")}
+                </TextLink>
+              </ItemListItem>
+            ))}
+          </ItemList>
+        </FormSection>
+      )}
+      {decision && (
+        <Dialog
+          open
+          title={decision.title}
+          onOpenChange={(open) => {
+            if (!open && !write.isPending) setDecision(undefined);
+          }}
+          footer={
+            <>
+              <Button
+                variant="ghost"
+                onClick={() => setDecision(undefined)}
+                disabled={write.isPending}
+              >
+                {t("cancel")}
+              </Button>
+              <Button
+                variant="primary"
+                loading={write.isPending}
+                onClick={() => write.mutate(decision)}
+              >
+                {decision.title}
+              </Button>
+            </>
+          }
+        >
+          <Stack gap={8}>
+            <Text>{identity}</Text>
+            <Text variant="prose">{decision.detail}</Text>
+          </Stack>
+        </Dialog>
+      )}
+    </>
+  );
+}

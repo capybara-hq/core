@@ -179,6 +179,7 @@ import { setupRequestQuery } from "./from-template";
 import { inboxQuery, skillChangeQuery } from "./inbox";
 import { libraryFileQuery, libraryFilesQuery, libraryUsageQuery } from "./library";
 import { membersPageQuery, membersQuery } from "./members";
+import { delegationsQuery, hostDecisionsQuery, machineQuery } from "./owner";
 import { permissionPreviewQuery } from "./permissions";
 import { pushPreferencesQuery, pushRegistrationsQuery } from "./push";
 import {
@@ -205,7 +206,6 @@ import {
   maybeMeQuery,
   readinessQuery,
 } from "./shell";
-import { delegationsQuery, machineKeysQuery, requestsQuery, signingKeysQuery } from "./signing";
 import { skillFilePreviewersQuery, skillFilesQuery, skillQuery, skillsQuery } from "./skills";
 import { conversationTargetsQuery } from "./targets";
 import { orgThemesQuery, platformThemeQuery } from "./themes";
@@ -1079,10 +1079,7 @@ const ROUTE_TABLE: readonly RouteEntry[] = [
       const orgId = me ? defaultDeviceOrg(me) : undefined;
       const code = codeParam(search.get("code"));
       if (orgId === undefined || code === "") return;
-      await Promise.all([
-        qc.prefetchQuery({ ...deviceProvidersQuery(orgId, code), retry: false }),
-        qc.prefetchQuery({ ...signingKeysQuery(orgId), retry: false }),
-      ]);
+      await Promise.all([qc.prefetchQuery({ ...deviceProvidersQuery(orgId, code), retry: false })]);
     },
   },
   {
@@ -1270,16 +1267,15 @@ const ROUTE_TABLE: readonly RouteEntry[] = [
     then: async ({ orgId, params }, qc) => {
       if (orgId === null || params.id === undefined) return;
       const read = qc.getQueryData<{ device: Device }>(deviceQuery(orgId, params.id).queryKey);
-      if (read === undefined || !deviceHasOwner(read.device)) return;
+      if (!read) return;
       const id = params.id;
       await Promise.all([
-        qc.prefetchQuery({ ...q(devicePrivateHostsQuery(orgId, id)), retry: false }),
-        ...(!read.device.loggedOut
+        qc.prefetchQuery({ ...machineQuery(orgId, id), retry: false }),
+        ...(deviceHasOwner(read.device)
           ? [
-              qc.prefetchQuery({ ...requestsQuery(orgId, id), retry: false }),
-              qc.prefetchQuery({ ...machineKeysQuery(orgId, id), retry: false }),
+              qc.prefetchQuery({ ...q(devicePrivateHostsQuery(orgId, id)), retry: false }),
               qc.prefetchQuery({ ...delegationsQuery(orgId, id), retry: false }),
-              qc.prefetchQuery({ ...signingKeysQuery(orgId), retry: false }),
+              qc.prefetchQuery({ ...hostDecisionsQuery(orgId, id), retry: false }),
             ]
           : []),
       ]);
