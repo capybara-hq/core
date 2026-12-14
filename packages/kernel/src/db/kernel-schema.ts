@@ -3715,6 +3715,7 @@ export interface ServiceAccessEventsTable extends ServiceNetworkOwner {
 }
 
 export interface DeviceServicePlacementsTable {
+  install_dispatched_at: TsNullable;
   org_id: string;
   device_id: string;
   extension: string;
