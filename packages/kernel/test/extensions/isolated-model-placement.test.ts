@@ -49,12 +49,13 @@ let archive: ConfiguredExtensionPackage;
 let options: KernelIsolationTestSeams;
 const plugin = "model-fake";
 const version = fake.version;
+// Pack once during collection so a cold pack-plugin process does not consume the setup hook.
+const bytes = await packModelFixture();
 const revision = () => ({ plugin, version, sha512: archive.sha512 });
 const grant = (source = archive.review.section) =>
   testSectionGrantFor(options, plugin, { section: source, sha512: archive.sha512 });
 beforeAll(async () => {
   dir = await mkdtemp(join(tmpdir(), "model-placement-"));
-  const bytes = await packModelFixture();
   const file = join(dir, "model.tgz");
   await writeFile(file, bytes);
   archive = await readConfiguredExtensionPackage(file, dir);
