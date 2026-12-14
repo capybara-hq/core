@@ -219,22 +219,19 @@ describe("devices", () => {
       "devices.create",
       { name: "On a provider", provider: "device-fake" },
       ctx,
-    )) as { device: { provider: string } };
-    expect(created.device.provider).toBe("device-fake");
+    )) as { device: { id: string; provider: { id: string } } };
+    expect(created.device.provider.id).toBe("device-fake");
     const l = (await run("devices.list", {}, ctx)) as {
       providers: { plugin: string; dialIn: boolean }[];
     };
     expect(l.providers).toContainEqual(
       expect.objectContaining({ plugin: "device-fake", dialIn: false }),
     );
-    const got = (await run(
-      "devices.get",
-      { deviceId: (created.device as { id?: string }).id },
-      ctx,
-    )) as {
-      device: { providerDisplayName: unknown };
+    const got = (await run("devices.get", { deviceId: created.device.id }, ctx)) as {
+      device: { provider: { id: string; displayName: unknown } };
     };
-    expect(got.device).toHaveProperty("providerDisplayName");
+    expect(got.device.provider).toEqual(created.device.provider);
+    expect(got.device.provider).toHaveProperty("displayName");
   });
 
   it("only devices.set-network changes a device's network, and only narrowing it", async () => {

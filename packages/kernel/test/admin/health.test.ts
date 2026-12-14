@@ -118,7 +118,16 @@ describe("AdminHealthService.read", () => {
     k.app.get(DeviceProviders).register({
       plugin: DIAL_IN_STUB,
       version: "0.0.0",
-      impl: { dialIn: { onHello: async () => ({ ok: true }) } } as unknown as DeviceProvider,
+      impl: {
+        declarations: {
+          owner: true,
+          egressAllowlist: false,
+          privateHosts: false,
+          outsideSandbox: false,
+          hostServices: false,
+        },
+        dialIn: { onHello: async () => ({ ok: true }) },
+      } as unknown as DeviceProvider,
     });
     await seedDevice(db(), orgId, undefined, DIAL_IN_STUB);
     await seedDevice(db(), orgId, undefined, DIAL_IN_STUB);
