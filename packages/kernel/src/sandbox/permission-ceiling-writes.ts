@@ -440,11 +440,9 @@ export const needsOpenNetwork = (scope: OperationRules): boolean =>
 /** Running outside the sandbox: an escalated call (`outside-sandbox-off` takes it). */
 export const requiresFullExecution = (scope: OperationRules): boolean =>
   scope.outsideSandbox === true;
-/**
- * What a platform or org outside-sandbox ceiling turning off takes away: escalated work (what a
- * sandboxed operation reaches is its provider's rule, which no kernel ceiling widens).
- */
-export const needsFullCeiling = (scope: OperationRules): boolean => requiresFullExecution(scope);
+/** Owner calls follow the machine's consent. Deployment ceilings apply only to instance rules. */
+export const needsFullCeiling = (scope: OperationRules): boolean =>
+  scope.writeRoots === "instance" && requiresFullExecution(scope);
 
 /**
  * The devices that follow their org's network default (no network choice of their own), with their org, whatever their provider: what narrowing a default
