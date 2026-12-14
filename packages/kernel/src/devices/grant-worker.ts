@@ -29,6 +29,7 @@ import {
   placement,
   reminderAt,
   stopBinding,
+  withdrawnTree,
 } from "./grant-lifecycle.js";
 import { liveDelegation } from "./live-delegation.js";
 import { serverAllows } from "./owner-consent.js";
@@ -130,10 +131,17 @@ export class GrantWorker {
       .where("account_id", "=", device.owner_account_id)
       .where("id", "=", job.id)
       .where("revision", "=", job.revision)
-      .where(abandonedLaunch)
+      .select(withdrawnTree.as("withdrawn"))
+      .where((eb) => eb.or([abandonedLaunch, withdrawnTree]))
       .forUpdate()
       .executeTakeFirst();
-    if (binding) await stopBinding(this.db.db, this.outbox, binding, "launch_unconfirmed");
+    if (binding)
+      await stopBinding(
+        this.db.db,
+        this.outbox,
+        binding,
+        binding.withdrawn ? "service_withdrawn" : "launch_unconfirmed",
+      );
   }
   @Transactional()
   private async timed(job: Extract<GrantJob, { kind: "expiry" | "reminder" }>, jobId?: string) {

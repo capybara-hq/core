@@ -10,12 +10,12 @@ import { OutboxService } from "../infra/outbox/outbox.service.js";
 import { LockedInterval } from "../infra/schedule/locked-interval.js";
 import { KERNEL_LOGGER } from "../infra/tokens.js";
 import type { KernelLogger } from "../log.js";
-import { abandonedLaunch, owe } from "./grant-lifecycle.js";
+import { abandonedLaunch, owe, withdrawnTree } from "./grant-lifecycle.js";
 
 // Task 4 owns journal stop retries. Rotate through at most 100 eligible bindings
 // per org per sweep, leaving time for BullMQ backoff before re-owing tree work.
 const dueBinding = sql<boolean>`updated_at<=now()-interval '1 minute' AND (
-  ${abandonedLaunch} OR (tree_id IS NOT NULL AND status='stopping')
+  ${abandonedLaunch} OR ${withdrawnTree} OR (tree_id IS NOT NULL AND status='stopping')
   OR (status NOT IN ('stopping','stopped') AND deadline IS NOT NULL
     AND (deadline<=now() OR revision>coalesce(acked_revision,1))))`;
 const duePlacement = sql<boolean>`updated_at<=now()-interval '1 minute' AND (
@@ -72,7 +72,13 @@ export class GrantRepair {
       });
     const bindings = await this.db
       .selectFrom("device_work_bindings")
-      .select(["id", "device_id", "revision", "status", abandonedLaunch.as("abandoned")])
+      .select([
+        "id",
+        "device_id",
+        "revision",
+        "status",
+        sql<boolean>`${abandonedLaunch} OR ${withdrawnTree}`.as("abandoned"),
+      ])
       .where("org_id", "=", orgId)
       .where(dueBinding)
       .orderBy("updated_at")

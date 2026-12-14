@@ -14,6 +14,7 @@ import {
   sealPlacement,
   stopTreeBinding,
 } from "../../src/devices/grant-lifecycle.js";
+import { GrantRepair } from "../../src/devices/grant-repair.js";
 import { GrantWorker } from "../../src/devices/grant-worker.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { killTag } from "../../src/sandbox/operation-revoke.js";
@@ -120,6 +121,47 @@ it("delivers one reminder, ignores stale deadlines and waits for the exact last 
     wrong = false;
     await worker.process({ ...abandoned, kind: "stop" });
     expect(await status()).toBe("stopped");
+    const active = { ...tree("other"), initiator: "person" as const };
+    const live = await a.tx.run(async () => {
+      const reserved = await reserveTree(a.db.db, a.outbox, active);
+      await confirmTree(a.db.db, active, 1);
+      return reserved;
+    });
+    const repair = new GrantRepair({} as never, {} as never, {} as never, a.db, a.tx, a.outbox);
+    const check = { ...abandoned, id: live.bindingId };
+    const state = () =>
+      a.db
+        .selectFrom("device_work_bindings")
+        .select(["status", "stop_reason"])
+        .where("org_id", "=", "o")
+        .where("id", "=", live.bindingId)
+        .executeTakeFirstOrThrow();
+    await sql`UPDATE capybara.device_work_bindings SET updated_at=now()-interval '2 minutes' WHERE org_id='o' AND id=${live.bindingId}`.execute(
+      a.db.db,
+    );
+    await sql`INSERT INTO capybara.device_host_services(org_id,device_id,extension,service,placement_id,stop_owed_at)
+      VALUES ('o','d','local-agents','agents','obsolete',now())`.execute(a.db.db);
+    await repair.repair("o");
+    const owed = () =>
+      a.db
+        .selectFrom("outbox")
+        .select("job_id")
+        .where("org_id", "=", "o")
+        .where("job_id", "=", `device-grant-abandoned-${live.bindingId}-1`)
+        .execute();
+    expect(await owed()).toHaveLength(0);
+    await sql`UPDATE capybara.device_host_services SET placement_id=${placementId} WHERE org_id='o' AND device_id='d'`.execute(
+      a.db.db,
+    );
+    await repair.repair("o");
+    expect(await owed()).toHaveLength(1);
+    await worker.process(check);
+    expect(await state()).toMatchObject({ status: "stopping", stop_reason: "service_withdrawn" });
+    await worker.process({ ...check, kind: "stop" });
+    expect((await state()).status).toBe("stopped");
+    await sql`DELETE FROM capybara.device_host_services WHERE org_id='o' AND device_id='d'`.execute(
+      a.db.db,
+    );
     stopTree.mockClear();
     wrong = true;
     await a.db

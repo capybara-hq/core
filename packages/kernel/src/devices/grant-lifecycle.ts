@@ -47,6 +47,14 @@ export type GrantJob = { orgId: string; deviceId: string } & (
 );
 // A renewal updates updated_at, but cannot extend the original launch attempt.
 export const abandonedLaunch = sql<boolean>`(tree_id IS NOT NULL AND status='dispatching' AND created_at<=now()-interval '5 minutes')`;
+// A service stop may predate transactional tree fencing. A mark for another
+// placement or an unattributed legacy row cannot identify this tree.
+export const withdrawnTree = sql<boolean>`(tree_id IS NOT NULL AND status NOT IN ('stopped','stopping')
+  AND EXISTS (SELECT FROM capybara.device_host_services h
+    WHERE h.org_id=device_work_bindings.org_id AND h.device_id=device_work_bindings.device_id
+      AND h.placement_id=device_work_bindings.placement_id
+      AND h.extension || '.' || h.service = device_work_bindings.service
+      AND h.stop_owed_at IS NOT NULL))`;
 export const GRANT_JOB = "device-grant";
 export async function owe(outbox: Owed, data: GrantJob, runAt?: Date, attempt = "") {
   const key = data.kind === "rotate" ? data.placementId : `${data.id}-${data.revision}`;
@@ -217,7 +225,8 @@ export async function sealPlacement(
   }
   // A superseded install might already have reached the host. Retire its exact
   // placement before installing next_spec, even if ready was never confirmed.
-  if (p.status === "installing" && !reason) return;
+  // An ordinary stop is terminal. A delayed seal cannot authorize rotation.
+  if (!["ready", "sealed"].includes(p.status) && !(p.status === "installing" && reason)) return;
   if (reason) {
     const work = await db
       .selectFrom("device_work_bindings")
