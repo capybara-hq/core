@@ -25,7 +25,7 @@ import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { TransactionHost } from "../../src/infra/database/transaction-host.js";
 import { assistantIdemKey } from "../../src/runtime/model-call.js";
 import { ProviderRegistry } from "../../src/runtime/providers.js";
-import { RunExecution } from "../../src/runtime/run-execution.js";
+import { ExecutionRevoked, RunExecution } from "../../src/runtime/run-execution.js";
 import { Waits } from "../../src/runtime/waits.js";
 import { PermissionAuthorityLock } from "../../src/sandbox/permission-authority-lock.js";
 import { PrivateHostKills } from "../../src/sandbox/private-host-kills.js";
@@ -41,6 +41,7 @@ import {
   tooManyNote,
   unattendedNetworkNote,
 } from "../../src/tools/network-asks.js";
+import { ToolOutputs } from "../../src/tools/outputs.js";
 import { ToolPipeline, type ToolStepContext } from "../../src/tools/pipeline.js";
 import { ToolAskReview } from "../../src/tools/tool-review.js";
 import { legacyDbFor } from "../helpers/conversations.js";
@@ -139,6 +140,7 @@ afterAll(async () => {
 
 /** The machine: which requested hosts are private (the rest is the open internet). */
 interface Device {
+  stderrSize?: number;
   private: Set<string>;
   /** A misbehaving machine that reports metadata as askable (the kernel never asks it). */
   reportMetadata?: boolean;
@@ -209,7 +211,7 @@ function answer(dev: Device, deviceId: string) {
         return {
           exitCode: refused ? 7 : 0,
           stdout: refused ? "" : "fetched\n",
-          stderr: refused ? `${CURL_ERR}\n` : "",
+          stderr: refused ? `${"x".repeat(dev.stderrSize ?? 0)}${CURL_ERR}\n` : "",
           truncated: false,
           timedOut: false,
           network: { asks: metadata ? [...asks, METADATA] : asks, privateAccess: reached },
@@ -411,6 +413,32 @@ describe("the private-host ask and its outcomes", () => {
   beforeEach(async () => {
     s = await setup();
   });
+
+  it.each([20000, 32000])(
+    "recovers the exact %i character network spill before a pending ask",
+    async (size) => {
+      s.dev.stderrSize = size;
+      const outputs = k.app.get(ToolOutputs);
+      const save = outputs.save.bind(outputs);
+      let id: string | undefined;
+      const spy = vi.spyOn(outputs, "save").mockImplementationOnce(async (args) => {
+        id = (await save(args)).id;
+        throw new ExecutionRevoked();
+      });
+      try {
+        await post([curl([DB])]);
+        await waitForTerminal(db, s.conversationId, 1, 20000);
+        expect(curlExecs()).toHaveLength(1);
+        expect(id).toBeTruthy();
+        expect(await results()).toMatchObject([
+          { outputId: id, content: expect.stringContaining("[sandbox]") },
+        ]);
+        expect(spy).toHaveBeenCalledTimes(1);
+      } finally {
+        spy.mockRestore();
+      }
+    },
+  );
 
   it("asks on first private access", async () => {
     await post([curl([DB])]);
