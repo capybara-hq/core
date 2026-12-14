@@ -28,6 +28,18 @@ export type StopObligation =
   | { readonly kind: "stopService"; readonly service: string }
   | { readonly kind: "shutdown" };
 
+/** Pinned by the existing device supervisor. Neither identity alone proves termination. */
+export type ProcessIdentity =
+  | { readonly kind: "boot"; readonly bootId: string }
+  | { readonly kind: "pid"; readonly pid: number; readonly startTime: string };
+
+export interface LocalStopIdentity {
+  readonly machineId: string;
+  readonly epoch: string;
+  readonly connectionId: string;
+  readonly processIdentity: ProcessIdentity;
+}
+
 /** A verified host binding. A persisted command identity alone cannot supply this. */
 export interface StopTarget {
   readonly orgId: string;
@@ -38,7 +50,7 @@ export interface StopTarget {
   readonly obligation: StopObligation;
   readonly owedAtMs: number;
   readonly transport:
-    | { readonly kind: "local"; readonly machineId: string; readonly connectionId: string }
+    | ({ readonly kind: "local" } & LocalStopIdentity)
     | {
         readonly kind: "docker" | "e2b";
         readonly allocationId: string;
@@ -78,3 +90,11 @@ export type CloudStopIdentity = Pick<StopTarget, "orgId" | "provider" | "deviceI
     Extract<StopTarget["transport"], { kind: "docker" | "e2b" }>,
     "deploymentId" | "engineId" | "resourceId" | "allocationId"
   >;
+
+export type DockerStopIdentity = CloudStopIdentity & {
+  readonly role: string;
+  readonly fence: string;
+};
+
+/** Stamped by the host from the authenticated request route, never response fields. */
+export type InspectionOrigin = Pick<CloudStopIdentity, "deploymentId" | "engineId">;

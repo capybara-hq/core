@@ -1,12 +1,23 @@
 import { randomUUID } from "node:crypto";
-import { DEVICE_PROVIDER_EXTENSION_POINT, deviceExecTagTime } from "@capybara-hq/plugin-sdk";
+import {
+  DEVICE_PROVIDER_EXTENSION_POINT,
+  deviceExecTagTime,
+  parseMachineConsent,
+} from "@capybara-hq/plugin-sdk";
 import type { DeviceProviderSelection } from "../devices/device-provider-selection.js";
 import type { DeviceBinding } from "../extensions/isolated/codecs/device-controls.js";
 import type { KernelDb } from "../infra/database/kernel-db.js";
 import { currentScope } from "../infra/database/org-scope.js";
 import type { SandboxLease, SandboxLeases } from "./leases.js";
 import type { SandboxOperationIntents } from "./operation-intents.js";
-import type { CloudStopIdentity, DeviceMethod } from "./provider-transports/contracts.js";
+import type {
+  CloudStopIdentity,
+  DeviceMethod,
+  DockerStopIdentity,
+  InspectionOrigin,
+  LocalStopIdentity,
+  ProcessIdentity,
+} from "./provider-transports/contracts.js";
 import { LOCAL_DEVICE_PROVIDER } from "./providers.js";
 
 type Connection = Readonly<NonNullable<DeviceBinding["connection"]>>;
@@ -22,7 +33,7 @@ export interface BoundDeviceCall<Method extends DeviceMethod = DeviceMethod> {
   readonly provider: string;
   readonly deviceId: string;
   readonly instanceId: string;
-  /** The incarnation (created_at in milliseconds), independent of shared lease acquisition. */
+  /** Cloud allocation UUID or the local incarnation from commitHandle. */
   readonly generation: string;
   readonly holder: string;
   readonly connection?: Connection;
@@ -34,6 +45,18 @@ export interface BoundDeviceCall<Method extends DeviceMethod = DeviceMethod> {
 }
 
 interface Authority {
+  /** Resolve the current bound instance from the host ledger. Absent until the ledger is wired. */
+  currentAllocation?: (
+    orgId: string,
+    deviceId: string,
+  ) => Promise<Readonly<{
+    orgId: string;
+    deviceId: string;
+    provider: string;
+    instanceId: string;
+    allocationId: string;
+    instanceGeneration: string;
+  }> | null>;
   db: Pick<KernelDb, "selectFrom">;
   leases: Pick<SandboxLeases, "holderLive">;
   selection: Pick<DeviceProviderSelection, "isOnInOrg">;
@@ -71,7 +94,7 @@ type AllocationMethod = "create" | "createFileSystem" | "destroyByName" | "destr
 /** Inputs come exclusively from the admitted kernel call and its lease. Never expose this
  * factory to the child. Only existing-instance observations can bind before recovery exists. */
 export async function bindDeviceCall<M extends HeldMethod | AllocationMethod>(
-  { db, leases, selection, grantLive }: Authority,
+  { db, leases, selection, grantLive, currentAllocation }: Authority,
   request: Pick<
     BoundDeviceCall<M>,
     | "provider"
@@ -111,7 +134,9 @@ export async function bindDeviceCall<M extends HeldMethod | AllocationMethod>(
     !instanceId ||
     !Number.isFinite(parentDeadline) ||
     (principal.kind === "account" && !principal.accountId) ||
-    (provider === LOCAL_DEVICE_PROVIDER && !connection) ||
+    (provider === LOCAL_DEVICE_PROVIDER
+      ? !connection
+      : !!connection || !currentAllocation || !uuid.test(generation)) ||
     (connection &&
       (!connection.connectionId || !connection.machineId || !connection.leaseGeneration))
   )
@@ -127,6 +152,10 @@ export async function bindDeviceCall<M extends HeldMethod | AllocationMethod>(
       refused();
   }
 
+  // A lifecycle UUID and the resource allocation UUID stay independent. Preserve the
+  // older row fence as well, so replacing either record invalidates this call.
+  let firstGeneration: string | undefined;
+  let firstCreated: number | undefined;
   async function check() {
     active();
     if ((await selection.isOnInOrg(orgId, provider)) !== true) refused();
@@ -138,6 +167,21 @@ export async function bindDeviceCall<M extends HeldMethod | AllocationMethod>(
         live.leaseGeneration !== connection.leaseGeneration
       )
         refused();
+    }
+    if (provider !== LOCAL_DEVICE_PROVIDER) {
+      const bound = await currentAllocation?.(orgId, deviceId);
+      if (
+        !bound ||
+        bound.orgId !== orgId ||
+        bound.deviceId !== deviceId ||
+        bound.provider !== provider ||
+        bound.instanceId !== instanceId ||
+        bound.allocationId !== generation ||
+        !uuid.test(bound.instanceGeneration)
+      )
+        refused();
+      firstGeneration ??= bound.instanceGeneration;
+      if (firstGeneration !== bound.instanceGeneration) refused();
     }
     const row = await db
       .selectFrom("devices as d")
@@ -161,10 +205,12 @@ export async function bindDeviceCall<M extends HeldMethod | AllocationMethod>(
       .where("i.status", "=", "running")
       .where("i.abandoned_at", "is", null)
       .executeTakeFirst();
+    firstCreated ??= row?.created_at.getTime();
     if (
       !row ||
       row.handle?.id !== instanceId ||
-      String(row.created_at.getTime()) !== generation ||
+      row.created_at.getTime() !== firstCreated ||
+      (provider === LOCAL_DEVICE_PROVIDER && String(firstCreated) !== generation) ||
       row.machine_id !== (connection?.machineId ?? null) ||
       (await leases.holderLive(deviceId, holder)) !== true
     )
@@ -190,6 +236,26 @@ export async function bindDeviceCall<M extends HeldMethod | AllocationMethod>(
   });
 }
 
+const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+
+/** Identity check only. A reboot or PID reuse never acknowledges a stop here. */
+function checkProcess(original: ProcessIdentity, live: ProcessIdentity) {
+  if (original.kind === "boot") {
+    if (!uuid.test(original.bootId) || live.kind !== "boot" || live.bootId !== original.bootId)
+      refused();
+  } else if (
+    original.kind !== "pid" ||
+    live.kind !== "pid" ||
+    !Number.isSafeInteger(original.pid) ||
+    original.pid <= 0 ||
+    typeof original.startTime !== "string" ||
+    !/^\d+$/.test(original.startTime) ||
+    original.pid !== live.pid ||
+    original.startTime !== live.startTime
+  )
+    refused();
+}
+
 /** Reconstruct only an owed command identity. This is deliberately insufficient for
  * StopTransport: no original cutoff or authenticated connection is present in the intent.
  * Never use the current instance, current extension config or a provider lookup here. */
@@ -197,7 +263,14 @@ export async function readCommandStop(
   db: Pick<KernelDb, "selectFrom">,
   intents: Pick<SandboxOperationIntents, "originalHandle">,
   operationId: string,
+  proof?: {
+    /** From the device supervisor's original command record, independent of the live check. */
+    readonly original: ProcessIdentity;
+    readonly current: (deviceId: string, tag: string) => Promise<LocalStopIdentity | null>;
+  },
 ) {
+  const processIdentity = proof && Object.freeze({ ...proof.original });
+  const current = proof?.current;
   const orgId = scopedOrg();
   async function read() {
     if (scopedOrg() !== orgId) refused();
@@ -216,13 +289,62 @@ export async function readCommandStop(
       refused();
     if (row.provider !== LOCAL_DEVICE_PROVIDER || !row.instance_machine_id)
       throw new Error("A verified host cleanup binding is required");
+    if (!current || !processIdentity) refused();
+    // Only inspect authenticated host state here. Re-read the stopping binding after
+    // the wait so a concurrent epoch change or settlement cannot supply stale authority.
+    const authenticated = await current(row.device_id, row.tag);
+    if (
+      !authenticated?.connectionId ||
+      authenticated.machineId !== row.instance_machine_id ||
+      !authenticated.epoch
+    )
+      refused();
+    checkProcess(processIdentity, authenticated.processIdentity);
+    const { connectionId, epoch } = authenticated;
     await intents.originalHandle(row);
+    const machine = await db
+      .selectFrom("device_work_bindings as b")
+      .innerJoin("device_machines as m", (j) =>
+        j
+          .onRef("m.id", "=", "b.machine_id")
+          .onRef("m.org_id", "=", "b.org_id")
+          .onRef("m.device_id", "=", "b.device_id")
+          .onRef("m.account_id", "=", "b.account_id"),
+      )
+      .select(["b.epoch", "b.id", "m.consent", "m.consent_revision", "m.boot_id"])
+      .where("b.account_id", "=", row.account_id)
+      .where("b.org_id", "=", orgId)
+      .where("b.device_id", "=", row.device_id)
+      .where("b.machine_id", "=", row.instance_machine_id)
+      .where("b.instance_id", "=", row.instance_id)
+      .where("b.tag", "=", row.tag)
+      .where("b.status", "=", "stopping")
+      .where("m.revoked_at", "is", null)
+      .executeTakeFirst();
+    if (
+      !machine?.epoch ||
+      machine.epoch === "unknown-at-cutover" ||
+      machine.epoch === "unattributed-at-cutover"
+    )
+      refused();
+    const consent = parseMachineConsent(machine.consent);
+    if (
+      epoch !== machine.epoch ||
+      consent.epoch !== machine.epoch ||
+      consent.revision !== machine.consent_revision ||
+      (processIdentity.kind === "boot" && machine.boot_id !== processIdentity.bootId)
+    )
+      refused();
     return {
       orgId,
       operationId,
       deviceId: row.device_id,
       provider: row.provider,
       machineId: row.instance_machine_id,
+      epoch: machine.epoch,
+      bindingId: machine.id,
+      connectionId,
+      processIdentity,
       instanceId: row.instance_id,
       generation: String(row.instance_created_at.getTime()),
       tag: row.tag,
@@ -246,23 +368,26 @@ export function newAllocationId(): string {
 }
 
 export function e2bAllocationMarker(id: string): string {
-  if (
-    typeof id !== "string" ||
-    !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(id)
-  )
-    refused();
+  if (typeof id !== "string" || !uuid.test(id)) refused();
   return `cap-alloc-${id}`;
 }
 
-/** Compare an independently resolved stop binding with the durable allocation and a
- * direct host inspection on that engine. A list hit cannot authorize a stop. Timing,
- * credential, transport state and obligation checks remain with the stop owner. */
-export function assertE2bStopIdentity(
-  recorded: Omit<CloudStopIdentity, "resourceId"> & { readonly resourceId: string | null },
+type Ledger<T extends CloudStopIdentity> = Omit<T, "resourceId"> & {
+  readonly resourceId: string | null;
+};
+function assertCloudStopIdentity(
+  recorded: Ledger<CloudStopIdentity>,
   expected: CloudStopIdentity,
-  inspected: { readonly sandboxID: string; readonly metadata: Readonly<Record<string, unknown>> },
-): void {
-  if (scopedOrg() !== recorded.orgId) refused();
+  inspected: InspectionOrigin,
+) {
+  if (
+    scopedOrg() !== recorded.orgId ||
+    inspected.engineId !== recorded.engineId ||
+    inspected.deploymentId !== recorded.deploymentId ||
+    !uuid.test(recorded.allocationId) ||
+    !uuid.test(recorded.generation)
+  )
+    refused();
   for (const key of [
     "orgId",
     "deviceId",
@@ -276,6 +401,18 @@ export function assertE2bStopIdentity(
     const value = recorded[key];
     if (typeof value !== "string" || !value || value !== expected[key]) refused();
   }
+}
+
+/** Direct host inspection on the original engine. A list hit cannot authorize a stop. */
+export function assertE2bStopIdentity(
+  recorded: Ledger<CloudStopIdentity>,
+  expected: CloudStopIdentity,
+  inspected: InspectionOrigin & {
+    readonly sandboxID: string;
+    readonly metadata: Readonly<Record<string, unknown>>;
+  },
+): void {
+  assertCloudStopIdentity(recorded, expected, inspected);
   const metadata = inspected.metadata;
   if (
     inspected.sandboxID !== recorded.resourceId ||
@@ -284,4 +421,36 @@ export function assertE2bStopIdentity(
     metadata["capybara-sandbox-name"] !== e2bAllocationMarker(recorded.allocationId)
   )
     refused();
+}
+
+/** The immutable allocation UUID supplies the opaque binding label on this deployment. */
+export function assertDockerStopIdentity(
+  recorded: Ledger<DockerStopIdentity>,
+  expected: DockerStopIdentity,
+  inspected: InspectionOrigin & {
+    readonly Id: string;
+    readonly Config: { readonly Labels: Readonly<Record<string, unknown>> };
+  },
+): void {
+  assertCloudStopIdentity(recorded, expected, inspected);
+  if (
+    inspected.Id !== recorded.resourceId ||
+    !recorded.role ||
+    recorded.role !== expected.role ||
+    recorded.fence !== expected.fence ||
+    !/^(0|[1-9]\d*)$/.test(recorded.fence) ||
+    !Number.isSafeInteger(Number(recorded.fence))
+  )
+    refused();
+  const labels = inspected.Config.Labels;
+  for (const [key, value] of Object.entries({
+    owner: "kernel",
+    device: `cap-device-${recorded.deviceId}`,
+    binding: recorded.allocationId,
+    role: recorded.role,
+    generation: recorded.generation,
+    fence: recorded.fence,
+  })) {
+    if (!Object.hasOwn(labels, key) || labels[key] !== value) refused();
+  }
 }

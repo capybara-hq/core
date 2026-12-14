@@ -10,6 +10,7 @@ import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { SandboxLeases } from "../../src/sandbox/leases.js";
 import { SandboxOperationIntents } from "../../src/sandbox/operation-intents.js";
 import {
+  assertDockerStopIdentity,
   assertE2bStopIdentity,
   bindDeviceCall,
   e2bAllocationMarker,
@@ -69,7 +70,16 @@ async function held() {
   const f = await seed();
   const lease = await leases.tryShared(f.deviceId, 2);
   if (!lease) throw new Error("Missing test lease");
+  const allocation = {
+    orgId: f.orgId,
+    deviceId: f.deviceId,
+    provider: f.provider,
+    instanceId,
+    allocationId: randomUUID(),
+    instanceGeneration: randomUUID(),
+  };
   const authority = {
+    currentAllocation: vi.fn(async () => ({ ...allocation })),
     db,
     leases,
     selection: { isOnInOrg: vi.fn(async () => true) },
@@ -85,12 +95,12 @@ async function held() {
       conversationId: f.conversationId,
     },
     lease,
-    generation: String(created.getTime()),
+    generation: allocation.allocationId,
     instanceId,
     parentDeadline: performance.now() + 30000,
     signal: new AbortController().signal,
   };
-  return { ...f, request, authority, lease };
+  return { ...f, request, authority, lease, allocation };
 }
 
 it("keeps equal provider ids in different orgs apart and freezes the admitted principal", async () => {
@@ -179,6 +189,13 @@ it.each(["createFileSystem", "create", "destroyByName", "destroyFileSystemByName
 async function debt(provider = "device-local") {
   const f = await seed(provider);
   const machineId = provider === "device-local" ? randomUUID() : null;
+  const epoch = randomUUID(),
+    bootId = randomUUID(),
+    connectionId = randomUUID(),
+    bindingId = randomUUID();
+  const processIdentity = { kind: "boot" as const, bootId };
+  const connection = { machineId: machineId ?? "", epoch, connectionId, processIdentity };
+  const proof = { original: processIdentity, current: async () => connection };
   if (machineId)
     await kernelDb(raw)
       .insertInto("device_machines")
@@ -191,6 +208,9 @@ async function debt(provider = "device-local") {
         os: "linux",
         arch: "arm64",
         credential_hash: randomUUID(),
+        boot_id: bootId,
+        consent_revision: 1,
+        consent: JSON.stringify({ epoch, revision: 1, outsideSandbox: false, hostServices: false }),
       })
       .execute();
   const row = await kernelDb(raw)
@@ -225,11 +245,27 @@ async function debt(provider = "device-local") {
     })
     .returningAll()
     .executeTakeFirstOrThrow();
-  return { ...f, row, machineId };
+  if (machineId)
+    await kernelDb(raw)
+      .insertInto("device_work_bindings")
+      .values({
+        org_id: f.orgId,
+        device_id: f.deviceId,
+        account_id: f.accountId,
+        instance_id: instanceId,
+        id: bindingId,
+        machine_id: machineId,
+        epoch,
+        tag: row.tag,
+        required_scope: "{}",
+        status: "stopping",
+      })
+      .execute();
+  return { ...f, row, machineId, proof, connection, epoch, bootId, bindingId };
 }
 
 it("recovers only the original stop without a registered provider, even after name reuse", async () => {
-  const { orgId, deviceId, row, machineId } = await debt();
+  const { orgId, deviceId, row, machineId, proof, epoch } = await debt();
   const other = await seed();
   expect(kernel.app.get(DeviceProviders).forDevice(row.provider)).toBeUndefined();
   await kernelDb(raw)
@@ -237,7 +273,7 @@ it("recovers only the original stop without a registered provider, even after na
     .set({ created_at: new Date() })
     .where("device_id", "=", deviceId)
     .execute();
-  const recover = () => readCommandStop(db, intents, row.operation_id);
+  const recover = () => readCommandStop(db, intents, row.operation_id, proof);
   await expect(withOrgScope(other.orgId, recover)).rejects.toThrow();
   await withOrgScope(orgId, async () => {
     const stop = await recover();
@@ -245,6 +281,7 @@ it("recovers only the original stop without a registered provider, even after na
       orgId,
       deviceId,
       machineId,
+      epoch,
       instanceId,
       generation: String(created.getTime()),
       tag: row.tag,
@@ -266,9 +303,9 @@ it("recovers only the original stop without a registered provider, even after na
 });
 
 it("leaves the stop owed when the original enrollment is unavailable", async () => {
-  const { orgId, deviceId, row } = await debt();
+  const { orgId, deviceId, row, proof } = await debt();
   await withOrgScope(orgId, async () => {
-    const stop = await readCommandStop(db, intents, row.operation_id);
+    const stop = await readCommandStop(db, intents, row.operation_id, proof);
     await kernelDb(raw)
       .updateTable("device_machines")
       .set({ revoked_at: new Date() })
@@ -381,11 +418,12 @@ const target = {
   provider: "device-e2b",
   deploymentId: "dep-a",
   engineId: "engine-a",
-  generation: "1700000000000",
+  generation: "317218fd-2b10-4321-9021-fac733013abb",
   resourceId: "sb7",
   allocationId,
 };
-const inspection = { sandboxID: "sb7", metadata: { "capybara-sandbox-name": marker } };
+const origin = { engineId: target.engineId, deploymentId: target.deploymentId };
+const inspection = { ...origin, sandboxID: "sb7", metadata: { "capybara-sandbox-name": marker } };
 
 it("accepts the original scoped E2B identity only after exact authenticated inspection", () => {
   expect(() =>
@@ -402,6 +440,12 @@ it.each(Object.keys(target))("refuses a different durable %s despite an intact m
       assertE2bStopIdentity({ ...target, [key]: "different" }, target, inspection),
     ),
   ).toThrow();
+  // Vary the original debt separately. Valid scope, resource and marker still match the ledger.
+  expect(() =>
+    withOrgScope(target.orgId, () =>
+      assertE2bStopIdentity(target, { ...target, [key]: "different" }, inspection),
+    ),
+  ).toThrow();
 });
 
 it.each(["", marker.slice(0, -1), `${marker}0`, `x${marker}`, marker.toUpperCase()])(
@@ -410,6 +454,7 @@ it.each(["", marker.slice(0, -1), `${marker}0`, `x${marker}`, marker.toUpperCase
     expect(() =>
       withOrgScope(target.orgId, () =>
         assertE2bStopIdentity(target, target, {
+          ...origin,
           sandboxID: "sb7",
           metadata: { "capybara-sandbox-name": value },
         }),
@@ -427,7 +472,146 @@ it("refuses copied metadata on another sandbox or a reservation with no recorded
       assertE2bStopIdentity({ ...target, resourceId: null }, target, inspection),
     ).toThrow();
     expect(() =>
-      assertE2bStopIdentity(target, target, { sandboxID: "sb7", metadata: {} }),
+      assertE2bStopIdentity(target, target, { ...origin, sandboxID: "sb7", metadata: {} }),
     ).toThrow();
+  });
+});
+
+it.each(["engineId", "deploymentId"])("checks the host inspection %s independently", (key) => {
+  withOrgScope(target.orgId, () => {
+    expect(() =>
+      assertE2bStopIdentity(target, target, { ...inspection, [key]: "other" }),
+    ).toThrow();
+    expect(() =>
+      assertDockerStopIdentity(docker, docker, { ...dockerInspection, [key]: "other" }),
+    ).toThrow();
+  });
+});
+
+it.each([
+  "allocationId",
+  "instanceGeneration",
+  "orgId",
+  "deviceId",
+  "provider",
+  "instanceId",
+] as const)(
+  "fences an old cloud allocation when %s changes with the same timestamp",
+  async (key) => {
+    const { request, authority, lease, orgId, allocation } = await held();
+    try {
+      await withOrgScope(orgId, async () => {
+        const call = await bindDeviceCall(authority, request);
+        expect(call.generation).toBe(allocation.allocationId);
+        allocation[key] = randomUUID();
+        await expect(call.check()).rejects.toThrow();
+      });
+    } finally {
+      await lease.release();
+    }
+  },
+);
+
+it.each(["machineId", "epoch", "connectionId", "bootId", "binding", "consent"] as const)(
+  "keeps the command owed on a changed %s",
+  async (key) => {
+    const { orgId, row, proof, connection, bindingId } = await debt();
+    await withOrgScope(orgId, async () => {
+      const stop = await readCommandStop(db, intents, row.operation_id, proof);
+      if (key === "bootId") connection.processIdentity.bootId = randomUUID();
+      else if (key === "binding")
+        await kernelDb(raw)
+          .updateTable("device_work_bindings")
+          .set({ epoch: randomUUID() })
+          .where("id", "=", bindingId)
+          .execute();
+      else if (key === "consent")
+        await kernelDb(raw)
+          .updateTable("device_machines")
+          .set({
+            consent: JSON.stringify({
+              epoch: randomUUID(),
+              revision: 1,
+              outsideSandbox: false,
+              hostServices: false,
+            }),
+          })
+          .where("id", "=", connection.machineId)
+          .execute();
+      else connection[key] = randomUUID();
+      await expect(stop.check()).rejects.toThrow();
+      expect((await intents.read(row.operation_id)).revoke_acknowledged).toBe(false);
+    });
+  },
+);
+
+it("matches both PID and original start time and never substitutes a later process", async () => {
+  const { orgId, row, connection } = await debt();
+  await withOrgScope(orgId, async () => {
+    const original = { kind: "pid" as const, pid: 42, startTime: "1258" };
+    const live = { ...original };
+    const proof = { original, current: async () => ({ ...connection, processIdentity: live }) };
+    const stop = await readCommandStop(db, intents, row.operation_id, proof);
+    await expect(readCommandStop(db, intents, row.operation_id)).rejects.toThrow();
+    live.startTime = "1259";
+    await expect(stop.check()).rejects.toThrow();
+    live.startTime = "1258";
+    live.pid = 43;
+    await expect(stop.check()).rejects.toThrow();
+  });
+});
+
+const docker = {
+  ...target,
+  provider: "device-docker",
+  resourceId: "c7",
+  role: "instance",
+  fence: "9",
+};
+const labels = {
+  owner: "kernel",
+  device: "cap-device-dev-a",
+  binding: allocationId,
+  role: "instance",
+  generation: "317218fd-2b10-4321-9021-fac733013abb",
+  fence: "9",
+};
+const dockerInspection = { ...origin, Id: "c7", Config: { Labels: labels } };
+it("requires Docker's direct container id even with a complete copied label set", () => {
+  withOrgScope(target.orgId, () => {
+    expect(() => assertDockerStopIdentity(docker, docker, dockerInspection)).not.toThrow();
+    expect(() =>
+      assertDockerStopIdentity(docker, docker, { ...dockerInspection, Id: "c8" }),
+    ).toThrow();
+    expect(() =>
+      assertDockerStopIdentity(docker, { ...docker, resourceId: "c8" }, dockerInspection),
+    ).toThrow();
+  });
+});
+it.each(Object.keys(labels))("checks Docker label %s", (key) => {
+  expect(() =>
+    withOrgScope(target.orgId, () =>
+      assertDockerStopIdentity(docker, docker, {
+        ...dockerInspection,
+        Config: { Labels: { ...labels, [key]: "different" } },
+      }),
+    ),
+  ).toThrow();
+});
+
+it("rechecks the stopping binding after waiting for authenticated process evidence", async () => {
+  const { orgId, row, proof, connection, bindingId } = await debt();
+  await withOrgScope(orgId, async () => {
+    const current = async () => {
+      await kernelDb(raw)
+        .updateTable("device_work_bindings")
+        .set({ epoch: randomUUID() })
+        .where("id", "=", bindingId)
+        .execute();
+      return connection;
+    };
+    await expect(
+      readCommandStop(db, intents, row.operation_id, { ...proof, current }),
+    ).rejects.toThrow();
   });
 });
