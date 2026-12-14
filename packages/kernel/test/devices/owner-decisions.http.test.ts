@@ -558,6 +558,13 @@ it("retires the exact logged-out enrollment without touching replacement authori
       owner_account_id: accountId,
       provider: "@owner",
       name: "Different computer",
+      report: JSON.stringify({
+        revision: "v1",
+        description: { en: "Different computer" },
+        home: "/home/me",
+        limits: [],
+        reset: false,
+      }),
     })
     .execute();
   const enroll = (machine: string) =>
