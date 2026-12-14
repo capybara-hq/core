@@ -35,7 +35,10 @@ import {
   extensionDbReconcileJobId,
 } from "../../src/extensions/db-login-jobs.js";
 import { ExtensionDbLoginReconciler } from "../../src/extensions/db-login-reconcile.js";
-import { ExtensionDbLoginSweep } from "../../src/extensions/db-login-reconcile.processor.js";
+import {
+  EXTENSION_DB_LOGIN_SWEEP_JOB,
+  ExtensionDbLoginSweep,
+} from "../../src/extensions/db-login-reconcile.processor.js";
 import { EXTENSION_DATA_PURGE_AUDIT, ExtensionDbLogins } from "../../src/extensions/db-logins.js";
 import { ExtensionHost } from "../../src/extensions/host.js";
 import { ExtensionLifecycle } from "../../src/extensions/lifecycle.js";
@@ -119,6 +122,8 @@ beforeAll(async () => {
   });
   k.app.get(LockedIntervalScheduler).stop(RELAY);
   k.app.get(LockedIntervalScheduler).stop(OUTBOX_RELAY_JOB);
+  // Both overdue cases drive the sweep themselves and assert which rows they claim.
+  k.app.get(LockedIntervalScheduler).stop(EXTENSION_DB_LOGIN_SWEEP_JOB);
   logins = k.app.get(ExtensionDbLogins);
   reconciler = k.app.get(ExtensionDbLoginReconciler);
   identity = k.app.get(ConfiguredExtensionDbIdentity);
@@ -794,6 +799,7 @@ it("still purges after the sweep moved a pending purge to a new generation", asy
     .set({ updated_at: sql<Date>`now() - interval '2 hours'` })
     .where("name", "=", name)
     .execute();
+  expect(k.app.get(LockedIntervalScheduler).names()).not.toContain(EXTENSION_DB_LOGIN_SWEEP_JOB);
   expect(await k.app.get(ExtensionDbLoginSweep).oweOverdue()).toContain(name);
   expect(await row(name)).toMatchObject({ generation: generation + 1 });
   expect(
