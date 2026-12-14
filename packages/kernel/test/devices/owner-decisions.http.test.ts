@@ -458,11 +458,11 @@ it("only an interactive owner can approve the Browser's private host for this ex
 });
 it("remembers a Browser destination per approving conversation and never revives an old grant", async () => {
   const host = "db.test:8445";
-  const remember = async () => {
+  const ask = async (subject = deviceId) => {
     const conversationId = randomUUID(),
       runId = randomUUID();
     await sql`INSERT INTO capybara.conversations(id,org_id,account_id,agent_id,device_id)
- VALUES(${conversationId},${orgId},${accountId},${agentId},${deviceId})`.execute(raw);
+ VALUES(${conversationId},${orgId},${accountId},${agentId},${subject})`.execute(raw);
     await sql`INSERT INTO capybara.runs(id,conversation_id,status,agent_version,trigger_account_id,trigger_seq,waiting_since)
  VALUES(${runId},${conversationId},'waiting',1,${accountId},0,now())`.execute(raw);
     const req = await withOrgScope(orgId, () =>
@@ -479,7 +479,8 @@ it("remembers a Browser destination per approving conversation and never revives
           kind: "service",
           service: "browser",
           class: "private",
-          deviceId,
+          deviceId: subject,
+          privateAuthorityRevision: -1,
           hosts: [host],
           attempt: 1,
           url: null,
@@ -488,32 +489,86 @@ it("remembers a Browser destination per approving conversation and never revives
         },
       }),
     );
-    const accepted = await owner({
-      method: "POST",
-      url: "/api/v1/orgs/" + orgId + "/approvals/" + req.id + "/decision",
-      payload: { decision: "approve", scope: "always" },
-    });
-    expect(accepted.statusCode, accepted.body).toBe(200);
+    expect(req.detail?.privateAuthorityRevision).toBeGreaterThanOrEqual(0);
     return {
       id: req.id,
-      hosts: () => browserPrivateHosts(db, { orgId, deviceId, accountId, conversationId }),
+      decide: (scope: "once" | "always" = "always") =>
+        owner({
+          method: "POST",
+          url: `/api/v1/orgs/${orgId}/approvals/${req.id}/decision`,
+          payload: { decision: "approve", scope },
+        }),
+      hosts: () => browserPrivateHosts(db, { orgId, deviceId: subject, accountId, conversationId }),
     };
   };
-  const first = await remember(),
-    second = await remember();
+  // Both asks existed before the first remembered row. They share a single live grant.
+  const first = await ask(),
+    second = await ask(),
+    staleBefore = await ask();
+  for (const result of await Promise.all([first.decide(), second.decide()]))
+    expect(result.statusCode, result.body).toBe(200);
   const live = await first.hosts();
   expect(live).toEqual([{ id: expect.any(String), host }]);
   expect(await second.hosts()).toEqual(live);
+  const staleDuring = await ask();
   await db.deleteFrom("approvals").where("org_id", "=", orgId).where("id", "=", first.id).execute();
   expect(await second.hosts()).toEqual(live);
   expect(
-    (await owner({ method: "DELETE", url: url("private-hosts/" + live[0]?.id) })).statusCode,
+    (await owner({ method: "DELETE", url: url(`private-hosts/${live[0]?.id}`) })).statusCode,
   ).toBe(204);
   expect(await second.hosts()).toEqual([]);
-  const third = await remember();
+  expect((await staleBefore.decide()).statusCode).toBe(409);
+  expect(await staleBefore.hosts()).toEqual([]);
+  const third = await ask();
+  const attempts = await Promise.all([third.decide(), third.decide()]);
+  expect(attempts.map((r) => r.statusCode).sort()).toEqual([200, 409]);
   expect(await third.hosts()).toHaveLength(1);
   expect(await third.hosts()).not.toEqual(live);
+  expect((await staleDuring.decide("once")).statusCode).toBe(409);
+  expect((await staleDuring.decide("always")).statusCode).toBe(409);
+  expect(await staleDuring.hosts()).toEqual([]);
   expect(await second.hosts()).toEqual([]);
+
+  const subject = randomUUID();
+  await db
+    .insertInto("devices")
+    .values({
+      id: subject,
+      org_id: orgId,
+      owner_kind: "personal",
+      owner_account_id: accountId,
+      provider: "@owner",
+      name: "Replacement test",
+    })
+    .execute();
+  const enroll = () =>
+    db
+      .insertInto("device_machines")
+      .values({
+        id: randomUUID(),
+        org_id: orgId,
+        account_id: accountId,
+        device_id: subject,
+        credential_hash: randomUUID(),
+        os: "linux",
+        arch: "x64",
+        name: "Test",
+        consent_revision: 1,
+        consent: JSON.stringify({ epoch, revision: 1, outsideSandbox: true, hostServices: false }),
+      })
+      .execute();
+  await enroll();
+  const original = await ask(subject);
+  await db
+    .updateTable("device_machines")
+    .set({ revoked_at: new Date() })
+    .where("org_id", "=", orgId)
+    .where("device_id", "=", subject)
+    .execute();
+  expect((await original.decide()).statusCode).toBe(409);
+  await enroll();
+  expect((await original.decide()).statusCode).toBe(409);
+  expect(await original.hosts()).toEqual([]);
 });
 it("lowers authority immediately and owes the original machine an exact reduction", async () => {
   const post = (payload: object) => owner({ method: "POST", url: url("lower-ceiling"), payload });

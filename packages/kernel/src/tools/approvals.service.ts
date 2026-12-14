@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import {
+  canonicalHost,
   connectorToolKey,
   type LocalizedName,
   parseToolKey,
@@ -161,6 +162,8 @@ export type NetworkAppliesAt = "next-command" | "next-use" | "files-reset";
 interface NetworkAskDetailBase {
   /** The exact live private host row returned during this human decision. */
   rememberedHostId?: string;
+  /** Device authority as observed when a private destination was offered. */
+  privateAuthorityRevision?: number;
   machineId?: string;
   epoch?: string;
   ceilingRevision?: number;
@@ -1243,6 +1246,7 @@ export class ApprovalsService {
     // Evidence is minted by this transaction and the session decision, never by the caller.
     const {
       rememberedHostId: _remembered,
+      privateAuthorityRevision: _privateRevision,
       sessionConfirmed: _confirmed,
       machineId: _machine,
       epoch: _epoch,
@@ -1258,7 +1262,15 @@ export class ApprovalsService {
     )
       throw staleDecision();
     const evidence = privateAsk
-      ? await this.ownerEvidence(input.orgId, detail.deviceId, input.requestedFor, input.runId)
+      ? {
+          privateAuthorityRevision: await this.privateAuthorityRevision(detail.deviceId),
+          ...(await this.ownerEvidence(
+            input.orgId,
+            detail.deviceId,
+            input.requestedFor,
+            input.runId,
+          )),
+        }
       : undefined;
     const last = await t
       .selectFrom("approvals")
@@ -1962,11 +1974,33 @@ export class ApprovalsService {
           { orgId, deviceId: detail.deviceId },
           { kind: "write", level: "device" },
         );
+        const [host] = granted;
+        if (
+          !host ||
+          granted.length !== 1 ||
+          !detail.machineId ||
+          !detail.epoch ||
+          !detail.ceilingRevision ||
+          detail.privateAuthorityRevision === undefined
+        )
+          throw staleDecision();
+        await requireEnrollment(
+          this.db.db,
+          { orgId, deviceId: detail.deviceId, accountId },
+          {
+            machineId: detail.machineId,
+            epoch: detail.epoch,
+            ceilingRevision: detail.ceilingRevision,
+          },
+        );
+        await this.assertPrivateDestinationCurrent(
+          orgId,
+          detail.deviceId,
+          accountId,
+          host,
+          detail.privateAuthorityRevision,
+        );
         if (network.outcome === "always") {
-          // Each private ask covers one destination. Every conversation records its
-          // own decision even when another has already remembered this same host.
-          const [host] = granted;
-          if (!host || granted.length !== 1) throw staleDecision();
           const live = await privateHosts.rememberLocked({
             orgId,
             deviceId: detail.deviceId,
@@ -2575,6 +2609,50 @@ export class ApprovalsService {
     return decided.record;
   }
 
+  /** An absent device epoch is the initial revision. Read optimistically at ask creation,
+   * then compare again under the device authority write lock before any side effect. */
+  private async privateAuthorityRevision(deviceId: string) {
+    const row = await this.db
+      .selectFrom("permission_authority_epochs")
+      .select("revision")
+      .where("kind", "=", "device")
+      .where("id", "=", deviceId)
+      .executeTakeFirst();
+    return row?.revision ?? 0;
+  }
+
+  private async assertPrivateDestinationCurrent(
+    orgId: string,
+    deviceId: string,
+    accountId: string,
+    host: string,
+    expected: number,
+  ) {
+    if (expected === (await this.privateAuthorityRevision(deviceId))) return;
+    // Concurrent asks for the same destination can share the exact row another
+    // owner decision just created. Withdrawal breaks that link permanently.
+    const same = await this.db
+      .selectFrom("device_private_hosts as h")
+      .innerJoin("approvals as a", "a.id", "h.approval_id")
+      .select("h.id")
+      .where("h.org_id", "=", orgId)
+      .where("a.org_id", "=", orgId)
+      .where("h.device_id", "=", deviceId)
+      .where("h.host", "=", canonicalHost(host))
+      .where("h.granted_by", "=", accountId)
+      .where("h.revoked_at", "is", null)
+      .where("a.requested_for", "=", accountId)
+      .where("a.decided_by", "=", accountId)
+      .where("a.kind", "=", "network")
+      .where("a.status", "=", "approved")
+      .where("a.scope", "=", "always")
+      .where(
+        sql<boolean>`a.detail->>'rememberedHostId'=h.id AND a.detail->>'privateAuthorityRevision'=${String(expected)} AND a.detail->'sessionConfirmed'='true'::jsonb`,
+      )
+      .executeTakeFirst();
+    if (!same) throw staleDecision();
+  }
+
   private async ownerEvidence(
     orgId: string,
     deviceId: string,
@@ -3007,7 +3085,9 @@ export class ApprovalsService {
                   : {
                       ...before.detail,
                       grantedHosts: network.granted,
-                      rememberedHostId: network.rememberedHostId,
+                      ...(network.rememberedHostId !== undefined && {
+                        rememberedHostId: network.rememberedHostId,
+                      }),
                       sessionConfirmed: ownerDecision === true,
                       outcome: network.outcome === "always" ? "always" : "once",
                     }) satisfies NetworkAskDetail,
