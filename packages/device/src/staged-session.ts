@@ -21,6 +21,7 @@ import {
 import type WebSocket from "ws";
 import { currentBootId } from "./boot-id.js";
 import { DeliveryProofs, type ReceiptTiming } from "./deadlines.js";
+import type { DebtKeys } from "./debt-keys.js";
 
 import type { MacOperationBackend } from "./exec/mac-operation-backend.js";
 import { DrainPendingError } from "./exec/operation-supervisor.js";
@@ -365,10 +366,12 @@ export function serveStagedSession(
    */
   services?: ServiceSupervisor,
   proofs = new DeliveryProofs(),
+  debtKeys?: DebtKeys,
 ): StagedSession {
   if (!state || state.discarded)
     throw new Error("Serve the session with the current credential's session state");
   const bootId = report.envelope.program.bootId ?? currentBootId();
+  const debt = debtKeys?.open(bootId);
   const cap = credential.maxFrameBytes;
   // offered unless a kernel already refused the offer (an older kernel: it stays JSON there)
   const offerBinary = !state.binaryStreamDataRefused;
@@ -378,6 +381,7 @@ export function serveStagedSession(
     programRunId: PROGRAM_RUN_ID,
     program: {
       ...report.envelope.program,
+      ...debt?.program,
       // the host's OS boot identity: the deployment's evidence that the host restarted (8.5)
       ...(bootId !== undefined && { bootId }),
     },
@@ -502,6 +506,40 @@ export function serveStagedSession(
         return;
       }
       const envelope = parseDialInKernelFrame(data.toString(), limit());
+      if (envelope.type === "debt.settle") {
+        if (ready || challenged) throw Error("Unexpected enrollment settlement");
+        const { attempt, machineId } = envelope;
+        const no = { type: "debt.settled", attempt, machineId, ok: false } as const;
+        if (!debt) {
+          send(no);
+          return;
+        }
+        void debt
+          .settle(envelope, async (id, work) => {
+            const tags = work.some((w) => "tag" in w)
+              ? await backend.lifecycle.debtExits(id).catch(() => new Set<string>())
+              : new Set<string>();
+            if (ready || state.discarded || socket.readyState !== socket.OPEN) return [];
+            return work.filter((w) => {
+              try {
+                return "tag" in w ? tags.has(w.tag) : services?.debtExit(id, w) === true;
+              } catch {
+                return false;
+              }
+            });
+          })
+          .then((receipt) => {
+            if (!ready && !state.discarded && socket.readyState === socket.OPEN)
+              send(Buffer.byteLength(JSON.stringify(receipt)) <= limit() ? receipt : no);
+          })
+          .catch(fail);
+        return;
+      }
+      if (envelope.type === "debt.complete") {
+        if (ready || challenged) throw Error("Unexpected enrollment completion");
+        debt?.complete(envelope);
+        return;
+      }
       if (envelope.type === "settle") {
         if (ready || challenged || state.admitted || state.current)
           throw Error("Unexpected settlement");
@@ -541,6 +579,7 @@ export function serveStagedSession(
         // the effective capacity is at most what this program announced
         if (ready || envelope.maxFrameBytes > cap)
           throw new Error("Invalid ready capacity; reconnect");
+        debt?.ready(envelope.machineId);
         ready = {
           connectionId: envelope.connectionId,
           maxFrameBytes: envelope.maxFrameBytes,
@@ -725,6 +764,10 @@ export function serveStagedSession(
   });
   try {
     // the hello as the kernel and the provider will read it: the envelope, then the body
+    // The advertised array also bounds which origins this socket may prove.
+    const origins = hello.program.debtOrigins;
+    while (origins?.length && Buffer.byteLength(JSON.stringify(hello)) > cap) origins.pop();
+    if (origins?.length === 0) delete hello.program.debtOrigins;
     const text = JSON.stringify(hello);
     parseDialInMachineFrame(text, cap);
     parseDeviceFrame(hello.body, "hello");

@@ -313,6 +313,7 @@ export interface ServiceSupervisorOptions {
   networkEpoch?: () => string;
   runtimeHash?: () => string | undefined;
   dialLoopback?: (port: number) => Socket;
+  machineId?: () => string | undefined;
   verifyHostExit?: (service?: string) => boolean;
   enrollment?: { orgId: string; deviceId: string };
   /** The device directory (`<dir>/svc/<name>` holds each service's state). */
@@ -648,7 +649,14 @@ export class ServiceSupervisor {
         if (!hostBinding || hostBinding !== this.o.hostConsent?.binding())
           throw Error("Host authority withdrawn");
         if (!placement) throw Error("Missing host placement");
-        this.placements.check(name, placement, hostRequest.service.digest, spec.entry);
+        const installed = this.placements.check(
+          name,
+          placement,
+          hostRequest.service.digest,
+          spec.entry,
+        );
+        if (installed && installed.machineId !== this.o.machineId?.())
+          throw Error("Placement belongs to another enrollment");
         signal.throwIfAborted();
       }
       // a process that removed its socket is on its way out: it is not running for this ensure
@@ -708,7 +716,13 @@ export class ServiceSupervisor {
         )
           throw Error("Host placement exit pending");
         signal.throwIfAborted();
-        this.placements.install(name, placement, hostRequest.service.digest, spec.entry);
+        this.placements.install(
+          name,
+          placement,
+          hostRequest.service.digest,
+          spec.entry,
+          this.o.machineId?.(),
+        );
         launchCommitted = true;
       }
       return this.controlledStart(
@@ -901,6 +915,9 @@ export class ServiceSupervisor {
     return this.serialize(name, async () => {
       signal.throwIfAborted();
       const bucket = this.placements.read(name);
+      const original =
+        bucket?.retired === placementId ? bucket.retiredMachineId : bucket?.machineId;
+      if (original && original !== stop.machineId) throw Error("Wrong host enrollment");
       if (
         bucket?.retired === placementId ||
         (bucket?.retiredCurrent && bucket.placementId === placementId)
@@ -1073,6 +1090,30 @@ export class ServiceSupervisor {
     if (this.o.verifyHostExit && !this.o.verifyHostExit()) throw Error("Host sweep pending");
     for (const name of this.placements.names()) this.recoverStops(name);
     if (results.some((r) => r.status === "rejected")) throw Error("Host cleanup pending");
+  }
+  // Inspect only already recorded obligations. Never fence an ID from a challenge.
+  debtExit(machineId: string, work: { service: string; placementId: string; treeId?: string }) {
+    const { service: name, placementId, treeId } = work;
+    const b = this.placements.read(name);
+    if (!b) return false;
+    if (b.retired === placementId && b.retiredMachineId === machineId) return treeId === undefined;
+    if (
+      b.placementId !== placementId ||
+      b.machineId !== machineId ||
+      this.running.has(name) ||
+      this.starting.has(name) ||
+      b.launch !== "exited"
+    )
+      return false;
+    if (treeId !== undefined) {
+      if (b.stopped.includes(treeId)) return true;
+      if (!b.pending.includes(treeId)) return false;
+      const tree = { service: name, placementId, treeId };
+      return this.placements.fence(tree) || this.placements.recover(tree);
+    }
+    this.recoverStops(name);
+    this.placements.retire(name, placementId);
+    return true;
   }
   private recoverStops(name: string) {
     const b = this.placements.requireExit(name);

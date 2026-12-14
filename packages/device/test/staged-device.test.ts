@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from "node:crypto";
+import { createHash, createPublicKey, randomUUID, verify } from "node:crypto";
 import { EventEmitter, once } from "node:events";
 import {
   mkdirSync,
@@ -7,6 +7,7 @@ import {
   readFileSync,
   realpathSync,
   rmSync,
+  statSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
@@ -14,6 +15,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   DEVICE_SERVICE_SOCKET_ENV,
+  debtProofBytes,
   FileSystemGoneError,
   parseDialInMachineFrame,
 } from "@capybara-hq/plugin-sdk";
@@ -23,6 +25,7 @@ import {
   parseDeviceFrame,
 } from "@capybara-hq/plugin-sdk/device-protocol";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { currentBootId } from "../src/boot-id.js";
 import {
   DELETED_MESSAGE,
   DISCONNECTED_MESSAGE,
@@ -36,6 +39,7 @@ import { start } from "../src/commands/start.js";
 import { connectionDir, machineDirOfConnection } from "../src/connections.js";
 import { ConsentStore } from "../src/consent/consent-store.js";
 import { installDeadline } from "../src/deadlines.js";
+import { DebtKeys } from "../src/debt-keys.js";
 import type { ConnectionNetns } from "../src/exec/linux-netns.js";
 import type { MacSelfCheckInput } from "../src/exec/mac-self-check.js";
 import { SandboxRuntimeError } from "../src/exec/operation-types.js";
@@ -43,6 +47,7 @@ import type { MacWorkerRequest } from "../src/exec/operation-worker.js";
 import type { EnvironmentInputs } from "../src/exec/runtime-manifest.js";
 import { HostContainment } from "../src/services/host-containment.js";
 import { serveServiceOp } from "../src/services/ops.js";
+import { Placements } from "../src/services/placements.js";
 import {
   CREDENTIAL_CHANGED_MESSAGE,
   connectStaged,
@@ -718,6 +723,92 @@ describe("staged connection (W3-M)", () => {
   const res = (k: FakeKernel, id: string) => k.answer(id);
   const send = (k: FakeKernel, conn: number, id: string, op: string, args: object) =>
     k.request(conn, id, op, args);
+
+  it("signs only ordered prior enrollment exits over the new connection and erases on final confirmation", async () => {
+    const k = await kernel();
+    const old = credential({ connectUrl: k.url });
+    const boot = currentBootId();
+    if (!boot) throw Error("Missing boot");
+    const machineId = randomUUID(),
+      newMachineId = randomUUID();
+    writeCredential(state, old);
+    const first = staged({ cred: old });
+    const hello = first.device.debtKeys?.open(boot);
+    if (!hello) throw Error("Missing commitment");
+    hello.ready(machineId);
+    const finished = first.startExec("owed");
+    await vi.waitFor(() => expect(first.launched).toHaveLength(1));
+    first.finishers[0]?.();
+    await finished;
+    await first.device.dispose();
+    const placement = { service: "ext.agents", placementId: "placement" };
+    const tree = { ...placement, treeId: "tree" };
+    const ledger = new Placements(deviceDir);
+    ledger.install(
+      placement.service,
+      { placementId: placement.placementId, generation: 1 },
+      "d",
+      "entry",
+      machineId,
+    );
+    const token = "11".repeat(16);
+    ledger.begin(placement.service, placement.placementId, token);
+    ledger.reserve(tree);
+    ledger.fence(tree);
+    ledger.settled(tree);
+    ledger.confirmExit(placement.service, token);
+    rmSync(join(state, "credential.json"));
+    const cred = { ...old, credential: "cap_dev_b" };
+    writeCredential(state, cred);
+    const next = staged({ cred });
+    const conn = connectStaged(next.device, { err: () => {} });
+    cleanups.push(() => {
+      conn.stop();
+      return conn.done;
+    });
+    const raw = await k.waitFor("hello", () => k.of("hello")[0]);
+    expect(raw.program.debtOrigins).toEqual([machineId]);
+    expect(raw.program.debtCommitment).not.toBe(hello.program.debtCommitment);
+    const command = { tag: commandTag("owed") };
+    const frame = {
+      type: "debt.settle" as const,
+      attempt: randomUUID(),
+      machineId,
+      newMachineId,
+      bootId: boot,
+      currentBootId: boot,
+      work: [
+        { tag: commandTag("missing") },
+        tree,
+        { ...tree, treeId: "unseen" },
+        command,
+        placement,
+      ],
+    };
+    k.send(0, frame);
+    const receipt = await k.waitFor("receipt", () => k.of("debt.settled")[0]);
+    expect(receipt).toMatchObject({ ok: true, mode: "exact", work: [tree, command, placement] });
+    const pub = createPublicKey({
+      key: {
+        kty: "OKP",
+        crv: "Ed25519",
+        x: Buffer.from(hello.program.debtCommitment, "hex").toString("base64url"),
+      },
+      format: "jwk",
+    });
+    expect(
+      verify(null, debtProofBytes(frame, receipt), pub, Buffer.from(receipt.proof, "hex")),
+    ).toBe(true);
+    expect(ledger.read(placement.service)?.stopped).toEqual(["tree"]);
+    k.send(0, frame);
+    expect(await k.waitFor("duplicate", () => k.of("debt.settled")[1])).toMatchObject({
+      ok: false,
+    });
+    k.send(0, { type: "debt.complete", attempt: frame.attempt, machineId, newMachineId });
+    k.send(0, { type: "ready", connectionId: "c0", machineId: newMachineId, maxFrameBytes: 69632 });
+    await vi.waitFor(() => expect(next.device.debtKeys?.machineId()).toBe(newMachineId));
+    expect(new DebtKeys(state, cred).open(boot)?.program.debtOrigins).toBeUndefined();
+  });
 
   it("sends x-capybara-device-protocol capybara-device/9", async () => {
     const k = await kernel();
@@ -1616,4 +1707,108 @@ process.on("SIGTERM", () => process.exit(0));
     expect(await ended).toBe(0);
     await hostStopped(s, pid);
   });
+});
+
+it("rotates retained private origins and requires matching reboot evidence and final confirmation", async () => {
+  const boot = randomUUID(),
+    prior = randomUUID();
+  const ids: string[] = [];
+  for (let i = 0; i < 18; i++) {
+    const cred = credential({ credential: "old" + i });
+    writeCredential(state, cred);
+    const id = randomUUID();
+    ids.push(id);
+    new DebtKeys(state, cred, () => prior).open(prior)?.ready(id);
+  }
+  const cred = credential({ credential: "fresh" });
+  writeCredential(state, cred);
+  const keys = new DebtKeys(state, cred, () => boot);
+  const first = keys.open(boot);
+  const second = keys.open(boot);
+  const third = keys.open(boot);
+  const machineId = first?.program.debtOrigins?.[0];
+  if (!first || !machineId) throw Error("Missing original");
+  expect(first.program.debtOrigins).toHaveLength(16);
+  expect(
+    new Set([
+      ...(first.program.debtOrigins ?? []),
+      ...(second?.program.debtOrigins ?? []),
+      ...(third?.program.debtOrigins ?? []),
+    ]),
+  ).toEqual(new Set(ids));
+  const dir = join(state, readdirSync(state).find((n) => n.startsWith("debt-")) ?? "");
+  const files = readdirSync(dir).filter((n) => n.endsWith(".json"));
+  expect(files).toHaveLength(19);
+  for (const name of files) expect(statSync(join(dir, name)).mode & 0o777).toBe(0o600);
+  const frame = {
+    type: "debt.settle" as const,
+    machineId,
+    newMachineId: randomUUID(),
+    attempt: randomUUID(),
+    bootId: prior,
+    currentBootId: boot,
+    work: [],
+  };
+  const verifyWork = vi.fn(async () => []);
+  expect(
+    await first.settle({ ...frame, attempt: randomUUID(), bootId: randomUUID() }, verifyWork),
+  ).toMatchObject({ ok: false });
+  expect(await first.settle(frame, verifyWork)).toMatchObject({
+    ok: true,
+    mode: "reboot",
+    work: [],
+    proof: expect.stringMatching(/^[a-f0-9]{128}$/),
+  });
+  expect(verifyWork).not.toHaveBeenCalled();
+  first.complete({ ...frame, newMachineId: randomUUID() });
+  expect(readdirSync(dir).filter((n) => n.endsWith(".json"))).toHaveLength(19);
+  const other = { ...cred, orgId: "different" };
+  writeCredential(state, other);
+  expect(new DebtKeys(state, other, () => boot).open(boot)?.program.debtOrigins).toBeUndefined();
+  expect(await first.settle({ ...frame, attempt: randomUUID() }, verifyWork)).toMatchObject({
+    ok: false,
+  });
+  writeCredential(state, cred);
+  const old = files.find(
+    (n) => JSON.parse(readFileSync(join(dir, n), "utf8")).machineId === machineId,
+  );
+  if (!old) throw Error("Missing original key");
+  rmSync(join(dir, old));
+  expect(await first.settle({ ...frame, attempt: randomUUID() }, verifyWork)).toMatchObject({
+    ok: false,
+  });
+});
+
+it("fits exact exits to the frame and refuses changed credentials during verification", async () => {
+  const boot = randomUUID(),
+    machineId = randomUUID(),
+    newMachineId = randomUUID();
+  const prior = credential();
+  writeCredential(state, prior);
+  new DebtKeys(state, prior, () => boot).open(boot)?.ready(machineId);
+  const cred = { ...prior, credential: "second", maxFrameBytes: 1024 };
+  writeCredential(state, cred);
+  const conn = new DebtKeys(state, cred, () => boot).open(boot);
+  if (!conn) throw Error("Missing connection");
+  const work = Array.from({ length: 16 }, (_, i) => ({ tag: commandTag("cap-" + i) }));
+  const frame = {
+    type: "debt.settle" as const,
+    attempt: randomUUID(),
+    machineId,
+    newMachineId,
+    bootId: boot,
+    currentBootId: boot,
+    work,
+  };
+  const receipt = await conn.settle(frame, async () => work);
+  if (!receipt.ok) throw Error("No receipt");
+  expect(Buffer.byteLength(JSON.stringify(receipt))).toBeLessThanOrEqual(1024);
+  expect(receipt.work.length).toBeLessThan(work.length);
+  expect(receipt.work).toEqual(work.slice(0, receipt.work.length));
+  expect(
+    await conn.settle({ ...frame, attempt: randomUUID() }, async () => {
+      writeCredential(state, { ...cred, credential: "different" });
+      return work;
+    }),
+  ).toMatchObject({ ok: false });
 });

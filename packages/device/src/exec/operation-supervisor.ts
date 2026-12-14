@@ -50,6 +50,7 @@ export type StopResult = (
 ) &
   ExecWriteMerge;
 interface Entry {
+  machineId?: string;
   grant?: InstalledDeadline;
   outside?: boolean;
   outsideBinding?: string;
@@ -127,6 +128,7 @@ interface Live {
   finished?: Promise<void>;
 }
 export interface SupervisorOptions {
+  machineId?: () => string | undefined;
   stateDir: string;
   deviceId: string;
   now?: () => number;
@@ -464,6 +466,7 @@ export class MacOperationSupervisor {
         !entry ||
         entry.tag !== old.tag ||
         entry.hash !== old.hash ||
+        entry.machineId !== old.machineId ||
         ((entry.tailBytes ?? 0) < (old.tailBytes ?? 0) &&
           (at === undefined || old.retainUntilMs > at)) ||
         (old.revoked && !entry.revoked) ||
@@ -770,7 +773,9 @@ export class MacOperationSupervisor {
       const deadline = request.admitBeforeMs;
       if (deadline <= this.now()) throw new SandboxScopeDeniedError("Operation admission expired");
       if (this.entries.size >= 10000) throw new Error("Operation journal capacity exhausted");
+      const machineId = this.options.machineId?.();
       const entry: Entry = {
+        ...(machineId && { machineId }),
         tag: id,
         ...(request.grant && { grant: request.grant }),
         ...(request.rules.outsideSandbox && { outside: true }),
@@ -1485,6 +1490,37 @@ export class MacOperationSupervisor {
     let count = 0;
     for (const e of this.entries.values()) if (this.owns(e.tag) || !this.settledEntry(e)) count++;
     return count;
+  }
+  // A watermark, an expired reservation or an unknown outcome cannot prove exit.
+  async debtExits(machineId: string) {
+    // Join normal startup recovery. A challenge itself cannot authorize a stop.
+    await this.reaping;
+    const tags = new Set<string>();
+    if (
+      this.closed ||
+      this.journalBlocked ||
+      !existsSync(this.file) ||
+      readFileSync(this.file, "utf8") !== this.verifiedJournal
+    )
+      return tags;
+    for (const e of parseJournal(this.verifiedJournal).entries) {
+      if (
+        e.machineId !== machineId ||
+        this.entries.get(e.tag)?.stop?.outcome === "cancel-pending" ||
+        this.owns(e.tag) ||
+        this.dirtyControls.has(e.tag) ||
+        this.controlWrites.has(e.tag) ||
+        e.stop?.outcome === "cancel-pending"
+      )
+        continue;
+      if (
+        e.state === "completed" ||
+        e.stop?.outcome === "stopped" ||
+        e.stop?.outcome === "already-exited"
+      )
+        tags.add(e.tag);
+    }
+    return tags;
   }
   private owns(id: string): boolean {
     return this.live.has(id) || this.faultOwners.has(id) || this.cancellations.has(id);

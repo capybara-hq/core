@@ -55,6 +55,7 @@ function vetArtifact(path: string, roots: string[], fixed: FixedRules): string {
 
 /** Trusted construction input of the operation backend; nothing here comes off the wire. */
 export interface MacOperationBackendOptions {
+  machineId?: () => string | undefined;
   deviceId: string;
   stateDir: string;
   roots: SandboxRoots;
@@ -153,6 +154,7 @@ export async function createMacOperationBackend(
   const supervisor: MacOperationSupervisor = new MacOperationSupervisor({
     stateDir: options.stateDir,
     deviceId: options.deviceId,
+    ...(options.machineId && { machineId: options.machineId }),
     onDiagnostic: options.onDiagnostic ?? console.error,
     ...(options.outputDir ? { outputDir: options.outputDir } : {}),
     ...(dependencies.now ? { now: dependencies.now } : {}),
@@ -400,6 +402,7 @@ export async function createMacOperationBackend(
       return supervisor.kill(tags, signal);
     },
     lifecycle: {
+      debtExits: (id: string) => supervisor.debtExits(id),
       checkSandbox,
       beginDrain: (reason?: DrainReason) => supervisor.beginDrain(reason),
       endDrain: (reason?: "stop" | "suspend") => supervisor.endDrain(reason),

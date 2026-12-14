@@ -15,6 +15,7 @@ import { CommandLog } from "./command-log.js";
 import { forwardSocketPathFor, listConnections, machineDirOfConnection } from "./connections.js";
 import { ConsentStore, newConsentEpoch } from "./consent/consent-store.js";
 import { outsideSandboxGate } from "./consent/outside-sandbox.js";
+import { DebtKeys } from "./debt-keys.js";
 import { ConnectionNetns } from "./exec/linux-netns.js";
 import type { MacBackendDependencies, MacOperationBackend } from "./exec/mac-operation-backend.js";
 import type { MacSelfCheckInput } from "./exec/mac-self-check.js";
@@ -127,6 +128,7 @@ export interface StagedDevice {
   /** The device's named services (browser use spec §5); stopped with the instance. */
   readonly services: ServiceSupervisor;
   readonly containment?: HostContainment;
+  readonly debtKeys?: DebtKeys;
   /** The owner's consent on this machine for this connection (`ceiling.json`). */
   readonly consent: ConsentStore;
   /** The machine's fixed rules now (the deny list includes the other connections' directories). */
@@ -238,6 +240,7 @@ function real(dir: string): string {
 export function createStagedDevice(o: StagedDeviceOptions): StagedDevice {
   const { cred, stateDir } = o;
   const platform = o.platform ?? process.platform;
+  const debtKeys = new DebtKeys(stateDir, cred);
   const home = o.home ?? homedir();
   const machineDir = machineDirOfConnection(resolve(stateDir));
   const deviceDir = resolve(cred.dir);
@@ -338,7 +341,7 @@ export function createStagedDevice(o: StagedDeviceOptions): StagedDevice {
     const { createMacOperationBackend } = await import("./exec/mac-operation-backend.js");
     const options = {
       deviceId: cred.deviceId,
-
+      machineId: debtKeys.machineId,
       stateDir,
       roots,
       fixed,
@@ -463,6 +466,7 @@ export function createStagedDevice(o: StagedDeviceOptions): StagedDevice {
     networkEpoch: () => consent.read().epoch,
     runtimeHash: () => runtimeHash,
     ...(linux && { dialLoopback: (port: number) => linux.netns.dialLoopback(port) }),
+    machineId: debtKeys.machineId,
     enrollment: { orgId: cred.orgId, deviceId: cred.deviceId },
     deviceDir,
     workspace: roots.workspace,
@@ -599,6 +603,7 @@ export function createStagedDevice(o: StagedDeviceOptions): StagedDevice {
     initialize,
     owner,
     services,
+    debtKeys,
     containment,
     consent,
 

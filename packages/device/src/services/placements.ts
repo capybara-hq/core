@@ -12,6 +12,8 @@ import { writePrivate } from "../state.js";
 
 const hash = (id: string) => createHash("sha256").update(id).digest("hex");
 interface Bucket extends ServicePlacement {
+  machineId?: string;
+  retiredMachineId?: string;
   digest: string;
   entry: string;
   retired?: string;
@@ -140,9 +142,10 @@ export class Placements {
     )
       throw Error("Stale or unsettled service placement");
   }
-  install(name: string, p: ServicePlacement, digest: string, entry: string) {
+  install(name: string, p: ServicePlacement, digest: string, entry: string, machineId?: string) {
     if (this.check(name, p, digest, entry)) return;
-    const retired = this.read(name)?.placementId;
+    const previous = this.read(name);
+    const retired = previous?.placementId;
     if (retired) this.requireExit(name);
     // Called only after the previous daemon exited and every reserved tree settled.
     if (retired) {
@@ -153,6 +156,8 @@ export class Placements {
       this.file(name),
       JSON.stringify({
         ...p,
+        machineId,
+        retiredMachineId: previous?.machineId,
         digest,
         entry,
         retired,
