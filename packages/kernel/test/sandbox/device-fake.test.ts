@@ -1,10 +1,15 @@
 import { randomUUID } from "node:crypto";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readdir, rm } from "node:fs/promises";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { DeviceProvider, OperationRules, SandboxLimits } from "@capybara-hq/plugin-sdk";
+import {
+  type DeviceProvider,
+  deviceExecTag,
+  type OperationRules,
+  type SandboxLimits,
+} from "@capybara-hq/plugin-sdk";
 import {
   DEVICE_PROVIDER_BYPASS_PROBES,
   type DeviceProviderConformanceOptions,
@@ -185,4 +190,28 @@ it("rejects unfenced work and stale widening even after replacing the instance",
   ).rejects.toMatchObject({ name: "StaleFenceError" });
   await provider.destroy(replacement, signal, null);
   await provider.destroyFileSystem(fileSystem, signal);
+});
+
+it("refuses legacy operation IDs without tombstones and preserves old UUIDv7 stop proof", async () => {
+  const provider = fake();
+  const { h, dispose } = await freshInstance(provider, {
+    rules: { writeRoots: "instance", privateHosts: [], publicNetwork: "open" },
+  });
+  const signal = AbortSignal.timeout(30_000);
+  const legacy = "a".repeat(64);
+  const tag = deviceExecTag(1, randomUUID());
+  try {
+    await expect(provider.kill(h, { tags: [legacy] }, signal)).rejects.toThrow(/UUIDv7/);
+    expect(await readdir(join(root, "instances", h.id, "tags"))).toEqual([]);
+    await expect(provider.kill(h, { tags: [tag] }, signal)).resolves.toEqual({
+      killed: [],
+      stopped: [tag],
+    });
+    await expect(fake().kill(h, { tags: [tag] }, signal)).resolves.toEqual({
+      killed: [],
+      stopped: [tag],
+    });
+  } finally {
+    await dispose();
+  }
 });
