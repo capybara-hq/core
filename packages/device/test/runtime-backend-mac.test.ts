@@ -158,37 +158,34 @@ describe.skipIf(!darwin)("macOS commands through sandbox-runtime", () => {
     expect(proxy).toMatch(/^http:\/\/.*@?localhost:\d+$/);
   });
 
-  it.skipIf(!lanAddress)("private host refused and reported as ask", async () => {
-    const r = await run(curl(`http://${lanAddress}:${lanPort}/`));
-    expect(r.stdout).not.toContain("lan-response");
-    expect(network(r)).toEqual({ asks: [`${lanAddress}:${lanPort}`], privateAccess: [] });
-  });
-
   it.skipIf(!lanAddress)(
-    "private host admitted when listed and reported as privateAccess",
+    "proxy refuses the local LAN address without requesting access",
     async () => {
-      const r = await run(curl(`http://${lanAddress}:${lanPort}/`), {
-        privateHosts: [`${lanAddress}:${lanPort}`],
-      });
-      expect(r.stdout).toBe("lan-response exit=0\n");
-      expect(network(r)).toEqual({ asks: [], privateAccess: [`${lanAddress}:${lanPort}`] });
-    },
-  );
-
-  it.skipIf(!lanAddress)(
-    "this Mac's own private address is reached directly, like loopback",
-    async () => {
-      // Seatbelt's `(remote ip "localhost:*")` admits a connect to the host's own interface
-      // addresses: no proxy, so no ask. Recorded behavior (a listener there is this machine's own).
-      const r = await run(
-        `/usr/bin/curl --silent --max-time 5 --noproxy '*' http://${lanAddress}:${lanPort}/; echo " exit=$?"`,
-      );
-      console.log(
-        `runtime-backend-mac: direct connect to this Mac's ${lanAddress}: ${r.stdout.trim()}`,
-      );
+      const r = await run(curl(`http://${lanAddress}:${lanPort}/`));
+      expect(r.stdout).toContain("Connection blocked");
       expect(network(r)).toBeUndefined();
     },
   );
+
+  it.skipIf(!lanAddress)("proxy refuses the local LAN address even when listed", async () => {
+    const r = await run(curl(`http://${lanAddress}:${lanPort}/`), {
+      privateHosts: [`${lanAddress}:${lanPort}`],
+    });
+    expect(r.stdout).toContain("Connection blocked");
+    expect(network(r)).toBeUndefined();
+  });
+
+  it.skipIf(!lanAddress)("direct local connections bypass private-host reporting", async () => {
+    // Seatbelt's `(remote ip "localhost:*")` admits a connect to the host's own interface
+    // addresses: no proxy, so no ask. Recorded behavior (a listener there is this machine's own).
+    const r = await run(
+      `/usr/bin/curl --silent --max-time 5 --noproxy '*' http://${lanAddress}:${lanPort}/; echo " exit=$?"`,
+    );
+    console.log(
+      `runtime-backend-mac: direct connect to this Mac's ${lanAddress}: ${r.stdout.trim()}`,
+    );
+    expect(network(r)).toBeUndefined();
+  });
 
   it("metadata refused and not reported, even when listed", async () => {
     const r = await run(
