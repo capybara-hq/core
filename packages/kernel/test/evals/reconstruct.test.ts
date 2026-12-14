@@ -69,13 +69,11 @@ import { ProviderRegistry } from "../../src/runtime/providers.js";
 import { RUN_CONTEXT_CLOCK } from "../../src/runtime/run-context.service.js";
 import { RunQueue } from "../../src/runtime/run-queue.js";
 import { RUN_HOOKS, type RunHooks } from "../../src/runtime/run-worker.js";
-import { DeviceProviders } from "../../src/sandbox/providers.js";
 import { SandboxService } from "../../src/sandbox/sandbox.service.js";
 import { catalogLineChars, SkillsCatalogService } from "../../src/skills/catalog.js";
 import { StorageService } from "../../src/storage/storage.service.js";
 import { CONNECTOR_TOOLS_QUEUE } from "../../src/tools/connector-tools-jobs.js";
 import { ConnectorsService } from "../../src/tools/connectors.service.js";
-import { allowedOnceNote } from "../../src/tools/network-asks.js";
 import {
   hookDeniedText,
   QUESTION_SKIPPED_TEXT,
@@ -83,12 +81,12 @@ import {
 } from "../../src/tools/pipeline.js";
 import { specHash } from "../../src/tools/registry.js";
 import { TOOL_WATCH_TIMINGS } from "../../src/tools/tool-watch-queue.js";
-import { createFakeSandbox } from "../fixtures/plugins/device-fake/index.js";
 import { onlyBuiltins } from "../helpers/disabled-tools.js";
 import { accountsFor } from "../helpers/identity.js";
 import { blobKeyOf, markFileDeleted, seedLibraryFile } from "../helpers/library-files.js";
 import { MODEL_FAKE } from "../helpers/model-plugins.js";
 import { captureProviderRequests } from "../helpers/provider-capture.js";
+import { expectReplayedCall } from "../helpers/replay-call.js";
 import {
   createConv,
   createOrgWithProviders,
@@ -125,8 +123,6 @@ const TOOLS_PROBE = fileURLToPath(
 const HOOKS_PROBE = fileURLToPath(
   new URL("../fixtures/plugins/hooks-probe/index.ts", import.meta.url),
 );
-/** The in-process provider of the network ask replay case. */
-const NETWORK_ASK_PROVIDER = "@network-ask-test";
 const SANDBOX_FAKE = fileURLToPath(
   new URL("../fixtures/plugins/device-fake/index.ts", import.meta.url),
 );
@@ -516,22 +512,7 @@ async function expectZeroDrift(convId: string, snap: CaseSnapshot, upTo = sent.l
       mediaBudgetBytes: k.app.get(KernelConfigService).get().attachments.requestMediaBytes,
       ...(await mediaFor(convId, snap, c.seq, info)),
     });
-    expect(out.drift, `model_call seq ${c.seq}`).toEqual([]);
-    expect(out.request, `model_call seq ${c.seq}`).toEqual(sent[i]);
-    // what a provider renders into the prompt, byte for byte with key order: a reordered tool
-    // schema is a different prompt (a prompt cache miss) even when deep-equal. `params` are read
-    // key by key by providers, so their order is not compared
-    const rendered = (r: ModelRequest | undefined) =>
-      JSON.stringify([r?.system, r?.messages, r?.tools]);
-    expect(rendered(out.request), `model_call seq ${c.seq} bytes`).toBe(rendered(sent[i]));
-    const {
-      maxOutputTokens: _m,
-      droppedParams: _d,
-      estimatedInputTokens: _e,
-      fit: _f,
-      ...meta
-    } = c.payload.request;
-    expect(out.meta).toEqual(meta);
+    expectReplayedCall(c, out, sent[i]);
   }
 }
 
@@ -3245,82 +3226,6 @@ describe("reconstructRequest：基线零漂移", () => {
     } finally {
       await enable(false);
     }
-  });
-
-  it("a command refused a domain on a device: the network ask and its kept result + note: zero drift, network_blocked and the ask's hosts not in requests", async () => {
-    reset();
-    // an in-process provider over the fake sandbox whose exec reports the refused host, as a
-    // device enforcing its own allowlist does
-    const base = createFakeSandbox(join(sandboxRoot, "network-ask"));
-    k.app.get(DeviceProviders).register({
-      plugin: NETWORK_ASK_PROVIDER,
-      version: "0.0.0",
-      impl: {
-        ...base,
-        exec: async () => ({
-          exitCode: 56,
-          stdout: "",
-          stderr: "curl: (56) CONNECT tunnel failed, response 403\n",
-          truncated: false,
-          timedOut: false,
-          network: { blocked: [{ host: "files.example.com", port: 443, layer: "device" }] },
-        }),
-      },
-    });
-    const deviceId = randomUUID();
-    await db
-      .insertInto("devices")
-      .values({
-        id: deviceId,
-        org_id: orgId,
-        owner_kind: "personal",
-        owner_account_id: ownerId,
-        name: "Box",
-        provider: NETWORK_ASK_PROVIDER,
-      })
-      .execute();
-    const agentId = await createAgent(
-      { provider: "model-fake", model: "fake-1" },
-      { tools: [{ kind: "builtin", name: "Bash" }] },
-    );
-    const conv = await createConv(owner, orgId, agentId);
-    await db
-      .updateTable("conversations")
-      .set({ device_id: deviceId })
-      .where("id", "=", conv)
-      .execute();
-    // no literal URL operand: nothing is proposed before the run, the device itself refuses
-    // the domain and its network ask follows (a literal URL would be asked about up front)
-    const bash = { command: "curl files.example.com/x", description: "Fetch" };
-    await postMessage(owner, orgId, conv, `tool:Bash:${JSON.stringify(bash)}`);
-    const asked = await waitForEvent(db, conv, (e) => e.type === "approval_requested");
-    const approvalId = asked.type === "approval_requested" && asked.payload.approvalId;
-    const decided = await owner({
-      method: "POST",
-      url: `/api/v1/orgs/${orgId}/approvals/${approvalId}/decision`,
-      payload: { decision: "approve", scope: "once" },
-    });
-    expect(decided.statusCode, decided.body).toBe(200);
-    await waitForTerminal(db, conv, 1, 30_000);
-    const events = await eventsOf(db, conv);
-    expect(events.some((e) => e.type === "network_blocked")).toBe(true);
-    const result = events.find((e) => e.type === "tool_result");
-    expect(result?.type === "tool_result" && result.payload.content).toContain(
-      allowedOnceNote(["files.example.com"]),
-    );
-    // the second request carries the call's tool_result with the note, nothing display-only
-    const last = JSON.stringify(sent.at(-1));
-    expect(last).toContain(allowedOnceNote(["files.example.com"]));
-    expect(last).not.toContain("network_blocked");
-    expect(last).not.toContain('"layer"');
-    expect(last).not.toContain('"hosts"');
-    const snap = await snapshotOf(conv);
-    await expectZeroDrift(conv, snap);
-    const [run] = buildTrajectory(toEvents(snap));
-    expect(run?.steps[0]?.toolCalls[0]).toMatchObject({
-      networkBlocked: [{ host: "files.example.com", port: 443, layer: "device" }],
-      approval: { approvalId, decision: "approved", scope: "once" },
-    });
   });
 
   it("a trimmed request records its fit and replays byte-for-byte; a smaller candidate window is context_fit", async () => {

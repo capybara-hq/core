@@ -194,7 +194,7 @@ export const privateRunGrantNote = (
   hosts: readonly string[],
   source: "review-model" | "full-access" | "task-grant",
 ) =>
-  `${privateLead(hosts)} ${source === "task-grant" ? "The signed task delegation" : source === "review-model" ? "The reviewer" : "This conversation's Full access"} allowed ${pron(hosts)} for the rest of this task. Run the command again.`;
+  `${privateLead(hosts)} ${source === "task-grant" ? "The task grant" : source === "review-model" ? "The reviewer" : "This conversation's Full access"} allowed ${pron(hosts)} for the rest of this task. Run the command again.`;
 
 /** The reviewer declined a private address (Approve for me). */
 export const reviewerDeniedNote = (hosts: readonly string[], reason?: string | null) =>

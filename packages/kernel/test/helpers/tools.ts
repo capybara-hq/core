@@ -129,7 +129,8 @@ export function approvalsFor(
     },
     // no network ask is added to a device's list here
     {
-      needsSigning: async () => false,
+      needsOwnerDecision: async () => false,
+      supportsOwnerOperation: async () => false,
       lockNetworkAddSubject: async () => {
         throw new Error("no device list in a hand-built approvals service");
       },

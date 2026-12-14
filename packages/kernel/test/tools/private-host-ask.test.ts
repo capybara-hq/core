@@ -17,9 +17,14 @@ import { createDb } from "../../src/db/pool.js";
 import { DevicesService } from "../../src/devices/devices.service.js";
 import { deviceLeaseKey } from "../../src/dial-in/keys.js";
 import { DialInMachines } from "../../src/dial-in/machines.js";
+import { reconstructRequest } from "../../src/evals/reconstruct.js";
+import { takeSnapshot, toEvents } from "../../src/evals/snapshot.js";
+import { buildTrajectory } from "../../src/evals/trajectory.js";
+import { KernelConfigService } from "../../src/infra/config/kernel-config.service.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { TransactionHost } from "../../src/infra/database/transaction-host.js";
 import { assistantIdemKey } from "../../src/runtime/model-call.js";
+import { ProviderRegistry } from "../../src/runtime/providers.js";
 import { RunExecution } from "../../src/runtime/run-execution.js";
 import { Waits } from "../../src/runtime/waits.js";
 import { PermissionAuthorityLock } from "../../src/sandbox/permission-authority-lock.js";
@@ -44,6 +49,8 @@ import { onlyBuiltins } from "../helpers/disabled-tools.js";
 import { accountsFor, apiTokensFor } from "../helpers/identity.js";
 import { testMembers } from "../helpers/members.js";
 import { bootstrapFixture, fakeDialInPkg } from "../helpers/plugin-packages.js";
+import { captureProviderRequests } from "../helpers/provider-capture.js";
+import { expectReplayedCall } from "../helpers/replay-call.js";
 import {
   createConv,
   createOrgWithProviders,
@@ -53,6 +60,7 @@ import {
   postMessage,
   type Req,
   runConfig,
+  runsOf,
   session,
   startKernel,
   type TestKernel,
@@ -88,7 +96,9 @@ let wsUrl: string;
 let bootstrap: Awaited<ReturnType<typeof bootstrapFixture>>;
 const open: FakeMachine[] = [];
 
+const capture = captureProviderRequests();
 beforeAll(async () => {
+  capture.install();
   [pgc, rd] = await Promise.all([startTestPostgres(), startTestRedis()]);
   raw = createDb(pgc.url, 3);
   db = legacyDbFor(raw);
@@ -118,6 +128,7 @@ afterEach(() => {
 });
 
 afterAll(async () => {
+  capture.restore();
   await k?.close();
   redis?.disconnect();
   await raw?.destroy();
@@ -581,7 +592,8 @@ describe("the private-host ask and its outcomes", () => {
     expect(text).toContain("remove and re-approve it on the device page");
   });
 
-  it("person's approval is remembered for the device", async () => {
+  it("person's approval is remembered for the device and replays without drift", async () => {
+    capture.reset();
     await post([curl([DB]), curl([DB])]);
     const ask = await nextAsk();
     expect((await decide(ask.id, { decision: "approve", scope: "always" })).statusCode).toBe(200);
@@ -589,6 +601,32 @@ describe("the private-host ask and its outcomes", () => {
     const [first, second] = await results();
     expect(first?.content).toContain(CURL_ERR);
     expect(first?.content.endsWith(`\n\n${privateRememberedNote([DB])}`)).toBe(true);
+    const run = (await runsOf(db, s.conversationId)).at(-1);
+    if (!run) throw new Error("Missing approved run");
+    const snap = await takeSnapshot(db, orgId, s.conversationId, run.id, 4_194_304);
+    const events = toEvents(snap);
+    const calls = events.filter((e) => e.type === "model_call");
+    expect(calls).toHaveLength(capture.sent.length);
+    for (const [i, call] of calls.entries()) {
+      const { provider, model } = call.payload;
+      const resolved = await withOrgScope(orgId, () =>
+        k.app.get(ProviderRegistry).resolve(orgId, { provider, model }),
+      );
+      const out = reconstructRequest(snap, call.seq, {
+        model: resolved.info,
+        mediaBudgetBytes: k.app.get(KernelConfigService).get().attachments.requestMediaBytes,
+      });
+      expectReplayedCall(call, out, capture.sent[i]);
+    }
+    const last = JSON.stringify(capture.sent.at(-1));
+    expect(last).toContain(privateRememberedNote([DB]));
+    expect(last).not.toContain("network_blocked");
+    expect(last).not.toContain('"layer"');
+    expect(last).not.toContain('"hosts"');
+    expect(buildTrajectory(events)[0]?.steps[0]?.toolCalls[0]).toMatchObject({
+      networkBlocked: [{ host: DB, port: 5432, layer: "private" }],
+      approval: { approvalId: ask.id, decision: "approved", scope: "always" },
+    });
     // the asking command never ran again; the next one carried the host in its rules
     const execs = curlExecs();
     expect(execs).toHaveLength(2);
