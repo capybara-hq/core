@@ -637,3 +637,243 @@ describe("source channel test transport", () => {
     },
   );
 });
+
+describe("Slack inbound slash commands", () => {
+  const cmd = {
+    team_id: "T123",
+    channel_id: "C123",
+    user_id: "U123",
+    trigger_id: "trigger-1",
+    command: "/capybara",
+    text: "watch &lt;!channel&gt;",
+  };
+  const ref = { trigger_id: cmd.trigger_id };
+  const echo = { platform: "slack", method: "chat.postMessage" } as const;
+  const dm = { platform: "slack", method: "conversations.open" } as const;
+  const origin = "https://slack.com/api/";
+  function harness(
+    operation: "channel.webhook" | "channel.connect" = "channel.webhook",
+    apiUrl = origin,
+    fixture?: ReturnType<typeof channelFixtureFor>,
+  ) {
+    const signal = new AbortController().signal;
+    const calls: { url: string; init: RequestInit | undefined }[] = [];
+    const frames: string[] = [];
+    const socket = {
+      readyState: 1,
+      url: "",
+      close: vi.fn(),
+      addEventListener: vi.fn(),
+      async *[Symbol.asyncIterator]() {
+        for (const frame of frames) yield frame;
+      },
+    } as unknown as import("@capybara-hq/plugin-sdk").ExtensionWebSocket;
+    const a = channelAuthority({
+      config,
+      fixture,
+      network: ["slack.com", "127.0.0.1"],
+      declarations: [...declarations, { scheme: "slack-bot", operation, purpose }],
+      deployment: { apiUrl },
+      net: {
+        fetch: async (url, init) => {
+          calls.push({ url: String(url), init });
+          return Response.json({
+            ok: true,
+            url: "wss://wss-primary.slack.com/t?ticket=hidden",
+            ts: "1",
+          });
+        },
+        websocket: async () => socket,
+      },
+      signal,
+      org: "org-a",
+      grant: async () => signal,
+      operation,
+    });
+    const verify = (payload: Record<string, string>, valid = true) => {
+      const body = Buffer.from(new URLSearchParams(payload).toString());
+      const signature = createHmac("sha256", config.signingSecret)
+        .update("v0:100:")
+        .update(body)
+        .digest("hex");
+      return a.webhook({
+        method: "POST",
+        receivedAt: 100000,
+        headers: {
+          "content-type": "application/x-www-form-urlencoded",
+          "x-slack-request-timestamp": "100",
+          "x-slack-signature": valid ? `v0=${signature}` : "bad",
+        },
+        body,
+      });
+    };
+    return { a, verify, calls, frames, request: a.broker.request };
+  }
+  it("only allows a local command echo at the pinned Slack API root", async () => {
+    const origin = "http://127.0.0.1:35123";
+    const entryUrl = "file:///fixtures/slack.ts";
+    const source = { name: "slack", version: "1.0.0", setup: () => {} };
+    const fixture = channelFixtureFor(
+      {
+        [KERNEL_FIXTURE_TRUST]: true,
+        [KERNEL_CHANNEL_FIXTURE]: {
+          plugin: "slack",
+          version: source.version,
+          entryUrl,
+          setup: source.setup,
+          point: "channel@1",
+          origin,
+        },
+      },
+      source,
+      entryUrl,
+    );
+    expect(fixture).toBeDefined();
+    for (const [url, pin, allowed] of [
+      [origin + "/api/", undefined, false],
+      [origin + "/other/", fixture, false],
+      ["http://127.0.0.1:35124/api/", fixture, false],
+      [origin + "/api/", fixture, true],
+    ] as const) {
+      const { request, verify, calls, a } = harness("channel.webhook", url, pin);
+      try {
+        await verify(cmd);
+        if (allowed) {
+          await request(echo, ref);
+          expect(calls).toMatchObject([{ url: origin + "/api/chat.postMessage" }]);
+        } else {
+          await expect(request(echo, ref)).rejects.toThrow();
+          expect(calls).toHaveLength(0);
+        }
+      } finally {
+        a.close();
+      }
+    }
+  });
+  it("only echoes the verified command once, with the host deriving the exact channel and text", async () => {
+    const { request, verify, calls, a } = harness();
+    try {
+      await expect(request(echo, ref)).rejects.toThrow();
+      await verify(cmd, false);
+      await expect(request(echo, ref)).rejects.toThrow();
+      await verify({ payload: JSON.stringify({ ...cmd, type: "block_actions" }) });
+      await expect(request(echo, ref)).rejects.toThrow();
+      await verify(cmd);
+      for (const body of [
+        { ...ref, channel: "C456" },
+        { ...ref, text: "other" },
+        { ...ref, users: "U456" },
+        { trigger_id: "different" },
+      ])
+        await expect(request(echo, body)).rejects.toThrow();
+      await expect(request(dm, ref)).rejects.toThrow();
+      await expect(request({ ...echo, method: "chat.update" }, ref)).rejects.toThrow();
+      expect(calls).toHaveLength(0);
+      await request(echo, ref);
+      await expect(request(echo, ref)).rejects.toThrow();
+      expect(calls).toHaveLength(1);
+      expect(calls[0]).toMatchObject({
+        url: `${origin}chat.postMessage`,
+        init: { method: "POST", redirect: "error" },
+      });
+      expect(Object.fromEntries(calls[0]?.init?.body as FormData)).toEqual({
+        channel: "C123",
+        text: "<@U123>: /capybara watch &lt;!channel&gt;",
+      });
+    } finally {
+      a.close();
+    }
+  });
+  it("checks only the invoking user's DM and clears command authority on failed verification", async () => {
+    const { request, verify, calls, a } = harness();
+    try {
+      const direct = { ...cmd, channel_id: "D123" };
+      await verify(direct);
+      await verify(direct, false);
+      await expect(request(dm, ref)).rejects.toThrow();
+      await verify(direct);
+      await expect(request(dm, { ...ref, users: "U456" })).rejects.toThrow();
+      await expect(request(echo, ref)).rejects.toThrow();
+      expect(calls).toHaveLength(0);
+      await request(dm, ref);
+      expect(calls[0]?.url).toBe(`${origin}conversations.open`);
+      expect(Object.fromEntries(calls[0]?.init?.body as FormData)).toEqual({ users: "U123" });
+      await expect(request(dm, ref)).rejects.toThrow();
+    } finally {
+      a.close();
+    }
+  });
+  it("expires an unused command and never accepts an invented or malformed event", async () => {
+    const { request, verify, calls, a } = harness();
+    const clock = vi.spyOn(performance, "now").mockReturnValue(0);
+    try {
+      await verify({ ...cmd, channel_id: "C123/other" });
+      await expect(request(echo, ref)).rejects.toThrow();
+      await verify(cmd);
+      clock.mockReturnValue(3000);
+      await expect(request(echo, ref)).rejects.toThrow();
+      expect(calls).toHaveLength(0);
+    } finally {
+      clock.mockRestore();
+      a.close();
+    }
+  });
+  it("never sends a command to a different API path", async () => {
+    const { request, verify, calls, a } = harness("channel.webhook", `${origin}extra/`);
+    try {
+      await verify(cmd);
+      await expect(request(echo, ref)).rejects.toThrow();
+      expect(calls).toHaveLength(0);
+    } finally {
+      a.close();
+    }
+  });
+  it("cannot rearm a consumed trigger when Slack redelivers the envelope", async () => {
+    const { request, frames, calls, a } = harness("channel.connect");
+    const clock = vi.spyOn(performance, "now").mockReturnValue(0);
+    try {
+      const opened = await a.broker.openSocket();
+      const read = opened.socket[Symbol.asyncIterator]();
+      const envelope = JSON.stringify({
+        type: "slash_commands",
+        envelope_id: "same",
+        payload: cmd,
+      });
+      frames.push(envelope, envelope, envelope);
+      await read.next();
+      clock.mockReturnValue(2500);
+      await request(echo, ref);
+      clock.mockReturnValue(5499);
+      await read.next();
+      await expect(request(echo, ref)).rejects.toThrow();
+      expect(calls).toHaveLength(2);
+      clock.mockReturnValue(5500);
+      await read.next();
+      await request(echo, ref);
+      expect(calls).toHaveLength(3);
+    } finally {
+      clock.mockRestore();
+      a.close();
+    }
+  });
+  it("only accepts the command after its Slack socket envelope is read", async () => {
+    const { request, frames, calls, a } = harness("channel.connect");
+    try {
+      const opened = await a.broker.openSocket();
+      const read = opened.socket[Symbol.asyncIterator]();
+      for (const type of ["events_api", "slash_commands"])
+        frames.push(JSON.stringify({ type, envelope_id: type, payload: cmd }));
+      await read.next();
+      await expect(request(echo, ref)).rejects.toThrow();
+      await read.next();
+      await request(echo, ref);
+      await expect(request(echo, ref)).rejects.toThrow();
+      expect(calls.map((c) => c.url)).toEqual([
+        `${origin}apps.connections.open`,
+        `${origin}chat.postMessage`,
+      ]);
+    } finally {
+      a.close();
+    }
+  });
+});

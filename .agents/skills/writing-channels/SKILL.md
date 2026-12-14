@@ -98,6 +98,12 @@ connection views carry `setupGuide` and `guideDrift` (`PluginGuides.connectionSt
 - Ignored events are acknowledged directly.
 - `connect` returns only when `signal` aborts. If it throws or returns early, the kernel records the connection's `last_error`, backs off exponentially (doubling from `channels.retryBaseMs`, capped at 5 minutes), and any replica retries.
 
+For Slack Socket Mode, read envelopes through the socket's async iterator. The broker records a
+slash command only when the iterator yields its frame. Reading messages with `addEventListener`
+alone grants no command action. The plugin submits only `{ trigger_id }` to verify the sender's
+DM or echo a command. Outside a DM, the echo posts the command arguments publicly in the
+conversation. Never put secrets in a command.
+
 ### Webhook inbound (optional, `Channel.webhook`)
 
 **Fields per inbound mode** (spec `2026-11-09-channel-inbound-mode-fields-design.md`): a top-level
