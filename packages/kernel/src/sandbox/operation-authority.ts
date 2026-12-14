@@ -806,9 +806,12 @@ export class SandboxOperationAuthority {
       authorityRevision: permissionScopeHash({ scopeRevision: view.scopeRevision, vector }),
       workingRoot,
       projectRoot,
-      // a device with an owner writes its rules' roots (the project or the home, the workspace
-      // and the conversation's approved directories); one without, its working root
-      baseWriteDirectories: base.rules ? writableOf(base.rules) : [workingRoot],
+      // Match the admission snapshot. A cloud instance has no directory crossing inside it.
+      baseWriteDirectories: base.rules
+        ? writableOf(base.rules)
+        : sandbox.boundary === "instance"
+          ? instanceRoots(workingRoot)
+          : [workingRoot],
       baseHosts: allowedHosts,
       ...(base.rules && {
         owner: true,
