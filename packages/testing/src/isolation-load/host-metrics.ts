@@ -32,6 +32,23 @@ export interface HostSnapshot {
   points: MetricPoint[];
 }
 
+/** Auto is a policy. Only positive lane gauges show the actual classes each plugin received. */
+export function observedServingClasses(snapshots: readonly HostSnapshot[]) {
+  const classes = new Map<string, Set<string>>();
+  for (const { points } of snapshots) {
+    for (const { name, attributes, value } of points) {
+      if (name !== "capybara.isolation.lanes" || typeof value !== "number" || !(value > 0))
+        continue;
+      const { plugin, lane_class: lane } = attributes;
+      if (!plugin || (lane !== "standard" && lane !== "stream")) continue;
+      const seen = classes.get(plugin) ?? new Set<string>();
+      seen.add(lane);
+      classes.set(plugin, seen);
+    }
+  }
+  return Object.fromEntries(Array.from(classes, ([plugin, seen]) => [plugin, [...seen].sort()]));
+}
+
 let installed: { reader: InMemoryReader } | undefined;
 
 /** Installs the in-memory reader as the global meter provider, once per process. */

@@ -18,6 +18,11 @@ on:
         description: Optional ancestor SHA for same-runner stream comparisons and paired ci and capacity samples
         type: string
         default: ''
+      lane_class:
+        description: Serving lane class for the ci profile and stall runs (excludes channel_evidence and stream_base)
+        type: choice
+        default: standard
+        options: [standard, auto, stream]
       comparison_order:
         description: Run one shared profile, a paired upstream comparison, or the shared profile two or three times on one runner (repeat, repeat3)
         type: choice
@@ -271,6 +276,7 @@ jobs:
         if: (success() || failure()) && (github.event_name != 'workflow_dispatch' || (!inputs.channel_evidence && inputs.stream_base == ''))
         env:
           COMPARISON_ORDER: ${{ inputs.comparison_order || 'single' }}
+          LANE_CLASS: ${{ inputs.lane_class }}
           DIAGNOSTICS: ${{ inputs.diagnostics && 'true' || 'false' }}
           STALL_MODE: ${{ inputs.stall_mode || 'none' }}
           HEAVY_RATE: ${{ inputs.heavy_rate || '180' }}
@@ -278,11 +284,17 @@ jobs:
           STALL_ORDER: ${{ inputs.stall_order || 'base-first' }}
         shell: bash
         run: |
+          capacity=()
+          case "$LANE_CLASS" in
+            '') ;; # Non-manual events keep the original command.
+            standard|auto|stream) capacity=(--capacity "$(jq -cn --arg lane "$LANE_CLASS" '{laneClass: $lane}')") ;;
+            *) echo "::error::Invalid lane class"; exit 1 ;;
+          esac
           if [ "$STALL_MODE" != none ]; then
             sudo sysctl -w kernel.sched_schedstats=1 || echo "::warning::Linux schedstat counters unavailable"
             stall_run() { # <checkout> <out> [--stall]
               (cd "$1" && pnpm --filter @capybara-hq/testing isolation-load --profile ci \
-                --heavy-rate "$HEAVY_RATE" --out "$2" "${@:3}")
+                "${capacity[@]}" --heavy-rate "$HEAVY_RATE" --out "$2" "${@:3}")
             }
             if [ "$STALL_MODE" = diagnose ]; then
               stall_run "$PWD" "$OUT/unprobed"
@@ -312,7 +324,7 @@ jobs:
             sudo sysctl -w kernel.sched_schedstats=1 || echo "::warning::Linux schedstat counters unavailable"
           fi
           for mode in "${modes[@]}"; do
-            options=()
+            options=("${capacity[@]}")
             [ "$mode" != split ] || options+=(--split-heavy-upstream)
             [ "$DIAGNOSTICS" != true ] || options+=(--diagnostics)
             output="$OUT"
