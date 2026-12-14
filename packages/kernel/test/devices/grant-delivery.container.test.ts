@@ -166,7 +166,25 @@ it("delivers one reminder, ignores stale deadlines and waits for the exact last 
     expect(await owed()).toHaveLength(1);
     await worker.process(check);
     expect(await state()).toMatchObject({ status: "stopping", stop_reason: "service_withdrawn" });
+    // Restart the same conversation on the same placement under a new binding.
+    const occurrence = (id: string) =>
+      a.db
+        .selectFrom("device_provider_stop_evidence")
+        .selectAll()
+        .where("org_id", "=", "o")
+        .where("source_id", "=", id)
+        .executeTakeFirstOrThrow();
+    const prior = await occurrence(pending.bindingId);
+    expect(prior.settled_at).toBeInstanceOf(Date);
+    expect(live.bindingId).not.toBe(pending.bindingId);
+    const restarted = await occurrence(live.bindingId);
+    expect(restarted.obligation_id).not.toBe(prior.obligation_id);
+    expect(restarted.settled_at).toBeNull();
+    expect(restarted.stop_owed_at.getTime()).toBeGreaterThanOrEqual(
+      prior.settled_at?.getTime() ?? Infinity,
+    );
     await worker.process({ ...check, kind: "stop" });
+    expect(await occurrence(pending.bindingId)).toEqual(prior);
     expect((await state()).status).toBe("stopped");
     await sql`DELETE FROM capybara.device_host_services WHERE org_id='o' AND device_id='d'`.execute(
       a.db.db,
@@ -223,13 +241,29 @@ it("delivers one reminder, ignores stale deadlines and waits for the exact last 
     expect(refreshDeadline).toHaveBeenCalledOnce();
     await worker.process({ ...binding, kind: "stop", deviceId: "wrong" });
     expect(stopTree).not.toHaveBeenCalled();
+    const evidence = () => occurrence(binding.id);
+    const original = await evidence();
+    expect(original).toMatchObject({
+      source_kind: "binding",
+      target_kind: "tree",
+      target_id: JSON.stringify([placementId, key.treeId]),
+      machine_id: machineId,
+      epoch: "test",
+      settled_at: null,
+    });
     await expect(worker.process({ ...binding, kind: "stop" })).rejects.toThrow();
+    await sql`UPDATE capybara.device_work_bindings SET updated_at=now()-interval '2 minutes' WHERE org_id='o' AND id=${binding.id}`.execute(
+      a.db.db,
+    );
+    await repair.repair("o");
+    expect(await evidence()).toEqual(original);
     await worker.process(rotation);
     wrong = false;
     await worker.process({ ...binding, kind: "stop" });
     await worker.process({ ...binding, kind: "stop" });
     await a.tx.run(() => stopTreeBinding(a.db.db, a.outbox, key, "duplicate"));
     expect(stopTree).toHaveBeenCalledTimes(2);
+    expect(await evidence()).toEqual({ ...original, settled_at: expect.any(Date) });
     await worker.process(rotation);
     expect(retire).toHaveBeenCalledOnce();
     expect(replace).toHaveBeenCalledOnce();

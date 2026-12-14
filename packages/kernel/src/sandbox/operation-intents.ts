@@ -26,6 +26,7 @@ import { STOP_CLAIM_TTL_MS } from "../background/store.js";
 import type { KernelDatabase, SandboxOperationIntentsTable } from "../db/kernel-schema.js";
 import { bindExec, trackExec } from "../devices/grant-exec.js";
 import { PROJECT_CONFIRMATION_REQUIRED } from "../devices/project-confirmation.js";
+import { settleStop, tagStopTarget } from "../devices/stop-evidence.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import { asPlatform } from "../infra/database/org-scope.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
@@ -1065,16 +1066,40 @@ export class SandboxOperationIntents {
   }
 
   @Transactional({ propagation: "requires_new" })
-  async acknowledgeRevocation(row: OperationIntent, finish?: () => Promise<void>) {
+  async acknowledgeRevocation(
+    row: OperationIntent,
+    proof?: "stopped",
+    finish?: () => Promise<void>,
+  ) {
     const updated = await this.exact(row)
       .set({ revoke_acknowledged: true, updated_at: new Date() })
       .where("owner_acknowledged_uncertain", "=", false)
       .where("revoke_acknowledged", "=", false)
       .where("state", "=", "revoked")
       .executeTakeFirst();
-    if (updated.numUpdatedRows)
-      await trackExec(this.db.db, { ...row, revoke_acknowledged: true }, "stopped");
-    if (updated.numUpdatedRows) await finish?.();
+    if (!updated.numUpdatedRows) return;
+    const binding = await trackExec(this.db.db, { ...row, revoke_acknowledged: true }, "stopped");
+    if (proof === "stopped" && binding) {
+      const target = tagStopTarget(binding, row);
+      if (target) {
+        // Enrollment writers lock the machine before the journal. We already hold the
+        // journal, so check a snapshot here to avoid reversing that order. A later epoch
+        // change cannot invalidate a stop verified against the original enrollment.
+        const current = await this.db
+          .selectFrom("device_machines")
+          .select("id")
+          .where("org_id", "=", row.org_id)
+          .where("device_id", "=", row.device_id)
+          .where("id", "=", target.machine_id)
+          .where("revoked_at", "is", null)
+          .where("legacy_settlement_fence", "is", null)
+          .where(sql<boolean>`consent->>'epoch' = ${target.epoch}`)
+          .executeTakeFirst();
+        if (!current) throw new Error("The original enrollment changed during stop delivery");
+        await settleStop(this.db.db, target);
+      }
+    }
+    await finish?.();
   }
 
   private async scheduleExpiry(row: OperationIntent): Promise<void> {

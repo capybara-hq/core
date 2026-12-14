@@ -289,6 +289,14 @@ it("keeps detached tree debt after re-enrollment between stop dispatch and reply
     expect(stopTree).toHaveBeenCalledOnce();
     expect(
       await db
+        .selectFrom("device_provider_stop_evidence")
+        .select(["machine_id", "settled_at"])
+        .where("org_id", "=", "o")
+        .where("source_id", "=", id)
+        .execute(),
+    ).toEqual([{ machine_id: machineId, settled_at: null }]);
+    expect(
+      await db
         .selectFrom("device_enrollment_debts")
         .select(["machine_id", "tree_id", "placement_id"])
         .where("org_id", "=", owner.orgId)

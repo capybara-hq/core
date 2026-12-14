@@ -294,8 +294,8 @@ it("recovers only the original stop without a registered provider, even after na
     const finish = vi.fn(async () => {});
     // Simulate two verified receipts racing at the existing settlement boundary.
     await Promise.all([
-      intents.acknowledgeRevocation(row, finish),
-      intents.acknowledgeRevocation(row, finish),
+      intents.acknowledgeRevocation(row, "stopped", finish),
+      intents.acknowledgeRevocation(row, "stopped", finish),
     ]);
     expect(finish).toHaveBeenCalledTimes(1);
     await expect(recover()).rejects.toThrow();

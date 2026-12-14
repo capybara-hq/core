@@ -2597,7 +2597,9 @@ export class SandboxService {
         );
         await this.operationIntents.verifyReply(row);
         if (row.method === "exec")
-          await runOutsideTransaction(() => this.operationIntents.acknowledgeRevocation(row));
+          await runOutsideTransaction(() =>
+            this.operationIntents.acknowledgeRevocation(row, "stopped"),
+          );
       } catch (err) {
         if (signal.aborted || isSandboxGoneError(err)) throw err;
         this.log.warn("The command stop remains owed", {
@@ -2633,7 +2635,9 @@ export class SandboxService {
         await killTag(entry.impl, await this.operationIntents.originalHandle(row), row.tag, signal);
         await this.operationIntents.verifyReply(row);
         if (row.method === "exec")
-          await runOutsideTransaction(() => this.operationIntents.acknowledgeRevocation(row));
+          await runOutsideTransaction(() =>
+            this.operationIntents.acknowledgeRevocation(row, "stopped"),
+          );
       } catch {
         incomplete = true;
       }
@@ -3273,7 +3277,8 @@ export class SandboxService {
           return "replace";
         throw error;
       }
-      if (intent.method === "exec") await this.operationIntents.acknowledgeRevocation(intent);
+      if (intent.method === "exec")
+        await this.operationIntents.acknowledgeRevocation(intent, "stopped");
     }
     return "resume";
   }

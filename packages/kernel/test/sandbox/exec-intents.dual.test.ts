@@ -5,11 +5,13 @@ import { afterAll, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { BackgroundLaunchLock } from "../../src/background/launch-lock.js";
 import { BackgroundTaskStore } from "../../src/background/store.js";
 import { EventLog } from "../../src/conversations/event-log.js";
+import { migrate } from "../../src/db/migrator.js";
 import { createDb } from "../../src/db/pool.js";
 import { KernelDb } from "../../src/infra/database/kernel-db.js";
 import { TransactionHost } from "../../src/infra/database/transaction-host.js";
 import { XactLock } from "../../src/infra/database/xact-lock.js";
 import { OutboxService } from "../../src/infra/outbox/outbox.service.js";
+import { KERNEL_MIGRATIONS_DIR } from "../../src/kernel.js";
 import { createLogger } from "../../src/log.js";
 import { createHeldOperations } from "../../src/sandbox/held-operations.js";
 import type { SandboxOperationAuthority } from "../../src/sandbox/operation-authority.js";
@@ -28,7 +30,6 @@ import { PermissionTransitions } from "../../src/sandbox/permission-transitions.
 import { DevicePrivateHosts } from "../../src/sandbox/private-hosts.js";
 import type { ServiceNetworks } from "../../src/sandbox/service-networks.js";
 import { NO_PUSH } from "../helpers/identity.js";
-import { migrateThrough } from "../migrations/migrate-through.js";
 
 let pg: TestContainer;
 function barrier() {
@@ -133,7 +134,7 @@ beforeAll(async () => {
   pg = await startTestPostgres();
   pools.push(createDb(pg.url, 5), createDb(pg.url, 5));
   const pool = required(pools[0]);
-  await migrateThrough(pg.url, "0269");
+  await migrate(pg.url, { schema: "capybara", dir: KERNEL_MIGRATIONS_DIR });
   await sql`
     insert into capybara.orgs(id,name,slug) values ('org','Org','org');
     insert into capybara.accounts(id,display_name) values ('owner','Owner');
@@ -150,7 +151,8 @@ afterAll(async () => {
   await pg?.stop();
 });
 beforeEach(async () => {
-  await sql`truncate capybara.device_instance_destructions,capybara.device_private_hosts,capybara.background_tasks,capybara.sandbox_operation_payload_chunks,capybara.sandbox_operation_intents,capybara.permission_authority_epochs,capybara.outbox; update capybara.device_instances set handle='{"id":"original"}', created_at=to_timestamp(0.001);update capybara.runs set execution_id='execution-1',status='running'`.execute(
+  await sql`truncate capybara.device_work_dependencies,capybara.device_work_bindings,capybara.device_provider_stop_evidence,
+    capybara.device_instance_destructions,capybara.device_private_hosts,capybara.background_tasks,capybara.sandbox_operation_payload_chunks,capybara.sandbox_operation_intents,capybara.permission_authority_epochs,capybara.outbox; update capybara.device_instances set handle='{"id":"original"}', created_at=to_timestamp(0.001);update capybara.runs set execution_id='execution-1',status='running'`.execute(
     required(pools[0]),
   );
 });

@@ -1,0 +1,87 @@
+import { sql } from "kysely";
+import type { KernelSchemaDb } from "../db/kernel-schema.js";
+import { UNKNOWN_ENROLLMENT } from "./enrollment-debt.js";
+import type { Binding } from "./grant-lifecycle.js";
+
+type Origin = Pick<Binding, "org_id" | "device_id" | "machine_id" | "epoch">;
+type Target = NonNullable<ReturnType<typeof origin>> & { source_id: string; target_id: string } & (
+    | { source_kind: "binding"; target_kind: "tree" }
+    | { source_kind: "operation"; target_kind: "tag" }
+  );
+
+function origin({ org_id, device_id, machine_id, epoch }: Origin) {
+  if (!machine_id || machine_id === UNKNOWN_ENROLLMENT || !epoch || epoch === "unknown-at-cutover")
+    return;
+  return { org_id, device_id, machine_id, epoch };
+}
+
+export function treeStopTarget(binding: Binding): Target | undefined {
+  const enrollment = origin(binding);
+  if (!enrollment || !binding.placement_id || !binding.tree_id) return;
+  return {
+    ...enrollment,
+    source_kind: "binding",
+    source_id: binding.id,
+    target_kind: "tree",
+    target_id: JSON.stringify([binding.placement_id, binding.tree_id]),
+  };
+}
+
+export function tagStopTarget(
+  binding: Origin,
+  command: { operation_id: string; tag: string; instance_machine_id: string | null },
+): Target | undefined {
+  const enrollment = origin(binding);
+  if (!enrollment || enrollment.machine_id !== command.instance_machine_id) return;
+  return {
+    ...enrollment,
+    source_kind: "operation",
+    source_id: command.operation_id,
+    target_kind: "tag",
+    target_id: command.tag,
+  };
+}
+
+// The locked source transition owns both this index entry and the outbox job.
+// Pre-cutover debt without an original enrollment stays on its existing path.
+export async function recordStop(db: KernelSchemaDb, target: Target | undefined) {
+  if (!target) return;
+  await db
+    .insertInto("device_provider_stop_evidence")
+    .values({ ...target, stop_owed_at: sql<Date>`clock_timestamp()` })
+    .onConflict((oc) =>
+      oc.columns(["org_id", "source_kind", "source_id", "target_kind", "target_id"]).doNothing(),
+    )
+    .execute();
+}
+
+// Called only after the source owner has verified the reply and changed the locked
+// source. Missing historical evidence must never be recreated at receipt time.
+export async function settleStop(db: KernelSchemaDb, target: Target | undefined) {
+  if (!target) return;
+  await db
+    .updateTable("device_provider_stop_evidence")
+    .set({ settled_at: sql<Date>`clock_timestamp()` })
+    .where("org_id", "=", target.org_id)
+    .where(openTarget(target))
+    .execute();
+}
+
+function openTarget(t: Target) {
+  return sql<boolean>`device_id=${t.device_id} AND source_kind=${t.source_kind} AND source_id=${t.source_id}
+  AND target_kind=${t.target_kind} AND target_id=${t.target_id}
+  AND machine_id=${t.machine_id} AND epoch=${t.epoch}
+  AND settled_at IS NULL AND retired_at IS NULL`;
+}
+
+// Timing only. A missing row has no fallback clock and cannot authorize delivery.
+export async function readStopClock(db: KernelSchemaDb, target: Target) {
+  const startedAt = performance.now();
+  const sample = await db
+    .selectFrom("device_provider_stop_evidence")
+    .select(["stop_owed_at", sql<Date>`clock_timestamp()`.as("sampled_at")])
+    .where("org_id", "=", target.org_id)
+    .where(openTarget(target))
+    .executeTakeFirst();
+  if (sample) return { ...sample, startedAt };
+}
