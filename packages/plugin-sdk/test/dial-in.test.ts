@@ -5,6 +5,7 @@ import {
   DIAL_IN_PROTOCOL_RE,
   DialInAnswerTimeoutError,
   DialInProtocolError,
+  debtProofBytes,
   isDeviceOfflineError,
   isDeviceRequestNotSent,
   isDialInAnswerTimeoutError,
@@ -375,4 +376,120 @@ it("rejects duplicate machine, service or placement keys in raw stop receipts", 
       parseDialInMachineFrame(raw.replace(`"${key}":`, `"${key}":"old","${key}":`), 4096),
     ).toThrow(DialInProtocolError);
   }
+});
+
+describe("protocol 9 detached enrollment proof", () => {
+  const attempt = "00000000-0000-4000-8000-000000000001";
+  const machineId = "00000000-0000-4000-8000-000000000002";
+  const newMachineId = "00000000-0000-4000-8000-000000000003";
+  const bootId = "00000000-0000-4000-8000-000000000004";
+  const tag = { tag: "00000000-0000-7000-8000-000000000005" };
+  const host = { service: "ext.agent", placementId: "p" };
+  const tree = { ...host, treeId: "t" };
+  const challenge = {
+    type: "debt.settle" as const,
+    attempt,
+    machineId,
+    newMachineId,
+    bootId,
+    currentBootId: bootId,
+    work: [tag, tree, host],
+  };
+  const exact = {
+    type: "debt.settled" as const,
+    ok: true as const,
+    attempt,
+    machineId,
+    mode: "exact" as const,
+    bootId,
+    work: [tag, host],
+  };
+  const receipt = { ...exact, proof: "ab".repeat(64) };
+  const complete = { type: "debt.complete", attempt, machineId, newMachineId };
+  const kernel = (v: unknown) => parseDialInKernelFrame(JSON.stringify(v), 1 << 20);
+  it("binds both enrollments and exact ordered subsets independent of member ordering", () => {
+    const bytes = debtProofBytes(challenge, exact);
+    expect(debtProofBytes(challenge, receipt)).toEqual(bytes);
+    expect(
+      debtProofBytes(challenge, {
+        ...exact,
+        work: [tag, { placementId: "p", service: "ext.agent" }],
+      }),
+    ).toEqual(bytes);
+    expect(debtProofBytes({ ...challenge, newMachineId: attempt }, exact)).not.toEqual(bytes);
+    expect(debtProofBytes(challenge, { ...exact, work: [tree] })).not.toEqual(bytes);
+    for (const work of [[], [host, tag], [tag, tag], [{ ...host, placementId: "other" }]])
+      expect(() => debtProofBytes(challenge, { ...exact, work })).toThrow();
+    expect(() => debtProofBytes(challenge, { ...exact, attempt: machineId })).toThrow();
+    expect(() => debtProofBytes(challenge, { ...exact, bootId: attempt })).toThrow();
+    const changed = { ...challenge, currentBootId: attempt, work: [] };
+    expect(kernel(changed)).toEqual(changed);
+    expect(
+      debtProofBytes(changed, { ...exact, bootId: attempt, mode: "reboot", work: [] }),
+    ).toBeInstanceOf(Uint8Array);
+    expect(() => debtProofBytes(changed, exact)).toThrow();
+  });
+  it("strictly separates directions and rejects ambiguous receipts, boot claims and echoes", () => {
+    const refused = { type: "debt.settled", attempt, machineId, ok: false };
+    for (const v of [refused, receipt]) {
+      expect(parse(v)).toEqual(v);
+      expect(() => kernel(v)).toThrow();
+    }
+    for (const v of [challenge, complete]) {
+      expect(kernel(v)).toEqual(v);
+      expect(() => parse(v)).toThrow();
+    }
+    for (const v of [
+      { proof: undefined },
+      { proof: "ff" },
+      { work: [] },
+      { mode: "reboot" },
+      { work: [tag, tag] },
+      { work: [{ tag: machineId }] },
+      { work: [{ ...host, tag: tag.tag }] },
+      { ok: false },
+    ])
+      expect(() => parse({ ...receipt, ...v })).toThrow();
+    for (const v of [
+      { work: [] },
+      { work: [tree, tree] },
+      { newMachineId: machineId },
+      { currentBootId: attempt },
+      { work: [{ ...tree, service: "bare" }] },
+    ])
+      expect(() => kernel({ ...challenge, ...v })).toThrow();
+    const repeat = (v: unknown) =>
+      JSON.stringify(v).replace('"placementId":', '"placementId":"old","placementId":');
+    expect(() => parseDialInMachineFrame(repeat(receipt), 4096)).toThrow();
+    expect(() => parseDialInKernelFrame(repeat(challenge), 4096)).toThrow();
+  });
+  it("bounds origin hints and accepts only a single well-formed commitment", () => {
+    const program = {
+      ...hello().program,
+      debtCommitment: "ab".repeat(32),
+      debtOrigins: [machineId],
+    };
+    expect(parse(hello({ program }))).toMatchObject({ program });
+    for (const v of [
+      { debtCommitment: "AB".repeat(32) },
+      { debtOrigins: [machineId, machineId] },
+      { debtOrigins: ["bad"] },
+      {
+        debtOrigins: Array.from(
+          { length: 17 },
+          (_, i) => machineId.slice(0, -2) + String(i).padStart(2, "0"),
+        ),
+      },
+    ])
+      expect(() => parse(hello({ program: { ...program, ...v } }))).toThrow();
+    expect(() =>
+      parseDialInMachineFrame(
+        JSON.stringify(hello({ program })).replace(
+          '"debtCommitment":',
+          '"debtCommitment":"old","debtCommitment":',
+        ),
+        4096,
+      ),
+    ).toThrow();
+  });
 });
