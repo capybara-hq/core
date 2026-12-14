@@ -117,6 +117,7 @@ it("reads UTF-8 output by byte position, using one retained snapshot", async () 
     offset: 3,
     nextOffset: 7,
     totalBytes: 7,
+    truncated: false,
   });
   expect(await read(0, 3)).toMatchObject({ data: Buffer.from("中") });
   expect(backgroundTail.mock.calls.map(([, r]) => r.fromByte)).toEqual([0, 3, 7]);
