@@ -24,6 +24,8 @@ import {
   type QueuedStop,
   type ReadResult,
   readStoredResult,
+  timedBody,
+  transitClock,
 } from "./envelope.js";
 import {
   deviceLeaseKey,
@@ -258,6 +260,7 @@ export class DialInRelay {
    */
   async notify(deviceId: string, body: unknown, deadlineMs = 30_000): Promise<boolean> {
     try {
+      const queuedAt = await this.transitStart(body);
       if (!(await this.online(deviceId))) return false;
       const current = await this.targets.current(deviceId);
       if (!current) return false;
@@ -269,7 +272,7 @@ export class DialInRelay {
         id,
         deadlineMs,
         body,
-        queuedAt: Date.now(),
+        queuedAt,
         connectionId: current.connectionId,
         maxFrameBytes: current.maxFrameBytes,
       };
@@ -286,6 +289,15 @@ export class DialInRelay {
     }
   }
 
+  private async transitStart(body: unknown): Promise<number> {
+    if (!timedBody(body)) return 0;
+    try {
+      return (await transitClock(() => this.redis.time()))("start");
+    } catch {
+      throw new DeviceRequestNotSentError("Unable to establish a reliable relay clock");
+    }
+  }
+
   /**
    * Sends `body` to the device's machine as the body of a `req` and resolves the body of its `res`
    * (never read here). Throws {@link DeviceOfflineError} when no replica holds the machine at send
@@ -298,9 +310,9 @@ export class DialInRelay {
    * answering. On abort the abort reason is thrown.
    */
   async request(deviceId: string, body: unknown, opts: DialInRequestOptions): Promise<unknown> {
-    const queuedAt = Date.now();
     const signal = opts.signal ?? new AbortController().signal;
     signal.throwIfAborted();
+    const queuedAt = await this.transitStart(body);
     let current: DeviceConnectionInfo;
     try {
       // liveness first: a deleted device or a revoked machine keeps its typed error (R27)

@@ -1,5 +1,5 @@
 import { parseDialInMachineFrame } from "@capybara-hq/plugin-sdk";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   GATEWAY_NOT_SENT,
   readStoredResult,
@@ -99,9 +99,36 @@ describe("the dial-in envelope between the relay and the gateway", () => {
   });
 });
 
-import { timedBody, timedFrame } from "../../src/dial-in/envelope.js";
+import { timedBody, timedFrame, transitClock } from "../../src/dial-in/envelope.js";
 
 describe("protocol 9 deadline budgets", () => {
+  it("charges ten seconds of transit despite an eight second replica offset", async () => {
+    const wall = vi.spyOn(Date, "now");
+    try {
+      wall.mockReturnValue(10000);
+      const queued = (await transitClock(async () => [10, 0]))("start");
+      wall.mockReturnValue(12000);
+      const now = (await transitClock(async () => [20, 0]))("end");
+      for (const body of [
+        {
+          op: "exec",
+          args: {
+            deadline: { lineageId: "grant", revision: 1, remainingMs: 12000, expiresAt: 22000 },
+          },
+        },
+        { op: "service.network", expiresAt: 22000 },
+      ]) {
+        expect(() =>
+          timedFrame({ id: "q", type: "req", deadlineMs: 30000, body }, queued, now),
+        ).toThrow();
+      }
+      const end = await transitClock(async () => [20, 0]);
+      wall.mockReturnValue(11999);
+      expect(() => end("end")).toThrow();
+    } finally {
+      wall.mockRestore();
+    }
+  });
   const deadline = { lineageId: "lineage", revision: 1, remainingMs: 12000, expiresAt: 20000 };
   it.each(["exec", "backgroundStart", "refreshDeadline", "service.request"])(
     "clamps %s at send without resetting queue time",

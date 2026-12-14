@@ -39,6 +39,7 @@ import {
   TRANSPORT_BOUND_MS,
   timedBody,
   timedFrame,
+  transitClock,
   wireFrameOf,
 } from "./envelope.js";
 import { DialInHandlers, type DialInServing, type DialInUnavailable } from "./handlers.js";
@@ -1137,6 +1138,7 @@ class DeviceConnection {
     let consumed = false;
     const dispatch = async () => {
       try {
+        const clock = await transitClock(() => this.gw.redis.time());
         const current = await this.current(false);
         if (!this.probes.has(key)) return;
         const now = Date.now();
@@ -1150,7 +1152,7 @@ class DeviceConnection {
           this.gw.maxFrameBytes() < cap
         )
           return cancel();
-        const text = JSON.stringify(timedFrame(req, queuedAt, now));
+        const text = JSON.stringify(timedFrame(req, queuedAt, clock("end")));
         if (Buffer.byteLength(text) > cap) return cancel();
         finish();
         this.socket.send(text);

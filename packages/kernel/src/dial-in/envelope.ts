@@ -177,6 +177,32 @@ export function readStoredResult(stored: unknown): ReadResult {
 }
 
 export const TRANSPORT_BOUND_MS = 5000;
+/** Both endpoints use the same Redis primary. Charge the full sampling interval
+ * on either side, including local scheduling and authority checks. Wall clocks
+ * only detect a local suspension or discontinuity, never define the budget. */
+export async function transitClock(read: () => Promise<number[]>) {
+  const start = performance.now();
+  const wall = Date.now();
+  const [seconds, micros] = await read();
+  if (!Number.isSafeInteger(Number(micros)) || Number(micros) < 0 || Number(micros) >= 1000000)
+    throw new Error("Invalid relay clock");
+  const sample = Number(seconds) * 1000 + Math.floor(Number(micros) / 1000);
+  return (edge: "start" | "end") => {
+    const elapsed = performance.now() - start;
+    const delta = Date.now() - wall;
+    if (
+      !Number.isSafeInteger(sample) ||
+      sample <= 0 ||
+      elapsed < 0 ||
+      delta < 0 ||
+      Math.abs(elapsed - delta) > 100 ||
+      Math.max(elapsed, delta) > TRANSPORT_BOUND_MS
+    )
+      throw new Error("Uncertain relay clock");
+    const margin = Math.ceil(Math.max(elapsed, delta)) + 1;
+    return edge === "start" ? sample - margin : sample + margin;
+  };
+}
 export type RequestFrame = Extract<DialInKernelFrame, { type: "req" }>;
 
 /** Only inspect protocol controls, never an application payload nested under body. */
@@ -208,6 +234,8 @@ export function timedFrame(req: RequestFrame, queuedAt: number, now: number): Re
   if (
     !isRecord(body) ||
     !Number.isSafeInteger(queuedAt) ||
+    queuedAt <= 0 ||
+    !Number.isSafeInteger(now) ||
     now < queuedAt ||
     now - queuedAt >= req.deadlineMs
   )
