@@ -1527,6 +1527,7 @@ export class DialInGateway {
       | "recordConnect"
       | "settlement"
       | "confirmSettlement"
+      | "oweConnectedReductions"
       | "dispatchGeneration"
       | "touch"
       | "oweProviderOffStops"

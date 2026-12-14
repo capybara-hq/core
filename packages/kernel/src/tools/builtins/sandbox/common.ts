@@ -655,7 +655,10 @@ export function mapSandboxError(e: unknown, log: Pick<Logger, "warn"> | undefine
     }
     if (e.code === "device.forbidden") return new ToolError(ENV_FORBIDDEN_TEXT);
     if (e.code === "device.provider_no_allowlist")
-      return new ToolError(e.message, { kind: "unavailable" });
+      return new ToolError(
+        "This device provider cannot enforce the organization's network allowlist. Use a device that supports allowlists or ask an org admin to review the device network settings.",
+        { kind: "unavailable" },
+      );
     if (e.code === "device.unavailable") return new ToolError(ENV_UNAVAILABLE_TEXT);
     if (e.code === "device.files_lost") return new ToolError(ENV_FILES_LOST_TEXT);
     if (e.code === "device.offline") return new ToolError(DEVICE_OFFLINE_TEXT);

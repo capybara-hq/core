@@ -111,6 +111,16 @@ describe("sandbox tool errors", () => {
     expect(text).not.toMatch(/environment/i);
   });
 
+  it("explains the allowlist requirement without exposing the underlying error", () => {
+    const error = mapSandboxError(
+      new ApiError("device.provider_no_allowlist", "internal details"),
+      undefined,
+    );
+    expect(error).toMatchObject({ kind: "unavailable" });
+    expect(message(error)).toContain("Use a device that supports allowlists");
+    expect(message(error)).not.toContain("internal details");
+  });
+
   it("device.unavailable becomes the actionable provider-off tool text", () => {
     const mapped = mapSandboxError(
       new ApiError(
