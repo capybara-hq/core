@@ -1,10 +1,15 @@
 import { randomUUID } from "node:crypto";
 import type { DeviceProvider } from "@capybara-hq/plugin-sdk";
 import { startTestPostgres, startTestRedis, type TestContainer } from "@capybara-hq/testing";
+import { sql } from "kysely";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import type { KernelSchemaDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
+import { coversExpansion, liveDelegation } from "../../src/devices/live-delegation.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
+import { browserPrivateHosts } from "../../src/sandbox/private-hosts.js";
 import { DeviceProviders } from "../../src/sandbox/providers.js";
+import { ApprovalsService } from "../../src/tools/approvals.service.js";
 import { legacyDbFor } from "../helpers/conversations.js";
 import { accountsFor, apiTokensFor } from "../helpers/identity.js";
 import {
@@ -44,6 +49,9 @@ beforeAll(async () => {
     plugin: "@owner",
     version: "1",
     impl: {
+      list: async () => {
+        throw new Error("confirmation reads only the persisted path");
+      },
       declarations: {
         owner: true,
         outsideSandbox: true,
@@ -51,7 +59,7 @@ beforeAll(async () => {
         hostServices: true,
         egressAllowlist: false,
       },
-    } as DeviceProvider,
+    } as unknown as DeviceProvider,
   });
   for (const login of ["owner", "admin"]) {
     const { id } = await accountsFor(db).createLocal({ login, password: PW, displayName: login });
@@ -75,6 +83,13 @@ beforeAll(async () => {
       owner_account_id: accountId,
       name: "Test device",
       provider: "@owner",
+      report: JSON.stringify({
+        revision: "v1",
+        description: { en: "Test device" },
+        home: "/home/owner",
+        limits: [],
+        reset: false,
+      }),
     })
     .execute();
   await db
@@ -200,6 +215,113 @@ it("checks the task owner and revision and serializes competing renewals", async
   ).toBe(204);
   expect((await post(payload)).statusCode).toBe(409);
 });
+it("a first-run task grant admits only its exact host and stops authorizing after an edit", async () => {
+  const payload = await task(accountId);
+  const created = await owner({ method: "POST", url: url("delegations"), payload });
+  expect(created.statusCode, created.body).toBe(201);
+  const input = { orgId, deviceId, accountId, taskId: payload.taskId };
+  const current = await liveDelegation(db, input);
+  expect(coversExpansion(current, false, { hosts: ["db.test:5432"], writeDirectories: [] })).toBe(
+    true,
+  );
+  expect(coversExpansion(current, false, { hosts: ["db.test:5433"], writeDirectories: [] })).toBe(
+    false,
+  );
+  expect(coversExpansion(current, true, { hosts: [], writeDirectories: [] })).toBe(false);
+  await db
+    .updateTable("automations")
+    .set({ device_grant_revision: 2 })
+    .where("id", "=", payload.taskId)
+    .execute();
+  expect(await liveDelegation(db, input)).toBeUndefined();
+});
+it("an owner confirms only the displayed project path, never a replacement or a duplicate", async () => {
+  const name = "src";
+  const path = "/home/owner/src";
+  await db
+    .insertInto("device_projects")
+    .values({ device_id: deviceId, name, path, created_by: accountId })
+    .execute();
+  const post = (value: string) =>
+    owner({ method: "POST", url: url("projects/confirm"), payload: { name, path: value } });
+  expect((await post("/home/owner/other")).statusCode).toBe(409);
+  const matches = await post(path);
+  expect(matches.statusCode, matches.body).toBe(201);
+  expect((await post(path)).statusCode).toBe(409);
+});
+it("revokes the live remembered host and refuses repeated revocation", async () => {
+  const id = randomUUID();
+  await db
+    .insertInto("device_private_hosts")
+    .values({ id, org_id: orgId, device_id: deviceId, host: "db.test:5432", granted_by: accountId })
+    .execute();
+  const revoke = () => owner({ method: "DELETE", url: url("private-hosts/" + id) });
+  const first = await revoke();
+  expect(first.statusCode, first.body).toBe(204);
+  expect((await revoke()).statusCode).toBe(404);
+});
+it("only an interactive owner can approve the Browser's private host for this exact conversation", async () => {
+  const conversationId = randomUUID(),
+    runId = randomUUID(),
+    host = "db.test:8443";
+  await sql`INSERT INTO capybara.conversations(id,org_id,account_id,agent_id,device_id)
+ VALUES(${conversationId},${orgId},${accountId},${agentId},${deviceId})`.execute(raw);
+  await sql`INSERT INTO capybara.runs(id,conversation_id,status,agent_version,trigger_account_id,trigger_seq,waiting_since)
+ VALUES(${runId},${conversationId},'waiting',1,${accountId},0,now())`.execute(raw);
+  const approvals = kernel.app.get(ApprovalsService);
+  const req = await withOrgScope(orgId, () =>
+    approvals.requestNetwork({
+      orgId,
+      conversationId,
+      runId,
+      step: 1,
+      callId: randomUUID(),
+      requestedFor: accountId,
+      toolKey: "browser_navigate",
+      scopes: ["once", "always"],
+      detail: {
+        kind: "service",
+        service: "browser",
+        class: "private",
+        deviceId,
+        hosts: [host],
+        attempt: 1,
+        url: null,
+        appliesAt: "next-command",
+        result: { content: "blocked", isError: true },
+        sessionConfirmed: true,
+      },
+    }),
+  );
+  expect(req.detail?.sessionConfirmed).toBeUndefined();
+  const payload = { decision: "approve" as const, scope: "once" as const };
+  const route = "/api/v1/orgs/" + orgId + "/approvals/" + req.id + "/decision";
+  const { token } = await apiTokensFor(db).createPersonal(accountId, { name: "browser-test" });
+  const denied = await kernel.http.inject({
+    method: "POST",
+    url: route,
+    headers: { authorization: "Bearer " + token },
+    payload,
+  });
+  expect(denied.json().error.code).toBe("auth.session_required");
+  for (const via of ["im", "web"] as const)
+    await expect(
+      withOrgScope(orgId, () =>
+        approvals.decide(orgId, req.id, accountId, payload, undefined, via),
+      ),
+    ).rejects.toMatchObject({ code: "auth.session_required" });
+  await expect(
+    withOrgScope(orgId, () =>
+      approvals.decide(orgId, req.id, accountId, payload, randomUUID(), "web", accountId),
+    ),
+  ).rejects.toMatchObject({ code: "auth.session_required" });
+  const who = { orgId, deviceId, accountId, conversationId };
+  expect(await browserPrivateHosts(db, who)).toEqual([]);
+  const accepted = await owner({ method: "POST", url: route, payload });
+  expect(accepted.statusCode, accepted.body).toBe(200);
+  expect(await browserPrivateHosts(db, who)).toEqual([{ id: req.id, host }]);
+  expect(await browserPrivateHosts(db, { ...who, conversationId: randomUUID() })).toEqual([]);
+});
 it("lowers authority immediately and owes the original machine an exact reduction", async () => {
   const post = (payload: object) => owner({ method: "POST", url: url("lower-ceiling"), payload });
   const payload = { ...enrollment, outsideSandbox: false };
@@ -257,6 +379,24 @@ it("retirement requires a matching owner and outstanding fence, makes no claim o
     .where("id", "=", machineId)
     .executeTakeFirstOrThrow();
   expect(row.revoked_at).toBeTruthy();
+  const audit = await db
+    .selectFrom("audit_events")
+    .selectAll()
+    .where("org_id", "=", orgId)
+    .where("action", "=", "device.old_work_retired")
+    .execute();
+  expect(audit).toHaveLength(1);
+  expect(audit[0]).toMatchObject({
+    actor_account_id: accountId,
+    detail: { machineId, fence, outcome: "owner_acknowledged_uncertain" },
+  });
+  const project = await db
+    .selectFrom("device_projects")
+    .select("confirmed_at")
+    .where("device_id", "=", deviceId)
+    .where("name", "=", "src")
+    .executeTakeFirstOrThrow();
+  expect(project.confirmed_at).toBeNull();
   expect(row.legacy_settlement_fence).toBeNull();
   expect(row.legacy_retirement).toMatchObject({
     machineId,
@@ -275,4 +415,53 @@ it("retirement requires a matching owner and outstanding fence, makes no claim o
         .executeTakeFirstOrThrow()
     ).logged_out_at,
   ).toBeTruthy();
+});
+it("fences the exact set of uncertain cloud operations and records no invented stop receipt", async () => {
+  const cloud = randomUUID();
+  await db
+    .insertInto("devices")
+    .values({
+      id: cloud,
+      org_id: orgId,
+      name: "Cloud",
+      owner_kind: "personal",
+      owner_account_id: accountId,
+      provider: "@cloud",
+    })
+    .execute();
+  const add = (op: string, tag: string, legacy: boolean) =>
+    sql`INSERT INTO capybara.sandbox_operation_intents
+ (operation_id,org_id,account_id,device_id,ordinal,method,input_hash,input,epochs,provider,provider_version,
+ deadline,retain_until,state,execution_id,outcome_unknown,tag,rules,instance_id,instance_created_at,legacy,legacy_method)
+ VALUES (${op},${orgId},${accountId},${cloud},0,'exec','hash','{}','{}','@cloud','1',now(),now(),'revoked','exec',true,
+ ${tag},'{}','instance',now(),${legacy},${legacy ? "exec" : null})`.execute(raw);
+  await add(randomUUID(), "old", true);
+  const route = (endpoint: string) => url(endpoint).replace(deviceId, cloud);
+  const get = async () =>
+    (await owner({ method: "GET", url: route("machine-consents") })).json().retirement;
+  const post = (payload: object) =>
+    owner({ method: "POST", url: route("retire-old-work"), payload });
+  const stale = await get();
+  expect(stale).toMatchObject({ machineId: null, fence: expect.stringMatching(/^[0-9a-f]{64}$/) });
+  await add(randomUUID(), "11111111-1111-7111-8111-111111111111", false);
+  expect((await post(stale)).statusCode).toBe(409);
+  const current = await get();
+  const accepted = await post(current);
+  expect(accepted.statusCode, accepted.body).toBe(201);
+  expect((await post(current)).statusCode).toBe(409);
+  expect(await get()).toBeUndefined();
+  const rows = await db
+    .selectFrom("sandbox_operation_intents")
+    .selectAll()
+    .where("org_id", "=", orgId)
+    .where("device_id", "=", cloud)
+    .execute();
+  expect(rows).toHaveLength(2);
+  for (const row of rows)
+    expect(row).toMatchObject({
+      state: "revoked",
+      revoke_acknowledged: false,
+      outcome_unknown: true,
+      owner_acknowledged_uncertain: true,
+    });
 });

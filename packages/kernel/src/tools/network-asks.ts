@@ -174,9 +174,7 @@ export function serviceAskTerms(
 export { type PrivateAskHost, privateAskHosts, type ReportedHost } from "./private-asks.js";
 
 /**
- * What a private address ask offers (device model simplification design §6.2): "Allow on this
- * device" (`always`, remembered on the device when the person approves) or "Deny"; no run grant
- * option, since public hosts no longer ask. It applies from the next command.
+ * A private host is approved for this run unless the owner explicitly remembers it.
  */
 export const PRIVATE_ASK_OFFER: NetworkAskOffer = {
   scopes: ["once", "always"],

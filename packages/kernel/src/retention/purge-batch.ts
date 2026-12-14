@@ -104,8 +104,22 @@ async function obligationsCleared(db: KernelSchemaDb, orgId: string, id: string)
         eb.and([
           eb("owner_acknowledged_uncertain", "=", false),
           eb("state", "=", "revoked"),
-
           eb("revoke_acknowledged", "=", false),
+        ]),
+        // A retired operation can still quarantine its original instance. Keep its marker
+        // until the instance is replaced, even if the conversation has passed retention.
+        eb.and([
+          eb("owner_acknowledged_uncertain", "=", true),
+          eb.exists(
+            eb
+              .selectFrom("device_instances as d")
+              .select("d.device_id")
+              .where("d.org_id", "=", orgId)
+              .whereRef("d.device_id", "=", "sandbox_operation_intents.device_id")
+              .where(
+                sql<boolean>`date_trunc('milliseconds',d.created_at)=sandbox_operation_intents.instance_created_at`,
+              ),
+          ),
         ]),
       ]),
     )
@@ -187,6 +201,18 @@ async function removeDependentBatch(
   const intents = await db
     .deleteFrom("sandbox_operation_intents")
     .where("org_id", "=", orgId)
+    .where((eb) =>
+      eb.or([
+        eb("state", "=", "completed"),
+        eb.and([
+          eb("state", "=", "revoked"),
+          eb.or([
+            eb("owner_acknowledged_uncertain", "=", true),
+            eb("revoke_acknowledged", "=", true),
+          ]),
+        ]),
+      ]),
+    )
     .where("operation_id", "in", (eb) =>
       eb
         .selectFrom("sandbox_operation_intents as i")

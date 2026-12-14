@@ -87,7 +87,10 @@ export class RevisionDto extends createZodDto(
   "ExpectedGrantRevision",
 ) {}
 export class RetireDto extends createZodDto(
-  z.strictObject({ machineId: z.uuid(), fence: z.uuid() }),
+  z.strictObject({
+    machineId: z.uuid().nullable(),
+    fence: z.union([z.uuid(), z.string().regex(/^[a-f0-9]{64}$/)]),
+  }),
   "RetireOldDeviceWork",
 ) {}
 export class ConfirmPathDto extends createZodDto(

@@ -8,7 +8,6 @@ import {
   isSandboxGoneError,
   isSandboxScopeDeniedError,
   MAX_DEVICE_SCAN_RESULTS,
-  type SandboxBrowse,
   ToolError,
   validateSandboxPathShape,
 } from "@capybara-hq/plugin-sdk";
@@ -23,6 +22,7 @@ import { TransactionHost, withOrderedLocks } from "../infra/database/transaction
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { KERNEL_LOGGER } from "../infra/tokens.js";
 import type { KernelLogger } from "../log.js";
+import type { SandboxBrowse } from "../sandbox/held-operations.js";
 import { ownerRootRefusal } from "../sandbox/operation-rules.js";
 import { PermissionCeilingWrites } from "../sandbox/permission-ceiling-writes.js";
 import { PermissionFacts } from "../sandbox/permission-facts.js";
