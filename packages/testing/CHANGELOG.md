@@ -1,5 +1,19 @@
 # @capybara-hq/testing
 
+## 0.1.0-rc.94
+
+### Patch Changes
+
+- be569e9: Parse Slack Web API multipart text fields in the fake server, including brokered messages, user lookups and external upload metadata.
+- Updated dependencies [050d857]
+- Updated dependencies [f64d1e6]
+- Updated dependencies [e638423]
+- Updated dependencies [94c930b]
+- Updated dependencies [f463c94]
+  - @capybara-hq/plugin-sdk@0.1.0-rc.132
+  - @capybara-hq/kernel@0.1.0-rc.187
+  - @capybara-hq/plugin-tools@0.1.0-rc.47
+
 ## 0.1.0-rc.93
 
 ### Patch Changes

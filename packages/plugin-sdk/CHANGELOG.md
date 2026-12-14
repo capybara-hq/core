@@ -1,5 +1,11 @@
 # @capybara-hq/plugin-sdk
 
+## 0.1.0-rc.132
+
+### Patch Changes
+
+- 050d857: Expose the public Telegram bot ID on brokered channel calls so plugins can keep existing conversation and button storage keys without receiving the bot token.
+
 ## 0.1.0-rc.131
 
 ### Patch Changes
