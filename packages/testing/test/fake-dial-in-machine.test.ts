@@ -110,6 +110,7 @@ it.each([true, false])(
     const { wss, url } = await kernel();
     const fence = randomUUID(),
       challenge = randomUUID();
+    const bootId = randomUUID();
     let reply: unknown;
     wss.on("connection", (ws) =>
       ws.once("message", () => {
@@ -117,7 +118,14 @@ it.each([true, false])(
           reply = parseDialInMachineFrame(data.toString(), 4096);
           ws.send(JSON.stringify({ type: "ready", connectionId: "c", maxFrameBytes: 4096 }));
         });
-        ws.send(JSON.stringify({ type: "settle", fence, challenge }));
+        ws.send(
+          JSON.stringify({
+            type: "settle",
+            fence,
+            challenge,
+            evidence: { bootId, operationIds: ["old"] },
+          }),
+        );
       }),
     );
     const machine = await FakeDialInMachine.connect({
@@ -125,9 +133,16 @@ it.each([true, false])(
       credential: "secret",
       protocol: "capybara-device/9",
       hello: {},
-      ...(ok && { settle: () => true }),
+      bootId,
+      ...(ok && { settle: () => ({ proof: "sameBoot" as const, operationIds: ["old"] }) }),
     });
-    expect(reply).toEqual({ type: "settled", fence, challenge, ok });
+    expect(reply).toEqual({
+      type: "settled",
+      fence,
+      challenge,
+      ok,
+      ...(ok && { proof: "sameBoot", operationIds: ["old"] }),
+    });
     await machine.close();
   },
 );

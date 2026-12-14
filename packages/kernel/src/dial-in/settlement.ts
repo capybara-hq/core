@@ -56,9 +56,10 @@ export async function finishLegacyHostDebt(
   orgId: string,
   deviceId: string,
   debt: LegacyHostDebt,
-  mode: "retire",
+  mode: "retire" | "reboot",
 ) {
-  if (mode !== "retire") throw new Error("Legacy host work cannot be automatically acknowledged");
+  if (mode !== "retire" && mode !== "reboot")
+    throw new Error("Legacy host work requires verified reboot or owner retirement");
   for (const row of debt.services) {
     await db
       .deleteFrom("device_host_services")
@@ -71,6 +72,19 @@ export async function finishLegacyHostDebt(
       .executeTakeFirstOrThrow();
   }
   for (const row of debt.privateHosts) {
+    if (mode === "reboot") {
+      await db
+        .updateTable("device_private_hosts")
+        .set({ kill_acked_at: sql<Date>`clock_timestamp()` })
+        .where("org_id", "=", orgId)
+        .where("device_id", "=", deviceId)
+        .where("id", "=", row.id)
+        .where("revoked_at", "is not", null)
+        .where("kill_acked_at", "is", null)
+        .returning("id")
+        .executeTakeFirstOrThrow();
+      continue;
+    }
     await db
       .deleteFrom("device_private_hosts")
       .where("org_id", "=", orgId)

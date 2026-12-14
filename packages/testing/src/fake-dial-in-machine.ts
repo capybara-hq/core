@@ -1,6 +1,8 @@
 import { randomUUID } from "node:crypto";
 import {
   type DeviceConsentRefusalReason,
+  type DialInKernelFrame,
+  parseDialInKernelFrame,
   parseRefresh,
   parseTreeStop,
 } from "@capybara-hq/plugin-sdk";
@@ -20,7 +22,10 @@ export interface FakeDialInMachineOptions {
   /** The hello's `body`: the provider's own. */
   hello: unknown;
   /** Choose the settlement result explicitly. Without a verifier a fake cannot prove an exit. */
-  settle?: (request: { fence: string; challenge: string }) => boolean;
+  bootId?: string;
+  settle?: (
+    request: Extract<DialInKernelFrame, { type: "settle" }>,
+  ) => false | { proof: "reboot"; bootId: string } | { proof: "sameBoot"; operationIds: string[] };
   /** The largest frame this machine accepts, announced in the hello (default 1 MiB). */
   maxFrameBytes?: number;
   /** Random per program run (default: a fresh one). */
@@ -433,7 +438,7 @@ export class FakeDialInMachine {
             type: "hello",
             protocol,
             programRunId: opts.programRunId ?? randomUUID(),
-            program: { version: "0.0.0-fake", os: "linux", arch: "x64" },
+            program: { version: "0.0.0-fake", os: "linux", arch: "x64", bootId: opts.bootId },
             transport: { maxFrameBytes, ...(opts.binaryStreamData && { binaryStreamData: true }) },
             body: opts.hello,
           }),
@@ -464,9 +469,11 @@ export class FakeDialInMachine {
             challenged = true;
             const challenge = { fence: frame.fence, challenge: frame.challenge };
             try {
-              const ok = opts.settle?.({ ...challenge }) === true;
+              const request = parseDialInKernelFrame(data.toString(), maxFrameBytes);
+              if (request.type !== "settle") throw new Error("Expected a settlement request");
+              const proof = opts.settle?.(request);
               ws.once("message", handshake);
-              ws.send(JSON.stringify({ type: "settled", ...challenge, ok }));
+              ws.send(JSON.stringify({ type: "settled", ...challenge, ok: !!proof, ...proof }));
             } catch (e) {
               reject(e);
               ws.terminate();

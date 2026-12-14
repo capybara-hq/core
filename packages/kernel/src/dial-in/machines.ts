@@ -1,6 +1,7 @@
-import { randomBytes } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import {
+  type DialInMachineFrame,
   type ExtensionContext,
   type MachineConsent,
   parseMachineConsent,
@@ -30,13 +31,19 @@ import { ServiceNetworks } from "../sandbox/service-networks.js";
 import { deviceRevokedTopic } from "./keys.js";
 import { MachineConsents } from "./machine-consent.js";
 import { DialInRelay } from "./relay.js";
-import { assertDeviceSettled, snapshotLegacyHostDebt } from "./settlement.js";
+import {
+  assertDeviceSettled,
+  finishLegacyHostDebt,
+  type LegacyHostDebt,
+  snapshotLegacyHostDebt,
+} from "./settlement.js";
 
 export interface SettlementSnapshot {
   fence: string;
   bootId: string;
   attempt: string;
   operations: string[];
+  hosts: LegacyHostDebt;
 }
 
 /** The machine credential's prefix (`cap_dev_` plus 32 random bytes, base64url). */
@@ -294,9 +301,6 @@ export class DialInMachines {
       .executeTakeFirstOrThrow();
     const operations = await snapshotLegacyOperations(this.db.db, orgId, deviceId);
     const hosts = await snapshotLegacyHostDebt(this.db.db, orgId, deviceId);
-    // v8 kept no durable local proof for host processes, private tags or their queues.
-    if (!operations.length || hosts.services.length || hosts.privateHosts.length)
-      throw new Error("Legacy work requires owner retirement");
     if (!(await live())) throw new Error("Settlement lease lost");
     if (!confirming)
       await this.db
@@ -308,7 +312,7 @@ export class DialInMachines {
         .where("legacy_settlement_fence", "=", fence)
         .returning("id")
         .executeTakeFirstOrThrow();
-    return { fence, operations, bootId, attempt };
+    return { fence, operations, bootId, attempt, hosts };
   }
 
   @Transactional()
@@ -317,17 +321,38 @@ export class DialInMachines {
     credential: string,
     expected: SettlementSnapshot,
     live: () => Promise<boolean>,
-  ): Promise<void> {
+    helloBoot: string,
+    proof: Extract<DialInMachineFrame, { type: "settled"; ok: true }>,
+  ): Promise<boolean> {
     const { orgId, deviceId, machineId } = identity;
     const current = await this.settlement(identity, credential, expected.attempt, live, true);
     if (!current || !isDeepStrictEqual(current, expected))
       throw new Error("Settlement obligations changed");
-    await settleLegacyOperations(this.db.db, orgId, deviceId, current.operations);
+    if (proof.challenge !== current.attempt || proof.fence !== current.fence)
+      throw new Error("Settlement attempt changed");
+    const reboot = helloBoot.toLowerCase() !== current.bootId.toLowerCase();
+    if (
+      proof.proof === "reboot"
+        ? !reboot || proof.bootId.toLowerCase() !== helloBoot.toLowerCase()
+        : reboot
+    )
+      throw new Error("Boot proof does not match this connection");
+
+    // v8 has no immutable placement or durable host queue proof on the same boot.
+    const proven = proof.proof === "sameBoot" ? proof.operationIds : current.operations;
+    await settleLegacyOperations(this.db.db, orgId, deviceId, current.operations, proven);
+    if (reboot) await finishLegacyHostDebt(this.db.db, orgId, deviceId, current.hosts, "reboot");
+    const complete =
+      reboot ||
+      (proven.length === current.operations.length &&
+        !current.hosts.services.length &&
+        !current.hosts.privateHosts.length);
     await this.db
       .updateTable("device_machines")
       .set({
-        legacy_settlement_fence: null,
-        legacy_settlement_boot_id: null,
+        // A partial proof consumes this attempt and invalidates any cached receipt.
+        legacy_settlement_fence: complete ? null : randomUUID(),
+        legacy_settlement_boot_id: complete ? null : current.bootId,
         legacy_settlement_attempt: null,
       })
       .where("org_id", "=", orgId)
@@ -344,10 +369,15 @@ export class DialInMachines {
       target: deviceId,
       detail: {
         machineId,
-        operations: current.operations.length,
+        proof: proof.proof,
+        complete,
+        operations: proven.length,
+        services: reboot ? current.hosts.services.length : 0,
+        privateHosts: reboot ? current.hosts.privateHosts.length : 0,
       },
     });
     if (!(await live())) throw new Error("Settlement lease lost");
+    return complete;
   }
 
   /** Read live at dispatch. Even a missed revocation hint cannot route to a replacement. */

@@ -383,12 +383,20 @@ class DeviceConnection {
     if (!snapshot) return true;
     if (this.protocol !== DEVICE_DIAL_IN_PROTOCOL) return false;
     const { fence } = snapshot;
-    if (bootId !== snapshot.bootId) return false;
+    if (
+      !bootId ||
+      !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(bootId)
+    )
+      return false;
+    const reboot = bootId.toLowerCase() !== snapshot.bootId.toLowerCase();
+    if (!reboot && snapshot.operations.length === 0) return false;
     const text = JSON.stringify({
       type: "settle",
       fence,
       challenge,
-      evidence: { bootId, operationIds: snapshot.operations },
+      // A reboot covers the whole locked snapshot, even when the old work
+      // cannot fit one frame. Never send a truncated operation challenge.
+      evidence: { bootId: snapshot.bootId, operationIds: reboot ? [] : snapshot.operations },
     });
     parseDialInKernelFrame(text, this.effectiveCap ?? 0);
     const timeout = this.gw.settlementTimeoutMs;
@@ -396,18 +404,23 @@ class DeviceConnection {
     const wall = Date.now();
     const active = () =>
       performance.now() - start <= timeout && Date.now() >= wall && Date.now() - wall <= timeout;
-    const ok = await new Promise<boolean>((resolve, reject) => {
-      const finish = (result: boolean) => {
+    type Proof = Extract<DialInMachineFrame, { type: "settled"; ok: true }>;
+    const proof = await new Promise<Proof | undefined>((resolve, reject) => {
+      const finish = (result?: Proof) => {
         clearTimeout(timer);
         this.ended.signal.removeEventListener("abort", abort);
         this.receipt = undefined;
         resolve(result);
       };
-      const abort = () => finish(false);
+      const abort = () => finish();
       const timer = setTimeout(abort, timeout);
       this.ended.signal.addEventListener("abort", abort, { once: true });
       this.receipt = (frame) =>
-        finish(frame.ok && frame.fence === fence && frame.challenge === challenge && active());
+        finish(
+          frame.ok && frame.fence === fence && frame.challenge === challenge && active()
+            ? frame
+            : undefined,
+        );
       try {
         this.socket.send(text);
       } catch (error) {
@@ -415,16 +428,19 @@ class DeviceConnection {
         abort();
       }
     });
-    if (!ok || !(await this.ownsLease()) || !active()) return false;
-    await this.whileHolding(() =>
-      this.gw.machines.confirmSettlement(
+    if (!proof || !(await this.ownsLease()) || !active()) return false;
+    let complete = false;
+    await this.whileHolding(async () => {
+      complete = await this.gw.machines.confirmSettlement(
         this.identity,
         this.credential,
         snapshot,
         async () => (await this.ownsLease()) && active() && !this.ended.signal.aborted,
-      ),
-    );
-    return this.ownsLease();
+        bootId,
+        proof,
+      );
+    });
+    return complete && this.ownsLease();
   }
 
   /** Consecutive failed capacity publications on ping (this socket's own state). */

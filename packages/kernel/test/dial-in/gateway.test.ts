@@ -215,6 +215,7 @@ const held = async (deviceId: string) => {
 const codeOf = (body: string) => (JSON.parse(body) as { error: { code: string } }).error.code;
 
 describe("protocol 9 admission", () => {
+  const prior = randomUUID();
   const consent = { epoch: "original", revision: 1, hostServices: true, outsideSandbox: true };
   const body = {
     roots: { workspace: "/w", skills: "/s", tmp: "/t" },
@@ -232,7 +233,7 @@ describe("protocol 9 admission", () => {
       handler: { onHello, onFrame },
     });
     const sockets: WebSocket[] = [];
-    async function dial(hello: unknown = body, autoPong = true) {
+    async function dial(hello: unknown = body, autoPong = true, bootId: string | null = prior) {
       const ws = new WebSocket(url, {
         headers: {
           Authorization: `Bearer ${m.credential}`,
@@ -257,7 +258,7 @@ describe("protocol 9 admission", () => {
       });
       ws.send(
         JSON.stringify({
-          ...helloEnvelope({ bootId: "prior" }),
+          ...helloEnvelope({ bootId: bootId ?? undefined }),
           protocol: DEVICE_DIAL_IN_PROTOCOL,
           body: hello,
         }),
@@ -266,17 +267,17 @@ describe("protocol 9 admission", () => {
     }
     const fence = randomUUID();
     const hostId = randomUUID();
-    async function quarantine() {
+    async function quarantine(operationId = hostId) {
       await sql`insert into capybara.sandbox_operation_intents
         (operation_id,org_id,account_id,device_id,ordinal,method,input_hash,epochs,provider,provider_version,
          deadline,retain_until,state,execution_id,revoke_acknowledged,outcome_unknown,legacy,legacy_method,tag,rules)
-        values (${hostId},${orgId},${m.accountId},${m.deviceId},0,'exec','input','{}','fake-dial-in','1',
-          now(),now()+interval '1 day','revoked','execution',false,true,true,'exec',${hostId},'{}')`.execute(
+        values (${operationId},${orgId},${m.accountId},${m.deviceId},0,'exec','input','{}','fake-dial-in','1',
+          now(),now()+interval '1 day','revoked','execution',false,true,true,'exec',${operationId},'{}')`.execute(
         raw,
       );
       await db
         .updateTable("device_machines")
-        .set({ legacy_settlement_fence: fence, legacy_settlement_boot_id: "prior" })
+        .set({ legacy_settlement_fence: fence, legacy_settlement_boot_id: prior })
         .where("id", "=", m.machineId)
         .execute();
     }
@@ -305,7 +306,7 @@ describe("protocol 9 admission", () => {
         })
         .execute();
     }
-    async function debt() {
+    async function debt(acknowledged?: boolean) {
       const row = await db
         .selectFrom("device_machines")
         .select(["legacy_settlement_fence", "legacy_settlement_boot_id"])
@@ -329,7 +330,7 @@ describe("protocol 9 admission", () => {
       expect(operation).toEqual({
         state: "revoked",
         outcome_unknown: true,
-        revoke_acknowledged: row.legacy_settlement_fence === null,
+        revoke_acknowledged: acknowledged ?? row.legacy_settlement_fence === null,
       });
       return [
         row.legacy_settlement_fence,
@@ -356,8 +357,96 @@ describe("protocol 9 admission", () => {
     };
   }
   function answer(frame: Record<string, unknown>, ok = true) {
-    return { type: "settled", challenge: frame.challenge, fence: frame.fence, ok };
+    return {
+      type: "settled",
+      challenge: frame.challenge,
+      fence: frame.fence,
+      ok,
+      ...(ok && {
+        proof: "sameBoot",
+        operationIds: (frame.evidence as { operationIds: string[] }).operationIds,
+      }),
+    };
   }
+  function reboot(frame: Record<string, unknown>, bootId: string) {
+    return { ...answer(frame, false), ok: true, proof: "reboot", bootId };
+  }
+  it("settles only the proven subset and challenges the remainder after reconnect", async () => {
+    const f = await fixture();
+    try {
+      const other = randomUUID();
+      await f.quarantine();
+      await f.quarantine(other);
+      const c = await f.dial();
+      const first = await c.frame();
+      const subset = { ...answer(first), operationIds: [f.hostId] };
+      c.ws.send(JSON.stringify(subset));
+      expect(await c.closed).toBe(1011);
+      expect(f.onHello).not.toHaveBeenCalled();
+      const stale = await f.dial();
+      const second = await stale.frame();
+      expect(second.fence).not.toBe(first.fence);
+      expect(second.challenge).not.toBe(first.challenge);
+      expect(second.evidence).toEqual({ bootId: prior, operationIds: [other] });
+      stale.ws.send(JSON.stringify(subset));
+      expect(await stale.closed).toBe(1011);
+      const unmatched = await f.dial();
+      unmatched.ws.send(
+        JSON.stringify({ ...answer(await unmatched.frame()), operationIds: [f.hostId, other] }),
+      );
+      expect(await unmatched.closed).toBe(1011);
+      const last = await f.dial();
+      const remaining = await last.frame();
+      expect(remaining.evidence).toEqual(second.evidence);
+      last.ws.send(JSON.stringify(answer(remaining)));
+      expect((await last.frame()).type).toBe("ready");
+      expect(await f.debt()).toEqual([null, null, null, 0]);
+    } finally {
+      f.cleanup();
+    }
+  });
+  it("requires a reboot matching the hello and original enrollment to settle legacy hosts", async () => {
+    const f = await fixture();
+    try {
+      await f.quarantine();
+      await f.addHosts();
+      const same = await f.dial(body, true, prior.toUpperCase());
+      same.ws.send(JSON.stringify(reboot(await same.frame(), prior)));
+      expect(await same.closed).toBe(1011);
+      const boot = randomUUID();
+      const wrong = await f.dial(body, true, boot);
+      wrong.ws.send(JSON.stringify(reboot(await wrong.frame(), randomUUID())));
+      expect(await wrong.closed).toBe(1011);
+      expect(await f.debt()).toEqual([f.fence, prior, null, 1]);
+      const next = await f.dial(body, true, boot);
+      const challenge = await next.frame();
+      expect(challenge.evidence).toEqual({ bootId: prior, operationIds: [] });
+      next.ws.send(JSON.stringify(reboot(challenge, boot.toUpperCase())));
+      expect((await next.frame()).type).toBe("ready");
+      expect(await f.debt()).toEqual([null, null, expect.any(Date), 0]);
+    } finally {
+      f.cleanup();
+    }
+  });
+  it("refuses missing or malformed boot evidence before admission", async () => {
+    const f = await fixture();
+    try {
+      await f.quarantine();
+      expect(await (await f.dial(body, true, null)).closed).toBe(1011);
+      expect(await (await f.dial(body, true, "invalid")).closed).toBe(1011);
+      for (const baseline of [null, "not-an-os-uuid"]) {
+        await db
+          .updateTable("device_machines")
+          .set({ legacy_settlement_boot_id: baseline })
+          .where("id", "=", f.machineId)
+          .execute();
+        expect(await (await f.dial(body, true, randomUUID())).closed).toBe(1011);
+        expect(await f.debt()).toEqual([f.fence, baseline, null, 0]);
+      }
+    } finally {
+      f.cleanup();
+    }
+  });
   it("never settles unlinked private host tags from an otherwise valid operation receipt", async () => {
     const f = await fixture();
     try {
@@ -367,8 +456,12 @@ describe("protocol 9 admission", () => {
       await f.addHosts(true);
       c.ws.send(JSON.stringify(answer(challenge)));
       expect(await c.closed).toBe(1011);
+      const retry = await f.dial();
+      const pending = await retry.frame();
+      retry.ws.send(JSON.stringify(answer(pending)));
+      expect(await retry.closed).toBe(1011);
+      expect(await f.debt(true)).toEqual([expect.not.stringMatching(f.fence), prior, null, 0]);
       expect(await (await f.dial()).closed).toBe(1011);
-      expect(await f.debt()).toEqual([f.fence, "prior", null, 0]);
       expect(
         await db
           .selectFrom("device_private_hosts")
@@ -376,6 +469,11 @@ describe("protocol 9 admission", () => {
           .where("id", "=", f.hostId)
           .executeTakeFirstOrThrow(),
       ).toEqual({ kill_tags: ["old-tag"], kill_acked_at: null });
+      const boot = randomUUID();
+      const restarted = await f.dial(body, true, boot);
+      restarted.ws.send(JSON.stringify(reboot(await restarted.frame(), boot)));
+      expect((await restarted.frame()).type).toBe("ready");
+      expect(await f.debt()).toEqual([null, null, expect.any(Date), 0]);
     } finally {
       f.cleanup();
     }
@@ -388,8 +486,8 @@ describe("protocol 9 admission", () => {
       values (${orgId},${f.deviceId},${f.accountId},${randomUUID()},'prior','linux','arm64',now())`.execute(
         raw,
       );
-      expect(await (await f.dial()).closed).toBe(1011);
-      expect(await f.debt()).toEqual([f.fence, "prior", null, 0]);
+      expect(await (await f.dial(body, true, randomUUID())).closed).toBe(1011);
+      expect(await f.debt()).toEqual([f.fence, prior, null, 0]);
     } finally {
       f.cleanup();
     }
@@ -399,12 +497,20 @@ describe("protocol 9 admission", () => {
     const confirm = machines.confirmSettlement.bind(machines);
     const spy = vi
       .spyOn(machines, "confirmSettlement")
-      .mockImplementationOnce(async (who, key, snapshot, live) => {
+      .mockImplementationOnce(async (who, key, snapshot, live, boot, proof) => {
         let reads = 0;
-        await confirm(who, key, snapshot, async () => {
-          if (++reads === 2) await redis.set(deviceLeaseKey(f.deviceId), randomUUID(), "PX", 6000);
-          return live();
-        });
+        return confirm(
+          who,
+          key,
+          snapshot,
+          async () => {
+            if (++reads === 2)
+              await redis.set(deviceLeaseKey(f.deviceId), randomUUID(), "PX", 6000);
+            return live();
+          },
+          boot,
+          proof,
+        );
       });
     try {
       await f.quarantine();
@@ -412,7 +518,7 @@ describe("protocol 9 admission", () => {
       c.ws.send(JSON.stringify(answer(await c.frame())));
       expect(await c.closed).toBe(1011);
       expect(spy).toHaveBeenCalledOnce();
-      expect(await f.debt()).toEqual([f.fence, "prior", null, 0]);
+      expect(await f.debt()).toEqual([f.fence, prior, null, 0]);
       expect(
         await db
           .selectFrom("audit_events")
@@ -435,7 +541,7 @@ describe("protocol 9 admission", () => {
       expect(challenge).toMatchObject({
         type: "settle",
         fence: f.fence,
-        evidence: { bootId: "prior", operationIds: [f.hostId] },
+        evidence: { bootId: prior, operationIds: [f.hostId] },
       });
       expect(await relay.online(f.deviceId)).toBe(false);
       expect(await f.gw.holderAddress(f.deviceId)).toBeNull();
@@ -446,7 +552,7 @@ describe("protocol 9 admission", () => {
       expect((await stale.frame()).challenge).not.toBe(challenge.challenge);
       stale.ws.send(JSON.stringify(reply));
       expect(await stale.closed).toBe(1011);
-      expect(await f.debt()).toEqual([f.fence, "prior", null, 0]);
+      expect(await f.debt()).toEqual([f.fence, prior, null, 0]);
       expect(f.onHello).not.toHaveBeenCalled();
       const next = await f.dial();
       const request = await next.frame();
@@ -478,7 +584,6 @@ describe("protocol 9 admission", () => {
       await f.addHosts();
       changed.ws.send(JSON.stringify(answer(receipt)));
       expect(await changed.closed).toBe(1011);
-      expect(await (await f.dial()).closed).toBe(1011);
       await withOrgScope(orgId, () =>
         machines.logOut({
           orgId,
@@ -500,7 +605,7 @@ describe("protocol 9 admission", () => {
           }),
         ),
       ).rejects.toMatchObject({ code: "sandbox.busy" });
-      expect(await f.debt()).toEqual([f.fence, "prior", null, 1]);
+      expect(await f.debt()).toEqual([f.fence, prior, null, 1]);
       expect(f.onHello).not.toHaveBeenCalled();
     } finally {
       f.gw.settlementTimeoutMs = timeout;
@@ -521,7 +626,7 @@ describe("protocol 9 admission", () => {
         .execute();
       c.ws.send(JSON.stringify(answer(challenge)));
       expect(await c.closed).toBe(1011);
-      expect(await f.debt()).toEqual([replacement, "prior", null, 0]);
+      expect(await f.debt()).toEqual([replacement, prior, null, 0]);
       expect(f.onHello).not.toHaveBeenCalled();
     } finally {
       f.cleanup();
