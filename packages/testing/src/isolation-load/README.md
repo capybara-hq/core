@@ -152,11 +152,20 @@ on 127.0.0.1. It runs from a core checkout only.
   channel waits for each `onEvent` result before consuming another. The harness correlates
   the accepted message by key and calls `channel@1` send and repeated update with the
   returned message ID. It measures the codec boundary, excluding durable job processing.
-  Both arms replay the same idempotency keys. The fake records each send independently so
+  The driver generates phase-relative Poisson offsets, member and chat ranks, replica
+  rotation and idempotency keys from a separate seeded stream before driving either workload.
+  Each arm replays the offsets against its phase clock. A schedule digest mismatch, missed
+  offer or empty measurement window invalidates the run. The fake records each send independently so
   one arm cannot reuse the other arm's message ID.
   Channel latency starts when the replica accepts the key and ends after the last edit.
   Dispatch includes fake injection and transport up to callback entry. The report counts
-  completed deliveries and samples channel stream frames and occupancy. Pull-based net
+  only deliveries whose last edit completed inside their own issue window. Each phase
+  retains eventual outcomes separately. The outstanding count includes earlier work still
+  pending at each boundary. Strict growth at start, midpoint and end of either window,
+  or from steady start to steady end to burst end, invalidates the measurement. This lets
+  isolated boundary crossings drain without crediting them as in-window completions.
+  Broker frame counts are counter deltas. Open streams show the peak observed at sample
+  times. Missing series are unavailable. Pull-based net
   reads have no separate credit-wait metric. The connector tool exercises `ctx.kv`,
   `ctx.db` and one MCP `tools/call` through `ctx.net`.
 - **Arms.** Each arm has `replicas` kernel applications in separate processes and one org with

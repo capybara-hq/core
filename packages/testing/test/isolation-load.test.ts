@@ -22,6 +22,7 @@ import { monitorRunnerCpu } from "../src/isolation-load/cpu-diagnostics.js";
 import {
   classify,
   type DriverResult,
+  drive,
   type Sample,
   scheduleArrivals,
 } from "../src/isolation-load/driver.js";
@@ -132,14 +133,14 @@ describe("load channel gateway", () => {
   });
 
   it("attributes broker frames and open stream peaks only to the channel fixture", () => {
-    const points = (n: number) =>
+    const points = (n: number, i: number) =>
       ["isolation-load-channel", "isolation-load-model"].flatMap((plugin) => [
-        { name: "capybara.isolation.stream_frames", attributes: { plugin }, value: n * 5 },
+        { name: "capybara.isolation.stream_frames", attributes: { plugin }, value: i * 5 },
         { name: "capybara.isolation.streams", attributes: { plugin }, value: n },
       ]);
-    const samples = [1, 3, 2].map((n, i) => ({ at: i, points: points(n) }));
+    const samples = [1, 3, 2].map((n, i) => ({ at: i, points: points(n, i) }));
     expect(hostMetricsReport(samples, { start: 0, end: 2 })?.channelStreams).toEqual({
-      frames: 5,
+      frames: 10,
       peakOpen: 3,
     });
   });
@@ -645,7 +646,16 @@ function arm(kind: "control" | "isolated", extra: number, failures = 0) {
     );
     samples.push(sample({ arm: kind, kind: "cold", latencyMs: 12 + extra * 2 }));
     samples.push(
-      sample({ arm: kind, workload: "channel", channelUpdates: 2, latencyMs: 8 + extra }),
+      sample({
+        arm: kind,
+        phase,
+        workload: "channel",
+        channelUpdates: 2,
+        issuedAt: phase === "steady-a" ? 1000 : 6000,
+        replicaAcceptedAt: phase === "steady-a" ? 1000 : 6000,
+        replicaCompletedAt: phase === "steady-a" ? 1010 : 6010,
+        latencyMs: 8 + extra,
+      }),
     );
   }
   for (let i = 0; i < failures; i++) {
@@ -656,6 +666,10 @@ function arm(kind: "control" | "isolated", extra: number, failures = 0) {
     samples,
     fences: [],
     window: { start: 0, end: 10_000 },
+    channelPlans: [
+      { phase: "steady-a", start: 0, end: 5000, scheduled: 50, digest: "a" },
+      { phase: "steady-b", start: 5000, end: 10000, scheduled: 50, digest: "b" },
+    ],
     offered: {
       modelStreams: 20,
       toolInvocationsPerSecond: 4,
@@ -665,6 +679,214 @@ function arm(kind: "control" | "isolated", extra: number, failures = 0) {
   };
   return armReport(kind, 2, driven, samples, MONITOR);
 }
+
+// Route the driver's promise timers through the same virtual clock as its arrival timers.
+vi.mock(import("node:timers/promises"), async (original) => {
+  const timers = await original();
+  return {
+    ...timers,
+    setTimeout: ((ms, value, options) =>
+      vi.isFakeTimers()
+        ? new Promise<unknown>((resolve) => setTimeout(() => resolve(value), ms))
+        : timers.setTimeout(ms, value, options)) as typeof timers.setTimeout,
+  };
+});
+
+describe("channel window evidence", () => {
+  function evidence(mode: "healthy" | "empty" | "growing" | "drain" | "crossing" | "across") {
+    const measure = (kind: "control" | "isolated") => {
+      const samples: Sample[] = [];
+      for (const phase of ["steady-a", "steady-b"] as const) {
+        const start = phase === "steady-a" ? 0 : 5000;
+        for (const offset of [100, 1000, 3000, 4000]) {
+          const issuedAt = start + offset;
+          const burst = phase === "steady-b" && kind === "isolated";
+          if (burst && mode === "empty") continue;
+          const delayed =
+            (kind === "isolated" && mode === "across" && offset === 4000) ||
+            (burst &&
+              (mode === "drain" ||
+                (mode === "growing" && [1000, 4000].includes(offset)) ||
+                (mode === "crossing" && offset === 4000)));
+          const endedAt = delayed ? 11000 : issuedAt + 10;
+          samples.push(
+            sample({
+              arm: kind,
+              phase,
+              workload: "channel",
+              channelUpdates: 2,
+              issuedAt,
+              endedAt,
+              replicaAcceptedAt: issuedAt,
+              replicaCompletedAt: endedAt,
+            }),
+          );
+        }
+      }
+      const driven: DriverResult = {
+        samples,
+        fences: [],
+        window: { start: 0, end: 10000 },
+        heavyStartedAt: 5000,
+        channelPlans: [
+          { phase: "steady-a", start: 0, end: 5000, scheduled: 4, digest: "a" },
+          { phase: "steady-b", start: 5000, end: 10000, scheduled: 4, digest: "b" },
+        ],
+        offered: { ...steadyLoad(100), heavyConcurrency: 0 },
+      };
+      return armReport(kind, 2, driven, samples, MONITOR);
+    };
+    return {
+      profile: "capacity",
+      status: "completed",
+      isolation: { available: true },
+      load: { channel: ciProfile.load.channel, offered: { ...steadyLoad(100), modelStreams: 0 } },
+      arms: { control: measure("control"), isolated: measure("isolated") },
+    } as IsolationLoadReport;
+  }
+  it("rejects an empty channel burst despite a healthy steady phase", () => {
+    expect(brokenReason(evidence("empty"))).toMatch(/channel.*steady-b/);
+  });
+  it("refuses positive channel load without the delivery contract", () => {
+    const report = evidence("healthy");
+    if (!report.load) throw new Error("Expected a load description");
+    delete report.load.channel;
+    expect(brokenReason(report)).toBe("channel configuration missing");
+  });
+  it("fails before classifying overload if an arm has no channel evidence", () => {
+    const report = evidence("healthy");
+    const isolated = report.arms.isolated;
+    if (!isolated) throw new Error("Expected the isolated arm");
+    isolated.workloads.channel.calls = 0;
+    isolated.channel = { windows: [], callbacks: 0, sends: 0, updates: 0 };
+    expect(brokenReason(report)).toMatch(/^channel delivery evidence missing/);
+  });
+  it("refuses a mismatched channel schedule even with identical counts", () => {
+    const report = evidence("healthy");
+    const burst = report.arms.isolated?.channel.windows[1];
+    if (!burst) throw new Error("Expected the burst");
+    burst.digest = "different";
+    expect(brokenReason(report)).toMatch(/channel schedule mismatch/);
+  });
+  it("rejects growing channel backlog even when drain eventually succeeds", () => {
+    expect(brokenReason(evidence("growing"))).toMatch(/backlog/);
+  });
+  it("rejects a backlog that grows at successive window ends", () => {
+    expect(brokenReason(evidence("across"))).toMatch(/backlog.*across both windows/);
+  });
+  it("does not credit a channel burst completed only in drain", () => {
+    expect(brokenReason(evidence("drain"))).toMatch(/channel.*steady-b/);
+  });
+  it("allows ordinary boundary work but separates its eventual outcome", () => {
+    const report = evidence("crossing");
+    expect(brokenReason(report)).toBeUndefined();
+    expect(report.arms.isolated?.channel).toMatchObject({
+      callbacks: 7,
+      sends: 7,
+      updates: 14,
+      windows: [{}, { issued: 4, completed: 3, eventual: 4, backlog: [0, 0, 1] }],
+    });
+  });
+  it("replays identical channel offers despite different model completion rates", async () => {
+    vi.useFakeTimers();
+    try {
+      const run = async (duration: number) => {
+        const offers: unknown[] = [];
+        let models = 0;
+        const arm = {
+          kind: "control",
+          replicas: [{}, {}],
+          async call(replica: number, workload: string, input: unknown) {
+            if (workload === "model") {
+              models++;
+              await new Promise((resolve) => setTimeout(resolve, duration));
+            } else if (workload === "channel") offers.push({ replica, input });
+            return { ok: true, answer: {}, latencyMs: duration };
+          },
+        } as unknown as Arm;
+        const fake = { url: "fake" };
+        const infra = {
+          processes: new AbortController(),
+          upstream: { ready: {} },
+          mcp: fake,
+          channel: fake,
+          model: fake,
+        } as unknown as Parameters<typeof drive>[0]["infra"];
+        const offered = {
+          modelStreams: 1,
+          toolInvocationsPerSecond: 0,
+          inboundEventsPerSecond: 20,
+        };
+        const result = drive({
+          arm,
+          infra,
+          members: 100,
+          heavyPrincipals: 0,
+          seed: 1,
+          profile: {
+            ...ciProfile,
+            warmupMs: 100,
+            load: { ...ciProfile.load, cold: { bursts: 0, burstSize: 1 } },
+          },
+          schedule: { offered, steadyMs: 1000, burst: { offered, durationMs: 1000 } },
+          onPhase: async () => {},
+        });
+        await vi.advanceTimersByTimeAsync(2500);
+        const { samples, channelPlans } = await result;
+        return {
+          models,
+          offsets: samples
+            .filter((s) => s.workload === "channel")
+            .map((s) =>
+              Math.round(
+                (s.channelDueAt ?? 0) -
+                  (channelPlans?.find((p) => p.phase === s.phase)?.start ?? 0),
+              ),
+            ),
+          offers,
+          members: samples.filter((s) => s.workload === "channel").map((s) => [s.phase, s.member]),
+        };
+      };
+      const fast = await run(10);
+      const slow = await run(100);
+      expect(fast.models).toBeGreaterThan(slow.models);
+      expect(fast.offers.length).toBeGreaterThan(10);
+      expect(fast.offers).toEqual(slow.offers);
+      expect(fast.offsets).toEqual(slow.offsets);
+      expect(fast.members).toEqual(slow.members);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+  it("keeps missing channel telemetry distinct from recorded zero", () => {
+    const snapshots = [0, 1].map((at) => ({
+      at,
+      points: [
+        {
+          name: "capybara.isolation.streams",
+          attributes: { plugin: "isolation-load-model" },
+          value: 1,
+        },
+      ],
+    }));
+    expect(hostMetricsReport(snapshots, { start: 0, end: 1 })?.channelStreams).toEqual({
+      frames: null,
+      peakOpen: null,
+    });
+    const recorded = [0, 1].map((at) => ({
+      at,
+      points: ["streams", "stream_frames"].map((name) => ({
+        name: `capybara.isolation.${name}`,
+        attributes: { plugin: "isolation-load-channel" },
+        value: 0,
+      })),
+    }));
+    expect(hostMetricsReport(recorded, { start: 0, end: 1 })?.channelStreams).toEqual({
+      frames: 0,
+      peakOpen: 0,
+    });
+  });
+});
 
 describe("admission diagnostics", () => {
   it("samples runner load at both ends of the heavy phase", () => {
@@ -1263,7 +1485,13 @@ describe("report", () => {
           seed: 1,
           durationMs: ciProfile.durationMs,
           warmupMs: ciProfile.warmupMs,
-          offered: { ...steadyLoad(1000), modelStreams, heavyConcurrency: 12 },
+          // This partial report exercises model and connector diagnostics without channel traffic.
+          offered: {
+            ...steadyLoad(1000),
+            modelStreams,
+            inboundEventsPerSecond: 0,
+            heavyConcurrency: 12,
+          },
           model: ciProfile.load.model,
           cold: ciProfile.load.cold,
         },
@@ -1321,6 +1549,8 @@ describe("report", () => {
     };
     const markdown = renderMarkdown(report);
     expect(markdown).toContain("## Channel delivery (channel@1)");
+    expect(markdown).toContain("isolated steady-b scheduled 50");
+    expect(markdown).toContain("Peak open streams observed at sample times unavailable");
     const load = {
       org: "test",
       members: 1000,

@@ -354,7 +354,14 @@ function expectShape(report: IsolationLoadReport, replicas = 2) {
   }
   for (const arm of [control, report.arms.isolated]) {
     if (!arm) continue;
-    const events = arm.workloads.channel.calls;
+    const events = arm.channel.windows.reduce((n, w) => n + w.completed, 0);
+    expect(arm.channel.windows.map((w) => w.phase)).toEqual(["steady-a", "steady-b"]);
+    expect(arm.channel.windows.every((w) => w.completed > 0 && w.issued === w.scheduled)).toBe(
+      true,
+    );
+    expect(arm.channel.windows.reduce((n, w) => n + w.eventual, 0)).toBe(
+      arm.workloads.channel.calls,
+    );
     expect(events).toBeGreaterThan(0);
     expect(arm.channel).toMatchObject({ callbacks: events, sends: events, updates: 2 * events });
     expect(arm.workloads.channel.failures).toBe(0);
@@ -1049,6 +1056,8 @@ describe.skipIf(isolationSkip !== null)(
       expect(report.isolation.available).toBe(true);
       const isolated = report.arms.isolated;
       expect(isolated?.samples.total).toBeGreaterThan(0);
+      expect(isolated?.host?.channelStreams.frames).toBeGreaterThan(0);
+      expect(isolated?.host?.channelStreams.peakOpen).toBeGreaterThan(0);
       expect(isolated?.workloads.connector.warm.count).toBeGreaterThan(0);
       await expectDiagnostics(report, dir, "control");
       await expectDiagnostics(report, dir, "isolated");
@@ -1083,6 +1092,8 @@ describe.skipIf(isolationSkip !== null)(
         },
         outDir: dir,
         mixes: ["reference"],
+        // At 0.4/s a 2 s Poisson smoke can be empty. This seed covers both short windows.
+        seed: 5,
         // A cold model lane can outlast the entire first window. Require one verified
         // provider completion before collecting samples in each arm, including fairness.
         runner: (options) =>

@@ -1,6 +1,7 @@
 import type { CapacityConfig, IsolatedCapacity } from "@capybara-hq/kernel";
 import { summarizeAdmission } from "./admission-diagnostics.js";
 import type { ArmKind } from "./arm.js";
+import { channelWindows, inChannelWindow } from "./channel-windows.js";
 import type { RunnerCpu } from "./cpu-diagnostics.js";
 import type { DriverResult, HeavyRateStats, Phase, Sample } from "./driver.js";
 import type { ServiceDescription } from "./host.js";
@@ -85,7 +86,12 @@ export interface ArmReport {
   window: { start: string; end: string };
   samples: { total: number; ok: number; failed: number; cold: number; fenced: number };
   workloads: Record<Workload, WorkloadReport>;
-  channel: { callbacks: number; sends: number; updates: number };
+  channel: {
+    callbacks: number;
+    sends: number;
+    updates: number;
+    windows: ReturnType<typeof channelWindows>;
+  };
   /** Calls that failed as the harness saw them, by error code (`overloaded`, `refused`, ...). */
   rejections: {
     total: number;
@@ -282,12 +288,22 @@ export function armReport(
   monitor: MonitorResult,
   profile?: string,
 ): ArmReport {
+  const plans =
+    driven.channelPlans?.filter(
+      (p) => p.start >= driven.window.start && p.start < driven.window.end,
+    ) ?? [];
+  const windows = channelWindows(driven.samples, plans);
   const measured = samples.filter(steady);
   const members = measured.filter((s) => s.principal === "member");
   const workloads = {} as Record<Workload, WorkloadReport>;
   for (const workload of WORKLOAD_NAMES) {
     const own = members.filter((s) => s.workload === workload);
-    const warm = own.filter((s) => s.kind === "warm" && s.ok);
+    const warm = own.filter(
+      (s) =>
+        s.kind === "warm" &&
+        s.ok &&
+        (workload !== "channel" || plans.some((p) => inChannelWindow(s, p))),
+    );
     workloads[workload] = {
       warm: summarize(latencies(warm, (s) => s.latencyMs)),
       cold: summarize(
@@ -301,9 +317,7 @@ export function armReport(
       failures: own.filter((s) => !s.ok).length,
     };
   }
-  const deliveries = members.filter(
-    (s) => s.workload === "channel" && s.ok && s.channelUpdates !== undefined,
-  );
+  const deliveries = windows.reduce((sum, w) => sum + w.completed, 0);
   const failed = measured.filter((s) => !s.ok);
   const byReason: Record<string, number> = {};
   const byWorkload: Record<string, number> = {};
@@ -359,9 +373,10 @@ export function armReport(
     },
     workloads,
     channel: {
-      callbacks: deliveries.length,
-      sends: deliveries.length,
-      updates: deliveries.reduce((sum, s) => sum + (s.channelUpdates ?? 0), 0),
+      windows,
+      callbacks: deliveries,
+      sends: deliveries,
+      updates: windows.reduce((sum, w) => sum + w.updates, 0),
     },
     rejections: { total: failed.length, byReason, byWorkload },
     model: modelSummary(streams),
@@ -812,6 +827,58 @@ export function brokenReason(report: IsolationLoadReport): string | undefined {
     return "the in-process control arm produced no successful calls";
   }
   const isolated = report.arms.isolated;
+  if (report.load && report.load.offered.inboundEventsPerSecond > 0) {
+    if (!report.load.channel) return "channel configuration missing";
+    if (report.isolation.available && !isolated)
+      return "channel samples missing in the isolated arm";
+    const edits = report.load.channel.updatesPerInbound;
+    for (const arm of [control, isolated]) {
+      if (!arm) continue;
+      const { calls, failures } = arm.workloads.channel;
+      const { windows, callbacks, sends, updates } = arm.channel;
+      for (const [index, phase] of (["steady-a", "steady-b"] as const).entries()) {
+        const w = windows[index];
+        if (
+          !w ||
+          w.phase !== phase ||
+          !w.scheduled ||
+          w.issued !== w.scheduled ||
+          !w.accepted ||
+          w.issued !== w.eventual + w.failed ||
+          w.editCounts.some((n) => n !== edits) ||
+          w.updates !== w.completed * edits ||
+          !w.completed ||
+          w.completed > w.accepted ||
+          w.completed > w.eventual ||
+          !w.digest
+        )
+          return `channel delivery evidence missing in the ${arm.kind} arm (${phase})`;
+        if (
+          w.digest !== control.channel.windows[index]?.digest ||
+          w.scheduled !== control.channel.windows[index]?.scheduled
+        )
+          return `channel schedule mismatch in ${phase}`;
+        const [start, mid, end] = w.backlog;
+        if (start === undefined || mid === undefined || end === undefined)
+          return `channel backlog missing in the ${arm.kind} arm (${phase})`;
+        if (start < mid && mid < end)
+          return `channel backlog growing in the ${arm.kind} arm (${phase})`;
+      }
+      const first = windows[0]?.backlog;
+      const final = windows[1]?.backlog;
+      if (first && final && first[0] < first[2] && first[2] < final[2])
+        return `channel backlog growing in the ${arm.kind} arm across both windows`;
+      if (
+        windows.length !== 2 ||
+        calls !== windows.reduce((n, w) => n + w.issued, 0) ||
+        failures !== windows.reduce((n, w) => n + w.failed, 0) ||
+        callbacks !== windows.reduce((n, w) => n + w.completed, 0) ||
+        sends !== callbacks ||
+        updates !== callbacks * edits
+      )
+        return `channel delivery evidence missing in the ${arm.kind} arm`;
+    }
+  }
   // Missing measurements take priority over load shedding, even at the capacity knee.
   if ((report.load?.offered.modelStreams ?? 1) > 0) {
     if (report.isolation.available && !isolated) return "model samples missing in the isolated arm";
@@ -844,13 +911,6 @@ export function brokenReason(report: IsolationLoadReport): string | undefined {
     for (const arm of [control, isolated]) {
       if (!arm) continue;
       const { calls, failures } = arm.workloads.channel;
-      const { callbacks, sends, updates } = arm.channel;
-      if (
-        callbacks !== calls - failures ||
-        sends !== callbacks ||
-        updates !== callbacks * report.load.channel.updatesPerInbound
-      )
-        return `channel delivery evidence missing in the ${arm.kind} arm`;
       if (failures) return `the ${arm.kind} arm failed ${failures} of ${calls} channel deliveries`;
     }
   }
@@ -1122,15 +1182,20 @@ export function renderMarkdown(report: IsolationLoadReport): string {
   }
   lines.push("", "## Channel delivery (channel@1)", "");
   for (const arm of [report.arms.control, report.arms.isolated]) {
-    if (arm)
+    if (!arm) continue;
+    lines.push(
+      `- ${arm.kind} deliveries completed within their issue windows included ${arm.channel.callbacks} inbound callbacks, ${arm.channel.sends} sends and ${arm.channel.updates} updates.`,
+    );
+    for (const w of arm.channel.windows) {
       lines.push(
-        `- ${arm.kind} completed deliveries included ${arm.channel.callbacks} inbound callbacks, ${arm.channel.sends} sends and ${arm.channel.updates} updates.`,
+        `- ${arm.kind} ${w.phase} scheduled ${w.scheduled}, issued ${w.issued}, missed ${w.missed}, accepted ${w.accepted}, completed in window ${w.completed} (${w.completedPerSecond.toFixed(2)}/s), eventual successes ${w.eventual}, failures ${w.failed}. Outstanding at start/middle/end ${w.backlog.join("/")}. Schedule lag p95 ${ms(w.lagMs.p95)}, dispatch p95/p99 ${ms(w.dispatchMs.p95)}/${ms(w.dispatchMs.p99)}, last edit p95/p99 ${ms(w.lastEditMs.p95)}/${ms(w.lastEditMs.p99)}.`,
       );
+    }
   }
   const streams = report.arms.isolated?.host?.channelStreams;
-  if (streams)
+  if (report.arms.isolated)
     lines.push(
-      `- Isolated channel broker streams carried ${streams.frames} byte frames with ${streams.peakOpen} open at peak. Credit wait is unavailable for pull-based reads.`,
+      `- Isolated channel broker byte frames ${streams?.frames ?? "unavailable"}. Peak open streams observed at sample times ${streams?.peakOpen ?? "unavailable"}. Credit wait is unavailable for pull-based reads.`,
     );
   lines.push("", "## Latency by workload", "");
   lines.push(

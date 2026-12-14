@@ -142,7 +142,7 @@ export interface HostMetricsReport {
     }
   >;
   streamFrames: number;
-  channelStreams: { frames: number; peakOpen: number };
+  channelStreams: { frames: number | null; peakOpen: number | null };
 }
 
 function matches(point: MetricPoint, name: string, match: Record<string, string> = {}): boolean {
@@ -254,6 +254,17 @@ export function hostMetricsReport(
   const first = inside[0];
   const last = inside.at(-1);
   if (!first || !last || first === last) return undefined;
+  const channelSeries = (snapshot: HostSnapshot, name: string) => {
+    const match = { plugin: "isolation-load-channel" };
+    return snapshot.points.some((p) => matches(p, name, match) && typeof p.value === "number")
+      ? sumOf(snapshot.points, name, match)
+      : null;
+  };
+  const beforeFrames = channelSeries(first, "capybara.isolation.stream_frames");
+  const afterFrames = channelSeries(last, "capybara.isolation.stream_frames");
+  const observed = inside
+    .map((s) => channelSeries(s, "capybara.isolation.streams"))
+    .filter((v) => v !== null);
   // Lanes start on the first calls, during warm-up: count them from the arm's first snapshot.
   const armStart = snapshots[0] ?? first;
   const delta = (name: string, match?: Record<string, string>) =>
@@ -365,13 +376,11 @@ export function hostMetricsReport(
     saturation,
     streamFrames: delta("capybara.isolation.stream_frames"),
     channelStreams: {
-      frames: delta("capybara.isolation.stream_frames", { plugin: "isolation-load-channel" }),
-      peakOpen: Math.max(
-        0,
-        ...inside.map((s) =>
-          sumOf(s.points, "capybara.isolation.streams", { plugin: "isolation-load-channel" }),
-        ),
-      ),
+      frames:
+        beforeFrames === null || afterFrames === null || afterFrames < beforeFrames
+          ? null
+          : afterFrames - beforeFrames,
+      peakOpen: observed.length ? Math.max(...observed) : null,
     },
   };
 }
