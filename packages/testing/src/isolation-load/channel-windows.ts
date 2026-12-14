@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import type { Phase, Sample } from "./driver.js";
+import type { HostSnapshot } from "./host-metrics.js";
 import { poissonGapMs, seededRandom, zipfSampler } from "./load-model.js";
 import { summarize } from "./stats.js";
 
@@ -222,4 +223,61 @@ export function channelWindows(samples: Sample[], plans: ChannelPlan[]) {
         lastEditMs: summarize(completed.map((s) => s.latencyMs)),
       };
     });
+}
+
+export interface ChannelProbe {
+  replica: number;
+  dispatchMs: number;
+  deliveryMs: number;
+}
+
+// A cold gateway can delay several events. Keep the first issue, even if another
+// callback settles first. Only a single recorded start identifies an exact lane time.
+export function channelColdStarts(
+  replicas: number,
+  samples: Sample[],
+  snapshots: HostSnapshot[],
+  probes: ChannelProbe[] = [],
+) {
+  const first = new Map<number, Sample>();
+  for (const s of samples) {
+    if (s.workload === "channel" && s.issuedAt < (first.get(s.replica)?.issuedAt ?? Infinity))
+      first.set(s.replica, s);
+  }
+  return Array.from({ length: replicas }, (_, replica) => {
+    const probe = probes.find((p) => p.replica === replica);
+    const sample = first.get(replica);
+    let laneStartMs: number | null = null;
+    for (const snapshot of snapshots) {
+      let count = 0;
+      let seconds = 0;
+      for (const { name, attributes, value } of snapshot.points) {
+        if (
+          name !== "capybara.isolation.lane_start_seconds" ||
+          attributes.plugin !== "isolation-load-channel" ||
+          attributes.reason !== "demand" ||
+          attributes["harness.replica"] !== String(replica) ||
+          typeof value === "number"
+        )
+          continue;
+        count += value.count;
+        seconds += value.sum;
+      }
+      if (count === 1) laneStartMs = seconds * 1000;
+      if (count > 0) break;
+    }
+    return {
+      replica,
+      source: probe ? "beforeDrive" : (sample?.phase ?? "unobserved"),
+      dispatchMs: probe?.dispatchMs ?? sample?.dispatchMs ?? null,
+      deliveryMs: probe?.deliveryMs ?? (sample?.ok ? sample.latencyMs : null),
+      laneStartMs,
+    };
+  });
+}
+
+export type ChannelColdStart = ReturnType<typeof channelColdStarts>[number];
+export function renderChannelStart(arm: string, c: ChannelColdStart) {
+  const ms = (v: number | null) => (v === null ? "n/a" : `${v.toFixed(2)} ms`);
+  return `${arm} replica ${c.replica} (${c.source}) first dispatch ${ms(c.dispatchMs)}, last edit ${ms(c.deliveryMs)}, raw demand lane admission to initialize ${ms(c.laneStartMs)}`;
 }

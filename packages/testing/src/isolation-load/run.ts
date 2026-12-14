@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { type CapacityConfig, resolveCapacity } from "@capybara-hq/kernel";
 import { withRedis } from "../containers.js";
 import { type Arm, type ArmKind, startArm } from "./arm.js";
+import type { ChannelProbe } from "./channel-windows.js";
 import { classify, drive, type StepSchedule } from "./driver.js";
 import {
   dockerUnavailable,
@@ -134,7 +135,7 @@ export interface RunOptions {
   env?: NodeJS.ProcessEnv;
   platform?: NodeJS.Platform;
   /** Test seam for short smokes that must complete cold startup before their timed windows. */
-  beforeDrive?: (arm: Arm, infra: Infra) => Promise<void>;
+  beforeDrive?: (arm: Arm, infra: Infra) => Promise<ChannelProbe[]>;
   /** Progress lines. */
   log?: (line: string) => void;
 }
@@ -341,7 +342,7 @@ export async function runIsolationLoad(options: RunOptions): Promise<RunResult> 
         ...(options.stall && { stallDirectory: join(options.outDir, "stall") }),
       });
       try {
-        await options.beforeDrive?.(arm, infra);
+        const channelProbes = await options.beforeDrive?.(arm, infra);
         const diagnosticPids = infra.diagnostics
           ? {
               driver: process.pid,
@@ -434,6 +435,7 @@ export async function runIsolationLoad(options: RunOptions): Promise<RunResult> 
           measured = await monitor.stop(collectKernel());
         }
         infra.processes.signal.throwIfAborted();
+        if (channelProbes) driven.channelProbes = channelProbes;
         driven.pgAcquires = await arm.pgAcquires();
         const samples = classify(driven);
         let upstreamDropped: number | undefined;

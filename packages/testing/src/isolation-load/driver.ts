@@ -3,7 +3,12 @@ import { setTimeout as delay } from "node:timers/promises";
 import type { IsolatedPgAcquireDiagnostic } from "@capybara-hq/kernel";
 import { type InvocationTiming, invocationTiming } from "./admission-diagnostics.js";
 import type { Arm, ArmKind } from "./arm.js";
-import { type ChannelPlan, channelSchedule, replayChannel } from "./channel-windows.js";
+import {
+  type ChannelPlan,
+  type ChannelProbe,
+  channelSchedule,
+  replayChannel,
+} from "./channel-windows.js";
 import { now } from "./clock.js";
 import { monitorRunnerCpu, type RunnerCpu } from "./cpu-diagnostics.js";
 import type { Infra, Workload } from "./infra.js";
@@ -109,6 +114,7 @@ export interface DriverResult {
   samples: Sample[];
   fences: FenceWindow[];
   channelPlans?: ChannelPlan[];
+  channelProbes?: ChannelProbe[];
   /** Wall-clock bounds of the measured (steady) window. */
   window: { start: number; end: number };
   offered: OfferedLoad & { heavyConcurrency: number; heavyRate?: HeavyRateStats };

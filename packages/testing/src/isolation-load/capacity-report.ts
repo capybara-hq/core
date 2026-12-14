@@ -1,6 +1,7 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { CapacityReport, MixResult } from "./capacity.js";
+import { renderChannelStart } from "./channel-windows.js";
 import { renderPreflight } from "./kernel-trace.js";
 
 const GIB = 1024 ** 3;
@@ -28,6 +29,17 @@ function renderMix(lines: string[], mix: MixResult): void {
     lines.push(
       `| ${index + 1} | ${step.members} | ${steady.modelStreams} / ${burst.modelStreams} | ${fixed(steady.toolInvocationsPerSecond)} / ${fixed(burst.toolInvocationsPerSecond)} | ${fixed(steady.inboundEventsPerSecond)} / ${fixed(burst.inboundEventsPerSecond)} | ${step.pass ? "PASS" : "MISS"} | ${step.misses.join(", ") || "—"} | ${minutes(step.durationMs)} |`,
     );
+  });
+  lines.push(
+    "",
+    "### Channel cold starts by step",
+    "",
+    "First dispatch includes the gateway. Lane times are raw measurements. Use a same-Engine plain container baseline for §1.",
+    "",
+  );
+  mix.steps.forEach((step, i) => {
+    for (const c of step.channelColdStarts ?? [])
+      lines.push(`- Step ${i + 1}, ${renderChannelStart(c.arm, c)}`);
   });
   const s = mix.sustainable;
   if (!s) {

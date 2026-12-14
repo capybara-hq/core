@@ -242,6 +242,24 @@ the count of heavy calls on each replica.
 Also reported are the cold-wait ratio (≤ 0.1%), lane start p95 (≤ 1.5 s) and p99 (≤ 3 s),
 added model time to first delta (≤ 10 ms) and throughput loss (≤ 5%).
 
+### Channel cold start
+
+The two short Linux smokes first await a real inbound event, send and both edits on
+each replica of both arms. Their 1.5 s warmup can otherwise carry cold gateway work
+into the first measured window. Read the probe timings and windows in the workflow
+artifact under `channel-smoke/`. Ordinary CI and capacity profiles keep their original
+warmup and use the first issued channel event per replica, including warmup traffic.
+The probe is outside their offered schedules.
+
+Per-arm reports and capacity step summaries show first dispatch and time through
+the last edit. Dispatch includes gateway connection, injection and callback delivery.
+Separately, the first isolated demand start comes from the per-replica channel
+`lane_start_seconds` histogram. Report it only when the first nonempty snapshot
+identifies one demand start. Exclude registration and pressure starts. Control has
+no isolated lane time. For §1 compare admission-to-initialize above a plain container
+start on the same Engine to 1.5 s p95 and 3 s p99. First dispatch alone cannot
+establish that budget.
+
 ### Channel validity
 
 Each measured phase has its own constant arrival rate. The three occupancy snapshots
@@ -272,6 +290,10 @@ the arm and phase `driver-saturated` before capacity overload classification. Th
 report includes the largest batch due on a wake, fraction of issued offers above
 the p99 limit, lag percentiles and maximum including the stopping wake. These limits
 judge workload fidelity independently of provider latency and the §1 budgets.
+
+Only a capacity ramp step with complete evidence can treat persistent isolated
+channel backlog as overload and bisect. Missing samples, control failures and
+driver saturation remain hard failures. CI and fairness runs have no overload path.
 
 ### Sibling-replica revocation
 

@@ -616,6 +616,48 @@ describe("capacity orchestration", () => {
     }
   });
 
+  it.each(["isolated", "control", "missing", "driver", "fairness"] as const)(
+    "bisects only an isolated channel backlog on a ramp step (%s)",
+    async (scenario) => {
+      const outDir = await mkdtemp(join(tmpdir(), "capacity-"));
+      try {
+        const passing = fakeRunner(10_000, []);
+        const result = runCapacity({
+          profile: capacityProfile,
+          outDir,
+          mixes: ["channel-heavy"],
+          ramp: { startMembers: 100, growth: 2, maxSteps: 5, bisect: true },
+          skipFairness: scenario !== "fairness",
+          runner: async (options) => {
+            const { report } = await passing(options);
+            if (scenario === "fairness" ? !!options.step : options.step?.members !== 200)
+              return { report };
+            const broken =
+              scenario === "missing"
+                ? "channel delivery evidence missing in the isolated arm (steady-b)"
+                : scenario === "driver"
+                  ? "channel driver-saturated in the isolated arm (steady-b)"
+                  : `channel backlog persists in the ${scenario === "control" ? "control" : "isolated"} arm (steady-a)`;
+            return { report, broken };
+          },
+        });
+        if (scenario !== "isolated") {
+          await expect(result).rejects.toThrow(/no usable data: channel/);
+          return;
+        }
+        const [mix] = (await result).mixes;
+        expect(mix?.steps.map((s) => [s.members, s.pass])).toEqual([
+          [100, true],
+          [200, false],
+          [150, true],
+        ]);
+        expect(mix?.steps[1]?.misses[0]).toMatch(/^overloaded: channel backlog/);
+        expect(mix?.sustainable?.members).toBe(150);
+      } finally {
+        await rm(outDir, { recursive: true, force: true });
+      }
+    },
+  );
   it.each(["overload", "control", "missing"] as const)(
     "keeps the model ramp knee distinct from broken traffic (%s)",
     async (scenario) => {

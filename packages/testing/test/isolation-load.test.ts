@@ -936,6 +936,70 @@ describe("channel window evidence", () => {
       ),
     ).toMatch(/driver-saturated/);
   });
+  it("checks the other window and control failures before reporting isolated backlog", () => {
+    const report = evidence("healthy");
+    const { control, isolated } = report.arms;
+    if (!control || !isolated) throw new Error("Missing arm");
+    const [steady, burst] = isolated.channel.windows;
+    if (!steady || !burst) throw new Error("Missing window");
+    steady.pressure.persistent = true;
+    burst.completed = 0;
+    expect(brokenReason(report)).toMatch(/delivery evidence missing.*steady-b/);
+    burst.completed = 4;
+    const first = control.channel.windows[0];
+    if (!first) throw new Error("Missing control window");
+    first.completed--;
+    first.eventual--;
+    first.failed++;
+    first.updates -= 2;
+    control.workloads.channel.failures++;
+    control.channel.callbacks--;
+    control.channel.sends--;
+    control.channel.updates -= 2;
+    expect(brokenReason(report)).toMatch(/control arm failed/);
+  });
+  it("preserves first channel dispatch per replica separately from kernel lane start", () => {
+    const samples = [
+      sample({ workload: "channel", phase: "warmup", issuedAt: 200, replica: 0, dispatchMs: 22 }),
+      sample({
+        workload: "channel",
+        phase: "warmup",
+        issuedAt: 100,
+        replica: 0,
+        dispatchMs: 2650,
+        latencyMs: 2840,
+      }),
+    ];
+    const driven: DriverResult = {
+      samples,
+      window: { start: 4000, end: 9000 },
+      fences: [],
+      offered: { ...steadyLoad(100), heavyConcurrency: 0 },
+    };
+    const points = ["isolation-load-channel", "isolation-load-model", "isolation-load-channel"].map(
+      (plugin, index) => ({
+        name: "capybara.isolation.lane_start_seconds",
+        attributes: {
+          plugin,
+          "harness.replica": "0",
+          reason: index === 2 ? "registration" : "demand",
+        },
+        value: { count: 1, sum: index ? 10 : 2.1, boundaries: [], counts: [1] },
+      }),
+    );
+    const isolated = armReport("isolated", 2, driven, samples, {
+      ...MONITOR,
+      host: [{ at: 3000, points }],
+    });
+    expect(isolated.channelColdStarts).toMatchObject([
+      { replica: 0, source: "warmup", dispatchMs: 2650, deliveryMs: 2840, laneStartMs: 2100 },
+      { replica: 1, dispatchMs: null, laneStartMs: null },
+    ]);
+    driven.channelProbes = [{ replica: 0, dispatchMs: 89, deliveryMs: 94 }];
+    expect(armReport("control", 1, driven, samples, MONITOR).channelColdStarts).toMatchObject([
+      { replica: 0, source: "beforeDrive", dispatchMs: 89, deliveryMs: 94, laneStartMs: null },
+    ]);
+  });
   it("rejects an empty channel burst despite a healthy steady phase", () => {
     expect(brokenReason(evidence("empty"))).toMatch(/channel.*steady-b/);
   });
@@ -1745,6 +1809,8 @@ describe("report", () => {
       notes: ["Measured by the harness."],
     };
     const markdown = renderMarkdown(report);
+    expect(markdown).toContain("## Channel cold start by replica");
+    expect(markdown).toContain("raw demand lane admission to initialize");
     expect(markdown).toContain("## Channel delivery (channel@1)");
     expect(markdown).toContain("isolated steady-b scheduled 50");
     expect(markdown).toContain("Peak open streams observed at sample times unavailable");
