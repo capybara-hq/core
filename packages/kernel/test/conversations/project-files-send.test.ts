@@ -90,7 +90,8 @@ beforeAll(async () => {
     runConfig(
       { pg: pgc.url, redis: rd.url },
       {
-        roles: ["api", "worker", "gateway"],
+        // Keep runs queued. Run-start project discovery uses the same stat operation as send.
+        roles: ["api", "gateway"],
         extensions: [MODEL_FAKE, SANDBOX_FAKE],
         extensionConfig: { "device-fake": { root: sandboxRoot } },
         devices: { dialIn: { reconnectGraceSeconds: 2, leaseTtlMs: 6000 } },
