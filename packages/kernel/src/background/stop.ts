@@ -308,7 +308,14 @@ export class BackgroundTaskStopper {
     }
     if (r.kind === "ran") {
       await this.finisher.finish(cur, r.value.to, r.value.lastLines, reported, opts);
-      await this.intents.acknowledgeRevocation(r.value.binding, "stopped");
+      try {
+        await this.intents.acknowledgeRevocation(r.value.binding, "stopped");
+      } catch {
+        // The finish already committed. Reconciliation still owns the unacknowledged revoke.
+        this.log.warn("Background task finished but its stop receipt remains pending", {
+          taskId: cur.id,
+        });
+      }
     } else if (r.kind === "not_running") {
       // never resumed for a stop: a suspended instance keeps the cancellation owed; a missing or
       // destroyed one is lost like an acknowledged task's (the uncertain record is retained)

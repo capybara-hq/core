@@ -151,7 +151,8 @@ afterAll(async () => {
   await pg?.stop();
 });
 beforeEach(async () => {
-  await sql`truncate capybara.device_instance_destructions,capybara.device_private_hosts,capybara.background_tasks,capybara.sandbox_operation_payload_chunks,capybara.sandbox_operation_intents,capybara.permission_authority_epochs,capybara.outbox; update capybara.device_instances set handle='{"id":"original"}', created_at=to_timestamp(0.001);update capybara.runs set execution_id='execution-1',status='running'`.execute(
+  await sql`truncate capybara.device_work_dependencies,capybara.device_work_bindings,capybara.device_provider_stop_evidence,
+    capybara.device_instance_destructions,capybara.device_private_hosts,capybara.background_tasks,capybara.sandbox_operation_payload_chunks,capybara.sandbox_operation_intents,capybara.permission_authority_epochs,capybara.outbox; update capybara.device_instances set handle='{"id":"original"}', created_at=to_timestamp(0.001);update capybara.runs set execution_id='execution-1',status='running'`.execute(
     required(pools[0]),
   );
 });

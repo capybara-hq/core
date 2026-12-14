@@ -1082,7 +1082,9 @@ export class SandboxOperationIntents {
     if (proof === "stopped" && binding) {
       const target = tagStopTarget(binding, row);
       if (target) {
-        // Recheck the epoch after delivery, without taking a machine lock after the journal.
+        // Enrollment writers lock the machine before the journal. We already hold the
+        // journal, so check a snapshot here to avoid reversing that order. A later epoch
+        // change cannot invalidate a stop verified against the original enrollment.
         const current = await this.db
           .selectFrom("device_machines")
           .select("id")

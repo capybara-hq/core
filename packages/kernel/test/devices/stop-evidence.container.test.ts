@@ -3,6 +3,8 @@ import { deviceExecTag } from "@capybara-hq/plugin-sdk";
 import { sql } from "kysely";
 import { beforeAll, expect, it, vi } from "vitest";
 import { BackgroundTaskFinisher } from "../../src/background/finish.js";
+import { BackgroundTaskStopper } from "../../src/background/stop.js";
+import type { BackgroundTaskRow } from "../../src/background/store.js";
 import { trackExec } from "../../src/devices/grant-exec.js";
 import { stopBinding } from "../../src/devices/grant-lifecycle.js";
 import { attemptStopControl } from "../../src/devices/stop-control.js";
@@ -247,4 +249,72 @@ it("does not backfill a pre-upgrade obligation during duplicate stop or receipt"
     await intents.acknowledgeRevocation(row, "stopped");
     expect((await intents.read(id)).revoke_acknowledged).toBe(true);
     await expect(evidence()).rejects.toThrow("no result");
+  }));
+
+it("returns the finished task and keeps the revoke owed when enrollment changes after an exact stop", () =>
+  withOrgScope("o", async () => {
+    const { db, tx, id, tag, evidence, fence, intents } = await command(true);
+    await tx.run(fence);
+    const original = await intents.read(id);
+    const handle = original.instance_handle;
+    if (!handle) throw Error("missing original instance");
+    const task = {
+      id: "task",
+      orgId: "o",
+      deviceId: "d",
+      status: "running",
+      cancelRequestedBy: "person",
+      operationId: id,
+      taskTag: tag,
+      executionRef: original.execution_ref,
+      instanceId: original.instance_id,
+      instanceGeneration: String(original.instance_created_at?.getTime()),
+      sandboxCreatedAt: original.instance_created_at,
+    } as BackgroundTaskRow;
+    const warn = vi.fn();
+    const finish = vi.fn(async (_task: BackgroundTaskRow, to: { status: "stopped" }) => {
+      task.status = to.status;
+      // Another replica changes enrollment after verifyReply and before receipt commit.
+      await sql`UPDATE capybara.device_machines SET consent=jsonb_set(consent,'{epoch}','"new"') WHERE org_id='o' AND id=${machineId}`.execute(
+        reader.db.db,
+      );
+      return true;
+    });
+    const stopper = new BackgroundTaskStopper(
+      {
+        claimStop: async () => true,
+        get: async () => task,
+        oweCancel: async () => {},
+        noteCancelAttempt: async () => {},
+      } as never,
+      { finish } as never,
+      {
+        ifRunning: async (_device, _instance, fn, signal) => ({
+          kind: "ran" as const,
+          value: await fn(
+            { kill: async () => ({ killed: [], stopped: [tag] }) } as never,
+            handle,
+            signal ?? new AbortController().signal,
+          ),
+        }),
+      },
+      db,
+      { warn },
+      intents,
+    );
+    await expect(stopper.stop(task, "person")).resolves.toMatchObject({ status: "stopped" });
+    expect(finish).toHaveBeenCalledOnce();
+    expect(warn.mock.calls).toEqual([
+      ["Background task finished but its stop receipt remains pending", { taskId: task.id }],
+    ]);
+    expect((await intents.read(id)).revoke_acknowledged).toBe(false);
+    expect((await evidence()).settled_at).toBeNull();
+    expect(
+      await db
+        .selectFrom("outbox")
+        .select("job_id")
+        .where("org_id", "=", "o")
+        .where("job_id", "=", `sandbox-operation-revoke-${id}`)
+        .execute(),
+    ).toHaveLength(1);
   }));
