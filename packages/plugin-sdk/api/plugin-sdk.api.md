@@ -2092,15 +2092,29 @@ export type DialInMachineFrame = {
 }
 /**
 * Protocol 9 receipt for this connection's outstanding `settle` only. Echo both UUIDs.
-* Set `ok: true` only after verifying all pre-upgrade work and host services have stopped.
-* The gateway must check the authenticated enrollment, session and exact challenge
-* before clearing the matching debt. The receipt selects no work and grants no authority.
+* Reboot covers the original enrollment's exact snapshot. On the same boot,
+* report only individually verified exits from the challenged set. Never
+* resume legacy work. Missing or uncertain evidence cannot earn a positive receipt.
 */
 | {
     type: "settled";
     fence: string;
     challenge: string;
-    ok: boolean;
+    ok: false;
+} | {
+    type: "settled";
+    fence: string;
+    challenge: string;
+    ok: true;
+    proof: "reboot";
+    bootId: string;
+} | {
+    type: "settled";
+    fence: string;
+    challenge: string;
+    ok: true;
+    proof: "sameBoot";
+    operationIds: string[];
 }
 /** The answer to the kernel's `req` with the same `id`. */
 | {
