@@ -2216,6 +2216,7 @@ export function createExtensionContext(
     ? deps.keyring.deriveKey("channel-config-version").current
     : undefined;
   let platformFetch: PlatformBoundFetch | undefined;
+  let channelFetch: KernelExtensionNet["fetch"] | undefined;
   let modelSend: PlatformTransport | undefined;
   const gateway = modelRoute(name, perms);
   const gatewayLevels = gateway && fieldLevels(manifest.config?.deployment);
@@ -2247,7 +2248,7 @@ export function createExtensionContext(
   function channelHost() {
     if (!perms.channelCredentials || !channelVersionKey) throw new Error("No channel policy");
     return {
-      net: ctx.net,
+      net: channelFetch ? { ...ctx.net, fetch: channelFetch } : ctx.net,
       platformFetch,
       network: perms.network ?? [],
       declarations: perms.channelCredentials,
@@ -2324,6 +2325,9 @@ export function createExtensionContext(
           plugin: name,
           signal: lifecycle.signal,
           privateEndpointDeclared,
+          bindChannelFetch(fetch) {
+            channelFetch = fetch;
+          },
           ...(modelGateway && {
             bindPlatform(send: PlatformTransport) {
               modelSend = send;

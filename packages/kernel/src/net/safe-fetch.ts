@@ -255,6 +255,8 @@ export type CheckedFetchRoute = { ips: string[]; proxyUrl?: string; port?: numbe
 export type SafeFetchOptions = {
   /** Host-only accounting for encoded multipart bytes written by this request. */
   onMultipartChunk?: (bytes: number) => void;
+  /** Host channel HTTP only. Counts transport payloads before projection or cancellation. */
+  onChannelBytes?: (direction: "in" | "out", bytes: number) => void;
   /** Host-only dispatcher owner. The caller releases it after consuming the body. */
   acquireDispatcher?: (route: CheckedFetchRoute) => Dispatcher;
   lookup?: LookupFn;
@@ -495,21 +497,27 @@ async function safeFetchOnce(
     if (init.body instanceof FormData) {
       form = new UndiciFormData();
       for (const [key, value] of init.body) form.append(key, value);
-      const record = opts.onMultipartChunk;
-      if (record) {
-        // Observe the encoder's actual output including boundaries and part headers.
-        // A composed dispatcher wraps one request without modifying the pooled agent.
-        dispatcher = agent.compose(
-          (dispatch) => (options, handler) =>
-            dispatch(options, {
-              ...handler,
-              onBodySent(chunk) {
-                record(chunk.byteLength);
-                handler.onBodySent?.call(this, chunk);
-              },
-            }),
-        );
-      }
+    }
+    const channel = opts.onChannelBytes;
+    const multipart = form && opts.onMultipartChunk;
+    if (channel || multipart) {
+      // Observe encoded payloads, excluding HTTP headers and transport framing.
+      // The per-request wrapper preserves the pooled dispatcher's existing hooks.
+      dispatcher = agent.compose(
+        (dispatch) => (options, handler) =>
+          dispatch(options, {
+            ...handler,
+            onBodySent(chunk) {
+              if (channel) channel("out", chunk.byteLength);
+              else multipart?.(chunk.byteLength);
+              handler.onBodySent?.call(this, chunk);
+            },
+            onResponseData(controller, chunk) {
+              channel?.("in", chunk.byteLength);
+              return handler.onResponseData?.call(this, controller, chunk);
+            },
+          }),
+      );
     }
     res = await undiciFetch(target, {
       ...(init as object),

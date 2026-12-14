@@ -22,14 +22,25 @@ import { Agent, buildConnector } from "undici";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import * as auditWriter from "../../src/audit/full-access.js";
+import { channelAuthority } from "../../src/channels/broker.js";
 import { envOverrides } from "../../src/config/env.js";
 import { resolveConfig } from "../../src/config/load.js";
 import { KernelConfigSchema } from "../../src/config/schema.js";
-import { createExtensionContext, type KernelDeps, LiveConfig } from "../../src/ctx/create-ctx.js";
-import { createExtensionNet } from "../../src/ctx/net.js";
+import {
+  createExtensionContext,
+  type KernelDeps,
+  type KernelExtensionContext,
+  LiveConfig,
+} from "../../src/ctx/create-ctx.js";
+import { createExtensionNet, type KernelExtensionNet } from "../../src/ctx/net.js";
 import { createDb } from "../../src/db/pool.js";
 import { createIsolatedBroker } from "../../src/extensions/isolated/broker.js";
+import { ChannelExchange } from "../../src/extensions/isolated/codecs/channel.js";
+import { CodecInvocation } from "../../src/extensions/isolated/codecs/index.js";
+import type { Invocation } from "../../src/extensions/isolated/lanes.js";
+import { IsolationObserver } from "../../src/extensions/isolated/metrics.js";
 import { createModelGateway } from "../../src/extensions/isolated/model-gateway.js";
+import { RpcByteChunk } from "../../src/extensions/isolated/rpc.js";
 import {
   type GrantSurface,
   leaseStateOf,
@@ -62,7 +73,16 @@ import { selfSigned } from "../net/self-signed.js";
 // fake DNS table; every checked connection goes to the local fake servers (the dispatcher seam),
 // recording the addresses the kernel pinned. No database: the org allowances are a fake.
 
-const NAMES = ["gw.internal", "other.internal", "public.example", "meta.internal", "loop.internal"];
+const NAMES = [
+  "slack.com",
+  "files.slack.com",
+  "api.telegram.org",
+  "gw.internal",
+  "other.internal",
+  "public.example",
+  "meta.internal",
+  "loop.internal",
+];
 const { cert, key } = selfSigned(NAMES, ["127.0.0.1"]);
 
 const DNS: Record<string, string> = {
@@ -1380,7 +1400,11 @@ describe("host-only Telegram private Bot API", () => {
   });
 });
 
-it("binds the Telegram channel to platform config and the separately approved origin", async () => {
+it.each([true, false])(
+  "binds the Telegram channel to platform config and the separately approved origin (inProcess %s)",
+  checkTelegramOrigin,
+);
+async function checkTelegramOrigin(inProcess: boolean) {
   const origin = `http://gw.internal:${httpPort}`;
   const next = `http://other.internal:${httpPort}`;
   const live = new LiveConfig({ apiUrl: origin });
@@ -1394,6 +1418,7 @@ it("binds the Telegram channel to platform config and the separately approved or
     config: { deployment: platformOnly(z.object({ apiUrl: z.string().url() })) },
     channelConnectionSchema: z.object({ botToken: secret(z.string()) }),
     permissions: {
+      network: ["api.telegram.org"],
       net: { privateEndpoints: [{ alias: "telegram-api", purpose }] },
       channelCredentials: [declaration],
     },
@@ -1425,6 +1450,7 @@ it("binds the Telegram channel to platform config and the separately approved or
   const granted = [
     "provides:channel@1",
     channelCredentialKey(declaration),
+    "permissions.network:api.telegram.org",
     `${PRIVATE_ENDPOINT_KEY_PREFIX}telegram-api`,
     telegramOriginKey(origin),
   ];
@@ -1470,7 +1496,19 @@ it("binds the Telegram channel to platform config and the separately approved or
   const records: unknown[] = [];
   const deps = {
     db,
-    net: { ...netServices, usage: (...args: unknown[]) => records.push(args) },
+    net: {
+      ...netServices,
+      seams: {
+        testResolution: {
+          ...channelResolution(),
+          hosts: new Map([
+            ["gw.internal", ["127.0.0.1"]],
+            ["other.internal", ["127.0.0.1"]],
+          ]),
+        },
+      },
+      usage: (...args: unknown[]) => records.push(args),
+    },
     keyring: { deriveKey: () => ({ current: Buffer.alloc(32, 1) }) },
     locks: { lease: async () => true },
     leases,
@@ -1484,14 +1522,17 @@ it("binds the Telegram channel to platform config and the separately approved or
   } as unknown as KernelDeps;
   const ctx = createExtensionContext(deps, entry, live, undefined, {
     sha256: "a".repeat(64),
-    inProcess: true,
+    inProcess,
     db,
   });
   const suffix = "host_sentinel";
   const sentinel = "42:" + suffix;
+  let rows: unknown[] = [];
   try {
     cfg.net.privateEndpoints = { "telegram-api": alias({ origin, plugins: ["telegram"] }) };
-    handler = (_req, res) => res.end(JSON.stringify({ ok: true, result: { username: "bot" } }));
+    const body = JSON.stringify({ ok: true, result: { username: "bot" } });
+    const expectedUsage = ["org", "telegram", "in", Buffer.byteLength(body)];
+    handler = (_req, res) => res.end(body);
     await entry.setup(ctx as never);
     expect(ctx.config).toEqual({});
     const channel = ctx.provided.get("channel@1") as Channel;
@@ -1504,6 +1545,14 @@ it("binds the Telegram channel to platform config and the separately approved or
       );
     await expect(verify()).resolves.toMatchObject({ botName: "bot" });
     expect(seen).toEqual([`POST gw.internal:${httpPort}/bot${sentinel}/getMe`]);
+    expect(records).toContainEqual(expectedUsage);
+    // Registration must also bind the ordinary public transport, which does not
+    // use the private platform route. The fixture routes both hosts locally.
+    live.value = { apiUrl: "https://api.telegram.org" };
+    const beforePublic = records.length;
+    await expect(verify()).resolves.toMatchObject({ botName: "bot" });
+    expect(records.slice(beforePublic)).toEqual([expectedUsage]);
+    live.value = { apiUrl: origin };
     handler = (_req, res) => res.end(JSON.stringify({ ok: true, result: { username: sentinel } }));
     await expect(verify()).rejects.toThrow("Channel operation refused");
     handler = (_req, res) => res.end(JSON.stringify({ ok: true, result: { username: origin } }));
@@ -1520,20 +1569,20 @@ it("binds the Telegram channel to platform config and the separately approved or
   } finally {
     await ctx.close();
     getMeter.mockRestore();
-    const rows = audit.mock.calls.map(([, row]) => row);
+    rows = audit.mock.calls.map(([, row]) => row);
     audit.mockRestore();
-    expect(rows).toContainEqual(
-      expect.objectContaining({ action: "extension.permission_denied", target: "telegram" }),
-    );
-    expect(JSON.stringify(rows)).not.toContain(suffix);
-    expect(labels).toContainEqual([
-      "capybara.extension.net.bytes",
-      { plugin: "telegram", direction: "in" },
-    ]);
-    expect(JSON.stringify(labels)).not.toContain(suffix);
   }
+  expect(rows).toContainEqual(
+    expect.objectContaining({ action: "extension.permission_denied", target: "telegram" }),
+  );
+  expect(JSON.stringify(rows)).not.toContain(suffix);
+  expect(labels).toContainEqual([
+    "capybara.extension.net.bytes",
+    { plugin: "telegram", direction: "in" },
+  ]);
+  expect(JSON.stringify(labels)).not.toContain(suffix);
   expect(JSON.stringify(records)).not.toContain(suffix);
-});
+}
 
 describe("host-only inherited model gateway", () => {
   it("places only the selected header at the exact approved base path and masks the response", async () => {
@@ -1868,3 +1917,204 @@ it.each([
     }
   },
 );
+
+function channelResolution() {
+  return {
+    hosts: new Map<string, string[]>(),
+    ports: new Map(
+      ["slack.com", "files.slack.com", "api.telegram.org"].map(
+        (host) => [`${host}:443`, { address: "127.0.0.1", port: tlsPort }] as const,
+      ),
+    ),
+    ca: cert,
+  };
+}
+
+describe("isolated channel HTTP accounting", () => {
+  it.each(["slack", "telegram", "json", "ordinary"] as const)(
+    "attributes %s bytes once, independently of RPC frames",
+    async (mode) => {
+      const plugin = mode === "telegram" || mode === "json" ? "telegram" : "slack";
+      const org = "org-a";
+      const lifetime = new AbortController();
+      const { signal } = lifetime;
+      const usage = vi.fn();
+      const wire: number[] = [];
+      const replies: number[] = [];
+      handler = async (req, res) => {
+        let length = 0;
+        for await (const chunk of req) length += chunk.length;
+        wire.push(length);
+        const reply = req.url?.endsWith("files.getUploadURLExternal")
+          ? '{ "ok": true, "upload_url": "https://files.slack.com/upload/reference", "file_id":"file" }'
+          : req.url === "/upload/reference"
+            ? "OK"
+            : '{ "ok": true, "result": "消息" }';
+        replies.push(Buffer.byteLength(reply));
+        res.end(reply);
+      };
+      let channelFetch: KernelExtensionNet["fetch"] | undefined;
+      const net = createExtensionNet({
+        ...netServices,
+        plugin,
+        signal,
+        usage,
+        isolated: true,
+        reuseConnections: true,
+        seams: { testResolution: channelResolution() },
+        log: { warn: vi.fn() },
+        privateEndpointDeclared: () => false,
+        privateEndpointGranted: async () => ({ allowed: false, reason: "ungranted" }),
+        bindChannelFetch(fetch: KernelExtensionNet["fetch"]) {
+          channelFetch = fetch;
+        },
+      });
+      expect(net).not.toHaveProperty("bindChannelFetch");
+      expect(net).not.toHaveProperty("channelFetch");
+      const scope = {
+        mode: "org",
+        orgId: org,
+        role: "worker",
+        lane: "lane",
+        invocation: "call",
+        revision: "rev",
+      } as const;
+      const codec = new CodecInvocation<unknown, unknown>(scope, {
+        parentDeadline: performance.now() + 60000,
+        maxTimeoutMs: 60000,
+        maxReferences: 1,
+        signal,
+      });
+      const observer = new IsolationObserver(plugin, "rev", () => "other");
+      const frames = vi.spyOn(observer, "streamFrame");
+      const incoming = vi.spyOn(observer, "netBytesIn"),
+        outgoing = vi.spyOn(observer, "netBytesOut");
+      const unavailable = (): never => {
+        throw new Error("unused");
+      };
+      const broker = createIsolatedBroker({
+        ctx: { net } as KernelExtensionContext,
+        plugin,
+        observer,
+        current: () => true,
+        network: async () => true,
+        effects: unavailable,
+        keys: unavailable,
+      });
+      const invocation: Invocation = { ...scope, cleanup: new Set(), signal };
+      const call = (name: string, args: unknown[]) =>
+        broker(`broker.${name}`, args, invocation, signal, scope);
+      async function read(result: unknown) {
+        const { stream } = result as { stream: string };
+        const chunks: Uint8Array[] = [];
+        for (;;) {
+          const chunk = await call("net.read", [stream]);
+          if (!(chunk instanceof RpcByteChunk)) break;
+          chunks.push(chunk.bytes);
+        }
+        return JSON.parse(Buffer.concat(chunks).toString());
+      }
+      const data = Buffer.from([0, 1, 255, 8]);
+      if (!channelFetch) throw new Error("Missing host channel binding");
+      const operation = mode === "json" ? "channel.send" : "channel.sendFile";
+      const authority = channelAuthority({
+        declarations: [
+          {
+            scheme: plugin === "slack" ? "slack-bot" : "telegram-bot",
+            operation,
+            purpose: { en: "File", zh: "文件" },
+          },
+        ],
+        deployment: {
+          apiUrl: plugin === "slack" ? "https://slack.com/api/" : "https://api.telegram.org",
+        },
+        config: { botToken: plugin === "slack" ? "xoxb-test" : "42:test" },
+        org,
+        signal,
+        grant: async () => signal,
+        operation,
+        network: ["slack.com", "files.slack.com", "api.telegram.org"],
+        net: { fetch: channelFetch },
+      });
+      try {
+        if (mode === "ordinary") {
+          await read(
+            await call("net.fetch", [
+              "https://slack.com/api/test",
+              { method: "POST", headers: [], body: data.toString("base64") },
+            ]),
+          );
+          expect(outgoing.mock.calls).toEqual([[org, data.length]]);
+          expect(incoming.mock.calls).toEqual([[org, replies[0]]]);
+          expect(usage).not.toHaveBeenCalled();
+          return;
+        }
+        const channel =
+          mode === "json"
+            ? new ChannelExchange("send", {
+                broker: authority.broker,
+                config: {},
+                signal,
+                locale: "en",
+                target: { chatType: "dm", chatId: "chat" },
+                message: { text: "你好" },
+              })
+            : new ChannelExchange("sendFile", {
+                broker: authority.broker,
+                config: {},
+                signal,
+                locale: "en",
+                target: { chatType: "dm", chatId: "chat" },
+                file: { data, kind: "file", name: "x.txt", contentType: "text/plain" },
+              });
+        Object.assign(invocation, { channel, codec, channelConfirm: async () => true });
+        channel.request(codec);
+        if (mode !== "json") await call("channel.pull", [0]);
+        if (mode === "json") {
+          await read(
+            await call("channel.request", [
+              { platform: "telegram", method: "sendMessage" },
+              { json: { chat_id: "chat", text: "你好" } },
+            ]),
+          );
+        } else if (mode === "slack") {
+          const reply = await read(
+            await call("channel.request", [
+              { platform: "slack", method: "files.getUploadURLExternal" },
+              { json: { filename: "x.txt", length: data.length } },
+            ]),
+          );
+          await call("channel.upload", [reply.upload_url, data.length]);
+          expect(wire[1]).toBe(data.length);
+        } else {
+          await read(
+            await call("channel.request", [
+              { platform: "telegram", method: "sendDocument" },
+              {
+                fields: [
+                  ["chat_id", "chat"],
+                  ["document", { size: data.length }],
+                ],
+              },
+            ]),
+          );
+        }
+        expect(wire[0]).toBeGreaterThan(data.length);
+        expect(replies).toHaveLength(mode === "slack" ? 2 : 1);
+        const total = (a: number[]) => a.reduce((sum, n) => sum + n, 0);
+        for (const direction of ["out", "in"]) {
+          const amounts = usage.mock.calls.filter((c) => c[2] === direction);
+          expect(amounts.every(([o, p]) => o === org && p === plugin)).toBe(true);
+          expect(total(amounts.map((c) => c[3]))).toBe(total(direction === "out" ? wire : replies));
+        }
+        expect(frames).toHaveBeenCalledWith(expect.anything(), "net");
+        expect(incoming).not.toHaveBeenCalled();
+        expect(outgoing).not.toHaveBeenCalled();
+      } finally {
+        authority.close();
+        codec.close();
+        lifetime.abort();
+      }
+    },
+  );
+});

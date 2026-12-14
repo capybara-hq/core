@@ -140,7 +140,7 @@ export type ExtensionNetServices = {
   /** The capacity override `maxUpgrades` of (plugin, org), when a super admin set one. */
   upgradeOverride?(plugin: string, orgId: string): Promise<number | undefined>;
   /**
-   * Usage metering of an in-process extension's egress made for an org (fetch bodies and
+   * Usage metering of in-process and host-brokered channel egress for an org (fetch bodies and
    * upgraded connections): the `net_bytes_in` / `net_bytes_out` counters per (org, plugin).
    * Egress without an org is measured by the metrics only (`capybara.extension.net.bytes`), as
    * the usage counters record no deployment work.
@@ -295,6 +295,8 @@ export function releaseCredentialResponse(response: Response): void {
   credentialResponseReleases.get(response)?.();
   credentialResponseReleases.delete(response);
 }
+
+type HttpAccounting = Pick<SafeFetchOptions, "onMultipartChunk" | "onChannelBytes">;
 
 type KernelFetchOptions = NonNullable<Parameters<ExtensionNet["fetch"]>[2]> & {
   /** Keep org attribution but exclude private allowances for inherited model defaults. */
@@ -525,7 +527,7 @@ function upgradeConfig(config: Pick<KernelConfigService, "get">): UpgradeLimitsC
  *   covers, `ctx.signal` closes all of them (1001).
  *   The `net.upgrades` caps (`upgrade-limits.ts`) apply to these connections only, never to fetch;
  * - an in-process instance's egress is metered (`usage` per org, metrics always); an isolated
- *   instance's is metered by its broker.
+ *   instance's ordinary fetch is metered by its broker. Host channel HTTP is counted on the wire.
  * - `opts.secretRef` of a connector credential (`ccr_…`, `ConnectorOpenArgs.auth()`) is claimed for
  *   this plugin, the org of `opts.orgId` and the URL (one use, exact origin), and the kernel attaches
  *   the credential (see {@link KernelNetInjection}); any other reference needs the credential the
@@ -538,6 +540,8 @@ export function createExtensionNet(
     deviceEngineGrant?(name: string): Promise<AbortSignal | undefined>;
     /** Delivered to the host broker only. Never a member of ctx.net. */
     bindPlatform?(send: PlatformTransport): void;
+    /** Only the host channel broker receives this closure. No SDK or RPC switch. */
+    bindChannelFetch?(fetch: KernelExtensionNet["fetch"]): void;
     privateEndpointDeclared(alias: string): boolean;
     /** A serving grant (with an optional revocation signal), or why the alias is refused. */
     privateEndpointGranted(
@@ -585,7 +589,7 @@ export function createExtensionNet(
       };
     },
     fetch(...args) {
-      return request(undefined, ...args);
+      return request("ordinary", undefined, ...args);
     },
     websocket(url, opts = {}, credential, authoritySignal, heartbeat) {
       return openWebSocket(url, opts, credential, authoritySignal, heartbeat);
@@ -594,7 +598,9 @@ export function createExtensionNet(
       return openUpgrade(url, init, credential, authoritySignal);
     },
   };
+  if (deps.isolated) deps.bindChannelFetch?.((...args) => request("channel", undefined, ...args));
   async function request(
+    source: "ordinary" | "channel",
     bound: BoundDestination | undefined,
     ...[url, init, opts, authorizeWithoutAlias, credential, authoritySignal]: Parameters<
       KernelExtensionNet["fetch"]
@@ -616,6 +622,10 @@ export function createExtensionNet(
             else encoded += bytes;
           }
         : undefined;
+    const accounting: HttpAccounting = {};
+    if (deps.isolated && source === "channel") {
+      accounting.onChannelBytes = (direction, bytes) => meter(owner, direction, bytes);
+    } else if (onMultipartChunk) accounting.onMultipartChunk = onMultipartChunk;
     const guard = pool ? new AbortController() : undefined;
     if (guard) pending.set(guard, orgs);
     try {
@@ -628,7 +638,7 @@ export function createExtensionNet(
         authoritySignal,
         orgs,
         bound,
-        onMultipartChunk,
+        accounting,
         guard?.signal,
       );
       if (!metered || credential !== undefined) return response;
@@ -679,6 +689,7 @@ export function createExtensionNet(
         if (url.origin !== origin || url.pathname !== path || url.search || url.hash)
           throw new Error(route.error);
         return await request(
+          model ? "ordinary" : "channel",
           { route, current, keyless: model?.keyless },
           url.href,
           init,
@@ -725,7 +736,7 @@ export function createExtensionNet(
     authoritySignal: AbortSignal | undefined,
     orgs: readonly [string | undefined, string | undefined],
     bound: BoundDestination | undefined,
-    onMultipartChunk: SafeFetchOptions["onMultipartChunk"],
+    accounting: HttpAccounting,
     preflight?: AbortSignal,
   ): Promise<Response> {
     const link = pool
@@ -743,7 +754,7 @@ export function createExtensionNet(
         preflight,
         link,
         bound,
-        onMultipartChunk,
+        accounting,
       );
     } catch (e) {
       link?.dispose();
@@ -762,7 +773,7 @@ export function createExtensionNet(
     preflight: AbortSignal | undefined,
     link: LinkedSignal | undefined,
     bound: BoundDestination | undefined,
-    onMultipartChunk: SafeFetchOptions["onMultipartChunk"],
+    accounting: HttpAccounting,
   ): Promise<Response> {
     const [orgId, tenant] = orgs;
     let credential = supplied;
@@ -841,7 +852,7 @@ export function createExtensionNet(
     ) => {
       const options = {
         ...deps.seams,
-        ...(onMultipartChunk && { onMultipartChunk }),
+        ...accounting,
         ...(redirects !== undefined && { redirects }),
       };
       const requestWithSignal = { ...request, signal };
