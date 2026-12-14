@@ -43,6 +43,7 @@ import {
 } from "../../src/lifecycle/tokens.js";
 import { packModelFixture } from "./isolated-model-archive.js";
 
+let manifest: ExtensionManifest;
 let dir: string;
 let archive: ConfiguredExtensionPackage;
 let options: KernelIsolationTestSeams;
@@ -57,6 +58,8 @@ beforeAll(async () => {
   const file = join(dir, "model.tgz");
   await writeFile(file, bytes);
   archive = await readConfiguredExtensionPackage(file, dir);
+  const { entryUrl } = await stageConfiguredExtensionPackage(archive, join(dir, "cache"));
+  manifest = (await import(entryUrl)).default as ExtensionManifest;
   options = {
     [KERNEL_ISOLATION_TEST_SEAMS]: {
       modelProviderFixture: {
@@ -156,8 +159,6 @@ it("admits only the pinned archive, without enabling default registration", asyn
   expect(missingGrantRealms(keys, {})).toContain("server");
   expect(missingGrantRealms(keys, {}, points)).toEqual([]);
   expect(() => new ChildRegistrationLedger().runners().provide(point, mandatory)).toThrow();
-  const { entryUrl } = await stageConfiguredExtensionPackage(archive, join(dir, "cache"));
-  const { default: manifest } = (await import(entryUrl)) as { default: ExtensionManifest };
   expect(staticManifestOf(manifest)).toEqual(section.manifest);
   const registration = modelFixtureRegistration();
   await manifest.setup({ provide: registration.provide, kv: {} } as unknown as ExtensionContext);
