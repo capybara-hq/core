@@ -17,6 +17,7 @@ import { DialInHandlers } from "../dial-in/handlers.js";
 import { DialInMachines } from "../dial-in/machines.js";
 import { DialInRelay } from "../dial-in/relay.js";
 import { ApiError } from "../errors.js";
+import { bootstrapRefusals } from "../extensions/bootstrap-refusals.js";
 import { ExtensionDisplayNames } from "../extensions/display-name.js";
 import { PluginGuides, type SetupGuideRef } from "../extensions/plugin-guides.js";
 import { avatarColumns, type PersonRef, personAvatarUrl } from "../identity/account-avatar.js";
@@ -91,6 +92,7 @@ export interface DeviceView {
   dialIn: boolean;
   /** Its provider serves the org now (on in the org). */
   available: boolean;
+  unavailableReason?: "incompatible_extension_point";
   /**
    * What its provider last reported about it (`devices.report`, the stored copy: never asked on
    * the request path); null until a first report is stored. Kept while the provider is off.
@@ -1547,6 +1549,10 @@ export class DevicesService {
         providerNames.map(async (p) => [p, await this.selection.isOnInOrg(orgId, p)] as const),
       ),
     );
+    const unavailable = providerNames.filter((name) => !on.get(name));
+    const incompatible = new Set(
+      (await bootstrapRefusals(this.db.db, unavailable)).map((r) => r.name),
+    );
     const providerNamesOf = await this.displayNames.many(providerNames);
     // each device's sandbox, limits, its instance's pending change and its stored report
     const perDevice = new Map(
@@ -1588,6 +1594,10 @@ export class DevicesService {
                 declarations: this.providers.forDevice(provider)?.impl.declarations ?? null,
               },
         dialIn: dialIn.has(r.id),
+        ...(provider &&
+          incompatible.has(provider) && {
+            unavailableReason: "incompatible_extension_point" as const,
+          }),
         // an instance row of another provider (never written by this kernel) is refused on use
         available:
           provider !== null &&

@@ -574,6 +574,45 @@ describe("devices API", () => {
     expect((err as ApiError).code).toBe("device.not_found");
   });
 
+  it("explains an incompatible device on list and detail without exposing bootstrap metadata", async () => {
+    const me = await member();
+    const id = randomUUID();
+    const hash = "a".repeat(64);
+    const pin = {
+      name: "device-local",
+      version: "1.0.0",
+      action: "refused",
+      leftDisabled: {
+        code: "incompatible_extension_point",
+        offered: "device-provider@1",
+        accepted: "device-provider@2",
+        message: "Update the device plugin.",
+      },
+    };
+    await sql`INSERT INTO capybara.devices (id, org_id, owner_kind, owner_account_id, name, provider)
+      VALUES (${id}, ${orgId}, 'personal', ${me.id}, 'Old laptop', 'device-local')`.execute(raw);
+    await sql`INSERT INTO capybara.bootstrap_runs (manifest_sha256, completed_at, results)
+      VALUES (${hash}, now(), ${JSON.stringify([pin])}::jsonb)`.execute(raw);
+    try {
+      const list = await me.req({ method: "GET", url: base() });
+      const detail = await me.req({ method: "GET", url: `${base()}/${id}` });
+      for (const device of [
+        (list.json() as DeviceList).items.find((d) => d.id === id),
+        detail.json().device,
+      ]) {
+        expect(device).toMatchObject({
+          available: false,
+          unavailableReason: "incompatible_extension_point",
+        });
+        expect(JSON.stringify(device)).not.toContain("device-provider@");
+      }
+    } finally {
+      await sql`DELETE FROM capybara.bootstrap_runs WHERE manifest_sha256 = ${hash}`.execute(raw);
+    }
+    const restored = await me.req({ method: "GET", url: `${base()}/${id}` });
+    expect(restored.json().device).not.toHaveProperty("unavailableReason");
+  });
+
   it("a leftover device of a provider that no longer exists (@local) is deleted and cleaned up", async () => {
     const me = await member();
     // a local device from before local devices left the kernel: bound to `@local` for life, with
