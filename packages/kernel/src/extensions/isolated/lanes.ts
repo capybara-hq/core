@@ -18,6 +18,8 @@ import {
   laneIngressFactor,
 } from "./child-ingress.js";
 import {
+  type DeviceControl,
+  deviceControlFor,
   ISOLATED_DB_LEASE,
   ISOLATED_REQUEST_SUBSCRIPTIONS_PER_LANE,
   invocationUsesConfig,
@@ -59,6 +61,7 @@ import {
   remainingCallMs,
 } from "./lane-config.js";
 import {
+  foregroundSlots,
   LaneGroup,
   type LanePressure,
   type LaneReservationState,
@@ -110,6 +113,7 @@ import {
   type IsolatedRpcErrorCode,
   IsolatedRpcPeer,
   MAX_RPC_LEASE_MS,
+  type ReservedRpcSlot,
   type RpcBudget,
   RpcByteChunk,
 } from "./rpc.js";
@@ -141,7 +145,39 @@ export interface ModelLaneCall {
   read(payload: unknown): unknown;
   settle(reply: unknown, signal: AbortSignal): Promise<void>;
 }
+/** Host-only emergency transports share one pool per replica, independent of all child lanes. */
+export class DeviceCleanupAllowance {
+  private active = 0;
+  tryAcquire(): (() => void) | undefined {
+    if (this.active >= 2) return;
+    this.active++;
+    let held = true;
+    return () => {
+      if (!held) return;
+      held = false;
+      this.active--;
+    };
+  }
+}
+
+type DeviceWork = "exec" | DeviceControl;
+function reservedSlot(work: DeviceWork | undefined): ReservedRpcSlot | undefined {
+  if (!work || work === "exec") return;
+  return work === "cancel" ? "cancel" : "stop";
+}
+/** Host-only token. Copying the identifier never transfers lane authority. */
+export interface DeviceExecPin {
+  readonly invocation: string;
+}
 export interface Invocation {
+  /** Hand the exec exchange its routing token immediately before dispatch. */
+  onExecBound?: (pin: DeviceExecPin) => void;
+  /** Required for cancellation. Also binds related stop work to that exact lane. */
+  execPin?: DeviceExecPin;
+  /** Selected by the kernel dispatcher, never copied from the child. */
+  deviceWork?: DeviceWork;
+  /** Validate the terminal result while the foreground lease is still charged. */
+  settleExec?: (reply: unknown, signal: AbortSignal) => Promise<void>;
   model?: ModelLaneCall;
   orgId?: string | undefined;
   mode: InvocationMode;
@@ -326,7 +362,11 @@ export interface IsolatedLaneOptions {
   /** The multiplexer refused an upstream login (host warning log; the reason only). */
   onPgUpstreamRefusal?: ((reason: PgUpstreamRefusal) => void) | undefined;
   /** Metrics and usage counters of this revision; absent in tests that do not measure. */
-  observer?: IsolationObserver | undefined;
+  observer?:
+    | (IsolationObserver & {
+        deviceCapacity?: (work: DeviceWork, event: "reserve" | "dispatch" | "release") => void;
+      })
+    | undefined;
   /**
    * The node budget as last read from the guard (plan task 3.1b): whether a sandbox of a class
    * would be admitted for this process now. Scale-up starts (`pressure`, `prewarm`, `cutover`, a
@@ -678,6 +718,21 @@ export class IsolatedExtensionQuota {
     };
   }
 
+  /** Before grant checks, controls have one preflight per serving lane and class.
+   * The caller releases this permit before lane admission. */
+  admitDevicePreflight(
+    callback: string,
+    work: DeviceControl,
+    signal?: AbortSignal,
+    deadline?: number,
+  ): () => void {
+    const kind = reservedSlot(work);
+    if (!kind || deviceControlFor(callback) !== work) throw new IsolatedRpcError("refused");
+    if (signal?.aborted) throw new IsolatedRpcError("cancelled");
+    if (deadline !== undefined) remainingCallMs(deadline);
+    return this.boundedPreflight(kind, this.limits().servingLanes);
+  }
+
   /**
    * Admits one preflight. A serving call names its kernel-derived fairness principal
    * (`fairnessKey`): it may wait briefly for a slot, and one principal holds at most the org's
@@ -710,11 +765,15 @@ export class IsolatedExtensionQuota {
         ? acquired.then((slot) => this.withCallBudget(slot))
         : this.withCallBudget(acquired);
     }
-    const key = "control";
+    return this.boundedPreflight(
+      "control",
+      this.limits().controlWaiters + this.processLimit("setupCheck"),
+    );
+  }
+
+  private boundedPreflight(key: ReservedRpcSlot | "control", limit: number) {
     const count = this.preflights.get(key) ?? 0;
-    const limits = this.limits();
-    if (count >= limits.controlWaiters + this.processLimit("setupCheck"))
-      throw new IsolatedRejection("preflight_limit", undefined, "org");
+    if (count >= limit) throw new IsolatedRejection("preflight_limit", undefined, "org");
     this.preflights.set(key, count + 1);
     let holding = true;
     return () => {
@@ -842,6 +901,10 @@ interface ControlProcess extends LaneProcess {
 }
 
 interface ServingLane extends LaneProcess, LaneReservationState {
+  foreground: number;
+  deviceControls: number;
+  readonly reserved: Set<ReservedRpcSlot>;
+  readonly controlWaiters: Set<() => void>;
   lane?: Lane;
   seed?: AbortSignal | undefined;
   lastUsed: number;
@@ -949,6 +1012,10 @@ export class IsolatedLanes {
   private readonly lifetime: AbortSignal;
   private readonly groups = new Map<string, ServingGroup>();
   private readonly waitingControl: ControlAdmission[] = [];
+  private readonly execPins = new WeakMap<
+    DeviceExecPin,
+    { slot: ServingLane; role: ServingRole; signal: AbortSignal }
+  >();
   private readonly controls = new Set<ControlProcess>();
   private readonly laneClass: ServingLaneClass;
   private scheduled = false;
@@ -1427,21 +1494,48 @@ export class IsolatedLanes {
     args: readonly unknown[] | (() => readonly unknown[]),
     scope: Invocation,
   ): Promise<unknown> {
+    const deviceWork = scope.deviceWork;
+    const control = reservedSlot(deviceWork);
+    const cutoff = control
+      ? Math.min(scope.deadline ?? Infinity, performance.now() + 5_000)
+      : undefined;
+    if (deviceWork) scope = { ...scope };
     if (this.freeze)
-      await this.waitForDecision(scope.signal, scope.codec?.deadline ?? scope.deadline);
+      await this.waitForDecision(scope.signal, cutoff ?? scope.codec?.deadline ?? scope.deadline);
     this.assertServing();
     if (this.lifetime.aborted || this.expected === undefined) throw new IsolatedRpcError("closed");
     const now = performance.now();
     const { codec } = scope;
-    // A codec owns the deadline of its call: before the lane its lane start budget (or, for a codec
-    // built without one, its method limit), then the method limit from the ready lane (see below).
+    const expectedWork = callback === "device-provider.exec" ? "exec" : deviceControlFor(callback);
+    const parent = scope.execPin && this.execPins.get(scope.execPin);
+    if (
+      deviceWork !== expectedWork ||
+      (deviceWork === "cancel" && !parent) ||
+      (scope.execPin !== undefined &&
+        (!control ||
+          !parent ||
+          parent.signal.aborted ||
+          parent.slot.closing ||
+          parent.slot.lane?.ended.aborted ||
+          parent.slot.orgId !== scope.orgId ||
+          parent.role !== scope.role)) ||
+      (deviceWork &&
+        (scope.mode !== "org" ||
+          scope.model ||
+          (control
+            ? scope.lease || scope.work === "stream"
+            : !scope.lease || scope.work !== "stream")))
+    )
+      throw new IsolatedRpcError("refused");
+    // The method deadline starts at the ready lane. The stop cutoff also bounds all queue time.
     const requestedDeadline = codec ? codec.deadline : scope.deadline;
     // a leased invocation: a stream or socket route (3.2b), or a leased codec method (3.2e), whose
     // codec deadline then bounds the lease (the WebFetch call's own deadline for web-fetch)
     const leased = scope.lease !== undefined;
     const callCap =
+      cutoff ??
       now +
-      (leased ? Math.min(scope.lease?.hardMs ?? 0, MAX_RPC_LEASE_MS) : ISOLATED_CALL_TIMEOUT_MS);
+        (leased ? Math.min(scope.lease?.hardMs ?? 0, MAX_RPC_LEASE_MS) : ISOLATED_CALL_TIMEOUT_MS);
     let deadlineAt = Math.min(requestedDeadline ?? Infinity, callCap);
     if (requestedDeadline !== undefined) remainingCallMs(deadlineAt);
     if (scope.signal?.aborted) throw new IsolatedRpcError("cancelled");
@@ -1466,7 +1560,10 @@ export class IsolatedLanes {
     let diagnostic: Omit<IsolatedServingDiagnostic, "sendingAt" | "laneId"> | undefined;
     // The lanes, the codec and the grant outlive the call: a linked signal that the finally below
     // aborts, which also detaches it from them (linked-signal.ts).
+    let issuedPin: DeviceExecPin | undefined;
     const call = linkSignals([this.lifetime, scope.codec?.signal, scope.signal]);
+    if (deviceWork) call.follow(scope.authoritySignal);
+    if (parent) call.follow(parent.signal);
     this.pendingCalls.add(call);
     try {
       if (!scope.codec || scope.codec.deadline > deadlineAt) {
@@ -1488,9 +1585,28 @@ export class IsolatedLanes {
           throw new IsolatedRpcError("refused");
         }
         const queuedAt = performance.now();
-        const reserved = await this.admit(mode, orgId, role, work, callSignal, deadline, scope);
+        const reserved = control
+          ? await this.admitDeviceControl(
+              this.getGroup(mode, orgId, role),
+              control,
+              labels,
+              callSignal,
+              deadline,
+              parent?.slot,
+            )
+          : await this.admit(
+              mode,
+              orgId,
+              role,
+              work,
+              callSignal,
+              deadline,
+              scope,
+              callback.startsWith("device-provider."),
+            );
         serving = reserved.slot;
         release = reserved.release;
+        if (deviceWork) observer?.deviceCapacity?.(deviceWork, "reserve");
         if (reserved.diagnostic && scope.diagnosticCallId) {
           diagnostic = {
             ...reserved.diagnostic,
@@ -1527,7 +1643,7 @@ export class IsolatedLanes {
         if (codec.deadline > deadlineAt)
           call.deadline(leased ? leaseRemainingMs(deadlineAt) : remainingCallMs(deadlineAt));
       }
-      const ingressUpdate = lane.prepareIngress(this.limits);
+      const ingressUpdate = !control && lane.prepareIngress(this.limits);
       if (ingressUpdate) await waitForLane(ingressUpdate, callSignal);
       remainingCallMs(deadlineAt);
       bound = Object.freeze({
@@ -1554,6 +1670,12 @@ export class IsolatedLanes {
           if (scope.receivedAt !== undefined) {
             observer?.overhead(labels, (performance.now() - scope.receivedAt) / 1000, cold);
           }
+          if (deviceWork === "exec" && serving && scope.role && scope.onExecBound) {
+            issuedPin = Object.freeze({ invocation });
+            this.execPins.set(issuedPin, { slot: serving, role: scope.role, signal: callSignal });
+            scope.onExecBound(issuedPin);
+          }
+          if (deviceWork) observer?.deviceCapacity?.(deviceWork, "dispatch");
           observer?.invoked(scope.orgId);
           if (diagnostic) {
             isolationServingDiagnostics.publish({
@@ -1584,6 +1706,7 @@ export class IsolatedLanes {
       }
       throw error;
     } finally {
+      if (issuedPin) this.execPins.delete(issuedPin);
       this.releaseCall(call);
       call.abort();
       lane?.invocations.delete(invocation);
@@ -1592,6 +1715,7 @@ export class IsolatedLanes {
           .then(dispose)
           .catch(() => {});
       release?.();
+      if (deviceWork && release) observer?.deviceCapacity?.(deviceWork, "release");
       if (serving) {
         serving.lastUsed = ++this.sequence;
         if (this.callsOn(serving) === 0) {
@@ -1625,7 +1749,8 @@ export class IsolatedLanes {
       mode !== "org" ||
       !orgId ||
       (role !== "api" && role !== "worker" && role !== "gateway") ||
-      scope.codec !== undefined
+      scope.codec !== undefined ||
+      scope.deviceWork !== undefined
     ) {
       throw new IsolatedRpcError("refused");
     }
@@ -1722,6 +1847,8 @@ export class IsolatedLanes {
     if (this.freeze)
       await this.waitForDecision(scope.signal, scope.codec?.deadline ?? scope.deadline);
     this.assertServing();
+    if (scope.deviceWork || callback.startsWith("device-provider."))
+      throw new IsolatedRpcError("refused");
     const lane = this.pinned.get(lease);
     if (!lane || lease.signal.aborted || this.lifetime.aborted || lane.ended.aborted)
       throw new IsolatedRpcError("closed");
@@ -1856,6 +1983,7 @@ export class IsolatedLanes {
       const timeoutMs = remainingCallMs(deadlineAt);
       const lease = leased ? { hardMs: leaseRemainingMs(deadlineAt) } : undefined;
       onDispatch();
+      const control = reservedSlot(scope?.deviceWork);
       const pending = lane.rpc.call(
         model?.stream ? model.method : "invoke",
         {
@@ -1869,9 +1997,17 @@ export class IsolatedLanes {
           timeoutMs,
           cancelGraceMs: CANCELLATION_GRACE_MS,
           ...(lease && { lease }),
+          ...(control && { reservedSlot: control }),
           ...(model?.stream && { stream: model.stream }),
         },
       );
+      if (scope?.deviceWork === "exec" && scope.settleExec) {
+        call.follow(lane.ended);
+        const reply = await pending;
+        signal.throwIfAborted();
+        await untilAborted(scope.settleExec(reply, signal), signal);
+        return reply;
+      }
       if (!model) return pending;
       const reply = await pending;
       await untilAborted(model.confirm(), signal);
@@ -1965,6 +2101,75 @@ export class IsolatedLanes {
     }
   }
 
+  /** Each serving lane has one stop/settlement permit and one cancellation permit.
+   * Neither the ordinary fair queue nor its in-flight limits can prevent dispatch. */
+  private admitDeviceControl(
+    group: ServingGroup,
+    kind: ReservedRpcSlot,
+    labels: CallLabels,
+    signal: AbortSignal,
+    deadline: QueueDeadline,
+    pinned?: ServingLane,
+  ): Promise<ServingReservation> {
+    if (signal.aborted) throw new IsolatedRpcError("cancelled");
+    if (performance.now() >= deadline.at) throw this.expired(labels, deadline);
+    const candidates = [...group.slots].filter((slot) => !slot.closing);
+    const slot =
+      pinned ??
+      candidates.find((slot) => slot.ready && !slot.reserved.has(kind)) ??
+      candidates.find((slot) => !slot.reserved.has(kind)) ??
+      candidates.sort((a, b) => a.controlWaiters.size - b.controlWaiters.size)[0] ??
+      (!this.options.quota.inBackoff(this.options.revision) &&
+      group.slots.size < this.limits.maxLanesPerGroup
+        ? this.startServing(group)
+        : undefined);
+    if (!slot) {
+      this.forgetEmptyGroup(group);
+      throw new IsolatedRpcError("overloaded");
+    }
+    const reserve = (path: AdmissionPath): ServingReservation => {
+      if (this.callsOn(slot) === 0) slot.busySince = performance.now();
+      slot.reserved.add(kind);
+      slot.deviceControls++;
+      return {
+        slot,
+        path,
+        release: () => {
+          slot.reserved.delete(kind);
+          slot.deviceControls--;
+          for (const wake of slot.controlWaiters) wake();
+        },
+      };
+    };
+    if (!slot.reserved.has(kind)) return Promise.resolve(reserve("fast"));
+    if (slot.controlWaiters.size >= Math.min(8, this.limits.maxQueuedPerLane))
+      throw this.reject(labels, "queue_full");
+    return new Promise((resolve, reject) => {
+      let timedOut = false;
+      const wake = () => {
+        const expired = timedOut || performance.now() >= deadline.at;
+        if (!expired && !signal.aborted && !slot.closing && slot.reserved.has(kind)) return;
+        slot.controlWaiters.delete(wake);
+        signal.removeEventListener("abort", wake);
+        clearTimeout(timer);
+        if (expired) reject(this.expired(labels, deadline));
+        else if (signal.aborted || slot.closing)
+          reject(new IsolatedRpcError(slot.closing ? "closed" : "cancelled"));
+        else resolve(reserve("queued"));
+      };
+      const timer = setTimeout(
+        () => {
+          timedOut = true;
+          wake();
+        },
+        Math.max(1, Math.ceil(deadline.at - performance.now())),
+      );
+      timer.unref();
+      slot.controlWaiters.add(wake);
+      signal.addEventListener("abort", wake, { once: true });
+    });
+  }
+
   private admit(
     mode: ServingMode,
     orgId: string | undefined,
@@ -1973,6 +2178,7 @@ export class IsolatedLanes {
     signal: AbortSignal,
     deadline: QueueDeadline,
     scope: Invocation,
+    device = false,
   ): Promise<ServingReservation> {
     const labels = this.servingLabels(mode, role, orgId);
     if (deadline.at <= performance.now()) return Promise.reject(this.expired(labels, deadline));
@@ -1980,8 +2186,18 @@ export class IsolatedLanes {
     const key = this.groupKey(mode, orgId, role);
     const group = this.groups.get(key);
     const fair = this.options.quota.admission;
-    const identity = {
-      ...fairnessKey(orgId, scope.admission),
+    const identity: Omit<FairRequest, "admit"> = {
+      // A new connection does not grant an authenticated device user another stream budget.
+      ...fairnessKey(
+        orgId,
+        device && work === "stream" && scope.admission?.accountId
+          ? { accountId: scope.admission.accountId, conversationId: scope.admission.conversationId }
+          : scope.admission,
+      ),
+      ...(device &&
+        work === "stream" && {
+          deviceStream: scope.deviceWork === "exec" ? "foreground" : "other",
+        }),
       work,
       policy: scope.orgAdmissionPolicy,
     };
@@ -2124,6 +2340,7 @@ export class IsolatedLanes {
         request,
         unary === limits.maxUnaryPerPrincipal ? limits : { ...limits, maxUnaryPerPrincipal: unary },
         limits.servingLanes * laneSlots(limits, this.laneClass)[request.work],
+        foregroundSlots(laneSlots(limits, this.laneClass).stream),
       ) ?? (quota.hasCall(request.work, this.laneClass) ? undefined : "capacity")
     );
   }
@@ -2177,7 +2394,7 @@ export class IsolatedLanes {
 
   private availableSlot(
     group: ServingGroup,
-    request: Pick<FairRequest, "work" | "principal">,
+    request: Pick<FairRequest, "work" | "principal" | "deviceStream">,
     ready: boolean,
   ): ServingLane | undefined {
     return group.pickSlot(
@@ -2187,11 +2404,12 @@ export class IsolatedLanes {
       this.limits,
       this.laneClass,
       performance.now(),
+      request.deviceStream === "foreground",
     );
   }
 
   private callsOn(slot: ServingLane): number {
-    return slot.calls.unary + slot.calls.stream;
+    return slot.calls.unary + slot.calls.stream + slot.deviceControls;
   }
 
   private claim(
@@ -2204,6 +2422,7 @@ export class IsolatedLanes {
     const releaseCall = quota.call(request.work, this.laneClass);
     const releaseFair = quota.admission.reserve(request);
     if (this.callsOn(slot) === 0) slot.busySince = performance.now();
+    if (request.deviceStream === "foreground") slot.foreground++;
     group.changeReservation(slot, request.work, request.principal, 1);
     this.startDemandHistory(group);
     // A revoked group may begin a new sample history before its old calls finish.
@@ -2217,6 +2436,7 @@ export class IsolatedLanes {
         diagnostic: this.servingDiagnostic(slot, request),
       }),
       release: () => {
+        if (request.deviceStream === "foreground") slot.foreground--;
         group.changeReservation(slot, request.work, request.principal, -1);
         demand?.change(request.work, -1, performance.now());
         releaseFair();
@@ -2360,6 +2580,10 @@ export class IsolatedLanes {
       opening,
       ready: false,
       closing: false,
+      foreground: 0,
+      deviceControls: 0,
+      reserved: new Set(),
+      controlWaiters: new Set(),
       calls: { unary: 0, stream: 0 },
       slots,
       unaryByPrincipal: new Map(),
@@ -2614,6 +2838,7 @@ export class IsolatedLanes {
 
   private retire(slot: ServingLane): void {
     slot.closing = true;
+    for (const wake of slot.controlWaiters) wake();
     this.bookBusy(slot);
   }
 
@@ -2827,6 +3052,17 @@ export class IsolatedLanes {
         acceptErrorDetail: true,
         ...(kind === "serving" && {
           limits: { inFlight: slots.unary + slots.stream },
+          reservedCallback: (method, payload) => {
+            if (
+              method !== "broker.device.control" ||
+              !payload ||
+              typeof payload !== "object" ||
+              !("invocation" in payload) ||
+              typeof payload.invocation !== "string"
+            )
+              return;
+            return reservedSlot(invocations.get(payload.invocation)?.deviceWork);
+          },
           // an HTTP route invocation (a stream slot) waits in at most two calls at a time: one
           // for write credit, one for a socket message; and each call with request bus
           // subscriptions in one for its next event; counted apart from the other requests
@@ -2862,6 +3098,10 @@ export class IsolatedLanes {
           ) {
             throw new IsolatedRpcError("refused");
           }
+          const control = reservedSlot(scope.deviceWork);
+          // A control cannot request generic broker services, leases or credentials.
+          if (!!control !== (method === "broker.device.control"))
+            throw new IsolatedRpcError("refused");
           if (method === ISOLATED_DB_LEASE) {
             // Only an org lane has a database socket. The token is good for one connection that
             // serves this invocation, in the lane's org, until the invocation ends.
@@ -2886,7 +3126,10 @@ export class IsolatedLanes {
           const traced = traceCallback(scope.diagnosticCallId, method);
           let releaseService: () => void;
           try {
-            if (
+            if (control) {
+              // RPC already holds this invocation's sole reserved callback until broker exit.
+              releaseService = () => {};
+            } else if (
               (scope.http && HTTP_WAIT_METHODS.has(method)) ||
               method === "broker.net.receive" ||
               method === REQUEST_BUS_WAIT_METHOD
