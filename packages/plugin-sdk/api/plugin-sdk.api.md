@@ -1366,6 +1366,9 @@ export function decodeDialInStreamData(message: Uint8Array): {
 };
 
 // @public
+export function decodeServiceNetworkAck(body: Uint8Array, expected: ServiceNetworkAck): ServiceNetworkAck | null;
+
+// @public
 export const DEFAULT_SANDBOX_ROOTS: Readonly<SandboxRoots>;
 
 // @public
@@ -1791,6 +1794,7 @@ export interface DeviceProvider {
         timeoutMs: number;
         signal: AbortSignal;
         admission?: ServiceAdmission;
+        route?: ServiceNetworkRoute;
     }): Promise<Uint8Array>;
     serviceStatus?(h: SandboxHandle, name: string, signal: AbortSignal): Promise<DeviceServiceStatus>;
     startBackground(h: SandboxHandle, req: ExecRequest, signal: AbortSignal): Promise<{
@@ -1806,6 +1810,7 @@ export interface DeviceProvider {
     stopService?(h: SandboxHandle, name: string, signal: AbortSignal): Promise<void>;
     stopTree?(h: SandboxHandle, tree: TreeStop, signal: AbortSignal): Promise<TreeStop>;
     suspend(h: SandboxHandle, signal: AbortSignal): Promise<void>;
+    syncServiceNetwork?(h: SandboxHandle, snapshot: ServiceNetworkSnapshot, signal: AbortSignal): Promise<ServiceNetworkAck>;
     writeFile(h: SandboxHandle, args: {
         path: string;
         bytes: Uint8Array;
@@ -2397,6 +2402,12 @@ export function encodeServiceEventFrame(e: {
 
 // @public
 export function encodeServiceMessage(body: Uint8Array): Uint8Array;
+
+// @public
+export function encodeServiceNetworkAck(value: ServiceNetworkAck): Uint8Array;
+
+// @public
+export function encodeServiceNetworkEnvelope(value: ServiceNetworkEnvelope): Uint8Array;
 
 // @public
 export function encodeServiceRequestEnvelope(envelope: ServiceRequestEnvelope): Uint8Array;
@@ -4938,6 +4949,18 @@ export function parseServiceControlEnvelope(body: Uint8Array): ServiceControlEnv
 export function parseServiceFrameFromService(b: Uint8Array): ServiceEventFrame | null;
 
 // @public
+export function parseServiceNetworkAck(value: unknown, expected: ServiceNetworkAck): ServiceNetworkAck;
+
+// @public
+export function parseServiceNetworkEnvelope(body: Uint8Array): ServiceNetworkEnvelope | null;
+
+// @public
+export function parseServiceNetworkRoute(value: unknown): ServiceNetworkRoute;
+
+// @public
+export function parseServiceNetworkSnapshot(value: unknown): ServiceNetworkSnapshot;
+
+// @public
 export function parseServicePlacement(value: unknown, flags: {
     host?: true | undefined;
     ifRunning?: boolean | undefined;
@@ -6244,7 +6267,16 @@ export interface SecretReferenceUse {
 export const SEMVER_VERSION_RE: RegExp;
 
 // @public
-export const SERVICE_CONNECTION_KINDS: readonly ["request", "stream", "refreshDeadline", "stopTree"];
+export const SERVICE_CONNECTION_KINDS: readonly ["request", "stream", "refreshDeadline", "stopTree", "network"];
+
+// @public
+export const SERVICE_NETWORK_MAX_HOSTS = 64;
+
+// @public
+export const SERVICE_NETWORK_MAX_LEASE_MS = 60000;
+
+// @public
+export const SERVICE_NETWORK_MAX_SCOPES = 64;
 
 // @public
 export interface ServiceAdmission extends TreeStop, TargetLaunch {
@@ -6303,6 +6335,49 @@ export class ServiceMessageDecoder {
 }
 
 // @public
+export interface ServiceNetworkAck {
+    epoch: string;
+    revision: number;
+    service: string;
+}
+
+// @public
+export interface ServiceNetworkBinding extends ServiceNetworkRoute {
+    proxy: ServiceNetworkProxy;
+}
+
+// @public
+export interface ServiceNetworkEnvelope extends ServiceNetworkAck {
+    expiresAt: number;
+    kind: "network";
+    scopes: ServiceNetworkBinding[];
+}
+
+// @public
+export interface ServiceNetworkProxy {
+    password: string;
+    server: string;
+    username: string;
+}
+
+// @public
+export interface ServiceNetworkRoute {
+    conversationId: string;
+    scopeId: string;
+}
+
+// @public
+export interface ServiceNetworkScope extends ServiceNetworkRoute {
+    hosts: string[];
+}
+
+// @public
+export interface ServiceNetworkSnapshot extends ServiceNetworkAck {
+    expiresAt: number;
+    scopes: ServiceNetworkScope[];
+}
+
+// @public
 export interface ServicePlacement {
     generation: number;
     placementId: string;
@@ -6312,6 +6387,7 @@ export interface ServicePlacement {
 export interface ServiceRequestEnvelope {
     admission?: ServiceAdmission;
     kind: "request";
+    route?: ServiceNetworkRoute;
 }
 
 // @public

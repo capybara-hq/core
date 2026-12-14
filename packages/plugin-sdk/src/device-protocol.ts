@@ -119,6 +119,7 @@ export const DEVICE_SERVICE_OPS = Object.freeze([
   "service.status",
   "service.request",
   "service.event.ack",
+  "service.network",
 ] as const);
 
 /** A device service request op ({@link DEVICE_SERVICE_OPS}). */

@@ -2879,6 +2879,7 @@ export interface KernelDatabase {
   device_conversation_notices: DeviceConversationNoticesTable;
   device_loopback_grants: DeviceLoopbackGrantsTable;
   device_site_grants: DeviceSiteGrantsTable;
+  device_service_networks: DeviceServiceNetworksTable;
   device_private_hosts: DevicePrivateHostsTable;
   conversation_device_directories: ConversationDeviceDirectoriesTable;
   device_host_services: DeviceHostServicesTable;
@@ -3642,4 +3643,20 @@ export type KernelSchemaDb = Kysely<KernelDatabase>;
 // biome-ignore lint/suspicious/noExplicitAny: 入口处接收无表结构类型的实例
 export function kernelDb(db: Kysely<any>): KernelSchemaDb {
   return db.withSchema("capybara") as unknown as KernelSchemaDb;
+}
+
+/** 0271. One full replacement per device service, bound to its authenticated enrollment. */
+export interface DeviceServiceNetworksTable {
+  org_id: string;
+  device_id: string;
+  account_id: string;
+  machine_id: string;
+  epoch: string;
+  service: string;
+  generation: string;
+  revision: Int8;
+  expires_at: Ts;
+  pending: boolean;
+  provenance: string;
+  scopes: Json<{ conversationId: string; scopeId: string; hosts: string[]; authority: string }[]>;
 }
