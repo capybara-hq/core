@@ -10,7 +10,10 @@ import {
   type ServiceNetworkSnapshot,
 } from "@capybara-hq/plugin-sdk";
 import type { Selectable } from "kysely";
-import type { DeviceServiceNetworksTable } from "../db/kernel-schema.js";
+import type {
+  DeviceServiceNetworksTable,
+  ExtensionRevisionGrantsTable,
+} from "../db/kernel-schema.js";
 import { NETWORK_LEASE_MS } from "./service-network-timing.js";
 import { BROWSER_SERVICE } from "./service-networks.js";
 
@@ -37,29 +40,77 @@ export function unavailable() {
   );
 }
 
-export function reviewedBrowser(grant: {
-  extension: string;
-  service: string;
-  platform: boolean;
-  authority: string;
-  source: string;
-  keys: string[];
-  disabled_keys: string[];
-  retired_keys: string[];
-}) {
+export type BrowserGrant = Pick<
+  Selectable<ExtensionRevisionGrantsTable>,
+  | "plugin"
+  | "version"
+  | "sha512"
+  | "generation"
+  | "state"
+  | "authority"
+  | "source"
+  | "keys"
+  | "disabled_keys"
+  | "retired_keys"
+  | "continued_version"
+  | "continued_sha512"
+  | "continued_generation"
+>;
+
+export const MAX_BROWSER_HOPS = 64;
+
+function identity(row: BrowserGrant) {
+  return JSON.stringify([row.plugin, row.version, row.sha512, row.generation]);
+}
+
+/** Follow only the recorded generations. A later review cannot revive an earlier chain. */
+export function reviewedBrowser(
+  grant: BrowserGrant & {
+    service: string;
+    platform: boolean;
+  },
+  ancestors: BrowserGrant[],
+  warn: () => void,
+) {
+  if (!grant.platform || grant.plugin !== "browser" || grant.service !== BROWSER_SERVICE)
+    return false;
   const key = "permissions.deviceaccess:browser";
-  return (
-    grant.platform &&
-    grant.extension === "browser" &&
-    grant.service === BROWSER_SERVICE &&
-    ((grant.authority === "super_admin" && grant.source === "review") ||
-      (grant.authority === "operator" &&
-        ["operator_config", "operator_cli"].includes(grant.source))) &&
-    grant.keys.includes(key) &&
-    !grant.keys.includes("permissions.deviceaccess.host:browser") &&
-    !grant.disabled_keys.includes(key) &&
-    !grant.retired_keys.includes(key)
-  );
+  const rows = new Map(ancestors.map((row) => [identity(row), row]));
+  const visited = new Set<string>();
+  let row: BrowserGrant | undefined = grant;
+  while (row) {
+    const id = identity(row);
+    if (
+      visited.has(id) ||
+      row.authority !== grant.authority ||
+      (row.state !== "approved" && row.state !== "partially_revoked") ||
+      !row.keys.includes(key) ||
+      row.keys.includes("permissions.deviceaccess.host:browser") ||
+      row.disabled_keys.includes(key) ||
+      row.retired_keys.includes(key)
+    )
+      return false;
+    if (row.source !== "continuity") {
+      return (
+        (row.authority === "super_admin" && row.source === "review") ||
+        (row.authority === "operator" && ["operator_config", "operator_cli"].includes(row.source))
+      );
+    }
+    if (visited.size >= MAX_BROWSER_HOPS) {
+      warn();
+      return false;
+    }
+    visited.add(id);
+    row = rows.get(
+      JSON.stringify([
+        grant.plugin,
+        row.continued_version,
+        row.continued_sha512,
+        row.continued_generation,
+      ]),
+    );
+  }
+  return false;
 }
 
 function destinations({ decisions }: Decisions) {

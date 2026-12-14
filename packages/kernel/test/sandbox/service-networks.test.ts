@@ -17,9 +17,11 @@ describe("Browser network delivery", () => {
 });
 
 import {
+  type BrowserGrant,
   boundedInputs,
   buildReplacement,
   exactRoute,
+  MAX_BROWSER_HOPS,
   reviewedBrowser,
 } from "../../src/sandbox/service-network-snapshot.js";
 
@@ -113,7 +115,14 @@ describe("full service replacement", () => {
   );
   it("requires reviewed platform sandbox Browser provenance", () => {
     const good = {
-      extension: "browser",
+      plugin: "browser",
+      version: "root",
+      sha512: "digest",
+      generation: 1,
+      state: "approved",
+      continued_version: null,
+      continued_generation: null,
+      continued_sha512: null,
       service: "browser.browser",
       platform: true,
       authority: "super_admin",
@@ -121,19 +130,73 @@ describe("full service replacement", () => {
       keys: ["permissions.deviceaccess:browser"],
       disabled_keys: [] as string[],
       retired_keys: [] as string[],
-    };
-    expect(reviewedBrowser(good)).toBe(true);
+    } satisfies BrowserGrant & { platform: boolean; service: string };
+    const check = (
+      change: Partial<BrowserGrant & { platform: boolean; service: string }>,
+      rows: BrowserGrant[] = [],
+    ) =>
+      reviewedBrowser({ ...good, ...change }, rows, () => {
+        throw new Error("unexpected depth limit");
+      });
+    expect(check({})).toBe(true);
     for (const change of [
       { service: "browser.other" },
-      { extension: "other" },
+      { plugin: "other" },
       { platform: false },
       { authority: "auto" },
       { source: "auto" },
       { keys: [...good.keys, "permissions.deviceaccess.host:browser"] },
       { disabled_keys: good.keys },
       { retired_keys: good.keys },
-    ])
-      expect(reviewedBrowser({ ...good, ...change })).toBe(false);
+    ] satisfies Parameters<typeof check>[0][])
+      expect(check(change)).toBe(false);
+
+    const next = (version: string, parent: string): BrowserGrant => ({
+      ...good,
+      version,
+      source: "continuity",
+      continued_version: parent,
+      continued_sha512: good.sha512,
+      continued_generation: 1,
+    });
+    const leaf = next("leaf", "middle");
+    const middle = next("middle", "root");
+    expect(check(leaf, [middle, good])).toBe(true);
+    for (const source of ["operator_config", "operator_cli"] as const) {
+      expect(
+        check({ ...leaf, authority: "operator" }, [
+          { ...middle, authority: "operator" },
+          { ...good, authority: "operator", source },
+        ]),
+      ).toBe(true);
+    }
+    expect(check(leaf, [middle])).toBe(false);
+    expect(check(leaf, [middle, { ...good, generation: 2 }])).toBe(false);
+    expect(check(leaf, [middle, next("root", "middle")])).toBe(false);
+    const auto = { ...good, source: "auto", authority: "auto" } as const;
+    expect(check(leaf, [middle, auto])).toBe(false);
+    expect(check({ ...leaf, authority: "auto" }, [{ ...middle, authority: "auto" }, auto])).toBe(
+      false,
+    );
+    for (const change of [
+      { keys: [] },
+      { keys: [...good.keys, "permissions.deviceaccess.host:browser"] },
+      { disabled_keys: good.keys },
+      { retired_keys: good.keys },
+      { authority: "operator" },
+      { state: "retired" },
+    ] satisfies Partial<BrowserGrant>[])
+      expect(check(leaf, [{ ...middle, ...change }, good])).toBe(false);
+    const chain = Array.from({ length: MAX_BROWSER_HOPS }, (_, i) =>
+      next(String(i), String(i + 1)),
+    );
+    let warned = false;
+    expect(
+      reviewedBrowser({ ...good, ...next("leaf", "0") }, chain, () => {
+        warned = true;
+      }),
+    ).toBe(false);
+    expect(warned).toBe(true);
   });
 });
 

@@ -115,6 +115,46 @@ describe("buildRevisionReview: re-consent matrix", () => {
     expect(r.blocked).toBeUndefined();
   });
 
+  it.each(["permissions.deviceaccess:browser", "permissions.deviceaccess.host:browser"])(
+    "requires review when adding %s",
+    (key) => {
+      const browser = "permissions.deviceaccess:browser";
+      const host = key !== browser;
+      const purpose = { en: "Browse", zh: "浏览" };
+      const set = buildPermissionSet({
+        provides: [],
+        config: { deployment: [] },
+        tables: [],
+        permissions: {
+          network: ["api.example.com"],
+          deviceAccess: { services: ["browser"], ...(host && { hostServices: ["browser"] }) },
+        },
+        purposes: new Map([
+          ["permissions.network:api.example.com", network],
+          [browser, purpose],
+          [key, purpose],
+        ]),
+      });
+      // Keep even the full-access rows so only the newly requested key can trigger review.
+      const decision = executionDecision({
+        keys: permissionKeys(set),
+        server: true,
+        host: "not_configured",
+      });
+      const purposes = grantPurposeRows(set, decision).rows.filter((row) => row.key !== key);
+      const previous = previousGrant({
+        keys: purposes.map((row) => row.key),
+        purposes,
+        realms: decision.fullAccess,
+      });
+      const { consent } = review({ set, previous });
+      expect(consent).toMatchObject({
+        kind: "review",
+        reason: expect.stringContaining(`${key} is not served`),
+      });
+    },
+  );
+
   it("continues a narrower revision (a removed key)", () => {
     const narrower = previousGrant({
       keys: [...previousGrant().keys, "permissions.secrets"],

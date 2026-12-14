@@ -83,6 +83,7 @@ it("binds the authenticated owner to live approvals, retries a lost receipt and 
         deviceSandboxFacts: async () => ({ box: { loopbackPorts: true, outsideSandbox: true } }),
       } as unknown as import("../../src/sandbox/permission-facts.js").PermissionFacts,
       registry,
+      createLogger("error"),
     );
     const sent: ServiceNetworkSnapshot[] = [];
     let lose = true;
@@ -593,6 +594,46 @@ it("binds the authenticated owner to live approvals, retries a lost receipt and 
     expect(await pkg()).toBeUndefined();
     await sql`INSERT INTO capybara.extension_revision_grant_orgs(plugin,version,sha512,generation,org_id)
      VALUES('browser','1',repeat('a',128),1,'o')`.execute(raw);
+    expect(await pkg()).toBeTruthy();
+    // Upgrade twice. Only the installed generation is named by the install.
+    await sql`
+      INSERT INTO capybara.extension_revision_grants(plugin,version,sha512,generation,keys,purposes,purposes_digest,review_hash,approval_scope,source,authority,publisher_evidence)
+      SELECT plugin,v,sha512,1,keys,purposes,purposes_digest,review_hash,'all',source,authority,publisher_evidence
+      FROM capybara.extension_revision_grants CROSS JOIN (VALUES ('middle'),('root')) AS versions(v)
+      WHERE plugin='browser' AND version='1';
+      UPDATE capybara.extension_revision_grants SET source='continuity', continued_version='middle',
+        continued_sha512=sha512, continued_generation=1 WHERE plugin='browser' AND version='1';
+    `.execute(raw);
+    expect(await pkg()).toBeTruthy();
+    await sql`UPDATE capybara.extension_revision_grants SET source='continuity', continued_version='root',
+        continued_sha512=sha512, continued_generation=1 WHERE plugin='browser' AND version='middle'`.execute(
+      raw,
+    );
+    expect(await pkg()).toBeTruthy();
+    await tx.run(async () => {
+      expect(await authority.provenance("o")).toBeTruthy();
+      for (const version of ["root", "middle"]) {
+        await expect(
+          sql`SELECT generation FROM capybara.extension_revision_grants
+          WHERE plugin='browser' AND version=${version} FOR UPDATE NOWAIT`.execute(raw),
+        ).rejects.toMatchObject({ code: "55P03" });
+      }
+    });
+    for (const version of ["root", "middle"]) {
+      await db
+        .updateTable("extension_revision_grants")
+        .set({ state: "revoked" })
+        .where("plugin", "=", "browser")
+        .where("version", "=", version)
+        .execute();
+      expect(await pkg()).toBeUndefined();
+      await db
+        .updateTable("extension_revision_grants")
+        .set({ state: "approved" })
+        .where("plugin", "=", "browser")
+        .where("version", "=", version)
+        .execute();
+    }
     expect(await pkg()).toBeTruthy();
     await sql`UPDATE capybara.component_org_switches SET enabled=false WHERE component_id='browser' AND org_id='o'`.execute(
       raw,
