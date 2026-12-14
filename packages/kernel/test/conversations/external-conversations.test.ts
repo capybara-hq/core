@@ -38,7 +38,6 @@ import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import { personOf } from "../../src/device-access/person-handles.js";
 import { ConversationDevices } from "../../src/devices/conversation-devices.js";
-import { ExtensionHost } from "../../src/extensions/host.js";
 import { ExtensionPointDefaults } from "../../src/extensions/point-defaults.js";
 import { ExtensionRegistry } from "../../src/extensions/registry.js";
 import { KernelConfigService } from "../../src/infra/config/kernel-config.service.js";
@@ -56,10 +55,12 @@ import { drainOutbox } from "../helpers/outbox.js";
 import {
   createOrgWithProviders,
   enableExtensions,
+  observeFixtureGrants,
   PW,
   type Req,
   runConfig,
   session,
+  setFixtureExtensionEnabled,
   startKernel,
   type TestKernel,
   waitFor,
@@ -167,7 +168,7 @@ beforeAll(async () => {
   setFakeTargetDevices([onDevice(device)]);
   // Serving can precede the replica observing the fixture grants. If the epoch changes
   // during the first mirror write, its fence rejects the write and the worker retries start.
-  expect(await k.app.get(ExtensionHost)["grantEpoch"].refreshAfterCommit()).toBeDefined();
+  await observeFixtureGrants(k);
   const points = k.app.get(ExtensionPointDefaults);
   await waitFor(
     () => withOrgScope(orgId, () => points.serves(orgId, TARGET_POINT, EXT)),
@@ -181,7 +182,7 @@ afterEach(async () => {
   setFakeTargetOnCall(undefined);
   setFakeTargetDevices([onDevice(device)]);
   setFakeTargetFail(undefined);
-  await enableExtensions(raw, orgId, EXT);
+  await setFixtureExtensionEnabled(k, raw, orgId, EXT, true);
 });
 
 afterAll(async () => {
@@ -940,10 +941,7 @@ describe("later calls", () => {
   it("a disabled target refuses sends with conversation.target_unavailable and owes nothing", async () => {
     const id = await startConversation("soon off");
     const before = (await eventsOf(id)).length;
-    await withOrgScope(orgId, () =>
-      sql`UPDATE capybara.component_org_switches SET enabled = false
-        WHERE kind = 'extension' AND component_id = ${EXT} AND org_id = ${orgId}`.execute(raw),
-    );
+    await setFixtureExtensionEnabled(k, raw, orgId, EXT, false);
     const r = await send(id, { text: "anyone?" });
     expect(r.statusCode).toBe(409);
     expect(errCode(r)).toBe("conversation.target_unavailable");
@@ -1315,14 +1313,11 @@ describe("the mirror", () => {
       ),
     ).rejects.toMatchObject({ name: "CtxReadError", code: "invalid_args" });
     // an org where it is off
-    await withOrgScope(orgId, () =>
-      sql`UPDATE capybara.component_org_switches SET enabled = false
-        WHERE kind = 'extension' AND component_id = ${EXT} AND org_id = ${orgId}`.execute(raw),
-    );
+    await setFixtureExtensionEnabled(k, raw, orgId, EXT, false);
     await expect(
       withOrgScope(orgId, () => ctx.appendExternal({ orgId, conversationId: id, events: [event] })),
     ).rejects.toMatchObject({ name: "CtxReadError", code: "org_disabled" });
-    await enableExtensions(raw, orgId, EXT);
+    await setFixtureExtensionEnabled(k, raw, orgId, EXT, true);
     // a malformed event names its field
     await expect(
       withOrgScope(orgId, () =>
@@ -1339,9 +1334,23 @@ describe("the mirror", () => {
     await withOrgScope(orgId, () =>
       ctx.appendExternal({ orgId, conversationId: id, events: [event, event] }),
     );
-    await withOrgScope(orgId, () =>
-      ctx.appendExternal({ orgId, conversationId: id, events: [event] }),
-    );
+    // Deliver the delayed switch poll just before the final grant fence. The duplicate
+    // skips the counter update, so no intervening query can mask the epoch change.
+    const log = k.app.get(EventLog);
+    const appendReport = log.appendInReport.bind(log);
+    const poll = vi.spyOn(log, "appendInReport").mockImplementationOnce(async (...args) => {
+      const report = await appendReport(...args);
+      await observeFixtureGrants(k);
+      return report;
+    });
+    try {
+      await withOrgScope(orgId, () =>
+        ctx.appendExternal({ orgId, conversationId: id, events: [event] }),
+      );
+      expect(poll).toHaveBeenCalledOnce();
+    } finally {
+      poll.mockRestore();
+    }
     expect(await echoes(id)).toEqual(["echo: mine", "sneaky"]);
   });
 
