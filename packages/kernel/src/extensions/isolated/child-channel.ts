@@ -31,7 +31,7 @@ function bodyForWire(
 function remoteBroker(
   call: InvokeBroker,
   current: AbortSignal,
-  metadata: Pick<ChannelBroker, "credentialPresent" | "configVersion">,
+  metadata: Pick<ChannelBroker, "identity" | "credentialPresent" | "configVersion">,
   file?: Uint8Array,
 ): ChannelBroker {
   return {
@@ -82,7 +82,7 @@ async function pull(call: InvokeBroker, size: number, signal: AbortSignal) {
 type Wire = {
   config: unknown;
   callback?: string;
-  broker?: Pick<ChannelBroker, "credentialPresent" | "configVersion">;
+  broker?: Pick<ChannelBroker, "identity" | "credentialPresent" | "configVersion">;
   file?: object;
   request?: object;
   size: number;

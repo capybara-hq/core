@@ -22,6 +22,12 @@ import type { PlatformBoundFetch } from "../net/platform-routes.js";
 import { TELEGRAM_PUBLIC, telegramMethods } from "../net/telegram-endpoint.js";
 import { SlackCommands } from "./slack-command.js";
 
+// Keep decimal IDs as strings. Only the first capture is public.
+const telegramToken = /^([0-9]+):([A-Za-z0-9_-]+)$/;
+function telegramParts(token: unknown) {
+  return typeof token === "string" && token.length <= 4096 ? telegramToken.exec(token) : null;
+}
+
 type Fields = Record<string, unknown>;
 type Scheme = Declaration["scheme"];
 type Operation = Declaration["operation"];
@@ -69,7 +75,7 @@ export function channelSchema(raw: unknown, items: readonly Declaration[]) {
       vendor === "slack"
         ? { botToken: /^xoxb-/, appToken: /^xapp-/ }
         : vendor === "telegram"
-          ? { botToken: /^\d+:[A-Za-z0-9_-]+$/, webhookSecret: /^[A-Za-z0-9_-]{1,256}$/ }
+          ? { botToken: telegramToken, webhookSecret: /^[A-Za-z0-9_-]{1,256}$/ }
           : vendor === "lark"
             ? { appId: /^cli_[0-9a-fA-F]{16}$/ }
             : {};
@@ -193,6 +199,10 @@ export function authenticate(
       .flat()
       .map((key) => c[key])
       .filter((v): v is string => typeof v === "string" && !!v);
+    if (scheme === "telegram-secret-header") {
+      const suffix = telegramParts(c.botToken)?.[2];
+      if (suffix) privateValues.push(suffix);
+    }
     if (
       (scheme === "slack-signature" || scheme === "lark-event") &&
       payload.type === "url_verification"
@@ -340,6 +350,12 @@ export function channelAuthority(env: Environment) {
       delete projection[key];
     }
   }
+  const telegram = env.declarations.some(
+    (d) => d.scheme === "telegram-bot" && d.operation === env.operation,
+  )
+    ? telegramParts(c.botToken)
+    : null;
+  if (telegram?.[2]) secrets.add(telegram[2]);
   const bindGrant = async (key: string) => {
     const signal = await env.grant(key);
     signal.throwIfAborted();
@@ -535,8 +551,8 @@ export function channelAuthority(env: Environment) {
           tenant,
         );
       } else if (api.platform === "telegram") {
-        const token = field(c, "botToken");
-        if (!/^\d+:[A-Za-z0-9_-]+$/.test(token)) return deny();
+        if (!telegram) return deny();
+        const token = telegram[0];
         if (root === TELEGRAM_PUBLIC || fixture?.plugin === "telegram")
           response = await fetch(new URL(`${root}/bot${token}/${api.method}`), live, "POST", body);
         else {
@@ -601,6 +617,7 @@ export function channelAuthority(env: Environment) {
     });
   };
   const broker: ChannelBroker = {
+    ...(telegram?.[1] && { identity: { botId: telegram[1] } }),
     credentialPresent: present,
     configVersion: env.version ?? randomUUID(),
     request,

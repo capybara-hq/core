@@ -165,6 +165,7 @@ export class ChannelExchange {
     }
     if (broker)
       out.broker = {
+        ...(broker.identity && { identity: { botId: broker.identity.botId } }),
         credentialPresent: broker.credentialPresent,
         configVersion: broker.configVersion,
       };

@@ -430,6 +430,9 @@ export type ChannelApiRequest = {
 export interface ChannelBroker {
     readonly configVersion: string;
     readonly credentialPresent: Readonly<Record<string, boolean>>;
+    readonly identity?: {
+        readonly botId: string;
+    };
     openSocket(signal?: AbortSignal): Promise<{
         platform: "slack";
         socket: ExtensionWebSocket;
