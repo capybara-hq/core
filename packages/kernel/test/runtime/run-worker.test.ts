@@ -2,7 +2,7 @@ import { startTestPostgres, startTestRedis, type TestContainer } from "@capybara
 import { Queue } from "bullmq";
 import { Redis } from "ioredis";
 import { sql } from "kysely";
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { KernelConfig } from "../../src/config/schema.js";
 import { conversationTopic, EventLog } from "../../src/conversations/event-log.js";
 import type { ConversationEvent } from "../../src/conversations/events.js";
@@ -19,6 +19,8 @@ import {
   runModelStep,
   WRAP_UP_REMINDER,
 } from "../../src/runtime/model-call.js";
+import { modelSchedulingForRun } from "../../src/runtime/run-execution.js";
+import * as principals from "../../src/runtime/run-principal.js";
 import { RUN_QUEUE_NAME, RunQueue, runJobId } from "../../src/runtime/run-queue.js";
 import { AGENT_LOOP_FACTORY, type AgentLoopFactory } from "../../src/runtime/run-steps.js";
 import { RUN_HOOKS, type RunHooks } from "../../src/runtime/run-worker.js";
@@ -180,6 +182,46 @@ const textOf = (e: ConversationEvent) =>
   e.type === "assistant_message"
     ? e.payload.content.flatMap((b) => (b.type === "text" ? [b.text] : [])).join("")
     : "";
+
+it.each([0, 2])(
+  "derives the run scheduling identity with member limit %i",
+  async (memberRunConcurrency) => {
+    const seen: unknown[] = [];
+    await worker(
+      { memberRunConcurrency },
+      {
+        loop: (deps) => ({
+          async run(ctx) {
+            seen.push(modelSchedulingForRun()?.admission);
+            return new SequentialLoop(deps).run(ctx);
+          },
+        }),
+      },
+    );
+    const { orgId, convId } = await setup();
+    await postMessage(req, orgId, convId, "echo:hi");
+    await waitForTerminal(db, convId);
+    expect(seen).toEqual([{ accountId: ownerId, conversationId: convId }]);
+    expect(modelSchedulingForRun()).toBeUndefined();
+  },
+);
+
+it("fails the worker job on a principal lookup error before entering the model loop", async () => {
+  const { orgId, convId } = await setup();
+  await postMessage(req, orgId, convId, "echo:hi");
+  const lookup = vi
+    .spyOn(principals, "runPrincipalAccount")
+    .mockRejectedValue(new Error("lookup unavailable"));
+  try {
+    await worker({ memberRunConcurrency: 0 });
+    const [terminal] = await waitForTerminal(db, convId);
+    expect(lookup).toHaveBeenCalled();
+    expect(terminal?.type).toBe("run_failed");
+    expect(types(await eventsOf(db, convId))).not.toContain("model_call");
+  } finally {
+    lookup.mockRestore();
+  }
+});
 
 const LOOPS: [string, AgentLoopFactory][] = [
   ["SequentialLoop", sequential],

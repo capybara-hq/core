@@ -230,6 +230,7 @@
   "runtime/permission-context.test.ts",
   "runtime/project-knowledge-read.test.ts",
   "runtime/prompt-cache-settings.test.ts",
+  "runtime/run-principal.test.ts",
   "runtime/skill-fork.test.ts",
   "runtime/stream-limit.test.ts",
   "runtime/stream.test.ts",

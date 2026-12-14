@@ -623,14 +623,15 @@ export class RunWorker {
         parseOrgSettings(conv.settings).memberRunConcurrency ??
           this.config.get().runtime.memberRunConcurrency,
       );
-      const accountId =
-        memberLimit > 0 ? await runPrincipalAccount(this.db, run, conv.kind) : undefined;
+      // Fair scheduling also needs the persisted initiator when member run limits are off.
+      // A lookup failure must fail the job before any model call can enter the service queue.
+      const accountId = await runPrincipalAccount(this.db, run, conv.kind);
       const slot = await this.quota.enter(
         conv.org_id,
         `${runId}/${lease.executionId}`,
         limit,
         ORG_QUOTA_LEASE_MS,
-        accountId ? { accountId, limit: memberLimit } : undefined,
+        accountId && memberLimit > 0 ? { accountId, limit: memberLimit } : undefined,
       );
       if (slot !== undefined) state.quota = slot;
       entered = slot !== undefined;
@@ -660,6 +661,7 @@ export class RunWorker {
               }
               return result;
             },
+            accountId,
           )
           .catch(async (err: unknown): Promise<ExecResult> => {
             if (state.abandoned) return "abandoned";

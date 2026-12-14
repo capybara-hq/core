@@ -21,6 +21,19 @@ const invocationClaim = new AsyncLocalStorage<Readonly<ExecutionClaim>>();
 export const currentExecutionClaim = (): Readonly<ExecutionClaim> | undefined =>
   invocationClaim.getStore();
 
+// Scheduling only. Keep the account out of ExecutionClaim and every authority decision.
+const modelScheduling = new AsyncLocalStorage<{
+  claim: Readonly<ExecutionClaim>;
+  admission: Readonly<{ accountId: string; conversationId: string }> | undefined;
+  live(): boolean;
+}>();
+
+export function modelSchedulingForRun() {
+  const scope = modelScheduling.getStore();
+  if (scope?.claim !== currentExecutionClaim()) throw new ExecutionRevoked();
+  return scope;
+}
+
 /** Set inside a tool step: every fenced transaction there is admitted exclusively. */
 const exclusiveScope = new AsyncLocalStorage<true>();
 
@@ -124,9 +137,31 @@ export class RunExecution {
     return run ? claim : null;
   }
 
-  withClaim<T>(claim: ExecutionClaim, live: () => boolean, fn: () => Promise<T>): Promise<T> {
+  withClaim<T>(
+    claim: ExecutionClaim,
+    live: () => boolean,
+    fn: () => Promise<T>,
+    schedulingAccount?: string,
+  ): Promise<T> {
     // the run works in its org (RLS spec §5.1): every query of the claimed run carries that scope
-    return withOrgScope(claim.orgId, () => this.claimed(claim, live, fn));
+    return withOrgScope(claim.orgId, () =>
+      this.claimed(claim, live, async () => {
+        const active = currentExecutionClaim();
+        if (!active) throw new ExecutionRevoked();
+        let open = true;
+        const admission = schedulingAccount
+          ? Object.freeze({ accountId: schedulingAccount, conversationId: active.rootId })
+          : undefined;
+        try {
+          return await modelScheduling.run(
+            Object.freeze({ claim: active, admission, live: () => open && live() }),
+            fn,
+          );
+        } finally {
+          open = false;
+        }
+      }),
+    );
   }
 
   private claimed<T>(claim: ExecutionClaim, live: () => boolean, fn: () => Promise<T>): Promise<T> {

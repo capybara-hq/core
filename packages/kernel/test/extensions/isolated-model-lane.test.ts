@@ -33,6 +33,7 @@ import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { KERNEL_ISOLATION_TEST_SEAMS } from "../../src/lifecycle/tokens.js";
 import { packagePath } from "../../src/packages/tgz.js";
 import { prepareModelStream } from "../../src/runtime/providers.js";
+import { RunExecution } from "../../src/runtime/run-execution.js";
 import { providerRegistryFor } from "../helpers/runtime.js";
 import { packModelFixture } from "./isolated-model-archive.js";
 import { type CredentialTrace, credentialCases } from "./isolated-model-credential-lane.js";
@@ -364,6 +365,159 @@ async function ready(orgId: string) {
     return open(caller)[Symbol.asyncIterator]();
   };
 }
+
+const execution = new RunExecution(undefined as never, undefined as never, undefined as never);
+const claim = {
+  orgId: "a",
+  rootId: "root",
+  runId: "run",
+  conversationId: "child",
+  executionId: "active",
+};
+
+it("binds a reused provider to each host account at preflight, serving and callback", async () => {
+  const { provider } = await registry.resolve("a", ref("fake-1"));
+  const preflight = vi.spyOn(quota, "admitPreflight");
+  const serving = vi.spyOn(lanes, "invoke");
+  const callback = vi.spyOn(quota, "servingCallback");
+  try {
+    const consume = async (callbacks = false) => {
+      if (callbacks) probes.length = 0;
+      for await (const _event of provider.stream(
+        {
+          ...request("echo:probe"),
+          params: { ...(callbacks && { phase: "callbacks" }), accountId: "spoofed" },
+        },
+        { signal },
+      )) {
+        /* drain */
+      }
+    };
+    await Promise.all(
+      ["one", "two"].map((account) =>
+        execution.withClaim(
+          claim,
+          () => true,
+          () => consume(),
+          account,
+        ),
+      ),
+    );
+    await consume();
+    const principals = ["account:one", "account:two", "service"];
+    expect(preflight.mock.calls.map((c) => c[3]).sort()).toEqual(principals);
+    expect(serving.mock.calls.map((c) => c[2].admission)).toEqual(
+      expect.arrayContaining([
+        { accountId: "one", conversationId: "root" },
+        { accountId: "two", conversationId: "root" },
+        undefined,
+      ]),
+    );
+    for (const account of ["one", "two", undefined])
+      await execution.withClaim(
+        claim,
+        () => true,
+        () => consume(true),
+        account,
+      );
+    for (const principal of principals)
+      expect(callback.mock.calls.some((c) => c[0] === "a\0" + principal)).toBe(true);
+    for (const [, args] of serving.mock.calls)
+      expect(JSON.stringify(args)).not.toMatch(/"one"|"two"|"root"/);
+  } finally {
+    preflight.mockRestore();
+    serving.mockRestore();
+    callback.mockRestore();
+  }
+});
+
+it("lets another account stream while the first account waits behind 16 reservations", async () => {
+  const { provider } = await registry.resolve("a", ref("fake-1"));
+  const fair = quota.admission;
+  const held = Array.from({ length: 16 }, () =>
+    fair.reserve({
+      org: "a",
+      principal: "account:one",
+      conversation: "prior",
+      work: "stream",
+      policy: undefined,
+    }),
+  );
+  const entered = gate();
+  const add = fair.add.bind(fair);
+  const spy = vi.spyOn(fair, "add").mockImplementation((call) => {
+    const remove = add(call);
+    if (call.principal === "account:one") entered.open();
+    return remove;
+  });
+  const stream = (account: string, signal: AbortSignal) =>
+    execution.withClaim(
+      claim,
+      () => true,
+      async () => {
+        for await (const _event of provider.stream(request("echo:ok"), { signal })) {
+          /* drain */
+        }
+      },
+      account,
+    );
+  const abort = new AbortController();
+  const pending = stream("one", abort.signal);
+  try {
+    await Promise.race([
+      entered.promise,
+      pending.then(() => {
+        throw new Error("principal limit bypassed");
+      }),
+    ]);
+    await stream("two", signal);
+    expect(fair.size).toBe(1);
+    abort.abort();
+    await expect(pending).rejects.toMatchObject({ kind: "aborted" });
+    expect(fair.size).toBe(0);
+  } finally {
+    abort.abort();
+    await pending.catch(() => {});
+    spy.mockRestore();
+    for (const release of held) release();
+  }
+  await stream("one", signal);
+});
+
+it("keeps the same grant denial with and without a scheduling account", async () => {
+  const open = await ready("a");
+  grants.revoke({ plugin, orgId: "a" });
+  allowed = false;
+  const attempt = async () => (await open(request("echo:test"))).next();
+  for (const account of [undefined, "one", "two"]) {
+    await expect(execution.withClaim(claim, () => true, attempt, account)).rejects.toMatchObject({
+      code: "agent.model_unavailable",
+    });
+  }
+});
+
+it("refuses detached model work after its execution scope closes", async () => {
+  const open = await ready("a");
+  const gate1 = gate();
+  let late!: Promise<unknown>;
+  await execution.withClaim(
+    claim,
+    () => true,
+    async () => {
+      late = gate1.promise.then(async () => {
+        const iter = await open(request("echo:test"));
+        try {
+          return await iter.next();
+        } finally {
+          await iter.return?.();
+        }
+      });
+    },
+    "one",
+  );
+  gate1.open();
+  await expect(late).rejects.toMatchObject({ code: "agent.model_unavailable" });
+});
 
 it("keeps each isolated catalog private even when both orgs follow platform config", async () => {
   const cache = new Map<string, string>();

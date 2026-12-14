@@ -6,6 +6,7 @@ import { currentScope, withOrgScope } from "../../infra/database/org-scope.js";
 import type { KernelIsolationTestSeams } from "../../lifecycle/tokens.js";
 import { linkSignals } from "../../linked-signal.js";
 import { logContext } from "../../log-context.js";
+import { modelSchedulingForRun } from "../../runtime/run-execution.js";
 import { untilAborted } from "../../until-aborted.js";
 import type { ExtensionPackageSection } from "../package.js";
 import { isolatedDeploymentSchema } from "./admission.js";
@@ -125,6 +126,14 @@ function dispatch(
     (ambient?.kind === "org" && ambient.orgId !== orgId)
   )
     refused();
+  // Capture at invocation, never on a provider shared by calls or on a catalog refresh.
+  const scheduling = method === "listModels" ? undefined : modelSchedulingForRun();
+  if (
+    scheduling &&
+    (ambient?.kind !== "org" || scheduling.claim.orgId !== orgId || !scheduling.live())
+  )
+    refused();
+  const admission = scheduling?.admission;
   const role = servingRole(host.roles);
   const started = performance.now();
   const deadline = Math.min(started + max, resolution.deadline ?? Infinity);
@@ -163,6 +172,7 @@ function dispatch(
     let view: ReturnType<typeof projectModelConfig> | undefined;
     const check = () => {
       checkModelCancellation(live);
+      if (scheduling && !scheduling.live()) refused();
       codec.remainingMs();
     };
     const config = () => (orgId ? withOrgScope(orgId, () => host.config(orgId)) : host.config());
@@ -173,7 +183,7 @@ function dispatch(
           orgId,
           role,
           false,
-          fairnessKey(orgId, undefined).principal,
+          fairnessKey(orgId, admission).principal,
           live,
           codec.deadline,
           true,
@@ -241,6 +251,7 @@ function dispatch(
             ...(credentialConfig && { credentialConfig }),
             signal: live,
             codec,
+            admission,
             orgAdmissionPolicy,
             receivedAt: started,
             authoritySignal: grant.authoritySignal,
