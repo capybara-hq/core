@@ -681,9 +681,15 @@ export function createStagedDevice(o: StagedDeviceOptions): StagedDevice {
     async dispose() {
       // this program ends: every service ends with it, host services included, and the
       // connection's network namespace
-      await services.stopAll({ includeHost: true, signal: AbortSignal.timeout(10_000) });
-      await linux?.netns.stop();
-      await o.dispose?.();
+      try {
+        await services.stopAll({ includeHost: true, signal: AbortSignal.timeout(10_000) });
+      } finally {
+        try {
+          await linux?.netns.stop();
+        } finally {
+          await o.dispose?.();
+        }
+      }
     },
   };
 }

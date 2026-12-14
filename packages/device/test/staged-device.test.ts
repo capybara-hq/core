@@ -370,6 +370,15 @@ describe("staged device parts (W3-M)", () => {
     };
     return netns as typeof netns & ConnectionNetns;
   };
+  it("dispose releases resources and propagates unverified host exit", async () => {
+    const netns = fakeNetns();
+    const dispose = vi.fn(async () => {});
+    const { device } = staged({ platform: "linux", netns, dispose });
+    vi.spyOn(device.services, "stopAll").mockRejectedValue(Error("Host exit unverified"));
+    await expect(device.dispose()).rejects.toThrow(/unverified/);
+    expect(netns.calls.at(-1)).toBe("stop");
+    expect(dispose).toHaveBeenCalledOnce();
+  });
   it("Linux runs sandboxed commands in the connection's namespace with its overlay directory", async () => {
     const netns = fakeNetns();
     const s = staged({ platform: "linux", netns });
@@ -1520,7 +1529,7 @@ process.on("SIGTERM", () => process.exit(0));
     const { k, s, pid, proc, errs, ended, states } = await serving();
     k.ready(0);
     k.sockets[0]?.close(DEVICE_CLOSE_PROVIDER_OFF, "provider off");
-    await vi.waitFor(() => expect(s.device.services.status(HOST_KEY).state).toBe("stopped"));
+    await s.device.services.exited(HOST_KEY);
     await hostStopped(s, pid);
     expect(errs.join("\n")).toContain(PROVIDER_OFF_MESSAGE.en);
     expect(readFileSync(join(state, "commands.log"), "utf8")).toContain(

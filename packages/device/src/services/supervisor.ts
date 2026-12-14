@@ -1136,6 +1136,15 @@ export class ServiceSupervisor {
       if (!this.o.verifyHostExit(name)) throw result.reason;
       this.placements.requireExit(name);
     }
+    // A previous failed stop may already have removed its running entry.
+    if (opts.includeHost)
+      for (const name of this.placements.names()) {
+        if (typeof this.placements.read(name)?.launch !== "object") continue;
+        signal.throwIfAborted();
+        if (this.running.has(name) || this.starting.has(name) || !this.o.verifyHostExit?.(name))
+          throw Error("Host exit unverified");
+        this.placements.requireExit(name);
+      }
   }
 
   /** Called only for the connection losing authority. Queued calls carry the old generation. */

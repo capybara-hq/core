@@ -238,6 +238,10 @@ it.each([true, false])(
     if (confirmed) await stop;
     else await expect(stop).rejects.toThrow(/unverified/);
     expect(sweep).toHaveBeenCalledOnce();
+    if (!confirmed) {
+      await expect(f.supervisor.stopAll({ includeHost: true })).rejects.toThrow(/unverified/);
+      store.confirmExit(KEY, token);
+    }
   },
 );
 it("cannot discharge a pending launch with a stale token or missing process record", async () => {
@@ -896,7 +900,9 @@ it("a host child exits when its parent's lifeline closes", async () => {
     },
     signal(),
   );
-  cleanups.push(() => proc.stop(0));
+  cleanups.push(async () => {
+    await expect(proc.stop(0)).rejects.toThrow(/observation/);
+  });
   // recorded while it runs
   expect(JSON.parse(readFileSync(join(records, `${KEY}.json`), "utf8"))).toMatchObject({
     pid: child?.pid,
@@ -904,8 +910,11 @@ it("a host child exits when its parent's lifeline closes", async () => {
   });
   // this program dies: the kernel closes the lifeline's write end, as destroying it does here
   ((child as ChildProcess).stdio[3] as Writable).destroy();
-  expect(await proc.exited).toEqual({ code: null });
-  expect(readdirSync(records)).toEqual([]);
+  await expect(proc.exited).rejects.toThrow(/observation/);
+  expect(child?.signalCode ?? child?.exitCode).not.toBeNull();
+  expect(JSON.parse(readFileSync(join(records, KEY + ".json"), "utf8")).observation).toBe(
+    "pending",
+  );
 });
 
 it("the per-connection consent file is outside every sandbox write root the device computes", async () => {
@@ -1094,7 +1103,14 @@ it.runIf(process.platform === "darwin")(
 async function recordsOf(token: string, startMs = Date.now()) {
   const dir = await realpath(await mkdtemp(join(tmpdir(), "cap-rec-")));
   cleanups.push(() => rm(dir, { recursive: true, force: true }));
-  recordHostProcess(dir, KEY, { pid: 500, pgid: 500, startMs, entry: "/x/main.cjs", token });
+  recordHostProcess(dir, KEY, {
+    pid: 500,
+    pgid: 500,
+    startMs,
+    observation: "complete",
+    entry: "/x/main.cjs",
+    token,
+  });
   return dir;
 }
 const recordingKill = (sent: number[]) =>

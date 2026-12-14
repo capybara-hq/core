@@ -4,6 +4,7 @@ import { lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync } fro
 import { basename, join } from "node:path";
 import type { Writable } from "node:stream";
 import { DEVICE_SERVICE_ID_RE } from "@capybara-hq/plugin-sdk";
+import { currentBootId } from "../boot-id.js";
 import {
   DARWIN_SNAPSHOT,
   macOrphanProcesses,
@@ -108,6 +109,9 @@ export interface HostServiceLauncherOptions {
   groupGraceMs?: number;
   /** The group grace of the lifeline guard (default: `groupGraceMs`); a test seam. */
   lifelineGraceMs?: number;
+  /** Test seams for the two failure boundaries before signaling. */
+  observeSessions?: () => HostRow[];
+  saveObservation?: typeof recordHostProcess;
   /** A test seam: the spawned child (its `stdio[3]` is the lifeline's write end). */
   onSpawn?: (child: ChildProcess) => void;
 }
@@ -117,6 +121,9 @@ export interface HostProcessRecord {
   pid: number;
   /** Observed descendants are vetoes only, never authority to signal a reused PID. */
   tracked?: number[];
+  /** A clean scan after reparenting cannot reconstruct lost parent links. */
+  observation?: "pending" | "complete";
+  bootId?: string;
   /** Its process group (it leads its own: equal to `pid`). */
   pgid: number;
   /** Start time in epoch milliseconds as the process table reports it (whole seconds). */
@@ -217,6 +224,43 @@ function processRow(pid: number): ProcessRow | undefined {
 
 type HostRow = Pick<ProcessRow, "pid" | "ppid" | "pgid" | "sid">;
 
+const bootUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const PF_KTHREAD = 0x00200000;
+
+export function parseLinuxHostRow(pid: number, stat: string): HostRow | undefined {
+  // comm may itself contain ')' and spaces. Flags are field 9, counting pid and comm.
+  const end = stat.lastIndexOf(") ");
+  if (!stat.startsWith(String(pid) + " (") || end < String(pid).length + 2)
+    throw Error("Invalid Linux process identity");
+  const fields = stat
+    .slice(end + 2)
+    .trimEnd()
+    .split(" ");
+  const state = fields[0];
+  const flags = Number(fields[6]);
+  if (
+    !state ||
+    !/^[RSDZTtXxKWPI]$/.test(state) ||
+    !/^\d+$/.test(fields[6] ?? "") ||
+    !Number.isSafeInteger(flags) ||
+    flags > 0xffffffff
+  )
+    throw Error("Incomplete Linux process state");
+  if (flags & PF_KTHREAD) return;
+  const ppid = Number(fields[1]),
+    pgid = Number(fields[2]),
+    sid = Number(fields[3]);
+  if (
+    !fields.slice(1, 4).every((v) => /^\d+$/.test(v)) ||
+    ![ppid, pgid, sid].every(Number.isSafeInteger) ||
+    pgid <= 0 ||
+    sid <= 0
+  )
+    throw Error("Invalid Linux process session");
+  if (state === "Z" || state === "X" || state === "x") return;
+  return { pid, ppid, pgid, sid };
+}
+
 function hostSessions(): HostRow[] {
   if (process.platform === "darwin") {
     const ps = spawnSync("/usr/bin/python3", ["-I", "-S", "-c", DARWIN_SNAPSHOT], {
@@ -233,13 +277,8 @@ function hostSessions(): HostRow[] {
   for (const name of readdirSync("/proc")) {
     if (!/^\d+$/.test(name)) continue;
     const stat = readFileSync(join("/proc", name, "stat"), "utf8");
-    const fields = stat.slice(stat.lastIndexOf(") ") + 2).split(" ");
-    if (!fields[0] || stat.lastIndexOf(") ") < 0) throw Error("Missing Linux process state");
-    if (fields[0] === "Z" || fields[0] === "X") continue;
-    const [ppid, pgid, sid] = fields.slice(1, 4).map(Number);
-    if (![ppid, pgid, sid].every(Number.isSafeInteger) || !sid || !pgid || ppid === undefined)
-      throw Error("Incomplete Linux process state");
-    rows.push({ pid: Number(name), ppid, pgid, sid });
+    const row = parseLinuxHostRow(Number(name), stat);
+    if (row) rows.push(row);
   }
   if (!rows.length) throw Error("Missing Linux process table");
   return rows;
@@ -328,7 +367,10 @@ export function sweepHostLeftovers(
       !rec?.pid ||
       !Number.isSafeInteger(rec.pid) ||
       rec.pid <= 1 ||
-      rec.pgid !== rec.pid
+      rec.pgid !== rec.pid ||
+      (rec.observation !== undefined &&
+        rec.observation !== "pending" &&
+        rec.observation !== "complete")
     )
       return null;
     if (
@@ -361,6 +403,17 @@ export function sweepHostLeftovers(
       const count = rec.tracked?.length ?? 0;
       track(rec, rows, processes);
       if (rec.tracked?.length !== count) writePrivate(file, JSON.stringify(rec));
+      if (rec.observation === "pending") {
+        const boot = currentBootId();
+        if (
+          !boot ||
+          !bootUuid.test(boot) ||
+          typeof rec.bootId !== "string" ||
+          !bootUuid.test(rec.bootId) ||
+          boot.toLowerCase() === rec.bootId.toLowerCase()
+        )
+          pending = true;
+      }
       if (remains(rec, rows)) pending = true;
     }
   } catch {
@@ -385,7 +438,8 @@ export function sweepHostLeftovers(
   for (const [file, rec] of records) {
     const name = basename(file, ".json");
     try {
-      o.confirmExit?.(name, rec.token);
+      // A legacy record can be cleaned up but cannot satisfy a placement token.
+      if (rec.observation !== undefined) o.confirmExit?.(name, rec.token);
       rmSync(file, { force: true });
     } catch (error) {
       o.warn?.("Cannot confirm host service exit for " + name + ": " + (error as Error).message);
@@ -523,8 +577,15 @@ export function hostServiceLauncher(o: HostServiceLauncherOptions): ServiceLaunc
           const deadline = Date.now() + graceMs;
           if (registered && o.recordDir) {
             try {
-              track(registered, readProcessTable(), []);
-              if (registered.tracked?.length) recordHostProcess(o.recordDir, req.name, registered);
+              const rows = (o.observeSessions ?? hostSessions)();
+              if (
+                !rows.some((r) => r.pid === registered?.pid && r.pgid === r.pid && r.sid === r.pid)
+              )
+                throw Error("Host leader unavailable before stop");
+              const observed: HostProcessRecord = { ...registered, observation: "complete" };
+              track(observed, rows, []);
+              (o.saveObservation ?? recordHostProcess)(o.recordDir, req.name, observed);
+              registered = observed;
             } catch {
               // Still dispatch the stop. The later session sweep retains the proof obligation.
             }
@@ -552,11 +613,14 @@ export function hostServiceLauncher(o: HostServiceLauncherOptions): ServiceLaunc
             if (o.recordDir) recordHostProcess(o.recordDir, req.name, registered);
             throw Error("Host session exit pending");
           }
+          if (registered.observation !== "complete")
+            throw Error("Host pre-stop observation unavailable");
           if (o.recordDir) {
             const persisted = JSON.parse(
               readFileSync(join(o.recordDir, req.name + ".json"), "utf8"),
             ) as HostProcessRecord;
             if (
+              persisted.observation !== "complete" ||
               persisted.token !== token ||
               persisted.pid !== registered.pid ||
               persisted.startMs !== registered.startMs
@@ -573,7 +637,18 @@ export function hostServiceLauncher(o: HostServiceLauncherOptions): ServiceLaunc
         const row = child.pid && processRow(child.pid);
         if (!lifeline || !row || row.pgid !== child.pid || entry === undefined)
           throw Error("Missing host launch identity");
-        const rec = { pid: row.pid, pgid: row.pgid, startMs: row.startMs, entry, token };
+        // Persist uncertainty before release, so even a failed observation write or
+        // a crash during stop leaves an explicit veto on same-boot recovery.
+        const bootId = currentBootId();
+        const rec: HostProcessRecord = {
+          pid: row.pid,
+          pgid: row.pgid,
+          startMs: row.startMs,
+          entry,
+          token,
+          observation: "pending",
+          ...(bootId && { bootId }),
+        };
         if (o.recordDir) recordHostProcess(o.recordDir, req.name, rec);
         registered = rec;
         signal.throwIfAborted();
