@@ -840,6 +840,18 @@ export function brokenReason(report: IsolationLoadReport): string | undefined {
     return "the in-process control arm produced no successful calls";
   }
   const isolated = report.arms.isolated;
+  // A combined p95 can hide a saturated burst. Only comparable ramp windows
+  // can supply either side of a bisection, including an isolated overload.
+  if (report.windows) {
+    for (const phase of ["steady", "burst"] as const) {
+      const invalid = report.windows[phase].find(
+        (budget) =>
+          STEP_BUDGETS.has(budget.id) && budget.status !== "PASS" && budget.status !== "MISS",
+      );
+      if (invalid)
+        return `${phase} comparison unusable for ${invalid.id} (${invalid.status})${invalid.note ? `: ${invalid.note}` : ""}`;
+    }
+  }
   let isolatedBacklog: string | undefined;
   if (report.load && report.load.offered.inboundEventsPerSecond > 0) {
     if (!report.load.channel) return "channel configuration missing";

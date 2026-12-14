@@ -16,6 +16,7 @@ import {
   summarizeAdmission,
 } from "../src/isolation-load/admission-diagnostics.js";
 import type { Arm } from "../src/isolation-load/arm.js";
+import { runCapacity } from "../src/isolation-load/capacity.js";
 import { openChannel } from "../src/isolation-load/channel-session.js";
 import { type ChannelPlan, replayChannel } from "../src/isolation-load/channel-windows.js";
 import { parseCli } from "../src/isolation-load/cli.js";
@@ -935,6 +936,92 @@ describe("channel window evidence", () => {
         ),
       ),
     ).toMatch(/driver-saturated/);
+  });
+  it.each(["burst", "steady"] as const)(
+    "stops before bisection when the %s control is saturated despite zero failures and isolated backlog",
+    async (phase) => {
+      const outDir = await mkdtemp(join(tmpdir(), "channel-control-"));
+      const visited: number[] = [];
+      try {
+        const result = runCapacity({
+          profile: capacityProfile,
+          outDir,
+          mixes: ["channel-heavy"],
+          skipFairness: true,
+          ramp: { startMembers: 100, growth: 2, maxSteps: 5, bisect: true },
+          runner: async ({ step }) => {
+            if (!step) throw new Error("Expected ramp");
+            visited.push(step.members);
+            const knee = step.members === 200;
+            const report = evidence(knee ? "growing" : "healthy");
+            const { control, isolated } = report.arms;
+            if (!control || !isolated || !report.load) throw new Error("Missing arms");
+            report.load.offered.modelStreams = step.schedule.offered.modelStreams;
+            for (const side of [control, isolated]) {
+              const model = arm(side.kind, 0);
+              side.workloads.model = model.workloads.model;
+              side.model = model.model;
+              expect(side.samples.failed).toBe(0);
+            }
+            const modelBudgets = (p95: number) => {
+              const baseline = {
+                ...control,
+                model: { ...control.model, firstDelta: { ...control.model.firstDelta, p95 } },
+              };
+              return evaluateBudgets({
+                profile: "capacity",
+                budgets: capacityProfile.budgets,
+                tokensPerSecond: 20,
+                control: baseline,
+                isolated,
+                overhead: overheadOf(isolated, baseline),
+                revocation: { status: "skipped", reason: "ramp" },
+              }).filter((b) => b.id.startsWith("model-"));
+            };
+            report.budgets = modelBudgets(50);
+            report.windows = {
+              steady: modelBudgets(knee && phase === "steady" ? 250 : 50),
+              burst: modelBudgets(knee && phase === "burst" ? 250 : 50),
+            };
+            if (knee) {
+              expect(report.budgets.map((b) => b.status)).toEqual(["PASS", "PASS"]);
+              expect(report.windows[phase][0]).toMatchObject({
+                status: "invalid: host/harness saturated",
+                note: expect.stringMatching(/250.00 ms.*200.00 ms/),
+              });
+              expect(isolated.channel.windows[1]?.pressure.persistent).toBe(true);
+            }
+            const broken = brokenReason(report);
+            return { report, ...(broken && { broken }) };
+          },
+        });
+        await expect(result).rejects.toThrow(
+          new RegExp(`no usable data: .*${phase}.*invalid: host/harness saturated`),
+        );
+        expect(visited).toEqual([100, 200]);
+      } finally {
+        await rm(outDir, { recursive: true, force: true });
+      }
+    },
+  );
+  it("distinguishes invalid step budgets from intentionally skipped non-step checks", () => {
+    const report = evidence("growing");
+    const skipped = {
+      id: "revocation",
+      label: "test",
+      target: "test",
+      value: null,
+      unit: "ms",
+      status: "SKIPPED",
+    } as const;
+    report.windows = { steady: [skipped], burst: [skipped] };
+    expect(brokenReason(report)).toMatch(/^channel backlog persists in the isolated arm/);
+    report.windows.steady.push({
+      ...skipped,
+      id: "model-throughput",
+      status: "invalid: boundary sensitive",
+    });
+    expect(brokenReason(report)).toMatch(/steady.*model-throughput.*invalid: boundary sensitive/);
   });
   it("checks the other window and control failures before reporting isolated backlog", () => {
     const report = evidence("healthy");
