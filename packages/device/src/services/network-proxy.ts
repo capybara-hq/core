@@ -183,8 +183,11 @@ export async function createNetworkProxy(
       }
     }
     client.once("close", () => remote.destroy());
-    const check = () => {
-      if (!closed && !client.destroyed && !remote.destroyed && authorized()) return true;
+    const check = (response?: IncomingMessage) => {
+      // A complete HTTP message may still be draining after Connection: close.
+      // Only the response direction can outlive its origin socket.
+      const readable = !remote.destroyed || (response?.complete && !response.aborted);
+      if (!closed && !client.destroyed && readable && authorized()) return true;
       client.destroy();
       remote.destroy();
       return false;
@@ -211,21 +214,26 @@ export async function createNetworkProxy(
     if (!check()) throw Error();
     // Hold backpressure at the source. A Transform could buffer authorized data
     // and release it later without a check. Empty HTTP bodies also need an end gate.
-    function forward(source: Readable, sink: Writable, initial?: Buffer) {
+    function forward(
+      source: Readable,
+      sink: Writable,
+      initial?: Buffer,
+      response?: IncomingMessage,
+    ) {
       let blocked = false;
       let ended = false;
       function finish() {
         ended = true;
-        if (!blocked && check()) sink.end();
+        if (!blocked && check(response)) sink.end();
       }
       function drain() {
         blocked = false;
-        if (!check()) return;
+        if (!check(response)) return;
         if (ended) sink.end();
         else source.resume();
       }
       function write(chunk: Buffer) {
-        if (check() && !sink.write(chunk)) {
+        if (check(response) && !sink.write(chunk)) {
           blocked = true;
           source.pause();
           sink.once("drain", drain);
@@ -350,7 +358,7 @@ export async function createNetworkProxy(
           delete headers["proxy-authenticate"];
           res.writeHead(response.statusCode === 407 ? 502 : (response.statusCode ?? 502), headers);
           response.on("error", () => res.destroy());
-          forward(response, res);
+          forward(response, res, undefined, response);
         },
       );
       res.once("close", () => upstream.destroy());

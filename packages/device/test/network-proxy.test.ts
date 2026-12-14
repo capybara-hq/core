@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { mkdtempSync, rmSync } from "node:fs";
-import { createServer, request } from "node:http";
+import { createServer, request, ServerResponse } from "node:http";
 import { createRequire } from "node:module";
 import { connect, Socket } from "node:net";
 import { tmpdir } from "node:os";
@@ -660,3 +660,55 @@ it("retires a lapsed port before confirming an extension with the old timer pend
   expect(sockets.map((s) => s.destroyed)).toEqual([true, false, false]);
   expect(proxy.proxy).toEqual(identity);
 });
+
+it.each(["complete", "expired", "premature"])(
+  "finishes a backpressured HTTP response only after authorized completion (%s)",
+  async (mode) => {
+    const { proxy, accepted, remote, expire } = await rawOrigin();
+    const client = connect(Number(new URL(proxy.proxy.server).port), "127.0.0.1");
+    cleanup.push(() => client.destroy());
+    let raw = "";
+    client.on("data", (b) => {
+      raw += b;
+    });
+    const done = once(client, "close");
+    const original = ServerResponse.prototype.write;
+    let blocked!: (response: ServerResponse) => void;
+    const pending = new Promise<ServerResponse>((resolve) => {
+      blocked = resolve;
+    });
+    const spy = vi.spyOn(ServerResponse.prototype, "write").mockImplementation(function (
+      this: ServerResponse,
+      ...args: Parameters<ServerResponse["write"]>
+    ) {
+      const result = original.apply(this, args);
+      if (String(args[0]) !== "hold") return result;
+      blocked(this);
+      return false;
+    });
+    cleanup.push(() => spy.mockRestore());
+    const closed = once(remote, "close");
+    client.write(
+      [
+        "GET http://nas:443/ HTTP/1.1",
+        "Host: nas:443",
+        `Proxy-Authorization: ${auth(proxy)}`,
+        "",
+        "",
+      ].join("\r\n"),
+    );
+    const [origin] = await accepted;
+    origin.resume();
+    origin.write(
+      "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n4\r\nhold\r\n",
+    );
+    const response = await pending;
+    origin.end(mode === "premature" ? "" : "0\r\n\r\n");
+    await closed;
+    if (mode === "expired") expire();
+    response.emit("drain");
+    await done;
+    expect(raw).toContain("4\r\nhold\r\n");
+    expect(raw.endsWith("0\r\n\r\n")).toBe(mode === "complete");
+  },
+);
