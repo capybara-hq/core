@@ -1806,9 +1806,35 @@ export class ToolPipeline {
     return { steps: [], callIds: new Set(forks.callIds), toSeq: forks.toSeq, fire: () => {} };
   }
 
+  /** The caller holds the terminal run and conversation locks. The terminal append notifies
+   * readers for this result too, and shares its idempotency key with ordinary resumption. */
+  @Transactional({ propagation: "mandatory" })
+  async recoverBashIn(
+    ctx: Pick<ToolStepContext, "orgId" | "accountId" | "conversationId" | "runId" | "step">,
+    call: Pick<ToolCall, "id" | "input">,
+  ): Promise<void> {
+    const idemKey = idem.result(ctx.runId, call.id);
+    if (await this.deps.eventLog.findByIdem(ctx.conversationId, idemKey)) return;
+    const result = (await this.recoverBash(ctx, call)) ?? {
+      content: UNKNOWN_RESULT_TEXT,
+      isError: true,
+    };
+    await this.deps.eventLog.appendIn(ctx.conversationId, [
+      {
+        type: "tool_result",
+        runId: ctx.runId,
+        idemKey,
+        payload: { step: ctx.step, callId: call.id, toolKey: "Bash", ...result },
+      },
+    ]);
+  }
+
   /** A new run claim can resume between provider settlement and the tool_result append.
    * Read the journal for this exact call only. Never re-enter the tool or request a grant. */
-  private async recoverBash(ctx: ToolStepContext, call: ToolCall) {
+  private async recoverBash(
+    ctx: Pick<ToolStepContext, "orgId" | "accountId" | "conversationId" | "runId">,
+    call: Pick<ToolCall, "id" | "input">,
+  ) {
     const recorded = await this.sandboxes?.recoverCommand?.({
       orgId: ctx.orgId,
       accountId: ctx.accountId,
