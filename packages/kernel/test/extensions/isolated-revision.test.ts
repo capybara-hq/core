@@ -27,6 +27,7 @@ import { z } from "zod";
 import { KernelConfigSchema } from "../../src/config/schema.js";
 import type { KernelExtensionContext } from "../../src/ctx/create-ctx.js";
 import type { ExtensionDbCredentials } from "../../src/db/extension-db-pool.js";
+import { ApiError } from "../../src/errors.js";
 import { isolatedConfigFingerprint } from "../../src/extensions/effective-config.js";
 import { assertIsolatedSection } from "../../src/extensions/isolated/admission.js";
 import type { IsolatedInvocationGrant } from "../../src/extensions/isolated/authorization.js";
@@ -455,6 +456,24 @@ it("passes the current org admission override to serving calls", async () => {
   adapter.replace();
   await expect(adapter.tool()).rejects.toMatchObject({ code: "refused" });
   expect(read).toHaveBeenCalledTimes(2);
+});
+
+it("refuses dispatch on an invalid saved capacity policy and admits a later repaired read", async () => {
+  const read = vi
+    .fn<(orgId: string) => Promise<OrgAdmissionPolicy>>()
+    .mockRejectedValueOnce(
+      new ApiError("extension.admission_refused", "Invalid org capacity override"),
+    )
+    .mockResolvedValueOnce({ weight: 2, maxShare: 0.25 });
+  const adapter = await fixture(undefined, undefined, undefined, read);
+  await adapter.setup();
+  await expect(adapter.tool()).rejects.toMatchObject({ code: "refused" });
+  expect(transport.invoke).not.toHaveBeenCalled();
+  await adapter.tool();
+  expect(transport.invoke.mock.lastCall?.[2].orgAdmissionPolicy).toEqual({
+    weight: 2,
+    maxShare: 0.25,
+  });
 });
 
 it("uses the admission defaults when reading an org override fails", async () => {

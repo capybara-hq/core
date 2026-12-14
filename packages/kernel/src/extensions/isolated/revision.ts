@@ -1134,7 +1134,10 @@ async function readBoundedAdmissionPolicy(
   const bounded = linkSignals([signal, timeout.signal]);
   try {
     return await untilAborted(read(), bounded.signal);
-  } catch {
+  } catch (error) {
+    // A known invalid row is an explicit refusal, never a transient storage fallback.
+    if (error instanceof ApiError && error.code === "extension.admission_refused")
+      throw new IsolatedRpcError("refused");
     // Caller cancellation and expiry are handled by dispatch. Only storage fallbacks are counted.
     if (!signal.aborted && (deadline === undefined || performance.now() < deadline))
       observer?.capacityOverrideReadFailed(timeout.signal.aborted ? "timeout" : "error");

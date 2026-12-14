@@ -379,6 +379,15 @@ from extending an old upgrade allowance. Existing connections keep their reserva
 migration. Reads run inside `asPlatform("capacity overrides")`. The admin routes get Platform
 operations built from their exported schemas.
 
+A missing org row inherits. A stored org row that fails validation refuses admission
+for that extension and org, including new upgrades. Log the plugin and org without
+the stored data. Count each invalid read, including admin reads, in
+`capybara_isolation_invalid_org_overrides_total` by plugin only. The super admin
+can replace the invalid row through the existing org capacity PATCH with explicit
+weight, maxShare, maxUpgrades and dedicated mode. Record the repair in the audit
+trail without copying invalid data. Returning to automatic placement still requires
+the existing browser verification.
+
 **C1 note (plan task 1.2c, #1426).** C1 ships `extensionHost.capacity` with the presets below.
 By coordinator ruling, `standard` is exactly the isolated host's limits before presets existed,
 so a deployment that sets nothing keeps today's behaviour. The lane and queue values of the
@@ -806,8 +815,9 @@ All four open questions were resolved by accepting the recommendations.
   and capacity overrides live in PostgreSQL. The demand record is written with `GREATEST`
   upserts and is advisory.
 - **Config:** a new platform-only `extensionHost.capacity` object with presets, plus super-admin
-  per-extension and per-org overrides in PostgreSQL. Invalid capacity overrides fall back to the
-  preset and never fail startup.
+  per-extension and per-org overrides in PostgreSQL. Invalid deployment settings retain
+  their existing fallback. Malformed org rows refuse the affected admission as described
+  in §3. They do not prevent startup.
 - **Migrations:** `extension_grant_epoch` (deployment-wide, no `org_id`), `extension_capacity_overrides`,
   `extension_lane_demand` and `extension_usage`.
   The tables with `org_id` ship their `org_scope` RLS policy in the same migration.

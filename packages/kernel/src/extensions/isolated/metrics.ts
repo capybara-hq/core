@@ -20,7 +20,7 @@ import type { ExtensionUsageCounters, UsageCounter } from "./usage.js";
  * scraped as `capybara_isolation_queue_seconds`, the counter `capybara.isolation.lane_starts` as
  * `capybara_isolation_lane_starts_total`, exactly the §7 names (a test serializes them).
  *
- * Every series carries `plugin`, `revision`, `lane_class`, `mode`, `role` and `org`. `org` is the
+ * Lane series carry `plugin`, `revision`, `lane_class`, `mode`, `role` and `org`. `org` is the
  * org id only for the few largest orgs ({@link OrgLabels}); every other org is `other`, and work
  * that belongs to no org (deployment mode, registration) is `none`. Metrics are per replica:
  * sum the counters across replicas.
@@ -109,6 +109,7 @@ interface Instruments {
   pgCancelUnconfirmed: Counter;
   principalDeferrals: Counter;
   capacityOverrideReadFailures: Counter;
+  invalidOrgOverrides: Counter;
   startupWarmups: Counter;
   cutoverColdFallbacks: Counter;
   overhead: Histogram;
@@ -156,6 +157,11 @@ function create(meter: Meter): Instruments {
       unit: "{call}",
       description:
         "Isolated calls that waited because their principal reached its reservation limit",
+    }),
+    invalidOrgOverrides: meter.createCounter("capybara.isolation.invalid_org_overrides", {
+      unit: "{read}",
+      description:
+        "Reads of malformed organization capacity overrides, including administrative reads",
     }),
     capacityOverrideReadFailures: meter.createCounter(
       "capybara.isolation.capacity_override_read_failures",
@@ -324,6 +330,10 @@ function instruments(): Instruments {
     detach: () => meter.removeBatchObservableCallback(observe, gauges),
   };
   return created;
+}
+
+export function recordInvalidOrgOverride(plugin: string): void {
+  instruments().invalidOrgOverrides.add(1, { plugin });
 }
 
 /** Reports the grant epoch's age on this replica until the returned function is called. */

@@ -15,6 +15,7 @@ import {
   fenceExtensionNet,
   type KernelNetCredential,
 } from "../../src/ctx/net.js";
+import { ApiError } from "../../src/errors.js";
 import type { KernelConfigService } from "../../src/infra/config/kernel-config.service.js";
 import type { PrivateEndpoint } from "../../src/net/private-endpoints.js";
 import type { LookupFn } from "../../src/net/public-address.js";
@@ -215,7 +216,7 @@ type NetOptions = {
   limiter?: UpgradeLimiter;
   grant?: () => { allowed: true; signal?: AbortSignal } | { allowed: false; reason: "ungranted" };
   declared?: boolean;
-  override?: number;
+  override?: number | ApiError;
   isolated?: boolean;
 };
 function makeNet(o: NetOptions = {}) {
@@ -224,7 +225,10 @@ function makeNet(o: NetOptions = {}) {
     config,
     allowances,
     ...(o.limiter !== undefined && { upgrades: o.limiter }),
-    upgradeOverride: async () => o.override,
+    upgradeOverride: async () => {
+      if (o.override instanceof ApiError) throw o.override;
+      return o.override;
+    },
     usage: (orgId, plugin, direction, bytes) => usage.push([orgId, plugin, direction, bytes]),
     seams: {
       lookup,
@@ -658,6 +662,18 @@ describe("ctx.net.websocket: connection caps", () => {
     ).toMatch(/perOrg/);
     // no org: the deployment's own connections have no per-org cap
     track(await makeNet({ limiter: org, plugin: "teams" }).websocket(wsUrl()));
+  });
+
+  it("does not dial when the org capacity reader refuses an invalid override", async () => {
+    const override = new ApiError(
+      "extension.admission_refused",
+      "Invalid organization capacity override",
+    );
+    await expect(makeNet({ override }).websocket(wsUrl(), { orgId: "org-a" })).rejects.toBe(
+      override,
+    );
+    expect(dialed).toEqual([]);
+    expect(handshakeHeadersSeen).toEqual([]);
   });
 
   it("lets a capacity override lower an extension's share of an org, never raise it", async () => {

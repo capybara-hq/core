@@ -2,7 +2,11 @@ import { metrics } from "@opentelemetry/api";
 import { PrometheusExporter, PrometheusSerializer } from "@opentelemetry/exporter-prometheus";
 import { MeterProvider } from "@opentelemetry/sdk-metrics";
 import { afterAll, beforeAll, expect, it } from "vitest";
-import { IsolationObserver, observeGrantEpochLag } from "../../src/extensions/isolated/metrics.js";
+import {
+  IsolationObserver,
+  observeGrantEpochLag,
+  recordInvalidOrgOverride,
+} from "../../src/extensions/isolated/metrics.js";
 
 /**
  * The isolation metrics as a Prometheus scrape sees them: the SDK exporter only replaces `.` and
@@ -28,6 +32,7 @@ it("scrapes every isolation metric under its §7 name", async () => {
   observer.pgAcquire(call, [0.004, 0.035]);
   observer.pgCancelUnconfirmed("tcp");
   observer.capacityOverrideReadFailed("timeout");
+  recordInvalidOrgOverride("fixture");
   observer.overhead(call, 0.002, false);
   observer.laneStarted(call, "demand", 0.5);
   observer.laneExited(call, "idle_reap");
@@ -58,6 +63,7 @@ it("scrapes every isolation metric under its §7 name", async () => {
       "capybara_isolation_cold_wait_total",
       "capybara_isolation_credential_response_rewrites_total",
       "capybara_isolation_grant_epoch_lag_seconds",
+      "capybara_isolation_invalid_org_overrides_total",
       "capybara_isolation_lane_exits_total",
       "capybara_isolation_lane_start_failures_total",
       "capybara_isolation_lane_start_seconds",
@@ -75,6 +81,11 @@ it("scrapes every isolation metric under its §7 name", async () => {
     expect(text).toMatch(
       /capybara_isolation_search_logs_suppressed_total\{[^}]*plugin="fixture"[^}]*\} 2/,
     );
+    const invalid = text
+      .split("\n")
+      .find((line) => line.startsWith("capybara_isolation_invalid_org_overrides_total{"));
+    expect(invalid).toMatch(/plugin="fixture".*} 1$/);
+    expect(invalid).not.toContain("org=");
     const fallback = text
       .split("\n")
       .find((line) => line.startsWith("capybara_isolation_capacity_override_read_failures_total{"));

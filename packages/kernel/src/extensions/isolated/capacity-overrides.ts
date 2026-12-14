@@ -8,12 +8,15 @@ import { KernelDb } from "../../infra/database/kernel-db.js";
 import { asPlatform } from "../../infra/database/org-scope.js";
 import { TransactionHost } from "../../infra/database/transaction-host.js";
 import { Transactional } from "../../infra/database/transactional.decorator.js";
+import { KERNEL_LOGGER } from "../../infra/tokens.js";
+import type { KernelLogger } from "../../log.js";
 import {
   DeploymentCapacityOverride,
   type DeploymentCapacityPatch,
   OrgCapacityOverride,
   type OrgCapacityPatch,
 } from "./capacity-overrides.schemas.js";
+import { recordInvalidOrgOverride } from "./metrics.js";
 
 type DeploymentOverride = z.infer<typeof DeploymentCapacityOverride>;
 type OrgOverride = z.infer<typeof OrgCapacityOverride>;
@@ -49,6 +52,7 @@ export class CapacityOverrides {
     @Inject(KernelDb) private readonly kdb: KernelDb,
     @Inject(TransactionHost) readonly txHost: TransactionHost,
     @Inject(SuperAdminLock) private readonly adminLock: SuperAdminLock,
+    @Inject(KERNEL_LOGGER) private readonly log: KernelLogger,
   ) {}
 
   /** Returns saved preferences. Serving groups always include the org in their key. */
@@ -61,7 +65,9 @@ export class CapacityOverrides {
   }> {
     // A stale maxUpgrades can admit a connection after an admin lowered the ceiling.
     // Reading both small rows costs one indexed lookup, as would validating their versions.
-    return this.readRows(plugin, orgId ?? null);
+    const { extension, org } = await this.readRows(plugin, orgId ?? null);
+    if (org instanceof ApiError) throw org;
+    return { extension, org };
   }
 
   /** The chosen scope's saved overrides, or null when it inherits. */
@@ -82,8 +88,16 @@ export class CapacityOverrides {
     return asPlatform("capacity overrides", async () => {
       await this.adminLock.lockAndAuthorize(actor.accountId);
       if (orgId !== null) await this.assertOrg(orgId);
-      const rows = await this.readRows(plugin, orgId);
-      const before = orgId === null ? rows.extension : rows.org;
+      const { extension, org } = await this.readRows(plugin, orgId);
+      // Never merge against a corrupt row or infer that it allowed shared lanes. A full
+      // replacement keeps dedicated mode until the normal browser step-up can relax it.
+      const invalid = org instanceof ApiError;
+      if (
+        invalid &&
+        (changes.mode !== "dedicated" || !OrgCapacityOverride.required().safeParse(changes).success)
+      )
+        throw org;
+      const before = orgId === null ? extension : invalid ? null : org;
       const values: Record<string, unknown> = { ...before };
       for (const [field, value] of Object.entries(changes)) {
         if (value === null) delete values[field];
@@ -92,7 +106,7 @@ export class CapacityOverrides {
       const schema = orgId === null ? DeploymentCapacityOverride : OrgCapacityOverride;
       const after = Object.keys(values).length === 0 ? null : schema.parse(values);
       const defaultMode = this.config.get().extensionHost.capacity?.lanes?.mode ?? "auto";
-      const inherited = orgId === null ? defaultMode : effectiveMode(rows.extension, defaultMode);
+      const inherited = orgId === null ? defaultMode : effectiveMode(extension, defaultMode);
 
       if (actor.requireRecentBrowser) {
         await actor.requireRecentBrowser();
@@ -133,7 +147,7 @@ export class CapacityOverrides {
         detail: {
           via: actor.tokenId === undefined ? "session" : "pat",
           ...actor.auditDetail,
-          before,
+          ...(invalid ? { beforeInvalid: true } : { before }),
           after,
         },
       });
@@ -159,8 +173,21 @@ export class CapacityOverrides {
     const org = rows.find((row) => row.org_id !== null);
     return {
       extension: extension ? (storedDeployment.safeParse(extension.overrides).data ?? null) : null,
-      org: org ? (OrgCapacityOverride.safeParse(org.overrides).data ?? null) : null,
+      org: org && orgId !== null ? this.decodeOrg(plugin, orgId, org.overrides) : null,
     };
+  }
+
+  private decodeOrg(plugin: string, orgId: string, overrides: unknown): OrgOverride | ApiError {
+    const parsed = OrgCapacityOverride.safeParse(overrides);
+    if (parsed.success) return parsed.data;
+    const error = new ApiError(
+      "extension.admission_refused",
+      "Invalid organization capacity override. Ask a super admin to PATCH the organization capacity with weight, maxShare, maxUpgrades and mode set to dedicated.",
+    );
+    // Neither the stored JSON nor validation details belong in logs or API responses.
+    this.log.error(error.message, { plugin, orgId });
+    recordInvalidOrgOverride(plugin);
+    return error;
   }
 
   private async assertOrg(orgId: string): Promise<void> {
