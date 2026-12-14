@@ -29,6 +29,9 @@ import {
   readConfiguredExtensionPackage,
   stageConfiguredExtensionPackage,
 } from "../../src/extensions/isolated/configured-package.js";
+import { IsolatedExtensionQuota, type IsolatedLanes } from "../../src/extensions/isolated/lanes.js";
+import { registryFixture } from "../../src/extensions/isolated/model-lane.js";
+import { MODEL_RESOLUTION } from "../../src/extensions/isolated/model-resolution.js";
 import {
   testIsolatedPointsFor,
   testSectionGrantFor,
@@ -37,10 +40,12 @@ import { permissionSetOfPackage } from "../../src/extensions/package.js";
 import { permissionKeys } from "../../src/extensions/permission-set.js";
 import { ExtensionRevisionApprovals } from "../../src/extensions/revision-approvals.js";
 import { missingGrantRealms } from "../../src/extensions/revision-grants.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import {
   KERNEL_ISOLATION_TEST_SEAMS,
   type KernelIsolationTestSeams,
 } from "../../src/lifecycle/tokens.js";
+import { RunExecution } from "../../src/runtime/run-execution.js";
 import { packModelFixture } from "./isolated-model-archive.js";
 
 let manifest: ExtensionManifest;
@@ -114,6 +119,96 @@ it("admits the chat load archive only by exact identity and without embedding pr
     } as KernelIsolationTestSeams;
     expect(testIsolatedPointsFor(altered, { ...identity, ...change })).toBeUndefined();
   }
+});
+
+it("restricts driver accounts to matching pinned load streams outside real claims", async () => {
+  const {
+    sha512,
+    review: { section },
+  } = archive;
+  const quota = new IsolatedExtensionQuota();
+  const preflight = vi.spyOn(quota, "admitPreflight");
+  let orgId = "a";
+  const read = vi.fn(() => ({ orgId, accountId: "driver" }));
+  const bind = (load: boolean, digest = sha512) => {
+    const identity = load
+      ? { name: "isolation-load-model" as const, version: "0.1.0" as const }
+      : { name: plugin, version };
+    const pin = load
+      ? ({ plugin: "isolation-load-model", version: "0.1.0", point, sha512: digest } as const)
+      : ({ plugin, version, point, sha512: digest, embeddingModel: "emb-1" } as const);
+    const seam = {
+      [KERNEL_ISOLATION_TEST_SEAMS]: { modelProviderFixture: pin, readModelLoadMember: read },
+    };
+    return registryFixture(
+      seam,
+      { ...section, ...identity, manifest: { ...section.manifest, ...identity } },
+      sha512,
+      [{ ...methods, embed: !load, generateImage: !load }],
+      { modelFixtureDigest: sha512 } as IsolatedLanes,
+      {
+        revision: "rev",
+        roles: ["worker"],
+        quota,
+        budget: new CodecSinkBudget(),
+        draining: signal,
+        authorize: async () => undefined,
+        config: async () => ({ ok: true }),
+      },
+    );
+  };
+  expect(() => bind(true, "0".repeat(128))).toThrow();
+  const load = bind(true);
+  const probe = async (provider: typeof load) => {
+    const opts = {
+      orgId: "a",
+      signal,
+      [MODEL_RESOLUTION]: {
+        scope: "org",
+        orgId: "a",
+        info: { id: "paced", kind: "chat" },
+        mediaBytes: 1024,
+        idleMs: 10000,
+      },
+    };
+    const attempt = async () =>
+      provider
+        .stream(
+          {
+            model: "paced",
+            system: [],
+            tools: [],
+            messages: [],
+            params: { accountId: "forged" },
+            maxOutputTokens: 1,
+          },
+          opts,
+        )
+        [Symbol.asyncIterator]()
+        .next();
+    await expect(attempt()).rejects.toThrow();
+  };
+  await withOrgScope("a", () => probe(bind(false)));
+  expect(read).not.toHaveBeenCalled();
+  const execution = new RunExecution(undefined as never, undefined as never, undefined as never);
+  for (const account of ["owner", undefined]) {
+    await execution.withClaim(
+      { orgId: "a", rootId: "root", conversationId: "chat", runId: "run", executionId: "active" },
+      () => true,
+      () => probe(load),
+      account,
+    );
+  }
+  expect(read).not.toHaveBeenCalled();
+  await withOrgScope("a", () => probe(load));
+  orgId = "b";
+  await withOrgScope("a", () => probe(load));
+  expect(preflight.mock.calls.map((call) => call[3])).toEqual([
+    "service",
+    "account:owner",
+    "service",
+    "account:driver",
+  ]);
 });
 
 it.each(["embed", "generateImage"] as const)("rejects %s on the chat-only load pin", (method) => {

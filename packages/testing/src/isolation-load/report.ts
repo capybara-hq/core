@@ -1188,6 +1188,7 @@ export function renderMarkdown(report: IsolationLoadReport): string {
   if (load) {
     lines.push(
       `- Load: ${load.org}, ${load.members} members (Zipf) plus ${load.heavyPrincipals} heavy principal(s) x ${load.offered.heavyConcurrency}; ${load.replicas} replicas; ${load.durationMs / 1000} s steady per arm after ${load.warmupMs / 1000} s warm-up`,
+      "- Isolated model scheduling uses the synthetic driver account for each stream.",
       `- Offered: ${load.offered.modelStreams} concurrent model streams (${load.model.streamLength} deltas at ${load.model.tokensPerSecond}/s), ${load.offered.toolInvocationsPerSecond} connector calls/s, ${load.offered.inboundEventsPerSecond} inbound channel events/s; ${load.cold.bursts} cold-grant bursts of ${load.cold.burstSize}`,
     );
   }

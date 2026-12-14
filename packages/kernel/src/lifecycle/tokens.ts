@@ -76,6 +76,8 @@ export type KernelIsolationTestSeams = {
           readonly embeddingModel?: never;
         }
     );
+    /** Read only on a verified isolation-load-model chat invocation outside a real run. */
+    readonly readModelLoadMember?: () => Readonly<{ orgId: string; accountId: string }> | undefined;
     readonly admission?: Readonly<Record<string, IsolationTestAdmission>>;
     /**
      * Reviewed hostnames the kernel's extension egress (`ctx.net`, the identity broker's exchange

@@ -35,7 +35,7 @@ import {
 import { type ChannelInput, openChannel } from "./channel-session.js";
 import { now } from "./clock.js";
 import { installHostMetrics } from "./host-metrics.js";
-import { FIXTURE_NAMES, loadFixtureSeam, WORKLOADS } from "./infra.js";
+import { FIXTURE_NAMES, loadFixtureSeam, modelLoadMembers, WORKLOADS } from "./infra.js";
 import type { Phase } from "./process-metrics.js";
 import {
   type Argument,
@@ -52,6 +52,7 @@ const CALL_SHAPE = { agentId: "isolation-load-agent", conversationId: "isolation
 
 export async function startReplica(config: Extract<WorkerStart, { role: "replica" }>) {
   const metrics = installHostMetrics();
+  const members = modelLoadMembers();
   const { official, ...marketplaces } = config.config.marketplaces;
   const app = await startKernelApp(
     {
@@ -66,7 +67,7 @@ export async function startReplica(config: Extract<WorkerStart, { role: "replica
       logger: createLogger("warn"),
       ...(config.kind === "control"
         ? { [KERNEL_FIXTURE_TRUST]: true as const }
-        : loadFixtureSeam(config.modelSha512)),
+        : loadFixtureSeam(config.modelSha512, members)),
     },
     { signals: new EventEmitter() },
   );
@@ -211,7 +212,9 @@ export async function startReplica(config: Extract<WorkerStart, { role: "replica
       if (workload === "model") {
         try {
           const answer = await withOrgScope(orgId, () =>
-            runModelStream(providers, orgId, input, AbortSignal.timeout(60_000), config.kind),
+            members.run(orgId, accountId, () =>
+              runModelStream(providers, orgId, input, AbortSignal.timeout(60_000), config.kind),
+            ),
           );
           return { ok: true, answer, ...timing() };
         } catch (error) {

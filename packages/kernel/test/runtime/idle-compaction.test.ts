@@ -25,6 +25,7 @@ import { IdleReturn } from "../../src/runtime/idle-return.js";
 import { MAINTENANCE_QUEUE_NAME } from "../../src/runtime/maintenance-queue.js";
 import { ProviderRegistry } from "../../src/runtime/providers.js";
 import { type OrgQuota, RUN_QUOTA } from "../../src/runtime/quota.js";
+import { modelSchedulingForRun } from "../../src/runtime/run-execution.js";
 import { ACTIVE_RUN_STATUSES, RUN_JOB, RunJobs } from "../../src/runtime/run-jobs.js";
 import { RunsProcessor } from "../../src/runtime/run-processors.js";
 import { RunQueue } from "../../src/runtime/run-queue.js";
@@ -350,14 +351,28 @@ describe("the idle compaction job", () => {
     const member = { accountId: ownerId, limit: 1 };
     expect(await quota.tryEnter(orgId, "busy/lease", 2, 60_000, member)).toBe(true);
     const enter = vi.spyOn(quota, "enter");
+    const compaction = k.app.get(CompactionService);
+    const force = compaction.force.bind(compaction);
+    const observed: unknown[] = [];
+    const probe = vi.spyOn(compaction, "force").mockImplementation(async (...args) => {
+      const context = modelSchedulingForRun();
+      observed.push({
+        runId: context?.claim.runId,
+        live: context?.live(),
+        admission: context?.admission,
+      });
+      return force(...args);
+    });
     try {
       expect(await fire(data)).toBe("started");
       const [attempt] = await waitFor(async () =>
         enter.mock.calls.length ? enter.mock.calls : null,
       );
       expect(attempt?.[4]).toBeUndefined();
-      await idleRunCompleted(conv);
+      const runId = await idleRunCompleted(conv);
+      expect(observed).toEqual([{ runId, live: true, admission: undefined }]);
     } finally {
+      probe.mockRestore();
       enter.mockRestore();
       await quota.leave(orgId, "busy/lease", member);
     }

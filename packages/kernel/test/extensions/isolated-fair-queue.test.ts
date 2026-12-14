@@ -131,3 +131,24 @@ describe("isolated fair queue", () => {
     expect(queue.size).toBe(0);
   });
 });
+
+it("shares a stream ceiling across conversations but keeps org and replica boundaries", () => {
+  const queue = new FairQueue();
+  const stream = (accountId?: string, org = "a") => ({
+    ...fairnessKey(org, { accountId, conversationId: "root" }),
+    work: "stream" as const,
+    policy: undefined,
+  });
+  for (const id of ["one", undefined]) {
+    const releases = Array.from({ length: 16 }, () => queue.reserve(stream(id)));
+    expect(queue.blockedBy({ ...stream(id), conversation: "other" }, limits, 32)).toBe("principal");
+    expect(queue.blockedBy(stream("two"), limits, 32)).toBeUndefined();
+    expect(queue.blockedBy({ ...stream("two"), policy: { maxShare: 0.5 } }, limits, 32)).toBe(
+      "org",
+    );
+    expect(queue.blockedBy(stream(id, "b"), limits, 32)).toBeUndefined();
+    expect(new FairQueue().blockedBy(stream(id), limits, 32)).toBeUndefined();
+    for (const release of releases) release();
+    expect(queue.blockedBy(stream(id), limits, 32)).toBeUndefined();
+  }
+});

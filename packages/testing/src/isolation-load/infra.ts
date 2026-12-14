@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { type ChildProcess, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { chmod, lstat, mkdir, mkdtemp } from "node:fs/promises";
@@ -24,11 +25,27 @@ export const WORKLOADS = {
 export type Workload = keyof typeof WORKLOADS;
 export const FIXTURE_NAMES = Object.values(WORKLOADS).map((w) => w.plugin);
 
-export function loadFixtureSeam(sha512: string | undefined) {
+/** Host-only scheduling data from the driver envelope, never from the model input. */
+export function modelLoadMembers() {
+  const storage = new AsyncLocalStorage<Readonly<{ orgId: string; accountId: string }>>();
+  return {
+    read: () => storage.getStore(),
+    run<T>(orgId: string, accountId: string, fn: () => Promise<T>) {
+      if (!orgId || !accountId) throw new Error("Missing driver member");
+      return storage.run(Object.freeze({ orgId, accountId }), fn);
+    },
+  };
+}
+
+export function loadFixtureSeam(
+  sha512: string | undefined,
+  members?: ReturnType<typeof modelLoadMembers>,
+) {
   if (!sha512) throw new Error("Missing model digest");
   return {
     [KERNEL_ISOLATION_TEST_SEAMS]: {
       admission: { [WORKLOADS.channel.plugin]: { channelFixture: true as const } },
+      ...(members && { readModelLoadMember: members.read }),
       modelProviderFixture: {
         plugin: WORKLOADS.model.plugin,
         version: "0.1.0",
