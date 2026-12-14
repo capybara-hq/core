@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { parseMachineConsent } from "@capybara-hq/plugin-sdk";
 import { isDeviceBootId } from "@capybara-hq/plugin-sdk/device-protocol";
 import { sql } from "kysely";
 import type { KernelSchemaDb } from "../db/kernel-schema.js";
@@ -190,6 +191,8 @@ export async function retirementSnapshot(
     .selectFrom("device_work_bindings")
     .select([
       "id",
+      "machine_id",
+      "epoch",
       "instance_id",
       "tag",
       "placement_id",
@@ -212,6 +215,29 @@ export async function retirementSnapshot(
     .orderBy("id")
     .forUpdate()
     .execute();
+  // Validate each candidate against the reviewed enrollment and dispatch identity
+  // before including it in a decision that removes the binding.
+  if (bindings.length || placements.length || enrollmentDebts.length) {
+    if (!original) return;
+    let epoch: string;
+    try {
+      epoch = parseMachineConsent(original.consent).epoch;
+    } catch {
+      return;
+    }
+    if (placements.some((p) => p.epoch !== epoch) || enrollmentDebts.some((d) => d.epoch !== epoch))
+      return;
+    const commands = new Map(operations.map((op) => [op.tag, op]));
+    const trees = new Map(placements.map((p) => [p.placement_id, `${p.extension}.${p.service}`]));
+    for (const b of bindings) {
+      if (b.machine_id !== original.id || b.epoch !== epoch) return;
+      if (b.tag) {
+        const op = commands.get(b.tag);
+        if (!op || op.instance_machine_id !== b.machine_id || op.instance_id !== b.instance_id)
+          return;
+      } else if (!b.placement_id || trees.get(b.placement_id) !== b.service) return;
+    }
+  }
   const dependencies = bindings.length
     ? await db
         .selectFrom("device_work_dependencies")
@@ -301,6 +327,7 @@ export async function retireBindings(
       .where("org_id", "=", orgId)
       .where("device_id", "=", deviceId)
       .where("machine_id", "=", p.machine_id)
+      .where("epoch", "=", p.epoch)
       .where("placement_id", "=", p.placement_id)
       .where("generation", "=", p.generation)
       .returning("placement_id")

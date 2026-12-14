@@ -601,6 +601,7 @@ it("lowers authority immediately and owes the original machine an exact reductio
 it("retires the exact logged-out enrollment without touching replacement authority", async () => {
   const id = randomUUID(),
     old = randomUUID(),
+    oldEpoch = randomUUID(),
     fresh = randomUUID(),
     tag = "11111111-1111-7111-8111-111111111112",
     op = randomUUID(),
@@ -637,7 +638,7 @@ it("retires the exact logged-out enrollment without touching replacement authori
         credential_hash: randomUUID(),
         consent_revision: 1,
         consent: JSON.stringify({
-          epoch: randomUUID(),
+          epoch: machine === old ? oldEpoch : randomUUID(),
           revision: 1,
           hostServices: false,
           outsideSandbox: false,
@@ -660,6 +661,8 @@ it("retires the exact logged-out enrollment without touching replacement authori
       org_id: orgId,
       device_id: id,
       account_id: accountId,
+      machine_id: old,
+      epoch: oldEpoch,
       instance_id: "instance",
       tag,
       required_scope: "{}",
@@ -675,7 +678,7 @@ it("retires the exact logged-out enrollment without touching replacement authori
       extension: "test",
       service: "worker",
       machine_id: old,
-      epoch: "old",
+      epoch: oldEpoch,
       digest: "test",
       placement_id: placement,
       generation: 1,
@@ -691,6 +694,8 @@ it("retires the exact logged-out enrollment without touching replacement authori
       org_id: orgId,
       device_id: id,
       account_id: accountId,
+      machine_id: old,
+      epoch: oldEpoch,
       instance_id: "instance",
       placement_id: placement,
       tree_id: randomUUID(),
@@ -802,6 +807,37 @@ it("retires the exact logged-out enrollment without touching replacement authori
     ).toEqual({ revoked_at: null });
   }
   await setStopPlacement(placement);
+  // A tag or placement alone cannot identify a tree or command for retirement.
+  // A changed or missing binding pin must leave all reviewed work intact.
+  const original = { machine_id: old, epoch: oldEpoch, instance_id: "instance" };
+  for (const [bindingId, changed, restore] of [
+    [binding, { machine_id: fresh }, original],
+    [binding, { machine_id: null }, original],
+    [binding, { instance_id: "replacement" }, original],
+    [treeBinding, { machine_id: fresh }, original],
+    [treeBinding, { epoch: randomUUID() }, original],
+    [treeBinding, { epoch: null }, original],
+    [treeBinding, { service: "test.other" }, { service: "test.worker" }],
+  ] as const) {
+    const row = db
+      .updateTable("device_work_bindings")
+      .where("org_id", "=", orgId)
+      .where("device_id", "=", id)
+      .where("id", "=", bindingId);
+    await row.set(changed).execute();
+    expect(await get(), JSON.stringify(changed)).toBeUndefined();
+    expect((await retire(current)).statusCode).toBe(409);
+    await row.set(restore).returning("id").executeTakeFirstOrThrow();
+  }
+  const slot = db
+    .updateTable("device_service_placements")
+    .where("org_id", "=", orgId)
+    .where("device_id", "=", id)
+    .where("placement_id", "=", placement);
+  await slot.set({ epoch: randomUUID() }).execute();
+  expect(await get()).toBeUndefined();
+  expect((await retire(current)).statusCode).toBe(409);
+  await slot.set({ epoch: oldEpoch }).returning("placement_id").executeTakeFirstOrThrow();
   const conflicting = randomUUID();
   await owe(conflicting, fresh, "11111111-1111-7111-8111-111111111119");
   expect(await get()).toBeUndefined();
@@ -824,8 +860,20 @@ it("retires the exact logged-out enrollment without touching replacement authori
   expect((await machine(old)).legacy_retirement).toMatchObject({
     operationIds: [op],
     bindings: expect.arrayContaining([
-      expect.objectContaining({ id: binding, status: "stopping", acked_revision: null }),
-      expect.objectContaining({ id: treeBinding, status: "running", placement_id: placement }),
+      expect.objectContaining({
+        id: binding,
+        machine_id: old,
+        epoch: oldEpoch,
+        status: "stopping",
+        acked_revision: null,
+      }),
+      expect.objectContaining({
+        id: treeBinding,
+        machine_id: old,
+        epoch: oldEpoch,
+        status: "running",
+        placement_id: placement,
+      }),
     ]),
     services: [{ extension: "test", service: "worker", digest: "test", placement_id: placement }],
     privateHosts: [{ kill_tags: [tag] }],
