@@ -16,6 +16,49 @@ export const closed = () =>
   new ApiError("conversation.request_closed", "The local agent request is no longer active.");
 export type LocalOwner = DeviceOwner & { conversationId: string };
 
+/** The mode ledger outlives pruned bindings. Only a later explicit takeover can
+ * cross a delegation boundary. Check older unmarked trees against the launch mode too.
+ */
+export async function requireTakeover(db: KernelSchemaDb, who: LocalOwner, revision: number) {
+  const latest = await db
+    .selectFrom("device_person_modes")
+    .select(["revision", "revoked_at", "revoked_reason"])
+    .where("org_id", "=", who.orgId)
+    .where("device_id", "=", who.deviceId)
+    .where("account_id", "=", who.accountId)
+    .where("conversation_id", "=", who.conversationId)
+    .orderBy("revision", "desc")
+    .executeTakeFirst();
+  if (
+    !latest ||
+    latest.revision !== revision ||
+    latest.revoked_at ||
+    latest.revoked_reason === "delegated"
+  )
+    throw closed();
+  const newer = await db
+    .selectFrom("device_work_bindings as b")
+    .innerJoin("device_person_modes as m", "m.conversation_id", "b.conversation_id")
+    .select("b.id")
+    .where("b.org_id", "=", who.orgId)
+    .where("m.org_id", "=", who.orgId)
+    .where("b.conversation_id", "=", who.conversationId)
+    .where("b.device_id", "=", who.deviceId)
+    .where("b.account_id", "=", who.accountId)
+    .where("m.revision", "=", revision)
+    .where("b.service", "=", LOCAL_SERVICE)
+    .where("b.tree_id", "is not", null)
+    .where((eb) =>
+      eb.or([
+        eb("b.deadline", "is not", null),
+        eb(sql<string>`b.required_scope->>'initiator'`, "=", "agent"),
+      ]),
+    )
+    .whereRef("b.created_at", ">=", "m.created_at")
+    .executeTakeFirst();
+  if (newer) throw closed();
+}
+
 export function offeredDecision(
   options: TargetOption[],
   optionId: string,
@@ -118,7 +161,7 @@ export async function mirrorDecision(db: KernelSchemaDb, who: LocalOwner, event:
         placement_id: placementId,
         request_id: requestId,
         scope: JSON.stringify(options),
-        expires_at: new Date(Date.now() + 600000),
+        expires_at: sql<Date>`clock_timestamp()+interval '10 minutes'`,
       })
       .execute();
   } else if (event.type === "external_turn" || event.type === "external_request_closed") {
@@ -196,4 +239,70 @@ export async function decideAnswer(
     detail: evidence,
   });
   return row.id;
+}
+
+type RefusedMessage = {
+  org_id: string;
+  device_id: string;
+  account_id: string;
+  conversation_id: string | null;
+  placement_id: string | null;
+  tree_id: string | null;
+  scope: unknown;
+  decision: unknown;
+};
+export function refusalState(row: Pick<RefusedMessage, "scope" | "decision">) {
+  const prior = row.scope as { treeGoneRetried?: boolean };
+  const evidence = row.decision as { outcome?: string; launch?: boolean } | null;
+  const reason = evidence?.outcome;
+  if (reason === "tree_gone" && prior.treeGoneRetried) return "exhausted";
+  if (
+    reason !== "tree_gone" &&
+    reason !== "placement_sealed" &&
+    reason !== "reconciliation_pending" &&
+    reason !== "unsent"
+  )
+    return "uncertain";
+  return {
+    reason,
+    launch: evidence?.launch === true,
+    treeGoneRetried: prior.treeGoneRetried === true || reason === "tree_gone",
+  };
+}
+
+/** The preflight and the locked claim must agree. A retry never moves an outstanding tree. */
+export async function recoverMessage(db: KernelSchemaDb, row: RefusedMessage) {
+  const prior = refusalState(row);
+  if (typeof prior === "string") return prior;
+  if (!row.conversation_id || !row.placement_id || !row.tree_id) return "uncertain";
+  const old = await db
+    .selectFrom("device_work_bindings")
+    .select("status")
+    .where("org_id", "=", row.org_id)
+    .where("device_id", "=", row.device_id)
+    .where("account_id", "=", row.account_id)
+    .where("conversation_id", "=", row.conversation_id)
+    .where("service", "=", LOCAL_SERVICE)
+    .where("placement_id", "=", row.placement_id)
+    .where("tree_id", "=", row.tree_id)
+    .executeTakeFirst();
+  if (!old) return "uncertain";
+  const relaunch = prior.launch || prior.reason === "tree_gone";
+  if (relaunch ? old.status !== "stopped" : old.status !== "running")
+    return old.status === "stopping" ? "pending" : "uncertain";
+  const current = await db
+    .selectFrom("device_service_placements")
+    .select(["status", "placement_id"])
+    .where("org_id", "=", row.org_id)
+    .where("device_id", "=", row.device_id)
+    .where("account_id", "=", row.account_id)
+    .where("extension", "=", "local-agents")
+    .where("service", "=", "agents")
+    .executeTakeFirst();
+  if (!current || current.status === "stopped") return "uncertain";
+  if (current.status !== "ready" && !(current.status === "sealed" && !relaunch)) return "pending";
+  if (prior.reason === "placement_sealed" && current.placement_id === row.placement_id)
+    return "pending";
+  if (!relaunch && current.placement_id !== row.placement_id) return "uncertain";
+  return { ...prior, relaunch, placementId: current.placement_id };
 }

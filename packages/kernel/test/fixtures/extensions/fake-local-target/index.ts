@@ -1,6 +1,7 @@
 import {
   type ConversationTarget,
   type ConversationTargetCall,
+  DeviceAccessError,
   defineExtension,
   localAgentModePolicy,
 } from "@capybara-hq/plugin-sdk";
@@ -58,10 +59,17 @@ export default defineExtension({
       },
       async start(a) {
         const { conversationId, messageId, text, mode, targetKey: kind } = a;
-        await request(a, { op: "start", conversationId, messageId, text, mode, kind, cwd: null });
+        try {
+          await request(a, { op: "start", conversationId, messageId, text, mode, kind, cwd: null });
+        } catch (error) {
+          // The target can report a display-only failure and return without throwing.
+          if ((error as { code?: string }).code !== "host_consent_missing") throw error;
+        }
       },
       async send(a) {
         const { conversationId, messageId, text, interrupt } = a;
+        if (text === "unverified restart")
+          throw new DeviceAccessError("host_service_restarting", "Fixture target error");
         await request(a, { op: "send", conversationId, messageId, text, interrupt });
         return { code: "tree_gone" };
       },

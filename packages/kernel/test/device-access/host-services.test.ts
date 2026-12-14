@@ -35,6 +35,8 @@ import {
   decideAnswer,
   LOCAL_SERVICE,
   mirrorDecision,
+  recoverMessage,
+  requireTakeover,
 } from "../../src/device-access/host-decisions.js";
 import { HostServiceGate } from "../../src/device-access/host-gate.js";
 import { hostPlan } from "../../src/device-access/host-intents.js";
@@ -537,6 +539,115 @@ describe("host device services", () => {
     expect(res.json().toast.en).toContain("invalid_request");
     expect(fakeHostServiceRunning(deviceId, KEY)).toBe(true);
     expect(await startAudits(deviceId)).toHaveLength(1);
+  });
+
+  it("requires settled trees, a ready replacement and a later takeover marker after pruning", async () => {
+    const me = await newMember();
+    const { deviceId } = await machineOf(me, { approve: false });
+    const { conversationId } = await conversationOn(me, deviceId);
+    const who = { orgId, accountId: me.accountId, deviceId, conversationId };
+    const service = LOCAL_SERVICE;
+    const digest = deviceServiceFilesDigest(echoHostServiceSpec().files);
+    await approveFixture(db, orgId, deviceId, me.accountId, service, echoHostServiceSpec());
+    const machine = await db
+      .selectFrom("device_machines")
+      .select("id")
+      .where("device_id", "=", deviceId)
+      .where("revoked_at", "is", null)
+      .executeTakeFirstOrThrow();
+    const placement_id = randomUUID(),
+      tree_id = randomUUID();
+    const owner = { org_id: orgId, device_id: deviceId, account_id: me.accountId };
+    const binding = { ...owner, conversation_id: conversationId, placement_id, tree_id };
+    await db
+      .insertInto("device_service_placements")
+      .values({
+        ...owner,
+        machine_id: machine.id,
+        epoch: hostCeiling.epoch,
+        extension: "local-agents",
+        service: "agents",
+        digest,
+        placement_id,
+        generation: 1,
+        status: "ready",
+        spec: "{}",
+      })
+      .execute();
+    await db
+      .insertInto("device_work_bindings")
+      .values({
+        ...binding,
+        id: randomUUID(),
+        service,
+        instance_id: deviceId,
+        required_scope: "{}",
+        status: "running",
+        acked_revision: 1,
+      })
+      .execute();
+    const recover = (outcome: string) =>
+      recoverMessage(db, { ...binding, scope: {}, decision: { outcome } });
+    expect(await recover("tree_gone")).toBe("uncertain");
+    expect(await recover("reconciliation_pending")).toMatchObject({
+      relaunch: false,
+      placementId: placement_id,
+    });
+    expect(await recover("placement_sealed")).toBe("pending");
+    const modes = {
+      ...owner,
+      conversation_id: conversationId,
+      agent: "claude",
+      mode: "manual",
+      root: "/work",
+      decision: "{}",
+    };
+    await db
+      .insertInto("device_person_modes")
+      .values({ ...modes, id: randomUUID(), revision: 1 })
+      .execute();
+    await db
+      .updateTable("device_work_bindings")
+      .set({ status: "stopping" })
+      .where("org_id", "=", orgId)
+      .where("tree_id", "=", tree_id)
+      .execute();
+    expect(await recover("tree_gone")).toBe("pending");
+    await db
+      .updateTable("device_work_bindings")
+      .set({ status: "stopped", stopped_at: new Date() })
+      .where("org_id", "=", orgId)
+      .where("tree_id", "=", tree_id)
+      .execute();
+    expect(await recover("tree_gone")).toMatchObject({ relaunch: true, treeGoneRetried: true });
+    await db
+      .updateTable("device_person_modes")
+      .set({ revoked_at: new Date(), revoked_reason: "delegated" })
+      .where("org_id", "=", orgId)
+      .where("conversation_id", "=", conversationId)
+      .execute();
+    await db
+      .insertInto("device_person_modes")
+      .values({
+        ...modes,
+        id: randomUUID(),
+        revision: 2,
+        revoked_at: new Date(),
+        revoked_reason: "delegated",
+      })
+      .execute();
+    await db
+      .deleteFrom("device_work_bindings")
+      .where("org_id", "=", orgId)
+      .where("tree_id", "=", tree_id)
+      .execute();
+    await expect(requireTakeover(db, who, 1)).rejects.toThrow();
+    await expect(requireTakeover(db, who, 2)).rejects.toThrow();
+    await db
+      .insertInto("device_person_modes")
+      .values({ ...modes, id: randomUUID(), revision: 3 })
+      .execute();
+    await expect(requireTakeover(db, who, 3)).resolves.toBeUndefined();
   });
 
   it("consumes only the live owner's exact turn and deny option on an IM card", async () => {

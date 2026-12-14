@@ -7,6 +7,8 @@ import {
 } from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable } from "@nestjs/common";
 import { sql } from "kysely";
+import { externalCallJob } from "../conversations/external/external-calls.js";
+import type { KernelSchemaDb } from "../db/kernel-schema.js";
 import { changeAuthority, sealPlacement } from "../devices/grant-lifecycle.js";
 import {
   type DeviceOwner,
@@ -24,7 +26,9 @@ import { OutboxService } from "../infra/outbox/outbox.service.js";
 import { MAINTENANCE_QUEUE_NAME } from "../runtime/maintenance-queue.js";
 import { PermissionAuthorityLock } from "../sandbox/permission-authority-lock.js";
 import type { DeviceAccessCaller } from "./device-access.service.js";
+import { LOCAL_SERVICE } from "./host-decisions.js";
 import { lockHostDevice } from "./host-gate.js";
+import type { HostInvocation } from "./person-handles.js";
 
 export function hostPlan(caller: DeviceAccessCaller, spec: DeviceServiceSpec) {
   const { extension, services, hostServices, sha256, revision } = caller;
@@ -74,6 +78,48 @@ export const restarting = () =>
     "host_service_restarting",
     "The local agent service is restarting. Check its status before continuing.",
   );
+/** Only the exact kernel-issued first-message invocation can wait for this decision. */
+export async function firstConsent(
+  db: KernelSchemaDb,
+  orgId: string,
+  conversationId: string,
+  messageId: string,
+) {
+  const row = await db
+    .selectFrom("device_host_decisions")
+    .select([
+      "device_id",
+      "account_id",
+      "scope",
+      "decision",
+      "closed_at",
+      sql<boolean>`expires_at>clock_timestamp()`.as("live"),
+    ])
+    .where("org_id", "=", orgId)
+    .where("conversation_id", "=", conversationId)
+    .where("turn_id", "=", messageId)
+    .where("kind", "=", "start")
+    .where(sql<string>`scope->>'service'`, "=", LOCAL_SERVICE)
+    .orderBy("created_at", "desc")
+    .executeTakeFirst();
+  if (!row) return;
+  const scope = row.scope as Start;
+  const decision = row.decision as { actor: string; allow: boolean } | null;
+  const state =
+    decision?.allow === true && decision.actor === row.account_id
+      ? "approved"
+      : !row.closed_at && row.live
+        ? "pending"
+        : "denied";
+  return {
+    state,
+    digest: scope.digest,
+    machineId: scope.machineId,
+    epoch: scope.epoch,
+    deviceId: row.device_id,
+    accountId: row.account_id,
+  };
+}
 @Injectable()
 export class HostIntents {
   constructor(
@@ -102,7 +148,13 @@ export class HostIntents {
     ];
   }
   @Transactional()
-  async prepare(w: DeviceOwner, plan: HostPlan, interactive: boolean, rotation?: string) {
+  async prepare(
+    w: DeviceOwner,
+    plan: HostPlan,
+    interactive: boolean,
+    rotation?: string,
+    invocation?: HostInvocation,
+  ) {
     await lockHostDevice(this.db.db, this.authority, w);
     const current = await readEnrollment(this.db.db, w);
     if (!current?.ceiling.hostServices) throw missing();
@@ -116,12 +168,30 @@ export class HostIntents {
       caller: { extension },
       spec,
     } = plan;
+    const first =
+      service === LOCAL_SERVICE && invocation?.call === "start" && invocation.messageId
+        ? { conversationId: invocation.conversationId, messageId: invocation.messageId }
+        : undefined;
+    const prior =
+      first && (await firstConsent(this.db.db, w.orgId, first.conversationId, first.messageId));
+    if (
+      prior &&
+      (prior.state !== "approved" ||
+        prior.digest !== digest ||
+        prior.deviceId !== w.deviceId ||
+        prior.accountId !== w.accountId ||
+        prior.machineId !== machineId ||
+        prior.epoch !== epoch)
+    )
+      throw missing();
     if (!(await serverAllows(this.db.db, w, "service", service, digest))) {
+      if (prior) throw missing();
       if (!interactive) throw missing();
       const revisions = (await this.latest(w, machineId, epoch, service)).map(
         (r) => r?.revision ?? 0,
       );
       const scope: Start = { ...plan, machineId, epoch, ceilingRevision, revisions };
+      const id = randomUUID();
       await this.db
         .updateTable("device_host_decisions")
         .set({ closed_at: new Date() })
@@ -129,20 +199,31 @@ export class HostIntents {
         .where("device_id", "=", w.deviceId)
         .where("kind", "=", "start")
         .where(sql<string>`scope->>'service'`, "=", service)
+        .where("conversation_id", "is", null)
         .where("closed_at", "is", null)
         .execute();
-      await this.db
+      const created = await this.db
         .insertInto("device_host_decisions")
         .values({
-          id: randomUUID(),
+          id,
+          ...(first && { conversation_id: first.conversationId, turn_id: first.messageId }),
           org_id: w.orgId,
           device_id: w.deviceId,
           account_id: w.accountId,
           scope: JSON.stringify(scope),
           kind: "start",
-          expires_at: new Date(Date.now() + 600000),
+          expires_at: sql<Date>`clock_timestamp()+interval '10 minutes'`,
         })
-        .execute();
+        .returning("expires_at")
+        .executeTakeFirstOrThrow();
+      if (first)
+        await this.outbox.add({
+          ...externalCallJob(
+            { orgId: w.orgId, conversationId: first.conversationId, call: "start", seq: 1 },
+            `consent-${id}-expiry`,
+          ),
+          runAt: created.expires_at ?? undefined,
+        });
       return null;
     }
     const old = await this.db
@@ -154,7 +235,13 @@ export class HostIntents {
       .where("service", "=", spec.name)
       .forUpdate()
       .executeTakeFirst();
-    if (rotation && old?.placement_id !== rotation && old?.rotation_from !== rotation)
+    if (
+      rotation &&
+      !(
+        (old?.placement_id === rotation && old.status === "retired") ||
+        (old?.rotation_from === rotation && old.status === "installing")
+      )
+    )
       throw staleDecision();
     if (old?.status === "retired" && !rotation) throw restarting();
     if (old && old.status !== "stopped" && old.status !== "retired") {
@@ -248,7 +335,7 @@ export class HostIntents {
       .where("account_id", "=", w.accountId)
       .where("kind", "=", "start")
       .where("closed_at", "is", null)
-      .where("expires_at", ">", new Date())
+      .where("expires_at", ">", sql<Date>`clock_timestamp()`)
       .execute();
     return {
       pending: rows.map((r) => ({
@@ -272,7 +359,7 @@ export class HostIntents {
       .where("id", "=", intentId)
       .where("closed_at", "is", null)
       .where("expires_at", ">", sql<Date>`clock_timestamp()`)
-      .returning("scope")
+      .returning(["scope", "conversation_id", "turn_id"])
       .executeTakeFirst();
     if (!r) throw staleDecision();
     const scope = r.scope as Start;
@@ -364,6 +451,13 @@ export class HostIntents {
         data: { orgId: w.orgId, intentId },
       });
     }
+    if (r.conversation_id && r.turn_id)
+      await this.outbox.add(
+        externalCallJob(
+          { orgId: w.orgId, conversationId: r.conversation_id, call: "start", seq: 1 },
+          `consent-${intentId}`,
+        ),
+      );
     await audit(this.db.db, {
       orgId: w.orgId,
       actorAccountId: w.accountId,
@@ -382,7 +476,7 @@ export class HostIntents {
       .where("id", "=", id)
       .where("kind", "=", "start")
       .where("dispatched_at", "is", null)
-      .where("expires_at", ">", new Date())
+      .where("expires_at", ">", sql<Date>`clock_timestamp()`)
       .where(sql<string>`decision->>'allow'`, "=", "true")
       .returningAll()
       .executeTakeFirst();

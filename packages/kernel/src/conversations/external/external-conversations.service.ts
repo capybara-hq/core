@@ -23,8 +23,11 @@ import {
   currentTurn,
   decideAnswer,
   mirrorDecision,
+  recoverMessage,
+  requireTakeover,
 } from "../../device-access/host-decisions.js";
 import { lockHostDevice } from "../../device-access/host-gate.js";
+import { firstConsent } from "../../device-access/host-intents.js";
 import { endLocalTree } from "../../device-access/local-admissions.js";
 import { issuePersonHandle, revokePersonHandle } from "../../device-access/person-handles.js";
 import { ConversationDevices } from "../../devices/conversation-devices.js";
@@ -847,7 +850,14 @@ export class ExternalConversationsService {
         throw closed();
       const active = await this.db
         .selectFrom("device_work_bindings")
-        .select(["id", "status", "deadline", "acked_revision", "revision"])
+        .select([
+          "id",
+          "status",
+          "deadline",
+          "acked_revision",
+          "revision",
+          sql<boolean>`deadline <= clock_timestamp()`.as("expired"),
+        ])
         .where("org_id", "=", orgId)
         .where("device_id", "=", live.device_id)
         .where("account_id", "=", accountId)
@@ -858,15 +868,14 @@ export class ExternalConversationsService {
       if (
         active &&
         (active.status === "stopping" ||
-          (active.deadline &&
-            (active.deadline.getTime() <= Date.now() || active.acked_revision !== active.revision)))
+          (active.deadline && (active.expired || active.acked_revision !== active.revision)))
       )
         throw closed();
       if (active?.deadline) localAuthority = { bindingId: active.id, revision: active.revision };
       else {
         const person = await this.db
           .selectFrom("device_person_modes")
-          .select("id")
+          .select(["id", "revision"])
           .where("org_id", "=", orgId)
           .where("account_id", "=", accountId)
           .where("device_id", "=", live.device_id)
@@ -874,6 +883,12 @@ export class ExternalConversationsService {
           .where("revoked_at", "is", null)
           .executeTakeFirst();
         if (!person) throw closed();
+        if (!active)
+          await requireTakeover(
+            this.db.db,
+            { orgId, conversationId, accountId, deviceId: live.device_id },
+            person.revision,
+          );
         localAuthority = { modeId: person.id };
       }
     }
@@ -1018,7 +1033,13 @@ export class ExternalConversationsService {
         });
 
     const revision = (prior?.revision ?? 0) + 1;
-    const evidence = { ...body, accountId, conversationId, revision, initiator: "person" };
+    const evidence = {
+      ...body,
+      accountId,
+      conversationId,
+      revision,
+      initiator: "person",
+    };
     await this.db
       .insertInto("device_person_modes")
       .values({
@@ -1330,6 +1351,7 @@ export class ExternalConversationsService {
     }
     const ext = conv.external;
     const localMessage = ext.extension === "local-agents" ? message?.messageId : undefined;
+    let startedApproved = false;
     if (localMessage) {
       const previous = await this.localReceipt(d, localMessage);
       if (previous === "accepted" || previous === "already_handled") {
@@ -1337,6 +1359,7 @@ export class ExternalConversationsService {
         return;
       }
       if (previous === "pending") return;
+      startedApproved = previous === "approved";
       const authority = message?.localAuthority;
       const valid = authority?.modeId
         ? await this.db
@@ -1358,7 +1381,7 @@ export class ExternalConversationsService {
               .where("status", "=", "running")
               .executeTakeFirst()
           : undefined;
-      if (!valid || previous === "uncertain") {
+      if (!valid || previous === "denied" || previous === "exhausted" || previous === "uncertain") {
         const toSeq = await this.dropIn(d, seq);
         if (toSeq !== null) await this.eventLog.notify(d.conversationId, toSeq);
         return;
@@ -1377,7 +1400,7 @@ export class ExternalConversationsService {
         .where("request_id", "=", d.requestId ?? "")
         .where("closed_at", "is", null)
         .where("dispatched_at", "is", null)
-        .where("expires_at", ">", new Date())
+        .where("expires_at", ">", sql<Date>`clock_timestamp()`)
         .executeTakeFirst();
       const evidence = decision?.decision as { actor?: string; optionId?: string } | null;
       if (
@@ -1476,6 +1499,7 @@ export class ExternalConversationsService {
     } catch (err) {
       if (localMessage) {
         const receipt = await this.localReceipt(d, localMessage);
+        if (receipt === "approved" && !startedApproved) return;
         if (receipt === "accepted" || receipt === "already_handled") {
           await this.markDelivered(d, seq);
           return;
@@ -1483,9 +1507,37 @@ export class ExternalConversationsService {
         if (
           receipt === "pending" ||
           receipt === "retry" ||
-          (!receipt && err instanceof DeviceAccessError && err.code === "host_service_restarting")
+          ((!receipt || receipt === "approved") &&
+            err instanceof DeviceAccessError &&
+            err.code === "host_service_restarting" &&
+            conv.device_id &&
+            (await this.db
+              .selectFrom("device_service_placements")
+              .select("placement_id")
+              .where("org_id", "=", d.orgId)
+              .where("device_id", "=", conv.device_id)
+              .where("account_id", "=", conv.account_id)
+              .where("extension", "=", "local-agents")
+              .where("service", "=", "agents")
+              .where((eb) =>
+                eb.or([
+                  eb("status", "in", ["sealed", "retiring", "retired"]),
+                  eb.and([eb("status", "=", "installing"), eb("rotation_from", "is not", null)]),
+                ]),
+              )
+              .executeTakeFirst()))
         )
           return;
+        if (
+          receipt === "denied" ||
+          receipt === "uncertain" ||
+          receipt === "exhausted" ||
+          (err instanceof DeviceAccessError && err.code === "host_service_restarting")
+        ) {
+          const toSeq = await this.dropIn(d, seq);
+          if (toSeq !== null) await this.eventLog.notify(d.conversationId, toSeq);
+          return;
+        }
       }
       if (!last) throw err;
       this.log.error("external call dropped after its retries", {
@@ -1502,6 +1554,7 @@ export class ExternalConversationsService {
     if (localMessage) {
       // A target result is presentation, never proof of acceptance or a safe retry.
       const receipt = await this.localReceipt(d, localMessage);
+      if (receipt === "approved" && !startedApproved) return;
       if (receipt === "pending" || receipt === "retry") return;
       if (receipt !== "accepted" && receipt !== "already_handled") {
         const toSeq = await this.dropIn(d, seq);
@@ -1515,25 +1568,27 @@ export class ExternalConversationsService {
   private async localReceipt(d: ExternalCallJobData, messageId: string) {
     const row = await this.db
       .selectFrom("device_host_decisions")
-      .select([
-        "decision",
-        sql<boolean>`dispatched_at > clock_timestamp()-interval '5 minutes'`.as("recent"),
-      ])
+      .selectAll()
+      .select([sql<boolean>`dispatched_at > clock_timestamp()-interval '5 minutes'`.as("recent")])
       .where("org_id", "=", d.orgId)
       .where("conversation_id", "=", d.conversationId)
       .where("kind", "=", "message")
       .where("turn_id", "=", messageId)
       .executeTakeFirst();
-    if (!row) return;
+    if (!row) {
+      if (d.call === "start") {
+        const consent = await firstConsent(this.db.db, d.orgId, d.conversationId, messageId);
+        if (consent?.state === "approved") return "approved";
+        if (consent?.state === "pending") return "pending";
+        if (consent?.state === "denied") return "denied";
+      }
+      return;
+    }
     if (row.decision === null && row.recent) return "pending";
     const outcome = (row.decision as { outcome?: string } | null)?.outcome;
     if (outcome === "accepted" || outcome === "already_handled") return outcome;
-    if (
-      outcome &&
-      ["tree_gone", "placement_sealed", "reconciliation_pending", "unsent"].includes(outcome)
-    )
-      return "retry";
-    return "uncertain";
+    const recovery = await recoverMessage(this.db.db, row);
+    return typeof recovery === "string" ? recovery : "retry";
   }
 
   /** The `external_user_message` of `deliverySeq`, as the target receives it. */
@@ -1598,6 +1653,16 @@ export class ExternalConversationsService {
   @Transactional()
   private async dropIn(d: ExternalCallJobData, seq: number): Promise<number | null> {
     const started = d.call !== "start";
+    if (!started)
+      await this.db
+        .updateTable("device_host_decisions")
+        .set({ closed_at: sql<Date>`clock_timestamp()` })
+        .where("org_id", "=", d.orgId)
+        .where("conversation_id", "=", d.conversationId)
+        .where("kind", "=", "start")
+        .where("closed_at", "is", null)
+        .where("expires_at", "<=", sql<Date>`clock_timestamp()`)
+        .execute();
     if (d.call === "send") await this.markDelivered(d, seq);
     const row = await this.db
       .selectFrom("conversations")
@@ -1674,16 +1739,44 @@ export class ExternalConversationsService {
   ): Promise<{ toSeq: number | null; limited: boolean }> {
     const { accountId, deviceId } = await this.ownRow(extension, orgId, conversationId, true);
     fence();
-    const known = await this.knownRequests(orgId, conversationId, events);
-    for (const e of events)
-      if (e.type === "tree_ended" && extension === "local-agents" && deviceId) {
-        await endLocalTree(
+    const terminal = new Set<string>();
+    if (extension === "local-agents" && deviceId) {
+      for (const event of events) {
+        if (event.type !== "tree_ended") continue;
+        const ended = await endLocalTree(
           this.db.db,
           this.outbox,
           { orgId, accountId, deviceId, conversationId },
-          e.payload,
+          event.payload,
         );
+        if (ended) terminal.add(event.payload.treeId);
       }
+      if (terminal.size) {
+        // A batch may carry the final request just before the same tree exits.
+        // Only authenticated, exactly matched deaths suppress its stale requests.
+        events = events.filter(
+          (e) => e.type !== "external_request" || !terminal.has(e.payload.treeId),
+        );
+        const requests = await this.db
+          .selectFrom("device_host_decisions")
+          .select("request_id")
+          .where("org_id", "=", orgId)
+          .where("device_id", "=", deviceId)
+          .where("account_id", "=", accountId)
+          .where("conversation_id", "=", conversationId)
+          .where("kind", "=", "request")
+          .where("tree_id", "in", [...terminal])
+          .execute();
+        for (const r of requests)
+          if (r.request_id)
+            await this.inbox.resolveKernelItem(
+              orgId,
+              accountId,
+              requestItemKey(conversationId, r.request_id),
+            );
+      }
+    }
+    const known = await this.knownRequests(orgId, conversationId, events);
     let appends: AppendEvent[] = events
       .filter((e) => e.type !== "tree_ended")
       // closing a request the conversation never had is a no-op (one answered already shares the

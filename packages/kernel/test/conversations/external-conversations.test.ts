@@ -309,7 +309,7 @@ describe("targets and the first message", () => {
     const mode = {
       id: "plan",
       label: { zh: "计划", en: "Plan" },
-      launch: { agent: "claude", mode: "plan" },
+      launch: { agent: "claude", mode: "plan" } as const,
     };
     const options = { ...onDevice(device), modes: [mode] };
     setFakeTargetDevices([options]);
@@ -322,7 +322,7 @@ describe("targets and the first message", () => {
       { scope: { roots: [1.5] }, text: "allow_plan" },
       { scope: { roots: ["/"] }, text: "Allow plan" },
     ]) {
-      setFakeTargetDevices([{ ...options, modes: [{ ...mode, launch }] }]);
+      setFakeTargetDevices([{ ...options, modes: [{ ...mode, launch: launch as never }] }]);
       const invalid = await owner({ method: "GET", url });
       expect(invalid.statusCode, invalid.body).toBe(200);
       expect(invalid.json().targets).toEqual([]);
@@ -680,7 +680,13 @@ describe("later calls", () => {
     ).toBe(400);
     expect(callsOf(id, "answer")).toHaveLength(0);
     const pat = await apiTokensFor(db).createPersonal(ownerId, { name: "cli" });
-    const mode = { deviceId: device, agent: "claude", mode: "auto", root: "/work" };
+    const mode = {
+      deviceId: device,
+      agent: "claude",
+      mode: "auto",
+      root: "/work",
+      expectedRevision: 0,
+    };
     for (const [path, payload] of [
       [url("req-1"), { optionId: "yes" }],
       [url("req-1"), { optionId: "no" }],

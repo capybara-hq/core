@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { offeredDecision } from "../../src/device-access/host-decisions.js";
+import { offeredDecision, refusalState } from "../../src/device-access/host-decisions.js";
 import { coversLocalAgent } from "../../src/device-access/host-scope.js";
 import { localRequest } from "../../src/device-access/local-admissions.js";
 import {
@@ -146,4 +146,21 @@ it("binds the live principal, root, plugin and invocation before handing the cal
   delete scope.watch;
   endCall(call);
   expect(hostCall(call, "plugin")).toBeUndefined();
+});
+
+it("keeps a single tree_gone retry across other verified refusals", () => {
+  const refused = (outcome: string, treeGoneRetried = false) =>
+    refusalState({ decision: { outcome }, scope: { treeGoneRetried } });
+  expect(refused("tree_gone")).toEqual({
+    reason: "tree_gone",
+    treeGoneRetried: true,
+    launch: false,
+  });
+  for (const reason of ["reconciliation_pending", "placement_sealed", "unsent"]) {
+    expect(refused(reason, true)).toMatchObject({ reason, treeGoneRetried: true });
+  }
+  expect(refused("tree_gone", true)).toBe("exhausted");
+  for (const reason of ["uncertain", "accepted", "already_handled", "host_service_restarting"])
+    expect(refused(reason)).toBe("uncertain");
+  expect(refusalState({ decision: null, scope: {} })).toBe("uncertain");
 });

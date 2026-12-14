@@ -34,9 +34,11 @@ import {
   LOCAL_SERVICE,
   type LocalOwner,
   offeredDecision,
+  recoverMessage,
+  requireTakeover,
 } from "./host-decisions.js";
 import { lockHostDevice } from "./host-gate.js";
-import { missing, restarting } from "./host-intents.js";
+import { firstConsent, missing, restarting } from "./host-intents.js";
 import type { HostInvocation } from "./person-handles.js";
 
 const id = z.string().min(1).max(256);
@@ -130,6 +132,7 @@ export async function endLocalTree(
     "tree_ended",
   );
   await closeTreeRequests(db, who.orgId, tree.treeId);
+  return true;
 }
 
 /** Caller holds the device, authority and conversation locks. */
@@ -233,6 +236,7 @@ export class LocalAdmissions {
       .forShare()
       .executeTakeFirst();
     if (!installed) throw restarting();
+    return p;
   }
   @Transactional()
   async prepare(
@@ -267,7 +271,7 @@ export class LocalAdmissions {
       .forUpdate()
       .executeTakeFirst();
     if (conv?.external?.extension !== "local-agents") throw reject();
-    await this.checkPlacement(w, service, placementId);
+    const placement = await this.checkPlacement(w, service, placementId);
     const root = conv.project_path ?? `~/.capybara/workspace/${deviceId}`;
     if (
       conv.project_path &&
@@ -316,6 +320,12 @@ export class LocalAdmissions {
       .where("revoked_at", "is", null)
       .forShare()
       .executeTakeFirst();
+    if (!b && person)
+      await requireTakeover(
+        this.db,
+        { orgId, deviceId, accountId, conversationId },
+        person.revision,
+      );
     const agent = scope?.agent ?? person?.agent;
     if (!agent || (scope && scope.root !== root)) throw reject();
     const { mode } = localAgentModePolicy(agent, initiator, scope?.mode ?? person?.mode);
@@ -393,6 +403,19 @@ export class LocalAdmissions {
         invocation.messageId !== req.messageId
       )
         throw reject();
+      if (invocation.call === "start") {
+        const consent = await firstConsent(this.db, orgId, conversationId, req.messageId);
+        if (
+          consent &&
+          (consent.state !== "approved" ||
+            consent.accountId !== accountId ||
+            consent.deviceId !== deviceId ||
+            consent.digest !== placement.digest ||
+            consent.machineId !== placement.machine_id ||
+            consent.epoch !== placement.epoch)
+        )
+          throw reject();
+      }
       // A queued message is bound to the exact decision at ingress, never a clock comparison.
       const message = await this.db
         .selectFrom("conversation_events")
@@ -440,6 +463,24 @@ export class LocalAdmissions {
         .executeTakeFirst();
       if (!inserted) {
         // An immutable claim survives arbitrary redelivery. Only the exact prior refusal can be reclaimed.
+        const old = await this.db
+          .selectFrom("device_host_decisions")
+          .selectAll()
+          .where("org_id", "=", orgId)
+          .where("account_id", "=", accountId)
+          .where("device_id", "=", deviceId)
+          .where("conversation_id", "=", conversationId)
+          .where("kind", "=", "message")
+          .where("turn_id", "=", req.messageId)
+          .forUpdate()
+          .executeTakeFirstOrThrow();
+        const recovery = await recoverMessage(this.db, old);
+        if (
+          typeof recovery === "string" ||
+          recovery.placementId !== placementId ||
+          (recovery.relaunch ? !!b || old.tree_id === key.treeId : old.tree_id !== key.treeId)
+        )
+          throw reject();
         const retry = await this.db
           .updateTable("device_host_decisions")
           .set({
@@ -449,7 +490,17 @@ export class LocalAdmissions {
             dispatched_at: new Date(),
             closed_at: null,
             decision: null,
+            scope: JSON.stringify({
+              agent,
+              mode,
+              root,
+              initiator,
+              retryReason: recovery.reason,
+              treeGoneRetried: recovery.treeGoneRetried,
+              previousTreeId: old.tree_id,
+            }),
           })
+          .where("id", "=", old.id)
           .where("org_id", "=", orgId)
           .where("account_id", "=", accountId)
           .where("device_id", "=", deviceId)
@@ -510,9 +561,12 @@ export class LocalAdmissions {
       .where("id", "=", p.bindingId)
       .where("status", "=", a.action.kind === "launch" ? "dispatching" : "running")
       .where("revision", "=", p.revision)
+      .where((eb) =>
+        eb.or([eb("deadline", "is", null), eb("deadline", ">", sql<Date>`clock_timestamp()`)]),
+      )
       .forShare()
       .executeTakeFirst();
-    if (!b || (b.deadline && b.deadline.getTime() <= Date.now())) throw reject();
+    if (!b) throw reject();
     if (
       !(await this.db
         .selectFrom("conversations")

@@ -526,28 +526,6 @@ it("delivers the owner's exact local launch and answer across replicas and fence
   const m = await placed({ via: a });
   const service = "local-agents.agents";
   const { deviceId, accountId, machineId } = m;
-  const existing = await db
-    .selectFrom("device_owner_consents")
-    .selectAll()
-    .where("org_id", "=", orgId)
-    .where("device_id", "=", deviceId)
-    .where("kind", "=", "service")
-    .executeTakeFirstOrThrow();
-  await db
-    .insertInto("device_owner_consents")
-    .values({
-      id: randomUUID(),
-      org_id: orgId,
-      account_id: accountId,
-      device_id: deviceId,
-      machine_id: machineId,
-      epoch: existing.epoch,
-      kind: "service",
-      service,
-      files_digest: existing.files_digest,
-      decision: JSON.stringify({ accountId }),
-    })
-    .execute();
   setFakeHostConsent(deviceId, service, true);
   const handle = fakeHostServiceHandler(deviceId, EXT, undefined, machineId);
   const received: ServiceAdmission[] = [];
@@ -589,6 +567,31 @@ it("delivers the owner's exact local launch and answer across replicas and fence
           .executeTakeFirstOrThrow()
       ).external_delivered_seq,
     ) === seq;
+  const decisions = `/api/v1/orgs/${orgId}/devices/${deviceId}/host-decisions`;
+  const pending = await waitFor(
+    async () => {
+      const row = await db
+        .selectFrom("device_host_decisions")
+        .select("id")
+        .where("org_id", "=", orgId)
+        .where("conversation_id", "=", conversationId)
+        .where("turn_id", "=", messageId)
+        .where("kind", "=", "start")
+        .where("closed_at", "is", null)
+        .executeTakeFirst();
+      return row ?? null;
+    },
+    30000,
+    "first launch awaiting service consent",
+  );
+  expect(received).toHaveLength(0);
+  expect(await delivered(0)).toBe(true);
+  const approved = await second({
+    method: "POST",
+    url: decisions,
+    payload: { intentId: pending.id, allow: true },
+  });
+  expect(approved.statusCode, approved.body).toBe(201);
   await waitFor(() => delivered(1), 30000, "admitted start");
   const state = await first({ method: "GET", url: `${url}/${conversationId}` });
   expect(state.json()).toMatchObject({ conversation: { external: { modeRevision: 1 } } });
@@ -651,6 +654,14 @@ it("delivers the owner's exact local launch and answer across replicas and fence
     ),
   );
   await waitFor(() => delivered(2), 30000, "cursor restored from the durable receipt");
+  expect(received).toHaveLength(2);
+  const unverified = await first({
+    method: "POST",
+    url: `${url}/${conversationId}/messages`,
+    payload: { text: "unverified restart", clientMessageId: randomUUID() },
+  });
+  expect(unverified.statusCode, unverified.body).toBe(202);
+  await waitFor(() => delivered(3), 30000, "target-only restart has no rotation evidence");
   expect(received).toHaveLength(2);
   const requestId = randomUUID();
   const mirror = a.app.get(ExternalConversationsService);
@@ -721,4 +732,45 @@ it("delivers the owner's exact local launch and answer across replicas and fence
     .orderBy("revision", "desc")
     .executeTakeFirstOrThrow();
   expect(latest).toMatchObject({ revision: 2, revoked_at: expect.any(Date) });
+  const staleId = randomUUID();
+  const turnId = turn.action.messageId;
+  for (let delivery = 0; delivery < 2; delivery++) {
+    await withOrgScope(orgId, () =>
+      mirror.appendExternal(
+        "local-agents",
+        {
+          orgId,
+          conversationId,
+          events: [
+            {
+              type: "external_request",
+              payload: {
+                treeId,
+                turnId,
+                requestId: staleId,
+                title: "Too late",
+                options: [
+                  { id: "deny", label: { en: "Deny", zh: "拒绝" }, answer: { decision: "deny" } },
+                ],
+              },
+            },
+            {
+              type: "tree_ended",
+              payload: { treeId, service, placementId: launch.placementId, reason: "exited" },
+            },
+          ],
+        },
+        () => {},
+      ),
+    );
+  }
+  expect(
+    await db
+      .selectFrom("device_host_decisions")
+      .select("id")
+      .where("org_id", "=", orgId)
+      .where("conversation_id", "=", conversationId)
+      .where("request_id", "=", staleId)
+      .execute(),
+  ).toEqual([]);
 });

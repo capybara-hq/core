@@ -20,6 +20,7 @@ import { Inject, Injectable } from "@nestjs/common";
 import { sql } from "kysely";
 import { DeviceAccess } from "../devices/access.js";
 import { DevicesService } from "../devices/devices.service.js";
+import { settleHostDebt } from "../devices/enrollment-debt.js";
 import { ApiError } from "../errors.js";
 import { isExtensionEnabled } from "../extensions/enabled.js";
 import { grantCoversHostServiceLocked, instanceRevision } from "../extensions/revision-grants.js";
@@ -306,6 +307,7 @@ export class HostServiceAccess {
           hostPlan(caller, spec),
           !r.call && !rotation,
           rotation,
+          r.invocation,
         );
         if (!placement) throw missing();
         if (placement === "rotating") throw restarting();
@@ -647,6 +649,17 @@ export class HostServiceAccess {
     owed?: string,
   ) {
     await lockHostDevice(this.db, this.authority, k);
+    if (
+      ack &&
+      (await settleHostDebt(this.db, {
+        orgId: k.orgId,
+        deviceId: k.deviceId,
+        machineId: ack.machineId,
+        placementId: k.placementId,
+        service: `${k.extension}.${k.service}`,
+      }))
+    )
+      return { ...ack, unsent: false };
     const p = await this.db
       .selectFrom("device_service_placements")
       .select(["machine_id", "placement_id", "status", "install_dispatched_at"])
@@ -693,7 +706,7 @@ export class HostServiceAccess {
       // Ordinary stops do not authorize automatic replacement. Keep the generation fence.
       await this.db
         .updateTable("device_service_placements")
-        .set({ status: "stopped", updated_at: new Date() })
+        .set({ status: "stopped", rotation_from: null, updated_at: new Date() })
         .where("org_id", "=", k.orgId)
         .where("placement_id", "=", k.placementId)
         .execute();

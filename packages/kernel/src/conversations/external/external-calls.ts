@@ -59,7 +59,7 @@ const idPart = (s: string): string =>
  */
 export function externalCallJob(
   d: ExternalCallJobData,
-  suffix?: "next" | "tail" | `stall${number}`,
+  suffix?: "next" | "tail" | `stall${number}` | `consent-${string}`,
 ): OutboxJob<ExternalCallJobData> {
   const key = d.call === "answer" ? idPart(d.requestId ?? "") : String(d.seq ?? 0);
   return {
