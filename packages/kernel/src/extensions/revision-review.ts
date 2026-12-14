@@ -9,7 +9,7 @@ import { KernelDb } from "../infra/database/kernel-db.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { KERNEL_APP_OPTIONS, type KernelIsolationTestSeams } from "../lifecycle/tokens.js";
-import { telegramOrigin } from "../net/telegram-endpoint.js";
+import { type PlatformReview, reviewedOrigins, reviewOriginsFor } from "../net/platform-routes.js";
 import { refuseTokenGrantConfirmation } from "./ack-token.js";
 import { autoGrantRefusal } from "./auto-grant.js";
 import { ExtensionDbLogins } from "./db-logins.js";
@@ -111,8 +111,7 @@ export type RevisionGrantOutcome =
   | { status: "continued"; generation: number; fullAccess: ExecutionRealm[] }
   | { status: "skipped"; reason: string };
 
-export interface RevisionReviewInput {
-  telegramOrigin?: string | undefined;
+export interface RevisionReviewInput extends PlatformReview {
   revision: RevisionIdentity;
   pkg: Pick<ExtensionPackage, "section">;
   set: PermissionSet;
@@ -208,11 +207,7 @@ export function buildRevisionReview(input: RevisionReviewInput): RevisionReview 
   const { server, client, configSchemaIsolatable, unbrokeredSecrets, testIsolatedPoints } =
     execution;
   const decision = executionDecision({ ...execution, host: input.host });
-  const { rows } = grantPurposeRows(
-    input.set,
-    decision,
-    input.revision.plugin === "telegram" ? input.telegramOrigin : undefined,
-  );
+  const { rows } = grantPurposeRows(input.set, decision, input);
   const { own } = input;
   const refusedAuto = (grant: RevisionGrant | undefined): boolean =>
     grant !== undefined && grant.authority === "auto" && input.autoRefused !== undefined;
@@ -300,7 +295,7 @@ export function buildRevisionReview(input: RevisionReviewInput): RevisionReview 
         ? own.authority
         : (input.authority ?? "super_admin");
   const display = reviewDisplay({
-    telegramOrigin: input.telegramOrigin,
+    ...reviewOriginsFor(input.revision.plugin, input),
     revision: input.revision,
     set: input.set,
     host: input.host,
@@ -470,9 +465,7 @@ export class RevisionReviews {
   }
 
   private reviewedOrigin(plugin: string) {
-    return plugin === "telegram"
-      ? telegramOrigin(this.config.get().net.privateEndpoints)
-      : undefined;
+    return reviewedOrigins(plugin, () => this.config.get().net.privateEndpoints);
   }
 
   /** The review of a revision as prepare shows it. */
@@ -481,7 +474,7 @@ export class RevisionReviews {
   ): Promise<RevisionReview> {
     return buildRevisionReview({
       ...input,
-      telegramOrigin: this.reviewedOrigin(input.revision.plugin),
+      ...this.reviewedOrigin(input.revision.plugin),
       testIsolatedPoints: this.testPoints(input.revision),
       host: await this.isolation.reviewProfile(),
       previous: await this.previousGrant(input.revision.plugin, input.revision),
@@ -526,7 +519,7 @@ export class RevisionReviews {
     const autoRefused = autoGrantRefusal();
     const testIsolatedPoints = this.testPoints(prepared.revision);
     const base = {
-      telegramOrigin: this.reviewedOrigin(prepared.revision.plugin),
+      ...this.reviewedOrigin(prepared.revision.plugin),
       autoRefused,
       testIsolatedPoints,
       revision: prepared.revision,
@@ -562,7 +555,7 @@ export class RevisionReviews {
       ...revisionExecutionInput(input.pkg, input.set, testIsolatedPoints),
       host,
     });
-    const { rows } = grantPurposeRows(input.set, decision, base.telegramOrigin);
+    const { rows } = grantPurposeRows(input.set, decision, base);
     const continuing = chosen.consent.kind === "continuity" && previous !== undefined;
     const record: NewRevisionGrant = {
       revision: prepared.revision,
@@ -697,7 +690,7 @@ export class RevisionReviews {
     const testIsolatedPoints = this.testPoints(input.revision);
     const review = buildRevisionReview({
       ...input,
-      telegramOrigin: this.reviewedOrigin(input.revision.plugin),
+      ...this.reviewedOrigin(input.revision.plugin),
       testIsolatedPoints,
       host,
       publisher: { evidence: "none" },
