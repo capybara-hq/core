@@ -266,3 +266,71 @@ describe("fake Slack external uploads", () => {
     }
   });
 });
+
+describe("multipart Web API fields", () => {
+  async function post(body: FormData | string, method = "chat.postMessage") {
+    slack ??= await startFakeSlack();
+    const res = await fetch(slack.apiUrl + method, {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${slack.botToken}`,
+        ...(typeof body === "string" && { "content-type": "multipart/form-data" }),
+      },
+      body,
+    });
+    return res.json() as Promise<Record<string, unknown>>;
+  }
+  it("decodes text and JSON fields on posts and edits", async () => {
+    const blocks = [{ type: "divider" }];
+    const form = new FormData();
+    form.set("channel", "C1");
+    form.set("text", "文件 & + =");
+    form.set("blocks", JSON.stringify(blocks));
+    const result = await post(form);
+    expect(result.ok).toBe(true);
+    expect(slack?.messages).toMatchObject([{ channel: "C1", text: "文件 & + =", blocks }]);
+    form.set("ts", String(result.ts));
+    form.set("text", "edited");
+    expect(await post(form, "chat.update")).toMatchObject({ ok: true });
+    expect(slack?.updates).toMatchObject([{ channel: "C1", text: "edited", blocks }]);
+    form.set("blocks", "{}");
+    expect(await post(form, "chat.update")).toMatchObject({
+      ok: false,
+      error: "invalid_blocks_format",
+    });
+    expect(slack?.updates).toHaveLength(1);
+  });
+  it.each([
+    ["bad-name", "x", "invalid_arg_name"],
+    ["user", "U1", "invalid_arg_name"],
+    ["text", new Blob(["not text"]), "invalid_arguments"],
+    ["blocks", "bad json", "invalid_blocks_format"],
+    ["metadata", "[]", "invalid_metadata_format"],
+    ["attachments", "{}", "invalid_arguments"],
+  ] as const)("rejects invalid %s parts before posting", async (name, value, error) => {
+    const form = new FormData();
+    form.set("channel", "C1");
+    form.set("text", "ok");
+    form.set(name, value);
+    expect(await post(form)).toMatchObject({ ok: false, error });
+    expect(slack?.messages).toHaveLength(0);
+  });
+  it("rejects a stringified FormData even on a method with no required fields", async () => {
+    slack = await startFakeSlack();
+    const response = await fetch(slack.apiUrl + "auth.test", {
+      method: "POST",
+      headers: { authorization: `Bearer ${slack.botToken}` },
+      body: "[object FormData]",
+    });
+    expect(await response.json()).toMatchObject({ ok: false, error: "invalid_post_type" });
+  });
+  it("rejects missing boundaries and duplicate fields", async () => {
+    expect(await post("broken")).toMatchObject({ ok: false, error: "invalid_form_data" });
+    const form = new FormData();
+    form.append("channel", "C1");
+    form.append("channel", "C2");
+    form.set("text", "ok");
+    expect(await post(form)).toMatchObject({ ok: false, error: "invalid_arguments" });
+    expect(slack?.messages).toHaveLength(0);
+  });
+});
