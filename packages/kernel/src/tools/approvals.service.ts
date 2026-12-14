@@ -2605,7 +2605,7 @@ export class ApprovalsService {
           }
           await permissionLocks.acquire(
             subject,
-            ask.command?.enableOutsideSandbox
+            body.decision === "approve" && ask.command?.enableOutsideSandbox
               ? { kind: "write", level: "device" }
               : directory
                 ? { kind: "write", level: "root" }

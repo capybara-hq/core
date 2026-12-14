@@ -83,10 +83,11 @@ async function escalated(
   profile: "request-approval" | "approve-for-me" | "full-access",
   input: Record<string, unknown> = ESCALATED,
   support: Partial<DeviceProviderDeclarations> = {},
+  { delegateOutside = true } = {},
 ) {
   const f = await permissionFixture(k, raw, "Bash", input, true, support);
   if (profile !== "request-approval") {
-    await f.delegate({ outsideSandbox: true });
+    await f.delegate({ outsideSandbox: delegateOutside });
     const view = await withOrgScope(f.orgId, () =>
       k.app.get(PermissionProfilesService).get(f.orgId, f.conversationId, f.accountId),
     );
@@ -152,6 +153,80 @@ async function escalated(
 const commandForCall = (orgId: string, call: { runId: string; callId: string }) =>
   withOrgScope(orgId, () => k.app.get(ApprovalsService).commandForCall(call.runId, call.callId));
 
+describe.each(["request-approval", "full-access"] as const)(
+  "outside-sandbox decision under %s",
+  (profile) => {
+    it.each([true, false])(
+      "denies without changing authority (enable server switch: %s)",
+      async (enable) => {
+        // Full access has a sandbox-only delegation. Request approval has no delegation.
+        const f = await escalated(profile, ESCALATED, {}, { delegateOutside: false });
+        const consents = () =>
+          f.db
+            .selectFrom("device_owner_consents")
+            .selectAll()
+            .where("org_id", "=", f.orgId)
+            .where("device_id", "=", f.deviceId)
+            .execute();
+        if (enable)
+          await f.db
+            .deleteFrom("device_owner_consents")
+            .where("org_id", "=", f.orgId)
+            .where("device_id", "=", f.deviceId)
+            .execute();
+        const before = await consents();
+        expect((await f.step()).kind).toBe("suspended");
+        const ask = await commandForCall(f.orgId, f);
+        if (!ask) throw new Error("Missing command approval");
+        expect(ask.command).toMatchObject({
+          enableOutsideSandbox: enable,
+          permissionCandidate: { scopeKind: "sandbox-escalation" },
+        });
+        const decision = await withOrgScope(f.orgId, () =>
+          k.app
+            .get(ApprovalsService)
+            .decide(f.orgId, ask.id, sessionPrincipal(f.accountId), { decision: "deny" }),
+        );
+        expect(decision.status).toBe("denied");
+        await f.step();
+        expect(f.effects()).toBe(0);
+        expect(await consents()).toEqual(before);
+        expect(await f.db.selectFrom("permission_call_grants").selectAll().execute()).toEqual([]);
+        expect(await f.results()).toMatchObject([{ isError: true }]);
+      },
+    );
+  },
+);
+
+it("approves one outside-sandbox call while enabling the server switch", async () => {
+  const f = await escalated("request-approval");
+  await f.db
+    .deleteFrom("device_owner_consents")
+    .where("org_id", "=", f.orgId)
+    .where("device_id", "=", f.deviceId)
+    .execute();
+  await f.step();
+  const ask = await commandForCall(f.orgId, f);
+  if (!ask) throw new Error("Missing command approval");
+  expect(ask.command?.enableOutsideSandbox).toBe(true);
+  await withOrgScope(f.orgId, () =>
+    k.app.get(ApprovalsService).decide(f.orgId, ask.id, sessionPrincipal(f.accountId), {
+      decision: "approve",
+      scope: "once",
+    }),
+  );
+  expect(
+    await f.db
+      .selectFrom("device_owner_consents")
+      .select("kind")
+      .where("org_id", "=", f.orgId)
+      .execute(),
+  ).toEqual([{ kind: "outsideSandbox" }]);
+  await f.step();
+  expect(f.effects()).toBe(1);
+  expect(f.scopes.at(-1)?.outsideSandbox).toBe(true);
+});
+
 it("Request approval asks the person with the command, cwd and justification; the approval runs this call outside the sandbox and the next call inside it", async () => {
   const f = await escalated("request-approval");
   const review = vi.spyOn(k.app.get(CommandReviewService), "review");
@@ -192,7 +267,7 @@ it("Request approval asks the person with the command, cwd and justification; th
     call_id: f.callId,
     escalation: { justification: JUSTIFICATION },
   });
-  const [intent] = await f.db.selectFrom("sandbox_operation_intents").selectAll().execute();
+  const [intent] = await intentsOf(f);
   expect(intent?.call_id).toBe(grant?.call_id);
   expect(intent?.rules).toEqual(f.scopes[0]);
   expect((await f.results())[0]?.review).toMatchObject({

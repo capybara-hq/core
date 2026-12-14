@@ -70,7 +70,12 @@ export class PermissionAuthorityLock {
     store.permissionLocks ??= new Map();
     const claims = store.permissionLocks;
     // Validate the whole acquisition before taking any locks; upgrading or reordering can deadlock.
-    const wanted = entries.slice(0, stop + 1).map(([level, id], index) => ({
+    // Enabling device consent while deciding a call also validates the candidate at its
+    // conversation root. Take that shared lock in the same ordered acquisition as the device
+    // writer. Device-wide changes without a root still end at the device.
+    const through =
+      intent.kind === "write" && intent.level === "device" ? entries.length : stop + 1;
+    const wanted = entries.slice(0, through).map(([level, id], index) => ({
       key: keyOf(level, id),
       mode:
         intent.kind === "write" && index === stop ? ("exclusive" as const) : ("shared" as const),
@@ -140,7 +145,7 @@ export function assertAuthorityHeld(kind: AuthorityLevel, id: string, exclusive 
 }
 
 /**
- * The current transaction holds every authority lock a write of `level` on `subject` takes
+ * The current transaction holds the writer at `level` and its ancestors on `subject`
  * ({@link PermissionAuthorityLock.acquire}): each level above `level` (shared or stronger) and
  * `level` itself exclusively; else throws before the caller writes anything.
  */
