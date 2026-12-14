@@ -22,7 +22,7 @@ import { KernelConfigSchema } from "../../src/config/schema.js";
 import type { ConversationEvent } from "../../src/conversations/events.js";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
-import { UNKNOWN_RESULT_TEXT } from "../../src/runtime/context/pairing.js";
+import { UNCERTAIN_COMMAND_TEXT } from "../../src/runtime/context/pairing.js";
 import { runJobId } from "../../src/runtime/run-queue.js";
 import { SANDBOX_LOCK_TTL_MS } from "../../src/sandbox/sandbox.service.js";
 import {
@@ -405,13 +405,14 @@ describe("sandbox and artifacts (dual replica, fake sandbox)", () => {
     const killedAt = Date.now();
     await h.kill(victimIndex);
 
-    // 存活副本接手：这次调用结果未知（不重复执行），模型收尾
+    // The survivor has a dispatch without a result. Never repeat the command.
     const r4 = await finished(convId, 5, 60_000);
     expect(r4.evs[0]?.runId).toBe(run.id);
     expect(r4.result).toMatchObject({
       toolKey: "Bash",
       isError: true,
-      content: UNKNOWN_RESULT_TEXT,
+      content: UNCERTAIN_COMMAND_TEXT,
+      recovery: "uncertain",
     });
     expect(ofType(r4.evs, "tool_call_started")).toHaveLength(1);
     const takeoverMs = Date.now() - killedAt;

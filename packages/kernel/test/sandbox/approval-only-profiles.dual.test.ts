@@ -13,11 +13,15 @@ import { DevicesService } from "../../src/devices/devices.service.js";
 import { DialInMachines } from "../../src/dial-in/machines.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { TransactionHost } from "../../src/infra/database/transaction-host.js";
+import { ExecutionRevoked } from "../../src/runtime/run-execution.js";
 import {
   PERMISSION_AUTO_GRANT_HOOKS,
   type PermissionAutoGrantHooks,
 } from "../../src/sandbox/permission-auto-grants.js";
 import { REVIEW_SYSTEM_PROMPT } from "../../src/sandbox/review/index.js";
+import { ToolOutputs } from "../../src/tools/outputs.js";
+import { TOOL_PIPELINE_HOOKS, type ToolPipelineHooks } from "../../src/tools/pipeline.js";
+import { readFakeSandboxOps } from "../fixtures/plugins/device-fake/index.js";
 import { type ScriptRule, scriptRules } from "../fixtures/plugins/model-script/index.js";
 import { type Answer, EnvelopeMachine, type KernelReq } from "../helpers/dial-in-machine.js";
 import { onlyBuiltins } from "../helpers/disabled-tools.js";
@@ -89,6 +93,7 @@ const autoGrantHooks: PermissionAutoGrantHooks = {
   },
 };
 
+const pipelineHooks: ToolPipelineHooks = {};
 beforeAll(async () => {
   [pgc, rd] = await Promise.all([startTestPostgres(), startTestRedis()]);
   sandboxRoot = await mkdtemp(join(tmpdir(), "cap-approval-only-dual-"));
@@ -108,7 +113,10 @@ beforeAll(async () => {
   const boot = { bootstrap: { dir: bootstrap.dir }, bootstrapManifest: bootstrap.manifest };
   kA = await startKernel(config(["api", "worker", "gateway"]), {
     ...boot,
-    overrides: [{ provide: PERMISSION_AUTO_GRANT_HOOKS, useValue: autoGrantHooks }],
+    overrides: [
+      { provide: PERMISSION_AUTO_GRANT_HOOKS, useValue: autoGrantHooks },
+      { provide: TOOL_PIPELINE_HOOKS, useValue: pipelineHooks },
+    ],
   });
   kB = await startKernel(config(["api"]), boot);
   raw = createDb(pgc.url, 4);
@@ -789,6 +797,121 @@ describe("org ceilings leave a device with an owner alone", () => {
     expect(r.payload.isError, r.payload.content).toBe(false);
     expectRanOnce(d, "directory", "pending");
   });
+});
+
+describe("Bash result recovery across worker claims", () => {
+  it.each(["completed", "started-or-unknown", "archived", "timed-out"] as const)(
+    "recovers %s without another dispatch",
+    async (state) => {
+      const s = await scene();
+      const created = await ownerA({
+        method: "POST",
+        url: `/api/v1/orgs/${s.orgId}/devices`,
+        payload: { name: `Recovery ${randomUUID().slice(0, 8)}`, provider: "device-fake" },
+      });
+      expect(created.statusCode, created.body).toBe(201);
+      const conv = await conversation(s, created.json().device.id);
+      let interrupted = 0;
+      let tag = "";
+      let outputId: string | undefined;
+      const archived = "x".repeat(32000) + "\n[exit code: 0]";
+      pipelineHooks.afterExecute = async (runId, callId) => {
+        // Stop at the result boundary, after the provider returned and before tool_result.
+        delete pipelineHooks.afterExecute;
+        const intent = await db
+          .selectFrom("sandbox_operation_intents")
+          .selectAll()
+          .where("org_id", "=", s.orgId)
+          .where("conversation_id", "=", conv)
+          .where("run_id", "=", runId)
+          .where("call_id", "=", callId)
+          .where("method", "=", "exec")
+          .executeTakeFirstOrThrow();
+        expect(intent.state).toBe("completed");
+        tag = intent.tag;
+        if (state === "archived") {
+          // Simulate a worker lost after spilling but before appending tool_result.
+          outputId = (
+            await kA.app
+              .get(ToolOutputs)
+              .save({ orgId: s.orgId, conversationId: conv, callId, content: archived })
+          ).id;
+        }
+        if (state === "started-or-unknown") {
+          // Simulate a lost provider answer with only the dispatch record retained.
+          await db
+            .updateTable("sandbox_operation_intents")
+            .set({ state, outcome_unknown: true, result: "null" })
+            .where("org_id", "=", s.orgId)
+            .where("operation_id", "=", intent.operation_id)
+            .execute();
+        }
+        interrupted++;
+        throw new ExecutionRevoked();
+      };
+      try {
+        const r = await call(
+          s,
+          conv,
+          "Bash",
+          {
+            command:
+              state === "archived"
+                ? "printf '%032000d' 0 | tr 0 x"
+                : state === "timed-out"
+                  ? "sleep 60"
+                  : "echo recovered-once",
+            description: "Record output",
+            ...(state === "timed-out" && { timeout: 1000 }),
+          },
+          1,
+        );
+        expect(interrupted).toBe(1);
+        const ops = await readFakeSandboxOps(sandboxRoot);
+        expect(ops.filter(([method, , t]) => method === "exec" && t === tag)).toHaveLength(1);
+        const last = (await eventsOf(db, conv))
+          .filter((e) => e.type === "assistant_message")
+          .at(-1);
+        expect(last?.payload.content).toContainEqual({
+          type: "text",
+          text: `Tool result: ${r.payload.content}`,
+        });
+        expect(await results(conv)).toHaveLength(1);
+        expect(
+          (await eventsOf(db, conv)).filter((e) => e.type === "tool_call_started"),
+        ).toHaveLength(1);
+        if (state === "completed") {
+          expect(r.payload.isError, r.payload.content).toBe(false);
+          expect(r.payload.content).toContain("recovered-once\n[exit code: 0]");
+          expect(r.payload.view).toMatchObject({ kind: "command", exitCode: 0, timedOut: false });
+        } else if (state === "archived") {
+          expect(outputId).toBeTruthy();
+          expect(r.payload.outputId).toBe(outputId);
+          expect(r.payload.content).toContain(outputId);
+          expect(
+            await withOrgScope(s.orgId, () =>
+              kA.app
+                .get(ToolOutputs)
+                .load({ orgId: s.orgId, conversationId: conv }, outputId as string),
+            ),
+          ).toBe(archived);
+        } else if (state === "timed-out") {
+          expect(r.payload.isError).toBe(true);
+          expect(r.payload.content).toContain("[timedOut: the command did not finish within 1s");
+          expect(r.payload.view).toMatchObject({ kind: "command", exitCode: null, timedOut: true });
+        } else {
+          expect(r.payload).toMatchObject({
+            isError: true,
+            recovery: "uncertain",
+            content:
+              "This command may have run. Its outcome is unknown. Do not repeat it without checking.",
+          });
+        }
+      } finally {
+        delete pipelineHooks.afterExecute;
+      }
+    },
+  );
 });
 
 describe("a current permission context without a sandbox block", () => {
