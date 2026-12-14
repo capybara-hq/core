@@ -2087,24 +2087,34 @@ describe("owed host service stops", () => {
     });
   });
 
-  it("deleting the device owes its host services' stop and closes its machine", async () => {
+  it("deleting a device closes the machine and preserves the original host debt", async () => {
     const { me, m, machine } = await running();
-    const seen = spyOnDelivery(m.deviceId);
+    const p = await db
+      .selectFrom("device_service_placements")
+      .select(["placement_id", "epoch"])
+      .where("org_id", "=", orgId)
+      .where("device_id", "=", m.deviceId)
+      .executeTakeFirstOrThrow();
     const res = await me.req({
       method: "DELETE",
       url: `/api/v1/orgs/${orgId}/devices/${m.deviceId}`,
     });
     expect(res.statusCode, res.body).toBe(202);
-    // the deletion's transaction marked the placement owed and owed its delivery
-    await waitFor(async () => seen.length > 0, 30_000, "delivery owed");
-    expect(seen[0]).toEqual([expect.objectContaining({ stop_owed_at: expect.any(Date) })]);
     expect((await machine.closed).reason).toMatch(/deleted/);
+    const debts = () =>
+      db
+        .selectFrom("device_enrollment_debts")
+        .select(["placement_id", "machine_id", "service", "epoch"])
+        .where("org_id", "=", orgId)
+        .where("device_id", "=", m.deviceId)
+        .execute();
+    const expected = [{ ...p, machine_id: m.machineId, service: KEY }];
+    expect(await debts()).toEqual(expected);
+    expect(await placements(m.deviceId)).toEqual([]);
     await inOrg(() =>
       k.app.get(HostServiceAccess).deliverOwedStops({ orgId, deviceId: m.deviceId }),
     );
-    expect(await placements(m.deviceId)).toEqual([
-      expect.objectContaining({ stop_owed_at: expect.any(Date) }),
-    ]);
+    expect(await debts()).toEqual(expected);
   });
 
   it("removing the person from the org owes their host services' stop", async () => {
