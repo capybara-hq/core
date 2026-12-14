@@ -499,7 +499,7 @@ describe("refresh after an allowlist change", () => {
   it.each(["use", "refresh"])(
     "quarantines an open instance without allowlist support on %s",
     async (path) => {
-      provider.declarations = { ...provider.declarations, egressAllowlist: false };
+      provider.declarations.egressAllowlist = false;
       await sql`UPDATE capybara.orgs SET settings = '{"deviceNetwork":{"ceiling":"open"}}'::jsonb WHERE id = ${seed.orgId}`.execute(
         raw,
       );

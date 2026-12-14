@@ -2429,8 +2429,7 @@ export class SandboxService {
           if (lease) {
             if (intent) await this.clearIntent(env, token);
             intent = false;
-            // after a wait, the limits again under the lease: a mode narrowed just before the
-            // holder we waited for let go is applied now (asShared checks `ready` with them)
+            // Read again under the lease. Even a successful first attempt can race a narrowing.
             try {
               want = await wantNow();
             } catch (err) {
@@ -2535,7 +2534,8 @@ export class SandboxService {
       }
       // Bump the fence as every acquisition did before phase C: an exclusive holder whose lease
       // expired unnoticed (a stalled sweep) then fails its next write instead of suspending or
-      // destroying the instance under this holder. Shared holders never compare it.
+      // destroying the instance under this holder. Retry on a race instead of attaching
+      // the winning generation to an old snapshot.
       const committed = await runOutsideTransaction(() =>
         this.db
           .updateTable("device_instances")
@@ -3749,8 +3749,7 @@ export class SandboxService {
     return { handle, createdAt: createdAt.getTime() };
   }
 
-  /** Refresh the public network under the exclusive lease with a read-only workspace stat.
-   * A gone instance is replaced on the same files. Failures leave the old record for retry. */
+  /** Commit the target and its generation before a resume or rules refresh can publish it. */
   private async markPending(row: Row, lease: SandboxLease, fence: Fence, want: DeviceLimits) {
     const rec = readInstanceLimits(row.instance_limits);
     await this.fenced(lease, row.device_id, fence, {
@@ -3815,6 +3814,7 @@ export class SandboxService {
     }
   }
 
+  /** Publish the target under the exclusive lease. Only gone permits a rebuild on retained files. */
   private async applyLimits(
     ctx: SandboxUseContext,
     p: DeviceProviderEntry,

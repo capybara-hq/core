@@ -86,6 +86,23 @@ describe("owner operation rules", () => {
     ).toEqual([WORKSPACE]);
   });
 
+  it("sends remembered and granted private hosts only with a positive provider declaration", () => {
+    const facts = { ...free(), remembered: ["db.corp"], runGrants: ["10.0.0.2"] };
+    expect(ownerOperationRules(facts).privateHosts).toEqual([]);
+    for (const privateHosts of [false, true]) {
+      const declarations = {
+        owner: true,
+        privateHosts,
+        egressAllowlist: false,
+        hostServices: false,
+        outsideSandbox: false,
+      };
+      expect(
+        ownerOperationRules({ ...facts, place: { ...facts.place, declarations } }).privateHosts,
+      ).toEqual(privateHosts ? ["10.0.0.2", "db.corp"] : []);
+    }
+  });
+
   it("project mode writes project plus workspace", () => {
     expect(ownerWriteRoots(project("/Users/me/code/app"))).toEqual([
       WORKSPACE,
