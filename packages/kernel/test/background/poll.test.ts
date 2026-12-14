@@ -428,6 +428,9 @@ describe("polling", () => {
       .where("device_id", "=", c.deviceId)
       .executeTakeFirstOrThrow();
     await killFakeExecution(root, t);
+    // The fake writes the terminal tag on child close, after the kill signal returns.
+    // Wait for that atomic rename before deleting the instance's tags directory.
+    await exited(t);
     await removeFakeSandbox(root, (row.handle as { id: string }).id);
     // the next call's dispatched exec finds the instance gone: its outcome stays unknown (never
     // retried under a new identity) and the instance is rebuilt on the kept files (the gone
