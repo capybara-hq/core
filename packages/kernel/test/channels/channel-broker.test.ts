@@ -10,6 +10,7 @@ import {
   channelSchema,
   slackDestination,
 } from "../../src/channels/broker.js";
+import { ExtensionHost } from "../../src/extensions/host.js";
 import { channelFixtureFor } from "../../src/extensions/isolation-test-seam.js";
 import { KERNEL_CHANNEL_FIXTURE, KERNEL_FIXTURE_TRUST } from "../../src/lifecycle/tokens.js";
 
@@ -455,7 +456,6 @@ describe("source channel test transport", () => {
     expect(await verify()).toBe(0);
   });
   it("the host denies a catalog install even when its source entry and setup match the pin", async () => {
-    const { ExtensionHost } = await import("../../src/extensions/host.js");
     const instances = await import("../../src/extensions/instance.js");
     const host = Object.assign(Object.create(ExtensionHost.prototype), {
       imports: { record: () => false },
