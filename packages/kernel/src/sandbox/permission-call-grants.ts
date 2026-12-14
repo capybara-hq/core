@@ -2,9 +2,11 @@ import { randomUUID } from "node:crypto";
 import { Inject, Injectable } from "@nestjs/common";
 import type { Selectable } from "kysely";
 import { unattendedTaskRunOf } from "../automations/unattended.js";
+import { type OutsideSandboxExec, outsideExecSubject } from "../background/launch.js";
 import { PermissionProfileStore } from "../conversations/permission-profile-store.js";
 import type { PermissionCallGrantsTable } from "../db/kernel-schema.js";
 import { coversExpansion, liveDelegation } from "../devices/live-delegation.js";
+import { requireEnrollment, serverAllows } from "../devices/owner-consent.js";
 import { ApiError } from "../errors.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
@@ -34,6 +36,41 @@ import {
 } from "./review/permission-candidate.js";
 import { homeOf } from "./review/rules.js";
 
+/** Recheck the exact immutable plan, including the command environment and execution deadline. */
+export async function confirmedOwnerCall(
+  value: unknown,
+  escalation: boolean,
+  dispatchedSubject?: string,
+) {
+  const detail = value as {
+    machineId?: string;
+    epoch?: string;
+    ceilingRevision?: number;
+    sessionConfirmed?: boolean;
+    outsideSubject?: string;
+    outsideExec?: OutsideSandboxExec;
+  } | null;
+  if (
+    detail?.sessionConfirmed !== true ||
+    !detail.machineId ||
+    !detail.epoch ||
+    !detail.ceilingRevision ||
+    (escalation &&
+      (!detail.outsideExec ||
+        !detail.outsideSubject ||
+        (dispatchedSubject !== undefined && dispatchedSubject !== detail.outsideSubject) ||
+        (await outsideExecSubject(detail.outsideExec)) !== detail.outsideSubject))
+  )
+    throw new ApiError(
+      "forbidden",
+      "Device permissions require a confirmed owner decision for this exact operation.",
+    );
+  return {
+    machineId: detail.machineId,
+    epoch: detail.epoch,
+    ceilingRevision: detail.ceilingRevision,
+  };
+}
 type GrantRow = Selectable<PermissionCallGrantsTable>;
 export function bindingOfGrant(r: GrantRow): PermissionCallBinding {
   return {
@@ -241,7 +278,9 @@ export class PermissionCallGrants {
         b.toolKey !== "Bash" ||
         !view.outsideSandboxCeiling ||
         view.availability.state !== "supported" ||
-        !view.availability.report.outsideSandbox
+        !("declarations" in view.availability) ||
+        !view.availability.declarations.outsideSandbox ||
+        !(await serverAllows(this.db.db, b, "outsideSandbox"))
       )
         throw new ApiError(
           "forbidden",
@@ -414,6 +453,7 @@ export class PermissionCallGrants {
   private async verifyEvidence(
     candidate: PermissionCandidate,
     decision: PermissionGrantDecision,
+    dispatchedSubject?: string,
   ): Promise<void> {
     const b = candidate.binding;
     let evidence: unknown;
@@ -440,6 +480,15 @@ export class PermissionCallGrants {
           "forbidden",
           "Permission grant requires this owner's exact approved call",
         );
+      const root = await this.profiles.readOwnedRoot(b.orgId, b.conversationId, b.accountId);
+      if ((await this.facts.view(b.orgId, b.accountId, root)).owner) {
+        const expected = await confirmedOwnerCall(
+          approval.detail,
+          candidate.scopeKind === "sandbox-escalation",
+          dispatchedSubject,
+        );
+        await requireEnrollment(this.db.db, b, expected);
+      }
       evidence = (approval.detail as { permissionCandidate?: unknown } | null)?.permissionCandidate;
     } else {
       // org-filter: b.conversationId was verified in b.orgId under the permission grant lock
@@ -471,7 +520,10 @@ export class PermissionCallGrants {
       throw new ApiError("forbidden", "The approved directory and host proposal does not match");
   }
   @Transactional({ propagation: "mandatory" })
-  async findForAdmission(binding: PermissionCallBinding): Promise<{
+  async findForAdmission(
+    binding: PermissionCallBinding,
+    dispatchedSubject?: string,
+  ): Promise<{
     id: string;
     expansion: PermissionCandidate["permissionScope"];
     scopeKind: PermissionCandidate["scopeKind"];
@@ -503,6 +555,7 @@ export class PermissionCallGrants {
       row.source === "human"
         ? { source: "human", approvalId: row.approval_id ?? "", decidedBy: row.decided_by ?? "" }
         : { source: row.source, reviewEventSeq: row.review_event_seq ?? -1, decidedBy: null },
+      dispatchedSubject,
     );
     return {
       id: row.id,

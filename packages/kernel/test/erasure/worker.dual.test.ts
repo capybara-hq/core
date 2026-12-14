@@ -658,7 +658,7 @@ it("requires separate operator evidence for the external and copied-tool blocker
   expect(await work(f.id)).toMatchObject({ stage: "roots", blocked_reason: null });
 });
 
-it("clears signing dependents in bounded personal-device cleanup before deleting the device", async () => {
+it("clears owner decisions in bounded personal-device cleanup before deleting the device", async () => {
   const orgId = randomUUID();
   const accountId = randomUUID();
   const deviceId = randomUUID();
@@ -694,19 +694,23 @@ it("clears signing dependents in bounded personal-device cleanup before deleting
       device_id: deviceId,
       account_id: accountId,
       conversation_id: conversationId,
-      statement: "{}",
-      signature: "{}",
+      scope: "{}",
+      decision: "{}",
       expires_at: sql`now() + interval '1 day'`,
     })
     .execute();
   await db
-    .insertInto("device_signed_ops")
+    .insertInto("device_person_modes")
     .values({
+      id: randomUUID(),
       org_id: orgId,
       device_id: deviceId,
-      seq: 1,
-      kind: "record",
-      payload: "{}",
+      account_id: accountId,
+      conversation_id: conversationId,
+      agent: "claude",
+      mode: "manual",
+      root: "/root",
+      decision: "{}",
     })
     .execute();
 
@@ -729,8 +733,8 @@ it("clears signing dependents in bounded personal-device cleanup before deleting
   expect(await batch()).toEqual({ done: false });
   expect(
     await db
-      .selectFrom("device_signed_ops")
-      .select("seq")
+      .selectFrom("device_person_modes")
+      .select("id")
       .where("device_id", "=", deviceId)
       .execute(),
   ).toEqual([]);

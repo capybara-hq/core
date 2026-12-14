@@ -14,6 +14,7 @@ import { ConversationAccess } from "../conversations/access.js";
 import { readMessageContext } from "../conversations/message-context.js";
 import type { KernelSchemaDb } from "../db/kernel-schema.js";
 import { DevicesService } from "../devices/devices.service.js";
+import { liveDelegation } from "../devices/live-delegation.js";
 import { ApiError } from "../errors.js";
 import { CapabilityAvailability } from "../extensions/capability-availability.js";
 import { ExtensionDisplayNames } from "../extensions/display-name.js";
@@ -44,7 +45,6 @@ import { ProviderRegistry } from "../runtime/providers.js";
 import { orgHostOutsideCeiling } from "../sandbox/modes.js";
 import { orgAllows } from "../sandbox/network-grants.js";
 import { SandboxService } from "../sandbox/sandbox.service.js";
-import { liveDelegation } from "../signing/live-delegation.js";
 import { isTimeZone } from "../time-zone.js";
 import {
   readOrgGitPushDenials,
@@ -635,6 +635,18 @@ export class AutomationsService {
       changes.expiresAt = expiryOf(patch.expiresAt, changes.trigger ?? task.trigger, now, settings);
     }
 
+    if (
+      Object.keys(changes).length &&
+      (await this.invalidateDeviceGrant(orgId, task.id, accountId)) &&
+      task.status === "active"
+    ) {
+      Object.assign(changes, {
+        status: "paused",
+        pauseReason: "creator",
+        pausedBy: accountId,
+        nextRunAt: null,
+      });
+    }
     const updated = (await this.store.updateTask(t, task.id, changes)) ?? task;
     await audit(t, {
       actorAccountId: accountId,
@@ -707,6 +719,7 @@ export class AutomationsService {
   @Transactional()
   async remove(orgId: string, actor: AutomationActor, id: string): Promise<void> {
     const { task, byAdmin } = await this.lockManaged(orgId, actor.accountId, id, "org.read");
+    await this.invalidateDeviceGrant(orgId, task.id, actor.accountId);
     await this.store.softDelete(this.db.db, task.id);
     await audit(this.db.db, {
       actorAccountId: actor.accountId,
@@ -1178,6 +1191,7 @@ export class AutomationsService {
       await this.taskDeviceOf(orgId, task),
       source,
     );
+    if (resolved.length) await this.invalidateDeviceGrant(orgId, task.id, accountId);
     for (const g of resolved) await this.store.addGrant(t, task.id, g);
     await audit(t, {
       actorAccountId: accountId,
@@ -1196,6 +1210,7 @@ export class AutomationsService {
     const t = this.db.db;
     const task = await this.lockOwn(orgId, accountId, role, id);
     if (await this.store.removeGrant(t, task.id, toolKey)) {
+      await this.invalidateDeviceGrant(orgId, task.id, accountId);
       await audit(t, {
         actorAccountId: accountId,
         orgId,
@@ -1770,6 +1785,35 @@ export class AutomationsService {
     return { limits, outsideCeiling: (h) => orgHostOutsideCeiling(platform, h) };
   }
 
+  private async invalidateDeviceGrant(orgId: string, taskId: string, actorAccountId: string) {
+    const now = new Date();
+    await this.db
+      .updateTable("automations")
+      .set((eb) => ({
+        device_grant_revision: eb("device_grant_revision", "+", 1),
+        updated_at: now,
+      }))
+      .where("org_id", "=", orgId)
+      .where("id", "=", taskId)
+      .execute();
+    const revoked = await this.db
+      .updateTable("device_delegations")
+      .set({ revoked_at: now, revoked_reason: "task_changed" })
+      .where("org_id", "=", orgId)
+      .where("task_id", "=", taskId)
+      .where("revoked_at", "is", null)
+      .returning(["id", "device_id"])
+      .execute();
+    for (const grant of revoked)
+      await audit(this.db.db, {
+        orgId,
+        actorAccountId,
+        action: "device.delegation_revoked",
+        target: grant.id,
+        detail: { taskId, deviceId: grant.device_id, reason: "task_changed" },
+      });
+    return revoked.length > 0;
+  }
   private async requireDelegation(orgId: string, task: Automation) {
     const deviceId = await this.taskDeviceOf(orgId, task);
     if (
@@ -1784,7 +1828,7 @@ export class AutomationsService {
     )
       throw new ApiError(
         "delegation_required",
-        "Sign a delegation for this automation before enabling it.",
+        "Confirm device access for this automation before enabling it.",
         [{ deviceId }],
       );
   }

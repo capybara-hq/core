@@ -102,9 +102,9 @@ async function obligationsCleared(db: KernelSchemaDb, orgId: string, id: string)
       eb.or([
         eb("state", "not in", ["completed", "revoked"]),
         eb.and([
-          eb("method", "=", "backgroundStart"),
+          eb("owner_acknowledged_uncertain", "=", false),
           eb("state", "=", "revoked"),
-          eb("execution_ref", "is not", null),
+
           eb("revoke_acknowledged", "=", false),
         ]),
       ]),
@@ -173,6 +173,7 @@ const leafDependents = [
   ["device_site_grants", ["id"], true],
   ["device_loopback_grants", ["id"], true],
   ["device_delegations", ["id"], true],
+  ["device_person_modes", ["id"], true],
   ["channel_card_messages", ["conversation_id", "connection_id", "card_kind", "card_id"], false],
   ["conversation_tool_grants", ["conversation_id", "tool_key"], false],
   ["account_initial_passwords", ["account_id"], false],

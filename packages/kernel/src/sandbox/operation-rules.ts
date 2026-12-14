@@ -10,6 +10,7 @@ import {
   validateSandboxPathShape,
 } from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable } from "@nestjs/common";
+import { hasUnattendedTaskRun } from "../automations/unattended.js";
 import { permissionCodePointCompare } from "../conversations/events.js";
 import {
   PermissionProfileStore,
@@ -27,6 +28,7 @@ import { ownerRefusalOpts } from "./machine-write-roots.js";
 import { NetworkGrants } from "./network-grants.js";
 import { assertAuthorityHeld, PermissionAuthorityLock } from "./permission-authority-lock.js";
 import { PermissionFacts } from "./permission-facts.js";
+import { withinDirectory } from "./review/permission-candidate.js";
 
 /**
  * Where a conversation works on a device (project root spec §4.3): its working root (the bound
@@ -281,18 +283,27 @@ export class OperationRulesService {
           rootConversationId,
           runId: input.runId,
         });
+    const unattended = !!input.runId && (await hasUnattendedTaskRun(this.db.db, input.runId));
+    if (unattended && !delegation?.taskId)
+      throw new ApiError("delegation_required", "Confirm an active device grant for this task.");
     const project =
       input.project ?? (await this.projectWriteAuthority(orgId, deviceId, input.place));
     const blocked = project?.state === "missing" ? project.path : undefined;
     return ownerOperationRules({
       deviceId,
       place: blocked ? { ...input.place, workingRoot: input.place.workspace } : input.place,
-      directories: directories.filter((d) => d.path !== blocked),
+      directories: directories.filter(
+        (d) =>
+          (!blocked || (!withinDirectory(d.path, blocked) && !withinDirectory(blocked, d.path))) &&
+          (!unattended || delegation?.scope.directories.includes(d.path)),
+      ),
       now,
-      remembered: remembered.filter((r) => r.granted_by === root.account_id).map((r) => r.host),
+      remembered: unattended
+        ? []
+        : remembered.filter((r) => r.granted_by === root.account_id).map((r) => r.host),
       runGrants: [
         ...(delegation?.scope.hosts ?? []),
-        ...(run?.source.accountId === root.account_id ? run.hosts : []),
+        ...(!unattended && run?.source.accountId === root.account_id ? run.hosts : []),
       ],
     });
   }
