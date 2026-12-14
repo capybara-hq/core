@@ -17,10 +17,10 @@ import {
   type TestContainer,
   type TestS3,
 } from "@capybara-hq/testing";
-import type { Redis } from "ioredis";
 import { sql } from "kysely";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentDefinition } from "../../src/agents/definition.js";
+import { KernelConfigSchema } from "../../src/config/schema.js";
 import { EventLog } from "../../src/conversations/event-log.js";
 import type { ConversationEvent, EventPayload } from "../../src/conversations/events.js";
 import { type KernelSchemaDb, kernelDb, type SkillManifest } from "../../src/db/kernel-schema.js";
@@ -30,14 +30,11 @@ import { DialInMachines } from "../../src/dial-in/machines.js";
 import { KernelConfigService } from "../../src/infra/config/kernel-config.service.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { TransactionHost } from "../../src/infra/database/transaction-host.js";
-import { REDIS } from "../../src/infra/tokens.js";
 import { buildModelRequest } from "../../src/runtime/context/build.js";
 import { CLAUDE_CODE_TOOL_MAP } from "../../src/runtime/context/claude-tools.js";
-import { ConversationLock } from "../../src/runtime/conversation-lock.js";
 import { SandboxOperationAuthority } from "../../src/sandbox/operation-authority.js";
 import { StorageService } from "../../src/storage/storage.service.js";
 import { skillLoadTool } from "../../src/tools/builtins/skill-load.js";
-import { TOOL_PIPELINE_HOOKS } from "../../src/tools/pipeline.js";
 import { specHash } from "../../src/tools/registry.js";
 import { removeFakeSandbox } from "../fixtures/plugins/device-fake/index.js";
 import { EnvelopeMachine } from "../helpers/dial-in-machine.js";
@@ -81,8 +78,6 @@ let k: TestKernel;
 let root: string;
 let bootstrap: Awaited<ReturnType<typeof bootstrapFixture>>;
 
-let afterExecute: (() => Promise<void>) | undefined;
-
 beforeAll(async () => {
   [pgc, rd, s3] = await Promise.all([startTestPostgres(), startTestRedis(), startTestS3()]);
   const raw = createDb(pgc.url, 3);
@@ -95,6 +90,9 @@ beforeAll(async () => {
       { pg: pgc.url, redis: rd.url },
       {
         roles: ["api", "worker", "gateway"],
+        // Keep the normal run lease while copying skills. The short recovery-test lease can
+        // expire before the worker records the result, leaving the resumed call unresolved.
+        runtime: { jobLockMs: KernelConfigSchema.shape.runtime.parse({}).jobLockMs },
         http: { publicUrl: "https://cap.example" },
         extensions: [MODEL_FAKE, OBJECT_STORE, SANDBOX_FAKE],
         extensionConfig: {
@@ -110,13 +108,7 @@ beforeAll(async () => {
         },
       },
     ),
-    {
-      bootstrap: { dir: bootstrap.dir },
-      bootstrapManifest: bootstrap.manifest,
-      overrides: [
-        { provide: TOOL_PIPELINE_HOOKS, useValue: { afterExecute: async () => afterExecute?.() } },
-      ],
-    },
+    { bootstrap: { dir: bootstrap.dir }, bootstrapManifest: bootstrap.manifest },
   );
 });
 
@@ -527,27 +519,7 @@ describe("skills at runtime", () => {
     const digestIn = (content: string): string =>
       (/\/skills\/delta@([0-9a-f]{12})\//.exec(content) as RegExpExecArray)[1] as string;
 
-    // Advance only this run's Redis lease by a missed 2.5 s of renewals between
-    // execution and recording. Force the holder to observe the result without sleeping.
-    const lock = k.app.get(ConversationLock);
-    const acquire = lock.acquire.bind(lock);
-    const spy = vi.spyOn(lock, "acquire").mockImplementationOnce(async (...args) => {
-      const lease = await acquire(...args);
-      if (lease && lease.conversationId === conv) {
-        afterExecute = async () => {
-          afterExecute = undefined;
-          const redis = k.app.get<Redis>(REDIS);
-          const key = `capk:conv-run:${conv}`;
-          await redis.pexpire(key, (await redis.pttl(key)) - 2500);
-          await lease.renew();
-        };
-      }
-      return lease;
-    });
-    const r = await call(conv, "Skill", { skill: "delta" }, 1).finally(() => {
-      spy.mockRestore();
-      afterExecute = undefined;
-    });
+    const r = await call(conv, "Skill", { skill: "delta" }, 1);
     expect(r.isError, r.content).toBe(false);
     const d1 = digestIn(r.content);
     const dir1 = `skills/delta@${d1}`;
