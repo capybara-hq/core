@@ -23,6 +23,9 @@ Part 1. Read the Local agents section of
   `pnpm exec vitest run <paths>`. `pnpm verify --fast` before pushing.
 - No compatibility paths for stored modes the new table refuses (pre-0.1.0).
 - Wait for the maintainer's answers to spec Q1 before T1 merges: Q1 changes table rows only.
+- T1 also waits for the tier check of every non-`full` mode (spec Real-machine checklist item 4,
+  existing kinds included; Codex `default` may move from `edits` to `auto`). The plugins plan P8
+  records the evidence; a corrected tier is a table edit in T1.
 
 ## Review focus
 
@@ -31,12 +34,15 @@ Part 1. Read the Local agents section of
 2. A grant scope cannot name a kind or mode the table does not open to agents, and an old
    stored scope cannot admit one after the table changes (T2).
 3. Owner review still triggers exactly for person launches of `full` modes (T1, T2).
+4. No agent-initiated path (tool, peer chain, trigger, automation, Platform operation, API token,
+   IM reply) can produce `initiator: "person"` and so reach a person-only kind or mode, or bypass
+   the grant (T2).
 
 ## Tasks and waves
 
 | Wave | Task | Trust boundary | Depends on |
 | --- | --- | --- | --- |
-| 1 | T1 SDK table and policy | **yes**: review alone on the most capable model | spec Q1 |
+| 1 | T1 SDK table and policy | **yes**: review alone on the most capable model | spec Q1, tier check |
 | 2 | T2 Kernel grant and admission enforcement | **yes**: review alone | T1 |
 | 2 | T3 Kernel serves the table; web grant dialog | no | T1 |
 | 3 | T4 Release | no | T2, T3 |
@@ -85,35 +91,52 @@ delegation and external conversation tests (`packages/kernel/test/devices/*`,
 `git grep -l coversLocalAgent packages/kernel/test` and `git grep -l confirmedLaunch packages/kernel/test`).
 
 - [ ] Tests first (integration, one app per file, join the existing files where they fit):
-  - creating a delegation whose `local-agents.agents` scope names `qwen` with mode `default`,
-    or a person-only fixture kind, or `initiators` other than `["agent"]`, returns
-    `validation_failed` and writes nothing;
+  - grant scopes are validated as a full cross product: `agents: ["copilot","qwen"]`,
+    `modes: ["allow-all","yolo"]` is refused because `copilot/yolo` and `qwen/allow-all` are
+    invalid, and the error names the first invalid pair; `agents: ["qwen"]`, `modes: ["yolo"]`
+    is accepted; a person-only fixture kind, a person-only mode, or `initiators` other than
+    `["agent"]` returns `validation_failed`; in every refused case nothing is written;
   - a valid `copilot`/`allow-all` scope is accepted and an agent-initiated launch on it is
     admitted; the same launch with mode `default` is refused even if the scope lists `default`
     (insert that scope row directly to simulate a stored pre-change scope);
   - an agent-initiated start or turn for a kind whose table row has no `agentDefault` is refused
     before any binding row is written;
   - a person launch of `kimi`/`auto` needs `confirmedLaunch`; `kimi`/`yolo` does not;
+  - counterexamples for role derivation (each must end refused or as `initiator: "agent"`
+    bound to a live delegation, never as a person admission): a model tool call and a
+    `peer_send` chain started by the owner human; a trigger; an automation run and a scheduled
+    task owned by the device owner; a Platform operation and an API token of the owner; a reply
+    arriving through an IM channel; an extension call. For each, target a person-only kind
+    (`qwen`/`default` style fixture) and a full mode without a grant: both refused, no binding
+    row, no person mode row, no daemon dispatch. A request body or daemon reply carrying
+    `initiator: "person"` is rejected by the strict parsers;
   - unchanged behavior for claude/codex/agy rows (existing tests stay green).
-- [ ] Implement: a `parseLocalAgentScope(scope)` in `host-scope.ts` that checks the strict shape and
-  runs `localAgentModePolicy(agent, "agent", mode)` for every agent × mode pair, requiring each
-  mode to be valid for at least one listed agent and each agent to be agent-eligible; call it from
+- [ ] Implement: a `parseLocalAgentScope(scope)` in `host-scope.ts` that checks the strict shape
+  (schema unchanged) and runs `localAgentModePolicy(agent, "agent", mode)` for **every** pair in
+  `agents × modes`; any `TypeError` refuses the whole scope; call it from
   the owner decision DTO refinement (or the service, where the scope is first normalized) and map
   failures to `validation_failed` with an English message naming the refused pair.
   `coversLocalAgent` additionally calls the policy for the exact required pair and returns false
   on `TypeError`.
 - [ ] Run the touched kernel tests and `pnpm test:unit`.
 
-### T3. Serve the table; web grant dialog
+### T3. Serve the table; tier labels in the web
 
 Files: the kernel route `GET /api/v1/orgs/:org/devices/:id/machine-consents` (its controller and
 response DTO: `git grep -n "machine-consents" packages/kernel/src`), the `Machine` type and
 `machineQuery` in `apps/web/src/lib/query/owner.ts`, `apps/web/src/components/Grant.tsx`,
-`apps/web/messages/{zh,en}.json`, web tests for the dialog.
+the target option schema in `packages/kernel/src/conversations/external/external.schemas.ts`
+(`TargetModeSchema`), the web views that render local agent modes (find with
+`git grep -n -E "confirmedLaunch|launch\.mode|targetKey" apps/web/src`),
+`apps/web/messages/{zh,en}.json`, web tests.
 
 - [ ] Tests first: the `machine-consents` response includes `localAgents` equal to
   `localAgentSpecs()` (kernel test); the grant dialog lists only agent-eligible kinds and their
-  agent-role modes, shows tier names, and no longer contains the literal mode table (web test).
+  agent-role modes, shows tier names, and no longer contains the literal mode table (web test);
+  served target mode options carry `tier` from the SDK table (kernel test); the launch and mode
+  pickers, the full-access confirmation and local agent activity text show the tier label next
+  to every mode id (web tests; for example Kimi `yolo` shows 自动 / Auto, agy `yolo` shows
+  完全访问 / Full access).
 - [ ] Kernel: add `localAgents` to the `machine-consents` response schema (`createZodDto`), filled from
   `localAgentSpecs()`. Read-only; no Platform operation change beyond the schema (run
   `pnpm check:platform-ops`; the route's operation schema is regenerated from exported schemas).
@@ -122,10 +145,22 @@ response DTO: `git grep -n "machine-consents" packages/kernel/src`), the `Machin
   eligible only if the dialog lists kinds at all (behavior from the spec; layout follows the
   existing dialog). Tier labels in zh and en (zh: 只读 / 询问 / 可编辑 / 自动 / 完全访问; never
   企业 or the Latin word agent).
+- [ ] Kernel: add `tier` to the served target mode options, computed with
+  `localAgentModePolicy(agent, "person", mode).tier`; the web renders it, never derives it.
 - [ ] `pnpm check:web-ui`, `pnpm check:i18n`, web tests.
 
 ### T4. Release
 
-- [ ] One cumulative version PR per the repo's release flow; publish the SDK RC before the
-  plugins repo pins it (plugins plan task P0). Note in the changeset that plugins naming
-  `copilot`, `qwen` or `kimi` need this SDK and kernel.
+- [ ] T1 and T2 each merge after their own review (trust boundary; architecture review may hand
+  them to session 8634d152). T1's PR carries `pnpm gen:sdk-api`, passes
+  `pnpm check:api-changeset --base origin/main` and has the `@capybara-hq/plugin-sdk` changeset.
+- [ ] Catalog format version stays 14. Check whether the `local-agents` permission review rows or
+  manifest text list kinds or modes (today the manifest description names Claude Code, Codex and
+  Antigravity): if so, the plugin release changes its revision review hash and the super admin
+  must review the new revision; say so in the plugin changeset and release notes. Check
+  `packages/kernel/bootstrap.json` and `docker/bootstrap-preseed.json`: `local-agents` is not
+  listed today; if it ever is, the preseed digest changes and prod and dev upgrades need
+  re-approval.
+- [ ] Before the cumulative version PR merges, confirm the release order with architecture review
+  and the device line (session 0bdd21ca). Then publish the SDK RC before the plugins repo pins it.
+  Note in the changeset that plugins naming `copilot`, `qwen` or `kimi` need this SDK and kernel.

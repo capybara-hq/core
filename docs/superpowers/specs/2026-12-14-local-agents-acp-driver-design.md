@@ -77,8 +77,20 @@ Tiers are ordered. `elevated` means tier `full`. Person launches of a `full` mod
 the owner review that exists today (`requiresOwnerReview`); `auto` stays non-elevated
 for people, as the signing-removal design already decided for Claude and agy.
 
-Roles are `person` (a direct human route) and `agent` (tools, triggers, automation and
-peer chains, as the kernel derives them). A mode lists the roles allowed to select it.
+Roles are `person` and `agent`. A mode lists the roles allowed to select it.
+
+**How the role is derived.** The kernel sets the initiator; no caller, plugin body,
+daemon request or stored row supplies it. It is `person` only on the direct human
+external-conversation routes (start, send, owner set-mode and web answer in
+`external-conversations.service.ts`), which run behind the interactive human guard as
+the conversation's owner on their own device. Every other path is `agent`, even when a
+human started the chain upstream: model tool calls (including `peer_send` and other
+peer tools), sub-agents, triggers, automations and scheduled tasks, Platform operations
+and API tokens, extension calls, and messages or replies arriving through an IM channel.
+Agent work is admitted only through a live delegation binding whose required scope says
+`initiator: "agent"` (`local-admissions.ts`); a person mode row can never admit it. IM
+may only deny a pending request, never allow or start. A path that cannot be classified
+is refused, never treated as `person`.
 
 ```ts
 export type LocalAgentKind = "claude" | "codex" | "agy" | "copilot" | "qwen" | "kimi";
@@ -136,7 +148,7 @@ the kernel can serve it to the web and the daemon can compare its descriptors wi
 | | bypassPermissions (agent default) | full | person, agent | |
 | codex | read-only (person default) | read-only | person, agent | unchanged |
 | | untrusted | ask | person, agent | |
-| | default | edits | person, agent | |
+| | default | edits (to verify: may be `auto`) | person, agent | |
 | | full-access (agent default) | full | person, agent | |
 | agy | default (person default) | ask | person, agent | session mode `default` |
 | | plan | read-only | person, agent | session mode `plan` |
@@ -155,6 +167,11 @@ the kernel can serve it to the web and the daemon can compare its descriptors wi
 | | plan | read-only | person | session mode `plan` |
 | | yolo | auto | person | session mode `yolo`: still asks before sensitive actions |
 | | auto (agent default) | full | person, agent | session mode `auto`: approves sensitive actions, honors explicit deny |
+
+Codex `default` is workspace-write with on-request approvals: it runs commands inside
+its sandbox without asking, which may make it tier `auto` rather than `edits`. Every
+non-`full` tier in this table, existing kinds included, is confirmed or corrected by the
+real-machine checklist before T1 merges.
 
 The existing three kinds keep every mode open to agents, which is today's behavior.
 The new kinds open only their `full` mode to agents: an unattended run in a mode that
@@ -175,12 +192,12 @@ changes, an SDK change before the plugin raises its tested version (Part 2, vers
 
 ### Kernel and web consequences
 
-- **Grant creation validates the local agent scope.** When an owner decision or
-  delegation names `local-agents.agents`, its service scope must parse as
-  `{ initiators: ["agent"], agents, modes, roots }`, every agent must be agent-eligible
-  and every mode must allow the `agent` role for at least one listed agent. Invalid
-  scopes are refused with `validation_failed` at creation instead of failing later at
-  admission. `coversLocalAgent` keeps checking membership and additionally runs the
+- **Grant creation validates the local agent scope as a full cross product.** When an
+  owner decision or delegation names `local-agents.agents`, its service scope must parse
+  as `{ initiators: ["agent"], agents, modes, roots }` (schema unchanged), and **every**
+  pair in `agents × modes` must pass `localAgentModePolicy(agent, "agent", mode)`. One
+  invalid pair refuses the whole scope with `validation_failed` and a message naming the
+  pair (for example `qwen/default is not available to agents`). Nothing is written. `coversLocalAgent` keeps checking membership and additionally runs the
   policy for the exact pair, so a stored scope that predates a table change cannot
   admit a mode the table no longer opens to agents.
 - **Admission** already calls `localAgentModePolicy(agent, initiator, mode)`; with the
@@ -190,6 +207,12 @@ changes, an SDK change before the plugin raises its tested version (Part 2, vers
   (`localAgents: LocalAgentSpec[]`, derived from `localAgentSpecs()`); the grant dialog
   offers only agent-eligible kinds and their agent-role modes, and shows tier names from
   i18n (zh and en). Person-only kinds are not offered for delegation at all.
+- **Every displayed mode id carries its tier.** The same name means different authority
+  in different tools (Kimi `yolo` is tier `auto`; agy and Qwen `yolo` are tier `full`).
+  Wherever a mode id is shown (grant dialog, launch and mode pickers, the full-access
+  confirmation, activity and audit text, capability cards), its tier label is shown next
+  to it. The kernel adds the tier from the SDK table when it serves target options, so
+  the web never keeps its own copy.
 - **Persisted rows** (`device_person_modes.agent/mode`, delegation scopes) keep their
   string columns; no migration. Before 0.1.0, rows naming a mode the new table refuses
   simply stop admitting.
@@ -283,8 +306,16 @@ interface AcpDescriptor {
 2. Only when no matching config option exists, fall back to the legacy
    `session/set_model` (if `models` was returned) and `session/set_mode` (if `modes` was
    returned).
-3. Mode: if the descriptor maps the admitted Capybara mode to a `sessionMode`, set it
-   unless already current. Process-level flags (`launchArgs`) were applied at spawn.
+3. Mode: **every launch states the admitted mode explicitly; no tool default is ever
+   relied on.** Process-level mode flags (`launchArgs`) are on the argv of every spawn,
+   including the least permissive modes (Qwen gets `--approval-mode default` for
+   `default`). If the descriptor maps a `sessionMode`, the driver always sends it (config
+   option or `set_mode`) after every `session/new`, `resume` and `load`, even when the
+   tool already reports it as current, because tools that persist a mode with the
+   session (Qwen, Kimi) or with the folder (Qwen trust) could otherwise start stronger.
+   Descriptor invariant (plugin test): every mode has an explicit mode flag in
+   `launchArgs`, a `sessionMode`, or both; and a test asserts, per kind and mode, the
+   exact argv and session settings of a launch.
 
 ### Verifying effective authority
 
@@ -395,7 +426,8 @@ model request.
 3. **Version**: `<binary> --version`, parsed by the descriptor. `legacy` → not offered.
    Unparseable → offered with "did not report its version". Older than `minVersion` →
    `outdated: true`, not offered, with the update command. Newer than `testedUpTo` →
-   offered, with "newer than the version Capybara was tested with".
+   offered to the person with a warning "newer than the version Capybara was tested
+   with", and **closed to agent-initiated work** (below).
 4. **Login probe**: the descriptor's command and exit-code mapping, or `null`. Timeouts
    and unexpected output are `null`. `null` is "unknown", never "logged out".
 5. **ACP probe** (optional per descriptor; cached per binary realpath, size, mtime and
@@ -424,6 +456,20 @@ model request.
 - Copilot: the card notes that an organization policy can disable full access.
 - Each detected kind's modes are reported from the descriptor mapped to the SDK ids;
   labels come from the plugin's i18n.
+
+### Untested versions and agent work
+
+Tiers are facts about the tested version range. For agent-initiated launches (role
+`agent`, including relaunch and resume) the daemon fails closed when the installed
+version is newer than the descriptor's `testedUpTo`: it refuses the launch with "<tool>
+<version> is newer than the version Capybara was tested with; agents cannot start it
+until it is tested, or start it yourself". The check runs at spawn time against the
+version of the exact binary about to run (cached by realpath, size and mtime, re-read
+when any of them changes), not against the last detection. Person launches only show
+the warning. Detection reports the state so the target and grant views can say why
+agents are blocked. A per-version owner confirmation that would reopen agent work is a
+possible later addition and is not designed here. Raising `testedUpTo` requires the full
+real-machine checklist on that version.
 
 ### C2 integration
 
@@ -580,7 +626,10 @@ credentials) in the plugin PR.
    that logs invocations).
 3. ACP probe: protocol 1, `agentInfo.name`, capabilities match the descriptor.
 4. Every Capybara mode: launch, read the effective mode, run one edit and one shell
-   command, record which prompts appear. Confirm the tier. Qwen in a trusted folder with
+   command, record which prompts appear. Confirm the tier, **one by one for every
+   non-`full` tier as well**, including the existing kinds (Codex `default` may be
+   `auto`: it runs sandboxed commands without asking). Check the argv and session
+   settings carry the admitted mode explicitly. Qwen in a trusted folder with
    an explicit `--approval-mode default` must ask.
 5. Kimi `yolo` vs `auto` on a sensitive command: `yolo` asks, `auto` does not.
 6. Copilot `--allow-all` with and without an organization policy that disables it (if
@@ -623,12 +672,27 @@ signs in for you):
 Each package's Node.js requirement is in its `engines` field; the login PATH the
 device daemon sees must find the same `node` the shell uses.
 
+## Rollout
+
+- T1 (SDK table) and T2 (kernel enforcement) are trust-boundary changes, each reviewed
+  alone. T1 changes the SDK public API: `pnpm gen:sdk-api`, `check:api-changeset` and a
+  changeset bumping `@capybara-hq/plugin-sdk`.
+- The catalog format version does not change. If the `local-agents` permission review
+  lists kinds or modes (or its manifest text names the tools, as the description does
+  today), adding tools changes the revision review hash and the super admin reviews the
+  new revision. If the plugin is ever in a bootstrap preseed, its digest changes and the
+  prod and dev upgrades need re-approval. Each daemon change also needs fresh owner
+  consent per device (existing rule).
+- Before the cumulative version PR merges, confirm the release order with architecture
+  review and the device line.
+
 ## Risks
 
 - **Mode semantics drift across vendor versions.** Tiers are reviewed facts about a
   version range. A vendor can change what a mode name means (Kimi already did between
-  implementations). Mitigation: `testedUpTo` warning, the checklist on every bump, and
-  the full-tree request signal. A silent widening inside a tested name cannot be
+  implementations). Mitigation: agent-initiated launches fail closed above `testedUpTo`,
+  person launches warn, the checklist runs on every `testedUpTo` bump, and the full-tree
+  request signal stays. A silent widening inside a tested name cannot be
   observed at runtime.
 - **Launch-flag authority is unobservable.** Copilot and agy full access are flags; only
   the absence of prompts shows them working.
