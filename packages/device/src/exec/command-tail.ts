@@ -7,7 +7,7 @@ import {
   readSync,
   writeFileSync,
 } from "node:fs";
-import type { ExecTail } from "@capybara-hq/plugin-sdk";
+import { type ExecTail, SandboxScopeDeniedError } from "@capybara-hq/plugin-sdk";
 
 /**
  * Private append-only protocol output. One stream byte per UTF-8 byte gives direct seeks
@@ -69,6 +69,10 @@ export function readCommandTail(
   } finally {
     closeSync(fd);
   }
+  // Cursors are UTF-8 boundaries. Starting at a continuation byte would expand
+  // that byte to a three-byte replacement character and exceed the reply budget.
+  if (((data[1] as number) & 0xc0) === 0x80)
+    throw new SandboxScopeDeniedError("Command output offset must be a UTF-8 boundary");
   let end = Math.min(available, maxBytes);
   while (end > 0 && end < available && ((data[2 * end + 1] as number) & 0xc0) === 0x80) end--;
   const stdout = Buffer.allocUnsafe(end);

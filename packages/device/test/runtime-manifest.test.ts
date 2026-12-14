@@ -241,6 +241,7 @@ describe("installed closure", () => {
     );
     expect(pkgJson).toEqual([pkgJson?.[0], real.byteLength, sha(real)]);
     expect(helpers.map((e) => e[0])).toEqual([
+      "inline/linux-guardian.py",
       "inline/mac-worker.mjs",
       "inline/output-spool-helper.py",
       "inline/overlay-lister.py",

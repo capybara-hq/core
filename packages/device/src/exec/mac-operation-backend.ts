@@ -15,12 +15,9 @@ import { MachineFiles } from "../files/ops.js";
 import { coveredBy, type FixedRules, foldPath, resolveMachinePath } from "../rules/fixed.js";
 import { effectiveWriteRoots, writeRootRefusal } from "../rules/write-roots.js";
 import type { ConnectionNetns } from "./linux-netns.js";
+import { linuxReceiptPrefix, linuxSessionsGone } from "./linux-orphans.js";
 import type { OrphanProcesses } from "./mac-orphans.js";
-import {
-  type DrainReason,
-  MacOperationSupervisor,
-  type SupervisorOptions,
-} from "./operation-supervisor.js";
+import { type DrainReason, MacOperationSupervisor } from "./operation-supervisor.js";
 import { digest, SandboxRuntimeError, within } from "./operation-types.js";
 import {
   discardSpareWorker,
@@ -113,7 +110,6 @@ export interface MacBackendDependencies {
   watch?: (tick: () => Promise<void>) => () => void;
   /** The process table unknown work with a launch identity is settled against (macOS). */
   orphans?: OrphanProcesses;
-  reapOrphan?: SupervisorOptions["reapOrphan"];
 }
 
 /** A sandbox support proof that can fail transiently and be retried. */
@@ -159,7 +155,14 @@ export async function createMacOperationBackend(
     ...(options.outputDir ? { outputDir: options.outputDir } : {}),
     ...(dependencies.now ? { now: dependencies.now } : {}),
     ...(dependencies.startWorker ? { start: dependencies.startWorker } : {}),
-    ...(dependencies.reapOrphan ? { reapOrphan: dependencies.reapOrphan } : {}),
+    ...(platform === "linux"
+      ? {
+          linuxSessionsGone: linuxSessionsGone.bind(
+            null,
+            linuxReceiptPrefix(options.stateDir, options.deviceId),
+          ),
+        }
+      : {}),
     ...(platform === "darwin" && dependencies.orphans ? { orphans: dependencies.orphans } : {}),
     ...(options.onOperationEnded ? { onLiveEnded: options.onOperationEnded } : {}),
     onLiveChanged: (live) => {
