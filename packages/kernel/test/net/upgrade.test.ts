@@ -932,11 +932,14 @@ describe("metering of in-process egress", () => {
     const echoed = nextMessage(noOrg);
     noOrg.send("zz");
     await echoed;
-    expect(usage).toEqual([
+    expect(usage.slice(0, 2)).toEqual([
       ["org-a", "slack", "out", 5],
       ["org-a", "slack", "in", 5],
-      ["org-a", "slack", "out", 3],
+    ]);
+    // A small response can arrive before fetch resolves and records the request body.
+    expect(usage.slice(2).sort((a, b) => a[2].localeCompare(b[2]))).toEqual([
       ["org-a", "slack", "in", 7],
+      ["org-a", "slack", "out", 3],
     ]);
   });
 });

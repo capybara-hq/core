@@ -42,6 +42,7 @@ import type { Invocation } from "../../src/extensions/isolated/lanes.js";
 import { IsolationObserver } from "../../src/extensions/isolated/metrics.js";
 import { createModelGateway } from "../../src/extensions/isolated/model-gateway.js";
 import { RpcByteChunk } from "../../src/extensions/isolated/rpc.js";
+import { ExtensionUsageCounters } from "../../src/extensions/isolated/usage.js";
 import {
   type GrantSurface,
   leaseStateOf,
@@ -1931,13 +1932,51 @@ function channelResolution() {
   };
 }
 
+describe("in-process HTTP accounting", () => {
+  it.each([true, false])(
+    "counts compressed response bytes with pooling=%s",
+    async (reuseConnections) => {
+      const lifetime = new AbortController();
+      const usage = vi.fn();
+      const text = "消息".repeat(1000);
+      const payload = gzipSync(text);
+      handler = async (_req, res) => {
+        res.setHeader("content-encoding", "gzip");
+        res.end(payload);
+      };
+      const net = createExtensionNet({
+        ...netServices,
+        usage,
+        plugin: "fixture",
+        reuseConnections,
+        signal: lifetime.signal,
+        log: { warn: vi.fn() },
+        privateEndpointDeclared: () => false,
+        privateEndpointGranted: async () => ({ allowed: false, reason: "ungranted" }),
+      });
+      try {
+        const response = await net.fetch(
+          `https://public.example:${tlsPort}/`,
+          {},
+          { orgId: "org" },
+        );
+        expect(await response.text()).toBe(text);
+        expect(usage.mock.calls).toEqual([["org", "fixture", "in", payload.byteLength]]);
+      } finally {
+        lifetime.abort();
+      }
+    },
+  );
+});
+
 describe("isolated channel HTTP accounting", () => {
-  it.each(["slack", "telegram", "json", "gzip", "ordinary"] as const)(
+  it.each(["slack", "telegram", "json", "gzip", "ordinary", "ordinary-gzip"] as const)(
     "attributes %s bytes once, independently of RPC frames",
     async (mode) => {
       const json = mode === "json" || mode === "gzip";
       const plugin = mode === "telegram" || json ? "telegram" : "slack";
-      const message = mode === "gzip" ? "消息".repeat(1000) : "消息";
+      const compressed = mode === "gzip" || mode === "ordinary-gzip";
+      const message = compressed ? "消息".repeat(1000) : "消息";
       const org = "org-a";
       const lifetime = new AbortController();
       const { signal } = lifetime;
@@ -1953,8 +1992,8 @@ describe("isolated channel HTTP accounting", () => {
           : req.url === "/upload/reference"
             ? "OK"
             : JSON.stringify({ ok: true, result: message }, null, 2);
-        const payload = mode === "gzip" ? gzipSync(reply) : Buffer.from(reply);
-        if (mode === "gzip") res.setHeader("content-encoding", "gzip");
+        const payload = compressed ? gzipSync(reply) : Buffer.from(reply);
+        if (compressed) res.setHeader("content-encoding", "gzip");
         replies.push(payload.byteLength);
         res.end(payload);
       };
@@ -1990,10 +2029,11 @@ describe("isolated channel HTTP accounting", () => {
         maxReferences: 1,
         signal,
       });
-      const observer = new IsolationObserver(plugin, "rev", () => "other");
+      const counters = new ExtensionUsageCounters();
+      const recorded = vi.spyOn(counters, "add");
+      const observer = new IsolationObserver(plugin, "rev", () => "other", counters);
       const frames = vi.spyOn(observer, "streamFrame");
-      const incoming = vi.spyOn(observer, "netBytesIn"),
-        outgoing = vi.spyOn(observer, "netBytesOut");
+      const outgoing = vi.spyOn(observer, "netBytesOut");
       const unavailable = (): never => {
         throw new Error("unused");
       };
@@ -2042,16 +2082,18 @@ describe("isolated channel HTTP accounting", () => {
         net: { fetch: channelFetch },
       });
       try {
-        if (mode === "ordinary") {
-          await read(
+        if (mode === "ordinary" || mode === "ordinary-gzip") {
+          const decoded = await read(
             await call("net.fetch", [
               "https://slack.com/api/test",
               { method: "POST", headers: [], body: data.toString("base64") },
             ]),
           );
           expect(outgoing.mock.calls).toEqual([[org, data.length]]);
-          expect(incoming.mock.calls).toEqual([[org, replies[0]]]);
-          expect(usage).not.toHaveBeenCalled();
+          expect(decoded.result).toBe(message);
+          if (compressed) expect(replies[0]).toBeLessThan(Buffer.byteLength(message));
+          expect(usage.mock.calls).toEqual([[org, plugin, "in", replies[0]]]);
+          expect(recorded.mock.calls.filter((c) => c[2] === "net_bytes_in")).toEqual([]);
           return;
         }
         const channel = json
@@ -2114,7 +2156,7 @@ describe("isolated channel HTTP accounting", () => {
           expect(total(amounts.map((c) => c[3]))).toBe(total(direction === "out" ? wire : replies));
         }
         expect(frames).toHaveBeenCalledWith(expect.anything(), "net");
-        expect(incoming).not.toHaveBeenCalled();
+        expect(recorded.mock.calls.filter((c) => c[2] === "net_bytes_in")).toEqual([]);
         expect(outgoing).not.toHaveBeenCalled();
       } finally {
         authority.close();

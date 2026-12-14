@@ -253,10 +253,9 @@ export function testResolutionOf(
 export type CheckedFetchRoute = { ips: string[]; proxyUrl?: string; port?: number };
 
 export type SafeFetchOptions = {
-  /** Host-only accounting for encoded multipart bytes written by this request. */
-  onMultipartChunk?: (bytes: number) => void;
-  /** Host channel HTTP only. Counts transport payloads before projection or cancellation. */
-  onChannelBytes?: (direction: "in" | "out", bytes: number) => void;
+  /** Host-only payload counts on the wire, before response decompression. */
+  onRequestBytes?: (bytes: number) => void;
+  onResponseBytes?: (bytes: number) => void;
   /** Host-only dispatcher owner. The caller releases it after consuming the body. */
   acquireDispatcher?: (route: CheckedFetchRoute) => Dispatcher;
   lookup?: LookupFn;
@@ -498,9 +497,8 @@ async function safeFetchOnce(
       form = new UndiciFormData();
       for (const [key, value] of init.body) form.append(key, value);
     }
-    const channel = opts.onChannelBytes;
-    const multipart = form && opts.onMultipartChunk;
-    if (channel || multipart) {
+    const { onRequestBytes, onResponseBytes } = opts;
+    if (onRequestBytes || onResponseBytes) {
       // Observe encoded payloads, excluding HTTP headers and transport framing.
       // The per-request wrapper preserves the pooled dispatcher's existing hooks.
       dispatcher = agent.compose(
@@ -508,12 +506,11 @@ async function safeFetchOnce(
           dispatch(options, {
             ...handler,
             onBodySent(chunk) {
-              if (channel) channel("out", chunk.byteLength);
-              else multipart?.(chunk.byteLength);
+              onRequestBytes?.(chunk.byteLength);
               handler.onBodySent?.call(this, chunk);
             },
             onResponseData(controller, chunk) {
-              channel?.("in", chunk.byteLength);
+              onResponseBytes?.(chunk.byteLength);
               return handler.onResponseData?.call(this, controller, chunk);
             },
           }),

@@ -449,10 +449,11 @@ most 3 hops, each authorized and checked); a cross-origin redirect is refused.
 through `ctx.net` for an organization (`ctx.net.fetch` bodies and upgraded connections) are counted
 in `net_bytes_in` / `net_bytes_out` (`extension_usage`), not only an isolated extension's.
 
-**Isolated channel HTTP is counted in wire bytes.** The host charges the calling organization and
-plugin for HTTP request and response bodies, including multipart boundaries. When
-`Content-Encoding` applies, the counters use the compressed size. HTTP headers, transport framing
-and the RPC copy delivered to the channel are excluded.
+**HTTP response bodies use wire bytes.** For both isolated and in-process extensions,
+`ctx.net.fetch` charges the calling organization and plugin for the encoded response body in
+`net_bytes_in`. A gzip response counts at its compressed size. HTTP headers, transport framing
+and RPC copies are excluded. Isolated channel HTTP also counts encoded request bodies, including
+multipart boundaries, in `net_bytes_out`.
 
 `capybara bootstrap` (the compose `init` container) and a starting kernel check object-store-s3
 before they install anything. If its platform endpoint is private and has no alias, they log a

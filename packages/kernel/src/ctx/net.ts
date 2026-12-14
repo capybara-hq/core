@@ -140,7 +140,7 @@ export type ExtensionNetServices = {
   /** The capacity override `maxUpgrades` of (plugin, org), when a super admin set one. */
   upgradeOverride?(plugin: string, orgId: string): Promise<number | undefined>;
   /**
-   * Usage metering of in-process and host-brokered channel egress for an org (fetch bodies and
+   * Usage metering of host network traffic for an org (fetch bodies and
    * upgraded connections): the `net_bytes_in` / `net_bytes_out` counters per (org, plugin).
    * Egress without an org is measured by the metrics only (`capybara.extension.net.bytes`), as
    * the usage counters record no deployment work.
@@ -296,7 +296,7 @@ export function releaseCredentialResponse(response: Response): void {
   credentialResponseReleases.delete(response);
 }
 
-type HttpAccounting = Pick<SafeFetchOptions, "onMultipartChunk" | "onChannelBytes">;
+type HttpAccounting = Pick<SafeFetchOptions, "onRequestBytes" | "onResponseBytes">;
 
 type KernelFetchOptions = NonNullable<Parameters<ExtensionNet["fetch"]>[2]> & {
   /** Keep org attribution but exclude private allowances for inherited model defaults. */
@@ -526,8 +526,8 @@ function upgradeConfig(config: Pick<KernelConfigService, "get">): UpgradeLimitsC
  *   `fenceExtensionNet` aborts the handshakes and closes (1008) the connections a revocation
  *   covers, `ctx.signal` closes all of them (1001).
  *   The `net.upgrades` caps (`upgrade-limits.ts`) apply to these connections only, never to fetch;
- * - an in-process instance's egress is metered (`usage` per org, metrics always); an isolated
- *   instance's ordinary fetch is metered by its broker. Host channel HTTP is counted on the wire.
+ * - HTTP responses are counted before decompression for every instance. The isolated broker
+ *   counts ordinary request bodies. The host counts channel and in-process request bodies.
  * - `opts.secretRef` of a connector credential (`ccr_…`, `ConnectorOpenArgs.auth()`) is claimed for
  *   this plugin, the org of `opts.orgId` and the URL (one use, exact origin), and the kernel attaches
  *   the credential (see {@link KernelNetInjection}); any other reference needs the credential the
@@ -608,24 +608,26 @@ export function createExtensionNet(
   ) {
     const ambient = currentScope();
     const orgs = [opts?.orgId, ambient?.kind === "org" ? ambient.orgId : undefined] as const;
-    // An isolated instance's bytes are metered by its broker; an in-process one's here.
-    const metered = deps.isolated !== true;
+    // Only ordinary isolated request bodies are metered by the RPC broker.
+    const inProcess = deps.isolated !== true;
     const owner = orgs[0] ?? orgs[1];
     // The multipart boundary is chosen by the transport. Keep counts per request,
     // including when a plugin sends the same form concurrently.
     let encoded = 0;
     let settled = false;
     const onMultipartChunk =
-      metered && credential === undefined && init?.body instanceof FormData
+      inProcess && credential === undefined && init?.body instanceof FormData
         ? (bytes: number) => {
             if (settled) meter(owner, "out", bytes);
             else encoded += bytes;
           }
         : undefined;
-    const accounting: HttpAccounting = {};
+    const accounting: HttpAccounting = {
+      onResponseBytes: (bytes) => meter(owner, "in", bytes),
+    };
     if (deps.isolated && source === "channel") {
-      accounting.onChannelBytes = (direction, bytes) => meter(owner, direction, bytes);
-    } else if (onMultipartChunk) accounting.onMultipartChunk = onMultipartChunk;
+      accounting.onRequestBytes = (bytes) => meter(owner, "out", bytes);
+    } else if (onMultipartChunk) accounting.onRequestBytes = onMultipartChunk;
     const guard = pool ? new AbortController() : undefined;
     if (guard) pending.set(guard, orgs);
     try {
@@ -641,9 +643,9 @@ export function createExtensionNet(
         accounting,
         guard?.signal,
       );
-      if (!metered || credential !== undefined) return response;
+      if (!inProcess || credential !== undefined) return response;
       if (!onMultipartChunk) meter(owner, "out", requestBytes(init?.body));
-      return meteredResponse(response, owner);
+      return response;
     } finally {
       if (guard) pending.delete(guard);
       // A disconnect or a refused redirect can follow a partial or complete upload.
@@ -1167,24 +1169,6 @@ export function createExtensionNet(
     if (bytes <= 0) return;
     recordExtensionNetBytes(deps.plugin, direction, bytes);
     if (owner !== undefined) deps.usage?.(owner, deps.plugin, direction, bytes);
-  }
-
-  /** The response with its body counted as the extension reads it. */
-  function meteredResponse(response: Response, owner: string | undefined): Response {
-    if (response.body === null) return response;
-    const counted = response.body.pipeThrough(
-      new TransformStream<Uint8Array, Uint8Array>({
-        transform(chunk, controller) {
-          meter(owner, "in", chunk.byteLength);
-          controller.enqueue(chunk);
-        },
-      }),
-    );
-    return new Response(counted, {
-      status: response.status,
-      statusText: response.statusText,
-      headers: response.headers,
-    });
   }
 
   function refuseIsolated(url: string, operation: NetOperation): never {
