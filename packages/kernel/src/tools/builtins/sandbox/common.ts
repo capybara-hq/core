@@ -56,9 +56,7 @@ import {
   ManagedDeviceContextUnavailable,
 } from "../../../sandbox/managed-device-context.js";
 import { isEscalationGrantMissing } from "../../../sandbox/operation-authority-types.js";
-import {
-  outsideSandboxConsentText,
-} from "../../../sandbox/outside-consent-text.js";
+import { outsideSandboxConsentText } from "../../../sandbox/outside-consent-text.js";
 import {
   PermissionAdmissionUnavailable,
   type PermissionAvailabilityCause,

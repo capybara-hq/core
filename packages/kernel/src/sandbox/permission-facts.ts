@@ -264,7 +264,12 @@ export class PermissionFacts {
         : current.state === "supported" && "report" in current
           ? current.report
           : storedSupport(row?.report);
-    const box = ownerDeviceSandbox(support);
+    const outsideSandbox = entry?.impl.declarations.outsideSandbox === true;
+    const box = {
+      ...ownerDeviceSandbox(null),
+      outsideSandbox,
+      layer: { network: null, outsideSandbox: outsideSandbox ? null : ("provider" as const) },
+    };
     const hostCeiling: HostGrantCeiling = { kind: "hosts", hosts: [] };
     const report = storedReport(row?.report);
     return {
@@ -658,7 +663,12 @@ export class PermissionFacts {
       availability,
       sandbox,
       owner,
-      outsideSandboxCeiling: sandbox.outsideSandbox,
+      outsideSandboxCeiling:
+        owner &&
+        sandbox.outsideSandbox &&
+        availability.state === "supported" &&
+        "declarations" in availability &&
+        availability.declarations.outsideSandbox,
     };
   }
   /**

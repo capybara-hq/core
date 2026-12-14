@@ -162,6 +162,7 @@ describe("owner operation rules", () => {
       network: "open-public",
       boundary: box.boundary,
       outsideSandboxCeiling: box.outsideSandbox,
+      declarations: { outsideSandbox: true, privateHosts: true },
       owner: true,
       privateHosts: ownerPrivateHosts(["db.corp:5432"], []),
     });
@@ -189,6 +190,7 @@ describe("owner operation rules", () => {
       network: "open-public",
       boundary: box.boundary,
       outsideSandboxCeiling: box.outsideSandbox,
+      declarations: { outsideSandbox: true, privateHosts: true },
       owner: true,
       privateHosts: [],
       escalated: true,
@@ -216,8 +218,21 @@ describe("owner operation rules", () => {
       network: "open-public" as const,
       boundary: "operation" as const,
       outsideSandboxCeiling: true,
+      declarations: { outsideSandbox: true, privateHosts: true },
       owner: true as const,
     };
+    const unsupported = {
+      ...facts,
+      declarations: { privateHosts: false, outsideSandbox: false },
+      writeRoots: [WORKSPACE],
+    };
+    expect(
+      intersectPermissionScope({ ...unsupported, privateHosts: ["10.0.0.1:5432"] }).rules
+        .privateHosts,
+    ).toEqual([]);
+    expect(() => intersectPermissionScope({ ...unsupported, escalated: true })).toThrow(
+      /outside-sandbox ceiling/,
+    );
     const roots = Array.from(
       { length: OPERATION_RULES_MAX_WRITE_ROOTS + 1 },
       (_, i) => `${HOME}/d${i}`,

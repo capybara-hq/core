@@ -25,7 +25,6 @@ import {
 import { taskReasonText } from "../../../background/render.js";
 import type { BackgroundTaskRow } from "../../../background/store.js";
 import type { KernelConfig } from "../../../config/schema.js";
-import { ApiError } from "../../../errors.js";
 import { isEscalationGrantMissing } from "../../../sandbox/operation-authority-types.js";
 import { launchRefusedText, operationIdFor } from "../../../sandbox/operation-intents.js";
 import {

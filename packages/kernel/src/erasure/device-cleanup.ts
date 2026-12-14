@@ -9,16 +9,17 @@ import { Transactional } from "../infra/database/transactional.decorator.js";
 import { PURGE_BATCH_SIZE } from "../retention/purge-batch.js";
 import { orgCatalogDrift } from "./org-catalog.js";
 
-// The device is deleted before these go: its owed host service stops are settled on the
-// device-side guarantee (the deleted device's machine is closed or refused, and capybara-device
-// stops every host service at that terminal end), as the stop delivery settles them.
+// Erase settled work before the grants, placements and enrollment it used.
 const dependents = [
   ["device_service_events", "extension, service, seq"],
   ["device_service_event_cursors", "extension, service"],
   ["device_host_services", "extension, service"],
   ["device_defaults", "account_id"],
   ["device_delegations", "id"],
-  ["device_signed_ops", "seq"],
+  ["device_owner_consents", "id"],
+  ["device_person_modes", "id"],
+  ["device_service_networks", "service"],
+  ["device_work_bindings", "id"],
   ["device_machines", "id"],
   ["device_loopback_grants", "id"],
   ["device_site_grants", "id"],
@@ -49,7 +50,10 @@ const scopedDeviceReferences = [
   "device_private_hosts",
   "device_service_event_cursors",
   "device_service_events",
-  "device_signed_ops",
+  "device_owner_consents",
+  "device_person_modes",
+  "device_service_networks",
+  "device_work_bindings",
   "device_site_grants",
   "permission_call_grants",
   "sandbox_operation_intents",
@@ -82,7 +86,12 @@ export async function orgDeviceBlocker(
   const result =
     await sql`SELECT FROM capybara.devices WHERE org_id=${orgId} AND files_destroyed_at IS NULL
     UNION ALL SELECT FROM capybara.device_instances WHERE org_id=${orgId}
-    UNION ALL SELECT FROM capybara.device_machines WHERE org_id=${orgId} AND revoked_at IS NULL
+    UNION ALL SELECT FROM capybara.device_machines WHERE org_id=${orgId} AND (revoked_at IS NULL OR legacy_settlement_fence IS NOT NULL)
+    UNION ALL SELECT FROM capybara.device_work_bindings WHERE org_id=${orgId} AND status <> 'stopped'
+    UNION ALL SELECT FROM capybara.device_host_services WHERE org_id=${orgId} AND stop_owed_at IS NOT NULL
+    UNION ALL SELECT FROM capybara.device_private_hosts WHERE org_id=${orgId} AND revoked_at IS NOT NULL AND kill_acked_at IS NULL
+    UNION ALL SELECT FROM capybara.sandbox_operation_intents WHERE org_id=${orgId} AND
+      (state NOT IN ('completed','revoked') OR (state='revoked' AND NOT revoke_acknowledged AND NOT owner_acknowledged_uncertain))
     UNION ALL SELECT FROM capybara.device_conversation_notices WHERE org_id=${orgId} LIMIT 1`.execute(
       db,
     );
@@ -145,7 +154,7 @@ export class AccountDeviceCleanup {
       UNION ALL SELECT FROM capybara.device_service_event_cursors WHERE device_id=${device.id} AND org_id<>${orgId}
       UNION ALL SELECT FROM capybara.device_delegations WHERE device_id=${device.id}
         AND (org_id<>${orgId} OR account_id<>${accountId})
-      UNION ALL SELECT FROM capybara.device_signed_ops WHERE device_id=${device.id} AND org_id<>${orgId}
+
       UNION ALL SELECT FROM capybara.device_defaults WHERE device_id=${device.id}
         AND (org_id<>${orgId} OR account_id<>${accountId})
       UNION ALL SELECT FROM capybara.device_machines WHERE device_id=${device.id}
@@ -167,6 +176,22 @@ export class AccountDeviceCleanup {
     }
     const proof = await this.verifyDevice(orgId, device);
     if (!proof.done) return proof;
+    const pending =
+      await sql`SELECT FROM capybara.device_work_bindings WHERE org_id=${orgId} AND device_id=${device.id} AND status <> 'stopped'
+    UNION ALL SELECT FROM capybara.device_machines WHERE org_id=${orgId} AND device_id=${device.id} AND legacy_settlement_fence IS NOT NULL
+    UNION ALL SELECT FROM capybara.device_host_services WHERE org_id=${orgId} AND device_id=${device.id} AND stop_owed_at IS NOT NULL
+    UNION ALL SELECT FROM capybara.device_private_hosts WHERE org_id=${orgId} AND device_id=${device.id} AND revoked_at IS NOT NULL AND kill_acked_at IS NULL LIMIT 1`.execute(
+        this.db.db,
+      );
+    if (pending.rows.length) return blocked("device-stop-unverified");
+    const deps = await sql`WITH page AS (
+    SELECT d.ctid FROM capybara.device_work_dependencies d JOIN capybara.device_work_bindings b ON b.id=d.binding_id AND b.org_id=d.org_id
+    WHERE d.org_id=${orgId} AND b.device_id=${device.id}
+    ORDER BY d.binding_id,d.authority_kind,d.authority_id LIMIT ${PURGE_BATCH_SIZE} FOR UPDATE OF d)
+    DELETE FROM capybara.device_work_dependencies d USING page WHERE d.ctid=page.ctid`.execute(
+      this.db.db,
+    );
+    if (Number(deps.numAffectedRows)) return { done: false };
     for (const [table, order] of dependents) {
       const relation = sql.id("capybara", table);
       const predicate =

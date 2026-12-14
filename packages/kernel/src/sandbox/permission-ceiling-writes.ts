@@ -233,17 +233,18 @@ export class PermissionCeilingWrites {
       .where("operation_id", "=", row.operation_id)
       .where("org_id", "=", row.org_id)
       .execute();
-    if (row.state === "background-running")
+    if (row.method === "background")
       await this.db
         .updateTable("background_tasks")
         .set({ launch_state: "cancel-pending", cancel_requested_at: new Date() })
         .where("operation_id", "=", row.operation_id)
         .where("org_id", "=", row.org_id)
-        .where("launch_state", "=", "acknowledged")
+        .where("launch_state", "in", ["dispatched", "acknowledged"])
         .execute();
     await this.outbox.add({
       queue: "cap-kernel-maintenance",
       name: "sandbox-operation-revoke",
+      orgId: row.org_id,
       jobId: `sandbox-operation-revoke-${row.operation_id}`,
       data: { operationId: row.operation_id },
     });

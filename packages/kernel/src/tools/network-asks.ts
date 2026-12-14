@@ -558,7 +558,7 @@ export function planNetworkAsk(
     else if (run?.pending === true) notes.push(otherAskPendingNote(names));
     else if ((run?.asks ?? 0) >= MAX_NETWORK_ASKS_PER_RUN) notes.push(tooManyNote(names));
     else {
-      ask = privates.slice(0, NETWORK_ASK_MAX_HOSTS);
+      ask = privates.slice(0, 1);
       offer = PRIVATE_ASK_OFFER;
     }
   } else if (candidates.length > 0) {
@@ -617,7 +617,7 @@ export function settledNetworkNotes(a: ApprovalRecord, hours: number): string[] 
       const granted = detail?.grantedHosts ?? asked;
       const rest = asked.filter((h) => !granted.includes(h));
       const notes: string[] = [];
-      const priv = detail !== null && detail.kind !== "service" && detail.class === "private";
+      const priv = detail !== null && detail.class === "private";
       if (granted.length > 0) {
         notes.push(
           priv

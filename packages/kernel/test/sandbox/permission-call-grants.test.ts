@@ -51,10 +51,14 @@ const fixture = (
   staged = false,
 ) => permissionFixture(k, raw, toolKey, input, staged);
 
+import { outsideExecSubject } from "../../src/background/launch.js";
 import { PermissionProfileStore } from "../../src/conversations/permission-profile-store.js";
 import { PermissionAuthorityEpochStore } from "../../src/sandbox/permission-authority-epochs.js";
 import { PermissionAuthorityLock } from "../../src/sandbox/permission-authority-lock.js";
-import { PermissionCallGrants } from "../../src/sandbox/permission-call-grants.js";
+import {
+  confirmedOwnerCall,
+  PermissionCallGrants,
+} from "../../src/sandbox/permission-call-grants.js";
 import type { PermissionReviewSnapshot } from "../../src/sandbox/permission-call-types.js";
 import { PermissionFacts, permissionScopeHash } from "../../src/sandbox/permission-facts.js";
 import { buildPermissionCandidate } from "../../src/sandbox/review/permission-candidate.js";
@@ -848,4 +852,34 @@ describe("per-call hosts within the device sandbox's host ceiling", () => {
       );
     });
   });
+});
+
+it("rejects pre-migration evidence and a changed command, directory or environment", async () => {
+  const enrollment = { machineId: randomUUID(), epoch: randomUUID(), ceilingRevision: 1 };
+  const outsideExec = {
+    command: "printf hello",
+    cwd: "/work",
+    env: { LANG: "C" },
+    timeoutMs: 1000,
+  };
+  const outsideSubject = await outsideExecSubject(outsideExec);
+  const approved = { ...enrollment, sessionConfirmed: true, outsideExec, outsideSubject };
+  expect(await confirmedOwnerCall(approved, true, outsideSubject)).toEqual(enrollment);
+  await expect(
+    confirmedOwnerCall({ ...approved, sessionConfirmed: false }, true, outsideSubject),
+  ).rejects.toMatchObject({ code: "forbidden" });
+  for (const change of [
+    { command: "printf changed" },
+    { cwd: "/other" },
+    { env: { LANG: "en" } },
+    { timeoutMs: 2000 },
+  ]) {
+    const altered = { ...outsideExec, ...change };
+    await expect(
+      confirmedOwnerCall({ ...approved, outsideExec: altered }, true, outsideSubject),
+    ).rejects.toMatchObject({ code: "forbidden" });
+    await expect(
+      confirmedOwnerCall(approved, true, await outsideExecSubject(altered)),
+    ).rejects.toMatchObject({ code: "forbidden" });
+  }
 });

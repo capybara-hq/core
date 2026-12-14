@@ -109,7 +109,6 @@ const rules: Rule[] = [
   ),
   ...(
     [
-      "account_signing_keys",
       "automation_acceptance",
       "automation_offers",
       "connector_tool_account_policies",

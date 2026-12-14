@@ -397,43 +397,40 @@ it("blocks for an unknown relation or a new cascade on a reviewed relation", asy
   ).rejects.toBe(rollback);
 });
 
-it("erases the deleted org's signing data before it deletes the device", async () => {
+it("erases the deleted org's device decisions before it deletes the device", async () => {
   const db = kernelDb(pool);
-  const orgId = "signing-target";
+  const orgId = "owner-target";
   await sql`
     INSERT INTO capybara.orgs (id, slug, name, deleted_at) VALUES
-      ('signing-target', 'signing-target', 'Target', now()),
-      ('signing-survivor', 'signing-survivor', 'Survivor', null);
-    INSERT INTO capybara.accounts (id, display_name) VALUES ('signing-admin', 'Admin');
+      ('owner-target', 'owner-target', 'Target', now()),
+      ('owner-survivor', 'owner-survivor', 'Survivor', null);
+    INSERT INTO capybara.accounts (id, display_name) VALUES ('owner-admin', 'Admin');
     INSERT INTO capybara.devices (id, org_id, owner_kind, owner_account_id, files_destroyed_at)
-    VALUES ('signing-dev-a', 'signing-target', 'personal', 'signing-admin', now()),
-      ('signing-dev-b', 'signing-survivor', 'personal', 'signing-admin', now());
+    VALUES ('owner-dev-a', 'owner-target', 'personal', 'owner-admin', now()),
+      ('owner-dev-b', 'owner-survivor', 'personal', 'owner-admin', now());
     INSERT INTO capybara.agents (id, org_id, visibility, owner_account_id, current_version)
-    VALUES ('signing-agent-a', 'signing-target', 'org', 'signing-admin', 1),
-      ('signing-agent-b', 'signing-survivor', 'org', 'signing-admin', 1);
+    VALUES ('owner-agent-a', 'owner-target', 'org', 'owner-admin', 1),
+      ('owner-agent-b', 'owner-survivor', 'org', 'owner-admin', 1);
     INSERT INTO capybara.automations (id, org_id, account_id, agent_id, name, prompt, trigger, mode)
-    VALUES ('signing-task-a', 'signing-target', 'signing-admin', 'signing-agent-a',
+    VALUES ('owner-task-a', 'owner-target', 'owner-admin', 'owner-agent-a',
       'Target', 'Prompt', '{"kind":"event"}', 'new'),
-      ('signing-task-b', 'signing-survivor', 'signing-admin', 'signing-agent-b',
+      ('owner-task-b', 'owner-survivor', 'owner-admin', 'owner-agent-b',
       'Survivor', 'Prompt', '{"kind":"event"}', 'new');
-    INSERT INTO capybara.account_signing_keys
-      (key_id, org_id, account_id, kind, alg, public_key_spki, client_name)
-    VALUES ('signing-key-a', 'signing-target', 'signing-admin', 'app', -7, 'spki', 'Client'),
-      ('signing-key-b', 'signing-survivor', 'signing-admin', 'app', -7, 'spki', 'Client');
     INSERT INTO capybara.device_delegations
-      (id, org_id, device_id, account_id, task_id, statement, signature, expires_at)
-    VALUES ('signing-delegation-a', 'signing-target', 'signing-dev-a', 'signing-admin', 'signing-task-a', '{}', '{}', now() + interval '1 day'),
-      ('signing-delegation-b', 'signing-survivor', 'signing-dev-b', 'signing-admin', 'signing-task-b', '{}', '{}', now() + interval '1 day');
-    INSERT INTO capybara.device_signed_ops (org_id, device_id, seq, kind, payload)
-    VALUES ('signing-target', 'signing-dev-a', 1, 'record', '{}'),
-      ('signing-survivor', 'signing-dev-b', 1, 'record', '{}');
+      (id, org_id, device_id, account_id, task_id, scope, decision, expires_at)
+    VALUES ('owner-delegation-a', 'owner-target', 'owner-dev-a', 'owner-admin', 'owner-task-a', '{}', '{}', now() + interval '1 day'),
+      ('owner-delegation-b', 'owner-survivor', 'owner-dev-b', 'owner-admin', 'owner-task-b', '{}', '{}', now() + interval '1 day');
+INSERT INTO capybara.device_work_bindings(id,org_id,device_id,account_id,instance_id,tag,required_scope,status,stopped_at)
+VALUES ('binding-a','owner-target','owner-dev-a','owner-admin','i','tag','{}','stopped',now()),('binding-b','owner-survivor','owner-dev-b','owner-admin','i','tag','{}','stopped',now());
+INSERT INTO capybara.device_work_dependencies(org_id,binding_id,authority_kind,authority_id,revision,required_scope)
+VALUES ('owner-target','binding-a','delegation','owner-delegation-a',1,'{}'),('owner-survivor','binding-b','delegation','owner-delegation-b',1,'{}');
   `.execute(db);
 
   await withOrgScope(orgId, async () => {
     for (const table of [
-      "account_signing_keys",
       "device_delegations",
-      "device_signed_ops",
+      "device_work_dependencies",
+      "device_work_bindings",
     ] as const) {
       expect(
         await db.selectFrom(table).select("org_id").where("org_id", "=", orgId).execute(),
@@ -448,12 +445,12 @@ it("erases the deleted org's signing data before it deletes the device", async (
         await db
           .selectFrom(table)
           .select("org_id")
-          .where("org_id", "=", "signing-survivor")
+          .where("org_id", "=", "owner-survivor")
           .execute(),
-      ).toEqual([{ org_id: "signing-survivor" }]);
+      ).toEqual([{ org_id: "owner-survivor" }]);
     }
     expect(
-      await db.selectFrom("devices").select("id").where("id", "=", "signing-dev-a").execute(),
-    ).toEqual([{ id: "signing-dev-a" }]);
+      await db.selectFrom("devices").select("id").where("id", "=", "owner-dev-a").execute(),
+    ).toEqual([{ id: "owner-dev-a" }]);
   });
 });

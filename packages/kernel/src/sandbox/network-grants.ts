@@ -111,7 +111,7 @@ export class NetworkGrants {
     if (task === undefined) return run;
     if (run === undefined) return task;
     // one exec frame carries one source: the task's, the standing approval behind an unattended
-    // run (signed private grants also apply in fail mode); the device
+    // run (delegated private grants also apply in fail mode); the device
     // logs it with the command, and the kernel's approvals keep the per-host record
     const hosts = [...new Set([...task.hosts, ...run.hosts])].slice(0, MAX_GRANT_HOSTS);
     return { hosts, source: task.source };
@@ -179,15 +179,33 @@ export class NetworkGrants {
       .where("org_id", "=", input.orgId)
       .where("status", "=", "approved")
       .where("scope", "=", "once")
-      // A person's decision or an automatic private address grant.
-      // (a run grant, `detail.decisionSource`)
+      // Private host additions by a task or automatic reviewer come from liveDelegation.
+      // A persisted decision alone must never extend the delegation's lifetime.
+      .where("decided_by", "is not", null)
       .where((eb) =>
         eb.or([
-          eb("decided_by", "is not", null),
-          eb(sql<string>`detail->>'decisionSource'`, "in", [
-            "review-model",
-            "full-access",
-            "task-grant",
+          eb(sql<string>`coalesce(detail->>'class','')`, "!=", "private"),
+          eb.and([
+            eb(sql<string>`detail->>'sessionConfirmed'`, "=", "true"),
+            eb("requested_for", "=", eb.ref("decided_by")),
+            eb.exists(
+              eb
+                .selectFrom("device_machines as m")
+                .innerJoin("devices as d", "d.id", "m.device_id")
+                .select("m.id")
+                .where("m.org_id", "=", input.orgId)
+                .where("d.org_id", "=", input.orgId)
+                .where("m.device_id", "=", input.deviceId)
+                .where("m.revoked_at", "is", null)
+                .whereRef("m.account_id", "=", "approvals.decided_by")
+                .whereRef("d.owner_account_id", "=", "m.account_id")
+                .where(sql<string>`m.id::text`, "=", sql<string>`approvals.detail->>'machineId'`)
+                .where(
+                  sql<string>`m.consent->>'epoch'`,
+                  "=",
+                  sql<string>`approvals.detail->>'epoch'`,
+                ),
+            ),
           ]),
         ]),
       )
@@ -199,7 +217,7 @@ export class NetworkGrants {
     const hosts = [...new Set(rows.flatMap((r) => grantedOf(r.detail)))].slice(0, MAX_GRANT_HOSTS);
     const latest = rows.find((r) => grantedOf(r.detail).length > 0);
     if (hosts.length === 0 || latest === undefined) return undefined;
-    // an automatic decision has no decider: the run tree's own account answers for it
+
     const accountId =
       latest.decided_by ??
       (

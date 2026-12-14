@@ -23,7 +23,6 @@ const ownsCatalogVersion = (table: OrgTable, column: string) =>
   `${column} IN (SELECT id FROM capybara.${table} WHERE ${ownedRetired})`;
 
 export const rowRules: OrgRule[] = [
-  rule("account_signing_keys", "key_id"),
   rule(
     "agent_members",
     "agent_id, account_id",
@@ -81,7 +80,11 @@ export const rowRules: OrgRule[] = [
   rule("conversation_device_directories", "id"),
   rule("device_delegations", "id"),
   rule("device_private_hosts", "id"),
-  rule("device_signed_ops", "device_id, seq"),
+  rule("device_person_modes", "id"),
+  rule("device_owner_consents", "id"),
+  rule("device_service_networks", "device_id, service"),
+  rule("device_work_dependencies", "binding_id, authority_kind, authority_id"),
+  rule("device_work_bindings", "id"),
   rule("directory_exclusions", "org_id, account_id, plugin"),
   rule("directory_sync_state", "org_id, plugin"),
   rule("eval_results", "id"),
@@ -337,7 +340,10 @@ export const childReferences: Partial<Record<OrgTable, ReadonlyArray<[OrgTable, 
     ["device_service_event_cursors", "child.device_id = parent.id"],
     ["device_service_events", "child.device_id = parent.id"],
     ["device_site_grants", "child.device_id = parent.id"],
-    ["device_signed_ops", "child.device_id = parent.id"],
+    ["device_owner_consents", "child.device_id = parent.id"],
+    ["device_person_modes", "child.device_id = parent.id"],
+    ["device_service_networks", "child.device_id = parent.id"],
+    ["device_work_bindings", "child.device_id = parent.id"],
   ],
   agent_templates: [["agent_template_versions", "child.template_id = parent.id"]],
   agents: [
@@ -386,7 +392,12 @@ export const childReferences: Partial<Record<OrgTable, ReadonlyArray<[OrgTable, 
     ["eval_cases", "child.set_id = parent.id"],
     ["eval_runs", "child.set_id = parent.id"],
   ],
-  permission_call_grants: [["sandbox_operation_intents", "child.permission_grant_id = parent.id"]],
+  device_work_bindings: [
+    ["device_work_dependencies", "child.org_id = parent.org_id AND child.binding_id = parent.id"],
+  ],
+  device_machines: [
+    ["device_owner_consents", "child.org_id = parent.org_id AND child.machine_id = parent.id"],
+  ],
   plugin_installs: [["plugin_install_components", "child.install_id = parent.id"]],
   skills: [
     ["skill_change_requests", "child.skill_id = parent.id"],
