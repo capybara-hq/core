@@ -64,6 +64,8 @@ import {
 } from "../device-access/site-access-request.js";
 import { DeviceSiteGrants } from "../device-access/site-grants.js";
 import { ConversationDevices } from "../devices/conversation-devices.js";
+import { coversExpansion, liveDelegation } from "../devices/live-delegation.js";
+import { PROJECT_CONFIRMATION_REQUIRED } from "../devices/project-confirmation.js";
 import { pathAgainstWorkingRoot } from "../devices/working-root.js";
 import { ApiError } from "../errors.js";
 import { EffectiveConfigs, NEEDS_CONFIG_REASON } from "../extensions/effective-config.js";
@@ -127,7 +129,6 @@ import type {
   PermissionCandidate,
 } from "../sandbox/permission-call-types.js";
 import { PermissionFacts, permissionScopeHash } from "../sandbox/permission-facts.js";
-import { privateHostProofDigest } from "../sandbox/private-host-proof.js";
 import {
   type CommandReview,
   isSessionGrantableRule,
@@ -149,16 +150,6 @@ import {
   LOOPBACK_FULL_ACCESS_REASON,
 } from "../sandbox/review/review.service.js";
 import { SandboxService } from "../sandbox/sandbox.service.js";
-import { coversExpansion, liveDelegation } from "../signing/live-delegation.js";
-import {
-  PROJECT_SIGNATURE_PENDING_TEXT,
-  PROJECT_SIGNATURE_TEXT,
-  type ProjectWriteAuthority,
-} from "../signing/project-signature-state.js";
-import {
-  SIGNATURE_UNAVAILABLE_TEXT,
-  SigningRequests,
-} from "../signing/signing-requests.service.js";
 import { skillLoadOfferedIn } from "../skills/catalog.js";
 import {
   type ApprovalRecord,
@@ -1664,9 +1655,6 @@ export class ToolPipeline {
     @Optional()
     @Inject(ConnectorReferences)
     connectorReferences?: Pick<ConnectorReferences, "issue" | "revoke">,
-    @Optional()
-    @Inject(SigningRequests)
-    private readonly signingRequests?: SigningRequests,
   ) {
     this.deps = {
       // the builtins that enter a device on the managed operation route (common.ts
@@ -1849,17 +1837,6 @@ export class ToolPipeline {
     // grant or ask) took one attempt more: input rounds asked after a re-run come after it, so
     // every re-run point the count has passed adds one, in order
     const reruns = rerunPoints(ask, grant, readyRerun, site);
-    // A signature is asked inside a handler. Each persisted ask authorizes one return
-    // to that handler, including a denial the caller needs to observe as approval_denied.
-    const signatures = await this.deps.db
-      .selectFrom("approvals")
-      .select(["id", "status", "expires_at", "detail"])
-      .where("org_id", "=", ctx.orgId)
-      .where("run_id", "=", ctx.runId)
-      .where("call_id", "=", call.id)
-      .where("kind", "=", "signature")
-      .execute();
-    for (const s of signatures) reruns.add((s.detail as { callAttempt: number }).callAttempt);
     if (rounds.length > 0) {
       for (const p of [...reruns].sort((a, b) => a - b)) if (attempt > p) attempt += 1;
     }
@@ -1887,18 +1864,6 @@ export class ToolPipeline {
       started = next;
     }
     if (started?.type === "tool_call_started") {
-      const signature = signatures.find(
-        (s) => (s.detail as { callAttempt: number }).callAttempt === attempt,
-      );
-      if (signature) {
-        if (signature.status === "pending")
-          return {
-            kind: "approval",
-            id: signature.id,
-            expiresAt: new Date(signature.expires_at).toISOString(),
-          };
-        return this.runCall(ctx, call, await resolve(), attempt + 1, resume, carriedOf(rounds));
-      }
       // a command that ran and was refused a network host waits for the device owner (network
       // ask-to-allow spec §6.2, P-D2): pending → wait on; settled → its kept result and the
       // outcome's note (the command is never run again; its tool.called was audited when it ran).
@@ -2561,7 +2526,6 @@ export class ToolPipeline {
       return changedPolicy(error);
     }
     const t0 = Date.now();
-    const signing: { wait?: WaitingFor } = {};
     let outcome = await this.execute(
       tool,
       input,
@@ -2597,9 +2561,7 @@ export class ToolPipeline {
         ? silentDefault?.generation
         : undefined,
       attempt,
-      signing,
     );
-    if (signing.wait) return signing.wait;
     const durationMs = Date.now() - t0;
     await this.deps.hooks?.afterExecute?.(ctx.runId, call.id);
     // what earlier input rounds collected: a launch reviewed in a round that asked, the hosts a
@@ -3637,7 +3599,7 @@ export class ToolPipeline {
     }
     let candidate = built.kind === "proposal" ? built.candidate : undefined;
     // In-scope scheduled work keeps the ordinary unattended review. Only a concrete
-    // widening request can use task authority or wait for its owner's signature.
+    // widening request can use task authority or wait for an owner decision.
     if (facts.taskApproval && !candidate && !previous) return null;
     const delegated =
       !!candidate &&
@@ -3904,93 +3866,56 @@ export class ToolPipeline {
         withinDirectory(pathAgainstWorkingRoot(target, facts.workingRoot), project.path),
       )
     ) {
-      const content = await this.projectWriteRefusal(ctx, facts.deviceId, project);
+      const content = PROJECT_CONFIRMATION_REQUIRED;
       return { kind: "result", content, review: denyRecord("rule", null, content) };
     }
-    let ask: ApprovalRecord;
-    try {
-      ask = await this.deps.approvals.requestCommand({
-        orgId: ctx.orgId,
-        conversationId: ctx.conversationId,
-        runId: ctx.runId,
-        step: ctx.step,
-        callId: call.id,
-        requestedFor: ctx.accountId,
-        // `session` only for a consent rule class with no expansion (a grant is per call)
-        scopes: !candidate && isSessionGrantableRule(verdict.rule) ? ["once", "session"] : ["once"],
-        detail: {
-          deviceId: device.deviceId,
-          deviceName: device.deviceName,
-          mode: device.mode,
-          kind,
-          command: tool.key === "Bash" ? textField(input, "command") : tool.key,
-          rule: verdict.rule,
-          reason: clipText(verdict.reason, COMMAND_ASK_TEXT_MAX_CHARS),
-          workingRoot: facts.workingRoot,
-          ...(outsideExec && { outsideExec }),
-          ...(outsideSubject && { outsideSubject }),
-          ...(verdict.approvalReason && { approvalReason: verdict.approvalReason }),
-          ...(candidate
+    const ask = await this.deps.approvals.requestCommand({
+      orgId: ctx.orgId,
+      conversationId: ctx.conversationId,
+      runId: ctx.runId,
+      step: ctx.step,
+      callId: call.id,
+      requestedFor: ctx.accountId,
+      // `session` only for a consent rule class with no expansion (a grant is per call)
+      scopes: !candidate && isSessionGrantableRule(verdict.rule) ? ["once", "session"] : ["once"],
+      detail: {
+        deviceId: device.deviceId,
+        deviceName: device.deviceName,
+        mode: device.mode,
+        kind,
+        command: tool.key === "Bash" ? textField(input, "command") : tool.key,
+        rule: verdict.rule,
+        reason: clipText(verdict.reason, COMMAND_ASK_TEXT_MAX_CHARS),
+        workingRoot: facts.workingRoot,
+        ...(outsideExec && { outsideExec }),
+        ...(outsideSubject && { outsideSubject }),
+        ...(verdict.approvalReason && { approvalReason: verdict.approvalReason }),
+        ...(candidate
+          ? {
+              permissionCandidate: candidate,
+              permissionScope: candidate.permissionScope,
+              candidateHash: candidate.candidateHash,
+              // a directory: the conversation's on a device with an owner, else this call's
+              ...(crossingOfCandidate(candidate) === "directory" && {
+                directoryScope:
+                  facts.owner === true ? ("conversation" as const) : ("call" as const),
+              }),
+              ...(candidate.targetPath
+                ? { targetPath: candidate.targetPath, path: candidate.targetPath }
+                : {}),
+              ...(candidate.escalation ? { escalation: candidate.escalation } : {}),
+            }
+          : filePaths.length > 0
             ? {
-                permissionCandidate: candidate,
-                permissionScope: candidate.permissionScope,
-                candidateHash: candidate.candidateHash,
-                // a directory: the conversation's on a device with an owner, else this call's
-                ...(crossingOfCandidate(candidate) === "directory" && {
-                  directoryScope:
-                    facts.owner === true ? ("conversation" as const) : ("call" as const),
-                }),
-                ...(candidate.targetPath
-                  ? { targetPath: candidate.targetPath, path: candidate.targetPath }
-                  : {}),
-                ...(candidate.escalation ? { escalation: candidate.escalation } : {}),
+                path: clipText(
+                  filePaths.map((p) => pathAgainstWorkingRoot(p, facts.workingRoot)).join(", "),
+                  4096,
+                ),
               }
-            : filePaths.length > 0
-              ? {
-                  path: clipText(
-                    filePaths.map((p) => pathAgainstWorkingRoot(p, facts.workingRoot)).join(", "),
-                    4096,
-                  ),
-                }
-              : {}),
-        },
-      });
-    } catch (error) {
-      if (!(error instanceof ApiError)) throw error;
-      if (error.code === "approval_signature_invalid")
-        return {
-          kind: "result",
-          content: error.message,
-          review: denyRecord("rule", null, error.message),
-        };
-      if (error.code !== "signature_unavailable") throw error;
-      return {
-        kind: "result",
-        content: SIGNATURE_UNAVAILABLE_TEXT,
-        review: denyRecord("rule", null, SIGNATURE_UNAVAILABLE_TEXT),
-      };
-    }
+            : {}),
+      },
+    });
     return { kind: "wait", wait: approvalWait(ask) };
-  }
-  private async projectWriteRefusal(
-    ctx: Pick<ToolStepContext, "orgId" | "accountId" | "conversationId">,
-    deviceId: string,
-    project: ProjectWriteAuthority,
-  ): Promise<string> {
-    try {
-      await this.signingRequests?.offerProjectWrite(
-        ctx.orgId,
-        ctx.accountId,
-        deviceId,
-        project,
-        ctx.conversationId,
-      );
-      return project.state === "pending" ? PROJECT_SIGNATURE_PENDING_TEXT : PROJECT_SIGNATURE_TEXT;
-    } catch (error) {
-      if (error instanceof ApiError && error.code === "signature_unavailable")
-        return SIGNATURE_UNAVAILABLE_TEXT;
-      throw error;
-    }
   }
 
   /**
@@ -4002,17 +3927,14 @@ export class ToolPipeline {
   private async admittedOutsideSandbox(runId: string, callId: string): Promise<boolean> {
     const rows = await this.deps.db
       .selectFrom("sandbox_operation_intents as i")
-      .innerJoin("permission_call_grants as g", "g.id", "i.permission_grant_id")
-      .select(["i.scope", "i.state", "i.outcome_unknown"])
+      .select(["i.rules", "i.state", "i.outcome_unknown"])
       .where("i.run_id", "=", runId)
       .where("i.call_id", "=", callId)
-      .where("i.method", "in", ["exec", "backgroundStart"])
-      .where("g.scope_kind", "=", "sandbox-escalation")
+      .where("i.method", "in", ["exec", "background"])
       .execute();
     return rows.some((r) => {
-      const scope = r.scope as { filesystem?: { kind?: string } };
       const admitted = r.state === "revoked" ? r.outcome_unknown : r.state !== "pending";
-      return admitted && scope.filesystem?.kind === "device";
+      return admitted && r.rules.outsideSandbox === true;
     });
   }
   /**
@@ -4334,7 +4256,6 @@ export class ToolPipeline {
     await this.deps.eventLog.notify(ctx.conversationId, Math.max(...written.map((e) => e.seq)));
     const given = (input ?? {}) as { command?: unknown; description?: unknown };
     let ask: ApprovalRecord;
-    const predecessors = plan.ask.flatMap(({ host }) => remembered?.get(canonicalHost(host)) ?? []);
     try {
       ask = await this.deps.approvals.requestNetwork({
         orgId: ctx.orgId,
@@ -4349,10 +4270,6 @@ export class ToolPipeline {
             ? {
                 kind: "command",
                 ...(offer === PRIVATE_ASK_OFFER && { class: "private" as const }),
-                ...(predecessors.length && {
-                  replacingHosts: predecessors.map((p) => p.host),
-                  predecessors,
-                }),
                 deviceId: report.deviceId,
                 hosts: plan.ask,
                 command: typeof given.command === "string" ? clipText(given.command, 2000) : "",
@@ -4374,7 +4291,7 @@ export class ToolPipeline {
         ...(failPrivate && offer === PRIVATE_ASK_OFFER && { requireTaskGrant: true }),
       });
     } catch (error) {
-      // The signature may expire or be revoked between planning and the transaction.
+      // The delegation may expire or be revoked between planning and the transaction.
       if (
         failPrivate &&
         ctx.unattended &&
@@ -4391,31 +4308,20 @@ export class ToolPipeline {
           addressNote,
         };
       }
-      if (!(error instanceof ApiError) || error.code !== "signature_unavailable") throw error;
-      return {
-        kind: "write",
-        event,
-        notes: [...plan.notes, SIGNATURE_UNAVAILABLE_TEXT],
-        addressNote,
-      };
+      throw error;
     }
     if (offer === PRIVATE_ASK_OFFER && !ctx.unattended && ask.status === "pending")
       await this.decidePrivateAskAutomatically(ctx, callId, toolKey, ask, given);
     return { kind: "wait", wait: approvalWait(ask), content: kept.content };
   }
 
-  /**
-   * Only signed addresses take space in an owner device's rules. A row cleared at re-enrollment
-   * can be signed again even if the remembered list was full before re-enrollment.
-   */
   private async rememberedPrivateHosts(orgId: string, deviceId: string) {
     const remembered = await this.deps.db
       .selectFrom("device_private_hosts")
-      .select(["id", "host", privateHostProofDigest.as("digest")])
+      .select(["id", "host"])
       .where("org_id", "=", orgId)
       .where("device_id", "=", deviceId)
       .where("revoked_at", "is", null)
-      .where("signature", "is not", null)
       .execute();
     return new Map(
       remembered.flatMap((row) => {
@@ -4443,7 +4349,7 @@ export class ToolPipeline {
     if (!profiles || ask.requestedFor === null || ask.detail === null) return;
     const rootConversationId = ctx.parent?.rootConversationId ?? ctx.conversationId;
     const hosts = networkAskHosts(ask.detail);
-    if (ask.signingRequests?.length) {
+    {
       const delegation = await liveDelegation(this.deps.db, {
         orgId: ctx.orgId,
         deviceId: ask.detail.deviceId,
@@ -5547,7 +5453,6 @@ export class ToolPipeline {
     /** Generation authorized by a silent default for this call. */
     silentGeneration?: number,
     callAttempt = 1,
-    signing?: { wait?: WaitingFor },
   ): Promise<ExecOutcome> {
     const reviewedWorkingRoot = reviewed?.workingRoot;
     const reviewedAgainstRoot = reviewed?.against;
@@ -5727,12 +5632,7 @@ export class ToolPipeline {
               kind: "unavailable",
             });
           }
-          try {
-            return await handler(input, call);
-          } finally {
-            if (scope.signatureWait && signing)
-              signing.wait = { kind: "approval", ...scope.signatureWait };
-          }
+          return await handler(input, call);
         },
         undefined,
         timeoutMs,

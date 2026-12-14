@@ -1,19 +1,24 @@
 import { Module } from "@nestjs/common";
 import { DialInModule } from "../dial-in/dial-in.module.js";
 import { ExtensionsModule } from "../extensions/extensions.module.js";
+import { OrgLockModule } from "../orgs/org-lock.js";
+import { PermissionCeilingWritesModule } from "../sandbox/permission-authority.module.js";
 import { PermissionFactsModule } from "../sandbox/permission-facts.module.js";
 import { PrivateHostsModule } from "../sandbox/private-hosts.module.js";
 import { SandboxProviderRegistryModule } from "../sandbox/providers.module.js";
 import { SandboxModule } from "../sandbox/sandbox.module.js";
 import { SandboxFileReader } from "../sandbox/sandbox-file-reader.js";
-import { SigningModule } from "../signing/signing.module.js";
+import { ServiceNetworksModule } from "../sandbox/service-networks.js";
 import { DeviceAccess } from "./access.js";
 import { DeviceAccessModule } from "./access.module.js";
 import { ConversationDevices } from "./conversation-devices.js";
+import { Delegations } from "./delegations.service.js";
 import { DeviceProjectFilesService } from "./device-project-files.service.js";
 import { DeviceProjectsService } from "./device-projects.service.js";
 import { DeviceProviderSelectionModule } from "./device-provider-selection.module.js";
 import { DevicesService } from "./devices.service.js";
+import { OwnerDecisions } from "./owner-decisions.service.js";
+import { OwnerLock } from "./owner-lock.js";
 
 /**
  * Devices (spec 2026-11-07-environments-design): a person's devices
@@ -33,11 +38,16 @@ import { DevicesService } from "./devices.service.js";
     DeviceProviderSelectionModule,
     PermissionFactsModule,
     PrivateHostsModule,
-    SigningModule,
+    OrgLockModule,
+    PermissionCeilingWritesModule,
+    ServiceNetworksModule,
   ],
   // SandboxFileReader lives here, not in SandboxModule: it needs ConversationDevices, and this
   // module already imports SandboxModule (the other way would be a module cycle)
   providers: [
+    OwnerLock,
+    OwnerDecisions,
+    Delegations,
     DevicesService,
     ConversationDevices,
     SandboxFileReader,
@@ -45,6 +55,8 @@ import { DevicesService } from "./devices.service.js";
     DeviceProjectFilesService,
   ],
   exports: [
+    OwnerDecisions,
+    Delegations,
     DeviceAccessModule,
     PrivateHostsModule,
     DevicesService,

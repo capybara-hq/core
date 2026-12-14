@@ -1032,7 +1032,7 @@ export class DevicesService {
    * still runs with), and whether its provider runs each operation on its host machine (an
    * operation boundary). Null when the device is not a live device of the org.
    */
-  async needsSigning(orgId: string, deviceId: string): Promise<boolean> {
+  async needsOwnerDecision(orgId: string, deviceId: string): Promise<boolean> {
     const device = await this.db
       .selectFrom("devices")
       .select("provider")

@@ -14,7 +14,6 @@ import {
   type SandboxPreparationScope,
   type SandboxRoots,
   SandboxScopeDeniedError,
-  signedApprovalRefusalOf,
   ToolError,
   validateSandboxPath,
   validateSandboxPathShape,
@@ -58,7 +57,6 @@ import {
 } from "../../../sandbox/managed-device-context.js";
 import { isEscalationGrantMissing } from "../../../sandbox/operation-authority-types.js";
 import {
-  outsideConsentOffered,
   outsideSandboxConsentText,
 } from "../../../sandbox/outside-consent-text.js";
 import {
@@ -73,14 +71,9 @@ import {
   type SandboxService,
 } from "../../../sandbox/sandbox.service.js";
 import {
-  signatureRefusalToolError,
-  signatureUnavailableToolError,
-} from "../../../sandbox/signature-refusal-text.js";
-import {
   providerConnectionFailure,
   SandboxProviderUnreachableError,
 } from "../../../sandbox/unreachable.js";
-import { ProjectWriteRefusal } from "../../../signing/project-signature-state.js";
 import type { StorageService } from "../../../storage/storage.service.js";
 import type { BuiltinCallContext, ToolListingScope } from "../../registry.js";
 import { assertDeviceOfRunAccount } from "./device-owner.js";
@@ -623,14 +616,11 @@ export function mapSandboxError(e: unknown, log: Pick<Logger, "warn"> | undefine
 
   // the machine's owner has not allowed an approved outside-sandbox call (yet): a scope denial
   // whose message head names the reason, before the generic scope text
-  if (e instanceof ProjectWriteRefusal) return e.asToolError();
   if (e instanceof OutsideExecSubjectMismatch) return outsideExecMismatchToolError();
-  const signature = signedApprovalRefusalOf(e);
-  if (signature) return signatureRefusalToolError(signature.reason);
   const consent = outsideSandboxConsentOf(e);
   if (consent) {
     log?.warn("outside-sandbox call refused for the machine owner's consent", { err: e });
-    return new ToolError(outsideSandboxConsentText(consent, outsideConsentOffered(e)));
+    return new ToolError(outsideSandboxConsentText(consent));
   }
   if (isSandboxScopeDeniedError(e) && !(e instanceof PermissionAdmissionUnavailable)) {
     log?.warn("sandbox operation outside its scope", { err: e });
@@ -656,7 +646,6 @@ export function mapSandboxError(e: unknown, log: Pick<Logger, "warn"> | undefine
     return new ToolError(SANDBOX_CONNECTION_DROPPED_TEXT, { kind: "unavailable" });
   }
   if (e instanceof ApiError) {
-    if (e.code === "signature_unavailable") return signatureUnavailableToolError();
     if (e.code === "sandbox.provider_paused") return new ToolError(PROVIDER_PAUSED_TEXT);
     if (e.code === "sandbox.busy") return new ToolError(BUSY_TEXT);
     if (e.code === "sandbox.unavailable") {

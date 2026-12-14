@@ -1,7 +1,9 @@
 import type { PermissionProfile } from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable } from "@nestjs/common";
 import { DeviceAccess } from "../devices/access.js";
+import { Delegations } from "../devices/delegations.service.js";
 import { DevicesService } from "../devices/devices.service.js";
+import { liveDelegation } from "../devices/live-delegation.js";
 import { ApiError } from "../errors.js";
 import { audit } from "../identity/audit.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
@@ -14,9 +16,6 @@ import { PermissionAuthorityEpochStore } from "../sandbox/permission-authority-e
 import { PermissionAuthorityLock } from "../sandbox/permission-authority-lock.js";
 import { PermissionFacts } from "../sandbox/permission-facts.js";
 import { PermissionTransitions } from "../sandbox/permission-transitions.js";
-import { Delegations } from "../signing/delegations.service.js";
-import { liveDelegation } from "../signing/live-delegation.js";
-import { SigningRequests } from "../signing/signing-requests.service.js";
 import { EventLog } from "./event-log.js";
 import type { ConversationEvent } from "./events.js";
 import { PermissionProfileStore } from "./permission-profile-store.js";
@@ -33,7 +32,6 @@ export class PermissionProfilesService {
     @Inject(DeviceAccess) private readonly devices: DeviceAccess,
     @Inject(PermissionAuthorityLock) private readonly locks: PermissionAuthorityLock,
     @Inject(PermissionAuthorityEpochStore) private readonly epochs: PermissionAuthorityEpochStore,
-    @Inject(SigningRequests) private readonly signing: SigningRequests,
     @Inject(Delegations) private readonly delegations: Delegations,
     @Inject(EventLog) private readonly events: EventLog,
   ) {}
@@ -48,7 +46,7 @@ export class PermissionProfilesService {
     );
   }
   async defaultProfile(orgId: string, deviceId: string | null): Promise<PermissionProfile> {
-    if (deviceId && (await this.deviceService.needsSigning(orgId, deviceId)))
+    if (deviceId && (await this.deviceService.needsOwnerDecision(orgId, deviceId)))
       return "request-approval";
     return (await this.facts.allowedProfiles(orgId)).includes("approve-for-me")
       ? "approve-for-me"
@@ -84,11 +82,11 @@ export class PermissionProfilesService {
     if (
       deviceId &&
       selection.profile !== "request-approval" &&
-      (await this.deviceService.needsSigning(orgId, deviceId))
+      (await this.deviceService.needsOwnerDecision(orgId, deviceId))
     )
       throw new ApiError(
         "delegation_required",
-        "Start this conversation with Request approval, then sign a delegation before switching profiles.",
+        "Start this conversation with Request approval, then confirm a delegation before switching profiles.",
       );
     const oldProfile = await this.defaultProfile(orgId, deviceId);
     const consent = await this.consent(orgId, accountId, deviceId, projectPath, project, selection);
@@ -166,7 +164,6 @@ export class PermissionProfilesService {
     };
     const result = await withTransactionFencePrelude(
       async () => {
-        // SignedOps allocates its sequence on the device row. Lock it before authority, as activation does.
         if (row.device_id && body.profile === "request-approval")
           await this.db
             .selectFrom("devices")
@@ -185,18 +182,10 @@ export class PermissionProfilesService {
         }),
     );
     if (result.revision !== undefined) return { revision: result.revision };
-    // The narrow default grants no new paths. The person can select roots, hosts,
-    // services or outside access explicitly on the device delegation endpoint.
-    const signingRequest = await this.signing.create(
-      await this.delegations.prepare(
-        { orgId, accountId, deviceId: result.deviceId },
-        { conversationId: id, kinds: ["directory"] },
-      ),
-    );
     throw new ApiError(
       "delegation_required",
-      "Sign a delegation for this conversation before switching profiles.",
-      [{ signingRequest }],
+      "Confirm a delegation for this conversation before switching profiles.",
+      [{ deviceId: result.deviceId }],
     );
   }
   @Transactional()
@@ -233,7 +222,7 @@ export class PermissionProfilesService {
     if (
       row.device_id &&
       body.profile !== "request-approval" &&
-      (await this.deviceService.needsSigning(orgId, row.device_id)) &&
+      (await this.deviceService.needsOwnerDecision(orgId, row.device_id)) &&
       !(await liveDelegation(this.db.db, {
         orgId,
         accountId,

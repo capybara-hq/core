@@ -1,8 +1,4 @@
-import type {
-  PermissionProfile,
-  SandboxBrowseScope,
-  SandboxOperationScope,
-} from "@capybara-hq/plugin-sdk";
+import type { OperationRules, PermissionProfile } from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable, Optional } from "@nestjs/common";
 import { type Selectable, sql } from "kysely";
 import type { KernelSchemaDb, SandboxOperationIntentsTable } from "../db/kernel-schema.js";
@@ -21,11 +17,6 @@ import {
 } from "./device-sandbox-settings.js";
 import { oweLoopbackRefreshes } from "./loopback-grant-records.js";
 import { coversHost } from "./modes.js";
-import {
-  isExecutionMethod,
-  isFullExecutionScope,
-  usesOpenNetwork,
-} from "./operation-authority-types.js";
 import { PermissionAuthorityEpochStore } from "./permission-authority-epochs.js";
 import { type AuthoritySubject, PermissionAuthorityLock } from "./permission-authority-lock.js";
 import { PermissionTransitions } from "./permission-transitions.js";
@@ -102,10 +93,7 @@ export class PermissionCeilingWrites {
     level: "platform" | "org" | "device" | "root",
     revoke:
       | boolean
-      | ((
-          scope: SandboxOperationScope | SandboxBrowseScope,
-          row: Selectable<SandboxOperationIntentsTable>,
-        ) => boolean) = true,
+      | ((scope: OperationRules, row: Selectable<SandboxOperationIntentsTable>) => boolean) = true,
     invalidateFullConsent = false,
     refreshStartedServices = false,
     platformProfiles?: readonly PermissionProfile[],
@@ -229,27 +217,11 @@ export class PermissionCeilingWrites {
         required(subject.rootConversationId),
       );
     for (const row of await candidates.forUpdate().execute()) {
-      if (typeof revoke === "function" && !revoke(row.scope, row)) continue;
+      if (typeof revoke === "function" && !revoke(row.rules, row)) continue;
       await this.revokeIntent(row);
     }
   }
 
-  /** A key removal locks the org once. Do not invalidate unrelated devices' epochs. */
-  @Transactional({ propagation: "mandatory" })
-  async revokeDeviceCommandsLocked(orgId: string, deviceIds: string[]) {
-    this.locks.assertHeld("org", orgId, true);
-    if (!deviceIds.length) return;
-    const commands = await this.db
-      .selectFrom("sandbox_operation_intents")
-      .selectAll()
-      .where("org_id", "=", orgId)
-      .where("device_id", "in", deviceIds)
-      .where("method", "in", ["exec", "backgroundStart"])
-      .where("state", "in", ["admitted", "dispatching", "started-or-unknown", "background-running"])
-      .forUpdate()
-      .execute();
-    for (const row of commands) await this.revokeIntent(row);
-  }
   private async revokeIntent(row: Selectable<SandboxOperationIntentsTable>) {
     await this.db
       .updateTable("sandbox_operation_intents")
@@ -459,18 +431,17 @@ export class PermissionCeilingWrites {
 export type CeilingNarrowing = "outside-sandbox-off" | "network-allowlist" | "hosts-removed";
 
 /** Work on the open public network: what a network ceiling narrowed to `allowlist` takes away. */
-export const needsOpenNetwork = (scope: SandboxOperationScope | SandboxBrowseScope): boolean =>
-  usesOpenNetwork(scope);
+export const needsOpenNetwork = (scope: OperationRules): boolean =>
+  scope.writeRoots === "instance" && scope.publicNetwork === "open";
 
 /** Running outside the sandbox: an escalated call (`outside-sandbox-off` takes it). */
-export const requiresFullExecution = (scope: SandboxOperationScope | SandboxBrowseScope): boolean =>
-  isFullExecutionScope(scope);
+export const requiresFullExecution = (scope: OperationRules): boolean =>
+  scope.outsideSandbox === true;
 /**
  * What a platform or org outside-sandbox ceiling turning off takes away: escalated work (what a
  * sandboxed operation reaches is its provider's rule, which no kernel ceiling widens).
  */
-export const needsFullCeiling = (scope: SandboxOperationScope | SandboxBrowseScope): boolean =>
-  requiresFullExecution(scope);
+export const needsFullCeiling = (scope: OperationRules): boolean => requiresFullExecution(scope);
 
 /**
  * The devices that follow their org's network default (no network choice of their own), with their org, whatever their provider: what narrowing a default
@@ -497,14 +468,14 @@ export async function devicesFollowingDefault(
  * per-call ceiling still allows (`grantable`). Native methods and other networks reach no host.
  */
 export function hostsNarrowed(
-  scope: SandboxOperationScope | SandboxBrowseScope,
+  scope: OperationRules,
   row: Pick<Selectable<SandboxOperationIntentsTable>, "method" | "granted_hosts">,
   orgHosts: readonly string[],
   grantable: (host: string) => boolean,
 ): boolean {
-  if (!("network" in scope) || !isExecutionMethod(row.method) || scope.network.kind !== "allowlist")
+  if ((row.method !== "exec" && row.method !== "background") || scope.publicNetwork === "open")
     return false;
-  return scope.network.hosts.some(
+  return scope.publicNetwork.allowlist.some(
     (host) =>
       !orgHosts.some((pattern) => coversHost(pattern.toLowerCase(), host.toLowerCase())) &&
       !(row.granted_hosts.includes(host) && grantable(host)),
@@ -519,11 +490,11 @@ export function hostsNarrowed(
  * whose intent binds no org epoch (`authorityVectorFor`; every other intent binds its org's).
  */
 export function reachNarrowed(
-  scope: SandboxOperationScope | SandboxBrowseScope,
+  scope: OperationRules,
   row: Pick<Selectable<SandboxOperationIntentsTable>, "epochs">,
   next: DeviceProjectReach,
 ): boolean {
-  if ("rules" in scope && scope.rules !== undefined) return false;
+  if (scope.writeRoots !== "instance") return false;
   if (row.epochs.org === null) return false;
   return next !== "machine";
 }
