@@ -2906,6 +2906,8 @@ export interface KernelDatabase {
   device_owner_consents: DeviceOwnerConsentsTable;
   device_person_modes: DevicePersonModesTable;
   device_work_bindings: DeviceWorkBindingsTable;
+  device_provider_allocations: DeviceProviderAllocationsTable;
+  device_provider_stop_evidence: DeviceProviderStopEvidenceTable;
   device_enrollment_debts: DeviceEnrollmentDebtsTable;
   device_work_dependencies: DeviceWorkDependenciesTable;
   device_projects: DeviceProjectsTable;
@@ -3781,4 +3783,38 @@ export interface DeviceHostDecisionsTable {
   created_at: Ts;
   closed_at: TsNullable;
   dispatched_at: TsNullable;
+}
+
+export interface DeviceProviderAllocationsTable {
+  org_id: string;
+  allocation_id: string;
+  device_id: string;
+  provider: string;
+  deployment_id: string;
+  engine_id: string;
+  profile_digest: string;
+  resource_role: string;
+  instance_generation: string;
+  fence: ColumnType<string, number | string, never>;
+  parent_fs_allocation_id: NullableText;
+  cleanup_credential_ref: NullableText;
+  engine_resource_id: NullableText;
+  state: Generated<"reserved" | "bound" | "retiring" | "retired">;
+  created_at: Ts;
+}
+
+export interface DeviceProviderStopEvidenceTable {
+  org_id: string;
+  obligation_id: Generated<string>;
+  device_id: string;
+  source_kind: "operation" | "binding" | "host" | "retirement";
+  source_id: string;
+  target_kind: "tag" | "tree" | "service" | "instance";
+  target_id: string;
+  allocation_id: NullableText;
+  machine_id: NullableText;
+  epoch: NullableText;
+  stop_owed_at: ColumnType<Date, Date | string | undefined, never>;
+  settled_at: TsNullable;
+  retired_at: TsNullable;
 }
