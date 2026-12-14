@@ -140,7 +140,7 @@ import {
   type UiRender,
 } from "../ui/registry.js";
 import { type BusSubscriber, createBus } from "./bus.js";
-import { checkDeviceProvider } from "./device-provider-check.js";
+import { checkDeviceProvider, LEGACY_DEVICE_PROVIDER_ERROR } from "./device-provider-check.js";
 import {
   assertEffectKey,
   type ExtensionEffect,
@@ -322,7 +322,7 @@ function reachesCallable(v: unknown, depth = 0, seen = new Set<unknown>()): bool
  * when they are class instances (plain nested objects are wrapped anyway).
  */
 const PROVIDER_OBJECT_MEMBERS: Readonly<Record<string, readonly PropertyKey[]>> = {
-  [DEVICE_PROVIDER_EXTENSION_POINT]: ["dialIn", "background"],
+  [DEVICE_PROVIDER_EXTENSION_POINT]: ["dialIn"],
   [CHANNEL_EXTENSION_POINT]: ["webhook"],
   // an array: each previewer (render gets the file's bytes)
   [FILE_PREVIEW_EXTENSION_POINT]: ["previewers"],
@@ -749,7 +749,7 @@ type GatedKey =
  *   `image_generation` ones, through `deps.models`); `dialIn` only with `permissions.dialIn`, each
  *   call only for a device whose provider is this extension and that it serves in the device's org
  *   (through `deps.dialIn`; another device throws `ExtensionPermissionError`); `devices` only for
- *   an extension that provides `device-provider@1`, `reportChanged` only for a live device bound to
+ *   an extension that provides `device-provider@2`, `reportChanged` only for a live device bound to
  *   this extension (through `deps.devices`; another device throws `ExtensionPermissionError`);
  *   `triggers` only with `permissions.triggers`, each emit only of a declared event type, stored
  *   in the event's org scope, and `causeOf` handles bound to this extension (through
@@ -2586,6 +2586,7 @@ export function createExtensionContext(
       verifyEmbedToken,
     },
     provide(extensionPoint, impl) {
+      if (extensionPoint === "device-provider@1") throw new Error(LEGACY_DEVICE_PROVIDER_ERROR);
       if (!manifest.provides.includes(extensionPoint)) {
         throw new Error(
           `plugin ${name}: provided extension point ${extensionPoint} not declared in provides`,

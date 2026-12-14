@@ -1,4 +1,7 @@
-import { fileURLToPath } from "node:url";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import {
   defineExtension,
   type ExtensionManifest,
@@ -14,6 +17,7 @@ import { createKeyring } from "../../src/ctx/secrets.js";
 import { kernelDb } from "../../src/db/kernel-schema.js";
 import { migrate } from "../../src/db/migrator.js";
 import { createDb } from "../../src/db/pool.js";
+import { loadInstance } from "../../src/extensions/instance.js";
 import {
   blockingKeys,
   buildPermissionSet,
@@ -185,32 +189,101 @@ describe("setupCheck ids in the permission snapshot", () => {
   });
 });
 
-// ctx.provide runs the device-provider@1 load check (ctx/device-provider-check.ts): a provider that
-// does not declare networkAllowlist or lacks report is refused, so the plugin's setup fails.
-describe("ctx.provide device-provider@1", () => {
+// ctx.provide runs the device-provider@2 load check (ctx/device-provider-check.ts): a provider that
+// lacks kill or lacks report is refused, so the plugin's setup fails.
+describe("ctx.provide device-provider@2", () => {
   const providerMf = (name: string): ExtensionManifest =>
     defineExtension({
       name,
       version: "0.1.0",
       sdk: "^0.1.0-rc.0",
-      provides: ["device-provider@1"],
+      provides: ["device-provider@2"],
       setup() {},
     });
   const valid = (): Record<string, unknown> => ({
-    networkAllowlist: true,
-    concurrentExec: true,
-    report: async () => ({}),
-    killTagged: async () => {},
-    exec: async () => ({}),
-    create: async () => ({}),
-    createFileSystem: async () => ({}),
+    declarations: {
+      owner: false,
+      outsideSandbox: false,
+      egressAllowlist: true,
+      privateHosts: true,
+      hostServices: false,
+    },
+    report: async () => {},
+    createFileSystem: async () => {},
+    destroyFileSystem: async () => {},
+    destroyFileSystemByName: async () => {},
+    create: async () => {},
+    resume: async () => {},
+    suspend: async () => {},
+    destroy: async () => {},
+    destroyByName: async () => {},
+    exec: async () => {},
+    startBackground: async () => {},
+    backgroundStatus: async () => {},
+    backgroundTail: async () => {},
+    kill: async () => {},
+    readFile: async () => {},
+    writeFile: async () => {},
+    stat: async () => {},
   });
 
-  it.each(["networkAllowlist", "report"])("refuses a provider without %s", async (member) => {
+  it.each(["kill", "report"])("refuses a provider without %s", async (member) => {
     const ctx = createExtensionContext(deps, providerMf(`dp-${member.toLowerCase()}`), {});
-    expect(() => ctx.provide("device-provider@1", { ...valid(), [member]: undefined })).toThrow(
-      `device-provider@1 requires ${member}`,
+    expect(() => ctx.provide("device-provider@2", { ...valid(), [member]: undefined })).toThrow(
+      `device-provider@2 requires ${member}`,
     );
+    expect(ctx.provided.size).toBe(0);
+    await ctx.close();
+  });
+
+  it.each([
+    [
+      "device-provider@1",
+      "device-provider@1 is no longer supported; this plugin must implement device-provider@2",
+    ],
+    ["device-provider@2", "hostServices requires owner"],
+  ] as const)(
+    "rejects %s with an invalid owner declaration through the extension loader",
+    async (point, message) => {
+      const root = await mkdtemp(join(tmpdir(), "provider-loader-"));
+      try {
+        const file = join(root, "index.mjs");
+        await writeFile(
+          file,
+          `export default {name:"dp-invalid",version:"1.0.0",sdk:"^0.1.0-rc.0",provides:["${point}"],setup(ctx){ctx.provide("${point}",{declarations:{owner:false,hostServices:true,privateHosts:false,egressAllowlist:false,outsideSandbox:false}})}};`,
+        );
+        await expect(
+          loadInstance(
+            { kernel: deps, objectStore: () => undefined, nextGeneration: () => 1 },
+            {
+              entryUrl: pathToFileURL(file).href,
+              source: "install",
+              sha256: "0".repeat(64),
+              config: {},
+              configHash: "0".repeat(16),
+              permissions: buildPermissionSet({
+                provides: [point],
+                config: { deployment: [] },
+                tables: [],
+              }),
+            },
+          ),
+        ).rejects.toThrow(message);
+      } finally {
+        await rm(root, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it("rejects host services without an owner during registration", async () => {
+    const ctx = createExtensionContext(deps, providerMf("dp-invalid"), {});
+    const impl = valid();
+    expect(() =>
+      ctx.provide("device-provider@2", {
+        ...impl,
+        declarations: { ...(impl.declarations as object), hostServices: true },
+      }),
+    ).toThrow("hostServices requires owner");
     expect(ctx.provided.size).toBe(0);
     await ctx.close();
   });
@@ -218,8 +291,11 @@ describe("ctx.provide device-provider@1", () => {
   it("accepts a complete provider", async () => {
     const ctx = createExtensionContext(deps, providerMf("dp-ok"), {});
     const impl = valid();
-    ctx.provide("device-provider@1", impl);
-    expect(ctx.provided.get("device-provider@1")).toBe(impl);
+    ctx.provide("device-provider@2", impl);
+    expect(ctx.provided.get("device-provider@2")).toMatchObject({
+      declarations: impl.declarations,
+      exec: expect.any(Function),
+    });
     await ctx.close();
   });
 });

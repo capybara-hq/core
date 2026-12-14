@@ -1,5 +1,6 @@
 import {
   canonicalHost,
+  type DeviceProviderDeclarations,
   delegationAdmits,
   machineWriteRootRefusal,
   OPERATION_RULES_MAX_APPROVALS,
@@ -53,10 +54,12 @@ export interface WorkingPlace {
   workspace: string;
   /** The owner's home: the provider's reported one, else the workspace's home prefix; null: unknown. */
   home: string | null;
+  declarations?: DeviceProviderDeclarations;
 }
 
 /** The facts the write roots of a device with an owner are built from ({@link ownerWriteRoots}). */
 export interface OwnerWriteFacts {
+  deviceId: string;
   place: WorkingPlace;
   /** The root conversation's approved directories on the device (`conversation_device_directories`). */
   directories: readonly { path: string; expiresAt: Date }[];
@@ -68,6 +71,38 @@ const plainRoot = (path: string): boolean =>
   validateSandboxPathShape(path).length === 0 &&
   (path === "/" || !path.endsWith("/")) &&
   !path.split("/").includes(".");
+
+/** Validate the reported path against the stored device identity, even without a home report. */
+export function validOwnerWorkspace(
+  deviceId: string,
+  { workspace, home }: Pick<WorkingPlace, "workspace" | "home">,
+): boolean {
+  if (!deviceId || deviceId.includes("/") || !plainRoot(workspace)) return false;
+  const suffix = `/.capybara/workspace/${deviceId}`;
+  return home === null
+    ? workspace.endsWith(suffix)
+    : plainRoot(home) && workspace === `${home === "/" ? "" : home}${suffix}`;
+}
+
+/** Lifecycle and service calls get no conversation or run authority. */
+export function baselineRules(
+  declarations: DeviceProviderDeclarations,
+  network: { kind: "open-public" | "allowlist"; hosts: readonly string[] },
+): OperationRules {
+  if (!declarations.owner && network.kind === "allowlist" && !declarations.egressAllowlist)
+    throw new ApiError(
+      "device.provider_no_allowlist",
+      "This provider cannot enforce the organization's device network allowlist. Choose a device whose provider supports allowlists or ask an admin to review the deviceNetwork setting.",
+    );
+  return parseOperationRules({
+    writeRoots: declarations.owner ? [] : "instance",
+    privateHosts: [],
+    publicNetwork:
+      declarations.owner || network.kind === "open-public"
+        ? "open"
+        : { allowlist: [...network.hosts] },
+  });
+}
 
 /**
  * Why the machine refuses `path` as a write root whatever the kernel sends (`machineWriteRootRefusal`
@@ -104,8 +139,12 @@ export function ownerRootRefusal(
  * {@link OPERATION_RULES_MAX_WRITE_ROOTS}.
  */
 export function ownerWriteRoots(f: OwnerWriteFacts): string[] {
+  if (!validOwnerWorkspace(f.deviceId, f.place)) return [];
   // free mode: the working root is the workspace itself, so only the workspace
-  const base = [f.place.workingRoot, f.place.workspace];
+  const base =
+    f.place.projectRoot === f.place.workingRoot
+      ? [f.place.workingRoot, f.place.workspace]
+      : [f.place.workspace];
   const approved = f.directories
     .filter((d) => d.expiresAt.getTime() > f.now.getTime())
     .map((d) => d.path)
@@ -154,7 +193,10 @@ export function ownerOperationRules(
 ): OperationRules {
   return parseOperationRules({
     writeRoots: ownerWriteRoots(f),
-    privateHosts: ownerPrivateHosts(f.remembered, f.runGrants),
+    privateHosts:
+      f.place.declarations?.privateHosts === false
+        ? []
+        : ownerPrivateHosts(f.remembered, f.runGrants),
     publicNetwork: "open",
   });
 }
@@ -224,6 +266,11 @@ export class OperationRulesService {
     project?: ProjectWriteAuthority;
   }): Promise<OperationRules> {
     const { orgId, rootConversationId, deviceId } = input;
+    if (!validOwnerWorkspace(deviceId, input.place))
+      throw new ApiError(
+        "device.unavailable",
+        "The reported workspace does not match this device. Reconnect the device and check its home directory.",
+      );
     assertAuthorityHeld("device", deviceId);
     assertAuthorityHeld("root", rootConversationId);
     const now = new Date();
@@ -277,6 +324,7 @@ export class OperationRulesService {
         )
       : [];
     const rules = ownerOperationRules({
+      deviceId,
       place: blocked ? { ...input.place, workingRoot: input.place.workspace } : input.place,
       directories: signedDirectories.filter(({ path }) => path !== blocked),
       now,
@@ -394,7 +442,16 @@ export class OperationRulesService {
       holderConversationId: input.holderConversationId,
       deviceId,
     });
-    const known = { workspace: working.workspace, home: working.home };
+    const known = {
+      workspace: working.workspace,
+      home: working.home,
+      ...(working.declarations && { declarations: working.declarations }),
+    };
+    if (working.declarations?.owner && !validOwnerWorkspace(deviceId, known))
+      throw new ApiError(
+        "device.unavailable",
+        "The reported workspace does not match this device. Reconnect the device and check its home directory.",
+      );
     if (
       root.project_name &&
       root.project_path &&

@@ -1,9 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { posix } from "node:path";
 import {
-  instanceSupported,
   type OperationRules,
   type PermissionProfile,
+  parseOperationRules,
   parseSandboxBrowseScope,
   parseSandboxOperationScope,
   type SandboxActor,
@@ -173,6 +173,7 @@ function withheldScope(input: {
     (input.projectPath === null && input.workingRoot !== applied.roots.workspace)
   )
     return { state: "unprobed", reason: UNPROVED_ENVIRONMENT };
+  if ("declarations" in availability) return null;
   const verdict = runtimeReportVerdict(availability.report);
   return verdict === null ? null : { state: "unsupported", reason: verdict, cause: RUNTIME_CAUSE };
 }
@@ -244,9 +245,8 @@ export function intersectPermissionScope(f: PermissionScopeFacts): SandboxOperat
       privateHosts: [...new Set(f.privateHosts ?? [])].sort(permissionCodePointCompare),
       publicNetwork: "open",
       ...(escalated && { outsideSandbox: true as const }),
-      ...(f.approvals?.length && { approvals: f.approvals }),
     };
-    return parseSandboxOperationScope({ ...base, rules });
+    return { ...base, rules: parseOperationRules(rules) };
   }
   return parseSandboxOperationScope({
     ...base,
@@ -757,10 +757,11 @@ export class SandboxOperationAuthority {
     // a runtime that cannot enforce its sandbox (one that only runs outside it) gets no read
     if (availability.state === "unsupported") throw new KernelReadUnsupported();
     let route: KernelReadRoute = "restricted";
-    if (availability.state === "supported") {
+    if (availability.state === "supported" && "report" in availability) {
       route = kernelReadRoute({
         restricted:
-          availability.report.restricted !== null || instanceSupported(availability.report),
+          availability.report.restricted !== null ||
+          (availability.report.boundary === "instance" && !availability.report.unavailableReason),
         fullAccess: availability.report.outsideSandbox,
         // an instance-boundary runtime is isolated from its host's files
         isolated: availability.report.boundary === "instance",
@@ -788,7 +789,11 @@ export class SandboxOperationAuthority {
     // the project, and a kernel read has no tool call or review to show for it. An instance
     // boundary runs only its instance scope (the instance is the sandbox, a narrower scope is
     // refused by the provider); the covering-path check above confines the read's path
-    const instance = availability.state === "supported" && instanceSupported(availability.report);
+    const instance =
+      availability.state === "supported" &&
+      ("declarations" in availability
+        ? !availability.declarations.owner
+        : availability.report.boundary === "instance" && !availability.report.unavailableReason);
     return parseSandboxOperationScope({
       ...profile,
       profile: route === "full" ? profile.profile : KERNEL_READ_PROFILE,

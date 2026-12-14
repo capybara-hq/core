@@ -668,6 +668,7 @@ export const ERROR_CODES = {
   "device.forbidden": 403,
   /** The device's provider is off in its org or not loaded, or it has none. */
   "device.unavailable": 503,
+  "device.provider_no_allowlist": 503,
   /**
    * A new device names no provider and its org has no default device provider serving it; the
    * message lists the providers on in the org.

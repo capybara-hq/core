@@ -1,8 +1,8 @@
 import {
+  isDeviceReplacementRequired,
   isFileSystemGoneError,
   isSandboxGoneError,
   isSandboxOperationOutcomeUnknownError,
-  isSandboxPermissionUnsupportedError,
   isSandboxScopeDeniedError,
   isStaleFenceError,
 } from "@capybara-hq/plugin-sdk";
@@ -54,7 +54,7 @@ export function providerConnectionFailure(
     isSandboxGoneError(e) ||
     isFileSystemGoneError(e) ||
     isSandboxScopeDeniedError(e) ||
-    isSandboxPermissionUnsupportedError(e) ||
+    isDeviceReplacementRequired(e) ||
     isSandboxOperationOutcomeUnknownError(e)
   )
     return undefined;

@@ -22,6 +22,7 @@ import {
   type RegisteredTool,
   type Route,
 } from "../ctx/create-ctx.js";
+import { LEGACY_DEVICE_PROVIDER_ERROR } from "../ctx/device-provider-check.js";
 import { fenceExtensionNet } from "../ctx/net.js";
 import type { extensionDbPool } from "../db/extension-db.js";
 import type { ServiceEventHandler } from "../device-access/service-events.js";
@@ -89,7 +90,10 @@ export async function importExtensionModule(
   if (typeof mod.default !== "object" || mod.default === null)
     throw new Error(`plugin module "${label}" has no default export object`);
   try {
-    return defineExtension(mod.default as ExtensionManifest);
+    const manifest = mod.default as ExtensionManifest;
+    if (Array.isArray(manifest.provides) && manifest.provides.includes("device-provider@1"))
+      throw new Error(LEGACY_DEVICE_PROVIDER_ERROR);
+    return defineExtension(manifest);
   } catch (e) {
     throw new ExtensionManifestError(label, errMsg(e));
   }

@@ -5,9 +5,7 @@ import {
   isDialInAnswerTimeoutError,
   isFileSystemGoneError,
   isSandboxOperationOutcomeUnknownError,
-  isSandboxPermissionUnsupportedError,
   isSandboxScopeDeniedError,
-  isSandboxScopeValidationError,
   isSandboxWorkUnsettledError,
   type Logger,
   outsideSandboxConsentOf,
@@ -622,12 +620,7 @@ export function mapSandboxError(e: unknown, log: Pick<Logger, "warn"> | undefine
     log?.warn("sandbox escalation grant no longer matches", { err: e });
     return new ToolError(ESCALATION_GRANT_MISSING_TEXT);
   }
-  if (isSandboxScopeValidationError(e)) {
-    log?.warn("kernel invariant broken: the device refused an operation scope as invalid", {
-      err: e,
-    });
-    return new ToolError(SCOPE_INVALID_TOOL_TEXT);
-  }
+
   // the machine's owner has not allowed an approved outside-sandbox call (yet): a scope denial
   // whose message head names the reason, before the generic scope text
   if (e instanceof ProjectWriteRefusal) return e.asToolError();
@@ -639,7 +632,7 @@ export function mapSandboxError(e: unknown, log: Pick<Logger, "warn"> | undefine
     log?.warn("outside-sandbox call refused for the machine owner's consent", { err: e });
     return new ToolError(outsideSandboxConsentText(consent, outsideConsentOffered(e)));
   }
-  if (isSandboxScopeDeniedError(e)) {
+  if (isSandboxScopeDeniedError(e) && !(e instanceof PermissionAdmissionUnavailable)) {
     log?.warn("sandbox operation outside its scope", { err: e });
     return new ToolError(SCOPE_DENIED_TOOL_TEXT);
   }
@@ -654,10 +647,7 @@ export function mapSandboxError(e: unknown, log: Pick<Logger, "warn"> | undefine
     log?.warn("device refused: earlier work is not settled", { err: e });
     return new ToolError(WORK_UNSETTLED_TOOL_TEXT);
   }
-  if (isSandboxPermissionUnsupportedError(e)) {
-    log?.warn("device refused: it cannot enforce its sandbox", { err: e });
-    return new ToolError(PERMISSION_UNSUPPORTED_TOOL_TEXT);
-  }
+
   if (e instanceof SandboxProviderUnreachableError) {
     log?.warn("sandbox provider unreachable", { failure: e.failure, err: e.cause });
     if (e.failure === "connect") {
@@ -681,6 +671,8 @@ export function mapSandboxError(e: unknown, log: Pick<Logger, "warn"> | undefine
       return new ToolError(DEVICE_REVOKED_TEXT);
     }
     if (e.code === "device.forbidden") return new ToolError(ENV_FORBIDDEN_TEXT);
+    if (e.code === "device.provider_no_allowlist")
+      return new ToolError(e.message, { kind: "unavailable" });
     if (e.code === "device.unavailable") return new ToolError(ENV_UNAVAILABLE_TEXT);
     if (e.code === "device.files_lost") return new ToolError(ENV_FILES_LOST_TEXT);
     if (e.code === "device.offline") return new ToolError(DEVICE_OFFLINE_TEXT);

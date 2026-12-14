@@ -3,14 +3,14 @@ import {
   DeviceAccessError,
   type DeviceServiceSpec,
   type DeviceServiceStatus,
+  type OperationRules,
   type SandboxHandle,
 } from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable } from "@nestjs/common";
 import { runOutsideTransaction, TransactionHost } from "../infra/database/transaction-host.js";
 import { LockService } from "../infra/lock/lock.service.js";
 import type { DeviceProjectReach } from "./device-sandbox.js";
-import { knownLoopbackRefusal } from "./loopback-grant-records.js";
-import { LoopbackLivePorts } from "./loopback-live-ports.js";
+import { baselineRules } from "./operation-rules.js";
 import { PermissionAuthorityEpochStore } from "./permission-authority-epochs.js";
 import { PermissionAuthorityLock } from "./permission-authority-lock.js";
 import { PermissionConfigPublication } from "./permission-config-publication.js";
@@ -21,10 +21,9 @@ import type { SandboxUseContext } from "./use-context.js";
 /** The budget of the `ifRunning` ensure after a refresh applied new limits (a service restart). */
 export const POST_APPLY_ENSURE_TIMEOUT_MS = 30_000;
 
-/** The lifetime of the loopback set lock without renewal (renewed while an ensure runs). */
-export const LOOPBACK_SET_LOCK_TTL_MS = 30_000;
-/** How long an ensure waits for another ensure of the same service to send its set. */
-export const LOOPBACK_SET_LOCK_WAIT_MS = 60_000;
+/** Serialize baseline changes across replicas. */
+const SERVICE_RULE_LOCK_TTL_MS = 30_000;
+const SERVICE_RULE_LOCK_WAIT_MS = 60_000;
 
 /**
  * Device services (browser use spec §5): one long-lived named process per device, started on an
@@ -37,23 +36,13 @@ export const LOOPBACK_SET_LOCK_WAIT_MS = 60_000;
  * a service id (`<extension>.<name>`, `DEVICE_SERVICE_ID_RE`): the caller namespaces the
  * extension's service names, so the provider never sees a bare name two extensions could share.
  *
- * Every ensure sends the provider the service's live loopback port grants (browser loopback port
- * grants design §4: the whole sorted set), but only a non-empty set, and never while the device
- * refuses loopback grants as far as is known ({@link knownLoopbackRefusal}: a ceiling keeps
- * running outside the sandbox off, or a known support lacks `network.loopbackPorts`). Then
- * `loopbackPorts` is left out, which closes every loopback port: a provider known to lack support
- * never sees the key, and a ceiling switched off narrows on the next ensure, before the refresh
- * job revokes the grants. A support not known (as while a device re-binds) keeps sending the set,
- * as it keeps the grants; a provider without support ignores it.
- * Reading the set and sending it are one step per (device, service) across replicas (a
- * `LockService` lock taken outside any transaction): an ensure that read an older set can never
- * reach the device after one that read a newer set.
+ * The service baseline never carries conversation-specific access. Read it at admission and
+ * keep the service lock until the provider has applied it.
  */
 @Injectable()
 export class DeviceServices {
   constructor(
     @Inject(SandboxService) private readonly sandbox: SandboxService,
-    @Inject(LoopbackLivePorts) private readonly loopback: Pick<LoopbackLivePorts, "livePorts">,
     @Inject(LockService) private readonly locks: Pick<LockService, "run">,
     @Inject(PermissionFacts)
     private readonly facts: Pick<PermissionFacts, "deviceSandboxFacts">,
@@ -95,33 +84,24 @@ export class DeviceServices {
     return { pending };
   }
 
-  /**
-   * Runs `send` with the service's live loopback ports under the (device, service) set lock: the
-   * set is read after the lock is taken and the send finishes before it is released, so the
-   * sends reach the device in the order their sets were read. A lost lock aborts the send. The
-   * opts carry `loopbackPorts` only for a non-empty set the device sandbox admits (see the class).
-   */
-  private withLoopbackSet<T>(
+  private withBaseline<T>(
     orgId: string,
     deviceId: string,
     name: string,
-    _handle: SandboxHandle,
+    p: Pick<DeviceServiceMethods, "declarations">,
     signal: AbortSignal,
-    send: (authority: { loopbackPorts?: number[] }, signal: AbortSignal) => Promise<T>,
+    send: (rules: OperationRules, signal: AbortSignal) => Promise<T>,
   ): Promise<T> {
     return this.locks.run(
-      `loopback-set-${deviceId}-${name}`,
-      { ttlMs: LOOPBACK_SET_LOCK_TTL_MS, waitMs: LOOPBACK_SET_LOCK_WAIT_MS, signal },
+      `service-rules-${deviceId}-${name}`,
+      { ttlMs: SERVICE_RULE_LOCK_TTL_MS, waitMs: SERVICE_RULE_LOCK_WAIT_MS, signal },
       async (held) => {
-        // abort-any(short): roots are the caller's signal and a per-operation lock
+        // abort-any(short): caller and the service lock, released at the end of this send
         const combined = AbortSignal.any([signal, held.lost]);
         const { pending } = await this.atServiceAdmission(orgId, deviceId, async () => {
-          const ports = await this.loopback.livePorts(orgId, deviceId, name);
-          const device = await this.facts.deviceSandboxFacts(orgId, deviceId);
-          const admitted = ports.length > 0 && knownLoopbackRefusal(device) === null;
-          return this.dispatch(combined, () =>
-            send({ ...(admitted && { loopbackPorts: ports }) }, combined),
-          );
+          const { network } = await this.sandbox.devicePolicy({ orgId, deviceId });
+          const rules = baselineRules(p.declarations, network);
+          return this.dispatch(combined, () => send(rules, combined));
         });
         return pending;
       },
@@ -153,11 +133,10 @@ export class DeviceServices {
       requireServices,
       (h, p, sig) => {
         const ensure = p.ensureService as NonNullable<typeof p.ensureService>;
-        // read under the use and the set lock, so a grant committed before it is in the set
-        return this.withLoopbackSet(use.orgId, use.deviceId, spec.name, h, sig, (loopback, s) =>
+        return this.withBaseline(use.orgId, use.deviceId, spec.name, p, sig, (rules, s) =>
           opts.ifRunning === true
-            ? ensure(h, nameOnlySpec(spec.name), s, { ifRunning: true, ...loopback })
-            : ensure(h, spec, s, loopback),
+            ? ensure(h, nameOnlySpec(spec.name), { ifRunning: true, rules }, s)
+            : ensure(h, spec, { rules }, s),
         );
       },
       signal,
@@ -195,13 +174,7 @@ export class DeviceServices {
     );
   }
 
-  /**
-   * Sends the service's live loopback port set to the running service (a grant, a revoke, an
-   * expiry or a narrowing changed it): an `ifRunning` ensure only, no limits applied (the set is
-   * the service's own, not the device's). A provider restarts the service when its set changed and
-   * keeps it otherwise; a stopped service or instance needs nothing now (its next ensure sends the
-   * set). The status, or null without a running instance.
-   */
+  /** Old loopback grants are inert. A refresh only reapplies the service baseline. */
   async refreshLoopback(
     orgId: string,
     deviceId: string,
@@ -213,7 +186,7 @@ export class DeviceServices {
   }
 
   /**
-   * An `ifRunning` ensure on the instance recorded now, with the service's live loopback ports;
+   * An `ifRunning` ensure on the instance recorded now, with its current baseline;
    * null without a running instance.
    */
   private async ifRunningEnsure(
@@ -230,8 +203,8 @@ export class DeviceServices {
       async (p, h, sig) => {
         requireServices(p);
         const ensure = p.ensureService as NonNullable<typeof p.ensureService>;
-        return this.withLoopbackSet(orgId, deviceId, name, h, sig, (loopback, s) =>
-          ensure(h, nameOnlySpec(name), s, { ifRunning: true, ...loopback }),
+        return this.withBaseline(orgId, deviceId, name, p, sig, (rules, s) =>
+          ensure(h, nameOnlySpec(name), { ifRunning: true, rules }, s),
         );
       },
       signal,
@@ -260,7 +233,7 @@ export class DeviceServices {
     deviceId: string,
     name: string,
     h: SandboxHandle,
-    p: Pick<DeviceServiceMethods, "ensureService">,
+    p: Pick<DeviceServiceMethods, "declarations" | "ensureService">,
     signal: AbortSignal,
     send: () => Promise<T>,
   ): Promise<T> {
@@ -274,8 +247,8 @@ export class DeviceServices {
           "The provider cannot verify the running service's project reach.",
         );
       const ensure = p.ensureService.bind(p);
-      const status = await this.withLoopbackSet(orgId, deviceId, name, h, signal, (authority, s) =>
-        ensure(h, nameOnlySpec(name), s, { ifRunning: true, ...authority }),
+      const status = await this.withBaseline(orgId, deviceId, name, p, signal, (rules, s) =>
+        ensure(h, nameOnlySpec(name), { ifRunning: true, rules }, s),
       );
       if (status.state !== "running") throw notRunning();
     }

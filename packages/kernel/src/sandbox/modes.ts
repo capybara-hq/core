@@ -180,20 +180,20 @@ export const normalizeNetwork = (n: DeviceNetwork): DeviceNetwork =>
     ? { kind: "open-public", hosts: [] }
     : { kind: "allowlist", hosts: [...new Set(n.hosts.map((h) => h.toLowerCase()))].sort() };
 
-/**
- * The limits the kernel wants for a device: what lifecycle create and update carry
- * ({@link SandboxLimits}: resources and the outer network) plus the mode the kernel records with a
- * cloud instance's applied limits ({@link AppliedLimits}). The mode never reaches a provider:
- * {@link providerLimits} drops it.
- */
+/** Keep the effective network with the kernel's policy and pass it separately in rules. */
 export interface DeviceLimits extends SandboxLimits {
+  network: DeviceNetwork;
   mode: SandboxMode;
 }
 
-/** What a provider's create and update get of {@link DeviceLimits}: resources and the network. */
-export function providerLimits(limits: DeviceLimits): SandboxLimits {
-  const { mode: _kernelOnly, ...rest } = limits;
-  return { ...rest, network: { kind: rest.network.kind, hosts: [...rest.network.hosts] } };
+/** Only resource limits are sent to the provider. */
+export function providerLimits({
+  cpu,
+  memoryMb,
+  diskMb,
+  maxCommandSeconds,
+}: DeviceLimits): SandboxLimits {
+  return { cpu, memoryMb, diskMb, maxCommandSeconds };
 }
 
 /**

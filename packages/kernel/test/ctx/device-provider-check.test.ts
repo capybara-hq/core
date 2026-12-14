@@ -2,39 +2,56 @@ import { describe, expect, it } from "vitest";
 import { checkDeviceProvider } from "../../src/ctx/device-provider-check.js";
 
 const fullFake = (): Record<string, unknown> => ({
-  networkAllowlist: true,
-  concurrentExec: true,
-  report: async () => ({}),
-  killTagged: async () => {},
-  exec: async () => ({}),
-  create: async () => ({}),
-  createFileSystem: async () => ({}),
+  declarations: {
+    owner: false,
+    outsideSandbox: false,
+    egressAllowlist: true,
+    privateHosts: true,
+    hostServices: false,
+  },
+  report: async () => {},
+  createFileSystem: async () => {},
+  destroyFileSystem: async () => {},
+  destroyFileSystemByName: async () => {},
+  create: async () => {},
+  resume: async () => {},
+  suspend: async () => {},
+  destroy: async () => {},
+  destroyByName: async () => {},
+  exec: async () => {},
+  startBackground: async () => {},
+  backgroundStatus: async () => {},
+  backgroundTail: async () => {},
+  kill: async () => {},
+  readFile: async () => {},
+  writeFile: async () => {},
+  stat: async () => {},
 });
 
 describe("checkDeviceProvider", () => {
-  it.each([
-    "networkAllowlist",
-    "concurrentExec",
-    "report",
-    "killTagged",
-    "exec",
-    "create",
-    "createFileSystem",
-  ])("refuses a provider without %s", (m) => {
-    expect(() => checkDeviceProvider("p", { ...fullFake(), [m]: undefined })).toThrow(
-      `plugin p: device-provider@1 requires ${m}`,
-    );
-  });
+  it.each(["report", "kill", "exec", "create", "createFileSystem"])(
+    "refuses a provider without %s",
+    (m) => {
+      expect(() => checkDeviceProvider("p", { ...fullFake(), [m]: undefined })).toThrow(
+        `plugin p: device-provider@2 requires ${m}`,
+      );
+    },
+  );
 
-  it("refuses networkAllowlist that is not exactly true", () => {
-    expect(() => checkDeviceProvider("p", { ...fullFake(), networkAllowlist: "yes" })).toThrow(
-      "requires networkAllowlist",
-    );
-  });
-
-  it("passes a complete provider through unchanged", () => {
+  it("captures declarations once at registration", () => {
     const impl = fullFake();
-    expect(checkDeviceProvider("p", impl)).toBe(impl);
+    const checked = checkDeviceProvider("p", impl);
+    impl.declarations = {};
+    expect(checked.declarations.owner).toBe(false);
+    expect(Object.isFrozen(checked.declarations)).toBe(true);
+  });
+
+  it("accepts a complete provider", () => {
+    const impl = fullFake();
+    expect(checkDeviceProvider("p", impl)).toMatchObject({
+      declarations: impl.declarations,
+      exec: expect.any(Function),
+    });
   });
 });
 
@@ -44,7 +61,7 @@ describe("checkDeviceProvider and permissions.dialIn", () => {
 
   it("refuses a provider declaring permissions.dialIn without dialIn.onHello", () => {
     expect(() => checkDeviceProvider("p", fullFake(), dialIn)).toThrow(
-      "plugin p: device-provider@1 requires dialIn.onHello",
+      "plugin p: device-provider@2 requires dialIn.onHello",
     );
     expect(() => checkDeviceProvider("p", { ...fullFake(), dialIn: {} }, dialIn)).toThrow(
       "requires dialIn.onHello",
@@ -65,6 +82,9 @@ describe("checkDeviceProvider and permissions.dialIn", () => {
 
   it("passes a provider that declares and implements dialIn", () => {
     const impl = { ...fullFake(), dialIn: handler };
-    expect(checkDeviceProvider("p", impl, dialIn)).toBe(impl);
+    expect(checkDeviceProvider("p", impl, dialIn)).toMatchObject({
+      declarations: impl.declarations,
+      exec: expect.any(Function),
+    });
   });
 });

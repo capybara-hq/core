@@ -339,7 +339,7 @@ export interface LifePkgOptions {
  * - setup 时 `<dir>/fail-<version>-<pid>` 存在则抛错（只让某个副本的某个版本失败）。
  * 模块顶层把 `<name> <version>` 记进 `globalThis.__lifeImports`（批准之前不得导入）。
  * Provided capabilities are `{ from: <name>, version }`; `connector@1` is a minimal connector
- * (`open` waits for `globalThis.__lifeGate`), `device-provider@1` a provider with the members the
+ * (`open` waits for `globalThis.__lifeGate`), `device-provider@2` a provider with the members the
  * kernel checks, whose calls throw. Every setup appends to `globalThis.__lifeSetups[<name>]` (for
  * in-process tests).
  */
@@ -446,25 +446,19 @@ export default defineExtension({
         };
       },
     };
-    // device-provider@1: the members the kernel checks at provide time; no device is ever made on it
+    // device-provider@2: the members the kernel checks at provide time; no device is ever made on it
     const unused = async () => {
       throw new Error(NAME + " is a lifecycle fixture: it makes no devices");
     };
     const deviceProvider = {
-      networkAllowlist: true,
-      concurrentExec: true,
-      report: unused,
-      killTagged: unused,
-      exec: unused,
-      create: unused,
-      createFileSystem: unused,
+      declarations:{owner:false,outsideSandbox:false,egressAllowlist:true,privateHosts:true,hostServices:false},report:unused,createFileSystem:unused,destroyFileSystem:unused,destroyFileSystemByName:unused,create:unused,resume:unused,suspend:unused,destroy:unused,destroyByName:unused,exec:unused,startBackground:unused,backgroundStatus:unused,backgroundTail:unused,kill:unused,readFile:unused,writeFile:unused,stat:unused,
     };
     for (const cap of ${JSON.stringify(provides)}) {
       ctx.provide(
         cap,
         cap === "connector@1"
           ? connector
-          : cap === "device-provider@1"
+          : cap === "device-provider@2"
             ? deviceProvider
             : { from: NAME, version: VERSION },
       );
@@ -671,19 +665,20 @@ const DEVICE_FAKE_B_SRC = fileURLToPath(
  */
 async function packDeviceFake(entrySrc: string): Promise<Uint8Array> {
   const { stripTypeScriptTypes } = await import("node:module");
-  const call = /^export default (defineFakeDevice\(.*\));$/m.exec(
+  const call = /^export default (defineFakeDevice\([\s\S]*?\));$/m.exec(
     await readFile(entrySrc, "utf8"),
   )?.[1];
-  if (call === undefined)
-    throw new Error(`${entrySrc} has no "export default defineFakeDevice(...)"`);
+  if (!call) throw new Error("Missing device fixture call");
   const source = (await readFile(DEVICE_FAKE_SRC, "utf8")).replace(
     /^export default defineFakeDevice\(.*\);$/m,
     `export default ${call};`,
   );
+  const strip = (text: string) => stripTypeScriptTypes(text, { mode: "strip" });
   const mod = (await import(entrySrc)) as { default: ExtensionManifest };
   return pluginTgz({
     manifest: { name: mod.default.name, version: mod.default.version },
     packageName: `@test/plugin-${mod.default.name}`,
+    files: { "dist/v2.js": strip(await readFile(join(dirname(DEVICE_FAKE_SRC), "v2.ts"), "utf8")) },
     extension: {
       manifest: staticManifestOf(mod.default) as unknown as Record<string, unknown>,
       entry: stripTypeScriptTypes(source, { mode: "strip" }),
@@ -692,8 +687,8 @@ async function packDeviceFake(entrySrc: string): Promise<Uint8Array> {
 }
 
 /**
- * Test `device-provider@1` plugin `device-fake` (`test/fixtures/plugins/device-fake`, deployment
- * config `{ root }`) as a plugin package. Provides `device-provider@1`; the install confirmation
+ * Test `device-provider@2` plugin `device-fake` (`test/fixtures/plugins/device-fake`, deployment
+ * config `{ root }`) as a plugin package. Provides `device-provider@2`; the install confirmation
  * page marks it sensitive.
  */
 export const deviceFakePkg = (): Promise<Uint8Array> => packDeviceFake(DEVICE_FAKE_SRC);
@@ -706,7 +701,7 @@ const FAKE_DIAL_IN_SRC = fileURLToPath(
 );
 
 /**
- * Test dial-in `device-provider@1` plugin `fake-dial-in` (`test/fixtures/plugins/fake-dial-in`,
+ * Test dial-in `device-provider@2` plugin `fake-dial-in` (`test/fixtures/plugins/fake-dial-in`,
  * `permissions.dialIn = { protocol: "fake-dial-in/1" }`) as a plugin package: the entry is its
  * source with types stripped (it imports only the SDK). Machines are `FakeDialInMachine`.
  * `opts` renames the plugin and changes its protocol (a second dial-in provider).

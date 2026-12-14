@@ -1,7 +1,6 @@
 import {
   type DeviceProvider,
   type ExecResult,
-  instanceSupported,
   type SandboxExecOptions,
   type SandboxExecutionRef,
   type SandboxHandle,
@@ -68,7 +67,7 @@ export async function assertPermissionSupport(
   // the sandbox (one whose report names no reason it is unavailable), and the sandbox network
   // it names
   const sandboxed =
-    instanceSupported(support) ||
+    (support.boundary === "instance" && !support.unavailableReason) ||
     (support.restricted?.filesystem === true &&
       support.restricted.network &&
       support.restricted.native &&

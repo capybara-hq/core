@@ -1,26 +1,14 @@
-import { AsyncLocalStorage } from "node:async_hooks";
 import { spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import {
-  closeSync,
+  existsSync,
   mkdirSync,
-  openSync,
   readFileSync,
   realpathSync,
   renameSync,
-  rmSync,
   writeFileSync,
 } from "node:fs";
-import {
-  appendFile,
-  mkdir,
-  readdir,
-  readFile,
-  rename,
-  rm,
-  stat,
-  writeFile,
-} from "node:fs/promises";
+import { appendFile, mkdir, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { createConnection, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join, posix } from "node:path";
@@ -35,150 +23,25 @@ import {
   type DeviceStream,
   defineExtension,
   deviceServiceFilesDigest,
-  type ExecResult,
   encodeServiceMessage,
-  FileSystemGoneError,
-  type FileSystemHandle,
   ProjectPathRefusedError,
-  parseSandboxBrowseScope,
-  parseSandboxExecutionRef,
-  parseSandboxOperationRef,
-  parseSandboxOperationScope,
-  parseSandboxPreparationScope,
   platformOnly,
-  SANDBOX_TAG_RE,
-  type SandboxBackground,
-  type SandboxExecutionRef,
-  type SandboxExecutionStatus,
-  type SandboxFileScope,
   SandboxGoneError,
   type SandboxHandle,
   type SandboxLimits,
-  type SandboxOperation,
-  SandboxOperationOutcomeUnknownError,
-  type SandboxOperationScope,
-  type SandboxPermissionSupport,
-  SandboxPermissionUnsupportedError,
-  SandboxScopeDeniedError,
-  SandboxScopeValidationError,
-  type SandboxStopResult,
   ServiceMessageDecoder,
-  StaleFenceError,
   validateSandboxPathShape,
 } from "@capybara-hq/plugin-sdk";
 import { withFixturePurposes } from "@capybara-hq/testing/fixture-purposes";
 import { z } from "zod";
+import { createDeviceFakeV2, type DeviceFakeV2Options } from "./v2.js";
 
-/**
- * Test `device-provider@1` (for tests only, never for production: it has **no isolation** and runs the
- * commands tests write on the host).
- *
- * The "provider side" lives under the deployment config `root` (like a Docker daemon: kernel
- * replicas sharing one root share the same file systems and instances):
- * - `root/filesystems/<fsId>/{workspace,skills}` and `meta.json` (`{ name, limits }`): an
- *   device's files, kept until `destroyFileSystem`; `createFileSystem` on a name that exists
- *   returns the existing one; `create` on a missing file system throws `FileSystemGoneError`
- *   ({@link removeFakeFileSystem} simulates the loss);
- * - `root/instances/<id>/{state,meta.json,tmp,procs}`: an instance mounts its file
- *   system's `workspace` / `skills` as `/workspace` / `/skills` and its own `tmp` as `/tmp`;
- *   `state` is `running` / `suspended`; `meta.json` = `{ name, image | null, fileSystem, limits }`
- *   as `create` got them; `destroy` drops the instance and keeps the file system;
- * - `root/ops.log`: one line per operation, `<op> <id> [...]`: `create <id> <name>`, `resume`,
- *   `resume-gone`, `suspend`, `destroy`, `destroy-by-name <name>`, `autostart`, `create-fs <fsId>
- *   <name>`, `destroy-fs <fsId>`, `destroy-fs-by-name <name>`, `kill-all <id>`, `kill-tagged <id>
- *   <tag,…>`, and for every finished exec `exec <id> <tag> <startMs> <endMs> <accountId>
- *   <conversationId>` (tests count operations and check overlaps and actors);
- * - a missing instance makes exec / readFile / writeFile / stat / killAll / killTagged throw
- *   `SandboxGoneError` and `resume` return `gone` ({@link removeFakeSandbox}); a suspended one is
- *   started first (the contract's auto-start, logged as `autostart`);
- * - `root/instances/<id>/procs/<pid>`: running exec commands (process group id), content = the
- *   holder tag; `killAll` kills them all, `killTagged` only those with one of the tags;
- * - `root/delays.json` (optional): `{ create?, resume?, suspend?, destroy?, exec?, update?, stat? }` in ms, slow
- *   operations (read at each operation, abortable); `exec` holds the command open before it starts;
- * - `root/fs-ids-by-name` (optional, {@link setFakeFileSystemIdsByName}): `createFileSystem` gives
- *   a new file system the id `fs-<name>`, as sandbox-docker names its volumes, so a file system
- *   destroyed and made again under the same name comes back with the same id;
- * - `root/fault.json` (optional, {@link setFakeSandboxFault}): every provider method throws the
- *   network error it names, as a provider whose endpoint is down does (read at each call);
- * - `root/bin`: a node shim for `timeout`, first on every exec's PATH, so the background start
- *   (and the tests) also run on macOS, which has no `timeout`. It is written by
- *   {@link createFakeSandbox}, not shipped as a file: the plugin package carries only the entry.
- * - `suspend` and `destroy` kill every process the instance started (exec and background commands,
- *   device services), as stopping a container does.
- * - device services (`ensureService`, `stopService`, `serviceStatus`, `serviceRequest`,
- *   `openStream`; left out with `services: false` in {@link FakeSandboxOptions}): a service
- *   runs `node <stateDir>/<entry>` on the host, its state directory
- *   `root/filesystems/<fsId>/.svc/<name>` (in the device's files, outside `/workspace` and every
- *   write root, kept across instances;
- *   {@link fakeServiceStateDir}), its socket a short hashed path under the OS temp directory
- *   (a unix socket path must stay within 104 bytes on macOS, and test roots are long), its
- *   running record `root/instances/<id>/services/<name>.json` (`{ pid, startedAt }`). Each start
- *   logs `service-start <id> <name> <pid>` ({@link fakeServiceStarts}), each `ifRunning` ensure
- *   `service-if-running <id> <name> <running|stopped>`, each stop
- *   `service-stop <id> <name>`; {@link fakeServiceRunning} tells whether the process lives.
- *   Every ensure also logs the loopback ports it was sent, `service-loopback <id> <name>
- *   <p1,p2,…|->` (`-` for none or absent; {@link readFakeServiceLoopbackPorts}).
- * - limits (sandbox dev tiers spec §7.1): `updateMode` (deployment config or
- *   {@link FakeSandboxOptions}) gives the provider an `update` that answers `updated` (and records
- *   the new limits in the instance's `meta.json`), `recreate`, or fails (`throw`); `none` (the default) has no
- *   `update`. `limitsApplyAt` is declared as given. Every limits a `create-fs`, `create` or
- *   `update` got is appended to `root/limits.log` ({@link readFakeSandboxLimits}); an `update`
- *   also logs `update <id> <answer>` in `ops.log`.
- * - fencing (device update fencing design §6.3): `create` seeds the instance's token (`fence` in its
- *   `meta.json`, next to the limits), `update` refuses a lower token with `StaleFenceError` and
- *   stores a higher one with the limits in one atomic file write (rename), `destroy` /
- *   `destroyByName` refuse an instance holding a higher token; a refusal logs `stale-fence <id>
- *   <op> <token> <current>` in `ops.log`. `fencing: "ignore"` (deployment config or
- *   {@link FakeSandboxOptions}) applies every call as before, so a test can show the race the
- *   fence closes. The check and the store are check-then-write across replicas (not one atomic
- *   step as a real provider's must be); the tests order the calls themselves.
- *   {@link holdNextFakeSandboxUpdate} holds the next `update` after it captured its
- *   arguments and before it checks and stores (a request in flight; the hold ignores the
- *   signal, as a request already sent does), logging `update-held <id> <token> <label>`.
- * - `reportsNetwork` (deployment config or {@link FakeSandboxOptions}; off by default): gives the
- *   provider an `appliedNetwork` that answers the network in the instance's `meta.json` (what its
- *   last `create` or applied `update` got; a test may write a wider one there, as a stale replica's
- *   late unfenced `update` would), logging `applied-network <id>` in `ops.log`.
- * - `list` (deployment config or {@link FakeSandboxOptions}; off by default, so the fake offers no
- *   projects unless a test asks): lists one directory as `DeviceProvider.list` does, with the
- *   instance's directories mapped as for `readFile`, and adds a `scan` that suggests nothing.
- * - `root/refuse-open-egress` (optional, {@link setFakeSandboxRefuseOpenEgress}; read at each
- *   call): like sandbox-docker with `refuseOpenNetwork: true`, limits with the open public
- *   network make `create`, `update` and (with `limitsApplyAt: "fileSystem"`)
- *   `createFileSystem` throw an ordinary error whose message carries {@link FAKE_REFUSAL_SECRET},
- *   so tests can check that it never reaches the model.
- *
- * - `report`: the revision is the instance's file system id (`none` without an instance) unless
- *   `root/report-revision` names another ({@link setFakeReportRevision}; read at each call).
- * - the permission-scoped surface (`permissionSupport`, `operation`, `prepare`, `browse` with
- *   `list`, `revokeOperation`, `background`; see {@link managedSurface}): restricted and Full
- *   access with background ownership by default ({@link FAKE_PERMISSION_SUPPORT};
- *   `root/permission-support.json` overrides it, {@link setFakeSandboxPermissionSupport}).
- *   While it reports `boundary: "instance"`, `operation` runs only the instance scope, as
- *   sandbox-docker and sandbox-e2b do: a scoped filesystem must name `/` in its write roots,
- *   else `SandboxPermissionUnsupportedError`. A scoped operation names no read roots: the fake
- *   reads its project root (`/workspace` when null), `/skills` and its write roots.
- *   Operation records live in `root/operation-records`, revocation tombstones in
- *   `root/operation-revoked`, background executions in `root/instances/<id>/executions/<hash>`
- *   (`ref.json`, `pgid`, `exit`, `claim`, `lost`); `ops.log` adds `bg-start <id> <operationId>
- *   <pgid>`, `bg-stop <id> <operationId>` and `revoke <id> <operationId>`.
- *
- * `exec` runs the command with `/bin/sh -c` in the instance's directories: `/workspace`, `/skills`
- * and `/tmp` in the command are replaced by their host directories and mapped back in the output;
- * a timeout or an abort kills the whole process group (SIGKILL). An already aborted signal fails an
- * operation at once.
- */
-
-/** Platform-only: device-provider@1 calls carry no org config (spec §5.3). */
+/** Platform-only: device-provider@2 calls carry no org config (spec §5.3). */
 const Deployment = platformOnly(
   z.object({
     root: z.string().min(1),
-    updateMode: z.enum(["updated", "recreate", "throw", "none"]).optional(),
-    limitsApplyAt: z.enum(["instance", "fileSystem"]).optional(),
     list: z.boolean().optional(),
     refusePaths: z.array(z.string()).optional(),
-    fencing: z.enum(["enforce", "ignore"]).optional(),
-    reportsNetwork: z.boolean().optional(),
   }),
 );
 
@@ -201,21 +64,16 @@ export const FAKE_REFUSAL_SECRET = "fake-secret-0c1d2e";
 export interface FakeSandboxOptions {
   /** What `report` describes the device as (default: {@link DEFAULT_DESCRIPTION}). */
   description?: string;
-  /** `update`'s answer (`throw`: it fails with an ordinary error); `none` (default): no `update`. */
-  updateMode?: "updated" | "recreate" | "throw" | "none";
-  limitsApplyAt?: "instance" | "fileSystem";
+
   /** Gives the provider a `list` and a `scan` (see the file header). */
   list?: boolean;
   /** `list` refuses these device paths and everything below them (`ProjectPathRefusedError`, "Refused by the test provider"). */
   refusePaths?: string[];
   /** Gives the provider the device service methods (default true; see the file header). */
   services?: boolean;
-  /** `enforce` (default): lifecycle calls honor their fence; `ignore`: every call applies. */
-  fencing?: "enforce" | "ignore";
-  /** Gives the provider an `appliedNetwork` read from the instance's `meta.json` (see the file header). */
-  reportsNetwork?: boolean;
+  egressAllowlist?: boolean;
+  upstream?: Pick<DeviceFakeV2Options, "hostsOverride" | "privateLoopbackPort">;
 }
-
 /** One line of `root/limits.log`: the limits an operation got. */
 export interface FakeSandboxLimitsEntry {
   op: "create-fs" | "create" | "update";
@@ -316,13 +174,6 @@ export function fakeServiceStateDir(root: string, instanceId: string, name: stri
 /** How many device service processes the fake has started under `root` (all instances). */
 export async function fakeServiceStarts(root: string): Promise<number> {
   return (await readFakeSandboxOps(root)).filter((l) => l[0] === "service-start").length;
-}
-
-/** The loopback ports each `ensureService` was sent, in order (`[]` for none or absent). */
-export async function readFakeServiceLoopbackPorts(root: string): Promise<number[][]> {
-  return (await readFakeSandboxOps(root))
-    .filter((l) => l[0] === "service-loopback")
-    .map((l) => (l[3] === undefined || l[3] === "-" ? [] : l[3].split(",").map(Number)));
 }
 
 /** Whether the named service of the instance has a running record and its process lives. */
@@ -541,15 +392,11 @@ function serviceSurface(
       : { name, state: "stopped", startedAt: null, stateDir };
   };
   return {
-    async ensureService(h, spec, signal, opts) {
+    async ensureService(h, spec, opts, signal) {
       signal.throwIfAborted();
       if (!DEVICE_SERVICE_ID_RE.test(spec.name))
         throw new Error(`invalid device service id ${spec.name}`);
       await requireRunning(h);
-      const ports = opts?.loopbackPorts ?? [];
-      await log(
-        `service-loopback ${h.id} ${spec.name} ${ports.length > 0 ? ports.join(",") : "-"}`,
-      );
       if (opts?.ifRunning === true) {
         // never starts one; a running one would get the device's current limits again
         const status = await statusOf(h, spec.name);
@@ -791,22 +638,6 @@ export async function readFakeSandboxOps(root: string): Promise<string[][]> {
     .map((l) => l.split(" "));
 }
 
-/**
- * Holds the next `update` of the fake under `root` after it captured its arguments and before it
- * checks its fence and stores (see the file header) until {@link releaseFakeSandboxUpdate} with
- * the same `label`; exactly one update takes each hold.
- */
-export async function holdNextFakeSandboxUpdate(root: string, label: string): Promise<void> {
-  await mkdir(join(root, "holds"), { recursive: true });
-  await writeFile(join(root, "holds", "next"), label);
-}
-
-/** Lets the update held under `label` go on. */
-export async function releaseFakeSandboxUpdate(root: string, label: string): Promise<void> {
-  await mkdir(join(root, "holds"), { recursive: true });
-  await writeFile(join(root, "holds", `${label}.release`), "");
-}
-
 /** 设置慢操作延迟。 */
 export async function setFakeSandboxDelays(root: string, d: FakeSandboxDelays): Promise<void> {
   await mkdir(root, { recursive: true });
@@ -878,19 +709,16 @@ function withFaults(root: string, provider: DeviceProvider): DeviceProvider {
   return out as unknown as DeviceProvider;
 }
 
-/**
- * The tags of the instance's exec commands that have started and not ended (`""` for an untagged
- * one): once a tag is listed, `killTagged` / `killAll` / `suspend` reach its command.
- */
 export async function fakeSandboxRunningTags(root: string, id: string): Promise<string[]> {
-  const dir = join(instanceDir(root, id), "procs");
-  const pids = await readdir(dir).catch(() => [] as string[]);
-  const tags = await Promise.all(
-    pids.map((pid) => readFile(join(dir, pid), "utf8").catch(() => null)),
-  );
-  return tags.filter((t): t is string => t !== null);
+  const dir = join(instanceDir(root, id), "tags");
+  const tags: string[] = [];
+  for (const file of await readdir(dir).catch(() => [])) {
+    if (!file.endsWith(".json")) continue;
+    const record = JSON.parse(await readFile(join(dir, file), "utf8"));
+    if (record.state === "running") tags.push(file.slice(0, -5));
+  }
+  return tags;
 }
-
 /** 模拟提供方那边的实例被删（之后 resume 返回 `gone`）。 */
 export async function removeFakeSandbox(root: string, id: string): Promise<void> {
   await rm(instanceDir(root, id), { recursive: true, force: true });
@@ -910,26 +738,6 @@ export async function fakeSandboxMeta(root: string, id: string): Promise<FakeSan
   const s = await readFile(join(instanceDir(root, id), "meta.json"), "utf8").catch(() => null);
   return s === null ? null : (JSON.parse(s) as FakeSandboxMeta);
 }
-
-/**
- * Makes the instance enforce `network` behind the kernel's back (its `meta.json`, what
- * `appliedNetwork` answers), as a stale replica's late unfenced `update` would.
- */
-export async function setFakeSandboxNetwork(
-  root: string,
-  id: string,
-  network: SandboxLimits["network"],
-): Promise<void> {
-  const meta = await fakeSandboxMeta(root, id);
-  if (meta === null) throw new Error(`fake sandbox ${id} has no instance`);
-  const file = join(instanceDir(root, id), "meta.json");
-  const tmp = `${file}.${randomUUID().slice(0, 8)}.tmp`;
-  await writeFile(tmp, JSON.stringify({ ...meta, limits: { ...meta.limits, network } }));
-  await rename(tmp, file);
-}
-
-const ROOT_RE = /(^|[\s'"=:(<>|;&])(\/workspace|\/skills|\/tmp)(?=$|[/\s'"):;<>|&])/g;
-
 function abortError(signal: AbortSignal): Error {
   return signal.reason instanceof Error ? signal.reason : new Error("aborted");
 }
@@ -949,8 +757,6 @@ async function sleep(ms: number, signal: AbortSignal): Promise<void> {
     signal.addEventListener("abort", onAbort, { once: true });
   });
 }
-
-/** 新建一个以 `root` 为「提供方后端」的假沙箱。 */
 export function createFakeSandbox(
   rootDir: string,
   options: FakeSandboxOptions = {},
@@ -959,66 +765,8 @@ export function createFakeSandbox(
   mkdirSync(rootDir, { recursive: true });
   const root = realpathSync(rootDir);
   const binDir = join(root, "bin");
-  /** Throws the open-network refusal when the fake is set to refuse it (see the file header). */
-  const refuseOpen = async (limits: SandboxLimits) => {
-    if (limits.network.kind !== "open-public") return;
-    if (
-      await stat(join(root, "refuse-open-egress")).then(
-        () => true,
-        () => false,
-      )
-    ) {
-      throw new Error(
-        `Sandbox open public network is refused: the device-fake setting refuseOpenNetwork is true (token ${FAKE_REFUSAL_SECRET})`,
-      );
-    }
-  };
   writeShims(binDir);
   const log = (line: string) => appendFile(join(root, "ops.log"), `${line}\n`);
-  const enforce = options.fencing !== "ignore";
-  /** Writes an instance's meta.json in one atomic step (limits and fence together). */
-  const writeMeta = async (id: string, meta: FakeSandboxMeta) => {
-    const file = join(instanceDir(root, id), "meta.json");
-    const tmp = `${file}.${randomUUID().slice(0, 8)}.tmp`;
-    await writeFile(tmp, JSON.stringify(meta));
-    await rename(tmp, file);
-  };
-  /** Throws `StaleFenceError` when the instance holds a higher token than `token` (enforced). */
-  const checkFence = async (
-    id: string,
-    op: string,
-    meta: FakeSandboxMeta,
-    token: number | undefined,
-  ) => {
-    if (!enforce || token === undefined) return;
-    const current = meta.fence ?? 0;
-    if (token >= current) return;
-    await log(`stale-fence ${id} ${op} ${token} ${current}`);
-    throw new StaleFenceError(
-      `fake sandbox ${id} applied fence ${current}; ${op} carries ${token}`,
-      {
-        current,
-      },
-    );
-  };
-  /** Takes the armed hold, if any, and waits until it is released (the signal is ignored). */
-  const holdUpdate = async (id: string, token: number | undefined) => {
-    const next = join(root, "holds", "next");
-    const label = await readFile(next, "utf8").catch(() => null);
-    if (label === null) return;
-    const taken = join(root, "holds", `${label}.taken`);
-    // exactly one update takes a hold: the rename succeeds once
-    if (
-      !(await rename(next, taken).then(
-        () => true,
-        () => false,
-      ))
-    )
-      return;
-    await log(`update-held ${id} ${token ?? "none"} ${label}`);
-    const release = join(root, "holds", `${label}.release`);
-    while (!(await exists(release))) await sleep(10, new AbortController().signal);
-  };
   const logLimits = (e: FakeSandboxLimitsEntry) =>
     appendFile(join(root, "limits.log"), `${JSON.stringify(e)}\n`);
   const delay = async (op: keyof FakeSandboxDelays, signal: AbortSignal) => {
@@ -1036,331 +784,80 @@ export function createFakeSandbox(
       "/tmp": join(instanceDir(root, h.id), "tmp"),
     };
   };
-  const fsIdByName = async (name: string): Promise<string | null> => {
-    for (const id of await fakeFileSystems(root)) {
-      const raw = await readFile(join(fileSystemDir(root, id), "meta.json"), "utf8").catch(
-        () => "",
-      );
-      if (raw !== "" && (JSON.parse(raw) as { name: string }).name === name) return id;
-    }
-    return null;
-  };
+
   const requireRunning = async (h: SandboxHandle) => {
-    const s = await fakeSandboxState(root, h.id);
-    if (s === null) throw new SandboxGoneError(`fake sandbox ${h.id} is gone`);
-    if (s !== "running") {
-      // 契约：实例还在、只是停了 → 透明地启动
-      await writeFile(join(instanceDir(root, h.id), "state"), "running");
-      await log(`autostart ${h.id}`);
-    }
+    if ((await fakeSandboxState(root, h.id)) !== "running")
+      throw new SandboxGoneError("Instance not running");
   };
-  const procsDir = (h: SandboxHandle) => join(instanceDir(root, h.id), "procs");
-  /** Kills every process the instance started: exec commands (by group) and background ones. */
-  const killEverything = async (h: SandboxHandle) => {
-    const groups = await readdir(procsDir(h)).catch(() => [] as string[]);
-    for (const g of groups) {
-      try {
-        process.kill(-Number(g), "SIGKILL");
-      } catch {
-        // already exited
-      }
-    }
-    await killExecutions(instanceDir(root, h.id));
-    await killServices(root, h.id);
+  const real = async (h: SandboxHandle, path: string) => {
+    if (validateSandboxPathShape(path).length) throw new Error("Invalid path");
+    const dirs = await mounts(h);
+    for (const [key, value] of Object.entries(dirs))
+      if (path === key || path.startsWith(`${key}/`)) return join(value, path.slice(key.length));
+    return join(instanceDir(root, h.id), "machine", path.slice(1));
   };
-  /**
-   * The host path of a device path. `/workspace`, `/skills` and `/tmp` map to the instance's
-   * directories. Any other clean absolute path maps under the instance's `machine` directory (the
-   * instance's whole file system) only where something bounds it: inside a permission-scoped
-   * operation (the scope was checked first), or on an instance-boundary report (a cloud device:
-   * the whole instance is in scope). A raw provider call outside the roots on an
-   * operation-boundary instance throws, so kernel tests catch the kernel issuing a raw read or
-   * write there instead of going through an operation.
-   */
-  const real = async (h: SandboxHandle, p: string) => {
-    const errors = validateSandboxPathShape(p);
-    if (errors.length > 0) throw new Error(errors.join("; "));
-    const m = await mounts(h);
-    const r = Object.keys(m).find((k) => p === k || p.startsWith(`${k}/`));
-    if (r !== undefined) return join(m[r] as string, p.slice(r.length));
-    if (scopedCall.getStore() !== true && (await fakeBoundary(root)) === "operation")
-      throw new Error(
-        `Sandbox path ${p} is outside the instance roots (/workspace, /skills, /tmp): a raw call ` +
-          "outside them is refused on an operation-boundary device; use an operation",
-      );
-    return join(instanceDir(root, h.id), "machine", p.slice(1));
-  };
-
+  const base = createDeviceFakeV2({
+    root,
+    description: options.description ?? DEFAULT_DESCRIPTION,
+    ...options.upstream,
+  });
   const provider: DeviceProvider = {
-    concurrentExec: true as const,
-    networkAllowlist: true as const,
-    async report(device) {
-      const meta = device.handle === null ? null : await fakeSandboxMeta(root, device.handle.id);
-      const override = await readFile(join(root, "report-revision"), "utf8").catch(() => null);
-      return {
-        revision: override ?? meta?.fileSystem ?? "none",
-        description: { en: options.description ?? DEFAULT_DESCRIPTION },
-        home: null,
-        limits: [],
-        reset: true,
-      };
+    ...base,
+    declarations: { ...base.declarations, egressAllowlist: options.egressAllowlist ?? true },
+    async report(device, signal) {
+      const report = await base.report(device, signal);
+      const revision = await readFile(join(root, "report-revision"), "utf8").catch(() => null);
+      return revision === null ? report : { ...report, revision };
     },
-    ...(options.limitsApplyAt !== undefined && { limitsApplyAt: options.limitsApplyAt }),
-
-    async createFileSystem({ name, limits, signal }): Promise<FileSystemHandle> {
-      await delay("create", signal);
-      if (options.limitsApplyAt === "fileSystem") await refuseOpen(limits);
-      const existing = await fsIdByName(name);
-      if (existing !== null) return { id: existing };
-      const byName = await stat(join(root, "fs-ids-by-name")).then(
-        () => true,
-        () => false,
-      );
-      const id = byName ? `fs-${name}` : `fs-${randomUUID().slice(0, 8)}`;
-      const dir = fileSystemDir(root, id);
-      for (const r of ["workspace", "skills"]) await mkdir(join(dir, r), { recursive: true });
-      await writeFile(join(dir, "meta.json"), JSON.stringify({ name, limits }));
-      await logLimits({ op: "create-fs", id, limits });
-      await log(`create-fs ${id} ${name}`);
-      return { id };
+    async createFileSystem(args) {
+      await delay("create", args.signal);
+      const fs = await base.createFileSystem(args);
+      await logLimits({ op: "create-fs", id: fs.id, limits: args.limits });
+      await log(`create-fs ${fs.id} ${args.name}`);
+      return fs;
     },
-
-    async destroyFileSystem(fs, signal) {
-      await delay("destroy", signal);
-      await rm(fileSystemDir(root, fs.id), { recursive: true, force: true });
-      await log(`destroy-fs ${fs.id}`);
+    async create(args) {
+      await delay("create", args.signal);
+      if (args.rules.publicNetwork === "open" && existsSync(join(root, "refuse-open-egress")))
+        throw new Error(`Open network refused ${FAKE_REFUSAL_SECRET}`);
+      const h = await base.create(args);
+      await logLimits({ op: "create", id: h.id, limits: args.limits, fence: args.fence.token });
+      await log(`create ${h.id} ${args.name} ${args.fileSystem.id}`);
+      return h;
     },
-
-    async destroyFileSystemByName(name, signal) {
-      await delay("destroy", signal);
-      const id = await fsIdByName(name);
-      if (id !== null) await rm(fileSystemDir(root, id), { recursive: true, force: true });
-      await log(`destroy-fs-by-name ${name}`);
-    },
-
-    async create({ name, image, limits, fileSystem, signal, fence }) {
-      await delay("create", signal);
-      await refuseOpen(limits);
-      if (!(await stat(fileSystemDir(root, fileSystem.id)).catch(() => null))) {
-        throw new FileSystemGoneError(`fake file system ${fileSystem.id} is gone`);
-      }
-      const id = `fake-${randomUUID().slice(0, 8)}`;
-      const dir = instanceDir(root, id);
-      await mkdir(join(dir, "tmp"), { recursive: true });
-      const meta: FakeSandboxMeta = {
-        name,
-        image: image ?? null,
-        fileSystem: fileSystem.id,
-        limits,
-        fence: fence?.token ?? 0,
-      };
-      await writeMeta(id, meta);
-      await writeFile(join(dir, "state"), "running");
-      await logLimits({ op: "create", id, limits, ...(fence && { fence: fence.token }) });
-      await log(`create ${id} ${name}`);
-      return { id };
-    },
-
-    async resume(h, signal) {
+    async resume(h, args, signal) {
       await delay("resume", signal);
-      if ((await fakeSandboxState(root, h.id)) === null) {
-        await log(`resume-gone ${h.id}`);
-        return "gone";
-      }
-      await writeFile(join(instanceDir(root, h.id), "state"), "running");
-      await log(`resume ${h.id}`);
-      return "resumed";
+      const result = await base.resume(h, args, signal);
+      await log(`resume ${h.id} ${result}`);
+      return result;
     },
-
     async suspend(h, signal) {
       await delay("suspend", signal);
-      // 实例已不在：当作已停止（下一次 resume 会返回 gone）
-      if ((await fakeSandboxState(root, h.id)) !== null) {
-        await killEverything(h);
-        await writeFile(join(instanceDir(root, h.id), "state"), "suspended");
-      }
+      await base.suspend(h, signal);
+      await killServices(root, h.id);
       await log(`suspend ${h.id}`);
     },
-
     async destroy(h, signal, fence) {
       await delay("destroy", signal);
       const meta = await fakeSandboxMeta(root, h.id);
-      if (meta !== null) await checkFence(h.id, "destroy", meta, fence?.token);
-      await killEverything(h);
-      await rm(instanceDir(root, h.id), { recursive: true, force: true });
+      if (meta && (!fence || fence.token >= (meta.fence ?? 0))) await killServices(root, h.id);
+      await base.destroy(h, signal, fence);
       await log(`destroy ${h.id}`);
     },
-
-    async destroyByName(name, signal, fence) {
+    async destroyFileSystem(fs, signal) {
       await delay("destroy", signal);
-      const ids = await readdir(join(root, "instances")).catch(() => [] as string[]);
-      for (const id of ids) {
-        const meta = await fakeSandboxMeta(root, id);
-        if (meta?.name === name) await checkFence(id, "destroy-by-name", meta, fence?.token);
-      }
-      for (const id of ids) {
-        if ((await fakeSandboxMeta(root, id))?.name === name) {
-          await killEverything({ id });
-          await rm(instanceDir(root, id), { recursive: true, force: true });
-        }
-      }
-      await log(`destroy-by-name ${name}`);
+      await base.destroyFileSystem(fs, signal);
+      await log(`destroy-fs ${fs.id}`);
     },
-
-    async exec(h, args): Promise<ExecResult> {
-      args.signal.throwIfAborted();
-      if (args.tag !== undefined && !SANDBOX_TAG_RE.test(args.tag)) {
-        throw new Error("invalid sandbox tag");
-      }
-      await requireRunning(h);
-      const startedAt = Date.now();
-      await delay("exec", args.signal);
-      const m = await mounts(h);
-      const command = args.command.replace(
-        ROOT_RE,
-        (_m, pre: string, r: string) => `${pre}${m[r] as string}`,
-      );
-      const cwd = await real(h, args.cwd ?? "/workspace");
-      const back = (s: string) => {
-        let out = s;
-        for (const [r, dir] of Object.entries(m)) out = out.split(dir).join(r);
-        return out;
-      };
-      return new Promise<ExecResult>((resolve) => {
-        const child = spawn("/bin/sh", ["-c", command], {
-          cwd,
-          env: {
-            HOME: m["/workspace"],
-            ...args.env,
-            PATH: `${binDir}:${args.env?.PATH ?? process.env.PATH ?? "/usr/bin:/bin"}`,
-          },
-          detached: true,
-          stdio: ["ignore", "pipe", "pipe"],
-        });
-        let out: Buffer = Buffer.alloc(0);
-        let err: Buffer = Buffer.alloc(0);
-        let truncated = false;
-        let timedOut = false;
-        let killed = false;
-        const take = (buf: Buffer, chunk: Buffer): Buffer => {
-          const room = args.maxOutputBytes - out.byteLength - err.byteLength;
-          if (chunk.byteLength > room) truncated = true;
-          return room > 0 ? Buffer.concat([buf, chunk.subarray(0, room)]) : buf;
-        };
-        child.stdout.on("data", (c: Buffer) => {
-          out = take(out, c);
-        });
-        child.stderr.on("data", (c: Buffer) => {
-          err = take(err, c);
-        });
-        const killGroup = () => {
-          try {
-            if (child.pid !== undefined) process.kill(-child.pid, "SIGKILL");
-          } catch {
-            // already gone
-          }
-        };
-        const kill = () => {
-          killed = true;
-          killGroup();
-        };
-        // A group kill that lands while the shell is forking can miss the new child (macOS), which
-        // then holds the output pipes open until it ends. Once the killed shell has exited, kill
-        // the group again: the child keeps the group id, so this reaches it.
-        child.once("exit", (_code, signal) => {
-          if (killed || signal === "SIGKILL") killGroup();
-        });
-        const pidFile = child.pid === undefined ? undefined : join(procsDir(h), String(child.pid));
-        if (pidFile) {
-          mkdirSync(dirname(pidFile), { recursive: true });
-          writeFileSync(pidFile, args.tag ?? "");
-        }
-        const timer = setTimeout(() => {
-          timedOut = true;
-          kill();
-        }, args.timeoutMs);
-        const onAbort = () => kill();
-        args.signal.addEventListener("abort", onAbort, { once: true });
-        // spawn 与登记监听之间已被中止：监听不会再触发，这里立即杀掉
-        if (args.signal.aborted) kill();
-        child.once("close", (code) => {
-          clearTimeout(timer);
-          if (pidFile) rmSync(pidFile, { force: true });
-          args.signal.removeEventListener("abort", onAbort);
-          const result = {
-            exitCode: killed ? null : code,
-            stdout: back(out.toString("utf8")),
-            stderr: back(err.toString("utf8")),
-            truncated,
-            timedOut,
-          };
-          const who = `${args.actor?.accountId ?? "-"} ${args.actor?.conversationId ?? "-"}`;
-          void log(`exec ${h.id} ${args.tag ?? "-"} ${startedAt} ${Date.now()} ${who}`)
-            .catch(() => {})
-            .finally(() => resolve(result));
-        });
-      });
+    async exec(h, args, signal) {
+      await delay("exec", signal);
+      await log(`exec ${h.id} ${args.tag}`);
+      return base.exec(h, args, signal);
     },
-
-    async killAll(h, signal) {
-      signal.throwIfAborted();
-      await requireRunning(h);
-      const pids = await readdir(procsDir(h)).catch(() => [] as string[]);
-      for (const pid of pids) {
-        try {
-          process.kill(-Number(pid), "SIGKILL");
-        } catch {
-          // 已退出
-        }
-      }
-      await log(`kill-all ${h.id}`);
-    },
-
-    async killTagged(h, tags, signal) {
-      signal.throwIfAborted();
-      for (const t of tags) if (!SANDBOX_TAG_RE.test(t)) throw new Error("invalid sandbox tag");
-      await requireRunning(h);
-      const want = new Set(tags);
-      const pids = await readdir(procsDir(h)).catch(() => [] as string[]);
-      for (const pid of pids) {
-        const tag = await readFile(join(procsDir(h), pid), "utf8").catch(() => "");
-        if (!want.has(tag)) continue;
-        try {
-          process.kill(-Number(pid), "SIGKILL");
-        } catch {
-          // already exited
-        }
-      }
-      await log(`kill-tagged ${h.id} ${tags.join(",")}`);
-    },
-
-    async readFile(h, path, opts) {
-      opts.signal.throwIfAborted();
-      await requireRunning(h);
-      const p = await real(h, path);
-      const data = await readFile(p).catch(() => null);
-      if (data === null) return null;
-      const truncated = data.byteLength > opts.maxBytes;
-      return {
-        data: new Uint8Array(truncated ? data.subarray(0, opts.maxBytes) : data),
-        truncated,
-      };
-    },
-
-    async writeFile(h, path, data, signal) {
-      signal.throwIfAborted();
-      await requireRunning(h);
-      const p = await real(h, path);
-      await mkdir(dirname(p), { recursive: true });
-      await writeFile(p, data);
-    },
-
-    async stat(h, path, signal) {
-      signal.throwIfAborted();
+    async stat(h, args, signal) {
       await delay("stat", signal);
-      await requireRunning(h);
-      const s = await stat(await real(h, path)).catch(() => null);
-      return s === null ? null : { size: s.size, isDir: s.isDirectory() };
+      await log(`stat ${h.id}`);
+      return base.stat(h, args, signal);
     },
   };
   if (options.list === true) {
@@ -1398,55 +895,11 @@ export function createFakeSandbox(
       return [];
     };
   }
-  const mode = options.updateMode ?? "none";
-  if (mode !== "none") {
-    provider.update = async (h, limits, signal, fence) => {
-      await delay("update", signal);
-      if ((await fakeSandboxMeta(root, h.id)) === null)
-        throw new SandboxGoneError(`fake sandbox ${h.id} is gone`);
-      await logLimits({ op: "update", id: h.id, limits, ...(fence && { fence: fence.token }) });
-      // a request in flight: held after its arguments were taken, before the check and store
-      await holdUpdate(h.id, fence?.token);
-      const meta = await fakeSandboxMeta(root, h.id);
-      if (meta === null) throw new SandboxGoneError(`fake sandbox ${h.id} is gone`);
-      await checkFence(h.id, "update", meta, fence?.token);
-      await log(`update ${h.id} ${mode}`);
-      await refuseOpen(limits);
-      if (mode === "throw") throw new Error("fake update failed");
-      const raised =
-        enforce && fence !== undefined ? Math.max(meta.fence ?? 0, fence.token) : meta.fence;
-      // the token is stored with the limits, in the same atomic write
-      if (mode === "updated")
-        await writeMeta(h.id, { ...meta, limits, ...(raised !== undefined && { fence: raised }) });
-      return mode;
-    };
-  }
+
   if (options.services !== false)
     Object.assign(provider, serviceSurface(root, binDir, requireRunning, log));
-  if (options.reportsNetwork === true) {
-    provider.appliedNetwork = async (h, signal) => {
-      signal.throwIfAborted();
-      const meta = await fakeSandboxMeta(root, h.id);
-      if (meta === null) throw new SandboxGoneError(`fake sandbox ${h.id} is gone`);
-      await log(`applied-network ${h.id}`);
-      return meta.limits.network;
-    };
-  }
-  Object.assign(
-    provider,
-    managedSurface(provider, {
-      root,
-      binDir,
-      list: options.list === true,
-      real,
-      mounts,
-      requireRunning,
-      log,
-    }),
-  );
   return withFaults(root, provider);
 }
-
 /**
  * The extension manifest and setup of a fake device provider named `name` (deployment config
  * `{ root }`; `device-fake` and `device-fake-b` differ only in name and description).
@@ -1454,7 +907,7 @@ export function createFakeSandbox(
 export function defineFakeDevice(
   name: string,
   description?: string,
-  options: Pick<FakeSandboxOptions, "services"> = {},
+  options: Pick<FakeSandboxOptions, "services" | "egressAllowlist"> = {},
 ) {
   return defineExtension(
     withFixturePurposes({
@@ -1466,18 +919,13 @@ export function defineFakeDevice(
       permissions: {},
       config: { deployment: Deployment },
       setup(ctx) {
-        const { root, updateMode, limitsApplyAt, list, refusePaths, fencing, reportsNetwork } =
-          ctx.config as z.infer<typeof Deployment>;
+        const { root, ...config } = ctx.config as z.infer<typeof Deployment>;
         ctx.provide(
           DEVICE_PROVIDER_EXTENSION_POINT,
           createFakeSandbox(root, {
             ...(description !== undefined && { description }),
-            ...(updateMode !== undefined && { updateMode }),
-            ...(limitsApplyAt !== undefined && { limitsApplyAt }),
-            ...(list !== undefined && { list }),
-            ...(refusePaths !== undefined && { refusePaths }),
-            ...(fencing !== undefined && { fencing }),
-            ...(reportsNetwork !== undefined && { reportsNetwork }),
+            ...(config.list !== undefined && { list: config.list }),
+            ...(config.refusePaths !== undefined && { refusePaths: config.refusePaths }),
             ...options,
           }),
         );
@@ -1486,656 +934,12 @@ export function defineFakeDevice(
   );
 }
 
-/** Test `device-provider@1`: deployment config `{ root }`, see the file header. */
+/** Test `device-provider@2`: deployment config `{ root }`, see the file header. */
 export default defineFakeDevice("device-fake");
-
-/** What the managed surface needs from the raw fake (see {@link createFakeSandbox}). */
-interface FakeInternals {
-  root: string;
-  binDir: string;
-  list: boolean;
-  /**
-   * The host path of a device path (throws on a bad shape or, for a raw call on an
-   * operation-boundary instance, outside the roots).
-   */
-  real(h: SandboxHandle, p: string): Promise<string>;
-  /** Where `/workspace`, `/skills` and `/tmp` of the instance live on the host. */
-  mounts(h: SandboxHandle): Promise<Record<string, string>>;
-  /** Starts a suspended instance (the contract's auto-start); throws when it is gone. */
-  requireRunning(h: SandboxHandle): Promise<void>;
-  log(line: string): Promise<void>;
-}
-
-/**
- * Marks the raw calls a permission-scoped operation makes after its scope check: they may reach
- * the instance's whole file system (see `real` in {@link createFakeSandbox}).
- */
-const scopedCall = new AsyncLocalStorage<true>();
-
-/** The boundary the fake reports now (its override file, else {@link FAKE_PERMISSION_SUPPORT}). */
-async function fakeBoundary(root: string): Promise<"operation" | "instance"> {
-  const text = await readFile(join(root, "permission-support.json"), "utf8").catch(() => null);
-  return text === null
-    ? FAKE_PERMISSION_SUPPORT.boundary
-    : (JSON.parse(text) as SandboxPermissionSupport).boundary;
-}
-
-/** The fake's default permission support: both profiles, background ownership and loopback ports. */
-export const FAKE_PERMISSION_SUPPORT: SandboxPermissionSupport = Object.freeze({
-  version: 2,
-  restricted: Object.freeze({
-    filesystem: true,
-    network: true,
-    native: true,
-    concurrentScopes: true,
-  }),
-  boundary: "operation",
-  network: { openPublic: false, allowlist: true, perOperationHosts: true, loopbackPorts: true },
-  outsideSandbox: true,
-  background: true,
-}) as SandboxPermissionSupport;
-
-/**
- * The report of an instance-boundary provider (a cloud device: the container or microVM is the
- * sandbox), for {@link setFakeSandboxPermissionSupport}: no per-operation restriction, the whole
- * instance in scope (raw calls anywhere in it included), the provider's outer network open or an
- * allowlist with no per-call hosts, and nothing outside the sandbox.
- */
-export const FAKE_INSTANCE_PERMISSION_SUPPORT: SandboxPermissionSupport = Object.freeze({
-  version: 2,
-  boundary: "instance",
-  restricted: null,
-  network: { openPublic: true, allowlist: true, perOperationHosts: false },
-  outsideSandbox: false,
-  background: true,
-}) as SandboxPermissionSupport;
-
-/**
- * Overrides what `permissionSupport` answers (read at each call); `null` restores
- * {@link FAKE_PERMISSION_SUPPORT}. The boundary it reports also decides where raw calls reach.
- */
-export async function setFakeSandboxPermissionSupport(
-  root: string,
-  report: SandboxPermissionSupport | null,
-): Promise<void> {
-  await mkdir(root, { recursive: true });
-  const file = join(root, "permission-support.json");
-  if (report === null) await rm(file, { force: true });
-  else await writeFile(file, JSON.stringify(report));
-}
-
 /** Overrides the revision `report` answers (read at each call); `null` restores the default. */
 export async function setFakeReportRevision(root: string, revision: string | null): Promise<void> {
   await mkdir(root, { recursive: true });
   const file = join(root, "report-revision");
   if (revision === null) await rm(file, { force: true });
   else await writeFile(file, revision);
-}
-
-const sha256 = (s: string) => createHash("sha256").update(s).digest("hex");
-const within = (p: string, root: string) =>
-  p === root || p.startsWith(root.endsWith("/") ? root : `${root}/`);
-const exists = (p: string) =>
-  stat(p).then(
-    () => true,
-    () => false,
-  );
-
-/** JSON with byte arrays kept (an operation's recorded result). */
-const encode = (value: unknown) =>
-  JSON.stringify({ value }, (_key, v) =>
-    v instanceof Uint8Array ? { $bytes: Buffer.from(v).toString("base64") } : v,
-  );
-const decode = (text: string) =>
-  (
-    JSON.parse(text, (_key, v) =>
-      v && typeof v === "object" && "$bytes" in v
-        ? new Uint8Array(Buffer.from(v.$bytes, "base64"))
-        : v,
-    ) as { value: unknown }
-  ).value;
-
-/** One background execution as the fake records it (`instances/<id>/executions/<hash>/ref.json`). */
-interface FakeExecutionRecord {
-  ref: SandboxExecutionRef;
-  inputHash: string;
-  /** The host path of the task's output file. */
-  output: string;
-  retainUntilMs: number;
-}
-
-/** Final lines a terminal tail keeps (as the device's supervisor does). */
-const TAIL_LINES = 20;
-const MAX_READ = 65_536;
-
-/**
- * The permission-scoped operation surface of `device-provider@1` (permission operation contract) over the
- * raw fake. Every check below is real so tests stay meaningful; what the fake cannot do is isolate
- * a command: a restricted `exec` runs on the host like any other, and only its working directory
- * and the instance roots its text names are checked against the scope (no network filter).
- *
- * - `operation`: each method consumes its operation id before any effect (`operation-records/`);
- *   a matching retry returns the recorded result, a retry after an effect without a recorded
- *   result throws `SandboxOperationOutcomeUnknownError`, another input under the same id is
- *   denied. Scoped file access is checked against the read roots (writable roots are readable)
- *   and the write roots; `device` scope reaches what the raw provider reaches.
- * - `prepare`: reads and writes inside the preparation's write roots only, no exec.
- * - `browse` (with `list`): stat, list and scan inside the read roots only.
- * - `revokeOperation`: a tombstone (`operation-revoked/`) checked before every launch, then kills
- *   the operation's exec commands and its background execution (never auto-starts).
- * - `background`: `start` launches the command in its own process group (through the `timeout`
- *   shim) with merged output appended to the task's output file and the exit code written to the
- *   execution record; idempotent per operation id. `status` / `tail` / `readOutput` / `stop` take
- *   the exact reference and never start or resume the instance. Suspending or destroying the
- *   instance kills its executions, which are then `lost` with their output unavailable.
- */
-function managedSurface(
-  raw: DeviceProvider,
-  f: FakeInternals,
-): Pick<
-  DeviceProvider,
-  "permissionSupport" | "operation" | "prepare" | "browse" | "revokeOperation" | "background"
-> {
-  const instanceDir = (h: SandboxHandle) => join(f.root, "instances", h.id);
-  const executionDir = (h: SandboxHandle, operationId: string) =>
-    join(instanceDir(h), "executions", sha256(operationId));
-  const revoked = (operationId: string) =>
-    exists(join(f.root, "operation-revoked", sha256(operationId)));
-  const deny = (what: string): never => {
-    throw new SandboxScopeDeniedError(`${what} is outside this operation's permitted scope`);
-  };
-
-  /** Consumes `operationId` for `input`, then runs `work` once (see the surface's doc). */
-  const consume = async <T>(
-    operationId: string,
-    input: unknown,
-    work: () => Promise<T>,
-  ): Promise<T> => {
-    const dir = join(f.root, "operation-records", sha256(operationId));
-    await mkdir(dirname(dir), { recursive: true });
-    const hash = sha256(encode(input));
-    try {
-      await mkdir(dir);
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-      const prior = await readFile(join(dir, "request"), "utf8").catch(() => "");
-      if (prior !== hash) throw new SandboxScopeDeniedError("Operation identity was reused");
-      const result = await readFile(join(dir, "result"), "utf8").catch(() => null);
-      if (result === null)
-        throw new SandboxOperationOutcomeUnknownError("The fake operation outcome is unknown");
-      return decode(result) as T;
-    }
-    await writeFile(join(dir, "request"), hash);
-    if (await revoked(operationId)) throw new SandboxScopeDeniedError("Operation revoked");
-    const value = await scopedCall.run(true, work);
-    await writeFile(join(dir, "result"), encode(value));
-    return value;
-  };
-
-  /**
-   * What an operation may reach here. A scoped operation names only its project root and write
-   * roots; the fake's read rule adds the project root (the workspace in free mode) and `/skills`.
-   */
-  type Reach =
-    | { kind: "device" }
-    | { kind: "scoped"; readRoots: readonly string[]; writeRoots: readonly string[] };
-  /**
-   * The fake's devices have no owner (no dial-in), so the kernel sends them a filesystem and a
-   * network, never owner `rules`; a scope without them is refused as malformed.
-   */
-  const filesystemOf = (scope: SandboxOperationScope): SandboxFileScope => {
-    if (scope.filesystem === undefined)
-      throw new SandboxScopeValidationError("device-fake's devices have no owner: no rules");
-    return scope.filesystem;
-  };
-  const reachOf = (scope: SandboxFileScope): Reach =>
-    scope.kind === "device"
-      ? scope
-      : {
-          kind: "scoped",
-          readRoots: [scope.projectRoot ?? "/workspace", "/skills"],
-          writeRoots: scope.writeRoots,
-        };
-  const readable = (scope: Reach, path: string) => {
-    if (validateSandboxPathShape(path).length > 0) deny(`The path ${path}`);
-    if (scope.kind === "device") return;
-    if (![...scope.readRoots, ...scope.writeRoots].some((r) => within(path, r)))
-      deny(`Reading ${path}`);
-  };
-  const writable = (scope: Reach, path: string) => {
-    if (validateSandboxPathShape(path).length > 0) deny(`The path ${path}`);
-    if (scope.kind === "device") return;
-    if (!scope.writeRoots.some((r) => within(path, r))) deny(`Writing ${path}`);
-  };
-  /** A command's working directory and the instance roots its text names (see the doc above). */
-  const runnable = (scope: Reach, command: string, cwd: string) => {
-    readable(scope, cwd);
-    if (scope.kind === "device") return;
-    const roots = [...scope.readRoots, ...scope.writeRoots];
-    for (const m of command.matchAll(ROOT_RE)) {
-      const named = m[2] as string;
-      if (!roots.some((r) => within(r, named) || within(named, r))) deny(`Running in ${named}`);
-    }
-  };
-
-  const native = (
-    h: SandboxHandle,
-    fs: Reach,
-    signal: AbortSignal,
-    once: <T>(input: unknown, work: () => Promise<T>) => Promise<T>,
-  ) => ({
-    readFile: async (path: string, opts: { maxBytes: number; signal: AbortSignal }) => {
-      readable(fs, path);
-      return once({ method: "readFile", path, maxBytes: opts.maxBytes }, () =>
-        raw.readFile(h, path, { ...opts, signal: AbortSignal.any([signal, opts.signal]) }),
-      );
-    },
-    writeFile: async (path: string, data: Uint8Array, sig: AbortSignal) => {
-      writable(fs, path);
-      return once({ method: "writeFile", path, data: new Uint8Array(data) }, () =>
-        raw.writeFile(h, path, data, AbortSignal.any([signal, sig])),
-      );
-    },
-    stat: async (path: string, sig: AbortSignal) => {
-      readable(fs, path);
-      return once({ method: "stat", path }, () =>
-        raw.stat(h, path, AbortSignal.any([signal, sig])),
-      );
-    },
-    ...(raw.list && raw.scan
-      ? {
-          list: async (path: string, opts: { limit: number; signal: AbortSignal }) => {
-            readable(fs, path);
-            return once({ method: "list", path, limit: opts.limit }, async () =>
-              (raw.list as NonNullable<DeviceProvider["list"]>)(h, path, {
-                ...opts,
-                signal: AbortSignal.any([signal, opts.signal]),
-              }),
-            );
-          },
-          scan: async (base: string, opts: { signal: AbortSignal }) => {
-            readable(fs, base);
-            return once({ method: "scan", base }, async () =>
-              (raw.scan as NonNullable<DeviceProvider["scan"]>)(h, base, {
-                signal: AbortSignal.any([signal, opts.signal]),
-              }),
-            );
-          },
-        }
-      : {}),
-  });
-
-  /** Kills every process of the group `pgid` with `sig`; false when none was left. */
-  const signalGroup = (pgid: number, sig: NodeJS.Signals | 0): boolean => {
-    try {
-      process.kill(-pgid, sig);
-      return true;
-    } catch {
-      return false;
-    }
-  };
-  /** The record of `ref`, checked field by field; scope-denied on any mismatch. */
-  const recordOf = async (h: SandboxHandle, given: SandboxExecutionRef) => {
-    const ref = parseSandboxExecutionRef(given);
-    if (ref.instanceId !== h.id) deny("This execution's instance");
-    const dir = executionDir(h, ref.operationId);
-    const text = await readFile(join(dir, "ref.json"), "utf8").catch(() => null);
-    // the instance (and with it the record) is gone: nothing to validate against
-    if (text === null) {
-      if (!(await exists(instanceDir(h)))) return { dir, record: null };
-      return deny("No execution with this exact reference");
-    }
-    const record = JSON.parse(text) as FakeExecutionRecord;
-    if (
-      record.ref.executionId !== ref.executionId ||
-      record.ref.instanceGeneration !== ref.instanceGeneration
-    )
-      deny("No execution with this exact reference");
-    return { dir, record };
-  };
-  const exitOf = async (dir: string) => {
-    const text = await readFile(join(dir, "exit"), "utf8").catch(() => null);
-    if (text === null) return null;
-    const code = Number(text.trim());
-    return { exitCode: Number.isInteger(code) ? code : null, timedOut: code === 124 };
-  };
-  const statusOf = async (
-    dir: string,
-    record: FakeExecutionRecord | null,
-  ): Promise<SandboxExecutionStatus> => {
-    if (record === null || (await exists(join(dir, "lost")))) return { state: "lost" };
-    const exit = await exitOf(dir);
-    if (exit) return { state: "exited", ...exit };
-    const pgid = Number(await readFile(join(dir, "pgid"), "utf8").catch(() => "0"));
-    if (pgid > 0 && signalGroup(pgid, 0)) return { state: "running" };
-    // the exit record may have been written since it was read
-    const late = await exitOf(dir);
-    return late ? { state: "exited", ...late } : { state: "lost" };
-  };
-  /** The output a read may serve, or why none is. */
-  const retained = async (
-    dir: string,
-    record: FakeExecutionRecord | null,
-  ): Promise<{ unavailable: "lost" | "expired" } | { status: SandboxExecutionStatus }> => {
-    if (record === null || (await exists(join(dir, "lost")))) return { unavailable: "lost" };
-    if (record.retainUntilMs <= Date.now()) return { unavailable: "expired" };
-    if (!(await exists(record.output))) return { unavailable: "lost" };
-    return { status: await statusOf(dir, record) };
-  };
-
-  const background: SandboxBackground = {
-    async start(h, given, args) {
-      const scope = parseSandboxOperationScope(given);
-      const filesystem = filesystemOf(scope);
-      args.signal.throwIfAborted();
-      const generation = args.instanceGeneration;
-      if (generation === undefined || !/^[0-9]{1,16}$/.test(generation))
-        throw new SandboxScopeDeniedError("The fake needs the kernel's instance generation");
-      const cwd = args.cwd ?? "/workspace";
-      runnable(reachOf(filesystem), args.command, cwd);
-      writable(reachOf(filesystem), args.outputPath);
-      const { signal: _signal, ...input } = args;
-      const inputHash = sha256(JSON.stringify({ scope, input }));
-      const dir = executionDir(h, scope.operationId);
-      await mkdir(dirname(dir), { recursive: true });
-      try {
-        await mkdir(dir);
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-        const text = await readFile(join(dir, "ref.json"), "utf8").catch(() => null);
-        if (text === null)
-          throw new SandboxOperationOutcomeUnknownError("The fake start outcome is unknown");
-        const record = JSON.parse(text) as FakeExecutionRecord;
-        if (record.inputHash !== inputHash)
-          throw new SandboxScopeDeniedError("Operation identity was reused");
-        return record.ref;
-      }
-      if (await revoked(scope.operationId)) {
-        await rm(dir, { recursive: true, force: true });
-        throw new SandboxScopeDeniedError("Operation revoked");
-      }
-      await f.requireRunning(h);
-      const m = await f.mounts(h);
-      // after the scope check: the paths may lie anywhere the scope grants
-      const output = await scopedCall.run(true, () => f.real(h, args.outputPath));
-      await mkdir(dirname(output), { recursive: true });
-      // the artifact exists once the start is acknowledged; the command writes through the
-      // descriptor opened here, so a later removal of the file never brings it back
-      const fd = openSync(output, "a");
-      const command = args.command.replace(
-        ROOT_RE,
-        (_m, pre: string, r: string) => `${pre}${m[r] as string}`,
-      );
-      const seconds = Math.max(0.001, args.timeoutMs / 1000);
-      // the wrapper owns the group: the command's exit code (124 after the timeout) is recorded
-      // through a rename, so a reader never sees a half-written one; then what the command left
-      // running in the group is killed, as a device ends what an exec left behind
-      const script =
-        'timeout -s TERM "$1" /bin/sh -c "$2" 2>&1 </dev/null; ' +
-        'printf "%s" "$?" >"$3.tmp" && mv "$3.tmp" "$3"; kill -KILL 0';
-      const child = spawn(
-        "/bin/sh",
-        ["-c", script, "sh", String(seconds), command, join(dir, "exit")],
-        {
-          cwd: await scopedCall.run(true, () => f.real(h, cwd)),
-          env: {
-            HOME: m["/workspace"],
-            ...args.env,
-            PATH: `${f.binDir}:${args.env?.PATH ?? process.env.PATH ?? "/usr/bin:/bin"}`,
-          },
-          detached: true,
-          stdio: ["ignore", fd, fd],
-        },
-      );
-      closeSync(fd);
-      if (child.pid === undefined) {
-        await rm(dir, { recursive: true, force: true });
-        throw new Error("the fake could not start the background command");
-      }
-      child.unref();
-      await writeFile(join(dir, "pgid"), String(child.pid));
-      const ref: SandboxExecutionRef = {
-        executionId: `fx-${randomUUID().slice(0, 12)}`,
-        operationId: scope.operationId,
-        instanceId: h.id,
-        instanceGeneration: generation,
-      };
-      const record: FakeExecutionRecord = {
-        ref,
-        inputHash,
-        output,
-        retainUntilMs: args.retainUntilMs,
-      };
-      await writeFile(join(dir, "ref.json.tmp"), JSON.stringify(record));
-      await rename(join(dir, "ref.json.tmp"), join(dir, "ref.json"));
-      await f.log(`bg-start ${h.id} ${scope.operationId} ${child.pid}`);
-      return ref;
-    },
-
-    async status(h, ref, signal) {
-      signal.throwIfAborted();
-      const { dir, record } = await recordOf(h, ref);
-      return statusOf(dir, record);
-    },
-
-    async tail(h, ref, opts) {
-      opts.signal.throwIfAborted();
-      if (!Number.isSafeInteger(opts.maxBytes) || opts.maxBytes < 0 || opts.maxBytes > MAX_READ)
-        throw new SandboxScopeDeniedError("Tail budget must be between 0 and 65536 bytes");
-      const { dir, record } = await recordOf(h, ref);
-      const r = await retained(dir, record);
-      if ("unavailable" in r) return r;
-      const out = await readFile((record as FakeExecutionRecord).output);
-      let bytes = out.subarray(Math.max(0, out.length - MAX_READ));
-      let begin = 0;
-      while (begin < bytes.length && ((bytes[begin] as number) & 0xc0) === 0x80) begin++;
-      bytes = bytes.subarray(begin);
-      let start = Math.max(0, bytes.length - opts.maxBytes);
-      if (r.status.state === "exited") {
-        let cursor = bytes.length - (bytes.at(-1) === 10 ? 1 : 0);
-        for (let line = 0; line < TAIL_LINES; line++) {
-          const previous = bytes.lastIndexOf(10, cursor - 1);
-          if (previous < 0) {
-            cursor = -1;
-            break;
-          }
-          cursor = previous;
-        }
-        start = Math.max(start, cursor + 1);
-      }
-      while (start < bytes.length && ((bytes[start] as number) & 0xc0) === 0x80) start++;
-      return {
-        data: new Uint8Array(bytes.subarray(start)),
-        truncated: out.length > bytes.length || start > 0,
-      };
-    },
-
-    async readOutput(h, ref, opts) {
-      opts.signal.throwIfAborted();
-      if (!Number.isSafeInteger(opts.offset) || opts.offset < 0)
-        throw new SandboxScopeDeniedError("The offset must be a nonnegative safe integer");
-      if (!Number.isInteger(opts.maxBytes) || opts.maxBytes < 0 || opts.maxBytes > MAX_READ)
-        throw new SandboxScopeDeniedError("maxBytes must be between 0 and 65536");
-      const { dir, record } = await recordOf(h, ref);
-      const r = await retained(dir, record);
-      if ("unavailable" in r) return r;
-      // one snapshot: the size pinned now, the bytes read below it
-      const out = await readFile((record as FakeExecutionRecord).output);
-      const totalBytes = out.length;
-      const n = Math.max(0, Math.min(opts.maxBytes, totalBytes - opts.offset));
-      const data = new Uint8Array(out.subarray(opts.offset, opts.offset + n));
-      return { data, offset: opts.offset, nextOffset: opts.offset + n, totalBytes };
-    },
-
-    async stop(h, ref, opts) {
-      opts.signal.throwIfAborted();
-      if (!Number.isFinite(opts.graceMs) || opts.graceMs < 0 || opts.graceMs > 30_000)
-        throw new SandboxScopeDeniedError("Invalid stop grace");
-      const { dir, record } = await recordOf(h, ref);
-      const claimed = await readFile(join(dir, "claim"), "utf8").catch(() => null);
-      if (claimed !== null) return JSON.parse(claimed) as SandboxStopResult;
-      const claim = async (outcome: SandboxStopResult): Promise<SandboxStopResult> => {
-        try {
-          // the first claim wins; a retry or a racing stop answers what it claimed
-          await writeFile(join(dir, "claim"), JSON.stringify(outcome), { flag: "wx" });
-          return outcome;
-        } catch (error) {
-          if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-          return JSON.parse(await readFile(join(dir, "claim"), "utf8")) as SandboxStopResult;
-        }
-      };
-      const now = await statusOf(dir, record);
-      if (record === null) return { outcome: "lost" };
-      if (now.state === "lost") return claim({ outcome: "lost" });
-      if (now.state === "exited")
-        return claim({ outcome: "already-exited", exitCode: now.exitCode, timedOut: now.timedOut });
-      const pgid = Number(await readFile(join(dir, "pgid"), "utf8").catch(() => "0"));
-      signalGroup(pgid, "SIGTERM");
-      const until = Date.now() + opts.graceMs;
-      while (Date.now() < until && signalGroup(pgid, 0)) {
-        await sleep(20, opts.signal);
-      }
-      signalGroup(pgid, "SIGKILL");
-      const outcome = await claim({ outcome: "stopped" });
-      // a stopped execution exits as a terminated one, unless its own exit was recorded first
-      if (!(await exists(join(dir, "exit")))) await writeFile(join(dir, "exit"), "143");
-      await f.log(`bg-stop ${h.id} ${ref.operationId}`);
-      return outcome;
-    },
-  };
-
-  const support = async (): Promise<SandboxPermissionSupport> => {
-    const text = await readFile(join(f.root, "permission-support.json"), "utf8").catch(() => null);
-    return text === null ? FAKE_PERMISSION_SUPPORT : (JSON.parse(text) as SandboxPermissionSupport);
-  };
-
-  return {
-    async permissionSupport(_h, signal) {
-      signal.throwIfAborted();
-      return support();
-    },
-
-    async operation(h, given, signal) {
-      const scope = parseSandboxOperationScope(given);
-      const filesystem = filesystemOf(scope);
-      signal.throwIfAborted();
-      // an instance boundary runs the whole instance, never a narrower scope (the cloud providers)
-      if (
-        filesystem.kind === "scoped" &&
-        (await support()).boundary === "instance" &&
-        !filesystem.writeRoots.includes("/")
-      )
-        throw new SandboxPermissionUnsupportedError(
-          "device-fake's instance boundary runs only the instance scope: / writable",
-        );
-      const once = <T>(input: unknown, work: () => Promise<T>) =>
-        consume(scope.operationId, { scope, ...(input as object) }, work);
-      await mkdir(join(f.root, "operation-tags"), { recursive: true });
-      await writeFile(join(f.root, "operation-tags", sha256(scope.operationId)), scope.tag);
-      return {
-        ...native(h, reachOf(filesystem), signal, once),
-        exec: async (args) => {
-          runnable(reachOf(filesystem), args.command, args.cwd ?? "/workspace");
-          const { signal: callSignal, ...input } = args;
-          return once({ method: "exec", args: input }, () =>
-            raw.exec(h, {
-              ...args,
-              actor: scope.actor,
-              tag: scope.tag,
-              signal: AbortSignal.any([signal, callSignal]),
-            }),
-          );
-        },
-      };
-    },
-
-    async prepare(h, given, signal) {
-      const scope = parseSandboxPreparationScope(given);
-      const fs: Reach = {
-        kind: "scoped",
-        readRoots: scope.writeRoots,
-        writeRoots: scope.writeRoots,
-      };
-      const { readFile, writeFile, stat } = native(h, fs, signal, (_input, work) =>
-        scopedCall.run(true, work),
-      );
-      // a real device pins every write root as a directory: an existing file there is refused
-      for (const root of scope.writeRoots) {
-        const s = await stat(root, signal);
-        if (s !== null && !s.isDir)
-          throw new Error(`On the connected machine: ENOTDIR: not a directory, open '${root}'`);
-      }
-      return { readFile, writeFile, stat };
-    },
-
-    ...(f.list && {
-      async browse(h, given, signal) {
-        const scope = parseSandboxBrowseScope(given);
-        const fs: Reach = { kind: "scoped", readRoots: scope.readRoots, writeRoots: [] };
-        const n = native(h, fs, signal, (_input, work) => scopedCall.run(true, work));
-        return {
-          stat: n.stat,
-          list: n.list as NonNullable<SandboxOperation["list"]>,
-          scan: n.scan as NonNullable<SandboxOperation["scan"]>,
-        };
-      },
-    }),
-
-    async revokeOperation(h, ref, signal) {
-      signal.throwIfAborted();
-      const { operationId } = parseSandboxOperationRef(ref);
-      await mkdir(join(f.root, "operation-revoked"), { recursive: true });
-      await writeFile(join(f.root, "operation-revoked", sha256(operationId)), "");
-      // the operation's exec commands, by its tag (never auto-starting the instance)
-      const tag = await readFile(join(f.root, "operation-tags", sha256(operationId)), "utf8").catch(
-        () => null,
-      );
-      const procs = join(instanceDir(h), "procs");
-      for (const pid of await readdir(procs).catch(() => [] as string[])) {
-        const t = await readFile(join(procs, pid), "utf8").catch(() => null);
-        if (t !== null && (t === tag || t === operationId)) signalGroup(Number(pid), "SIGKILL");
-      }
-      // and its background execution
-      const dir = executionDir(h, operationId);
-      const pgid = Number(await readFile(join(dir, "pgid"), "utf8").catch(() => "0"));
-      if (pgid > 0 && !(await exists(join(dir, "exit")))) {
-        signalGroup(pgid, "SIGKILL");
-        await writeFile(join(dir, "claim"), JSON.stringify({ outcome: "stopped" }), {
-          flag: "wx",
-        }).catch(() => {});
-        if (!(await exists(join(dir, "exit")))) await writeFile(join(dir, "exit"), "143");
-      }
-      await f.log(`revoke ${h.id} ${operationId}`);
-    },
-
-    background,
-  };
-}
-
-/**
- * Kills the instance's background executions (suspend, destroy): an execution that had not
- * exited is then `lost`, its output unavailable.
- */
-async function killExecutions(instanceDir: string): Promise<void> {
-  const base = join(instanceDir, "executions");
-  for (const name of await readdir(base).catch(() => [] as string[])) {
-    const dir = join(base, name);
-    const pgid = Number(await readFile(join(dir, "pgid"), "utf8").catch(() => "0"));
-    if (pgid > 0) {
-      try {
-        process.kill(-pgid, "SIGKILL");
-      } catch {
-        // already exited
-      }
-    }
-    if (!(await exists(join(dir, "exit")))) await writeFile(join(dir, "lost"), "").catch(() => {});
-  }
-}
-
-/**
- * Kept for callers written before the fake carried the permission-scoped surface itself: the
- * provider from {@link createFakeSandbox} is returned as it is.
- */
-export function fakeOperationFacade(_root: string, provider: DeviceProvider): DeviceProvider {
-  return provider;
 }
