@@ -7,6 +7,8 @@ import { KernelConfigSchema } from "../../src/config/schema.js";
 import { EventLog } from "../../src/conversations/event-log.js";
 import { PermissionProfilesService } from "../../src/conversations/permission-profiles.service.js";
 import { createDb } from "../../src/db/pool.js";
+import { readEnrollment } from "../../src/devices/owner-consent.js";
+import { OwnerDecisions } from "../../src/devices/owner-decisions.service.js";
 import { SettingsService } from "../../src/identity/settings.js";
 import { asPlatform, withOrgScope } from "../../src/infra/database/org-scope.js";
 import {
@@ -34,7 +36,7 @@ import { sessionPrincipal } from "../helpers/http.js";
 import { accountsFor, orgKernelTransaction } from "../helpers/identity.js";
 import { MODEL_PLUGINS_CONFIG } from "../helpers/model-plugins.js";
 import { permissionFixture } from "../helpers/permission-policy.js";
-import { startKernel, type TestKernel } from "../helpers/runs.js";
+import { gate, startKernel, type TestKernel } from "../helpers/runs.js";
 
 // Per-call sandbox escalation (approval profiles design, "Per-call sandbox escalation"): a Bash
 // call with sandbox: "escalated" crosses the sandbox for that call only, decided by the profile's
@@ -83,15 +85,16 @@ async function escalated(
   support: Partial<DeviceProviderDeclarations> = {},
 ) {
   const f = await permissionFixture(k, raw, "Bash", input, true, support);
-  if (profile === "full-access") {
+  if (profile !== "request-approval") {
+    await f.delegate({ outsideSandbox: true });
     const view = await withOrgScope(f.orgId, () =>
       k.app.get(PermissionProfilesService).get(f.orgId, f.conversationId, f.accountId),
     );
     await withOrgScope(f.orgId, () =>
       k.app.get(PermissionProfilesService).set(f.orgId, f.conversationId, f.accountId, {
-        profile: "full-access",
+        profile,
         expectedRevision: 0,
-        consentScopeRevision: view.scopeRevision ?? undefined,
+        ...(profile === "full-access" && { consentScopeRevision: view.scopeRevision ?? undefined }),
       }),
     );
   } else
@@ -449,23 +452,28 @@ it("Full access: a sub-agent's escalation the review model allows is its grant",
 });
 
 it.each(["request-approval", "approve-for-me"] as const)(
-  "%s: an org that turned running outside the sandbox off refuses the escalation, naming the org admin",
+  "%s: the org outside-sandbox setting leaves the owner's approval path intact",
   async (profile) => {
     const f = await escalated(profile);
     await withOrgScope(f.orgId, () =>
       k.app.get(OrgSettingsService).update(f.orgId, { outsideSandbox: "off" }, f.accountId),
     );
-    const review = vi.spyOn(k.app.get(CommandReviewService), "review");
-    await f.step();
-    expect(f.effects()).toBe(0);
-    expect(review).not.toHaveBeenCalled();
-    expect(await commandForCall(f.orgId, f)).toBeNull();
-    const [result] = await f.results();
-    expect(result?.isError).toBe(true);
-    expect(JSON.stringify(result?.content)).toMatch(
-      /off in this organization; an organization admin can allow.*Call Bash without sandbox/,
-    );
-    expect(JSON.stringify(result?.content)).not.toMatch(/Full access/);
+    if (profile === "request-approval") {
+      expect((await f.step()).kind).toBe("suspended");
+      expect(f.effects()).toBe(0);
+      expect(await commandForCall(f.orgId, f)).toMatchObject({
+        status: "pending",
+        requestedFor: f.accountId,
+        scopes: ["once"],
+      });
+    } else {
+      const review = reviewAllows();
+      await f.step();
+      expect(review).toHaveBeenCalled();
+      expect(f.effects()).toBe(1);
+      expect(f.scopes[0]?.outsideSandbox).toBe(true);
+      expect(await commandForCall(f.orgId, f)).toBeNull();
+    }
   },
 );
 
@@ -688,8 +696,7 @@ it("a stored report cannot widen the provider declaration", async () => {
   await f.step();
   expect(f.effects()).toBe(0);
 });
-// spec §6.3: `perOperationHosts` is the gate for per-call host grants, not the boundary alone
-it("an operation boundary without perOperationHosts grants no host per call, and its consent covers none", async () => {
+it("owner devices have open public internet and no per-call host grants", async () => {
   const f = await escalated(
     "request-approval",
     { command: "curl https://api.example.com/x", description: "Fetch" },
@@ -701,7 +708,7 @@ it("an operation boundary without perOperationHosts grants no host per call, and
   expect(device.sandbox).toMatchObject({ boundary: "operation", perCallHosts: false });
   expect(device.hostCeiling).toEqual({ kind: "hosts", hosts: [] });
   expect(device.hostRefusal("api.example.com")).toBe(
-    "a host cannot be granted per call on this device; add api.example.com to the device's network list",
+    "api.example.com needs no grant on this device: its internet is open, and a private address is asked for when a command reaches it",
   );
   const preview = await withOrgScope(f.orgId, () =>
     k.app.get(PermissionProfilesService).preview(f.orgId, f.accountId, f.deviceId),
@@ -709,43 +716,67 @@ it("an operation boundary without perOperationHosts grants no host per call, and
   expect(preview.consentReach.hostCeiling).toEqual({ kind: "hosts", hosts: [] });
 });
 
-it("a platform outside-sandbox setting off refuses the escalation, naming the super admin", async () => {
+it("the platform outside-sandbox setting leaves owner approval with the person", async () => {
   const f = await escalated("request-approval");
   await platformFull("off");
   try {
-    const review = vi.spyOn(k.app.get(CommandReviewService), "review");
-    await f.step();
+    expect((await f.step()).kind).toBe("suspended");
     expect(f.effects()).toBe(0);
-    expect(review).not.toHaveBeenCalled();
-    expect(JSON.stringify((await f.results())[0]?.content)).toMatch(
-      /off on this platform; a super admin can allow/,
-    );
+    expect(await commandForCall(f.orgId, f)).toMatchObject({
+      status: "pending",
+      requestedFor: f.accountId,
+      scopes: ["once"],
+    });
   } finally {
     await platformFull("allowed");
   }
 });
 
-it.each(["org", "platform"] as const)(
-  "a running escalated command is revoked when the %s Full switch turns off",
+it.each(["owner consent", "machine ceiling"] as const)(
+  "withdrawing %s revokes the running escalated command",
   async (writer) => {
     const f = await escalated("approve-for-me");
     reviewAllows();
-    let revokedWhileRunning: unknown;
+    const who = { orgId: f.orgId, accountId: f.accountId, deviceId: f.deviceId };
+    const enrollment = await withOrgScope(f.orgId, () => readEnrollment(f.db, who));
+    if (!enrollment) throw new Error("Missing enrollment");
+    const evidence = {
+      machineId: enrollment.machineId,
+      epoch: enrollment.ceiling.epoch,
+      ceilingRevision: enrollment.ceiling.revision,
+    };
+    const decisions = k.app.get(OwnerDecisions);
+    // Keep the provider busy while a separate owner request withdraws authority.
+    // The request must not inherit the run's transaction fence.
+    const dispatched = gate();
+    const finish = gate();
     f.setEffectHook(async (scope, method) => {
       if (method !== "exec" || !scope.outsideSandbox) return;
-      if (writer === "org")
-        await withOrgScope(f.orgId, () =>
-          k.app.get(OrgSettingsService).update(f.orgId, { outsideSandbox: "off" }, f.accountId),
-        );
-      else await platformFull("off");
-      revokedWhileRunning = (await intentsOf(f)).map((i) => i.state);
+      dispatched.open();
+      await finish.promise;
     });
+    const running = f.step();
     try {
-      await f.step();
+      await Promise.race([
+        dispatched.promise,
+        running.then(() => {
+          throw new Error("The escalated command did not reach the provider");
+        }),
+      ]);
+      await withOrgScope(f.orgId, async () => {
+        if (writer === "owner consent")
+          await decisions.change(
+            who,
+            { ...evidence, expectedRevision: 1, kind: "outsideSandbox" },
+            false,
+          );
+        else await decisions.lower(who, { ...evidence, outsideSandbox: false });
+      });
+      expect((await intentsOf(f)).map((i) => i.state)).toEqual(["revoked"]);
     } finally {
-      if (writer === "platform") await platformFull("allowed");
+      finish.open();
+      await running;
     }
-    expect(revokedWhileRunning).toEqual(["revoked"]);
     const owed = await f.db
       .selectFrom("outbox")
       .select("job_id")
