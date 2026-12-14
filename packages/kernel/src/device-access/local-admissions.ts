@@ -1,4 +1,3 @@
-import {lockHostDevice} from "./host-gate.js";
 import { randomUUID } from "node:crypto";
 import {
   DeviceAccessError,
@@ -38,6 +37,7 @@ import {
   type LocalOwner,
   offeredDecision,
 } from "./host-decisions.js";
+import { lockHostDevice } from "./host-gate.js";
 import { missing, restarting } from "./host-intents.js";
 import { coversLocalAgent } from "./host-scope.js";
 import type { HostInvocation } from "./person-handles.js";
@@ -176,7 +176,7 @@ export class LocalAdmissions {
       if (call || invocation?.call !== (req.op === "stop" ? "stop" : "deleted")) throw reject();
       return;
     }
-    await lockHostDevice(this.db,this.authority,{orgId,deviceId});
+    await lockHostDevice(this.db, this.authority, { orgId, deviceId });
     const conv = await this.db
       .selectFrom("conversations")
       .select(["external", "project_path", "project_name"])
@@ -338,6 +338,39 @@ export class LocalAdmissions {
           invocation.messageId !== req.messageId)
       )
         throw reject();
+      if (!call) {
+        // An old queue entry cannot borrow a subsequent mode decision or a different message.
+        const message = await this.db
+          .selectFrom("conversation_events")
+          .select(["payload", "created_at"])
+          .where("conversation_id", "=", conversationId)
+          .where("org_id", "=", orgId)
+          .where("type", "=", "external_user_message")
+          .where(sql<string>`payload->>'messageId'`, "=", req.messageId)
+          .executeTakeFirst();
+        const payload = message?.payload as { text?: string; interrupt?: boolean } | undefined;
+        if (
+          !message ||
+          payload?.text !== req.text ||
+          (req.op === "send" && req.interrupt !== payload.interrupt) ||
+          (person && message.created_at < person.created_at)
+        )
+          throw reject();
+        if (
+          !b &&
+          person &&
+          (await this.db
+            .selectFrom("device_work_bindings")
+            .select("id")
+            .where("org_id", "=", orgId)
+            .where("conversation_id", "=", conversationId)
+            .where("service", "=", service)
+            .where("created_at", ">=", person.created_at)
+            .where(sql<string>`required_scope->>'initiator'`, "=", "agent")
+            .executeTakeFirst())
+        )
+          throw reject();
+      }
       action = { kind: b ? "turn" : "launch", messageId: req.messageId };
       const inserted = await this.db
         .insertInto("device_host_decisions")
@@ -435,7 +468,7 @@ export class LocalAdmissions {
   async finish(p: Prepared, raw?: Uint8Array) {
     const a = p.admission;
     const { orgId, deviceId } = a;
-    await lockHostDevice(this.db,this.authority,{orgId,deviceId});
+    await lockHostDevice(this.db, this.authority, { orgId, deviceId });
     let reply: unknown;
     try {
       reply = raw && JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(raw));

@@ -1,4 +1,3 @@
-import {currentTurn} from "../../device-access/host-decisions.js";
 import { randomUUID } from "node:crypto";
 import {
   type ConversationTarget,
@@ -18,7 +17,12 @@ import {
 import { Inject, Injectable, Module } from "@nestjs/common";
 import { sql } from "kysely";
 import type { ExternalRef } from "../../db/kernel-schema.js";
-import { closed, decideAnswer, mirrorDecision } from "../../device-access/host-decisions.js";
+import {
+  closed,
+  currentTurn,
+  decideAnswer,
+  mirrorDecision,
+} from "../../device-access/host-decisions.js";
 import { endLocalTree } from "../../device-access/local-admissions.js";
 import { issuePersonHandle, revokePersonHandle } from "../../device-access/person-handles.js";
 import { ConversationDevices } from "../../devices/conversation-devices.js";
@@ -783,7 +787,7 @@ export class ExternalConversationsService {
       throw new ApiError("validation_failed", "A message to a local agent needs text");
     assertTextFits(input.text);
     await this.writableExternal(orgId, conversationId, accountId);
-    const { event, fresh } = await this.sendIn(orgId, conversationId, input);
+    const { event, fresh } = await this.sendIn(orgId, conversationId, accountId, input);
     if (fresh) await this.eventLog.notify(conversationId, event.seq);
     return event;
   }
@@ -792,12 +796,52 @@ export class ExternalConversationsService {
   private async sendIn(
     orgId: string,
     conversationId: string,
+    accountId: string,
     input: { text: string; interrupt: boolean; clientMessageId?: string },
   ): Promise<{ event: ConversationEvent; fresh: boolean }> {
     // the row lock orders the delivery seqs (and the delivery's cursor move, which takes it too)
     const live = await this.lockLive(orgId, conversationId);
     // a session that never started takes no messages: none would reach it as a `send`
     if (startDropped(live)) throw externalEnded();
+    if (live.account_id !== accountId) throw notFound();
+    if (live.external?.extension === "local-agents") {
+      if (
+        !live.device_id ||
+        !(await readEnrollment(this.db.db, { orgId, deviceId: live.device_id, accountId }))
+      )
+        throw closed();
+      const active = await this.db
+        .selectFrom("device_work_bindings")
+        .select(["status", "deadline", "acked_revision", "revision"])
+        .where("org_id", "=", orgId)
+        .where("device_id", "=", live.device_id)
+        .where("account_id", "=", accountId)
+        .where("conversation_id", "=", conversationId)
+        .where("service", "=", "local-agents.agents")
+        .where("status", "!=", "stopped")
+        .executeTakeFirst();
+      if (
+        active &&
+        (active.status === "stopping" ||
+          (active.deadline &&
+            (active.deadline.getTime() <= Date.now() || active.acked_revision !== active.revision)))
+      )
+        throw closed();
+      if (
+        !active &&
+        !(await this.db
+          .selectFrom("device_person_modes")
+          .select("id")
+          .where("org_id", "=", orgId)
+          .where("conversation_id", "=", conversationId)
+          .where("account_id", "=", accountId)
+          .where("device_id", "=", live.device_id)
+          .where("revoked_at", "is", null)
+          .executeTakeFirst())
+      )
+        throw closed();
+    }
+
     const { max } = await this.db
       .selectFrom("conversation_events")
       .select(sql<string | null>`max((payload->>'deliverySeq')::bigint)`.as("max"))
@@ -846,10 +890,16 @@ export class ExternalConversationsService {
   }
 
   /** Channel ingress must reauthorize the bound identity before calling this denial-only path. */
-  async denyFromCard(orgId:string,conversationId:string,accountId:string,requestId:string,optionId:string){
-    await this.writableExternal(orgId,conversationId,accountId);
-    const event=await this.answerIn(orgId,conversationId,accountId,requestId,optionId,"im");
-    await this.eventLog.notify(conversationId,event.seq);
+  async denyFromCard(
+    orgId: string,
+    conversationId: string,
+    accountId: string,
+    requestId: string,
+    optionId: string,
+  ) {
+    await this.writableExternal(orgId, conversationId, accountId);
+    const event = await this.answerIn(orgId, conversationId, accountId, requestId, optionId, "im");
+    await this.eventLog.notify(conversationId, event.seq);
     return event;
   }
 
@@ -887,10 +937,8 @@ export class ExternalConversationsService {
       !(await readEnrollment(this.db.db, who))
     )
       throw notFound();
-    let launch:import("@capybara-hq/plugin-sdk").TargetLaunch;
     try {
-      const policy = localAgentModePolicy(agent, "person", mode);
-      launch = { agent: policy.agent, mode: policy.mode };
+      localAgentModePolicy(agent, "person", mode);
     } catch {
       throw new ApiError("validation_failed", "Invalid local agent mode.");
     }
@@ -944,18 +992,6 @@ export class ExternalConversationsService {
         decision: JSON.stringify(evidence),
       })
       .execute();
-    await this.db
-      .updateTable("conversations")
-      .set({
-        external: JSON.stringify({
-          ...c.external,
-          launch,
-          options: { ...c.external.options, mode },
-        }),
-      })
-      .where("org_id", "=", orgId)
-      .where("id", "=", conversationId)
-      .execute();
     await audit(this.db.db, {
       orgId,
       actorAccountId: accountId,
@@ -972,7 +1008,8 @@ export class ExternalConversationsService {
     conversationId: string,
     accountId: string,
     requestId: string,
-    optionId: string,route:"web"|"im"="web",
+    optionId: string,
+    route: "web" | "im" = "web",
   ): Promise<ConversationEvent> {
     const conv = await this.lockLive(orgId, conversationId);
     const req = await this.db
@@ -1001,7 +1038,7 @@ export class ExternalConversationsService {
     if (resolved)
       throw new ApiError("conversation.request_answered", "The request was already answered");
     if (conv.account_id !== accountId) throw notFound();
-    if(route==="im"&&conv.external?.extension!=="local-agents")throw closed();
+    if (route === "im" && conv.external?.extension !== "local-agents") throw closed();
     let decisionId: string | undefined;
     if (conv.external?.extension === "local-agents") {
       if (!conv.device_id) throw closed();
@@ -1240,12 +1277,43 @@ export class ExternalConversationsService {
       }
     }
     const ext = conv.external;
-    if(ext.extension==="local-agents"&&d.call==="answer"){
-      if(!conv.device_id||!d.decisionId)return;
-      const decision=await this.db.selectFrom("device_host_decisions").select(["tree_id","turn_id","placement_id","decision"]).where("id","=",d.decisionId).where("org_id","=",d.orgId).where("account_id","=",conv.account_id).where("device_id","=",conv.device_id).where("conversation_id","=",d.conversationId).where("request_id","=",d.requestId??"").where("closed_at","is",null).where("dispatched_at","is",null).where("expires_at",">",new Date()).executeTakeFirst();
-      const evidence=decision?.decision as {actor?:string;optionId?:string}|null;
-      if(!decision?.tree_id||!decision.turn_id||evidence?.actor!==conv.account_id||evidence.optionId!==d.optionId)return;
-      if(await currentTurn(this.db.db,{orgId:d.orgId,conversationId:d.conversationId,accountId:conv.account_id,deviceId:conv.device_id},decision.tree_id,decision.turn_id)!==decision.placement_id)return;
+    if (ext.extension === "local-agents" && d.call === "answer") {
+      if (!conv.device_id || !d.decisionId) return;
+      const decision = await this.db
+        .selectFrom("device_host_decisions")
+        .select(["tree_id", "turn_id", "placement_id", "decision"])
+        .where("id", "=", d.decisionId)
+        .where("org_id", "=", d.orgId)
+        .where("account_id", "=", conv.account_id)
+        .where("device_id", "=", conv.device_id)
+        .where("conversation_id", "=", d.conversationId)
+        .where("request_id", "=", d.requestId ?? "")
+        .where("closed_at", "is", null)
+        .where("dispatched_at", "is", null)
+        .where("expires_at", ">", new Date())
+        .executeTakeFirst();
+      const evidence = decision?.decision as { actor?: string; optionId?: string } | null;
+      if (
+        !decision?.tree_id ||
+        !decision.turn_id ||
+        evidence?.actor !== conv.account_id ||
+        evidence.optionId !== d.optionId
+      )
+        return;
+      if (
+        (await currentTurn(
+          this.db.db,
+          {
+            orgId: d.orgId,
+            conversationId: d.conversationId,
+            accountId: conv.account_id,
+            deviceId: conv.device_id,
+          },
+          decision.tree_id,
+          decision.turn_id,
+        )) !== decision.placement_id
+      )
+        return;
     }
     try {
       if ((d.call === "answer" || d.call === "stop") && cursor < 1)

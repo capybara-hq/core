@@ -2894,40 +2894,8 @@ export interface KernelDatabase {
   device_service_networks: DeviceServiceNetworksTable;
   device_private_hosts: DevicePrivateHostsTable;
   conversation_device_directories: ConversationDeviceDirectoriesTable;
-  device_service_placements: {
-    org_id: string;
-    device_id: string;
-    extension: string;
-    service: string;
-    account_id: string;
-    machine_id: string;
-    epoch: string;
-    digest: string;
-    placement_id: string;
-    generation: number;
-    status: "installing" | "ready" | "sealed" | "retiring" | "retired";
-    spec: ColumnType<unknown, string, string>;
-    rotation_from:NullableText;next_spec:ColumnType<unknown,string|null|undefined,string|null>;reservations: Generated<number>;
-    updated_at: Ts;
-  };
-  device_host_decisions: {
-    id: string;
-    org_id: string;
-    device_id: string;
-    account_id: string;
-    kind: "start" | "request" | "message";
-    conversation_id: NullableText;
-    placement_id: NullableText;
-    tree_id: NullableText;
-    turn_id: NullableText;
-    request_id: NullableText;
-    scope: ColumnType<unknown, string, string>;
-    decision: ColumnType<unknown, string | null | undefined, string | null>;
-    expires_at: TsNullable;
-    created_at: Ts;
-    closed_at: TsNullable;
-    dispatched_at: TsNullable;
-  };
+  device_service_placements: DeviceServicePlacementsTable;
+  device_host_decisions: DeviceHostDecisionsTable;
   device_host_services: DeviceHostServicesTable;
   device_service_events: DeviceServiceEventsTable;
   device_service_event_cursors: DeviceServiceEventCursorsTable;
@@ -3740,4 +3708,42 @@ interface ServiceAccessEventsTable extends ServiceNetworkOwner {
   minute: Int8;
   conversation_id: string;
   host: string;
+}
+
+export interface DeviceServicePlacementsTable {
+  org_id: string;
+  device_id: string;
+  extension: string;
+  service: string;
+  account_id: string;
+  machine_id: string;
+  epoch: string;
+  digest: string;
+  placement_id: string;
+  generation: number;
+  status: "installing" | "ready" | "sealed" | "retiring" | "retired";
+  spec: ColumnType<unknown, string, string>;
+  rotation_from: NullableText;
+  next_spec: ColumnType<unknown, string | null | undefined, string | null>;
+  reservations: Generated<number>;
+  updated_at: Ts;
+}
+
+export interface DeviceHostDecisionsTable {
+  id: string;
+  org_id: string;
+  device_id: string;
+  account_id: string;
+  kind: "start" | "request" | "message";
+  conversation_id: NullableText;
+  placement_id: NullableText;
+  tree_id: NullableText;
+  turn_id: NullableText;
+  request_id: NullableText;
+  scope: ColumnType<unknown, string, string>;
+  decision: ColumnType<unknown, string | null | undefined, string | null>;
+  expires_at: TsNullable;
+  created_at: Ts;
+  closed_at: TsNullable;
+  dispatched_at: TsNullable;
 }
