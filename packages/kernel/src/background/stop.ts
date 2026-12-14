@@ -12,10 +12,12 @@ import { isDeviceProgramRestarted } from "../sandbox/request-not-sent.js";
 import { type IfRunningResult, SandboxService } from "../sandbox/sandbox.service.js";
 import { type BackgroundFinish, BackgroundTaskFinisher, stoppedByOpts } from "./finish.js";
 import {
+  commandStatus,
   exactRefOf,
   LAST_LINES_UNAVAILABLE,
   lastLinesByRef,
   onManagedInstance,
+  statusEnd,
   summaryLines,
 } from "./managed.js";
 import {
@@ -217,8 +219,10 @@ export class BackgroundTaskStopper {
     // finish must never wake anything)
     const by = cur.cancelRequestedBy ?? asker ?? (await this.deletedConversationStop(cur));
     if (cur.executionRef === null) {
-      if (cur.launchState === "dispatched") await this.store.oweCancel(cur.id, asker);
-      else if (asker !== null) await this.store.requestCancel(cur.id, asker, false);
+      if (cur.launchState === "dispatched") {
+        await this.store.oweCancel(cur.id, asker);
+        await this.store.releaseStop(cur.id);
+      } else if (asker !== null) await this.store.requestCancel(cur.id, asker, false);
       return (await this.store.get(cur.id)) ?? cur;
     }
     // `reportedHere`: the caller's own result tells the model this finish (a TaskOutput read)
@@ -253,9 +257,17 @@ export class BackgroundTaskStopper {
         this.sandbox.ifRunning.bind(this.sandbox),
         cur,
         async (bg, h, ref, sig) => {
-          await killTag(bg, h, ref.tag, sig);
-          const to: BackgroundFinish = { status: "stopped" };
-          const lines = summaryLines(await lastLinesByRef(bg, h, ref, sig));
+          const killed = await killTag(bg, h, ref.tag, sig);
+          // A stop receipt contains no exit code or merge report. Missing status after the
+          // proof of termination does not undo that proof.
+          const status = await commandStatus(bg, h, ref, sig).catch(() => null);
+          let to: BackgroundFinish = { status: "stopped" };
+          if (status?.state === "exited") {
+            const { state: _, exitCode, network: _n, ...merge } = status;
+            if (!killed && exitCode != null) to = statusEnd(status) ?? to;
+            else if (Object.keys(merge).length) to = { ...to, merge };
+          }
+          const lines = summaryLines(await lastLinesByRef(bg, h, ref, sig).catch(() => null));
           return { to, lastLines: lines };
         },
         attempt,

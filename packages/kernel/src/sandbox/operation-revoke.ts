@@ -17,7 +17,7 @@ export async function killTag(
   handle: SandboxHandle,
   tag: string,
   signal: AbortSignal,
-): Promise<void> {
+): Promise<boolean> {
   if (!SANDBOX_TAG_RE.test(tag)) throw new Error("Malformed stored command tag");
   const { killed, stopped } = parseOpResult(
     "kill",
@@ -33,4 +33,5 @@ export async function killTag(
       "The device did not confirm the exact command stop",
     );
   }
+  return killed.length === 1;
 }

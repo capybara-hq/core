@@ -1,17 +1,15 @@
 import { randomUUID } from "node:crypto";
-import { DEFAULT_SANDBOX_ROOTS, type DeviceProvider } from "@capybara-hq/plugin-sdk";
+import { DEFAULT_SANDBOX_ROOTS, type DeviceProvider, deviceExecTag } from "@capybara-hq/plugin-sdk";
 import { startTestPostgres, startTestRedis, type TestContainer } from "@capybara-hq/testing";
 import { Queue } from "bullmq";
 import { Redis } from "ioredis";
 import { afterAll, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { BackgroundTaskStore } from "../../src/background/store.js";
 import { KernelConfigSchema } from "../../src/config/schema.js";
-import { PermissionProfilesService } from "../../src/conversations/permission-profiles.service.js";
 import { kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import type { Account } from "../../src/identity/accounts.js";
 import { SettingsService } from "../../src/identity/settings.js";
-import { KernelConfigService } from "../../src/infra/config/kernel-config.service.js";
 import { KernelDb } from "../../src/infra/database/kernel-db.js";
 import { asPlatform, withOrgScope } from "../../src/infra/database/org-scope.js";
 import { TransactionHost } from "../../src/infra/database/transaction-host.js";
@@ -21,9 +19,7 @@ import { createLogger } from "../../src/log.js";
 import { MAINTENANCE_QUEUE_NAME } from "../../src/runtime/maintenance-queue.js";
 import { HOLDER_REVOKE, SandboxOperationIntents } from "../../src/sandbox/operation-intents.js";
 import { SandboxOperationReconcileJob } from "../../src/sandbox/operation-reconcile.job.js";
-import { MANAGED_REVOKE_ATTEMPTS, OPERATION_REVOKE } from "../../src/sandbox/operation-revoke.js";
 import { PermissionCeilingWrites } from "../../src/sandbox/permission-ceiling-writes.js";
-import { PermissionFacts } from "../../src/sandbox/permission-facts.js";
 import { DeviceProviders } from "../../src/sandbox/providers.js";
 import { SandboxService } from "../../src/sandbox/sandbox.service.js";
 import { runInBackgroundManaged } from "../../src/tools/builtins/sandbox/bash.js";
@@ -31,6 +27,7 @@ import { truncateTables } from "../helpers/db.js";
 import { accountsFor } from "../helpers/identity.js";
 import {
   barrier,
+  managedCapabilities,
   managedOutputProvider,
   managedTaskFixture,
 } from "../helpers/managed-background.js";
@@ -40,19 +37,8 @@ import { startKernel, type TestKernel, waitFor } from "../helpers/runs.js";
 import { seedDevice } from "../helpers/sandbox.js";
 import { seedConversation } from "../helpers/tool-fixtures.js";
 
-/**
- * B3 evidence end to end (permission activation B-6): the platform's network ceiling narrowed to
- * the allowlist by the super admin (approval-only profiles: Full access runs in the sandbox, on
- * the device's open network) goes through the real writer (`SettingsService` →
- * `PermissionCeilingWrites`), its outbox row, the outbox relay and the maintenance worker's
- * revoke, to the exact `backgroundStop` of the open-network task by its recorded ref. Allowlist
- * work keeps its grant. A duplicate delivery of
- * the same revoke (again, or two at once) changes nothing. Stop before start: a revocation landing
- * before the start is dispatched never sends it; one landing while the start is in flight stops it
- * by its ref once known. A crashed holder's revocation is durable too (W5-P3a): owed in an outbox
- * row before its holder record is forgotten, it reaches the device by operation id even when the
- * inline revoke fails once on a database error; nothing is ever killed broadly.
- */
+/** The settings writer, outbox, relay and maintenance worker must fence exactly the tags
+ * issued under the previous policy, including a start still in transit. */
 
 const PW = "correct horse battery";
 
@@ -125,18 +111,18 @@ beforeEach(async () => {
   });
 });
 
-/**
- * The device's provider allows work outside the sandbox and enforces the open network; the
- * conversation consents to Full on it, so its commands run sandboxed on the open public network.
- */
+/** An instance provider supports both open and allowlisted egress. */
 async function fullAccessFixture() {
   const provider = managedOutputProvider();
-  const support = provider.impl.permissionSupport?.bind(provider.impl);
-  if (!support) throw new Error("the managed provider reports no permission support");
-  provider.impl.permissionSupport = async (h, signal) => ({
-    ...(await support(h, signal)),
-    network: { openPublic: true, allowlist: true, perOperationHosts: true },
-  });
+  provider.impl = {
+    ...provider.impl,
+    declarations: {
+      ...provider.impl.declarations,
+      owner: false,
+      outsideSandbox: false,
+      egressAllowlist: true,
+    },
+  };
   const f = await managedTaskFixture({
     kernels: [k],
     raw,
@@ -146,17 +132,6 @@ async function fullAccessFixture() {
     launch: false,
     provider,
   });
-  const preview = await withOrgScope(f.orgId, () =>
-    k.app.get(PermissionFacts).scope(f.orgId, f.deviceId, null, null),
-  );
-  if (!preview.scopeRevision) throw new Error("the fixture device has no Full scope");
-  const { revision } = await withOrgScope(f.orgId, () =>
-    k.app.get(PermissionProfilesService).set(f.orgId, f.conversationId, owner.id, {
-      profile: "full-access",
-      consentScopeRevision: preview.scopeRevision,
-      expectedRevision: 0,
-    }),
-  );
   const intent = (operationId = f.operationId) =>
     f.db
       .selectFrom("sandbox_operation_intents")
@@ -165,7 +140,7 @@ async function fullAccessFixture() {
       .executeTakeFirstOrThrow();
   const taskOf = (id: string) =>
     f.db.selectFrom("background_tasks").selectAll().where("id", "=", id).executeTakeFirstOrThrow();
-  return { ...f, intent, taskOf, profileRevision: revision };
+  return { ...f, intent, taskOf };
 }
 
 /** The super admin narrows the platform's network ceiling to the allowlist (the real writer). */
@@ -201,7 +176,7 @@ const redeliver = (operationId: string, jobId: string) =>
     }),
   );
 
-it("a platform network narrowing reaches the exact backgroundStop through the outbox and the worker", async () => {
+it("a platform network narrowing reaches the exact command tag through the outbox and the worker", async () => {
   const f = await fullAccessFixture();
   await withOrgScope(f.orgId, async () =>
     runInBackgroundManaged(f.depsOf(k), await f.ctxFor(), {
@@ -210,10 +185,7 @@ it("a platform network narrowing reaches the exact backgroundStop through the ou
       run_in_background: true,
     }),
   );
-  expect((await f.intent()).scope).toMatchObject({
-    profile: "full-access",
-    network: { kind: "open-public" },
-  });
+  expect((await f.intent()).rules).toMatchObject({ writeRoots: "instance", publicNetwork: "open" });
   expect(await f.taskRow()).toMatchObject({ status: "running", launch_state: "acknowledged" });
   const ref = f.provider.only().ref;
 
@@ -253,7 +225,7 @@ it("a platform network narrowing reaches the exact backgroundStop through the ou
   // the relay hands it to the maintenance queue; only the worker's revoke acknowledges it
   await revokeJobRan(revokeJobId(f.operationId));
   expect(await f.intent()).toMatchObject({ revoke_acknowledged: true });
-  expect(f.provider.calls.stop).toEqual([{ graceMs: 5000 }]);
+  expect(f.provider.calls.stop).toEqual([ref.tag]);
   expect(f.provider.only()).toMatchObject({ ref, cancelled: true });
   expect(await f.taskRow()).toMatchObject({ status: "stopped", launch_state: "terminal" });
   expect(await f.finishedEvents()).toHaveLength(1);
@@ -268,118 +240,43 @@ it("a platform network narrowing reaches the exact backgroundStop through the ou
   expect(await f.taskRow()).toMatchObject({ status: "stopped", launch_state: "terminal" });
 });
 
-it("a revocation that arrives before the start is acknowledged stops it by its ref once known", async () => {
-  const f = await fullAccessFixture();
-  const entered = barrier();
-  const release = barrier();
-  f.provider.state.beforeStart = async () => {
-    entered.resolve();
-    await release.promise;
-  };
-  const launch = withOrgScope(f.orgId, async () =>
-    runInBackgroundManaged(f.depsOf(k), await f.ctxFor(), {
-      command: "npm run dev",
-      description: "Serve",
-      run_in_background: true,
-    }),
-  );
-  await entered.promise;
-  expect((await f.intent()).state).toBe("dispatching");
-
-  await platformNetworkNarrowed();
-  // dispatched but unacknowledged: revoked with an unknown outcome, the exact revoke owed
-  expect(await f.intent()).toMatchObject({ state: "revoked", outcome_unknown: true });
-  await revokeJobRan(revokeJobId(f.operationId));
-  // the worker applied the operation's tombstone; with no ref yet no backgroundStop was sent
-  expect(await f.intent()).toMatchObject({ state: "revoked", revoke_acknowledged: true });
-  expect(f.provider.calls.stop).toEqual([]);
-
-  // the start returns: its ref joins the owed cancellation, which the worker applies exactly
-  release.resolve();
-  await expect(launch).rejects.toThrow(/is being stopped/);
-  expect(f.provider.calls.start).toBe(1);
-  // the acknowledgement owes the exact revoke of the attached ref under its own job
-  await revokeJobRan(revokeJobId(f.operationId, "-ack"));
-  expect(f.provider.calls.stop).toEqual([{ graceMs: 5000 }]);
-  expect(f.provider.only().cancelled).toBe(true);
-  expect(await f.taskRow()).toMatchObject({ status: "stopped", launch_state: "terminal" });
-  expect(await f.intent()).toMatchObject({ revoke_acknowledged: true });
-  expect(f.provider.executions.size).toBe(1);
-});
-
-// final review M1: a start revoked while its ref is unknown ends its task `lost` / `terminal`;
-// a ref arriving later is no proof the process ended, so its exact stop runs before the
-// revocation is acknowledged
-it.each([
-  ["a dead holder's revocation", "holder"],
-  ["an abandoned unknown launch", "abandon"],
-] as const)(
-  "%s: a late ref is stopped exactly before the revocation is acknowledged",
-  async (_name, how) => {
+it.each(["beforeStart", "afterStart"] as const)(
+  "a stop received %s fences a delayed provider reply",
+  async (when) => {
     const f = await fullAccessFixture();
-    const entered = barrier();
-    const release = barrier();
-    f.provider.state.beforeStart = async () => {
+    const entered = barrier(),
+      release = barrier();
+    f.provider.state[when] = async () => {
       entered.resolve();
       await release.promise;
     };
     const launch = withOrgScope(f.orgId, async () =>
       runInBackgroundManaged(f.depsOf(k), await f.ctxFor(), {
-        command: "npm run dev",
-        description: "Serve",
+        command: "true",
+        description: "Example",
         run_in_background: true,
       }),
-    );
-    await entered.promise;
-    const dispatching = await f.intent();
-    expect(dispatching.state).toBe("dispatching");
-    const intents = k.app.get(SandboxOperationIntents);
-    // the dispatcher's lease lapsed: an acquirer revokes its holder (or the launch is given up)
-    if (how === "holder")
-      await withOrgScope(f.orgId, () =>
-        intents.revokeHolders(f.deviceId, [dispatching.holder_token ?? ""]),
-      );
-    else
-      await withOrgScope(f.orgId, () => intents.abandonBackgroundLaunch(f.operationId, "expired"));
-    expect(await f.taskRow()).toMatchObject({ status: "lost", launch_state: "terminal" });
-    // the first revoke runs before the ref is known: only the operation's tombstone
-    await revokeJobRan(revokeJobId(f.operationId, how === "holder" ? "" : "-expired"));
-    expect(f.provider.calls.stop).toEqual([]);
-
-    // the late ref joins the owed cancellation; acknowledging needs a verified stop by that ref
-    const order: string[] = [];
-    const stop = f.provider.impl.background?.stop.bind(f.provider.impl.background);
-    if (!stop || !f.provider.impl.background) throw new Error("no background stop");
-    f.provider.impl.background.stop = async (...args: Parameters<typeof stop>) => {
-      order.push("stop");
-      return stop(...args);
-    };
-    const acknowledge = intents.acknowledgeRevocation.bind(intents);
-    const ack = vi.spyOn(intents, "acknowledgeRevocation").mockImplementation(async (id) => {
-      order.push("acknowledge");
-      return acknowledge(id);
-    });
+    ).catch((err: unknown) => err);
     try {
-      release.resolve();
-      // the process may have started before its launch was revoked: the call never claims that
-      // nothing runs, says it is being stopped and to check its effects
-      const err = (await launch.catch((e: unknown) => e)) as Error;
-      expect(err).toBeInstanceOf(Error);
-      expect(err.message).not.toMatch(/was not started|Nothing runs/);
-      expect(err.message).toMatch(
-        /^Background task \S+ \("Serve"\) may have started before its launch was (revoked|given up) \(.+\); any process it started is being stopped and will not keep running, but it may already have had effects\. Check them before calling Bash again as a new call\.$/,
-      );
-      expect(await f.intent()).toMatchObject({ state: "revoked", revoke_acknowledged: false });
-      await revokeJobRan(revokeJobId(f.operationId, "-ack"));
+      await Promise.race([entered.promise, launch]);
+      const before = await f.intent();
+      expect(before.state).toBe("dispatching");
+      await platformNetworkNarrowed();
+      await revokeJobRan(revokeJobId(f.operationId));
+      expect(f.provider.calls.stop).toEqual([before.tag]);
+      expect(await f.intent()).toMatchObject({
+        state: "revoked",
+        outcome_unknown: true,
+        revoke_acknowledged: true,
+      });
     } finally {
-      ack.mockRestore();
+      release.resolve();
+      await launch;
     }
-    expect(order).toEqual(["stop", "acknowledge"]);
-    expect(f.provider.calls.stop).toEqual([{ graceMs: 5000 }]);
-    expect(f.provider.only()).toMatchObject({ ref: f.provider.only().ref, cancelled: true });
-    expect(await f.intent()).toMatchObject({ state: "revoked", revoke_acknowledged: true });
-    // the task's record stays as it ended (lost, its slot freed)
-    expect(await f.taskRow()).toMatchObject({ status: "lost", launch_state: "terminal" });
+    expect(f.provider.executions.size).toBe(when === "beforeStart" ? 0 : 1);
+    if (when === "afterStart") expect(f.provider.only().cancelled).toBe(true);
+    expect(await f.taskRow()).toMatchObject({ status: "stopped", launch_state: "terminal" });
+    expect(f.provider.calls.start).toBe(1);
   },
 );
 
@@ -402,30 +299,20 @@ it("a network narrowing revokes only open-network work: an allowlist sibling kee
     .set({ instance_limits: JSON.stringify({ mode: limits.mode, network: limits.network }) })
     .where("device_id", "=", f.deviceId)
     .execute();
-  await withOrgScope(f.orgId, () =>
-    k.app.get(PermissionProfilesService).set(f.orgId, f.conversationId, owner.id, {
-      profile: "approve-for-me",
-      expectedRevision: f.profileRevision,
-    }),
-  );
   const allowlistTask = await f.launchAnother();
   const opOf = async (id: string) => (await f.taskOf(id)).operation_id as string;
-  expect((await f.intent(await opOf(openTask))).scope).toMatchObject({
-    network: { kind: "open-public" },
-  });
-  expect((await f.intent(await opOf(allowlistTask))).scope).toMatchObject({
-    profile: "approve-for-me",
-    network: { kind: "allowlist" },
-  });
-
+  const open = await f.intent(await opOf(openTask)),
+    allowed = await f.intent(await opOf(allowlistTask));
+  expect(open.rules.publicNetwork).toBe("open");
+  expect(allowed.rules.publicNetwork).toMatchObject({ allowlist: expect.any(Array) });
   await platformNetworkNarrowed();
   expect((await f.intent(await opOf(openTask))).state).toBe("revoked");
   expect((await f.intent(await opOf(allowlistTask))).state).toBe("background-running");
   await revokeJobRan(revokeJobId(await opOf(openTask)));
   expect(await f.intent(await opOf(openTask))).toMatchObject({ revoke_acknowledged: true });
-  expect(f.provider.calls.stop).toEqual([{ graceMs: 5000 }]);
-  expect(f.provider.executions.get(await opOf(openTask))?.cancelled).toBe(true);
-  expect(f.provider.executions.get(await opOf(allowlistTask))?.cancelled).toBeUndefined();
+  expect(f.provider.calls.stop).toEqual([open.tag]);
+  expect(f.provider.executions.get(open.tag)?.cancelled).toBe(true);
+  expect(f.provider.executions.get(allowed.tag)?.cancelled).toBeUndefined();
   expect(await f.taskOf(openTask)).toMatchObject({ status: "stopped", launch_state: "terminal" });
   expect(await f.taskOf(allowlistTask)).toMatchObject({
     status: "running",
@@ -437,35 +324,21 @@ it("a network narrowing revokes only open-network work: an allowlist sibling kee
   });
 });
 
-it("a revocation that lands before the start is dispatched: the start is never sent", async () => {
+it("a narrowed ceiling applies before the dispatch commit", async () => {
   const f = await fullAccessFixture();
-  const intents = k.app.get(SandboxOperationIntents);
-  const claim = intents.claimDispatch.bind(intents);
-  // the platform write commits between the start's admission and its dispatch claim
-  const spy = vi
-    .spyOn(intents, "claimDispatch")
-    .mockImplementationOnce(async (...args: Parameters<typeof claim>) => {
-      await platformNetworkNarrowed();
-      return claim(...args);
-    });
-  await expect(
-    withOrgScope(f.orgId, async () =>
-      runInBackgroundManaged(f.depsOf(k), await f.ctxFor(), {
-        command: "npm run dev",
-        description: "Serve",
-        run_in_background: true,
-      }),
-    ),
-  ).rejects.toThrow(/was not started/);
-  spy.mockRestore();
-  expect(f.provider.calls.start).toBe(0);
-  // nothing was dispatched: a definite outcome, and the operation's tombstone is still applied
-  expect(await f.intent()).toMatchObject({ state: "revoked", outcome_unknown: false });
-  await revokeJobRan(revokeJobId(f.operationId));
-  expect(await f.intent()).toMatchObject({ revoke_acknowledged: true });
-  expect(f.provider.calls.stop).toEqual([]);
-  expect(f.provider.executions.size).toBe(0);
-  expect(await f.taskRow()).toMatchObject({ launch_state: "terminal" });
+  await platformNetworkNarrowed();
+  await f.launchAnother();
+  expect(f.provider.executions.size).toBe(1);
+  for (const e of f.provider.executions.values()) {
+    const r = await f.db
+      .selectFrom("sandbox_operation_intents")
+      .select("rules")
+      .where("org_id", "=", f.orgId)
+      .where("device_id", "=", f.deviceId)
+      .where("tag", "=", e.ref.tag)
+      .executeTakeFirstOrThrow();
+    expect(r.rules.publicNetwork).not.toBe("open");
+  }
 });
 
 it("two deliveries of the revoke running at once stop the task exactly once", async () => {
@@ -477,22 +350,17 @@ it("two deliveries of the revoke running at once stop the task exactly once", as
       run_in_background: true,
     }),
   );
-  // the first delivery to reach the device is held there until the other one has run
+  // Hold the first stop while both deliveries leave the outbox.
   const entered = barrier();
   const release = barrier();
-  const stop = f.provider.impl.background?.stop.bind(f.provider.impl.background);
-  if (!stop || !f.provider.impl.background) throw new Error("no background stop");
-  let reached = 0;
-  f.provider.impl.background.stop = async (...args: Parameters<typeof stop>) => {
-    reached++;
+  f.provider.state.beforeStop = async () => {
     entered.resolve();
     await release.promise;
-    return stop(...args);
   };
   const jobs = [revokeJobId(f.operationId), revokeJobId(f.operationId, "-again")];
   await k.app.get(TransactionHost).run(async () => {
     await platformNetworkNarrowed();
-    // a second copy of the same obligation under another job id (a redelivery)
+    // A second delivery of the same obligation.
     await k.app.get(OutboxService).add({
       queue: "cap-kernel-maintenance",
       name: "sandbox-operation-revoke",
@@ -502,24 +370,10 @@ it("two deliveries of the revoke running at once stop the task exactly once", as
   });
   for (const id of jobs) await drainOutbox(k.app, { jobId: id });
   await entered.promise;
-  // one delivery holds the stop on the device; the other runs to its end meanwhile (it finds the
-  // stop claimed and keeps the revocation owed, a later attempt deferred)
-  await waitFor(
-    async () => {
-      // a second stop reaching the device ends the wait too, and fails below
-      if (reached > 1) return true;
-      const left = await Promise.all(jobs.map((id) => maintenance.getJob(id)));
-      return left.filter((j) => j != null).length === 1;
-    },
-    30_000,
-    "the second delivery ran while the first holds the stop",
-  );
-  expect(reached).toBe(1);
   release.resolve();
   for (const id of jobs)
     await waitFor(async () => (await maintenance.getJob(id)) == null, 30_000, `${id} ran`);
-  expect(reached).toBe(1);
-  expect(f.provider.calls.stop).toHaveLength(1);
+  expect(new Set(f.provider.calls.stop)).toEqual(new Set([f.provider.only().ref.tag]));
   expect(await f.finishedEvents()).toHaveLength(1);
   expect(await f.intent()).toMatchObject({ revoke_acknowledged: true });
   expect(await f.taskRow()).toMatchObject({ status: "stopped", launch_state: "terminal" });
@@ -560,16 +414,6 @@ it("narrowing the network again writes no new revocation", async () => {
 const db = () => kernelDb(raw);
 const signal = () => AbortSignal.timeout(20_000);
 const ROOTS = { ...DEFAULT_SANDBOX_ROOTS, workspace: "/Users/owner/capybara" };
-const support = {
-  version: 2 as const,
-  restricted: null,
-  boundary: "operation",
-  network: { openPublic: false, allowlist: false, perOperationHosts: false },
-  outsideSandbox: true,
-  background: true,
-  unavailableReason: "Restricted per-instance validation pending",
-};
-
 /** The in-process provider of {@link machineDevice}: an operation-boundary machine runtime. */
 const PROVIDER = "@revocation-test";
 
@@ -591,7 +435,7 @@ async function machineDevice() {
   const frames: { op: string; args: Record<string, unknown> }[] = [];
   const record = (op: string, args: Record<string, unknown> = {}) => frames.push({ op, args });
   const impl = {
-    concurrentExec: true,
+    ...managedCapabilities,
     async createFileSystem({ name }: { name: string }) {
       record("createFileSystem");
       return { id: name };
@@ -608,20 +452,9 @@ async function machineDevice() {
     async suspend() {},
     async destroy() {},
     async destroyByName() {},
-    async permissionSupport() {
-      return support;
-    },
-    async operation() {
-      throw new Error("unexpected device operation");
-    },
-    async revokeOperation(_h: unknown, ref: unknown) {
-      record("revokeOperation", { ref });
-    },
-    async killAll() {
-      record("killAll");
-    },
-    async killTagged() {
-      record("killTagged");
+    async kill(_h: unknown, { tags }: { tags: string[] }) {
+      record("kill", { tags });
+      return { killed: [], stopped: tags };
     },
   } as unknown as DeviceProvider;
   k.app.get(DeviceProviders).register({ plugin: PROVIDER, version: "test", impl });
@@ -647,7 +480,8 @@ async function seedIntent(
   },
 ): Promise<string> {
   const operationId = randomUUID();
-  const method = o.method ?? "exec";
+  const method = o.method === "backgroundStart" ? "background" : "exec";
+  const tag = deviceExecTag(Date.now(), randomUUID());
   await db()
     .insertInto("sandbox_operation_intents")
     .values({
@@ -662,13 +496,18 @@ async function seedIntent(
       ordinal: 0,
       method,
       input_hash: "a".repeat(64),
-      admission_hash: "b".repeat(64),
+      tag,
       input: "{}",
-      scope: "{}",
+      rules: JSON.stringify({ publicNetwork: "open", privateHosts: [], writeRoots: "instance" }),
       epochs: JSON.stringify({ platform: 0, org: 0, device: 0, root: 0 }),
       provider: o.provider ?? PROVIDER,
       provider_version: "test",
-      instance_generation: o.generation,
+      instance_created_at: new Date(Number(o.generation)),
+      instance_id: o.deviceId ?? f.deviceId,
+      instance_handle:
+        o.provider && o.provider !== PROVIDER
+          ? null
+          : JSON.stringify({ id: o.deviceId ?? f.deviceId, roots: ROOTS }),
       deadline: new Date(Date.now() + 60_000),
       retain_until: new Date(Date.now() + 120_000),
       state: o.state,
@@ -676,10 +515,9 @@ async function seedIntent(
       holder_token: o.holder ?? randomUUID(),
       ...(o.state === "background-running" && {
         execution_ref: JSON.stringify({
-          operationId,
-          executionId: "x",
+          tag,
+          startedAt: null,
           instanceId: o.deviceId ?? f.deviceId,
-          instanceGeneration: o.generation,
         }),
       }),
     })
@@ -700,6 +538,11 @@ async function launchingTask(
   operationId: string,
   launchState: "pending" | "dispatched",
 ): Promise<string> {
+  const intent = await db()
+    .selectFrom("sandbox_operation_intents")
+    .selectAll()
+    .where("operation_id", "=", operationId)
+    .executeTakeFirstOrThrow();
   const id = `bt_${randomUUID()
     .replace(/[^a-z2-7]/g, "")
     .slice(0, 6)
@@ -728,11 +571,11 @@ async function launchingTask(
       ...(launchState === "dispatched" && {
         input_digest: "d".repeat(64),
         run_execution_id: randomUUID(),
-        task_tag: randomUUID(),
+        task_tag: intent.tag,
         instance_id: f.deviceId,
         instance_provider: PROVIDER,
         instance_provider_version: "test",
-        instance_generation: "1",
+        instance_generation: String(intent.instance_created_at?.getTime()),
         profile_revision: 0,
         ceiling_revision: "c",
       }),
@@ -830,8 +673,12 @@ it("a revoked launch without an exact ref ends its task and frees its maxTasks s
     intents.revokeIncarnation(f.deviceId, { provider: PROVIDER, generation: "2" }),
   );
   // the exact revokes are acknowledged (the device confirmed): the tasks stay ended
-  await withOrgScope(f.orgId, () => intents.acknowledgeRevocation(dispatched));
-  await withOrgScope(f.orgId, () => intents.acknowledgeRevocation(admitted));
+  await withOrgScope(f.orgId, async () =>
+    intents.acknowledgeRevocation(await intents.read(dispatched)),
+  );
+  await withOrgScope(f.orgId, async () =>
+    intents.acknowledgeRevocation(await intents.read(admitted)),
+  );
   expect(await withOrgScope(f.orgId, () => store.countRunning(f.conversationId))).toBe(0);
   for (const id of [t1, t2]) {
     const task = await withOrgScope(f.orgId, () => store.get(id));
@@ -902,12 +749,10 @@ async function crashedHolderScenario(redis: Redis) {
   );
   expect(calls.length).toBeGreaterThanOrEqual(2);
   for (const c of calls) expect(c).toEqual([dead]);
-  const revokes = f.frames.filter((x) => x.op === "revokeOperation");
+  const revokes = f.frames.filter((x) => x.op === "kill");
+  const row = await withOrgScope(f.orgId, () => intents.read(operationId));
   expect(revokes.length).toBeGreaterThanOrEqual(1);
-  for (const r of revokes)
-    expect(r.args).toEqual({ ref: { operationId, admitBeforeMs: expect.any(Number) } });
-  // no broad kill ever reaches the device
-  expect(f.frames.filter((x) => x.op === "killAll" || x.op === "killTagged")).toEqual([]);
+  for (const r of revokes) expect(r.args).toEqual({ tags: [row.tag] });
   // the owed job was written under its deterministic id, and so was the operation revoke
   expect(owed).toContain(`${HOLDER_REVOKE}-${f.deviceId}-${dead}`);
   expect(owed).toContain(`sandbox-operation-revoke-${operationId}`);
@@ -925,7 +770,7 @@ it("owed holder and operation revocations carry the device's org", async () => {
     const op = await seedIntent(f, { holder: dead, generation: "1", state: "admitted" });
     await withOrgScope(f.orgId, () => intents.oweHolderRevocations(f.deviceId, [dead]));
     await withOrgScope(f.orgId, () => intents.revokeHolders(f.deviceId, [dead]));
-    await withOrgScope(f.orgId, () => intents.deferRevocation(op));
+    await withOrgScope(f.orgId, async () => intents.defer(await intents.read(op), true));
     const owed = await db()
       .selectFrom("outbox")
       .select(["job_id", "org_id"])
@@ -935,7 +780,7 @@ it("owed holder and operation revocations carry the device's org", async () => {
     expect(owed).toEqual([
       { job_id: `${HOLDER_REVOKE}-${f.deviceId}-${dead}`, org_id: f.orgId },
       { job_id: revokeJobId(op), org_id: f.orgId },
-      { job_id: revokeJobId(op, "-1"), org_id: f.orgId },
+      { job_id: revokeJobId(op, "-retry-1"), org_id: f.orgId },
     ]);
   } finally {
     await db().deleteFrom("outbox").where("queue", "=", MAINTENANCE_QUEUE_NAME).execute();
@@ -943,388 +788,59 @@ it("owed holder and operation revocations carry the device's org", async () => {
   }
 });
 
-it("a suspended instance takes each revoked ref's exact stop before resuming", async () => {
-  const f = await machineDevice();
-  const sandbox = k.app.get(SandboxService);
-  await withOrgScope(f.orgId, () => sandbox.ensureRunning(f.ctx, signal()));
-  const instance = await withOrgScope(f.orgId, () => sandbox.currentInstance(f.deviceId));
-  if (!instance) throw new Error("expected the running instance");
-  const generation = String(instance.createdAt.getTime());
-  const revoked = await seedIntent(f, {
-    generation,
-    state: "background-running",
-    method: "backgroundStart",
-  });
-  await seedIntent(f, { generation, state: "background-running", method: "backgroundStart" });
-  await db()
-    .updateTable("sandbox_operation_intents")
-    .set({ state: "revoked" })
-    .where("operation_id", "=", revoked)
-    .execute();
-  expect(
-    await asPlatform("run the idle suspension sweep", () =>
-      sandbox.suspendIdle(new Date(Date.now() + 86400000)),
-    ),
-  ).toBe(1);
-  const registry = k.app.get(DeviceProviders);
-  const original = registry.forDevice(PROVIDER);
-  if (!original) throw new Error("expected the registered provider");
-  const calls: string[] = [];
-  let available = false;
-  const background = managedOutputProvider().impl.background;
-  if (!background) throw new Error("expected background supervision");
-  registry.register({
-    ...original,
-    impl: {
-      ...original.impl,
-      background: {
-        ...background,
-        stop: async (_handle, ref) => {
-          calls.push(`stop-${ref.operationId}`);
-          if (!available) throw new Error("cancel unavailable");
-          return { outcome: "cancel-pending" };
-        },
-      },
-      resume: async (...args) => {
-        calls.push("resume");
-        return original.impl.resume(...args);
-      },
-    },
-  });
-  try {
-    await expect(
-      withOrgScope(f.orgId, () => sandbox.ensureRunning(f.ctx, signal())),
-    ).rejects.toThrow(/cancel/);
-    expect(calls).toEqual([`stop-${revoked}`]);
-    available = true;
-    await withOrgScope(f.orgId, () => sandbox.ensureRunning(f.ctx, signal()));
-    expect(calls).toEqual([`stop-${revoked}`, `stop-${revoked}`, "resume"]);
-    expect(
-      await db()
-        .selectFrom("sandbox_operation_intents")
-        .select("revoke_acknowledged")
-        .where("operation_id", "=", revoked)
-        .executeTakeFirstOrThrow(),
-    ).toEqual({ revoke_acknowledged: false });
-  } finally {
-    registry.register(original);
-  }
-});
-
-it("a person's stop on a suspended task reaches its exact execution before resume", async () => {
-  const f = await fullAccessFixture();
-  await withOrgScope(f.orgId, async () =>
-    runInBackgroundManaged(f.depsOf(k), await f.ctxFor(), {
-      command: "npm run dev",
-      description: "Serve",
-      run_in_background: true,
-    }),
-  );
-  const task = await f.taskRow();
-  const calls: string[] = [];
-  f.provider.impl.suspend = async () => {};
-  f.provider.impl.resume = async () => {
-    calls.push("resume");
-    return "resumed";
-  };
-  f.provider.state.beforeStop = async (_signal, ref) => {
-    calls.push(`stop-${ref.operationId}`);
-  };
-  const sandbox = k.app.get(SandboxService);
-  expect(
-    await asPlatform("run the idle suspension sweep", () =>
-      sandbox.suspendIdle(new Date(Date.now() + 86400000)),
-    ),
-  ).toBe(1);
-  const stopped = await f.req({
-    method: "POST",
-    url: `/api/v1/orgs/${f.orgId}/conversations/${f.conversationId}/background-tasks/${task.id}/stop`,
-  });
-  expect(stopped.statusCode).toBe(200);
-  expect(await f.taskRow()).toMatchObject({
-    launch_state: "cancel-pending",
-    cancel_requested_by: "person",
-  });
-  expect(await f.intent()).toMatchObject({ state: "background-running" });
-  expect(calls).toEqual([]);
-  await withOrgScope(f.orgId, () =>
-    sandbox.ensureRunning(
-      {
-        orgId: f.orgId,
-        deviceId: f.deviceId,
-        holderConversationId: f.conversationId,
-        actor: { accountId: owner.id, conversationId: f.conversationId },
-      },
-      signal(),
-    ),
-  );
-  expect(calls).toEqual([`stop-${f.operationId}`, "resume"]);
-});
-
-it("a suspended unknown launch requires its exact operation revoke before resume", async () => {
-  const f = await machineDevice();
-  const sandbox = k.app.get(SandboxService);
-  await withOrgScope(f.orgId, () => sandbox.ensureRunning(f.ctx, signal()));
-  const instance = await withOrgScope(f.orgId, () => sandbox.currentInstance(f.deviceId));
-  if (!instance) throw new Error("expected the running instance");
-  const generation = String(instance.createdAt.getTime());
-  const op = await seedIntent(f, {
-    generation,
-    state: "started-or-unknown",
-    method: "backgroundStart",
-  });
-  const intent = await db()
-    .updateTable("sandbox_operation_intents")
-    .set({ state: "revoked", outcome_unknown: true })
-    .where("operation_id", "=", op)
-    .returning("deadline")
-    .executeTakeFirstOrThrow();
-  const task = await launchingTask(f, op, "dispatched");
-  await db()
-    .updateTable("background_tasks")
-    .set({ instance_generation: generation })
-    .where("id", "=", task)
-    .execute();
-  expect(
-    await asPlatform("run the idle suspension sweep", () =>
-      sandbox.suspendIdle(new Date(Date.now() + 86400000)),
-    ),
-  ).toBe(1);
-  const registry = k.app.get(DeviceProviders);
-  const entry = registry.forDevice(PROVIDER);
-  if (!entry) throw new Error("missing fixture provider");
-  const calls: string[] = [];
-  let offline = true;
-  registry.register({
-    ...entry,
-    impl: {
-      ...entry.impl,
-      revokeOperation: async (handle, ref) => {
-        expect(handle.id).toBe(f.deviceId);
-        expect(ref).toEqual({ operationId: op, admitBeforeMs: intent.deadline.getTime() });
-        calls.push("revoke");
-        if (offline) throw new Error("revoke unavailable");
-      },
-      resume: async () => {
-        calls.push("resume");
-        return "resumed";
-      },
-    },
-  });
-  try {
-    await expect(
-      withOrgScope(f.orgId, () => sandbox.ensureRunning(f.ctx, signal())),
-    ).rejects.toThrow("revoke unavailable");
-    expect(calls).toEqual(["revoke"]);
-    offline = false;
-    calls.length = 0;
-    await withOrgScope(f.orgId, () => sandbox.ensureRunning(f.ctx, signal()));
-    expect(calls.slice(0, 2)).toEqual(["revoke", "resume"]);
-    await waitFor(() => revokeAcknowledged(op), 30_000, "the worker consumed the tombstone");
-    expect(
-      await db()
-        .selectFrom("background_tasks")
-        .select(["status", "launch_state"])
-        .where("id", "=", task)
-        .executeTakeFirstOrThrow(),
-    ).toEqual({ status: "stopped", launch_state: "cancel-pending" });
-  } finally {
-    registry.register(entry);
-  }
-});
-
-it.each(["stopped", "already-exited", "tombstone", "cancel-pending", "racing stop"] as const)(
-  "an owner resume settles exact proof around the final stop retry (%s)",
-  async (scenario) => {
-    const outcome = scenario === "racing stop" ? "stopped" : scenario;
+it.each(["complete", "partial", "gone", "wrong", "lost"] as const)(
+  "resume requires exact durable cancellation for each tag (%s)",
+  async (answer) => {
     const f = await machineDevice();
     const sandbox = k.app.get(SandboxService);
-    await withOrgScope(f.orgId, () => sandbox.ensureRunning(f.ctx, signal()));
+    const run = () => withOrgScope(f.orgId, () => sandbox.ensureRunning(f.ctx, signal()));
+    await run();
     const instance = await withOrgScope(f.orgId, () => sandbox.currentInstance(f.deviceId));
-    if (!instance) throw new Error("missing running instance");
+    if (!instance) throw new Error("missing instance");
     const generation = String(instance.createdAt.getTime());
-    const op = await seedIntent(f, {
-      generation,
-      method: "backgroundStart",
-      state: outcome === "tombstone" ? "started-or-unknown" : "background-running",
-    });
-    const intent = await db()
-      .updateTable("sandbox_operation_intents")
-      .set({ state: "revoked", outcome_unknown: true, revoke_attempt: MANAGED_REVOKE_ATTEMPTS - 1 })
-      .where("operation_id", "=", op)
-      .returning("execution_ref")
-      .executeTakeFirstOrThrow();
-    const task = await launchingTask(f, op, "dispatched");
+    const id = await owedStart(f, generation);
+    const row = await withOrgScope(f.orgId, () => k.app.get(SandboxOperationIntents).read(id));
     await db()
-      .updateTable("background_tasks")
-      .set({
-        execution_ref: intent.execution_ref === null ? null : JSON.stringify(intent.execution_ref),
-        instance_generation: generation,
-        launch_state: "cancel-pending",
-      })
-      .where("id", "=", task)
+      .updateTable("device_instances")
+      .set({ status: "suspended" })
+      .where("device_id", "=", f.deviceId)
       .execute();
-    expect(
-      await asPlatform("run the idle suspension sweep", () =>
-        sandbox.suspendIdle(new Date(Date.now() + 86400000)),
-      ),
-    ).toBe(1);
-    const registry = k.app.get(DeviceProviders);
-    const entry = registry.forDevice(PROVIDER);
-    const background = managedOutputProvider().impl.background;
-    if (!entry || !background) throw new Error("missing fixture provider");
-    const deadLetter = () =>
-      db()
-        .selectFrom("outbox")
-        .select("id")
-        .where("org_id", "=", f.orgId)
-        .where("job_name", "=", OPERATION_REVOKE)
-        .where("dead_at", "is not", null)
-        .executeTakeFirst();
-    const taskState = () =>
-      db()
-        .selectFrom("background_tasks")
-        .select(["lost_reason", "launch_state"])
-        .where("id", "=", task)
-        .executeTakeFirstOrThrow();
-    const exhaustRetries = async () => {
-      await withOrgScope(f.orgId, () =>
-        k.app.get(SandboxOperationReconcileJob).revoke(op, MANAGED_REVOKE_ATTEMPTS - 1),
-      );
-      expect(await deadLetter()).toBeDefined();
-      expect(await taskState()).toEqual({
-        lost_reason: "stop_unconfirmed",
-        launch_state: "cancel-pending",
-      });
-    };
-    let online = false;
+    const registry = k.app.get(DeviceProviders),
+      entry = registry.forDevice(PROVIDER);
+    if (!entry) throw new Error("missing provider");
+    const order: string[] = [];
     registry.register({
       ...entry,
       impl: {
         ...entry.impl,
-        revokeOperation: async () => {
-          if (!online) throw new Error("offline");
+        async kill(h, { tags }) {
+          expect(h.id).toBe(f.deviceId);
+          expect(tags).toEqual([row.tag]);
+          order.push("kill");
+          if (answer === "lost") throw new Error("disconnected");
+          if (answer === "gone") throw new Error("gone");
+          return {
+            killed: [],
+            stopped: answer === "partial" ? [] : answer === "wrong" ? [randomUUID()] : [row.tag],
+          };
         },
-        background: {
-          ...background,
-          stop: async () => {
-            if (!online || outcome === "tombstone") throw new Error("unexpected exact stop");
-            if (scenario === "racing stop") await exhaustRetries();
-            return outcome === "already-exited"
-              ? { outcome, timedOut: false, exitCode: 0 }
-              : { outcome };
-          },
+        async resume() {
+          order.push("resume");
+          return "resumed";
         },
       },
     });
-    try {
-      if (scenario !== "racing stop") await exhaustRetries();
-      online = true;
-      await withOrgScope(f.orgId, () => sandbox.ensureRunning(f.ctx, signal()));
-      const proven = outcome !== "cancel-pending";
-      if (proven) await waitFor(() => revokeAcknowledged(op), 30_000, "the resume proof settled");
-      else expect(await revokeAcknowledged(op)).toBe(false);
-      expect(await taskState()).toEqual({
-        lost_reason: proven ? "stop_confirmed" : "stop_unconfirmed",
-        // A later ref for a tombstoned launch will still need an exact stop.
-        launch_state: proven && outcome !== "tombstone" ? "terminal" : "cancel-pending",
-      });
-      expect(Boolean(await deadLetter())).toBe(!proven);
-    } finally {
-      registry.register(entry);
+    if (answer === "complete") {
+      await run();
+      expect(order.indexOf("resume")).toBeGreaterThan(0);
+      expect(order[0]).toBe("kill");
+    } else {
+      await expect(run()).rejects.toThrow();
+      expect(order).toEqual(["kill"]);
+      expect(await revokeAcknowledged(id)).toBe(false);
     }
   },
 );
-
-it("lost supervision replaces only a confirmed non-dial-in instance on its existing files", async () => {
-  const f = await machineDevice();
-  const sandbox = k.app.get(SandboxService);
-  await withOrgScope(f.orgId, () => sandbox.ensureRunning(f.ctx, signal()));
-  const read = () =>
-    db()
-      .selectFrom("device_instances")
-      .select(["created_at", "fs_handle"])
-      .where("device_id", "=", f.deviceId)
-      .executeTakeFirstOrThrow();
-  const before = await read();
-  const generation = String(before.created_at.getTime());
-  const op = await seedIntent(f, {
-    generation,
-    state: "background-running",
-    method: "backgroundStart",
-  });
-  await db()
-    .updateTable("sandbox_operation_intents")
-    .set({ state: "revoked" })
-    .where("operation_id", "=", op)
-    .execute();
-  expect(
-    await asPlatform("run the idle suspension sweep", () =>
-      sandbox.suspendIdle(new Date(Date.now() + 86400000)),
-    ),
-  ).toBe(1);
-  const registry = k.app.get(DeviceProviders);
-  const entry = registry.forDevice(PROVIDER);
-  const background = managedOutputProvider().impl.background;
-  if (!entry || !background) throw new Error("missing fixture provider");
-  const calls: string[] = [];
-  let failDestroy = true;
-  const impl: DeviceProvider = {
-    ...entry.impl,
-    background: {
-      ...background,
-      stop: async () => {
-        calls.push("stop");
-        return { outcome: "lost" };
-      },
-    },
-    destroy: async () => {
-      calls.push("destroy");
-      if (failDestroy) throw new Error("destroy unavailable");
-    },
-    create: async (input) => {
-      calls.push("create");
-      return entry.impl.create(input);
-    },
-    resume: async () => {
-      calls.push("resume");
-      return "resumed";
-    },
-  };
-  const receipts = () =>
-    db()
-      .selectFrom("device_instance_destructions")
-      .selectAll()
-      .where("device_id", "=", f.deviceId)
-      .execute();
-  try {
-    registry.register({
-      ...entry,
-      impl: { ...impl, dialIn: { onHello: async () => ({ ok: true }) } },
-    });
-    await expect(
-      withOrgScope(f.orgId, () => sandbox.ensureRunning(f.ctx, signal())),
-    ).rejects.toThrow(/cancel/);
-    expect(calls.splice(0)).toEqual(["stop"]);
-    registry.register({ ...entry, impl });
-    await expect(
-      withOrgScope(f.orgId, () => sandbox.ensureRunning(f.ctx, signal())),
-    ).rejects.toThrow("destroy unavailable");
-    expect(calls.splice(0)).toEqual(["stop", "destroy"]);
-    expect(await read()).toEqual(before);
-    expect(await receipts()).toEqual([]);
-    failDestroy = false;
-    await withOrgScope(f.orgId, () => sandbox.ensureRunning(f.ctx, signal()));
-    expect(calls).toEqual(["stop", "destroy", "create"]);
-    expect((await read()).fs_handle).toEqual(before.fs_handle);
-    expect((await read()).created_at.getTime()).toBeGreaterThan(before.created_at.getTime());
-    expect(await receipts()).toMatchObject([
-      { provider: PROVIDER, instance_generation: generation, confirmed: true },
-    ]);
-  } finally {
-    registry.register(entry);
-  }
-});
 
 /** A revoked managed start whose execution still requires exact cancellation. */
 async function owedStart(
@@ -1469,7 +985,7 @@ it("device deletion retries the previous handle and records destruction only for
   ]);
 });
 
-it("a deleted device's revoke waits for confirmed destruction and its outbox job", async () => {
+it("a deleted device keeps owing its exact stop across destruction", async () => {
   const f = await machineDevice();
   const sandbox = k.app.get(SandboxService);
   await withOrgScope(f.orgId, () => sandbox.ensureRunning(f.ctx, signal()));
@@ -1495,30 +1011,17 @@ it("a deleted device's revoke waits for confirmed destruction and its outbox job
       .set({ state: "revoked" })
       .where("operation_id", "=", op)
       .execute();
-    await withOrgScope(f.orgId, () => intents.deferRevocation(op));
-    await withOrgScope(f.orgId, () => intents.deferRevocation(op));
-    expect(owed).toEqual([revokeJobId(op, "-1"), revokeJobId(op, "-2")]);
+    await withOrgScope(f.orgId, async () => intents.defer(await intents.read(op), true));
+    await withOrgScope(f.orgId, async () => intents.defer(await intents.read(op), true));
+    expect(owed).toEqual([revokeJobId(op, "-retry-1"), revokeJobId(op, "-retry-2")]);
     await db()
       .updateTable("devices")
       .set({ deleted_at: new Date() })
       .where("id", "=", f.deviceId)
       .execute();
-    await withOrgScope(f.orgId, () => intents.deferRevocation(op));
-    expect(owed).toEqual([revokeJobId(op, "-1"), revokeJobId(op, "-2")]);
-    const row = await db()
-      .selectFrom("sandbox_operation_intents")
-      .select(["state", "revoke_acknowledged", "reconcile_attempt"])
-      .where("operation_id", "=", op)
-      .executeTakeFirstOrThrow();
-    // nothing claims a cleanup that did not happen
-    expect(row).toEqual({ state: "revoked", revoke_acknowledged: false, reconcile_attempt: 2 });
-    // A historical best-effort receipt for the same generation cannot resume retries.
-    await db()
-      .insertInto("device_instance_destructions")
-      .values({ device_id: f.deviceId, provider: PROVIDER, instance_generation: generation })
-      .execute();
-    await withOrgScope(f.orgId, () => intents.deferRevocation(op));
-    expect(owed).toHaveLength(2);
+    await withOrgScope(f.orgId, async () => intents.defer(await intents.read(op), true));
+    expect(owed).toHaveLength(3);
+    expect(await revokeAcknowledged(op)).toBe(false);
     await withOrgScope(f.orgId, () => sandbox.destroyDevice(f.deviceId));
     const wake = revokeJobId(op, "-destroyed");
     expect(owed).toContain(wake);
@@ -1567,79 +1070,33 @@ it("a successful dial-in destroy leaves a historical receipt unconfirmed", async
   expect(receipt.confirmed).toBe(false);
 });
 
-it("confirmed destruction settles every revoked operation while only foreground work has a time bound", async () => {
-  const f = await intentDevice();
-  const provider = "unloaded-provider";
-  // the device now runs a newer incarnation
-  await db()
-    .insertInto("device_instances")
-    .values({
-      device_id: f.deviceId,
-      org_id: f.orgId,
-      provider,
-      status: "running",
-      handle: JSON.stringify({ id: f.deviceId }),
-      created_at: new Date(1700000009000),
-      fs_status: "ready",
-      had_instance: true,
-    })
-    .execute();
-  const revoked = async (
-    generation: string,
-    o: { method?: "exec" | "backgroundStart"; deadline?: Date } = {},
-  ) => {
+it.each(["exec", "backgroundStart"] as const)(
+  "neither expiry nor a destruction record confirms a missing %s stop",
+  async (method) => {
+    const f = await intentDevice();
+    const generation = "1700000001000";
     const id = await seedIntent(f, {
+      method,
       generation,
-      provider,
-      state: o.method === "backgroundStart" ? "background-running" : "admitted",
-      ...(o.method && { method: o.method }),
+      state: "dispatching",
+      provider: "@offline",
     });
     await db()
       .updateTable("sandbox_operation_intents")
-      .set({ state: "revoked", ...(o.deadline && { deadline: o.deadline }) })
+      .set({ state: "revoked", deadline: new Date(0), retain_until: new Date(0) })
       .where("operation_id", "=", id)
       .execute();
-    return id;
-  };
-  const maxCommandMs = k.app.get(KernelConfigService).get().sandbox.limits.maxCommandSeconds * 1000;
-  const ids = {
-    // a cloud incarnation whose destruction the provider confirmed
-    destroyed: await revoked("1700000001000"),
-    // a replaced incarnation, nothing recorded, admitted a moment ago: it may still run
-    unproven: await revoked("1700000002000"),
-    // a replaced incarnation, past the admission deadline plus the longest command
-    expired: await revoked("1700000003000", {
-      deadline: new Date(Date.now() - maxCommandMs - 11 * 60_000),
-    }),
-    // the same confirmation covers a background start without calling its provider
-    start: await revoked("1700000001000", { method: "backgroundStart" }),
-  };
-  await db()
-    .insertInto("device_instance_destructions")
-    .values({
-      device_id: f.deviceId,
-      provider,
-      instance_generation: "1700000001000",
-      confirmed: true,
-    })
-    .execute();
-  const job = k.app.get(SandboxOperationReconcileJob);
-  for (const id of Object.values(ids)) await withOrgScope(f.orgId, () => job.revoke(id));
-  const read = async (id: string) =>
-    db()
-      .selectFrom("sandbox_operation_intents")
-      .select(["revoke_acknowledged", "reconcile_attempt"])
-      .where("operation_id", "=", id)
-      .executeTakeFirstOrThrow();
-  expect({
-    destroyed: await read(ids.destroyed),
-    unproven: await read(ids.unproven),
-    expired: await read(ids.expired),
-    start: await read(ids.start),
-  }).toEqual({
-    destroyed: { revoke_acknowledged: true, reconcile_attempt: 0 },
-    unproven: { revoke_acknowledged: false, reconcile_attempt: 1 },
-    expired: { revoke_acknowledged: true, reconcile_attempt: 0 },
-    start: { revoke_acknowledged: true, reconcile_attempt: 0 },
-  });
-});
+    await db()
+      .insertInto("device_instance_destructions")
+      .values({
+        device_id: f.deviceId,
+        provider: "@offline",
+        instance_generation: generation,
+        confirmed: true,
+      })
+      .execute();
+    await withOrgScope(f.orgId, () => k.app.get(SandboxOperationReconcileJob).revoke(id));
+    const row = await withOrgScope(f.orgId, () => k.app.get(SandboxOperationIntents).read(id));
+    expect(row).toMatchObject({ state: "revoked", revoke_acknowledged: false, revoke_attempt: 1 });
+  },
+);

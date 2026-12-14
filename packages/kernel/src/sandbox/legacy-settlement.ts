@@ -7,12 +7,35 @@ export async function snapshotLegacyOperations(
   orgId: string,
   deviceId: string,
 ): Promise<string[]> {
+  return snapshot(db, orgId, deviceId, true);
+}
+
+/** The owner retires all exact debts on their device, including calls made by a delegate. */
+export async function snapshotOwedOperations(
+  db: KernelSchemaDb,
+  orgId: string,
+  deviceId: string,
+  accountId: string,
+): Promise<string[]> {
+  await db
+    .selectFrom("devices")
+    .select("id")
+    .where("id", "=", deviceId)
+    .where("org_id", "=", orgId)
+    .where("owner_account_id", "=", accountId)
+    .where("deleted_at", "is", null)
+    .forNoKeyUpdate()
+    .executeTakeFirstOrThrow();
+  return snapshot(db, orgId, deviceId, false);
+}
+
+async function snapshot(db: KernelSchemaDb, orgId: string, deviceId: string, legacyOnly: boolean) {
   const rows = await db
     .selectFrom("sandbox_operation_intents")
     .select("operation_id")
     .where("org_id", "=", orgId)
     .where("device_id", "=", deviceId)
-    .where("legacy", "=", true)
+    .$if(legacyOnly, (q) => q.where("legacy", "=", true))
     .where("state", "=", "revoked")
     .where("revoke_acknowledged", "=", false)
     .where("owner_acknowledged_uncertain", "=", false)
@@ -22,16 +45,20 @@ export async function snapshotLegacyOperations(
   return rows.map((r) => r.operation_id);
 }
 
-async function finishLegacyOperations(
+async function finishOperations(
   db: KernelSchemaDb,
   orgId: string,
   deviceId: string,
   operationIds: string[],
   retired: boolean,
+  owner?: string,
 ): Promise<void> {
-  const ids = await snapshotLegacyOperations(db, orgId, deviceId);
+  const ids =
+    owner === undefined
+      ? await snapshotLegacyOperations(db, orgId, deviceId)
+      : await snapshotOwedOperations(db, orgId, deviceId, owner);
   if (ids.length !== operationIds.length || ids.some((id, i) => id !== operationIds[i]))
-    throw new Error("The device's legacy work changed during settlement");
+    throw new Error("The device's owed work changed during settlement");
   if (!ids.length) return;
   const result = await db
     .updateTable("sandbox_operation_intents")
@@ -40,10 +67,18 @@ async function finishLegacyOperations(
       owner_acknowledged_uncertain: retired,
       outcome_unknown: true,
       updated_at: sql`now()`,
+      // With no historical generation, quarantine the instance visible at retirement.
+      // This marker cannot prove a stop and is only ever set on an uncertain retirement.
+      ...(retired && {
+        instance_created_at: sql<Date | null>`coalesce(instance_created_at,
+        (select date_trunc('milliseconds',d.created_at) from capybara.device_instances d
+         where d.org_id=${orgId} and d.device_id=${deviceId}))`,
+      }),
     })
     .where("org_id", "=", orgId)
     .where("device_id", "=", deviceId)
-    .where("legacy", "=", true)
+    .where("revoke_acknowledged", "=", false)
+    .where("owner_acknowledged_uncertain", "=", false)
     .where("state", "=", "revoked")
     .where("operation_id", "=", sql<string>`ANY(${ids}::text[])`)
     .executeTakeFirstOrThrow();
@@ -71,7 +106,7 @@ export function settleLegacyOperations(
   deviceId: string,
   operationIds: string[],
 ): Promise<void> {
-  return finishLegacyOperations(db, orgId, deviceId, operationIds, false);
+  return finishOperations(db, orgId, deviceId, operationIds, false);
 }
 
 /** Owner retirement records uncertainty separately from an authenticated stop. */
@@ -81,5 +116,15 @@ export function retireLegacyOperations(
   deviceId: string,
   operationIds: string[],
 ): Promise<void> {
-  return finishLegacyOperations(db, orgId, deviceId, operationIds, true);
+  return finishOperations(db, orgId, deviceId, operationIds, true);
+}
+
+export function retireOwedOperations(
+  db: KernelSchemaDb,
+  orgId: string,
+  deviceId: string,
+  accountId: string,
+  operationIds: string[],
+): Promise<void> {
+  return finishOperations(db, orgId, deviceId, operationIds, true, accountId);
 }
