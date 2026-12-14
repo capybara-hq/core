@@ -145,6 +145,7 @@ interface Setup {
   agentId: string;
   conversationId: string;
   machine: FakeMachine;
+  respond: (req: KernelReq) => void;
   enrollment: ExpectedEnrollment;
 }
 
@@ -219,7 +220,7 @@ afterAll(async () => {
   await Promise.all([pgc?.stop(), rd?.stop()]);
 });
 
-async function setup(workspace?: string): Promise<Setup> {
+async function setup(workspace?: string, holdExec = false): Promise<Setup> {
   const login = `m-${randomUUID().slice(0, 8)}`;
   const accountId = (
     await accountsFor(db).createLocal({ login, password: PW, displayName: `Dev ${login}` })
@@ -245,10 +246,11 @@ async function setup(workspace?: string): Promise<Setup> {
   );
   const dev: Device = { private: new Set([DB, "10.0.0.9"]) };
   const consent = { epoch: randomUUID(), revision: 1, outsideSandbox: false, hostServices: false };
+  const reply = answer(dev, workspace ?? `/home/me/.capybara/workspace/${device.deviceId}`);
   const machine = new FakeMachine(
     wsUrl,
     device.credential,
-    answer(dev, workspace ?? `/home/me/.capybara/workspace/${device.deviceId}`),
+    (req) => (holdExec && req.op === "exec" ? undefined : reply(req)),
     {
       hello: false,
     },
@@ -309,6 +311,7 @@ async function setup(workspace?: string): Promise<Setup> {
     agentId,
     conversationId,
     machine,
+    respond: (req) => machine.respond(req.id, reply(req)),
     enrollment,
   };
 }
@@ -636,13 +639,30 @@ describe("unattended runs", () => {
   );
 
   it("the first command commits the owner's workspace and uses the explicit task host grant without asking", async () => {
-    const s = await setup();
+    const s = await setup(undefined, true);
     const taskId = await createTask(s);
     const { delegation } = await delegateTask(s, taskId, [DB]);
     const run = await taskRun(s, taskId, false);
-    expect(await curlStep(s, run, taskId, [DB, "files.example.com"], false)).toEqual({
-      kind: "done",
-    });
+    // Completion releases live dependencies. Inspect the grant while the machine holds the command.
+    const step = curlStep(s, run, taskId, [DB, "files.example.com"], false);
+    const frame = await Promise.race([
+      s.machine.next((f) => f.type === "req" && f.op === "exec"),
+      step.then(() => {
+        throw new Error("Command finished without reaching the machine");
+      }),
+    ]);
+    if (frame.type !== "req") throw new Error("Expected command request");
+    const dependency = db
+      .selectFrom("device_work_bindings as b")
+      .innerJoin("device_work_dependencies as d", "d.binding_id", "b.id")
+      .select("d.authority_id")
+      .where("b.task_id", "=", taskId)
+      .where("b.tag", "=", (frame.args as ExecRequest).tag)
+      .where("d.authority_kind", "=", "delegation");
+    const live = await dependency.executeTakeFirst().finally(() => s.respond(frame));
+    expect(await step).toEqual({ kind: "done" });
+    expect(live?.authority_id).toBe(delegation.id);
+    expect(await dependency.executeTakeFirst()).toBeUndefined();
     const ops = s.machine.frames.flatMap((f) =>
       f.type === "req" && (f.op === "create" || f.op === "exec") ? [f.op] : [],
     );
@@ -657,15 +677,6 @@ describe("unattended runs", () => {
     if (!request) throw new Error("Missing delegated command");
     expect(request.rules.privateHosts).toEqual([DB]);
     expect(request.deadline).toBeDefined();
-    const dependency = await db
-      .selectFrom("device_work_bindings as b")
-      .innerJoin("device_work_dependencies as d", "d.binding_id", "b.id")
-      .select("d.authority_id")
-      .where("b.task_id", "=", taskId)
-      .where("b.tag", "=", request.tag)
-      .where("d.authority_kind", "=", "delegation")
-      .executeTakeFirstOrThrow();
-    expect(dependency.authority_id).toBe(delegation.id);
     const [r] = await results(s.conversationId);
     expect(r?.content).toContain("fetched");
     expect(await networkAsks(s.conversationId)).toEqual([]);
