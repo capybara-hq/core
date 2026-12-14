@@ -51,7 +51,7 @@ describe("planLoopbackAsk", () => {
     const entry = { host: "127.0.0.1", port: 3999 };
     expect(planLoopbackAsk(entry, "the provider cannot", true)).toEqual({
       kind: "refused",
-      note: '[network] 127.0.0.1:3999 is a local port on the device. Local ports stay closed to the browser because the provider cannot. A command run outside the sandbox (Bash with sandbox: "escalated") still reaches it.',
+      note: "[network] 127.0.0.1:3999 is a local port on the device. Local ports stay closed to the browser because the provider cannot. Running a command outside the sandbox requires separate device owner consent and command review.",
     });
     expect(planLoopbackAsk(entry, "the setting is off", false)).toEqual({
       kind: "refused",
@@ -85,7 +85,7 @@ describe("planLoopbackAsk", () => {
       "Port 3999 on the device was approved for this conversation.",
     );
     expect(loopbackRefusedNote("::1", 3999, "why", true)).toBe(
-      '[network] [::1]:3999 is a local port on the device. Local ports stay closed to the browser because why. A command run outside the sandbox (Bash with sandbox: "escalated") still reaches it.',
+      "[network] [::1]:3999 is a local port on the device. Local ports stay closed to the browser because why. Running a command outside the sandbox requires separate device owner consent and command review.",
     );
     expect(loopbackRefusedNote("localhost", 3999, "why", false)).toBe(
       "[network] localhost:3999 is a local port on the device. Local ports stay closed to the browser because why.",

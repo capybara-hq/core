@@ -40,7 +40,11 @@ import { readFakeSandboxOps } from "../fixtures/plugins/device-fake/index.js";
 import { onlyBuiltins } from "../helpers/disabled-tools.js";
 import { accountsFor } from "../helpers/identity.js";
 import { seedOutsideConsent } from "../helpers/installed-evidence.js";
-import { LOOPBACK_PROVIDER, registerLoopbackProvider } from "../helpers/loopback-provider.js";
+import {
+  LOOPBACK_PROVIDER,
+  registerLoopbackProvider,
+  seedLoopbackProfile,
+} from "../helpers/loopback-provider.js";
 import { testMembers } from "../helpers/members.js";
 import { MODEL_FAKE } from "../helpers/model-plugins.js";
 import {
@@ -146,7 +150,7 @@ beforeAll(async () => {
       provider: LOOPBACK_PROVIDER,
     })
     .execute();
-  await seedOutsideConsent(db, { orgId, deviceId, accountId });
+  const enrollment = await seedOutsideConsent(db, { orgId, deviceId, accountId });
   const res = await req({
     method: "POST",
     url: `/api/v1/orgs/${orgId}/agents`,
@@ -168,6 +172,7 @@ beforeAll(async () => {
     .set({ device_id: deviceId })
     .where("id", "=", conversationId)
     .execute();
+  await seedLoopbackProfile(db, { orgId, deviceId, accountId, conversationId }, enrollment);
 });
 
 afterAll(async () => {

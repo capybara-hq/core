@@ -70,7 +70,7 @@ export const loopbackRefusedNote = (
   why: string,
   escalationAvailable: boolean,
 ) =>
-  `[network] ${hostPort(host, port)} is a local port on the device. Local ports stay closed to the browser because ${why}.${escalationAvailable ? ' A command run outside the sandbox (Bash with sandbox: "escalated") still reaches it.' : ""}`;
+  `[network] ${hostPort(host, port)} is a local port on the device. Local ports stay closed to the browser because ${why}.${escalationAvailable ? " Running a command outside the sandbox requires separate device owner consent and command review." : ""}`;
 
 /** Asked and declined by the person. */
 export const loopbackDeniedNote = (port: number, reason?: string | null) =>

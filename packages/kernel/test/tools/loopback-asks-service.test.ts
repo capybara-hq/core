@@ -32,7 +32,7 @@ import {
   loopbackGrantedNote,
   loopbackReviewDeniedNote,
 } from "../../src/tools/loopback-asks.js";
-import { addressLayerNote, serviceAskedNote } from "../../src/tools/network-asks.js";
+import { addressLayerNote } from "../../src/tools/network-asks.js";
 import { ToolPipeline } from "../../src/tools/pipeline.js";
 import { fakeDeviceAccessCalls } from "../fixtures/extensions/fake-device-access/index.js";
 import { scriptRules } from "../fixtures/plugins/model-script/index.js";
@@ -40,7 +40,11 @@ import { legacyDbFor } from "../helpers/conversations.js";
 import { onlyBuiltins } from "../helpers/disabled-tools.js";
 import { accountsFor } from "../helpers/identity.js";
 import { seedOutsideConsent } from "../helpers/installed-evidence.js";
-import { LOOPBACK_PROVIDER, registerLoopbackProvider } from "../helpers/loopback-provider.js";
+import {
+  LOOPBACK_PROVIDER,
+  registerLoopbackProvider,
+  seedLoopbackProfile,
+} from "../helpers/loopback-provider.js";
 import { testMembers } from "../helpers/members.js";
 import { MODEL_FAKE } from "../helpers/model-plugins.js";
 import {
@@ -172,7 +176,7 @@ beforeEach(async () => {
       provider: LOOPBACK_PROVIDER,
     })
     .execute();
-  await seedOutsideConsent(db, { orgId, deviceId, accountId });
+  const enrollment = await seedOutsideConsent(db, { orgId, deviceId, accountId });
   const res = await req({
     method: "POST",
     url: `/api/v1/orgs/${orgId}/agents`,
@@ -194,6 +198,7 @@ beforeEach(async () => {
     .set({ device_id: deviceId })
     .where("id", "=", conversationId)
     .execute();
+  await seedLoopbackProfile(db, { orgId, deviceId, accountId, conversationId }, enrollment);
   s = { accountId, req, deviceId, agentId, conversationId };
 });
 
@@ -964,7 +969,7 @@ describe("loopback port asks", () => {
         "Local ports stay closed to the browser because this device's provider cannot open a local port to a device service.",
       );
       expect(r?.content).toContain(
-        'A command run outside the sandbox (Bash with sandbox: "escalated") still reaches it.',
+        "Running a command outside the sandbox requires separate device owner consent and command review.",
       );
       expect(await asks()).toEqual([]);
       expect(await grants()).toEqual([]);
@@ -988,26 +993,23 @@ describe("loopback port asks", () => {
     expect(await grants()).toEqual([]);
   });
 
-  it("a re-run that asks a network ask of its own resumes from that ask and runs again", async () => {
+  it("does not offer a public host grant after a loopback retry on an owner device", async () => {
     await profile("full-access");
-    // the port is granted, and the page then loads a CDN host the device's list does not hold
+    // An owner device has no public network list, even if a service reports a refusal.
     await postMessage(
       s.req,
       orgId,
       s.conversationId,
       `tool:${NAVIGATE}:${navigateInput(URL_3999, ["cdn.example.org"])}`,
     );
-    const ask = await nextAsk();
-    expect(ask.detail).toMatchObject({ kind: "service", hosts: ["cdn.example.org"], attempt: 2 });
-    const res = await decide(ask.id, { decision: "approve", scope: "always" });
-    expect(res.statusCode, res.body).toBe(200);
     await waitForTerminal(db, s.conversationId, 1, 30_000);
-    expect(await startedAttempts()).toEqual([1, 2, 3]);
+    expect(await asks()).toEqual([]);
+    expect(await startedAttempts()).toEqual([1, 2]);
     const [r, ...rest] = await results();
     expect(rest).toEqual([]);
-    expect(r?.content).toContain(`Loaded ${URL_3999}.`);
-    expect(r?.content).not.toContain("Result unknown");
-    expect(invocations()).toEqual([3]);
+    expect(r?.content).toContain("cdn.example.org was blocked");
+    expect(r?.content).toContain("it keeps no network list");
+    expect(invocations()).toEqual([2]);
   });
 
   it("an approved ask reruns the call even when the panel granted the port first", async () => {
@@ -1067,16 +1069,14 @@ describe("loopback port asks", () => {
 
   it("an input round after two re-runs resumes in the attempt after them, with the answer", async () => {
     await profile("full-access");
-    // attempt 1: the port is granted; attempt 2: a CDN host is asked about and approved;
+    // attempt 1: the port is granted; attempt 2: a site action is approved;
     // attempt 3 asks an input round; its answer runs attempt 4
     await postMessage(
       s.req,
       orgId,
       s.conversationId,
-      `tool:${NAVIGATE}:${navigateInput(URL_3999, ["cdn.example.org"], true)}`,
+      `tool:${NAVIGATE}:${navigateInput(URL_3999, undefined, true)}`,
     );
-    const ask = await nextAsk();
-    expect((await decide(ask.id, { decision: "approve", scope: "always" })).statusCode).toBe(200);
     const question = await waitFor(
       async () =>
         (
@@ -1186,8 +1186,8 @@ describe("loopback port asks", () => {
     expect(rest).toEqual([]);
     expect(r?.content).toContain(loopbackDeniedNote(3999));
     expect(r?.content).toContain("blocked.org was blocked by this device's network policy");
-    expect(r?.content).toContain("an organization admin adds blocked.org");
-    expect(r?.content).toContain(serviceAskedNote(["cdn.example.org"]));
+    expect(r?.content).toContain("it keeps no network list");
+    expect(r?.content).toContain("cdn.example.org was blocked by this device's network policy");
     const blockedEvents = (await eventsOf(db, s.conversationId)).filter(
       (e) => e.type === "network_blocked",
     );

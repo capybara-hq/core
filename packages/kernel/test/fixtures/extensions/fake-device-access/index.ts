@@ -58,7 +58,7 @@ const REFUSED_ITEM = {
  *   the URL): `blocked` (layer `device`, or each entry's own layer when given as
  *   `{ host, layer }`) on the first invocation of a logical call; a re-run of the same call (same
  *   idempotency key) reports `blockedAgain` when given (its second invocation only; a third loads
- *   the page), else loads the page. With `ask: true` its third invocation asks an input round
+ *   the page), else loads the page. With `ask: true` it requests a site action on the second invocation and an input round on the third
  *   (one boolean field `done`), and the invocation that resumes it answers `done: <answer>`. With `service: true`
  *   it first starts and asks the echo service (so the report is about the device those calls
  *   resolved), then awaits `globalThis.__fakeDeviceAccessBeforeReport` when a test set one. Every
@@ -439,6 +439,15 @@ export default defineExtension(
             return text(`done: ${JSON.stringify(call.resume.answer?.done ?? null)}`);
           if ((input as { ask?: boolean }).ask === true && n === 3) return askDone();
           if (service) await echo(call, url);
+          if ((input as { ask?: boolean }).ask === true && n === 2) {
+            await ctx.deviceAccess.requestSiteAccess(call, {
+              service: "echo",
+              origin: "https://browser.example.test",
+              action: "evaluate",
+              detail: "return document.title",
+            });
+            return text("The site action did not run.");
+          }
           await beforeReport()?.();
           const loopback = first ? loopbackRefusal(url) : null;
           const refused = [
