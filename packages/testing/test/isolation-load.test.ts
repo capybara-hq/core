@@ -1689,6 +1689,21 @@ describe("report", () => {
   const modelBudgets = (report: IsolationLoadReport) =>
     report.budgets.filter((b) => b.id.startsWith("model-"));
 
+  it("retains callback pressure for steady and burst separately", () => {
+    const report = comparison(1000, 12, 50, 10, {
+      crossings: [14, 14],
+      slowTail: true,
+      isolatedFirst: 50,
+    });
+    const key = "isolation-load-model/net.read/hard_limit";
+    const markdown = renderMarkdown({
+      ...report,
+      callbackWindows: { steady: {}, burst: { [key]: 14 } },
+    });
+    expect(markdown).toContain("steady callbacks — none");
+    expect(markdown).toContain(`burst callbacks — ${key}: 14`);
+  });
+
   it("invalidates equal exclusions that hide an isolated p95 tail", () => {
     const report = comparison(1000, 12, 50, 10, {
       crossings: [14, 14],

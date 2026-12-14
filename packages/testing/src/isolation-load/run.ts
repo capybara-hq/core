@@ -685,7 +685,13 @@ export async function runIsolationLoad(options: RunOptions): Promise<RunResult> 
       ...(fairnessChecks && { fairnessChecks }),
       ...(overhead && { overhead }),
       revocation,
-      ...(windows && { windows }),
+      ...(windows && {
+        windows,
+        callbackWindows: {
+          steady: windowArms.isolated?.steady.host?.callbackPressure ?? null,
+          burst: windowArms.isolated?.burst.host?.callbackPressure ?? null,
+        },
+      }),
       services,
       budgets: evaluateBudgets({
         profile: profile.name,

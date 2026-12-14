@@ -1217,6 +1217,14 @@ describe.skipIf(isolationSkip !== null)(
       expect(step?.offered.burst.modelStreams).toBeGreaterThan(
         step?.offered.steady.modelStreams ?? 0,
       );
+      const persisted = JSON.parse(
+        await readFile(join(dir, step?.dir ?? "", "report.json"), "utf8"),
+      ) as IsolationLoadReport;
+      for (const phase of ["steady", "burst"] as const) {
+        expect(
+          persisted.callbackWindows?.[phase]?.["isolation-load-model/net.read/admitted"],
+        ).toBeGreaterThan(0);
+      }
       const samples = (await readFile(join(dir, step?.dir ?? "", "samples-isolated.jsonl"), "utf8"))
         .split("\n")
         .map((line) => JSON.parse(line) as Sample);
