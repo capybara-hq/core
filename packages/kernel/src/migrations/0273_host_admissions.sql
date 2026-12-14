@@ -3,7 +3,7 @@ CREATE TABLE IF NOT EXISTS device_service_placements (
   org_id text NOT NULL, device_id text NOT NULL, extension text NOT NULL, service text NOT NULL,
   account_id text NOT NULL, machine_id uuid NOT NULL, epoch text NOT NULL, digest text NOT NULL,
   placement_id text NOT NULL UNIQUE, generation integer NOT NULL CHECK (generation > 0),
-  status text NOT NULL CHECK (status IN ('installing','ready','sealed','retiring','retired')),
+  status text NOT NULL CHECK (status IN ('installing','ready','sealed','retiring','retired','stopped')),
   rotation_from text, next_spec jsonb, spec jsonb NOT NULL, reservations integer NOT NULL DEFAULT 0 CHECK (reservations BETWEEN 0 AND 4096),
   updated_at timestamptz NOT NULL DEFAULT now(),
   PRIMARY KEY (org_id,device_id,extension,service)

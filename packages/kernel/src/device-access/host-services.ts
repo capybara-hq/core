@@ -143,6 +143,7 @@ interface Admitted {
   signal: AbortSignal;
   /** The tool call it came from, if any. */
   call: ToolCallContext | null;
+  live: () => boolean;
   /** Whether the host gate is checked on the device before each provider call. */
   gate: boolean;
   digest?: string;
@@ -151,10 +152,12 @@ interface Admitted {
 
 /** Who and where a host service call is for, read from a scope the kernel issued. */
 interface Resolved {
+  invocation?: import("./person-handles.js").HostInvocation;
   orgId: string;
   accountId: string;
   deviceId: string;
   call: ToolCallContext | null;
+  live: () => boolean;
 }
 
 /**
@@ -172,13 +175,27 @@ function resolveAt(at: HostAt, extension: string): Resolved {
     // copy, a context kept past its handler, or one built from strings
     const original = extension === "local-agents" ? undefined : hostCall(call, extension);
     if (!original) throw new DeviceAccessError("invalid_request", HOST_SCOPE_TEXT);
-    return { orgId: original.orgId, accountId: original.accountId, deviceId, call };
+    return {
+      orgId: original.orgId,
+      accountId: original.accountId,
+      deviceId,
+      call,
+      live: () => hostCall(call, extension) === original,
+    };
   }
-  const person = personOf((at as Partial<DevicePersonScope>).person);
+  const handle = (at as Partial<DevicePersonScope>).person;
+  const person = personOf(handle);
   // a handle bound to one device (a conversation target's call) reaches that device only
   if (person === null || (person.deviceId !== undefined && person.deviceId !== deviceId))
     throw new DeviceAccessError("invalid_request", HOST_SCOPE_TEXT);
-  return { orgId: person.orgId, accountId: person.accountId, deviceId, call: null };
+  return {
+    orgId: person.orgId,
+    accountId: person.accountId,
+    deviceId,
+    call: null,
+    live: () => personOf(handle) === person,
+    ...(person.invocation && { invocation: person.invocation }),
+  };
 }
 
 /**
@@ -314,11 +331,24 @@ export class HostServiceAccess {
             sig,
           ),
         );
-        // a stop is owed (the extension was switched off since): delivered first; only this
-        // confirmed stop clears the mark, and only the mark it read (a later switch-off's stays)
+        // Owed stops run through exact retirement. An ensure cannot settle earlier debt.
         const owed = await this.owedMark(a, caller.extension, name);
         if (placement.sealed) {
-          if (owed !== null || found.state !== "running" || found.filesDigest !== digest)
+          const tracked = await this.db
+            .selectFrom("device_host_services")
+            .select("placement_id")
+            .where("org_id", "=", a.orgId)
+            .where("device_id", "=", a.deviceId)
+            .where("placement_id", "=", placement.placementId)
+            .where("digest", "=", digest)
+            .where("stop_owed_at", "is", null)
+            .executeTakeFirst();
+          if (
+            !tracked ||
+            owed !== null ||
+            found.state !== "running" ||
+            found.filesDigest !== digest
+          )
             throw restarting();
           return { ...found, name };
         }
@@ -502,7 +532,7 @@ export class HostServiceAccess {
     }
     // from here the service may act: a timeout of this call never says nothing was sent
     if (scope !== null) scope.reached = true;
-    const invocation = "person" in at ? personOf(at.person)?.invocation : undefined;
+    const invocation = r.invocation;
     return this.sandbox.withDeviceServices(
       a.use,
       requireHostServices,
@@ -526,7 +556,7 @@ export class HostServiceAccess {
             id,
             placement.digest,
             () => {
-              if (invoked || (a.call && !hostCall(a.call, caller.extension))) throw restarting();
+              if (invoked || !a.live()) throw restarting();
               invoked = true;
               return request(h, id, req.body, {
                 timeoutMs: req.timeoutMs,
@@ -535,6 +565,10 @@ export class HostServiceAccess {
               });
             },
             () => this.admissions.validate(a, id, placement.placement_id, prepared),
+            async () => {
+              const denied = await this.startRefusal(caller, a.orgId, req.service);
+              if (denied) throw denied;
+            },
           );
         } catch (e) {
           if (prepared) await this.admissions.finish(prepared, undefined, !invoked);
@@ -555,13 +589,15 @@ export class HostServiceAccess {
   async stop(caller: DeviceAccessCaller, at: HostAt, service: string): Promise<void> {
     await this.assertDeclared(caller, service);
     const a = await this.admit(caller, resolveAt(at, caller.extension), { gate: false });
-    if (a.call) throw new DeviceAccessError("invalid_request", HOST_SCOPE_TEXT);
+    if (a.call || !a.live()) throw new DeviceAccessError("invalid_request", HOST_SCOPE_TEXT);
     const key = { orgId: a.orgId, deviceId: a.deviceId, extension: caller.extension, service };
     const original = await this.placement(key);
-    if (!original) return;
-    await this.withPlacement(a, caller.extension, service, () =>
-      this.stopExact({ ...key, placementId: original.placement_id }, a.use),
-    );
+    if (!original || original.status === "stopped") return;
+    await this.withPlacement(a, caller.extension, service, async () => {
+      if (!a.live()) throw new DeviceAccessError("invalid_request", HOST_SCOPE_TEXT);
+      await this.oweStop(a.orgId, a.deviceId, caller.extension, service, original.placement_id);
+      await this.stopExact({ ...key, placementId: original.placement_id }, a.use);
+    });
   }
 
   /** Both the send and acknowledgment are fenced against settlement and replacement. */
@@ -570,7 +606,7 @@ export class HostServiceAccess {
     await lockHostDevice(this.db, this.authority, k);
     const p = await this.db
       .selectFrom("device_service_placements")
-      .select(["machine_id", "placement_id"])
+      .select(["machine_id", "placement_id", "status"])
       .where("org_id", "=", k.orgId)
       .where("device_id", "=", k.deviceId)
       .where("extension", "=", k.extension)
@@ -604,6 +640,15 @@ export class HostServiceAccess {
         .deleteFrom("device_host_services")
         .where("org_id", "=", k.orgId)
         .where("device_id", "=", k.deviceId)
+        .where("placement_id", "=", k.placementId)
+        .execute();
+    }
+    if (ack && (p.status === "ready" || p.status === "installing")) {
+      // Ordinary stops do not authorize automatic replacement. Keep the generation fence.
+      await this.db
+        .updateTable("device_service_placements")
+        .set({ status: "stopped", updated_at: new Date() })
+        .where("org_id", "=", k.orgId)
         .where("placement_id", "=", k.placementId)
         .execute();
     }
@@ -990,6 +1035,7 @@ export class HostServiceAccess {
     deviceId: string,
     extension: string,
     service: string,
+    exact?: string,
   ): Promise<void> {
     const rows = await this.db
       .updateTable("device_host_services")
@@ -998,6 +1044,7 @@ export class HostServiceAccess {
       .where("device_id", "=", deviceId)
       .where("extension", "=", extension)
       .where("service", "=", service)
+      .$if(!!exact, (q) => q.where("placement_id", "=", exact ?? ""))
       .returning(owedMarkMicros.as("mark"))
       .execute();
     const mark = latestMark(rows);
@@ -1059,15 +1106,17 @@ export class HostServiceAccess {
     // the tool's chosen device must be a machine of the conversation's owner (the trigger account)
     await this.assertPersonalMachine(r.orgId, r.accountId, r.deviceId);
     const verified = call && hostCall(call, caller.extension);
-    if (call && !verified) throw new DeviceAccessError("invalid_request", HOST_SCOPE_TEXT);
+    if (!r.live() || (call && !verified))
+      throw new DeviceAccessError("invalid_request", HOST_SCOPE_TEXT);
     return {
       orgId: r.orgId,
       accountId: r.accountId,
       deviceId: r.deviceId,
-      use: useOf(r.orgId, r.accountId, r.deviceId, call),
+      use: useOf(r.orgId, r.accountId, r.deviceId, verified?.conversationId ?? null),
       signal: verified?.signal ?? AbortSignal.timeout(opts.timeoutMs ?? PERSON_SCOPE_TIMEOUT_MS),
       call,
       gate: opts.gate,
+      live: r.live,
     };
   }
 
@@ -1128,8 +1177,7 @@ export class HostServiceAccess {
                 deviceServiceId(caller.extension, service),
                 a.digest ?? "",
                 () => {
-                  if (a.call && !hostCall(a.call, caller.extension))
-                    throw new DeviceAccessError("invalid_request", HOST_SCOPE_TEXT);
+                  if (!a.live()) throw new DeviceAccessError("invalid_request", HOST_SCOPE_TEXT);
                   return fn(h, p, sig);
                 },
                 a.validate,
@@ -1272,9 +1320,9 @@ function useOf(
   orgId: string,
   accountId: string,
   deviceId: string,
-  call: ToolCallContext | null,
+  conversationId: string | null,
 ): SandboxUseContext {
-  const holder = call?.conversationId ?? PERSON_SCOPE_HOLDER;
+  const holder = conversationId ?? PERSON_SCOPE_HOLDER;
   return {
     orgId,
     deviceId,

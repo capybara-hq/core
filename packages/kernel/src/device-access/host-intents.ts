@@ -157,7 +157,7 @@ export class HostIntents {
     if (rotation && old?.placement_id !== rotation && old?.rotation_from !== rotation)
       throw staleDecision();
     if (old?.status === "retired" && !rotation) throw restarting();
-    if (old && old.status !== "retired") {
+    if (old && old.status !== "stopped" && old.status !== "retired") {
       if (old.status === "retiring") throw restarting();
       const prior = old.spec as HostPlan;
       if (
@@ -329,7 +329,11 @@ export class HostIntents {
         .where("service", "=", scope.spec.name)
         .forUpdate()
         .executeTakeFirst();
-      if (old && (old.digest !== digest || old.machine_id !== machineId || old.epoch !== epoch)) {
+      if (
+        old &&
+        old.status !== "stopped" &&
+        (old.digest !== digest || old.machine_id !== machineId || old.epoch !== epoch)
+      ) {
         await this.db
           .updateTable("device_service_placements")
           .set({ next_spec: JSON.stringify(scope) })

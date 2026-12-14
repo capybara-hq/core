@@ -1,6 +1,7 @@
 import {
   EXTERNAL_EVENT_ID_RE,
   EXTERNAL_OPTION_ID_RE,
+  localAgentModePolicy,
   parseTargetLaunch,
 } from "@capybara-hq/plugin-sdk";
 import { z } from "zod";
@@ -79,3 +80,8 @@ export const ConversationTargetInfoSchema = z.object({
     )
     .max(50),
 });
+
+/** An empty provider defaults bag selects only the SDK's human default. */
+export function selectedLocalMode(agent: string, explicit?: string, configured?: string) {
+  return explicit ?? configured ?? localAgentModePolicy(agent, "person").mode;
+}

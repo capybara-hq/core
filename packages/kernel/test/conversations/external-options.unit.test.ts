@@ -2,6 +2,7 @@ import { expect, it } from "vitest";
 import {
   ConversationTargetInfoSchema,
   ExternalAnswerBody,
+  selectedLocalMode,
 } from "../../src/conversations/external/external.schemas.js";
 
 it("accepts only a selected option id on the answer route", () => {
@@ -35,4 +36,14 @@ it("checks the launch descriptor against the shared agent mode table", () => {
   expect(parse({ agent: "agy", mode: "auto" }).success).toBe(true);
   expect(parse({ agent: "codex", mode: "auto" }).success).toBe(false);
   expect(parse({ agent: "agy", mode: "auto", initiator: "person" }).success).toBe(false);
+});
+
+it.each([
+  ["claude", "manual"],
+  ["codex", "read-only"],
+  ["agy", "default"],
+] as const)("uses the safe %s default only for absent selections", (agent, mode) => {
+  expect(selectedLocalMode(agent)).toBe(mode);
+  expect(selectedLocalMode(agent, "explicit", "configured")).toBe("explicit");
+  expect(selectedLocalMode(agent, undefined, "configured")).toBe("configured");
 });

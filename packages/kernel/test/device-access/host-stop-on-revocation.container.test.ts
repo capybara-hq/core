@@ -5,6 +5,8 @@ import {
   DEVICE_HOST_KEY_PREFIX,
   DeviceAccessError,
   type MachineConsent,
+  parseServiceAdmission,
+  type ServiceAdmission,
 } from "@capybara-hq/plugin-sdk";
 import {
   FakeDialInMachine,
@@ -18,6 +20,7 @@ import {
 import { Redis } from "ioredis";
 import { sql } from "kysely";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { ExternalConversationsService } from "../../src/conversations/external/external-conversations.service.js";
 import type { KernelSchemaDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import {
@@ -101,7 +104,13 @@ beforeAll(async () => {
       { pg: pgc.url, redis: rd.url },
       {
         roles,
-        extensions: [MODEL_FAKE, FAKE_DEVICE_ACCESS],
+        extensions: [
+          MODEL_FAKE,
+          FAKE_DEVICE_ACCESS,
+          fileURLToPath(
+            new URL("../fixtures/extensions/fake-local-target/index.ts", import.meta.url),
+          ),
+        ],
         devices: { dialIn: { reconnectGraceSeconds: 1, leaseTtlMs: 6000 } },
       },
     );
@@ -111,7 +120,7 @@ beforeAll(async () => {
   ownerId = (await accountsFor(db).createLocal({ login: "owner", password: PW, displayName: "O" }))
     .id;
   orgId = await createOrgWithProviders(b, await session(b, "owner"));
-  await enableExtensions(raw, orgId, "fake-dial-in", EXT);
+  await enableExtensions(raw, orgId, "fake-dial-in", EXT, "local-agents");
   await waitFor(async () => b.app.get(DeviceProviders).forDevice("fake-dial-in") ?? null);
   await waitFor(async () => a.app.get(DeviceProviders).forDevice("fake-dial-in") ?? null);
 });
@@ -192,7 +201,7 @@ async function placed(
     );
   expect(await ensure(opts.via ?? b)).toMatchObject({ state: "running" });
   expect(fakeHostServiceRunning(device.deviceId, KEY)).toBe(true);
-  return { ...device, machine, ensure };
+  return { ...device, machine, ensure, login, accountId };
 }
 
 /**
@@ -511,4 +520,205 @@ describe("host services across a program restart", () => {
     ]);
     expect(fakeHostServiceRunning(m.deviceId, KEY)).toBe(true);
   });
+});
+
+it("delivers the owner's exact local launch and answer across replicas and fences stale mode confirmations", async () => {
+  const m = await placed({ via: a });
+  const service = "local-agents.agents";
+  const { deviceId, accountId, machineId } = m;
+  const existing = await db
+    .selectFrom("device_owner_consents")
+    .selectAll()
+    .where("org_id", "=", orgId)
+    .where("device_id", "=", deviceId)
+    .where("kind", "=", "service")
+    .executeTakeFirstOrThrow();
+  await db
+    .insertInto("device_owner_consents")
+    .values({
+      id: randomUUID(),
+      org_id: orgId,
+      account_id: accountId,
+      device_id: deviceId,
+      machine_id: machineId,
+      epoch: existing.epoch,
+      kind: "service",
+      service,
+      files_digest: existing.files_digest,
+      decision: JSON.stringify({ accountId }),
+    })
+    .execute();
+  setFakeHostConsent(deviceId, service, true);
+  const handle = fakeHostServiceHandler(deviceId, EXT, undefined, machineId);
+  const received: ServiceAdmission[] = [];
+  m.machine.onRequest(async (raw) => {
+    const result = await handle(raw);
+    const body = raw as { op: string; name: string; admission?: unknown };
+    if (body.op !== "service.request" || body.name !== service || !(result as { ok?: boolean }).ok)
+      return result;
+    const admission = parseServiceAdmission(body.admission);
+    received.push(admission);
+    return { ok: true, result: { body: Buffer.from('{"ok":true}').toString("base64") } };
+  });
+  const first = await session(a, m.login),
+    second = await session(b, m.login);
+  const url = `/api/v1/orgs/${orgId}/conversations`;
+  const created = await first({
+    method: "POST",
+    url: `${url}/first-message`,
+    payload: {
+      deviceId,
+      target: { extension: "local-agents", targetKey: "claude" },
+      message: { text: "hello", clientMessageId: randomUUID(), locale: "en" },
+    },
+  });
+  expect(created.statusCode, created.body).toBe(201);
+  const {
+    conversation: { id: conversationId },
+    event: {
+      payload: { messageId },
+    },
+  } = created.json() as { conversation: { id: string }; event: { payload: { messageId: string } } };
+  const delivered = async (seq: number) =>
+    Number(
+      (
+        await db
+          .selectFrom("conversations")
+          .select("external_delivered_seq")
+          .where("id", "=", conversationId)
+          .executeTakeFirstOrThrow()
+      ).external_delivered_seq,
+    ) === seq;
+  await waitFor(() => delivered(1), 30000, "admitted start");
+  const state = await first({ method: "GET", url: `${url}/${conversationId}` });
+  expect(state.json()).toMatchObject({ conversation: { external: { modeRevision: 1 } } });
+  const launch = received[0];
+  if (!launch) throw Error("The start did not reach the machine");
+  expect(launch).toMatchObject({
+    accountId,
+    deviceId,
+    conversationId,
+    mode: "manual",
+    initiator: "person",
+    action: { kind: "launch", messageId },
+  });
+  const send = await second({
+    method: "POST",
+    url: `${url}/${conversationId}/messages`,
+    payload: { text: "next", clientMessageId: randomUUID() },
+  });
+  expect(send.statusCode, send.body).toBe(202);
+  await waitFor(() => delivered(2), 30000, "accepted reply overrides forged target refusal");
+  const turn = received[1];
+  if (turn?.action.kind !== "turn") throw Error("Missing admitted turn");
+  // Model lost cursor state after the provider's recent-receipt window has elapsed.
+  await db
+    .insertInto("device_host_decisions")
+    .values(
+      Array.from({ length: 101 }, () => ({
+        id: randomUUID(),
+        org_id: orgId,
+        device_id: deviceId,
+        account_id: accountId,
+        conversation_id: conversationId,
+        kind: "message" as const,
+        scope: "{}",
+        turn_id: randomUUID(),
+        tree_id: launch.treeId,
+        placement_id: launch.placementId,
+        dispatched_at: new Date(),
+        closed_at: new Date(),
+      })),
+    )
+    .execute();
+  await db
+    .updateTable("conversations")
+    .set({ external_delivered_seq: 1 })
+    .where("org_id", "=", orgId)
+    .where("id", "=", conversationId)
+    .execute();
+  await Promise.all(
+    [a, b].map((via) =>
+      withOrgScope(orgId, () =>
+        via.app
+          .get(ExternalConversationsService)
+          .deliver(
+            { call: "send", seq: 2, conversationId, orgId },
+            false,
+            AbortSignal.timeout(10000),
+          ),
+      ),
+    ),
+  );
+  await waitFor(() => delivered(2), 30000, "cursor restored from the durable receipt");
+  expect(received).toHaveLength(2);
+  const requestId = randomUUID();
+  const mirror = a.app.get(ExternalConversationsService);
+  const treeId = launch.treeId;
+  await withOrgScope(orgId, () =>
+    mirror.appendExternal(
+      "local-agents",
+      {
+        orgId,
+        conversationId,
+        events: [
+          { type: "external_turn", payload: { treeId, turnId: messageId, state: "ended" } },
+          {
+            type: "external_request",
+            payload: {
+              treeId,
+              turnId: turn.action.kind === "turn" ? turn.action.messageId : "",
+              requestId,
+              title: "Continue?",
+              options: [
+                { id: "allow", label: { en: "Allow", zh: "允许" }, answer: { decision: "deny" } },
+              ],
+            },
+          },
+        ],
+      },
+      () => {},
+    ),
+  );
+  await db
+    .updateTable("device_service_placements")
+    .set({ status: "sealed", reservations: 4096 })
+    .where("org_id", "=", orgId)
+    .where("placement_id", "=", launch.placementId)
+    .execute();
+  const answer = (via: typeof first) =>
+    via({
+      method: "POST",
+      url: `${url}/${conversationId}/external-requests/${requestId}`,
+      payload: { optionId: "allow" },
+    });
+  const results = await Promise.all([answer(first), answer(second)]);
+  expect(results.map((r) => r.statusCode).sort()).toEqual([202, 409]);
+  await waitFor(async () => received.length === 3, 30000, "one sealed-tree answer");
+  expect(received[2]).toMatchObject({
+    treeId,
+    action: { kind: "answer", requestId, decision: "deny", turnId: turn.action.messageId },
+  });
+  const change = (via: typeof first) =>
+    via({
+      method: "POST",
+      url: `${url}/${conversationId}/local-mode`,
+      payload: {
+        deviceId,
+        agent: "claude",
+        mode: "manual",
+        root: `~/.capybara/workspace/${deviceId}`,
+        expectedRevision: 1,
+      },
+    });
+  const changes = await Promise.all([change(first), change(second)]);
+  expect(changes.map((r) => r.statusCode)).toEqual([409, 409]);
+  const latest = await db
+    .selectFrom("device_person_modes")
+    .select(["revision", "revoked_at"])
+    .where("org_id", "=", orgId)
+    .where("conversation_id", "=", conversationId)
+    .orderBy("revision", "desc")
+    .executeTakeFirstOrThrow();
+  expect(latest).toMatchObject({ revision: 2, revoked_at: expect.any(Date) });
 });

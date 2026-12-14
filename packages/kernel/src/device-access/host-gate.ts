@@ -1,20 +1,37 @@
-import type {KernelSchemaDb} from "../db/kernel-schema.js";
-import {assertDeviceSettled} from "../dial-in/settlement.js";
 import { DeviceAccessError } from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable } from "@nestjs/common";
+import type { KernelSchemaDb } from "../db/kernel-schema.js";
 import { type DeviceOwner, serverAllows } from "../devices/owner-consent.js";
 import { storedMachineConsent } from "../dial-in/machine-consent.js";
+import { assertDeviceSettled } from "../dial-in/settlement.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import { runOutsideTransaction, TransactionHost } from "../infra/database/transaction-host.js";
 import { PermissionAuthorityLock } from "../sandbox/permission-authority-lock.js";
 import { PermissionConfigPublication } from "../sandbox/permission-config-publication.js";
 /** Serialize service changes with settlement before examining any placement or binding. */
-export async function lockHostDevice(db:KernelSchemaDb,authority:Pick<PermissionAuthorityLock,"acquire">,who:{orgId:string;deviceId:string}){
- const {orgId,deviceId}=who;
- await db.selectFrom("devices").select("id").where("org_id","=",orgId).where("id","=",deviceId).forShare().executeTakeFirstOrThrow();
- await authority.acquire({orgId,deviceId},{kind:"admit"});
- await db.selectFrom("device_machines").select("id").where("org_id","=",orgId).where("device_id","=",deviceId).orderBy("id").forShare().execute();
- await assertDeviceSettled(db,orgId,deviceId);
+export async function lockHostDevice(
+  db: KernelSchemaDb,
+  authority: Pick<PermissionAuthorityLock, "acquire">,
+  who: { orgId: string; deviceId: string },
+) {
+  const { orgId, deviceId } = who;
+  await db
+    .selectFrom("devices")
+    .select("id")
+    .where("org_id", "=", orgId)
+    .where("id", "=", deviceId)
+    .forShare()
+    .executeTakeFirstOrThrow();
+  await authority.acquire({ orgId, deviceId }, { kind: "admit" });
+  await db
+    .selectFrom("device_machines")
+    .select("id")
+    .where("org_id", "=", orgId)
+    .where("device_id", "=", deviceId)
+    .orderBy("id")
+    .forShare()
+    .execute();
+  await assertDeviceSettled(db, orgId, deviceId);
 }
 @Injectable()
 export class HostServiceGate {
@@ -33,11 +50,13 @@ export class HostServiceGate {
     digest: string,
     send: () => Promise<T>,
     validate?: () => Promise<void>,
+    lockPolicy?: () => Promise<void>,
   ): Promise<T> {
     const { pending } = await runOutsideTransaction(() =>
       this.transactions.run(
         async () => {
-          await lockHostDevice(this.kdb.db,this.authority,who);
+          await lockPolicy?.();
+          await lockHostDevice(this.kdb.db, this.authority, who);
           await this.publication.assertCurrent();
           if (!(await serverAllows(this.kdb.db, who, "service", service, digest)))
             throw new DeviceAccessError(

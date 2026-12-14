@@ -3725,7 +3725,7 @@ export interface DeviceServicePlacementsTable {
   digest: string;
   placement_id: string;
   generation: number;
-  status: "installing" | "ready" | "sealed" | "retiring" | "retired";
+  status: "installing" | "ready" | "sealed" | "retiring" | "retired" | "stopped";
   spec: ColumnType<unknown, string, string>;
   rotation_from: NullableText;
   next_spec: ColumnType<unknown, string | null | undefined, string | null>;

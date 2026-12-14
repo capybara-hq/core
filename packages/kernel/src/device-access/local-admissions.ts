@@ -220,6 +220,19 @@ export class LocalAdmissions {
     )
       throw missing();
     if (p.status !== "ready" && p.status !== "sealed") throw restarting();
+    const installed = await this.db
+      .selectFrom("device_host_services")
+      .select("placement_id")
+      .where("org_id", "=", w.orgId)
+      .where("device_id", "=", w.deviceId)
+      .where("placement_id", "=", placementId)
+      .where("extension", "=", p.extension)
+      .where("service", "=", p.service)
+      .where("digest", "=", p.digest)
+      .where("stop_owed_at", "is", null)
+      .forShare()
+      .executeTakeFirst();
+    if (!installed) throw restarting();
   }
   @Transactional()
   async prepare(

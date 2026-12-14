@@ -1404,6 +1404,32 @@ function spyOnDelivery(deviceId: string) {
 }
 
 describe("owed host service stops", () => {
+  it("keeps the original fenced debt when a deleted offline machine cannot prove a stop", async () => {
+    const { me, m, machine } = await running();
+    await machine.close();
+    await db
+      .updateTable("device_machines")
+      .set({ legacy_settlement_fence: randomUUID(), legacy_settlement_boot_id: "prior" })
+      .where("id", "=", m.machineId)
+      .execute();
+    await db
+      .updateTable("device_host_services")
+      .set({ placement_id: null, stop_owed_at: new Date() })
+      .where("org_id", "=", orgId)
+      .where("device_id", "=", m.deviceId)
+      .execute();
+    const res = await me.req({
+      method: "DELETE",
+      url: `/api/v1/orgs/${orgId}/devices/${m.deviceId}`,
+    });
+    expect(res.statusCode, res.body).toBe(202);
+    const before = await placements(m.deviceId);
+    expect(before).toEqual([expect.objectContaining({ stop_owed_at: expect.any(Date) })]);
+    await inOrg(() =>
+      k.app.get(HostServiceAccess).deliverOwedStops({ orgId, deviceId: m.deviceId }),
+    );
+    expect(await placements(m.deviceId)).toEqual(before);
+  });
   it("a machine that stays connected gets a stop whose delivery job ran out of retries", async () => {
     let failing = true;
     let stopsTried = 0;

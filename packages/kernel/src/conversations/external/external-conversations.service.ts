@@ -60,7 +60,7 @@ import { type ConversationView, toView, viewColumns } from "../conversations.ser
 import { type AppendEvent, EventLog, EventLogModule } from "../event-log.js";
 import type { ConversationEvent } from "../events.js";
 import { userMessageIdemKey } from "../idem-keys.js";
-import { ConversationTargetInfoSchema } from "./external.schemas.js";
+import { ConversationTargetInfoSchema, selectedLocalMode } from "./external.schemas.js";
 import {
   conversationIdOf,
   EXTERNAL_CALLS_QUEUE,
@@ -399,7 +399,10 @@ export class ExternalConversationsService {
             const restarting = new Set(
               placements
                 .filter(
-                  (r) => r.status !== "ready" && (r.status !== "installing" || r.generation > 1),
+                  (r) =>
+                    r.status !== "ready" &&
+                    r.status !== "stopped" &&
+                    (r.status !== "installing" || r.generation > 1),
                 )
                 .map((r) => r.device_id),
             );
@@ -548,9 +551,9 @@ export class ExternalConversationsService {
     const label = target.label[req.locale ?? "en"] || target.label.en || req.targetKey;
     const offered = target.devices.find((d) => d.deviceId === deviceId);
     let selected = req.mode ?? offered?.defaults.mode;
-    if (!selected && req.extension === "local-agents") {
+    if (req.extension === "local-agents") {
       try {
-        selected = localAgentModePolicy(req.targetKey, "person").mode;
+        selected = selectedLocalMode(req.targetKey, req.mode, offered?.defaults.mode);
       } catch {
         throw targetUnavailable("unsupported local agent");
       }
@@ -1287,6 +1290,7 @@ export class ExternalConversationsService {
         "external_delivered_seq",
         "external_state",
         "deleted_at",
+        "archived_at",
       ])
       .where("id", "=", d.conversationId)
       .where("org_id", "=", d.orgId)
@@ -1298,13 +1302,20 @@ export class ExternalConversationsService {
       return;
     }
     if (d.call !== "deleted" && conv.deleted_at !== null) return;
+    if (
+      conv.external.extension === "local-agents" &&
+      conv.archived_at &&
+      d.call !== "deleted" &&
+      d.call !== "stop"
+    )
+      return;
     if (d.call !== "deleted" && startDropped(conv)) {
       this.log.info("external call dropped: the conversation never started", fields);
       return;
     }
     const cursor = Number(conv.external_delivered_seq);
     const seq = d.seq ?? 0;
-    let message: { messageId: string; text: string; interrupt: boolean } | undefined;
+    let message: Awaited<ReturnType<ExternalConversationsService["userMessage"]>>;
     if (d.call === "start" || d.call === "send") {
       if (seq <= cursor) return;
       if (seq > cursor + 1) {
@@ -1325,7 +1336,29 @@ export class ExternalConversationsService {
         await this.markDelivered(d, seq);
         return;
       }
-      if (previous === "uncertain") {
+      if (previous === "pending") return;
+      const authority = message?.localAuthority;
+      const valid = authority?.modeId
+        ? await this.db
+            .selectFrom("device_person_modes")
+            .select("id")
+            .where("org_id", "=", d.orgId)
+            .where("conversation_id", "=", d.conversationId)
+            .where("id", "=", authority.modeId)
+            .where("revoked_at", "is", null)
+            .executeTakeFirst()
+        : authority?.bindingId && authority.revision
+          ? await this.db
+              .selectFrom("device_work_bindings")
+              .select("id")
+              .where("org_id", "=", d.orgId)
+              .where("conversation_id", "=", d.conversationId)
+              .where("id", "=", authority.bindingId)
+              .where("revision", "=", authority.revision)
+              .where("status", "=", "running")
+              .executeTakeFirst()
+          : undefined;
+      if (!valid || previous === "uncertain") {
         const toSeq = await this.dropIn(d, seq);
         if (toSeq !== null) await this.eventLog.notify(d.conversationId, toSeq);
         return;
@@ -1448,6 +1481,7 @@ export class ExternalConversationsService {
           return;
         }
         if (
+          receipt === "pending" ||
           receipt === "retry" ||
           (!receipt && err instanceof DeviceAccessError && err.code === "host_service_restarting")
         )
@@ -1468,7 +1502,7 @@ export class ExternalConversationsService {
     if (localMessage) {
       // A target result is presentation, never proof of acceptance or a safe retry.
       const receipt = await this.localReceipt(d, localMessage);
-      if (receipt === "retry") return;
+      if (receipt === "pending" || receipt === "retry") return;
       if (receipt !== "accepted" && receipt !== "already_handled") {
         const toSeq = await this.dropIn(d, seq);
         if (toSeq !== null) await this.eventLog.notify(d.conversationId, toSeq);
@@ -1481,13 +1515,17 @@ export class ExternalConversationsService {
   private async localReceipt(d: ExternalCallJobData, messageId: string) {
     const row = await this.db
       .selectFrom("device_host_decisions")
-      .select("decision")
+      .select([
+        "decision",
+        sql<boolean>`dispatched_at > clock_timestamp()-interval '5 minutes'`.as("recent"),
+      ])
       .where("org_id", "=", d.orgId)
       .where("conversation_id", "=", d.conversationId)
       .where("kind", "=", "message")
       .where("turn_id", "=", messageId)
       .executeTakeFirst();
     if (!row) return;
+    if (row.decision === null && row.recent) return "pending";
     const outcome = (row.decision as { outcome?: string } | null)?.outcome;
     if (outcome === "accepted" || outcome === "already_handled") return outcome;
     if (
@@ -1503,7 +1541,15 @@ export class ExternalConversationsService {
     orgId: string,
     conversationId: string,
     deliverySeq: number,
-  ): Promise<{ messageId: string; text: string; interrupt: boolean } | undefined> {
+  ): Promise<
+    | {
+        messageId: string;
+        text: string;
+        interrupt: boolean;
+        localAuthority?: { modeId?: string; bindingId?: string; revision?: number };
+      }
+    | undefined
+  > {
     const row = await this.db
       .selectFrom("conversation_events")
       .select("payload")
