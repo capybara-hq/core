@@ -95,6 +95,7 @@ describe("runDeviceServiceConformance", () => {
       {
         ...provider,
         async ensureService(h, spec, opts, signal) {
+          expect(h.networkFence).toEqual({ token: 1 });
           expect(opts).toEqual(opts.ifRunning ? { rules, ifRunning: true } : { rules });
           return provider.ensureService(h, spec, opts, signal);
         },

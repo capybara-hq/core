@@ -442,6 +442,10 @@ describe("DialInHandler callbacks identify the organization, machine and connect
 });
 
 describe("ctx.dialIn", () => {
+  const statArgs = {
+    path: "/w/a",
+    rules: { writeRoots: [], privateHosts: [], publicNetwork: "open" as const },
+  };
   it("ctx.dialIn.request relays a body and resolves the machine's res body", async () => {
     const d = await device();
     const machine = await FakeDialInMachine.connect({
@@ -452,11 +456,13 @@ describe("ctx.dialIn", () => {
     machine.onRequest((body) =>
       (body as { op?: string }).op === "stat" ? { size: 7, isDir: false } : null,
     );
-    expect(await provider().stat({ id: d.deviceId }, "/w/a", AbortSignal.timeout(10_000))).toEqual({
+    expect(
+      await provider().stat({ id: d.deviceId }, statArgs, AbortSignal.timeout(10_000)),
+    ).toEqual({
       size: 7,
       isDir: false,
     });
-    expect(machine.requests).toEqual([{ op: "stat", args: { path: "/w/a" } }]);
+    expect(machine.requests).toEqual([{ op: "stat", args: statArgs }]);
     await machine.close();
   });
 
@@ -471,7 +477,7 @@ describe("ctx.dialIn", () => {
     machine.onRequest(() => new Promise(() => {}));
     const t0 = Date.now();
     const pending = rejection(
-      provider().stat({ id: d.deviceId }, "/w/a", AbortSignal.timeout(60_000)),
+      provider().stat({ id: d.deviceId }, statArgs, AbortSignal.timeout(60_000)),
     );
     await waitFor(async () => (machine.requests.length > 0 ? true : null));
     await machine.close();
@@ -489,7 +495,7 @@ describe("ctx.dialIn", () => {
     );
     try {
       const e = await rejection(
-        provider().stat({ id: d.deviceId }, "/w/a", AbortSignal.timeout(10_000)),
+        provider().stat({ id: d.deviceId }, statArgs, AbortSignal.timeout(10_000)),
       );
       expect(e).toBeInstanceOf(ExtensionPermissionError);
       expect((e as Error).message).toBe(`device ${d.deviceId} is not served by fake-dial-in`);
@@ -501,7 +507,7 @@ describe("ctx.dialIn", () => {
   it("ctx.dialIn.request for a device of another provider throws ExtensionPermissionError", async () => {
     const other = await device(undefined, "device-fake");
     const e = await rejection(
-      provider().stat({ id: other.deviceId }, "/w/a", AbortSignal.timeout(10_000)),
+      provider().stat({ id: other.deviceId }, statArgs, AbortSignal.timeout(10_000)),
     );
     expect(e).toBeInstanceOf(ExtensionPermissionError);
     expect((e as Error).message).toBe(`device ${other.deviceId} is not served by fake-dial-in`);

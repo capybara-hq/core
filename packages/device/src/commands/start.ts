@@ -68,8 +68,8 @@ export async function start(deps: StartDeps): Promise<number> {
     err("Not logged in. Run capybara-device login --url <url> first.");
     return 0;
   }
-  // a credential of an older protocol is never served, and nothing of the old format is read
-  if (!isCurrentCredential(cred)) {
+  // Keep the authenticated enrollment for upgrade settlement. Only v9 is spoken.
+  if (!isCurrentCredential(cred) && cred.protocol !== 8) {
     err(LOG_IN_AGAIN_MESSAGE);
     return 1;
   }

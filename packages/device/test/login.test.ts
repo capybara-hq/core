@@ -21,7 +21,7 @@ import { restrictedUnavailableLoginLine } from "../src/commands/login.js";
 import { logout } from "../src/commands/logout.js";
 import { connectionDir, listConnections } from "../src/connections.js";
 import { ConsentStore } from "../src/consent/consent-store.js";
-import { CONSENT_TEXT, CONSENT_TEXT_DIGEST } from "../src/consent/texts.js";
+import { CONSENT_TEXT } from "../src/consent/texts.js";
 import { pidPath, writePid } from "../src/pid.js";
 import {
   type Credential,
@@ -196,6 +196,7 @@ describe("login --json", () => {
         expiresIn: 600,
       },
       { event: "question", id: "host-services", text: expect.any(Object) },
+      { event: "question", id: "outside-sandbox", text: expect.any(Object) },
       {
         event: "done",
         deviceId: "env-1",
@@ -209,6 +210,22 @@ describe("login --json", () => {
     expect(err.join("\n")).toContain("Logged in. Device env-1");
   });
 
+  it.each([
+    [true, true],
+    [true, false],
+    [false, true],
+    [false, false],
+  ])(
+    "persists independent local limits host=%s outside=%s",
+    async (hostServices, outsideSandbox) => {
+      tokenAnswers = [granted];
+      stdinLines = [hostServices, outsideSandbox].map((value) =>
+        JSON.stringify({ answer: value ? "yes" : "no" }),
+      );
+      expect(await run(["login", "--url", base, "--json"])).toBe(0);
+      expect(new ConsentStore(stateDir()).read()).toMatchObject({ hostServices, outsideSandbox });
+    },
+  );
   it("--json emits the question event and stores the answer", async () => {
     tokenAnswers = [granted];
     stdinLines = [JSON.stringify({ answer: "yes" })];
@@ -223,24 +240,20 @@ describe("login --json", () => {
       },
     });
     // the question comes before done, which ends the login
-    expect(events().map((e) => e.event)).toEqual(["verification", "question", "done"]);
+    expect(events().map((e) => e.event)).toEqual(["verification", "question", "question", "done"]);
     const consent = new ConsentStore(stateDir()).readFile();
     expect(consent).toMatchObject({
-      version: 1,
-      textDigest: CONSENT_TEXT_DIGEST,
-      hostServices: "on",
-      outsideSandbox: "off",
-      services: [],
+      hostServices: true,
+      outsideSandbox: false,
     });
-    expect(statSync(join(stateDir(), "consent.json")).mode & 0o777).toBe(0o600);
+    expect(statSync(join(stateDir(), "ceiling.json")).mode & 0o777).toBe(0o600);
     // the consent text says what the web can approve and the macOS listener residual
     expect(err.join("\n")).toContain(CONSENT_TEXT.en);
-    // logging in again keeps the consent and asks nothing
     out.length = 0;
     tokenAnswers = [granted];
     expect(await run(["login", "--url", base, "--json"])).toBe(0);
-    expect(events().map((e) => e.event)).toEqual(["verification", "done"]);
-    expect(new ConsentStore(stateDir()).read().hostServices).toBe("on");
+    expect(events().map((e) => e.event)).toEqual(["verification", "question", "question", "done"]);
+    expect(new ConsentStore(stateDir()).read().hostServices).toBe(false);
   });
 
   it("--json without a yes answer stores off (ask on the first request)", async () => {
@@ -251,7 +264,7 @@ describe("login --json", () => {
       stdinLines = line === undefined ? [] : [line];
       expect(await run(["login", "--url", base, "--json"])).toBe(0);
       expect(new ConsentStore(stateDir()).readFile()).toMatchObject({
-        hostServices: "off",
+        hostServices: false,
         revision: 1,
       });
     }
@@ -279,8 +292,8 @@ describe("login --json", () => {
     tokenAnswers = [grantedAs({ deviceId: "dev-a" })];
     expect(await run(["login", "--url", base])).toBe(0);
     const conn = stateDir("dev-a");
-    new ConsentStore(conn).set("hostServices", "on");
-    const consentFile = join(conn, "consent.json");
+    new ConsentStore(conn).set("hostServices", true);
+    const consentFile = join(conn, "ceiling.json");
     const before = [credentialPath(conn), consentFile].map((f) => readFileSync(f, "utf8"));
     out.length = 0;
     const url = "url" in change ? base.replace("127.0.0.1", "localhost") : base;

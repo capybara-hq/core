@@ -59,7 +59,7 @@ createServer((conn) => {
 /** What {@link runDeviceServiceConformance} runs against: one running instance of a fresh device. */
 export interface DeviceServiceFixture {
   provider: Pick<DeviceProvider, "ensureService" | "stopService" | "serviceRequest">;
-  /** A running instance with no service started yet. */
+  /** A running instance created with fence token 1 and no service started yet. */
   handle: SandboxHandle;
   /**
    * The device's rules sent with every ensure (default: the whole instance writable, no private
@@ -105,7 +105,8 @@ const DEFAULT_RULES: OperationRules = {
  * running. The fixture's `dispose` always runs.
  */
 export async function runDeviceServiceConformance(fixture: DeviceServiceFixture): Promise<void> {
-  const { provider, handle } = fixture;
+  const { provider } = fixture;
+  const handle = { ...fixture.handle, networkFence: { token: 1 } };
   const ensure = provider.ensureService?.bind(provider);
   const stop = provider.stopService?.bind(provider);
   const request = provider.serviceRequest?.bind(provider);

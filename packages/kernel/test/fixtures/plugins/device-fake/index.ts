@@ -266,6 +266,7 @@ function connectSocket(path: string, signal: AbortSignal): Promise<Socket> {
 
 /** The device service methods of the fake (see the file header). */
 function serviceSurface(
+  base: DeviceProvider,
   root: string,
   binDir: string,
   requireRunning: (h: SandboxHandle) => Promise<void>,
@@ -397,6 +398,7 @@ function serviceSurface(
       if (!DEVICE_SERVICE_ID_RE.test(spec.name))
         throw new Error(`invalid device service id ${spec.name}`);
       await requireRunning(h);
+      await base.stat(h, { path: "/workspace", rules: opts.rules }, signal);
       if (opts?.ifRunning === true) {
         // never starts one; a running one would get the device's current limits again
         const status = await statusOf(h, spec.name);
@@ -897,7 +899,7 @@ export function createFakeSandbox(
   }
 
   if (options.services !== false)
-    Object.assign(provider, serviceSurface(root, binDir, requireRunning, log));
+    Object.assign(provider, serviceSurface(base, root, binDir, requireRunning, log));
   return withFaults(root, provider);
 }
 /**

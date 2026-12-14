@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { hostname } from "node:os";
 import {
   DEVICE_CLOSE_PROVIDER_OFF,
@@ -18,7 +18,6 @@ import {
 import {
   DEVICE_DIAL_IN_PROTOCOL,
   type DeviceBodies,
-  type DeviceKeysChanged,
   parseDeviceFrame,
 } from "@capybara-hq/plugin-sdk/device-protocol";
 import type { WebSocket } from "@fastify/websocket";
@@ -32,7 +31,15 @@ import { KERNEL_BUS, KERNEL_LOGGER, REDIS } from "../infra/tokens.js";
 import type { KernelLogger } from "../log.js";
 import { DialInAccess } from "./access.js";
 import { DeviceSettingsPush } from "./device-settings.js";
-import { storedResult, wireFrameOf } from "./envelope.js";
+import {
+  cleanupBody,
+  type RequestFrame,
+  storedResult,
+  TRANSPORT_BOUND_MS,
+  timedBody,
+  timedFrame,
+  wireFrameOf,
+} from "./envelope.js";
 import { DialInHandlers, type DialInServing, type DialInUnavailable } from "./handlers.js";
 import {
   DEVICE_TAKEN_PREFIX,
@@ -328,6 +335,70 @@ class DeviceConnection {
   /** The program run the hello named (`programRunId`), published with the capacity. */
   private programRunId: string | undefined;
   private ready = false;
+  private receipt: ((frame: Extract<DialInMachineFrame, { type: "settled" }>) => void) | undefined;
+  private readonly probes = new Map<string, { pong: () => void; cancel: () => void }>();
+
+  private async current(cleanup: boolean) {
+    if (
+      this.state !== "holding" ||
+      !(await this.gw.machines.dispatchable(this.identity, this.credential, cleanup))
+    )
+      return false;
+    return this.ownsLease();
+  }
+
+  private async ownsLease() {
+    return (
+      (await this.gw.redis.get(deviceLeaseKey(this.deviceId))) === this.token &&
+      this.state === "holding" &&
+      !this.lease?.lost.aborted &&
+      this.socket.readyState === this.socket.OPEN
+    );
+  }
+
+  private async settle(): Promise<boolean> {
+    const snapshot = await this.gw.machines.settlement(this.identity, this.credential);
+    if (!(await this.ownsLease())) return false;
+    if (!snapshot) return true;
+    if (this.protocol !== DEVICE_DIAL_IN_PROTOCOL) return false;
+    const { fence } = snapshot;
+    const challenge = randomUUID();
+    const timeout = this.gw.settlementTimeoutMs;
+    const start = performance.now();
+    const wall = Date.now();
+    const active = () =>
+      performance.now() - start <= timeout && Date.now() >= wall && Date.now() - wall <= timeout;
+    const ok = await new Promise<boolean>((resolve, reject) => {
+      const finish = (result: boolean) => {
+        clearTimeout(timer);
+        this.ended.signal.removeEventListener("abort", abort);
+        this.receipt = undefined;
+        resolve(result);
+      };
+      const abort = () => finish(false);
+      const timer = setTimeout(abort, timeout);
+      this.ended.signal.addEventListener("abort", abort, { once: true });
+      this.receipt = (frame) =>
+        finish(frame.ok && frame.fence === fence && frame.challenge === challenge && active());
+      try {
+        this.socket.send(JSON.stringify({ type: "settle", fence, challenge }));
+      } catch (error) {
+        reject(error);
+        abort();
+      }
+    });
+    if (!ok || !(await this.ownsLease()) || !active()) return false;
+    await this.whileHolding(() =>
+      this.gw.machines.confirmSettlement(
+        this.identity,
+        this.credential,
+        snapshot,
+        this.ended.signal,
+      ),
+    );
+    return this.ownsLease();
+  }
+
   /** Consecutive failed capacity publications on ping (this socket's own state). */
   private publishFailures = 0;
   private async publishCapacity(): Promise<void> {
@@ -352,7 +423,7 @@ class DeviceConnection {
 
   /**
    * Where other replicas hop a device stream to: the holder record `{ token, address }` next to
-   * the lease (written at the claim, refreshed with the capacity), read only under that token.
+   * the lease (written at ready, refreshed with the capacity), read only under that token.
    */
   private async writeAddress(): Promise<void> {
     await this.gw.redis.eval(
@@ -372,8 +443,9 @@ class DeviceConnection {
   }
 
   /** Opens a stream to the machine on this socket ({@link DialInStreams.openStream}). */
-  openStream(body: unknown, signal: AbortSignal): Promise<DeviceStream> {
-    if (!this.serving) return Promise.reject(new DeviceOfflineError(this.deviceId));
+  async openStream(body: unknown, signal: AbortSignal): Promise<DeviceStream> {
+    if (!this.serving || !(await this.inOrg(() => this.current(false))))
+      return Promise.reject(new DeviceOfflineError(this.deviceId));
     return this.streams.openStream(body, signal);
   }
 
@@ -405,7 +477,11 @@ class DeviceConnection {
       HELLO_TIMEOUT_MS,
     );
     this.schedulePing();
-    socket.on("pong", () => {
+    socket.on("pong", (data) => {
+      if (data.length) {
+        this.probes.get(data.toString("hex"))?.pong();
+        return;
+      }
       this.missedPongs = 0;
       this.inOrg(() => this.traffic());
     });
@@ -496,6 +572,14 @@ class DeviceConnection {
       this.close(DEVICE_CLOSE.protocol, "invalid frame");
       return;
     }
+    if (frame.type === "settled") {
+      if (!this.receipt) {
+        await this.close(DEVICE_CLOSE.protocol, "Unexpected settlement receipt");
+        return;
+      }
+      this.receipt(frame);
+      return;
+    }
     if (frame.type === "hello") {
       if (this.state !== "hello") {
         this.close(DEVICE_CLOSE.protocol, "hello sent twice");
@@ -513,12 +597,10 @@ class DeviceConnection {
         return;
       }
       let consent: MachineConsent | undefined;
-      let keys: Pick<DeviceKeysChanged, "keys" | "keysRevision"> | undefined;
       try {
         consent = helloConsent(this.protocol, frame.body);
         if (this.protocol === DEVICE_DIAL_IN_PROTOCOL) {
-          const hello = parseDeviceFrame(frame.body, "hello");
-          keys = { keys: hello.keys ?? [], keysRevision: hello.keysRevision };
+          parseDeviceFrame(frame.body, "hello");
         }
       } catch (e) {
         this.gw.log.warn("device sent an invalid consent in its hello", {
@@ -533,12 +615,12 @@ class DeviceConnection {
       this.state = "claiming";
       // set before the first await: an event that follows is handled after the hello
       const hello = frame;
-      this.handled = this.welcome(hello, consent, keys);
+      this.handled = this.welcome(hello, consent);
       await this.handled;
       return;
     }
     if (frame.type === "event") {
-      if (this.state === "hello") {
+      if (this.state === "hello" || (!this.ready && this.protocol === DEVICE_DIAL_IN_PROTOCOL)) {
         this.close(DEVICE_CLOSE.protocol, "hello expected");
         return;
       }
@@ -608,16 +690,18 @@ class DeviceConnection {
   private async welcome(
     hello: Extract<DialInMachineFrame, { type: "hello" }>,
     consent: MachineConsent | undefined,
-    keys: Pick<DeviceKeysChanged, "keys" | "keysRevision"> | undefined,
   ): Promise<void> {
     if (!(await this.claim())) return;
     try {
+      if (!(await this.settle())) {
+        await this.close(DEVICE_CLOSE.internal, "Legacy settlement unconfirmed; reconnect");
+        return;
+      }
       await this.whileHolding(() =>
         this.gw.machines.recordConnect(
           this.identity.machineId,
           { ...hello.program, runId: hello.programRunId },
           consent,
-          keys,
         ),
       );
     } catch (e) {
@@ -625,12 +709,14 @@ class DeviceConnection {
         deviceId: this.deviceId,
         error: errMsg(e),
       });
-      if (consent !== undefined || keys !== undefined) {
-        await this.close(DEVICE_CLOSE.internal, "internal error");
-        return;
-      }
+      await this.close(DEVICE_CLOSE.internal, "internal error");
+      return;
     }
     if (this.state !== "holding") return;
+    if (!(await this.current(true))) {
+      await this.close(DEVICE_CLOSE.internal, "Enrollment changed");
+      return;
+    }
     let serving: DialInServing | DialInUnavailable;
     try {
       serving = await this.gw.handlers.forDevice(this.deviceId);
@@ -752,10 +838,6 @@ class DeviceConnection {
         await this.whileHolding(async () => {
           if (event.type === "consent")
             await this.gw.consents.record(this.identity.machineId, event.consent);
-          else if (event.type === "keys")
-            await this.gw.machines.recordKeys(this.identity.machineId, event);
-          else if (event.type === "signature.refused")
-            await this.gw.machines.recordSignatureRefusal(this.identity, event);
         });
       } catch (e) {
         this.gw.log.warn("could not record a device's security event", {
@@ -766,7 +848,8 @@ class DeviceConnection {
         return;
       }
     }
-    if (this.state === "closed" || this.accepted === undefined) return;
+    if (this.state === "closed" || this.accepted === undefined || !(await this.current(false)))
+      return;
     try {
       // read again: a provider switched off (or replaced) since the hello gets no more frames; one
       // switched off closes the machine (a backstop for a lost switch-off notice)
@@ -867,7 +950,6 @@ class DeviceConnection {
         return false;
       }
       lease.lost.addEventListener("abort", onLost, { once: true });
-      await this.writeAddress();
       await this.subscribe(deviceReqTopic(env), () => this.drain());
       await this.subscribe(deviceRevokedTopic(env), (p) => {
         const message = p as Partial<MachineRevokedMessage> | null;
@@ -915,6 +997,7 @@ class DeviceConnection {
     if (this.effectiveCap === undefined || Buffer.byteLength(raw) > this.effectiveCap)
       throw new Error("Check frame limits: ready cannot fit");
     // published before ready: a reader that sees the machine ready also finds its capacity
+    if (!(await this.current(true))) throw new Error("Enrollment changed before ready");
     await this.publishCapacity();
     if (this.state !== "holding") return;
     this.gw.log.info("device connected", {
@@ -937,7 +1020,7 @@ class DeviceConnection {
   /** Queues one drain of the request list after the ones already queued. */
   private drain(): void {
     this.chain = this.chain
-      .then(() => this.drainOnce())
+      .then(() => this.inOrg(() => this.drainOnce()))
       .catch((e: unknown) => {
         this.gw.log.warn("device request drain failed", {
           deviceId: this.deviceId,
@@ -954,8 +1037,7 @@ class DeviceConnection {
         await this.close(DEVICE_CLOSE.protocol, "Frame capacity changed; reconnect");
         return;
       }
-      // no lease fencing needed: the pop is atomic, so each frame reaches one connection only, and
-      // a holder that lost its lease still talks to the device's own machine (or puts it back)
+      // The pop is atomic. Check current authority and the lease again before dispatch.
       const raw = (await this.gw.redis.eval(
         TAKE,
         1,
@@ -982,6 +1064,19 @@ class DeviceConnection {
         continue;
       }
       const { send, text } = decision;
+      if (send.type === "cancel") this.probes.get(this.probeKey(send.id).toString("hex"))?.cancel();
+      if (
+        send.type === "req" &&
+        this.protocol === DEVICE_DIAL_IN_PROTOCOL &&
+        timedBody(send.body)
+      ) {
+        this.probe(send, decision.queuedAt, cap);
+        continue;
+      }
+      if (send.type === "req" && !(await this.current(cleanupBody(send.body)).catch(() => false))) {
+        await this.store({ id: send.id }, "Machine is not ready for this request");
+        continue;
+      }
       const ttlMs =
         this.gw.graceMs() + (send.type === "req" ? send.deadlineMs : 0) + LIST_TTL_MARGIN_MS;
       if (this.state !== "holding" || this.socket.readyState !== this.socket.OPEN) {
@@ -997,6 +1092,71 @@ class DeviceConnection {
         continue;
       }
       this.socket.send(text);
+    }
+  }
+
+  private probeKey(id: string): Buffer {
+    return Buffer.from(`cp9:${createHash("sha256").update(id, "utf8").digest("hex")}`, "ascii");
+  }
+
+  /** A delayed pong must never hold up the stop and cancellation lane. */
+  private probe(req: RequestFrame, queuedAt: number | undefined, cap: number): void {
+    const { id } = req;
+    const payload = this.probeKey(id);
+    const key = payload.toString("hex");
+    const start = performance.now();
+    const wall = Date.now();
+    const refuse = () => this.store({ id }, "Unable to establish a fresh device deadline; retry");
+    if (queuedAt === undefined || this.probes.size >= 32 || this.probes.has(key) || !this.serving) {
+      void refuse();
+      return;
+    }
+    const finish = () => {
+      clearTimeout(timer);
+      this.probes.delete(key);
+    };
+    const cancel = () => {
+      finish();
+      void refuse();
+    };
+    const timer = setTimeout(cancel, TRANSPORT_BOUND_MS);
+    let consumed = false;
+    const dispatch = async () => {
+      try {
+        const current = await this.current(false);
+        if (!this.probes.has(key)) return;
+        const now = Date.now();
+        const elapsed = performance.now() - start;
+        if (
+          !current ||
+          elapsed > TRANSPORT_BOUND_MS ||
+          now - wall > TRANSPORT_BOUND_MS ||
+          now < wall ||
+          Math.abs(now - wall - elapsed) > 100 ||
+          this.gw.maxFrameBytes() < cap
+        )
+          return cancel();
+        const text = JSON.stringify(timedFrame(req, queuedAt, now));
+        if (Buffer.byteLength(text) > cap) return cancel();
+        finish();
+        this.socket.send(text);
+      } catch {
+        if (this.probes.has(key)) cancel();
+        else this.close(DEVICE_CLOSE.internal, "Request delivery failed");
+      }
+    };
+    this.probes.set(key, {
+      cancel,
+      pong: () => {
+        if (consumed) return;
+        consumed = true;
+        void this.inOrg(dispatch);
+      },
+    });
+    try {
+      this.socket.ping(payload);
+    } catch {
+      cancel();
     }
   }
 
@@ -1139,6 +1299,7 @@ class DeviceConnection {
     // never rejects: timers, listeners and chains call close() without awaiting it
     this.released = (async () => {
       this.ended.abort();
+      for (const probe of this.probes.values()) probe.cancel();
       this.streams.closeAll();
       // a consent write already running ends before a newer connection can claim the lease
       await this.consentWrites;
@@ -1250,6 +1411,7 @@ export class DialInGateway {
   private stopping = false;
   /** How often connections are pinged ({@link PING_INTERVAL_MS}; a test seam). */
   pingIntervalMs = PING_INTERVAL_MS;
+  settlementTimeoutMs = 30000;
   /** How long a machine has to answer a stream open ({@link STREAM_OPEN_TIMEOUT_MS}; test seam). */
   streamOpenTimeoutMs = STREAM_OPEN_TIMEOUT_MS;
   /** How often a held connection re-checks its credential ({@link REAUTH_EVERY_MS}; test seam). */
@@ -1262,8 +1424,9 @@ export class DialInGateway {
       | "authenticate"
       | "isDeviceDeleted"
       | "recordConnect"
-      | "recordKeys"
-      | "recordSignatureRefusal"
+      | "settlement"
+      | "confirmSettlement"
+      | "dispatchable"
       | "touch"
       | "oweProviderOffStops"
     >,
@@ -1332,8 +1495,15 @@ export class DialInGateway {
    * ({@link DialInStreams}). Throws `DialInStreamElsewhereError` when another replica holds it
    * (hop to {@link holderAddress}), `DeviceOfflineError` when none does.
    */
-  async openStream(deviceId: string, body: unknown, signal: AbortSignal): Promise<DeviceStream> {
+  async openStream(
+    deviceId: string,
+    body: unknown,
+    signal: AbortSignal,
+    expectedConnectionId?: string,
+  ): Promise<DeviceStream> {
     const conn = this.serving(deviceId);
+    if (conn && expectedConnectionId !== undefined && conn.connectionId !== expectedConnectionId)
+      throw new DeviceOfflineError(deviceId);
     if (conn !== undefined) return conn.openStream(body, signal);
     const holder = await this.redis.get(deviceLeaseKey(deviceId));
     // a connection of this replica still claiming or before ready is not elsewhere
@@ -1445,7 +1615,7 @@ export class DialInGateway {
    */
   connectionCount(): number {
     let n = 0;
-    for (const c of this.connections) if (c.state === "holding") n++;
+    for (const c of this.connections) if (c.serving) n++;
     return n;
   }
 

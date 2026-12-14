@@ -95,7 +95,7 @@ async function freshInstance(provider: DeviceProvider, { rules }: { rules: Opera
     fence: { token: 1 },
   });
   return {
-    h,
+    h: { ...h, networkFence: { token: 1 } },
     dispose: async () => {
       await provider.destroy(h, signal(), null);
       await provider.destroyFileSystem(fileSystem, signal());
@@ -158,4 +158,31 @@ it("reports the provider description and file system revision", async () => {
     home: null,
     description: { en: "Test device (a local directory, no isolation)" },
   });
+});
+
+it("rejects unfenced work and stale widening even after replacing the instance", async () => {
+  const provider = fake();
+  const signal = AbortSignal.timeout(30_000);
+  const name = `cap-device-${randomUUID()}`;
+  const fileSystem = await provider.createFileSystem({ name, limits, signal });
+  const wide: OperationRules = { writeRoots: "instance", privateHosts: [], publicNetwork: "open" };
+  const rules = { ...wide, publicNetwork: { allowlist: [] } };
+  const args = { name, fileSystem, limits, signal, rules };
+  const h = await provider.create({ ...args, fence: { token: 1 } });
+  const stat = { path: "/workspace", rules: wide };
+  await expect(provider.stat(h, stat, signal)).rejects.toThrow();
+  await provider.stat({ ...h, networkFence: { token: 3 } }, { ...stat, rules }, signal);
+  await expect(
+    fake().stat({ ...h, networkFence: { token: 2 } }, stat, signal),
+  ).rejects.toMatchObject({ name: "StaleFenceError" });
+  await provider.destroy(h, signal, { token: 4 });
+  await expect(fake().create({ ...args, rules: wide, fence: { token: 2 } })).rejects.toMatchObject({
+    name: "StaleFenceError",
+  });
+  const replacement = await provider.create({ ...args, fence: { token: 5 } });
+  await expect(
+    fake().stat({ ...replacement, networkFence: { token: 3 } }, stat, signal),
+  ).rejects.toMatchObject({ name: "StaleFenceError" });
+  await provider.destroy(replacement, signal, null);
+  await provider.destroyFileSystem(fileSystem, signal);
 });

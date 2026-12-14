@@ -111,6 +111,12 @@ export function stateLockPath(dir: string): string {
  * by `login` ({@link removeOldFormatFiles}).
  */
 export const OLD_FORMAT_FILES: readonly string[] = Object.freeze([
+  "keys.json",
+  "replay.json",
+  "revoked.json",
+  "signed.json",
+  "prompts.json",
+  "consent.json",
   "policy.json",
   "policy.json.lock",
   "host-services.json",

@@ -194,7 +194,7 @@ export function ownerOperationRules(
   return parseOperationRules({
     writeRoots: ownerWriteRoots(f),
     privateHosts:
-      f.place.declarations?.privateHosts === false
+      f.place.declarations?.privateHosts !== true
         ? []
         : ownerPrivateHosts(f.remembered, f.runGrants),
     publicNetwork: "open",

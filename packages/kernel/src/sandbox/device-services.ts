@@ -144,16 +144,10 @@ export class DeviceServices {
   }
 
   /**
-   * Applies the device's current limits to the service when it runs (the device's allowlist
-   * changed outside a tool call). An `ifRunning` ensure first: a stopped service needs nothing
-   * now (the next use applies the limits), so it answers that status and the instance is left as
-   * it is. A running one: the limits go to the running instance as a use's exclusive step applies
-   * them ({@link SandboxService.applyLimitsIfRunning}: the provider's `update`, or a recreate on
-   * the kept files, which ends the services with the old instance); once applied, a second
-   * `ifRunning` ensure on the instance as it is recorded now, on its own budget
-   * ({@link POST_APPLY_ENSURE_TIMEOUT_MS}, not `signal`: a provider that restarts a service on a
-   * network change does it there). It never resumes or starts anything. The status, or null
-   * without a running instance.
+   * Narrow even when the named service has stopped: other work can still be running.
+   * A read-only status probe lets a stopped service defer a widening. When the provider
+   * cannot report status, apply the baseline before the first rules-bearing call.
+   * Never resume a suspended instance or start a service here.
    */
   async refresh(
     use: SandboxUseContext,
@@ -161,16 +155,20 @@ export class DeviceServices {
     signal: AbortSignal,
   ): Promise<DeviceServiceStatus | null> {
     assertServiceName(name);
-    const found = await this.ifRunningEnsure(use.orgId, use.deviceId, name, signal);
-    if (found === null || found.state !== "running") return found;
-    if ((await this.sandbox.applyLimitsIfRunning(use, signal)) !== "applied") return found;
-    // its own budget, never what the wait left of the caller's: a provider restarts the service
-    // on the new network here (device-local), so a spent caller signal must not skip it
+    const narrowed = await this.sandbox.applyLimitsIfRunning(use, signal, true);
+    if (narrowed === "not_running") return null;
+    let applied = narrowed === "applied";
+    if (!applied) {
+      const found = await this.status(use, name, signal);
+      if (found?.state === "stopped") return found;
+      applied = (await this.sandbox.applyLimitsIfRunning(use, signal)) === "applied";
+    }
+    // The post-apply ensure has its own budget even when the wait spent the caller's.
     return this.ifRunningEnsure(
       use.orgId,
       use.deviceId,
       name,
-      AbortSignal.timeout(POST_APPLY_ENSURE_TIMEOUT_MS),
+      applied ? AbortSignal.timeout(POST_APPLY_ENSURE_TIMEOUT_MS) : signal,
     );
   }
 

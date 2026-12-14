@@ -4,6 +4,7 @@ import {
   assertDeviceProviderDeclarations,
   DEVICE_PROVIDER_EXTENSION_POINT,
   DeviceAccessError,
+  type DeviceFence,
   type DeviceProvider,
   DeviceReplacementRequiredError,
   DeviceRequestNotSentError,
@@ -24,11 +25,13 @@ import {
   parseDeviceReport,
   parseExecRequest,
   parseExecResult,
+  type SandboxHandle,
   type SandboxLimits,
   SandboxOperationOutcomeUnknownError,
   SandboxScopeDeniedError,
   SandboxWorkUnsettledError,
   type ServiceAdmission,
+  type ServiceNetworkRoute,
   type ServicePlacement,
 } from "../src/index.js";
 
@@ -52,6 +55,20 @@ const request = {
 };
 
 describe("device-provider@2", () => {
+  it("reserves the network fence for the handle and keeps create fenced separately", () => {
+    expectTypeOf<SandboxHandle["networkFence"]>().toEqualTypeOf<DeviceFence | undefined>();
+    expectTypeOf<Parameters<DeviceProvider["create"]>[0]["fence"]>().toEqualTypeOf<DeviceFence>();
+    const networkFence = { token: 0 };
+    expect(() => parseExecRequest({ ...request, networkFence })).toThrow();
+    expect(() => parseExecRequest({ ...request, rules: { ...rules, networkFence } })).toThrow();
+    expect(() =>
+      parseDeviceFrame(
+        { op: "resume", args: { rules: { ...rules, writeRoots: [] }, networkFence } },
+        "req",
+      ),
+    ).toThrow();
+  });
+
   it("recognizes the replacement signal across SDK copies only with the exact name and tag", () => {
     const signal = new DeviceReplacementRequiredError("cold replacement needed");
     expect(isDeviceReplacementRequired(signal)).toBe(true);
@@ -279,6 +296,7 @@ describe("device-provider@2", () => {
       timeoutMs: number;
       signal: AbortSignal;
       admission?: ServiceAdmission;
+      route?: ServiceNetworkRoute;
     }>();
     expectTypeOf<Parameters<DeviceProvider["exec"]>[1]>().toEqualTypeOf<
       Omit<ExecRequest, "background">

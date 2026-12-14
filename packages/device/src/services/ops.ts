@@ -3,8 +3,13 @@ import {
   DEVICE_SERVICE_MAX_MESSAGE,
   isSandboxScopeDeniedError,
   type OperationRules,
+  parseServiceAdmission,
+  parseServicePlacement,
+  type ServiceAdmission,
+  type ServicePlacement,
 } from "@capybara-hq/plugin-sdk";
 import { parseDeviceServiceRules } from "@capybara-hq/plugin-sdk/device-protocol";
+import type { ReceiptTiming } from "../deadlines.js";
 import { SandboxRuntimeError } from "../exec/operation-types.js";
 import { ENV_NAME_RE } from "../exec/shared.js";
 import { HostConsentNeededError, type HostConsentReason } from "./host-consent.js";
@@ -38,14 +43,7 @@ export const MAX_SERVICE_REQUEST_TIMEOUT_MS = 600_000;
  *   (`<device dir>/svc-files/<name>`) when they were written under the same digest, and otherwise
  *   answers `files_needed` (send again with the files). A start with neither files nor a digest
  *   answers `files_needed` too. `host: true` starts a host service (outside the device sandbox, as
- *   the machine's user) and only while the owner's consent on the machine holds for its files (the
- *   start may ask in a dialog there): otherwise it answers `consent_needed` with `{ key, digest,
- *   reason, prompt? }` (the service id, the SDK digest of the files, why, and the prompt a
- *   headless machine queued for `capybara-device prompts allow <id>`); a host `filesDigest` must
- *   be that SDK digest.
- * - `{ op: "service.consent", name }` answers `{ allowed, pendingDigest? }`: whether the owner
- *   approved the host service while host services are on, and the digest a queued prompt waits
- *   with.
+ *   the machine's user) within its local ceiling and under a kernel placement.
  * - `{ op: "service.stop", name }` answers null.
  * - `{ op: "service.status", name }` answers the `DeviceServiceStatus`.
  * - `{ op: "service.request", name, body, timeoutMs }` answers `{ body }` (base64 both ways).
@@ -61,11 +59,17 @@ export type ServiceOpBody =
       ifRunning?: boolean;
       filesDigest?: string;
       host?: true;
+      placement?: ServicePlacement;
     }
-  | { op: "service.consent"; name: string }
   | { op: "service.stop"; name: string }
   | { op: "service.status"; name: string }
-  | { op: "service.request"; name: string; body: Uint8Array; timeoutMs: number }
+  | {
+      op: "service.request";
+      name: string;
+      body: Uint8Array;
+      timeoutMs: number;
+      admission?: ServiceAdmission;
+    }
   | { op: "service.event.ack"; name: string; seq: number };
 
 /** The answer body of a service op (the `res` envelope's body). */
@@ -79,7 +83,6 @@ export type ServiceOpAnswer =
         key: string;
         digest: string;
         reason: HostConsentReason;
-        prompt?: string;
       };
     }
   | {
@@ -133,7 +136,11 @@ export function parseServiceOpBody(body: unknown): ServiceOpBody {
   const o = record(body, "A service request");
   const op = o.op;
   if (op === "service.ensure") {
-    keys(o, ["op", "spec", "rules", "ifRunning", "filesDigest", "host"], "service.ensure");
+    keys(
+      o,
+      ["op", "spec", "rules", "ifRunning", "filesDigest", "host", "placement"],
+      "service.ensure",
+    );
     if (o.host !== undefined && o.host !== true) invalid("service.ensure host must be true");
     if (
       o.filesDigest !== undefined &&
@@ -142,6 +149,15 @@ export function parseServiceOpBody(body: unknown): ServiceOpBody {
       invalid("service.ensure filesDigest must be 1 to 128 characters of A-Z a-z 0-9 : _ -");
     if (o.ifRunning !== undefined && typeof o.ifRunning !== "boolean")
       invalid("service.ensure ifRunning must be a boolean");
+    let placement: ServicePlacement | undefined;
+    try {
+      placement = parseServicePlacement(o.placement, {
+        host: o.host as true | undefined,
+        ifRunning: o.ifRunning as boolean | undefined,
+      });
+    } catch (e) {
+      invalid((e as Error).message);
+    }
     const s = record(o.spec, "service.ensure spec");
     keys(s, ["name", "runtime", "entry", "args", "files", "env"], "service.ensure spec");
     if (s.runtime !== undefined && s.runtime !== "node")
@@ -184,17 +200,18 @@ export function parseServiceOpBody(body: unknown): ServiceOpBody {
         ...(o.host === true && { host: true as const }),
       },
       rules,
+      ...(placement && { placement }),
       ...(o.ifRunning === true && { ifRunning: true }),
       ...(typeof o.filesDigest === "string" && { filesDigest: o.filesDigest }),
       ...(o.host === true && { host: true as const }),
     };
   }
-  if (op === "service.stop" || op === "service.status" || op === "service.consent") {
+  if (op === "service.stop" || op === "service.status") {
     keys(o, ["op", "name"], op);
     return { op, name: str(o.name, `${op} name`, 80) };
   }
   if (op === "service.request") {
-    keys(o, ["op", "name", "body", "timeoutMs"], op);
+    keys(o, ["op", "name", "body", "timeoutMs", "admission"], op);
     const timeoutMs = o.timeoutMs;
     if (
       typeof timeoutMs !== "number" ||
@@ -208,7 +225,20 @@ export function parseServiceOpBody(body: unknown): ServiceOpBody {
     const decoded = base64(o.body, "service.request body");
     if (decoded.byteLength > DEVICE_SERVICE_MAX_MESSAGE)
       invalid(`service.request body exceeds ${DEVICE_SERVICE_MAX_MESSAGE} bytes`);
-    return { op, name: str(o.name, "service.request name", 80), body: decoded, timeoutMs };
+    let admission: ServiceAdmission | undefined;
+    try {
+      if (o.admission !== undefined) admission = parseServiceAdmission(o.admission);
+    } catch (e) {
+      invalid((e as Error).message);
+    }
+    if (admission && admission.service !== o.name) invalid("Wrong service admission");
+    return {
+      op,
+      name: str(o.name, "service.request name", 80),
+      body: decoded,
+      timeoutMs,
+      ...(admission && { admission }),
+    };
   }
   if (op === "service.event.ack") {
     keys(o, ["op", "name", "seq"], op);
@@ -231,7 +261,7 @@ export async function serveServiceOp(
   body: unknown,
   signal: AbortSignal,
   /** Waits that can outlast the request envelope end early enough to send a response. */
-  opts: { deadlineMs?: number } = {},
+  opts: { deadlineMs?: number; timing?: ReceiptTiming } = {},
 ): Promise<ServiceOpAnswer> {
   try {
     const parsed = parseServiceOpBody(body);
@@ -250,6 +280,7 @@ export async function serveServiceOp(
               ])
             : signal;
         const result = await services.ensure(parsed.spec, parsed.rules.publicNetwork, wait, {
+          ...(parsed.placement && { placement: parsed.placement }),
           ...(parsed.ifRunning && { ifRunning: true }),
           ...(parsed.filesDigest !== undefined && { filesDigest: parsed.filesDigest }),
         });
@@ -260,8 +291,6 @@ export async function serveServiceOp(
         return { ok: true, result: null };
       case "service.status":
         return { ok: true, result: services.status(parsed.name) };
-      case "service.consent":
-        return { ok: true, result: services.consent(parsed.name) };
       case "service.event.ack":
         await services.ackEvent(parsed.name, parsed.seq);
         return { ok: true, result: null };
@@ -273,6 +302,8 @@ export async function serveServiceOp(
         const reply = await services.request(parsed.name, parsed.body, {
           timeoutMs,
           signal,
+          ...(parsed.admission && { admission: parsed.admission }),
+          ...(opts.timing && { timing: opts.timing }),
         });
         return { ok: true, result: { body: Buffer.from(reply).toString("base64") } };
       }
@@ -288,7 +319,6 @@ export async function serveServiceOp(
           key: error.key,
           digest: error.digest,
           reason: error.reason,
-          ...(error.prompt !== undefined && { prompt: error.prompt }),
         },
       };
     return {

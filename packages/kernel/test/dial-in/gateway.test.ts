@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { connect as tcpConnect } from "node:net";
+import { DEVICE_DIAL_IN_PROTOCOL } from "@capybara-hq/plugin-sdk/device-protocol";
 import {
   FAKE_DIAL_IN_PROTOCOL,
   startTestPostgres,
@@ -9,6 +10,7 @@ import {
 import { Redis } from "ioredis";
 import { sql } from "kysely";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import WebSocket from "ws";
 import { EXTENSION_RLS_PREDICATE } from "../../src/db/extension-rls-predicate.js";
 import type { KernelSchemaDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
@@ -24,9 +26,11 @@ import {
   deviceTakenKey,
   deviceTakeoverTopic,
 } from "../../src/dial-in/keys.js";
+import { MachineConsents } from "../../src/dial-in/machine-consent.js";
 import { DialInMachines } from "../../src/dial-in/machines.js";
 import { DialInRelay } from "../../src/dial-in/relay.js";
 import { deviceJson } from "../../src/extensions/isolated/codecs/device-controls.js";
+import { KernelDb } from "../../src/infra/database/kernel-db.js";
 import { currentScope, withOrgScope } from "../../src/infra/database/org-scope.js";
 import { TransactionHost } from "../../src/infra/database/transaction-host.js";
 import { credentialRedisKey } from "../../src/infra/throttler/credential-throttler.js";
@@ -34,7 +38,12 @@ import { NAMED_THROTTLERS } from "../../src/infra/throttler/named-throttlers.js"
 import { DeviceProviders } from "../../src/sandbox/providers.js";
 import { DeviceProgramRestartedError } from "../../src/sandbox/request-not-sent.js";
 import { legacyDbFor } from "../helpers/conversations.js";
-import { EnvelopeMachine, type KernelReq, refusal } from "../helpers/dial-in-machine.js";
+import {
+  EnvelopeMachine,
+  helloEnvelope,
+  type KernelReq,
+  refusal,
+} from "../helpers/dial-in-machine.js";
 import { accountsFor } from "../helpers/identity.js";
 import { testMembers } from "../helpers/members.js";
 import { bootstrapFixture, fakeDialInPkg } from "../helpers/plugin-packages.js";
@@ -205,6 +214,399 @@ const held = async (deviceId: string) => {
 };
 const codeOf = (body: string) => (JSON.parse(body) as { error: { code: string } }).error.code;
 
+describe("protocol 9 admission", () => {
+  const consent = { epoch: "original", revision: 1, hostServices: true, outsideSandbox: true };
+  const body = {
+    roots: { workspace: "/w", skills: "/s", tmp: "/t" },
+    sessionIsolation: false,
+    consent,
+  };
+  async function fixture() {
+    const m = await connected();
+    const gw = k.app.get(DialInGateway);
+    const onHello = vi.fn(async () => ({ ok: true as const }));
+    const handler = vi.spyOn(gw.handlers, "forDevice").mockResolvedValue({
+      plugin: "fake-dial-in",
+      protocol: DEVICE_DIAL_IN_PROTOCOL,
+      handler: { onHello },
+    });
+    const sockets: WebSocket[] = [];
+    async function dial(hello: unknown = body, autoPong = true) {
+      const ws = new WebSocket(url, {
+        headers: {
+          Authorization: `Bearer ${m.credential}`,
+          "X-Capybara-Device-Protocol": DEVICE_DIAL_IN_PROTOCOL,
+        },
+        autoPong,
+      });
+      sockets.push(ws);
+      const closed = new Promise<number>((resolve) => ws.once("close", (code) => resolve(code)));
+      const frame = () =>
+        new Promise<Record<string, unknown>>((resolve, reject) => {
+          const ended = (code: number) => reject(new Error(`Closed before frame: ${code}`));
+          ws.once("close", ended);
+          ws.once("message", (data) => {
+            ws.off("close", ended);
+            resolve(JSON.parse(data.toString()));
+          });
+        });
+      await new Promise<void>((resolve, reject) => {
+        ws.once("open", resolve);
+        ws.once("error", reject);
+      });
+      ws.send(
+        JSON.stringify({ ...helloEnvelope(), protocol: DEVICE_DIAL_IN_PROTOCOL, body: hello }),
+      );
+      return { ws, closed, frame };
+    }
+    const fence = randomUUID();
+    const hostId = randomUUID();
+    async function quarantine() {
+      await sql`insert into capybara.sandbox_operation_intents
+        (operation_id,org_id,account_id,device_id,ordinal,method,input_hash,epochs,provider,provider_version,
+         deadline,retain_until,state,execution_id,revoke_acknowledged,outcome_unknown,legacy,legacy_method,tag,rules)
+        values (${hostId},${orgId},${m.accountId},${m.deviceId},0,'exec','input','{}','fake-dial-in','1',
+          now(),now()+interval '1 day','revoked','execution',false,true,true,'exec',${hostId},'{}')`.execute(
+        raw,
+      );
+      await db
+        .updateTable("device_machines")
+        .set({ legacy_settlement_fence: fence, legacy_settlement_boot_id: "prior" })
+        .where("id", "=", m.machineId)
+        .execute();
+      await db
+        .insertInto("device_host_services")
+        .values({
+          org_id: orgId,
+          device_id: m.deviceId,
+          extension: "agents",
+          service: "test",
+          stop_owed_at: new Date(),
+        })
+        .execute();
+      await db
+        .insertInto("device_private_hosts")
+        .values({
+          id: hostId,
+          org_id: orgId,
+          device_id: m.deviceId,
+          granted_by: m.accountId,
+          host: "internal.test",
+          kill_tags: ["old-tag"],
+          revoked_at: new Date(),
+        })
+        .execute();
+    }
+    async function debt() {
+      const row = await db
+        .selectFrom("device_machines")
+        .select(["legacy_settlement_fence", "legacy_settlement_boot_id"])
+        .where("id", "=", m.machineId)
+        .executeTakeFirstOrThrow();
+      const host = await db
+        .selectFrom("device_private_hosts")
+        .select("kill_acked_at")
+        .where("id", "=", hostId)
+        .executeTakeFirstOrThrow();
+      const services = await db
+        .selectFrom("device_host_services")
+        .select("service")
+        .where("device_id", "=", m.deviceId)
+        .execute();
+      const operation = await db
+        .selectFrom("sandbox_operation_intents")
+        .select(["state", "outcome_unknown", "revoke_acknowledged"])
+        .where("operation_id", "=", hostId)
+        .executeTakeFirstOrThrow();
+      expect(operation).toEqual({
+        state: "revoked",
+        outcome_unknown: true,
+        revoke_acknowledged: row.legacy_settlement_fence === null,
+      });
+      return [
+        row.legacy_settlement_fence,
+        row.legacy_settlement_boot_id,
+        host.kill_acked_at,
+        services.length,
+      ];
+    }
+    return {
+      ...m,
+      gw,
+      onHello,
+      dial,
+      quarantine,
+      debt,
+      fence,
+      cleanup: () => {
+        handler.mockRestore();
+        for (const ws of sockets) ws.terminate();
+      },
+    };
+  }
+  it("rejects duplicate receipt keys on the raw socket and requires a new challenge before admitting", async () => {
+    const f = await fixture();
+    try {
+      await f.quarantine();
+      const first = await f.dial();
+      const challenge = await first.frame();
+      expect(challenge).toMatchObject({ type: "settle", fence: f.fence });
+      expect(await relay.online(f.deviceId)).toBe(false);
+      expect(await f.gw.holderAddress(f.deviceId)).toBeNull();
+      const reply = { ...challenge, type: "settled", ok: true };
+      first.ws.send(JSON.stringify(reply).replace('"ok":true', '"ok":false,"ok":true'));
+      expect(await first.closed).toBe(4400);
+      const stale = await f.dial();
+      expect((await stale.frame()).challenge).not.toBe(challenge.challenge);
+      stale.ws.send(JSON.stringify(reply));
+      expect(await stale.closed).toBe(1011);
+      expect(await f.debt()).toEqual([f.fence, "prior", null, 1]);
+      expect(f.onHello).not.toHaveBeenCalled();
+      const next = await f.dial();
+      const request = await next.frame();
+      next.ws.send(JSON.stringify({ ...request, type: "settled", ok: true }));
+      expect((await next.frame()).type).toBe("ready");
+      expect(await f.debt()).toEqual([null, null, expect.any(Date), 0]);
+      expect(f.onHello).toHaveBeenCalledOnce();
+      next.ws.send(JSON.stringify(reply));
+      expect(await next.closed).toBe(4400);
+    } finally {
+      f.cleanup();
+    }
+  });
+  it("keeps debt across a negative reply, timeout, changed debt and attempted enrollment replacement", async () => {
+    const f = await fixture();
+    const timeout = f.gw.settlementTimeoutMs;
+    try {
+      await f.quarantine();
+      const negative = await f.dial();
+      negative.ws.send(JSON.stringify({ ...(await negative.frame()), type: "settled", ok: false }));
+      expect(await negative.closed).toBe(1011);
+      f.gw.settlementTimeoutMs = 25;
+      const missing = await f.dial();
+      await missing.frame();
+      expect(await missing.closed).toBe(1011);
+      f.gw.settlementTimeoutMs = timeout;
+      const changed = await f.dial();
+      const receipt = await changed.frame();
+      await db
+        .updateTable("device_host_services")
+        .set({ digest: "changed" })
+        .where("device_id", "=", f.deviceId)
+        .execute();
+      changed.ws.send(JSON.stringify({ ...receipt, type: "settled", ok: true }));
+      expect(await changed.closed).toBe(1011);
+      await withOrgScope(orgId, () =>
+        machines.logOut({
+          orgId,
+          deviceId: f.deviceId,
+          machineId: f.machineId,
+          accountId: f.accountId,
+        }),
+      );
+      await expect(
+        withOrgScope(orgId, () =>
+          machines.issue({
+            orgId,
+            deviceId: f.deviceId,
+            accountId: f.accountId,
+            name: "replacement",
+            os: "linux",
+            arch: "x64",
+            programVersion: "9",
+          }),
+        ),
+      ).rejects.toMatchObject({ code: "sandbox.busy" });
+      expect(await f.debt()).toEqual([f.fence, "prior", null, 1]);
+      expect(f.onHello).not.toHaveBeenCalled();
+    } finally {
+      f.gw.settlementTimeoutMs = timeout;
+      f.cleanup();
+    }
+  });
+  it("cannot use a valid receipt after the enrollment fence changes", async () => {
+    const f = await fixture();
+    try {
+      await f.quarantine();
+      const c = await f.dial();
+      const challenge = await c.frame();
+      const replacement = randomUUID();
+      await db
+        .updateTable("device_machines")
+        .set({ legacy_settlement_fence: replacement })
+        .where("id", "=", f.machineId)
+        .execute();
+      c.ws.send(JSON.stringify({ ...challenge, type: "settled", ok: true }));
+      expect(await c.closed).toBe(1011);
+      expect(await f.debt()).toEqual([replacement, "prior", null, 1]);
+      expect(f.onHello).not.toHaveBeenCalled();
+    } finally {
+      f.cleanup();
+    }
+  });
+  it("rejects an old hello and removed events", async () => {
+    const f = await fixture();
+    try {
+      expect(
+        await (await f.dial({ ...body, keys: [], keysRevision: { epoch: "old", revision: 1 } }))
+          .closed,
+      ).toBe(4400);
+      const c = await f.dial();
+      await c.frame();
+      c.ws.send(JSON.stringify({ type: "event", body: { type: "signature.refused" } }));
+      expect(await c.closed).toBe(4400);
+    } finally {
+      f.cleanup();
+    }
+  });
+  it("keeps pending reductions closed through stale reports while admitting exact cleanup controls", async () => {
+    const f = await fixture();
+    try {
+      const lower = { epoch: consent.epoch, revision: 2, outsideSandbox: false as const };
+      const expected = { ...consent, ...lower };
+      const pending = [{ lower, expected }];
+      await withOrgScope(orgId, () =>
+        txHost.run(async () => {
+          const consents = k.app.get(MachineConsents);
+          await consents.record(f.machineId, consent);
+          expect(await consents.lower(f.machineId, lower)).toEqual(expected);
+          await k.app
+            .get(KernelDb)
+            .updateTable("device_machines")
+            .set({ pending_ceiling_reductions: JSON.stringify(pending) })
+            .where("org_id", "=", orgId)
+            .where("id", "=", f.machineId)
+            .execute();
+        }),
+      );
+      const c = await f.dial();
+      expect((await c.frame()).type).toBe("ready");
+      c.ws.send(
+        JSON.stringify({
+          type: "event",
+          body: { type: "consent", consent: { ...consent, revision: 5 } },
+        }),
+      );
+      await expect(
+        relay.request(f.deviceId, { op: "exec", args: {} }, { timeoutMs: 9000 }),
+      ).rejects.toMatchObject({ notSent: true });
+      await expect(f.gw.openStream(f.deviceId, {}, new AbortController().signal)).rejects.toThrow();
+      const control = relay.request(
+        f.deviceId,
+        { op: "lowerCeiling", args: lower },
+        { timeoutMs: 9000 },
+      );
+      const req = await Promise.race([
+        c.frame(),
+        control.then(() => {
+          throw new Error("Unexpected response");
+        }),
+      ]);
+      expect(req.body).toEqual({ op: "lowerCeiling", args: lower });
+      c.ws.send(JSON.stringify({ type: "res", id: req.id, body: expected }));
+      await control;
+      expect(
+        await db
+          .selectFrom("device_machines")
+          .select(["consent", "pending_ceiling_reductions"])
+          .where("id", "=", f.machineId)
+          .executeTakeFirst(),
+      ).toEqual({ consent: expected, pending_ceiling_reductions: pending });
+    } finally {
+      f.cleanup();
+    }
+  });
+  it("refuses a pong after the authenticated machine has been revoked", async () => {
+    const f = await fixture();
+    try {
+      const c = await f.dial(body, false);
+      const ready = await c.frame();
+      await expect(
+        f.gw.openStream(f.deviceId, {}, new AbortController().signal, randomUUID()),
+      ).rejects.toThrow();
+      const ping = new Promise<Buffer>((resolve) => c.ws.once("ping", resolve));
+      const call = relay.request(
+        f.deviceId,
+        { op: "service.network", expiresAt: Date.now() + 30000 },
+        { timeoutMs: 9000, expectedConnectionId: String(ready.connectionId) },
+      );
+      const token = await ping;
+      await db
+        .updateTable("device_machines")
+        .set({ revoked_at: new Date() })
+        .where("id", "=", f.machineId)
+        .execute();
+      c.ws.pong(token);
+      await expect(call).rejects.toMatchObject({ notSent: true });
+    } finally {
+      f.cleanup();
+    }
+  });
+  it("binds grant timing to a matching pong while forwarding stops independently", async () => {
+    const f = await fixture();
+    try {
+      const c = await f.dial(body, false);
+      const ready = await c.frame();
+      expect(ready.type).toBe("ready");
+      await expect(
+        relay.request(
+          f.deviceId,
+          { op: "exec" },
+          { timeoutMs: 9000, expectedConnectionId: randomUUID() },
+        ),
+      ).rejects.toThrow(/connection changed/);
+      const ping = new Promise<Buffer>((resolve) => c.ws.once("ping", resolve));
+      const deadline = {
+        lineageId: "grant",
+        revision: 2,
+        expiresAt: Date.now() + 25000,
+        remainingMs: 26000,
+      };
+      const reply = relay.request(
+        f.deviceId,
+        { op: "exec", args: { deadline } },
+        { timeoutMs: 9000, expectedConnectionId: String(ready.connectionId) },
+      );
+      const token = await ping;
+      c.ws.pong("wrong");
+      const stop = relay.request(
+        f.deviceId,
+        { op: "kill", args: { tags: [] } },
+        { timeoutMs: 9000 },
+      );
+      const kill = await Promise.race([
+        c.frame(),
+        stop.then(() => {
+          throw new Error("Unexpected stop response");
+        }),
+        reply.then(() => {
+          throw new Error("Unexpected exec response");
+        }),
+      ]);
+      expect(kill.body).toMatchObject({ op: "kill" });
+      c.ws.send(JSON.stringify({ type: "res", id: kill.id, body: {} }));
+      await stop;
+      c.ws.pong(token);
+      const req = await Promise.race([
+        c.frame(),
+        reply.then(() => {
+          throw new Error("Unexpected response");
+        }),
+      ]);
+      expect(token.toString()).toBe(
+        `cp9:${createHash("sha256").update(String(req.id)).digest("hex")}`,
+      );
+      expect(req.transportBoundMs).toBe(5000);
+      expect(
+        (req.body as { args: { deadline: typeof deadline } }).args.deadline.remainingMs,
+      ).toBeLessThanOrEqual(25000);
+      c.ws.send(JSON.stringify({ type: "res", id: req.id, body: { ok: true } }));
+      await expect(reply).resolves.toEqual({ ok: true });
+    } finally {
+      f.cleanup();
+    }
+  });
+});
 describe("GET /device/connect", () => {
   it("ignores spoofed XFF from an untrusted peer before credential lookup", async () => {
     const limit = NAMED_THROTTLERS.find((t) => t.name === "device-connect-ip");
@@ -260,9 +662,8 @@ describe("GET /device/connect", () => {
       consent: {
         epoch: "epoch-1",
         revision: 1,
-        outsideSandbox: "off",
-        hostServices: "off",
-        services: [],
+        outsideSandbox: false,
+        hostServices: false,
       },
     });
     const closed = await machine.closed;

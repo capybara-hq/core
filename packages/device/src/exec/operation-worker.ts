@@ -65,6 +65,7 @@ export interface TrustedLaunchIdentity {
  * before the request is built.
  */
 export interface MacWorkerRequest {
+  grant?: import("../deadlines.js").InstalledDeadline;
   kind: "exec";
   /** The operation's identity (its id and admission deadline, read by the supervisor). */
   deviceId: string;

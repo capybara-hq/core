@@ -11,6 +11,7 @@ import {
   SandboxWorkUnsettledError,
   validateSandboxPathShape,
 } from "@capybara-hq/plugin-sdk";
+import { installDeadline, type ReceiptTiming } from "../deadlines.js";
 import { MachineFiles } from "../files/ops.js";
 import { coveredBy, type FixedRules, foldPath, resolveMachinePath } from "../rules/fixed.js";
 import { effectiveWriteRoots, writeRootRefusal } from "../rules/write-roots.js";
@@ -67,6 +68,7 @@ export interface MacOperationBackendOptions {
    * resolves when this call may run outside, after the machine's dialog when the switch is off;
    * throws (`outside_sandbox_refused`) otherwise. Called before anything of the call is admitted.
    */
+  ceilingEnabled?: () => boolean;
   outsideSandbox: (deadline: { admitBeforeMs: number }, signal?: AbortSignal) => Promise<void>;
   /** The runtime hash this process verified; sandboxed launches run only it. */
   runtimeHash?: string;
@@ -172,6 +174,8 @@ export async function createMacOperationBackend(
           if (ticking) return;
           ticking = true;
           try {
+            if (options.ceilingEnabled && !options.ceilingEnabled())
+              await supervisor.stopOutside(new AbortController().signal);
             await supervisor.reconcile(new AbortController().signal);
           } finally {
             ticking = false;
@@ -197,6 +201,7 @@ export async function createMacOperationBackend(
     if (!restrictedNow()) throw new SandboxRuntimeError(refusal());
   };
   const now = dependencies.now ?? Date.now;
+  const outsidePending = new Set<string>();
   const pending = new Map<string, AbortController>();
   // Reserve a tag before the first await, including the local consent dialog.
   // A kill during either prevents launch. Duplicate deliveries cannot remove a running command.
@@ -206,9 +211,11 @@ export async function createMacOperationBackend(
     deadlineMs: number,
     caller: AbortSignal,
     onReserved?: () => void,
+    timing?: ReceiptTiming,
   ): Promise<ExecResult | { startedAt: string }> => {
     caller.throwIfAborted();
-    const { tag, actor: _actor, background, rules, ...args } = input;
+    const { tag, actor: _actor, background, rules, deadline, ...args } = input;
+    const grant = deadline && installDeadline(deadline, timing);
     const hash = digest({ input, backgroundStart });
     if (backgroundStart) {
       const startedAt = supervisor.priorStart(tag, hash);
@@ -232,6 +239,7 @@ export async function createMacOperationBackend(
     const signal = AbortSignal.any([caller, ctl.signal]);
     const admitBeforeMs = now() + deadlineMs;
     pending.set(tag, ctl);
+    if (rules.outsideSandbox) outsidePending.add(tag);
     let started = false;
     try {
       onReserved?.();
@@ -289,6 +297,7 @@ export async function createMacOperationBackend(
       }
       const request: MacWorkerRequest = {
         kind: "exec",
+        ...(grant && { grant }),
         deviceId: options.deviceId,
         tag,
         admitBeforeMs,
@@ -311,7 +320,10 @@ export async function createMacOperationBackend(
             }
           : {}),
         ...(dependencies.overlaySeams ? { overlaySeams: dependencies.overlaySeams } : {}),
-        beforeLaunch: async () => signal.throwIfAborted(),
+        beforeLaunch: async () => {
+          signal.throwIfAborted();
+          if (outside) await options.outsideSandbox({ admitBeforeMs }, signal);
+        },
         onLaunch: async () => {},
         // no spare for the next command once this backend is superseded
         spareWorker: () => !disposed,
@@ -330,6 +342,7 @@ export async function createMacOperationBackend(
       return { startedAt };
     } finally {
       pending.delete(tag);
+      outsidePending.delete(tag);
       if (!started) options.onOperationEnded?.(tag);
     }
   };
@@ -340,6 +353,12 @@ export async function createMacOperationBackend(
   const stagingRoot = (root: string) => within(root, skills) && resolveMachinePath(root) === root;
   return {
     command,
+    refresh: (tag: string, grant: ReturnType<typeof installDeadline>) =>
+      supervisor.refresh(tag, grant),
+    async stopOutside(signal: AbortSignal) {
+      for (const tag of outsidePending) pending.get(tag)?.abort();
+      await supervisor.stopOutside(signal);
+    },
     files(rules?: OperationRules) {
       if (rules?.writeRoots === "instance")
         throw new SandboxScopeDeniedError("A machine requires explicit write roots");

@@ -313,6 +313,30 @@ type UseRoute<T> =
 type Row = Selectable<DeviceInstancesTable>;
 type Patch = UpdateObject<KernelDatabase, "device_instances">;
 type ExecArgs = Parameters<DeviceProvider["exec"]>[1];
+/** Tokens are assigned only by the kernel. They are never part of durable instance identity. */
+function bareHandle({ networkFence: _ignored, ...handle }: SandboxHandle): SandboxHandle {
+  return handle;
+}
+
+function forDispatch(handle: SandboxHandle, generation: number): SandboxHandle {
+  return { ...handle, networkFence: { token: generation } };
+}
+
+function unsupportedNetwork(p: DeviceProviderEntry, want: DeviceLimits): boolean {
+  const { owner, egressAllowlist } = p.impl.declarations;
+  return !owner && !egressAllowlist && want.network.kind === "allowlist";
+}
+
+/** A pending wider request may already have landed. Unknown prior policy is unsafe too. */
+function narrowing(row: Row, want: DeviceLimits): boolean {
+  const rec = readInstanceLimits(row.instance_limits);
+  const target = appliedOf(want);
+  return (
+    target.network.kind === "allowlist" &&
+    (rec.applied === null || appliedWider(rec.applied, target) || appliedWider(rec.pending, target))
+  );
+}
+
 /** The fence read under the lease (incremented by every fenced write). */
 interface Fence {
   gen: number;
@@ -510,7 +534,7 @@ export const isInstance = (
 ): boolean =>
   gone !== null &&
   row.handle !== null &&
-  canonicalJson(row.handle) === canonicalJson(gone.handle) &&
+  canonicalJson(bareHandle(row.handle)) === canonicalJson(bareHandle(gone.handle)) &&
   row.created_at.getTime() === gone.createdAt;
 
 /**
@@ -1246,7 +1270,7 @@ export class SandboxService {
       throw abortReason(sig);
     }
     return {
-      h: after.handle as SandboxHandle,
+      h: forDispatch(after.handle, after.generation),
       p: {
         openStream: impl.openStream.bind(impl),
         declarations: impl.declarations,
@@ -1505,13 +1529,17 @@ export class SandboxService {
   async applyLimitsIfRunning(
     use: SandboxUseContext,
     signal: AbortSignal,
+    narrowingOnly = false,
   ): Promise<"applied" | "unchanged" | "not_running"> {
     const p = await this.require(use.deviceId, use.orgId);
     const env = use.deviceId;
     // a first look without a lease: nothing to apply leaves the device and its viewers alone
     const before = await this.readRow(use);
     if (!this.usable(before, p, null)) return "not_running";
-    if (!this.mustApply(before, await this.wantedLimits(use))) return "unchanged";
+    const needsApply = (row: Row, want: DeviceLimits) =>
+      unsupportedNetwork(p, want) ||
+      (this.mustApply(row, want) && (!narrowingOnly || narrowing(row, want)));
+    if (!needsApply(before, await this.wantedLimits(use))) return "unchanged";
     const lease = await this.leases.acquireExclusive(
       env,
       signal,
@@ -1541,7 +1569,7 @@ export class SandboxService {
       // fails its next write; the provider calls below carry this holder's token
       await this.fenced(lease, env, fence, {});
       const want = await this.wantedLimits(use);
-      if (!this.mustApply(row, want)) return "unchanged";
+      if (!needsApply(row, want)) return "unchanged";
       await this.applyLimits(use, p, lease, row, row.handle, fence, sig, want);
       return "applied";
     } finally {
@@ -2392,26 +2420,21 @@ export class SandboxService {
       for (let waited = false; ; waited = true) {
         if (signal.aborted) throw abortReason(signal);
         if (waited) want = await wantNow();
-        baselineRules(p.impl.declarations, want.network);
         const row = await this.readRow(ctx);
         // an instance whose mode or network must change goes through the exclusive lease
         const ready = (r: Row | undefined): r is Row & { handle: SandboxHandle } =>
-          this.usable(r, p, gone) && !this.mustApply(r, want);
+          this.usable(r, p, gone) && !unsupportedNetwork(p, want) && !this.mustApply(r, want);
         if (ready(row)) {
           const lease = await this.leases.tryShared(env, this.cap, token);
           if (lease) {
             if (intent) await this.clearIntent(env, token);
             intent = false;
-            // after a wait, the limits again under the lease: a mode narrowed just before the
-            // holder we waited for let go is applied now (asShared checks `ready` with them)
-            if (waited) {
-              try {
-                want = await wantNow();
-                baselineRules(p.impl.declarations, want.network);
-              } catch (err) {
-                await lease.release();
-                throw err;
-              }
+            // Read again under the lease. Even a successful first attempt can race a narrowing.
+            try {
+              want = await wantNow();
+            } catch (err) {
+              await lease.release();
+              throw err;
             }
             const e = await this.asShared(ctx, p, lease, ready, signal);
             if (e) {
@@ -2511,20 +2534,30 @@ export class SandboxService {
       }
       // Bump the fence as every acquisition did before phase C: an exclusive holder whose lease
       // expired unnoticed (a stalled sweep) then fails its next write instead of suspending or
-      // destroying the instance under this holder. Shared holders never compare it.
-      await this.db
-        .updateTable("device_instances")
-        .set((eb) => ({ generation: eb("generation", "+", 1) }))
-        .where("device_id", "=", env)
-        .where("org_id", "=", ctx.orgId)
-        .execute();
+      // destroying the instance under this holder. Retry on a race instead of attaching
+      // the winning generation to an old snapshot.
+      const committed = await runOutsideTransaction(() =>
+        this.db
+          .updateTable("device_instances")
+          .set((eb) => ({ generation: eb("generation", "+", 1) }))
+          .where("device_id", "=", env)
+          .where("org_id", "=", ctx.orgId)
+          .where("generation", "=", row.generation)
+          .returning("generation")
+          .executeTakeFirst(),
+      );
+      if (!committed) {
+        await lease.release();
+        return null;
+      }
+      const handle = forDispatch(row.handle, committed.generation);
       await this.register(env, lease.token);
       // other holders (any conversation of the device) may be running: only the dead holders'
       // own operations are revoked, exactly
-      await this.takeOver(env, this.incarnationOf(row), row.handle, p, signal, lease);
+      await this.takeOver(env, this.incarnationOf(row), handle, p, signal, lease);
       return {
         lease,
-        handle: row.handle,
+        handle,
         createdAt: row.created_at.getTime(),
         fsResets: row.fs_resets,
         info: { fresh: false, restarted: false },
@@ -2555,6 +2588,7 @@ export class SandboxService {
     const sig = AbortSignal.any([signal, lease.signal]);
     try {
       const s = await this.ensure(ctx, p, lease, sig, gone);
+      s.handle = forDispatch(s.handle, s.fence.gen);
       // the dead holders' records are forgotten only after their revocation is owed (on a fresh
       // instance too: their intents still name them); a resume delivers what `ensure` revoked
       await this.takeOver(
@@ -3307,8 +3341,12 @@ export class SandboxService {
     // read under the lease, after the fence moved: a value read before the wait may be stale
     // (another replica may have changed the mode meanwhile)
     const want = await this.wantedLimits(ctx);
-    const rules = baselineRules(p.impl.declarations, want.network);
     const handle = row.handle;
+    if (handle && row.status === "running" && unsupportedNetwork(p, want)) {
+      await this.markPending(row, held, fence, want);
+      await this.quarantine(row, p, held, fence, handle);
+    }
+    const rules = baselineRules(p.impl.declarations, want.network);
     const createdAt = row.created_at.getTime();
     const fsResets = row.fs_resets;
     if (handle && isInstance(row, gone) && row.status === "running") {
@@ -3334,7 +3372,16 @@ export class SandboxService {
           if (isSandboxGoneError(error)) return "gone" as const;
           throw error;
         }
-        return p.impl.resume(handle, { rules }, signal);
+        await this.markPending(row, held, fence, want);
+        try {
+          const result = await p.impl.resume(forDispatch(handle, fence.gen), { rules }, signal);
+          signal.throwIfAborted();
+          return result;
+        } catch (error) {
+          if (!isSandboxGoneError(error) && narrowing(row, want))
+            await this.quarantine(row, p, held, fence, handle);
+          throw error;
+        }
       });
       if (r === "resumed") {
         const incarnation = { provider: p.plugin, generation: String(createdAt) };
@@ -3621,15 +3668,17 @@ export class SandboxService {
     }
     let handle: SandboxHandle;
     try {
-      handle = await p.impl.create({
-        name,
-        ...(cfg.image !== undefined && { image: cfg.image }),
-        limits,
-        rules,
-        fileSystem: fs,
-        signal,
-        fence: { token: fence.gen },
-      });
+      handle = bareHandle(
+        await p.impl.create({
+          name,
+          ...(cfg.image !== undefined && { image: cfg.image }),
+          limits,
+          rules,
+          fileSystem: fs,
+          signal,
+          fence: { token: fence.gen },
+        }),
+      );
     } catch (err) {
       if (isStaleFenceError(err))
         throw await this.staleHolder(held, id, p.plugin, fence, "create", err);
@@ -3655,7 +3704,11 @@ export class SandboxService {
       // transaction: its revision is part of the identity the support below is recorded with (a
       // failure keeps the stored report and never fails the create)
       await runOutsideTransaction(() =>
-        this.reports.refresh(p, { deviceId: id, orgId: ctx.orgId, handle }, signal),
+        this.reports.refresh(
+          p,
+          { deviceId: id, orgId: ctx.orgId, handle: forDispatch(handle, fence.gen) },
+          signal,
+        ),
       );
       createdAt = await runOutsideTransaction(() =>
         this.instanceWrites.commitHandle(
@@ -3696,8 +3749,72 @@ export class SandboxService {
     return { handle, createdAt: createdAt.getTime() };
   }
 
-  /** Refresh the public network under the exclusive lease with a read-only workspace stat.
-   * A gone instance is replaced on the same files. Failures leave the old record for retry. */
+  /** Commit the target and its generation before a resume or rules refresh can publish it. */
+  private async markPending(row: Row, lease: SandboxLease, fence: Fence, want: DeviceLimits) {
+    const rec = readInstanceLimits(row.instance_limits);
+    await this.fenced(lease, row.device_id, fence, {
+      instance_limits: instanceLimitsJson(rec.applied, rec.unapplied ?? undefined, appliedOf(want)),
+    });
+  }
+
+  /** A failed narrowing leaves the target pending and every stop obligation intact. */
+  private async quarantine(
+    row: Row,
+    p: DeviceProviderEntry,
+    held: SandboxLease,
+    fence: Fence,
+    handle: SandboxHandle,
+  ) {
+    const id = row.device_id;
+    // A caller abort must not abort the stop. After lease loss reacquire and check the
+    // committed generation before touching anything: a successor may have replaced it.
+    const lease =
+      held.signal.aborted || !(await held.renew())
+        ? await this.leases.acquireExclusive(
+            id,
+            AbortSignal.timeout(SWEEP_OP_TIMEOUT_MS),
+            undefined,
+            { intent: true },
+          )
+        : held;
+    try {
+      if (lease !== held) {
+        const current = await this.readRow({ deviceId: id, orgId: row.org_id });
+        if (!current || current.generation !== fence.gen) return;
+      }
+      await this.fenced(lease, id, fence, {});
+      try {
+        await p.impl.suspend(forDispatch(handle, fence.gen), opSignal(lease));
+      } catch (error) {
+        if (
+          p.impl.declarations.owner ||
+          servesDialIn(p) ||
+          !row.fs_handle ||
+          row.fs_status !== "ready"
+        )
+          throw error;
+        // Only a confirmed destroy allows cold creation. A replacement request alone
+        // proves nothing about running work and must not clear the old handle.
+        await this.fenced(lease, id, fence, {});
+        await p.impl.destroy(handle, opSignal(lease), { token: fence.gen });
+        await this.fenced(lease, id, fence, {
+          status: "destroyed",
+          destroyed_at: sql<Date>`now()`,
+          running_since: null,
+        });
+        return;
+      }
+      await this.fenced(lease, id, fence, {
+        status: "suspended",
+        suspended_at: sql<Date>`now()`,
+        running_since: null,
+      });
+    } finally {
+      if (lease !== held) await lease.release();
+    }
+  }
+
+  /** Publish the target under the exclusive lease. Only gone permits a rebuild on retained files. */
   private async applyLimits(
     ctx: SandboxUseContext,
     p: DeviceProviderEntry,
@@ -3709,11 +3826,21 @@ export class SandboxService {
     want: DeviceLimits,
   ): Promise<Instance | null> {
     const id = ctx.deviceId;
-    const rules = baselineRules(p.impl.declarations, want.network);
+    await this.markPending(row, held, fence, want);
     try {
-      await p.impl.stat(handle, { path: rootsOf(handle).workspace, rules }, signal);
+      const rules = baselineRules(p.impl.declarations, want.network);
+      await p.impl.stat(
+        forDispatch(handle, fence.gen),
+        { path: rootsOf(handle).workspace, rules },
+        signal,
+      );
+      signal.throwIfAborted();
     } catch (error) {
-      if (!isSandboxGoneError(error)) throw error;
+      if (!isSandboxGoneError(error)) {
+        if (unsupportedNetwork(p, want) || narrowing(row, want))
+          await this.quarantine(row, p, held, fence, handle);
+        throw error;
+      }
       await this.destroyForReplacement(id, p, held, row, handle, fence, signal);
       return this.createSettled(ctx, p, held, row, fence, signal, want);
     }

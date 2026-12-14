@@ -34,6 +34,7 @@ import {
   type ConsentLanguage,
   consentLanguage,
   LOGIN_QUESTION,
+  OUTSIDE_SANDBOX_QUESTION,
 } from "../consent/texts.js";
 import { linuxAppArmorRestriction } from "../exec/apparmor.js";
 import { overlayUpperProblem } from "../exec/overlay-fs.js";
@@ -145,9 +146,6 @@ export interface LoginDeps {
   env?: NodeJS.ProcessEnv;
 }
 
-/** The login question without its terminal answer hint, for a client that draws its own. */
-const questionText = (lang: ConsentLanguage) => LOGIN_QUESTION[lang].replace(/\s*\[y\/N\]$/, "");
-
 /** Reads the first line of standard input (the `--json` answer). */
 async function readStdinLine(): Promise<string | undefined> {
   const { createInterface } = await import("node:readline");
@@ -165,17 +163,22 @@ async function readStdinLine(): Promise<string | undefined> {
  * run programs on this computer as the owner. With `--json` it is a `question` event answered by
  * one line `{ "answer": "yes" | "no" }`; without a terminal it is not asked (No).
  */
-async function askHostServices(o: {
-  json: boolean;
-  lang: ConsentLanguage;
-  emit: (event: Record<string, unknown>) => void;
-  ask: ((question: string) => Promise<string>) | undefined;
-  readLine: () => Promise<string | undefined>;
-}): Promise<boolean> {
+async function askMaximum(
+  id: "host-services" | "outside-sandbox",
+  o: {
+    json: boolean;
+    lang: ConsentLanguage;
+    emit: (event: Record<string, unknown>) => void;
+    ask: ((question: string) => Promise<string>) | undefined;
+    readLine: () => Promise<string | undefined>;
+  },
+): Promise<boolean> {
+  const question = id === "host-services" ? LOGIN_QUESTION : OUTSIDE_SANDBOX_QUESTION;
+  const questionText = (lang: ConsentLanguage) => question[lang].replace(/\s*\[y\/N\]$/, "");
   if (o.json) {
     o.emit({
       event: "question",
-      id: "host-services",
+      id,
       text: { zh: questionText("zh"), en: questionText("en") },
     });
     const line = await o.readLine();
@@ -186,7 +189,7 @@ async function askHostServices(o: {
     }
   }
   if (o.ask === undefined) return false;
-  const answer = (await o.ask(`${LOGIN_QUESTION[o.lang]} `)).trim().toLowerCase();
+  const answer = (await o.ask(`${question[o.lang]} `)).trim().toLowerCase();
   return answer === "y" || answer === "yes";
 }
 
@@ -486,41 +489,17 @@ export async function login(
         /** Why sandboxed work cannot run here: the OS sandbox is missing. */
         let noSandbox: string | undefined;
         if (!available.ok) noSandbox = available.reason;
-        // the consent text says what the deployment can do here; the question is asked once per
-        // connection (a connection that already has its consent keeps it)
         out(CONSENT_TEXT[lang]);
-        const consent = new ConsentStore(connDir);
-        let consentKnown = false;
-        try {
-          consent.readFile();
-          consentKnown = existsSync(consent.file);
-        } catch (e) {
-          err(`Cannot read the consent in ${connDir}: ${(e as Error).message}`);
-          consentKnown = true;
-        }
-        if (!consentKnown) {
-          const yes = await askHostServices({
-            json,
-            lang,
-            emit,
-            ask: deps.ask,
-            readLine: deps.readLine ?? readStdinLine,
-          });
-          try {
-            consent.initialize(yes ? "on" : "off");
-          } catch (e) {
-            err(`Cannot store the consent in ${connDir}: ${(e as Error).message}`);
-          }
-          out(
-            lang === "zh"
-              ? yes
-                ? "受平台信任的插件可以在这台电脑上以你的身份运行程序。每项服务首次启动时都会弹窗请求批准。运行 capybara-device services revoke --all 可撤回权限。"
-                : "主机服务尚未开启。首次使用时可在电脑上允许，也可运行 capybara-device services enable。"
-              : yes
-                ? "Trusted platform plugins may run programs on this computer as you; each service still asks in a dialog the first time. `capybara-device services revoke --all` takes it back."
-                : "Trusted platform plugins do not run programs here: the first request asks in a dialog on this computer, or `capybara-device services enable` turns it on.",
-          );
-        }
+        const choices = {
+          json,
+          lang,
+          emit,
+          ask: deps.ask,
+          readLine: deps.readLine ?? readStdinLine,
+        };
+        const host = await askMaximum("host-services", choices);
+        const outside = await askMaximum("outside-sandbox", choices);
+        new ConsentStore(connDir).initialize(outside, host);
         writeCredential(connDir, {
           url: baseUrl,
           connectUrl: granted.connectUrl,

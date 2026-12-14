@@ -98,3 +98,44 @@ describe("the dial-in envelope between the relay and the gateway", () => {
     expect(() => readStoredResult({ type: "res", id: "q-1", ...conn })).toThrow("body");
   });
 });
+
+import { timedBody, timedFrame } from "../../src/dial-in/envelope.js";
+
+describe("protocol 9 deadline budgets", () => {
+  const deadline = { lineageId: "lineage", revision: 1, remainingMs: 12000, expiresAt: 20000 };
+  it.each(["exec", "backgroundStart", "refreshDeadline", "service.request"])(
+    "clamps %s at send without resetting queue time",
+    (op) => {
+      const key = op === "service.request" ? "admission" : "args";
+      const req = {
+        type: "req" as const,
+        id: "r",
+        deadlineMs: 9000,
+        body: { op, [key]: { deadline } },
+      };
+      expect(timedBody(req.body)).toBe(true);
+      expect(timedFrame(req, 9000, 10000)).toMatchObject({
+        transportBoundMs: 5000,
+        body: { [key]: { deadline: { remainingMs: 10000 } } },
+      });
+      expect(timedFrame(req, 1000, 4000)).toMatchObject({
+        body: { [key]: { deadline: { remainingMs: 9000 } } },
+      });
+      for (const now of [8999, 15000]) expect(() => timedFrame(req, 9000, now)).toThrow();
+    },
+  );
+  it("times service.network without extending its absolute lease and leaves stops alone", () => {
+    const req = {
+      type: "req" as const,
+      id: "r",
+      deadlineMs: 9000,
+      body: { op: "service.network", expiresAt: 20000 },
+    };
+    expect(timedBody(req.body)).toBe(true);
+    expect(timedFrame(req, 9000, 10000)).toEqual({ ...req, transportBoundMs: 5000 });
+    expect(() => timedFrame(req, 9000, 15000)).toThrow();
+    for (const op of ["kill", "service.stop", "stopTree", "lowerCeiling"])
+      expect(timedBody({ op, args: { deadline } })).toBe(false);
+    expect(timedBody({ op: "service.request", body: { admission: { deadline } } })).toBe(false);
+  });
+});
