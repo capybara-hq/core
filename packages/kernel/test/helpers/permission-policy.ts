@@ -23,6 +23,7 @@ import { inSandboxOperations } from "../../src/tools/builtins/sandbox/common.js"
 import { ToolPipeline, type ToolStepContext } from "../../src/tools/pipeline.js";
 import { type ResolvedTool, specHash, ToolRegistry } from "../../src/tools/registry.js";
 import { seedInstalledEvidence, seedOutsideConsent } from "./installed-evidence.js";
+import { seedLoopbackProfile } from "./loopback-provider.js";
 import type { TestKernel } from "./runs.js";
 import { seedConversation } from "./tool-fixtures.js";
 
@@ -64,7 +65,11 @@ export async function permissionFixture(
       }),
     })
     .execute();
-  await seedOutsideConsent(db, { orgId: seed.orgId, deviceId, accountId: seed.accountId });
+  const enrollment = await seedOutsideConsent(db, {
+    orgId: seed.orgId,
+    deviceId,
+    accountId: seed.accountId,
+  });
   await db
     .updateTable("conversations")
     .set({ device_id: deviceId })
@@ -231,9 +236,11 @@ export async function permissionFixture(
             ? s.p.writeFile(s.h, String(input.file_path), new Uint8Array([1]), s.signal)
             : toolKey === "Bash"
               ? s.p.exec(s.h, {
-                  command: String(input.command),
-                  cwd: workspace,
-                  timeoutMs: 1000,
+                  ...(ctx.outsideExec ?? {
+                    command: String(input.command),
+                    cwd: workspace,
+                    timeoutMs: 1000,
+                  }),
                   maxOutputBytes: 100,
                   signal: s.signal,
                 })
@@ -293,6 +300,23 @@ export async function permissionFixture(
     })
     .execute();
   return {
+    async delegate({
+      outsideSandbox = false,
+      directories = [],
+    }: {
+      outsideSandbox?: boolean;
+      directories?: string[];
+    } = {}) {
+      const scope = {
+        ...enrollment,
+        kinds: [
+          ...(outsideSandbox ? ["outside-sandbox"] : []),
+          ...(directories.length ? ["directory"] : []),
+        ],
+        directories,
+      };
+      await seedLoopbackProfile(db, { ...seed, deviceId }, scope);
+    },
     setNativeMethods: (methods: typeof nativeMethods) => {
       nativeMethods = methods;
     },
