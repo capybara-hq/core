@@ -38,6 +38,25 @@ describe("checkDeviceProvider", () => {
     },
   );
 
+  it("keeps the registered network control and its provider receiver", async () => {
+    const impl = fullFake();
+    const receipt = { service: "browser.browser", epoch: "test", revision: 1 };
+    impl.syncServiceNetwork = async function (this: unknown) {
+      expect(this).toBe(impl);
+      return receipt;
+    };
+    const sync = checkDeviceProvider("p", impl).syncServiceNetwork;
+    impl.syncServiceNetwork = undefined;
+    expect(
+      await sync?.(
+        { id: "instance" },
+        { ...receipt, scopes: [], expiresAt: Date.now() + 30000 },
+        new AbortController().signal,
+      ),
+    ).toEqual(receipt);
+    expect(checkDeviceProvider("p", impl).syncServiceNetwork).toBeUndefined();
+  });
+
   it("captures declarations once at registration", () => {
     const impl = fullFake();
     const checked = checkDeviceProvider("p", impl);
