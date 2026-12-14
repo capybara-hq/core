@@ -3,7 +3,13 @@ import type { KernelSchemaDb } from "../db/kernel-schema.js";
 import { asPlatform, currentScope } from "../infra/database/org-scope.js";
 import { PURGE_BATCH_SIZE } from "../retention/purge-batch.js";
 import { browserKillOrgReference, redactBrowserKillOrg } from "./browser-kill-reports.js";
-import { auditDebtDiscard, orgDeviceBlocker } from "./device-cleanup.js";
+import { orgDeviceBlocker } from "./device-cleanup.js";
+import {
+  auditDebtDiscard,
+  type DiscardRow,
+  debtProjection,
+  discardJournalBatch,
+} from "./device-discard.js";
 import { orgCatalogDrift } from "./org-catalog.js";
 import {
   anonymousAccountRule,
@@ -136,12 +142,13 @@ async function mutate(db: KernelSchemaDb, orgId: string, rule: OrgRule): Promise
   let change = sql`DELETE FROM ${relation}`;
   if (rule.table === "sessions") change = sql`UPDATE ${relation} SET current_org_id = NULL`;
   if (rule.table === "accounts") change = sql`UPDATE ${relation} SET last_org_id = NULL`;
-  const result = await sql`
+  const result = await sql<DiscardRow>`
     WITH subject AS (SELECT ${orgId}::text AS id)
     ${change} WHERE ctid = ANY(${addresses}::tid[]) AND (${sql.raw(rule.predicate)})
+    ${debtProjection(rule.table)}
   `.execute(db);
   const removed = Number(result.numAffectedRows);
-  if (rule.table === "device_enrollment_debts") await auditDebtDiscard(db, orgId, "org", removed);
+  await auditDebtDiscard(db, orgId, "org", rule.table, result.rows);
   return { removed };
 }
 
@@ -160,6 +167,10 @@ export async function eraseOrgBatch(
     ...delegatedRules,
     ...(phase === "late" ? rowRules : []),
   ]);
+  if (phase === "rows" && pending?.table === "sandbox_operation_intents") {
+    const removed = await discardJournalBatch(db, orgId, { scope: "org" }, PURGE_BATCH_SIZE);
+    if (removed) return { removed };
+  }
   if (pending) return { removed: 0, blocked: pending.table };
   if (phase === "rows") {
     const removed = await redactBrowserKillOrg(db, orgId);

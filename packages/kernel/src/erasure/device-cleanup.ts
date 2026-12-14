@@ -2,15 +2,20 @@ import { Inject, Injectable } from "@nestjs/common";
 import { sql } from "kysely";
 import type { KernelSchemaDb } from "../db/kernel-schema.js";
 import { DevicesService } from "../devices/devices.service.js";
-import { audit } from "../identity/audit.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import { asPlatform, currentScope } from "../infra/database/org-scope.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { PURGE_BATCH_SIZE } from "../retention/purge-batch.js";
+import {
+  auditDebtDiscard,
+  type DiscardRow,
+  debtProjection,
+  discardJournalBatch,
+} from "./device-discard.js";
 import { orgCatalogDrift } from "./org-catalog.js";
 
-// Erase settled work before the grants, placements and enrollment it used.
+// Terminal erasure retains the provider destruction and ownership checks.
 const dependents = [
   ["device_service_events", "extension, service, seq"],
   ["device_service_event_cursors", "extension, service"],
@@ -72,22 +77,6 @@ const scopedDeviceReferences = [
   "sandbox_operation_intents",
 ] as const;
 
-/** Terminal erasure discards detached evidence without attesting that a command or host stopped.
- * Keep identifiers out of the audit because the subject is being erased. */
-export async function auditDebtDiscard(
-  db: KernelSchemaDb,
-  orgId: string,
-  scope: "account" | "org",
-  count: number,
-) {
-  if (count > 0)
-    await audit(db, {
-      orgId,
-      action: "device.enrollment_debt_discarded",
-      detail: { reason: "terminal_erasure", scope, count },
-    });
-}
-
 async function foreignDeviceReference(db: KernelSchemaDb, orgId: string) {
   // org-filter: deployment-wide read checks device ownership against each dependent's org.
   return asPlatform("check device dependencies across org boundaries", async () => {
@@ -115,12 +104,7 @@ export async function orgDeviceBlocker(
   const result =
     await sql`SELECT FROM capybara.devices WHERE org_id=${orgId} AND files_destroyed_at IS NULL
     UNION ALL SELECT FROM capybara.device_instances WHERE org_id=${orgId}
-    UNION ALL SELECT FROM capybara.device_machines WHERE org_id=${orgId} AND (revoked_at IS NULL OR legacy_settlement_fence IS NOT NULL)
-    UNION ALL SELECT FROM capybara.device_work_bindings WHERE org_id=${orgId} AND status <> 'stopped'
-    UNION ALL SELECT FROM capybara.device_host_services WHERE org_id=${orgId} AND stop_owed_at IS NOT NULL
-    UNION ALL SELECT FROM capybara.device_private_hosts WHERE org_id=${orgId} AND revoked_at IS NOT NULL AND kill_acked_at IS NULL
-    UNION ALL SELECT FROM capybara.sandbox_operation_intents WHERE org_id=${orgId} AND
-      (state NOT IN ('completed','revoked') OR (state='revoked' AND NOT revoke_acknowledged AND NOT owner_acknowledged_uncertain))
+    UNION ALL SELECT FROM capybara.device_machines WHERE org_id=${orgId} AND revoked_at IS NULL
     UNION ALL SELECT FROM capybara.device_conversation_notices WHERE org_id=${orgId} LIMIT 1`.execute(
       db,
     );
@@ -175,7 +159,9 @@ export class AccountDeviceCleanup {
       UNION ALL SELECT FROM capybara.automations WHERE device_id=${device.id}
       UNION ALL SELECT FROM capybara.permission_call_grants WHERE device_id=${device.id}
       UNION ALL SELECT FROM capybara.background_tasks WHERE device_id=${device.id}
-      UNION ALL SELECT FROM capybara.sandbox_operation_intents WHERE device_id=${device.id}
+      UNION ALL SELECT FROM capybara.sandbox_operation_intents i WHERE i.device_id=${device.id}
+        AND (i.org_id<>${orgId} OR i.account_id<>${accountId} OR EXISTS (
+          SELECT FROM capybara.conversations c WHERE c.id IN (i.conversation_id,i.root_conversation_id)))
       UNION ALL SELECT FROM capybara.device_conversation_notices WHERE device_id=${device.id}
       UNION ALL SELECT FROM capybara.device_instances WHERE device_id=${device.id} AND org_id<>${orgId}
       UNION ALL SELECT FROM capybara.device_host_services WHERE device_id=${device.id} AND org_id<>${orgId}
@@ -211,14 +197,15 @@ export class AccountDeviceCleanup {
     }
     const proof = await this.verifyDevice(orgId, device);
     if (!proof.done) return proof;
-    const pending =
-      await sql`SELECT FROM capybara.device_work_bindings WHERE org_id=${orgId} AND device_id=${device.id} AND status <> 'stopped'
-    UNION ALL SELECT FROM capybara.device_machines WHERE org_id=${orgId} AND device_id=${device.id} AND legacy_settlement_fence IS NOT NULL
-    UNION ALL SELECT FROM capybara.device_host_services WHERE org_id=${orgId} AND device_id=${device.id} AND stop_owed_at IS NOT NULL
-    UNION ALL SELECT FROM capybara.device_private_hosts WHERE org_id=${orgId} AND device_id=${device.id} AND revoked_at IS NOT NULL AND kill_acked_at IS NULL LIMIT 1`.execute(
+    if (
+      await discardJournalBatch(
         this.db.db,
-      );
-    if (pending.rows.length) return blocked("device-stop-unverified");
+        orgId,
+        { scope: "account", deviceId: device.id, accountId },
+        PURGE_BATCH_SIZE,
+      )
+    )
+      return { done: false };
     const deps = await sql`WITH page AS (
     SELECT d.ctid FROM capybara.device_work_dependencies d JOIN capybara.device_work_bindings b ON b.id=d.binding_id AND b.org_id=d.org_id
     WHERE d.org_id=${orgId} AND b.device_id=${device.id}
@@ -235,13 +222,14 @@ export class AccountDeviceCleanup {
           : table === "device_generation_high_water"
             ? sql`device_id::text=${device.id}`
             : sql`device_id=${device.id}`;
-      const result = await sql`WITH page AS (
+      const result = await sql<DiscardRow>`WITH page AS (
         SELECT ctid FROM ${relation} WHERE ${predicate} ORDER BY ${sql.raw(order)}
         LIMIT ${PURGE_BATCH_SIZE} FOR UPDATE
-      ) DELETE FROM ${relation} USING page WHERE ${relation}.ctid=page.ctid`.execute(this.db.db);
+      ) DELETE FROM ${relation} USING page WHERE ${relation}.ctid=page.ctid ${debtProjection(table)}`.execute(
+        this.db.db,
+      );
       const removed = Number(result.numAffectedRows);
-      if (table === "device_enrollment_debts")
-        await auditDebtDiscard(this.db.db, orgId, "account", removed);
+      await auditDebtDiscard(this.db.db, orgId, "account", table, result.rows);
       if (removed) return { done: false };
     }
     await this.db

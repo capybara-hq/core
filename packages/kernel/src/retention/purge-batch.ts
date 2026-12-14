@@ -1,5 +1,6 @@
 import { sql } from "kysely";
 import type { KernelSchemaDb } from "../db/kernel-schema.js";
+import { discardErasedConversationWork } from "../erasure/device-discard.js";
 import { ACTIVE_RUN_STATUSES } from "../runtime/run-jobs.js";
 import { usageReportJobId } from "../runtime/usage-report-jobs.js";
 import { recordRetentionLoss } from "./jobs.js";
@@ -87,7 +88,12 @@ const instanceQuarantined = (orgId: string) => sql<boolean>`(
  )
 )`;
 
-async function obligationsCleared(db: KernelSchemaDb, orgId: string, id: string): Promise<boolean> {
+async function obligations(
+  db: KernelSchemaDb,
+  orgId: string,
+  id: string,
+  erasureEnabled: boolean,
+): Promise<"blocked" | "more" | "clear"> {
   const runs = await db
     .selectFrom("runs")
     .select("id")
@@ -95,7 +101,21 @@ async function obligationsCleared(db: KernelSchemaDb, orgId: string, id: string)
     .where("status", "in", ACTIVE_RUN_STATUSES)
     .limit(1)
     .executeTakeFirst();
-  if (runs) return false;
+  if (runs) return "blocked";
+  // These legacy read copies have object keys. Let the existing attachment sweep delete bytes
+  // before the parent FK can remove their only record. Library files use independent blobs.
+  const attachment = await db
+    .selectFrom("attachments")
+    .select("id")
+    .where("org_id", "=", orgId)
+    .where("conversation_id", "=", id)
+    .limit(1)
+    .executeTakeFirst();
+  if (attachment) return "blocked";
+  const erasure = () =>
+    erasureEnabled
+      ? discardErasedConversationWork(db, orgId, id, PURGE_BATCH_SIZE)
+      : ("blocked" as const);
   const tasks = await db
     .selectFrom("background_tasks")
     .select("id")
@@ -110,7 +130,7 @@ async function obligationsCleared(db: KernelSchemaDb, orgId: string, id: string)
     )
     .limit(1)
     .executeTakeFirst();
-  if (tasks) return false;
+  if (tasks) return erasure();
   const intents = await db
     .selectFrom("sandbox_operation_intents")
     .select("operation_id")
@@ -130,7 +150,7 @@ async function obligationsCleared(db: KernelSchemaDb, orgId: string, id: string)
     )
     .limit(1)
     .executeTakeFirst();
-  if (intents) return false;
+  if (intents) return erasure();
   // Closing a tree's decisions precedes delivery of its stop. Keep the journal until
   // the device has confirmed that stop, even if every decision is already closed.
   const binding = await db
@@ -141,7 +161,7 @@ async function obligationsCleared(db: KernelSchemaDb, orgId: string, id: string)
     .where("status", "!=", "stopped")
     .limit(1)
     .executeTakeFirst();
-  if (binding) return false;
+  if (binding) return erasure();
   // A start can be closed by an approval while its outbox claim is still outstanding.
   // A live child of a deleted root may still admit a turn under its own row lock.
   const host = await db
@@ -158,17 +178,8 @@ async function obligationsCleared(db: KernelSchemaDb, orgId: string, id: string)
     ))`)
     .limit(1)
     .executeTakeFirst();
-  if (host) return false;
-  // These legacy read copies have object keys. Let the existing attachment sweep delete bytes
-  // before the parent FK can remove their only record. Library files use independent blobs.
-  const attachment = await db
-    .selectFrom("attachments")
-    .select("id")
-    .where("org_id", "=", orgId)
-    .where("conversation_id", "=", id)
-    .limit(1)
-    .executeTakeFirst();
-  return attachment === undefined;
+  if (host) return erasure();
+  return "clear";
 }
 
 async function removeEventBatch(
@@ -399,6 +410,7 @@ export async function purgeConversationBatch(
   db: KernelSchemaDb,
   target: Target,
   prepared: Preparation | undefined,
+  erasureEnabled = false,
 ): Promise<"more" | "done" | "blocked"> {
   const { orgId, conversationId } = target;
   const branch = await leafOf(db, target);
@@ -412,7 +424,8 @@ export async function purgeConversationBatch(
     .forUpdate()
     .executeTakeFirst();
   if (!leaf) return "more";
-  if (!(await obligationsCleared(db, orgId, leaf.id))) return "blocked";
+  const outcome = await obligations(db, orgId, leaf.id, erasureEnabled);
+  if (outcome !== "clear") return outcome;
 
   const events = await eventBatch(db, orgId, leaf.id);
   if (events.length) {

@@ -171,7 +171,12 @@ export class RetentionWorker {
       ) AS blocked`.execute(this.db.db);
     if (blockers.rows[0]?.blocked || !prepared)
       return this.advance(work, "blocked", REVISIT, undefined, "tree_obligation");
-    const result = await purgeConversationBatch(this.db.db, target, prepared);
+    const result = await purgeConversationBatch(
+      this.db.db,
+      target,
+      prepared,
+      this.config.get().retention.erasureEnabled,
+    );
     await this.advance(
       work,
       result === "more" ? "ready" : result,

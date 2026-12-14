@@ -420,6 +420,11 @@ it("erases the deleted org's device decisions before it deletes the device", asy
       (id, org_id, device_id, account_id, task_id, scope, decision, expires_at)
     VALUES ('owner-delegation-a', 'owner-target', 'owner-dev-a', 'owner-admin', 'owner-task-a', '{}', '{}', now() + interval '1 day'),
       ('owner-delegation-b', 'owner-survivor', 'owner-dev-b', 'owner-admin', 'owner-task-b', '{}', '{}', now() + interval '1 day');
+INSERT INTO capybara.sandbox_operation_intents
+  (operation_id,org_id,account_id,device_id,conversation_id,ordinal,method,input_hash,input,epochs,provider,provider_version,
+   deadline,retain_until,state,execution_id,outcome_unknown,tag,rules,instance_id,instance_created_at)
+VALUES ('org-debt','owner-target','owner-admin','owner-dev-a','old-conv',0,'exec','hash','{}','{}','test','1',
+  now(),now(),'revoked','execution',true,'11111111-2222-7333-8444-555555555555','{}','instance',now());
 INSERT INTO capybara.device_enrollment_debts
   (org_id,device_id,account_id,machine_id,epoch,id,placement_id,service)
 VALUES ('owner-target','owner-dev-a','owner-admin',gen_random_uuid(),'epoch','debt','old','service'),
@@ -431,6 +436,16 @@ VALUES ('owner-target','binding-a','delegation','owner-delegation-a',1,'{}'),('o
   `.execute(db);
 
   await withOrgScope(orgId, async () => {
+    expect(await db.transaction().execute((tx) => eraseOrgBatch(tx, orgId, "rows"))).toEqual({
+      removed: 1,
+    });
+    expect(
+      await db
+        .selectFrom("sandbox_operation_intents")
+        .select("operation_id")
+        .where("org_id", "=", orgId)
+        .execute(),
+    ).toEqual([]);
     for (const table of [
       "device_delegations",
       "device_enrollment_debts",
@@ -460,8 +475,26 @@ VALUES ('owner-target','binding-a','delegation','owner-delegation-a',1,'{}'),('o
         .select("detail")
         .where("org_id", "=", orgId)
         .where("action", "=", "device.enrollment_debt_discarded")
+        .orderBy("id")
         .execute(),
-    ).toEqual([{ detail: { reason: "terminal_erasure", scope: "org", count: 1 } }]);
+    ).toEqual([
+      {
+        detail: {
+          reason: "terminal_erasure",
+          scope: "org",
+          table: "sandbox_operation_intents",
+          count: 1,
+        },
+      },
+      {
+        detail: {
+          reason: "terminal_erasure",
+          scope: "org",
+          table: "device_enrollment_debts",
+          count: 1,
+        },
+      },
+    ]);
     expect(
       await db.selectFrom("devices").select("id").where("id", "=", "owner-dev-a").execute(),
     ).toEqual([{ id: "owner-dev-a" }]);

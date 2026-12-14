@@ -634,7 +634,7 @@ it("drops a subject-directed inbox action while keeping another action, the link
   });
 });
 
-it("audits detached debt in bounded account erasure batches only after active work stops", async () => {
+it("audits live commands, trees, host kills and detached debt at terminal account erasure", async () => {
   const orgId = "debt-org";
   const accountId = "debt-owner";
   const db = kernelDb(pool);
@@ -644,8 +644,15 @@ it("audits detached debt in bounded account erasure batches only after active wo
       VALUES ('debt-owner','Owner','disabled',true);
     INSERT INTO capybara.devices(id,org_id,owner_kind,owner_account_id,deleted_at,files_destroyed_at)
       VALUES ('debt-device','debt-org','personal','debt-owner',now(),now());
-    INSERT INTO capybara.device_work_bindings(id,org_id,device_id,account_id,instance_id,tag,required_scope,status)
-      VALUES ('active-debt','debt-org','debt-device','debt-owner','instance','tag','{}','stopping');
+    INSERT INTO capybara.device_machines(org_id,device_id,account_id,credential_hash,name,os,arch,revoked_at,legacy_settlement_fence)
+      VALUES ('debt-org','debt-device','debt-owner','old-debt-machine','Machine','linux','x64',now(),gen_random_uuid());
+    INSERT INTO capybara.device_work_bindings(id,org_id,device_id,account_id,instance_id,tag,service,placement_id,tree_id,required_scope,status,machine_id,epoch)
+      VALUES ('active-debt','debt-org','debt-device','debt-owner','instance','tag',null,null,null,'{}','started-or-unknown',gen_random_uuid(),'epoch'),
+        ('active-tree','debt-org','debt-device','debt-owner','instance',null,'local-agents.agents','p','tree','{}','running',gen_random_uuid(),'epoch');
+    INSERT INTO capybara.device_private_hosts(id,org_id,device_id,host,granted_by,revoked_at,kill_tags)
+      VALUES ('host-debt','debt-org','debt-device','db.test:5432','debt-owner',now(),ARRAY['tag']);
+    INSERT INTO capybara.device_host_services(org_id,device_id,extension,service,stop_owed_at)
+      VALUES ('debt-org','debt-device','legacy','server',now());
     INSERT INTO capybara.device_enrollment_debts(org_id,device_id,account_id,machine_id,epoch,id,instance_id,tag)
       SELECT 'debt-org','debt-device','debt-owner',gen_random_uuid(),'epoch','same-id','instance',n::text
       FROM generate_series(1,129) n;
@@ -664,25 +671,33 @@ it("audits detached debt in bounded account erasure batches only after active wo
   expect(await asPlatform("Check debt ownership", () => accountResidual(db, accountId))).toBe(
     "account-reference-device_enrollment_debts",
   );
-  expect(await batch()).toEqual({ done: false, blocked: "device-stop-unverified" });
+  expect(await batch()).toEqual({ done: false });
   expect(await remaining()).toHaveLength(129);
-  await sql`UPDATE capybara.device_work_bindings SET status='stopped', stopped_at=now() WHERE id='active-debt'`.execute(
-    db,
-  );
   expect(await batch()).toEqual({ done: false });
   expect(await remaining()).toHaveLength(1);
   expect(await batch()).toEqual({ done: false });
   expect(await remaining()).toHaveLength(0);
+  for (let pass = 0; pass < 6; pass++) if ((await batch()).done) break;
   expect(
-    await db
-      .selectFrom("audit_events")
-      .select("detail")
-      .where("org_id", "=", orgId)
-      .where("action", "=", "device.enrollment_debt_discarded")
-      .orderBy("id")
-      .execute(),
-  ).toEqual([
-    { detail: { reason: "terminal_erasure", scope: "account", count: 128 } },
-    { detail: { reason: "terminal_erasure", scope: "account", count: 1 } },
-  ]);
+    await db.selectFrom("devices").select("id").where("id", "=", "debt-device").execute(),
+  ).toEqual([]);
+  const audits = await db
+    .selectFrom("audit_events")
+    .select("detail")
+    .where("org_id", "=", orgId)
+    .where("action", "=", "device.enrollment_debt_discarded")
+    .orderBy("id")
+    .execute();
+  expect(audits).toEqual(
+    [
+      ["device_host_services", 1],
+      ["device_enrollment_debts", 128],
+      ["device_enrollment_debts", 1],
+      ["device_work_bindings", 2],
+      ["device_machines", 1],
+      ["device_private_hosts", 1],
+    ].map(([table, count]) => ({
+      detail: { reason: "terminal_erasure", scope: "account", table, count },
+    })),
+  );
 });

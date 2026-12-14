@@ -49,7 +49,7 @@ afterAll(async () => {
 beforeEach(async () => {
   await truncateTables(
     raw,
-    "capybara.accounts, capybara.orgs, capybara.outbox, capybara.sandbox_operation_intents, capybara.device_host_decisions",
+    "capybara.accounts, capybara.orgs, capybara.outbox, capybara.sandbox_operation_intents, capybara.device_host_decisions, capybara.data_erasure_requests, capybara.audit_events",
   );
   await queue.obliterate();
   await sql`INSERT INTO capybara.accounts (id,display_name) VALUES ('owner','Owner')`.execute(raw);
@@ -66,9 +66,11 @@ beforeEach(async () => {
       ('other-root','other-org','owner','other-agent',null)`.execute(raw);
 });
 
-async function batch() {
+async function batch(erasureEnabled = false) {
   const prepared = await prepareConversationBatch(db, target, reports);
-  return db.transaction().execute((tx) => purgeConversationBatch(tx, target, prepared));
+  return db
+    .transaction()
+    .execute((tx) => purgeConversationBatch(tx, target, prepared, erasureEnabled));
 }
 
 it("purges a conversation tree in slices and preserves reusable file blobs and settled totals", async () => {
@@ -459,3 +461,109 @@ it("retains closed decisions through the tree stop and expires abandoned consent
   expect(await batch()).toBe("done");
   expect(await db.selectFrom("device_host_decisions").select("id").execute()).toEqual([]);
 });
+
+it.each(["account", "org"] as const)(
+  "discards unresolved work only for verified terminal %s erasure",
+  async (kind) => {
+    const orgId = target.orgId;
+    const conversationId = target.conversationId;
+    await sql`INSERT INTO capybara.devices(id,org_id,owner_kind,owner_account_id,name,provider)
+    VALUES ('device',${orgId},'personal','owner','Device','test')`.execute(raw);
+    await sql`INSERT INTO capybara.device_work_bindings
+    (id,org_id,device_id,account_id,instance_id,conversation_id,service,placement_id,tree_id,required_scope,status,machine_id,epoch)
+    VALUES ('tree-work',${orgId},'device','owner','instance',${conversationId},'local-agents.agents','p','tree','{}','running',gen_random_uuid(),'epoch')`.execute(
+      raw,
+    );
+    await sql`INSERT INTO capybara.sandbox_operation_intents
+    (operation_id,org_id,account_id,device_id,root_conversation_id,conversation_id,ordinal,method,input_hash,input,epochs,provider,provider_version,
+      deadline,retain_until,state,execution_id,outcome_unknown,tag,rules,instance_id,instance_created_at)
+    VALUES ('pending',${orgId},'owner','device',${conversationId},${conversationId},0,'exec','hash','{}','{}','test','1',
+      now(),now(),'revoked','execution',true,'11111111-2222-7333-8444-555555555555','{}','instance',now())`.execute(
+      raw,
+    );
+    await sql`INSERT INTO capybara.background_tasks
+    (id,org_id,device_id,conversation_id,sandbox_conversation_id,run_id,call_id,trigger_account_id,
+      description,command,output_path,status,deadline_at,launch_state,operation_id,
+      working_root,retain_until,input_digest,run_execution_id,task_tag,instance_id,
+      instance_provider,instance_provider_version,instance_generation,profile_revision,ceiling_revision)
+    VALUES ('task',${orgId},'device',${conversationId},${conversationId},
+      'run','call','owner','Example','example','/tmp/output','lost',now(),'cancel-pending','op',
+      '/tmp',now(),'digest','execution','tag','instance','provider','v1','1',1,'ceiling')`.execute(
+      raw,
+    );
+    await sql`INSERT INTO capybara.device_private_hosts(id,org_id,device_id,host,granted_by,revoked_at,kill_tags)
+    VALUES ('host',${orgId},'device','db.test:5432','owner',now(),ARRAY['11111111-2222-7333-8444-555555555555'])`.execute(
+      raw,
+    );
+    expect(await batch()).toBe("blocked");
+    if (kind === "account")
+      await sql`UPDATE capybara.accounts SET status='disabled',erasure_requested=true WHERE id='owner'`.execute(
+        raw,
+      );
+    else
+      await sql`UPDATE capybara.orgs SET deleted_at=now()-interval '40 days' WHERE id=${orgId}`.execute(
+        raw,
+      );
+    const receipt = await db
+      .insertInto("data_erasure_requests")
+      .values({
+        kind,
+        org_id: kind === "org" ? orgId : null,
+        target_id: kind === "org" ? orgId : "owner",
+      })
+      .returning("id")
+      .executeTakeFirstOrThrow();
+    expect(await batch(true)).toBe("blocked");
+    await db
+      .updateTable("data_erasure_requests")
+      .set({ stage: kind === "org" ? "roots" : "account-orgs" })
+      .where("id", "=", receipt.id)
+      .execute();
+    expect(await batch()).toBe("blocked");
+    // A receipt for this conversation cannot relinquish a different owner's command.
+    await sql`UPDATE capybara.sandbox_operation_intents SET account_id='someone-else' WHERE operation_id='pending'`.execute(
+      raw,
+    );
+    expect(await batch(true)).toBe("more");
+    expect(await batch(true)).toBe("blocked");
+    expect(
+      await db
+        .selectFrom("sandbox_operation_intents")
+        .select("operation_id")
+        .where("operation_id", "=", "pending")
+        .execute(),
+    ).toHaveLength(1);
+    await sql`UPDATE capybara.sandbox_operation_intents SET account_id='owner' WHERE operation_id='pending'`.execute(
+      raw,
+    );
+    expect(await batch(true)).toBe("more");
+    expect(await batch(true)).toBe("done");
+    expect(
+      await db
+        .selectFrom("device_work_bindings")
+        .select("status")
+        .where("id", "=", "tree-work")
+        .execute(),
+    ).toEqual([{ status: "running" }]);
+    expect(
+      await db
+        .selectFrom("device_private_hosts")
+        .select("kill_acked_at")
+        .where("id", "=", "host")
+        .execute(),
+    ).toEqual([{ kill_acked_at: null }]);
+    expect(
+      await db
+        .selectFrom("audit_events")
+        .select("detail")
+        .where("org_id", "=", orgId)
+        .where("action", "=", "device.enrollment_debt_discarded")
+        .orderBy("id")
+        .execute(),
+    ).toEqual(
+      ["background_tasks", "sandbox_operation_intents"].map((table) => ({
+        detail: { reason: "terminal_erasure", scope: kind, table, count: 1 },
+      })),
+    );
+  },
+);
