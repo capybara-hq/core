@@ -1,8 +1,10 @@
-import { chmod, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import { constants } from "node:fs";
+import { access, chmod, mkdtemp, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { DEFAULT_SANDBOX_ROOTS } from "@capybara-hq/plugin-sdk";
 import {
   FAKE_DIAL_IN_PROTOCOL,
   startTestPostgres,
@@ -161,17 +163,16 @@ beforeAll(async () => {
       {
         roles: ["api", "worker", "gateway"],
         extensions: [MODEL_FAKE, SANDBOX_FAKE],
-        extensionConfig: { "device-fake": { root } },
+        extensionConfig: { "device-fake": { root, fixturePathOnly: true } },
         http: { port: 0, publicUrl: "https://cap.example" },
         auth: { cookieSecure: false },
-        // the fake sandbox's exec PATH starts with `<root>/bin`: put the fake `gh` / `git` there
         sandbox: { limits: { egress: "allowlist", allowHosts: ["example.com"] } },
       },
     ),
     { bootstrap: { dir: bootstrap.dir }, bootstrapManifest: bootstrap.manifest },
   );
   await waitFor(async () => k.app.get(DeviceProviders).forDevice("fake-dial-in") ?? null);
-  // the provider wrote its shims in `setup`; the fake programs go beside them on the same PATH
+  // Both launch paths use this directory alone. A missing shim cannot fall back to a host tool.
   binDir = join(await realpath(root), "bin");
   await writeFile(join(binDir, "git"), FAKE_GIT);
   await chmod(join(binDir, "git"), 0o755);
@@ -180,6 +181,10 @@ beforeAll(async () => {
   // a no-op `rm` beside the fake programs: an accidental execution of a denied command is harmless
   await writeFile(join(binDir, "rm"), FAKE_RM);
   await chmod(join(binDir, "rm"), 0o755);
+  await symlink(process.execPath, join(binDir, "node"));
+  await symlink("/usr/bin/curl", join(binDir, "curl"));
+  for (const name of ["node", "curl", "git", "gh", "rm"])
+    await access(join(binDir, name), constants.X_OK);
 
   const raw = createDb(pgc.url, 3);
   db = kernelDb(raw);
@@ -407,10 +412,7 @@ describe("acceptance: auto mode on a real kernel", () => {
     const launches = async () =>
       (await readFakeSandboxOps(root))
         .slice(opsBefore)
-        .filter(
-          ([op, , , , , , conversationId]) =>
-            op === "bg-start" || (op === "exec" && conversationId === conv),
-        );
+        .filter(([op]) => op === "bg-start" || op === "exec");
     expect(await launches(), "the denied launch reached no command in the sandbox").toEqual([]);
 
     const clone = {
@@ -425,13 +427,17 @@ describe("acceptance: auto mode on a real kernel", () => {
     expect(launched.payload.isError, launched.payload.content).toBe(false);
     // the launch itself carries the review decision: the command was judged before it ran
     expect(launched.payload.review).toMatchObject({ decision: "allow", by: "rule" });
-    // the same log now holds this conversation's launch exec: the empty check above is not vacuous
-    const launchExecs = await launches();
-    expect(launchExecs.length, "the allowed launch reached the sandbox").toBeGreaterThan(0);
     const taskId = /Started background task (bt_[A-Za-z0-9_-]+)/.exec(
       launched.payload.content,
     )?.[1];
-    expect(taskId, launched.payload.content).toBeDefined();
+    if (!taskId) throw new Error(launched.payload.content);
+    const task = await db
+      .selectFrom("background_tasks")
+      .select(["instance_id", "task_tag"])
+      .where("conversation_id", "=", conv)
+      .where("id", "=", taskId)
+      .executeTakeFirstOrThrow();
+    expect(await launches()).toEqual([["bg-start", task.instance_id, task.task_tag]]);
 
     const output = await call(conv, "TaskOutput", {
       task_id: taskId,
@@ -539,11 +545,16 @@ async function localDevice(): Promise<{ deviceId: string; machine: FakeMachine }
   expect(issued.statusCode, issued.body).toBe(200);
   const { credential, deviceId } = issued.json() as { credential: string; deviceId: string };
 
+  const home = "/home/owner";
   const machine = new FakeMachine(
     `ws://127.0.0.1:${k.port}/device/connect`,
     credential,
     (req: KernelReq): Answer => {
-      if (req.op === "resume") return "resumed";
+      if (req.op === "create")
+        return {
+          roots: { ...DEFAULT_SANDBOX_ROOTS, workspace: `${home}/.capybara/workspace/${deviceId}` },
+        };
+      if (req.op === "resume") return { state: "resumed" };
       if (req.op !== "exec") return null;
       return {
         exitCode: 0,
@@ -556,8 +567,8 @@ async function localDevice(): Promise<{ deviceId: string; machine: FakeMachine }
     { hello: false },
   );
   await machine.opened;
-  // its provider allows work outside the sandbox
-  machine.hello({ outsideSandbox: true });
+  machine.hello({ home });
+  await machine.ready;
   // the provider stored the hello's report before the conversation can use the device
   await waitFor(
     async () =>

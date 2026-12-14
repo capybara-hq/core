@@ -41,6 +41,7 @@ import { createDeviceFakeV2, type DeviceFakeV2Options } from "./v2.js";
 const Deployment = platformOnly(
   z.object({
     root: z.string().min(1),
+    fixturePathOnly: z.boolean().optional(),
     list: z.boolean().optional(),
     refusePaths: z.array(z.string()).optional(),
   }),
@@ -68,6 +69,8 @@ export interface FakeSandboxOptions {
 
   /** Gives the provider a `list` and a `scan` (see the file header). */
   list?: boolean;
+  /** Both command paths may use only the fixture's bin directory, never host PATH. */
+  fixturePathOnly?: boolean;
   /** `list` refuses these device paths and everything below them (`ProjectPathRefusedError`, "Refused by the test provider"). */
   refusePaths?: string[];
   /** Gives the provider the device service methods (default true; see the file header). */
@@ -814,6 +817,8 @@ export function createFakeSandbox(
     description: options.description ?? DEFAULT_DESCRIPTION,
     ...options.upstream,
   });
+  const command = <T extends { env?: Record<string, string> }>(args: T) =>
+    options.fixturePathOnly ? { ...args, env: { ...args.env, PATH: binDir } } : args;
   const provider: DeviceProvider = {
     ...base,
     declarations: { ...base.declarations, egressAllowlist: options.egressAllowlist ?? true },
@@ -871,7 +876,11 @@ export function createFakeSandbox(
     async exec(h, args, signal) {
       await delay("exec", signal);
       await log(`exec ${h.id} ${args.tag}`);
-      return base.exec(h, args, signal);
+      return base.exec(h, command(args), signal);
+    },
+    async startBackground(h, args, signal) {
+      await log(`bg-start ${h.id} ${args.tag}`);
+      return base.startBackground(h, command(args), signal);
     },
     async stat(h, args, signal) {
       await delay("stat", signal);
@@ -944,6 +953,7 @@ export function defineFakeDevice(
           createFakeSandbox(root, {
             ...(description !== undefined && { description }),
             ...(config.list !== undefined && { list: config.list }),
+            ...(config.fixturePathOnly && { fixturePathOnly: true }),
             ...(config.refusePaths !== undefined && { refusePaths: config.refusePaths }),
             ...options,
           }),
