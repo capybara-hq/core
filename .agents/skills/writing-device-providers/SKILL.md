@@ -316,6 +316,15 @@ treats a dial-in device like any other through its provider, declarations and re
   each service call separately. Persist placement before launch. On consent withdrawal,
   placement loss or disable, owe a service stop in that transaction. Clear only on confirmed
   stop for the matching placement. Keep code separate from writable state.
+- **Host process containment.** Review every child launcher. Keep descendants in the
+  service's containment and prohibit deliberate escape through detached sessions,
+  double-forking or reparenting. Fence queued launches durably and return the exact
+  service, placement and tree receipt only after verified exit. On Linux prefer a systemd
+  user scope, then an owned cgroup v2 subtree. Verify an empty group. Without either,
+  use the macOS fallback of process groups, sessions and recorded PID/start identities.
+  Verify every recorded member and receipt. Missing evidence keeps the stop owed.
+  An intentionally detached user process may survive the fallback. A reboot gives stronger
+  evidence. The mode in the device details is informational.
 - **Device service events** (local agents spec, Part 1; `device-access/service-events.ts`, 0223).
   A host service writes events to `CAPYBARA_SERVICE_EVENT_SOCKET`; `capybara-device` numbers
   them (from 1 per service, its own count, never the frame's), keeps each on disk and sends
