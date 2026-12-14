@@ -749,3 +749,8 @@ describe("question choices and body", () => {
     expect(renderCardAsText({ ...card, state: "answered" }, "en")).not.toContain("Options");
   });
 });
+
+it("only accepts review as an explicit bind link purpose", () => {
+  expect(validateChannelCard({ ...bind, purpose: "review" })).toEqual([]);
+  expect(validateChannelCard({ ...bind, purpose: "other" })).toEqual(["purpose must be review"]);
+});

@@ -560,6 +560,7 @@ describe("出站投递：卡片与卡片操作", () => {
     target = cardMsg.target;
     expect(cardOf(cardMsg)).toMatchObject({
       kind: "bind",
+      purpose: "review",
       url: `https://cap.example/chat/${conv}?approval=${approvalId}`,
     });
     expect(JSON.stringify(cardMsg.message)).not.toContain("sk-live-0123456789abcdef");
@@ -1287,7 +1288,11 @@ describe("cards speak the requester's language (run context spec §3.4)", () => 
     expect(cardMsg.locale).toBe("zh");
     expect(cardMsg.message.text).toBe("需要你的批准");
     const card = { id: reviewId(cardMsg) };
-    expect(cardOf(cardMsg)).toMatchObject({ kind: "bind", text: "需要你的批准" });
+    expect(cardOf(cardMsg)).toMatchObject({
+      kind: "bind",
+      purpose: "review",
+      text: "需要你的批准",
+    });
     await cardRecorded(db, cardMsg);
     expect(
       (

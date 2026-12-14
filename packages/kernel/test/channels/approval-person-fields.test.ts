@@ -251,6 +251,7 @@ describe("approvals in IM: person fields", () => {
     );
     expect(cardOf(sent)).toEqual({
       kind: "bind",
+      purpose: "review",
       // the DM carries no locale: the org default (en); zh is covered by the unit test
       text: "2 fields to fill in on the web",
       url: `https://cap.example/chat/${conv}`,
@@ -361,6 +362,7 @@ describe("secure input requests in IM", () => {
       .at(-1);
     expect(cardOf(sent as FakeChannelSent)).toEqual({
       kind: "bind",
+      purpose: "review",
       text: "1 field to fill in on the web",
       url: `https://cap.example/chat/${conv}`,
     });
