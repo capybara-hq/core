@@ -1,5 +1,11 @@
-import { createHash, randomUUID } from "node:crypto";
+import { createHash, generateKeyPairSync, randomUUID, sign } from "node:crypto";
 import { connect as tcpConnect } from "node:net";
+import {
+  type DebtChallenge,
+  type DebtEvidence,
+  debtProofBytes,
+  parseDialInKernelFrame,
+} from "@capybara-hq/plugin-sdk";
 import { DEVICE_DIAL_IN_PROTOCOL } from "@capybara-hq/plugin-sdk/device-protocol";
 import {
   FAKE_DIAL_IN_PROTOCOL,
@@ -241,10 +247,12 @@ describe("protocol 9 admission", () => {
       autoPong = true,
       bootId: string | null = prior,
       containment?: "cgroup" | "process-group",
+      debt?: { debtCommitment: string; debtOrigins?: string[] },
+      credential = m.credential,
     ) {
       const ws = new WebSocket(url, {
         headers: {
-          Authorization: `Bearer ${m.credential}`,
+          Authorization: `Bearer ${credential}`,
           "X-Capybara-Device-Protocol": DEVICE_DIAL_IN_PROTOCOL,
         },
         autoPong,
@@ -268,7 +276,7 @@ describe("protocol 9 admission", () => {
       ws.send(
         JSON.stringify({
           ...envelope,
-          program: { ...(envelope.program as object), containment },
+          program: { ...(envelope.program as object), containment, ...debt },
           protocol: DEVICE_DIAL_IN_PROTOCOL,
           body: hello,
         }),
@@ -366,6 +374,199 @@ describe("protocol 9 admission", () => {
       },
     };
   }
+  function settlementKeys() {
+    const keys = generateKeyPairSync("ed25519");
+    const x = keys.publicKey.export({ format: "jwk" }).x;
+    if (!x) throw new Error("Missing test key");
+    return {
+      debtCommitment: Buffer.from(x, "base64url").toString("hex"),
+      receipt(challenge: DebtChallenge, work = challenge.work) {
+        const evidence: DebtEvidence = {
+          type: "debt.settled",
+          attempt: challenge.attempt,
+          machineId: challenge.machineId,
+          ok: true,
+          bootId: challenge.currentBootId,
+          mode: challenge.work.length ? "exact" : "reboot",
+          work,
+        };
+        return {
+          ...evidence,
+          proof: sign(null, debtProofBytes(challenge, evidence), keys.privateKey).toString("hex"),
+        };
+      },
+    };
+  }
+  async function replacement(f: Awaited<ReturnType<typeof fixture>>) {
+    const old = settlementKeys(),
+      next = settlementKeys();
+    const original = await f.dial(body, true, prior, undefined, {
+      debtCommitment: old.debtCommitment,
+    });
+    expect(await original.frame()).toMatchObject({ type: "ready", machineId: f.machineId });
+    original.ws.close();
+    await original.closed;
+    const issued = await withOrgScope(orgId, () =>
+      machines.issue({
+        orgId,
+        accountId: f.accountId,
+        deviceId: f.deviceId,
+        name: "box",
+        os: "linux",
+        arch: "x64",
+        programVersion: "0.1.0",
+      }),
+    );
+    const service = "ext.agent",
+      placementId = randomUUID();
+    await db
+      .insertInto("device_enrollment_debts")
+      .values(
+        ["a", "b"].map((id) => ({
+          org_id: orgId,
+          device_id: f.deviceId,
+          account_id: f.accountId,
+          machine_id: f.machineId,
+          id,
+          epoch: consent.epoch,
+          boot_id: prior,
+          service,
+          placement_id: placementId,
+          tree_id: id,
+        })),
+      )
+      .execute();
+    const rows = () =>
+      db
+        .selectFrom("device_enrollment_debts")
+        .select("id")
+        .where("machine_id", "=", f.machineId)
+        .orderBy("id")
+        .execute();
+    const dial = (boot = prior, origins = [f.machineId]) =>
+      f.dial(
+        body,
+        true,
+        boot,
+        undefined,
+        { debtCommitment: next.debtCommitment, debtOrigins: origins },
+        issued.credential,
+      );
+    const open = async (boot = prior) => {
+      const c = await dial(boot);
+      const frame = parseDialInKernelFrame(JSON.stringify(await c.frame()), MAX_FRAME_BYTES);
+      expect(frame).toMatchObject({
+        type: "debt.settle",
+        machineId: f.machineId,
+        newMachineId: issued.machineId,
+        bootId: prior,
+        currentBootId: boot,
+      });
+      if (frame.type !== "debt.settle") throw new Error("Expected challenge");
+      return { ...c, challenge: frame };
+    };
+    return { old, next, issued, rows, dial, open };
+  }
+
+  it("pins the first v9 key and refuses replacement on that credential", async () => {
+    const f = await fixture();
+    try {
+      const first = settlementKeys();
+      const c = await f.dial(body, true, prior, undefined, {
+        debtCommitment: first.debtCommitment,
+      });
+      expect(await c.frame()).toMatchObject({ type: "ready", machineId: f.machineId });
+      c.ws.close();
+      await c.closed;
+      const other = await f.dial(body, true, randomUUID(), undefined, {
+        debtCommitment: settlementKeys().debtCommitment,
+      });
+      expect(await other.closed).toBe(1011);
+      expect(
+        await db
+          .selectFrom("device_machines")
+          .select(["debt_commitment", "boot_id"])
+          .where("id", "=", f.machineId)
+          .executeTakeFirstOrThrow(),
+      ).toEqual({ debt_commitment: first.debtCommitment, boot_id: prior });
+    } finally {
+      f.cleanup();
+    }
+  });
+
+  it("settles only signed ordered exits and confirms deletion only after the last committed proof", async () => {
+    const f = await fixture();
+    try {
+      const r = await replacement(f);
+      const clean = await r.dial(prior, [randomUUID()]);
+      expect(await clean.frame()).toMatchObject({ type: "ready", machineId: r.issued.machineId });
+      clean.ws.close();
+      await clean.closed;
+      const forged = await r.open();
+      forged.ws.send(JSON.stringify(r.next.receipt(forged.challenge)));
+      expect((await forged.frame()).type).toBe("ready");
+      expect(await r.rows()).toHaveLength(2);
+      forged.ws.close();
+      await forged.closed;
+      const first = await r.open();
+      const partial = r.old.receipt(first.challenge, first.challenge.work.slice(0, 1));
+      first.ws.send(JSON.stringify(partial));
+      expect((await first.frame()).type).toBe("ready");
+      expect(await r.rows()).toEqual([{ id: "b" }]);
+      first.ws.close();
+      await first.closed;
+      const last = await r.open();
+      expect(last.challenge.attempt).not.toBe(first.challenge.attempt);
+      expect(last.challenge.work).toHaveLength(1);
+      last.ws.send(JSON.stringify(partial));
+      last.ws.send(JSON.stringify(r.old.receipt(last.challenge)));
+      expect(await last.frame()).toEqual({
+        type: "debt.complete",
+        attempt: last.challenge.attempt,
+        machineId: f.machineId,
+        newMachineId: r.issued.machineId,
+      });
+      expect(await r.rows()).toHaveLength(0);
+    } finally {
+      f.cleanup();
+    }
+  });
+  it("requires original key continuity even on reboot and ignores late proof after the deadline", async () => {
+    const f = await fixture();
+    const timeout = f.gw.settlementTimeoutMs;
+    try {
+      const r = await replacement(f);
+      const boot = randomUUID();
+      const denied = await r.open(boot);
+      expect(denied.challenge.work).toEqual([]);
+      denied.ws.send(
+        JSON.stringify({
+          type: "debt.settled",
+          machineId: f.machineId,
+          attempt: denied.challenge.attempt,
+          ok: false,
+        }),
+      );
+      expect((await denied.frame()).type).toBe("ready");
+      denied.ws.close();
+      await denied.closed;
+      f.gw.settlementTimeoutMs = 2000;
+      const stale = await r.open(boot);
+      expect((await stale.frame()).type).toBe("ready");
+      stale.ws.send(JSON.stringify(r.old.receipt(stale.challenge)));
+      stale.ws.close();
+      await stale.closed;
+      expect(await r.rows()).toHaveLength(2);
+      f.gw.settlementTimeoutMs = timeout;
+      const fresh = await r.open(boot);
+      fresh.ws.send(JSON.stringify(r.old.receipt(fresh.challenge)));
+      expect((await fresh.frame()).type).toBe("debt.complete");
+      expect(await r.rows()).toHaveLength(0);
+    } finally {
+      f.gw.settlementTimeoutMs = timeout;
+      f.cleanup();
+    }
+  });
   function answer(frame: Record<string, unknown>, ok = true) {
     return {
       type: "settled",

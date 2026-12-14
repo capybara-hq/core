@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { hostname } from "node:os";
 import {
   DEVICE_CLOSE_PROVIDER_OFF,
+  type DebtChallenge,
   type DebtReceipt,
   DeviceOfflineError,
   type DeviceStream,
@@ -378,6 +379,99 @@ class DeviceConnection {
       !this.lease?.lost.aborted &&
       this.socket.readyState === this.socket.OPEN
     );
+  }
+
+  /** One waiter per socket. A stale response cannot consume the next origin's attempt. */
+  private waitForDebt(challenge: DebtChallenge, text: string, ms: number) {
+    return new Promise<DebtReceipt | undefined>((resolve, reject) => {
+      const finish = (receipt?: DebtReceipt) => {
+        clearTimeout(timer);
+        this.ended.signal.removeEventListener("abort", abort);
+        this.debtReceipt = undefined;
+        resolve(receipt);
+      };
+      const abort = () => finish();
+      const timer = setTimeout(abort, ms);
+      this.ended.signal.addEventListener("abort", abort, { once: true });
+      this.debtReceipt = (receipt) => {
+        if (receipt.machineId === challenge.machineId && receipt.attempt === challenge.attempt)
+          finish(receipt);
+      };
+      try {
+        this.socket.send(text);
+      } catch (error) {
+        reject(error);
+        abort();
+      }
+    });
+  }
+
+  /** Detached v9 work is not a legacy admission gate. An unproven exit remains owed. */
+  private async reconcileDebt(program: Extract<DialInMachineFrame, { type: "hello" }>["program"]) {
+    const { debtOrigins, bootId, debtCommitment } = program;
+    const cap = this.effectiveCap;
+    if (
+      this.protocol !== DEVICE_DIAL_IN_PROTOCOL ||
+      !cap ||
+      !debtCommitment ||
+      !debtOrigins?.length ||
+      !bootId ||
+      !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(bootId)
+    )
+      return;
+    const start = performance.now(),
+      wall = Date.now();
+    const remaining = () => {
+      const elapsed = performance.now() - start,
+        delta = Date.now() - wall;
+      if (delta < 0 || elapsed < 0 || Math.abs(delta - elapsed) > 1000) return 0;
+      return Math.min(15000, this.gw.settlementTimeoutMs) - Math.max(delta, elapsed);
+    };
+    const live = async () =>
+      (await this.ownsLease()) && remaining() > 0 && !this.ended.signal.aborted;
+    for (const original of debtOrigins) {
+      if (original === this.identity.machineId) continue;
+      if (!(await live())) return;
+      try {
+        const snapshot = await this.gw.machines.challengeDebt(
+          this.identity,
+          this.credential,
+          original,
+          bootId,
+          cap,
+          live,
+        );
+        if (!snapshot) continue;
+        const { challenge } = snapshot;
+        const text = JSON.stringify(challenge);
+        parseDialInKernelFrame(text, Math.min(cap, this.gw.maxFrameBytes()));
+        if (!(await live())) return;
+        const receipt = await this.waitForDebt(challenge, text, remaining());
+        if (!receipt || !(await live())) return;
+        const final = await this.gw.machines.acceptDebt(
+          this.identity,
+          this.credential,
+          snapshot,
+          receipt,
+          live,
+        );
+        if (final && receipt.ok && (await live()) && (await this.current(true))) {
+          const complete: DialInKernelFrame = {
+            type: "debt.complete",
+            attempt: challenge.attempt,
+            machineId: original,
+            newMachineId: this.identity.machineId,
+          };
+          const raw = JSON.stringify(complete);
+          if (remaining() > 0 && Buffer.byteLength(raw) <= Math.min(cap, this.gw.maxFrameBytes()))
+            this.socket.send(raw);
+        }
+      } catch {
+        // The worker and owner can still settle an outstanding debt. Do not log proof material.
+        this.gw.log.warn("Enrollment settlement unavailable", { deviceId: this.deviceId });
+        return;
+      }
+    }
   }
 
   private async settle(bootId: string | undefined): Promise<boolean> {
@@ -839,6 +933,8 @@ class DeviceConnection {
     }
     this.accepted = serving;
     try {
+      await this.reconcileDebt(hello.program);
+      if (this.state !== "holding") return;
       await this.sendReady();
       // Only now can a worker reach the provider and this socket. Pending
       // reductions continue to fence work in dispatchGeneration until acknowledged.
@@ -1553,6 +1649,8 @@ export class DialInGateway {
       | "reportProcessGroup"
       | "settlement"
       | "confirmSettlement"
+      | "challengeDebt"
+      | "acceptDebt"
       | "oweConnectedReductions"
       | "dispatchGeneration"
       | "touch"

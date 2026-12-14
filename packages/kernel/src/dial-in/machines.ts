@@ -1,6 +1,7 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import {
+  type DebtReceipt,
   type DialInMachineFrame,
   type ExtensionContext,
   type MachineConsent,
@@ -16,6 +17,7 @@ import {
   oweHostServicesStopOnDevice,
   oweHostServicesStopOnDevices,
 } from "../device-access/host-service-stop.js";
+import { confirmDebt, type DebtSnapshot, snapshotDebt } from "../devices/debt-settlement.js";
 import { audit } from "../identity/audit.js";
 import { sha256Hex } from "../identity/hash.js";
 import { afterCommit } from "../infra/database/after-commit.js";
@@ -232,6 +234,85 @@ export class DialInMachines {
       .where("e.deleted_at", "is", null)
       .where("o.deleted_at", "is", null)
       .where("a.status", "=", "active");
+  }
+
+  /** Both sides of the exchange take the same locks. Never hold them across the wire. */
+  private async lockDebtConnection(
+    identity: MachineIdentity,
+    credential: string,
+    bootId: string,
+    live: () => Promise<boolean>,
+  ) {
+    const { orgId, deviceId, machineId, accountId } = identity;
+    const device = await this.lockDeviceOf(machineId);
+    if (
+      !device ||
+      device.org_id !== orgId ||
+      device.id !== deviceId ||
+      device.account_id !== accountId
+    )
+      throw new Error("Device enrollment changed");
+    await this.ceilings.lock({ orgId, deviceId }, "device");
+    await assertDeviceSettled(this.db.db, orgId, deviceId);
+    await this.liveCredential(credential)
+      .where("m.org_id", "=", orgId)
+      .where("m.device_id", "=", deviceId)
+      .where("m.account_id", "=", accountId)
+      .where("m.id", "=", machineId)
+      .where("m.boot_id", "=", bootId)
+      .where("m.debt_commitment", "is not", null)
+      .forShare()
+      .executeTakeFirstOrThrow();
+    if (!(await live())) throw new Error("Debt settlement lease lost");
+  }
+
+  @Transactional()
+  async challengeDebt(
+    identity: MachineIdentity,
+    credential: string,
+    original: string,
+    currentBootId: string,
+    maxFrameBytes: number,
+    live: () => Promise<boolean>,
+  ) {
+    await this.lockDebtConnection(identity, credential, currentBootId, live);
+    const snapshot = await snapshotDebt(this.db.db, {
+      orgId: identity.orgId,
+      deviceId: identity.deviceId,
+      accountId: identity.accountId,
+      machineId: original,
+      newMachineId: identity.machineId,
+      currentBootId,
+      maxFrameBytes,
+      attempt: randomUUID(),
+    });
+    if (!(await live())) throw new Error("Debt settlement lease lost");
+    return snapshot;
+  }
+
+  @Transactional()
+  async acceptDebt(
+    identity: MachineIdentity,
+    credential: string,
+    snapshot: DebtSnapshot,
+    receipt: DebtReceipt,
+    live: () => Promise<boolean>,
+  ): Promise<boolean> {
+    const { challenge } = snapshot;
+    if (
+      snapshot.orgId !== identity.orgId ||
+      snapshot.deviceId !== identity.deviceId ||
+      snapshot.accountId !== identity.accountId ||
+      challenge.newMachineId !== identity.machineId ||
+      challenge.machineId !== snapshot.machineId ||
+      challenge.machineId === identity.machineId
+    )
+      throw new Error("Debt settlement enrollment changed");
+    await this.lockDebtConnection(identity, credential, challenge.currentBootId, live);
+    const complete = await confirmDebt(this.db.db, snapshot, receipt);
+    // A partial receipt commits its proven subset even when complete is false.
+    if (!(await live())) throw new Error("Debt settlement lease lost");
+    return complete;
   }
 
   /** Never hold locks across the machine round trip. The attempt is a server challenge. */
