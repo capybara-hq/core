@@ -35,8 +35,18 @@ export interface SandboxBrowse {
     opts: { signal: AbortSignal },
   ): ReturnType<NonNullable<DeviceProvider["scan"]>>;
 }
+/** Kernel-only presentation facts. Neither the provider nor a request can supply them. */
+export interface ExecPresentation {
+  notices: readonly string[];
+  clamped: boolean;
+  lowered: string;
+  projectRefusal?: string;
+  hint: string;
+}
+type PresentExec = (result: ExecResult) => Promise<ExecPresentation>;
 type ExecArgs = Omit<ExecRequest, "background" | "rules" | "tag" | "actor" | "deadline"> & {
   signal: AbortSignal;
+  present?: PresentExec;
 };
 export type ManagedStartArgs = ExecArgs & {
   cwd: string;
@@ -63,6 +73,7 @@ export type OperationDispatch = <T>(
   input: unknown,
   invoke: (admission: Admission, signal: AbortSignal) => Promise<T>,
   signal: AbortSignal,
+  present?: PresentExec,
 ) => Promise<T>;
 
 /** Callers never supply an actor, deadline, execution tag, or a wider set of rules. */
@@ -78,6 +89,7 @@ export function createHeldOperations(
     input: unknown,
     signal: AbortSignal,
     invoke: (a: Admission, s: AbortSignal) => Promise<T>,
+    present?: PresentExec,
   ) => {
     if (h.id !== handle.id) throw new SandboxScopeDeniedError("Use the currently held instance");
     const link = signal === heldSignal ? undefined : linkSignals([signal, heldSignal]);
@@ -94,6 +106,7 @@ export function createHeldOperations(
           return invoke(a, sig);
         },
         combined,
+        present,
       );
     } finally {
       link?.dispose();
@@ -112,8 +125,14 @@ export function createHeldOperations(
   return {
     exec(h, args) {
       const input = command(args);
-      return call(h, "exec", input, args.signal, async (a, s) =>
-        parseExecResult(await provider.exec(handle, parseExecRequest({ ...input, ...a }), s)),
+      return call(
+        h,
+        "exec",
+        input,
+        args.signal,
+        async (a, s) =>
+          parseExecResult(await provider.exec(handle, parseExecRequest({ ...input, ...a }), s)),
+        args.present,
       );
     },
     backgroundStart(h, args) {

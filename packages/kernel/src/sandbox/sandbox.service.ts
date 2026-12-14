@@ -50,6 +50,7 @@ import { randomUUID } from "node:crypto";
 import {
   type DeviceFence,
   type DeviceProvider,
+  type ExecResult,
   type FileSystemHandle,
   isDialInAnswerTimeoutError,
   isFileSystemGoneError,
@@ -1976,101 +1977,111 @@ export class SandboxService {
     const { invocation, fn } = route;
     let ordinal = 0;
 
-    const impl = createHeldOperations(p.impl, e.handle, sig, async (method, input, invoke, sig) => {
-      // Only durable effects consume a replay slot. Read branches can vary on a retry.
-      const identity = { ...invocation, ordinal };
-      if (method === "exec" || method === "backgroundStart" || method === "writeFile") ordinal++;
-      sig.throwIfAborted();
-      await this.register(env, e.lease.token);
-      if (method !== "exec" && method !== "backgroundStart" && method !== "writeFile") {
-        const rules = await runOutsideTransaction(() =>
-          this.operationIntents.readRules(
+    const impl = createHeldOperations(
+      p.impl,
+      e.handle,
+      sig,
+      async (method, input, invoke, sig, present) => {
+        // Only durable effects consume a replay slot. Read branches can vary on a retry.
+        const identity = { ...invocation, ordinal };
+        if (method === "exec" || method === "backgroundStart" || method === "writeFile") ordinal++;
+        sig.throwIfAborted();
+        await this.register(env, e.lease.token);
+        if (method !== "exec" && method !== "backgroundStart" && method !== "writeFile") {
+          const rules = await runOutsideTransaction(() =>
+            this.operationIntents.readRules(
+              ctx,
+              identity,
+              method,
+              sig,
+              this.verifyPublication(ctx, e.handle, p.impl),
+            ),
+          );
+          return invoke({ actor: ctx.actor, rules, tag: "" }, sig);
+        }
+        if (this.relay && servesDialIn(p)) await this.relay.connection(env);
+        const { row, fresh, workDeadline } = await runOutsideTransaction(() =>
+          this.operationIntents.begin(
             ctx,
             identity,
+            {
+              provider: p.plugin,
+              providerVersion: p.version,
+              verifyPublication: this.verifyPublication(ctx, e.handle, p.impl),
+              generation: String(e.createdAt),
+              handle: e.handle,
+            },
             method,
+            input,
+            e.lease.token,
             sig,
-            this.verifyPublication(ctx, e.handle, p.impl),
           ),
         );
-        return invoke({ actor: ctx.actor, rules, tag: "" }, sig);
-      }
-      if (this.relay && servesDialIn(p)) await this.relay.connection(env);
-      const { row, fresh, workDeadline } = await runOutsideTransaction(() =>
-        this.operationIntents.begin(
-          ctx,
-          identity,
-          {
-            provider: p.plugin,
-            providerVersion: p.version,
-            verifyPublication: this.verifyPublication(ctx, e.handle, p.impl),
-            generation: String(e.createdAt),
-            handle: e.handle,
-          },
-          method,
-          input,
-          e.lease.token,
-          sig,
-        ),
-      );
-      if (!fresh) {
-        if (row.state === "background-running" && row.execution_ref)
-          return row.execution_ref as Awaited<ReturnType<typeof invoke>>;
-        return (await this.operationIntents.result(row)) as Awaited<ReturnType<typeof invoke>>;
-      }
-      let result: Awaited<ReturnType<typeof invoke>>;
-      try {
-        if (Date.now() >= row.deadline.getTime())
-          throw new SandboxScopeDeniedError(
-            "The operation admission deadline elapsed before dispatch",
-          );
-        result = await invoke(
-          {
-            actor: ctx.actor,
-            rules: row.rules,
-            tag: row.tag,
-            ...(workDeadline && { deadline: workDeadline }),
-          },
-          sig,
-        );
-        sig.throwIfAborted();
-      } catch (error) {
-        if (
-          isSandboxScopeDeniedError(error) ||
-          (error instanceof ToolError && error.kind !== "unavailable")
-        ) {
-          const failure = isSandboxScopeDeniedError(error)
-            ? { kind: failureKindOf(error), message: error.message }
-            : { kind: "failed", message: error.message, toolKind: error.kind };
-          await runOutsideTransaction(() =>
-            this.operationIntents.settle(row, { $failure: failure }),
-          );
-          throw error;
+        if (!fresh) {
+          if (row.state === "background-running" && row.execution_ref)
+            return row.execution_ref as Awaited<ReturnType<typeof invoke>>;
+          return (await this.operationIntents.result(row)) as Awaited<ReturnType<typeof invoke>>;
         }
-        await runOutsideTransaction(() =>
-          sig.aborted ? this.operationIntents.abandon(row) : this.operationIntents.unknown(row),
-        );
-        if (isFileSystemGoneError(error)) throw error;
-        throw new SandboxOperationOutcomeUnknownError(
-          "The device operation's outcome is unknown. Do not repeat it.",
-          { cause: error },
-        );
-      }
-      try {
-        if (method === "backgroundStart") {
-          const start = result as { startedAt: string };
-          await runOutsideTransaction(() =>
-            this.operationIntents.acknowledgeBackground(row, start.startedAt),
+        let result: Awaited<ReturnType<typeof invoke>>;
+        try {
+          if (Date.now() >= row.deadline.getTime())
+            throw new SandboxScopeDeniedError(
+              "The operation admission deadline elapsed before dispatch",
+            );
+          result = await invoke(
+            {
+              actor: ctx.actor,
+              rules: row.rules,
+              tag: row.tag,
+              ...(workDeadline && { deadline: workDeadline }),
+            },
+            sig,
           );
-        } else await runOutsideTransaction(() => this.operationIntents.settle(row, result));
-      } catch (error) {
-        await runOutsideTransaction(() => this.operationIntents.unknown(row));
-        throw new SandboxOperationOutcomeUnknownError(
-          "The operation returned but its result could not be recorded.",
-          { cause: error },
-        );
-      }
-      return result;
-    });
+          sig.throwIfAborted();
+        } catch (error) {
+          if (
+            isSandboxScopeDeniedError(error) ||
+            (error instanceof ToolError && error.kind !== "unavailable")
+          ) {
+            const failure = isSandboxScopeDeniedError(error)
+              ? { kind: failureKindOf(error), message: error.message }
+              : { kind: "failed", message: error.message, toolKind: error.kind };
+            await runOutsideTransaction(() =>
+              this.operationIntents.settle(row, { $failure: failure }),
+            );
+            throw error;
+          }
+          await runOutsideTransaction(() =>
+            sig.aborted ? this.operationIntents.abandon(row) : this.operationIntents.unknown(row),
+          );
+          if (isFileSystemGoneError(error)) throw error;
+          throw new SandboxOperationOutcomeUnknownError(
+            "The device operation's outcome is unknown. Do not repeat it.",
+            { cause: error },
+          );
+        }
+        try {
+          if (method === "backgroundStart") {
+            const start = result as { startedAt: string };
+            await runOutsideTransaction(() =>
+              this.operationIntents.acknowledgeBackground(row, start.startedAt),
+            );
+          } else {
+            const presentation = present ? await present(result as ExecResult) : undefined;
+            await runOutsideTransaction(() =>
+              this.operationIntents.settle(row, result, presentation),
+            );
+          }
+        } catch (error) {
+          await runOutsideTransaction(() => this.operationIntents.unknown(row));
+          throw new SandboxOperationOutcomeUnknownError(
+            "The operation returned but its result could not be recorded.",
+            { cause: error },
+          );
+        }
+        return result;
+      },
+    );
     const contextEvidence = invocation.contextEvidence
       ? await this.heldContextEvidence(ctx, p, e)
       : undefined;

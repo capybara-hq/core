@@ -32,7 +32,7 @@ import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { OutboxService } from "../infra/outbox/outbox.service.js";
 import type { ExecutionClaim } from "../runtime/run-execution.js";
-import type { ManagedStartArgs } from "./held-operations.js";
+import type { ExecPresentation, ManagedStartArgs } from "./held-operations.js";
 import type { KernelReadInvocation, KernelReadMethod } from "./kernel-read.js";
 import type { SandboxAuthorityOperation } from "./operation-authority.js";
 import { SandboxOperationAuthority } from "./operation-authority.js";
@@ -479,9 +479,12 @@ export class SandboxOperationIntents {
         ordinal: i.ordinal,
         method,
         input_hash: hash,
-        // Only the effective execution budget is needed to render a recovered timeout.
+        // Reserve one archive identity per operation before either worker can spill.
         ...(method === "exec" && {
-          input: JSON.stringify({ timeoutMs: (input as { timeoutMs: number }).timeoutMs }),
+          input: JSON.stringify({
+            outputId: randomUUID(),
+            timeoutMs: (input as { timeoutMs: number }).timeoutMs,
+          }),
         }),
         tag,
         granted_hosts: JSON.stringify(current.grantedHosts),
@@ -641,7 +644,11 @@ export class SandboxOperationIntents {
   }
 
   @Transactional({ propagation: "requires_new" })
-  async settle(row: OperationIntent, result: unknown): Promise<void> {
+  async settle(
+    row: OperationIntent,
+    result: unknown,
+    presentation?: ExecPresentation,
+  ): Promise<void> {
     const updated = await this.exact(row)
       .set({
         state: "completed",
@@ -677,7 +684,12 @@ export class SandboxOperationIntents {
       row.retain_until.getTime() <= Date.now()
         ? JSON.stringify({ $expired: true })
         : await this.payloads.save(row.operation_id, "result", result);
-    await this.exact(row).set({ result: payload }).execute();
+    await this.exact(row)
+      .set({
+        result: payload,
+        ...(presentation && { input: JSON.stringify({ ...(row.input as object), presentation }) }),
+      })
+      .execute();
   }
 
   /** Recover only the admitted Bash call. No provider, instance or current grant is needed. */
@@ -731,16 +743,23 @@ export class SandboxOperationIntents {
     }
     if (value && typeof value === "object" && "$failure" in value) {
       const failure = value.$failure as OperationFailure;
-      if (failure.kind !== "failed") return;
+      if (failure.kind === "not_sent") return;
+      if (failure.kind !== "failed")
+        return {
+          kind: "refused" as const,
+          consent: outsideSandboxConsentOf(new SandboxScopeDeniedError(failure.message)),
+        };
       return { kind: "failed" as const, message: failure.message };
     }
     if (row.method !== "exec" || !value || typeof value !== "object" || "$expired" in value)
       return uncertain;
-    const timeoutMs = (row.input as { timeoutMs?: number } | null)?.timeoutMs;
+    const { timeoutMs, presentation } =
+      (row.input as { timeoutMs?: number; presentation?: ExecPresentation } | null) ?? {};
     return {
       kind: "completed" as const,
       result: parseExecResult(operationResult(value)),
       workspace: rootsOf(row.instance_handle).workspace,
+      presentation,
       timeoutMs,
     };
   }

@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { DEFAULT_SANDBOX_ROOTS, type OperationRules } from "@capybara-hq/plugin-sdk";
 import { startTestPostgres, startTestRedis, type TestContainer } from "@capybara-hq/testing";
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import type { ConversationEvent } from "../../src/conversations/events.js";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
@@ -13,12 +13,13 @@ import { DevicesService } from "../../src/devices/devices.service.js";
 import { DialInMachines } from "../../src/dial-in/machines.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { TransactionHost } from "../../src/infra/database/transaction-host.js";
-import { ExecutionRevoked } from "../../src/runtime/run-execution.js";
+import { ExecutionRevoked, RunExecution } from "../../src/runtime/run-execution.js";
 import {
   PERMISSION_AUTO_GRANT_HOOKS,
   type PermissionAutoGrantHooks,
 } from "../../src/sandbox/permission-auto-grants.js";
 import { REVIEW_SYSTEM_PROMPT } from "../../src/sandbox/review/index.js";
+import { SCOPE_DENIED_TOOL_TEXT } from "../../src/tools/builtins/sandbox/common.js";
 import { ToolOutputs } from "../../src/tools/outputs.js";
 import { TOOL_PIPELINE_HOOKS, type ToolPipelineHooks } from "../../src/tools/pipeline.js";
 import { readFakeSandboxOps } from "../fixtures/plugins/device-fake/index.js";
@@ -800,118 +801,178 @@ describe("org ceilings leave a device with an owner alone", () => {
 });
 
 describe("Bash result recovery across worker claims", () => {
-  it.each(["completed", "started-or-unknown", "archived", "timed-out"] as const)(
-    "recovers %s without another dispatch",
-    async (state) => {
-      const s = await scene();
-      const created = await ownerA({
-        method: "POST",
-        url: `/api/v1/orgs/${s.orgId}/devices`,
-        payload: { name: `Recovery ${randomUUID().slice(0, 8)}`, provider: "device-fake" },
-      });
-      expect(created.statusCode, created.body).toBe(201);
-      const conv = await conversation(s, created.json().device.id);
-      let interrupted = 0;
-      let tag = "";
-      let outputId: string | undefined;
-      const archived = "x".repeat(32000) + "\n[exit code: 0]";
-      pipelineHooks.afterExecute = async (runId, callId) => {
-        // Stop at the result boundary, after the provider returned and before tool_result.
-        delete pipelineHooks.afterExecute;
-        const intent = await db
-          .selectFrom("sandbox_operation_intents")
-          .selectAll()
-          .where("org_id", "=", s.orgId)
-          .where("conversation_id", "=", conv)
-          .where("run_id", "=", runId)
-          .where("call_id", "=", callId)
-          .where("method", "=", "exec")
-          .executeTakeFirstOrThrow();
-        expect(intent.state).toBe("completed");
-        tag = intent.tag;
-        if (state === "archived") {
-          // Simulate a worker lost after spilling but before appending tool_result.
-          outputId = (
-            await kA.app
-              .get(ToolOutputs)
-              .save({ orgId: s.orgId, conversationId: conv, callId, content: archived })
-          ).id;
-        }
-        if (state === "started-or-unknown") {
-          // Simulate a lost provider answer with only the dispatch record retained.
-          await db
-            .updateTable("sandbox_operation_intents")
-            .set({ state, outcome_unknown: true, result: "null" })
-            .where("org_id", "=", s.orgId)
-            .where("operation_id", "=", intent.operation_id)
-            .execute();
-        }
+  it.each([
+    "completed",
+    "started-or-unknown",
+    "archived",
+    "timed-out",
+    "denied",
+    "unsupported",
+    "project-refusal",
+  ] as const)("recovers %s without another dispatch", async (state) => {
+    const s = await scene();
+    const created = await ownerA({
+      method: "POST",
+      url: `/api/v1/orgs/${s.orgId}/devices`,
+      payload: { name: `Recovery ${randomUUID().slice(0, 8)}`, provider: "device-fake" },
+    });
+    expect(created.statusCode, created.body).toBe(201);
+    const conv = await conversation(s, created.json().device.id);
+    let interrupted = 0;
+    let instanceId: string | null = null;
+    let outputId: string | undefined;
+    const archived = `${"x".repeat(32000)}\n[exit code: 0]`;
+    const outputs = kA.app.get(ToolOutputs);
+    const save = outputs.save.bind(outputs);
+    const spill = vi.spyOn(outputs, "save");
+    if (state === "archived")
+      spill.mockImplementationOnce(async (args) => {
+        // An unrelated archive with identical content and call id must never be selected.
+        const { bashRunId, ...unrelated } = args;
+        expect(bashRunId).toBeTruthy();
+        await save(unrelated);
+        outputId = (await save(args)).id;
         interrupted++;
         throw new ExecutionRevoked();
-      };
-      try {
-        const r = await call(
-          s,
-          conv,
-          "Bash",
-          {
-            command:
-              state === "archived"
-                ? "printf '%032000d' 0 | tr 0 x"
-                : state === "timed-out"
-                  ? "sleep 60"
-                  : "echo recovered-once",
-            description: "Record output",
-            ...(state === "timed-out" && { timeout: 1000 }),
-          },
-          1,
-        );
-        expect(interrupted).toBe(1);
-        const ops = await readFakeSandboxOps(sandboxRoot);
-        expect(ops.filter(([method, , t]) => method === "exec" && t === tag)).toHaveLength(1);
-        const last = (await eventsOf(db, conv))
-          .filter((e) => e.type === "assistant_message")
-          .at(-1);
-        expect(last?.payload.content).toContainEqual({
-          type: "text",
-          text: `Tool result: ${r.payload.content}`,
-        });
-        expect(await results(conv)).toHaveLength(1);
-        expect(
-          (await eventsOf(db, conv)).filter((e) => e.type === "tool_call_started"),
-        ).toHaveLength(1);
-        if (state === "completed") {
-          expect(r.payload.isError, r.payload.content).toBe(false);
-          expect(r.payload.content).toContain("recovered-once\n[exit code: 0]");
-          expect(r.payload.view).toMatchObject({ kind: "command", exitCode: 0, timedOut: false });
-        } else if (state === "archived") {
-          expect(outputId).toBeTruthy();
-          expect(r.payload.outputId).toBe(outputId);
-          expect(r.payload.content).toContain(outputId);
-          expect(
-            await withOrgScope(s.orgId, () =>
-              kA.app
-                .get(ToolOutputs)
-                .load({ orgId: s.orgId, conversationId: conv }, outputId as string),
-            ),
-          ).toBe(archived);
-        } else if (state === "timed-out") {
-          expect(r.payload.isError).toBe(true);
-          expect(r.payload.content).toContain("[timedOut: the command did not finish within 1s");
-          expect(r.payload.view).toMatchObject({ kind: "command", exitCode: null, timedOut: true });
-        } else {
-          expect(r.payload).toMatchObject({
-            isError: true,
-            recovery: "uncertain",
-            content:
-              "This command may have run. Its outcome is unknown. Do not repeat it without checking.",
-          });
-        }
-      } finally {
-        delete pipelineHooks.afterExecute;
+      });
+    // Claim from the other replica outside the live worker’s execution context.
+    // The old worker returns normally and must lose its append under the stale claim.
+    const gate = Promise.withResolvers<string>();
+    const takeover = gate.promise.then((runId) =>
+      withOrgScope(s.orgId, () => kB.app.get(RunExecution).claim(conv, runId, randomUUID())),
+    );
+    let replaced = false;
+    pipelineHooks.afterExecute = async (runId, callId) => {
+      // Stop at the result boundary, after the provider returned and before tool_result.
+      delete pipelineHooks.afterExecute;
+      const intent = await db
+        .selectFrom("sandbox_operation_intents")
+        .selectAll()
+        .where("org_id", "=", s.orgId)
+        .where("conversation_id", "=", conv)
+        .where("run_id", "=", runId)
+        .where("call_id", "=", callId)
+        .where("method", "=", "exec")
+        .executeTakeFirstOrThrow();
+      expect(intent.state).toBe("completed");
+      instanceId = intent.instance_id;
+      if (state === "archived") return;
+      if (state === "completed") {
+        gate.resolve(runId);
+        replaced = !!(await takeover);
+        interrupted++;
+        return;
       }
-    },
-  );
+      if (state === "denied" || state === "unsupported") {
+        await db
+          .updateTable("sandbox_operation_intents")
+          .set({
+            result: JSON.stringify({ $failure: { kind: state, message: "private diagnostic" } }),
+          })
+          .where("org_id", "=", s.orgId)
+          .where("operation_id", "=", intent.operation_id)
+          .execute();
+      }
+      if (state === "project-refusal") {
+        const projectRefusal = "Project write refused.";
+        await db
+          .updateTable("sandbox_operation_intents")
+          .set({
+            input: JSON.stringify({
+              ...(intent.input as object),
+              presentation: {
+                notices: ["Recorded notice"],
+                lowered: "",
+                clamped: false,
+                projectRefusal,
+                hint: "\n[sandbox] " + projectRefusal,
+              },
+            }),
+          })
+          .where("org_id", "=", s.orgId)
+          .where("operation_id", "=", intent.operation_id)
+          .execute();
+      }
+      if (state === "started-or-unknown") {
+        // Simulate a lost provider answer with only the dispatch record retained.
+        await db
+          .updateTable("sandbox_operation_intents")
+          .set({ state, outcome_unknown: true, result: "null" })
+          .where("org_id", "=", s.orgId)
+          .where("operation_id", "=", intent.operation_id)
+          .execute();
+      }
+      interrupted++;
+      throw new ExecutionRevoked();
+    };
+    try {
+      const r = await call(
+        s,
+        conv,
+        "Bash",
+        {
+          command:
+            state === "archived"
+              ? "printf '%032000d' 0 | tr 0 x"
+              : state === "timed-out"
+                ? "sleep 60"
+                : "echo recovered-once",
+          description: "Record output",
+          ...(state === "timed-out" && { timeout: 1000 }),
+        },
+        1,
+      );
+      expect(interrupted).toBe(1);
+      const ops = await readFakeSandboxOps(sandboxRoot);
+      expect(ops.filter(([method, id]) => method === "exec" && id === instanceId)).toHaveLength(1);
+      const last = (await eventsOf(db, conv)).filter((e) => e.type === "assistant_message").at(-1);
+      expect(last?.payload.content).toContainEqual({
+        type: "text",
+        text: `Tool result: ${r.payload.content}`,
+      });
+      expect(await results(conv)).toHaveLength(1);
+      expect((await eventsOf(db, conv)).filter((e) => e.type === "tool_call_started")).toHaveLength(
+        1,
+      );
+      if (state === "completed") {
+        expect(r.payload.isError, r.payload.content).toBe(false);
+        expect(replaced).toBe(true);
+        expect(r.payload.content).toContain("recovered-once\n[exit code: 0]");
+        expect(r.payload.view).toMatchObject({ kind: "command", exitCode: 0, timedOut: false });
+      } else if (state === "denied" || state === "unsupported") {
+        expect(r.payload).toMatchObject({ isError: true, content: SCOPE_DENIED_TOOL_TEXT });
+      } else if (state === "project-refusal") {
+        expect(r.payload.isError).toBe(true);
+        expect(r.payload.content).toContain("Recorded notice");
+        expect(r.payload.content).toContain("[sandbox] Project write refused.");
+      } else if (state === "archived") {
+        expect(outputId).toBeTruthy();
+        expect(r.payload.outputId).toBe(outputId);
+        expect(r.payload.content).toContain(outputId);
+        expect(
+          await withOrgScope(s.orgId, () =>
+            kA.app
+              .get(ToolOutputs)
+              .load({ orgId: s.orgId, conversationId: conv }, outputId as string),
+          ),
+        ).toContain(archived);
+      } else if (state === "timed-out") {
+        expect(r.payload.isError).toBe(true);
+        expect(r.payload.content).toContain("[timedOut: the command did not finish within 1s");
+        expect(r.payload.view).toMatchObject({ kind: "command", exitCode: null, timedOut: true });
+      } else {
+        expect(r.payload).toMatchObject({
+          isError: true,
+          recovery: "uncertain",
+          content:
+            "This command may have run. Its outcome is unknown. Do not repeat it without checking.",
+        });
+      }
+    } finally {
+      spill.mockRestore();
+      delete pipelineHooks.afterExecute;
+    }
+  });
 });
 
 describe("a current permission context without a sandbox block", () => {

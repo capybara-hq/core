@@ -23,6 +23,7 @@ import {
 import { taskReasonText } from "../../../background/render.js";
 import type { BackgroundTaskRow } from "../../../background/store.js";
 import type { KernelConfig } from "../../../config/schema.js";
+import type { ExecPresentation } from "../../../sandbox/held-operations.js";
 import { isEscalationGrantMissing } from "../../../sandbox/operation-authority-types.js";
 import { launchRefusedText, operationIdFor } from "../../../sandbox/operation-intents.js";
 import {
@@ -667,16 +668,27 @@ async function withEscalationHint<T>(ctx: BuiltinCallContext, fn: () => Promise<
 /** Rebuild the text and display of an already-finished command without running the tool. */
 export function recoveredBashResult(
   input: BashInput,
-  recorded: { result: ExecResult; workspace: string; timeoutMs: number | undefined },
+  recorded: {
+    result: ExecResult;
+    workspace: string;
+    timeoutMs: number | undefined;
+    presentation?: ExecPresentation | undefined;
+  },
   maxSeconds: number,
 ) {
   const asked = msFor(input, maxSeconds);
   const ms = recorded.timeoutMs ?? asked;
   const r = recorded.result;
-  const lowered = timeoutReduction(input.timeout, maxSeconds * 1000);
+  const saved = recorded.presentation;
+  const lowered = saved?.lowered ?? timeoutReduction(input.timeout, maxSeconds * 1000);
   return {
-    text: formatExec(r, ms / 1000, ms < asked, recorded.workspace) + lowered,
-    isError: r.timedOut || r.exitCode === null,
+    text: withNotices(
+      saved?.notices ?? [],
+      formatExec(r, ms / 1000, saved?.clamped ?? ms < asked, recorded.workspace) +
+        lowered +
+        (saved?.hint ?? ""),
+    ),
+    isError: r.timedOut || r.exitCode === null || saved?.projectRefusal !== undefined,
     view: commandView(input.description, r),
     display: commandDisplay(input.command, r, ms / 1000),
   };
@@ -742,6 +754,29 @@ export function sandboxBashTool(deps: SandboxToolDeps): BuiltinTool {
       let workspace = DEFAULT_SANDBOX_ROOTS.workspace;
       // the device the command ran on (a refused network host is asked about there)
       let deviceId = "";
+      const facts = {
+        ...(ctx.sandboxEscalation !== undefined && { escalation: ctx.sandboxEscalation }),
+        ...(ctx.sandboxEscalationRefusal !== undefined && {
+          refusal: ctx.sandboxEscalationRefusal,
+        }),
+      };
+      let saved: ExecPresentation | undefined;
+      const present = async (
+        r: ExecResult,
+        notices: readonly string[],
+      ): Promise<ExecPresentation> => {
+        const projectRefusal = r.dropped?.length
+          ? await ctx.projectWriteRefusal?.(r.dropped)
+          : undefined;
+        saved = {
+          notices,
+          clamped: ms < askedMs,
+          lowered: timeoutReduction(requested, maxMs),
+          ...(projectRefusal && { projectRefusal }),
+          hint: projectRefusal ? `\n[sandbox] ${projectRefusal}` : sandboxDenialHint(r, facts),
+        };
+        return saved;
+      };
       const { value: r, notices } = await withEscalationHint(ctx, () =>
         inToolSandbox(deps, ctx, (s) => {
           const left = Math.floor(runTimeLeftMs(ctx.runDeadline) / 1000) * 1000;
@@ -754,6 +789,7 @@ export function sandboxBashTool(deps: SandboxToolDeps): BuiltinTool {
           workspace = s.roots.workspace;
           deviceId = s.deviceId;
           return s.p.exec(s.h, {
+            present: (result) => present(result, s.notices ?? []),
             command: ctx.outsideExec?.command ?? command,
             ...(ctx.outsideExec?.env !== undefined && { env: ctx.outsideExec.env }),
             // the working root: a bound project's root, else the workspace
@@ -770,23 +806,10 @@ export function sandboxBashTool(deps: SandboxToolDeps): BuiltinTool {
       // pipeline shows to the person. It never becomes part of the result the model sees.
       const loginCode = parseDeviceCode(`${r.stdout}\n${r.stderr}`);
       const seconds = ms / 1000;
-      const clamped = ms < askedMs;
-      const lowered = timeoutReduction(requested, maxMs);
-      const facts = {
-        ...(ctx.sandboxEscalation !== undefined && { escalation: ctx.sandboxEscalation }),
-        ...(ctx.sandboxEscalationRefusal !== undefined && {
-          refusal: ctx.sandboxEscalationRefusal,
-        }),
-      };
-      // refused hosts become network notes in the pipeline, which picks the denial line that goes
-      // with them (`denialHintFor`): none after an address note that says how to run outside the
-      // sandbox, so the result carries one instruction about it
       const reported = blocked.length > 0 && deviceId !== "";
-      const projectRefusal = r.dropped?.length
-        ? await ctx.projectWriteRefusal?.(r.dropped)
-        : undefined;
+      const { clamped, lowered, projectRefusal, hint } = saved ?? (await present(r, notices));
       const denialHint: DenialHint = {
-        full: projectRefusal ? `\n[sandbox] ${projectRefusal}` : sandboxDenialHint(r, facts),
+        full: hint,
         afterAddressFact: sandboxDenialHint(r, facts, true),
       };
       const text =

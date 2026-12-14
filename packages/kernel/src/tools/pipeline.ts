@@ -122,6 +122,7 @@ import {
 import { orgHostOutsideCeiling } from "../sandbox/modes.js";
 import { NetworkGrants, type NetworkRunState } from "../sandbox/network-grants.js";
 import { SandboxOperationAuthority } from "../sandbox/operation-authority.js";
+import { outsideSandboxConsentText } from "../sandbox/outside-consent-text.js";
 import { PermissionAuthorityLock } from "../sandbox/permission-authority-lock.js";
 import { PermissionAutoGrants } from "../sandbox/permission-auto-grants.js";
 import { PermissionCallGrants } from "../sandbox/permission-call-grants.js";
@@ -173,7 +174,7 @@ import {
   planOutsideExec,
   recoveredBashResult,
 } from "./builtins/sandbox/bash.js";
-import { admissionUnavailableText } from "./builtins/sandbox/common.js";
+import { admissionUnavailableText, SCOPE_DENIED_TOOL_TEXT } from "./builtins/sandbox/common.js";
 import {
   DEVICE_CODE_PATTERN,
   deviceCodeIdemKey,
@@ -1845,6 +1846,13 @@ export class ToolPipeline {
     if (!recorded) return;
     if (recorded.kind === "uncertain")
       return { isError: true, recovery: "uncertain" as const, content: UNCERTAIN_COMMAND_TEXT };
+    if (recorded.kind === "refused")
+      return {
+        isError: true,
+        content: recorded.consent
+          ? outsideSandboxConsentText(recorded.consent)
+          : SCOPE_DENIED_TOOL_TEXT,
+      };
     if (recorded.kind === "failed") return { isError: true, content: recorded.message };
     if (recorded.kind === "background") {
       const { id, description, output_path } = recorded.task;
@@ -1873,7 +1881,7 @@ export class ToolPipeline {
           conversationId: ctx.conversationId,
           callId: call.id,
           content,
-          reuseExact: true,
+          bashRunId: ctx.runId,
         }),
     );
     return {
@@ -2804,6 +2812,7 @@ export class ToolPipeline {
           orgId: ctx.orgId,
           conversationId: ctx.conversationId,
           callId: call.id,
+          ...(tool.key === "Bash" && tool.source.kind === "builtin" && { bashRunId: ctx.runId }),
           content,
         }),
     );

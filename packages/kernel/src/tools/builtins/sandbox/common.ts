@@ -153,6 +153,7 @@ export interface SandboxToolDeps {
  * path's shape ({@link checkToolPath}).
  */
 export interface SandboxSession {
+  notices?: readonly string[];
   /** The device the call runs in (path leases are taken on it). */
   deviceId: string;
   h: SandboxHandle;
@@ -812,7 +813,9 @@ async function inSandboxWith<T>(
         // the held evidence the callback was admitted with (beforeUser refuses without it)
         const evidence = info.contextEvidence;
         if (!evidence) throw new ManagedDeviceContextUnavailable();
+        const notices: string[] = [];
         const s: SandboxSession = {
+          notices,
           deviceId,
           h,
           roots: info.roots,
@@ -822,7 +825,6 @@ async function inSandboxWith<T>(
           p,
           signal,
         };
-        const notices: string[] = [];
         if (info.filesReset) notices.push(sandboxFilesResetNotice(info.roots));
         else if (info.restarted) notices.push(SANDBOX_RESTARTED_NOTICE);
         else if (info.fresh) notices.push(sandboxStartedNotice(info.roots, s.workingRoot));
