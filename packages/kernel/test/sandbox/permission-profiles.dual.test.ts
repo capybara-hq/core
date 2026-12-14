@@ -131,13 +131,26 @@ afterAll(async () => {
 const results = async (conv: string): Promise<ToolResult[]> =>
   (await eventsOf(db, conv)).filter((e): e is ToolResult => e.type === "tool_result");
 
-/** Posts one tool call on replica A and waits for the conversation's `n`th terminal event. */
+/** Calls expected to finish without an approval. Match the result to this message. */
 async function call(conv: string, key: string, input: unknown, n: number): Promise<ToolResult> {
-  await postMessage(ownerA, orgId, conv, `tool:${key}:${JSON.stringify(input)}`);
-  await waitForTerminal(db, conv, n, 60_000);
-  const r = (await results(conv)).at(-1);
-  expect(r?.payload.toolKey).toBe(key);
-  return r as ToolResult;
+  const seq = await postMessage(ownerA, orgId, conv, `tool:${key}:${JSON.stringify(input)}`);
+  const events = await waitFor(
+    async () => {
+      const log = await eventsOf(db, conv);
+      const current = log.filter((e) => e.seq > seq);
+      const ask = current.find((e) => e.type === "approval_requested");
+      expect(ask?.payload, `Unexpected approval for ${key} on turn ${n}`).toBeUndefined();
+      const terminals = log.filter((e) =>
+        ["run_finished", "run_failed", "run_aborted"].includes(e.type),
+      );
+      return terminals.length >= n && terminals.some((e) => e.seq > seq) ? current : null;
+    },
+    60_000,
+    `${key} on turn ${n} to finish`,
+  );
+  const result = events.find((e): e is ToolResult => e.type === "tool_result");
+  expect(result?.payload.toolKey).toBe(key);
+  return result as ToolResult;
 }
 
 /** A new cloud device of the owner on device-fake, created through the API (two providers are on). */
