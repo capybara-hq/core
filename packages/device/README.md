@@ -28,10 +28,12 @@ its consent, logs, device directory and workspace stay.
 
 `login --json` is for programs that drive the CLI (the desktop app): it opens no browser and writes one
 JSON object per line to stdout, the human lines going to stderr: `{"event":"verification","url":…,
-"userCode":…,"expiresIn":…}`, the login question (below) as `{"event":"question",…}`, then
+"userCode":…,"expiresIn":…}`, two `{"event":"question",…}` events, then
 `{"event":"done","deviceId":…,"orgId":…,"dir":…,"workspace":…}` or
 `{"event":"error","code":…,"message":…}` (for example `device_sign_in.expired`, `device_sign_in.denied`).
-It never prints the credential.
+It never prints the credential. Answer each question on stdin with one line of JSON,
+`{"answer":"yes"}` or `{"answer":"no"}`. The IDs are `host-services` then `outside-sandbox`.
+Only an explicit yes enables that capability.
 
 `login` shows a code like `BCDF-GHJK`; with `--no-browser` it prints the address (`<url>/devices/link`) and
 the code to enter on any signed-in browser, where you pick the org and the device (a new one or
@@ -58,7 +60,7 @@ the close reason, or the network error.
 connection of this device replaced this one, `stop` / `drain` / `logout`, or the machine is not
 logged in. The login service (below) leaves such an exit stopped. Every exit it must recover from is
 non-zero, and the service restarts it: a crash, an invalid start (`Cannot start: …`), a credential
-issued for an older protocol (`Log in again: capybara-device login`), or a deployment that needs a
+issued before protocol 8 (`Log in again: capybara-device login`), or a deployment that needs a
 newer program (426: upgrade the package in place and the next restart runs the new one). A failing
 connection never ends the program: it reconnects with backoff, so a kernel restart needs no service
 restart. When the deployment turns the device provider off for the organization or the deployment
@@ -75,10 +77,9 @@ device on its next use.
 
 Commands: `login --url <url> [--no-browser] [--json]`, `logout`, `status [--json]`, `start`, `stop`,
 `drain [--wait] [--timeout <seconds>]`, `service install|uninstall|start|stop|restart|status`,
-`services list | enable | revoke <extension>.<service> | revoke --all`,
-`outside-sandbox status | on [--yes] | off | never` and `prompts list | allow <id> | deny <id>`. The old `ceiling`, `policy`, `keep-awake` and `mode`
-commands and the `--mode` and `--dir` options are gone: keep awake is a setting on the device page,
-and the rules below replace the owner ceiling.
+`services list`, `services enable`, `services revoke --all`,
+`outside-sandbox status`, `outside-sandbox on [--yes]` and `outside-sandbox off`.
+Use the device page for keep-awake settings and individual service approvals.
 
 ## Where things live
 
@@ -88,7 +89,7 @@ Everything is in `~/.capybara` (it does not move with `XDG_CONFIG_HOME`):
   (the control sockets, 0700) and one directory per connection, `connections/<deviceId>/` (0700),
   with `credential.json` (0600; the program refuses a file other users can read; it also holds the
   device protocol it was issued for, the deployment's reconnect grace and frame limit),
-  `consent.json`, `prompts.json`, `commands.log`, `service.log`, the pid file, the running host
+  `consent.json`, `commands.log`, `service.log`, the pid file, the running host
   services' records and, on Linux, the network namespace's run directory and the commands' overlays.
 - `~/.capybara/devices/<deviceId>`: the device's own directory: `skills/`, `tmp/`, `home/` (the
   sandboxed commands' home), and the device services' state, code and installs (`svc*`).
@@ -111,16 +112,18 @@ Every operation runs under three things:
   and what it includes, git hooks and configuration in any repository, persistence locations, and
   the rest of the SDK's `sandbox-write-denies.ts`), and the cloud metadata addresses.
 - **The operation's rules**, sent by the deployment with each operation: the write roots (the
-  project or, without a project, the workspace; plus the directories approved in the
+  workspace, the selected project and the extra directories approved in the
   conversation), the private hosts it may reach, and whether this one call runs outside the sandbox.
   The machine refuses a write root that is `/`, a system directory, an ancestor of your home, on the
   deny list or protected, or anywhere under `~/.capybara` but this connection's own workspace,
   whatever the deployment sends. File operations may also stage skills under this device’s
   own skills directory when the rules name it explicitly. The machine trusts the authenticated
   deployment’s record of project and network approvals.
-- **Your consent** on this machine (`consent.json`, 0600, per connection): whether approved calls
-  may run outside the sandbox, whether trusted platform plugins may run programs as you, and the
-  host services you approved. `status -c <connection>` shows it, read only.
+- **Local limits.** At login, decide separately whether this deployment may run host services
+  and whether it may run commands outside the sandbox. Both default to off. Each permits code
+  to run as your local user. Only connect to a deployment you trust. A compromised server can
+  use the capabilities you allow. Check the limits for this enrollment in
+  `status -c <connection>`. The program stores them in `consent.json` (0600).
 
 Reads cover the whole machine except the deny list. The public internet is open; loopback is open
 (the host's `127.0.0.0/8`, `::1` and `localhost`), and commands get `HOST=127.0.0.1` so dev servers
@@ -129,17 +132,17 @@ is reached only through the operation's proxy and only when its host is in the o
 hosts (other private hosts are refused and reported, so the conversation can ask you); metadata
 is never reached; unix-domain sockets are closed.
 
-**Running outside the sandbox.** An approved call that runs outside the sandbox needs your consent
-on this machine: off at first, the first such call shows a system dialog ("Allow Capybara to run
-commands you approve in conversations outside the sandbox on this computer?": Allow, Not now,
-Don't ask again). After Allow such calls run as you, with the program's environment minus every
-`CAPYBARA_*` variable; after Don't ask again they are refused (`outside_sandbox_refused`) without a
-dialog. On a machine without a display, and when nobody answers the dialog in time, the question
-waits for `prompts allow <id>` (in a terminal on the machine, or over ssh); while it waits (at
-most five minutes) the next calls are refused naming it, without another dialog. `outside-sandbox on`
-answers ahead of time from a terminal: it prints what it lets through and asks to confirm (without
-a terminal it needs `--yes`); `outside-sandbox off` asks in a dialog again, `outside-sandbox never`
-refuses without asking, and `outside-sandbox status` shows the switch.
+**Running outside the sandbox.** Check the local limit with `outside-sandbox status`.
+Use `outside-sandbox on` to allow the deployment to request native commands
+(`--yes` confirms without a terminal) or `outside-sandbox off` to block them.
+Raising the limit grants no server permission. Review the command, working directory and
+device in your signed-in session. A call needs approval or an applicable delegation even
+when the server switch is on. There are no system dialogs or queued prompts after login.
+
+You can switch off server permission on the device page and restore it there within your
+local limits. Lowering the machine limit instead requires local action to raise it again.
+While offline, a remote reduction blocks new work on the server and stays pending until
+the machine applies it. On reconnect the machine reconciles changes before accepting work.
 
 **macOS** runs every sandboxed command in `@anthropic-ai/sandbox-runtime` (Seatbelt). **Linux**
 runs it in bubblewrap inside the connection's one network namespace (so a dev server started in one
@@ -179,30 +182,15 @@ so git never treats a directory a command prepared as a repository unless it is 
 
 ## Host services
 
-Host services (macOS and Linux) are plugin services that run outside the device sandbox as
-you, with your login environment, for platform plugins that declare them. `login` asks once
-whether trusted platform plugins may run programs on this computer as you (default No). After a
-No, the first request shows one system dialog combining that question and the service (Allow,
-Not now, Don't ask again); after Don't ask again requests are refused without a dialog until
-`services enable`. Each service's first start shows a dialog naming the plugin, the service and
-the program, and the approval is bound to the digest of its files (an upgrade that changes them
-asks again, worded "updated"; so does another entry). After Not now or no answer, that service
-with the same files is refused without a dialog for five minutes. The machine shows at most five
-consent dialogs per
-ten minutes, and at most three per plugin; past that a request is refused `rate_limited` without a
-dialog. kdialog offers only Not now (the default) and Allow. A host service's file and entry paths
-use only letters, digits and `. _ - / @ +` (at most 200 characters, no empty, `.` or `..` part).
-The dialog is `osascript` on macOS and `zenity` or `kdialog` on Linux with a display; a machine
-without one queues the question for `prompts list` and `prompts allow|deny <id>`; so does a dialog
-nobody answered in time (the request is refused `timeout` naming the prompt), so the owner can
-answer it over ssh. One question waits per service: a newer one (other files) replaces it; a full
-queue (64) keeps the waiting ones and refuses the new one (plain `timeout`). `prompts allow <id>`
-shows what it grants and asks to confirm (without a terminal it needs `--yes`), approves exactly
-the files it names, and never turns on a switch set to never (`outside-sandbox on` and
-`services enable` do that); Don't ask again drops every queued host-service question. `services list`
-shows the consent, `services revoke <extension>.<service>` removes one approval and
-`services revoke --all` turns host services off: the running program stops what no longer holds at
-once (it watches the file, connected or not). A host service takes no environment from the
+A platform plugin can run a service as your local user. Use `services list` to check the
+host services limit, `services enable` to raise it or `services revoke --all` to turn it off.
+Review the named service and exact files digest in your signed-in owner session before
+first start. Each new digest, including each local-agents daemon update, needs fresh approval
+on each device. Withdraw individual approvals on the device page. Starting the service
+does not authorize its calls. Expiry of an agent grant stops the dependent agent processes
+and leaves the daemon running. Withdrawing service consent stops the daemon.
+
+A host service takes no environment from the
 deployment and keeps its state and installs in `svc-host/` and `svc-host-install/` of the device
 directory. Host services keep running through idle suspensions and new instances, and never
 outlive the program: each is tied to it by a pipe and ends when the program ends, even when it is
@@ -210,9 +198,8 @@ killed, and each running one is recorded in the connection directory (`host-serv
 next start stops any that were left. The program stops every host service and exits when its
 connection ends for good; a lost network connection keeps them running while it reconnects.
 
-The consent file carries an `epoch` (random, made with the file; a removed file comes back with a
-new one) and a `revision` (at most 2^31−1). The hello reports it, and a change made on the machine
-is reported at once as a `consent` event.
+The machine reports the enrollment epoch, revision and limits when connecting and reports
+changes while online. A report alone cannot grant permission.
 
 ## The command log
 
@@ -255,7 +242,7 @@ or more than 1 MiB of answers a peer leaves unread, closes it.
 
 `status --json` asks the socket (for at most 500 ms) and adds `control` (`ok`, `absent` or
 `unavailable` with `controlReason`), `live` (the live status above, or `null`), `workspace` and
-`consent` (the consent read only: `outsideSandbox`, `hostServices` and the approved services, or
+`consent` (the consent read only: `outsideSandbox` and `hostServices`, or
 `unreadable` with the reason).
 
 The credential is never part of any answer.
@@ -304,7 +291,7 @@ Every line the program writes while it runs as `start` (so everything in `servic
 local-time ISO-8601 timestamp with offset, e.g.
 `2026-11-21T12:56:30.913+08:00 capybara-device: serving device <id>`; an uncaught
 exception is logged the same way, stack included, and the program exits 1. The interactive commands
-(`status`, `login`, `services`, `prompts`, ...) print plain lines.
+(`status`, `login`, `services`, ...) print plain lines.
 
 `service start|stop|restart` control it without knowing launchctl or systemctl. `stop` unloads the
 service (the plist or unit stays) rather than signalling the program; running commands end with
@@ -342,8 +329,16 @@ times. On Linux, installing again restarts the unit so the new file applies.
 
 ## Operation backend
 
-The program speaks device protocol 9. Upgrade it together with the deployment, then log in
-again with any connection created under an older protocol. The program verifies the sealed
+The program speaks only `capybara-device/9`. During deployment, older programs cannot connect
+once the server switches to protocol 9. Upgrade the program in place and restart it with the
+original enrollment. Keep the credential issued under protocol 8 while the new program checks
+for old processes. It can verify individual exits using process IDs and start times. If work
+remains unresolved, reboot this computer and reconnect so the server can verify a change from
+the recorded boot ID. If it cannot verify the old enrollment or boot, check that the old work
+has stopped and use the owner's retirement action on the device page. Reconfirm projects and
+grants before use.
+
+The program verifies the sealed
 runtime at startup. On macOS, sandboxed execution also requires a successful self-check. If
 sandbox support is unavailable, sandboxed commands fail closed.
 

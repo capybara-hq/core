@@ -1,5 +1,9 @@
 # Device model simplification, phase 2: signed approvals
 
+> **Superseded.** This document records an earlier design. Follow
+> [Owner decisions and device grants](../specs/2026-12-13-remove-signing-design.md)
+> for implementation and review.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development with
 > `ai-native-delivery` (waves below). Steps use checkbox (`- [ ]`) syntax.
 

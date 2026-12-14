@@ -1,5 +1,9 @@
 # Desktop signing in the system browser
 
+> **Superseded.** This document records an earlier design. Follow
+> [Owner decisions and device grants](../specs/2026-12-13-remove-signing-design.md)
+> for implementation and review.
+
 Step 1 of [#1556](https://github.com/capybara-hq/core/issues/1556). Extends the
 [device model](2026-12-06-device-model-simplification-design.md) and reuses the
 [shell authorization handoff](2026-11-28-shell-external-authorization-design.md).
