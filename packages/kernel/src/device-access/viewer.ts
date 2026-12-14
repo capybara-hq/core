@@ -22,6 +22,7 @@ import type { KernelLogger } from "../log.js";
 import { DeviceServices } from "../sandbox/device-services.js";
 import { SandboxService, type StreamHold } from "../sandbox/sandbox.service.js";
 import { DeviceAccessService, type DeviceStreamTicket } from "./device-access.service.js";
+import { viewerActivity } from "./viewer-activity.js";
 
 /**
  * The close codes of a viewer socket (browser use spec §6.2). The panel reconnects with a new
@@ -299,9 +300,16 @@ export class WsEnd implements PipeEnd {
  * Resolves with the send error that stopped it, or `undefined` once `from` ended; the caller
  * ends the whole pipe on a failure (a pipe never runs one way only).
  */
-async function pump(from: AsyncIterable<Uint8Array>, to: PipeEnd): Promise<{ failed?: unknown }> {
+async function pump(
+  from: AsyncIterable<Uint8Array>,
+  to: PipeEnd,
+  admit?: (m: Uint8Array) => Promise<void>,
+): Promise<{ failed?: unknown }> {
   try {
-    for await (const m of from) await to.send(m);
+    for await (const m of from) {
+      if (admit) await admit(m);
+      await to.send(m);
+    }
     return {};
   } catch (failed) {
     return { failed: failed ?? new Error("send failed") };
@@ -404,10 +412,19 @@ export function parseTicketRecord(raw: unknown): DeviceStreamTicket | null {
     r.proofExp * 1000 <= Date.now()
   )
     return null;
+  if (
+    r.browserScopeId !== undefined &&
+    (typeof r.browserScopeId !== "string" ||
+      !/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(
+        r.browserScopeId,
+      ))
+  )
+    return null;
   const reach = r.projectReach;
   if (reach !== undefined && reach !== "workspace" && reach !== "paths" && reach !== "machine")
     return null;
   return {
+    ...(typeof r.browserScopeId === "string" && { browserScopeId: r.browserScopeId }),
     sessionId: r.sessionId as string,
     binding: r.binding as string,
     proofHash: r.proofHash as string,
@@ -844,7 +861,20 @@ export class DeviceStreamViewers {
           }),
         )
         .then(
-          () => pump(end.messages, stream),
+          () =>
+            pump(
+              end.messages,
+              stream,
+              record.browserScopeId
+                ? async (m) => {
+                    if (
+                      viewerActivity(m) &&
+                      (await this.access.ticketCheck(record, true)) !== "stands"
+                    )
+                      throw new Error("Viewer authority expired");
+                  }
+                : undefined,
+            ),
           (failed: unknown) => ({ failed: failed ?? new Error("send failed") }),
         );
       const settled = await Promise.race([

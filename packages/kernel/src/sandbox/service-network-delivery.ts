@@ -158,6 +158,15 @@ export class ServiceNetworkDelivery {
     const provenance = identity(grant?.key, status);
     if (call && !provenance) throw unavailable();
     const prior = row && stored(row);
+    // The device tombstones at the last published deadline. A lost receipt
+    // cannot prove that a later deadline reached it before that cutoff.
+    if (row && prior) {
+      const now = Date.now();
+      prior.scopes = prior.scopes.filter((s) => {
+        const confirmed = row.confirmed.find((c) => c.scopeId === s.scopeId);
+        return s.idleExpiresAt > now && (!confirmed || confirmed.idleExpiresAt > now);
+      });
+    }
     const same =
       prior &&
       prior.epoch === who.epoch &&
@@ -232,6 +241,13 @@ export class ServiceNetworkDelivery {
       if (grant.loopback) await this.authority.ports(who, inputs);
       const now = Date.now();
       for (const [i, input] of inputs.entries()) {
+        const scope = row.scopes[i];
+        if (
+          !scope ||
+          scope.idleExpiresAt <= now ||
+          row.confirmed.some((c) => c.scopeId === scope.scopeId && c.idleExpiresAt <= now)
+        )
+          throw unavailable();
         const expected = row.scopes[i]?.loopbackPorts?.filter((p) => p.expiresAt > now) ?? [];
         if (!isDeepStrictEqual(input.loopbackPorts ?? [], expected)) throw unavailable();
       }
@@ -291,7 +307,15 @@ export class ServiceNetworkDelivery {
   /** In the final request admission transaction, before dispatch. */
   @Transactional({ propagation: "mandatory" })
   async route(
-    call: BrowserCall | (Owner & { conversationId: string; attended: true; caller?: never }),
+    call:
+      | BrowserCall
+      | (Owner & {
+          conversationId: string;
+          attended: true;
+          caller?: never;
+          viewerScopeId?: string;
+          activity?: boolean;
+        }),
   ): Promise<ServiceNetworkRoute | undefined> {
     const who = await this.authority.enrollment(call);
     if (!who) return;
@@ -311,13 +335,21 @@ export class ServiceNetworkDelivery {
         !row.confirmed_until ||
         row.confirmed_until.getTime() <= now ||
         confirmed?.scopeId !== route.scopeId ||
+        confirmed.idleExpiresAt <= now ||
+        (!call.caller &&
+          call.viewerScopeId !== undefined &&
+          call.viewerScopeId !== route.scopeId) ||
         !row.scopes.some((s) => s.scopeId === route.scopeId && s.lastUsedAt > now - NETWORK_IDLE_MS)
       )
         throw unavailable();
       const grant = await this.authority.provenance(who.orgId, call.caller);
       if ((call.caller && !call.trusted()) || !grant || JSON.parse(row.provenance)[0] !== grant.key)
         throw unavailable();
-      await this.ledger.touch(row, route.scopeId);
+      // Authority reads may straddle the deadline. Never revive a late input.
+      if (confirmed.idleExpiresAt <= Date.now() || row.confirmed_until.getTime() <= Date.now())
+        throw unavailable();
+      if (call.activity && (call.caller || call.viewerScopeId === route.scopeId))
+        await this.ledger.touch(row, route.scopeId);
     }
     return route;
   }

@@ -22,6 +22,7 @@ export interface BrowserCall extends Target {
   accountId: string;
   caller: DeviceAccessCaller;
   attended: boolean;
+  activity: boolean;
   trusted: () => boolean;
 }
 

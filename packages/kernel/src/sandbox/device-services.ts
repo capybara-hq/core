@@ -67,14 +67,27 @@ export class DeviceServices {
     return this.networks;
   }
 
-  async checkBrowserViewer(ticket: {
-    orgId: string;
-    deviceId: string;
-    conversationId: string;
-    accountId: string;
-  }) {
-    await this.serviceTransactions.run(
-      () => this.browserNetwork.route({ ...ticket, attended: true }),
+  async checkBrowserViewer(
+    ticket: {
+      orgId: string;
+      deviceId: string;
+      conversationId: string;
+      accountId: string;
+    },
+    viewerScopeId?: string,
+    activity = false,
+  ) {
+    return this.serviceTransactions.run(
+      () =>
+        this.browserNetwork.route({
+          orgId: ticket.orgId,
+          deviceId: ticket.deviceId,
+          accountId: ticket.accountId,
+          conversationId: ticket.conversationId,
+          attended: true,
+          activity,
+          ...(viewerScopeId !== undefined && { viewerScopeId }),
+        }),
       { propagation: "requires_new" },
     );
   }

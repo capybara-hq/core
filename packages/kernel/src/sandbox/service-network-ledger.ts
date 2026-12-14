@@ -97,7 +97,11 @@ export class NetworkLedger {
         attempts: 0,
         confirmed_until: row.expires_at,
         confirmed: JSON.stringify(
-          row.scopes.map(({ scopeId, conversationId }) => ({ scopeId, conversationId })),
+          row.scopes.map(({ scopeId, conversationId, idleExpiresAt }) => ({
+            scopeId,
+            conversationId,
+            idleExpiresAt,
+          })),
         ),
       })
       .where("org_id", "=", row.org_id)
@@ -120,7 +124,7 @@ export class NetworkLedger {
       );
   }
 
-  /** Requests and verified viewer checks count as use. A renewal never does. */
+  /** Only trusted dispatch or verified viewer input counts. Keep the issued deadline immutable until replacement. */
   @Transactional({ propagation: "mandatory" })
   async touch(row: NetworkRow, scopeId: string) {
     const now = Date.now();

@@ -3661,7 +3661,7 @@ export function kernelDb(db: Kysely<any>): KernelSchemaDb {
 
 /** 0271. One full replacement per device service, bound to its authenticated enrollment. */
 export interface DeviceServiceNetworksTable {
-  confirmed: Json<{ conversationId: string; scopeId: string }[]>;
+  confirmed: Json<{ conversationId: string; scopeId: string; idleExpiresAt: number }[]>;
   confirmed_until: TsNullable;
   attempts: Generated<number>;
   org_id: string;
@@ -3682,6 +3682,7 @@ export interface DeviceServiceNetworksTable {
       hosts: string[];
       loopbackPorts?: import("@capybara-hq/plugin-sdk").ServiceNetworkLoopbackPort[];
       lastUsedAt: number;
+      idleExpiresAt: number;
       authority: string;
     }[]
   >;

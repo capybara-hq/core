@@ -132,13 +132,15 @@ export function buildReplacement(
         (s) =>
           s.conversationId === input.conversationId &&
           s.authority === digest &&
-          s.lastUsedAt > now - NETWORK_IDLE_MS,
+          s.lastUsedAt > now - NETWORK_IDLE_MS &&
+          s.idleExpiresAt > now,
       );
       return {
         conversationId: input.conversationId,
         scopeId: old?.scopeId ?? randomUUID(),
         authority: digest,
         lastUsedAt: old?.lastUsedAt ?? now,
+        idleExpiresAt: (old?.lastUsedAt ?? now) + NETWORK_IDLE_MS,
         hosts: destinations(input),
         ...(input.loopbackPorts && { loopbackPorts: input.loopbackPorts }),
       };
@@ -157,10 +159,11 @@ export function buildReplacement(
 }
 
 export function wireScope({
+  idleExpiresAt,
   conversationId,
   scopeId,
   hosts,
   loopbackPorts,
 }: NetworkRow["scopes"][number]) {
-  return { conversationId, scopeId, hosts, ...(loopbackPorts && { loopbackPorts }) };
+  return { idleExpiresAt, conversationId, scopeId, hosts, ...(loopbackPorts && { loopbackPorts }) };
 }

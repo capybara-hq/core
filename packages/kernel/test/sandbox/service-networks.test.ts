@@ -225,3 +225,42 @@ describe("durable replacements", () => {
       );
     }));
 });
+
+import { viewerActivity } from "../../src/device-access/viewer-activity.js";
+
+it("recognizes only well-shaped interactive viewer input without authority fields", () => {
+  const input = (m: unknown) => viewerActivity(Buffer.from(JSON.stringify(m)));
+  const page = { frameSeq: 3, controlEpoch: 1 };
+  const mouse = { t: "mouse", kind: "down", x: 5, y: 6, ...page };
+  for (const frame of [
+    mouse,
+    { ...mouse, kind: "wheel" },
+    { ...mouse, kind: "up" },
+    { t: "key", kind: "char", key: "k", ...page },
+    { t: "touch", kind: "start", points: [{ id: 1, x: 2, y: 3 }], ...page },
+    { t: "nav", action: "back" },
+    { t: "tab", action: "open" },
+    { t: "takeover" },
+    { t: "handback" },
+    { t: "dialog", id: "d", action: "dismiss" },
+    { t: "permission", origin: "https://example.org", permission: "camera", allow: true },
+    { t: "viewport", profile: "phone" },
+  ])
+    expect(input(frame)).toBe(true);
+  for (const frame of [
+    { ...mouse, kind: "move" },
+    { ...mouse, controlEpoch: -1 },
+    { ...mouse, scopeId: "fake" },
+    { t: "hello" },
+    { t: "show", tabId: "a" },
+    { t: "resize" },
+    { t: "frame-ack", seq: 1 },
+    { t: "pong", id: 1 },
+    { t: "takeover", control: true },
+    { t: "nav" },
+    { t: "key" },
+    null,
+  ])
+    expect(input(frame)).toBe(false);
+  expect(viewerActivity(Buffer.from("{"))).toBe(false);
+});

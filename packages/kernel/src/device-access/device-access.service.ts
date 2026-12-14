@@ -88,6 +88,7 @@ export const DEVICE_STREAM_TICKET_TTL_SECONDS = 60;
 
 /** What a viewer ticket records: the viewer opens exactly this service of exactly this device. */
 export interface DeviceStreamTicket {
+  browserScopeId?: string;
   binding: string;
   proofHash: string;
   proofExp: number;
@@ -352,6 +353,7 @@ export class DeviceAccessService {
                 accountId: identity.accountId,
                 caller,
                 attended: identity.attended,
+                activity: false,
                 trusted: () =>
                   liveCallIdentity(call) === identity &&
                   use.orgId === identity.orgId &&
@@ -657,6 +659,7 @@ export class DeviceAccessService {
               accountId: origin.accountId,
               caller,
               attended: identity?.attended === true,
+              activity: !!identity,
               trusted: () =>
                 use.orgId === origin.orgId &&
                 use.holderConversationId === origin.conversationId &&
@@ -1034,7 +1037,18 @@ export class DeviceAccessService {
       bound.proofExp * 1000,
     );
     if (expiresAt <= now) throw new DeviceAccessError("not_owner", DEVICE_ACCESS_NOT_OWNER_TEXT);
+    const route =
+      deviceServiceId(caller.extension, service) === BROWSER_SERVICE &&
+      d.provider === "device-local"
+        ? await this.services.checkBrowserViewer({
+            orgId: d.orgId,
+            deviceId: d.deviceId,
+            accountId: scope.accountId,
+            conversationId: d.conversationId,
+          })
+        : undefined;
     const record: DeviceStreamTicket = {
+      ...(route && { browserScopeId: route.scopeId }),
       ...bound,
       orgId: d.orgId,
       accountId: scope.accountId,
@@ -1118,7 +1132,10 @@ export class DeviceAccessService {
    * everything else (the conversation, its owner or device, the extension or its declared
    * services). An open viewer re-checks with it while it lives. Other failures are thrown.
    */
-  async ticketCheck(t: DeviceStreamTicket): Promise<"stands" | "revoked" | "provider_off"> {
+  async ticketCheck(
+    t: DeviceStreamTicket,
+    activity = false,
+  ): Promise<"stands" | "revoked" | "provider_off"> {
     if (!(await this.liveViewer(t.sessionId, t.accountId))) return "revoked";
     const declared =
       this.registry.current(t.extension)?.permissions.permissions.deviceAccess?.services ?? [];
@@ -1135,14 +1152,17 @@ export class DeviceAccessService {
         d.provider !== t.providerName
       )
         return "revoked";
+      const currentReach = await this.services.projectReachCeiling(d.orgId, d.deviceId);
+      const ticketReach = t.projectReach ?? "machine";
+      if (narrowerProjectReach(currentReach, ticketReach) !== ticketReach) return "revoked";
       if (
         deviceServiceId(t.extension, t.service) === BROWSER_SERVICE &&
         d.provider === "device-local"
-      )
-        await this.services.checkBrowserViewer(t);
-      const currentReach = await this.services.projectReachCeiling(d.orgId, d.deviceId);
-      const ticketReach = t.projectReach ?? "machine";
-      return narrowerProjectReach(currentReach, ticketReach) === ticketReach ? "stands" : "revoked";
+      ) {
+        const route = await this.services.checkBrowserViewer(t, t.browserScopeId, activity);
+        if (route?.scopeId !== t.browserScopeId) return "revoked";
+      }
+      return "stands";
     } catch (e) {
       if (e instanceof DeviceAccessError)
         return e.code === "provider_unavailable" ? "provider_off" : "revoked";

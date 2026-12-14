@@ -139,6 +139,7 @@ it("binds the authenticated owner to live approvals, retries a lost receipt and 
       accountId: "a",
       attended: true,
       trusted: () => true,
+      activity: true,
       conversationId: "one",
       caller: { extension: "browser", services: ["browser"], loopbackPorts: false, revision },
     };
@@ -271,6 +272,28 @@ it("binds the authenticated owner to live approvals, retries a lost receipt and 
     await expect(
       tx.run(() => delivery.route({ ...call, attended: false, trusted: () => false })),
     ).rejects.toThrow();
+    const viewer = {
+      ...target,
+      accountId: "a",
+      conversationId: "one",
+      attended: true as const,
+      viewerScopeId: route?.scopeId ?? "",
+    };
+    const usage = async () => (await tx.run(() => store.locked(target)))?.scopes[0]?.lastUsedAt;
+    const before = await usage();
+    const simulated = vi.spyOn(Date, "now").mockReturnValue((before ?? 0) + 1000);
+    try {
+      await tx.run(() => delivery.route(viewer));
+      await tx.run(() => delivery.route({ ...call, activity: false }));
+      await expect(
+        tx.run(() => delivery.route({ ...viewer, activity: true, viewerScopeId: randomUUID() })),
+      ).rejects.toThrow();
+      expect(await usage()).toBe(before);
+      await tx.run(() => delivery.route({ ...viewer, activity: true }));
+      expect(await usage()).toBe((before ?? 0) + 1000);
+    } finally {
+      simulated.mockRestore();
+    }
     const sentBefore = sent.length;
     await delivery.ensured(
       { ...call, attended: false, conversationId: "two" },
@@ -339,6 +362,7 @@ it("binds the authenticated owner to live approvals, retries a lost receipt and 
     expect(sent).toHaveLength(sentBefore + 1);
     expect(sent.at(-1)?.scopes.map((s) => s.conversationId)).toEqual(["one", "two"]);
     const ids = () => sent.at(-1)?.scopes.map((s) => s.scopeId);
+    expect(sent.at(-1)?.scopes[0]?.idleExpiresAt).toBe((before ?? 0) + 1000 + 1800000);
     const original = ids();
     const ports = () => sent.at(-1)?.scopes.map((s) => s.loopbackPorts?.map((p) => p.port));
     await sql`
