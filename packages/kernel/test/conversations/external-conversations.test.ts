@@ -4,7 +4,11 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { EXTERNAL_EVENT_LIMITS, type ExternalEvent } from "@capybara-hq/plugin-sdk";
+import {
+  EXTERNAL_EVENT_LIMITS,
+  ExtensionPermissionError,
+  type ExternalEvent,
+} from "@capybara-hq/plugin-sdk";
 import {
   fakeExtensionEntry,
   openSse,
@@ -1019,7 +1023,7 @@ describe("delivery reliability", () => {
     expect(await owedRows(id)).toEqual([]);
   });
 
-  it("a target's own ended during the start is not a dropped start", async () => {
+  async function queueAfterEarlyEnd() {
     hold = true;
     const id = await startConversation("ends early");
     await withOrgScope(orgId, () =>
@@ -1030,31 +1034,51 @@ describe("delivery reliability", () => {
     // the person's next message is taken, and both are delivered in order
     const next = await send(id, { text: "still there?" });
     expect(next.statusCode, next.body).toBe(202);
-    const log = k.app.get(EventLog);
-    const append = log.appendInReport.bind(log);
-    let polled = false;
-    const poll = vi.spyOn(log, "appendInReport").mockImplementation(async (...args) => {
-      const report = await append(...args);
-      if (args[0] === id && !polled && callsOf(id, "send").length > 0) {
-        polled = true;
-        // Force the switch change and its delayed poll into the first send's mirror write.
-        await setFixtureExtensionEnabled(k, raw, orgId, EXT, false);
-        await setFixtureExtensionEnabled(k, raw, orgId, EXT, true);
-      }
-      return report;
-    });
+    return id;
+  }
+
+  it("a target's own ended during the start is not a dropped start", async () => {
+    const id = await queueAfterEarlyEnd();
+    // Settle the restored fixture grant before either job can enter the target.
+    await setFixtureExtensionEnabled(k, raw, orgId, EXT, false);
+    await setFixtureExtensionEnabled(k, raw, orgId, EXT, true);
+    await release();
+    await waitFor(async () => (await deliveredSeq(id)) === "2", 30_000, "both delivered");
+    expect(await echoes(id)).toEqual(["echo: ends early", "echo: still there?"]);
+    expect(callsOf(id, "start")).toHaveLength(1);
+    expect(callsOf(id, "send").map((c) => c.args.text)).toEqual(["still there?"]);
+  });
+
+  it("retries a grant-fenced send with the same messageId and a single echo", async () => {
+    const id = await queueAfterEarlyEnd();
+    // Refuse the first send's idle update after its echo commits. Inject the fence error
+    // directly so the retry does not depend on the grant poll racing lease revalidation.
+    const service = external();
+    const setState = service.setExternalState.bind(service);
+    const spy = vi
+      .spyOn(service, "setExternalState")
+      .mockImplementation(async (ext, args, fence) => {
+        if (
+          args.conversationId === id &&
+          args.state === "idle" &&
+          callsOf(id, "send").length === 1
+        ) {
+          throw new ExtensionPermissionError(ext, TARGET_POINT, "The grant is unconfirmed");
+        }
+        return setState(ext, args, fence);
+      });
     try {
       await release();
-      await waitFor(async () => (await echoes(id)).length === 2, 30_000, "both delivered");
-      expect(polled).toBe(true);
+      await waitFor(async () => (await deliveredSeq(id)) === "2", 30_000, "both delivered");
     } finally {
-      poll.mockRestore();
+      spy.mockRestore();
     }
+    expect(await echoes(id)).toEqual(["echo: ends early", "echo: still there?"]);
     expect(callsOf(id, "start")).toHaveLength(1);
-    const ids = callsOf(id, "send").map((c) => c.args.messageId);
-    expect(ids[0]).toEqual(expect.any(String));
-    expect(new Set(ids).size).toBe(1);
-    expect(callsOf(id, "send").map((c) => c.args.text)).toEqual(["still there?"]);
+    const sends = callsOf(id, "send");
+    expect(sends).toHaveLength(2);
+    expect(sends[0]?.args.messageId).toEqual(expect.any(String));
+    expect(sends[1]?.args.messageId).toBe(sends[0]?.args.messageId);
   });
 
   it("a delivery that finds the conversation's lock held ends without a call; the holder owes the tail", async () => {
