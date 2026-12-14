@@ -588,13 +588,11 @@ export function evaluateBudgets(input: {
     ),
   );
   const controlP95 = input.control?.model.firstDelta.p95;
-  const pacingBoundMs = 4 * (1000 / input.tokensPerSecond);
+  // The fake upstream scripts zero initial delay. Match the rounded driver interval.
+  const pacingBoundMs = 4 * Math.round(1000 / input.tokensPerSecond);
   // A ramp can have two windows without a heavy principal. Their rise is not a fairness probe.
   const saturated = controlRise != null && controlRise > FAIRNESS_RISE_LIMIT;
-  const slowControl =
-    (controlRise == null || !input.control?.heavy.calls) &&
-    controlP95 != null &&
-    controlP95 > pacingBoundMs;
+  const slowControl = controlP95 != null && controlP95 > pacingBoundMs;
   for (const result of results) {
     if (result.status === "SKIPPED") continue;
     const model = result.id === "model-first-delta" || result.id === "model-throughput";
