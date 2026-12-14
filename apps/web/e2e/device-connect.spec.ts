@@ -193,9 +193,14 @@ test("device-local reports a refused legacy pin or accepts a capybara-device sig
     deviceId = granted.deviceId;
     const device = await page.request.get(`/api/v1/orgs/${orgId}/devices/${deviceId}`);
     expect(device.status(), await device.text()).toBe(200);
-    expect(((await device.json()) as { device: { provider: string } }).device.provider).toBe(
-      "device-local",
-    );
+    expect(await device.json()).toMatchObject({
+      device: {
+        provider: {
+          id: "device-local",
+          declarations: { owner: true, hostServices: true },
+        },
+      },
+    });
   } finally {
     if (deviceId !== undefined) {
       await page.request.delete(`/api/v1/orgs/${orgId}/devices/${deviceId}`, { headers: CSRF });
