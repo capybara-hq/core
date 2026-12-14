@@ -14,12 +14,27 @@ import { fixture, id, owner, tree } from "./grant-fixture.js";
 
 const replica = fixture();
 
+it("closes a paused replica and rolls back its admission on early teardown", () =>
+  withOrgScope("o", async () => {
+    const a = replica();
+    const { step, close } = barriers(a);
+    const admission = await step("admission", { url: a.url, key: tree("one") }).finally(close);
+    expect(
+      await a.db
+        .selectFrom("device_work_bindings")
+        .select("id")
+        .where("org_id", "=", "o")
+        .where("id", "=", admission.id)
+        .executeTakeFirst(),
+    ).toBeUndefined();
+  }));
+
 it("serializes admission, renewal and expiry across processes and fences a refresh overtaken by a shared task edit", () =>
   withOrgScope("o", async () => {
     const a = replica();
     const key = tree("one");
     const grant = await a.grant();
-    const { peer, step, waiting } = barriers(a);
+    const { close, step, waiting } = barriers(a);
     try {
       const admission = await step("admission", { url: a.url, key });
       const next = {
@@ -107,8 +122,7 @@ it("serializes admission, renewal and expiry across processes and fences a refre
           .execute(),
       ).toHaveLength(1);
     } finally {
-      if (peer.connected) peer.send("abort");
-      peer.unref();
+      await close();
     }
   }));
 
@@ -227,6 +241,21 @@ function barriers(a: ReturnType<typeof replica>) {
       TSX_TSCONFIG_PATH: fileURLToPath(new URL("../../../../tsconfig.base.json", import.meta.url)),
     },
   });
+  // A terminal message follows pool shutdown. The child disconnects immediately
+  // afterwards, before peer.connected necessarily reflects the closed pipe.
+  const closed = new Promise<void>((resolve) => peer.once("close", () => resolve()));
+  let terminal = false;
+  const close = async () => {
+    try {
+      if (!terminal && peer.connected) {
+        await new Promise<void>((resolve, reject) => {
+          peer.send("abort", (error) => (error ? reject(error) : resolve()));
+        });
+      }
+    } finally {
+      await closed;
+    }
+  };
   type Stage = { stage: string; pid: number; id: string; expiresAt: number; error?: string };
   const step = (stage: string, command: object | string = "continue") =>
     new Promise<Stage>((resolve, reject) => {
@@ -234,10 +263,13 @@ function barriers(a: ReturnType<typeof replica>) {
       peer.once("exit", exited);
       peer.once("message", (m: Stage) => {
         peer.off("exit", exited);
+        terminal = m.stage === "done" || m.stage === "error";
         if (m.stage !== stage) reject(new Error(m.error ?? m.stage));
         else resolve(m);
       });
-      peer.send(command);
+      peer.send(command, (error) => {
+        if (error) reject(error);
+      });
     });
   const waiting = (pid: number) =>
     waitFor(
@@ -251,7 +283,7 @@ function barriers(a: ReturnType<typeof replica>) {
       10000,
       "a writer blocked behind the other process",
     );
-  return { peer, step, waiting };
+  return { close, step, waiting };
 }
 it("expires work admitted on the other replica before the deadline passes", () =>
   withOrgScope("o", async () => {
@@ -262,7 +294,7 @@ it("expires work admitted on the other replica before the deadline passes", () =
     await sql`INSERT INTO capybara.device_delegations(id,org_id,device_id,account_id,task_id,scope,decision,expires_at)
  SELECT ${grantId},org_id,device_id,account_id,'expiry',scope,'{}',date_trunc('milliseconds',now())+interval '10 minutes'
  FROM capybara.device_delegations WHERE org_id='o' AND id=${id}`.execute(a.db.db);
-    const { peer, step, waiting } = barriers(a);
+    const { close, step, waiting } = barriers(a);
     try {
       const admission = await step("expiring", { url: a.url, key: tree("two"), expire: true });
       const worker = new GrantWorker(
@@ -293,7 +325,6 @@ it("expires work admitted on the other replica before the deadline passes", () =
           .executeTakeFirst(),
       ).toMatchObject({ status: "stopping", stop_reason: "expired" });
     } finally {
-      if (peer.connected) peer.send("abort");
-      peer.unref();
+      await close();
     }
   }));
