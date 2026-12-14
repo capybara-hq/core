@@ -586,6 +586,21 @@ export class DialInMachines {
       .executeTakeFirst();
   }
 
+  private async fenceEnrollment(orgId: string, deviceId: string) {
+    // Shared task edits lock the delegation before its commands. Take the same
+    // order before collecting private-host tags or publishing a new ceiling.
+    await this.db
+      .selectFrom("device_delegations")
+      .select("id")
+      .where("org_id", "=", orgId)
+      .where("device_id", "=", deviceId)
+      .where("revoked_at", "is", null)
+      .orderBy("id")
+      .forUpdate()
+      .execute();
+    await revokeEnrollmentPermissions(this.db.db, this.outbox, orgId, deviceId);
+  }
+
   private async revokeDelegations(
     orgId: string,
     deviceId: string,
@@ -653,7 +668,7 @@ export class DialInMachines {
       .forUpdate()
       .execute();
     if (reason === "replaced") await assertDeviceSettled(this.db.db, device.org_id, deviceId);
-    await revokeEnrollmentPermissions(this.db.db, this.outbox, device.org_id, deviceId);
+    await this.fenceEnrollment(device.org_id, deviceId);
     await this.ceilings.publishLocked({ orgId: device.org_id, deviceId }, "device", true, true);
     if (reason === "deleted") await this.revokeDelegations(device.org_id, deviceId, "deleted");
     if (reason === "replaced") await this.revokeDelegations(device.org_id, deviceId, "re-enrolled");
@@ -702,7 +717,7 @@ export class DialInMachines {
       .executeTakeFirst();
     if (!row) return false;
     const deviceId = row.device_id;
-    await revokeEnrollmentPermissions(this.db.db, this.outbox, machine.org_id, deviceId);
+    await this.fenceEnrollment(machine.org_id, deviceId);
     await this.ceilings.publishLocked(
       { orgId: machine.org_id, deviceId: machine.device_id },
       "device",
@@ -767,7 +782,7 @@ export class DialInMachines {
       .returning("id")
       .executeTakeFirst();
     if (!row) return false;
-    await revokeEnrollmentPermissions(this.db.db, this.outbox, orgId, deviceId);
+    await this.fenceEnrollment(orgId, deviceId);
     await this.ceilings.publishLocked({ orgId, deviceId }, "device", true, true);
     await this.db
       .updateTable("devices")
