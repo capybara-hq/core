@@ -51,7 +51,7 @@ it("checks secure input at the supervisor and the negotiated connection", () => 
   const endpoint = capture("local", ["streamOpen"]);
   const open = {
     deviceId: "d7",
-    expectedConnectionId: "conn7",
+    expectedConnectionId: "8b5ba645-21fa-4528-9456-f2377cbe0349",
     maxFrameBytes: 65536,
     frame: { type: "stream-open", streamId: "s7", body: { service: "demo.echo" } },
   };
@@ -89,11 +89,13 @@ it("requires the configured byte length even for multibyte input", () => {
 });
 
 // Independent sender samples. Only the receiving endpoint decodes the serialized data.
+// The 51-byte Docker name uses the lifecycle UUID for readability and uniqueness only.
+// It carries no authority. Identity and stop checks require the labels and container ID.
 const create = {
   method: "POST",
   origin: "http://engine.invalid",
   path: "/v1.45/containers/create",
-  query: { name: "cap-device-d7-g7" },
+  query: { name: "cap-device-d7-g01941f29-7c00-4000-8000-000000000001" },
   headers: { "Content-Type": "application/json" },
   body: {
     Cmd: ["/opt/cap/init"],
@@ -106,9 +108,9 @@ const create = {
       device: "cap-device-d7",
       owner: "kernel",
       role: "instance",
-      generation: "7",
+      generation: "01941f29-7c00-4000-8000-000000000001",
       fence: "9",
-      binding: "b7",
+      binding: "01941f29-7c00-4000-8000-000000000004",
     },
     HostConfig: {
       NetworkMode: "net7",
@@ -168,7 +170,7 @@ it.each(["delete", "extra", "value"])(
 // 15100 ms (20100 for refresh). The network lease has 15000 ms left on send.
 const localExec = {
   deviceId: "d7",
-  expectedConnectionId: "conn7",
+  expectedConnectionId: "8b5ba645-21fa-4528-9456-f2377cbe0349",
   maxFrameBytes: 65536,
   frame: {
     type: "req",
@@ -369,7 +371,7 @@ it("rejects E2B environment and stdin substitutions independently", () => {
 });
 
 it("binds E2B discovery to the allocation UUID, even when the device name is reused", () => {
-  const marker = "cap-alloc-01941f29-7c00-7000-8000-000000000007";
+  const marker = "cap-alloc-01941f29-7c00-4000-8000-000000000007";
   const lookup = (value: string) =>
     JSON.stringify({
       origin: "https://api.example.invalid",
