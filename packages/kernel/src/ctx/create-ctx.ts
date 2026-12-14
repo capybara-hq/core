@@ -111,6 +111,7 @@ import { assertIsolatedToolSchema } from "../extensions/isolated/admission.js";
 import { inheritIsolatedPoint } from "../extensions/isolated/cold-start.js";
 import { PushBroker } from "../extensions/isolated/push-broker.js";
 import { RegistrationLedger } from "../extensions/ledger.js";
+import { platformField } from "../extensions/org-levels.js";
 import { platformAllowsCapability } from "../extensions/platform-capability-policy.js";
 import type {
   AdmissionLeaseState,
@@ -126,6 +127,7 @@ import type { LockService } from "../infra/lock/lock.service.js";
 import { type LinkedSignal, linkSignals } from "../linked-signal.js";
 import type { ModelEmbeddings } from "../models/embeddings.js";
 import type { ModelImages } from "../models/images.js";
+import { TELEGRAM_ALIAS } from "../net/telegram-endpoint.js";
 import { can, type OrgRole } from "../orgs/roles.js";
 import type { PluginReadsService } from "../plugin-reads/plugin-reads.service.js";
 import { hiddenConfigPaths, withoutPaths } from "../push/credential-mask.js";
@@ -160,6 +162,7 @@ import {
   createPushEgress,
   type ExtensionNetServices,
   type KernelExtensionNet,
+  type TelegramFetch,
   unavailableUpgrades,
 } from "./net.js";
 import { createPeopleContext } from "./people.js";
@@ -804,6 +807,10 @@ export function createExtensionContext(
   // An in-process push provider with reviewed push endpoints never reads their credentials: the
   // kernel's push broker does (decided from the manifest, so from the first read in setup)
   const hiddenPaths = hiddenConfigPaths(manifest, identity.inProcess !== false);
+  const telegramChannel =
+    name === "telegram" &&
+    manifest.permissions?.channelCredentials?.some((d) => d.scheme === "telegram-bot");
+  if (telegramChannel) hiddenPaths.push("apiUrl");
   let shown: { source: unknown; view: unknown } | undefined;
   /** The deployment config as the extension sees it (a copy without hidden paths, per value). */
   const extensionConfig = (): unknown => {
@@ -2205,10 +2212,12 @@ export function createExtensionContext(
   const channelVersionKey = perms.channelCredentials?.length
     ? deps.keyring.deriveKey("channel-config-version").current
     : undefined;
+  let telegram: TelegramFetch | undefined;
   function channelHost() {
     if (!perms.channelCredentials || !channelVersionKey) throw new Error("No channel policy");
     return {
       net: ctx.net,
+      telegram,
       network: perms.network ?? [],
       declarations: perms.channelCredentials,
       org: () => {
@@ -2282,6 +2291,18 @@ export function createExtensionContext(
           plugin: name,
           signal: lifecycle.signal,
           privateEndpointDeclared,
+          ...(telegramChannel &&
+            privateEndpointDeclared(TELEGRAM_ALIAS) &&
+            platformField(manifest.config?.deployment)("apiUrl") && {
+              bindTelegram(send: TelegramFetch) {
+                telegram = async (origin, ...args) => {
+                  const url = (live.value as { apiUrl?: string })?.apiUrl;
+                  if (url !== origin && url !== `${origin}/`)
+                    throw new Error("Telegram endpoint refused");
+                  return send(origin, ...args);
+                };
+              },
+            }),
           deviceEngineGrant: async (engine) => {
             const key = DEVICE_ENGINE_KEY_PREFIX + engine;
             if (!netKeys?.has(key) || !lease || !(await lease.confirm(key))) {

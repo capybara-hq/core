@@ -21,8 +21,8 @@ import {
  * Engine API proxy (`extensionHost.isolation.engineUrl`) never. An alias request never uses
  * `net.httpsProxy`: it connects directly, so its host is resolved and checked by the kernel.
  *
- * An org-bound request (`orgId` given) uses that org's allowed internal endpoints only: an alias
- * is the platform's grant for the platform's own endpoints, not for a URL an org configured.
+ * Org-bound ctx.net calls cannot use aliases. The host Telegram broker alone can send fixed
+ * Bot API requests through telegram-api with separate consent bound to its platform origin.
  */
 
 /** What an alias admits: plain requests (`fetch`), WebSockets, HTTP/1.1 upgrades. */

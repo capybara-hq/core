@@ -7,17 +7,22 @@ import {
 import { createServer as createHttpsServer } from "node:https";
 import { type AddressInfo, connect as netConnect, type Socket } from "node:net";
 import {
+  type Channel,
+  channelCredentialKey,
   configUrlFetch,
   defineExtension,
   PRIVATE_ENDPOINT_KEY_PREFIX,
+  platformOnly,
   NetDeniedError as SdkNetDeniedError,
+  secret,
 } from "@capybara-hq/plugin-sdk";
 import { Agent, buildConnector } from "undici";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { z } from "zod";
 import { envOverrides } from "../../src/config/env.js";
 import { resolveConfig } from "../../src/config/load.js";
 import { KernelConfigSchema } from "../../src/config/schema.js";
-import { createExtensionContext, type KernelDeps } from "../../src/ctx/create-ctx.js";
+import { createExtensionContext, type KernelDeps, LiveConfig } from "../../src/ctx/create-ctx.js";
 import { createExtensionNet } from "../../src/ctx/net.js";
 import { createDb } from "../../src/db/pool.js";
 import { createIsolatedBroker } from "../../src/extensions/isolated/broker.js";
@@ -27,6 +32,7 @@ import {
   RevisionLeases,
 } from "../../src/extensions/revocation-leases.js";
 import type { KernelConfigService } from "../../src/infra/config/kernel-config.service.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import {
   aliasEnvLines,
   BROKERED_ENDPOINT_PINS,
@@ -41,6 +47,7 @@ import {
 import { type PrivateEndpoint, privateEndpointReview } from "../../src/net/private-endpoints.js";
 import { proxyAgent } from "../../src/net/proxy.js";
 import type { LookupFn } from "../../src/net/public-address.js";
+import { telegramOriginKey } from "../../src/net/telegram-endpoint.js";
 import { selfSigned } from "../net/self-signed.js";
 
 // net.privateEndpoints (extension permission model spec, "Egress, configuration and secret
@@ -1241,4 +1248,217 @@ describe("declared private endpoint aliases", () => {
     expect(gaps[0]?.message).toMatch(/The kernel refuses requests through this alias/);
     expect(gaps[1]?.env).toBe("");
   });
+});
+
+describe("host-only Telegram private Bot API", () => {
+  const sentinel = "42:secret_SENTINEL";
+  function setup(plugin = "telegram", declared = true, approved = true) {
+    const origin = `http://gw.internal:${httpPort}`;
+    cfg.net.privateEndpoints = { "telegram-api": alias({ origin, plugins: [plugin] }) };
+    const grant = new AbortController();
+    const observed: unknown[] = [];
+    let invoke: import("../../src/ctx/net.js").TelegramFetch | undefined;
+    const net = createExtensionNet({
+      ...netServices,
+      plugin,
+      log: { warn: (message, fields) => observed.push([message, fields]) },
+      usage: (...args) => observed.push(args),
+      privateEndpointDeclared: (name) => declared && name === "telegram-api",
+      privateEndpointGranted: async (name) =>
+        approved && name === "telegram-api"
+          ? { allowed: true, signal: grant.signal }
+          : { allowed: false, reason: "ungranted" },
+      privateEndpointDenied: (...args) => observed.push(args),
+      signal: new AbortController().signal,
+      bindTelegram: (transport) => {
+        invoke = transport;
+      },
+    });
+    const run = (path = "getMe", target = origin, org = "org", method = "POST") =>
+      withOrgScope("org", async () => {
+        if (!invoke) throw new Error("missing Telegram transport");
+        return invoke(target, org, sentinel, path, { method, redirect: "error" });
+      });
+    return { origin, run, net, grant, observed };
+  }
+  it("keeps ordinary org requests closed and admits only the exact alias path", async () => {
+    const { origin, run, net } = setup();
+    await refused(net.fetch(`${origin}/bot1:test/getMe`, { method: "POST" }, { orgId: "org" }));
+    await expect(run("getMe", origin, "org", "GET")).rejects.toThrow();
+    await expect(run("../admin")).rejects.toThrow();
+    await expect(run("getMe?override=1")).rejects.toThrow();
+    await expect(run("getMe", origin, "other")).rejects.toThrow();
+    await expect(run("getMe", `http://other.internal:${httpPort}`)).rejects.toThrow();
+    expect(seen).toHaveLength(0);
+    expect(await (await run()).text()).toBe("ok");
+    expect(seen).toEqual([`POST gw.internal:${httpPort}/bot${sentinel}/getMe`]);
+  });
+  it.each([
+    ["another", true, true],
+    ["telegram", false, true],
+    ["telegram", true, false],
+  ] as const)("refuses wrong plugin or missing grant %#", async (plugin, declared, approved) => {
+    const { run, observed } = setup(plugin, declared, approved);
+    await expect(run()).rejects.toThrow();
+    if (!approved) expect(observed).toContainEqual(["telegram-api", "ungranted"]);
+    expect(JSON.stringify(observed)).not.toContain(sentinel);
+    expect(seen).toHaveLength(0);
+  });
+  it("never forwards a Bot API token across a redirect", async () => {
+    const { run, observed } = setup();
+    handler = (_req, res) =>
+      res.writeHead(307, { location: `http://other.internal:${httpPort}/x` }).end();
+    await expect(run()).rejects.toThrow("Telegram endpoint refused");
+    expect(seen).toHaveLength(1);
+    expect(JSON.stringify(observed)).not.toContain(sentinel);
+  });
+  it("does not follow a changed origin or another alias", async () => {
+    const { run, origin } = setup();
+    cfg.net.privateEndpoints = {
+      other: alias({ origin, plugins: ["telegram"] }),
+      "telegram-api": alias({ origin: `http://other.internal:${httpPort}`, plugins: ["telegram"] }),
+    };
+    await expect(run()).rejects.toThrow();
+    expect(seen).toHaveLength(0);
+  });
+  it("fences active and new requests on revocation without reporting the bot token", async () => {
+    const { run, grant, observed } = setup();
+    const started = new Promise<void>((resolve) => {
+      handler = () => resolve();
+    });
+    const pending = run();
+    await Promise.race([started, pending]);
+    grant.abort();
+    for (const error of await Promise.all(
+      [pending, run()].map((result) => result.catch((e: unknown) => e)),
+    )) {
+      expect(error).toBeInstanceOf(Error);
+      expect(String(error)).not.toContain(sentinel);
+    }
+    expect(seen).toHaveLength(1);
+    expect(JSON.stringify(observed)).not.toContain(sentinel);
+  });
+});
+
+it("binds the Telegram channel to platform config and the separately approved origin", async () => {
+  const origin = `http://gw.internal:${httpPort}`;
+  const next = `http://other.internal:${httpPort}`;
+  const live = new LiveConfig({ apiUrl: origin });
+  const purpose = { zh: "测试", en: "Test" };
+  const declaration = { scheme: "telegram-bot", operation: "channel.verify", purpose } as const;
+  const entry = defineExtension({
+    name: "telegram",
+    version: "1.0.0",
+    sdk: "^0.1.0-rc.0",
+    provides: ["channel@1"],
+    config: { deployment: platformOnly(z.object({ apiUrl: z.string().url() })) },
+    channelConnectionSchema: z.object({ botToken: secret(z.string()) }),
+    permissions: {
+      net: { privateEndpoints: [{ alias: "telegram-api", purpose }] },
+      channelCredentials: [declaration],
+    },
+    setup(ctx) {
+      ctx.provide("channel@1", {
+        connectionSchema: z.object({ botToken: secret(z.string()) }),
+        features: { threads: false, cards: false, edit: false },
+        async verify({ broker, config }: Parameters<Channel["verify"]>[0]) {
+          expect(config).toEqual({});
+          if (!broker) throw new Error("Missing broker");
+          const response = await broker.request({ platform: "telegram", method: "getMe" });
+          return {
+            botUserId: "42",
+            tenantId: "bot42",
+            botName: ((await response.json()) as { result: { username: string } }).result.username,
+          };
+        },
+        async connect() {},
+        async send() {
+          throw new Error("unused");
+        },
+        async update() {
+          throw new Error("unused");
+        },
+      });
+    },
+  });
+  const granted = [
+    "provides:channel@1",
+    channelCredentialKey(declaration),
+    `${PRIVATE_ENDPOINT_KEY_PREFIX}telegram-api`,
+    telegramOriginKey(origin),
+  ];
+  const leases = new RevisionLeases({
+    epochs: { start() {}, fresh: () => "1", ensureFresh: async () => "1" },
+    read: async (shas) =>
+      new Map(
+        shas.map((sha) => [
+          sha,
+          leaseStateOf({
+            keys: granted,
+            generation: 1,
+            disabledKeys: [],
+            retiredKeys: [],
+            realms: {},
+            retiredForcing: {},
+            state: "approved",
+          }),
+        ]),
+      ),
+    onUnload() {},
+    onRestored() {},
+  });
+  const db = createDb("postgres://unused@127.0.0.1:1/unused", 1);
+  const records: unknown[] = [];
+  const deps = {
+    db,
+    net: { ...netServices, usage: (...args: unknown[]) => records.push(args) },
+    keyring: { deriveKey: () => ({ current: Buffer.alloc(32, 1) }) },
+    locks: { lease: async () => false },
+    leases,
+    runWorkers: false,
+    log: {
+      warn: (...args: unknown[]) => records.push(args),
+      error: (...args: unknown[]) => records.push(args),
+      info() {},
+      debug() {},
+    },
+  } as unknown as KernelDeps;
+  const ctx = createExtensionContext(deps, entry, live, undefined, {
+    sha256: "a".repeat(64),
+    inProcess: true,
+    db,
+  });
+  const sentinel = "42:host_sentinel";
+  try {
+    cfg.net.privateEndpoints = { "telegram-api": alias({ origin, plugins: ["telegram"] }) };
+    handler = (_req, res) => res.end(JSON.stringify({ ok: true, result: { username: "bot" } }));
+    await entry.setup(ctx as never);
+    expect(ctx.config).toEqual({});
+    const channel = ctx.provided.get("channel@1") as Channel;
+    const verify = () =>
+      withOrgScope("org", () =>
+        channel.verify({
+          config: { botToken: sentinel, apiUrl: next },
+          signal: new AbortController().signal,
+        }),
+      );
+    await expect(verify()).resolves.toMatchObject({ botName: "bot" });
+    expect(seen).toEqual([`POST gw.internal:${httpPort}/bot${sentinel}/getMe`]);
+    handler = (_req, res) => res.end(JSON.stringify({ ok: true, result: { username: sentinel } }));
+    await expect(verify()).rejects.toThrow("Channel operation refused");
+    handler = (_req, res) => res.end(JSON.stringify({ ok: true, result: { username: origin } }));
+    await expect(verify()).rejects.toThrow("Channel operation refused");
+    seen.length = 0;
+    live.value = { apiUrl: next };
+    await expect(verify()).rejects.toThrow("Channel operation refused");
+    live.value = { apiUrl: origin };
+    cfg.net.privateEndpoints = { "telegram-api": alias({ origin: next, plugins: ["telegram"] }) };
+    await expect(verify()).rejects.toThrow("Channel operation refused");
+    live.value = { apiUrl: next };
+    await expect(verify()).rejects.toThrow("Channel operation refused");
+    expect(seen).toHaveLength(0);
+  } finally {
+    await ctx.close();
+  }
+  expect(JSON.stringify(records)).not.toContain(sentinel);
 });

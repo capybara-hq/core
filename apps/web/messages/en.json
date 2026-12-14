@@ -7201,8 +7201,8 @@
           "config": "The deployment configuration goes beyond what the isolated process supports",
           "identity": "The sign-in method declares more than isolated sign-in supports: a reviewed sign-in policy, network access and setup checks only"
         },
-        "platformTitle": "Organization calls use a platform credential",
-        "platformConsent": "I allow organization calls to use the listed platform credentials for these operations and destinations.",
+        "platformTitle": "Platform credentials or private endpoints for organization calls",
+        "platformConsent": "I allow organization calls to use the listed platform credentials or private endpoints for these operations and destinations.",
         "acknowledgeAll": "I acknowledge full access to {realms}.",
         "realmAck": {
           "server": "the server",

@@ -475,3 +475,37 @@ it("binds separate super-admin consent for platform credentials to the current r
   const operator = review({ set, authority: "operator" });
   expect(() => checkAcknowledgement(operator, { ...ack, reviewHash: operator.hash })).toThrow();
 });
+
+it("binds Telegram org Bot API consent to the reviewed origin and warns about clear text", () => {
+  const set = setOf();
+  set.permissions.net = { privateEndpoints: [{ alias: "telegram-api", purpose: network }] };
+  set.permissions.channelCredentials = [
+    { scheme: "telegram-bot", operation: "channel.verify", purpose: network },
+  ];
+  const revision = { plugin: "telegram", version: "1.0.0", sha512: sha("tg") };
+  const first = review({ set, revision, telegramOrigin: "http://gw.internal" });
+  const row = first.display.rows.find((r) => r.platformCredential);
+  if (!row) throw new Error("Missing Telegram warning");
+  expect(row.en).toContain("http://gw.internal");
+  expect(row?.en).toContain("clear text");
+  expect(row?.zh).toContain("明文");
+  expect(() =>
+    checkAcknowledgement(first, { reviewHash: first.hash, realms: first.acknowledge }),
+  ).toThrow();
+  const next = review({
+    set,
+    revision,
+    telegramOrigin: "https://other.internal",
+    own: previousGrant({ revision, keys: first.display.rows.map((r) => r.key) }),
+  });
+  expect(next.hash).not.toBe(first.hash);
+  expect(next.consent.kind).toBe("review");
+  expect(next.display.rows.find((r) => r.platformCredential)?.en).not.toContain("clear text");
+  expect(() =>
+    checkAcknowledgement(next, {
+      reviewHash: first.hash,
+      realms: first.acknowledge,
+      platformCredentialKeys: [row.key],
+    }),
+  ).toThrow();
+});
