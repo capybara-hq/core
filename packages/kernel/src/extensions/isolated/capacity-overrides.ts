@@ -155,11 +155,12 @@ export class CapacityOverrides {
         )
         .execute(),
     );
-    const extension = storedDeployment.safeParse(
-      rows.find((row) => row.org_id === null)?.overrides,
-    );
-    const org = OrgCapacityOverride.safeParse(rows.find((row) => row.org_id !== null)?.overrides);
-    return { extension: extension.data ?? null, org: org.data ?? null };
+    const extension = rows.find((row) => row.org_id === null);
+    const org = rows.find((row) => row.org_id !== null);
+    return {
+      extension: extension ? (storedDeployment.safeParse(extension.overrides).data ?? null) : null,
+      org: org ? (OrgCapacityOverride.safeParse(org.overrides).data ?? null) : null,
+    };
   }
 
   private async assertOrg(orgId: string): Promise<void> {
