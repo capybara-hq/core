@@ -679,7 +679,8 @@ export function useConversationPage(
           conv.conversation?.accountId === session.me.account.id &&
           conv.conversation.deviceId && (
             <LocalMode
-              key={conversationId}
+              key={JSON.stringify([conversationId, external.modeRevision, external.mode])}
+              currentMode={external.mode}
               modeRevision={external.modeRevision}
               orgId={orgId}
               id={conversationId}

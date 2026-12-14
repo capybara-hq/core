@@ -14,6 +14,7 @@ import {
   useTimeZone,
   useToast,
 } from "@capybara-hq/design";
+import { useQuery } from "@tanstack/react-query";
 import { useLocale, useTranslations } from "next-intl";
 import { useState } from "react";
 import {
@@ -31,6 +32,7 @@ import {
 import { labelLocale } from "../lib/extension-label";
 import { keys } from "../lib/query/keys";
 import { useAppMutation } from "../lib/query/mutation";
+import { machineQuery } from "../lib/query/owner";
 import { useErrorMessage } from "../lib/use-error-message";
 import { DeviceApprovalsSection } from "./DeviceApprovalsSection";
 import { DeviceNetworkSection } from "./DeviceNetworkSection";
@@ -68,6 +70,7 @@ export function DeviceOverviewSection({ orgId, device: e }: { orgId: string; dev
             )}
             {declarations && (
               <Capabilities
+                orgId={orgId}
                 deviceId={e.id}
                 declarations={declarations}
                 containment={e.machine?.containment}
@@ -104,14 +107,30 @@ const OWNER_RULES = {
 } as const;
 
 function Capabilities({
+  orgId,
   deviceId,
   declarations,
   containment,
 }: {
+  orgId: string;
   deviceId: string;
   declarations: DeviceProviderDeclarations;
   containment: DeviceMachine["containment"];
 }) {
+  const machine = useQuery({
+    ...machineQuery(orgId, deviceId),
+    enabled: declarations.owner,
+    retry: false,
+  });
+  const enabled = (key: keyof DeviceProviderDeclarations) => {
+    if (!declarations.owner || (key !== "outsideSandbox" && key !== "hostServices"))
+      return declarations[key];
+    return (
+      declarations[key] &&
+      machine.data?.ceiling?.[key] &&
+      machine.data.consents.some((c) => c.kind === key && !c.revokedAt)
+    );
+  };
   const labels = useTranslations("devices");
   const t = useTranslations("devices.overview.rules");
   const dir = `~/.capybara/workspace/${deviceId}`;
@@ -164,7 +183,7 @@ function Capabilities({
             .filter((key) => !declarations.owner || key !== "egressAllowlist")
             .map((key) => ({
               k: labels(`declarations.${key}`),
-              v: labels(declarations[key] ? "declarations.yes" : "declarations.no"),
+              v: labels(enabled(key) ? "declarations.yes" : "declarations.no"),
             }))}
         />
       </Stack>

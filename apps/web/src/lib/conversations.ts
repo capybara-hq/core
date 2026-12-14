@@ -919,6 +919,7 @@ export interface ExternalConversationView {
   state: ExternalConversationState;
   /** Latest person-mode revision for local agents, including revoked decisions. */
   modeRevision?: number;
+  mode?: string;
 }
 
 export interface Conversation {

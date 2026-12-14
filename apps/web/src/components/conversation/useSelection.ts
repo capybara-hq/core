@@ -28,6 +28,7 @@ import { retryOnMountOf } from "../../lib/query/client";
 import { deviceProjectsQuery } from "../../lib/query/devices";
 import { useDeviceName } from "../use-device-name";
 import type { EnableAskRow, Requestable } from "../use-enable-ask";
+import { useModeLabel } from "./LocalMode";
 
 export type { Effort } from "../../lib/agents";
 
@@ -537,10 +538,16 @@ export function useTargetChoice(
   const known = (id: string | undefined, options: readonly { id: string }[]) =>
     id !== undefined && options.some((o) => o.id === id) ? id : undefined;
   const models = device?.models ?? [];
+  const modeLabel = useModeLabel();
   const modes = device?.modes ?? [];
   const efforts = device?.efforts ?? [];
   const model = known(mine.model, models) ?? known(device?.defaults.model, models);
   const mode = known(mine.mode, modes) ?? known(device?.defaults.mode, modes);
+  const modeItems = modes.map((o) => ({
+    id: o.id,
+    checked: o.id === mode,
+    label: o.launch ? modeLabel(o.launch.agent, o.id, o.label) : o.label[locale],
+  }));
   const effort =
     (mine.effort !== undefined && efforts.includes(mine.effort) ? mine.effort : undefined) ??
     (device?.defaults.effort !== undefined && efforts.includes(device.defaults.effort)
@@ -586,8 +593,8 @@ export function useTargetChoice(
         ? undefined
         : {
             label: t("pickMode"),
-            value: modes.find((o) => o.id === mode)?.label[locale] ?? t("effortDefault"),
-            groups: items(modes, mode),
+            value: modeItems.find((o) => o.checked)?.label ?? t("effortDefault"),
+            groups: [{ items: modeItems }],
             onPick: (id) => pick({ mode: id }),
           },
   };

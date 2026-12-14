@@ -27,7 +27,8 @@ export function buildExternalTimeline(events: readonly ConversationEvent[]): Tim
   const out: TimelineEntry[] = [];
   const activities = new Map<string, TimelineTool>();
   const requests = new Map<string, ExternalRequestItem>();
-  for (const e of events) {
+  // Replay and live delivery may overlap. Apply snapshots in log order, including turn boundaries.
+  for (const e of events.toSorted((a, b) => a.seq - b.seq)) {
     switch (e.type) {
       case "external_user_message":
         out.push({
@@ -67,7 +68,7 @@ export function buildExternalTimeline(events: readonly ConversationEvent[]): Tim
         const row = tool.row;
         const startedAt = row.startedAt ?? at;
         row.name = p.title;
-        row.status = p.status === "failed" ? "failed" : p.status;
+        row.status = p.status;
         row.startedAt = startedAt;
         if (p.status === "running") delete row.durationMs;
         else row.durationMs = Math.max(0, at - startedAt);
@@ -166,7 +167,8 @@ export function settleExternalBlocks(
     const ended = rows.every((r) => r.row.durationMs !== undefined);
     const end = Math.max(...rows.map((r) => (r.row.startedAt ?? 0) + (r.row.durationMs ?? 0)));
     const block: ProcessEntry = { ...e };
-    if (live) {
+    // The conversation state can lag the final activity event.
+    if (live && (state === "waiting" || rows.some((r) => r.row.status === "running"))) {
       block.state = state === "waiting" ? "waiting" : "running";
       block.durationMs = null;
       block.clock =

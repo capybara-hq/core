@@ -394,6 +394,7 @@ it("reviews the complete changed digest and decides only its pending intent", as
   const digest = `sha256:${"a".repeat(64)}`;
   await render(dev(true), {
     routes: {
+      "GET /api/v1/orgs/o1/extensions": () => json(200, { extensions: [] }),
       [`GET ${BASE}/e1/host-decisions`]: () =>
         json(200, {
           pending: [
@@ -408,6 +409,8 @@ it("reviews the complete changed digest and decides only its pending intent", as
   expect(await screen.findByText("browser.worker")).toBeTruthy();
   await user.click(await screen.findByText(en.owner.allow));
   const dialog = await screen.findByRole("dialog");
+  expect(dialog.textContent).not.toContain(digest);
+  await user.click(within(dialog).getByRole("button", { name: en.owner.serviceDetails }));
   expect(dialog.textContent).toContain(digest);
   await user.click(within(dialog).getByRole("button", { name: en.owner.allow }));
   await waitFor(() =>

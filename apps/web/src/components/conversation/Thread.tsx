@@ -987,7 +987,16 @@ function EntryNode({ e, c }: { e: ThreadEntry; c: EntryContext }): ReactNode {
       case "external-request":
         return <ExternalRequestCard orgId={orgId} conversationId={conversationId} item={e.item} />;
       case "external-turn":
-        // the target's own error text under the existing failed-run row
+        if (e.error === "The agent process stopped. Please resend the message.")
+          return (
+            <RunRow
+              status="stopped"
+              parts={[]}
+              statusText={t("external.stopped")}
+              facts={[]}
+              links={[]}
+            />
+          );
         return (
           <RunRow
             status="failed"

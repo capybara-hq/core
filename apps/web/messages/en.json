@@ -73,7 +73,23 @@
     "preserve": "Renew with the same access",
     "stale": "Permissions changed. Close this review and check again.",
     "reminder": "Access expires in less than 15 minutes. Renew to keep work running.",
-    "sameHint": "Keep all the permissions shown above until the new expiry."
+    "sameHint": "Keep all the permissions shown above until the new expiry.",
+    "modes": {
+      "codexDefault": "Ask when needed (write in the project)",
+      "default": "Ask before acting",
+      "manual": "Ask before acting",
+      "untrusted": "Ask before untrusted commands",
+      "read-only": "Read only",
+      "full-access": "Full access, never ask (yolo)",
+      "acceptEdits": "Accept edits",
+      "accept-edits": "Accept edits",
+      "auto": "Auto (a classifier approves most actions)",
+      "agyAuto": "Auto (allow edits and sandboxed commands)",
+      "plan": "Plan only",
+      "bypassPermissions": "Bypass permissions (yolo)",
+      "yolo": "Skip every permission prompt (yolo)"
+    },
+    "serviceDetails": "Service ID and file digest"
   },
   "orgCapability": {
     "market": {
@@ -1994,7 +2010,8 @@
       "ended": "Ended",
       "modelLocked": "A local agent keeps its own model and effort",
       "answered": "Answered",
-      "turnFailed": "The local agent's turn failed"
+      "turnFailed": "The local agent's turn failed",
+      "stopped": "Stopped"
     },
     "stats": "Turn {n} · {elapsed} elapsed",
     "contextPct": "Context {n}%",
@@ -2020,7 +2037,7 @@
       "hosts": "Asks to reach {hosts} for this call",
       "writeAndHosts": "Asks to write in {path} and reach {hosts} for this call",
       "writeConversationAndHosts": "Asks to write in {path} for this conversation and reach {hosts} for this call",
-      "rule": "The review rule {rule} asks you to confirm",
+      "rule": "This command needs your confirmation",
       "reviewModel": "The review model asks you to confirm"
     },
     "pickModel": "Switch model",
@@ -2839,7 +2856,26 @@
         "hostUnsure": "The review model couldn't decide this for you. This command needs a host the sandbox network doesn't allow; if you allow it, only this call may reach the hosts listed below.",
         "escalationUnsure": "The review model couldn't decide this for you. The agent wants to run this command once outside the sandbox: it would run as you on this device.",
         "rule": "The review rule {rule} asks you to confirm this call.",
-        "reviewModel": "The review model isn't sure about this call and asks you to confirm."
+        "reviewModel": "The review model isn't sure about this call and asks you to confirm.",
+        "rules": {
+          "unsure_unparsed": "This command may contain complex syntax such as loops. Review it before allowing it.",
+          "unsure_interpreter": "Review the code this command runs through an interpreter.",
+          "unsure_uncovered": "This command could not be reviewed automatically. Please confirm it.",
+          "ask_credential-link": "This command may link to credentials. Please confirm it.",
+          "ask_credential-print": "This command may print credentials. Please confirm it.",
+          "ask_docker-privileged": "This command may run a privileged container. Please confirm it.",
+          "ask_dynamic-arg": "This command may compute arguments at runtime. Please confirm it.",
+          "ask_force-push": "This command may overwrite remote Git history. Please confirm it.",
+          "ask_git-exec": "This command may run another program through Git. Please confirm it.",
+          "ask_global-install": "This command may install software globally. Please confirm it.",
+          "ask_kill-other": "This command may stop other processes. Please confirm it.",
+          "ask_outside-link": "This command may link outside the workspace. Please confirm it.",
+          "ask_outside-write": "This command may write outside the workspace. Please confirm it.",
+          "ask_remote-destroy": "This command may delete remote resources. Please confirm it.",
+          "ask_remote-write": "This command may change remote resources. Please confirm it.",
+          "ask_sudo": "This command may run with elevated privileges. Please confirm it.",
+          "ask_persistence": "This command may make persistent changes. Please confirm it."
+        }
       },
       "exact": "Run once on {device} ({id}) in {cwd} · Timeout {timeout} ms",
       "enable": "Allowing also enables outside-sandbox commands on the server until revoked or unlinked. It approves only this command."
@@ -4328,7 +4364,7 @@
     "newDevice": "New device",
     "name": "New device name",
     "noOrg": "You are not in an organization yet, so you cannot connect a machine.",
-    "disclosure": "Once you confirm, you and your agents can run commands on this machine. Command output and the file contents your agents read become part of conversations and are sent to models. Disconnect any time on the device's page, or run capybara-device stop on this machine. Confirming does not let commands run outside the sandbox: the machine's owner allows that in a dialog on the machine the first time.",
+    "disclosure": "Once you confirm, you and your agents can run commands on this machine. Command output and the file contents your agents read become part of conversations and are sent to models. Disconnect any time on the device's page, or run capybara-device stop on this machine. Confirming does not let commands run outside the sandbox. You choose the permission limits on this machine at login. After that, the machine shows no approval prompts.",
     "confirm": "Connect",
     "deny": "Deny",
     "doneTitle": "Connected",
@@ -4339,7 +4375,8 @@
     "invalidTitle": "Code expired",
     "invalidHint": "Run capybara-device login on the machine again to get a new code.",
     "goHome": "Go to {product}",
-    "noProvider": "No device provider can connect this machine in this organization."
+    "noProvider": "No device provider can connect this machine in this organization.",
+    "updateProgram": "Update capybara-device (protocol {protocol} required)."
   },
   "trajectories": {
     "title": "Evals & runs",

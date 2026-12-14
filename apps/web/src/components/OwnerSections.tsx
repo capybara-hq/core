@@ -2,6 +2,7 @@
 import {
   Button,
   Dialog,
+  Disclosure,
   FormSection,
   ItemList,
   ItemListItem,
@@ -13,9 +14,11 @@ import {
   useToast,
 } from "@capybara-hq/design";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useTranslations } from "next-intl";
+import { useLocale, useTranslations } from "next-intl";
 import { useState } from "react";
 import { type Device, deviceHasOwner } from "../lib/devices";
+import { extensionLabel, labelLocale } from "../lib/extension-label";
+import { orgExtensionsQuery } from "../lib/query/channels";
 import { keys } from "../lib/query/keys";
 import { useAppMutation } from "../lib/query/mutation";
 import {
@@ -32,7 +35,12 @@ import {
 import { useErrorMessage } from "../lib/use-error-message";
 import { Expiry, GrantSummary } from "./Grant";
 
-type Decision = { title: string; detail: string; run: () => Promise<unknown> };
+type Decision = {
+  title: string;
+  detail: string;
+  service?: { id: string; digest: string };
+  run: () => Promise<unknown>;
+};
 export function OwnerSections({ orgId, device }: { orgId: string; device: Device }) {
   const t = useTranslations("owner");
   const personal = useTranslations("devices")("personal");
@@ -67,12 +75,37 @@ export function OwnerSections({ orgId, device }: { orgId: string; device: Device
     },
   });
   const m = machine.data;
+  const locale = labelLocale(useLocale());
+  const extensions = useQuery({
+    ...orgExtensionsQuery(orgId),
+    enabled:
+      !!hosts.data?.pending.length ||
+      !!m?.consents.some((c) => c.kind === "service" && !c.revokedAt),
+  });
+  const serviceName = (service: string) => {
+    const ext = extensions.data?.extensions.find((e) => e.plugin === service.split(".")[0]);
+    return extensionLabel({ name: service, displayName: ext?.displayName }, locale);
+  };
+  const serviceDetails = (service: string, digest: string | null) => (
+    <Disclosure summary={t("serviceDetails")}>
+      <Text variant="small">{service}</Text>
+      <Text variant="small">{digest}</Text>
+    </Disclosure>
+  );
   const failure = machine.error ?? (owner ? (grants.error ?? hosts.error) : null);
   if (failure && (failure.status === 403 || failure.status === 404) && !m) return null;
   const debt = m?.retirement;
   const identity = t("yourDevice", { device: device.name ?? personal });
-  const ask = (title: string, detail: string, run: Decision["run"]) => (
-    <Button density="dense" onClick={() => setDecision({ title, detail, run })}>
+  const ask = (
+    title: string,
+    detail: string,
+    run: Decision["run"],
+    service?: Decision["service"],
+  ) => (
+    <Button
+      density="dense"
+      onClick={() => setDecision({ title, detail, run, ...(service && { service }) })}
+    >
       {title}
     </Button>
   );
@@ -158,14 +191,16 @@ export function OwnerSections({ orgId, device }: { orgId: string; device: Device
             {m.consents
               .filter((c) => c.kind === "service" && !c.revokedAt && c.service)
               .map((c) => (
-                <Subsection key={c.id} title={c.service ?? ""} description={c.filesDigest ?? ""}>
-                  {ask(t("revoke"), t("withdraw", { gate: c.service ?? "" }), () =>
+                <Subsection key={c.id} title={serviceName(c.service ?? "")}>
+                  {serviceDetails(c.service ?? "", c.filesDigest)}
+                  {ask(t("revoke"), t("withdraw", { gate: serviceName(c.service ?? "") }), () =>
                     changeConsent(orgId, id, m, "service", false, c.service ?? undefined),
                   )}
                 </Subsection>
               ))}
             {hosts.data?.pending.map((p) => (
-              <Subsection key={p.intentId} title={p.service} description={p.digest}>
+              <Subsection key={p.intentId} title={serviceName(p.service)}>
+                {serviceDetails(p.service, p.digest)}
                 <Text variant="prose">{t("digest")}</Text>
                 {p.expiresAt === undefined ? (
                   <Text tone="warn">{t("unavailable")}</Text>
@@ -176,8 +211,11 @@ export function OwnerSections({ orgId, device }: { orgId: string; device: Device
                   {m.ceiling?.hostServices &&
                     p.expiresAt !== undefined &&
                     p.expiresAt > now &&
-                    ask(t("allow"), [p.service, p.digest, t("digest")].join(" "), () =>
-                      decideHost(orgId, id, p.intentId, true),
+                    ask(
+                      t("allow"),
+                      [serviceName(p.service), t("digest")].join(" "),
+                      () => decideHost(orgId, id, p.intentId, true),
+                      { id: p.service, digest: p.digest },
                     )}
                   <Button
                     density="dense"
@@ -270,6 +308,7 @@ export function OwnerSections({ orgId, device }: { orgId: string; device: Device
           <Stack gap={8}>
             <Text>{identity}</Text>
             <Text variant="prose">{decision.detail}</Text>
+            {decision.service && serviceDetails(decision.service.id, decision.service.digest)}
           </Stack>
         </Dialog>
       )}

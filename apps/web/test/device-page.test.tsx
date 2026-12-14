@@ -325,6 +325,34 @@ describe("one device page for every provider", () => {
     expect(findNestedBoxes(document.body)).toEqual([]);
   });
 
+  it("shows effective permissions and the service provider name", async () => {
+    await renderDevice(dev({ provider: "device-local", online: true, report: REPORT }), {
+      routes: {
+        [`GET ${BASE}/e1/host-decisions`]: () =>
+          json(200, {
+            pending: [
+              {
+                intentId: "i",
+                service: "local-agents.agents",
+                digest: "sha256:test",
+                expiresAt: 4102444800000,
+              },
+            ],
+          }),
+        "GET /api/v1/orgs/o1/extensions": () =>
+          json(200, {
+            extensions: [
+              { plugin: "local-agents", displayName: { en: "Local agents", zh: "本地智能体" } },
+            ],
+          }),
+      },
+    });
+    await screen.findByText("Local agents");
+    expect(factRow(E.declarations.hostServices)?.textContent).toContain(E.declarations.no);
+    expect(screen.getByText(en.owner.serviceDetails)).toBeTruthy();
+    expect(findNestedBoxes(document.body)).toEqual([]);
+  });
+
   it("an owner device starts with local permissions and grants", async () => {
     await renderDevice(dev({ provider: "device-local", online: true, report: REPORT }));
     await screen.findByRole("tab", { name: E.detail.tabOverview });

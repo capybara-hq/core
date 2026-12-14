@@ -910,7 +910,9 @@ it("delivers the owner's exact local launch and answer across replicas and fence
   expect(approved.statusCode, approved.body).toBe(201);
   await waitFor(() => delivered(1), 30000, "admitted start");
   const state = await first({ method: "GET", url: `${url}/${conversationId}` });
-  expect(state.json()).toMatchObject({ conversation: { external: { modeRevision: 1 } } });
+  expect(state.json()).toMatchObject({
+    conversation: { external: { modeRevision: 1, mode: "manual" } },
+  });
   const launch = received[0];
   if (!launch) throw Error("The start did not reach the machine");
   expect(launch).toMatchObject({

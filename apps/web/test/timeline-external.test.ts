@@ -73,6 +73,21 @@ describe("buildExternalTimeline", () => {
     });
   });
 
+  it.each(["failed", "done"])(
+    "settles one %s row even if the running snapshot arrives late",
+    (status) => {
+      const start = act(1, "a", "Starting", "running", "pending");
+      const end = act(2, "a", "Finished", status, "result");
+      const entries = buildExternalTimeline([end, start]);
+      expect(entries).toMatchObject([
+        { kind: "tools", rows: [{ row: { name: "Finished", status, durationMs: 1000 } }] },
+      ]);
+      expect(settleExternalBlocks(groupProcess(entries), "running")).toMatchObject([
+        { state: "finished", clock: null },
+      ]);
+    },
+  );
+
   it("cancels an activity still running when the turn ends", () => {
     const entries = buildExternalTimeline([
       act(1, "a1", "Run tests", "running"),

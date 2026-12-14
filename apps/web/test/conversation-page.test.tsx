@@ -2334,6 +2334,24 @@ describe("an external conversation (a local agent's, local agents spec Part 2)",
     );
   });
 
+  it("replaces a live row with the failure and shows a stopped turn", async () => {
+    apiExternal("idle", [
+      x(1, "external_activity", { activityId: "a1", title: "Run", status: "running" }),
+      x(2, "external_activity", { activityId: "a1", title: "Run", status: "failed" }),
+      x(3, "external_turn", {
+        state: "failed",
+        error: "The agent process stopped. Please resend the message.",
+      }),
+    ]);
+    const { container } = await renderChat("zh");
+    await screen.findByText(zh.chat.external.stopped);
+    expect(container.textContent).not.toContain(zh.chat.external.turnFailed);
+    expect(container.textContent).not.toContain("The agent process stopped");
+    const blocks = container.querySelectorAll('[data-entry="process"]');
+    expect(blocks).toHaveLength(1);
+    expect(blocks[0]?.getAttribute("data-tool-status")).toBe("failed");
+  });
+
   it("settles the live block from the reported state: running keeps it going, idle finishes it", async () => {
     apiExternal("running", [
       log[0] as never,

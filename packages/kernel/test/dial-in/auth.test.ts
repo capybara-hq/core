@@ -1262,6 +1262,14 @@ describe("the sign-in chooses a dial-in provider", () => {
     const off = await providers(owner, { orgId: org2, userCode: fake.userCode });
     expect(off.statusCode, off.body).toBe(200);
     expect((off.json() as { providers: Choice[] }).providers).toEqual([]);
+    const old = await authorize({ ...MACHINE, protocol: "capybara-device/1" });
+    const choice = () => providers(owner, { orgId: org2, userCode: old.userCode });
+    expect((await choice()).json()).toEqual({ providers: [] });
+    await enableExtensions(raw, org2, LOCAL_DIAL_IN);
+    expect((await choice()).json()).toEqual({
+      providers: [],
+      requiredProtocol: DEVICE_DIAL_IN_PROTOCOL.split("/")[1],
+    });
     // not a member of the org → org.not_found; an unknown code → code_invalid
     const outsider = await providers(m.req, { orgId: org2, userCode: fake.userCode });
     expect(outsider.statusCode).toBe(404);
