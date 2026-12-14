@@ -96,11 +96,14 @@ beforeEach(async () => {
       k.app.get(SandboxOperationAuthority),
       ["previewCall", "resolve", "resolveInvocation", "resolveBrowse", "subjectFor"],
     ],
-    [k.app.get(SandboxOperationIntents), ["pending", "admit", "admitBrowse", "claimDispatch"]],
+    [
+      k.app.get(SandboxOperationIntents),
+      ["begin", "browse", "preparation", "kernelRead", "readRules"],
+    ],
     [k.app.get(CommandReviewService), ["review"]],
     [
       k.app.get(PermissionCallGrants),
-      ["issueLocked", "findForAdmission", "forExecution", "assertCurrent"],
+      ["issueLocked", "findForAdmission", "grantDirectoriesLocked", "assertCurrent"],
     ],
     [
       k.app.get(ApprovalsService),
@@ -119,7 +122,7 @@ beforeEach(async () => {
         "pathLease",
         "destroyDevice",
         "resetFileSystem",
-        "ensure",
+        "ensureRunning",
       ],
     ],
   ];
