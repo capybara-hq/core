@@ -1,0 +1,188 @@
+import { generateKeyPairSync, randomUUID, sign } from "node:crypto";
+import {
+  type DebtEvidence,
+  type DebtReceipt,
+  debtProofBytes,
+  deviceExecTag,
+} from "@capybara-hq/plugin-sdk";
+import { sql } from "kysely";
+import { expect, it } from "vitest";
+import { confirmDebt, type DebtSnapshot, snapshotDebt } from "../../src/devices/debt-settlement.js";
+import { confirmTree, reserveTree } from "../../src/devices/grant-lifecycle.js";
+import { DialInMachines } from "../../src/dial-in/machines.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
+import { ceilingWritesOver } from "../helpers/identity.js";
+import { fixture, machineId, owner, tree } from "./grant-fixture.js";
+
+const replica = fixture(true);
+async function logout() {
+  const { db, tx, outbox, grant } = replica();
+  const bootId = randomUUID();
+  const { privateKey, publicKey } = generateKeyPairSync("ed25519");
+  const commitment = publicKey
+    .export({ format: "der", type: "spki" })
+    .subarray(-32)
+    .toString("hex");
+  const tag = deviceExecTag(Date.now(), randomUUID());
+  await tx.run(async () => {
+    await db
+      .updateTable("device_machines")
+      .set({ boot_id: bootId, debt_commitment: commitment })
+      .where("org_id", "=", "o")
+      .where("id", "=", machineId)
+      .execute();
+    const key = tree("one");
+    await reserveTree(db.db, outbox, { ...key, grant: await grant() });
+    await confirmTree(db.db, key, 1);
+    await sql`INSERT INTO capybara.device_private_hosts(id,org_id,device_id,host,granted_by,revoked_at,kill_tags)
+      VALUES ('original','o','d','10.0.0.1:443','a',now(),ARRAY[${tag}]::text[]),
+      ('unrelated','o','d','10.0.0.2:443','a',now(),ARRAY['different'])`.execute(db.db);
+    await sql`INSERT INTO capybara.sandbox_operation_intents
+(operation_id,org_id,account_id,device_id,root_conversation_id,conversation_id,ordinal,method,input_hash,tag,rules,epochs,
+provider,provider_version,instance_machine_id,instance_id,instance_created_at,deadline,retain_until,state,execution_id)
+VALUES (${randomUUID()},'o','a','d','one','one',0,'exec','input',${tag},'{"privateHosts":[],"writeRoots":[],"publicNetwork":"open"}','{}',
+'device-local','1',${machineId},'instance',now(),now()+interval '1 minute',now()+interval '1 day','revoked',${randomUUID()})`.execute(
+      db.db,
+    );
+  });
+  const ceilings = ceilingWritesOver({ db, txHost: tx });
+  const dial = new DialInMachines(
+    { invalidate: async () => {} } as never,
+    db,
+    tx,
+    {} as never,
+    { publish: async () => {} } as never,
+    { warn: () => {} },
+    ceilings,
+    outbox,
+    {} as never,
+  );
+  expect(await dial.logOut({ ...owner, machineId })).toBe(true);
+  const fresh = await dial.issue({
+    ...owner,
+    name: "Test",
+    os: "linux",
+    arch: "arm64",
+    programVersion: "1",
+  });
+  const begin = (currentBootId: string = bootId, maxFrameBytes = 65536) =>
+    tx.run(async () => {
+      const snapshot = await snapshotDebt(db.db, {
+        ...owner,
+        machineId,
+        newMachineId: fresh.machineId,
+        currentBootId,
+        attempt: randomUUID(),
+        maxFrameBytes,
+      });
+      if (!snapshot) throw Error("Expected a debt challenge");
+      return snapshot;
+    });
+  const proof = (s: DebtSnapshot, work = s.challenge.work, key = privateKey): DebtReceipt => {
+    const c = s.challenge;
+    const evidence: DebtEvidence = {
+      type: "debt.settled",
+      machineId,
+      attempt: c.attempt,
+      ok: true,
+      mode: c.work.length ? "exact" : "reboot",
+      bootId: c.currentBootId,
+      work,
+    };
+    return { ...evidence, proof: sign(null, debtProofBytes(c, evidence), key).toString("hex") };
+  };
+  const commit = (s: DebtSnapshot, r: DebtReceipt) => tx.run(() => confirmDebt(db.db, s, r));
+  const rows = () =>
+    db
+      .selectFrom("device_enrollment_debts")
+      .selectAll()
+      .where("org_id", "=", "o")
+      .where("machine_id", "=", machineId)
+      .execute();
+  const ack = async () =>
+    (
+      await db
+        .selectFrom("sandbox_operation_intents")
+        .select("revoke_acknowledged")
+        .where("org_id", "=", "o")
+        .where("tag", "=", tag)
+        .executeTakeFirstOrThrow()
+    ).revoke_acknowledged;
+  const pending = async () =>
+    (
+      await db
+        .selectFrom("device_private_hosts")
+        .select("id")
+        .where("org_id", "=", "o")
+        .where("kill_acked_at", "is", null)
+        .orderBy("id")
+        .execute()
+    ).map((h) => h.id);
+  return { db, bootId, begin, proof, commit, rows, ack, tag, pending };
+}
+it("accepts only the signed ordered subset on the original boot, then confirms the last tag", () =>
+  withOrgScope("o", async () => {
+    const { begin, proof, commit, rows, ack, bootId, tag, pending } = await logout();
+    const s = await begin(bootId.toUpperCase());
+    expect(s.challenge.work).toHaveLength(3);
+    const treeOnly = s.challenge.work.filter((w) => "treeId" in w);
+    expect(await commit(s, proof(s, treeOnly))).toBe(false);
+    expect((await rows()).map((r) => r.tree_id)).toEqual([null]);
+    expect(await ack()).toBe(false);
+    expect(await pending()).toEqual(["original", "unrelated"]);
+    expect(await commit(s, proof(s))).toBe(false);
+    const next = await begin();
+    expect(next.challenge.work).toContainEqual({ tag });
+    expect(await commit(next, proof(next))).toBe(true);
+    expect(await rows()).toHaveLength(0);
+    expect(await ack()).toBe(true);
+    expect(await pending()).toEqual(["unrelated"]);
+    expect(await commit(next, proof(next))).toBe(false);
+  }));
+it("requires original continuity and consumes a rejected or expired proof before reboot settlement", () =>
+  withOrgScope("o", async () => {
+    const { db, begin, proof, commit, rows, ack, pending } = await logout();
+    const current = randomUUID();
+    const s = await begin(current);
+    expect(s.challenge.work).toEqual([]);
+    expect(await commit(s, proof(s, [], generateKeyPairSync("ed25519").privateKey))).toBe(false);
+    expect(await commit(s, proof(s))).toBe(false);
+    const stale = await begin(current);
+    await sql`UPDATE capybara.device_machines SET debt_attempt_at=now()-interval '16 seconds' WHERE org_id='o' AND id=${machineId}`.execute(
+      db.db,
+    );
+    expect(await commit(stale, proof(stale))).toBe(false);
+    const replaced = await begin(current),
+      next = await begin(current);
+    expect(await commit(replaced, proof(replaced))).toBe(false);
+    expect(await rows()).toHaveLength(2);
+    expect(await ack()).toBe(false);
+    expect(await pending()).toEqual(["original", "unrelated"]);
+    expect(await commit(next, proof(next))).toBe(true);
+    expect(await rows()).toEqual([]);
+    expect(await ack()).toBe(true);
+    expect(await pending()).toEqual(["unrelated"]);
+  }));
+it("rejects changed locked evidence and rotates bounded work pages across refusals", () =>
+  withOrgScope("o", async () => {
+    const { db, begin, proof, commit, rows, bootId } = await logout();
+    const stale = await begin(randomUUID());
+    await sql`UPDATE capybara.device_enrollment_debts SET epoch='changed' WHERE org_id='o' AND machine_id=${machineId}`.execute(
+      db.db,
+    );
+    expect(await commit(stale, proof(stale))).toBe(false);
+    expect(await rows()).toHaveLength(2);
+    const first = await begin(bootId, 700);
+    expect(first.challenge.work.length).toBeLessThan(3);
+    expect(
+      await commit(first, {
+        type: "debt.settled",
+        attempt: first.challenge.attempt,
+        machineId,
+        ok: false,
+      }),
+    ).toBe(false);
+    const second = await begin(bootId, 700);
+    expect(second.challenge.work).not.toEqual(first.challenge.work);
+    expect(await rows()).toHaveLength(2);
+  }));

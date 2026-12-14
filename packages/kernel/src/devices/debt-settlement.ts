@@ -37,10 +37,34 @@ async function origin(db: KernelSchemaDb, k: Origin) {
 }
 async function lockedWork(db: KernelSchemaDb, k: Origin) {
   const { orgId, deviceId, machineId, accountId } = k;
+  // Preserve the host-before-journal order used when enrollment is withdrawn.
+  // Mixed-origin tag lists are never acknowledged by a single machine.
+  const hosts = await db
+    .selectFrom("device_private_hosts as h")
+    .select(["id", "kill_tags", sql<string>`to_jsonb(h)::text`.as("snapshot")])
+    .where("org_id", "=", orgId)
+    .where("device_id", "=", deviceId)
+    .where("revoked_at", "is not", null)
+    .where("kill_acked_at", "is", null)
+    .where(sql<boolean>`cardinality(h.kill_tags)>0 AND NOT EXISTS (
+      SELECT FROM unnest(h.kill_tags) AS kill(tag) WHERE NOT EXISTS (
+        SELECT FROM capybara.sandbox_operation_intents i WHERE i.org_id=h.org_id AND i.device_id=h.device_id
+        AND i.instance_machine_id=${machineId} AND i.tag=kill.tag AND NOT i.legacy
+        AND i.method IN ('exec','background') AND NOT i.owner_acknowledged_uncertain))`)
+    .orderBy("id")
+    .forUpdate()
+    .execute();
   // Keep the journal before the binding, matching late stop acknowledgements.
   const commands = await db
     .selectFrom("sandbox_operation_intents as i")
-    .select(["operation_id", "instance_id", "tag", sql<string>`to_jsonb(i)::text`.as("snapshot")])
+    .select([
+      "operation_id",
+      "instance_id",
+      "tag",
+      sql<string>`jsonb_build_array(operation_id,tag,instance_id,instance_created_at,execution_id,method,updated_at)::text`.as(
+        "snapshot",
+      ),
+    ])
     .where("org_id", "=", orgId)
     .where("device_id", "=", deviceId)
     .where("instance_machine_id", "=", machineId)
@@ -77,11 +101,13 @@ async function lockedWork(db: KernelSchemaDb, k: Origin) {
     return { id: row.id, key };
   });
   for (const { tag } of commands) work.set(workKey({ tag }), { tag });
-  return { rows, commands, work, bindings };
+  for (const h of hosts) for (const tag of h.kill_tags ?? []) work.set(workKey({ tag }), { tag });
+  return { rows, commands, work, bindings, hosts };
 }
 type Locked = Awaited<ReturnType<typeof lockedWork>>;
 function digest(challenge: DebtChallenge, pin: string, set: Locked) {
   const hash = createHash("sha256").update(JSON.stringify([challenge, pin]));
+  for (const h of set.hosts) hash.update(h.snapshot);
   for (const row of set.commands) hash.update(row.snapshot);
   for (const row of set.rows) hash.update(row.snapshot);
   return hash.digest("hex");
@@ -234,6 +260,20 @@ export async function confirmDebt(
       .where("operation_id", "=", sql<string>`ANY(${ops}::text[])`)
       .where("launch_state", "in", ["pending", "cancel-pending", "dispatched", "acknowledged"])
       .execute();
+  }
+  for (const h of set.hosts) {
+    const tags = h.kill_tags ?? [];
+    const left = tags.filter((tag) => !keys.has(workKey({ tag })));
+    if (left.length === tags.length) continue;
+    await db
+      .updateTable("device_private_hosts")
+      .set(left.length ? { kill_tags: left } : { kill_acked_at: sql`clock_timestamp()` })
+      .where("org_id", "=", orgId)
+      .where("device_id", "=", deviceId)
+      .where("id", "=", h.id)
+      .where("kill_acked_at", "is", null)
+      .returning("id")
+      .executeTakeFirstOrThrow();
   }
   if (ids.length) {
     const result = await db
