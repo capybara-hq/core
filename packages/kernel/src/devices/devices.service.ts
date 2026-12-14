@@ -1032,6 +1032,21 @@ export class DevicesService {
    * still runs with), and whether its provider runs each operation on its host machine (an
    * operation boundary). Null when the device is not a live device of the org.
    */
+  async supportsOwnerOperation(
+    orgId: string,
+    deviceId: string,
+    capability: "privateHosts" | "outsideSandbox",
+  ) {
+    const row = await this.db
+      .selectFrom("devices")
+      .select("provider")
+      .where("org_id", "=", orgId)
+      .where("id", "=", deviceId)
+      .where("deleted_at", "is", null)
+      .executeTakeFirst();
+    const declarations = row && this.providers.forDevice(row.provider)?.impl.declarations;
+    return !!(declarations?.owner && declarations[capability]);
+  }
   async needsOwnerDecision(orgId: string, deviceId: string): Promise<boolean> {
     const device = await this.db
       .selectFrom("devices")
@@ -1040,7 +1055,9 @@ export class DevicesService {
       .where("id", "=", deviceId)
       .where("deleted_at", "is", null)
       .executeTakeFirst();
-    return device !== undefined && deviceHasOwner(this.providers.forDevice(device.provider));
+    const provider = device && this.providers.forDevice(device.provider);
+    if (!provider) throw new ApiError("device.unavailable", "The device provider is unavailable.");
+    return deviceHasOwner(provider);
   }
 
   async modeLevel(orgId: string, deviceId: string): Promise<DeviceModeLevel | null> {
@@ -1254,6 +1271,7 @@ export class DevicesService {
       .where("a.status", "=", "disabled")
       .where("a.erasure_requested", "=", true)
       .where("d.owner_account_id", "!=", accountId)
+      .where("m.legacy_settlement_fence", "is", null)
       .orderBy("m.id")
       .limit(1)
       .forUpdate("d")

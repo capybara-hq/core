@@ -263,6 +263,8 @@ import {spawn,spawnSync} from 'node:child_process';
 import {randomUUID} from 'node:crypto';
 import {readFileSync} from 'node:fs';
 import * as net from 'node:net';
+import {networkInterfaces} from 'node:os';
+const interfaces=()=>Object.values(networkInterfaces()).flatMap(entries=>entries?.map(e=>e.address)??[]);
 const gate=${JSON.stringify(LAUNCH_GATE)};
 let permitted=false,guarded=false,guardianEvidence='';
 let manager,initialized=false,wrapped=false,closing=false,full=false,child,childClosed,timer,timedOut=false,killed=false,exited=false,forced=false,settling=false,settleTimer,closed=false,loaded;
@@ -336,7 +338,7 @@ process.on('message',async message=>{try{
   if(initialized)throw Error('Worker initialization is immutable');initialized=true;full=message.full;
   const t={};let at=performance.now();
   if(full&&loaded)throw Error('An outside-sandbox call never enters a runtime worker');
-  if(!full){if(loaded===undefined){await load(message);t.import=performance.now()-at;}else if(loaded!==message.runtime)throw Error('Preloaded runtime mismatch');at=performance.now();message.config.network.allowResolved=${PRIVATE_HOST_GUARD_SOURCE}(message.privateHosts,net,record);const deps=manager.checkDependencies();if(!manager.isSupportedPlatform()||deps.errors?.length)throw Error('Unsupported sandbox runtime: '+(deps.errors||[]).join('; '));await manager.initialize(message.config,message.askAll?async()=>true:undefined,false);t.initialize=performance.now()-at;}
+  if(!full){if(loaded===undefined){await load(message);t.import=performance.now()-at;}else if(loaded!==message.runtime)throw Error('Preloaded runtime mismatch');at=performance.now();message.config.network.allowResolved=${PRIVATE_HOST_GUARD_SOURCE}(message.privateHosts,net,record,interfaces);const deps=manager.checkDependencies();if(!manager.isSupportedPlatform()||deps.errors?.length)throw Error('Unsupported sandbox runtime: '+(deps.errors||[]).join('; '));await manager.initialize(message.config,message.askAll?async()=>true:undefined,false);t.initialize=performance.now()-at;}
   send({event:'ready',t,proxyUrl:full?'':'http://srt:'+manager.getProxyAuthToken()+'@127.0.0.1:'+manager.getProxyPort()});
  }else if(message.type==='wrap'){
   if(!initialized||wrapped)throw Error('One command per worker');wrapped=true;

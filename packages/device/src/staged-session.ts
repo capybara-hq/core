@@ -66,6 +66,7 @@ export interface StagedSessionState {
   readonly sockets: Set<() => void>;
   /** Answers waiting for the next ready socket, with their expiry. */
   readonly pending: Map<string, { res: DeviceResponse; expires: number }>;
+  resetNetworks?: () => void;
   /** Delivers on the current ready socket; undefined while none is ready. */
   current: ((res: DeviceResponse) => void) | undefined;
   /**
@@ -145,6 +146,8 @@ export class StagedSessionStates {
 
 function discardStagedSessionState(state: StagedSessionState): void {
   state.discarded = true;
+  state.resetNetworks?.();
+  delete state.resetNetworks;
   state.pending.clear();
   state.current = undefined;
   for (const close of [...state.sockets]) close();
@@ -526,6 +529,8 @@ export function serveStagedSession(
           maxFrameBytes: envelope.maxFrameBytes,
           binary: envelope.binaryStreamData === true,
         };
+        state.resetNetworks?.();
+        state.resetNetworks = () => services?.resetNetworks();
         state.current = deliverHere;
         // host service events go on this connection now, the ones not yet acknowledged first
         services?.setEventSink(eventSink, () =>
@@ -539,7 +544,8 @@ export function serveStagedSession(
         }
         return;
       }
-      if (!ready) throw new Error("Wait for ready before sending requests");
+      if (!ready || state.current !== deliverHere)
+        throw new Error("Wait for ready before sending requests");
       if (envelope.type === "stop") {
         // a session served without the machine lifecycle (tests) has nothing to stop
         machine?.kernelStop?.(envelope.reason);
@@ -598,7 +604,15 @@ export function serveStagedSession(
           ...(timing && { timing }),
           deadlineMs: envelope.deadlineMs,
         })
-          .then((answer) => deliver({ type: "res", id, ...answer } as DeviceResponse))
+          .then((answer) => {
+            if (request?.op === "service.network") {
+              // An ack for an old socket can never certify the replacement connection.
+              if (state.current === deliverHere && ready && socket.readyState === socket.OPEN)
+                send(wire({ type: "res", id, ...answer } as DeviceResponse));
+              return;
+            }
+            deliver({ type: "res", id, ...answer } as DeviceResponse);
+          })
           .catch(fail)
           .finally(() => {
             clearTimeout(timer);
@@ -678,7 +692,11 @@ export function serveStagedSession(
     streams.closeAll("connection closed");
     state.sockets.delete(credentialChanged);
     ready = undefined;
-    if (state.current === deliverHere) state.current = undefined;
+    if (state.current === deliverHere) {
+      state.resetNetworks?.();
+      delete state.resetNetworks;
+      state.current = undefined;
+    }
     for (const { op, ctl } of state.running.values())
       if (CONNECTION_FENCED.has(op)) ctl.abort(new Error("Connection closed; retry the read"));
   });

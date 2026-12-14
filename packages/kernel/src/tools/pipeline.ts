@@ -3542,7 +3542,7 @@ export class ToolPipeline {
             !isSandboxWriteDenied(path) &&
             !facts.baseWriteDirectories.some((root) => withinDirectory(path, root)),
         );
-        if (denied) return this.projectWriteRefusal(ctx, facts.deviceId, project);
+        if (denied) return PROJECT_CONFIRMATION_REQUIRED;
         return undefined;
       };
     // the escalation state the tool's hints read: a Bash call (every profile runs it in the
@@ -3646,6 +3646,12 @@ export class ToolPipeline {
       owner: facts.owner ?? false,
       subAgent: ctx.parent !== undefined,
     });
+    if (
+      facts.owner &&
+      previous?.status === "approved" &&
+      previous.command?.sessionConfirmed !== true
+    )
+      throw new ApiError("forbidden", "This device operation needs a current owner confirmation.");
     // a device with an owner: the person's approval of a directory wrote the conversation's
     // directory, which now covers the call, so no proposal is left; the approval settles it
     if (
@@ -4136,7 +4142,9 @@ export class ToolPipeline {
       orgId: ctx.orgId,
       deviceId: report.deviceId,
     });
-    const privateCommand = service === undefined && hosts.some((h) => h.layer === "private");
+    const privateCommand = hosts.some((h) => h.layer === "private");
+    if (privateCommand && service && ctx.unattended)
+      return { kind: "write", event, notes: [unattendedNetworkNote(hosts.map((h) => h.host))] };
     const failPrivate = privateCommand && unattendedFails(ctx.unattended);
     const taskDelegation =
       failPrivate && ctx.unattended
@@ -4279,6 +4287,7 @@ export class ToolPipeline {
               }
             : {
                 kind: "service",
+                ...(offer === PRIVATE_ASK_OFFER && { class: "private" as const }),
                 deviceId: report.deviceId,
                 service: service.name,
                 url: service.url,
@@ -4310,7 +4319,7 @@ export class ToolPipeline {
       }
       throw error;
     }
-    if (offer === PRIVATE_ASK_OFFER && !ctx.unattended && ask.status === "pending")
+    if (!service && offer === PRIVATE_ASK_OFFER && !ctx.unattended && ask.status === "pending")
       await this.decidePrivateAskAutomatically(ctx, callId, toolKey, ask, given);
     return { kind: "wait", wait: approvalWait(ask), content: kept.content };
   }

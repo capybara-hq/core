@@ -464,6 +464,17 @@ export class ConnectionNetns {
     });
   }
 
+  /** A private bridge into the namespace, also used to probe a pasta mirror before use. */
+  dialLoopback(port: number, family: 4 | 6 = 4): Socket {
+    if (!this.socket || this.stopped || this.failure) throw new Error("no bridge");
+    const upstream = createConnection(this.socket);
+    const head = Buffer.alloc(3);
+    head[0] = family;
+    head.writeUInt16BE(port, 1);
+    upstream.write(head);
+    return upstream;
+  }
+
   private async bridgeConnection(port: number, client: Socket): Promise<void> {
     client.on("error", () => {});
     try {
@@ -471,14 +482,9 @@ export class ConnectionNetns {
       // forward, which would loop the connection back to the host)
       const listener = (await this.listeners()).get(port);
       if (!listener || listener.inode !== this.forwards.get(port)?.inode) throw new Error("gone");
-      if (!this.socket) throw new Error("no bridge");
-      const upstream = createConnection(this.socket);
+      const upstream = this.dialLoopback(port, listener.family);
       upstream.on("error", () => client.destroy());
       client.on("close", () => upstream.destroy());
-      const head = Buffer.alloc(3);
-      head[0] = listener.family;
-      head.writeUInt16BE(port, 1);
-      upstream.write(head);
       client.pipe(upstream);
       upstream.pipe(client);
     } catch {

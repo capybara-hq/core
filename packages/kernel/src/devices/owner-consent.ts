@@ -69,7 +69,7 @@ export async function serverAllows(
   filesDigest?: string,
 ): Promise<boolean> {
   const current = await readEnrollment(db, who);
-  if (!current || !current.ceiling[kind === "service" ? "hostServices" : kind]) return false;
+  if (!current?.ceiling[kind === "service" ? "hostServices" : kind]) return false;
   const rows = await db
     .selectFrom("device_owner_consents")
     .select(["kind", "service", "files_digest"])

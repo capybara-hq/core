@@ -1,8 +1,6 @@
-import { randomBytes, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import {
-  canonicalHost,
   connectorToolKey,
-  LIFETIME_MS,
   type LocalizedName,
   parseToolKey,
   type SiteAccessAction,
@@ -207,6 +205,7 @@ export interface CommandNetworkAskDetail extends NetworkAskDetailBase {
  * extension whose service asked; `url` is the page it was loading when known.
  */
 export interface ServiceNetworkAskDetail extends NetworkAskDetailBase {
+  class?: "private";
   kind: "service";
   service: string;
   url: string | null;
@@ -893,7 +892,10 @@ export class ApprovalsService {
     @Inject(DevicesService)
     private readonly devices: Pick<
       DevicesService,
-      "lockNetworkAddSubject" | "addNetworkHostsIn" | "needsOwnerDecision"
+      | "lockNetworkAddSubject"
+      | "addNetworkHostsIn"
+      | "needsOwnerDecision"
+      | "supportsOwnerOperation"
     >,
     /** Every insert and status change publishes `inbox` to whoever the approval asks. */
     @Inject(InvalidationHints) private readonly hints: HintPublisher,
@@ -1221,6 +1223,12 @@ export class ApprovalsService {
     const detail = input.detail;
     const approvalId = randomUUID();
     const privateAsk = "class" in detail && detail.class === "private";
+    if (
+      privateAsk &&
+      (!(await this.devices.supportsOwnerOperation(input.orgId, detail.deviceId, "privateHosts")) ||
+        networkAskHosts(detail).length !== 1)
+    )
+      throw staleDecision();
     const evidence = privateAsk
       ? await this.ownerEvidence(input.orgId, detail.deviceId, input.requestedFor, input.runId)
       : undefined;
@@ -1289,8 +1297,7 @@ export class ApprovalsService {
               : {
                   network: {
                     hosts: networkAskHosts(input.detail),
-                    ...(input.detail.kind !== "service" &&
-                      input.detail.class === "private" && { class: "private" as const }),
+                    ...(input.detail.class === "private" && { class: "private" as const }),
                   },
                 }),
           requestedFor: rec.requestedFor,
@@ -1300,7 +1307,7 @@ export class ApprovalsService {
     ]);
     // Check persisted lineage and live coverage while issuing the grant. A fail-mode
     // task must never commit a pending request, even if its delegation just expired.
-    if (privateAsk && (await unattendedTaskRunOf(t, input.runId))) {
+    if (privateAsk && detail.kind !== "service" && (await unattendedTaskRunOf(t, input.runId))) {
       const decided = await this.decidePrivateAskIn(input.orgId, approvalId, {
         approve: true,
         source: "task-grant",
@@ -1596,7 +1603,7 @@ export class ApprovalsService {
         input: JSON.stringify({}),
         requested_for: input.requestedFor,
         approver_role: null,
-        scopes: [...new Set(input.scopes)],
+        scopes: evidence ? ["once"] : [...new Set(input.scopes)],
         scope: null,
         decided_by: null,
         expires_at: evidence
@@ -1882,7 +1889,7 @@ export class ApprovalsService {
       }
       // exact hosts only: the device and the run grants never take anything else (a private
       // address: exactly the private host as asked)
-      const priv = detail.kind !== "service" && detail.class === "private";
+      const priv = detail.class === "private";
       const granted = [...new Set(body.hosts ?? asked)].filter((h) =>
         priv
           ? validatePrivateHost(h).length === 0
@@ -1915,7 +1922,7 @@ export class ApprovalsService {
         sessionAccountId,
       );
     let decided: Awaited<ReturnType<typeof decide>>;
-    if (network.outcome !== null && detail.kind !== "service" && detail.class === "private") {
+    if (network.outcome !== null && detail.class === "private") {
       // the person's "Allow on this device" of a private address (device model simplification
       // design §5.3): remembered on the device, under its write lock taken before any
       // conversation row; a refusal of the decision below rolls the remembered hosts back
@@ -2540,8 +2547,13 @@ export class ApprovalsService {
     outside = false,
   ) {
     const current = await readEnrollment(this.db.db, { orgId, deviceId, accountId });
-    if (!current || (outside && !current.ceiling.outsideSandbox)) throw staleDecision();
-    // org-filter: the run is the caller's own run under a verified org and device
+    if (
+      !current ||
+      (outside &&
+        (!current.ceiling.outsideSandbox ||
+          !(await this.devices.supportsOwnerOperation(orgId, deviceId, "outsideSandbox"))))
+    )
+      throw staleDecision();
     const run = await this.db
       .selectFrom("runs as r")
       .innerJoin("conversations as c", "c.id", "r.conversation_id")
@@ -2865,6 +2877,7 @@ export class ApprovalsService {
     if (ownerDecision && deviceAsk) {
       if (
         actorTokenId !== undefined ||
+        (before.command && scope !== "once") ||
         via !== "web" ||
         sessionAccountId !== accountId ||
         before.requestedFor !== accountId
@@ -2873,6 +2886,11 @@ export class ApprovalsService {
           "auth.session_required",
           "Review this device operation in your signed-in session.",
         );
+      if (
+        !before.command &&
+        !(await this.devices.supportsOwnerOperation(orgId, deviceAsk.deviceId, "privateHosts"))
+      )
+        throw staleDecision();
       if (!deviceAsk.machineId || !deviceAsk.epoch || !deviceAsk.ceilingRevision)
         throw staleDecision();
       const who = { orgId, deviceId: deviceAsk.deviceId, accountId };

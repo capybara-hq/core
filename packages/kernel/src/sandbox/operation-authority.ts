@@ -5,6 +5,7 @@ import {
   type PermissionProfile,
   parseOperationRules,
   SandboxScopeDeniedError,
+  validatePrivateHost,
 } from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable } from "@nestjs/common";
 import { sql } from "kysely";
@@ -109,6 +110,7 @@ export interface PermissionScopeFacts {
   /** The provider's boundary: an `instance` device's scope is its whole filesystem. */
   boundary: "instance" | "operation";
   outsideSandboxCeiling: boolean;
+  declarations?: { privateHosts: boolean; outsideSandbox: boolean };
   /**
    * A device with an owner (`deviceHasOwner`): the scope carries operation `rules` ({@link
    * OperationRules}) instead of a filesystem and network, its write roots `writeRoots`, its
@@ -171,7 +173,6 @@ function withheldScope(input: {
   return verdict === null ? null : { state: "unsupported", reason: verdict, cause: RUNTIME_CAUSE };
 }
 /**
-/**
  * The sandbox network of a call: the device sandbox's mode within an instance's applied outer
  * boundary (an open network never sits inside an allowlisted or disabled one); `allowlist` takes
  * the call's hosts, and an allowlist without hosts is `none` at the scope.
@@ -191,6 +192,8 @@ const OWNER_ROOT_REFUSED =
 const writableOf = (rules: OperationRules): string[] =>
   rules.writeRoots === "instance" ? [] : [...rules.writeRoots];
 /** An absolute, normalized posix path without a trailing `/` (except `/` itself). */
+const instanceRoots = (workingRoot: string): string[] =>
+  [...new Set(["/", workingRoot])].sort(permissionCodePointCompare);
 const plainAbsolute = (p: string): boolean =>
   posix.isAbsolute(p) && posix.normalize(p) === p && (p === "/" || !p.endsWith("/"));
 /**
@@ -201,7 +204,13 @@ const plainAbsolute = (p: string): boolean =>
  * is the provider's rule.
  */
 export function intersectPermissionScope(f: PermissionScopeFacts) {
-  if (f.escalated && (!f.outsideSandboxCeiling || f.boundary === "instance"))
+  if (
+    f.escalated &&
+    (!f.outsideSandboxCeiling ||
+      f.boundary === "instance" ||
+      !f.owner ||
+      f.declarations?.outsideSandbox !== true)
+  )
     throw new ApiError(
       "forbidden",
       "Running outside the sandbox requires the device's current outside-sandbox ceiling",
@@ -224,11 +233,12 @@ export function intersectPermissionScope(f: PermissionScopeFacts) {
   if (f.owner === true) {
     // a per-call grant past what one operation's rules carry: refused with what to do, never a
     // rules parse failure
-    const full = ruleCapRefusal({ writeRoots: f.writeRoots, privateHosts: f.privateHosts ?? [] });
+    const privateHosts = f.declarations?.privateHosts === true ? (f.privateHosts ?? []) : [];
+    const full = ruleCapRefusal({ writeRoots: f.writeRoots, privateHosts });
     if (full !== null) throw new ApiError("forbidden", full);
     const rules: OperationRules = {
       writeRoots: [...new Set(f.writeRoots)].sort(permissionCodePointCompare),
-      privateHosts: [...new Set(f.privateHosts ?? [])].sort(permissionCodePointCompare),
+      privateHosts: [...new Set(privateHosts)].sort(permissionCodePointCompare),
       publicNetwork: "open",
       ...(escalated && { outsideSandbox: true as const }),
     };
@@ -465,23 +475,26 @@ export class SandboxOperationAuthority {
       payload.specHash &&
       permissionInput.callInputHash !== undefined &&
       permissionInput.resolvedInputHash !== undefined
-        ? await this.callGrants.findForAdmission({
-            orgId,
-            rootConversationId,
-            conversationId,
-            deviceId,
-            accountId,
-            runId,
-            callId,
-            profile,
-            profileRevision,
-            scopeRevision,
-            authorityRevision,
-            toolKey: payload.toolKey,
-            specHash: payload.specHash,
-            callInputHash: permissionInput.callInputHash,
-            resolvedInputHash: permissionInput.resolvedInputHash,
-          })
+        ? await this.callGrants.findForAdmission(
+            {
+              orgId,
+              rootConversationId,
+              conversationId,
+              deviceId,
+              accountId,
+              runId,
+              callId,
+              profile,
+              profileRevision,
+              scopeRevision,
+              authorityRevision,
+              toolKey: payload.toolKey,
+              specHash: payload.specHash,
+              callInputHash: permissionInput.callInputHash,
+              resolvedInputHash: permissionInput.resolvedInputHash,
+            },
+            payload.permissionInput?.outsideSubject,
+          )
         : null;
     // outside the sandbox for this exact call's command only (a native method of the same call
     // keeps the base scope), under any profile: Full access auto-grants it, never skips the grant
@@ -551,8 +564,8 @@ export class SandboxOperationAuthority {
       f.projectWriteAuthority &&
       grant?.expansion.writeDirectories.some(
         (path) =>
-          withinDirectory(path, f.projectWriteAuthority!.path) ||
-          withinDirectory(f.projectWriteAuthority!.path, path),
+          withinDirectory(path, f.projectWriteAuthority?.path) ||
+          withinDirectory(f.projectWriteAuthority?.path, path),
       )
     )
       throw new SandboxScopeDeniedError(PROJECT_CONFIRMATION_REQUIRED);
@@ -734,7 +747,10 @@ export class SandboxOperationAuthority {
       throw new ApiError("forbidden", f.admissionRefusal);
     }
     const operationId = randomUUID();
+    const availability = f.availability as PermissionAvailability;
     return intersectPermissionScope({
+      ...(availability.state === "supported" &&
+        "declarations" in availability && { declarations: availability.declarations }),
       operationId,
       admitBeforeMs: Date.now() + 30000,
       deviceId: ctx.deviceId,
@@ -903,7 +919,15 @@ export class SandboxOperationAuthority {
       // and the conversation's approved directories); one without, its working root
       baseWriteDirectories: base.rules ? writableOf(base.rules) : [workingRoot],
       baseHosts: allowedHosts,
-      ...(base.rules && { owner: true, privateHosts: base.rules.privateHosts }),
+      ...(base.rules && {
+        owner: true,
+        privateHosts:
+          view.availability.state === "supported" &&
+          "declarations" in view.availability &&
+          view.availability.declarations.privateHosts
+            ? base.rules.privateHosts
+            : [],
+      }),
       ...(base.projectWriteAuthority && { projectWriteAuthority: base.projectWriteAuthority }),
       network: sandboxNetworkOf(sandbox, applied?.outerNetwork),
       boundary: sandbox.boundary,
