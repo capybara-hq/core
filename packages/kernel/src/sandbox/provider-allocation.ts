@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
-import type { Transaction } from "kysely";
-import type { KernelDatabase } from "../db/kernel-schema.js";
+import type { KernelDb } from "../infra/database/kernel-db.js";
+import { currentScope } from "../infra/database/org-scope.js";
+import { currentStore } from "../infra/database/transaction-host.js";
 
 interface Reservation {
   org_id: string;
@@ -19,7 +20,10 @@ interface Reservation {
 /** The host owns the lifecycle UUID and stores it with the recovery intent.
  * Reserve in that same transaction. Only its committed winner may start a create.
  * A replay reconciles the original allocation, even after a lost response. */
-export async function reserveDeviceAllocation(tx: Transaction<KernelDatabase>, input: Reservation) {
+export async function reserveDeviceAllocation(db: KernelDb, input: Reservation) {
+  const scope = currentScope();
+  if (!currentStore() || scope?.kind !== "org" || scope.orgId !== input.org_id)
+    throw new Error("Device allocation requires its org transaction");
   const {
     org_id,
     device_id,
@@ -34,7 +38,7 @@ export async function reserveDeviceAllocation(tx: Transaction<KernelDatabase>, i
     parent_fs_allocation_id,
   } = input;
   const key = { org_id, device_id, provider, instance_generation, resource_role };
-  const inserted = await tx
+  const inserted = await db
     .insertInto("device_provider_allocations")
     .values({
       ...key,
@@ -54,7 +58,7 @@ export async function reserveDeviceAllocation(tx: Transaction<KernelDatabase>, i
     .returningAll()
     .executeTakeFirst();
   if (inserted) return { created: true, row: inserted };
-  const row = await tx
+  const row = await db
     .selectFrom("device_provider_allocations")
     .selectAll()
     .where("org_id", "=", org_id)

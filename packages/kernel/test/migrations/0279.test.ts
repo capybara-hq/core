@@ -197,12 +197,14 @@ it("reserves one durable identity across competing transactions and refuses chan
     cleanup_credential_ref: randomUUID(),
     parent_fs_allocation_id: null,
   };
-  const reserve = (input = intent) =>
-    withOrgScope(input.org_id, () =>
-      kernelDb(db)
-        .transaction()
-        .execute((tx) => reserveDeviceAllocation(tx, input)),
+  const h = handlesFor(db);
+  await withOrgScope("one", async () => {
+    await expect(reserveDeviceAllocation(h.db, intent)).rejects.toThrow(
+      "Device allocation requires its org transaction",
     );
+  });
+  const reserve = (input = intent) =>
+    withOrgScope(input.org_id, () => h.txHost.run(() => reserveDeviceAllocation(h.db, input)));
   const results = await Promise.all([reserve(), reserve()]);
   expect(results.map((x) => x.created).sort()).toEqual([false, true]);
   const first = results[0].row.allocation_id;
