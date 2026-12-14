@@ -61,7 +61,7 @@ import {
 } from "../src/isolation-load/report.js";
 import { checkSiblingRevocation } from "../src/isolation-load/revocation.js";
 import { runRollingLoad } from "../src/isolation-load/rolling.js";
-import { assertRunnable, runIsolationLoad } from "../src/isolation-load/run.js";
+import { assertRunnable, judgeWindow, runIsolationLoad } from "../src/isolation-load/run.js";
 import { added, percentile, summarize } from "../src/isolation-load/stats.js";
 import { waitFor } from "../src/kernel-helpers.js";
 
@@ -937,9 +937,61 @@ describe("channel window evidence", () => {
       ),
     ).toMatch(/driver-saturated/);
   });
-  it.each(["burst", "steady"] as const)(
-    "stops before bisection when the %s control is saturated despite zero failures and isolated backlog",
-    async (phase) => {
+  type WindowIssue = "saturated" | "control" | "isolated";
+  function rampWindow(issue?: WindowIssue) {
+    const measure = (kind: "control" | "isolated") => {
+      const samples = [
+        sample({ arm: kind }),
+        sample({ arm: kind, kind: "cold" }),
+        sample({
+          arm: kind,
+          workload: "model",
+          kind: issue === kind ? "fenced" : "warm",
+          firstDeltaMs: issue === "saturated" && kind === "control" ? 250 : 50,
+          latencyMs: 2000,
+          deltas: 40,
+        }),
+      ];
+      return armReport(
+        kind,
+        1,
+        {
+          samples,
+          fences: [],
+          window: { start: 0, end: 5000 },
+          offered: { ...steadyLoad(100), heavyConcurrency: 0 },
+        },
+        samples,
+        MONITOR,
+      );
+    };
+    const control = measure("control");
+    const isolated = measure("isolated");
+    const host = hostMetricsReport([snapshot(0, 0, 1), snapshot(1, 1, 1)], { start: 0, end: 1 });
+    if (!host) throw new Error("Missing host metrics");
+    host.coldWait.ratio = 0;
+    host.rejections.total = 0;
+    isolated.host = host;
+    return evaluateBudgets({
+      profile: "capacity",
+      budgets: capacityProfile.budgets,
+      tokensPerSecond: 20,
+      control,
+      isolated,
+      overhead: overheadOf(isolated, control),
+      revocation: { status: "skipped", reason: "ramp" },
+    });
+  }
+  it.each([
+    ["burst", "saturated"],
+    ["steady", "saturated"],
+    ["burst", "control"],
+    ["steady", "control"],
+    ["burst", "isolated"],
+    ["steady", "isolated"],
+  ] as const)(
+    "stops before bisection with unusable %s model evidence (%s), zero failures and isolated backlog",
+    async (phase, issue) => {
       const outDir = await mkdtemp(join(tmpdir(), "channel-control-"));
       const visited: number[] = [];
       try {
@@ -963,32 +1015,26 @@ describe("channel window evidence", () => {
               side.model = model.model;
               expect(side.samples.failed).toBe(0);
             }
-            const modelBudgets = (p95: number) => {
-              const baseline = {
-                ...control,
-                model: { ...control.model, firstDelta: { ...control.model.firstDelta, p95 } },
-              };
-              return evaluateBudgets({
-                profile: "capacity",
-                budgets: capacityProfile.budgets,
-                tokensPerSecond: 20,
-                control: baseline,
-                isolated,
-                overhead: overheadOf(isolated, baseline),
-                revocation: { status: "skipped", reason: "ramp" },
-              }).filter((b) => b.id.startsWith("model-"));
-            };
-            report.budgets = modelBudgets(50);
+            report.budgets = rampWindow();
             report.windows = {
-              steady: modelBudgets(knee && phase === "steady" ? 250 : 50),
-              burst: modelBudgets(knee && phase === "burst" ? 250 : 50),
+              steady: rampWindow(knee && phase === "steady" ? issue : undefined),
+              burst: rampWindow(knee && phase === "burst" ? issue : undefined),
             };
             if (knee) {
-              expect(report.budgets.map((b) => b.status)).toEqual(["PASS", "PASS"]);
-              expect(report.windows[phase][0]).toMatchObject({
-                status: "invalid: host/harness saturated",
-                note: expect.stringMatching(/250.00 ms.*200.00 ms/),
-              });
+              const models = report.windows[phase].filter((b) => b.id.startsWith("model-"));
+              expect(
+                report.budgets.filter((b) => b.id.startsWith("model-")).map((b) => b.status),
+              ).toEqual(["PASS", "PASS"]);
+              if (issue === "saturated")
+                expect(models[0]).toMatchObject({
+                  status: "invalid: host/harness saturated",
+                  note: expect.stringMatching(/250.00 ms.*200.00 ms/),
+                });
+              else
+                expect(models.map((b) => [b.status, b.value])).toEqual([
+                  ["MISS", null],
+                  ["MISS", null],
+                ]);
               expect(isolated.channel.windows[1]?.pressure.persistent).toBe(true);
             }
             const broken = brokenReason(report);
@@ -996,7 +1042,9 @@ describe("channel window evidence", () => {
           },
         });
         await expect(result).rejects.toThrow(
-          new RegExp(`no usable data: .*${phase}.*invalid: host/harness saturated`),
+          new RegExp(
+            `no usable data: .*${phase}.*${issue === "saturated" ? "invalid: host/harness saturated" : "model-first-delta"}`,
+          ),
         );
         expect(visited).toEqual([100, 200]);
       } finally {
@@ -1006,22 +1054,54 @@ describe("channel window evidence", () => {
   );
   it("distinguishes invalid step budgets from intentionally skipped non-step checks", () => {
     const report = evidence("growing");
-    const skipped = {
-      id: "revocation",
-      label: "test",
-      target: "test",
-      value: null,
-      unit: "ms",
-      status: "SKIPPED",
-    } as const;
-    report.windows = { steady: [skipped], burst: [skipped] };
+    const budgets = judgeWindow(
+      rampWindow().map((b) =>
+        b.id.startsWith("lane-start-") ? { ...b, value: null, status: "MISS" as const } : b,
+      ),
+      { cold: 1, minimum: 100, laneStarts: 0 },
+    );
+    report.windows = { steady: budgets, burst: rampWindow() };
     expect(brokenReason(report)).toMatch(/^channel backlog persists in the isolated arm/);
-    report.windows.steady.push({
-      ...skipped,
-      id: "model-throughput",
-      status: "invalid: boundary sensitive",
-    });
+    const throughput = budgets.find((b) => b.id === "model-throughput");
+    if (!throughput) throw new Error("Missing throughput");
+    throughput.status = "invalid: boundary sensitive";
     expect(brokenReason(report)).toMatch(/steady.*model-throughput.*invalid: boundary sensitive/);
+  });
+  it.each([
+    "warm-p95",
+    "warm-p99",
+    "cold-p95",
+    "cold-p99",
+    "rejections",
+    "cold-wait",
+    "lane-start-p95",
+    "lane-start-p99",
+    "model-first-delta",
+    "model-throughput",
+  ])("rejects missing or nonfinite %s before isolated overload", (id) => {
+    const report = evidence("growing");
+    if (!report.load) throw new Error("Missing load");
+    report.load.offered.modelStreams = 2;
+    report.load.cold = capacityProfile.load.cold;
+    const budgets = rampWindow();
+    const row = budgets.find((b) => b.id === id);
+    if (!row) throw new Error("Missing fixture row");
+    report.windows = { steady: rampWindow(), burst: budgets.filter((b) => b !== row) };
+    const reason = new RegExp(`burst.*${id}`);
+    expect(brokenReason(report)).toMatch(reason);
+    report.windows.burst = budgets;
+    row.status = "MISS";
+    for (const value of [null, Number.NaN, Number.POSITIVE_INFINITY]) {
+      row.value = value;
+      expect(brokenReason(report)).toMatch(reason);
+    }
+  });
+  it("checks a positive burst even when steady offers no streams", () => {
+    const report = evidence("growing");
+    if (!report.load) throw new Error("Missing load");
+    report.load.burstOffered = { ...report.load.offered, modelStreams: 1 };
+    report.windows = { steady: rampWindow("control"), burst: rampWindow("control") };
+    expect(brokenReason(report)).toMatch(/burst.*model-first-delta/);
   });
   it("checks the other window and control failures before reporting isolated backlog", () => {
     const report = evidence("healthy");

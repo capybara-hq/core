@@ -78,6 +78,7 @@ export function judgeWindow(
         ...budget,
         value: null,
         status: "MISS" as const,
+        nullPolicy: "cold-sample-floor" as const,
         note: `no data: ${window.cold} cold samples, fewer than ${window.minimum}`,
       };
     }
@@ -86,7 +87,12 @@ export function judgeWindow(
       budget.value === null &&
       window.laneStarts === 0
     ) {
-      return { ...budget, status: "PASS" as const, note: "no lane started in this window" };
+      return {
+        ...budget,
+        status: "PASS" as const,
+        nullPolicy: "no-lane-start" as const,
+        note: "no lane started in this window",
+      };
     }
     return budget;
   });
@@ -632,6 +638,7 @@ export async function runIsolationLoad(options: RunOptions): Promise<RunResult> 
         durationMs: profile.durationMs,
         warmupMs: profile.warmupMs,
         offered,
+        ...(options.step?.schedule.burst && { burstOffered: options.step.schedule.burst.offered }),
         model: profile.load.model,
         channel: profile.load.channel,
         cold: profile.load.cold,

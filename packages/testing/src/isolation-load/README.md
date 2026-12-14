@@ -376,8 +376,11 @@ pnpm --filter @capybara-hq/testing isolation-load --profile capacity --mixes ref
   - cold-wait ratio;
   - no `overloaded` rejection.
 
-  Each window is judged on its own samples and host metrics. Lanes mostly start before the
-  window, so a window in which no lane started passes the lane-start budgets.
+  Each window needs finite results for its offered workloads and host metrics before the ramp
+  can bisect. With model traffic, both arms must supply warm first-delta and rate measurements
+  in that window. Successful fenced calls cannot supply them. A window with zero lane starts
+  passes the lane-start budgets. A cold sample count below the p99 floor still counts as a
+  cold-p99 miss when the cold p95 is measurable.
 
   An isolated model failure with complete warm measurements counts as overload at a ramp
   step, so the ramp can bisect. Missing measurements and control failures still end the run.

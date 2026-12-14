@@ -1160,7 +1160,7 @@ describe.skipIf(isolationSkip !== null)(
     it("ramps the capacity profile, stops at its step cap and records the observations", async () => {
       const dir = await outDir();
       const report = await runCapacity({
-        // The full profile would fence the single replica 40 times in six seconds.
+        // The full profile would fence the single replica 40 times during this smoke.
         // Leave room for several complete, unfenced streams even in the short burst.
         profile: {
           ...capacityProfile,
@@ -1172,7 +1172,7 @@ describe.skipIf(isolationSkip !== null)(
         },
         outDir: dir,
         mixes: ["reference"],
-        // At 0.4/s a 2 s Poisson smoke can be empty. This seed covers both short windows.
+        // Keep the channel schedule reproducible across both arms.
         seed: 5,
         runner: runSmoke,
         ramp: {
@@ -1183,14 +1183,16 @@ describe.skipIf(isolationSkip !== null)(
           // by the capacity unit tests with a fake runner.
           maxSteps: 1,
           bisect: false,
-          steadyMs: 4_000,
-          burstMs: 2_000,
+          // Allow about twelve warm connector arrivals per window at 0.8/s and 1.2/s.
+          // A short Poisson window can otherwise have no usable warm percentiles.
+          steadyMs: 15_000,
+          burstMs: 10_000,
         },
         warmupMs: 1_500,
         fairnessMs: 4_000,
-        // A 2 s burst holds few cold samples: the smoke checks the plumbing, not the p99.
+        // A short burst holds few cold samples: the smoke checks the plumbing, not the p99.
         minColdSamples: 1,
-        // The smoke checks the ramp's plumbing, not capacity: a CI runner in 4 s windows misses
+        // The smoke checks the ramp's plumbing, not capacity: a CI runner in short windows misses
         // §1's budgets at any size. The step is made to pass, so it is the sustainable load (a
         // lower bound at the step cap); the measured budgets stay in the step.
         adjustStep: (verdict) =>

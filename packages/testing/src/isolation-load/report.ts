@@ -60,6 +60,7 @@ export interface BudgetResult {
   value: number | null;
   unit: "ms" | "ratio" | "count";
   status: BudgetStatus;
+  nullPolicy?: "cold-sample-floor" | "no-lane-start";
   note?: string;
 }
 
@@ -186,6 +187,7 @@ export interface IsolationLoadReport {
     durationMs: number;
     warmupMs: number;
     offered: OfferedLoad & { heavyConcurrency: number };
+    burstOffered?: OfferedLoad;
     model: { tokensPerSecond: number; streamLength: number };
     channel?: { updatesPerInbound: number };
     cold: { bursts: number; burstSize: number };
@@ -832,6 +834,44 @@ function rejectionNote(isolated: ArmReport | undefined): string | undefined {
 export const ISOLATED_CHANNEL_BACKLOG = "channel backlog persists in the isolated arm";
 export const ISOLATED_MODEL_FAILURE = "model samples incomplete in the isolated arm";
 
+// A combined result can hide an empty or saturated burst. Validate both
+// windows before accepting even an isolated overload as a bisection point.
+function unusableWindow({ load, windows, isolation }: IsolationLoadReport): string | undefined {
+  if (!windows)
+    return load?.burstOffered && isolation.available ? "ramp windows missing" : undefined;
+  for (const phase of ["steady", "burst"] as const) {
+    const offered = phase === "burst" ? (load?.burstOffered ?? load?.offered) : load?.offered;
+    for (const id of STEP_BUDGETS) {
+      const rows = windows[phase]?.filter((b) => b.id === id);
+      const row = rows?.[0];
+      const reason = `${phase} comparison unusable for ${id}`;
+      if (row && row.status !== "PASS" && row.status !== "MISS")
+        return `${reason} (${row.status})${row.note ? `: ${row.note}` : ""}`;
+      if (id.startsWith("model-") && offered?.modelStreams === 0) continue;
+      if (id.startsWith("warm-") && offered?.toolInvocationsPerSecond === 0) continue;
+      if ((id === "cold-p95" || id === "cold-p99") && load?.cold?.bursts === 0) continue;
+      if (!row || rows?.length !== 1) return `${reason} (expected one result)`;
+      if (Number.isFinite(row.value)) continue;
+      if (
+        row.value === null &&
+        row.status === "PASS" &&
+        id.startsWith("lane-start-") &&
+        row.nullPolicy === "no-lane-start"
+      )
+        continue;
+      if (
+        row.value === null &&
+        row.status === "MISS" &&
+        id === "cold-p99" &&
+        row.nullPolicy === "cold-sample-floor"
+      )
+        continue;
+      return `${reason} (missing or nonfinite measurement)`;
+    }
+  }
+  return undefined;
+}
+
 /** Why the run produced no usable data, if it did not: the only case that fails the run. */
 export function brokenReason(report: IsolationLoadReport): string | undefined {
   if (report.status === "skipped") return undefined;
@@ -840,18 +880,8 @@ export function brokenReason(report: IsolationLoadReport): string | undefined {
     return "the in-process control arm produced no successful calls";
   }
   const isolated = report.arms.isolated;
-  // A combined p95 can hide a saturated burst. Only comparable ramp windows
-  // can supply either side of a bisection, including an isolated overload.
-  if (report.windows) {
-    for (const phase of ["steady", "burst"] as const) {
-      const invalid = report.windows[phase].find(
-        (budget) =>
-          STEP_BUDGETS.has(budget.id) && budget.status !== "PASS" && budget.status !== "MISS",
-      );
-      if (invalid)
-        return `${phase} comparison unusable for ${invalid.id} (${invalid.status})${invalid.note ? `: ${invalid.note}` : ""}`;
-    }
-  }
+  const unusable = unusableWindow(report);
+  if (unusable) return unusable;
   let isolatedBacklog: string | undefined;
   if (report.load && report.load.offered.inboundEventsPerSecond > 0) {
     if (!report.load.channel) return "channel configuration missing";
@@ -907,7 +937,10 @@ export function brokenReason(report: IsolationLoadReport): string | undefined {
       return "the control arm failed calls during isolated channel backlog";
   }
   // Missing measurements take priority over load shedding, even at the capacity knee.
-  if ((report.load?.offered.modelStreams ?? 1) > 0) {
+  if (
+    (report.load?.offered.modelStreams ?? 1) > 0 ||
+    (report.load?.burstOffered?.modelStreams ?? 0) > 0
+  ) {
     if (report.isolation.available && !isolated) return "model samples missing in the isolated arm";
     for (const arm of [control, isolated]) {
       if (!arm) continue;

@@ -465,7 +465,13 @@ describe("cold p99 sample floor (2.7a review L3)", () => {
       laneStarts,
     });
     expect(judgeWindow([cold], window(40))).toEqual([
-      { ...cold, value: null, status: "MISS", note: "no data: 40 cold samples, fewer than 100" },
+      {
+        ...cold,
+        value: null,
+        status: "MISS",
+        nullPolicy: "cold-sample-floor",
+        note: "no data: 40 cold samples, fewer than 100",
+      },
     ]);
     expect(judgeWindow([cold], window(100))).toEqual([cold]);
     const skipped = { ...cold, status: "SKIPPED" as const, value: null };
@@ -484,7 +490,12 @@ describe("cold p99 sample floor (2.7a review L3)", () => {
     } as const;
     const window = (laneStarts: number | undefined) => ({ cold: 100, minimum: 100, laneStarts });
     expect(judgeWindow([laneStart], window(0))).toEqual([
-      { ...laneStart, status: "PASS", note: "no lane started in this window" },
+      {
+        ...laneStart,
+        status: "PASS",
+        nullPolicy: "no-lane-start",
+        note: "no lane started in this window",
+      },
     ]);
     // Lane starts without a latency figure, or no host metrics at all, stay a miss.
     expect(judgeWindow([laneStart], window(3))).toEqual([laneStart]);
@@ -507,6 +518,20 @@ describe("capacity orchestration", () => {
     calls.push(options);
     const members = options.step?.members ?? options.profile.deployments[0]?.orgs[0]?.members ?? 0;
     const status: BudgetResult["status"] = members <= limit ? "PASS" : "MISS";
+    const window = (warm: BudgetResult["status"]) => [
+      budget("warm-p95", warm),
+      ...[
+        "warm-p99",
+        "cold-p95",
+        "cold-p99",
+        "cold-wait",
+        "rejections",
+        "lane-start-p95",
+        "lane-start-p99",
+        "model-first-delta",
+        "model-throughput",
+      ].map((id) => budget(id, "PASS")),
+    ];
     const report = {
       harness: "isolation-load",
       version: 1,
@@ -519,7 +544,7 @@ describe("capacity orchestration", () => {
       arms: {},
       revocation: { status: "skipped", reason: "test" },
       budgets: [],
-      windows: { steady: [budget("warm-p95", "PASS")], burst: [budget("warm-p95", status)] },
+      windows: { steady: window("PASS"), burst: window(status) },
       services: { postgres: { version: "17", maxConnections: "200", sharedBuffers: "1GB" } },
       notes: [],
     } as unknown as IsolationLoadReport;
