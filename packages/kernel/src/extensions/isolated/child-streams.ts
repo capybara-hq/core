@@ -58,15 +58,47 @@ interface NetReply {
   stream?: string;
 }
 
+function checkRequestSize(total: number, allowUpload: boolean) {
+  if (!allowUpload && total > ISOLATED_STREAM_CHUNK)
+    throw new Error("The HTTP request body exceeds 64 KiB");
+  if (total > ISOLATED_MODEL_UPLOAD_BYTES)
+    throw new Error("The model request exceeds the upload budget");
+}
+
+// Skip encoding when the payload alone exceeds the limit. Headers, boundaries
+// and line endings can add bytes, so the encoded stream still owns the final check.
+function checkPayload(body: RequestInit["body"], allowUpload: boolean) {
+  if (body instanceof Blob) checkRequestSize(body.size, allowUpload);
+  if (body instanceof FormData) {
+    let bytes = 0;
+    for (const value of body.values()) {
+      bytes += typeof value === "string" ? Buffer.byteLength(value) : value.size;
+      checkRequestSize(bytes, allowUpload);
+    }
+  }
+}
+
 /** Keep one staging chunk and the current source read. Never pull past an outstanding write. */
 async function requestBytes(
   body: ReadableStream<Uint8Array>,
   signal: AbortSignal,
   call: InvokeBroker,
   allowUpload: boolean,
+  multipart: boolean,
 ) {
   const reader = body.getReader();
-  const abort = () => void reader.cancel().catch(() => {});
+  const abort = () => {
+    // Node 24's native FormData encoder can enqueue after cancel() resolves.
+    // Detach from this private pull stream without closing it under the pending
+    // enqueue. No further reads are issued. Caller-provided streams need cancellation.
+    if (multipart) {
+      try {
+        reader.releaseLock();
+      } catch {
+        // Some runtimes may refuse a pending read. Retry in finally once it settles.
+      }
+    } else void reader.cancel().catch(() => {});
+  };
   signal.addEventListener("abort", abort, { once: true });
   let id: string | undefined;
   let sent = 0;
@@ -86,10 +118,7 @@ async function requestBytes(
       signal.throwIfAborted();
       if (part.done) break;
       const total = sent + used + part.value.byteLength;
-      if (!allowUpload && total > ISOLATED_STREAM_CHUNK)
-        throw new Error("The HTTP request body exceeds 64 KiB");
-      if (total > ISOLATED_MODEL_UPLOAD_BYTES)
-        throw new Error("The model request exceeds the upload budget");
+      checkRequestSize(total, allowUpload);
       if (!id && total > ISOLATED_STREAM_CHUNK) {
         // Keep the invocation signal on open so a racing request cancellation can discard the ID.
         id = await call<string>("net", "upload", []);
@@ -119,6 +148,7 @@ async function requestBytes(
   } catch (error) {
     abort();
     if (id) await call("net", "discard", [id]).catch(() => {});
+    if (multipart) signal.throwIfAborted();
     throw error;
   } finally {
     signal.removeEventListener("abort", abort);
@@ -155,10 +185,19 @@ export function childNet(
     probeIdentityPolicy: () => call("net", "probeIdentityPolicy", [], currentSignal()),
     async fetch(url, init, opts) {
       const active = currentSignal();
+      const probe = probeOnly();
+      const model = !probe && modelUpload();
+      if (
+        !probe &&
+        init?.method?.toUpperCase() === "POST" &&
+        !active.aborted &&
+        !init.signal?.aborted
+      )
+        checkPayload(init.body, model);
       const request = new Request(url, init);
       // abort-any(short): roots are this invocation's linked signal and this Request's own signal
       const s = AbortSignal.any([active, request.signal]);
-      if (probeOnly()) {
+      if (probe) {
         if (
           request.method !== "HEAD" ||
           [...request.headers].length > 0 ||
@@ -171,7 +210,13 @@ export function childNet(
         return new Response(null, { status: result.status });
       }
       const data = request.body
-        ? await requestBytes(request.body, s, call, modelUpload() && request.method === "POST")
+        ? await requestBytes(
+            request.body,
+            s,
+            call,
+            model && request.method === "POST",
+            init?.body instanceof FormData,
+          )
         : undefined;
       let response: NetReply;
       try {

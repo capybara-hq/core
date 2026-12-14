@@ -230,7 +230,12 @@ async function linuxChannelStack() {
   return startIsolationStack({ engineSocket, image, stateDir: stateDirectory, postgres: false });
 }
 
-it("reopens a failed gateway term and streams a bound multipart file over real child lanes", async () => {
+it("reopens a failed gateway term and streams a bound multipart file over real child lanes", () =>
+  realChannel(false));
+it("keeps the real child, concurrent calls and crash budget intact after oversized uploads", () =>
+  realChannel(true));
+
+async function realChannel(uploadProbe: boolean) {
   const root = await mkdtemp(join(tmpdir(), "cap-channel-"));
   const evidence = process.env.CAPYBARA_TEST_CHANNEL_EVIDENCE;
   const linux = evidence === "sandbox";
@@ -272,11 +277,28 @@ it("reopens a failed gateway term and streams a bound multipart file over real c
  export default {name:"telegram",version:"1.0.0",sdk:"*",provides:["channel@1"],permissions:${JSON.stringify(manifest.permissions)},channelConnectionSchema:connectionSchema,
  setup(ctx){
  if ("apiUrl" in ctx.config) throw new Error("Private endpoint during registration");
+ const lane=crypto.randomUUID();
+ const entered=Promise.withResolvers(), resume=Promise.withResolvers();
  ctx.provide("channel@1",{connectionSchema,features:{cards:false,edit:false,threads:false,files:{maxBytes:500000}},
  async verify(){},async send(){},async update(){},
  webhook:{async handle({request,config,broker}){
  if(config.webhookSecret||request.headers["x-telegram-bot-api-secret-token"])throw new Error("Unexpected webhook secret");
- const size=JSON.parse(Buffer.from(request.body).toString()).size;
+ const {size,probe}=JSON.parse(Buffer.from(request.body).toString());
+ if(probe){
+   const reply=body=>({kind:"respond",response:{status:200,body}});
+   if(probe==="hold"){entered.resolve(); await resume.promise; return reply(lane);}
+   if(probe==="resume"){resume.resolve();return reply(lane);}
+   if(probe==="identity")return reply(lane);
+   if(probe==="rss")return reply(String(process.memoryUsage.rss()));
+   await entered.promise;
+   const blob=new Blob([new Uint8Array(size)]);
+   const form=new FormData();
+   form.append("document",blob,"file");
+   if(size>65536) form.append("caption","tail");
+   try {await ctx.net.fetch("https://api.telegram.org/test",{method:"POST",body:probe==="blob"?blob:form});}
+   catch(error){return reply(error.message);}
+   throw new Error("Unexpected upload");
+ }
  if(size){
    const events=Array.from({length:8},(_,i)=>({type:"message",messageId:String(i),
      target:{chatId:"chat",chatType:"dm"},sender:{externalId:"one",tenantId:"tenant"},
@@ -500,6 +522,70 @@ it("reopens a failed gateway term and streams a bound multipart file over real c
     await adapter.setup(ctx);
     recordChannelMeasurement("channel registration", { ready: true });
     await withOrgScope("org", async () => {
+      if (uploadProbe) {
+        const webhook = provider.webhook;
+        if (!webhook) throw new Error("Missing webhook");
+        const crashed = vi.spyOn(quota, "crashed");
+        const invoke = async (probe: string, size = 0) => {
+          const result = await webhook.handle({
+            connectionId: "connection",
+            config,
+            signal: lifetime.signal,
+            request: {
+              method: "POST",
+              headers: { "x-telegram-bot-api-secret-token": "test-header" },
+              receivedAt: Date.now(),
+              body: Buffer.from(JSON.stringify({ probe, size })),
+            },
+          });
+          if (result.kind !== "respond") throw new Error("Unexpected webhook result");
+          return result.response.body;
+        };
+        const lane = await invoke("identity");
+        expect(lane).toEqual(expect.any(String));
+        const pending = invoke("hold");
+        // Observe the concurrent result immediately, including on a child crash.
+        const settled = Promise.allSettled([pending]);
+        try {
+          for (const [kind, size] of [
+            ["blob", 65537],
+            ["multipart", 65537],
+            // The payload fits exactly. Only the native multipart framing crosses the limit.
+            ["multipart", 65536],
+          ] as const) {
+            expect(await invoke(kind, size)).toBe("The HTTP request body exceeds 64 KiB");
+            expect(await invoke("identity")).toBe(lane);
+          }
+          // Observe the child after warm-up and again after normal RPC work.
+          // RSS includes allocator retention. Do not force GC or gate on a threshold.
+          const attempts = 32;
+          const baselineBytes = Number(await invoke("rss"));
+          for (let i = 0; i < attempts; i++) {
+            expect(await invoke("multipart", 65536)).toBe("The HTTP request body exceeds 64 KiB");
+          }
+          const afterBurstBytes = Number(await invoke("rss"));
+          expect(await invoke("resume")).toBe(lane);
+          expect(await settled).toEqual([{ status: "fulfilled", value: lane }]);
+          const followups = 8;
+          for (let i = 0; i < followups; i++) expect(await invoke("identity")).toBe(lane);
+          const afterFollowupsBytes = Number(await invoke("rss"));
+          const rss = {
+            attempts,
+            followups,
+            baselineBytes,
+            afterBurstBytes,
+            afterFollowupsBytes,
+            deltaBytes: afterFollowupsBytes - baselineBytes,
+          };
+          recordChannelMeasurement("oversized multipart child RSS", rss);
+          console.info("Oversized multipart child RSS", rss);
+          expect(crashed).not.toHaveBeenCalled();
+          expect(quota.inBackoff("channel-test")).toBe(false);
+        } finally {
+          crashed.mockRestore();
+        }
+        return;
+      }
       const connection = provider.connect({
         connectionId: "connection",
         config,
@@ -669,7 +755,7 @@ it("reopens a failed gateway term and streams a bound multipart file over real c
     await stack?.stop();
     await rm(root, { force: true, recursive: true });
   }
-});
+}
 
 it.each(["lost", "replaced"])(
   "fences an in-flight enqueue and further events when the supervisor holder is %s",
