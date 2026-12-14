@@ -5,24 +5,16 @@ import { join } from "node:path";
 import {
   DEFAULT_SANDBOX_ROOTS,
   type DeviceProvider,
-  type SandboxBrowseScope,
-  type SandboxOperationScope,
-  SandboxPermissionUnsupportedError,
   SandboxScopeDeniedError,
   ToolError,
 } from "@capybara-hq/plugin-sdk";
 import { startTestPostgres, startTestRedis, type TestContainer } from "@capybara-hq/testing";
 import { sql } from "kysely";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { BackgroundTaskStopper } from "../../src/background/stop.js";
-import { BackgroundTaskStore } from "../../src/background/store.js";
 import { EventLog } from "../../src/conversations/event-log.js";
 import { kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
-import { KernelConfigService } from "../../src/infra/config/kernel-config.service.js";
-import { KernelDb } from "../../src/infra/database/kernel-db.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
-import { TransactionHost } from "../../src/infra/database/transaction-host.js";
 import { ProjectKnowledgeService } from "../../src/runtime/project/knowledge.service.js";
 import { type ExecutionClaim, RunExecution } from "../../src/runtime/run-execution.js";
 import {
@@ -30,18 +22,11 @@ import {
   KernelReadNotAdmitted,
 } from "../../src/sandbox/kernel-read.js";
 import { SandboxOperationAuthority } from "../../src/sandbox/operation-authority.js";
-import { SandboxOperationIntents } from "../../src/sandbox/operation-intents.js";
-import { SandboxOperationReconcileJob } from "../../src/sandbox/operation-reconcile.job.js";
-import { PermissionAuthorityLock } from "../../src/sandbox/permission-authority-lock.js";
 import { PermissionFacts } from "../../src/sandbox/permission-facts.js";
-import { PermissionRuntimeReports } from "../../src/sandbox/permission-runtime-reports.js";
 import { DeviceProviders } from "../../src/sandbox/providers.js";
 import { SandboxService } from "../../src/sandbox/sandbox.service.js";
 import { SandboxFileReader } from "../../src/sandbox/sandbox-file-reader.js";
-import {
-  createFakeSandbox,
-  setFakeSandboxPermissionSupport,
-} from "../fixtures/plugins/device-fake/index.js";
+import { createFakeSandbox } from "../fixtures/plugins/device-fake/index.js";
 import { legacyDbFor } from "../helpers/conversations.js";
 import { truncateTables } from "../helpers/db.js";
 import { accountsFor } from "../helpers/identity.js";
@@ -53,9 +38,7 @@ import {
   startKernel,
   type TestKernel,
 } from "../helpers/runs.js";
-import { fileScopeOf } from "../helpers/scopes.js";
 import { seedConversation } from "../helpers/tool-fixtures.js";
-import { REPORTS, type ReportKind } from "../runtime/permission-context-fixture.js";
 
 /**
  * The non-tool device callers (permission activation L2), on
@@ -79,8 +62,6 @@ let root: string;
 const files = new Map<string, string>();
 /** Symbolic links: a path → the file it points at. */
 const links = new Map<string, string>();
-/** Set: the cloud runtime reports Full access only (E2B's support). */
-let instanceBoundary = false;
 /** Set: the runtime refuses every operation scope it is sent (a provider's own refusal). */
 let refuseScopes = false;
 /** Set: the runtime answers every operation-route readFile with this typed failure. */
@@ -92,10 +73,7 @@ const seen: {
   route: "operation" | "browse" | "raw";
   method: string;
   path: string;
-  projectRoot?: string | null;
-  writeRoots?: readonly string[];
-  readRoots?: readonly string[];
-  operationId?: string;
+  rules?: import("@capybara-hq/plugin-sdk").OperationRules;
 }[] = [];
 
 const enc = new TextEncoder();
@@ -130,123 +108,36 @@ beforeAll(async () => {
   raw = createDb(pg.url, 5);
   root = await mkdtemp(join(tmpdir(), "kernel-reads-"));
   const base = createFakeSandbox(root);
-  const record = (
-    route: "operation" | "browse" | "raw",
-    method: string,
-    path: string,
-    scope?: {
-      projectRoot?: string | null;
-      writeRoots?: readonly string[];
-      readRoots: readonly string[];
-      operationId: string;
-    },
-  ) => {
-    seen.push({ route, method, path, ...scope });
-    if (scope && !within(path, scope.readRoots))
-      throw new SandboxScopeDeniedError(`${path} is outside the scope`);
-  };
-  // this fake's read rule: the project root and the write roots (the device filesystem: all)
-  const scoped = (scope: SandboxOperationScope) => {
-    const fs = fileScopeOf(scope);
-    if (fs.kind === "device") return { operationId: scope.operationId, readRoots: ["/"] };
-    const project = fs.projectRoot === null ? [] : [fs.projectRoot];
-    return {
-      operationId: scope.operationId,
-      projectRoot: fs.projectRoot,
-      writeRoots: fs.writeRoots,
-      readRoots: [...new Set([...project, ...fs.writeRoots])],
-    };
-  };
   const impl: DeviceProvider = {
     ...base,
-    create: async (args) => {
+    async create(args) {
       lifecycle.push("create");
       return base.create(args);
     },
-    resume: async (h, signal) => {
+    async resume(h, args, signal) {
       lifecycle.push("resume");
-      return base.resume(h, signal);
+      return base.resume(h, args, signal);
     },
-    stat: async (_h, path) => {
-      record("raw", "stat", path);
+    async stat(_h, { path, rules }) {
+      if (refuseScopes) throw new SandboxScopeDeniedError("secret detail");
+      seen.push({ route: "operation", method: "stat", path, rules });
       return statOf(path);
     },
-    readFile: async (_h, path) => {
-      record("raw", "readFile", path);
+    async readFile(_h, { path, rules }) {
+      seen.push({ route: "operation", method: "readFile", path, rules });
+      if (failReads) throw failReads;
+      const target = links.get(path);
+      if (target && !within(target, [APP]))
+        throw new SandboxScopeDeniedError("link target outside project");
       return readOf(path);
     },
-    list: async (_h, path, opts) => {
-      record("raw", "list", path);
+    async list(_h, path, opts) {
+      seen.push({ route: "operation", method: "list", path });
       return listOf(path, opts.limit);
     },
-    scan: async (_h, b) => {
-      record("raw", "scan", b);
+    async scan(_h, path) {
+      seen.push({ route: "browse", method: "scan", path });
       return [{ path: APP, suggestedName: "app" }];
-    },
-    async permissionSupport() {
-      return instanceBoundary ? REPORTS.instance : REPORTS.both;
-    },
-    async revokeOperation() {},
-    async operation(h, scope, signal) {
-      if (refuseScopes)
-        throw new SandboxPermissionUnsupportedError(
-          "this runtime refuses the scope (secret detail)",
-        );
-      // the fake's own factory checks the scope as the cloud providers do (instance scope only)
-      await base.operation?.(h, scope, signal);
-      const s = scoped(scope);
-      return {
-        exec: async (args) => {
-          record("operation", "exec", args.cwd ?? "", s);
-          return base.exec(h, { ...args, actor: scope.actor, tag: scope.tag });
-        },
-        readFile: async (path) => {
-          record("operation", "readFile", path, s);
-          if (failReads) throw failReads;
-          // a restricted runtime resolves a link before its scope check; a Full access one
-          // (scope.profile "full-access") follows it wherever it points
-          const target = links.get(path);
-          if (
-            target !== undefined &&
-            scope.profile !== "full-access" &&
-            !within(target, s.readRoots)
-          )
-            throw new SandboxScopeDeniedError(`${path} links outside the scope`);
-          return readOf(path);
-        },
-        writeFile: async (path) => {
-          record("operation", "writeFile", path, s);
-        },
-        stat: async (path) => {
-          record("operation", "stat", path, s);
-          return statOf(path);
-        },
-        list: async (path, opts) => {
-          record("operation", "list", path, s);
-          return listOf(path, opts.limit);
-        },
-        scan: async (b) => {
-          record("operation", "scan", b, s);
-          return [];
-        },
-      };
-    },
-    async browse(_h, scope: SandboxBrowseScope) {
-      const s = { operationId: scope.operationId, readRoots: scope.readRoots };
-      return {
-        stat: async (path) => {
-          record("browse", "stat", path, s);
-          return statOf(path);
-        },
-        list: async (path, opts) => {
-          record("browse", "list", path, s);
-          return listOf(path, opts.limit);
-        },
-        scan: async (b) => {
-          record("browse", "scan", b, s);
-          return [{ path: APP, suggestedName: "app" }];
-        },
-      };
     },
   };
   k.app.get(DeviceProviders).register({ plugin: CLOUD, version: "v1", impl });
@@ -262,10 +153,8 @@ beforeEach(async () => {
   lifecycle.length = 0;
   files.clear();
   links.clear();
-  instanceBoundary = false;
   refuseScopes = false;
   failReads = null;
-  await setFakeSandboxPermissionSupport(root, null);
   files.set(`${APP}/AGENTS.md`, "Be kind to the build.");
   files.set(
     `${APP}/.agents/skills/fix/SKILL.md`,
@@ -380,7 +269,7 @@ const latestProjectRoot = async (f: Fixture) =>
 const intentsOf = (f: Fixture) =>
   f.db
     .selectFrom("sandbox_operation_intents")
-    .select(["operation_id", "run_id", "call_id", "method", "state", "scope"])
+    .select(["operation_id", "run_id", "call_id", "method", "state"])
     .where("device_id", "=", f.deviceId)
     .orderBy("created_at")
     .execute();
@@ -404,59 +293,22 @@ describe("a run start's project knowledge read (withKernelRead)", () => {
     expect(ops.every((s) => s.route === "operation")).toBe(true);
     expect(ops.every((s) => ["stat", "readFile", "list"].includes(s.method))).toBe(true);
     expect(ops.some((s) => s.path.endsWith("secret.txt"))).toBe(false);
-    // each operation's project root is the narrowest one covering its path, with no write roots
-    for (const s of ops) {
-      const expected =
-        s.path === APP
-          ? APP
-          : s.path === `${APP}/AGENTS.md`
-            ? `${APP}/AGENTS.md`
-            : `${APP}/.agents/skills`;
-      expect(s.projectRoot).toBe(expected);
-      expect(s.writeRoots).toEqual([]);
-    }
-    // random operation ids, each recorded with the run for audit and no tool call identity
-    const intents = await intentsOf(f);
-    expect(intents).toHaveLength(ops.length);
-    expect(new Set(intents.map((r) => r.operation_id)).size).toBe(intents.length);
-    for (const r of intents) {
-      expect(r).toMatchObject({ run_id: run.runId, call_id: null, state: "completed" });
-      const scope = r.scope as unknown as SandboxOperationScope;
-      expect(scope.filesystem).toMatchObject({ kind: "scoped", writeRoots: [] });
-      expect(scope.network).toEqual({ kind: "none" });
-    }
+    for (const op of ops.filter((op) => op.method !== "list"))
+      expect(op.rules).toMatchObject({ writeRoots: "instance", privateHosts: [] });
+    expect(await intentsOf(f)).toEqual([]);
   });
 
-  it("a kernel read sends projectRoot = the covering directory and no write roots", async () => {
-    const f = await seed();
-    await bindProject(f);
-    const run = await claimRun(f);
-    expect(await recordKnowledge(f, run)).toBe(true);
-    const intents = await intentsOf(f);
-    expect(intents.length).toBeGreaterThan(0);
-    const covering = [APP, `${APP}/AGENTS.md`, `${APP}/.agents/skills`];
-    for (const r of intents) {
-      const fs = fileScopeOf(r.scope as unknown as SandboxOperationScope);
-      // exactly the two fields: no read roots ever reach the provider
-      expect(Object.keys(fs).sort()).toEqual(["kind", "projectRoot", "writeRoots"]);
-      expect(fs).toMatchObject({ kind: "scoped", writeRoots: [] });
-      expect(covering).toContain(fs.kind === "scoped" ? fs.projectRoot : null);
-    }
-  });
-
-  it("a retried run start reads again under new operation ids (no consumed identity)", async () => {
+  it("a retried run start reads again without consuming effect identities", async () => {
     const f = await seed();
     await bindProject(f);
     const run = await claimRun(f);
     await recordKnowledge(f, run);
-    const first = new Set((await intentsOf(f)).map((r) => r.operation_id));
-    expect(first.size).toBeGreaterThan(0);
-    // the retry is a new execution of the same queued run
+    const first = seen.length;
+    expect(first).toBeGreaterThan(0);
     const again = await claimExecution(f, run.runId);
     await recordKnowledge(f, { runId: run.runId, claim: again as ExecutionClaim });
-    const all = (await intentsOf(f)).map((r) => r.operation_id);
-    expect(all.length).toBe(first.size * 2);
-    expect(all.filter((id) => first.has(id))).toHaveLength(first.size);
+    expect(seen).toHaveLength(first * 2);
+    expect(await intentsOf(f)).toEqual([]);
   });
 
   it("sends a restricted read scope under Full access: a symlinked AGENTS.md is not followed", async () => {
@@ -483,54 +335,8 @@ describe("a run start's project knowledge read (withKernelRead)", () => {
     const latest = await latestProjectRoot(f);
     expect(latest).toMatchObject({ project: "app", root: APP });
     expect(JSON.stringify(latest)).not.toContain("SECRET");
-    const intents = await intentsOf(f);
-    expect(intents.length).toBeGreaterThan(0);
-    for (const r of intents)
-      expect((r.scope as unknown as SandboxOperationScope).profile).not.toBe("full-access");
-  });
-
-  it("a kernel read left dispatching by a crash is reconciled as an unknown read, never a tool's", async () => {
-    const f = await seed();
-    await bindProject(f);
-    const run = await claimRun(f);
-    await recordKnowledge(f, run);
-    const [row] = await intentsOf(f);
-    if (!row) throw new Error("no kernel read recorded");
-    // the dispatcher died between its claim and its completion
-    await f.db
-      .updateTable("sandbox_operation_intents")
-      .set({ state: "dispatching" })
-      .where("operation_id", "=", row.operation_id)
-      .execute();
-    // the reconcile job as the maintenance consumer builds it
-    await withOrgScope(f.orgId, () =>
-      new SandboxOperationReconcileJob(
-        k.app.get(SandboxOperationIntents),
-        k.app.get(KernelDb),
-        k.app.get(DeviceProviders),
-        k.app.get(SandboxService),
-        k.app.get(BackgroundTaskStore),
-        k.app.get(BackgroundTaskStopper),
-        k.app.get(KernelConfigService),
-      ).reconcile(row.operation_id),
-    );
-    expect(
-      await f.db
-        .selectFrom("sandbox_operation_intents")
-        .select(["state", "outcome_unknown", "call_id", "run_id"])
-        .where("operation_id", "=", row.operation_id)
-        .executeTakeFirstOrThrow(),
-    ).toEqual({
-      state: "started-or-unknown",
-      outcome_unknown: true,
-      call_id: null,
-      run_id: run.runId,
-    });
-    // a retried run start is not blocked by it: new identities, read again
-    const again = await claimExecution(f, run.runId);
-    seen.length = 0;
-    await recordKnowledge(f, { runId: run.runId, claim: again as ExecutionClaim });
-    expect(seen.filter((x) => x.route === "operation").length).toBeGreaterThan(0);
+    expect(seen.every((x) => !x.rules?.outsideSandbox)).toBe(true);
+    expect(await intentsOf(f)).toEqual([]);
   });
 
   it("admits nothing once the run is running (the run start's reads are queued-only)", async () => {
@@ -672,52 +478,8 @@ async function fullAccess(f: Fixture): Promise<void> {
     .execute();
 }
 
-/**
- * A device whose running instance's recorded runtime report is `report` (an operation boundary:
- * a machine's own runtime), with the evidence the lifecycle records.
- */
-async function seedOperationBoundary(report: ReportKind): Promise<Fixture> {
-  const f = await seed();
-  const generation = String(1_700_000_000_000 + Math.floor(Math.random() * 1_000_000_000));
-  await f.db
-    .insertInto("device_instances")
-    .values({
-      device_id: f.deviceId,
-      org_id: f.orgId,
-      provider: CLOUD,
-      status: "running",
-      handle: JSON.stringify({ id: f.deviceId, roots: DEFAULT_SANDBOX_ROOTS }),
-      permission_roots: JSON.stringify(DEFAULT_SANDBOX_ROOTS),
-      created_at: new Date(Number(generation)),
-      fs_status: "ready",
-      had_instance: true,
-      instance_limits: JSON.stringify({
-        mode: "auto",
-        network: { kind: "open-public", hosts: [] },
-      }),
-    })
-    .execute();
-  await withOrgScope(f.orgId, () =>
-    k.app.get(TransactionHost).run(async () => {
-      await k.app
-        .get(PermissionAuthorityLock)
-        .acquire({ orgId: f.orgId, deviceId: f.deviceId }, { kind: "write", level: "device" });
-      await k.app
-        .get(PermissionRuntimeReports)
-        .recordSupport(f.deviceId, CLOUD, "v1", REPORTS[report]);
-    }),
-  );
-  return f;
-}
-
-describe("the kernel read's route follows the device's recorded runtime support", () => {
-  const profilesOf = async (f: Fixture) =>
-    (await intentsOf(f)).map((r) => (r.scope as unknown as SandboxOperationScope).profile);
-
+describe("kernel reads use the provider declarations", () => {
   it("a cloud instance-boundary runtime reads under the instance scope, on the narrowed paths", async () => {
-    instanceBoundary = true;
-    // the fake answers as sandbox-docker and sandbox-e2b do: only the instance scope runs
-    await setFakeSandboxPermissionSupport(root, REPORTS.instance);
     const f = await seed();
     await bindProject(f);
     await fullAccess(f);
@@ -727,23 +489,17 @@ describe("the kernel read's route follows the device's recorded runtime support"
       agentsMd: "Be kind to the build.",
       skills: [{ name: "fix" }],
     });
-    const profiles = await profilesOf(f);
-    expect(profiles.length).toBeGreaterThan(0);
-    expect(new Set(profiles)).toEqual(new Set(["request-approval"]));
     expect(seen.some((x) => x.path.endsWith("secret.txt"))).toBe(false);
     // the instance is the sandbox: the scope is the whole instance, the covering-path check
     // confines each read to the project's root, AGENTS.md and skills
     const reads = seen.filter((y) => y.route === "operation");
     expect(reads.length).toBeGreaterThan(0);
     for (const x of reads) {
-      expect(x.writeRoots).toEqual(["/", APP]);
-      expect(x.projectRoot === APP || x.projectRoot?.startsWith(`${APP}/`)).toBe(true);
       expect(x.path === APP || x.path.startsWith(`${APP}/`)).toBe(true);
     }
   });
 
   it("a runtime that refuses the read's scope records the project unreadable and the run goes on", async () => {
-    instanceBoundary = true;
     refuseScopes = true;
     const f = await seed();
     await bindProject(f);
@@ -759,36 +515,6 @@ describe("the kernel read's route follows the device's recorded runtime support"
     expect(latest?.unavailable?.message).toContain("refused the kernel's read-only read");
     expect(latest?.unavailable?.message).not.toContain("secret detail");
     expect(latest?.agentsMd).toBeUndefined();
-  });
-
-  it("an operation-boundary runtime without restricted enforcement gets no read: unreadable with the reason, the run goes on (the isolated route is an instance boundary only)", async () => {
-    const f = await seedOperationBoundary("full-only");
-    await bindProject(f);
-    await fullAccess(f);
-    const run = await claimRun(f);
-    expect(await recordKnowledge(f, run)).toBe(true);
-    const latest = await latestProjectRoot(f);
-    expect(latest).toMatchObject({
-      project: "app",
-      root: APP,
-      skills: [],
-      unavailable: { reason: "unreadable" },
-    });
-    expect(latest?.unavailable?.message).toContain("cannot enforce a read-only read");
-    expect(seen.filter((x) => x.route === "operation")).toEqual([]);
-    expect(await intentsOf(f)).toEqual([]);
-  });
-
-  it("an operation-boundary runtime with restricted enforcement reads under the restricted scope, even under Full access", async () => {
-    const f = await seedOperationBoundary("both");
-    await bindProject(f);
-    await fullAccess(f);
-    const run = await claimRun(f);
-    expect(await recordKnowledge(f, run)).toBe(true);
-    expect(await latestProjectRoot(f)).toMatchObject({
-      agentsMd: "Be kind to the build.",
-    });
-    expect(new Set(await profilesOf(f))).toEqual(new Set(["request-approval"]));
   });
 });
 
@@ -883,19 +609,10 @@ describe("a write base read (withKernelRead, purpose write_base)", () => {
       ["operation", "stat", NOTES],
       ["operation", "readFile", NOTES],
     ]);
-    for (const x of seen) {
-      expect(x.projectRoot).toBe(NOTES);
-      expect(x.writeRoots).toEqual([]);
-    }
-    const intents = await intentsOf(f);
-    expect(intents).toHaveLength(2);
-    for (const r of intents) {
-      expect(r).toMatchObject({ run_id: run.runId, call_id: null, state: "completed" });
-      const scope = r.scope as unknown as SandboxOperationScope;
-      expect(scope.profile).toBe("request-approval");
-      expect(scope.filesystem).toEqual({ kind: "scoped", projectRoot: NOTES, writeRoots: [] });
-      expect(scope.network).toEqual({ kind: "none" });
-    }
+    expect(seen.every((x) => x.rules?.writeRoots === "instance" && !x.rules.outsideSandbox)).toBe(
+      true,
+    );
+    expect(await intentsOf(f)).toEqual([]);
     // a running instance is read as it is: nothing made or resumed
     expect(lifecycle).toEqual([]);
   });
@@ -966,8 +683,6 @@ describe("a write base read (withKernelRead, purpose write_base)", () => {
   });
 
   it("write_base on an instance-boundary runtime under Full access sends the one path in the instance scope", async () => {
-    instanceBoundary = true;
-    await setFakeSandboxPermissionSupport(root, REPORTS.instance);
     const target = `${APP}/notes.txt`;
     files.set(target, "old notes");
     const f = await seed();
@@ -992,18 +707,8 @@ describe("a write base read (withKernelRead, purpose write_base)", () => {
     expect(seen.map((x) => [x.route, x.method, x.path])).toEqual([
       ["operation", "readFile", target],
     ]);
-    const [intent, ...rest] = await intentsOf(f);
-    expect(rest).toEqual([]);
-    const scope = intent?.scope as unknown as SandboxOperationScope;
-    // the instance is the sandbox: its own scope, the read root the one file, no network
-    expect(scope.profile).toBe("request-approval");
-    expect(scope.filesystem).toEqual({
-      kind: "scoped",
-      projectRoot: target,
-      writeRoots: ["/", APP],
-    });
-    expect(scope.network).toEqual({ kind: "none" });
-    expect(intent).toMatchObject({ state: "completed", call_id: null, run_id: run.runId });
+    expect(seen[0]?.rules).toMatchObject({ writeRoots: "instance", privateHosts: [] });
+    expect(await intentsOf(f)).toEqual([]);
     expect(lifecycle).toEqual([]);
   });
 
@@ -1186,7 +891,7 @@ describe("agents.register-skill's file read (a managed operation of its tool cal
       "stat",
       "readFile",
     ]);
-    expect((await intentsOf(f)).every((r) => r.call_id === callId)).toBe(true);
+    expect(await intentsOf(f)).toEqual([]);
   });
 });
 
@@ -1233,20 +938,14 @@ describe("a provider's typed failure answer is a definite outcome (#903)", () =>
     ["error", new ToolError("/dev/null is not a regular file")],
     ["unavailable", new ToolError("the read timed out", { kind: "unavailable" })],
   ])(
-    "a read answered with a ToolError (%s) returns it as is and completes the intent",
+    "a read answered with a ToolError (%s) returns it unchanged without a write intent",
     async (_, answer) => {
       const f = await seed();
       files.set(`${WS}/pkg.zip`, "zip");
       failReads = answer;
       const err = await readAsToolCall(f, `${WS}/pkg.zip`).catch((e: unknown) => e);
       expect(err).toBe(answer);
-      const read = await f.db
-        .selectFrom("sandbox_operation_intents")
-        .select(["state", "outcome_unknown"])
-        .where("device_id", "=", f.deviceId)
-        .where("method", "=", "readFile")
-        .executeTakeFirstOrThrow();
-      expect(read).toEqual({ state: "completed", outcome_unknown: false });
+      expect(await intentsOf(f)).toEqual([]);
     },
   );
 });

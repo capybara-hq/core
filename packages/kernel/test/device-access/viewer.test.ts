@@ -40,7 +40,6 @@ import { SandboxService } from "../../src/sandbox/sandbox.service.js";
 import type { SandboxUseContext } from "../../src/sandbox/use-context.js";
 import { viewerProtocol } from "../../src/ui/viewer-binding.js";
 import { echoServiceSpec } from "../fixtures/extensions/fake-device-access/index.js";
-import { FAKE_PERMISSION_SUPPORT } from "../fixtures/plugins/device-fake/index.js";
 import { legacyDbFor } from "../helpers/conversations.js";
 import { accountsFor, apiTokensFor } from "../helpers/identity.js";
 import { testMembers } from "../helpers/members.js";
@@ -154,7 +153,6 @@ async function memberWithDevice(): Promise<Setup> {
       provider: "device-fake",
       network_mode: "allowlist",
       network_hosts: JSON.stringify([]),
-      report: JSON.stringify({ support: FAKE_PERMISSION_SUPPORT }),
     })
     .execute();
   const agentId = await createAgent(req, orgId);

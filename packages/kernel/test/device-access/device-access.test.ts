@@ -36,7 +36,6 @@ import { attachCallScope, callScopeOf } from "../../src/tools/call-scope.js";
 import { viewerBinding } from "../../src/ui/viewer-binding.js";
 import { echoServiceSpec } from "../fixtures/extensions/fake-device-access/index.js";
 import {
-  FAKE_PERMISSION_SUPPORT,
   fakeServiceStarts,
   readFakeSandboxLimits,
   readFakeSandboxOps,
@@ -210,7 +209,6 @@ beforeEach(async () => {
       provider: "device-fake",
       network_mode: "allowlist",
       network_hosts: JSON.stringify(["a.dev"]),
-      report: JSON.stringify({ support: FAKE_PERMISSION_SUPPORT }),
     })
     .execute();
   const agentId = await createAgent(req, orgId);

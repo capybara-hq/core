@@ -1,5 +1,10 @@
 import { randomUUID } from "node:crypto";
-import type { Logger, SandboxHandle } from "@capybara-hq/plugin-sdk";
+import {
+  deviceExecTag,
+  type Logger,
+  type OperationRules,
+  type SandboxHandle,
+} from "@capybara-hq/plugin-sdk";
 import type { Redis } from "ioredis";
 import { type Kysely, sql } from "kysely";
 import type { KernelConfig } from "../../src/config/schema.js";
@@ -15,7 +20,6 @@ import { SandboxLeases } from "../../src/sandbox/leases.js";
 import type { SandboxOperationAuthority } from "../../src/sandbox/operation-authority.js";
 import {
   type OperationIntent,
-  type OperationInvocation,
   operationIdFor,
   type SandboxOperationIntents,
 } from "../../src/sandbox/operation-intents.js";
@@ -225,54 +229,27 @@ export async function enableFakeProvider(
  */
 export const TEST_OPERATION_WRITE_ROOTS: readonly string[] = ["/workspace", "/tmp"];
 
-/**
- * Operation intents that admit every managed operation of a {@link sandboxServiceFor} service
- * (its default): `pending` finds nothing recorded, `admit` and `claimDispatch` return a scoped
- * operation in free mode (project root null, {@link TEST_OPERATION_WRITE_ROOTS} writable, no
- * network) whose id and tag are the invocation's `operationIdFor`, and the outcome writes are
- * no-ops. A service-level test then drives the shared lifecycle (leases, rebuild, lost files)
- * through the managed route, as production does; admission itself is tested on the real intents.
- */
-export function admittingIntents(
-  writeRoots: readonly string[] = TEST_OPERATION_WRITE_ROOTS,
-): Partial<SandboxOperationIntents> {
-  const scopeOf = (ctx: SandboxUseContext, invocation: OperationInvocation) => {
-    const operationId = operationIdFor(invocation);
-    return {
-      operationId,
-      admitBeforeMs: invocation.deadlineMs,
-      deviceId: ctx.deviceId,
-      rootConversationId: invocation.claim.rootId,
-      profileRevision: 1,
-      ceilingRevision: "test",
-      profile: "request-approval",
-      actor: ctx.actor,
-      tag: operationId,
-      filesystem: { kind: "scoped", projectRoot: null, writeRoots: [...writeRoots] },
-      network: { kind: "none" },
-    };
-  };
-  const row = (
-    ctx: SandboxUseContext,
-    invocation: OperationInvocation,
-    state: string,
-  ): OperationIntent =>
-    ({
-      operation_id: operationIdFor(invocation),
-      execution_id: invocation.claim.executionId,
-      state,
-      scope: scopeOf(ctx, invocation),
-      execution_ref: null,
-      outcome_unknown: false,
-    }) as unknown as OperationIntent;
+/** Lifecycle tests exercise real publication checks without a run or intent journal. */
+export function admittingIntents(): Partial<SandboxOperationIntents> {
+  const rules: OperationRules = { writeRoots: "instance", publicNetwork: "open", privateHosts: [] };
   return {
-    pending: async (ctx, invocation) => row(ctx, invocation, "pending"),
-    admit: async (ctx, invocation) => row(ctx, invocation, "admitted"),
-    claimDispatch: async (ctx, invocation) => row(ctx, invocation, "dispatching"),
-    complete: async () => {},
+    needsReplacement: async () => false,
+    readRules: async (_ctx, _i, _method, _signal, verify) => verify(rules),
+    begin: async (_ctx, i, instance) => ({
+      fresh: true,
+      row: {
+        operation_id: operationIdFor(i),
+        execution_id: i.claim.executionId,
+        state: "dispatching",
+        deadline: new Date(i.deadlineMs),
+        tag: deviceExecTag(Date.now(), randomUUID()),
+        rules: await instance.verifyPublication(rules),
+      } as OperationIntent,
+    }),
+    settle: async () => {},
     unknown: async () => {},
-    refusePreDispatch: async () => {},
-    acknowledgeBackground: async () => "acknowledged",
+    abandon: async () => {},
+    acknowledgeBackground: async () => {},
   };
 }
 

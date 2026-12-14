@@ -33,10 +33,7 @@ import { SandboxService } from "../../src/sandbox/sandbox.service.js";
 import type { SandboxUseContext } from "../../src/sandbox/use-context.js";
 import { attachCallScope } from "../../src/tools/call-scope.js";
 import { echoServiceSpec } from "../fixtures/extensions/fake-device-access/index.js";
-import {
-  FAKE_PERMISSION_SUPPORT,
-  fakeServiceStateDir,
-} from "../fixtures/plugins/device-fake/index.js";
+import { fakeServiceStateDir } from "../fixtures/plugins/device-fake/index.js";
 import { legacyDbFor } from "../helpers/conversations.js";
 import { accountsFor } from "../helpers/identity.js";
 import { testMembers } from "../helpers/members.js";
@@ -156,7 +153,6 @@ beforeEach(async () => {
       provider: "device-fake",
       network_mode: "allowlist",
       network_hosts: JSON.stringify([]),
-      report: JSON.stringify({ support: FAKE_PERMISSION_SUPPORT }),
     })
     .execute();
   const agentId = await createAgent(req, orgId);

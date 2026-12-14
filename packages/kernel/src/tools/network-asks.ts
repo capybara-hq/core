@@ -459,7 +459,10 @@ export function blockedEventHosts(blocked: readonly ReportedHost[]): ReportedHos
   return hostsOf(blocked)
     .filter(
       (b) =>
-        Number.isInteger(b.port) && b.port >= (b.layer === "private" ? 0 : 1) && b.port <= 65535,
+        b.port !== undefined &&
+        Number.isInteger(b.port) &&
+        b.port >= (b.layer === "private" ? 0 : 1) &&
+        b.port <= 65535,
     )
     .slice(0, NETWORK_ASK_MAX_HOSTS);
 }
@@ -536,7 +539,7 @@ export function planNetworkAsk(
       else if (unattendedFails(ctx.unattended)) {
         unattended.push(b.host);
         missingGrants.push(networkGrantKey(b.host));
-      } else candidates.push({ host: b.host, port: b.port });
+      } else if (b.port !== undefined) candidates.push({ host: b.host, port: b.port });
     }
   }
   const notes: string[] = [];

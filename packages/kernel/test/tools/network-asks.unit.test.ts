@@ -1,4 +1,4 @@
-import type { NetworkBlockedHost } from "@capybara-hq/plugin-sdk";
+import type { ServiceBlockedHost } from "@capybara-hq/plugin-sdk";
 import { describe, expect, it } from "vitest";
 import { networkGrantRefusal } from "../../src/automations/grant-rules.js";
 import type { UnattendedRun } from "../../src/automations/unattended.js";
@@ -33,7 +33,7 @@ const ESCALATION_DEVICE_OFF_WHY = escalationDeviceOffWhy(null);
 
 /** Pure parts of the network ask (network ask-to-allow spec §6.2, §6.6, §6.8, §8.3). */
 
-const dev = (host: string, port = 443): NetworkBlockedHost => ({ host, port, layer: "device" });
+const dev = (host: string, port = 443): ServiceBlockedHost => ({ host, port, layer: "device" });
 const run = (over: Partial<NetworkRunState> = {}): NetworkRunState => ({
   granted: new Set(),
   refused: new Set(),

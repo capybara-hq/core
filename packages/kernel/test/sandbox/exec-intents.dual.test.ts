@@ -52,6 +52,7 @@ const ctx = {
   actor: { accountId: "owner", conversationId: "root", runId: "run" },
 };
 const instance = {
+  verifyPublication: async (rules: import("@capybara-hq/plugin-sdk").OperationRules) => rules,
   provider: "fake",
   providerVersion: "1",
   generation: "1",

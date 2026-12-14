@@ -1,4 +1,4 @@
-import type { SandboxBoundary, SandboxRoots } from "@capybara-hq/plugin-sdk";
+import type { SandboxRoots } from "@capybara-hq/plugin-sdk";
 import type { PermissionContextV2 } from "../conversations/events.js";
 
 /**
@@ -33,19 +33,17 @@ export interface HeldDeviceContextEvidence {
 export type AppliedOuterNetwork = NonNullable<PermissionContextV2["scope"]>["outerNetwork"];
 
 /**
- * The installed environment of a device's current instance, proved by its provider's current
- * runtime report recorded with the kernel-built identity (B1 adapter, B-15; the same for every
- * provider). Null from the reader means unproved: the context is unprobed and carries no scope.
+ * Committed instance evidence and the loaded provider declarations.
  */
 export interface AppliedEnvironment {
   /**
-   * The identity hash of the current runtime report: it names the provider and its version, the
+   * The installed environment hash: it names the provider and its version, the
    * instance handle and generation, the applied limits and the device's report revision, so any of
    * them changing names another environment.
    */
   revision: string;
-  /** The provider's boundary as its current report states it. */
-  boundary: SandboxBoundary;
+  /** The boundary follows the provider's ownership declaration. */
+  boundary: "operation" | "instance";
   /** The provider of the installed instance (its row and the device agree). */
   provider: string;
   instanceId: string;

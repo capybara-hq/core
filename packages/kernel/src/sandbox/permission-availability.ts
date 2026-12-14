@@ -1,8 +1,4 @@
-import {
-  type DeviceProvider,
-  type SandboxPermissionSupport,
-  SandboxScopeDeniedError,
-} from "@capybara-hq/plugin-sdk";
+import { type DeviceProvider, SandboxScopeDeniedError } from "@capybara-hq/plugin-sdk";
 /**
  * Why a device cannot run permission-scoped work, for people and for the kernel-rendered admission
  * text (ruling R9): an outdated sandbox provider plugin, or a runtime that cannot enforce the
@@ -29,9 +25,8 @@ export class PermissionAdmissionUnavailable extends SandboxScopeDeniedError {
   }
 }
 
-/** Read models never provision or probe. Runtime activation will persist provenance-bound reports. */
+/** Read models use loaded declarations without provisioning or probing. */
 export type PermissionAvailability =
-  | { state: "supported"; report: SandboxPermissionSupport }
   | { state: "supported"; declarations: DeviceProvider["declarations"] }
   | { state: "unsupported"; reason: string; cause: PermissionAvailabilityCause }
   | { state: "unprobed"; reason: string };
@@ -53,30 +48,9 @@ export function permissionAvailabilityFor(
   return { state: "supported", declarations: provider.impl.declarations };
 }
 
-/**
- * Why a recorded runtime report cannot run permission-scoped work on its device, or null when it
- * can: the one rule admission's withheld scope and the people's view both apply (the "one
- * verdict" rule, B-16), the same for every provider. A runtime without a restricted mode and
- * without an instance boundary only runs outside its sandbox.
- */
-export function runtimeReportVerdict(report: SandboxPermissionSupport): string | null {
-  if (report.restricted === null && !(report.boundary === "instance" && !report.unavailableReason))
-    return report.unavailableReason ?? "This device's runtime cannot enforce its sandbox";
-  return null;
-}
-
-/**
- * The availability of device work as people see it (the HTTP views): a supported report that
- * {@link runtimeReportVerdict} refuses reads `unsupported` with the runtime cause, as admission
- * refuses it. Kernel readers keep the raw availability (its report decides the provider layer and
- * the kernel read route).
- */
+/** Work availability uses the same declarations as admission, without provisioning. */
 export function deviceWorkAvailability(
   availability: PermissionAvailability,
 ): PermissionAvailability {
-  if (availability.state !== "supported" || "declarations" in availability) return availability;
-  const reason = runtimeReportVerdict(availability.report);
-  return reason === null
-    ? availability
-    : { state: "unsupported", reason, cause: { kind: "runtime" } };
+  return availability;
 }

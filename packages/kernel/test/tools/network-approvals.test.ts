@@ -3,7 +3,6 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { SandboxPermissionSupport } from "@capybara-hq/plugin-sdk";
 import { startTestPostgres, startTestRedis, type TestContainer } from "@capybara-hq/testing";
 import { Redis } from "ioredis";
 import { sql } from "kysely";
@@ -31,10 +30,6 @@ import {
   settledNetworkNotes,
   withNetworkNotes,
 } from "../../src/tools/network-asks.js";
-import {
-  FAKE_INSTANCE_PERMISSION_SUPPORT,
-  FAKE_PERMISSION_SUPPORT,
-} from "../fixtures/plugins/device-fake/index.js";
 import { legacyDbFor } from "../helpers/conversations.js";
 import { accountsFor } from "../helpers/identity.js";
 import { testMembers } from "../helpers/members.js";
@@ -363,7 +358,7 @@ describe("decide", () => {
  * provider support stored with its report: `FAKE_INSTANCE_PERMISSION_SUPPORT` is list-only (an
  * instance boundary), `FAKE_PERMISSION_SUPPORT` gives per-operation hosts.
  */
-async function ownListDevice(support: SandboxPermissionSupport): Promise<string> {
+async function ownListDevice(): Promise<string> {
   const id = randomUUID();
   await db
     .insertInto("devices")
@@ -376,7 +371,6 @@ async function ownListDevice(support: SandboxPermissionSupport): Promise<string>
       provider: "device-fake",
       network_mode: "allowlist",
       network_hosts: JSON.stringify(["a.dev"]),
-      report: JSON.stringify({ support }),
     })
     .execute();
   return id;
@@ -441,7 +435,7 @@ const errCode = (res: { json(): unknown }) =>
 
 describe("what an ask offers (device-provider spec §6.3)", () => {
   it("always on a fileSystem provider: appliesAt files-reset, hosts stored, pendingFilesReset", async () => {
-    const device = await ownListDevice(FAKE_INSTANCE_PERMISSION_SUPPORT);
+    const device = await ownListDevice();
     // a file system made with the device's current limits: nothing pending yet
     const { effective } = await withOrgScope(orgId, () =>
       k.app.get(SandboxService).limitsState({ orgId, deviceId: device }),
@@ -493,7 +487,7 @@ describe("what an ask offers (device-provider spec §6.3)", () => {
   // before any conversation row, so a cascade that locks a root and then its sub-agent's
   // conversation (offboarding, a sub-agent cancel) never deadlocks with it
   it("a sub-agent asks under a Full access root on the device: the root is locked before the asking conversation", async () => {
-    const device = await ownListDevice(FAKE_PERMISSION_SUPPORT);
+    const device = await ownListDevice();
     await sql`UPDATE capybara.conversations SET device_id = ${device},
         permission_profile = 'full-access',
         permission_consent = ${JSON.stringify({ deviceId: device, scopeRevision: "test" })}::jsonb
@@ -555,7 +549,7 @@ describe("what an ask offers (device-provider spec §6.3)", () => {
   });
 
   it("once on a list-only device → 409 approval.scope_not_allowed", async () => {
-    const device = await ownListDevice(FAKE_INSTANCE_PERMISSION_SUPPORT);
+    const device = await ownListDevice();
     const a = await blockedAsk(device, ["b.dev"]);
     for (const payload of [{ decision: "approve", scope: "once" }, { decision: "approve" }]) {
       const res = await decide(a.id, payload);
@@ -566,10 +560,10 @@ describe("what an ask offers (device-provider spec §6.3)", () => {
     expect((await deviceView(device)).sandbox.allowedDomains).toEqual(["a.dev"]);
   });
 
-  it("always on a per-operation device adds the host and the run grant is not written", async () => {
-    const dialInDevice = await ownListDevice(FAKE_PERMISSION_SUPPORT);
+  it("always on an instance adds the host and the run grant is not written", async () => {
+    const dialInDevice = await ownListDevice();
     const a = await blockedAsk(dialInDevice, ["b.dev"]);
-    expect(a.scopes).toEqual(["once", "always"]);
+    expect(a.scopes).toEqual(["always"]);
     expect((a.detail as { appliesAt?: string } | null)?.appliesAt).toBe("next-command");
     // decided from IM: the device's change says so
     await withOrgScope(orgId, () =>
@@ -590,22 +584,20 @@ describe("what an ask offers (device-provider spec §6.3)", () => {
   });
 
   it("a host outside the org's effective hosts is never offered add to this device's list", async () => {
-    const list = deviceAskTerms(
-      await hostRefusal(await ownListDevice(FAKE_INSTANCE_PERMISSION_SUPPORT)),
-    );
+    const list = deviceAskTerms(await hostRefusal(await ownListDevice()));
     expect(list.refusal("x.dev")).toContain("an organization admin adds x.dev");
-    const perOp = deviceAskTerms(await hostRefusal(await ownListDevice(FAKE_PERMISSION_SUPPORT)));
+    const perOp = list;
     expect(perOp.offer(["x.dev"])?.scopes ?? []).not.toContain("always");
     expect(perOp.offer(["b.dev", "x.dev"])?.scopes ?? []).not.toContain("always");
   });
 
   it("a device following its org's hosts offers no always; a list-only one has nothing to offer", async () => {
-    const device = await ownListDevice(FAKE_PERMISSION_SUPPORT);
+    const device = await ownListDevice();
     await sql`UPDATE capybara.devices SET network_mode = NULL, network_hosts = '[]'::jsonb
       WHERE id = ${device}`.execute(raw);
     const terms = deviceAskTerms(await hostRefusal(device));
-    expect(terms.offer(["b.dev"])?.scopes).toEqual(["once"]);
-    const listOnly = await ownListDevice(FAKE_INSTANCE_PERMISSION_SUPPORT);
+    expect(terms.offer(["b.dev"])).toBeNull();
+    const listOnly = await ownListDevice();
     await sql`UPDATE capybara.devices SET network_mode = NULL, network_hosts = '[]'::jsonb
       WHERE id = ${listOnly}`.execute(raw);
     expect(deviceAskTerms(await hostRefusal(listOnly)).offer(["b.dev"])).toBeNull();

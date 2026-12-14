@@ -217,13 +217,20 @@ async function consent() {
         plugin: "@activation-dual",
         version: "test",
         impl: {
-          operation() {
+          declarations: {
+            owner: false,
+            privateHosts: false,
+            outsideSandbox: false,
+            egressAllowlist: true,
+            hostServices: false,
+          },
+          exec() {
             throw new Error("no provider IO");
           },
-          permissionSupport() {
+          stat() {
             throw new Error("no provider IO");
           },
-          revokeOperation() {
+          readFile() {
             throw new Error("no provider IO");
           },
         } as unknown as DeviceProvider,

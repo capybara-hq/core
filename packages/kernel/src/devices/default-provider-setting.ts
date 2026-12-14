@@ -6,7 +6,7 @@ import type { KernelLogger } from "../log.js";
 import type { DeviceSandboxSource } from "../sandbox/device-sandbox-settings.js";
 
 /**
- * The platform's default device provider: the `device-provider@1` extension that makes a person's
+ * The platform's default device provider: the `device-provider@2` extension that makes a person's
  * default device when several coexist. Both a startup config field (`devices.defaultProvider`) and
  * a deployment setting ({@link DEVICES_DEFAULT_PROVIDER_SETTING}), read live at every use:
  * environment > config file / Nacos > the super admin's choice in the admin console > none. An

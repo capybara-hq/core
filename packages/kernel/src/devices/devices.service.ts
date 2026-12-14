@@ -1,12 +1,10 @@
 import { randomUUID } from "node:crypto";
 import {
+  type DeviceProviderDeclarations,
   type DeviceReport,
   type LocalizedName,
-  parseMachineConsent,
+  type OperationRules,
   pluginDescription,
-  type SandboxBrowseScope,
-  type SandboxLimits,
-  type SandboxOperationScope,
   validateAllowHost,
 } from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable } from "@nestjs/common";
@@ -43,7 +41,7 @@ import type {
   DeviceSandboxLayer,
   HostGrantCeiling,
 } from "../sandbox/device-sandbox.js";
-import { deviceSideLayer, hostGrantable } from "../sandbox/device-sandbox.js";
+import { hostGrantable } from "../sandbox/device-sandbox.js";
 import { oweDeviceDestroy, SandboxJobs } from "../sandbox/jobs.js";
 import { revokeLoopbackGrantsOfDevice } from "../sandbox/loopback-grant-records.js";
 import {
@@ -81,12 +79,11 @@ export interface DeviceView {
   isDefault: boolean;
   ownerKind: "personal";
   /** The provider it is bound to for life (`devices.provider`). */
-  provider: string | null;
-  /**
-   * The provider's extension display name (`ExtensionDisplayNames`), also while the provider is
-   * off or not loaded when the name is known; null otherwise.
-   */
-  providerDisplayName: LocalizedName | null;
+  provider: {
+    id: string;
+    displayName: LocalizedName | null;
+    declarations: DeviceProviderDeclarations | null;
+  } | null;
   /**
    * Its provider serves its devices over the dial-in channel (a machine signs in to the device);
    * false while the provider is not loaded here.
@@ -115,23 +112,12 @@ export interface DeviceView {
   filesLost: boolean;
   instance: { status: "running" | "suspended"; lastUsedAt: string } | null;
   /** Its sandbox limits: the resources and network its instance is created with. */
-  limits: SandboxLimits;
+  limits: Omit<DeviceLimits, "mode">;
   /**
    * A device with an owner: when its machine keeps itself awake (`while-busy` until set); null
    * for a device without an owner.
    */
   keepAwake: "off" | "while-busy" | "connected" | null;
-  /**
-   * A device with an owner (`deviceHasOwner`): what its signed-in machine's owner consented to on
-   * the machine for host services (`device_machines.consent`, read only): `state` is the machine's
-   * `hostServices` answer and `services` the services allowed, each with the digest of its files;
-   * `state` null and no services while no machine reported a consent (or the stored one cannot be
-   * read). Null for a device without an owner.
-   */
-  hostServices: {
-    state: "on" | "off" | "never" | null;
-    services: { id: string; digest: string }[];
-  } | null;
   createdAt: string;
 }
 
@@ -832,7 +818,7 @@ export class DevicesService {
     if (to.mode === "open" && next.box.networkMode !== "open")
       throw new ApiError(
         "device.network_not_allowed",
-        `The open network is not allowed for this device: ${networkLayerText(next.box.layer.network)} limits it to ${next.box.networkCeiling === "none" ? "no network" : "the allowlist"}${deviceSideLayer(next.box.layer.network) && next.changeHint ? ` (to change this, as the device's provider says: ${next.changeHint.trim().replace(/\.$/, "")})` : ""}`,
+        `The open network is not allowed for this device: ${networkLayerText(next.box.layer.network)} limits it to ${next.box.networkCeiling === "none" ? "no network" : "the allowlist"}`,
       );
     // a device's own list only narrows its org's hosts, whatever the network in effect now
     const outside = to.hosts.filter(
@@ -1529,7 +1515,7 @@ export class DevicesService {
         "m.os as machine_os",
         "m.program_version as machine_program_version",
         "m.last_seen_at as machine_last_seen_at",
-        "m.consent as machine_consent",
+
         "i.provider as instance_provider",
         "i.fs_status",
         "i.handle",
@@ -1589,8 +1575,14 @@ export class DevicesService {
         name: r.name,
         isDefault: r.is_default,
         ownerKind: "personal",
-        provider,
-        providerDisplayName: provider === null ? null : (providerNamesOf.get(provider) ?? null),
+        provider:
+          provider === null
+            ? null
+            : {
+                id: provider,
+                displayName: providerNamesOf.get(provider) ?? null,
+                declarations: this.providers.forDevice(provider)?.impl.declarations ?? null,
+              },
         dialIn: dialIn.has(r.id),
         // an instance row of another provider (never written by this kernel) is refused on use
         available:
@@ -1628,9 +1620,6 @@ export class DevicesService {
         limits: limitsView(device?.limits as DeviceLimits),
         keepAwake: deviceHasOwner(this.providers.forDevice(provider))
           ? (r.keep_awake ?? "while-busy")
-          : null,
-        hostServices: deviceHasOwner(this.providers.forDevice(provider))
-          ? hostServicesView(r.machine_consent)
           : null,
         createdAt: r.created_at.toISOString(),
       };
@@ -1787,7 +1776,7 @@ function refuseDeviceReset(report: DeviceReport | null): void {
 }
 
 /** A copy of `l` for a view (its lists not shared; the kernel-internal tier left out). */
-const limitsView = (l: DeviceLimits): SandboxLimits => {
+const limitsView = (l: DeviceLimits): Omit<DeviceLimits, "mode"> => {
   const { mode: _kernelOnly, ...rest } = l;
   return { ...rest, network: { kind: l.network.kind, hosts: [...l.network.hosts] } };
 };
@@ -1837,7 +1826,7 @@ export function storedNetworkWidens(a: DeviceNetworkSetting, b: DeviceNetworkSet
  */
 export function networkNarrowingRevokes(
   next: { box: Pick<DeviceSandbox, "networkMode" | "hosts">; hostCeiling: HostGrantCeiling },
-  scope: SandboxOperationScope | SandboxBrowseScope,
+  scope: OperationRules,
   intent: Pick<Selectable<SandboxOperationIntentsTable>, "method" | "granted_hosts">,
 ): boolean {
   if (next.box.networkMode === "open") return false;
@@ -1907,21 +1896,4 @@ export function sandboxViewOf(
     layer: { ...box.layer },
     ...extra,
   };
-}
-
-/**
- * The host services part of an owner device's view: the stored consent of its signed-in machine
- * (`storedMachineConsent`'s parse), with `state` null when none is stored or it cannot be read.
- */
-function hostServicesView(consent: unknown): NonNullable<DeviceView["hostServices"]> {
-  if (consent == null) return { state: null, services: [] };
-  try {
-    const c = parseMachineConsent(consent);
-    return {
-      state: c.hostServices,
-      services: c.services.map((x) => ({ id: x.id, digest: x.digest })),
-    };
-  } catch {
-    return { state: null, services: [] };
-  }
 }

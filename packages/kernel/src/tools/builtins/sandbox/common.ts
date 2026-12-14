@@ -10,8 +10,6 @@ import {
   type Logger,
   outsideSandboxConsentOf,
   type SandboxHandle,
-  type SandboxPreparation,
-  type SandboxPreparationScope,
   type SandboxRoots,
   SandboxScopeDeniedError,
   ToolError,
@@ -45,6 +43,7 @@ import {
   attachmentsDir,
   attachmentsRoot,
 } from "../../../sandbox/attachments-path.js";
+import type { PreparationPurpose, SandboxPreparation } from "../../../sandbox/held-operations.js";
 import { SandboxPathBusyError } from "../../../sandbox/leases.js";
 import {
   MANAGED_DEVICE_CONTEXT_FAILED_TEXT,
@@ -517,9 +516,6 @@ export const ESCALATION_GRANT_MISSING_LAUNCH_WHY =
 /** A request the machine never got: it reconnected, or its instance was gone, before it was sent. */
 export const DEVICE_REQUEST_NOT_SENT_TOOL_TEXT =
   "The device's machine reconnected or changed before this operation was sent, so nothing ran. Retry the tool call.";
-/** The device itself refused: it cannot enforce its sandbox (`SandboxPermissionUnsupportedError`). */
-export const PERMISSION_UNSUPPORTED_TOOL_TEXT =
-  "This device refused to run the operation because it cannot enforce its sandbox limits, so nothing ran. Ask the device's owner to update its device program (or a super admin to update its device plugin), or continue without the device.";
 /** Earlier work on the device blocks a new operation (`SandboxWorkUnsettledError`). */
 export const WORK_UNSETTLED_TOOL_TEXT =
   "Earlier work on this device has not settled yet, so nothing ran. Retry in a moment; if it keeps happening, ask the device's owner to stop the device's background tasks or restart its device program.";
@@ -704,7 +700,7 @@ export async function inSandboxOperations<T>(
   ctx: BuiltinCallContext,
   fn: (s: SandboxSession) => Promise<T>,
   stage?: {
-    purpose: SandboxPreparationScope["purpose"];
+    purpose: PreparationPurpose;
     roots: (roots: SandboxRoots) => readonly string[];
     run: (s: PreparationSession) => Promise<void>;
   },
@@ -718,7 +714,7 @@ export async function inSandboxOperations<T>(
 export async function inSandboxPreparation<T>(
   deps: SandboxToolDeps,
   ctx: BuiltinCallContext,
-  purpose: SandboxPreparationScope["purpose"],
+  purpose: PreparationPurpose,
   roots: (roots: SandboxRoots) => readonly string[],
   fn: (s: PreparationSession) => Promise<T>,
 ): Promise<{ value: T; notices: string[] }> {
@@ -736,7 +732,7 @@ async function inSandboxWith<T>(
   ctx: BuiltinCallContext,
   fn: (s: SandboxSession) => Promise<T>,
   stage?: {
-    purpose: SandboxPreparationScope["purpose"];
+    purpose: PreparationPurpose;
     roots: (roots: SandboxRoots) => readonly string[];
     run: (s: PreparationSession) => Promise<void>;
   },

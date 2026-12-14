@@ -2,7 +2,6 @@ import {
   isFileSystemGoneError,
   isSandboxGoneError,
   isSandboxOperationOutcomeUnknownError,
-  isSandboxPermissionUnsupportedError,
   isSandboxScopeDeniedError,
   ToolError,
   type ToolSpec,
@@ -157,12 +156,7 @@ export function sandboxFetchAttachmentTool(deps: SandboxToolDeps): BuiltinTool {
             // name its internal address)
             if (signal.aborted || isSandboxGoneError(e) || isFileSystemGoneError(e)) throw e;
             // a managed route's typed refusal too: mapSandboxError gives its fixed text
-            if (
-              isSandboxScopeDeniedError(e) ||
-              isSandboxPermissionUnsupportedError(e) ||
-              isSandboxOperationOutcomeUnknownError(e)
-            )
-              throw e;
+            if (isSandboxScopeDeniedError(e) || isSandboxOperationOutcomeUnknownError(e)) throw e;
             if (e instanceof ToolError) throw e;
             if (e instanceof ApiError && e.code === "storage.unavailable") {
               throw new ToolError(storageText(name));

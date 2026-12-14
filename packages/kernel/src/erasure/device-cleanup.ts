@@ -16,6 +16,8 @@ const dependents = [
   ["device_host_services", "extension, service"],
   ["device_defaults", "account_id"],
   ["device_delegations", "id"],
+  ["device_host_decisions", "id"],
+  ["device_service_placements", "extension, service"],
   ["device_owner_consents", "id"],
   ["device_person_modes", "id"],
   ["device_service_access_events", "operation_id"],
@@ -53,6 +55,8 @@ const scopedDeviceReferences = [
   "device_private_hosts",
   "device_service_event_cursors",
   "device_service_events",
+  "device_host_decisions",
+  "device_service_placements",
   "device_owner_consents",
   "device_person_modes",
   "device_service_access_events",
@@ -158,6 +162,10 @@ export class AccountDeviceCleanup {
       UNION ALL SELECT FROM capybara.device_host_services WHERE device_id=${device.id} AND org_id<>${orgId}
       UNION ALL SELECT FROM capybara.device_service_events WHERE device_id=${device.id} AND org_id<>${orgId}
       UNION ALL SELECT FROM capybara.device_service_event_cursors WHERE device_id=${device.id} AND org_id<>${orgId}
+      UNION ALL SELECT FROM capybara.device_host_decisions WHERE device_id=${device.id}
+        AND (org_id<>${orgId} OR account_id<>${accountId})
+      UNION ALL SELECT FROM capybara.device_service_placements WHERE device_id=${device.id}
+        AND (org_id<>${orgId} OR account_id<>${accountId})
       UNION ALL SELECT FROM capybara.device_delegations WHERE device_id=${device.id}
         AND (org_id<>${orgId} OR account_id<>${accountId})
 

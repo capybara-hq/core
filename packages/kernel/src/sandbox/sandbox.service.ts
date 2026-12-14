@@ -5,14 +5,14 @@ import {
   isDeviceReplacementRequired,
   isSandboxScopeDeniedError,
   type OperationRules,
+  parseOperationRules,
   SandboxOperationOutcomeUnknownError,
-  type SandboxPreparation,
-  type SandboxPreparationScope,
   SandboxScopeDeniedError,
   ToolError,
 } from "@capybara-hq/plugin-sdk";
 import { asPlatform } from "../infra/database/org-scope.js";
 import { runOutsideTransaction } from "../infra/database/transaction-host.js";
+import type { PreparationPurpose, SandboxPreparation } from "./held-operations.js";
 import { createHeldOperations, type HeldProvider, type SandboxBrowse } from "./held-operations.js";
 import { SandboxOperationAuthority } from "./operation-authority.js";
 import {
@@ -116,6 +116,7 @@ import {
   type DeviceNetwork,
   type EffectiveDevicePolicy,
   instanceLimitsJson,
+  networkGeneration,
   orgEffectiveHosts,
   providerLimits,
   readInstanceLimits,
@@ -272,19 +273,6 @@ function forDispatch(handle: SandboxHandle, generation: number): SandboxHandle {
 function unsupportedNetwork(p: DeviceProviderEntry, want: DeviceLimits): boolean {
   const { owner, egressAllowlist } = p.impl.declarations;
   return !owner && !egressAllowlist && want.network.kind === "allowlist";
-}
-
-/** Row generations also advance for bookkeeping. Equivalent readers must keep the same
- * network token until a new baseline is committed, regardless of their arrival order. */
-function networkGeneration(row: Row): number | undefined {
-  const generation = (row.instance_limits as { networkGeneration?: unknown } | null)
-    ?.networkGeneration;
-  return typeof generation === "number" &&
-    Number.isSafeInteger(generation) &&
-    generation >= 0 &&
-    generation <= row.generation
-    ? generation
-    : undefined;
 }
 
 function publishedLimits(want: DeviceLimits, fence: Fence) {
@@ -687,7 +675,7 @@ async function inPool<T>(items: T[], limit: number, fn: (x: T) => Promise<void>)
 /** Available only to kernel staging callbacks, never to a held user-operation callback. */
 export interface SandboxStaging {
   prepare<T>(
-    purpose: SandboxPreparationScope["purpose"],
+    purpose: PreparationPurpose,
     roots: readonly string[],
     fn: (p: SandboxPreparation, signal: AbortSignal) => Promise<T>,
   ): Promise<T>;
@@ -1037,6 +1025,24 @@ export class SandboxService {
     );
   }
 
+  /** The held handle identifies the publication. Resolve it again inside admission,
+   * before recording the intent. Native reads carry the same baseline as commands. */
+  private verifyPublication(
+    ctx: { orgId: string; deviceId: string },
+    h: SandboxHandle,
+    provider: Pick<DeviceProvider, "declarations">,
+  ) {
+    return async (rules: OperationRules): Promise<OperationRules> => {
+      const network = await this.verifiedNetwork(ctx.orgId, ctx.deviceId, h);
+      const baseline = baselineRules(provider.declarations, network);
+      if ((baseline.writeRoots === "instance") !== (rules.writeRoots === "instance"))
+        throw new SandboxScopeDeniedError(
+          "Device provider changed. Retry with the current settings.",
+        );
+      return provider.declarations.owner ? rules : baseline;
+    };
+  }
+
   /**
    * The device's instance state as shown to people (read only, no lease): `running` /
    * `suspended` and the last use. No instance, a destroyed one, or one stuck in `creating` (being
@@ -1323,7 +1329,7 @@ export class SandboxService {
   /** Trusted staging only. The callback receives no exec, browsing or lifecycle methods. */
   async withPreparation<T>(
     ctx: SandboxUseContext,
-    purpose: SandboxPreparationScope["purpose"],
+    purpose: PreparationPurpose,
     roots: readonly string[],
     fn: (p: SandboxPreparation, signal: AbortSignal) => Promise<T>,
     signal: AbortSignal,
@@ -1343,16 +1349,15 @@ export class SandboxService {
     h: SandboxHandle,
     provider: DeviceProvider,
     info: SandboxUseInfo,
-    purpose: SandboxPreparationScope["purpose"],
+    purpose: PreparationPurpose,
     roots: readonly string[],
     fn: (p: SandboxPreparation, signal: AbortSignal) => Promise<T>,
     sig: AbortSignal,
   ): Promise<T> {
-    if (!provider.prepare)
-      throw new SandboxScopeDeniedError("Trusted preparation is unavailable on this provider");
-    const prepare = provider.prepare.bind(provider);
-    const operation = async () => {
-      const authority = await runOutsideTransaction(() => this.authority.resolve(ctx, "stat", sig));
+    const operation = async (path: string, signal: AbortSignal) => {
+      const authority = await runOutsideTransaction(() =>
+        this.operationIntents.preparation(ctx, signal, this.verifyPublication(ctx, h, provider)),
+      );
       // attachments: exactly the one directory FetchAttachment writes for the call's root
       // conversation, derived by the same helper, nothing else under the attachments root
       const base =
@@ -1360,6 +1365,9 @@ export class SandboxService {
           ? info.roots.skills
           : attachmentsDir(info.roots, authority.rootConversationId);
       if (
+        !posix.isAbsolute(path) ||
+        posix.normalize(path) !== path ||
+        !roots.some((root) => path === root || path.startsWith(root + "/")) ||
         roots.length === 0 ||
         roots.some(
           (root) =>
@@ -1369,31 +1377,38 @@ export class SandboxService {
         throw new SandboxScopeDeniedError(
           "Preparation roots must stay inside the trusted purpose directory",
         );
-      const operationId = randomUUID();
-      return prepare(
-        h,
-        parseSandboxPreparationScope({
-          operationId,
-          deviceId: ctx.deviceId,
-          purpose,
-          writeRoots: [...roots],
-          tag: operationId,
-        }),
-        sig,
-      );
+      const { rules } = authority;
+      return parseOperationRules({
+        publicNetwork: rules.publicNetwork,
+        privateHosts: [],
+        writeRoots: rules.writeRoots === "instance" ? "instance" : [...roots],
+      });
     };
-    // abort-any(short): roots are the caller's signal and a per-hold lease signal
     return fn(
       {
-        readFile: async (path, opts) =>
-          (await operation()).readFile(path, {
-            ...opts,
-            signal: AbortSignal.any([sig, opts.signal]),
-          }),
-        writeFile: async (path, data, signal) =>
-          (await operation()).writeFile(path, data, AbortSignal.any([sig, signal])),
-        stat: async (path, signal) =>
-          (await operation()).stat(path, AbortSignal.any([sig, signal])),
+        readFile: async (path, opts) => {
+          // abort-any(short): one file under a preparation lease
+          const signal = AbortSignal.any([sig, opts.signal]);
+          return provider.readFile(
+            h,
+            { path, maxBytes: opts.maxBytes, rules: await operation(path, signal) },
+            signal,
+          );
+        },
+        writeFile: async (path, bytes, request) => {
+          // abort-any(short): one file under a preparation lease
+          const signal = AbortSignal.any([sig, request]);
+          return provider.writeFile(
+            h,
+            { path, bytes, rules: await operation(path, signal) },
+            signal,
+          );
+        },
+        stat: async (path, request) => {
+          // abort-any(short): one file under a preparation lease
+          const signal = AbortSignal.any([sig, request]);
+          return provider.stat(h, { path, rules: await operation(path, signal) }, signal);
+        },
       },
       sig,
     );
@@ -1424,7 +1439,12 @@ export class SandboxService {
           // abort-any(short): one browse request under this hold
           const combined = AbortSignal.any([sig, signal]);
           const { rules, readRoots } = await runOutsideTransaction(() =>
-            this.operationIntents.browse(ctx, combined, narrow),
+            this.operationIntents.browse(
+              ctx,
+              combined,
+              this.verifyPublication(ctx, h, provider),
+              narrow,
+            ),
           );
           if (
             posix.normalize(path) !== path ||
@@ -1956,7 +1976,13 @@ export class SandboxService {
       await this.register(env, e.lease.token);
       if (method !== "exec" && method !== "backgroundStart" && method !== "writeFile") {
         const rules = await runOutsideTransaction(() =>
-          this.operationIntents.readRules(ctx, identity, method, sig),
+          this.operationIntents.readRules(
+            ctx,
+            identity,
+            method,
+            sig,
+            this.verifyPublication(ctx, e.handle, p.impl),
+          ),
         );
         return invoke({ actor: ctx.actor, rules, tag: "" }, sig);
       }
@@ -1968,6 +1994,7 @@ export class SandboxService {
           {
             provider: p.plugin,
             providerVersion: p.version,
+            verifyPublication: this.verifyPublication(ctx, e.handle, p.impl),
             generation: String(e.createdAt),
             handle: e.handle,
           },
@@ -2079,7 +2106,14 @@ export class SandboxService {
       let rules: OperationRules;
       try {
         rules = await runOutsideTransaction(() =>
-          this.operationIntents.kernelRead(ctx, read, method, given.path, sig),
+          this.operationIntents.kernelRead(
+            ctx,
+            read,
+            method,
+            given.path,
+            sig,
+            this.verifyPublication(ctx, e.handle, p.impl),
+          ),
         );
       } catch (error) {
         if (sig.aborted || error instanceof KernelReadUnsupported) throw error;

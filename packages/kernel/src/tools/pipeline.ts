@@ -11,7 +11,7 @@ import {
   type InputRequired,
   isSandboxWriteDenied,
   type Logger,
-  type NetworkBlockedHost,
+  type NetworkBlockLayer,
   OPERATION_RULES_MAX_PRIVATE_HOSTS,
   parseToolKey,
   type ServiceBlockedHost,
@@ -4520,7 +4520,7 @@ export class ToolPipeline {
       deviceId: string;
       loopback: { serviceId: string; host: string; port: number };
       url: string | null;
-      otherHosts: readonly { host: string; layer: NetworkBlockedHost["layer"] }[];
+      otherHosts: readonly { host: string; layer: NetworkBlockLayer }[];
     },
     attempt: number,
     kept: KeptToolResult & { text: string },
@@ -4570,7 +4570,7 @@ export class ToolPipeline {
     const sandbox = await sandboxFacts.deviceSandboxFacts(ctx.orgId, device.deviceId);
     const plan = planLoopbackAsk(
       { host, port },
-      loopbackRefusal(sandbox.box, sandbox.support, facts.escalationRefusal),
+      loopbackRefusal(sandbox.box, facts.escalationRefusal),
       facts.escalationRefusal == null,
     );
     if (plan.kind === "none") return { kind: "none" };

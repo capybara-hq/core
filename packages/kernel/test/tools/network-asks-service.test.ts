@@ -21,10 +21,6 @@ import {
   fakeDeviceAccessCalls,
   setFakeDeviceAccessBeforeReport,
 } from "../fixtures/extensions/fake-device-access/index.js";
-import {
-  FAKE_INSTANCE_PERMISSION_SUPPORT,
-  FAKE_PERMISSION_SUPPORT,
-} from "../fixtures/plugins/device-fake/index.js";
 import { legacyDbFor } from "../helpers/conversations.js";
 import { accountsFor } from "../helpers/identity.js";
 import { testMembers } from "../helpers/members.js";
@@ -142,7 +138,6 @@ beforeEach(async () => {
       provider: "device-fake",
       network_mode: "allowlist",
       network_hosts: JSON.stringify(["a.dev"]),
-      report: JSON.stringify({ support: FAKE_PERMISSION_SUPPORT }),
     })
     .execute();
   const agentId = await createAgent(req, orgId);
@@ -154,17 +149,6 @@ beforeEach(async () => {
     .execute();
   s = { accountId, req, deviceId, conversationId };
 });
-
-/**
- * The setup's device becomes list-only (an instance boundary): a host added to its list applies
- * the next time the device is used, not to a re-run now.
- */
-const listOnly = () =>
-  db
-    .updateTable("devices")
-    .set({ report: JSON.stringify({ support: FAKE_INSTANCE_PERMISSION_SUPPORT }) })
-    .where("id", "=", s.deviceId)
-    .execute();
 
 /**
  * The model calls `navigate` once, its service refused `blocked` (and `blockedAgain` on a re-run);
@@ -347,7 +331,7 @@ describe("network asks for extension service calls", () => {
 
   it("a host the device's list already holds, not yet applied, is not asked about", async () => {
     // a.dev is on the device's own list; the list-only device applies it at its next use
-    await listOnly();
+
     await navigate(["a.dev"]);
     await waitForTerminal(db, s.conversationId, 1, 20_000);
     expect(await networkAsks()).toEqual([]);
@@ -356,7 +340,6 @@ describe("network asks for extension service calls", () => {
   });
 
   it("on a list-only device approving adds the host but does not re-run the call: the note says when it applies", async () => {
-    await listOnly();
     await navigate(["example.org"]);
     const ask = await nextAsk();
     expect(ask.scopes).toEqual(["always"]);
@@ -393,7 +376,6 @@ describe("network asks for extension service calls", () => {
         provider: "device-fake",
         network_mode: "allowlist",
         network_hosts: JSON.stringify(["a.dev"]),
-        report: JSON.stringify({ support: FAKE_PERMISSION_SUPPORT }),
       })
       .execute();
     setFakeDeviceAccessBeforeReport(async () => {

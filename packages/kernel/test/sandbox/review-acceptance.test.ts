@@ -17,10 +17,8 @@ import { createDb } from "../../src/db/pool.js";
 import { DeviceProviders } from "../../src/sandbox/providers.js";
 import { reviewRules } from "../../src/sandbox/review/index.js";
 import {
-  FAKE_PERMISSION_SUPPORT,
   readFakeSandboxLimits,
   readFakeSandboxOps,
-  setFakeSandboxPermissionSupport,
 } from "../fixtures/plugins/device-fake/index.js";
 import {
   type Answer,
@@ -156,10 +154,6 @@ beforeAll(async () => {
   root = await mkdtemp(join(tmpdir(), "cap-review-accept-"));
   // the acceptance devices ran the open sandbox network: the fake enforces it too, so a public
   // host such as github.com is no host crossing (only an allowlist has them)
-  await setFakeSandboxPermissionSupport(root, {
-    ...FAKE_PERMISSION_SUPPORT,
-    network: { ...FAKE_PERMISSION_SUPPORT.network, openPublic: true },
-  });
   bootstrap = await bootstrapFixture([{ bytes: await fakeDialInPkg(), required: false }]);
   k = await startKernel(
     runConfig(

@@ -334,3 +334,19 @@ export function instanceLimitsJson(
     ...(pending !== undefined && { pending: appliedOf(pending) }),
   });
 }
+
+/** Row generations also advance for bookkeeping. Equivalent readers must keep the same
+ * network token until a new baseline is committed, regardless of their arrival order. */
+export function networkGeneration(row: {
+  instance_limits: unknown;
+  generation: number;
+}): number | undefined {
+  const generation = (row.instance_limits as { networkGeneration?: unknown } | null)
+    ?.networkGeneration;
+  return typeof generation === "number" &&
+    Number.isSafeInteger(generation) &&
+    generation >= 0 &&
+    generation <= row.generation
+    ? generation
+    : undefined;
+}

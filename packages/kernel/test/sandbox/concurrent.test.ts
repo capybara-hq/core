@@ -189,39 +189,23 @@ const allOverlap = (xs: { start: number; end: number }[]) =>
  */
 function sameNameProvider(inner: DeviceProvider): DeviceProvider {
   const byName = new Map<string, string>();
-  const r = (h: SandboxHandle) => ({ id: byName.get(h.id as string) ?? "missing" });
-  const killAll = inner.killAll.bind(inner);
-  const killTagged = inner.killTagged.bind(inner);
-  const { permissionSupport, operation, revokeOperation } = inner;
-  if (!permissionSupport || !operation || !revokeOperation)
-    throw new Error("the inner provider opens operations");
+  const r = (h: SandboxHandle) => ({ ...h, id: byName.get(h.id) ?? "missing" });
   return {
-    concurrentExec: true,
-    networkAllowlist: true,
-    report: (d, sig) => inner.report(d, sig),
-    createFileSystem: (a) => inner.createFileSystem(a),
-    destroyFileSystem: (fs, sig) => inner.destroyFileSystem(fs, sig),
-    destroyFileSystemByName: (n, sig) => inner.destroyFileSystemByName(n, sig),
-    destroyByName: (n, sig, f) => inner.destroyByName(n, sig, f),
+    ...inner,
     async create(a) {
       const old = byName.get(a.name);
       if (old) await removeFakeSandbox(root, old);
       byName.set(a.name, (await inner.create(a)).id as string);
       return { id: a.name };
     },
-    resume: (h, s) => inner.resume(r(h), s),
+    resume: (h, o, s) => inner.resume(r(h), o, s),
     suspend: (h, s) => inner.suspend(r(h), s),
     destroy: (h, s, f) => inner.destroy(r(h), s, f),
-    exec: (h, a) => inner.exec(r(h), a),
-    readFile: (h, p, o) => inner.readFile(r(h), p, o),
-    writeFile: (h, p, d, s) => inner.writeFile(r(h), p, d, s),
-    stat: (h, p, s) => inner.stat(r(h), p, s),
-    killAll: (h, s) => killAll(r(h), s),
-    killTagged: (h, t, s) => killTagged(r(h), t, s),
-    // the permission surface of the managed route, on the instance behind the name
-    permissionSupport: (h, s) => permissionSupport(r(h), s),
-    operation: (h, scope, s) => operation(r(h), scope, s),
-    revokeOperation: (h, ref, s) => revokeOperation(r(h), ref, s),
+    exec: (h, a, s) => inner.exec(r(h), a, s),
+    readFile: (h, a, s) => inner.readFile(r(h), a, s),
+    writeFile: (h, a, s) => inner.writeFile(r(h), a, s),
+    stat: (h, a, s) => inner.stat(r(h), a, s),
+    kill: (h, a, s) => inner.kill(r(h), a, s),
   };
 }
 

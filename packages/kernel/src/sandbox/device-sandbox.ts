@@ -1,8 +1,4 @@
-import type {
-  PermissionProfile,
-  SandboxBoundary,
-  SandboxPermissionSupport,
-} from "@capybara-hq/plugin-sdk";
+import type { DeviceProviderDeclarations, PermissionProfile } from "@capybara-hq/plugin-sdk";
 import { coversHost, orgEffectiveHosts } from "./modes.js";
 
 /**
@@ -107,7 +103,7 @@ export interface DeviceSandboxDeviceLayer {
  * its boundary, the networks it enforces and whether a call may run outside its sandbox now.
  */
 export interface DeviceSandboxProviderLayer {
-  boundary: SandboxBoundary;
+  boundary: "operation" | "instance";
   network: {
     openPublic: boolean;
     allowlist: boolean;
@@ -123,7 +119,7 @@ export interface DeviceSandboxProviderLayer {
 
 /** The effective device sandbox: the same under every permission profile. */
 export interface DeviceSandbox {
-  boundary: SandboxBoundary;
+  boundary: "operation" | "instance";
   /** The effective mode after every ceiling; `allowlist` with no hosts under the kill switch. */
   networkMode: DeviceNetworkMode | "none";
   /** The narrower of the platform and org ceilings (and the provider's outer network). */
@@ -282,20 +278,13 @@ export function effectiveDeviceSandbox(
   };
 }
 
-/**
- * The sandbox of a device with an owner (device model simplification design, §5.2): no platform,
- * org or device layer applies. The internet and localhost are open, no host is granted per call
- * (a private address is an ask of its own), and a call may run outside the sandbox where the
- * provider's runtime can (the owner's consent on the machine is the machine's check). The
- * provider's support decides only that last crossing and, with it, the loopback port grants that
- * phase 4 deletes; before any support is known nothing runs outside.
- */
-export function ownerDeviceSandbox(support: SandboxPermissionSupport | null): DeviceSandbox {
-  const outsideSandbox =
-    support !== null &&
-    support.boundary === "operation" &&
-    support.unavailableReason === undefined &&
-    support.outsideSandbox;
+/** Owner rules ignore organization sandbox settings. Loopback requires current
+ * enrollment and the owner's server consent in addition to provider capability. */
+export function ownerDeviceSandbox(
+  declarations: DeviceProviderDeclarations,
+  outsideConsent = false,
+): DeviceSandbox {
+  const outsideSandbox = declarations.owner && declarations.outsideSandbox;
   return {
     boundary: "operation",
     networkMode: "open",
@@ -303,30 +292,13 @@ export function ownerDeviceSandbox(support: SandboxPermissionSupport | null): De
     hosts: [],
     outsideSandbox,
     perCallHosts: false,
-    loopbackPorts: outsideSandbox && support?.network.loopbackPorts === true,
+    loopbackPorts: outsideSandbox && outsideConsent,
     layer: { network: null, outsideSandbox: outsideSandbox ? null : "provider" },
   };
 }
 
-/**
- * The provider layer of a device from its provider's permission support (support v2): the current
- * runtime report, else the support stored with the device's report, the one layer the crossing
- * ceilings and the Full access consent reach both read. With no support known yet, the kernel
- * assumes no crossing for every provider: the networks open to the device's own choice (the
- * provider still enforces its own, and admission refuses until a report is recorded), no per-call
- * host (as an instance boundary) and nothing outside the sandbox. A support that later allows a
- * crossing therefore widens the reach, so a Full access consent given before it no longer holds
- * and the person confirms again with that crossing shown.
- */
-export function providerLayerOf(
-  support: SandboxPermissionSupport | null,
-): DeviceSandboxProviderLayer {
-  if (support !== null)
-    return {
-      boundary: support.boundary,
-      network: { ...support.network },
-      outsideSandbox: support.outsideSandbox,
-    };
+/** Keep the requested policy intact. baselineRules refuses unsupported allowlists. */
+export function providerLayerOf(): DeviceSandboxProviderLayer {
   return {
     boundary: "instance",
     network: { openPublic: true, allowlist: true, perOperationHosts: false },

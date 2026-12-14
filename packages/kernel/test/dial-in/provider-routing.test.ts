@@ -8,7 +8,6 @@ import {
   type DialInConnectionInfo,
   ExtensionPermissionError,
   isDeviceOfflineError,
-  type SandboxPermissionSupport,
 } from "@capybara-hq/plugin-sdk";
 import {
   FAKE_DIAL_IN_PROTOCOL,
@@ -29,22 +28,16 @@ import { DialInRelay } from "../../src/dial-in/relay.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { TransactionHost } from "../../src/infra/database/transaction-host.js";
 import { DeviceReports } from "../../src/sandbox/device-reports.js";
-import {
-  PermissionAdmissionStale,
-  SandboxOperationIntents,
-} from "../../src/sandbox/operation-intents.js";
+import { SandboxOperationAuthority } from "../../src/sandbox/operation-authority.js";
+
 import { PermissionAuthorityEpochStore } from "../../src/sandbox/permission-authority-epochs.js";
 import { PermissionAuthorityLock } from "../../src/sandbox/permission-authority-lock.js";
 import { permissionScopeHash } from "../../src/sandbox/permission-facts.js";
 import { DeviceProviders } from "../../src/sandbox/providers.js";
-import {
-  FAKE_INSTANCE_PERMISSION_SUPPORT,
-  setFakeReportRevision,
-  setFakeSandboxPermissionSupport,
-} from "../fixtures/plugins/device-fake/index.js";
+import { setFakeReportRevision } from "../fixtures/plugins/device-fake/index.js";
 import { legacyDbFor } from "../helpers/conversations.js";
 import { accountsFor } from "../helpers/identity.js";
-import { SUPPORTS_BOTH, seedInstalledEvidence } from "../helpers/installed-evidence.js";
+import { seedInstalledEvidence } from "../helpers/installed-evidence.js";
 import { MODEL_FAKE } from "../helpers/model-plugins.js";
 import { bootstrapFixture, fakeDialInPkg } from "../helpers/plugin-packages.js";
 import {
@@ -592,7 +585,7 @@ describe("ctx.devices.reportChanged and the device authority epoch", () => {
     )?.full_revision ?? 0;
 
   const currentReport = (deviceId: string) =>
-    withOrgScope(orgId, () => k.app.get(DeviceReports).current(deviceId));
+    withOrgScope(orgId, () => k.app.get(DeviceReports).read(orgId, deviceId));
 
   const storedRevision = async (deviceId: string) =>
     (await currentReport(deviceId))?.revision ?? null;
@@ -681,13 +674,7 @@ describe("ctx.devices.reportChanged and the device authority epoch", () => {
     });
   });
 
-  /**
-   * A conversation of the owner bound to `deviceId` with a running claim and a started call, on
-   * a running instance of `provider` whose installed evidence (its permission support `report`
-   * with the kernel-built identity, which names the stored report revision) is recorded as the
-   * lifecycle records it: what admission proves before any operation.
-   */
-  async function admissionOn(deviceId: string, provider: string, report: SandboxPermissionSupport) {
+  async function admissionOn(deviceId: string, provider: string) {
     const agentId = randomUUID(),
       conversationId = randomUUID(),
       runId = randomUUID(),
@@ -718,98 +705,49 @@ describe("ctx.devices.reportChanged and the device authority epoch", () => {
         instance_limits = EXCLUDED.instance_limits`.execute(raw);
     const version = k.app.get(DeviceProviders).forDevice(provider)?.version;
     if (!version) throw new Error(`${provider} is not loaded`);
-    await seedInstalledEvidence(k, raw, { orgId, deviceId, provider, version, report });
-    const claim = { orgId, conversationId, rootId: conversationId, runId, executionId };
+    await seedInstalledEvidence(k, raw, { orgId, deviceId, provider, version });
+
     const ctx = {
       orgId,
       deviceId,
       holderConversationId: conversationId,
       actor: { accountId: ownerId, conversationId, runId },
     };
-    const intents = k.app.get(SandboxOperationIntents);
-    const invocation = (ordinal: number) => ({
-      claim,
-      callId,
-      deadlineMs: Date.now() + 30_000,
-      ordinal,
-    });
-    return {
-      pend: (ordinal: number) =>
-        withOrgScope(orgId, () =>
-          intents.pending(
-            ctx,
-            invocation(ordinal),
-            { provider, providerVersion: version, generation: "1700000000000" },
-            "stat",
-            { path: "/work/file" },
-            "holder",
-            new AbortController().signal,
-          ),
-        ),
-      admit: (ordinal: number) =>
-        withOrgScope(orgId, () => intents.admit(ctx, invocation(ordinal))),
-    };
+    return () =>
+      withOrgScope(orgId, () =>
+        k.app.get(SandboxOperationAuthority).resolve(ctx, "stat", new AbortController().signal),
+      );
   }
 
-  // Review Focus (index): a report revision changing between an approval being asked and being
-  // granted invalidates it, for an instance-boundary provider (device-fake) as for an
-  // operation-boundary dial-in provider (fake-dial-in), end to end through admission
-  describe.each([
-    ["device-fake", FAKE_INSTANCE_PERMISSION_SUPPORT],
-    ["fake-dial-in", SUPPORTS_BOTH],
-  ] as const)("%s through admission", (name, support) => {
-    it("an operation pending under one report revision is stale after reportChanged; the same revision admits it", async () => {
+  describe.each(["device-fake", "fake-dial-in"] as const)("%s through admission", (name) => {
+    it("binds operation authority to the current report revision", async () => {
       const d = drivers[name]();
-      if (name === "device-fake") await setFakeSandboxPermissionSupport(root, support);
       try {
         const id = await d.device("r1");
-        const a = await admissionOn(id, name, support);
-        // the provider tells r1 again now that an instance runs: its support is stored with it
+        const admit = await admissionOn(id, name);
+        const before = await admit();
         await d.report(id, "r1");
-        await a.pend(0);
-        // told again with the same revision: the pending admission still matches
-        await d.report(id, "r1");
-        expect((await a.admit(0)).state).toBe("admitted");
-        // asked under r1, the provider reports r2 before it is admitted: stale, never admitted
-        await a.pend(1);
+        expect((await admit()).ceilingRevision).toBe(before.ceilingRevision);
         await d.report(id, "r2");
-        expect(await storedRevision(id)).toBe("r2");
-        await expect(a.admit(1)).rejects.toBeInstanceOf(PermissionAdmissionStale);
+        expect((await admit()).ceilingRevision).not.toBe(before.ceilingRevision);
       } finally {
-        if (name === "device-fake") await setFakeSandboxPermissionSupport(root, null);
         await d.close();
       }
     });
   });
 
-  it("a machine that stops allowing outside-sandbox runs resets Full consent once", async () => {
+  it("a report cannot change declarations or grant Full access", async () => {
     const d = drivers["fake-dial-in"]();
     try {
       const id = await d.device("r1");
-      // an instance of the provider: its permission support is read with the report
-      await db
-        .insertInto("device_instances")
-        .values({
-          device_id: id,
-          org_id: orgId,
-          provider: "fake-dial-in",
-          status: "running",
-          handle: JSON.stringify({ id }),
-          fs_status: "ready",
-          had_instance: true,
-        })
-        .execute();
-      await d.report(id, "r2");
-      expect((await currentReport(id))?.support?.outsideSandbox).toBe(true);
       const full = await fullRevision(id);
+      const declarations = k.app.get(DeviceProviders).declarations("fake-dial-in");
       const before = await askedUnder(id);
-      await d.report(id, "r3", { outsideSandbox: false });
-      expect(await fullRevision(id)).toBe(full + 1);
+      await d.report(id, "r2", { outsideSandbox: false });
+      expect(await fullRevision(id)).toBe(full);
       expect(await askedUnder(id)).not.toBe(before);
-      expect((await currentReport(id))?.support?.outsideSandbox).toBe(false);
-      // another revision that keeps it off: the epoch moves, the consent stays
-      await d.report(id, "r4");
-      expect(await fullRevision(id)).toBe(full + 1);
+      expect(await currentReport(id)).not.toHaveProperty("support");
+      expect(k.app.get(DeviceProviders).declarations("fake-dial-in")).toEqual(declarations);
     } finally {
       await d.close();
     }

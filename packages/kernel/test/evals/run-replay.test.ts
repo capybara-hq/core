@@ -36,7 +36,6 @@ import { SandboxOperationAuthority } from "../../src/sandbox/operation-authority
 import { SandboxOperationIntents } from "../../src/sandbox/operation-intents.js";
 import { PermissionCallGrants } from "../../src/sandbox/permission-call-grants.js";
 import { PermissionFacts } from "../../src/sandbox/permission-facts.js";
-import { PermissionRuntimeReports } from "../../src/sandbox/permission-runtime-reports.js";
 import { CommandReviewService } from "../../src/sandbox/review/review.service.js";
 import { SandboxService } from "../../src/sandbox/sandbox.service.js";
 import { ApprovalsService } from "../../src/tools/approvals.service.js";
@@ -1389,7 +1388,6 @@ describe("整轮回放", () => {
         k.app.get(PermissionCallGrants),
         ["issueLocked", "findForAdmission", "forExecution", "assertCurrent"],
       ],
-      [k.app.get(PermissionRuntimeReports), ["recordSupport"]],
       [
         k.app.get(ApprovalsService),
         ["request", "requestNetwork", "requestGit", "requestCommand", "decide"],

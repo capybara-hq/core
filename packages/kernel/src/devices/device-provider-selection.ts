@@ -11,7 +11,7 @@ import { type DeviceProviderEntry, DeviceProviders } from "../sandbox/providers.
 import { readPlatformDefaultProvider } from "./default-provider-setting.js";
 
 /**
- * Which device providers serve an org: the loaded `device-provider@1` extensions switched on in it
+ * Which device providers serve an org: the loaded `device-provider@2` extensions switched on in it
  * (valid config), and the provider a new device gets by default. Everything is read at every call
  * (PG; no in-process cache). In-process providers (`DeviceProviders.register`) are never listed.
  */

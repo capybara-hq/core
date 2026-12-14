@@ -2,8 +2,8 @@ import { randomUUID } from "node:crypto";
 import {
   DEFAULT_SANDBOX_ROOTS,
   type DeviceProvider,
-  type SandboxOperationScope,
-  type SandboxPermissionSupport,
+  type DeviceProviderDeclarations,
+  type OperationRules,
   SandboxScopeDeniedError,
 } from "@capybara-hq/plugin-sdk";
 import { vi } from "vitest";
@@ -22,7 +22,7 @@ import { SandboxService } from "../../src/sandbox/sandbox.service.js";
 import { inSandboxOperations } from "../../src/tools/builtins/sandbox/common.js";
 import { ToolPipeline, type ToolStepContext } from "../../src/tools/pipeline.js";
 import { type ResolvedTool, specHash, ToolRegistry } from "../../src/tools/registry.js";
-import { seedInstalledEvidence } from "./installed-evidence.js";
+import { seedInstalledEvidence, seedOutsideConsent } from "./installed-evidence.js";
 import type { TestKernel } from "./runs.js";
 import { seedConversation } from "./tool-fixtures.js";
 
@@ -32,8 +32,8 @@ export async function permissionFixture(
   toolKey = "Read",
   input: Record<string, unknown> = { file_path: "/work/a" },
   staged = false,
-  /** Overrides the provider's permission support (an operation boundary running outside). */
-  support: Partial<SandboxPermissionSupport> = {},
+  /** Overrides the owner provider declarations. */
+  declarations: Partial<DeviceProviderDeclarations> = {},
 ) {
   const seed = await seedConversation(raw),
     db = kernelDb(raw),
@@ -64,18 +64,7 @@ export async function permissionFixture(
       }),
     })
     .execute();
-  await db
-    .insertInto("device_machines")
-    .values({
-      org_id: seed.orgId,
-      device_id: deviceId,
-      account_id: seed.accountId,
-      credential_hash: randomUUID(),
-      name: "Laptop",
-      os: "darwin",
-      arch: "arm64",
-    })
-    .execute();
+  await seedOutsideConsent(db, { orgId: seed.orgId, deviceId, accountId: seed.accountId });
   await db
     .updateTable("conversations")
     .set({ device_id: deviceId })
@@ -94,6 +83,7 @@ export async function permissionFixture(
       fs_status: "ready",
       had_instance: true,
       instance_limits: JSON.stringify({
+        networkGeneration: 0,
         mode: "auto",
         network: { kind: "open-public", hosts: [] },
       }),
@@ -116,75 +106,49 @@ export async function permissionFixture(
   const failures: unknown[] = [];
   /** The raw errors the tool's error mapping logged (a typed refusal's own message stays here). */
   const warned: unknown[] = [];
-  const scopes: SandboxOperationScope[] = [];
+  const scopes: OperationRules[] = [];
   /** Runs before each scoped operation's effect; an exec also gets its input (no signal). */
   let effectHook:
-    | ((scope: SandboxOperationScope, method: string, input?: unknown) => Promise<void>)
+    | ((scope: OperationRules, method: string, input?: unknown) => Promise<void>)
     | undefined;
+  const effect = async (rules: OperationRules, method: string, path?: string, input?: unknown) => {
+    scopes.push(rules);
+    if (
+      path &&
+      rules.writeRoots !== "instance" &&
+      !rules.writeRoots.some((root) => path === root || path.startsWith(`${root}/`))
+    )
+      throw new SandboxScopeDeniedError(
+        "Fixture enforcement refused access outside the admitted directories",
+      );
+    await effectHook?.(rules, method, input);
+    effects++;
+  };
   const provider = {
-    async permissionSupport() {
-      return {
-        version: 2,
-        restricted: { filesystem: true, network: true, native: true, concurrentScopes: true },
-        boundary: "operation",
-        network: { openPublic: false, allowlist: true, perOperationHosts: true },
-        outsideSandbox: true,
-        background: false,
-        ...support,
-      };
+    declarations: {
+      owner: true,
+      privateHosts: true,
+      outsideSandbox: true,
+      egressAllowlist: false,
+      hostServices: false,
+      ...declarations,
     },
-    async revokeOperation() {},
-    async prepare() {
-      return {
-        async mkdir() {},
-        async writeFile() {},
-        async stat() {
-          return null;
-        },
-      };
+    async stat(_h, { path, rules }) {
+      await effect(rules, "stat", path);
+      return { size: 1, isDir: false };
     },
-    async operation(_h: unknown, scope: SandboxOperationScope) {
-      scopes.push(scope);
-      const check = (target: string, write: boolean) => {
-        const fs = scope.filesystem;
-        if (fs === undefined) throw new Error("The fixture provider has no owner: no rules");
-        if (fs.kind === "device") return;
-        // the fixture's read rule: the project root and the write roots
-        const { projectRoot, writeRoots } = fs;
-        const roots = write
-          ? writeRoots
-          : [...(projectRoot === null ? [] : [projectRoot]), ...writeRoots];
-        if (!roots.some((root) => target === root || target.startsWith(`${root}/`)))
-          throw new SandboxScopeDeniedError(
-            "Fixture enforcement refused access outside the admitted directories",
-          );
-      };
-      return {
-        async stat(target: string) {
-          check(target, false);
-          await effectHook?.(scope, "stat");
-          effects++;
-          return { size: 1, isDir: false };
-        },
-        async readFile(target: string) {
-          check(target, false);
-          await effectHook?.(scope, "readFile");
-          effects++;
-          return new Uint8Array([1]);
-        },
-        async writeFile(target: string) {
-          check(target, true);
-          await effectHook?.(scope, "writeFile");
-          effects++;
-        },
-        async exec({ signal: _signal, ...input }: { signal: AbortSignal }) {
-          await effectHook?.(scope, "exec", input);
-          effects++;
-          return { exitCode: 0, stdout: "", stderr: "", truncated: false, timedOut: false };
-        },
-      };
+    async readFile(_h, { path, rules }) {
+      await effect(rules, "readFile", path);
+      return { data: new Uint8Array([1]), truncated: false };
     },
-  } as unknown as DeviceProvider;
+    async writeFile(_h, { path, rules }) {
+      await effect(rules, "writeFile", path);
+    },
+    async exec(_h, { rules, ...input }) {
+      await effect(rules, "exec", undefined, input);
+      return { exitCode: 0, stdout: "", stderr: "", truncated: false, timedOut: false };
+    },
+  } as DeviceProvider;
   k.app
     .get(DeviceProviders)
     .register({ plugin: "@permission-policy-test", version: "test-1", impl: provider });
@@ -207,14 +171,11 @@ export async function permissionFixture(
   Object.assign((k.app.get(ToolPipeline) as unknown as { deps: object }).deps, {
     permissionOperations: new Set(staged ? [toolKey] : []),
   });
-  if (!provider.permissionSupport) throw new Error("Missing staged support");
-  // the runtime report, committed roots and installed binding admission proves (B-16)
   await seedInstalledEvidence(k, raw, {
     orgId: seed.orgId,
     deviceId,
     provider: "@permission-policy-test",
     version: "test-1",
-    report: await provider.permissionSupport({ id: deviceId }, new AbortController().signal),
   });
   const install = (replica: TestKernel) => {
     replica.app

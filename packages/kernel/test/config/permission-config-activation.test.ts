@@ -227,13 +227,20 @@ async function consentFixture() {
     plugin: "@activation-test",
     version: "test",
     impl: {
-      operation() {
+      declarations: {
+        owner: false,
+        privateHosts: false,
+        outsideSandbox: false,
+        egressAllowlist: true,
+        hostServices: false,
+      },
+      exec() {
         throw new Error("provider IO forbidden");
       },
-      permissionSupport() {
+      stat() {
         throw new Error("provider IO forbidden");
       },
-      revokeOperation() {
+      readFile() {
         throw new Error("provider IO forbidden");
       },
     } as unknown as DeviceProvider,
@@ -245,16 +252,6 @@ async function consentFixture() {
     provider: "@activation-test",
     version: "test",
     applied: { mode: "auto", network: { kind: "open-public", hosts: [] } },
-    // a cloud instance is its own sandbox: an instance boundary, nothing outside it; it enforces
-    // an allowlist only, so its sandbox network names the hosts a removal takes
-    report: {
-      version: 2,
-      boundary: "instance",
-      restricted: null,
-      network: { openPublic: false, allowlist: true, perOperationHosts: false },
-      outsideSandbox: false,
-      background: true,
-    },
   });
   const a = readers();
   await a.publication.initialize();

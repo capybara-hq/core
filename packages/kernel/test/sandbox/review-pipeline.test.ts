@@ -14,7 +14,7 @@ import {
 } from "@capybara-hq/testing";
 import { SchedulerRegistry } from "@nestjs/schedule";
 import { sql } from "kysely";
-import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { AutomationsService } from "../../src/automations/automations.service.js";
 import { AutomationFirer } from "../../src/automations/fire.js";
 import { AUTOMATION_SCAN_JOB } from "../../src/automations/job-ids.js";
@@ -41,11 +41,7 @@ import {
   DEVICE_OF_ANOTHER_ACCOUNT_TEXT,
 } from "../../src/tools/builtins/sandbox/common.js";
 import { PERMISSION_SUPPORT_UNVERIFIED_TEXT, ToolPipeline } from "../../src/tools/pipeline.js";
-import {
-  FAKE_INSTANCE_PERMISSION_SUPPORT,
-  readFakeSandboxOps,
-  setFakeSandboxPermissionSupport,
-} from "../fixtures/plugins/device-fake/index.js";
+import { readFakeSandboxOps } from "../fixtures/plugins/device-fake/index.js";
 import { scriptRules } from "../fixtures/plugins/model-script/index.js";
 import { onlyBuiltins } from "../helpers/disabled-tools.js";
 import { accountsFor } from "../helpers/identity.js";
@@ -1348,8 +1344,6 @@ describe("the first managed call of a device", () => {
   it("a fresh cloud device's first call is reviewed as supported: Full access runs sudo with no ask", async () => {
     // an instance-boundary provider: its first support allows no crossing the consent did not
     // cover (one that did would ask the person to confirm Full again)
-    await setFakeSandboxPermissionSupport(root, FAKE_INSTANCE_PERMISSION_SUPPORT);
-    onTestFinished(() => setFakeSandboxPermissionSupport(root, null));
     const conv = await createConv(owner, orgId, agentId);
     const deviceId = await freshDevice(conv);
     const consent = (
@@ -1388,9 +1382,13 @@ describe("the first managed call of a device", () => {
     expect(r.payload.content).toContain(`Created ${target}`);
   });
 
-  it("a device whose permission support stays unverified refuses an outside Write with no ask", async () => {
-    // the provider reports no usable support: the device stays unprobed after it starts
-    await setFakeSandboxPermissionSupport(root, { version: 99 } as never);
+  it("a device whose instance stays unverified refuses an outside Write with no ask", async () => {
+    const authority = k.app.get(SandboxOperationAuthority);
+    const real = authority.previewCall.bind(authority);
+    const preview = vi.spyOn(authority, "previewCall").mockImplementation(async (...args) => ({
+      ...(await real(...args)),
+      availability: { state: "unprobed", reason: "No committed instance" },
+    }));
     try {
       const conv = await createConv(owner, orgId, agentId);
       await freshDevice(conv);
@@ -1404,7 +1402,7 @@ describe("the first managed call of a device", () => {
       expect(r.payload.content).toBe(PERMISSION_SUPPORT_UNVERIFIED_TEXT);
       expect(await asksOf(conv)).toEqual([]);
     } finally {
-      await setFakeSandboxPermissionSupport(root, null);
+      preview.mockRestore();
     }
   });
 

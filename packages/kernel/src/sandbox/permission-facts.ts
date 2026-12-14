@@ -14,6 +14,7 @@ import { permissionCodePointCompare } from "../conversations/events.js";
 import type { PermissionRoot } from "../conversations/permission-profile-store.js";
 import { DeviceAccess } from "../devices/access.js";
 import { deviceNotFound, projectsUnsupported } from "../devices/errors.js";
+import { serverAllows } from "../devices/owner-consent.js";
 import {
   type DeviceProjectScope,
   machineRefusal,
@@ -26,7 +27,7 @@ import { KernelConfigService } from "../infra/config/kernel-config.service.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import { readOrgSettings } from "../orgs/settings.service.js";
 import { deviceHasOwner } from "./device-owner.js";
-import { storedReport, storedSupport } from "./device-reports.js";
+import { storedReport, storedRevision } from "./device-reports.js";
 import {
   type ConsentReach,
   canonicalHostCeiling,
@@ -56,6 +57,7 @@ import {
   type DeviceNetwork,
   type EffectiveDevicePolicy,
   effectiveDevicePolicy,
+  networkGeneration,
   readDeploymentDevicePolicy,
   readInstanceLimits,
 } from "./modes.js";
@@ -66,7 +68,6 @@ import {
   permissionAvailabilityFor,
 } from "./permission-availability.js";
 import type { AppliedEnvironment, AppliedOuterNetwork } from "./permission-context-types.js";
-import { readCurrentReport } from "./permission-runtime-reports.js";
 import { type DeviceProviderEntry, DeviceProviders } from "./providers.js";
 import { homeOf } from "./review/rules.js";
 
@@ -114,10 +115,7 @@ export class PermissionFacts {
     @Inject(DeviceAccess) private readonly devices: Pick<DeviceAccess, "usable">,
   ) {}
   /**
-   * Current policy and the device sandbox; access is checked by the caller. `sandbox` is the device
-   * sandbox under the device's current runtime report (else the support stored with its report,
-   * else the provider layer assumed before one is recorded), the same under every permission
-   * profile.
+   * Current policy and sandbox from provider declarations and stored settings.
    */
   async readDevice(orgId: string, deviceId: string) {
     const [policy, availability] = await Promise.all([
@@ -134,17 +132,11 @@ export class PermissionFacts {
       hostRefusal: sandbox.refusal,
       /** The provider's description of the device (its stored report, English), or null. */
       description: sandbox.description,
-      /** How to change the device's limits, in its provider's words (stored report, English). */
-      changeHint: sandbox.changeHint,
     };
   }
 
   /**
-   * The effective device sandbox (approval-only profiles design, "Settings model"): the platform,
-   * org, device and provider layers read live and combined by {@link effectiveDeviceSandbox}, one
-   * path for every provider. The device layer is its stored network choice; the provider layer
-   * its current runtime report, else the support stored with its device report (device-provider
-   * spec §6.7), else the layer assumed before any ({@link providerLayerOf}).
+   * Combine the platform, org and device settings with the provider declarations.
    */
   async deviceSandbox(
     orgId: string,
@@ -165,21 +157,13 @@ export class PermissionFacts {
     availability?: PermissionAvailability,
     /** The device's network as it would be stored (a change checked before it is written). */
     pending?: { networkMode: "open" | "allowlist" | "none" | null; networkHosts: string[] },
-    /**
-     * Which provider layer: `ceilings` (the support chain, {@link providerLayerOf}; the consent
-     * reach reads it too) or `lifecycle` (no support: the network an instance is created with is
-     * the device's own choice within the ceilings, never a support read after an earlier
-     * instance, so a support arriving never makes the next use recreate the instance; the
-     * provider enforces what it can).
-     */
-    layer: "ceilings" | "lifecycle" = "ceilings",
   ) {
     const [settings, org, row] = await Promise.all([
       readDeviceSandboxSettings(this.db.db, this.config),
       readOrgSettings(this.db.db, orgId),
       this.db
         .selectFrom("devices")
-        .select(["network_mode", "network_hosts", "report", "provider"])
+        .select(["network_mode", "network_hosts", "report", "provider", "owner_account_id"])
         .where("id", "=", deviceId)
         .where("org_id", "=", orgId)
         .executeTakeFirst(),
@@ -188,14 +172,17 @@ export class PermissionFacts {
     const device: DeviceSandboxDeviceLayer = pending ?? ownNetwork(row);
     const current = availability ?? (await this.availability(orgId, deviceId));
     const entry = row ? this.providers.forDevice(row.provider) : undefined;
-    if (deviceHasOwner(entry)) return this.ownerSandboxFacts(row, current, entry, layer);
-    // the provider's support: its current runtime report, else the one stored with its report
-    const support =
-      layer === "lifecycle"
-        ? null
-        : current.state === "supported" && "report" in current
-          ? current.report
-          : storedSupport(row?.report);
+    if (entry && deviceHasOwner(entry)) {
+      const consent =
+        entry.impl.declarations.outsideSandbox &&
+        !!row?.owner_account_id &&
+        (await serverAllows(
+          this.db.db,
+          { orgId, deviceId, accountId: row.owner_account_id },
+          "outsideSandbox",
+        ));
+      return this.ownerSandboxFacts(row, current, entry, consent);
+    }
     const platform = {
       settings,
       allowHosts: limits.allowHosts,
@@ -207,14 +194,11 @@ export class PermissionFacts {
       ...(org.outsideSandbox !== undefined && { outsideSandbox: org.outsideSandbox }),
       ...(org.deviceNetwork !== undefined && { deviceNetwork: org.deviceNetwork }),
     };
-    const box = effectiveDeviceSandbox(platform, orgLayer, device, providerLayerOf(support));
+    const box = effectiveDeviceSandbox(platform, orgLayer, device, providerLayerOf());
     const report = storedReport(row?.report);
     const hostCeiling = hostGrantCeiling(box, platform, orgLayer);
     return {
       box,
-      /** The provider's support the box was computed with (null: none known yet, or `lifecycle`). */
-      support,
-      /** The device's permission availability the support was read from. */
       availability: current,
       hostCeiling,
       /** The org's effective hosts: what a device's own host list may narrow, never add to. */
@@ -223,8 +207,6 @@ export class PermissionFacts {
       /** Why a host cannot be added to the device's own network list ({@link deviceListAddRefusal}). */
       listAddRefusal: (host: string) => deviceListAddRefusal(host, box, platform, orgLayer),
       description: report?.description.en ?? null,
-      /** How to change the device's limits, in its provider's words (English), or null. */
-      changeHint: report?.changeHint?.en ?? null,
       /**
        * The device's network is an allowlist with a host list of its own: only then can a host
        * join that list (`DevicesService.addNetworkHostsIn`); a device following its org's hosts
@@ -234,7 +216,7 @@ export class PermissionFacts {
       /** The device's own host list (empty unless its network is an allowlist of its own). */
       ownHosts: device.networkMode === "allowlist" ? [...device.networkHosts] : [],
       /** Where its provider applies new limits (`limitsApplyAt`; absent: at its instance). */
-      limitsApplyAt: entry?.impl.limitsApplyAt,
+      limitsApplyAt: undefined,
       owner: false,
       reach: {
         ...(box.projectReach !== undefined && { projectReach: box.projectReach }),
@@ -255,26 +237,14 @@ export class PermissionFacts {
   private ownerSandboxFacts(
     row: { report: unknown } | undefined,
     current: PermissionAvailability,
-    entry: DeviceProviderEntry | undefined,
-    layer: "ceilings" | "lifecycle",
+    entry: DeviceProviderEntry,
+    consent: boolean,
   ) {
-    const support =
-      layer === "lifecycle"
-        ? null
-        : current.state === "supported" && "report" in current
-          ? current.report
-          : storedSupport(row?.report);
-    const outsideSandbox = entry?.impl.declarations.outsideSandbox === true;
-    const box = {
-      ...ownerDeviceSandbox(null),
-      outsideSandbox,
-      layer: { network: null, outsideSandbox: outsideSandbox ? null : ("provider" as const) },
-    };
+    const box = ownerDeviceSandbox(entry.impl.declarations, consent);
     const hostCeiling: HostGrantCeiling = { kind: "hosts", hosts: [] };
     const report = storedReport(row?.report);
     return {
       box,
-      support,
       availability: current,
       hostCeiling,
       orgHosts: [] as string[],
@@ -283,10 +253,9 @@ export class PermissionFacts {
       listAddRefusal: (_host: string): string | null =>
         "this device has an owner: its internet is open and it keeps no network list",
       description: report?.description.en ?? null,
-      changeHint: report?.changeHint?.en ?? null,
       ownList: false,
       ownHosts: [] as string[],
-      limitsApplyAt: entry?.impl.limitsApplyAt,
+      limitsApplyAt: undefined,
       owner: true,
       reach: {
         outsideSandbox: box.outsideSandbox,
@@ -361,17 +330,7 @@ export class PermissionFacts {
     ]);
     const policy = effectiveDevicePolicy(deployment, settings, chosen.mode);
     if (!chosen.found || device.deviceId === undefined) return policy;
-    // an instance's outer network is its sandbox network (its provider enforces it), from the
-    // device's own choice within the ceilings: the same before and after a support is known
-    const box = (
-      await this.deviceSandboxFacts(
-        device.orgId,
-        device.deviceId,
-        { state: "unprobed", reason: "lifecycle" },
-        undefined,
-        "lifecycle",
-      )
-    ).box;
+    const { box } = await this.deviceSandboxFacts(device.orgId, device.deviceId);
     return { ...policy, network: networkOfSandbox(box) };
   }
 
@@ -395,9 +354,7 @@ export class PermissionFacts {
   }
 
   /**
-   * The device's current permission availability: the provider's capability shape, then the
-   * runtime report recorded for its current identity under the provider's version, the same for
-   * every provider. No probe or provider call.
+   * Read the loaded provider without a call or probe.
    */
   private async availability(orgId: string, deviceId: string): Promise<PermissionAvailability> {
     const device = await this.db
@@ -407,16 +364,7 @@ export class PermissionFacts {
       .where("org_id", "=", orgId)
       .executeTakeFirst();
     const provider = device ? this.providers.forDevice(device.provider) : undefined;
-    let availability = permissionAvailabilityFor(provider);
-    if (availability.state === "unprobed" && provider) {
-      availability = (
-        await readCurrentReport(this.db.db, deviceId, provider.plugin, provider.version)
-      ).availability;
-      // a recorded runtime report that cannot enforce the sandbox is the runtime's cause
-      if (availability.state === "unsupported")
-        availability = { ...availability, cause: { kind: "runtime" } };
-    }
-    return availability;
+    return permissionAvailabilityFor(provider);
   }
 
   async readWorkingFacts({
@@ -786,19 +734,8 @@ export class PermissionFacts {
   }
 
   /**
-   * The installed environment of the device's current instance (B1 adapter), read under the
-   * caller's device authority lock: its provider's current runtime report recorded with the
-   * kernel-built identity ({@link readCurrentReport}, which binds the device's report revision),
-   * the same for every provider. Null whenever it cannot be proved: no live instance (none,
-   * creating, destroyed), an instance of another provider than the device's, roots differing from
-   * the committed ones, missing or stale evidence, desired limits waiting for a file reset
-   * (`unapplied`) and applied limits more permissive than the effective desired ones in any
-   * dimension (network kind, a host the desired allowlist does not cover; spec §124): a pending
-   * desired change is never projected as installed. Applied limits narrower than desired stand;
-   * the next use's lifecycle lease applies any change before admitting an operation, and its new
-   * limits change the identity, so that use records the evidence again. Never desired policy,
-   * never a provider call, probe, resume or provisioning; a suspended instance is read as
-   * recorded.
+   * Read committed roots, publication and current declarations under the device lock.
+   * Suspended instances retain their evidence. Pending or wider policy cannot authorize work.
    */
   async readAppliedEnvironmentLocked(input: {
     orgId: string;
@@ -826,7 +763,7 @@ export class PermissionFacts {
   }): Promise<AppliedEnvironment | null> {
     const device = await this.db
       .selectFrom("devices")
-      .select("provider")
+      .select(["provider", "report"])
       .where("id", "=", input.deviceId)
       .where("org_id", "=", input.orgId)
       .where("deleted_at", "is", null)
@@ -840,8 +777,8 @@ export class PermissionFacts {
         "handle",
         "created_at",
         "permission_roots",
-        "permission_runtime_identity",
         "instance_limits",
+        "generation",
       ])
       .where("device_id", "=", input.deviceId)
       .where("org_id", "=", input.orgId)
@@ -850,7 +787,6 @@ export class PermissionFacts {
       !instance?.provider ||
       !instance.handle ||
       !instance.permission_roots ||
-      !instance.permission_runtime_identity ||
       (instance.status !== "running" && instance.status !== "suspended") ||
       device.provider !== instance.provider
     )
@@ -865,19 +801,10 @@ export class PermissionFacts {
       return null;
     const entry = this.providers.forDevice(device.provider);
     if (!entry || entry.plugin !== instance.provider) return null;
-    const evidence = await readCurrentReport(
-      this.db.db,
-      input.deviceId,
-      entry.plugin,
-      entry.version,
-    );
-    if (evidence.identityHash === null || evidence.support === null) return null;
     const limits = readInstanceLimits(instance.instance_limits);
     if (limits.applied === null || limits.unapplied !== null) return null;
-    // an operation-boundary runtime holds its outer boundary per operation in its host
-    // environment (the operation's own network field restricts it); an instance-boundary one's
-    // outer boundary is its applied instance network
-    const boundary = evidence.support.boundary;
+    if (limits.pending !== null || networkGeneration(instance) === undefined) return null;
+    const boundary = entry.impl.declarations.owner ? "operation" : "instance";
     // an instance's applied limits more permissive than the effective desired ones (spec §124)
     // are not the installed authority: unproved until the next use's lifecycle lease applies the
     // narrowing (an operation-boundary runtime's operations carry their own network)
@@ -892,7 +819,15 @@ export class PermissionFacts {
         : instanceOuterNetwork(limits.applied.network);
     if (outerNetwork === null) return null;
     return {
-      revision: evidence.identityHash,
+      revision: permissionScopeHash({
+        provider: entry.plugin,
+        version: entry.version,
+        declarations: entry.impl.declarations,
+        handle: instance.handle,
+        generation: instance.created_at.getTime(),
+        limits: instance.instance_limits,
+        report: storedRevision(device.report),
+      }),
       boundary,
       provider: instance.provider,
       instanceId: instance.handle.id,

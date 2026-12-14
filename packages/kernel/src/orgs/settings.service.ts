@@ -119,7 +119,7 @@ import { can, type OrgRole } from "./roles.js";
  *   delta over the platform's allowlist ({@link DeviceNetworkSettingSchema}). An invalid value
  *   reads as the empty allowlist. A default or ceiling above the platform's ceiling is refused.
  * - `deviceDefaultProvider`: the org's override of the platform's default device provider (the
- *   `device-provider@1` extension that makes a member's default device); absent follows the
+ *   `device-provider@2` extension that makes a member's default device); absent follows the
  *   platform, an invalid stored value reads as absent. Only a provider that is on in the org may
  *   be set (400 `org.device_provider_not_available`).
  * - `platformTool`: the `Platform` builtin for the whole org (Platform tool spec §3): `on`,
@@ -1013,7 +1013,7 @@ export class OrgSettingsService {
     );
   }
 
-  /** Refuses a `deviceDefaultProvider` that is not a `device-provider@1` extension on in the org. */
+  /** Refuses a `deviceDefaultProvider` that is not a `device-provider@2` extension on in the org. */
   private async assertDeviceProviderOn(orgId: string, patch: OrgSettingsPatch): Promise<void> {
     const name = patch.deviceDefaultProvider;
     if (name === undefined || name === null) return;

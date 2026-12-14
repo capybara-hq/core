@@ -127,8 +127,7 @@ export type PermissionReviewSnapshot = Readonly<
      * `allowlist` (the base hosts plus accepted host grants) or `none`. Absent reads as `none`.
      */
     network?: "open-public" | "allowlist" | "none";
-    /** The provider's boundary; absent reads as `operation`. */
-    boundary?: "operation" | "instance";
+
     outsideSandboxCeiling: boolean;
     unattended: boolean;
     fullConsent: boolean;

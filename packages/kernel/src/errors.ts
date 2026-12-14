@@ -78,7 +78,7 @@ export const ERROR_CODES = {
   "retention.confirmation_required": 409,
   "org.security_confirmation_required": 409,
   "org.permission_profile_not_allowed": 400,
-  /** The org's default device provider names an extension that is not a `device-provider@1` provider on in the org. */
+  /** The org's default device provider names an extension that is not a `device-provider@2` provider on in the org. */
   "org.device_provider_not_available": 400,
   /** An org network allowance entry that is malformed, names a link-local address, or is over the cap. */
   "org.network_allowance_invalid": 400,

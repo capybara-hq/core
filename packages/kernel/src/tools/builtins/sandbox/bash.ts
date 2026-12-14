@@ -4,10 +4,8 @@ import {
   type ExecResult,
   isDeviceRequestNotSent,
   isSandboxOperationOutcomeUnknownError,
-  isSandboxPermissionUnsupportedError,
   isSandboxScopeDeniedError,
   isSandboxWorkUnsettledError,
-  type NetworkBlockedHost,
   outsideSandboxConsentOf,
   ToolError,
   type ToolSpec,
@@ -538,11 +536,9 @@ function launchRefusedWhy(e: unknown): { why: string; text?: string } {
         ? "not_sent"
         : isSandboxScopeDeniedError(e)
           ? "denied"
-          : isSandboxPermissionUnsupportedError(e)
-            ? "unsupported"
-            : e instanceof ToolError
-              ? "failed"
-              : undefined,
+          : e instanceof ToolError
+            ? "failed"
+            : undefined,
     ),
   };
 }
@@ -553,9 +549,7 @@ function launchRefusedWhy(e: unknown): { why: string; text?: string } {
  */
 const isRefusal = (e: unknown): boolean =>
   !isSandboxOperationOutcomeUnknownError(e) &&
-  (isSandboxScopeDeniedError(e) ||
-    isSandboxPermissionUnsupportedError(e) ||
-    e instanceof ToolError);
+  (isSandboxScopeDeniedError(e) || e instanceof ToolError);
 
 /**
  * Sandbox-specific signals in a command's output: the EPERM a Seatbelt or Landlock write denial
@@ -590,19 +584,12 @@ const closedAddress = (host: string): boolean => {
 const AUTH_FAILURE_RE =
   /Permission denied \(publickey|Host key verification failed|Authentication failed|authentication required|could not read (?:Username|Password)|Bad credentials|invalid credentials|remote: Permission to \S+ denied|The requested URL returned error: 40[13]|\b401 Unauthorized\b/i;
 /**
- * The hosts a device without an owner refused a command (`network.blocked`). A device with an
- * owner reports its private-network asks instead (`ExecNetworkReport`), which are no refusal of
- * the public network and no host list here.
- */
-export const blockedHostsOf = (r: ExecResult): NetworkBlockedHost[] =>
-  r.network !== undefined && "blocked" in r.network ? r.network.blocked : [];
-/**
  * A device with an owner's network report (`ExecNetworkReport`): the private addresses the
  * command was refused, asked as class `private` ({@link privateAskHosts}: never metadata), and the
  * private hosts it reached. Empty lists for any other report.
  */
 export const ownerNetworkOf = (r: ExecResult): { asks: ReportedHost[]; privateAccess: string[] } =>
-  r.network !== undefined && "asks" in r.network
+  r.network !== undefined
     ? {
         asks: privateAskHosts(r.network.asks),
         privateAccess: [...new Set(r.network.privateAccess.map((h) => h.toLowerCase()))],
@@ -610,7 +597,7 @@ export const ownerNetworkOf = (r: ExecResult): { asks: ReportedHost[]; privateAc
     : { asks: [], privateAccess: [] };
 /**
  * How a finished command failed in a way the OS sandbox may have caused: `network` for a host the
- * device refused (`network.blocked`), the proxy's refusal or a direct connect to a closed address;
+ * device refused (`network.asks`), the proxy's refusal or a direct connect to a closed address;
  * `other` for a sandbox-specific message; null when neither, or on a credential or auth failure.
  */
 export const sandboxDenial = (r: ExecResult): "network" | "other" | null => {
@@ -618,7 +605,6 @@ export const sandboxDenial = (r: ExecResult): "network" | "other" | null => {
   const out = `${r.stdout}\n${r.stderr}`;
   if (AUTH_FAILURE_RE.test(out)) return null;
   if (
-    blockedHostsOf(r).length > 0 ||
     ownerNetworkOf(r).asks.length > 0 ||
     SANDBOX_PROXY_REFUSED_RE.test(out) ||
     [...out.matchAll(DIRECT_CONNECT_FAILED_RE)].some((m) => closedAddress(m[1] as string))
@@ -734,7 +720,7 @@ export function sandboxBashTool(deps: SandboxToolDeps): BuiltinTool {
         }),
       );
       const owner = ownerNetworkOf(r);
-      const blocked: ReportedHost[] = [...blockedHostsOf(r), ...owner.asks];
+      const blocked = owner.asks;
       // kernel-internal (auto mode spec §6, P-D13): `gh auth login --web`'s device code, which the
       // pipeline shows to the person. It never becomes part of the result the model sees.
       const loginCode = parseDeviceCode(`${r.stdout}\n${r.stderr}`);

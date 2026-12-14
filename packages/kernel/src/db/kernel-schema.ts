@@ -8,7 +8,6 @@ import type {
   ParsedTheme,
   PermissionProfile,
   SandboxHandle,
-  SandboxPermissionSupport,
   SandboxRoots,
   SiteAccessAction,
   SkillInvocation,
@@ -43,7 +42,6 @@ import type {
   PermissionScopeKind,
 } from "../sandbox/permission-call-types.js";
 import type { PermissionConfigProjection } from "../sandbox/permission-config-publication.js";
-import type { PermissionRuntimeIdentity } from "../sandbox/permission-runtime-reports.js";
 
 /** 带默认值的时间戳列：插入可省略，读出为 Date。 */
 type Ts = ColumnType<Date, Date | string | undefined, Date | string>;
@@ -1446,11 +1444,6 @@ export interface DevicesTable {
 /** 0088_environments.sql, renamed in 0105: the instance and file system of a device. */
 export interface DeviceInstancesTable {
   permission_roots: ColumnType<SandboxRoots | null, string | null | undefined, string | null>;
-  permission_runtime_identity: ColumnType<
-    PermissionRuntimeIdentity | null,
-    string | null | undefined,
-    string | null
-  >;
   device_id: string;
   org_id: string;
   provider: ColumnType<string | null, string | null | undefined, string | null>;
@@ -2717,7 +2710,7 @@ export interface DevicePermissionReportsTable {
   provider_version: string;
   instance_generation: string;
   identity_hash: string;
-  report: Json<SandboxPermissionSupport>;
+  report: Json<unknown>;
   observed_at: Ts;
 }
 

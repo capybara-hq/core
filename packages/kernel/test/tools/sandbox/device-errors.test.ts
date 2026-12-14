@@ -6,7 +6,6 @@ import {
   outsideSandboxConsentMessage,
   outsideSandboxConsentOf,
   SandboxOperationOutcomeUnknownError,
-  SandboxPermissionUnsupportedError,
   SandboxScopeDeniedError,
   SandboxScopeValidationError,
   SandboxWorkUnsettledError,
@@ -32,7 +31,6 @@ import {
   OUTCOME_UNKNOWN_TOOL_TEXT,
   OUTSIDE_SANDBOX_CEILING_TOOL_TEXT,
   outsideSandboxConsentText,
-  PERMISSION_UNSUPPORTED_TOOL_TEXT,
   PermissionAdmissionUnavailable,
   PLATFORM_OUTSIDE_SANDBOX_OFF_TOOL_TEXT,
   SCOPE_DENIED_TOOL_TEXT,
@@ -189,11 +187,6 @@ describe("sandbox tool errors", () => {
   it.each([
     ["scope denied", new SandboxScopeDeniedError("provider secret /etc/x"), SCOPE_DENIED_TOOL_TEXT],
     [
-      "profile unsupported",
-      new SandboxPermissionUnsupportedError("provider secret runtime"),
-      PERMISSION_UNSUPPORTED_TOOL_TEXT,
-    ],
-    [
       "earlier work unsettled",
       new SandboxWorkUnsettledError("provider secret busy"),
       WORK_UNSETTLED_TOOL_TEXT,
@@ -256,15 +249,6 @@ describe("sandbox tool errors", () => {
     expect(message(mapped)).toBe(
       "This device's runtime cannot enforce its sandbox, so nothing ran. Ask the device's owner to update its device program (or a super admin to update its device plugin), or continue without the device.",
     );
-  });
-
-  it("a device's own unsupported refusal no longer blames the permission profile", () => {
-    const mapped = mapSandboxError(new SandboxPermissionUnsupportedError("x"), undefined);
-    expect(message(mapped)).toBe(
-      "This device refused to run the operation because it cannot enforce its sandbox limits, so nothing ran. Ask the device's owner to update its device program (or a super admin to update its device plugin), or continue without the device.",
-    );
-    expect(message(mapped)).not.toContain("permission profile");
-    expect(message(mapped)).toBe(PERMISSION_UNSUPPORTED_TOOL_TEXT);
   });
 
   // a machine's outside-sandbox consent refusal (#1556 e2): kernel words per reason, never the

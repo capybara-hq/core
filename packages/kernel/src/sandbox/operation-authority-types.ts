@@ -1,9 +1,4 @@
-import {
-  type SandboxBrowseScope,
-  type SandboxOperationScope,
-  SandboxScopeDeniedError,
-  validateAllowHost,
-} from "@capybara-hq/plugin-sdk";
+import { SandboxScopeDeniedError, validateAllowHost } from "@capybara-hq/plugin-sdk";
 /**
  * A call that asked to run outside the sandbox (`sandbox: "escalated"`) whose escalation grant no
  * longer matches at admission: the device, its outside-sandbox setting or the permission scope
@@ -15,29 +10,6 @@ export class EscalationGrantMissingError extends SandboxScopeDeniedError {
 }
 export const isEscalationGrantMissing = (e: unknown): boolean =>
   e instanceof Error && (e as { escalationGrantMissing?: unknown }).escalationGrantMissing === true;
-/**
- * Whether an operation scope runs outside the sandbox and so needs the outside-sandbox ceiling and
- * the runtime's support for it: only an escalated call (`filesystem: device`, `network:
- * environment`), under any profile. A Full access call is sandboxed like any other.
- */
-export const isFullExecutionScope = (scope: SandboxOperationScope | SandboxBrowseScope): boolean =>
-  "profile" in scope &&
-  scope.filesystem !== undefined &&
-  scope.filesystem.kind === "device" &&
-  scope.network.kind === "environment";
-
-/**
- * Whether an operation scope uses the open public network (what an allowlist narrowing takes). A
- * device with an owner (its scope carries `rules`) is never narrowed by a platform or org network
- * setting, so its open internet does not count.
- */
-export const usesOpenNetwork = (scope: SandboxOperationScope | SandboxBrowseScope): boolean =>
-  "profile" in scope && scope.network !== undefined && scope.network.kind === "open-public";
-
-/** An owner device's escalated call: its rules run it outside the sandbox (this call only). */
-export const isOwnerOutsideScope = (scope: SandboxOperationScope | SandboxBrowseScope): boolean =>
-  "rules" in scope && scope.rules?.outsideSandbox === true;
-
 export const isExecutionMethod = (method: string): method is "exec" | "backgroundStart" =>
   method === "exec" || method === "backgroundStart";
 

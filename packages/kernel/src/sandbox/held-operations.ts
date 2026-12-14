@@ -15,6 +15,15 @@ import {
 import { parseOpResult } from "@capybara-hq/plugin-sdk/device-protocol";
 import { linkSignals } from "../linked-signal.js";
 
+export type PreparationPurpose = "attachments" | "skills";
+export interface SandboxPreparation {
+  stat(path: string, signal: AbortSignal): ReturnType<DeviceProvider["stat"]>;
+  readFile(
+    path: string,
+    opts: { maxBytes: number; signal: AbortSignal },
+  ): ReturnType<DeviceProvider["readFile"]>;
+  writeFile(path: string, bytes: Uint8Array, signal: AbortSignal): Promise<void>;
+}
 export interface SandboxBrowse {
   stat(path: string, signal: AbortSignal): ReturnType<DeviceProvider["stat"]>;
   list(

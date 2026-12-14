@@ -18,13 +18,10 @@ import type { ManagedDevicePathsV1 } from "../../src/conversations/events.js";
 import { kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import { ConversationDevices } from "../../src/devices/conversation-devices.js";
-import { DeviceRequestNotSentError, isDeviceRequestNotSent } from "../../src/dial-in/relay.js";
+import { DeviceRequestNotSentError } from "../../src/dial-in/relay.js";
 import { KernelConfigService } from "../../src/infra/config/kernel-config.service.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
-import {
-  runOutsideTransaction,
-  TransactionHost,
-} from "../../src/infra/database/transaction-host.js";
+import { runOutsideTransaction } from "../../src/infra/database/transaction-host.js";
 import { createLogger } from "../../src/log.js";
 import { MembersService } from "../../src/orgs/members.service.js";
 import {
@@ -43,15 +40,9 @@ import {
   ManagedDeviceContextRecorder,
 } from "../../src/sandbox/managed-device-context.js";
 import { SandboxOperationAuthority } from "../../src/sandbox/operation-authority.js";
-import { SandboxOperationIntents } from "../../src/sandbox/operation-intents.js";
 import { PermissionAuthorityLock } from "../../src/sandbox/permission-authority-lock.js";
 import { PermissionConfigPublication } from "../../src/sandbox/permission-config-publication.js";
 import { PermissionFacts } from "../../src/sandbox/permission-facts.js";
-import { PermissionInstanceWrites } from "../../src/sandbox/permission-instance-writes.js";
-import {
-  PermissionRuntimeReports,
-  readRuntimeReport,
-} from "../../src/sandbox/permission-runtime-reports.js";
 import { DeviceProviders } from "../../src/sandbox/providers.js";
 import { SandboxService } from "../../src/sandbox/sandbox.service.js";
 import {
@@ -68,7 +59,7 @@ import { truncateTables } from "../helpers/db.js";
 import { MODEL_PLUGINS_CONFIG } from "../helpers/model-plugins.js";
 import { startKernel, type TestKernel } from "../helpers/runs.js";
 import { seedConversation } from "../helpers/tool-fixtures.js";
-import { REPORTS, startRun } from "../runtime/permission-context-fixture.js";
+import { startRun } from "../runtime/permission-context-fixture.js";
 
 /**
  * Gate 9.4 / Task 8 shared writer (permission context replay spec B3): the managed device context
@@ -101,8 +92,12 @@ beforeAll(async () => {
   );
   raw = createDb(pg.url, 5);
   const provider = {
-    async permissionSupport() {
-      return REPORTS.both;
+    declarations: {
+      owner: false,
+      egressAllowlist: true,
+      outsideSandbox: false,
+      privateHosts: false,
+      hostServices: false,
     },
     // a provider that offers projects (what a project path may be is its own rule)
     async list() {
@@ -111,19 +106,9 @@ beforeAll(async () => {
     async scan() {
       return [];
     },
-    async revokeOperation() {},
-    async prepare() {
+    async stat() {
       order.push("prepare");
-      return {
-        async mkdir() {},
-        async writeFile() {},
-        async stat() {
-          return null;
-        },
-      };
-    },
-    async operation() {
-      throw new Error("no device operation in these cases");
+      return null;
     },
   } as unknown as DeviceProvider;
   k.app.get(DeviceProviders).register({ plugin: PROVIDER, version: "test-1", impl: provider });
@@ -187,21 +172,12 @@ async function seed(opts: { project?: string } = {}) {
       fs_status: "ready",
       had_instance: true,
       instance_limits: JSON.stringify({
+        networkGeneration: 0,
         mode: "auto",
         network: { kind: "open-public", hosts: [] },
       }),
     })
     .execute();
-  await withOrgScope(s.orgId, () =>
-    k.app.get(TransactionHost).run(async () => {
-      await k.app
-        .get(PermissionAuthorityLock)
-        .acquire({ orgId: s.orgId, deviceId }, { kind: "write", level: "device" });
-      await k.app
-        .get(PermissionRuntimeReports)
-        .recordSupport(deviceId, PROVIDER, "test-1", REPORTS.both);
-    }),
-  );
   await db
     .updateTable("conversations")
     .set({ device_id: deviceId, permission_profile: "request-approval" })
@@ -667,10 +643,6 @@ describe("managed device context writer in the real common.ts route", () => {
 describe("cloud installed evidence in the real lifecycle", () => {
   const CLOUD = "@cloud-evidence-test";
   let root: string;
-  /** Every provider permission support read, in order (readers must never add one). */
-  const probes: string[] = [];
-  /** Set: the provider's permission support read fails (a provider that cannot report). */
-  let supportFails = false;
   const register = (version: string, options: Parameters<typeof createFakeSandbox>[1] = {}) => {
     const base = createFakeSandbox(root, options);
     k.app.get(DeviceProviders).register({
@@ -678,16 +650,9 @@ describe("cloud installed evidence in the real lifecycle", () => {
       version,
       impl: {
         ...base,
-        async permissionSupport() {
-          probes.push(version);
-          if (supportFails) throw new Error("permission support unavailable");
-          // a cloud instance is its own sandbox (an instance boundary)
-          return REPORTS.instance;
-        },
-        // the trusted preparation runs only once admission admitted its scope
-        async prepare(h, scope, signal) {
-          order.push("prepare");
-          return (base.prepare as NonNullable<DeviceProvider["prepare"]>)(h, scope, signal);
+        async stat(h, args, signal) {
+          if (args.path.endsWith("/probe")) order.push("prepare");
+          return base.stat(h, args, signal);
         },
       },
     });
@@ -699,8 +664,6 @@ describe("cloud installed evidence in the real lifecycle", () => {
     await rm(root, { recursive: true, force: true });
   });
   beforeEach(() => {
-    probes.length = 0;
-    supportFails = false;
     register("v1");
   });
 
@@ -747,35 +710,14 @@ describe("cloud installed evidence in the real lifecycle", () => {
       () => "admitted",
       (e: unknown) => (e instanceof Error ? e.message : String(e)),
     );
-  const availability = async (f: Fixture, version: string) =>
-    (await readRuntimeReport(f.db, f.deviceId, CLOUD, version)).state;
-
+  const evidence = (f: Fixture) =>
+    withOrgScope(f.orgId, () => k.app.get(PermissionFacts).readHeldEnvironment(f));
   it("a cloud device without an instance is provisioned by its first managed call, which records its evidence with the handle commit and is admitted", async () => {
     const f = await seedCloud();
     // before provisioning: honest about the missing instance, and still provisionable
-    expect(await availability(f, "v1")).toBe("unprobed");
-    expect(await admission(f)).toBe("Checked when this device starts");
-    const writes = k.app.get(PermissionInstanceWrites);
-    const commit = writes.commitHandle.bind(writes);
-    let committing = false;
-    vi.spyOn(writes, "commitHandle").mockImplementation(async (...args) => {
-      committing = true;
-      try {
-        return await commit(...args);
-      } finally {
-        committing = false;
-      }
-    });
-    const reports = k.app.get(PermissionRuntimeReports);
-    const recordSupport = reports.recordSupport.bind(reports);
-    const recordedDuringCommit: boolean[] = [];
-    vi.spyOn(reports, "recordSupport").mockImplementation(async (...args) => {
-      recordedDuringCommit.push(committing);
-      return recordSupport(...args);
-    });
+    expect(await evidence(f)).toBeNull();
+    expect(await admission(f)).toMatch(/not verified yet/);
     await call(f);
-    expect(recordedDuringCommit).toEqual([true]);
-    expect(probes).toEqual(["v1"]);
     expect(order).toEqual(["prepare", "callback"]);
     expect((await managedPaths(f)).map((p) => p.payload)).toEqual([
       {
@@ -785,39 +727,16 @@ describe("cloud installed evidence in the real lifecycle", () => {
         workingRoot: DEFAULT_SANDBOX_ROOTS.workspace,
       },
     ]);
-    const instance = await f.db
-      .selectFrom("device_instances")
-      .select(["created_at", "permission_runtime_identity"])
-      .where("device_id", "=", f.deviceId)
-      .executeTakeFirstOrThrow();
-    const report = await f.db
-      .selectFrom("device_permission_reports")
-      .selectAll()
-      .where("device_id", "=", f.deviceId)
-      .executeTakeFirstOrThrow();
-    expect(report).toMatchObject({
-      provider: CLOUD,
-      provider_version: "v1",
-      instance_generation: String(instance.created_at.getTime()),
-      report: REPORTS.instance,
-    });
-    expect(instance.permission_runtime_identity?.instanceGeneration).toBe(
-      String(instance.created_at.getTime()),
-    );
-    expect(await availability(f, "v1")).toBe("supported");
+    expect(await evidence(f)).toMatchObject({ provider: CLOUD, roots: DEFAULT_SANDBOX_ROOTS });
     expect(await admission(f)).toBe("admitted");
   });
 
-  it("a changed provider version makes the evidence unprobed until the next use records it again", async () => {
+  it("a provider version change invalidates held evidence without probing", async () => {
     const f = await seedCloud();
     await call(f);
+    const before = await evidence(f);
     register("v2");
-    expect(await availability(f, "v2")).toBe("unprobed");
-    expect(await admission(f)).toBe("Checked when this device starts");
-    expect(probes).toEqual(["v1"]);
-    await call(f);
-    expect(probes).toEqual(["v1", "v2"]);
-    expect(await availability(f, "v2")).toBe("supported");
+    expect((await evidence(f))?.revision).not.toBe(before?.revision);
     expect(await admission(f)).toBe("admitted");
   });
 
@@ -834,7 +753,7 @@ describe("cloud installed evidence in the real lifecycle", () => {
       })
       .where("device_id", "=", f.deviceId)
       .execute();
-    expect(await availability(f, "v1")).toBe("unprobed");
+    expect(await evidence(f)).toBeNull();
     expect(await admission(f)).not.toBe("admitted");
   });
 
@@ -855,7 +774,7 @@ describe("cloud installed evidence in the real lifecycle", () => {
       .where("device_id", "=", f.deviceId)
       .execute();
     const opsBefore = (await readFakeSandboxOps(root)).length;
-    expect(await availability(f, "v1")).toBe("supported");
+    expect(await evidence(f)).not.toBeNull();
     expect(
       (
         await withOrgScope(f.orgId, () =>
@@ -865,14 +784,12 @@ describe("cloud installed evidence in the real lifecycle", () => {
     ).toBe("supported");
     expect(await admission(f)).toBe("admitted");
     // readers never probe, resume or provision
-    expect(probes).toEqual(["v1"]);
     expect((await readFakeSandboxOps(root)).length).toBe(opsBefore);
     await call(f);
     expect((await readFakeSandboxOps(root)).slice(opsBefore).map((op) => op[0])).toContain(
       "resume",
     );
-    expect(probes).toEqual(["v1", "v1"]);
-    expect(await availability(f, "v1")).toBe("supported");
+    expect(await evidence(f)).not.toBeNull();
   });
 
   /** The org's allowlist names the hosts these tests narrow to (beside the platform's). */
@@ -919,7 +836,6 @@ describe("cloud installed evidence in the real lifecycle", () => {
     // the next use applies the narrowing under the exclusive lease and records the evidence again
     await call(f);
     expect((await appliedLimits(f))?.network?.hosts).toEqual(["a.example"]);
-    expect(probes).toEqual(["v1", "v1"]);
     expect(await admission(f)).toBe("admitted");
   });
 
@@ -937,64 +853,16 @@ describe("cloud installed evidence in the real lifecycle", () => {
     expect(await admission(f)).toMatch(/not verified yet/);
   });
 
-  it("a holder whose probed limits changed meanwhile never overwrites the newer evidence", async () => {
+  it("a pending network publication blocks held evidence until committed", async () => {
     const f = await seedCloud();
     await call(f);
-    const row = await f.db
-      .selectFrom("device_instances")
-      .select(["handle", "created_at", "instance_limits"])
-      .where("device_id", "=", f.deviceId)
-      .executeTakeFirstOrThrow();
-    if (!row.handle) throw new Error("expected a provisioned cloud instance");
-    const stale = { handle: row.handle, createdAt: row.created_at.getTime(), limits: null };
-    const before = await f.db
-      .selectFrom("device_permission_reports")
-      .select(["report", "observed_at"])
-      .where("device_id", "=", f.deviceId)
-      .executeTakeFirstOrThrow();
-    const recorded = await withOrgScope(f.orgId, () =>
-      runOutsideTransaction(() =>
-        k.app
-          .get(PermissionInstanceWrites)
-          .recordSupport(
-            f.orgId,
-            f.deviceId,
-            stale,
-            { provider: CLOUD, version: "v1", report: REPORTS["full-only"] },
-            new AbortController().signal,
-          ),
-      ),
-    );
-    expect(recorded).toBe(false);
-    expect(
-      await f.db
-        .selectFrom("device_permission_reports")
-        .select(["report", "observed_at"])
-        .where("device_id", "=", f.deviceId)
-        .executeTakeFirstOrThrow(),
-    ).toEqual(before);
-  });
-
-  it("a resume whose permission support cannot be read clears the evidence: unprobed, not stale-supported", async () => {
-    const f = await seedCloud();
-    await call(f);
-    const row = await f.db
-      .selectFrom("device_instances")
-      .select("handle")
-      .where("device_id", "=", f.deviceId)
-      .executeTakeFirstOrThrow();
-    const provider = k.app.get(DeviceProviders).forDevice(CLOUD);
-    if (!provider || !row.handle) throw new Error("expected a provisioned cloud instance");
-    await provider.impl.suspend(row.handle, new AbortController().signal);
+    const limits = await appliedLimits(f);
     await f.db
       .updateTable("device_instances")
-      .set({ status: "suspended", suspended_at: new Date() })
+      .set({ instance_limits: JSON.stringify({ ...limits, pending: limits }) })
       .where("device_id", "=", f.deviceId)
       .execute();
-    supportFails = true;
-    const err = await failure(call(f));
-    expect((err as ToolError).message).toBe(MANAGED_DEVICE_CONTEXT_UNAVAILABLE_TEXT);
-    expect(await availability(f, "v1")).toBe("unprobed");
+    expect(await evidence(f)).toBeNull();
     expect(await admission(f)).not.toBe("admitted");
   });
 
@@ -1022,7 +890,7 @@ describe("cloud installed evidence in the real lifecycle", () => {
     }
   });
 
-  it("a request refused as not sent is recorded as a definite not_sent failure, never an unknown outcome", async () => {
+  it("a stat refused before send has no effect or journal entry", async () => {
     register("v1");
     const base = k.app.get(DeviceProviders).forDevice(CLOUD);
     if (!base) throw new Error("expected the cloud provider");
@@ -1033,11 +901,8 @@ describe("cloud installed evidence in the real lifecycle", () => {
       ...base,
       impl: {
         ...base.impl,
-        async operation() {
-          const notSent = async (): Promise<never> => {
-            throw new DeviceRequestNotSentError("connection changed before stat was sent");
-          };
-          return { exec: notSent, readFile: notSent, writeFile: notSent, stat: notSent };
+        async stat() {
+          throw new DeviceRequestNotSentError("connection changed before stat was sent");
         },
       },
     });
@@ -1080,20 +945,13 @@ describe("cloud installed evidence in the real lifecycle", () => {
     // the tool route maps the typed refusal to its kernel-written text (nothing ran; safe to retry)
     expect(err).toBeInstanceOf(ToolError);
     expect((err as ToolError).message).toBe(DEVICE_REQUEST_NOT_SENT_TOOL_TEXT);
-    const intents = k.app.get(SandboxOperationIntents);
-    const row = await f.db
-      .selectFrom("sandbox_operation_intents")
-      .selectAll()
-      .where("device_id", "=", f.deviceId)
-      .where("method", "=", "stat")
-      .executeTakeFirstOrThrow();
-    expect(row).toMatchObject({ state: "completed", outcome_unknown: false });
-    // the recorded result replays as the same typed not-sent refusal, not a plain denial
-    const replayed = await intents.result(row).then(
-      () => null,
-      (e: unknown) => e,
-    );
-    expect(isDeviceRequestNotSent(replayed)).toBe(true);
+    expect(
+      await f.db
+        .selectFrom("sandbox_operation_intents")
+        .select("operation_id")
+        .where("device_id", "=", f.deviceId)
+        .execute(),
+    ).toEqual([]);
   });
 
   it("an instance gone before the request was sent is not_sent, rebuilt, and a retry runs (#643)", async () => {
@@ -1115,19 +973,12 @@ describe("cloud installed evidence in the real lifecycle", () => {
       ...base,
       impl: {
         ...base.impl,
-        async operation(h, scope, signal) {
-          const real = await base.impl.operation?.(h, scope, signal);
-          if (!real) throw new Error("expected the cloud provider's operations");
-          return {
-            ...real,
-            async stat(...args: Parameters<typeof real.stat>) {
-              if (refusals++ === 0)
-                throw new DeviceRequestNotSentError("the machine's runtime changed; not sent", {
-                  cause: new SandboxGoneError("the instance is gone"),
-                });
-              return real.stat(...args);
-            },
-          };
+        async stat(...args) {
+          if (refusals++ === 0)
+            throw new DeviceRequestNotSentError("the machine changed", {
+              cause: new SandboxGoneError("the instance is gone"),
+            });
+          return base.impl.stat(...args);
         },
       },
     });
@@ -1177,7 +1028,7 @@ describe("cloud installed evidence in the real lifecycle", () => {
       .where("device_id", "=", f.deviceId)
       .where("method", "=", "stat")
       .execute();
-    expect(rows).toEqual([{ state: "completed", outcome_unknown: false }]);
+    expect(rows).toEqual([]);
     // the gone instance was rebuilt on the kept files at once
     const after = await instance();
     expect(after.created_at.getTime()).not.toBe(before.created_at.getTime());

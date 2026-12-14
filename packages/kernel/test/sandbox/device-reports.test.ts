@@ -3,13 +3,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import type {
-  DeviceProvider,
-  DeviceRef,
-  DeviceReport,
-  SandboxHandle,
-  SandboxPermissionSupport,
-} from "@capybara-hq/plugin-sdk";
+import type { DeviceProvider, DeviceRef, DeviceReport } from "@capybara-hq/plugin-sdk";
 import { startTestPostgres, startTestRedis, type TestContainer } from "@capybara-hq/testing";
 import { Redis } from "ioredis";
 import { sql } from "kysely";
@@ -25,8 +19,6 @@ import { guardProviderConnection } from "../../src/sandbox/unreachable.js";
 import {
   createFakeSandbox,
   DEFAULT_DESCRIPTION,
-  FAKE_INSTANCE_PERMISSION_SUPPORT,
-  FAKE_PERMISSION_SUPPORT,
   readFakeSandboxOps,
 } from "../fixtures/plugins/device-fake/index.js";
 import { truncateTables } from "../helpers/db.js";
@@ -53,8 +45,6 @@ let conversationId: string;
 let fake: DeviceProvider;
 /** What the provider's `report` does now (default: the fake's own answer). */
 let answer: (device: DeviceRef, signal: AbortSignal) => Promise<unknown>;
-/** What the provider's `permissionSupport` does now (default: the fake's own answer). */
-let supportAnswer: (h: SandboxHandle, signal: AbortSignal) => Promise<unknown>;
 let reportCalls: number;
 let entry: DeviceProviderEntry;
 let reports: DeviceReports;
@@ -111,8 +101,6 @@ beforeEach(async () => {
   root = await mkdtemp(join(tmpdir(), "cap-device-report-"));
   fake = createFakeSandbox(root);
   answer = (device, sig) => fake.report(device, sig);
-  supportAnswer = (h, sig) =>
-    (fake.permissionSupport as NonNullable<typeof fake.permissionSupport>)(h, sig);
   reportCalls = 0;
   // the provider the kernel sees: the fake with a scriptable `report`
   const impl = Object.create(fake) as DeviceProvider;
@@ -121,9 +109,6 @@ beforeEach(async () => {
       reportCalls++;
       return answer(device, sig);
     },
-  });
-  Object.defineProperty(impl, "permissionSupport", {
-    value: (h: SandboxHandle, sig: AbortSignal) => supportAnswer(h, sig),
   });
   entry = { plugin: "device-fake", version: "1.0.0", impl };
   warn = vi.fn();
@@ -176,10 +161,6 @@ const stored = (deviceId: string) =>
     .select(["report", "report_at"])
     .where("id", "=", deviceId)
     .executeTakeFirstOrThrow();
-/**
- * The stored report's own text and its time, without the runtime support the lifecycle stores
- * with it (`recordSupport` keeps `report.support` current even while no report is stored).
- */
 const reportText = async (id: string) => {
   const row = await stored(id);
   return {
@@ -290,8 +271,6 @@ describe("the stored device report", () => {
     );
     expect(await reports.read(orgId, id)).toBeNull();
 
-    // a first use whose report fails stores no report (only the runtime support the lifecycle
-    // records), and the use still runs
     const other = await seedDevice(raw, orgId, accountId);
     await run(s, other);
     expect(await reportText(other)).toEqual({ revision: null, report_at: null });
@@ -363,12 +342,6 @@ describe("the stored device report", () => {
   });
 });
 
-/**
- * The report revision drives the provider-neutral device authority epoch (device-provider spec
- * §6.7): `changed` (behind `ctx.devices.reportChanged`) and a kernel refresh both publish a device
- * ceiling change when a stored revision is replaced, revoking running work only for the crossings
- * the provider's new permission support can no longer enforce.
- */
 describe("the report revision and the device authority epoch", () => {
   /** The device's authority epoch row (absent: revision 0, never written). */
   const epoch = async (deviceId: string) =>
@@ -379,103 +352,12 @@ describe("the report revision and the device authority epoch", () => {
       .where("id", "=", deviceId)
       .executeTakeFirst()) ?? { revision: 0, full_revision: 0 };
 
-  /** A running instance of `device-fake` for the device, so `changed` reads its support. */
-  const seedInstance = async (deviceId: string) => {
-    await db
-      .insertInto("device_instances")
-      .values({
-        device_id: deviceId,
-        org_id: orgId,
-        provider: "device-fake",
-        status: "running",
-        handle: JSON.stringify({ id: `inst-${deviceId}` }),
-        fs_status: "ready",
-        had_instance: true,
-      })
-      .execute();
-  };
-
-  /** A started operation on the device: escalated (outside the sandbox) or not, with hosts. */
-  const seedIntent = async (
-    deviceId: string,
-    o: { escalated: boolean; hosts?: string[] },
-  ): Promise<string> => {
-    const operationId = randomUUID();
-    const scope = o.escalated
-      ? {
-          profile: "approve-for-me",
-          filesystem: { kind: "device" },
-          network: { kind: "environment" },
-        }
-      : {
-          profile: "approve-for-me",
-          filesystem: { kind: "scoped", projectRoot: "/workspace", writeRoots: ["/workspace"] },
-          network: { kind: "allowlist", hosts: o.hosts ?? [] },
-        };
-    await db
-      .insertInto("sandbox_operation_intents")
-      .values({
-        operation_id: operationId,
-        org_id: orgId,
-        account_id: accountId,
-        device_id: deviceId,
-        root_conversation_id: conversationId,
-        conversation_id: conversationId,
-        run_id: randomUUID(),
-        call_id: "call",
-        ordinal: 0,
-        method: "exec",
-        input_hash: "h",
-        admission_hash: "h",
-        granted_hosts: JSON.stringify(o.hosts ?? []),
-        execution_grants: JSON.stringify({ version: 1, grants: null }),
-        input: JSON.stringify({}),
-        scope: JSON.stringify(scope),
-        epochs: JSON.stringify({ platform: 0, org: 0, device: 0, root: 0 }),
-        provider: "device-fake",
-        provider_version: "1.0.0",
-        instance_generation: "1",
-        deadline: later(60_000),
-        retain_until: later(DAY),
-        execution_id: randomUUID(),
-        state: "started-or-unknown",
-      })
-      .execute();
-    return operationId;
-  };
-
-  const intentState = async (operationId: string) =>
-    (
-      await db
-        .selectFrom("sandbox_operation_intents")
-        .select("state")
-        .where("operation_id", "=", operationId)
-        .executeTakeFirstOrThrow()
-    ).state;
-
-  /** Puts the holder conversation on the device under Full access. */
-  const fullAccessOn = async (deviceId: string) =>
-    db
-      .updateTable("conversations")
-      .set({ device_id: deviceId, permission_profile: "full-access" })
-      .where("id", "=", conversationId)
-      .execute();
-
-  const profile = async () =>
-    (
-      await db
-        .selectFrom("conversations")
-        .select("permission_profile")
-        .where("id", "=", conversationId)
-        .executeTakeFirstOrThrow()
-    ).permission_profile;
-
   it("a first report publishes nothing; a replaced revision bumps the device epoch", async () => {
     const id = await seedDevice(raw, orgId, accountId);
     answer = async () => report("r1");
     expect(await reports.changed("device-fake", id)).toBe("same");
     expect(await epoch(id)).toEqual({ revision: 0, full_revision: 0 });
-    expect(await reports.current(id)).toEqual({ revision: "r1", support: null });
+    expect((await stored(id)).report).toEqual(report("r1"));
     answer = async () => report("r2");
     expect(await reports.changed("device-fake", id)).toBe("bumped");
     expect((await epoch(id)).revision).toBe(1);
@@ -519,112 +401,6 @@ describe("the report revision and the device authority epoch", () => {
     expect(await reports.read(orgId, id)).toEqual(report("r1"));
   });
 
-  it("a revision change that removes outsideSandbox revokes running outside-sandbox work and resets full consent", async () => {
-    const id = await seedDevice(raw, orgId, accountId);
-    await seedInstance(id);
-    await fullAccessOn(id);
-    answer = async () => report("r1");
-    supportAnswer = async () => FAKE_PERMISSION_SUPPORT;
-    await reports.changed("device-fake", id);
-    expect((await reports.current(id))?.support).toEqual(FAKE_PERMISSION_SUPPORT);
-    const escalated = await seedIntent(id, { escalated: true });
-    const sandboxed = await seedIntent(id, { escalated: false, hosts: ["example.com"] });
-    answer = async () => report("r2");
-    // loopback ports need outsideSandbox (the SDK's parse refuses one without the other)
-    supportAnswer = async () => ({
-      ...FAKE_PERMISSION_SUPPORT,
-      network: { ...FAKE_PERMISSION_SUPPORT.network, loopbackPorts: false },
-      outsideSandbox: false,
-    });
-    expect(await reports.changed("device-fake", id)).toBe("bumped");
-    expect(await intentState(escalated)).toBe("revoked");
-    // per-call hosts are still enforceable: the sandboxed work keeps running
-    expect(await intentState(sandboxed)).toBe("started-or-unknown");
-    expect(await epoch(id)).toEqual({ revision: 1, full_revision: 1 });
-    expect(await profile()).toBe("approve-for-me");
-    // the revocation is owed through the outbox
-    expect(
-      await db
-        .selectFrom("outbox")
-        .select("job_id")
-        .where("job_id", "=", `sandbox-operation-revoke-${escalated}`)
-        .execute(),
-    ).toHaveLength(1);
-  });
-
-  it("a revision change that keeps the support bumps the epoch but revokes nothing", async () => {
-    const id = await seedDevice(raw, orgId, accountId);
-    await seedInstance(id);
-    await fullAccessOn(id);
-    answer = async () => report("r1");
-    supportAnswer = async () => FAKE_PERMISSION_SUPPORT;
-    await reports.changed("device-fake", id);
-    const escalated = await seedIntent(id, { escalated: true });
-    const sandboxed = await seedIntent(id, { escalated: false, hosts: ["example.com"] });
-    answer = async () => report("r2");
-    expect(await reports.changed("device-fake", id)).toBe("bumped");
-    expect(await intentState(escalated)).toBe("started-or-unknown");
-    expect(await intentState(sandboxed)).toBe("started-or-unknown");
-    expect(await epoch(id)).toEqual({ revision: 1, full_revision: 0 });
-    expect(await profile()).toBe("full-access");
-  });
-
-  it("an instance-boundary provider keeps Full access across revisions; a support it cannot read revokes every crossing", async () => {
-    const id = await seedDevice(raw, orgId, accountId);
-    await seedInstance(id);
-    await fullAccessOn(id);
-    answer = async () => report("r1");
-    supportAnswer = async () => FAKE_INSTANCE_PERMISSION_SUPPORT;
-    await reports.changed("device-fake", id);
-    answer = async () => report("r2");
-    expect(await reports.changed("device-fake", id)).toBe("bumped");
-    // nothing outside the sandbox before or after: the consent stands
-    expect(await epoch(id)).toEqual({ revision: 1, full_revision: 0 });
-    expect(await profile()).toBe("full-access");
-
-    // a failing support read: no crossing is enforceable (fail closed), the revision still counts
-    supportAnswer = async () => FAKE_PERMISSION_SUPPORT;
-    answer = async () => report("r3");
-    await reports.changed("device-fake", id);
-    const escalated = await seedIntent(id, { escalated: true });
-    const hosted = await seedIntent(id, { escalated: false, hosts: ["example.com"] });
-    const plain = await seedIntent(id, { escalated: false });
-    supportAnswer = async () => {
-      throw new Error("support backend down");
-    };
-    answer = async () => report("r4");
-    expect(await reports.changed("device-fake", id)).toBe("bumped");
-    expect(await intentState(escalated)).toBe("revoked");
-    expect(await intentState(hosted)).toBe("revoked");
-    expect(await intentState(plain)).toBe("started-or-unknown");
-    expect((await reports.current(id))?.support).toBeNull();
-  });
-
-  it("a revision change on a device without an instance keeps the stored support and Full consent", async () => {
-    const id = await seedDevice(raw, orgId, accountId);
-    await seedInstance(id);
-    await fullAccessOn(id);
-    answer = async () => report("r1");
-    supportAnswer = async () => FAKE_PERMISSION_SUPPORT;
-    await reports.changed("device-fake", id);
-    // the instance goes away (destroyed, or a dial-in device with none yet)
-    await db.deleteFrom("device_instances").where("device_id", "=", id).execute();
-    const probes = vi.fn(async () => FAKE_PERMISSION_SUPPORT as SandboxPermissionSupport);
-    supportAnswer = probes;
-    answer = async () => report("r2");
-    expect(await reports.changed("device-fake", id)).toBe("bumped");
-    expect(probes).not.toHaveBeenCalled();
-    expect((await reports.current(id))?.support).toEqual(FAKE_PERMISSION_SUPPORT);
-    expect(await epoch(id)).toEqual({ revision: 1, full_revision: 0 });
-    expect(await profile()).toBe("full-access");
-    // the next instance-backed report with the same support resets nothing either
-    await seedInstance(id);
-    answer = async () => report("r3");
-    expect(await reports.changed("device-fake", id)).toBe("bumped");
-    expect(await epoch(id)).toEqual({ revision: 2, full_revision: 0 });
-    expect(await profile()).toBe("full-access");
-  });
-
   it("a kernel refresh that replaces the revision publishes the same change", async () => {
     const s = service();
     const id = await seedDevice(raw, orgId, accountId);
@@ -642,18 +418,11 @@ describe("the report revision and the device authority epoch", () => {
     expect((await epoch(id)).revision).toBe(1);
     expect(await reports.changed("device-fake", id)).toBe("same");
     expect((await epoch(id)).revision).toBe(1);
-    // a refresh adds no support probe: the support stored by the last reportChanged is kept
-    const probes = vi.fn(async () => FAKE_PERMISSION_SUPPORT as SandboxPermissionSupport);
-    supportAnswer = probes;
-    expect(await reports.changed("device-fake", id)).toBe("same");
-    expect(probes).toHaveBeenCalledTimes(1);
     answer = async () => report("r3");
     const handle = { id: `inst-${id}` };
     expect(await reports.refresh(entry, { deviceId: id, orgId, handle }, signal())).toEqual({
       changed: true,
     });
-    expect(probes).toHaveBeenCalledTimes(1);
     expect((await epoch(id)).revision).toBe(2);
-    expect((await reports.current(id))?.support).toEqual(FAKE_PERMISSION_SUPPORT);
   });
 });

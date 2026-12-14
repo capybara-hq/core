@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import {
   deviceExecTag,
+  type OperationRules,
   outsideSandboxConsentOf,
   parseOperationRules,
   type SandboxHandle,
@@ -72,7 +73,10 @@ export interface OperationInvocation {
   ordinal: number;
   deadlineMs: number;
 }
+/** Called after locking authority, before persisting or returning the rules. */
+type VerifyPublication = (rules: OperationRules) => Promise<OperationRules>;
 export interface OperationInstance {
+  verifyPublication: VerifyPublication;
   provider: string;
   providerVersion: string;
   handle: SandboxHandle;
@@ -287,11 +291,27 @@ export class SandboxOperationIntents {
   async browse(
     ctx: { orgId: string; deviceId: string; accountId: string },
     signal: AbortSignal,
+    verifyPublication: VerifyPublication,
     narrow?: { readRoots: readonly string[] },
   ) {
     const admission = await this.authority.resolveBrowseAdmission(ctx, signal, narrow);
     await this.enrollment(ctx.orgId, ctx.deviceId);
-    return admission;
+    return { ...admission, rules: await verifyPublication(admission.rules) };
+  }
+
+  @Transactional({ propagation: "requires_new" })
+  async preparation(
+    ctx: SandboxUseContext,
+    signal: AbortSignal,
+    verifyPublication: VerifyPublication,
+  ) {
+    const current = await this.authority.resolve(ctx, "stat", signal);
+    this.locks.assertHeld("device", ctx.deviceId);
+    await this.enrollment(ctx.orgId, ctx.deviceId);
+    return {
+      rootConversationId: current.rootConversationId,
+      rules: await verifyPublication(current.rules),
+    };
   }
 
   @Transactional({ propagation: "requires_new" })
@@ -301,6 +321,7 @@ export class SandboxOperationIntents {
     method: KernelReadMethod,
     path: string,
     signal: AbortSignal,
+    verifyPublication: VerifyPublication,
   ) {
     const c = read.claim;
     if (
@@ -313,7 +334,7 @@ export class SandboxOperationIntents {
     this.locks.assertHeld("root", c.rootId);
     await this.assertKernelReadRun(ctx, read);
     await this.enrollment(ctx.orgId, ctx.deviceId);
-    return parseOperationRules(rules);
+    return verifyPublication(parseOperationRules(rules));
   }
 
   @Transactional({ propagation: "requires_new" })
@@ -322,10 +343,11 @@ export class SandboxOperationIntents {
     i: OperationInvocation,
     method: SandboxAuthorityOperation,
     signal: AbortSignal,
+    verifyPublication: VerifyPublication,
   ) {
     const current = await this.resolve(ctx, i, method, signal);
     if (current.rules.outsideSandbox) denied("File operations cannot run outside the sandbox");
-    return parseOperationRules(current.rules);
+    return verifyPublication(parseOperationRules(current.rules));
   }
 
   private async resolve(
@@ -375,7 +397,7 @@ export class SandboxOperationIntents {
       inputDigest: describeOperationPayload(input).digest,
     });
     const current = await this.resolve(ctx, i, operation, signal);
-    const rules = parseOperationRules(current.rules);
+    const rules = await instance.verifyPublication(parseOperationRules(current.rules));
     const project = current.projectWriteAuthority;
     if (project && method === "writeFile" && rules.writeRoots !== "instance") {
       const path = (input as { path: string }).path;

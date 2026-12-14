@@ -1,13 +1,10 @@
-import {
-  type SandboxLimits,
-  validateAllowHost,
-  validatePrivateHost,
-} from "@capybara-hq/plugin-sdk";
+import { validateAllowHost, validatePrivateHost } from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable } from "@nestjs/common";
 import { sql } from "kysely";
 import { taskGrantsRunOf } from "../automations/unattended.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import { budgetRunOf } from "../runtime/subagents/limits.js";
+import type { DeviceLimits } from "../sandbox/modes.js";
 import { coversHost } from "./modes.js";
 import type { ExecutionGrants } from "./operation-authority-types.js";
 
@@ -286,7 +283,7 @@ const normalizeHost = (host: string): string => {
 };
 
 /** Whether the org's sandbox-mode network lets a command reach `host`. */
-export function orgAllows(host: string, limits: Pick<SandboxLimits, "network">): boolean {
+export function orgAllows(host: string, limits: Pick<DeviceLimits, "network">): boolean {
   if (limits.network.kind === "open-public") return true;
   const h = normalizeHost(host);
   return limits.network.hosts.some((p) => coversHost(p.toLowerCase(), h));

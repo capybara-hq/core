@@ -27,7 +27,7 @@ import { NetworkLedger } from "./service-network-ledger.js";
 
 /**
  * Sandboxes: the one {@link SandboxService} (a device's file system and instance over the
- * `device-provider@1` provider, with the shared / exclusive leases of {@link SandboxLeases}), the review
+ * `device-provider@2` provider, with the shared / exclusive leases of {@link SandboxLeases}), the review
  * every command passes in auto mode ({@link CommandReviewService}), device services
  * ({@link DeviceServices}) with their loopback port grants ({@link LoopbackGrants}), and the producer of the
  * one-off `sandbox-destroy-for` jobs (`MaintenanceProcessor` consumes them). The sweeps

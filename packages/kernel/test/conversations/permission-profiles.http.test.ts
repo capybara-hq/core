@@ -27,7 +27,7 @@ import { KERNEL_VERSION } from "../../src/version.js";
 import { truncateTables } from "../helpers/db.js";
 import { asUser, cookieJar } from "../helpers/http.js";
 import { accountsFor, apiTokensFor } from "../helpers/identity.js";
-import { SUPPORTS_BOTH, seedInstalledEvidence } from "../helpers/installed-evidence.js";
+import { seedInstalledEvidence } from "../helpers/installed-evidence.js";
 import { testMembers } from "../helpers/members.js";
 import { MODEL_PLUGINS_CONFIG } from "../helpers/model-plugins.js";
 import { enableModelProviders, startKernel, type TestKernel } from "../helpers/runs.js";
@@ -141,7 +141,7 @@ async function createConv(req: Req, orgId: string, agentId: string): Promise<Con
  * A provider every operation of which throws: a read-only permission API that reaches it fails.
  * `contract: false` leaves out the scoped operation factory (an outdated provider plugin).
  */
-function neverProbingProvider(contract = true): DeviceProvider {
+function neverProbingProvider(): DeviceProvider {
   const neverProbe = async () => {
     throw new Error("Read-only permission API attempted a provider operation");
   };
@@ -154,21 +154,26 @@ function neverProbingProvider(contract = true): DeviceProvider {
     "suspend",
     "destroy",
     "destroyByName",
-    "killAll",
-    "killTagged",
+    "kill",
     "exec",
     "readFile",
     "writeFile",
     "stat",
     "list",
     "scan",
-    "permissionSupport",
-    ...(contract ? ["operation", "revokeOperation"] : []),
+
+    "status",
+    "tail",
   ];
   return {
     ...Object.fromEntries(methods.map((m) => [m, neverProbe])),
-    concurrentExec: true,
-    networkAllowlist: true,
+    declarations: {
+      owner: true,
+      privateHosts: true,
+      outsideSandbox: true,
+      egressAllowlist: false,
+      hostServices: false,
+    },
   } as unknown as DeviceProvider;
 }
 
@@ -214,22 +219,19 @@ async function localDevice(orgId: string, name = "Laptop", provider = "@permissi
   return id;
 }
 
-/** The device's provider tells, in its stored report, that it runs nothing outside its sandbox. */
 async function providerAllowsNoOutside(deviceId: string): Promise<void> {
-  await kernelDb(raw)
-    .updateTable("devices")
-    .set({
-      report: JSON.stringify({
-        revision: "r1",
-        description: { en: "A test device." },
-        home: null,
-        limits: [],
-        reset: false,
-        support: { ...SUPPORTS_BOTH, outsideSandbox: false },
-      }),
-    })
+  const row = await kernelDb(raw)
+    .selectFrom("devices")
+    .select("provider")
     .where("id", "=", deviceId)
-    .execute();
+    .executeTakeFirstOrThrow();
+  const providers = k.app.get(DeviceProviders);
+  const entry = providers.forDevice(row.provider);
+  if (!entry) throw new Error("Missing provider");
+  providers.register({
+    ...entry,
+    impl: { ...entry.impl, declarations: { ...entry.impl.declarations, outsideSandbox: false } },
+  });
 }
 
 describe("Conversation permission profiles", () => {
@@ -256,7 +258,6 @@ describe("Conversation permission profiles", () => {
       deviceId,
       provider,
       version: KERNEL_VERSION,
-      report: SUPPORTS_BOTH,
     });
     const preview = async () => {
       const view = await req({
@@ -535,23 +536,17 @@ describe("Conversation permission profiles", () => {
       expect(await permissionState()).toEqual(before);
     },
   );
-  it("a device whose provider lacks scoped operations keeps every profile and names the cause", async () => {
+  it("a device whose provider is unavailable keeps every profile and names the cause", async () => {
     const req = await session("owner"),
       orgId = await createOrg(req),
       agentId = await createAgent(req, orgId),
       deviceId = await localDevice(orgId);
-    // a provider without the operation factory (an outdated device provider plugin)
-    k.app.get(DeviceProviders).register({
-      plugin: "@no-factory-test",
-      version: "0.1.0-rc.16",
-      impl: neverProbingProvider(false),
-    });
     await kernelDb(raw)
       .updateTable("devices")
       .set({ provider: "@no-factory-test" })
       .where("id", "=", deviceId)
       .execute();
-    const cause = { kind: "provider-outdated", plugin: "@no-factory-test", version: "0.1.0-rc.16" };
+    const cause = { kind: "runtime" };
     const preview = await req({
       method: "GET",
       url: `/api/v1/orgs/${orgId}/conversation-permission-preview?deviceId=${deviceId}`,
@@ -559,8 +554,7 @@ describe("Conversation permission profiles", () => {
     expect(preview.statusCode, preview.body).toBe(200);
     expect(preview.json().availability).toEqual({
       state: "unsupported",
-      reason:
-        "This device's sandbox plugin (@no-factory-test 0.1.0-rc.16) does not implement permission-scoped operations; a super admin updates it",
+      reason: "This device's sandbox provider is not available",
       cause,
     });
     // a first message with Auto on such a device is accepted
@@ -834,13 +828,14 @@ describe("Conversation permission profiles", () => {
       deviceId = await localDevice(orgId);
     const sandbox = k.app.get(SandboxService);
     const provision = vi.spyOn(sandbox, "withOperations");
+    await providerAllowsNoOutside(deviceId);
     const previewUrl = `/api/v1/orgs/${orgId}/conversation-permission-preview?deviceId=${deviceId}`;
     const preview = await req({ method: "GET", url: previewUrl });
     expect(preview.statusCode, preview.body).toBe(200);
-    // no support known yet: nothing runs outside the sandbox until the provider's support says so
+    // Declarations are available before the first instance starts.
     expect(preview.json()).toMatchObject({
       outsideSandboxCeiling: false,
-      availability: { state: "unprobed" },
+      availability: { state: "supported", declarations: { owner: true, outsideSandbox: false } },
     });
     expect(
       await kernelDb(raw).selectFrom("device_instances").select("device_id").execute(),
@@ -875,7 +870,10 @@ describe("Conversation permission profiles", () => {
         generation: 42,
         handle: JSON.stringify({
           id: "restarted",
-          roots: { ...DEFAULT_SANDBOX_ROOTS, workspace: "/work" },
+          roots: {
+            ...DEFAULT_SANDBOX_ROOTS,
+            workspace: `/home/test/.capybara/workspace/${deviceId}`,
+          },
         }),
       })
       .execute();
@@ -884,7 +882,7 @@ describe("Conversation permission profiles", () => {
     const providers = k.app.get(DeviceProviders);
     const entry = providers.forDevice("@permission-test");
     if (!entry) throw new Error("Permission test provider was not registered");
-    providers.register({ ...entry, version: "test-1" });
+    providers.register({ ...entry, version: "test-1", impl: neverProbingProvider() });
     await seedInstalledEvidence(k, raw, {
       orgId,
       deviceId,
@@ -924,15 +922,11 @@ describe("Conversation permission profiles", () => {
       ),
     );
     // Full access keeps the sandbox: a scoped filesystem, never the device pair
-    expect(scope).toMatchObject({ profile: "full-access", filesystem: { kind: "scoped" } });
-    // the provider's current support no longer runs outside the sandbox
-    await seedInstalledEvidence(k, raw, {
-      orgId,
-      deviceId,
-      provider: "@permission-test",
-      version: "test-1",
-      report: { ...SUPPORTS_BOTH, outsideSandbox: false },
+    expect(scope).toMatchObject({
+      profile: "full-access",
+      rules: { writeRoots: expect.any(Array) },
     });
+    await providerAllowsNoOutside(deviceId);
     // running outside removed is a narrowing: the consent still covers the device
     expect((await req({ method: "GET", url })).json()).toMatchObject({
       profile: "full-access",
@@ -952,8 +946,8 @@ describe("Conversation permission profiles", () => {
             new AbortController().signal,
           ),
         )
-      ).filesystem?.kind,
-    ).toBe("scoped");
+      ).rules.writeRoots,
+    ).toEqual(scope.rules.writeRoots);
   });
   it("stale displayed Full consent rolls back creation and its run obligation", async () => {
     const req = await session("owner"),

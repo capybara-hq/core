@@ -33,7 +33,6 @@ import { PermissionCallGrants } from "../../src/sandbox/permission-call-grants.j
 import { PermissionCeilingWrites } from "../../src/sandbox/permission-ceiling-writes.js";
 import { PermissionConfigPublication } from "../../src/sandbox/permission-config-publication.js";
 import { PermissionFacts } from "../../src/sandbox/permission-facts.js";
-import { PermissionRuntimeReports } from "../../src/sandbox/permission-runtime-reports.js";
 import { PermissionTransitions } from "../../src/sandbox/permission-transitions.js";
 import { CommandReviewService } from "../../src/sandbox/review/review.service.js";
 import { SandboxService } from "../../src/sandbox/sandbox.service.js";
@@ -46,10 +45,7 @@ import {
   CLOUD_PROVIDER,
   type ContextFixture,
   contexts,
-  identityFor,
   inputOf,
-  REPORTS,
-  type ReportKind,
   ROOTS,
   recordUnder,
   seedContext,
@@ -58,6 +54,7 @@ import {
   spyProvider,
   startRun,
   toCloudDevice,
+  workspaceFor,
 } from "./permission-context-fixture.js";
 
 let pg: TestContainer, redis: TestContainer, k: TestKernel, raw: ReturnType<typeof createDb>;
@@ -105,7 +102,6 @@ beforeEach(async () => {
       k.app.get(PermissionCallGrants),
       ["issueLocked", "findForAdmission", "forExecution", "assertCurrent"],
     ],
-    [k.app.get(PermissionRuntimeReports), ["recordSupport", "clearSupport"]],
     [
       k.app.get(ApprovalsService),
       ["request", "requestNetwork", "requestGit", "requestCommand", "decide"],
@@ -205,11 +201,12 @@ describe("recorded permission context recorder", () => {
       // the device sandbox, recorded on every supported context
       sandbox: {
         boundary: "operation",
-        workingRoot: "/work",
-        network: { kind: "none", hostsCount: 0 },
+        workingRoot: workspaceFor(f.deviceId),
+        network: { kind: "open-public", hostsCount: 0 },
         outsideSandbox: true,
         outerNetwork: { kind: "host-environment" },
-        perCallHosts: true,
+        perCallHosts: false,
+        owner: true,
       },
       rootConversationId: f.rootId,
       profileRevision: 0,
@@ -223,12 +220,12 @@ describe("recorded permission context recorder", () => {
       availability: { state: "supported" },
       scope: {
         boundary: "operation",
-        workingRoot: "/work",
+        workingRoot: workspaceFor(f.deviceId),
         filesystem: {
           kind: "scoped",
-          writeDirectories: ["/work"],
+          writeDirectories: [workspaceFor(f.deviceId)],
         },
-        network: { kind: "none" },
+        network: { kind: "open-public" },
         outerNetwork: { kind: "host-environment" },
       },
     });
@@ -247,12 +244,10 @@ describe("recorded permission context recorder", () => {
         signal(),
       ),
     );
-    expect(admitted.filesystem).toEqual({
-      kind: "scoped",
-      projectRoot: null,
-      writeRoots: ["/work"],
+    expect(admitted.rules).toMatchObject({
+      writeRoots: [workspaceFor(f.deviceId)],
+      publicNetwork: "open",
     });
-    expect(admitted.network).toEqual({ kind: "none" });
     expect(admitted.ceilingRevision).toBe(first?.payload.authorityRevision);
     // unchanged facts: no extra event, no notification
     notify.mockClear();
@@ -348,7 +343,7 @@ describe("recorded permission context recorder", () => {
       triggerAccountId: f.accountId,
       deviceId: f.deviceId,
       runId: f.runId,
-      workingRoot: "/work",
+      workingRoot: workspaceFor(f.deviceId),
     });
     await f.db
       .updateTable("background_tasks")
@@ -747,10 +742,10 @@ describe("permission context projection", () => {
 
   const unprobed = { state: "unprobed", reason: expect.any(String) };
   it.each<[string, Parameters<typeof seedContext>[2], (f: ContextFixture) => Promise<void>]>([
-    ["no runtime report", { report: null }, async () => {}],
+    ["no committed roots", { missingRoots: true }, async () => {}],
     [
-      "a suspended instance without a runtime report",
-      { status: "suspended", report: null },
+      "a suspended instance without a committed roots",
+      { status: "suspended", missingRoots: true },
       async () => {},
     ],
     [
@@ -759,7 +754,7 @@ describe("permission context projection", () => {
       async (f) => {
         await f.db
           .updateTable("device_instances")
-          .set({ permission_runtime_identity: JSON.stringify(identityFor(f.generation, "d")) })
+          .set({ permission_roots: null })
           .where("device_id", "=", f.deviceId)
           .execute();
       },
@@ -810,29 +805,10 @@ describe("permission context projection", () => {
     });
   });
 
-  it("an operation-boundary provider gets the host-environment outer network; an instance-boundary one its instance network", async () => {
-    // the same device and the same applied instance network (an empty allowlist): the outer
-    // boundary follows the provider's boundary only, never where the device runs
-    for (const [report, outer] of [
-      ["both", { kind: "host-environment" }],
-      ["instance", { kind: "none" }],
-    ] as const) {
-      const f = await seedContext(k, raw);
-      const { spy } = await toCloudDevice(k, f, { evidence: true, report });
-      cloudCalls.push(spy.calls);
-      await record(f);
-      expect((await contexts(raw, f.rootId))[0]?.payload).toMatchObject({
-        availability: { state: "supported" },
-        scope: { boundary: REPORTS[report].boundary, outerNetwork: outer },
-        sandbox: { boundary: REPORTS[report].boundary, outerNetwork: outer },
-      });
-    }
-  });
-
   it("an instance-boundary provider's recorded evidence reports its applied outer boundary", async () => {
     const f = await seedContext(k, raw);
     // the device's outer network snapshot is an empty allowlist: its instance runs network-off
-    const { spy, desired } = await toCloudDevice(k, f, { evidence: true, report: "instance" });
+    const { spy, desired } = await toCloudDevice(k, f, { evidence: true });
     expect(desired.network).toEqual({ kind: "allowlist", hosts: [] });
     cloudCalls.push(spy.calls);
     await record(f);
@@ -851,64 +827,28 @@ describe("permission context projection", () => {
     });
   });
 
-  it("a provider without the permission contract is unsupported", async () => {
-    const f = await seedContext(k, raw);
-    const unsupported = spyProvider(k, { contract: false });
-    try {
-      await record(f);
-    } finally {
-      unsupported.restore();
-      provider = spyProvider(k);
-    }
-    expect((await contexts(raw, f.rootId))[0]?.payload).toMatchObject({
-      availability: { state: "unsupported" },
-      scope: null,
-    });
-  });
-
-  // effective profile x report: the sandbox is the same under every profile, so a device is
-  // supported exactly when its runtime enforces the sandbox, whatever the profile
-  const matrix: [
-    "request-approval" | "approve-for-me" | "full-access",
-    boolean | undefined,
-    ReportKind,
-    string,
-  ][] = [];
-  for (const report of ["both", "restricted-only", "full-only", "neither"] as const) {
-    const state = report === "both" || report === "restricted-only" ? "supported" : "unsupported";
-    matrix.push(
-      ["request-approval", undefined, report, state],
-      ["approve-for-me", undefined, report, state],
-      ["full-access", true, report, state],
-      // stale Full consent evaluates Approve for me
-      ["full-access", false, report, state],
+  for (const outsideSandbox of [true, false]) {
+    it.each(["request-approval", "approve-for-me", "full-access"] as const)(
+      "records %s with outside sandbox " + outsideSandbox,
+      async (profile) => {
+        const spy = spyProvider(k, { outsideSandbox });
+        try {
+          const f = await seedContext(k, raw, { profile });
+          await record(f);
+          expect((await contexts(raw, f.rootId))[0]?.payload).toMatchObject({
+            selectedProfile: profile,
+            effectiveProfile: profile,
+            availability: { state: "supported" },
+            scope: { filesystem: { kind: "scoped" }, network: { kind: "open-public" } },
+            sandbox: { boundary: "operation", outsideSandbox, owner: true },
+          });
+          expect(spy.calls).toEqual([]);
+        } finally {
+          spy.restore();
+        }
+      },
     );
   }
-  it.each(matrix)(
-    "%s (consent %s) on a %s report is %s",
-    async (profile, consent, report, state) => {
-      const f = await seedContext(k, raw, { profile, consent, report });
-      await record(f);
-      const payload = (await contexts(raw, f.rootId))[0]?.payload;
-      expect(payload?.selectedProfile).toBe(profile);
-      // the view keeps Auto with a current consent, whatever the runtime supports (device tools
-      // refuse at admission instead)
-      expect(payload?.effectiveProfile).toBe(
-        profile === "full-access" && consent === false ? "approve-for-me" : profile,
-      );
-      expect(payload?.availability.state).toBe(state);
-      // Full access keeps the sandbox: a scoped filesystem and the sandbox network
-      if (state === "supported" && payload?.effectiveProfile === "full-access") {
-        expect(payload.scope?.filesystem.kind).toBe("scoped");
-        expect(payload.scope?.network.kind).not.toBe("environment");
-        expect(payload.sandbox).toMatchObject({
-          boundary: "operation",
-          outsideSandbox: report === "both",
-        });
-      }
-      if (state !== "supported") expect(payload?.scope).toBeNull();
-    },
-  );
 
   // B-16: admission reads the same applied environment and runtime verdict as the recorded context,
   // so a context without scope always matches a refused admission with the same reason (narrowing
@@ -931,8 +871,7 @@ describe("permission context projection", () => {
     ["local applied, restricted", {}, null, "supported"],
     ["local applied, Full with consent", { profile: "full-access" }, null, "supported"],
     ["local applied, suspended", { status: "suspended" }, null, "supported"],
-    ["local without a runtime report", { report: null }, null, "unprobed"],
-    ["local restricted on a Full-only runtime", { report: "full-only" }, null, "unsupported"],
+    ["local without a committed roots", { missingRoots: true }, null, "unprobed"],
     [
       "local whose provider is no longer available",
       {},
@@ -947,12 +886,12 @@ describe("permission context projection", () => {
     ],
     // the unproved environment precedes the capability report in both readers
     [
-      "local stale: runtime identity replaced",
+      "local stale: committed roots removed",
       {},
       async (f) => {
         await f.db
           .updateTable("device_instances")
-          .set({ permission_runtime_identity: JSON.stringify(identityFor(f.generation, "d")) })
+          .set({ permission_roots: null })
           .where("device_id", "=", f.deviceId)
           .execute();
       },
@@ -977,14 +916,8 @@ describe("permission context projection", () => {
       cloud({ evidence: true }),
       "supported",
     ],
-    [
-      "cloud restricted on a Full-only runtime",
-      {},
-      cloud({ evidence: true, report: "full-only" }),
-      "unsupported",
-    ],
     ["cloud applied, without recorded cloud evidence", {}, cloud({}), "unprobed"],
-    ["cloud without any runtime report", { report: null }, cloud({}), "unprobed"],
+    ["cloud without any committed roots", { missingRoots: true }, cloud({}), "unprobed"],
     [
       "cloud desired but unapplied",
       {},
@@ -1023,7 +956,7 @@ describe("permission context projection", () => {
       cloud({
         evidence: true,
         // an instance's applied network is its outer boundary
-        report: "instance",
+
         limits: (desired) => ({ ...desired, network: { kind: "open-public", hosts: [] } }),
       }),
       "unprobed",
@@ -1033,7 +966,7 @@ describe("permission context projection", () => {
       {},
       cloud({
         evidence: true,
-        report: "instance",
+
         limits: (desired) => ({
           ...desired,
           network: { kind: "allowlist", hosts: ["x.example"] },
@@ -1042,12 +975,12 @@ describe("permission context projection", () => {
       "unprobed",
     ],
     [
-      "cloud stale: the provider version changed",
+      "cloud uses current declarations after a provider update",
       {},
       cloud({ evidence: true }, async () => {
         cloudCalls.push(spyProvider(k, { plugin: CLOUD_PROVIDER, version: "cloud-2" }).calls);
       }),
-      "unprobed",
+      "supported",
     ],
     [
       "cloud stale: the applied limits changed after the evidence",
@@ -1067,7 +1000,7 @@ describe("permission context projection", () => {
       "unprobed",
     ],
     [
-      "cloud stale: the instance handle was replaced",
+      "cloud reads a replacement with committed roots",
       {},
       cloud({ evidence: true }, async (f) => {
         await f.db
@@ -1076,7 +1009,7 @@ describe("permission context projection", () => {
           .where("device_id", "=", f.deviceId)
           .execute();
       }),
-      "unprobed",
+      "supported",
     ],
   ])("context and admission agree: %s", async (_name, seed, mutate, state) => {
     const f = await seedContext(k, raw, seed);
@@ -1208,19 +1141,18 @@ describe("permission context projection", () => {
   });
 
   it("scheduled roots, children and wakes evaluate Request approval with the actual task grants", async () => {
-    // a scheduled root on a Full-only runtime: Request approval, unsupported
+    // The scheduled root uses Request approval.
     const scheduledRoot = await seedContext(k, raw, {
       scheduledRoot: true,
       profile: "full-access",
-      report: "full-only",
     });
     await record(scheduledRoot);
     expect((await contexts(raw, scheduledRoot.rootId))[0]?.payload).toMatchObject({
       execution: "scheduled",
       selectedProfile: "full-access",
       effectiveProfile: "request-approval",
-      availability: { state: "unsupported" },
-      scope: null,
+      availability: { state: "supported" },
+      scope: { network: { kind: "open-public" } },
     });
     // an interactive Full root whose child run serves an automation run (a wake or a child)
     const f = await seedContext(k, raw, { profile: "full-access" });
@@ -1258,9 +1190,9 @@ describe("permission context projection", () => {
       scope: {
         filesystem: {
           kind: "scoped",
-          writeDirectories: ["/work"],
+          writeDirectories: [workspaceFor(f.deviceId)],
         },
-        network: { kind: "allowlist", hosts: ["api.example.com"] },
+        network: { kind: "open-public" },
       },
     });
     // the same hosts admission grants this run, and nothing in the root's own log
@@ -1276,17 +1208,17 @@ describe("permission context projection", () => {
         signal(),
       ),
     );
-    expect(admitted.network).toEqual({ kind: "allowlist", hosts: ["api.example.com"] });
+    expect(admitted.rules.publicNetwork).toBe("open");
     expect(await contexts(raw, f.rootId)).toEqual([]);
     // the interactive root run itself keeps Full (in the sandbox) and no task hosts
     await record(f);
     expect((await contexts(raw, f.rootId))[0]?.payload).toMatchObject({
       effectiveProfile: "full-access",
-      scope: { network: { kind: "none" } },
+      scope: { network: { kind: "open-public" } },
     });
   });
 
-  it("an explicit task grant outside the device network ceiling is narrowed exactly as admission narrows it", async () => {
+  it("an explicit task grant cannot change the public network of an owner device", async () => {
     const f = await seedContext(k, raw);
     const taskId = await seedTask(f.db, f, ["api.example.com", "blocked.example.org"]);
     const taskRun = await seedTaskRun(f.db, f.orgId, taskId);
@@ -1316,11 +1248,8 @@ describe("permission context projection", () => {
     );
     const [event] = await contexts(raw, f.rootId);
     expect(event?.payload.execution).toBe("scheduled");
-    expect(event?.payload.scope?.network).toEqual({
-      kind: "allowlist",
-      hosts: ["api.example.com"],
-    });
-    expect(admitted.network).toEqual(event?.payload.scope?.network);
+    expect(event?.payload.scope?.network).toEqual({ kind: "open-public" });
+    expect(admitted.rules.publicNetwork).toBe("open");
   });
 
   it("the applied environment adapter needs the device authority lock", async () => {
