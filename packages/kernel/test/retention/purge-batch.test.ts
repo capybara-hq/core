@@ -49,7 +49,7 @@ afterAll(async () => {
 beforeEach(async () => {
   await truncateTables(
     raw,
-    "capybara.accounts, capybara.orgs, capybara.outbox, capybara.sandbox_operation_intents",
+    "capybara.accounts, capybara.orgs, capybara.outbox, capybara.sandbox_operation_intents, capybara.device_host_decisions",
   );
   await queue.obliterate();
   await sql`INSERT INTO capybara.accounts (id,display_name) VALUES ('owner','Owner')`.execute(raw);
@@ -389,3 +389,73 @@ it.each(["exec", "background", "legacy"] as const)(
     expect(await batch()).toBe("more");
   },
 );
+
+it("holds first consent and approved starts until dispatch or expiry", async () => {
+  await sql`INSERT INTO capybara.device_host_decisions
+    (id,org_id,device_id,account_id,conversation_id,kind,turn_id,scope,expires_at)
+    VALUES ('start',${target.orgId},'device','owner',${target.conversationId},'start','turn','{}',now()+interval '1 hour'),
+    ('device-only',${target.orgId},'device','owner',NULL,'start',NULL,'{}',now()),
+    ('other','other-org','device','owner',${target.conversationId},'start','turn','{}',now())`.execute(
+    raw,
+  );
+  expect(await batch()).toBe("blocked");
+  await sql`UPDATE capybara.device_host_decisions SET closed_at=now(), decision='{"allow":true}'
+    WHERE id='start'`.execute(raw);
+  expect(await batch()).toBe("blocked");
+  await sql`UPDATE capybara.device_host_decisions SET dispatched_at=now() WHERE id='start'`.execute(
+    raw,
+  );
+  expect(await batch()).toBe("more");
+  expect(await batch()).toBe("done");
+  expect(await db.selectFrom("device_host_decisions").select("id").orderBy("id").execute()).toEqual(
+    [{ id: "device-only" }, { id: "other" }],
+  );
+});
+
+it("keeps delivery fences through the final event slice and batches settled decisions", async () => {
+  await sql`INSERT INTO capybara.device_host_decisions
+    (id,org_id,device_id,account_id,conversation_id,kind,turn_id,scope,decision,closed_at,dispatched_at)
+    SELECT n::text,${target.orgId},'device','owner',${target.conversationId},'message',n::text,'{}',
+      jsonb_build_object('outcome',CASE WHEN n%2=0 THEN 'accepted' ELSE 'uncertain' END),now(),now()
+    FROM generate_series(1,${PURGE_BATCH_SIZE + 1}) n`.execute(raw);
+  await sql`INSERT INTO capybara.conversation_events (conversation_id,org_id,seq,type,payload)
+    VALUES (${target.conversationId},${target.orgId},1,'external_user_message','{"messageId":"1"}')`.execute(
+    raw,
+  );
+  const decisions = () =>
+    db
+      .selectFrom("device_host_decisions")
+      .select("id")
+      .where("org_id", "=", target.orgId)
+      .execute();
+  expect(await batch()).toBe("more");
+  expect(await decisions()).toHaveLength(PURGE_BATCH_SIZE + 1);
+  expect(await batch()).toBe("more");
+  expect(await decisions()).toHaveLength(1);
+  expect(await batch()).toBe("more");
+  expect(await batch()).toBe("done");
+  expect(await decisions()).toEqual([]);
+});
+
+it("retains closed decisions through the tree stop and expires abandoned consent", async () => {
+  await sql`INSERT INTO capybara.devices (id,org_id,owner_kind,owner_account_id,name,provider)
+    VALUES ('device',${target.orgId},'personal','owner','Device','test')`.execute(raw);
+  await sql`INSERT INTO capybara.device_work_bindings
+    (id,org_id,device_id,account_id,instance_id,conversation_id,service,placement_id,tree_id,required_scope,status)
+    VALUES ('binding',${target.orgId},'device','owner','instance',${target.conversationId},'local-agents.agents','p','tree','{}','stopping')`.execute(
+    raw,
+  );
+  await sql`INSERT INTO capybara.device_host_decisions
+    (id,org_id,device_id,account_id,conversation_id,kind,scope,closed_at,expires_at)
+    VALUES ('request',${target.orgId},'device','owner',${target.conversationId},'request','{}',now(),NULL),
+      ('expired',${target.orgId},'device','owner',${target.conversationId},'start','{}',NULL,now()-interval '1 hour')`.execute(
+    raw,
+  );
+  expect(await batch()).toBe("blocked");
+  await sql`UPDATE capybara.device_work_bindings SET status='stopped', stopped_at=now() WHERE id='binding'`.execute(
+    raw,
+  );
+  expect(await batch()).toBe("more");
+  expect(await batch()).toBe("done");
+  expect(await db.selectFrom("device_host_decisions").select("id").execute()).toEqual([]);
+});

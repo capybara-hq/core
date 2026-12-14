@@ -131,6 +131,34 @@ async function obligationsCleared(db: KernelSchemaDb, orgId: string, id: string)
     .limit(1)
     .executeTakeFirst();
   if (intents) return false;
+  // Closing a tree's decisions precedes delivery of its stop. Keep the journal until
+  // the device has confirmed that stop, even if every decision is already closed.
+  const binding = await db
+    .selectFrom("device_work_bindings")
+    .select("id")
+    .where("org_id", "=", orgId)
+    .where("conversation_id", "=", id)
+    .where("status", "!=", "stopped")
+    .limit(1)
+    .executeTakeFirst();
+  if (binding) return false;
+  // A start can be closed by an approval while its outbox claim is still outstanding.
+  // A live child of a deleted root may still admit a turn under its own row lock.
+  const host = await db
+    .selectFrom("device_host_decisions as d")
+    .innerJoin("conversations as c", "c.id", "d.conversation_id")
+    .select("d.id")
+    .where("d.org_id", "=", orgId)
+    .where("c.org_id", "=", orgId)
+    .where("d.conversation_id", "=", id)
+    .where(sql<boolean>`(c.deleted_at IS NULL OR (
+      (d.kind = 'message' OR d.expires_at IS NULL OR d.expires_at > clock_timestamp())
+      AND (d.closed_at IS NULL OR
+        (d.kind = 'start' AND d.decision->>'allow' = 'true' AND d.dispatched_at IS NULL))
+    ))`)
+    .limit(1)
+    .executeTakeFirst();
+  if (host) return false;
   // These legacy read copies have object keys. Let the existing attachment sweep delete bytes
   // before the parent FK can remove their only record. Library files use independent blobs.
   const attachment = await db
@@ -193,6 +221,9 @@ const leafDependents = [
   ["device_loopback_grants", ["id"], true],
   ["device_delegations", ["id"], true],
   ["device_person_modes", ["id"], true],
+  // Only after all source events have gone. Local admission locks the conversation
+  // and requires the external_user_message, so no accepted or uncertain turn can replay.
+  ["device_host_decisions", ["id"], true],
   ["channel_card_messages", ["conversation_id", "connection_id", "card_kind", "card_id"], false],
   ["conversation_tool_grants", ["conversation_id", "tool_key"], false],
   ["account_initial_passwords", ["account_id"], false],
