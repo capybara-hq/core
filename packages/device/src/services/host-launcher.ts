@@ -397,19 +397,31 @@ function track(rec: HostProcessRecord, rows: HostRow[], processes: SweepProcess[
     if (n === family.size) break;
   }
   family.delete(rec.pid);
-  rec.tracked = [...family];
+  // Never append a token-only PID to a session receipt. The process can
+  // disappear between the two listings. Keep the last known identity pairs.
+  const starts = { ...rec.starts };
+  const seen = new Set(rows.map((r) => r.pid));
+  let complete = !processes.some((p) => p.text.includes(rec.token) && !seen.has(p.pid));
   for (const row of rows)
     if (family.has(row.pid)) {
       const start = row.ticks ?? row.startMs?.toString();
-      if (!start && rec.containment) throw Error("Missing descendant identity");
-      if (start) {
-        rec.starts ??= {};
-        const starts = rec.starts;
-        if (starts[row.pid] && starts[row.pid] !== start)
-          throw Error("Ambiguous descendant identity");
-        starts[row.pid] = start;
+      if (!start || !/^\d+$/.test(start) || (starts[row.pid] && starts[row.pid] !== start)) {
+        complete = false;
+        continue;
       }
+      starts[row.pid] = start;
     }
+  if (!rec.containment && rec.observation !== "session") {
+    rec.tracked = [...family];
+    return true;
+  }
+  rec.starts = starts;
+  rec.tracked = [...family].filter((pid) => starts[pid] !== undefined);
+  if (!complete || family.size !== rec.tracked.length) {
+    rec.observation = "pending";
+    return false;
+  }
+  return true;
 }
 function remains(rec: HostProcessRecord, rows: HostRow[]) {
   return rows.some(
@@ -497,13 +509,6 @@ export function sweepHostLeftovers(
         rec.tracked.some((pid) => !Number.isSafeInteger(pid) || pid <= 1))
     )
       return null;
-    if (
-      rec.observation === "session" &&
-      !rec.tracked?.every(
-        (pid) => typeof rec.starts?.[pid] === "string" && /^\d+$/.test(rec.starts[pid] ?? ""),
-      )
-    )
-      return null;
     records.set(file, rec as HostProcessRecord);
     const boot = currentBootId();
     if (
@@ -516,6 +521,13 @@ export function sweepHostLeftovers(
       rebooted.add(file);
       continue;
     }
+    if (
+      rec.observation === "session" &&
+      !rec.tracked?.every(
+        (pid) => typeof rec.starts?.[pid] === "string" && /^\d+$/.test(rec.starts[pid] ?? ""),
+      )
+    )
+      return null;
     if (rec.containment === "cgroup" ? !rec.group : rec.group !== undefined) return null;
     if (!rec.group) containment.downgrade();
     tokens.push(rec.token as string);
@@ -541,8 +553,9 @@ export function sweepHostLeftovers(
       if (rebooted.has(file)) continue;
       if (rec.group && !containment.groups.empty(rec.group, rec.token, true)) pending = true;
       const count = rec.tracked?.length ?? 0;
-      track(rec, rows, processes);
-      if (rec.tracked?.length !== count) writePrivate(file, JSON.stringify(rec));
+      const complete = track(rec, rows, processes);
+      if (!complete || rec.tracked?.length !== count) writePrivate(file, JSON.stringify(rec));
+      if (!complete) return null;
       if (rec.observation === "pending" && !rec.group) pending = true;
       if (remains(rec, rows)) pending = true;
     }
@@ -748,7 +761,7 @@ export function hostServiceLauncher(o: HostServiceLauncherOptions): ServiceLaunc
                 throw Error("Host leader unavailable before stop");
               // Reviewed services keep every launcher in this session. A session
               // record permits another exit check, never confirmation on its own.
-              track(registered, rows, readSweepProcesses());
+              if (!track(registered, rows, readSweepProcesses())) throw Error("Incomplete family");
               const observed = registered.tracked?.every(
                 (pid) =>
                   rows.some((row) => row.pid === pid && row.sid === leader.pid) &&
@@ -795,8 +808,12 @@ export function hostServiceLauncher(o: HostServiceLauncherOptions): ServiceLaunc
           const rows =
             process.platform === "darwin" ? await macOrphanProcesses.list() : hostSessions();
           const commands = readSweepProcesses();
-          track(registered, rows, commands);
-          if (remains(registered, rows) || commands.some((p) => p.text.includes(token))) {
+          const complete = track(registered, rows, commands);
+          if (
+            !complete ||
+            remains(registered, rows) ||
+            commands.some((p) => p.text.includes(token))
+          ) {
             if (o.recordDir) recordHostProcess(o.recordDir, req.name, registered);
             throw Error("Host session exit pending");
           }

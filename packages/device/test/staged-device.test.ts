@@ -377,8 +377,10 @@ describe("staged device parts (W3-M)", () => {
     const netns = fakeNetns();
     const dispose = vi.fn(async () => {});
     const { device } = staged({ platform: "linux", netns, dispose });
+    const close = vi.spyOn(device.containment as HostContainment, "dispose");
     vi.spyOn(device.services, "stopAll").mockRejectedValue(Error("Host exit unverified"));
     await expect(device.dispose()).rejects.toThrow(/unverified/);
+    expect(close).toHaveBeenCalledOnce();
     expect(netns.calls.at(-1)).toBe("stop");
     expect(dispose).toHaveBeenCalledOnce();
   });

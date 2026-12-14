@@ -693,7 +693,11 @@ export function createStagedDevice(o: StagedDeviceOptions): StagedDevice {
         await services.stopAll({ includeHost: true, signal: AbortSignal.timeout(10_000) });
       } finally {
         try {
-          await linux?.netns.stop();
+          try {
+            await containment.dispose();
+          } finally {
+            await linux?.netns.stop();
+          }
         } finally {
           await o.dispose?.();
         }

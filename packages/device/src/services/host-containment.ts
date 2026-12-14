@@ -72,7 +72,27 @@ function keeper() {
   };
 }
 
+export class ScopeKeepers {
+  private anchors = new Map<string, ReturnType<typeof keeper>>();
+  private closing = new Set<Promise<void>>();
+  open(token: string) {
+    const anchor = keeper();
+    this.anchors.set(token, anchor);
+    this.closing.add(anchor.exited);
+    void anchor.exited.then(() => this.closing.delete(anchor.exited));
+    return anchor;
+  }
+  close(token: string) {
+    this.anchors.get(token)?.close();
+    this.anchors.delete(token);
+  }
+  async dispose() {
+    for (const token of this.anchors.keys()) this.close(token);
+    await Promise.all(this.closing);
+  }
+}
 export interface GroupDriver {
+  dispose?(): Promise<void>;
   attach(kind: HostGroup["kind"], pid: number, token: string): HostGroup;
   empty(group: HostGroup, token: string, stop: boolean): boolean;
   release(group: HostGroup, token: string): void;
@@ -80,8 +100,9 @@ export interface GroupDriver {
 class UnverifiedAttachment extends Error {}
 
 export function linuxGroups(): GroupDriver {
-  const anchors = new Map<string, ReturnType<typeof keeper>>();
+  const anchors = new ScopeKeepers();
   return {
+    dispose: () => anchors.dispose(),
     attach(kind, pid, token) {
       let anchor: ReturnType<typeof keeper> | undefined;
       let path: string | undefined;
@@ -91,7 +112,7 @@ export function linuxGroups(): GroupDriver {
         if (kind === "scope") {
           if (!process.env.XDG_RUNTIME_DIR && !process.env.DBUS_SESSION_BUS_ADDRESS)
             throw Error("No user manager");
-          anchor = keeper();
+          anchor = anchors.open(token);
           const unit = "capybara-" + token + ".scope";
           execFileSync(
             "/usr/bin/busctl",
@@ -135,10 +156,9 @@ export function linuxGroups(): GroupDriver {
           readFileSync(join(target, "cgroup.procs"), "utf8").trim() !== String(pid)
         )
           throw Error("Host cgroup not exclusive");
-        if (anchor) anchors.set(token, anchor);
         return { kind, path: target, ...id };
       } catch (error) {
-        anchor?.close();
+        if (anchor) anchors.close(token);
         if (path)
           try {
             rmdirSync(path);
@@ -159,8 +179,7 @@ export function linuxGroups(): GroupDriver {
         rmdirSync(group.path);
       } catch {
       } finally {
-        anchors.get(token)?.close();
-        anchors.delete(token);
+        anchors.close(token);
       }
     },
   };
@@ -174,6 +193,10 @@ export class HostContainment {
     private platform: NodeJS.Platform = process.platform,
     readonly groups: GroupDriver = linuxGroups(),
   ) {}
+  async dispose() {
+    await this.probe;
+    await this.groups.dispose?.();
+  }
   watch(listener: () => void) {
     this.listeners.add(listener);
     return () => this.listeners.delete(listener);

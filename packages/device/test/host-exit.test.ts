@@ -9,7 +9,11 @@ import { afterEach, expect, it, vi } from "vitest";
 import { currentBootId } from "../src/boot-id.js";
 import { ConsentStore } from "../src/consent/consent-store.js";
 import { HostConsent } from "../src/services/host-consent.js";
-import { type GroupDriver, HostContainment } from "../src/services/host-containment.js";
+import {
+  type GroupDriver,
+  HostContainment,
+  ScopeKeepers,
+} from "../src/services/host-containment.js";
 import {
   guardFrozenLeader,
   hostServiceLauncher,
@@ -476,3 +480,74 @@ require("node:net").createServer().listen(process.env.${DEVICE_SERVICE_SOCKET_EN
   await vi.waitFor(() => expect(() => process.kill(pid, 0)).toThrow());
   expect(await serveServiceOp(restart, stopHost, signal())).toMatchObject({ ok: true });
 });
+
+it("keeps complete identity pairs when a token disappears and recovers after reboot", async () => {
+  const { records } = await fixture();
+  const boot = currentBootId();
+  if (!boot) throw Error("No boot ID");
+  const token = "ac".repeat(16);
+  const base = {
+    pid: 500,
+    pgid: 500,
+    entry: "x",
+    startMs: 1,
+    token,
+    observation: "session" as const,
+    containment: "process-group" as const,
+    tracked: [501],
+    starts: { 501: "222" },
+  };
+  recordHostProcess(records, KEY, { ...base, bootId: boot });
+  const confirmExit = vi.fn();
+  const sweep = (visible: boolean) =>
+    sweepHostLeftovers(records, {
+      confirmExit,
+      sessions: () => [],
+      processes: () => (visible ? [{ pid: 502, text: token }] : []),
+      kill: () => true,
+    });
+  expect(sweep(true)).toBeNull();
+  const pending = JSON.parse(readFileSync(join(records, KEY + ".json"), "utf8"));
+  expect(pending).toMatchObject({ ...base, observation: "pending" });
+  expect(sweep(false)).toBeNull();
+  expect(confirmExit).not.toHaveBeenCalled();
+  recordHostProcess(records, KEY, { ...pending, bootId: "01234567-89ab-4abc-8123-456789abcdef" });
+  expect(sweep(false)).toEqual([]);
+  expect(confirmExit).toHaveBeenCalledWith(KEY, token);
+});
+it.runIf(process.platform === "linux")(
+  "awaits the real scope keeper on failed disposal without clearing debt",
+  async () => {
+    const keepers = new ScopeKeepers();
+    let pid = 0;
+    const containment = new HostContainment("linux", {
+      attach(kind, _pid, token) {
+        pid = keepers.open(token).pid;
+        return { kind, path: "scope", device: "1", inode: "1" };
+      },
+      empty() {
+        throw Error("unreadable group");
+      },
+      release() {
+        throw Error("no receipt");
+      },
+      dispose: () => keepers.dispose(),
+    });
+    const { supervisor, ledger, records } = await fixture(undefined, undefined, containment);
+    const source = `require("node:net").createServer().listen(process.env.${DEVICE_SERVICE_SOCKET_ENV})`;
+    expect(await serveServiceOp(supervisor, hostEnsure(source), signal())).toMatchObject({
+      ok: true,
+    });
+    expect(pid).toBeGreaterThan(1);
+    try {
+      await expect(supervisor.stopAll({ includeHost: true })).rejects.toThrow();
+    } finally {
+      await containment.dispose();
+    }
+    expect(() => process.kill(pid, 0)).toThrow();
+    expect(ledger.read(KEY)?.launch).toMatchObject({ token: expect.any(String) });
+    expect(JSON.parse(readFileSync(join(records, KEY + ".json"), "utf8")).containment).toBe(
+      "cgroup",
+    );
+  },
+);
