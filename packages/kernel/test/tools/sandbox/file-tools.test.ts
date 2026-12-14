@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -24,6 +24,7 @@ import {
   mapSandboxError,
   SCOPE_DENIED_TOOL_TEXT,
 } from "../../../src/tools/builtins/sandbox/common.js";
+import { fakeWorkspaceDir } from "../../fixtures/plugins/device-fake/index.js";
 import { onlyBuiltins } from "../../helpers/disabled-tools.js";
 import { accountsFor } from "../../helpers/identity.js";
 import { managedUseOn, setupConversationOn } from "../../helpers/managed-calls.js";
@@ -44,16 +45,9 @@ import {
 } from "../../helpers/runs.js";
 
 /**
- * Auto mode spec §4.1 (decision 1): in auto mode `Read` / `Write` / `Edit` / `Glob` / `Grep`
- * accept any absolute path (shape checks only); sandbox mode keeps the device roots; the skills
- * directory stays read-only; and a write outside the workspace passes the command review first,
- * after which the existing read-before-write guard still applies.
- *
- * Project root spec §4.3: a bound conversation works in its project's root. `Bash` runs there, a
- * relative `Read` resolves there, and the command review takes it as its `workspace` fact: a write
- * outside the project root asks even inside the device's workspace. The review's facts take the
- * root conversation's latest usable `project_root`, else the device's workspace. The fake's `list`
- * is on, so a run start of a bound conversation reads its project from the device.
+ * The non-owner provider covers the whole instance. Project roots determine the working
+ * directory and review facts. The fake exposes only its mounted paths, and the file tools
+ * still enforce read-before-edit and the read-only skills directory.
  */
 
 const SANDBOX_FAKE = fileURLToPath(
@@ -132,36 +126,6 @@ type ToolResult = Extract<ConversationEvent, { type: "tool_result" }>;
 const results = async (conv: string): Promise<ToolResult[]> =>
   (await eventsOf(db, conv)).filter((e): e is ToolResult => e.type === "tool_result");
 
-/** Runs the call; a command ask it raises is approved once (the test's writes outside the workspace). */
-async function callAllowed(
-  conv: string,
-  key: string,
-  input: unknown,
-  n: number,
-): Promise<ToolResult> {
-  await postMessage(owner, orgId, conv, `tool:${key}:${JSON.stringify(input)}`);
-  const ask = await waitFor(
-    async () =>
-      db
-        .selectFrom("approvals")
-        .select("id")
-        .where("conversation_id", "=", conv)
-        .where("kind", "=", "command")
-        .where("status", "=", "pending")
-        .executeTakeFirst(),
-    20_000,
-    "the command ask",
-  );
-  const decided = await owner({
-    method: "POST",
-    url: `/api/v1/orgs/${orgId}/approvals/${ask.id}/decision`,
-    payload: { decision: "approve", scope: "once" },
-  });
-  expect(decided.statusCode, decided.body).toBe(200);
-  await waitForTerminal(db, conv, n, 30_000);
-  return (await results(conv)).at(-1) as ToolResult;
-}
-
 /** Runs a call that is not expected to ask (reads inside/outside the roots, sandbox-mode refusals). */
 async function call(conv: string, key: string, input: unknown, n: number): Promise<ToolResult> {
   await postMessage(owner, orgId, conv, `tool:${key}:${JSON.stringify(input)}`);
@@ -170,63 +134,51 @@ async function call(conv: string, key: string, input: unknown, n: number): Promi
 }
 
 describe("file tool paths in the device's mode", () => {
-  // An operation scope names no read roots (device provider phase 1, ruling R1): an approved read
-  // outside the project reaches the provider without its directory, and this operation-boundary
-  // fake (like a local device until phase 4) refuses it. Phase 4 restores the read.
-  it("Full access: a write outside the workspace runs with no ask; a later Read there is the provider's call", async () => {
+  it("Full access permits writes outside the workspace but cannot expand the provider's mounts", async () => {
     const conv = await createConv(owner, orgId, agentId);
     await fullAccess(conv);
-    // Full access: no discretionary review, so nothing asks
-    const written = await call(
-      conv,
-      "Write",
-      { file_path: "/etc/capybara-t7/note.txt", content: "hello\n" },
-      1,
-    );
-    expect(written.payload.isError).toBe(false);
-    expect(written.payload.content).toContain("Created /etc/capybara-t7/note.txt");
-    // a Read outside the workspace needs no review, and the provider's read rule refuses it
-    const read = await call(conv, "Read", { file_path: "/etc/capybara-t7/note.txt" }, 2);
-    expect(read.payload.isError).toBe(true);
-    expect(read.payload.content).not.toContain("hello");
-    expect(read.payload.content).toBe(SCOPE_DENIED_TOOL_TEXT);
-    expect(read.payload.review).toMatchObject({ decision: "allow", decisionSource: "full-access" });
+    const path = "/tmp/capybara-t7/note.txt";
+    const written = await call(conv, "Write", { file_path: path, content: "hello\n" }, 1);
+    expect(written.payload.isError, written.payload.content).toBe(false);
+    expect(written.payload.content).toContain(`Created ${path}`);
+    const read = await call(conv, "Read", { file_path: path }, 2);
+    expect(read.payload.isError).toBe(false);
+    expect(read.payload.content).toContain("hello");
+    const outside = { file_path: "/etc/capybara-t7/note.txt" };
+    const denied = await call(conv, "Write", { ...outside, content: "hello\n" }, 3);
+    expect(denied.payload).toMatchObject({ isError: true, content: SCOPE_DENIED_TOOL_TEXT });
+    const refused = await call(conv, "Read", outside, 4);
+    expect(refused.payload).toMatchObject({
+      isError: true,
+      content: SCOPE_DENIED_TOOL_TEXT,
+      review: { decision: "allow", decisionSource: "full-access" },
+    });
   });
 
-  it("Full access: an Edit of a file outside the workspace that was never read hits the guard, with no review", async () => {
+  it("Full access still requires this conversation to read an outside-workspace file before editing", async () => {
     const conv = await createConv(owner, orgId, agentId);
     await fullAccess(conv);
-    // the file lives on the device's machine (another conversation wrote it); Full access has no
-    // discretionary review, so nothing asks
-    const edit = await call(
-      conv,
-      "Edit",
-      { file_path: "/etc/capybara-t7/note.txt", old_string: "hello", new_string: "bye" },
-      1,
-    );
+    const name = `unread-${randomUUID()}.txt`;
+    await put(await deviceOf(conv), { [name]: "hello\n" }, "/tmp");
+    const path = `/tmp/${name}`;
+    const input = { file_path: path, old_string: "hello", new_string: "bye" };
+    const edit = await call(conv, "Edit", input, 1);
     expect(edit.payload.isError).toBe(true);
     expect(edit.payload.content).toContain("File has not been read yet");
     expect(edit.payload.view).toMatchObject({ kind: "guard", reason: "not_read" });
     expect(edit.payload.review).toMatchObject({ decision: "allow", decisionSource: "full-access" });
-    // reading it first does not lift the guard while the provider refuses the read (an
-    // approved outside read is not conveyed until phase 4, ruling R1): the Edit stays guarded
-    const read = await call(conv, "Read", { file_path: "/etc/capybara-t7/note.txt" }, 2);
-    expect(read.payload.isError).toBe(true);
-    expect(read.payload.content).toBe(SCOPE_DENIED_TOOL_TEXT);
-    const again = await call(
-      conv,
-      "Edit",
-      { file_path: "/etc/capybara-t7/note.txt", old_string: "hello", new_string: "bye" },
-      3,
-    );
-    expect(again.payload.isError).toBe(true);
-    expect(again.payload.view).toMatchObject({ kind: "guard", reason: "not_read" });
+    const read = await call(conv, "Read", { file_path: path }, 2);
+    expect(read.payload.isError).toBe(false);
+    expect(read.payload.content).toContain("hello");
+    const again = await call(conv, "Edit", input, 3);
+    expect(again.payload.isError, again.payload.content).toBe(false);
+    const after = await call(conv, "Read", { file_path: path }, 4);
+    expect(after.payload.content).toContain("bye");
   });
 
   it("auto mode: the skills directory stays read-only", async () => {
     const conv = await createConv(owner, orgId, agentId);
-    // the write is outside the workspace, so the review asks first; then the tool refuses it
-    const r = await callAllowed(conv, "Write", { file_path: "/skills/x.md", content: "x" }, 1);
+    const r = await call(conv, "Write", { file_path: "/skills/x.md", content: "x" }, 1);
     expect(r.payload.isError).toBe(true);
     expect(r.payload.content).toContain("read-only");
     expect(r.payload.content).toContain("/skills");
@@ -296,10 +248,14 @@ async function boundConversation(path: string): Promise<string> {
 }
 
 /**
- * Writes files into the device's file system (paths relative to `/workspace`) on the managed
+ * Writes files into the device's file system (paths relative to the chosen mount) on the managed
  * route, as a tool call does, from a free setup conversation of the owner on the device.
  */
-async function put(deviceId: string, files: Record<string, string>): Promise<void> {
+async function put(
+  deviceId: string,
+  files: Record<string, string>,
+  mount = "/workspace",
+): Promise<void> {
   const holder = await setupConversationOn(raw, { orgId, agentId, accountId: ownerId, deviceId });
   await managedUseOn(
     k,
@@ -312,7 +268,7 @@ async function put(deviceId: string, files: Record<string, string>): Promise<voi
     },
     async (h, p, _info, signal) => {
       for (const [path, text] of Object.entries(files)) {
-        await p.writeFile(h, `/workspace/${path}`, new TextEncoder().encode(text), signal);
+        await p.writeFile(h, `${mount}/${path}`, new TextEncoder().encode(text), signal);
       }
     },
   );
@@ -328,11 +284,7 @@ async function followPlatformMode(): Promise<void> {
   expect(res.statusCode, res.body).toBe(200);
 }
 
-/**
- * Switches `convId` to Full access with the displayed scope's consent: on the activated tree a
- * restricted profile reaches only its working root, while these tests exercise the device's auto
- * mode reaching its whole machine (the command review still asks for writes outside the root).
- */
+/** Switches to Full access with consent for the running device. */
 async function fullAccess(convId: string): Promise<void> {
   const deviceId = await deviceOf(convId);
   // the device started first, so its provider's support is known and the confirmation shows the
@@ -390,14 +342,13 @@ describe("a bound conversation works in its project's root", () => {
     });
   });
 
-  it("a write outside the admitted write roots that reaches the device is refused and writes nothing", async () => {
+  it("a project write through a link outside the instance is refused and writes nothing", async () => {
     const dir = `p-${randomUUID().slice(0, 8)}`;
     const conv = await boundConversation(`/workspace/${dir}`);
     const deviceId = await deviceOf(conv);
     await put(deviceId, { [`${dir}/notes.txt`]: "x\n" });
-    // inside the instance's roots but outside the bound conversation's write roots (its project
-    // root, no directory granted): admitted without a grant, the device refuses the write
-    const outside = `/workspace/outside-${dir}.txt`;
+    const external = await mkdtemp(join(root, "outside-"));
+    const outside = `/workspace/${dir}/linked/note.txt`;
     const err = await managedUseOn(
       k,
       raw,
@@ -407,63 +358,36 @@ describe("a bound conversation works in its project's root", () => {
         holderConversationId: conv,
         actor: { accountId: ownerId, conversationId: conv },
       },
-      (h, p, _info, signal) => p.writeFile(h, outside, new TextEncoder().encode("x"), signal),
+      async (h, p, _info, signal) => {
+        await symlink(external, join(fakeWorkspaceDir(root, h.id), dir, "linked"));
+        await p.writeFile(h, outside, new TextEncoder().encode("x"), signal);
+      },
     ).then(
       () => undefined,
       (e: unknown) => e,
     );
     expect(isSandboxScopeDeniedError(err)).toBe(true);
     expect(mapSandboxError(err, undefined)).toEqual(new ToolError(SCOPE_DENIED_TOOL_TEXT));
-    // nothing was written: a free conversation on the device reads its workspace
-    const holder = await setupConversationOn(raw, { orgId, agentId, accountId: ownerId, deviceId });
-    const got = await managedUseOn(
-      k,
-      raw,
-      {
-        orgId,
-        deviceId,
-        holderConversationId: holder,
-        actor: { accountId: ownerId, conversationId: holder },
-      },
-      (h, p, _info, signal) => p.readFile(h, outside, { maxBytes: 100, signal }),
-    );
-    expect(got).toBeNull();
+    await expect(readFile(join(external, "note.txt"))).rejects.toMatchObject({ code: "ENOENT" });
   });
 
-  it("the review judges a write against the project root: outside it asks, even in the device's workspace", async () => {
+  it("a write outside the project is covered by the non-owner instance without a directory grant", async () => {
     const dir = `p-${randomUUID().slice(0, 8)}`;
     const conv = await boundConversation(`/workspace/${dir}`);
     await put(await deviceOf(conv), { [`${dir}/notes.txt`]: "x\n" });
-    const elsewhere = { file_path: "/workspace/elsewhere.txt", content: "x" };
-    await postMessage(owner, orgId, conv, `tool:Write:${JSON.stringify(elsewhere)}`);
-    const ask = await waitFor(
-      async () =>
-        db
-          .selectFrom("approvals")
-          .select(["id", "detail"])
-          .where("conversation_id", "=", conv)
-          .where("kind", "=", "command")
-          .where("status", "=", "pending")
-          .executeTakeFirst(),
-      30_000,
-      "the command ask",
-    );
-    // the device's workspace is outside the project root: its directory is the proposal
-    expect(ask.detail as Record<string, unknown>).toMatchObject({
-      rule: "ask.outside-write",
-      permissionScope: { writeDirectories: ["/workspace"] },
-    });
-    const declined = await owner({
-      method: "POST",
-      url: `/api/v1/orgs/${orgId}/approvals/${ask.id}/decision`,
-      payload: { decision: "deny" },
-    });
-    expect(declined.statusCode, declined.body).toBe(200);
-    await waitForTerminal(db, conv, 1, 30_000);
+    const elsewhere = { file_path: "/workspace/elsewhere.txt", content: "outside project" };
+    const write = await call(conv, "Write", elsewhere, 1);
+    expect(write.payload.isError, write.payload.content).toBe(false);
+    expect(write.payload.review).toMatchObject({ decision: "allow", rule: null });
+    expect(
+      await db.selectFrom("approvals").select("id").where("conversation_id", "=", conv).execute(),
+    ).toEqual([]);
 
-    // the same command in a free conversation writes inside its workspace: allowed
     const free = await createConv(owner, orgId, agentId);
-    const r = await call(free, "Write", elsewhere, 1);
+    const read = await call(free, "Read", { file_path: elsewhere.file_path }, 1);
+    expect(read.payload.content).toContain(elsewhere.content);
+    const r = await call(free, "Write", { ...elsewhere, content: "updated" }, 2);
+    expect(r.payload.isError, r.payload.content).toBe(false);
     expect(r.payload.review).toMatchObject({ decision: "allow", rule: "allow.workspace-write" });
   });
   // B-18: the review judged the call against a working root; held evidence of another root is
