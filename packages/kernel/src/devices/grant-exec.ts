@@ -1,6 +1,7 @@
 import type { OperationRules } from "@capybara-hq/plugin-sdk";
 import { type Selectable, sql } from "kysely";
 import type { KernelSchemaDb, SandboxOperationIntentsTable } from "../db/kernel-schema.js";
+import { UNKNOWN_ENROLLMENT } from "./enrollment-debt.js";
 import { bindWork, type Dependency } from "./grant-lifecycle.js";
 import type { LiveDelegation } from "./live-delegation.js";
 
@@ -124,6 +125,7 @@ export async function trackExec(
     status === "stopped" &&
     !changed &&
     row.instance_machine_id &&
+    row.instance_machine_id !== UNKNOWN_ENROLLMENT &&
     row.state === "revoked" &&
     row.revoke_acknowledged
   )

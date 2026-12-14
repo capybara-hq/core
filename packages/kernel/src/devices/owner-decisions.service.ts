@@ -14,6 +14,7 @@ import { OutboxService } from "../infra/outbox/outbox.service.js";
 import { retireOwedOperations } from "../sandbox/legacy-settlement.js";
 import { PermissionCeilingWrites } from "../sandbox/permission-ceiling-writes.js";
 import { ServiceNetworks } from "../sandbox/service-networks.js";
+import { UNKNOWN_ENROLLMENT } from "./enrollment-debt.js";
 import { changeAuthority } from "./grant-lifecycle.js";
 import { type DeviceOwner, requireEnrollment, staleDecision } from "./owner-consent.js";
 import type { ConsentDto, LowerDto, RetireDto } from "./owner-decisions.dto.js";
@@ -378,6 +379,10 @@ export class OwnerDecisions {
         })),
       },
     });
+    if (snapshot.detachedId === UNKNOWN_ENROLLMENT) {
+      await retireBindings(db, this.outbox, who, snapshot);
+      return { outcome: detail.outcome };
+    }
     await retireOwedOperations(db, orgId, deviceId, accountId, operationIds, snapshot.detachedId);
     await retireBindings(db, this.outbox, who, snapshot);
     await finishLegacyHostDebt(db, orgId, deviceId, hosts, "retire");

@@ -3,6 +3,8 @@ import type { KernelSchemaDb } from "../db/kernel-schema.js";
 import { closeTreeRequests } from "../device-access/host-decisions.js";
 import { audit } from "../identity/audit.js";
 
+// Reserved by 0277 for pre-release work with no verifiable enrollment.
+export const UNKNOWN_ENROLLMENT = "00000000-0000-0000-0000-000000000000";
 type Origin = { orgId: string; deviceId: string; machineId: string };
 
 /** Only called under the device lock after verifying the original provider's exact
@@ -12,6 +14,7 @@ export async function settleHostDebt(
   key: Origin & { placementId: string; service: string },
 ) {
   const { orgId, deviceId, machineId, placementId, service } = key;
+  if (machineId === UNKNOWN_ENROLLMENT) return false;
   const removed = await db
     .deleteFrom("device_enrollment_debts")
     .where("org_id", "=", orgId)
@@ -162,4 +165,5 @@ export async function detachRevokedWork(db: KernelSchemaDb, orgId: string, devic
     .forUpdate()
     .execute();
   for (const row of revoked) await detachEnrollment(db, { orgId, deviceId, machineId: row.id });
+  return revoked.length;
 }

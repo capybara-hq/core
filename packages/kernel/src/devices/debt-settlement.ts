@@ -9,6 +9,7 @@ import {
 import { sql } from "kysely";
 import type { KernelSchemaDb } from "../db/kernel-schema.js";
 import { audit } from "../identity/audit.js";
+import { UNKNOWN_ENROLLMENT } from "./enrollment-debt.js";
 
 type Origin = { orgId: string; deviceId: string; accountId: string; machineId: string };
 type Request = Origin & {
@@ -23,6 +24,7 @@ function workKey(w: DebtWork) {
   return JSON.stringify("tag" in w ? [w.tag] : [w.service, w.placementId, w.treeId ?? null]);
 }
 async function origin(db: KernelSchemaDb, k: Origin) {
+  if (k.machineId === UNKNOWN_ENROLLMENT) return;
   return db
     .selectFrom("device_machines")
     .select(["boot_id", "debt_commitment", "debt_cursor", "debt_attempt", "debt_snapshot"])

@@ -19,6 +19,7 @@ import { OutboxService } from "../infra/outbox/outbox.service.js";
 import { PermissionCeilingWrites } from "../sandbox/permission-ceiling-writes.js";
 import { DeviceProviders } from "../sandbox/providers.js";
 import { ServiceNetworks } from "../sandbox/service-networks.js";
+import { UNKNOWN_ENROLLMENT } from "./enrollment-debt.js";
 import {
   abandonedLaunch,
   changeAuthority,
@@ -477,7 +478,7 @@ export class GrantWorker {
     // An exact stop still settles the original binding after its handle changes.
     // A refresh, by contrast, requires a live matching instance.
     if (!current || (job.kind === "refresh" && current.handle?.id !== instance)) {
-      if (job.kind === "stop") {
+      if (job.kind === "stop" && machineId !== UNKNOWN_ENROLLMENT) {
         await this.db
           .deleteFrom("device_enrollment_debts")
           .where("org_id", "=", job.orgId)

@@ -118,3 +118,49 @@ it.each([
       ).toEqual([]);
   }),
 );
+
+it("leaves permissions, grants and the authority epoch alone if no machine or stranded work remains", () =>
+  withOrgScope("o", async () => {
+    const { db, tx, outbox } = replica();
+    const ceilings = ceilingWritesOver({ db, txHost: tx });
+    await sql`UPDATE capybara.device_service_placements SET status='stopped' WHERE org_id='o';
+ UPDATE capybara.device_machines SET revoked_at=now() WHERE org_id='o';
+ INSERT INTO capybara.device_private_hosts(id,org_id,device_id,host,granted_by) VALUES ('h','o','d','10.0.0.1:443','a')`.execute(
+      db.db,
+    );
+    const dial = new DialInMachines(
+      {} as never,
+      db,
+      tx,
+      {} as never,
+      undefined as never,
+      { warn: () => {} },
+      ceilings,
+      outbox,
+      {} as never,
+    );
+    const epoch = () =>
+      db
+        .selectFrom("permission_authority_epochs")
+        .select("revision")
+        .where("kind", "=", "device")
+        .where("id", "=", "d")
+        .execute();
+    const before = await epoch();
+    expect(await dial.revokeActive("d", "deleted")).toBeNull();
+    expect(
+      await db
+        .selectFrom("device_delegations")
+        .select("revoked_at")
+        .where("org_id", "=", "o")
+        .execute(),
+    ).toEqual([{ revoked_at: null }]);
+    expect(
+      await db
+        .selectFrom("device_private_hosts")
+        .select("revoked_at")
+        .where("org_id", "=", "o")
+        .execute(),
+    ).toEqual([{ revoked_at: null }]);
+    expect(await epoch()).toEqual(before);
+  }));

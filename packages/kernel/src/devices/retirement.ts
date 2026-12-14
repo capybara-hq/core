@@ -6,6 +6,7 @@ import type { KernelSchemaDb } from "../db/kernel-schema.js";
 import { snapshotLegacyHostDebt } from "../dial-in/settlement.js";
 import type { OutboxService } from "../infra/outbox/outbox.service.js";
 import { snapshotOwedOperations } from "../sandbox/legacy-settlement.js";
+import { UNKNOWN_ENROLLMENT } from "./enrollment-debt.js";
 import { owe } from "./grant-lifecycle.js";
 import type { DeviceOwner } from "./owner-consent.js";
 import type { OwnerLock } from "./owner-lock.js";
@@ -49,6 +50,30 @@ export async function retirementSnapshot(
         .forUpdate()
         .execute()
     : [];
+  // Do not associate orphaned cutover identities with a live enrollment,
+  // commands sharing the same tag, or a later installation of the service.
+  if (detachedId === UNKNOWN_ENROLLMENT) {
+    if (!enrollmentDebts.length) return;
+    const fence = createHash("sha256")
+      .update(JSON.stringify({ orgId, deviceId, accountId, enrollmentDebts }))
+      .digest("hex");
+    return {
+      detachedId,
+      enrollmentDebts,
+      bindings: [],
+      dependencies: [],
+      requiresSignIn: false,
+      machineId: null,
+      fence,
+      hosts: { services: [], privateHosts: [] },
+      original: undefined,
+      operationIds: [],
+      operations: [],
+      placements: [],
+      replacement: false,
+      instance: undefined,
+    };
+  }
   const operationIds = detachedId
     ? (
         await db

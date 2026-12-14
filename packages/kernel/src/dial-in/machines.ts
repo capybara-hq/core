@@ -756,9 +756,11 @@ export class DialInMachines {
       this.outbox,
       scope,
       reason === "replaced" ? "re-enrolled" : reason === "deleted" ? "deleted" : "logout",
-      () => this.ceilings.publishLocked(scope, "device", true, true),
+      async () => {
+        await this.ceilings.publishLocked(scope, "device", true, true);
+        await this.networks.invalidate(device.org_id, deviceId);
+      },
     );
-    await this.networks.invalidate(device.org_id, deviceId);
     if (!machineId) return null;
     afterCommit(() => this.disconnect(deviceId, machineId, reason));
     return machineId;

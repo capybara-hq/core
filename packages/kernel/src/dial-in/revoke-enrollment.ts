@@ -27,7 +27,8 @@ export async function revokeEnrollment(
     .executeTakeFirst();
   if (reason === "re-enrolled") await assertDeviceSettled(db, orgId, deviceId);
   // Repair interrupted or older revocations even when no active credential remains.
-  await detachRevokedWork(db, orgId, deviceId);
+  const repaired = await detachRevokedWork(db, orgId, deviceId);
+  if (!active && !repaired) return;
   if (
     (key.machineId && key.machineId !== active?.id) ||
     (key.accountId && key.accountId !== active?.account_id)
