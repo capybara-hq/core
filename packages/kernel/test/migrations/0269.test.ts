@@ -159,3 +159,22 @@ it("only the current owner can retire the exact mixed legacy and protocol 9 debt
     }),
   ).rejects.toThrow("rollback fixture");
 });
+
+it("allows only a proven subset of the current locked legacy snapshot", async () => {
+  await expect(
+    db.transaction().execute(async (trx) => {
+      const k = kernelDb(trx);
+      const snapshot = await snapshotLegacyOperations(k, "one", "dev");
+      for (const invalid of [[], ["bg", "bg"], ["foreign"], ["fresh"], ["old"]])
+        await expect(settleLegacyOperations(k, "one", "dev", snapshot, invalid)).rejects.toThrow();
+      await settleLegacyOperations(k, "one", "dev", snapshot, ["bg"]);
+      expect(await snapshotLegacyOperations(k, "one", "dev")).toEqual(["read"]);
+      await expect(settleLegacyOperations(k, "one", "dev", snapshot, ["read"])).rejects.toThrow();
+      expect(await k.selectFrom("background_tasks").selectAll().executeTakeFirst()).toMatchObject({
+        launch_state: "terminal",
+        status: "lost",
+      });
+      throw new Error("rollback subset");
+    }),
+  ).rejects.toThrow("rollback subset");
+});

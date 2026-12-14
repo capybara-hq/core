@@ -52,13 +52,22 @@ async function finishOperations(
   operationIds: string[],
   retired: boolean,
   owner?: string,
+  provenIds = operationIds,
 ): Promise<void> {
-  const ids =
+  const locked =
     owner === undefined
       ? await snapshotLegacyOperations(db, orgId, deviceId)
       : await snapshotOwedOperations(db, orgId, deviceId, owner);
-  if (ids.length !== operationIds.length || ids.some((id, i) => id !== operationIds[i]))
+  if (locked.length !== operationIds.length || locked.some((id, i) => id !== operationIds[i]))
     throw new Error("The device's owed work changed during settlement");
+  const ids = [...new Set(provenIds)];
+  const expected = new Set(locked);
+  if (
+    (locked.length && !ids.length) ||
+    ids.length !== provenIds.length ||
+    ids.some((id) => !expected.has(id))
+  )
+    throw new Error("Unproven or duplicate legacy settlement");
   if (!ids.length) return;
   const result = await db
     .updateTable("sandbox_operation_intents")
@@ -99,14 +108,15 @@ async function finishOperations(
     .execute();
 }
 
-/** Authenticated machine-wide settlement proves only termination, never a command outcome. */
+/** The caller verifies an exact subset on the original enrollment or proves a whole-machine restart. */
 export function settleLegacyOperations(
   db: KernelSchemaDb,
   orgId: string,
   deviceId: string,
   operationIds: string[],
+  provenIds = operationIds,
 ): Promise<void> {
-  return finishOperations(db, orgId, deviceId, operationIds, false);
+  return finishOperations(db, orgId, deviceId, operationIds, false, undefined, provenIds);
 }
 
 /** Owner retirement records uncertainty separately from an authenticated stop. */
