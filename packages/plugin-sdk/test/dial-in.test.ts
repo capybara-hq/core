@@ -345,3 +345,18 @@ describe("DialInAnswerTimeoutError", () => {
     expect(isDialInAnswerTimeoutError(new DeviceOfflineError("d"))).toBe(false);
   });
 });
+
+it("rejects duplicate machine, service or placement keys in raw stop receipts", () => {
+  const result = {
+    machineId: "80000000-0000-4000-8000-000000000001",
+    placementId: "p1",
+    service: "ext.service",
+  };
+  const raw = JSON.stringify({ type: "res", id: "r", body: { ok: true, result } });
+  expect(parseDialInMachineFrame(raw, 4096)).toMatchObject({ body: { result } });
+  for (const key of Object.keys(result)) {
+    expect(() =>
+      parseDialInMachineFrame(raw.replace(`"${key}":`, `"${key}":"old","${key}":`), 4096),
+    ).toThrow(DialInProtocolError);
+  }
+});

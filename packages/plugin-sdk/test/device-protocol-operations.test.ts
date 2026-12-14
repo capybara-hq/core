@@ -473,7 +473,7 @@ describe("binding controls", () => {
     expect(isDeviceServiceOp({ op: "service.stopHost", ...stop })).toBe(true);
     expect(parseHostServiceStop(stop, stop)).toEqual(stop);
     for (const bad of [
-      { service: "x.y" },
+      { service: "other.service" },
       { placementId: "other" },
       { machineId: "80000000-0000-4000-8000-000000000002" },
     ])

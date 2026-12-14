@@ -225,6 +225,27 @@ export function parseDialInMachineFrame(text: string, maxBytes: number): DialInM
     memberCount(text) !== 2 + Object.keys(frame.body).length
   )
     throw new DialInProtocolError("Invalid network access event members");
+  // A successful host stop is a flat three-field receipt in {ok,result}.
+  // Reject duplicate keys before the relay can mistake the last value for proof.
+  if (
+    frame.type === "res" &&
+    typeof frame.body === "object" &&
+    frame.body !== null &&
+    "result" in frame.body
+  ) {
+    const result = frame.body.result;
+    if (
+      typeof result === "object" &&
+      result !== null &&
+      "machineId" in result &&
+      "placementId" in result &&
+      "service" in result &&
+      Object.keys(result).length === 3 &&
+      Object.keys(frame.body).length === 2 &&
+      memberCount(text) !== 8
+    )
+      throw new DialInProtocolError("Invalid host stop receipt members");
+  }
   return frame;
 }
 
