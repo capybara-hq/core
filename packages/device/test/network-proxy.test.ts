@@ -1,7 +1,10 @@
+import { randomUUID } from "node:crypto";
 import { once } from "node:events";
+import { mkdtempSync, rmSync } from "node:fs";
 import { createServer, request } from "node:http";
 import { createRequire } from "node:module";
 import { connect, Socket } from "node:net";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import {
@@ -9,6 +12,7 @@ import {
   loadNetworkGuard,
   type NetworkProxy,
 } from "../src/services/network-proxy.js";
+import { NetworkScopes } from "../src/services/network-scopes.js";
 import { predicate } from "./helpers/private-host-predicate.js";
 
 const guardPath = join(
@@ -282,6 +286,49 @@ it("counts both sides of each tunnel against the scope share without starving an
   await probe();
   extra.push(await createNetworkProxy([], "open", guard, () => true));
   await probe();
+  const dir = mkdtempSync(join(tmpdir(), "renew-"));
+  const service = "browser.browser";
+  const epoch = "enrolled";
+  const stop = vi.fn();
+  const manager = new NetworkScopes(dir, service, () => epoch, stop);
+  cleanup.push(() => {
+    manager.reset(true);
+    rmSync(dir, { recursive: true, force: true });
+  });
+  const scopes = ["one", "two"].map((conversationId) => ({
+    conversationId,
+    scopeId: randomUUID(),
+    hosts: ["nas:443"],
+  }));
+  const open = vi.fn().mockResolvedValueOnce(proxy).mockResolvedValueOnce(other);
+  const renew = (revision: number) =>
+    manager.sync(
+      { epoch, service, revision, expiresAt: Date.now() + 30000, scopes },
+      { wallAt: Date.now(), receivedAt: performance.now(), transportBoundMs: 5000 },
+      open,
+      async (frame) => {
+        expect(frame.scopes.map((s) => s.proxy)).toEqual([proxy.proxy, identity]);
+        return { epoch, service, revision };
+      },
+      (port) => {
+        if (revision === 2 && port === Number(new URL(proxy.proxy.server).port)) {
+          // Fill every challenge candidate with a valid but incomplete prefix
+          // ahead of each real mirror dial, including any retry.
+          for (let i = 0; i < 4; i++) {
+            const partial = connect(port, "127.0.0.1");
+            partial.on("error", () => {});
+            partial.write("HEAD /");
+            cleanup.push(() => partial.destroy());
+          }
+        }
+        return connect(port, "127.0.0.1");
+      },
+    );
+  await renew(1);
+  expect(await renew(2)).toEqual({ epoch, service, revision: 2 });
+  expect(open).toHaveBeenCalledTimes(2);
+  expect(stop).not.toHaveBeenCalled();
+  expect(held.every((t) => !t.socket.destroyed)).toBe(true);
   expect(other.proxy).toEqual(identity);
   expect(next.socket.destroyed).toBe(false);
   expect(next.status).toBe(200);
@@ -486,4 +533,130 @@ it("sends no application bytes if recording the connection fails", async () => {
   expect((await get(proxy, "nas")).status).toBe(403);
   expect(connected).toHaveBeenCalledOnce();
   expect(received).not.toHaveBeenCalled();
+});
+
+async function rawOrigin() {
+  const target = (await import("node:net")).createServer();
+  target.listen(0, "127.0.0.1");
+  await once(target, "listening");
+  cleanup.push(() => target.close());
+  const expires = Date.now() + 30000;
+  const guard = await loadNetworkGuard(guardPath, (_, __, cb) =>
+    cb(null, [{ address: "10.1.2.3", family: 4 }]),
+  );
+  const remote = new Socket();
+  const proxy = await createNetworkProxy(
+    ["nas:443"],
+    "open",
+    guard,
+    () => Date.now() < expires,
+    () => remote.connect((target.address() as { port: number }).port, "127.0.0.1"),
+    undefined,
+    () => ({ connected() {}, cancel() {} }),
+  );
+  cleanup.push(() => proxy.close());
+  const accepted = once(target, "connection") as Promise<[Socket]>;
+  return {
+    proxy,
+    remote,
+    accepted,
+    expire() {
+      const clock = vi.spyOn(Date, "now").mockReturnValue(expires + 1);
+      cleanup.push(() => clock.mockRestore());
+    },
+  };
+}
+
+it("blocks a late empty chunked POST before upstream headers and end", async () => {
+  const { proxy, accepted, remote, expire } = await rawOrigin();
+  const connected = once(remote, "connect");
+  const client = connect(Number(new URL(proxy.proxy.server).port), "127.0.0.1");
+  client.on("error", () => {});
+  cleanup.push(() => client.destroy());
+  client.write(
+    [
+      "POST http://nas:443/ HTTP/1.1",
+      "Host: nas:443",
+      `Proxy-Authorization: ${auth(proxy)}`,
+      "Transfer-Encoding: chunked",
+      "",
+      "",
+    ].join("\r\n"),
+  );
+  const [origin] = await accepted;
+  await connected;
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  const bytes: Buffer[] = [];
+  origin.on("data", (chunk) => {
+    bytes.push(Buffer.from(chunk));
+    origin.destroy();
+  });
+  const closed = once(origin, "close");
+  expire();
+  client.write("0\r\n\r\n");
+  await closed;
+  expect(bytes).toEqual([]);
+});
+
+it("revalidates a backpressured tunnel at drain before writing buffered bytes", async () => {
+  const { proxy, remote, accepted, expire } = await rawOrigin();
+  const { socket } = await tunnel(proxy);
+  const [origin] = await accepted;
+  cleanup.push(() => {
+    socket.destroy();
+    origin.destroy();
+  });
+  const writes: string[] = [];
+  let writer: Socket | undefined;
+  const original = Socket.prototype.write;
+  const spy = vi.spyOn(Socket.prototype, "write").mockImplementation(function (
+    this: Socket,
+    ...args: Parameters<Socket["write"]>
+  ) {
+    const data = String(args[0]);
+    if (data === "blocked" || data === "late") {
+      writer = this;
+      writes.push(data);
+      return data === "late";
+    }
+    return original.apply(this, args);
+  });
+  cleanup.push(() => spy.mockRestore());
+  remote.push(Buffer.from("blocked"));
+  remote.push(Buffer.from("late"));
+  expect(writes).toEqual(["blocked"]);
+  expire();
+  writer?.emit("drain");
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  expect(writes).toEqual(["blocked"]);
+  expect(remote.destroyed).toBe(true);
+});
+
+it("retires a lapsed port before confirming an extension with the old timer pending", async () => {
+  const { proxy } = await fixture(["nas:443"]);
+  const identity = { ...proxy.proxy };
+  const timing = { wallAt: Date.now(), receivedAt: performance.now(), transportBoundMs: 5000 };
+  const clock = vi.spyOn(performance, "now").mockReturnValue(timing.receivedAt);
+  cleanup.push(() => clock.mockRestore());
+  const grants = [
+    { port: 80, expiresAt: timing.wallAt + 20000 },
+    { port: 81, expiresAt: timing.wallAt + 40000 },
+  ];
+  proxy.updatePorts(grants, timing, true);
+  const sockets = await Promise.all(
+    ["localhost:80", "localhost:81", "nas:443"].map(async (path) => {
+      const { socket, status } = await tunnel(proxy, proxy, path);
+      expect(status).toBe(200);
+      cleanup.push(() => socket.destroy());
+      socket.resume();
+      return socket;
+    }),
+  );
+  const extension = grants.map((g) => ({ ...g, expiresAt: timing.wallAt + 50000 }));
+  proxy.updatePorts(extension, timing, false);
+  clock.mockReturnValue(timing.receivedAt + 15001);
+  proxy.updatePorts(extension, timing, true);
+  expect((await get(proxy, "localhost")).status).toBe(200);
+  expect(sockets.map((s) => s.destroyed)).toEqual([true, false, false]);
+  expect(proxy.proxy).toEqual(identity);
 });

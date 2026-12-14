@@ -3,7 +3,7 @@ import { createServer, type IncomingHttpHeaders, type IncomingMessage, request }
 import * as net from "node:net";
 import { connect, isIP, type Socket } from "node:net";
 import { networkInterfaces } from "node:os";
-import { Transform } from "node:stream";
+import type { Readable, Writable } from "node:stream";
 import { setTimeout as delay } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import {
@@ -209,20 +209,38 @@ export async function createNetworkProxy(
       });
     });
     if (!check()) throw Error();
-    // Both halves must revalidate after wake, even before the watchdog runs.
-    function gate() {
-      return new Transform({
-        transform(chunk, _encoding, done) {
-          done(null, check() ? chunk : undefined);
-        },
-      });
+    // Hold backpressure at the source. A Transform could buffer authorized data
+    // and release it later without a check. Empty HTTP bodies also need an end gate.
+    function forward(source: Readable, sink: Writable, initial?: Buffer) {
+      let blocked = false;
+      let ended = false;
+      function finish() {
+        ended = true;
+        if (!blocked && check()) sink.end();
+      }
+      function drain() {
+        blocked = false;
+        if (!check()) return;
+        if (ended) sink.end();
+        else source.resume();
+      }
+      function write(chunk: Buffer) {
+        if (check() && !sink.write(chunk)) {
+          blocked = true;
+          source.pause();
+          sink.once("drain", drain);
+        }
+      }
+      source.once("end", finish);
+      source.on("data", write);
+      if (initial?.length) write(initial);
     }
-    return { remote, check, gate };
+    return { remote, check, forward };
   }
-  let probing = false;
-  let overflow: Socket | undefined;
+  let probePath: string | undefined;
+  const candidates = new Set<Socket>();
   function authenticated(req: IncomingMessage) {
-    if (req.socket === overflow) return false;
+    if (candidates.has(req.socket) || req.socket.destroyed) return false;
     const supplied = Buffer.from(req.headers["proxy-authorization"] ?? "");
     return supplied.length === expected.length && timingSafeEqual(supplied, expected);
   }
@@ -275,6 +293,10 @@ export async function createNetworkProxy(
     return { ip, port, url, authority, local: false as const };
   }
   const server = createServer({ headersTimeout: 10000 }, async (req, res) => {
+    if (candidates.has(req.socket) && (req.method !== "HEAD" || req.url !== probePath)) {
+      req.socket.destroy();
+      return;
+    }
     res.setHeader("Connection", "close");
     if (!authenticated(req)) {
       res.writeHead(407, { "Proxy-Authenticate": challenge }).end();
@@ -295,7 +317,7 @@ export async function createNetworkProxy(
       }
       const target = await destination(req, false);
       const { ip, port, url } = target;
-      const { remote, check, gate } = await establish(req.socket, target);
+      const { remote, check, forward } = await establish(req.socket, target);
       if (!check()) return;
       const headers: IncomingHttpHeaders = { ...req.headers, host: url.host, connection: "close" };
       for (const h of [
@@ -327,30 +349,56 @@ export async function createNetworkProxy(
           const headers = { ...response.headers, connection: "close" };
           delete headers["proxy-authenticate"];
           res.writeHead(response.statusCode === 407 ? 502 : (response.statusCode ?? 502), headers);
-          response
-            .on("error", () => res.destroy())
-            .pipe(gate())
-            .pipe(res);
+          response.on("error", () => res.destroy());
+          forward(response, res);
         },
       );
       res.once("close", () => upstream.destroy());
       upstream.on("error", () => (res.headersSent ? res.destroy() : res.writeHead(502).end()));
-      req.pipe(gate()).pipe(upstream);
+      // Wait for the connected socket to be assigned before allowing header flush.
+      upstream.once("socket", () => {
+        if (check()) forward(req, upstream);
+      });
     } catch {
       res.writeHead(403).end();
     }
   });
-  // One challenge-only slot remains available when the data share shrinks or fills.
-  server.maxConnections = 129;
+  // Challenge-only candidates have an absolute deadline, even if they drip
+  // headers. Rotate out the oldest partial request instead of refusing a new
+  // mirror dial. Reject unrelated prefixes immediately, before HTTP completion.
+  const candidateLimit = 4;
+  server.maxConnections = 128 + candidateLimit + 1;
   server.on("connection", (s) => {
-    if (!closed && probing && !overflow && atCapacity()) {
-      overflow = s;
-      s.on("error", () => s.destroy());
-      s.setTimeout(1000, () => s.destroy());
-      s.once("close", () => {
-        overflow = undefined;
-      });
-    } else track(s);
+    if (closed || !probePath || !atCapacity()) {
+      track(s);
+      return;
+    }
+    if (candidates.size >= candidateLimit) {
+      const oldest = candidates.values().next().value;
+      if (oldest) {
+        candidates.delete(oldest);
+        oldest.destroy();
+      }
+    }
+    candidates.add(s);
+    const prefix = Buffer.from(`HEAD ${probePath} `);
+    let matched = 0;
+    function inspect(bytes: Buffer) {
+      const length = Math.min(bytes.length, prefix.length - matched);
+      if (!prefix.subarray(matched, matched + length).equals(bytes.subarray(0, length))) {
+        s.destroy();
+        return;
+      }
+      matched += length;
+      if (matched === prefix.length) s.off("data", inspect);
+    }
+    s.on("data", inspect);
+    s.on("error", () => s.destroy());
+    const timer = setTimeout(() => s.destroy(), 1000).unref();
+    s.once("close", () => {
+      clearTimeout(timer);
+      candidates.delete(s);
+    });
   });
   server.on("connect", async (req, client, head) => {
     if (!authenticated(req)) {
@@ -361,13 +409,12 @@ export async function createNetworkProxy(
     }
     try {
       const target = await destination(req, true);
-      const { remote, check, gate } = await establish(req.socket, target);
+      const { remote, check, forward } = await establish(req.socket, target);
       remote.once("close", () => client.destroy());
       if (!check()) return;
       client.write("HTTP/1.1 200 Connection Established\r\n\r\n");
-      if (head.length) remote.write(head);
-      remote.pipe(gate()).pipe(client);
-      client.pipe(gate()).pipe(remote);
+      forward(remote, client);
+      forward(client, remote, head);
     } catch {
       client.end("HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n");
     }
@@ -384,7 +431,7 @@ export async function createNetworkProxy(
     // Linux mirrors host listeners asynchronously. Probe without credentials and
     // require this listener's random realm before disclosing its password to Chromium.
     async ready(dialLoopback, signal) {
-      probing = true;
+      probePath = `/${token()}`;
       try {
         for (;;) {
           signal.throwIfAborted();
@@ -393,6 +440,7 @@ export async function createNetworkProxy(
             const probe = request(
               {
                 method: "HEAD",
+                path: probePath,
                 host: "127.0.0.1",
                 port: address.port,
                 createConnection: () => dialLoopback(address.port),
@@ -411,11 +459,14 @@ export async function createNetworkProxy(
           await delay(40, undefined, { signal });
         }
       } finally {
-        probing = false;
+        probePath = undefined;
+        for (const socket of candidates) socket.destroy();
       }
     },
     updatePorts(grants, { receivedAt, wallAt, transportBoundMs }, commit) {
       if (closed) return;
+      // A delayed receipt may beat the old expiry callback after a wake.
+      prune();
       // Restrict immediately. Only the confirmed publication can add or extend.
       for (const port of ports.keys()) if (!grants.some((g) => g.port === port)) ports.delete(port);
       for (const { port, expiresAt } of grants) {
@@ -436,7 +487,7 @@ export async function createNetworkProxy(
       clearTimeout(expiry);
       listeners--;
       server.close();
-      overflow?.destroy();
+      for (const socket of candidates) socket.destroy();
       for (const socket of sockets) socket.destroy();
     },
   };
