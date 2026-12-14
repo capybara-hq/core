@@ -5,6 +5,7 @@ import { Kysely } from "kysely";
 import { afterEach, expect, it, vi } from "vitest";
 import type { ChildBrokerCall } from "../../src/extensions/isolated/child-protocol.js";
 import { createChildSession } from "../../src/extensions/isolated/child-session.js";
+import { IsolatedLaneConfig } from "../../src/extensions/isolated/lane-config.js";
 import { RpcByteChunk } from "../../src/extensions/isolated/rpc.js";
 
 let root: string | undefined;
@@ -687,7 +688,6 @@ it("refuses the wrong org and oversized or invalid config without returning valu
 });
 
 it("shares preparation among concurrent calls and pins older snapshots until the calls settle", async () => {
-  const { IsolatedLaneConfig } = await import("../../src/extensions/isolated/lane-config.js");
   const prepared = deferred();
   const acknowledge = deferred();
   const peer = {
@@ -738,7 +738,6 @@ it("shares preparation among concurrent calls and pins older snapshots until the
 });
 
 it("refuses an oversized outgoing config without sending a frame or reflecting its content", async () => {
-  const { IsolatedLaneConfig } = await import("../../src/extensions/isolated/lane-config.js");
   const peer = { call: vi.fn(), close: vi.fn() };
   const lane = new IsolatedLaneConfig(peer, "org-a");
   const invoke = vi.fn();

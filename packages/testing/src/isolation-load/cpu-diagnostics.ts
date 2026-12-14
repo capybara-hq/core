@@ -11,7 +11,7 @@ export interface RunnerCpu {
   peakLoad: LoadAverage;
 }
 
-function cpuTicks() {
+export function cpuTicks() {
   return cpus().reduce(
     (total, { times }) => ({
       idle: total.idle + times.idle,
@@ -21,7 +21,7 @@ function cpuTicks() {
   );
 }
 
-function busyPercent(start: ReturnType<typeof cpuTicks>, end: ReturnType<typeof cpuTicks>) {
+export function busyPercent(start: ReturnType<typeof cpuTicks>, end: ReturnType<typeof cpuTicks>) {
   const busy = end.busy - start.busy;
   const ticks = busy + end.idle - start.idle;
   return ticks > 0 && busy >= 0 ? (100 * busy) / ticks : null;

@@ -1,0 +1,56 @@
+# Prometheus examples for one deployment. Standard maxLanesPerGroup is 8.
+groups:
+  - name: isolation-capacity
+    rules:
+      - alert: IsolationWarmOverheadHigh
+        expr: |
+          histogram_quantile(0.95, sum by (job, instance, plugin, le) (
+            rate(capybara_isolation_call_overhead_seconds_bucket{temperature="warm"}[5m])
+          )) > 0.005
+        for: 10m
+        annotations:
+          summary: Warm host overhead p95 exceeds 5 ms
+      - alert: IsolationColdWaitRatioHigh
+        expr: |
+          sum by (job, instance, plugin) (rate(capybara_isolation_cold_wait_total[10m]))
+          / sum by (job, instance, plugin) (rate(capybara_isolation_call_overhead_seconds_count[10m])) > 0.001
+        for: 10m
+        annotations:
+          summary: More than 0.1 percent of calls wait for a lane
+      - alert: IsolationCapacityRejections
+        expr: |
+          sum by (job, instance, plugin, reason) (
+            rate(capybara_isolation_rejections_total[5m])
+          ) > 0
+        for: 5m
+        annotations:
+          summary: Sustained isolation capacity refusals
+      - alert: IsolationLaneGroupFull
+        expr: |
+          sum by (job, instance, plugin, revision, lane_class, mode, org) (
+            capybara_isolation_lanes{lane_class=~"standard|stream",state=~"warm|busy"}
+          ) >= 8
+          and
+          histogram_quantile(0.95, sum by (job, instance, plugin, revision, lane_class, mode, org, le) (
+            rate(capybara_isolation_queue_seconds_bucket[5m])
+          )) > 1
+        annotations:
+          summary: A lane group at capacity has queue p95 above one second
+      - alert: IsolationNodeMemoryHigh
+        expr: |
+          capybara_isolation_node_sandbox_bytes{kind="used"}
+          / ignoring(kind) capybara_isolation_node_sandbox_bytes{kind="budget"} > 0.9
+        annotations:
+          summary: Sandbox memory exceeds 90 percent of the node budget
+      - alert: IsolationEpochLagHigh
+        expr: capybara_isolation_grant_epoch_lag_seconds > 3
+        annotations:
+          summary: The last confirmed grant epoch is over three seconds old
+      - alert: ExtensionPoolQueueWaitHigh
+        expr: |
+          histogram_quantile(0.95, sum by (job, instance, plugin, le) (
+            rate(capybara_extension_net_pool_wait_seconds_bucket{queued="true"}[5m])
+          )) > 0.05
+        for: 5m
+        annotations:
+          summary: Queued outbound requests wait over 50 ms at p95

@@ -15,10 +15,11 @@ import {
 } from "@capybara-hq/plugin-sdk";
 import { z } from "zod";
 import { configFields } from "../config/fields.js";
-import type { KernelExtensionNet, TelegramFetch } from "../ctx/net.js";
+import type { KernelExtensionNet } from "../ctx/net.js";
 import { isolatedDeploymentSchema } from "../extensions/isolated/admission.js";
 import { linkSignals } from "../linked-signal.js";
-import { TELEGRAM_PUBLIC, telegramMethods, telegramOriginKey } from "../net/telegram-endpoint.js";
+import type { PlatformBoundFetch } from "../net/platform-routes.js";
+import { TELEGRAM_PUBLIC, telegramMethods } from "../net/telegram-endpoint.js";
 
 type Fields = Record<string, unknown>;
 type Scheme = Declaration["scheme"];
@@ -288,7 +289,7 @@ function larkRoute(api: Extract<ChannelApiRequest, { platform: "lark" }>): [stri
 
 type Environment = {
   net: KernelExtensionNet;
-  telegram?: TelegramFetch | undefined;
+  platformFetch?: PlatformBoundFetch | undefined;
   declarations: readonly Declaration[];
   network: readonly string[];
   deployment: unknown;
@@ -497,16 +498,25 @@ export function channelAuthority(env: Environment) {
         if (root === TELEGRAM_PUBLIC)
           response = await fetch(new URL(`${root}/bot${token}/${api.method}`), live, "POST", body);
         else {
-          if (!env.telegram || root !== new URL(root).origin) return deny();
-          await bindGrant(telegramOriginKey(root));
+          if (!env.platformFetch) return deny();
           const init: RequestInit = { method: "POST", redirect: "error", signal: live };
           if (body instanceof FormData) init.body = body;
           else if (body !== undefined) {
             init.headers = { "content-type": "application/json" };
             init.body = JSON.stringify(body);
           }
-          response = await env.telegram(root, env.org, token, api.method, init);
-          privateValues.push(root, new URL(root).hostname);
+          response = await env.platformFetch(
+            {
+              origin: root,
+              org: env.org,
+              credential: token,
+              method: api.method,
+              operation: env.operation,
+              init,
+            },
+            bindGrant,
+            privateValues,
+          );
         }
       } else {
         if (body instanceof FormData) return deny();
@@ -669,7 +679,7 @@ export function bindChannelConfig(config: object, id: string) {
   Object.defineProperty(config, runtimeId, { value: id });
 }
 
-type Host = Pick<Environment, "net" | "network" | "declarations" | "grant" | "telegram"> & {
+type Host = Pick<Environment, "net" | "network" | "declarations" | "grant" | "platformFetch"> & {
   deployment: () => unknown;
   org: () => string;
   version: (config: unknown) => string;

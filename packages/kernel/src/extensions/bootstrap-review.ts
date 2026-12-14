@@ -13,7 +13,7 @@ import { XactLock } from "../infra/database/xact-lock.js";
 import { KERNEL_LOGGER } from "../infra/tokens.js";
 import { KERNEL_APP_OPTIONS, type KernelIsolationTestSeams } from "../lifecycle/tokens.js";
 import type { KernelLogger } from "../log.js";
-import { telegramOrigin } from "../net/telegram-endpoint.js";
+import { type PlatformReview, reviewedOrigins } from "../net/platform-routes.js";
 import { unpackPackageTgz } from "../packages/tgz.js";
 import { canonicalJson } from "../tools/canonical-json.js";
 import { autoGrantRefusal } from "./auto-grant.js";
@@ -305,7 +305,7 @@ export function bootstrapRevisionDisplay(
   input: BootstrapRevisionInput & { artifact: { kind: "extension" } },
   o: {
     host: HostIsolation;
-    telegramOrigin?: string | undefined;
+    origins?: PlatformReview;
     authority: GrantAuthority;
     previous: RevisionGrant | undefined;
     /** The scope the grant records, when narrower than the entry's (a `named` grant). */
@@ -319,7 +319,7 @@ export function bootstrapRevisionDisplay(
     revision: { plugin: input.name, version: input.version, sha512: input.sha512 },
     set: permissionSetOfPackage(input.artifact.pkg),
     host: o.host,
-    telegramOrigin: o.telegramOrigin,
+    ...o.origins,
     server: true,
     client: section.client !== undefined ? {} : undefined,
     configSchemaIsolatable: deploymentConfigIsolatable(section),
@@ -723,10 +723,7 @@ export class BootstrapReviewService {
         host,
         authority,
         previous: await this.previous(revision),
-        telegramOrigin:
-          input.name === "telegram"
-            ? telegramOrigin(this.config.get().net.privateEndpoints)
-            : undefined,
+        origins: reviewedOrigins(input.name, () => this.config.get().net.privateEndpoints),
         testIsolatedPoints: testIsolatedPointsFor(
           this.appOptions,
           input.origin === "config" ? revision : input.name,

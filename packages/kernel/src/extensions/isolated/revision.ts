@@ -58,6 +58,7 @@ import type { KernelIsolationTestSeams } from "../../lifecycle/tokens.js";
 import { linkSignals } from "../../linked-signal.js";
 import { createRedactor } from "../../log.js";
 import { logContext } from "../../log-context.js";
+import { platformHiddenPaths } from "../../net/platform-routes.js";
 import { packagePath } from "../../packages/tgz.js";
 import { withoutPaths } from "../../push/credential-mask.js";
 import {
@@ -1422,10 +1423,7 @@ async function bind(
             ? {}
             : withoutPaths(
                 withoutSecrets(deploymentSchema, config),
-                manifest.name === "telegram" &&
-                  manifest.permissions?.channelCredentials?.some((d) => d.scheme === "telegram-bot")
-                  ? ["apiUrl"]
-                  : [],
+                platformHiddenPaths(manifest.name, manifest.permissions),
               ),
           ...(credentialConfig && { credentialConfig }),
           signal,

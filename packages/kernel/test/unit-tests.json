@@ -62,6 +62,7 @@
   "ctx/durable-envelope.test.ts",
   "ctx/net-connector-references.test.ts",
   "ctx/net-private-endpoints.test.ts",
+  "ctx/platform-routes.test.ts",
   "db/extension-db-login.test.ts",
   "device-access/provider-refusal.test.ts",
   "device-access/host-decisions.unit.test.ts",

@@ -1,5 +1,5 @@
 import { type ChildProcess, spawn } from "node:child_process";
-import { closeSync, openSync } from "node:fs";
+import { closeSync, openSync, writeFileSync } from "node:fs";
 import { mkdir } from "node:fs/promises";
 import { extname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -39,6 +39,7 @@ function exited(child: ChildProcess): Promise<void> {
 
 /** All Node workers are owned by a single run, and a dead worker cancels that run. */
 export class LoadProcessGroup {
+  constructor(private readonly ownGroups = false) {}
   private readonly abort = new AbortController();
   private readonly workers = new Set<() => Promise<void>>();
   private readonly pending = new Set<(error: Error) => void>();
@@ -48,6 +49,10 @@ export class LoadProcessGroup {
       once: true,
     }),
   );
+
+  cancel() {
+    this.fail(new Error("Scale coordinator disconnected"));
+  }
 
   private fail(error: Error) {
     if (this.signal.aborted) return;
@@ -66,10 +71,12 @@ export class LoadProcessGroup {
     await mkdir(directory, { recursive: true });
     const logPath = join(directory, `${label}.log`);
     const log = openSync(logPath, "a");
+    const detached = this.ownGroups && process.platform !== "win32";
     let child: ChildProcess;
     try {
       this.signal.throwIfAborted();
       child = spawn(process.execPath, runnerArgv(ENTRY, config.role === "replica"), {
+        detached,
         env: runnerEnv(ENTRY),
         stdio: ["ignore", log, log, "ipc"],
       });
@@ -98,7 +105,19 @@ export class LoadProcessGroup {
         stopping = true;
         if (child.exitCode === null && child.signalCode === null) {
           if (child.connected) child.send({ id: 0, method: "stop" }, () => {});
-          const deadline = setTimeout(() => child.kill("SIGKILL"), STOP_MS);
+          const deadline = setTimeout(() => {
+            // Only a live child started as a session leader owns this PGID.
+            if (child.exitCode !== null || child.signalCode !== null) return;
+            if (detached && child.pid && child.pid > 1) {
+              try {
+                process.kill(-child.pid, "SIGKILL");
+                return;
+              } catch {
+                /* Fall back to the owned child. */
+              }
+            }
+            child.kill("SIGKILL");
+          }, STOP_MS);
           try {
             await closed;
           } finally {
@@ -156,6 +175,16 @@ export class LoadProcessGroup {
         });
         child.once("exit", (code, signal) => failPeer(`exited with ${signal ?? code}`));
         if (!stopping) {
+          if (detached && child.pid) {
+            try {
+              writeFileSync(join(directory, `${label}-${child.pid}.pgid`), `${child.pid}\n`, {
+                mode: 0o600,
+              });
+            } catch {
+              failPeer("could not record the process group");
+              return;
+            }
+          }
           child.send({ config }, (error) => {
             if (error) failPeer(error.message);
           });

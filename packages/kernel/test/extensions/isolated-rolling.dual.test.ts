@@ -29,6 +29,7 @@ import {
   IsolatedRejection,
 } from "../../src/extensions/isolated/lanes.js";
 import { NodeBudgetReader } from "../../src/extensions/isolated/node-budget.js";
+import { resolveUpstreamTarget } from "../../src/extensions/isolated/pg-upstream-target.js";
 import {
   IsolatedRpcError,
   LocalLaneDrain,
@@ -105,9 +106,6 @@ it("serves warm policy requests through real child processes across an install b
     return plugin === name ? { ...resolved, dedicated: true } : resolved;
   });
   const url = new URL(postgres.url);
-  const { resolveUpstreamTarget } = await import(
-    "../../src/extensions/isolated/pg-upstream-target.js"
-  );
   vi.mocked(resolveUpstreamTarget).mockResolvedValue({
     kind: "tcp",
     host: url.hostname,
@@ -287,6 +285,8 @@ it("serves warm policy requests through real child processes across an install b
     finishLookup = gate();
   const paused = gate(),
     release = gate();
+  const bothWarm = gate(),
+    releaseReceipts = gate();
   try {
     await db
       .insertInto("orgs")
@@ -358,6 +358,7 @@ it("serves warm policy requests through real child processes across an install b
     expect(lanes(first).warmTargets()).toHaveLength(1);
     const warm = IsolatedLanes.prototype.prewarm;
     let preparing = 0;
+    const warmed: boolean[] = [];
     vi.spyOn(IsolatedLanes.prototype, "prewarm").mockImplementation(async function (
       this: IsolatedLanes,
       targets,
@@ -365,8 +366,14 @@ it("serves warm policy requests through real child processes across an install b
       reason,
     ) {
       const result = warm.call(this, targets, signal, reason);
-      if (reason === "cutover" && ++preparing === 2) paused.open();
-      return result;
+      if (reason !== "cutover") return result;
+      if (++preparing === 2) paused.open();
+      if (preparing > 2) return result;
+      const ready = await result;
+      warmed.push(ready);
+      if (warmed.length === 2) bothWarm.open();
+      await releaseReceipts.promise;
+      return ready;
     });
     const publish = store.publish.bind(store);
     const publisher = vi.spyOn(store, "publish");
@@ -388,6 +395,11 @@ it("serves warm policy requests through real child processes across an install b
     expect(await current()).toBe(a);
     expect(await request(first, "serving")).toMatchObject({ pid: source.pid });
     expect(await request(second, "waiting")).toMatchObject({ pid: firstSibling.pid });
+    // Free the retiring charge, but hold both warm receipts so the freeze cannot start yet.
+    release.open();
+    await Promise.race([update, bothWarm.promise]);
+    // Start the time-limited hook only once both replacement children are warm.
+    expect(warmed).toEqual([true, true]);
     // Hold a real A policy group between the first reply and the second dispatch.
     const aFirst = first.get(ExtensionRegistry).current(name)?.hooks[0];
     if (!aFirst) throw new Error("Missing first policy");
@@ -413,7 +425,7 @@ it("serves warm policy requests through real child processes across an install b
     });
     const late = request(second, "load-late");
     await Promise.race([looking.promise, late]);
-    release.open();
+    releaseReceipts.open();
     await vi.waitFor(
       () => {
         expect(pauseGroups).toHaveBeenCalledOnce();
@@ -719,6 +731,7 @@ it("serves warm policy requests through real child processes across an install b
     finishFirst.open();
     finishLookup.open();
     release.open();
+    releaseReceipts.open();
     await Promise.allSettled(apps.map((app) => closeKernelApp(app)));
     await cli.close();
     await raw.destroy();

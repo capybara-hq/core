@@ -1,0 +1,247 @@
+import { createHash } from "node:crypto";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { runCapacity } from "./capacity.js";
+import type { Sample } from "./driver.js";
+import { describeHost } from "./host.js";
+import { capacityProfile, scaleProfile } from "./profiles/index.js";
+import { type RunResult, runIsolationLoad } from "./run.js";
+import { type Command, checkout, type Init, type Ready } from "./scale.js";
+import type { Peer } from "./scale-agent.js";
+import { armUsage, sampleStep } from "./scale-resources.js";
+import { ScaleRound } from "./scale-round.js";
+import {
+  attachServices,
+  type Cleanup,
+  cleanup,
+  preflight,
+  type ScaleServices,
+  startServices,
+} from "./scale-services.js";
+
+// A successful call alone cannot prove continuity. Include all streams overlapping the
+// transition, even those still in progress at publication, and compare with the control.
+export function transitionEvidence(
+  samples: Pick<Sample, "issuedAt" | "endedAt" | "workload" | "ok" | "deltas" | "latencyMs">[],
+  event: { event: string; start: number; end: number },
+  target: number,
+  controlRate: number,
+) {
+  const offered = samples.filter((s) => s.issuedAt <= event.end && s.endedAt >= event.start);
+  const completed = offered.filter((s) => s.ok && s.endedAt <= event.end).length;
+  const failed = offered.filter((s) => !s.ok).length;
+  const streams = offered.filter((s) => s.workload === "model");
+  const rate =
+    streams.reduce(
+      (sum, s) => sum + (s.latencyMs > 0 ? ((s.deltas ?? 0) * 1000) / s.latencyMs : 0),
+      0,
+    ) / Math.max(1, streams.length);
+  const loss = controlRate > 0 ? 1 - rate / controlRate : null;
+  const pass =
+    completed > 0 &&
+    failed === 0 &&
+    target > 0 &&
+    streams.length >= target &&
+    loss !== null &&
+    loss <= scaleProfile.budgets.modelThroughputLoss;
+  return {
+    ...event,
+    overlapping: offered.length,
+    completed,
+    failed,
+    streams: streams.length,
+    rate,
+    loss,
+    pass,
+  };
+}
+
+async function measure(round: ScaleRound, members: number, index: number) {
+  const { heavy, soak, dir } = round;
+  const reports: RunResult[] = [];
+  const duration = soak ? scaleProfile.durationMs : (capacityProfile.ramp?.steadyMs ?? 300000);
+  const measured = await runCapacity({
+    profile: capacityProfile,
+    outDir: dir,
+    mixes: ["reference"],
+    referenceHost: true,
+    skipFairness: true,
+    seed: round.index + 1,
+    ramp: {
+      startMembers: members,
+      maxSteps: 1,
+      steadyMs: duration,
+      ...(heavy && { burstMs: duration }),
+    },
+    runner: async (options) => {
+      const step = options.step;
+      if (!step?.schedule.burst) throw new Error("Missing step");
+      if (heavy) {
+        step.heavyPrincipals = 2;
+        step.schedule.burst.offered = step.schedule.offered;
+      }
+      const result = await runIsolationLoad({
+        ...options,
+        engineCheck: index === 0 ? "strict" : "running",
+        scale: round,
+      });
+      reports.push(result);
+      return result;
+    },
+  });
+  const mix = measured.mixes[0];
+  const step = mix?.steps[0];
+  const report = reports[0]?.report;
+  const isolated = report?.arms.isolated;
+  const control = report?.arms.control;
+  if (
+    !step ||
+    !mix ||
+    measured.status !== "completed" ||
+    !isolated ||
+    !control ||
+    !report?.windows ||
+    !report.services?.postgres ||
+    !report.services.redis
+  )
+    throw new Error("Missing scale evidence");
+  const misses = [...step.misses];
+  if (isolated.samples.failed || control.samples.failed) misses.push("failed calls");
+  if (
+    heavy &&
+    (!isolated.heavy.calls ||
+      !control.heavy.calls ||
+      isolated.fairness.rise == null ||
+      isolated.fairness.rise > scaleProfile.budgets.heavyPrincipalP95Rise ||
+      control.fairness.rise == null ||
+      control.fairness.rise > scaleProfile.budgets.heavyPrincipalP95Rise)
+  )
+    misses.push("fairness");
+  const transitions = [];
+  if (soak) {
+    for (const key of ["outageMs", "fenceMs", "revocationMs"]) {
+      const ms = round.results[key];
+      if (ms === undefined || !(ms >= 0 && ms <= scaleProfile.budgets.revocationMs))
+        misses.push(key);
+    }
+    if (round.transitions.length !== round.count + 1) misses.push("missing transition");
+    const samples = (await readFile(join(dir, step.dir, "samples-isolated.jsonl"), "utf8"))
+      .trim()
+      .split("\n")
+      .map((row) => JSON.parse(row) as Sample);
+    for (const event of round.transitions) {
+      const evidence = transitionEvidence(
+        samples,
+        event,
+        step.offered.steady.modelStreams,
+        control.model.deltasPerSecond.mean ?? 0,
+      );
+      if (!evidence.pass) misses.push(event.event);
+      transitions.push(evidence);
+    }
+  }
+  return {
+    members,
+    misses,
+    windows: report.windows,
+    services: report.services,
+    image: report.isolation.image,
+    sustainable: mix.sustainable,
+    usage: { control: armUsage(control), isolated: armUsage(isolated) },
+    control: control.samples,
+    isolated: isolated.samples,
+    overhead: report.overhead,
+    fairness: heavy
+      ? {
+          control: control.fairness.rise,
+          isolated: isolated.fairness.rise,
+          calls: isolated.heavy.calls,
+        }
+      : undefined,
+    transitions,
+    authority: round.results,
+  };
+}
+async function measuredStep(
+  round: ScaleRound,
+  members: number,
+  index: number,
+  containers: Parameters<typeof sampleStep>[0],
+) {
+  const { value, samples, unavailable } = await sampleStep(containers, () =>
+    measure(round, members, index),
+  );
+  return { ...value, hostResources: { samples, unavailable } };
+}
+export type Measurement = Awaited<ReturnType<typeof measuredStep>>;
+
+async function run(peer: Peer, stack: Cleanup, serviceHost: boolean) {
+  const init = await peer.read<Init>();
+  if (
+    (init.index === 0) !== serviceHost ||
+    init.revision !== checkout() ||
+    ![2, 3].includes(init.count) ||
+    !Number.isInteger(init.index) ||
+    init.index < 0 ||
+    init.index >= init.count
+  )
+    throw new Error("Scale agent mismatch");
+  await preflight();
+  const identity = createHash("sha256")
+    .update(await readFile("/etc/machine-id"))
+    .digest("hex");
+  const host = describeHost();
+  if (!host.referenceClass) throw new Error("Outside reference class");
+  const owned = init.index === 0 ? await startServices(stack) : undefined;
+  const ticket = init.index === 0 ? owned?.ticket : init.ticket;
+  if (!ticket) throw new Error("Missing service setup");
+  const services = await attachServices(
+    stack,
+    ticket,
+    init.index === 0 ? undefined : (process.env.CAPYBARA_SCALE_SERVICE_ALIAS ?? ""),
+  );
+  await peer.write({
+    identity,
+    host,
+    pgRttMs: services.pgRttMs,
+    ...(init.index === 0 && { ticket }),
+  } satisfies Ready);
+  for (let i = 0; ; i++) {
+    const command = await peer.read<Command | { task: "stop" }>();
+    if (command.task === "stop") return;
+    if (
+      i >= 14 ||
+      !["ramp", "soak", "fairness"].includes(command.task) ||
+      !Number.isSafeInteger(command.members) ||
+      command.members < 1
+    )
+      throw new Error("Invalid scale step");
+    const dir = await mkdtemp(join(tmpdir(), "isolation-scale-"));
+    const local: ScaleServices = { ...services, redisUrl: `${services.redisUrl}/${2 * i}` };
+    const round = new ScaleRound(
+      peer,
+      init.index,
+      init.count,
+      local,
+      dir,
+      command.task === "soak",
+      command.task === "fairness",
+    );
+    try {
+      const value = await measuredStep(round, command.members, i, owned?.containers);
+      await peer.write({ stage: "measured", value });
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  }
+}
+export async function scaleWorker(peer: Peer, serviceHost: boolean) {
+  const stack: Cleanup = [];
+  try {
+    await run(peer, stack, serviceHost);
+  } finally {
+    await cleanup(stack);
+  }
+  await peer.write("closed");
+}

@@ -36,6 +36,14 @@ import {
 } from "../net/device-engine.js";
 import { checkEngineRequest, collidesWithIsolation } from "../net/device-engine-policy.js";
 import { PinnedClientPool } from "../net/pinned-client-pool.js";
+import {
+  type PlatformRoute,
+  type PlatformTransport,
+  platformOrigin,
+  platformRoute,
+  telegramMethods,
+  telegramRoute,
+} from "../net/platform-routes.js";
 import { aliasConfigHint, BROKERED_ENDPOINT_PINS } from "../net/private-endpoint-preflight.js";
 import {
   aliasNetPolicy,
@@ -59,7 +67,9 @@ import {
   safeFetch,
   type TestResolution,
 } from "../net/safe-fetch.js";
-import { TELEGRAM_ALIAS, telegramMethods, telegramOrigin } from "../net/telegram-endpoint.js";
+
+type BoundDestination = { route: PlatformRoute; current: () => boolean };
+
 import {
   ConnectionGuard,
   type ConnectionPolicy,
@@ -526,6 +536,11 @@ export function createExtensionNet(
     plugin: string;
     deviceEngineGrant?(name: string): Promise<AbortSignal | undefined>;
     /** Delivered to the host broker only. Never a member of ctx.net. */
+    bindPlatform?(send: PlatformTransport): void;
+    /**
+     * Direct transport probe for the DNS/dispatcher unit fixture only.
+     * @deprecated P4.1 PR-C will migrate the fixture to bindPlatform and remove this probe.
+     */
     bindTelegram?(send: TelegramFetch): void;
     privateEndpointDeclared(alias: string): boolean;
     /** A serving grant (with an optional revocation signal), or why the alias is refused. */
@@ -574,7 +589,7 @@ export function createExtensionNet(
       };
     },
     fetch(...args) {
-      return request(false, ...args);
+      return request(undefined, ...args);
     },
     websocket(url, opts = {}, credential, authoritySignal, heartbeat) {
       return openWebSocket(url, opts, credential, authoritySignal, heartbeat);
@@ -584,7 +599,7 @@ export function createExtensionNet(
     },
   };
   async function request(
-    telegram: boolean,
+    bound: BoundDestination | undefined,
     ...[url, init, opts, authorizeWithoutAlias, credential, authoritySignal]: Parameters<
       KernelExtensionNet["fetch"]
     >
@@ -609,7 +624,7 @@ export function createExtensionNet(
         credential,
         authoritySignal,
         orgs,
-        telegram,
+        bound,
       );
       return served(response);
     }
@@ -624,7 +639,7 @@ export function createExtensionNet(
         credential,
         authoritySignal,
         orgs,
-        telegram,
+        bound,
         guard.signal,
       );
       return served(response);
@@ -632,27 +647,45 @@ export function createExtensionNet(
       pending.delete(guard);
     }
   }
-  if (deps.plugin === "telegram")
-    deps.bindTelegram?.(async (origin, org, token, method, init) => {
-      const scope = currentScope();
-      if (
-        !org ||
-        scope?.kind !== "org" ||
-        scope.orgId !== org ||
-        init.method !== "POST" ||
-        init.redirect !== "error" ||
-        !/^\d+:[A-Za-z0-9_-]+$/.test(token) ||
-        !Object.values(telegramMethods).some((methods) => methods.includes(method)) ||
-        telegramOrigin(deps.config.get().net.privateEndpoints) !== origin
-      )
-        throw new Error("Telegram endpoint refused");
+  const route = platformRoute(deps.plugin);
+  if (route) {
+    const transport: PlatformTransport = async (
+      { origin, org, credential, method, operation, init },
+      current,
+    ) => {
       try {
-        return await request(true, `${origin}/bot${token}/${method}`, init, { orgId: org });
+        const scope = currentScope();
+        const path = route.policy(operation, method, credential, init.method);
+        if (
+          !path ||
+          !org ||
+          scope?.kind !== "org" ||
+          scope.orgId !== org ||
+          init.redirect !== "error" ||
+          !current() ||
+          platformOrigin(route, deps.config.get().net.privateEndpoints) !== origin
+        )
+          throw new Error(route.error);
+        const url = new URL(path, origin);
+        if (url.origin !== origin || url.pathname !== path || url.search || url.hash)
+          throw new Error(route.error);
+        return await request({ route, current }, url.href, init, { orgId: org });
       } catch {
-        // Transport exceptions can contain the token-bearing request path.
-        throw new Error("Telegram endpoint refused");
+        // Transport exceptions can include credential-bearing paths.
+        throw new Error(route.error);
       }
-    });
+    };
+    deps.bindPlatform?.(transport);
+    if (deps.seams && route === telegramRoute && !deps.bindPlatform)
+      deps.bindTelegram?.((origin, org, credential, method, init) => {
+        const operation =
+          Object.keys(telegramMethods).find((key) => telegramMethods[key]?.includes(method)) ?? "";
+        return transport(
+          { origin, org, credential, method, operation, init },
+          () => platformOrigin(route, deps.config.get().net.privateEndpoints) === origin,
+        );
+      });
+  }
   networkFences.set(api, (org) => {
     for (const [controller, orgs] of pending) {
       if (org === undefined || orgs.includes(org)) controller.abort();
@@ -683,7 +716,7 @@ export function createExtensionNet(
     credential: KernelNetCredential | KernelNetInjection | undefined,
     authoritySignal: AbortSignal | undefined,
     orgs: readonly [string | undefined, string | undefined],
-    telegram: boolean,
+    bound: BoundDestination | undefined,
     preflight?: AbortSignal,
   ): Promise<Response> {
     const link = pool
@@ -700,7 +733,7 @@ export function createExtensionNet(
         orgs,
         preflight,
         link,
-        telegram,
+        bound,
       );
     } catch (e) {
       link?.dispose();
@@ -718,7 +751,7 @@ export function createExtensionNet(
     orgs: readonly [string | undefined, string | undefined],
     preflight: AbortSignal | undefined,
     link: LinkedSignal | undefined,
-    telegram: boolean,
+    bound: BoundDestination | undefined,
   ): Promise<Response> {
     const [orgId, tenant] = orgs;
     let credential = supplied;
@@ -782,7 +815,7 @@ export function createExtensionNet(
       authorizeWithoutAlias,
       "fetch",
       undefined,
-      telegram,
+      bound,
     );
     if (grantSignal) {
       authorities.push(grantSignal);
@@ -972,7 +1005,7 @@ export function createExtensionNet(
 
   /**
    * The destination authorization every `ctx.net` operation runs before any I/O: the org's
-   * allowances with `orgId`. Only the host Telegram broker may additionally use its pinned alias.
+   * allowances with `orgId`. Only a bound host route may additionally use its pinned alias.
    * Without an org, a `net.privateEndpoints` alias granted to this plugin
    * that admits the request (its origin, path, method and operation), else public addresses only.
    * `own` are the call's own signals, checked once the allowances are read. Returns the policy
@@ -987,7 +1020,7 @@ export function createExtensionNet(
     authorizeWithoutAlias: (() => Promise<void>) | undefined,
     operation: NetOperation,
     upgrade?: PrivateEndpointUpgrade,
-    telegram = false,
+    bound?: BoundDestination,
   ): Promise<{ policy: NetPolicy; match?: PrivateEndpointMatch; grantSignal?: AbortSignal }> {
     const cfg = deps.config.get();
     const net = cfg.net;
@@ -1002,13 +1035,13 @@ export function createExtensionNet(
     // by the grant first, so it gets the refusal rather than a bare abort.
     for (const signal of own) signal?.throwIfAborted();
     try {
-      const endpoint = net.privateEndpoints?.[TELEGRAM_ALIAS];
+      const endpoint = bound && net.privateEndpoints?.[bound.route.alias];
       const matches =
-        orgId === undefined || telegram
+        orgId === undefined || bound
           ? matchPrivateEndpoints(
-              telegram
+              bound
                 ? endpoint
-                  ? { [TELEGRAM_ALIAS]: endpoint }
+                  ? { [bound.route.alias]: endpoint }
                   : {}
                 : (net.privateEndpoints ?? {}),
               deps.plugin,
@@ -1031,15 +1064,17 @@ export function createExtensionNet(
         privateEndpoint = aliasNetPolicy(match, cfg.extensionHost?.isolation?.engineUrl);
         break;
       }
-      if (telegram && denied) deps.privateEndpointDenied?.(TELEGRAM_ALIAS, denied.reason);
+      if (bound && denied) deps.privateEndpointDenied?.(bound.route.alias, denied.reason);
       if (
-        telegram &&
+        bound &&
         (!match ||
           !grantSignal ||
           grantSignal.aborted ||
-          telegramOrigin(deps.config.get().net.privateEndpoints) !== new URL(url).origin)
+          !bound.current() ||
+          platformOrigin(bound.route, deps.config.get().net.privateEndpoints) !==
+            new URL(url).origin)
       )
-        throw new Error("Telegram endpoint refused");
+        throw new Error(bound.route.error);
       if (match === undefined) {
         if (denied !== undefined) {
           // a closed instance's lease confirms nothing: only a recorded revocation is news

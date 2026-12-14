@@ -1,0 +1,66 @@
+name: Isolation load scale
+
+# Only protected runners with dedicated test engines and operator-managed SSH configuration.
+# Fresh containers only. Never reuse a deployment database, cache, network or data volume.
+on:
+  workflow_dispatch:
+    inputs:
+      replicas:
+        description: Replica count with fresh TLS PostgreSQL and Valkey on the first host, no deployment services or volumes
+        type: choice
+        default: '2'
+        options: ['2', '3']
+      capacity_run:
+        description: Run ID for the single-host reference artifact at this same commit
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: isolation-reference-hosts
+  cancel-in-progress: false
+
+jobs:
+  measure:
+    environment: isolation-reference
+    runs-on:
+      group: isolation-scale
+    timeout-minutes: 480
+    env:
+      OUT: ${{ github.workspace }}/isolation-scale-${{ github.run_id }}-${{ github.run_attempt }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: isolation-capacity
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.capacity_run }}
+          path: ${{ runner.temp }}/reference-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Run synchronized reference steps with per-run certificates and automatic teardown
+        env:
+          CAPYBARA_SCALE_AGENTS: ${{ inputs.replicas == '2' && secrets.SCALE_TWO || secrets.SCALE_THREE }}
+          REPLICAS: ${{ inputs.replicas }}
+          BASELINE: ${{ runner.temp }}/reference-${{ github.run_id }}-${{ github.run_attempt }}/capacity-report.json
+        run: |
+          test -n "$CAPYBARA_SCALE_AGENTS"
+          IFS=, read -ra agents <<< "$CAPYBARA_SCALE_AGENTS"
+          test "${#agents[@]}" -eq "$REPLICAS"
+          pnpm --filter @capybara-hq/testing isolation-load --profile scale --baseline "$BASELINE" --out "$OUT"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: isolation-scale
+          path: ${{ env.OUT }}/scale-report.json
+          if-no-files-found: error

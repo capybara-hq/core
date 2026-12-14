@@ -8,6 +8,7 @@ import {
   SupersededBeforeAdmission,
 } from "../../src/extensions/isolated/rpc-frame.js";
 import { ExtensionRegistry } from "../../src/extensions/registry.js";
+import { HealthController } from "../../src/infra/health/health.controller.js";
 import { GracefulShutdown } from "../../src/infra/lifecycle/graceful-shutdown.service.js";
 import { KernelLifecycle } from "../../src/lifecycle/kernel-lifecycle.js";
 import { ToolRegistry } from "../../src/tools/registry.js";
@@ -326,7 +327,6 @@ it("runs ordinary stop alongside leased requests and leaves two seconds for infr
 });
 
 it("rejects pending readiness on either side of dependency checks with stop taking precedence", async () => {
-  const { HealthController } = await import("../../src/infra/health/health.controller.js");
   let pending = true;
   let stop = false;
   const check = vi.fn(async () => {

@@ -2,9 +2,12 @@ import { createHash, randomUUID } from "node:crypto";
 import { channel } from "node:diagnostics_channel";
 import { EventEmitter } from "node:events";
 import {
+  asPlatform,
   closeKernelApp,
   createLogger,
+  ExtensionAdminOps,
   ExtensionHost,
+  ExtensionInstalls,
   ExtensionRegistry,
   ISOLATED_CALLBACK_DIAGNOSTICS,
   ISOLATED_PG_ACQUIRE_DIAGNOSTICS,
@@ -22,7 +25,13 @@ import {
   withOrgScope,
 } from "@capybara-hq/kernel";
 import type { ToolCallContext, ToolResult } from "@capybara-hq/plugin-sdk";
-import { createOrg, enableOrgExtension, login, waitFor } from "../kernel-helpers.js";
+import {
+  createOrg,
+  enableOrgExtension,
+  grantPackageRevision,
+  login,
+  waitFor,
+} from "../kernel-helpers.js";
 import { now } from "./clock.js";
 import { installHostMetrics } from "./host-metrics.js";
 import { FIXTURE_NAMES, modelFixtureSeam, WORKLOADS, type Workload } from "./infra.js";
@@ -78,7 +87,11 @@ export async function startReplica(config: Extract<WorkerStart, { role: "replica
           );
         if (model && isIsolatedPoint(model.impl) !== (config.kind === "isolated"))
           throw new Error("Unexpected model provider placement");
-        return !!(model && handler("channel") && handler("connector"));
+        return !!(
+          model &&
+          handler("channel") &&
+          (config.installedConnector || handler("connector"))
+        );
       },
       110_000,
       "the replica model provider and fixture tools",
@@ -143,6 +156,26 @@ export async function startReplica(config: Extract<WorkerStart, { role: "replica
       return (await probes?.samples()) ?? [];
     },
     metrics: () => metrics.collect(),
+    async installConnector({ archive, upgrade }: Argument<"installConnector">) {
+      const bytes = Buffer.from(archive, "base64");
+      const plugin = WORKLOADS.connector.plugin;
+      await asPlatform("stage a scale connector revision", async () => {
+        const review = await app
+          .get(ExtensionInstalls)
+          .ingest(null, bytes, { source: "file", ref: plugin });
+        const ops = app.get(ExtensionAdminOps);
+        if (upgrade) await grantPackageRevision(app, bytes, { host: "available" });
+        await ops.install(plugin, review.sha256, null);
+        if (!upgrade) await grantPackageRevision(app, bytes, { host: "available" });
+        await ops.enable(plugin, null);
+      });
+      await host.converge();
+      return null;
+    },
+    async connectorVersion() {
+      await host.converge();
+      return registry.current(WORKLOADS.connector.plugin)?.version ?? "absent";
+    },
     async createOrg({ login: owner }: Argument<"createOrg">) {
       const req = await loginOwner(owner);
       const orgId = await createOrg(req, "Isolation load");

@@ -50,6 +50,7 @@ export type WorkerStart =
       kind: "control" | "isolated";
       config: KernelConfig;
       modelSha512?: string;
+      installedConnector?: boolean;
       diagnostics?: true;
       /** Record the heavy phase's stalls into this directory (plan 2.7a-3). */
       stallDirectory?: string;
@@ -90,6 +91,8 @@ interface Methods {
   createOrg: [{ login: string }, string];
   call: [{ orgId: string; workload: Workload; input: unknown; accountId: string }, CallResult];
   fence: [{ orgId: string }, null];
+  installConnector: [{ archive: string; upgrade: boolean }, null];
+  connectorVersion: [undefined, string];
   dropHints: [undefined, null];
   disable: [{ login: string; orgId: string; workload: Workload }, null];
   stop: [undefined, null];
@@ -110,7 +113,8 @@ export type ChildMessage =
   | { type: "reply"; id: number; error: RemoteError };
 
 export function remoteError(error: unknown): RemoteError {
-  const code = (error as { code?: unknown } | null)?.code;
+  const code =
+    (error as { code?: unknown } | null)?.code ?? (error as { kind?: unknown } | null)?.kind;
   const name = error instanceof Error ? error.name : "Error";
   const message = error instanceof Error ? error.message : String(error);
   return { name, message, ...(typeof code === "string" && { code }) };
