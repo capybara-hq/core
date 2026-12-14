@@ -896,6 +896,174 @@ describe("host device services", () => {
     expect(fakeHostServiceRunning(deviceId, KEY)).toBe(false);
   });
 
+  it.each(["first", "previous", "overlap"])(
+    "clears only a proven unsent first install on final gate refusal (%s)",
+    async (scenario) => {
+      const me = await newMember();
+      const { deviceId } = await machineOf(me);
+      const at = person(me, deviceId);
+      setFakeHostConsent(deviceId, KEY, true);
+      const ensure = () => access.ensureHostService(CALLER, at, echoHostServiceSpec());
+      if (scenario === "previous") await ensure();
+      const gate = k.app.get(HostServiceGate);
+      const real = gate.admit.bind(gate);
+      let checks = 0;
+      vi.spyOn(gate, "admit").mockImplementation(async (...args) => {
+        if (++checks === 2) {
+          const marker = await db
+            .selectFrom("device_service_placements")
+            .select("install_dispatched_at")
+            .where("org_id", "=", orgId)
+            .where("device_id", "=", deviceId)
+            .executeTakeFirstOrThrow();
+          expect(marker.install_dispatched_at).toBeInstanceOf(Date);
+          if (scenario === "overlap")
+            await db
+              .updateTable("device_service_placements")
+              .set({ install_dispatched_at: sql<Date>`install_dispatched_at+interval '1 second'` })
+              .where("org_id", "=", orgId)
+              .where("device_id", "=", deviceId)
+              .execute();
+          await db
+            .updateTable("device_owner_consents")
+            .set({ revoked_at: new Date(), revoked_reason: "withdrawn" })
+            .where("org_id", "=", orgId)
+            .where("device_id", "=", deviceId)
+            .where("kind", "=", "service")
+            .execute();
+        }
+        return real(...args);
+      });
+      await expect(ensure()).rejects.toMatchObject({ code: "host_consent_missing" });
+      const p = await db
+        .selectFrom("device_service_placements")
+        .selectAll()
+        .where("org_id", "=", orgId)
+        .where("device_id", "=", deviceId)
+        .executeTakeFirstOrThrow();
+      expect(p.install_dispatched_at === null).toBe(scenario === "first");
+      expect(fakeHostServiceRunning(deviceId, KEY)).toBe(scenario === "previous");
+      if (scenario === "first") {
+        await db
+          .updateTable("device_service_placements")
+          .set({ status: "sealed" })
+          .where("org_id", "=", orgId)
+          .where("device_id", "=", deviceId)
+          .execute();
+        expect(
+          await inOrg(() =>
+            k.app.get(HostServiceAccess).rotate(
+              {
+                orgId,
+                deviceId,
+                extension: EXT,
+                service: "echo-host",
+                placementId: p.placement_id,
+              },
+              false,
+            ),
+          ),
+        ).toBe(true);
+      }
+    },
+  );
+
+  it.each(["lost reply", "removed intent"])(
+    "keeps a possible install fenced after %s",
+    async (scenario) => {
+      const me = await newMember();
+      const { deviceId } = await machineOf(me);
+      setFakeHostConsent(deviceId, KEY, true);
+      const gate = k.app.get(HostServiceGate);
+      const real = gate.admit.bind(gate);
+      let checks = 0;
+      vi.spyOn(gate, "admit").mockImplementation(async (...args) => {
+        const result = await real(...args);
+        if (++checks === 2) {
+          if (scenario === "lost reply") throw new Error("reply lost after provider invocation");
+          await db
+            .deleteFrom("device_host_services")
+            .where("org_id", "=", orgId)
+            .where("device_id", "=", deviceId)
+            .execute();
+        }
+        return result;
+      });
+      await expect(
+        access.ensureHostService(CALLER, person(me, deviceId), echoHostServiceSpec()),
+      ).rejects.toThrow();
+      expect(fakeHostServiceRunning(deviceId, KEY)).toBe(true);
+      const p = await db
+        .selectFrom("device_service_placements")
+        .selectAll()
+        .where("org_id", "=", orgId)
+        .where("device_id", "=", deviceId)
+        .executeTakeFirstOrThrow();
+      expect(p.install_dispatched_at).toBeInstanceOf(Date);
+      expect(p.status).toBe("installing");
+      expect(await placements(deviceId)).toHaveLength(scenario === "removed intent" ? 0 : 1);
+    },
+  );
+
+  it("discards a successful installation reply after enrollment detaches and admits the replacement", async () => {
+    const me = await newMember();
+    const { deviceId, machineId } = await machineOf(me);
+    const at = person(me, deviceId);
+    setFakeHostConsent(deviceId, KEY, true);
+    const gate = k.app.get(HostServiceGate);
+    const real = gate.admit.bind(gate);
+    let checks = 0;
+    let fresh: Machine | undefined;
+    vi.spyOn(gate, "admit").mockImplementation(async (...args) => {
+      const result = await real(...args);
+      if (++checks === 2) {
+        expect(fakeHostServiceRunning(deviceId, KEY)).toBe(true);
+        const issued = await inOrg(() =>
+          k.app.get(DialInMachines).issue({
+            orgId,
+            deviceId,
+            accountId: me.accountId,
+            name: "replacement",
+            os: "linux",
+            arch: "arm64",
+            programVersion: "1",
+          }),
+        );
+        fresh = { deviceId, ...issued };
+      }
+      return result;
+    });
+    await expect(access.ensureHostService(CALLER, at, echoHostServiceSpec())).rejects.toMatchObject(
+      { code: "host_service_restarting" },
+    );
+    expect(await placements(deviceId)).toHaveLength(0);
+    if (!fresh) throw Error("No replacement enrollment");
+    const newHost = randomUUID();
+    setFakeHostConsent(newHost, KEY, true);
+    const next = fresh;
+    await connect(next, true, () => hostMachine(newHost, next.machineId, EXT));
+    await approveFixture(db, orgId, deviceId, me.accountId, KEY, echoHostServiceSpec());
+    expect(await access.ensureHostService(CALLER, at, echoHostServiceSpec())).toMatchObject({
+      state: "running",
+    });
+    const current = await db
+      .selectFrom("device_service_placements")
+      .selectAll()
+      .where("org_id", "=", orgId)
+      .where("device_id", "=", deviceId)
+      .executeTakeFirstOrThrow();
+    expect(current).toMatchObject({ machine_id: next.machineId, generation: 2, status: "ready" });
+    expect(
+      await db
+        .selectFrom("device_enrollment_debts")
+        .select("machine_id")
+        .where("org_id", "=", orgId)
+        .where("device_id", "=", deviceId)
+        .where("service", "=", KEY)
+        .execute(),
+    ).toEqual([{ machine_id: machineId }]);
+  });
+
   it("a switch-off during a start still owes the stop", async () => {
     const me = await newMember();
     // the machine holds a host start until the test releases it
@@ -925,7 +1093,7 @@ describe("host device services", () => {
       // the switch-off commits while the machine is starting the service
       await configs.put(orgId, EXT, { enabled: false }, ownerId);
       release();
-      expect((await start).state).toBe("running");
+      await expect(start).rejects.toMatchObject({ code: "host_service_restarting" });
       // the stop the switch-off owed is delivered after the start: nothing keeps running
       await waitFor(
         async () => !fakeHostServiceRunning(deviceId, KEY),

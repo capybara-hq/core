@@ -28,7 +28,7 @@ import {
 } from "../../device-access/host-decisions.js";
 import { lockHostDevice } from "../../device-access/host-gate.js";
 import { firstConsent } from "../../device-access/host-intents.js";
-import { endLocalTree } from "../../device-access/local-admissions.js";
+import { endLocalTree, mirrorTreeEnd } from "../../device-access/local-admissions.js";
 import { issuePersonHandle, revokePersonHandle } from "../../device-access/person-handles.js";
 import { ConversationDevices } from "../../devices/conversation-devices.js";
 import { DeviceProjectsService } from "../../devices/device-projects.service.js";
@@ -1743,7 +1743,7 @@ export class ExternalConversationsService {
     if (extension === "local-agents" && deviceId) {
       for (const event of events) {
         if (event.type !== "tree_ended") continue;
-        const ended = await endLocalTree(
+        const ended = await mirrorTreeEnd(
           this.db.db,
           this.outbox,
           { orgId, accountId, deviceId, conversationId },

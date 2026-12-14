@@ -21,6 +21,7 @@ import { sql } from "kysely";
 import { DeviceAccess } from "../devices/access.js";
 import { DevicesService } from "../devices/devices.service.js";
 import { settleHostDebt } from "../devices/enrollment-debt.js";
+import { readEnrollment, serverAllows } from "../devices/owner-consent.js";
 import { ApiError } from "../errors.js";
 import { isExtensionEnabled } from "../extensions/enabled.js";
 import { grantCoversHostServiceLocked, instanceRevision } from "../extensions/revision-grants.js";
@@ -28,6 +29,7 @@ import { audit } from "../identity/audit.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import { withOrgScope } from "../infra/database/org-scope.js";
 import {
+  runOutsideTransaction,
   TransactionHost,
   withTransactionFencePrelude,
 } from "../infra/database/transaction-host.js";
@@ -326,8 +328,13 @@ export class HostServiceAccess {
             },
             true,
           );
+          const enrollment = await readEnrollment(this.db, a);
           if (
             !current ||
+            !enrollment ||
+            current.account_id !== a.accountId ||
+            current.machine_id !== enrollment.machineId ||
+            current.epoch !== enrollment.ceiling.epoch ||
             current.placement_id !== placement.placementId ||
             current.digest !== digest ||
             !(placement.sealed
@@ -335,6 +342,7 @@ export class HostServiceAccess {
               : ["installing", "ready"].includes(current.status))
           )
             throw restarting();
+          if (a.install) await this.requireIntent(a, caller.extension, name, placement.placementId);
         };
         const { network } = await this.sandbox.devicePolicy({
           orgId: a.orgId,
@@ -405,7 +413,6 @@ export class HostServiceAccess {
           ),
         );
         if (started.state === "running" && started.filesDigest === digest) {
-          await this.installed(a.orgId, placement.placementId);
           await this.orderedHostWrite(a, () =>
             this.place(a, caller.extension, name, placement.placementId, {
               digest,
@@ -435,28 +442,42 @@ export class HostServiceAccess {
   @Transactional({ propagation: "requires_new" })
   private async beginInstall(k: PlacementKey) {
     await lockHostDevice(this.db, this.authority, k);
+    const p = await this.placement(k, true);
+    if (!p || p.placement_id !== k.placementId) throw restarting();
+    // Advance even on retries so an overlapping send invalidates a first-attempt rollback.
     const row = await this.db
       .updateTable("device_service_placements")
-      .set({ install_dispatched_at: sql<Date>`coalesce(install_dispatched_at,clock_timestamp())` })
+      .set({
+        install_dispatched_at: sql<Date>`greatest(clock_timestamp(),install_dispatched_at+interval '1 microsecond')`,
+      })
       .where("org_id", "=", k.orgId)
       .where("device_id", "=", k.deviceId)
       .where("placement_id", "=", k.placementId)
       .where("extension", "=", k.extension)
       .where("service", "=", k.service)
       .where("status", "in", ["installing", "ready"])
-      .returning("placement_id")
+      .returning(sql<string>`install_dispatched_at::text`.as("attempt"))
       .executeTakeFirst();
     if (!row) throw restarting();
+    if (p.install_dispatched_at === null && p.status === "installing")
+      return { attempt: row.attempt, generation: p.generation };
   }
 
-  @Transactional()
-  private async installed(orgId: string, id: string) {
+  /** A final gate refusal proves only this attempt was never handed to the provider. */
+  @Transactional({ propagation: "requires_new" })
+  private async skipFirstInstall(k: PlacementKey, first: { attempt: string; generation: number }) {
+    await lockHostDevice(this.db, this.authority, k);
     await this.db
       .updateTable("device_service_placements")
-      .set({ status: "ready", rotation_from: null, updated_at: new Date() })
-      .where("org_id", "=", orgId)
-      .where("placement_id", "=", id)
-      .where("status", "=", "installing")
+      .set({ install_dispatched_at: null })
+      .where("org_id", "=", k.orgId)
+      .where("device_id", "=", k.deviceId)
+      .where("extension", "=", k.extension)
+      .where("service", "=", k.service)
+      .where("placement_id", "=", k.placementId)
+      .where("generation", "=", first.generation)
+      .where("status", "in", ["installing", "sealed", "retiring"])
+      .where("install_dispatched_at", "=", sql<Date>`${first.attempt}::timestamptz`)
       .execute();
   }
   async retryHostIntent({ orgId, intentId }: { orgId: string; intentId: string }) {
@@ -959,6 +980,25 @@ export class HostServiceAccess {
     return null;
   }
 
+  private async requireIntent(
+    a: Admitted,
+    extension: string,
+    service: string,
+    placementId: string,
+  ) {
+    const intent = await this.db
+      .selectFrom("device_host_services")
+      .select("placement_id")
+      .where("org_id", "=", a.orgId)
+      .where("device_id", "=", a.deviceId)
+      .where("extension", "=", extension)
+      .where("service", "=", service)
+      .where("stop_owed_at", "is", null)
+      .forShare()
+      .executeTakeFirst();
+    if (intent?.placement_id !== placementId) throw restarting();
+  }
+
   /**
    * Records the placement of the service on the admitted device: `null` writes the intent (the row
    * as it is, or a new one with no start yet), a start its digest and time. It never touches an
@@ -974,32 +1014,66 @@ export class HostServiceAccess {
     started: { digest: string; startedAt: string | null } | null,
   ): Promise<void> {
     await lockHostDevice(this.db, this.authority, a);
-    const p = await this.placement({ orgId: a.orgId, deviceId: a.deviceId, extension, service });
-    if (!p || p.placement_id !== placementId) throw restarting();
+    const p = await this.placement(
+      { orgId: a.orgId, deviceId: a.deviceId, extension, service },
+      true,
+    );
+    const enrollment = await readEnrollment(this.db, a);
+    if (
+      !p ||
+      p.placement_id !== placementId ||
+      p.account_id !== a.accountId ||
+      (p.status !== "installing" && p.status !== "ready") ||
+      p.digest !== a.digest ||
+      !enrollment ||
+      enrollment.machineId !== p.machine_id ||
+      enrollment.ceiling.epoch !== p.epoch ||
+      !(await serverAllows(this.db, a, "service", deviceServiceId(extension, service), p.digest))
+    )
+      throw restarting();
+    if (!started) {
+      await this.db
+        .insertInto("device_host_services")
+        .values({
+          org_id: a.orgId,
+          device_id: a.deviceId,
+          extension,
+          service,
+          placement_id: placementId,
+          digest: null,
+          started_at: null,
+        })
+        .onConflict((oc) => oc.columns(["device_id", "extension", "service"]).doNothing())
+        .execute();
+      await this.requireIntent(a, extension, service, placementId);
+      return;
+    }
+    // Completion may only update an existing live intent. Detachment retains
+    // the old placement ID as a generation fence, never as authority to insert.
     const startedAt =
-      started?.startedAt != null && !Number.isNaN(Date.parse(started.startedAt))
+      started.startedAt != null && !Number.isNaN(Date.parse(started.startedAt))
         ? new Date(started.startedAt)
         : null;
-    await this.db
-      .insertInto("device_host_services")
-      .values({
-        org_id: a.orgId,
-        device_id: a.deviceId,
-        extension,
-        service,
-        placement_id: placementId,
-        digest: started?.digest ?? null,
-        started_at: started === null ? null : startedAt,
-      })
-      .onConflict((oc) =>
-        started === null
-          ? oc.columns(["device_id", "extension", "service"]).doNothing()
-          : oc
-              .columns(["device_id", "extension", "service"])
-              .doUpdateSet({ digest: started.digest, started_at: startedAt })
-              .where("device_host_services.placement_id", "=", placementId),
-      )
-      .execute();
+    const updated = await this.db
+      .updateTable("device_host_services")
+      .set({ digest: started.digest, started_at: startedAt })
+      .where("org_id", "=", a.orgId)
+      .where("device_id", "=", a.deviceId)
+      .where("extension", "=", extension)
+      .where("service", "=", service)
+      .where("placement_id", "=", placementId)
+      .where("stop_owed_at", "is", null)
+      .returning("placement_id")
+      .executeTakeFirst();
+    if (!updated) throw restarting();
+    if (p.status === "installing")
+      await this.db
+        .updateTable("device_service_placements")
+        .set({ status: "ready", rotation_from: null, updated_at: new Date() })
+        .where("org_id", "=", a.orgId)
+        .where("placement_id", "=", placementId)
+        .where("status", "=", "installing")
+        .executeTakeFirstOrThrow();
   }
 
   /**
@@ -1251,23 +1325,31 @@ export class HostServiceAccess {
         requireHostServices,
         async (h, p, sig) => {
           const install = a.install;
-          if (install) await this.orderedHostWrite(a, () => this.beginInstall(install));
-          return a.gate
-            ? this.gate.admit(
-                a,
-                deviceServiceId(caller.extension, service),
-                a.digest ?? "",
-                () => {
-                  if (!a.live()) throw new DeviceAccessError("invalid_request", HOST_SCOPE_TEXT);
-                  return fn(h, p, sig);
-                },
-                a.validate,
-                async () => {
-                  const denied = await this.startRefusal(caller, a.orgId, service);
-                  if (denied) throw denied;
-                },
-              )
-            : fn(h, p, sig);
+          const first =
+            install && (await this.orderedHostWrite(a, () => this.beginInstall(install)));
+          let invoked = false;
+          if (!a.gate) return fn(h, p, sig);
+          try {
+            return await this.gate.admit(
+              a,
+              deviceServiceId(caller.extension, service),
+              a.digest ?? "",
+              () => {
+                if (!a.live()) throw new DeviceAccessError("invalid_request", HOST_SCOPE_TEXT);
+                invoked = true;
+                return fn(h, p, sig);
+              },
+              a.validate,
+              async () => {
+                const denied = await this.startRefusal(caller, a.orgId, service);
+                if (denied) throw denied;
+              },
+            );
+          } catch (error) {
+            if (install && first && !invoked)
+              await runOutsideTransaction(() => this.skipFirstInstall(install, first));
+            throw error;
+          }
         },
         a.signal,
       );

@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import {
   DeviceAccessError,
   localAgentModePolicy,
@@ -105,6 +105,61 @@ export function dispatchReceipt(raw?: Uint8Array) {
 type Prepared = { admission: ServiceAdmission; id: string; bindingId: string; revision: number };
 type Owner = DeviceOwner & { call: ToolCallContext | null };
 type Owed = Pick<OutboxService, "add">;
+
+/** A closed request with no option or request ID records the tree-wide closure.
+ * Keep it until conversation purge, independent of binding and message retries. */
+export async function mirrorTreeEnd(
+  db: KernelSchemaDb,
+  outbox: Owed,
+  who: LocalOwner,
+  tree: TreeStop,
+) {
+  if (tree.service !== LOCAL_SERVICE) return false;
+  const { orgId, deviceId, accountId, conversationId } = who;
+  const id =
+    "tree-end-" +
+    createHash("sha256")
+      .update(
+        JSON.stringify([
+          orgId,
+          deviceId,
+          accountId,
+          conversationId,
+          tree.service,
+          tree.placementId,
+          tree.treeId,
+        ]),
+      )
+      .digest("hex");
+  const seen = await db
+    .selectFrom("device_host_decisions")
+    .select("id")
+    .where("org_id", "=", orgId)
+    .where("id", "=", id)
+    .where("kind", "=", "request")
+    .where("closed_at", "is not", null)
+    .executeTakeFirst();
+  if (seen) return true;
+  if (!(await endLocalTree(db, outbox, who, tree))) return false;
+  await db
+    .insertInto("device_host_decisions")
+    .values({
+      id,
+      org_id: orgId,
+      device_id: deviceId,
+      account_id: accountId,
+      conversation_id: conversationId,
+      placement_id: tree.placementId,
+      tree_id: tree.treeId,
+      kind: "request",
+      scope: "[]",
+      decision: JSON.stringify({ treeEnded: true, service: tree.service }),
+      closed_at: sql<Date>`clock_timestamp()`,
+    })
+    .onConflict((oc) => oc.column("id").doNothing())
+    .execute();
+  return true;
+}
 
 export async function endLocalTree(
   db: KernelSchemaDb,

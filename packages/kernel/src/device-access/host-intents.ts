@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import {
   DeviceAccessError,
   type DeviceServiceSpec,
@@ -258,10 +259,29 @@ export class HostIntents {
         prior.spec.entry !== spec.entry ||
         JSON.stringify(prior.spec.args) !== JSON.stringify(spec.args)
       ) {
+        if (old.status === "sealed" && old.account_id === w.accountId && old.next_spec) {
+          const next = old.next_spec as HostPlan & {
+            machineId: string;
+            epoch: string;
+            ceilingRevision: number;
+          };
+          // Compare the persisted JSON plan, including argument order and revision.
+          const expected = JSON.parse(JSON.stringify(plan)) as HostPlan;
+          if (
+            next.machineId === machineId &&
+            next.epoch === epoch &&
+            next.ceilingRevision === ceilingRevision &&
+            isDeepStrictEqual(
+              { service: next.service, digest: next.digest, caller: next.caller, spec: next.spec },
+              expected,
+            )
+          )
+            throw restarting();
+        }
         if (old.status !== "ready") throw staleDecision();
         await this.db
           .updateTable("device_service_placements")
-          .set({ next_spec: JSON.stringify(plan) })
+          .set({ next_spec: JSON.stringify({ ...plan, machineId, epoch, ceilingRevision }) })
           .where("org_id", "=", w.orgId)
           .where("placement_id", "=", old.placement_id)
           .execute();
