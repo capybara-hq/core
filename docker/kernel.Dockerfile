@@ -26,6 +26,7 @@
 # across platforms. To bump: pick the new tag, then
 #   docker buildx imagetools inspect node:<version>-bookworm-slim
 # and copy the top-level "Digest" (the index digest, not a per-platform manifest).
+# On Node upgrades, rerun the over-limit multipart real-lane test via isolation-load with channel_evidence=true.
 ARG NODE_IMAGE=node:24.22.1-bookworm-slim@sha256:55fb5f5a527ea2c5c4a95f963e48ef90aa38c7b346054fdc8ee9957a2b55d205
 
 # ---- build: install the workspace, compile, then deploy the CLI with production deps only ----

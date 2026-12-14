@@ -268,6 +268,34 @@ describe("model vendor uploads", () => {
       codec.close();
     }
   });
+  it("keeps multipart abort local when the runtime refuses to release a pending read", async () => {
+    const controller = new AbortController();
+    const send = vi.fn(async () => {
+      throw new Error("Unexpected broker call");
+    });
+    const net = childNet(
+      send,
+      () => controller.signal,
+      () => false,
+    );
+    const body = new FormData();
+    body.append("file", new Blob(["data"]));
+    const release = vi
+      .spyOn(ReadableStreamDefaultReader.prototype, "releaseLock")
+      .mockImplementationOnce(() => {
+        throw new TypeError("Pending read");
+      });
+    try {
+      const pending = net.fetch(url, { method: "POST", body });
+      const reason = new Error("Cancelled by caller");
+      controller.abort(reason);
+      await expect(pending).rejects.toBe(reason);
+      expect(release).toHaveBeenCalled();
+      expect(send).not.toHaveBeenCalled();
+    } finally {
+      release.mockRestore();
+    }
+  });
   it("rejects known oversize payloads before opening the Blob or reserving an upload", async () => {
     const send = vi.fn(async () => {
       throw new Error("Unexpected broker call");

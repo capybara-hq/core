@@ -288,6 +288,7 @@ async function realChannel(uploadProbe: boolean) {
    if(probe==="hold"){entered.resolve(); await resume.promise; return reply(lane);}
    if(probe==="resume"){resume.resolve();return reply(lane);}
    if(probe==="identity")return reply(lane);
+   if(probe==="rss")return reply(String(process.memoryUsage.rss()));
    await entered.promise;
    const blob=new Blob([new Uint8Array(size)]);
    const form=new FormData();
@@ -549,8 +550,29 @@ async function realChannel(uploadProbe: boolean) {
             expect(await invoke(kind, size)).toBe("The HTTP request body exceeds 64 KiB");
             expect(await invoke("identity")).toBe(lane);
           }
+          // Observe the child after warm-up and again after normal RPC work.
+          // RSS includes allocator retention. Do not force GC or gate on a threshold.
+          const attempts = 32;
+          const baselineBytes = Number(await invoke("rss"));
+          for (let i = 0; i < attempts; i++) {
+            expect(await invoke("multipart", 65536)).toBe("The HTTP request body exceeds 64 KiB");
+          }
+          const afterBurstBytes = Number(await invoke("rss"));
           expect(await invoke("resume")).toBe(lane);
           expect(await settled).toEqual([{ status: "fulfilled", value: lane }]);
+          const followups = 8;
+          for (let i = 0; i < followups; i++) expect(await invoke("identity")).toBe(lane);
+          const afterFollowupsBytes = Number(await invoke("rss"));
+          const rss = {
+            attempts,
+            followups,
+            baselineBytes,
+            afterBurstBytes,
+            afterFollowupsBytes,
+            deltaBytes: afterFollowupsBytes - baselineBytes,
+          };
+          recordChannelMeasurement("oversized multipart child RSS", rss);
+          console.info("Oversized multipart child RSS", rss);
           expect(crashed).not.toHaveBeenCalled();
           expect(quota.inBackoff("channel-test")).toBe(false);
         } finally {

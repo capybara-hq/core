@@ -91,8 +91,13 @@ async function requestBytes(
     // Node 24's native FormData encoder can enqueue after cancel() resolves.
     // Detach from this private pull stream without closing it under the pending
     // enqueue. No further reads are issued. Caller-provided streams need cancellation.
-    if (multipart) reader.releaseLock();
-    else void reader.cancel().catch(() => {});
+    if (multipart) {
+      try {
+        reader.releaseLock();
+      } catch {
+        // Some runtimes may refuse a pending read. Retry in finally once it settles.
+      }
+    } else void reader.cancel().catch(() => {});
   };
   signal.addEventListener("abort", abort, { once: true });
   let id: string | undefined;
