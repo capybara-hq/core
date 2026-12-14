@@ -58,6 +58,8 @@ import { AttachmentsController } from "../conversations/attachments.controller.j
 import { ConversationsController } from "../conversations/conversations.controller.js";
 import { ConversationsModule } from "../conversations/conversations.module.js";
 import { PermissionProfilesController } from "../conversations/permission-profiles.controller.js";
+import { ExtensionDeviceAccessModule } from "../device-access/device-access.module.js";
+import { HostDecisionsController } from "../device-access/host-decisions.controller.js";
 import { DevicesController } from "../devices/devices.controller.js";
 import { DevicesModule } from "../devices/devices.module.js";
 import { OwnerDecisionsController } from "../devices/owner-decisions.controller.js";
@@ -208,6 +210,7 @@ const CONTROLLERS: Type[] = [
   PermissionProfilesController,
   BackgroundController,
   DevicesController,
+  HostDecisionsController,
   AutomationsController,
   AcceptanceController,
   AttachmentsController,
@@ -301,6 +304,7 @@ const CONTROLLERS: Type[] = [
     ConversationsModule,
     BackgroundModule,
     DevicesModule,
+    ExtensionDeviceAccessModule,
     DialInAuthModule,
     // the loaded dial-in providers GET /api/v1/meta reports (MetaController)
     DialInModule,

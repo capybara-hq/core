@@ -6,7 +6,6 @@ import { SandboxProviderRegistryModule } from "../sandbox/providers.module.js";
 import { SandboxModule } from "../sandbox/sandbox.module.js";
 import { ToolsModule } from "../tools/tools.module.js";
 import { DeviceAccessService } from "./device-access.service.js";
-import { HostDecisionsController } from "./host-decisions.controller.js";
 import { HostServiceGate } from "./host-gate.js";
 import { HostIntents } from "./host-intents.js";
 import { HostPlacements } from "./host-placements.js";
@@ -35,7 +34,6 @@ import { DEVICE_ACCESS_BACKEND } from "./token.js";
     DeviceSiteGrantsModule,
     PermissionAuthorityModule,
   ],
-  controllers: [HostDecisionsController],
   providers: [
     HostPlacements,
     LocalAdmissions,
@@ -45,6 +43,12 @@ import { DEVICE_ACCESS_BACKEND } from "./token.js";
     DeviceAccessService,
     { provide: DEVICE_ACCESS_BACKEND, useExisting: DeviceAccessService },
   ],
-  exports: [HostPlacements, DeviceAccessService, HostServiceAccess, DEVICE_ACCESS_BACKEND],
+  exports: [
+    HostIntents,
+    HostPlacements,
+    DeviceAccessService,
+    HostServiceAccess,
+    DEVICE_ACCESS_BACKEND,
+  ],
 })
 export class ExtensionDeviceAccessModule {}

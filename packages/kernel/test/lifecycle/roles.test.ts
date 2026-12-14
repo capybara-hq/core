@@ -273,6 +273,7 @@ describe("role modules", () => {
       expect.arrayContaining([
         PLUGINS_RECONCILE_JOB,
         RUN_ORPHAN_CHECK_JOB,
+        "device-grant-repair",
         "extension-handoff-relay",
         "extension-effect-key-retirement",
         PACKAGE_SHA512_BACKFILL_JOB,
@@ -301,6 +302,7 @@ describe("role modules", () => {
       "FileDraftCleanupJob",
       "FileLibraryKickoffJob",
       "GatewayCheckJob",
+      "GrantRepair",
       "HostServiceStopSweepJob",
       "InitialPasswordCleanupJob",
       "LoopbackExpiryJob",
@@ -312,10 +314,10 @@ describe("role modules", () => {
       "PushStaleJob",
       "RetentionSweep",
       "RunOrphanCheck",
+      "SandboxStopSweep",
       "SandboxSweepJobs",
       "ServiceEventSweepJob",
       "ShareSweepJob",
-      "SignedOpsSweep",
       "StoragePurgeJob",
       "ToolJobs",
       "TriggerEventSweepJob",
@@ -327,7 +329,7 @@ describe("role modules", () => {
   it("all roles in one process: the same crons and consumers, once each", async () => {
     const a = await start(["api", "worker", "gateway"]);
     const { jobHosts, processors } = scan(a);
-    expect(jobHosts).toHaveLength(34);
+    expect(jobHosts).toHaveLength(35);
     // the same cron jobs and intervals as the worker-only process, each registered once
     expect(workerSchedules).toBeDefined();
     expect(schedulesOf(a)).toEqual(workerSchedules);
