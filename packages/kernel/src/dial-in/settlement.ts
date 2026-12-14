@@ -51,12 +51,14 @@ export async function snapshotLegacyHostDebt(db: KernelSchemaDb, orgId: string, 
 export type LegacyHostDebt = Awaited<ReturnType<typeof snapshotLegacyHostDebt>>;
 
 /** The caller holds the snapshot locks through commit. Retirement archives debt without an ack. */
-async function archiveLegacyHostDebt(
+export async function finishLegacyHostDebt(
   db: KernelSchemaDb,
   orgId: string,
   deviceId: string,
   debt: LegacyHostDebt,
+  mode: "retire",
 ) {
+  if (mode !== "retire") throw new Error("Legacy host work cannot be automatically acknowledged");
   for (const row of debt.services) {
     await db
       .deleteFrom("device_host_services")
@@ -87,6 +89,6 @@ export async function takeLegacyHostDebt(
   deviceId: string,
 ): Promise<LegacyHostDebt> {
   const debt = await snapshotLegacyHostDebt(db, orgId, deviceId);
-  await archiveLegacyHostDebt(db, orgId, deviceId, debt);
+  await finishLegacyHostDebt(db, orgId, deviceId, debt, "retire");
   return debt;
 }

@@ -279,17 +279,18 @@ describe("protocol 9 admission", () => {
         .where("id", "=", m.machineId)
         .execute();
     }
-    async function addHosts() {
-      await db
-        .insertInto("device_host_services")
-        .values({
-          org_id: orgId,
-          device_id: m.deviceId,
-          extension: "agents",
-          service: "test",
-          stop_owed_at: new Date(),
-        })
-        .execute();
+    async function addHosts(privateOnly = false) {
+      if (!privateOnly)
+        await db
+          .insertInto("device_host_services")
+          .values({
+            org_id: orgId,
+            device_id: m.deviceId,
+            extension: "agents",
+            service: "test",
+            stop_owed_at: new Date(),
+          })
+          .execute();
       await db
         .insertInto("device_private_hosts")
         .values({
@@ -355,6 +356,28 @@ describe("protocol 9 admission", () => {
   function answer(frame: Record<string, unknown>, ok = true) {
     return { type: "settled", challenge: frame.challenge, fence: frame.fence, ok };
   }
+  it("never settles unlinked private host tags from an otherwise valid operation receipt", async () => {
+    const f = await fixture();
+    try {
+      await f.quarantine();
+      const c = await f.dial();
+      const challenge = await c.frame();
+      await f.addHosts(true);
+      c.ws.send(JSON.stringify(answer(challenge)));
+      expect(await c.closed).toBe(1011);
+      expect(await (await f.dial()).closed).toBe(1011);
+      expect(await f.debt()).toEqual([f.fence, "prior", null, 0]);
+      expect(
+        await db
+          .selectFrom("device_private_hosts")
+          .select(["kill_tags", "kill_acked_at"])
+          .where("id", "=", f.hostId)
+          .executeTakeFirstOrThrow(),
+      ).toEqual({ kill_tags: ["old-tag"], kill_acked_at: null });
+    } finally {
+      f.cleanup();
+    }
+  });
   it("keeps older enrollment work quarantined even with a plausible replacement boot", async () => {
     const f = await fixture();
     try {
