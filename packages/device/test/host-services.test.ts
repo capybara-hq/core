@@ -78,6 +78,7 @@ async function fixture(
     root?: string;
     pollMs?: number;
     watch?: boolean;
+    machineId?: string;
     /** Another connection's directory to read the consent from. */
     consentDir?: string;
     installCache?: InstallCache;
@@ -102,6 +103,7 @@ async function fixture(
   const supervisor = new ServiceSupervisor({
     deviceDir,
     workspace,
+    machineId: () => o.machineId,
     launcher: () => sandboxed.launcher,
     hostConsent: new HostConsent(consent),
     ...(o.verifyHostExit && { verifyHostExit: o.verifyHostExit }),
@@ -383,6 +385,9 @@ it("revoke stops a running host service", async () => {
 
   // a request after a revoke never reaches it, even before the next reconcile
   allow(consent);
+  await supervisor.reconcile(signal());
+  expect(supervisor.status(KEY).state).toBe("stopped");
+  expect(host.calls).toHaveLength(1);
   await serveServiceOp(supervisor, hostEnsure(), signal());
   consent.set("hostServices", false);
   await expect(
@@ -1762,4 +1767,33 @@ it("fences all queues before disposal dials and keeps missing receipts owed", as
   expect(f.host.stopped).toBe(1);
   await expect(f.supervisor.stopAll({ includeHost: true })).rejects.toThrow(/pending/);
   for (const tree of trees) store.settled(tree);
+});
+
+it("rejects prior-boot placement replay and same-boot exit claims, including after replacement", async () => {
+  const f = await fixture({ watch: false });
+  allow(f.consent);
+  const store = new Placements(f.deviceDir);
+  store.install(KEY, { placementId: "p", generation: 1 }, digestOf(files()), "main.js", "old");
+  store.begin(KEY, "p", TOKEN_A);
+  store.confirmExit(KEY, TOKEN_A);
+  const entry = store.read(KEY);
+  await writeFile(
+    join(f.deviceDir, "placements", KEY + ".json"),
+    JSON.stringify({ ...entry, bootId: "01234567-89ab-4abc-8123-456789abcdef" }),
+  );
+  const restarted = await fixture({ root: f.root, watch: false, machineId: "old" });
+  const work = { service: KEY, placementId: "p" };
+  expect(restarted.supervisor.debtExit("old", work)).toBe(false);
+  expect(await serveServiceOp(restarted.supervisor, hostEnsure(), signal())).toMatchObject({
+    ok: false,
+  });
+  expect(restarted.host.calls).toHaveLength(0);
+  expect(
+    await serveServiceOp(
+      restarted.supervisor,
+      hostEnsure(files(), { placement: { generation: 2, placementId: "next" } }),
+      signal(),
+    ),
+  ).toMatchObject({ ok: true });
+  expect(restarted.supervisor.debtExit("old", work)).toBe(false);
 });

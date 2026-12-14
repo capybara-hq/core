@@ -45,6 +45,7 @@ import {
   type ServicePlacement,
   type TreeStop,
 } from "@capybara-hq/plugin-sdk";
+import { currentBootId } from "../boot-id.js";
 import { validHostPath } from "../consent/consent-store.js";
 import { isSafeText } from "../consent/texts.js";
 import { forwarded, installDeadline, type ReceiptTiming } from "../deadlines.js";
@@ -1096,7 +1097,11 @@ export class ServiceSupervisor {
     const { service: name, placementId, treeId } = work;
     const b = this.placements.read(name);
     if (!b) return false;
-    if (b.retired === placementId && b.retiredMachineId === machineId) return treeId === undefined;
+    const boot = currentBootId()?.toLowerCase();
+    if (!boot) return false;
+    if (b.retired === placementId && b.retiredMachineId === machineId)
+      return b.retiredBootId === boot && treeId === undefined;
+    if (b.bootId !== boot) return false;
     if (
       b.placementId !== placementId ||
       b.machineId !== machineId ||

@@ -338,6 +338,16 @@ the recorded boot ID. If it cannot verify the old enrollment or boot, check that
 has stopped and use the owner's retirement action on the device page. Reconfirm projects and
 grants before use.
 
+Each connection keeps its private continuity keys in its local state directory
+(`~/.capybara/device/connections/<deviceId>/`), separate from the login credential.
+Logout preserves these keys. Erasing that connection directory locally also erases its keys.
+A confirmed settlement removes the old key. A missing reply leaves the outcome unknown.
+The program keeps at most eight previous keys, preferring pending confirmations and their
+replacement keys, then newer records. If a key was evicted, lost or unreadable, check that
+the old work has stopped and use owner retirement on the device page. A failed current key
+does not prevent sign-in. Automatic settlement stays off until the key is restored and the
+program restarted, or you enroll again.
+
 The program verifies the sealed
 runtime at startup. On macOS, sandboxed execution also requires a successful self-check. If
 sandbox support is unavailable, sandboxed commands fail closed.

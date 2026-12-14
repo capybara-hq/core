@@ -24,6 +24,7 @@ import {
   SandboxScopeDeniedError,
   SandboxWorkUnsettledError,
 } from "@capybara-hq/plugin-sdk";
+import { currentBootId } from "../boot-id.js";
 import { remaining as budgetLeft, type InstalledDeadline } from "../deadlines.js";
 import { appendCommandTail, readCommandTail } from "./command-tail.js";
 import { type HelperLauncher, hostHelperLauncher } from "./helper-launcher.js";
@@ -51,6 +52,7 @@ export type StopResult = (
   ExecWriteMerge;
 interface Entry {
   machineId?: string;
+  bootId?: string;
   grant?: InstalledDeadline;
   outside?: boolean;
   outsideBinding?: string;
@@ -467,6 +469,7 @@ export class MacOperationSupervisor {
         entry.tag !== old.tag ||
         entry.hash !== old.hash ||
         entry.machineId !== old.machineId ||
+        entry.bootId !== old.bootId ||
         ((entry.tailBytes ?? 0) < (old.tailBytes ?? 0) &&
           (at === undefined || old.retainUntilMs > at)) ||
         (old.revoked && !entry.revoked) ||
@@ -774,8 +777,10 @@ export class MacOperationSupervisor {
       if (deadline <= this.now()) throw new SandboxScopeDeniedError("Operation admission expired");
       if (this.entries.size >= 10000) throw new Error("Operation journal capacity exhausted");
       const machineId = this.options.machineId?.();
+      const bootId = currentBootId()?.toLowerCase();
       const entry: Entry = {
         ...(machineId && { machineId }),
+        ...(machineId && bootId && { bootId }),
         tag: id,
         ...(request.grant && { grant: request.grant }),
         ...(request.rules.outsideSandbox && { outside: true }),
@@ -1496,6 +1501,8 @@ export class MacOperationSupervisor {
     // Join normal startup recovery. A challenge itself cannot authorize a stop.
     await this.reaping;
     const tags = new Set<string>();
+    const boot = currentBootId()?.toLowerCase();
+    if (!boot) return tags;
     if (
       this.closed ||
       this.journalBlocked ||
@@ -1506,6 +1513,7 @@ export class MacOperationSupervisor {
     for (const e of parseJournal(this.verifiedJournal).entries) {
       if (
         e.machineId !== machineId ||
+        e.bootId !== boot ||
         this.entries.get(e.tag)?.stop?.outcome === "cancel-pending" ||
         this.owns(e.tag) ||
         this.dirtyControls.has(e.tag) ||

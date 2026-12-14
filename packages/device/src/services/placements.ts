@@ -8,11 +8,14 @@ import {
   type ServicePlacement,
   type TreeStop,
 } from "@capybara-hq/plugin-sdk";
+import { currentBootId } from "../boot-id.js";
 import { writePrivate } from "../state.js";
 
 const hash = (id: string) => createHash("sha256").update(id).digest("hex");
 interface Bucket extends ServicePlacement {
   machineId?: string;
+  bootId?: string;
+  retiredBootId?: string;
   retiredMachineId?: string;
   digest: string;
   entry: string;
@@ -128,6 +131,7 @@ export class Placements {
     if (!old) return;
     if (
       !old.retiredCurrent &&
+      old.bootId === currentBootId()?.toLowerCase() &&
       old.generation === p.generation &&
       old.placementId === p.placementId &&
       old.digest === digest &&
@@ -157,7 +161,9 @@ export class Placements {
       JSON.stringify({
         ...p,
         machineId,
+        bootId: currentBootId()?.toLowerCase(),
         retiredMachineId: previous?.machineId,
+        retiredBootId: previous?.bootId,
         digest,
         entry,
         retired,

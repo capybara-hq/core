@@ -33,10 +33,14 @@ function privateKey(record: KeyRecord) {
     format: "der",
     type: "pkcs8",
   });
-  if (key.asymmetricKeyType !== "ed25519") throw Error("Invalid settlement key");
+  if (
+    key.asymmetricKeyType !== "ed25519" ||
+    key.export({ format: "der", type: "pkcs8" }).toString("base64") !== record.key
+  )
+    throw Error("Invalid settlement key");
   return key;
 }
-function read(path: string, scope: string): KeyRecord {
+function readPrivate(path: string) {
   const st = lstatSync(path);
   if (
     !st.isFile() ||
@@ -46,11 +50,16 @@ function read(path: string, scope: string): KeyRecord {
     st.size > 1024
   )
     throw Error("Unsafe settlement record");
-  const row = JSON.parse(readFileSync(path, "utf8")) as KeyRecord;
+  return readFileSync(path, "utf8");
+}
+function read(path: string, scope: string): KeyRecord {
+  const row = JSON.parse(readPrivate(path)) as KeyRecord;
   if (
     row.scope !== scope ||
     typeof row.key !== "string" ||
-    (row.machineId !== undefined && !uuid.test(row.machineId))
+    (row.machineId !== undefined &&
+      (typeof row.machineId !== "string" || !uuid.test(row.machineId))) ||
+    (row.bootId !== undefined && (typeof row.bootId !== "string" || !bootUuid.test(row.bootId)))
   )
     throw Error("Invalid settlement record");
   return row;
@@ -65,14 +74,75 @@ function deployment(cred: Credential) {
   ]);
 }
 
+function commitment(record: KeyRecord) {
+  const pub = createPublicKey(privateKey(record)).export({ format: "jwk" }).x;
+  if (!pub) throw Error("Missing settlement public key");
+  return Buffer.from(pub, "base64url").toString("hex");
+}
+
+function safeDirectory(dir: string) {
+  const st = lstatSync(dir);
+  if (!st.isDirectory() || st.uid !== process.getuid?.() || (st.mode & 0o777) !== 0o700)
+    throw Error("Unsafe settlement directory");
+}
+
+// Bound the whole connection, even across deployment changes. Silence is not
+// confirmation. Prefer pending receipts and their replacement keys to older
+// enrollments for which the gateway has not yet requested evidence.
+function retain(state: string, current: string, scope: string) {
+  const records: { path: string; time: bigint; record?: KeyRecord; pin?: string }[] = [];
+  const pending = new Set<string>();
+  for (const name of readdirSync(state)) {
+    if (!/^debt-[a-f0-9]{64}$/.test(name)) continue;
+    const dir = join(state, name);
+    safeDirectory(dir);
+    for (const file of readdirSync(dir)) {
+      const path = join(dir, file);
+      if (path === current || !/^[a-f0-9]{64}\.json$/.test(file)) continue;
+      const time = lstatSync(path, { bigint: true }).mtimeNs;
+      try {
+        const record = read(path, name.slice(5));
+        const pin = commitment(record);
+        records.push({ path, time, record, pin });
+        if (record.pending) pending.add(record.pending.replacement);
+      } catch {
+        // A transient read failure is not proof of settlement. Count it toward the cap.
+        records.push({ path, time });
+      }
+    }
+  }
+  const priority = (r: (typeof records)[number]) =>
+    Number(!!r.record?.pending || (!!r.pin && pending.has(r.pin)));
+  records.sort((a, b) => priority(b) - priority(a) || Number(b.time - a.time));
+  const available = new Map<string, string>();
+  let kept = 0;
+  for (const { path, record, pin } of records) {
+    if ((record && !record.machineId && pin && !pending.has(pin)) || kept >= 8) {
+      unlinkSync(path);
+      continue;
+    }
+    kept++;
+    if (record?.scope === scope && record.machineId && record.bootId)
+      available.set(record.machineId, path);
+  }
+  return available;
+}
+
 // One independent settlement key per credential. The filename is a local
 // index, never a credential that can authenticate to the deployment.
 export class DebtKeys {
   private bound: string | undefined;
+  private disabled = false;
+  private disable() {
+    if (this.disabled) return;
+    this.disabled = true;
+    this.warn("Device continuity key unavailable. Automatic settlement is disabled.");
+  }
   constructor(
     private stateDir: string,
     private cred: Credential,
     private boot = currentBootId,
+    private warn: (message: string) => void = console.error,
   ) {}
   machineId = () => this.bound;
   private active() {
@@ -85,7 +155,35 @@ export class DebtKeys {
     );
   }
   open(bootId: string | undefined) {
-    if (!bootId || !bootUuid.test(bootId) || bootId !== this.boot() || !this.active()) return;
+    if (!this.active()) return;
+    if (!this.disabled) {
+      try {
+        const session = this.prepare(bootId);
+        if (session) return session;
+      } catch {
+        this.disable();
+      }
+    }
+    return {
+      program: {} as { debtCommitment?: string; debtOrigins?: string[] },
+      ready: (machineId: string | undefined) => this.bind(machineId),
+      settle: async ({ machineId, attempt }: DebtChallenge): Promise<DebtReceipt> => ({
+        type: "debt.settled",
+        machineId,
+        attempt,
+        ok: false,
+      }),
+      complete: () => {},
+    };
+  }
+  private bind(machineId: string | undefined) {
+    if (!this.active()) throw Error("Enrollment changed");
+    if (machineId && (!uuid.test(machineId) || (this.bound && machineId !== this.bound)))
+      throw Error("Mismatched enrollment");
+    this.bound = machineId;
+  }
+  private prepare(bootId: string | undefined) {
+    if (!bootId || !bootUuid.test(bootId) || bootId !== this.boot()) return;
     const url = new URL(this.cred.connectUrl);
     if (
       url.protocol !== "wss:" &&
@@ -97,18 +195,19 @@ export class DebtKeys {
       const scope = deployment(this.cred);
       const dir = join(this.stateDir, "debt-" + scope);
       mkdirSync(dir, { recursive: true, mode: 0o700 });
-      const safe = () => {
-        const st = lstatSync(dir);
-        if (!st.isDirectory() || st.uid !== process.getuid?.() || (st.mode & 0o777) !== 0o700)
-          throw Error("Unsafe settlement directory");
-      };
+      const safe = () => safeDirectory(dir);
       safe();
-      const file = join(dir, hash([scope, this.cred.credential]) + ".json");
-      const files = readdirSync(dir)
-        .filter((n) => /^[0-9a-f]{64}\.json$/.test(n))
-        .sort()
-        .map((n) => join(dir, n));
-      if (!files.includes(file)) {
+      const id = hash([scope, this.cred.credential]);
+      const file = join(dir, id + ".json");
+      const available = retain(this.stateDir, file, scope);
+      // A missing file for an already initialized credential is key loss.
+      // Keep only a public fingerprint outside the key directory.
+      const marker = join(this.stateDir, "continuity");
+      const prior = lstatSync(marker, { throwIfNoEntry: false }) ? readPrivate(marker) : undefined;
+      if (prior !== undefined && !/^[0-9a-f]{128}$/.test(prior))
+        throw Error("Invalid settlement marker");
+      if (!lstatSync(file, { throwIfNoEntry: false })) {
+        if (prior?.startsWith(id)) throw Error("Missing settlement key");
         const { privateKey: key } = generateKeyPairSync("ed25519");
         writePrivate(
           file,
@@ -119,25 +218,11 @@ export class DebtKeys {
         );
       }
       const own = read(file, scope);
-      const pub = createPublicKey(privateKey(own)).export({ format: "jwk" }).x;
-      if (!pub) throw Error("Missing settlement public key");
-      const debtCommitment = Buffer.from(pub, "base64url").toString("hex");
-      const available = new Map<string, string>();
-      for (const path of files) {
-        if (path === file) continue;
-        try {
-          const old = read(path, scope);
-          if (
-            old.machineId &&
-            old.machineId !== own.machineId &&
-            old.bootId &&
-            bootUuid.test(old.bootId)
-          )
-            available.set(old.machineId, path);
-        } catch {
-          /* Missing evidence never earns a receipt. */
-        }
-      }
+      const debtCommitment = commitment(own);
+      const fingerprint = id + debtCommitment;
+      if (prior?.startsWith(id) && prior !== fingerprint) throw Error("Changed settlement key");
+      if (prior !== fingerprint) writePrivate(marker, fingerprint);
+      if (own.machineId) available.delete(own.machineId);
       const ids = [...available.keys()];
       const cursor = join(dir, "cursor");
       let offset = 0;
@@ -149,7 +234,7 @@ export class DebtKeys {
         // Advance by one even when the frame cap trims a batch to a single origin.
         writePrivate(cursor, String((offset + 1) % ids.length));
       }
-      const debtOrigins = ids.slice(offset).concat(ids.slice(0, offset)).slice(0, 16);
+      const debtOrigins = ids.slice(offset).concat(ids.slice(0, offset));
       let target = own.machineId;
       const attempts = new Set<string>();
       let expires = 0;
@@ -157,6 +242,7 @@ export class DebtKeys {
         safe();
         const current = read(file, scope);
         if (
+          this.disabled ||
           !this.active() ||
           this.boot() !== bootId ||
           current.key !== own.key ||
@@ -167,13 +253,19 @@ export class DebtKeys {
       return {
         program: { debtCommitment, ...(debtOrigins.length ? { debtOrigins } : {}) },
         ready: (machineId: string | undefined) => {
+          if (machineId && target && target !== machineId) throw Error("Mismatched enrollment");
+          this.bind(machineId);
           if (!machineId) return;
-          validate();
-          if ((target && target !== machineId) || !uuid.test(machineId))
-            throw Error("Mismatched enrollment");
           target = machineId;
-          writePrivate(file, JSON.stringify({ ...own, machineId, bootId }));
-          this.bound = machineId;
+          try {
+            withStateLock(this.stateDir, () => {
+              validate();
+              writePrivate(file, JSON.stringify({ ...own, machineId, bootId }));
+            });
+          } catch {
+            if (!this.active()) throw Error("Enrollment changed");
+            this.disable();
+          }
         },
         settle: async (
           challenge: DebtChallenge,

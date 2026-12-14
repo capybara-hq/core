@@ -240,7 +240,7 @@ function real(dir: string): string {
 export function createStagedDevice(o: StagedDeviceOptions): StagedDevice {
   const { cred, stateDir } = o;
   const platform = o.platform ?? process.platform;
-  const debtKeys = new DebtKeys(stateDir, cred);
+  const debtKeys = new DebtKeys(stateDir, cred, currentBootId, o.log);
   const home = o.home ?? homedir();
   const machineDir = machineDirOfConnection(resolve(stateDir));
   const deviceDir = resolve(cred.dir);

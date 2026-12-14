@@ -1,6 +1,7 @@
 import { createHash, createPublicKey, randomUUID, verify } from "node:crypto";
 import { EventEmitter, once } from "node:events";
 import {
+  chmodSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -25,6 +26,7 @@ import {
   parseDeviceFrame,
 } from "@capybara-hq/plugin-sdk/device-protocol";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import * as bootIdentity from "../src/boot-id.js";
 import { currentBootId } from "../src/boot-id.js";
 import {
   DELETED_MESSAGE,
@@ -724,6 +726,32 @@ describe("staged connection (W3-M)", () => {
   const send = (k: FakeKernel, conn: number, id: string, op: string, args: object) =>
     k.request(conn, id, op, args);
 
+  it("admits a keyless device with the authenticated machine ID and no automatic settlement", async () => {
+    const k = await kernel();
+    const cred = credential({ connectUrl: k.url });
+    const machineId = randomUUID();
+    writeCredential(state, cred);
+    const boot = currentBootId();
+    new DebtKeys(state, cred).open(boot)?.ready(machineId);
+    writeFileSync(currentKeyFile(), "invalid sensitive content");
+    const log = vi.fn();
+    const next = staged({ cred, log });
+    const conn = connectStaged(next.device, { err: () => {} });
+    cleanups.push(() => {
+      conn.stop();
+      return conn.done;
+    });
+    const hello = await k.waitFor("hello", () => k.of("hello")[0]);
+    expect(hello.program.debtCommitment).toBeUndefined();
+    expect(hello.program.debtOrigins).toBeUndefined();
+    expect(hello.program.bootId).toBe(boot);
+    k.send(0, { type: "ready", connectionId: "c0", machineId, maxFrameBytes: 69632 });
+    await vi.waitFor(() => expect(next.device.debtKeys?.machineId()).toBe(machineId));
+    expect(log.mock.calls.filter(([line]) => line.includes("Automatic settlement"))).toEqual([
+      ["Device continuity key unavailable. Automatic settlement is disabled."],
+    ]);
+  });
+
   it("signs only ordered prior enrollment exits over the new connection and erases on final confirmation", async () => {
     const k = await kernel();
     const old = credential({ connectUrl: k.url });
@@ -736,9 +764,18 @@ describe("staged connection (W3-M)", () => {
     const hello = first.device.debtKeys?.open(boot);
     if (!hello) throw Error("Missing commitment");
     hello.ready(machineId);
+    const earlier = vi.spyOn(bootIdentity, "currentBootId").mockReturnValue(randomUUID());
+    try {
+      const previous = first.startExec("previous-boot");
+      await vi.waitFor(() => expect(first.launched).toHaveLength(1));
+      first.finishers[0]?.();
+      await previous;
+    } finally {
+      earlier.mockRestore();
+    }
     const finished = first.startExec("owed");
-    await vi.waitFor(() => expect(first.launched).toHaveLength(1));
-    first.finishers[0]?.();
+    await vi.waitFor(() => expect(first.launched).toHaveLength(2));
+    first.finishers[1]?.();
     await finished;
     await first.device.dispose();
     const placement = { service: "ext.agents", placementId: "placement" };
@@ -779,6 +816,7 @@ describe("staged connection (W3-M)", () => {
       currentBootId: boot,
       work: [
         { tag: commandTag("missing") },
+        { tag: commandTag("previous-boot") },
         tree,
         { ...tree, treeId: "unseen" },
         command,
@@ -1709,7 +1747,7 @@ process.on("SIGTERM", () => process.exit(0));
   });
 });
 
-it("rotates retained private origins and requires matching reboot evidence and final confirmation", async () => {
+it("bounds retained private origins and requires matching reboot evidence and final confirmation", async () => {
   const boot = randomUUID(),
     prior = randomUUID();
   const ids: string[] = [];
@@ -1728,17 +1766,17 @@ it("rotates retained private origins and requires matching reboot evidence and f
   const third = keys.open(boot);
   const machineId = first?.program.debtOrigins?.[0];
   if (!first || !machineId) throw Error("Missing original");
-  expect(first.program.debtOrigins).toHaveLength(16);
+  expect(first.program.debtOrigins).toHaveLength(8);
   expect(
     new Set([
       ...(first.program.debtOrigins ?? []),
       ...(second?.program.debtOrigins ?? []),
       ...(third?.program.debtOrigins ?? []),
     ]),
-  ).toEqual(new Set(ids));
+  ).toEqual(new Set(ids.slice(-8)));
   const dir = join(state, readdirSync(state).find((n) => n.startsWith("debt-")) ?? "");
   const files = readdirSync(dir).filter((n) => n.endsWith(".json"));
-  expect(files).toHaveLength(19);
+  expect(files).toHaveLength(9);
   for (const name of files) expect(statSync(join(dir, name)).mode & 0o777).toBe(0o600);
   const frame = {
     type: "debt.settle" as const,
@@ -1761,7 +1799,7 @@ it("rotates retained private origins and requires matching reboot evidence and f
   });
   expect(verifyWork).not.toHaveBeenCalled();
   first.complete({ ...frame, newMachineId: randomUUID() });
-  expect(readdirSync(dir).filter((n) => n.endsWith(".json"))).toHaveLength(19);
+  expect(readdirSync(dir).filter((n) => n.endsWith(".json"))).toHaveLength(9);
   const other = { ...cred, orgId: "different" };
   writeCredential(state, other);
   expect(new DebtKeys(state, other, () => boot).open(boot)?.program.debtOrigins).toBeUndefined();
@@ -1769,9 +1807,9 @@ it("rotates retained private origins and requires matching reboot evidence and f
     ok: false,
   });
   writeCredential(state, cred);
-  const old = files.find(
-    (n) => JSON.parse(readFileSync(join(dir, n), "utf8")).machineId === machineId,
-  );
+  const old = readdirSync(dir)
+    .filter((n) => n.endsWith(".json"))
+    .find((n) => JSON.parse(readFileSync(join(dir, n), "utf8")).machineId === machineId);
   if (!old) throw Error("Missing original key");
   rmSync(join(dir, old));
   expect(await first.settle({ ...frame, attempt: randomUUID() }, verifyWork)).toMatchObject({
@@ -1843,8 +1881,66 @@ it("replays only a committed completion for the same original attempt and replac
   const foreign = { ...cred, credential: "foreign" };
   writeCredential(state, foreign);
   new DebtKeys(state, foreign, () => boot).open(boot)?.complete(replay);
+  for (let i = 0; i < 10; i++) {
+    const interim = { ...cred, credential: randomUUID() };
+    writeCredential(state, interim);
+    new DebtKeys(state, interim, () => boot).open(boot)?.ready(randomUUID());
+  }
   writeCredential(state, cred);
-  expect(session()?.program.debtOrigins).toEqual([machineId]);
+  expect(session()?.program.debtOrigins).toContain(machineId);
   session()?.complete(replay);
-  expect(session()?.program.debtOrigins).toBeUndefined();
+  expect(session()?.program.debtOrigins).not.toContain(machineId);
+});
+
+function currentKeyFile() {
+  const dir = join(state, readdirSync(state).find((n) => n.startsWith("debt-")) ?? "");
+  return join(dir, readdirSync(dir).find((n) => n.endsWith(".json")) ?? "");
+}
+
+it.each(["corrupt", "permissions", "missing"])(
+  "keeps authenticated admission without settlement when the current key fails (%s)",
+  async (failure) => {
+    const boot = randomUUID(),
+      machineId = randomUUID();
+    const cred = credential();
+    writeCredential(state, cred);
+    const warn = vi.fn();
+    const first = new DebtKeys(state, cred, () => boot, warn).open(boot);
+    if (!first) throw Error("Missing first hello");
+    const file = currentKeyFile();
+    first.ready(machineId);
+    if (failure === "corrupt") writeFileSync(file, "invalid sensitive content");
+    else if (failure === "missing") rmSync(file);
+    else chmodSync(file, 0o644);
+    const keys = new DebtKeys(state, cred, () => boot, warn);
+    const connection = keys.open(boot);
+    if (!connection) throw Error("Missing degraded session");
+    expect(connection.program).toEqual({});
+    connection.ready(machineId);
+    expect(keys.machineId()).toBe(machineId);
+    expect(keys.open(boot)?.program).toEqual({});
+    expect(warn.mock.calls).toEqual([
+      ["Device continuity key unavailable. Automatic settlement is disabled."],
+    ]);
+    if (failure === "missing") expect(statSync(file, { throwIfNoEntry: false })).toBeUndefined();
+    writeCredential(state, { ...cred, credential: "changed" });
+    expect(() => connection.ready(machineId)).toThrow(/Enrollment changed/);
+  },
+);
+
+it("keeps the authenticated machine when persisting ready fails", () => {
+  const boot = randomUUID(),
+    machineId = randomUUID(),
+    cred = credential();
+  writeCredential(state, cred);
+  const warn = vi.fn();
+  const keys = new DebtKeys(state, cred, () => boot, warn);
+  const session = keys.open(boot);
+  if (!session) throw Error("Missing session");
+  const file = currentKeyFile();
+  mkdirSync(`${file}.${process.pid}.tmp`);
+  session.ready(machineId);
+  expect(keys.machineId()).toBe(machineId);
+  expect(warn).toHaveBeenCalledTimes(1);
+  expect(keys.open(boot)?.program).toEqual({});
 });
