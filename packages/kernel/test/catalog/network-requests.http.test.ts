@@ -368,8 +368,8 @@ describe("network requests", () => {
         headers: { authorization: `Bearer ${pat}` },
       });
     const approved = await byPat({ approve: true });
-    expect(approved.statusCode, approved.body).toBe(400);
-    expect(errCode(approved)).toBe("org.sandbox_egress_not_allowed");
+    expect(approved.statusCode, approved.body).toBe(403);
+    expect(errCode(approved)).toBe("auth.session_required");
     expect(await orgNetwork()).toBeUndefined();
     const rejected = await byPat({ approve: false, reason: "no" });
     expect(rejected.statusCode, rejected.body).toBe(200);

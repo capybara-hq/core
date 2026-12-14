@@ -447,8 +447,7 @@ describe("importing an item's extension", () => {
         headers: { authorization: `Bearer ${token}` },
       });
       expect(denied.statusCode, denied.body).toBe(403);
-      if (payload === body)
-        expect(denied.json().error.code).toBe("extension.full_access_ack_token_refused");
+      expect(denied.json().error.code).toBe("auth.session_required");
     }
     const stale = await admin({
       method: "POST",

@@ -1242,10 +1242,10 @@ describe("confirm and the full-access acknowledgement (1.3d)", () => {
     const viaToken = (method: "POST" | "PUT", url: string, payload: Record<string, unknown>) =>
       k.http.inject({ method, url, payload, headers: { authorization: `Bearer ${token}` } });
     const ack = { reviewHash: `review:v1:${"0".repeat(64)}`, realms: ["server"] };
-    const refused = (res: Awaited<ReturnType<typeof viaToken>>) => {
+    const refused = (res: Awaited<ReturnType<typeof viaToken>>, code = "auth.session_required") => {
       expect(res.statusCode, res.body).toBe(403);
       expect(res.json()).toMatchObject({
-        error: { code: "extension.full_access_ack_token_refused" },
+        error: { code },
       });
     };
     // the import confirm and the import-and-update
@@ -1273,13 +1273,14 @@ describe("confirm and the full-access acknowledgement (1.3d)", () => {
     expect(missing.statusCode, missing.body).toBe(403);
     await prepareAndGrant("rr-tok-item", "1.1.0");
     const itemId = await catalogOnly("rr-tok-item", "1.0.0");
-    // the catalog item update and the confirm page's approve
+    // The item update also supports token writes without a consent. Its service rejects the acknowledgment.
     refused(
       await viaToken("PUT", `/api/v1/admin/catalog/items/${itemId}/update`, {
         version: "1.0.0",
         diffHash: "d",
         fullAccessAcknowledgement: ack,
       }),
+      "extension.full_access_ack_token_refused",
     );
     refused(
       await viaToken("POST", "/api/v1/admin/extension-permissions/rr-tok/approve", {

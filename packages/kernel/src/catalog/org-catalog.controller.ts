@@ -1,6 +1,7 @@
 import { Controller, Delete, Get, HttpCode, Inject, Param, Post, Put, Res } from "@nestjs/common";
 import type { FastifyReply } from "fastify";
 import { z } from "zod";
+import { ApiError } from "../errors.js";
 import { PluginGuides, type RenderedSetupGuide } from "../extensions/plugin-guides.js";
 import { orgIconScope, PluginIcons } from "../extensions/plugin-icons.js";
 import {
@@ -65,6 +66,14 @@ export async function sendCatalogIcon(reply: FastifyReply, icon: CatalogIcon): P
 const DecideBody = z
   .object({ approve: z.boolean(), reason: z.string().max(1000).optional() })
   .strict();
+
+/** Both decision endpoints accept token rejections. Only a session can approve. */
+function catalogDecider(principal: Principal, decision: z.infer<typeof DecideBody>) {
+  const user = requireUser(principal);
+  if (decision.approve && user.via !== "session")
+    throw new ApiError("auth.session_required", "Approve catalog requests in a web session.");
+  return user;
+}
 
 class CatalogGuideQueryDto extends createZodDto(CatalogGuideQuery, "CatalogGuideQuery") {}
 class CatalogRequestsQuery extends createZodDto(CatalogRequestsListQuery, "CatalogRequestsQuery") {}
@@ -391,7 +400,6 @@ export class OrgCatalogController {
   }
 
   @Post("catalog-requests/:id/decide")
-  @SessionOnly()
   @HttpCode(200)
   @OrgAction("catalog.decide")
   async decide(
@@ -400,7 +408,7 @@ export class OrgCatalogController {
     @Param("id") id: string,
     @ZBody(CatalogDecideBody) body: z.infer<typeof DecideBody>,
   ): Promise<OrgDecisionResult> {
-    const p = requireUser(principal);
+    const p = catalogDecider(principal, body);
     const tokenId = patTokenId(p);
     // `notice: "needs_another_switch"`: the switch is on, the member's item needs another one
     return this.requests.decideOrg(
@@ -449,14 +457,13 @@ export class AdminCatalogRequestsController {
   }
 
   @Post(":id/decide")
-  @SessionOnly()
   @HttpCode(200)
   async decide(
     @CurrentPrincipal() principal: Principal,
     @Param("id") id: string,
     @ZBody(CatalogDecideBody) body: z.infer<typeof DecideBody>,
   ): Promise<{ request: CatalogRequestView; import?: MarketplaceImportResult }> {
-    const p = requireUser(principal);
+    const p = catalogDecider(principal, body);
     const tokenId = patTokenId(p);
     return this.requests.decideDeployment(
       p.account.id,

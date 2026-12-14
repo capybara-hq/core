@@ -357,8 +357,8 @@ export const PLATFORM_EXCLUSIONS: readonly {
   },
   {
     route: "POST /api/v1/orgs/:orgId/catalog-requests/:id/decide",
-    category: "human-only",
-    reason: "Decides another person's catalog request",
+    category: "internal",
+    reason: "Catalog approvals require a session. Tokens may only reject requests.",
   },
   {
     route: "POST /api/v1/orgs/:orgId/catalog-requests/:id/dismiss",
@@ -367,8 +367,8 @@ export const PLATFORM_EXCLUSIONS: readonly {
   },
   {
     route: "POST /api/v1/admin/catalog/requests/:id/decide",
-    category: "human-only",
-    reason: "Decides an org's catalog request as super admin",
+    category: "internal",
+    reason: "Catalog approvals require a session. Tokens may only reject requests.",
   },
   // org-uploads
   {
