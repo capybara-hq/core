@@ -268,6 +268,37 @@ describe("model vendor uploads", () => {
       codec.close();
     }
   });
+  it("rejects known oversize payloads before opening the Blob or reserving an upload", async () => {
+    const send = vi.fn(async () => {
+      throw new Error("Unexpected broker call");
+    });
+    const signal = new AbortController().signal;
+    const client = (model: boolean) =>
+      childNet(
+        send,
+        () => signal,
+        () => false,
+        () => model,
+      );
+    const part = new Blob([new Uint8Array(chunk)]);
+    const form = new FormData();
+    form.append("image", part, "input.png");
+    form.append("label", "x");
+    const file = form.get("image");
+    if (!(file instanceof Blob)) throw new Error("Missing file");
+    const open = vi.spyOn(file, "stream");
+    const large = new Blob(Array(ISOLATED_MODEL_UPLOAD_BYTES / chunk + 1).fill(part));
+    const read = vi.spyOn(large, "stream");
+    await expect(client(false).fetch(url, { method: "POST", body: form })).rejects.toThrow(
+      "The HTTP request body exceeds 64 KiB",
+    );
+    await expect(client(true).fetch(url, { method: "POST", body: large })).rejects.toThrow(
+      "The model request exceeds the upload budget",
+    );
+    expect(open).not.toHaveBeenCalled();
+    expect(read).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalled();
+  });
   it("keeps inline bodies available and the ordinary 64 KiB ceiling unchanged", async () => {
     const { send, call, scope, codec, sent } = setup();
     try {
