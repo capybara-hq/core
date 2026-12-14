@@ -1,5 +1,21 @@
 # @capybara-hq/testing
 
+## 0.1.0-rc.95
+
+### Patch Changes
+
+- 4bd48ab: Attribute isolated model load streams to their synthetic driver accounts so multi-member capacity measurements exercise per-account scheduling.
+- Updated dependencies [a067169]
+- Updated dependencies [a4c1871]
+- Updated dependencies [77bf303]
+- Updated dependencies [ef48bab]
+- Updated dependencies [7ea435a]
+- Updated dependencies [4bd48ab]
+- Updated dependencies [94e9184]
+  - @capybara-hq/kernel@0.1.0-rc.188
+  - @capybara-hq/plugin-sdk@0.1.0-rc.133
+  - @capybara-hq/plugin-tools@0.1.0-rc.47
+
 ## 0.1.0-rc.94
 
 ### Patch Changes
