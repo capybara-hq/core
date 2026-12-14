@@ -229,15 +229,6 @@ export interface FakeSlackServer {
   stop(): Promise<void>;
 }
 
-const readBody = (req: IncomingMessage) =>
-  new Promise<string>((resolve) => {
-    let body = "";
-    req.on("data", (c: Buffer) => {
-      body += c.toString();
-    });
-    req.on("end", () => resolve(body));
-  });
-
 const readRaw = (req: IncomingMessage) =>
   new Promise<Buffer>((resolve, reject) => {
     const chunks: Buffer[] = [];
@@ -248,11 +239,54 @@ const readRaw = (req: IncomingMessage) =>
 
 const JSON_FIELDS = new Set(["blocks", "attachments", "metadata"]);
 
-function parseBody(raw: string, contentType: string | undefined): Record<string, unknown> {
-  if (raw === "") return {};
-  if (contentType?.includes("application/json")) return JSON.parse(raw) as Record<string, unknown>;
+// Only the text parameters exercised by this fake. A signed binary upload goes
+// to /upload, never through this Web API form parser.
+const multipartFields: Record<string, readonly string[]> = {
+  "auth.test": [],
+  "apps.connections.open": [],
+  "conversations.open": ["users"],
+  "users.info": ["user", "include_locale"],
+  "users.list": ["cursor", "limit", "include_locale", "team_id"],
+  "chat.postMessage": ["channel", "text", "blocks", "attachments", "metadata", "thread_ts"],
+  "chat.update": ["channel", "ts", "text", "blocks", "attachments", "metadata"],
+  "files.getUploadURLExternal": ["filename", "length", "alt_txt", "snippet_type"],
+  "files.completeUploadExternal": ["files", "channel_id", "thread_ts", "initial_comment"],
+  "openid.connect.token": ["client_id", "client_secret", "code", "redirect_uri", "grant_type"],
+};
+
+async function parseBody(
+  req: IncomingMessage,
+  method: string,
+): Promise<{ body: Record<string, unknown> } | { error: string }> {
+  const raw = await readRaw(req);
+  const contentType = req.headers["content-type"] ?? "";
+  const multipart = contentType.split(";")[0]?.trim().toLowerCase() === "multipart/form-data";
+  let fields: FormData | URLSearchParams;
+  if (multipart) {
+    try {
+      fields = await new Response(new Uint8Array(raw), {
+        headers: { "content-type": contentType },
+      }).formData();
+    } catch {
+      return { error: "invalid_form_data" };
+    }
+  } else {
+    if (!raw.length) return { body: {} };
+    if (contentType.includes("application/json")) return { body: JSON.parse(raw.toString()) };
+    fields = new URLSearchParams(raw.toString());
+  }
   const out: Record<string, unknown> = {};
-  for (const [k, v] of new URLSearchParams(raw)) {
+  for (const [k, v] of fields) {
+    if (typeof v !== "string") return { error: "invalid_arguments" };
+    if (multipart) {
+      if (!/^[a-zA-Z0-9_]+$/.test(k)) return { error: "invalid_arg_name" };
+      if (
+        Object.hasOwn(out, k) ||
+        !Object.hasOwn(multipartFields, method) ||
+        (k !== "token" && !multipartFields[method]?.includes(k))
+      )
+        return { error: "invalid_arguments" };
+    }
     if (JSON_FIELDS.has(k)) {
       try {
         out[k] = JSON.parse(v);
@@ -263,7 +297,8 @@ function parseBody(raw: string, contentType: string | undefined): Record<string,
     }
     out[k] = v;
   }
-  return out;
+  if (multipart && !Object.keys(out).length) return { error: "invalid_form_data" };
+  return { body: out };
 }
 
 /** 启动假 Slack（监听 127.0.0.1 随机端口）。 */
@@ -340,7 +375,9 @@ export async function startFakeSlack(opts: FakeSlackOptions = {}): Promise<FakeS
   const str = (v: unknown) => (typeof v === "string" ? v : undefined);
 
   const api = async (req: IncomingMessage, res: ServerResponse, method: string) => {
-    const body = parseBody(await readBody(req), req.headers["content-type"]);
+    const parsed = await parseBody(req, method);
+    if ("error" in parsed) return reply(res, { ok: false, error: parsed.error });
+    const { body } = parsed;
     const auth = String(req.headers.authorization ?? "");
     const token = auth.startsWith("Bearer ") ? auth.slice(7) : (str(body.token) ?? "");
     calls.push({ method, token, body });
