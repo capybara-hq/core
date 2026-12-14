@@ -9,6 +9,7 @@ ALTER TABLE sandbox_operation_intents
   ADD COLUMN IF NOT EXISTS owner_acknowledged_uncertain boolean NOT NULL DEFAULT false,
   ADD COLUMN IF NOT EXISTS instance_created_at timestamptz,
   ADD COLUMN IF NOT EXISTS instance_id text,
+  ADD COLUMN IF NOT EXISTS instance_machine_id uuid,
   ADD COLUMN IF NOT EXISTS instance_handle jsonb,
   ALTER COLUMN method DROP NOT NULL,
   ALTER COLUMN input SET DEFAULT 'null'::jsonb,

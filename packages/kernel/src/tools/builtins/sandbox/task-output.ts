@@ -3,6 +3,7 @@ import { isSandboxGoneError, ToolError, type ToolSpec } from "@capybara-hq/plugi
 import { type BackgroundFinish, finishedEventKey } from "../../../background/finish.js";
 import { TASK_ID_RE } from "../../../background/launch.js";
 import {
+  commandStatus,
   exactRefOf,
   lastLinesByRef,
   ManagedRefError,
@@ -372,7 +373,7 @@ async function managedTaskOutput(
         r = await onManagedInstance(
           ifRunning,
           task,
-          async (bg, h, ref, sig) => statusEnd(await bg.status(h, ref, sig)),
+          async (bg, h, ref, sig) => statusEnd(await commandStatus(bg, h, ref, sig)),
           ctx.signal,
         );
       } catch (e) {
@@ -414,7 +415,8 @@ async function managedTaskOutput(
       cur,
       async (bg, h, ref, sig): Promise<ManagedSeen> => {
         // terminal collection is established before the metadata snapshot, never after it
-        const end = cur.status === "running" ? statusEnd(await bg.status(h, ref, sig)) : null;
+        const end =
+          cur.status === "running" ? statusEnd(await commandStatus(bg, h, ref, sig)) : null;
         let read: ManagedSeen["read"];
         try {
           read = await assembleTaskOutput(readerOf(bg, h, ref, sig), {

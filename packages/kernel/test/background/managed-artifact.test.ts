@@ -11,7 +11,9 @@ import { sandboxBashTool } from "../../src/tools/builtins/sandbox/bash.js";
 /** The managed task artifact placement and its pre-effect admission (cutover phase 8.2). */
 
 const scoped = (...writeRoots: string[]) => ({
-  filesystem: { kind: "scoped" as const, projectRoot: writeRoots[0] ?? null, writeRoots },
+  writeRoots,
+  publicNetwork: "open" as const,
+  privateHosts: [],
 });
 const args = (cwd: string, taskId = "bt_abcdef") => ({
   cwd,
@@ -48,7 +50,7 @@ describe("assertManagedArtifactAdmitted", () => {
       assertManagedArtifactAdmitted(scoped("/home/owner"), args("/home/owner/app")),
     ).not.toThrow();
     expect(() =>
-      assertManagedArtifactAdmitted({ filesystem: { kind: "device" } }, args("/srv/app")),
+      assertManagedArtifactAdmitted({ ...scoped(), writeRoots: "instance" }, args("/srv/app")),
     ).not.toThrow();
   });
 
@@ -155,7 +157,7 @@ describe("launch failures are actionable kernel text", () => {
   });
 });
 
-describe("signed foreground dispatch", () => {
+describe("approved foreground dispatch", () => {
   function fixture(acquisitionMs: number) {
     const exec = vi.fn(async () => ({
       exitCode: 0,
@@ -200,7 +202,7 @@ describe("signed foreground dispatch", () => {
     return { exec, run };
   }
 
-  it("dispatches the signed cwd even when the provider reports a different working root", async () => {
+  it("dispatches the approved cwd even when the provider reports a different working root", async () => {
     const { exec, run } = fixture(500);
     await run();
     expect(exec).toHaveBeenCalledWith(
@@ -209,7 +211,7 @@ describe("signed foreground dispatch", () => {
     );
   });
 
-  it("refuses dispatch when acquisition consumed the remaining signed budget", async () => {
+  it("refuses dispatch when acquisition consumed the remaining approved budget", async () => {
     const { exec, run } = fixture(4000);
     await expect(run()).rejects.toThrow(/shorter timeout/);
     expect(exec).not.toHaveBeenCalled();
