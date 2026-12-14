@@ -228,7 +228,8 @@ export async function readProjectKnowledge(
   const out: ProjectRootPayload = { project, root, skills: [] };
   const agentsMd = `${root}/AGENTS.md`;
   // each read is a device round trip of its own: AGENTS.md and the skills go at the same time
-  const [, skills] = await Promise.all([
+  // A rejected read must not release the held device while sibling reads are still dispatching.
+  const [agentsRead, skillsRead] = await Promise.allSettled([
     (async () => {
       try {
         const read = await files.readFile(agentsMd, AGENTS_MD_MAX_BYTES);
@@ -248,6 +249,9 @@ export async function readProjectKnowledge(
     })(),
     readSkills(files, root, r),
   ]);
+  if (agentsRead.status === "rejected") throw agentsRead.reason;
+  if (skillsRead.status === "rejected") throw skillsRead.reason;
+  const skills = skillsRead.value;
   out.skills = skills.skills;
   if (skills.truncated) out.skillsTruncated = true;
   return out;
@@ -299,7 +303,10 @@ async function readSkills(
       found[i] = await readSkill(files, dir, dirs[i] as string, r);
     }
   };
-  await Promise.all(Array.from({ length: Math.min(SKILL_READ_CONCURRENCY, dirs.length) }, worker));
+  const reads = await Promise.allSettled(
+    Array.from({ length: Math.min(SKILL_READ_CONCURRENCY, dirs.length) }, worker),
+  );
+  for (const read of reads) if (read.status === "rejected") throw read.reason;
   return { skills: found.filter((s) => s !== null), truncated };
 }
 
