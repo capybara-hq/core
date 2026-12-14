@@ -3257,21 +3257,14 @@ describe("reconstructRequest：基线零漂移", () => {
       version: "0.0.0",
       impl: {
         ...base,
-        async operation(h, scope, signal) {
-          const op = await base.operation?.(h, scope, signal);
-          if (!op) throw new Error("the fake sandbox has no scoped operations");
-          return {
-            ...op,
-            exec: async () => ({
-              exitCode: 56,
-              stdout: "",
-              stderr: "curl: (56) CONNECT tunnel failed, response 403\n",
-              truncated: false,
-              timedOut: false,
-              network: { blocked: [{ host: "files.example.com", port: 443, layer: "device" }] },
-            }),
-          };
-        },
+        exec: async () => ({
+          exitCode: 56,
+          stdout: "",
+          stderr: "curl: (56) CONNECT tunnel failed, response 403\n",
+          truncated: false,
+          timedOut: false,
+          network: { blocked: [{ host: "files.example.com", port: 443, layer: "device" }] },
+        }),
       },
     });
     const deviceId = randomUUID();
