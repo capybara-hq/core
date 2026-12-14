@@ -210,10 +210,17 @@ function workKey(item: z.infer<typeof debtWork>) {
     "tag" in item ? [item.tag] : [item.service, item.placementId, item.treeId ?? null],
   );
 }
-const workList = z
-  .array(debtWork)
-  .max(4096)
-  .refine((items) => new Set(items.map(workKey)).size === items.length);
+// Zod array size checks run after member parsing. Reject by length before
+// allocating an output entry or a validation issue for each untrusted item.
+function boundedList<T extends z.ZodType>(element: T, limit: number) {
+  return z.preprocess(
+    (value) => (Array.isArray(value) && value.length <= limit ? value : null),
+    z.array(element),
+  );
+}
+const workList = boundedList(debtWork, 4096).refine(
+  (items) => new Set(items.map(workKey)).size === items.length,
+);
 const debtIds = { attempt: settlementId, machineId: settlementId };
 const debtPair = { ...debtIds, newMachineId: settlementId };
 const debtChallenge = z
@@ -338,9 +345,7 @@ const machineFrame = z.discriminatedUnion("type", [
         .string()
         .regex(/^[a-f0-9]{64}$/)
         .optional(),
-      debtOrigins: z
-        .array(settlementId)
-        .max(16)
+      debtOrigins: boundedList(settlementId, 16)
         .refine((ids) => new Set(ids).size === ids.length)
         .optional(),
       containment: z.enum(["cgroup", "process-group"]).optional(),
