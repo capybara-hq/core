@@ -762,7 +762,7 @@ describe("staged connection (W3-M)", () => {
     writeCredential(state, old);
     const first = staged({ cred: old });
     const hello = first.device.debtKeys?.open(boot);
-    if (!hello) throw Error("Missing commitment");
+    if (!hello?.program.debtCommitment) throw Error("Missing commitment");
     hello.ready(machineId);
     const earlier = vi.spyOn(bootIdentity, "currentBootId").mockReturnValue(randomUUID());
     try {
