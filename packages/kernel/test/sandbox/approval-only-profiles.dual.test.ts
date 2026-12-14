@@ -837,8 +837,11 @@ describe("Bash result recovery across worker claims", () => {
       });
     // Claim from the other replica outside the live worker’s execution context.
     // The old worker returns normally and must lose its append under the stale claim.
-    const gate = Promise.withResolvers<string>();
-    const takeover = gate.promise.then((runId) =>
+    let takeClaim!: (runId: string) => void;
+    const gate = new Promise<string>((resolve) => {
+      takeClaim = resolve;
+    });
+    const takeover = gate.then((runId) =>
       withOrgScope(s.orgId, () => kB.app.get(RunExecution).claim(conv, runId, randomUUID())),
     );
     let replaced = false;
@@ -858,7 +861,7 @@ describe("Bash result recovery across worker claims", () => {
       instanceId = intent.instance_id;
       if (state === "archived") return;
       if (state === "completed") {
-        gate.resolve(runId);
+        takeClaim(runId);
         replaced = !!(await takeover);
         interrupted++;
         return;
