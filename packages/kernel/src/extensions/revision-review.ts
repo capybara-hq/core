@@ -8,7 +8,12 @@ import { KernelConfigService } from "../infra/config/kernel-config.service.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
-import { KERNEL_APP_OPTIONS, type KernelIsolationTestSeams } from "../lifecycle/tokens.js";
+import {
+  KERNEL_APP_OPTIONS,
+  KERNEL_SOURCE_FIXTURE_GRANT,
+  type KernelFixtureTrust,
+  type KernelIsolationTestSeams,
+} from "../lifecycle/tokens.js";
 import { type PlatformReview, reviewOriginsFor } from "../net/platform-routes.js";
 import { refuseTokenGrantConfirmation } from "./ack-token.js";
 import { autoGrantRefusal } from "./auto-grant.js";
@@ -46,6 +51,7 @@ import {
   RevisionGrantError,
   type RevisionIdentity,
 } from "./revision-grants.js";
+import { matchesSourceGrant } from "./source-fixture-grant.js";
 
 /**
  * The permission review of one extension revision at catalog prepare and confirm (extension
@@ -429,7 +435,7 @@ export class RevisionReviews {
     /** Only for the isolation test seam (`testIsolatedPointsFor`); a test passes it, never config. */
     @Optional()
     @Inject(KERNEL_APP_OPTIONS)
-    private readonly appOptions?: KernelIsolationTestSeams,
+    private readonly appOptions?: KernelIsolationTestSeams & KernelFixtureTrust,
   ) {}
 
   /** TESTS ONLY: the plugin's isolatable fixture points from the isolation test seam, if named. */
@@ -673,6 +679,7 @@ export class RevisionReviews {
    */
   @Transactional()
   async autoGrant(input: {
+    [KERNEL_SOURCE_FIXTURE_GRANT]?: KernelFixtureTrust[typeof KERNEL_SOURCE_FIXTURE_GRANT];
     revision: RevisionIdentity;
     pkg: Pick<ExtensionPackage, "section">;
     set: PermissionSet;
@@ -699,7 +706,13 @@ export class RevisionReviews {
       own,
       authority: "auto",
     });
-    if (review.display.rows.some((row) => row.platformCredential))
+    const sensitive = review.display.rows
+      .filter((row) => row.platformCredential)
+      .map((row) => row.key);
+    if (
+      sensitive.length &&
+      !matchesSourceGrant(this.appOptions, input[KERNEL_SOURCE_FIXTURE_GRANT], sensitive)
+    )
       return { status: "skipped", reason: "Platform credentials require super-admin review" };
     if (review.blocked !== undefined) return { status: "skipped", reason: review.blocked };
     const decision = executionDecision({
@@ -748,6 +761,7 @@ export class RevisionReviews {
         source: grant.source,
         authority: grant.authority,
         publisherEvidence: grant.publisherEvidence,
+        ...(sensitive.length ? { fixtureGrant: true, expectedKeys: sensitive } : {}),
         // no person approved: extensionPermissions.autoApprove (development and tests only)
         actor: "auto",
       },

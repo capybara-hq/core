@@ -107,7 +107,16 @@ export function assertTestSwitchesExclusive(
 /** Testing only, not forwarded by kernel.ts. Use fixture credentials only, never real tokens. */
 export const KERNEL_CHANNEL_FIXTURE = Symbol("KERNEL_CHANNEL_FIXTURE");
 
+/** Testing only. Not forwarded by kernel.ts. Use only fake credentials in disposable databases. */
+export const KERNEL_SOURCE_FIXTURE_GRANT = Symbol("KERNEL_SOURCE_FIXTURE_GRANT");
 export type KernelFixtureTrust = {
+  readonly [KERNEL_SOURCE_FIXTURE_GRANT]?: {
+    readonly plugin: string;
+    readonly version: string;
+    readonly entryUrl: string;
+    readonly setup: unknown;
+    readonly expectedKeys: readonly string[];
+  };
   readonly [KERNEL_CHANNEL_FIXTURE]?: {
     readonly plugin: "slack" | "telegram" | "lark";
     readonly point: "channel@1";

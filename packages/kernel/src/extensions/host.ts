@@ -104,6 +104,7 @@ import {
   type KERNEL_CHANNEL_FIXTURE,
   KERNEL_FIXTURE_TRUST,
   KERNEL_ISOLATION_TEST_SEAMS,
+  KERNEL_SOURCE_FIXTURE_GRANT,
   type KernelFixtureTrust,
   type KernelIsolationTestSeams,
 } from "../lifecycle/tokens.js";
@@ -262,6 +263,7 @@ import {
   realmAfterRevocation,
   revisionLeaseKey,
 } from "./revocation-leases.js";
+import { pinSourceFixture, sourceGrantPin } from "./source-fixture-grant.js";
 import {
   type ExtensionLoadStatus,
   type ExtensionSource,
@@ -563,8 +565,17 @@ export function declaredRevisionFacts(
       required: true,
     };
   }
+  // Never reuse the pin's test grant for an ordinary source load against the same test DB.
+  const pin = sourceGrantPin(manifest);
   const sha512 = createHash("sha512")
-    .update(canonicalJson({ fixture: manifest.name, version: manifest.version, set }))
+    .update(
+      canonicalJson({
+        fixture: manifest.name,
+        version: manifest.version,
+        set,
+        ...(pin && { fixtureGrant: { entryUrl: pin.entryUrl, expectedKeys: pin.expectedKeys } }),
+      }),
+    )
     .digest("hex");
   return {
     revision: { plugin: manifest.name, version: manifest.version, sha512 },
@@ -1288,6 +1299,7 @@ export class ExtensionHost {
     private readonly options: Pick<
       KernelAppOptions,
       | "resolveFrom"
+      | typeof KERNEL_SOURCE_FIXTURE_GRANT
       | typeof KERNEL_CHANNEL_FIXTURE
       | typeof KERNEL_FIXTURE_TRUST
       | typeof KERNEL_ISOLATION_TEST_SEAMS
@@ -1697,7 +1709,7 @@ export class ExtensionHost {
    * refused in production). A configured archive is granted with the bootstrap batch instead
    * (`BootstrapReviewService.atStart`, before the host loads).
    */
-  private async autoGrantFixture(facts: RevisionFacts): Promise<void> {
+  private async autoGrantFixture(facts: RevisionFacts, manifest: ExtensionManifest): Promise<void> {
     if (
       !this.autoApprove ||
       !this.revisionReviews ||
@@ -1708,6 +1720,7 @@ export class ExtensionHost {
     try {
       const outcome = await this.revisionReviews.autoGrant({
         revision: { ...revision, sha512: revision.sha512 as string },
+        [KERNEL_SOURCE_FIXTURE_GRANT]: sourceGrantPin(manifest),
         // a fixture's section carries only what the execution decision reads
         pkg: { section: facts.section as never },
         set: facts.set,
@@ -1795,7 +1808,7 @@ export class ExtensionHost {
         sets.get(manifest.name) as PermissionSet,
         this.declaredIsolation.get(manifest.name),
       );
-      await this.autoGrantFixture(facts);
+      await this.autoGrantFixture(facts, manifest);
       out.set(manifest.name, await this.admissionOf(facts));
     }
     return out;
@@ -1905,7 +1918,9 @@ export class ExtensionHost {
       this.config.get().packages.maxBytes,
       this.config.get().extensionHost.dir,
     );
-    for (const { manifest, isolated } of entries) {
+    for (const entry of entries) {
+      entry.manifest = pinSourceFixture(this.options, entry, "config");
+      const { manifest, isolated } = entry;
       if (!isolated) continue;
       const test = testSectionGrantFor(this.options, manifest.name, isolated);
       try {
