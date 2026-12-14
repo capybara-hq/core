@@ -208,7 +208,8 @@ describe("MaintenanceProcessor (the one consumer)", () => {
       {
         destroyDevice: async (id) => void calls.push(["sandbox", id]),
         resetFileSystem: async (id) => void calls.push(["reset", id]),
-        revokeDeadHolder: async (id, token) => void calls.push(["revoke-holder", id, token]),
+        revokeDeadHolder: async (id, token) =>
+          void calls.push(["revoke-holder", id, token, currentScope()]),
       },
       {
         check: async (...a) => {
@@ -308,7 +309,9 @@ describe("MaintenanceProcessor (the one consumer)", () => {
     await processor.process(job("wait-timeout", wait), "tok");
     await processor.process(job("sandbox-destroy-for", { deviceIds: ["c1"] }));
     await processor.process(job("sandbox-reset-files", { deviceId: "e1" }));
-    await processor.process(job("sandbox-holder-revoke", { deviceId: "e1", token: "t1" }));
+    await processor.process(
+      job("sandbox-holder-revoke", { deviceId: "e1", token: "t1", orgId: seed.orgId }),
+    );
     await processor.process(
       job("drift-connector", { orgId: "o", connectorId: "k", trigger: "schedule" }),
     );
@@ -381,7 +384,7 @@ describe("MaintenanceProcessor (the one consumer)", () => {
       ["wait", wait, "tok"],
       ["sandbox", "c1"],
       ["reset", "e1"],
-      ["revoke-holder", "e1", "t1"],
+      ["revoke-holder", "e1", "t1", { kind: "org", orgId: seed.orgId }],
       ["drift", "o", "k", "schedule"],
       ["directory", { orgId: "o" }],
       ["run-stop", { conversationId: conv, runId: run }],
