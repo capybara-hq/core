@@ -1534,13 +1534,18 @@ process.on("SIGTERM", () => process.exit(0));
     expect(states).toContainEqual({ connection: "offline", reason: PROVIDER_OFF_MESSAGE.en });
     // the provider is on again: the kernel's owed stop of the already-stopped service answers ok
     k.ready(2);
+    const stop = {
+      service: HOST_KEY,
+      placementId: "p",
+      machineId: "01234567-89ab-4abc-8123-456789abcdef",
+    };
     k.send(2, {
       type: "req",
       id: "owed-stop",
       deadlineMs: 5000,
-      body: { op: "service.stop", name: HOST_KEY },
+      body: { op: "service.stopHost", ...stop },
     });
-    expect(await k.answer("owed-stop")).toMatchObject({ ok: true, result: null });
+    expect(await k.answer("owed-stop")).toMatchObject({ ok: true, result: stop });
     proc.emit("SIGTERM");
     expect(await ended).toBe(0);
   });

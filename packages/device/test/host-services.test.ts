@@ -56,6 +56,12 @@ afterEach(async () => {
 const signal = () => AbortSignal.timeout(10_000);
 const b64 = (s: string) => Buffer.from(s, "utf8").toString("base64");
 const KEY = "ext.agents";
+const hostStop = {
+  service: KEY,
+  placementId: "p",
+  machineId: "01234567-89ab-4abc-8123-456789abcdef",
+};
+const stopHost = { op: "service.stopHost", ...hostStop };
 
 function deferred<T = void>() {
   let resolve!: (value: T) => void;
@@ -67,7 +73,7 @@ function deferred<T = void>() {
 
 async function fixture(
   o: {
-    verifyHostExit?: () => boolean;
+    verifyHostExit?: (service?: string) => boolean;
     hostLauncher?: ServiceLauncher;
     root?: string;
     pollMs?: number;
@@ -1171,7 +1177,10 @@ it("relays frames and resends unacknowledged ones after reconnect", async () => 
   await new Promise<void>((resolve) => conn.once("close", () => resolve()));
 
   // numbering goes on across a stop and start of the service: no seq is used twice
-  await serveServiceOp(supervisor, { op: "service.stop", name: KEY }, signal());
+  expect(await serveServiceOp(supervisor, stopHost, signal())).toEqual({
+    ok: true,
+    result: hostStop,
+  });
   await serveServiceOp(supervisor, hostEnsure(), signal());
   const again = createConnection(host.calls.at(-1)?.env[DEVICE_SERVICE_EVENT_SOCKET_ENV] as string);
   cleanups.push(async () => again.destroy());
@@ -1304,6 +1313,53 @@ it("switching the event sink mid-resend stops the stale pass and resets the wait
 
   await ack(1);
   supervisor.setEventSink(undefined);
+});
+
+it("qualifies host stops before touching an installed or replacing daemon", async () => {
+  const checked: (string | undefined)[] = [];
+  let swept = true;
+  const f = await fixture({
+    watch: false,
+    verifyHostExit: (name) => {
+      checked.push(name);
+      return swept;
+    },
+  });
+  const send = (body: unknown) => serveServiceOp(f.supervisor, body, signal());
+  allow(f.consent);
+  expect(await send(stopHost)).toMatchObject({ ok: false });
+  expect(await send(hostEnsure())).toMatchObject({ ok: true });
+  for (const bad of [
+    { op: "service.stop", name: KEY },
+    { ...stopHost, placementId: "future" },
+    { ...stopHost, name: KEY },
+    { ...stopHost, machineId: "wrong" },
+  ])
+    expect(await send(bad)).toMatchObject({ ok: false });
+  expect(f.host.stopped).toBe(0);
+  const replacement = send(
+    hostEnsure(files(), { placement: { generation: 2, placementId: "new" } }),
+  );
+  const delayed = send(stopHost);
+  expect(await replacement).toMatchObject({ ok: true });
+  expect(await delayed).toEqual({ ok: true, result: hostStop });
+  expect(checked).toEqual([KEY]);
+  expect(f.host.stopped).toBe(1);
+  expect(f.supervisor.status(KEY).state).toBe("running");
+  swept = false;
+  const current = { ...hostStop, placementId: "new" };
+  expect(await send({ op: "service.stopHost", ...current })).toMatchObject({ ok: false });
+  expect(f.host.stopped).toBe(2);
+  swept = true;
+  expect(await send({ op: "service.stopHost", ...current })).toEqual({ ok: true, result: current });
+  expect(await send({ op: "service.stop", name: KEY })).toMatchObject({ ok: false });
+  expect(checked).toEqual([KEY, KEY, KEY]);
+  const restart = await fixture({ root: f.root, watch: false, verifyHostExit: () => true });
+  expect(await serveServiceOp(restart.supervisor, stopHost, signal())).toEqual({
+    ok: true,
+    result: hostStop,
+  });
+  expect(restart.host.calls).toHaveLength(0);
 });
 
 it.each(["withdraw", "stop"])(

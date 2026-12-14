@@ -31,6 +31,7 @@ import {
   encodeServiceMessage,
   encodeServiceNetworkEnvelope,
   encodeServiceRequestEnvelope,
+  type HostServiceStop,
   type OperationRules,
   parseRefreshAck,
   parseServicePlacement,
@@ -310,7 +311,7 @@ export interface ServiceSupervisorOptions {
   networkEpoch?: () => string;
   runtimeHash?: () => string | undefined;
   dialLoopback?: (port: number) => Socket;
-  verifyHostExit?: () => boolean;
+  verifyHostExit?: (service?: string) => boolean;
   enrollment?: { orgId: string; deviceId: string };
   /** The device directory (`<dir>/svc/<name>` holds each service's state). */
   deviceDir: string;
@@ -685,6 +686,15 @@ export class ServiceSupervisor {
         // Commit the launch in the same turn as the deadline check and starting it.
         signal.throwIfAborted();
         if (!placement) throw Error("Missing host placement");
+        const previous = this.placements.read(name);
+        if (
+          previous &&
+          previous.placementId !== placement.placementId &&
+          this.o.verifyHostExit &&
+          !this.o.verifyHostExit(name)
+        )
+          throw Error("Host placement exit pending");
+        signal.throwIfAborted();
         this.placements.install(name, placement, hostRequest.service.digest, spec.entry);
         launchCommitted = true;
       }
@@ -852,6 +862,42 @@ export class ServiceSupervisor {
     return started;
   }
 
+  // Remote stops share the ensure queue. A name-only abort could otherwise
+  // reach a new host launch while waiting for an earlier start to finish.
+  async stopSandbox(name: string, signal: AbortSignal) {
+    checkName(name);
+    return this.serialize(name, async () => {
+      signal.throwIfAborted();
+      const r = this.running.get(name);
+      if (r?.spec.host || (!r && this.placements.read(name)))
+        throw Error("Host stop requires a placement");
+      if (!r) return;
+      r.stopping = true;
+      await r.proc.stop(SERVICE_STOP_GRACE_MS);
+      await r.gone;
+    });
+  }
+
+  // The gateway authenticates machineId before delivery. Only the installed
+  // placement or its verified predecessor can echo this tuple.
+  async stopHost(stop: HostServiceStop, signal: AbortSignal) {
+    const { service: name, placementId } = stop;
+    return this.serialize(name, async () => {
+      signal.throwIfAborted();
+      const bucket = this.placements.read(name);
+      if (bucket?.retired === placementId) return stop;
+      if (!bucket || bucket.placementId !== placementId) throw Error("Unverified host placement");
+      const r = this.running.get(name);
+      if (r?.spec.host) await this.withdraw(name, r, signal);
+      else if (!this.o.verifyHostExit) throw Error("Host exit evidence unavailable");
+      signal.throwIfAborted();
+      if (this.o.verifyHostExit && !this.o.verifyHostExit(name))
+        throw Error("Host placement exit pending");
+      this.recoverStops(name);
+      return stop;
+    });
+  }
+
   async stop(name: string, signal: AbortSignal, graceMs = SERVICE_STOP_GRACE_MS): Promise<void> {
     this.startCtl.get(name)?.ctl.abort(new Error(`The device service ${name} was stopped`));
     await this.starting.get(name)?.catch(() => {});
@@ -984,16 +1030,17 @@ export class ServiceSupervisor {
     );
     signal.throwIfAborted();
     if (this.o.verifyHostExit && !this.o.verifyHostExit()) throw Error("Host sweep pending");
-    for (const name of this.placements.names()) {
-      const b = this.placements.read(name);
-      if (!b) throw Error("Missing host placement");
-      for (const treeId of b.pending) {
-        const tree = { service: name, placementId: b.placementId, treeId };
-        if (!this.placements.fence(tree) && !this.placements.recover(tree))
-          throw Error("Host tree cleanup pending");
-      }
-    }
+    for (const name of this.placements.names()) this.recoverStops(name);
     if (results.some((r) => r.status === "rejected")) throw Error("Host cleanup pending");
+  }
+  private recoverStops(name: string) {
+    const b = this.placements.read(name);
+    if (!b) throw Error("Missing host placement");
+    for (const treeId of b.pending) {
+      const tree = { service: name, placementId: b.placementId, treeId };
+      if (!this.placements.fence(tree) && !this.placements.recover(tree))
+        throw Error("Host tree cleanup pending");
+    }
   }
   async stopRevokedHostServices(): Promise<void> {
     const revoked = [...this.running].filter(

@@ -229,6 +229,7 @@ function processRow(pid: number): ProcessRow | undefined {
 export function sweepHostLeftovers(
   dir: string,
   o: {
+    service?: string;
     processes?: () => SweepProcess[];
 
     kill?: typeof process.kill;
@@ -242,6 +243,7 @@ export function sweepHostLeftovers(
     return (error as NodeJS.ErrnoException).code === "ENOENT" ? [] : null;
   }
   const files = entries
+    .filter((e) => o.service === undefined || e === o.service + ".json")
     .filter((e) => e.endsWith(".json") && DEVICE_SERVICE_ID_RE.test(e.slice(0, -5)))
     .map((e) => join(dir, e));
   if (files.length === 0) return [];

@@ -1,8 +1,10 @@
 import {
   DEVICE_SERVICE_ID_RE,
   DEVICE_SERVICE_MAX_MESSAGE,
+  type HostServiceStop,
   isSandboxScopeDeniedError,
   type OperationRules,
+  parseHostServiceStop,
   parseServiceAdmission,
   parseServiceNetworkRoute,
   parseServiceNetworkSnapshot,
@@ -48,7 +50,8 @@ export const MAX_SERVICE_REQUEST_TIMEOUT_MS = 600_000;
  *   answers `files_needed` (send again with the files). A start with neither files nor a digest
  *   answers `files_needed` too. `host: true` starts a host service (outside the device sandbox, as
  *   the machine's user) within its local ceiling and under a kernel placement.
- * - `{ op: "service.stop", name }` answers null.
+ * - `{ op: "service.stop", name }` stops a sandbox service and answers null.
+ * - `service.stopHost` echoes the exact enrollment and placement after verified exit.
  * - `{ op: "service.status", name }` answers the `DeviceServiceStatus`.
  * - `{ op: "service.request", name, body, timeoutMs }` answers `{ body }` (base64 both ways).
  * - `{ op: "service.event.ack", name, seq }` answers null: the provider had the kernel store the
@@ -67,6 +70,7 @@ export type ServiceOpBody =
     }
   | { op: "service.network"; snapshot: ServiceNetworkSnapshot }
   | { op: "service.stop"; name: string }
+  | { op: "service.stopHost"; stop: HostServiceStop }
   | { op: "service.status"; name: string }
   | {
       op: "service.request";
@@ -220,6 +224,14 @@ export function parseServiceOpBody(body: unknown): ServiceOpBody {
       ...(o.host === true && { host: true as const }),
     };
   }
+  if (op === "service.stopHost") {
+    const { op: _, ...fields } = o;
+    try {
+      return { op, stop: parseHostServiceStop(fields) };
+    } catch (error) {
+      return invalid((error as Error).message);
+    }
+  }
   if (op === "service.stop" || op === "service.status") {
     keys(o, ["op", "name"], op);
     return { op, name: str(o.name, `${op} name`, 80) };
@@ -311,8 +323,10 @@ export async function serveServiceOp(
         return { ok: true, result };
       }
       case "service.stop":
-        await services.stop(parsed.name, signal);
+        await services.stopSandbox(parsed.name, signal);
         return { ok: true, result: null };
+      case "service.stopHost":
+        return { ok: true, result: await services.stopHost(parsed.stop, signal) };
       case "service.status":
         return { ok: true, result: services.status(parsed.name) };
       case "service.event.ack":

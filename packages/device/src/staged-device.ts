@@ -431,10 +431,13 @@ export function createStagedDevice(o: StagedDeviceOptions): StagedDevice {
   // what a previous run of this program left running (it died without stopping them) is killed
   // now, before anything starts; the sweep reads macOS's process table. While it cannot, host
   // services stay off: the next launch tries the sweep again first
-  const sweep = (): boolean => {
+  const sweep = (service?: string): boolean => {
     if (!hostServices) return false;
     const log = o.log ?? ((line: string) => console.error(line));
-    const killed = (o.sweepHostLeftovers ?? sweepHostLeftovers)(hostRecordDir, { warn: log });
+    const killed = (o.sweepHostLeftovers ?? sweepHostLeftovers)(hostRecordDir, {
+      warn: log,
+      ...(service && { service }),
+    });
     if (killed === null) return false;
     if (killed.length) log("Waiting for previous host services to exit");
     return killed.length === 0;
