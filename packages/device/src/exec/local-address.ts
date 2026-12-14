@@ -1,5 +1,6 @@
 /** Compare the complete interface list for this dial. Include every IPv4 embedding the
- * SDK can classify as private. Node's BlockList also normalizes v4-mapped addresses. */
+ * SDK can classify as private. Node's BlockList also normalizes v4-mapped addresses.
+ * Keep this self-contained. The sealed worker embeds its emitted source. */
 export function isDeviceAddress(
   net: typeof import("node:net"),
   address: string,

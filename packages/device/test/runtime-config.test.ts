@@ -51,6 +51,29 @@ describe("the private-host predicate", () => {
     });
   });
 
+  it("rechecks device interfaces for approved names and literals without closing loopback", () => {
+    const addresses = ["127.0.0.1", "::1"];
+    const { allow, recorded } = predicate(
+      ["nas:443", "10.1.2.3:443", "[fd01::2]:443"],
+      () => addresses,
+    );
+    expect(allow("nas", "10.1.2.3", 443)).toBe(true);
+    addresses.push("10.1.2.3", "fd01::2");
+    for (const ip of [
+      "10.1.2.3",
+      "fd01:0::2",
+      "::ffff:10.1.2.3",
+      "::ffff:0:a01:203",
+      "2002:a01:203::1",
+    ]) {
+      expect(allow("nas", ip, 443), ip).toBe(false);
+      expect(allow(ip, ip, 443), ip).toBe(false);
+    }
+    expect(allow("localhost", "127.0.0.1", 80)).toBe(true);
+    expect(allow("localhost", "::1", 80)).toBe(true);
+    expect(recorded).toEqual({ asks: [], privateAccess: ["nas:443"] });
+  });
+
   it("never admits nor reports metadata, even inside a private range or listed", () => {
     const { allow, recorded } = predicate(["100.100.100.200", "meta.test"]);
     for (const address of ["100.100.100.200", "169.254.169.254", "fd00:ec2::254", "fe80::1"])
