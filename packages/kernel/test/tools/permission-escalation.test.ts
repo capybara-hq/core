@@ -267,7 +267,7 @@ it("Request approval asks the person with the command, cwd and justification; th
     call_id: f.callId,
     escalation: { justification: JUSTIFICATION },
   });
-  const [intent] = await f.db.selectFrom("sandbox_operation_intents").selectAll().execute();
+  const [intent] = await intentsOf(f);
   expect(intent?.call_id).toBe(grant?.call_id);
   expect(intent?.rules).toEqual(f.scopes[0]);
   expect((await f.results())[0]?.review).toMatchObject({
