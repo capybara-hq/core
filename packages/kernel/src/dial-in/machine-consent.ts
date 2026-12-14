@@ -1,4 +1,5 @@
 import {
+  type ExtensionContext,
   type LowerCeiling,
   type MachineConsent,
   parseLowerCeiling,
@@ -9,11 +10,14 @@ import type { KernelSchemaDb } from "../db/kernel-schema.js";
 import { oweHostServicesStopOnDevice } from "../device-access/host-service-stop.js";
 import { ApiError } from "../errors.js";
 import { audit } from "../identity/audit.js";
+import { afterCommit } from "../infra/database/after-commit.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { OutboxService } from "../infra/outbox/outbox.service.js";
+import { KERNEL_BUS } from "../infra/tokens.js";
 import { PermissionCeilingWrites } from "../sandbox/permission-ceiling-writes.js";
+import { deviceStreamCheckTopic } from "./keys.js";
 import { assertDeviceSettled } from "./settlement.js";
 
 /** The audit action of a consent report the kernel recorded (device model design §6.9). */
@@ -77,6 +81,7 @@ function readStored(value: unknown): MachineConsent | null {
 @Injectable()
 export class MachineConsents {
   constructor(
+    @Inject(KERNEL_BUS) private readonly bus: ExtensionContext["bus"],
     @Inject(KernelDb) private readonly kdb: KernelDb,
     @Inject(TransactionHost) readonly txHost: TransactionHost,
     @Inject(PermissionCeilingWrites)
@@ -178,6 +183,9 @@ export class MachineConsents {
     // the device epoch moves: authority bound to the old consent is stale (no running work is
     // revoked here: the machine enforces its own consent on what it runs)
     await this.ceilings.publishLocked(subject, "device", false);
+    afterCommit(async () => {
+      await this.bus.publish(deviceStreamCheckTopic(machine.device_id), {});
+    });
     if (withdrawnHostServices(before, consent))
       await oweHostServicesStopOnDevice(db, this.outbox, { ...subject, unowedOnly: true });
     return true;

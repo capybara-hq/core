@@ -351,12 +351,16 @@ export class DialInMachines {
   }
 
   /** Read live at dispatch. Even a missed revocation hint cannot route to a replacement. */
-  async dispatchable(
+  async dispatchGeneration(
     identity: MachineIdentity,
     credential: string,
     cleanup: boolean,
-  ): Promise<boolean> {
+  ): Promise<string | undefined> {
     const row = await this.liveCredential(credential)
+      .leftJoin("permission_authority_epochs as epoch", (j) =>
+        j.on("epoch.kind", "=", "device").onRef("epoch.id", "=", "m.device_id"),
+      )
+      .select(["epoch.revision as generation", "m.consent_revision"])
       .where("m.account_id", "=", identity.accountId)
       .where("m.org_id", "=", identity.orgId)
       .where("m.device_id", "=", identity.deviceId)
@@ -377,7 +381,7 @@ export class DialInMachines {
         ),
       )
       .executeTakeFirst();
-    return !!row;
+    return row ? JSON.stringify([row.generation, row.consent_revision]) : undefined;
   }
 
   /** Whether the device is deleted (soft-deleted, or gone): why its credential stopped working. */

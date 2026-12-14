@@ -52,6 +52,7 @@ import {
   deviceResKey,
   deviceResTopic,
   deviceRevokedTopic,
+  deviceStreamCheckTopic,
   deviceTakenKey,
   deviceTakeoverTopic,
   deviceTransportKey,
@@ -340,13 +341,18 @@ class DeviceConnection {
   private receipt: ((frame: Extract<DialInMachineFrame, { type: "settled" }>) => void) | undefined;
   private readonly probes = new Map<string, { pong: () => void; cancel: () => void }>();
 
+  private async generation(cleanup: boolean) {
+    if (this.state !== "holding") return undefined;
+    const generation = await this.gw.machines.dispatchGeneration(
+      this.identity,
+      this.credential,
+      cleanup,
+    );
+    return generation && (await this.ownsLease()) ? generation : undefined;
+  }
+
   private async current(cleanup: boolean) {
-    if (
-      this.state !== "holding" ||
-      !(await this.gw.machines.dispatchable(this.identity, this.credential, cleanup))
-    )
-      return false;
-    return this.ownsLease();
+    return (await this.generation(cleanup)) !== undefined;
   }
 
   private async ownsLease() {
@@ -459,9 +465,13 @@ class DeviceConnection {
 
   /** Opens a stream to the machine on this socket ({@link DialInStreams.openStream}). */
   async openStream(body: unknown, signal: AbortSignal): Promise<DeviceStream> {
-    if (!this.serving || !(await this.inOrg(() => this.current(false))))
-      return Promise.reject(new DeviceOfflineError(this.deviceId));
-    return this.streams.openStream(body, signal);
+    const generation = await this.inOrg(() => this.generation(false));
+    if (!this.serving || generation === undefined) throw new DeviceOfflineError(this.deviceId);
+    return this.streams.openStream(
+      body,
+      signal,
+      async () => generation === (await this.inOrg(() => this.generation(false))),
+    );
   }
 
   get deviceId(): string {
@@ -965,6 +975,7 @@ class DeviceConnection {
         return false;
       }
       lease.lost.addEventListener("abort", onLost, { once: true });
+      await this.subscribe(deviceStreamCheckTopic(env), () => this.streams.checkAll());
       await this.subscribe(deviceReqTopic(env), () => this.drain());
       await this.subscribe(deviceRevokedTopic(env), (p) => {
         const message = p as Partial<MachineRevokedMessage> | null;
@@ -1196,6 +1207,7 @@ class DeviceConnection {
     this.socket.ping();
     // a backstop for a lost nudge (the bus delivers at most once)
     if (this.state === "holding" && this.ready) {
+      this.streams.checkAll();
       void this.publishCapacity().then(
         () => {
           this.publishFailures = 0;
@@ -1442,7 +1454,7 @@ export class DialInGateway {
       | "recordConnect"
       | "settlement"
       | "confirmSettlement"
-      | "dispatchable"
+      | "dispatchGeneration"
       | "touch"
       | "oweProviderOffStops"
     >,

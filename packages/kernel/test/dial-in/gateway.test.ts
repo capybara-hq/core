@@ -517,6 +517,29 @@ describe("protocol 9 admission", () => {
       f.cleanup();
     }
   });
+  it("rejects a delayed stream-opened response even if the reduction notification is missed", async () => {
+    const f = await fixture();
+    try {
+      const c = await f.dial();
+      await c.frame();
+      const request = c.frame();
+      const opening = expect(
+        f.gw.openStream(f.deviceId, {}, new AbortController().signal),
+      ).rejects.toThrow();
+      const { streamId } = await request;
+      await db
+        .updateTable("device_machines")
+        .set({ pending_ceiling_reductions: "[{}]" })
+        .where("id", "=", f.machineId)
+        .execute();
+      const close = c.frame();
+      c.ws.send(JSON.stringify({ type: "stream-opened", streamId, ok: true }));
+      await opening;
+      expect((await close).type).toBe("stream-close");
+    } finally {
+      f.cleanup();
+    }
+  });
   it("keeps pending reductions closed through stale reports while admitting exact cleanup controls", async () => {
     const f = await fixture();
     try {

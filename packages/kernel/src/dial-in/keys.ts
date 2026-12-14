@@ -48,3 +48,7 @@ export const deviceRevokedTopic = (deviceId: string): string => `device.revoked.
  */
 export const deviceTransportKey = (deviceId: string, connectionId: string): string =>
   `capk:device-transport:${deviceId}:${connectionId}`;
+
+/** Best-effort nudge only. Stream delivery always rereads the durable authority epoch. */
+export const deviceStreamCheckTopic = (deviceId: string): string =>
+  `device.stream-check.${deviceId}`;
