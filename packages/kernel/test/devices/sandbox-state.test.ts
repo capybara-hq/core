@@ -1,3 +1,4 @@
+import type { OperationRules } from "@capybara-hq/plugin-sdk";
 import { describe, expect, it } from "vitest";
 import {
   networkNarrowingRevokes,
@@ -88,30 +89,31 @@ describe("storedNetworkWidens (narrow only checks the stored setting too)", () =
 });
 
 describe("networkNarrowingRevokes", () => {
-  const scope = (network: Record<string, unknown>) =>
-    ({ profile: "full-access", filesystem: { kind: "scoped" }, network }) as never;
+  const scope = (publicNetwork: OperationRules["publicNetwork"]): OperationRules => ({
+    writeRoots: "instance",
+    privateHosts: [],
+    publicNetwork,
+  });
   const row = (granted: string[]) => ({ method: "exec" as const, granted_hosts: granted });
   it("allowlist to a smaller allowlist revokes work naming a removed host; a still-grantable granted host survives", () => {
     const next = {
       box: { networkMode: "allowlist" as const, hosts: ["a.com"] },
       hostCeiling: { kind: "any" as const, excluded: [] },
     };
-    const removed = scope({ kind: "allowlist", hosts: ["a.com", "b.com"] });
+    const removed = scope({ allowlist: ["a.com", "b.com"] });
     expect(networkNarrowingRevokes(next, removed, row([]))).toBe(true);
     expect(networkNarrowingRevokes(next, removed, row(["b.com"]))).toBe(false);
     // a granted host the new per-call ceiling no longer allows goes too
     const hard = { ...next, hostCeiling: { kind: "hosts" as const, hosts: ["a.com"] } };
     expect(networkNarrowingRevokes(hard, removed, row(["b.com"]))).toBe(true);
-    expect(
-      networkNarrowingRevokes(next, scope({ kind: "allowlist", hosts: ["a.com"] }), row([])),
-    ).toBe(false);
-    expect(networkNarrowingRevokes(next, scope({ kind: "open-public" }), row([]))).toBe(true);
+    expect(networkNarrowingRevokes(next, scope({ allowlist: ["a.com"] }), row([]))).toBe(false);
+    expect(networkNarrowingRevokes(next, scope("open"), row([]))).toBe(true);
   });
   it("an open network revokes nothing", () => {
     const open = {
       box: { networkMode: "open" as const, hosts: [] },
       hostCeiling: { kind: "any" as const, excluded: [] },
     };
-    expect(networkNarrowingRevokes(open, scope({ kind: "open-public" }), row([]))).toBe(false);
+    expect(networkNarrowingRevokes(open, scope("open"), row([]))).toBe(false);
   });
 });

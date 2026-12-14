@@ -1353,7 +1353,10 @@ describe("整轮回放", () => {
         k.app.get(SandboxOperationAuthority),
         ["previewCall", "resolve", "resolveInvocation", "resolveBrowse", "subjectFor"],
       ],
-      [k.app.get(SandboxOperationIntents), ["admit", "admitBrowse", "claimDispatch"]],
+      [
+        k.app.get(SandboxOperationIntents),
+        ["begin", "browse", "preparation", "kernelRead", "readRules"],
+      ],
       [k.app.get(CommandReviewService), ["review"]],
       [
         k.app.get(PermissionFacts),
@@ -1370,6 +1373,7 @@ describe("整轮回放", () => {
       [
         k.app.get(SandboxService),
         [
+          "ensureRunning",
           "withOperations",
           "withPreparation",
           "withBrowse",
@@ -1386,7 +1390,7 @@ describe("整轮回放", () => {
       [k.app.get(PermissionProfileStore), ["readRoot", "readOwnedRoot", "own"]],
       [
         k.app.get(PermissionCallGrants),
-        ["issueLocked", "findForAdmission", "forExecution", "assertCurrent"],
+        ["issueLocked", "findForAdmission", "grantDirectoriesLocked", "assertCurrent"],
       ],
       [
         k.app.get(ApprovalsService),

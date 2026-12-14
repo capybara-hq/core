@@ -70,8 +70,8 @@ describe("roles", () => {
       (action) => [role, action, EXPECTED[action].includes(role)] as const,
     ),
   );
-  it("the truth table includes all 33 actions for all four roles", () => {
-    expect(cases.length).toBe(132);
+  it("the truth table includes all 32 actions for all four roles", () => {
+    expect(cases.length).toBe(128);
   });
   it.each(cases)("can(%s, %s) = %s", (role, action, allowed) => {
     expect(can(role, action)).toBe(allowed);
