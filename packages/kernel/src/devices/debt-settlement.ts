@@ -27,7 +27,14 @@ async function origin(db: KernelSchemaDb, k: Origin) {
   if (k.machineId === UNKNOWN_ENROLLMENT) return;
   return db
     .selectFrom("device_machines")
-    .select(["boot_id", "debt_commitment", "debt_cursor", "debt_attempt", "debt_snapshot"])
+    .select([
+      "boot_id",
+      "debt_key_unavailable",
+      "debt_commitment",
+      "debt_cursor",
+      "debt_attempt",
+      "debt_snapshot",
+    ])
     .where("org_id", "=", k.orgId)
     .where("device_id", "=", k.deviceId)
     .where("account_id", "=", k.accountId)
@@ -203,6 +210,9 @@ export async function snapshotDebt(
     return;
   const m = await origin(db, input);
   if (!m?.debt_commitment || !m.boot_id || !boot.test(m.boot_id)) return;
+  // Key loss breaks local same-boot continuity even if the original key is restored.
+  const sameBoot = currentBootId.toLowerCase() === m.boot_id.toLowerCase();
+  if (sameBoot && m.debt_key_unavailable) return;
   const set = await lockedWork(db, input);
   if (!set.work.size || set.rows.some((r) => r.boot_id !== m.boot_id)) return;
   const challenge: DebtChallenge = {
@@ -216,7 +226,7 @@ export async function snapshotDebt(
   };
   if (Buffer.byteLength(JSON.stringify(challenge)) + 256 > maxFrameBytes) return;
   let cursor = m.debt_cursor;
-  if (currentBootId.toLowerCase() === m.boot_id.toLowerCase()) {
+  if (sameBoot) {
     cursor = page(challenge, set, cursor, maxFrameBytes);
     if (!challenge.work.length) return;
   }
@@ -270,6 +280,9 @@ export async function confirmDebt(
     !consumed.numUpdatedRows ||
     !r.ok ||
     m.boot_id !== challenge.bootId ||
+    (m.debt_key_unavailable &&
+      (r.mode !== "reboot" ||
+        challenge.currentBootId.toLowerCase() === challenge.bootId.toLowerCase())) ||
     m.debt_snapshot !== digest(challenge, m.debt_commitment, set) ||
     !verified(m.debt_commitment, challenge, r)
   )

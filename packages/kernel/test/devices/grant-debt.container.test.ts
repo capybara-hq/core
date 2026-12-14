@@ -20,7 +20,7 @@ import { ceilingWritesOver } from "../helpers/identity.js";
 import { fixture, machineId, owner, tree } from "./grant-fixture.js";
 
 const replica = fixture(true);
-async function logout() {
+async function logout(keyLost = false) {
   const { db, tx, outbox, grant } = replica();
   const bootId = randomUUID();
   const { privateKey, publicKey } = generateKeyPairSync("ed25519");
@@ -62,6 +62,14 @@ VALUES (${randomUUID()},'o','a','d','one','one',0,'exec','input',${tag},'{"priva
     outbox,
     {} as never,
   );
+  const loseKey = () =>
+    db
+      .updateTable("device_machines")
+      .set({ debt_key_unavailable: true })
+      .where("org_id", "=", "o")
+      .where("id", "=", machineId)
+      .execute();
+  if (keyLost) await loseKey();
   expect(await dial.logOut({ ...owner, machineId })).toBe(true);
   const fresh = await dial.issue({
     ...owner,
@@ -70,19 +78,22 @@ VALUES (${randomUUID()},'o','a','d','one','one',0,'exec','input',${tag},'{"priva
     arch: "arm64",
     programVersion: "1",
   });
-  const begin = (currentBootId: string = bootId, maxFrameBytes = 65536) =>
-    tx.run(async () => {
-      const snapshot = await snapshotDebt(db.db, {
+  const offer = (currentBootId: string = bootId, maxFrameBytes = 65536) =>
+    tx.run(() =>
+      snapshotDebt(db.db, {
         ...owner,
         machineId,
         newMachineId: fresh.machineId,
         currentBootId,
         attempt: randomUUID(),
         maxFrameBytes,
-      });
-      if (!snapshot) throw Error("Expected a debt challenge");
-      return snapshot;
-    });
+      }),
+    );
+  const begin = async (currentBootId: string = bootId, maxFrameBytes = 65536) => {
+    const snapshot = await offer(currentBootId, maxFrameBytes);
+    if (!snapshot) throw Error("Expected a debt challenge");
+    return snapshot;
+  };
   const proof = (s: DebtSnapshot, work = s.challenge.work, key = privateKey): DebtReceipt => {
     const c = s.challenge;
     const evidence: DebtEvidence = {
@@ -125,7 +136,7 @@ VALUES (${randomUUID()},'o','a','d','one','one',0,'exec','input',${tag},'{"priva
     ).map((h) => h.id);
   const replay = (newMachineId: string = fresh.machineId) =>
     tx.run(() => completedDebt(db.db, { ...owner, machineId, newMachineId }));
-  return { db, bootId, begin, proof, commit, rows, ack, tag, pending, replay };
+  return { db, bootId, begin, offer, loseKey, proof, commit, rows, ack, tag, pending, replay };
 }
 it("accepts only the signed ordered subset on the original boot, then confirms the last tag", () =>
   withOrgScope("o", async () => {
@@ -215,4 +226,41 @@ it("redelivers a lost final confirmation only to the same replacement without re
     );
     expect(await replay()).toBeUndefined();
     expect(await rows()).toHaveLength(1);
+  }));
+
+it("requires the original signature and a new boot after key loss, preserving final replay", () =>
+  withOrgScope("o", async () => {
+    const { bootId, offer, begin, commit, proof, replay, rows, ack } = await logout(true);
+    expect(await offer(bootId.toUpperCase())).toBeUndefined();
+    const reboot = randomUUID();
+    const wrong = await begin(reboot);
+    expect(await commit(wrong, proof(wrong, [], generateKeyPairSync("ed25519").privateKey))).toBe(
+      false,
+    );
+    expect(await ack()).toBe(false);
+    expect(await rows()).toHaveLength(2);
+    expect(await replay()).toBeUndefined();
+    const good = await begin(reboot);
+    expect(good.challenge.work).toEqual([]);
+    expect(await commit(good, proof(good))).toBe(true);
+    expect(await ack()).toBe(true);
+    expect(await rows()).toEqual([]);
+    expect(await replay()).toEqual({
+      type: "debt.complete",
+      machineId,
+      newMachineId: good.challenge.newMachineId,
+      attempt: good.challenge.attempt,
+    });
+  }));
+it("rechecks the locked origin if key loss is recorded after issuing an exact challenge", () =>
+  withOrgScope("o", async () => {
+    const { begin, commit, proof, loseKey, rows, ack, offer, replay } = await logout();
+    const s = await begin();
+    const exact = proof(s);
+    await loseKey();
+    expect(await commit(s, exact)).toBe(false);
+    expect(await rows()).toHaveLength(2);
+    expect(await ack()).toBe(false);
+    expect(await offer()).toBeUndefined();
+    expect(await replay()).toBeUndefined();
   }));
