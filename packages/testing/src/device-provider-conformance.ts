@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { get } from "node:http";
 import { posix } from "node:path";
 import {
@@ -20,6 +20,7 @@ import {
   type SandboxHandle,
   type SandboxLimits,
 } from "@capybara-hq/plugin-sdk";
+import { parseOpResult } from "@capybara-hq/plugin-sdk/device-protocol";
 import { afterAll, describe, it } from "vitest";
 /**
  * The `device-provider@2` conformance suite (device model simplification design §6.4): what every
@@ -480,6 +481,41 @@ function assertKill(
   ] as const) {
     assert(Array.isArray(result[key]), `${when}: missing ${key}`);
     assert.deepEqual([...result[key]].sort(), [...expected].sort(), `${when}: wrong ${key}`);
+  }
+}
+
+/**
+ * @internal A protocol-8 operation ID is a SHA-256 digest of the run, call and ordinal.
+ * A protocol-9 unseen-tag tombstone cannot prove that legacy work has exited.
+ */
+export async function checkLegacyOperationKill(
+  provider: Pick<DeviceProvider, "kill">,
+  h: SandboxHandle,
+) {
+  const id = createHash("sha256")
+    .update(JSON.stringify([randomUUID(), randomUUID(), 0]))
+    .digest("hex");
+  for (const when of ["legacy kill", "legacy kill retry"]) {
+    let reply: Awaited<ReturnType<DeviceProvider["kill"]>>;
+    try {
+      reply = await provider.kill(h, { tags: [id] }, signal());
+    } catch (error) {
+      // An unrelated failure or ambiguous delivery cannot establish rejection.
+      if (
+        error instanceof Error &&
+        isRefusal(error) &&
+        (/\b(?:invalid|malformed|unsupported) (?:or future )?(?:(?:command|sandbox|kill|exec|legacy) )?(?:tags?|operation id)\b/i.test(
+          error.message,
+        ) ||
+          (/\buuidv?7\b/i.test(error.message) &&
+            /\b(?:invalid|malformed|must|requires?|required|expected|only|not|non)\b/i.test(
+              error.message,
+            )))
+      )
+        continue;
+      throw error;
+    }
+    assertKill(parseOpResult("kill", reply), [], [], when);
   }
 }
 
@@ -1116,6 +1152,10 @@ const cases: Case[] = [
   },
   durableKillCase(false),
   durableKillCase(true),
+  {
+    name: "kill never proves an unseen protocol-8 operation stopped",
+    run: ({ provider, h }) => checkLegacyOperationKill(provider, h),
+  },
   {
     name: "kill refuses more than 1000 tags",
     async run(env) {
