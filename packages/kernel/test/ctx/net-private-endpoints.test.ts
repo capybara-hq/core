@@ -1807,9 +1807,14 @@ it("uses the serving model lease for one named keyless endpoint and fences its o
   });
 });
 
-it.each([true, false])(
-  "meters encoded multipart bytes through ctx.net.fetch (pooled: %s)",
-  async (reuseConnections) => {
+it.each([
+  [true, "ok"],
+  [false, "ok"],
+  [true, "redirect"],
+  [false, "disconnect"],
+] as const)(
+  "meters encoded multipart bytes through ctx.net.fetch (pooled: %s, %s)",
+  async (reuseConnections, outcome) => {
     const lifetime = new AbortController();
     let count = 0;
     let received: Response | undefined;
@@ -1821,7 +1826,9 @@ it.each([true, false])(
       received = new Response(bytes, {
         headers: { "content-type": req.headers["content-type"] ?? "" },
       });
-      res.end("ok");
+      if (outcome === "disconnect") res.destroy();
+      else if (outcome === "redirect") res.writeHead(307, { location: "/other" }).end();
+      else res.end("ok");
     };
     const usage = vi.fn();
     const net = createExtensionNet({
@@ -1839,12 +1846,15 @@ it.each([true, false])(
     data.append("text", "字段");
     data.append("file", new Blob([new Uint8Array([0, 255])], { type: "image/png" }), "test.png");
     try {
-      const response = await net.fetch(
+      const request = net.fetch(
         `https://public.example:${tlsPort}/`,
         { method: "POST", body: data },
         { orgId: "org" },
       );
-      expect(await response.text()).toBe("ok");
+      if (outcome === "redirect") expect((await refused(request)).code).toBe("net.redirect");
+      else if (outcome === "disconnect") await expect(request).rejects.toThrow();
+      else expect(await (await request).text()).toBe("ok");
+      expect(seen).toHaveLength(1);
       expect(count).toBeGreaterThan(0);
       expect(usage.mock.calls.filter((c) => c[2] === "out")).toHaveLength(1);
       expect(usage).toHaveBeenCalledWith("org", "fixture", "out", count);

@@ -608,37 +608,16 @@ export function createExtensionNet(
     // The multipart boundary is chosen by the transport. Keep counts per request,
     // including when a plugin sends the same form concurrently.
     let encoded = 0;
-    let answered = false;
+    let settled = false;
     const onMultipartChunk =
       metered && credential === undefined && init?.body instanceof FormData
         ? (bytes: number) => {
-            if (answered) meter(owner, "out", bytes);
+            if (settled) meter(owner, "out", bytes);
             else encoded += bytes;
           }
         : undefined;
-    // counted once the request was admitted and answered (a refusal sends nothing)
-    const served = (response: Response) => {
-      if (!metered || credential !== undefined) return response;
-      answered = true;
-      meter(owner, "out", onMultipartChunk ? encoded : requestBytes(init?.body));
-      return meteredResponse(response, owner);
-    };
-    if (!pool) {
-      const response = await fetch(
-        url,
-        init,
-        opts,
-        authorizeWithoutAlias,
-        credential,
-        authoritySignal,
-        orgs,
-        bound,
-        onMultipartChunk,
-      );
-      return served(response);
-    }
-    const guard = new AbortController();
-    pending.set(guard, orgs);
+    const guard = pool ? new AbortController() : undefined;
+    if (guard) pending.set(guard, orgs);
     try {
       const response = await fetch(
         url,
@@ -650,11 +629,17 @@ export function createExtensionNet(
         orgs,
         bound,
         onMultipartChunk,
-        guard.signal,
+        guard?.signal,
       );
-      return served(response);
+      if (!metered || credential !== undefined) return response;
+      if (!onMultipartChunk) meter(owner, "out", requestBytes(init?.body));
+      return meteredResponse(response, owner);
     } finally {
-      pending.delete(guard);
+      if (guard) pending.delete(guard);
+      // A disconnect or a refused redirect can follow a partial or complete upload.
+      // A pre-dispatch refusal has no sent chunks. Late chunks are counted directly.
+      settled = true;
+      if (encoded > 0) meter(owner, "out", encoded);
     }
   }
   const route = platformRoute(deps.plugin);
