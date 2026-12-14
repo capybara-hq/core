@@ -273,6 +273,8 @@ async function parseBody(
   } else {
     if (!raw.length) return { body: {} };
     if (contentType.includes("application/json")) return { body: JSON.parse(raw.toString()) };
+    if (contentType.split(";")[0]?.trim().toLowerCase() === "text/plain")
+      return { error: "invalid_post_type" };
     fields = new URLSearchParams(raw.toString());
   }
   const out: Record<string, unknown> = {};

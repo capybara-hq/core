@@ -315,6 +315,15 @@ describe("multipart Web API fields", () => {
     expect(await post(form)).toMatchObject({ ok: false, error });
     expect(slack?.messages).toHaveLength(0);
   });
+  it("rejects a stringified FormData even on a method with no required fields", async () => {
+    slack = await startFakeSlack();
+    const response = await fetch(slack.apiUrl + "auth.test", {
+      method: "POST",
+      headers: { authorization: `Bearer ${slack.botToken}` },
+      body: "[object FormData]",
+    });
+    expect(await response.json()).toMatchObject({ ok: false, error: "invalid_post_type" });
+  });
   it("rejects missing boundaries and duplicate fields", async () => {
     expect(await post("broken")).toMatchObject({ ok: false, error: "invalid_form_data" });
     const form = new FormData();
