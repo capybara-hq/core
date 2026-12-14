@@ -225,10 +225,11 @@ describe("protocol 9 admission", () => {
     const m = await connected();
     const gw = k.app.get(DialInGateway);
     const onHello = vi.fn(async () => ({ ok: true as const }));
+    const onFrame = vi.fn(async () => {});
     const handler = vi.spyOn(gw.handlers, "forDevice").mockResolvedValue({
       plugin: "fake-dial-in",
       protocol: DEVICE_DIAL_IN_PROTOCOL,
-      handler: { onHello },
+      handler: { onHello, onFrame },
     });
     const sockets: WebSocket[] = [];
     async function dial(hello: unknown = body, autoPong = true) {
@@ -341,6 +342,7 @@ describe("protocol 9 admission", () => {
       ...m,
       gw,
       onHello,
+      onFrame,
       dial,
       quarantine,
       addHosts,
@@ -537,6 +539,75 @@ describe("protocol 9 admission", () => {
       c.ws.send(JSON.stringify({ type: "event", body: { type: "signature.refused" } }));
       expect(await c.closed).toBe(4400);
     } finally {
+      f.cleanup();
+    }
+  });
+  function observation() {
+    return {
+      type: "service.network.access" as const,
+      service: "browser.browser",
+      epoch: consent.epoch,
+      revision: 2,
+      scopeId: randomUUID(),
+      hostIndex: 0,
+      operationId: randomUUID(),
+    };
+  }
+  it("acknowledges only committed private socket observations and exact retries on the authenticated socket", async () => {
+    const f = await fixture();
+    const access = vi
+      .spyOn(f.gw.networks, "access")
+      .mockResolvedValueOnce(false)
+      .mockResolvedValue(true);
+    try {
+      const c = await f.dial();
+      await c.frame();
+      const report = observation();
+      const send = (body: unknown) => c.ws.send(JSON.stringify({ type: "event", body }));
+      const first = c.frame();
+      send({ ...report, operationId: randomUUID() });
+      send(report);
+      const ack = { ...report, type: "service.network.access.ack" };
+      expect(await first).toEqual(ack);
+      expect(access).toHaveBeenLastCalledWith(
+        { orgId, deviceId: f.deviceId, accountId: f.accountId, machineId: f.machineId },
+        report,
+      );
+      const retry = c.frame();
+      send(report);
+      expect(await retry).toEqual(ack);
+      expect(access).toHaveBeenCalledTimes(3);
+      expect(f.onFrame).not.toHaveBeenCalled();
+      access.mockRejectedValueOnce(new Error("rollback"));
+      const received = vi.fn();
+      c.ws.on("message", received);
+      send(observation());
+      expect(await c.closed).toBe(1011);
+      expect(received).not.toHaveBeenCalled();
+    } finally {
+      access.mockRestore();
+      f.cleanup();
+    }
+  });
+  it("rejects extra network fields and rate limits before writing to the ledger", async () => {
+    const f = await fixture();
+    const access = vi.spyOn(f.gw.networks, "access");
+    try {
+      const invalid = await f.dial();
+      await invalid.frame();
+      invalid.ws.send(
+        JSON.stringify({ type: "event", body: { ...observation(), url: "forbidden" } }),
+      );
+      expect(await invalid.closed).toBe(4400);
+      const c = await f.dial();
+      await c.frame();
+      await redis.set(`capk:device-rate:network-access:${f.deviceId}`, "4096", "PX", 60000);
+      c.ws.send(JSON.stringify({ type: "event", body: observation() }));
+      expect(await c.closed).toBe(4400);
+      expect(access).not.toHaveBeenCalled();
+      expect(f.onFrame).not.toHaveBeenCalled();
+    } finally {
+      access.mockRestore();
       f.cleanup();
     }
   });

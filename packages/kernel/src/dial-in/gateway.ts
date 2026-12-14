@@ -30,6 +30,7 @@ import { asPlatform, withOrgScope, withoutOrgScope } from "../infra/database/org
 import { type LeaseHandle, LockService } from "../infra/lock/lock.service.js";
 import { KERNEL_BUS, KERNEL_LOGGER, REDIS } from "../infra/tokens.js";
 import type { KernelLogger } from "../log.js";
+import { ServiceNetworks } from "../sandbox/service-networks.js";
 import { DialInAccess } from "./access.js";
 import { DeviceSettingsPush } from "./device-settings.js";
 import {
@@ -238,7 +239,13 @@ const isServiceEvent = (body: unknown): boolean =>
 const isMachineSecurityEvent = (body: unknown): boolean =>
   typeof body === "object" &&
   body !== null &&
-  ["consent", "keys", "signature.refused"].includes(String((body as { type?: unknown }).type));
+  [
+    "consent",
+    "keys",
+    "signature.refused",
+    "service.network.access",
+    "service.network.access.ack",
+  ].includes(String((body as { type?: unknown }).type));
 
 /**
  * The machine's consent in a hello body: required by the device protocol
@@ -671,6 +678,11 @@ class DeviceConnection {
       if (isMachineSecurityEvent(frame.body)) {
         try {
           event = parseDeviceFrame(frame.body, "event");
+          if (
+            event.type === "service.network.access" &&
+            (this.protocol !== DEVICE_DIAL_IN_PROTOCOL || Buffer.byteLength(text) > 2048)
+          )
+            throw new Error("Invalid access report envelope");
         } catch (e) {
           this.gw.log.warn("device sent an invalid security event", {
             deviceId: this.deviceId,
@@ -854,6 +866,31 @@ class DeviceConnection {
     body: unknown,
     event: DeviceBodies["event"] | undefined,
   ): Promise<void> {
+    // Audit observations never reach a provider or authorize a network. An exact
+    // retry can earn the same receipt if delivery failed after the ledger commit.
+    if (event?.type === "service.network.access") {
+      if (!this.serving) return;
+      try {
+        // Separate from consent reports. Allow one retry per operation at the ledger cap.
+        if (!(await withinDeviceLimit(this.gw.redis, "network-access", this.deviceId, 4096))) {
+          await this.close(DEVICE_CLOSE.protocol, "too many network observations");
+          return;
+        }
+        if (!(await this.current(true))) return;
+        const committed = await this.gw.networks.access(this.identity, event);
+        if (!committed || !(await this.current(true))) return;
+        const ack = JSON.stringify({
+          ...event,
+          type: "service.network.access.ack",
+        } satisfies DialInKernelFrame);
+        if (Buffer.byteLength(ack) <= Math.min(this.effectiveCap ?? 0, this.gw.maxFrameBytes()))
+          this.socket.send(ack);
+      } catch {
+        // Do not log untrusted device fields or database errors containing audit payloads.
+        await this.close(DEVICE_CLOSE.internal, "network observation unavailable");
+      }
+      return;
+    }
     if (event !== undefined && this.state === "holding") {
       try {
         if (!(await withinDeviceLimit(this.gw.redis, "report", this.deviceId, 10))) {
@@ -1467,6 +1504,7 @@ export class DialInGateway {
     @Inject(DialInAccess) access: Pick<DialInAccess, "serveStreams">,
     /** The consent reports of connected machines (mid-connection `consent` events). */
     @Inject(MachineConsents) readonly consents: Pick<MachineConsents, "record">,
+    @Inject(ServiceNetworks) readonly networks: Pick<ServiceNetworks, "access">,
     @Inject(DeviceSettingsPush) readonly settings: Pick<DeviceSettingsPush, "sendCurrent">,
   ) {
     // ctx.dialIn.openStream on this process reaches the sockets this gateway holds
