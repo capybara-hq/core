@@ -1404,6 +1404,7 @@ it("binds the Telegram channel to platform config and the separately approved or
         async verify({ broker, config }: Parameters<Channel["verify"]>[0]) {
           expect(config).toEqual({});
           if (!broker) throw new Error("Missing broker");
+          expect(broker.identity).toEqual({ botId: "42" });
           const response = await broker.request({ platform: "telegram", method: "getMe" });
           return {
             botUserId: "42",
@@ -1477,8 +1478,8 @@ it("binds the Telegram channel to platform config and the separately approved or
     log: {
       warn: (...args: unknown[]) => records.push(args),
       error: (...args: unknown[]) => records.push(args),
-      info() {},
-      debug() {},
+      info: (...args: unknown[]) => records.push(args),
+      debug: (...args: unknown[]) => records.push(args),
     },
   } as unknown as KernelDeps;
   const ctx = createExtensionContext(deps, entry, live, undefined, {
@@ -1486,7 +1487,8 @@ it("binds the Telegram channel to platform config and the separately approved or
     inProcess: true,
     db,
   });
-  const sentinel = "42:host_sentinel";
+  const suffix = "host_sentinel";
+  const sentinel = "42:" + suffix;
   try {
     cfg.net.privateEndpoints = { "telegram-api": alias({ origin, plugins: ["telegram"] }) };
     handler = (_req, res) => res.end(JSON.stringify({ ok: true, result: { username: "bot" } }));
@@ -1523,14 +1525,14 @@ it("binds the Telegram channel to platform config and the separately approved or
     expect(rows).toContainEqual(
       expect.objectContaining({ action: "extension.permission_denied", target: "telegram" }),
     );
-    expect(JSON.stringify(rows)).not.toContain(sentinel);
+    expect(JSON.stringify(rows)).not.toContain(suffix);
     expect(labels).toContainEqual([
       "capybara.extension.net.bytes",
       { plugin: "telegram", direction: "in" },
     ]);
-    expect(JSON.stringify(labels)).not.toContain(sentinel);
+    expect(JSON.stringify(labels)).not.toContain(suffix);
   }
-  expect(JSON.stringify(records)).not.toContain(sentinel);
+  expect(JSON.stringify(records)).not.toContain(suffix);
 });
 
 describe("host-only inherited model gateway", () => {

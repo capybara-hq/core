@@ -292,6 +292,28 @@ describe("Telegram webhook identity", () => {
       a.close();
     }
   });
+  it.each([1, 20, 21])(
+    "bounds the bot ID at schema and broker entry (%i digits)",
+    async (digits) => {
+      const id = "9".repeat(digits);
+      const botToken = id + ":secret_SENTINEL-x";
+      const schema = channelSchema(
+        { type: "object", properties: { botToken: secret }, required: ["botToken"] },
+        [{ scheme: "telegram-bot", operation: "channel.verify", purpose }],
+      );
+      const a = fixture("channel.verify", undefined, botToken);
+      try {
+        expect.soft(schema.safeParse({ botToken }).success).toBe(digits <= 20);
+        expect.soft(a.broker.identity).toEqual(digits <= 20 ? { botId: id } : undefined);
+        if (digits > 20) {
+          await expect(a.broker.request(api)).rejects.toThrow("Channel operation refused");
+          expect(a.fetch).not.toHaveBeenCalled();
+        }
+      } finally {
+        a.close();
+      }
+    },
+  );
   it.each([
     "abc:secret_SENTINEL-x",
     "42:",

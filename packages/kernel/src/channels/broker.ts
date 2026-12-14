@@ -23,7 +23,7 @@ import { TELEGRAM_PUBLIC, telegramMethods } from "../net/telegram-endpoint.js";
 import { SlackCommands } from "./slack-command.js";
 
 // Keep decimal IDs as strings. Only the first capture is public.
-const telegramToken = /^([0-9]+):([A-Za-z0-9_-]+)$/;
+const telegramToken = /^([0-9]{1,20}):([A-Za-z0-9_-]+)$/;
 function telegramParts(token: unknown) {
   return typeof token === "string" && token.length <= 4096 ? telegramToken.exec(token) : null;
 }
