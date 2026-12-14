@@ -82,7 +82,14 @@ export class ServiceNetworkAuthority {
   }
 
   /** The loaded identity must still be the committed reviewed revision. In particular,
-   * neither a draining package nor a candidate grant is a platform approval. */
+   * neither a draining package nor a candidate grant is a platform approval.
+   *
+   * Delivery locks device → permission authority → machines by id → network ledger,
+   * then here takes shared locks on install → package → leaf grant → named grant org →
+   * catalog items → ancestors by primary key. Leaf first relies on revocation and retirement
+   * writers locking one existing grant per transaction. Their stop writes lock host services
+   * and work bindings, never the device, machines or ledger (see oweLostHostServices).
+   * Let lock errors abort delivery so a failed read never becomes a negative decision. */
   @Transactional({ propagation: "mandatory" })
   async provenance(orgId: string, caller?: DeviceAccessCaller) {
     const db = this.kdb.db;

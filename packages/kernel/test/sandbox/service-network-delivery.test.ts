@@ -6,6 +6,7 @@ import { sql } from "kysely";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { migrate } from "../../src/db/migrator.js";
 import { createDb } from "../../src/db/pool.js";
+import { oweHostServicesStopOfExtension } from "../../src/device-access/host-service-stop.js";
 import type { ExtensionRegistry } from "../../src/extensions/registry.js";
 import { KernelDb } from "../../src/infra/database/kernel-db.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
@@ -157,6 +158,31 @@ it("binds the authenticated owner to live approvals, retries a lost receipt and 
     await expect(ensure("one")).rejects.toThrow("lost");
     await expect(tx.run(() => delivery.route(call))).rejects.toThrow();
     lose = false;
+    // Abort the real prepare transaction at the authority read. Only retry bookkeeping
+    // may change. The next delivery must read authority again and publish the same scope.
+    const pendingRow = await tx.run(() => store.locked(target));
+    if (!pendingRow) throw new Error("expected a pending network replacement");
+    const read = vi.spyOn(authority, "provenance").mockImplementationOnce(async () => {
+      await sql`DO $$ BEGIN RAISE EXCEPTION 'deadlock detected' USING ERRCODE = '40P01'; END $$`.execute(
+        db.db,
+      );
+      throw new Error("expected PostgreSQL to abort");
+    });
+    try {
+      await expect(delivery.deliver(await job())).rejects.toMatchObject({ code: "40P01" });
+    } finally {
+      read.mockRestore();
+    }
+    expect(sent).toHaveLength(1);
+    expect(await tx.run(() => store.locked(target))).toMatchObject({
+      generation: expect.not.stringContaining(pendingRow.generation),
+      attempts: pendingRow.attempts + 1,
+      pending: true,
+      provenance: pendingRow.provenance,
+      scopes: pendingRow.scopes,
+      confirmed: pendingRow.confirmed,
+      revision: pendingRow.revision,
+    });
     const retry = await job();
     // Model slow admission and a slow device without real sleeps or changing PG timers.
     const timers: { deadline: number; controller: AbortController }[] = [];
@@ -192,6 +218,7 @@ it("binds the authenticated owner to live approvals, retries a lost receipt and 
     }
     await delivery.deliver(retry);
     expect(sent.map((s) => s.revision)).toEqual([1, 2]);
+    expect(sent[1]?.scopes).toEqual(sent[0]?.scopes);
     const machine = await db
       .selectFrom("device_machines")
       .select("id")
@@ -610,6 +637,38 @@ it("binds the authenticated owner to live approvals, retries a lost receipt and 
       raw,
     );
     expect(await pkg()).toBeTruthy();
+    // Interleave a grant writer after enrollment but before the ancestor share locks.
+    await sql`INSERT INTO capybara.device_host_services(org_id,device_id,extension,service)
+      VALUES ('o','d','browser','other')`.execute(raw);
+    await tx.run(async () => {
+      expect(await authority.enrollment(target)).toBeTruthy();
+      await store.locked(target);
+      await tx.run(
+        async () => {
+          await sql`SET LOCAL lock_timeout = '1s'`.execute(db.db);
+          await db
+            .selectFrom("extension_revision_grants")
+            .select("generation")
+            .where("plugin", "=", "browser")
+            .where("version", "=", "root")
+            .forNoKeyUpdate()
+            .executeTakeFirstOrThrow();
+          await oweHostServicesStopOfExtension(db.db, outbox, "o", "browser", "grant revoked", [
+            "other",
+          ]);
+          const host = await db
+            .selectFrom("device_host_services")
+            .select("stop_owed_at")
+            .where("org_id", "=", "o")
+            .where("device_id", "=", "d")
+            .where("service", "=", "other")
+            .executeTakeFirstOrThrow();
+          expect(host.stop_owed_at).not.toBeNull();
+        },
+        { propagation: "requires_new" },
+      );
+      expect(await authority.provenance("o")).toBeTruthy();
+    });
     await tx.run(async () => {
       expect(await authority.provenance("o")).toBeTruthy();
       for (const version of ["root", "middle"]) {

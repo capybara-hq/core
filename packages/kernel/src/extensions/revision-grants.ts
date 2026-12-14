@@ -1264,6 +1264,13 @@ export class ExtensionRevisionGrants {
    * provider, what its devices owe where it no longer serves them ({@link oweLostProvider}); in
    * the caller's transaction. Called with the plugin's grant row locked, so concurrent changes of one grant
    * owe in order.
+   *
+   * Browser delivery locks device → permission authority → machines → network ledger →
+   * install → package → leaf grant → named grant org → catalog → ordered ancestors.
+   * Revocation and retirement each lock one existing grant per transaction, then mark
+   * host services and lock their work bindings. Keep device reads unlocked and machine
+   * closure in the outbox. Taking delivery's device, machine or ledger locks here would
+   * reverse its order (see ServiceNetworkAuthority.provenance).
    */
   private async oweLostHostServices(
     before: HostKeyGrant & Pick<RevisionGrant, "approvalScope">,
