@@ -105,7 +105,13 @@ describe("device service framing", () => {
     expect(DEVICE_SERVICE_PLACEMENT_ENV).toBe("CAPYBARA_SERVICE_PLACEMENT");
     expect(LOCAL_AGENT_PLACEMENT_TREE_LIMIT).toBe(4096);
     expect(DEVICE_SERVICE_MAX_MESSAGE).toBe(8 * 1024 * 1024);
-    expect(SERVICE_CONNECTION_KINDS).toEqual(["request", "stream", "refreshDeadline", "stopTree"]);
+    expect(SERVICE_CONNECTION_KINDS).toEqual([
+      "request",
+      "stream",
+      "refreshDeadline",
+      "stopTree",
+      "network",
+    ]);
   });
 
   it("accepts an ordinary request and refuses obsolete proof fields", () => {
@@ -196,6 +202,11 @@ describe("trusted service controls", () => {
 
   it("admits only the kernel envelope and keeps plugin bodies separate", () => {
     const envelope = { kind: "request", admission } as const;
+    const route = {
+      conversationId: "conversation",
+      scopeId: "44ff9411-743e-4e40-b648-493cad44a26b",
+    };
+    expect(parseServiceRequestEnvelope(json({ ...envelope, route }))).toBeNull();
     expect(parseServiceRequestEnvelope(encodeServiceRequestEnvelope(envelope))).toEqual(envelope);
     expect(parseServiceRequestEnvelope(json({ ...envelope, initiator: "person" }))).toBeNull();
     expect(parseServiceRequestEnvelope(json({ ...envelope, body: {} }))).toBeNull();

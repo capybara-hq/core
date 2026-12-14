@@ -33,6 +33,11 @@ import {
 import type { ServiceAdmission } from "./device-service.js";
 import type { DialInHandler } from "./dial-in.js";
 import type { AddressClass } from "./network-classes.js";
+import type {
+  ServiceNetworkAck,
+  ServiceNetworkRoute,
+  ServiceNetworkSnapshot,
+} from "./service-network.js";
 
 /** Device provider extension point ref. */
 export const DEVICE_PROVIDER_EXTENSION_POINT = "device-provider@2";
@@ -78,6 +83,14 @@ export interface SandboxHandle {
   id: string;
   /** The instance's roots; absent means {@link DEFAULT_SANDBOX_ROOTS}. */
   roots?: SandboxRoots;
+  /**
+   * Reserved for the kernel. Discard any provider-returned value. On every call carrying
+   * rules after creation, the kernel stamps a fresh handle copy with the device generation
+   * committed for those rules. Never retag delayed work with a newer generation.
+   * Every provider declaring `egressAllowlist` must enforce this fence at publication
+   * (see {@link DeviceProvider}). Other providers may ignore it.
+   */
+  networkFence?: DeviceFence;
 }
 
 /** The roots of an instance, falling back to {@link DEFAULT_SANDBOX_ROOTS}. */
@@ -117,8 +130,9 @@ export interface DeviceProviderDeclarations {
   privateHosts: boolean;
   /**
    * The provider can hold the public network to an allowlist (`rules.publicNetwork.allowlist`).
-   * Ignored with `owner`: the kernel never sends an allowlist to an owner provider. A provider
-   * without it is unavailable in an org whose device network is an allowlist.
+   * Declaring this always requires network fencing, even for open rules and test providers.
+   * Owner devices get open public networking. A non-owner provider without this capability
+   * is unavailable in an org whose device network is an allowlist.
    */
   egressAllowlist: boolean;
   /**
@@ -805,7 +819,8 @@ export function isSandboxOperationOutcomeUnknownError(
 }
 
 /**
- * A lifecycle call's fence (device update fencing design §3): the kernel passes it to `create`,
+ * The device generation used for lifecycle calls and {@link SandboxHandle.networkFence}.
+ * The kernel passes the lifecycle fence to `create`,
  * `destroy` and `destroyByName` made under the device's exclusive lease, so a provider can refuse a
  * call from a holder whose lease ended while the call was in flight.
  */
@@ -819,7 +834,7 @@ export interface DeviceFence {
 }
 
 /**
- * Thrown by a lifecycle call whose {@link DeviceFence} token is lower than one the instance
+ * Thrown by a lifecycle or network publication call whose {@link DeviceFence} token is lower than one the instance
  * already applied: the caller is a stale holder, and nothing was changed. The kernel handles it as
  * a lost lease (never as a reason to recreate). `current` is the token the instance holds, when the
  * provider knows it.
@@ -1192,14 +1207,26 @@ export interface DeviceStream {
  * File operations reject `outsideSandbox`.
  *
  * **Instance network.** Rules reach the provider with `create`, `resume`, `ensureService` and every
- * work call. The public network a provider applies to the whole instance (an egress proxy, a
- * creation-time allowlist such as E2B's `denyOut`) is the one from the most recent rules it
- * received; a provider must never apply a public network wider than that.
+ * work call. The public network must never exceed the rules of the latest committed
+ * generation. Arrival order does not establish authority.
+ *
+ * - Every provider declaring `egressAllowlist: true` MUST require the existing `fence` on
+ *   `create` and {@link SandboxHandle.networkFence} on every subsequent rules-bearing call
+ *   (`resume`, `ensureService`, `exec`, `startBackground`, `readFile`, `writeFile`, `stat`).
+ *   Require a non-negative safe integer token, including when the network is open.
+ * - At publication atomically compare the token against the persisted high-water mark for
+ *   the device, install the network and advance the mark. Preserve the mark across restarts
+ *   and instance replacement. Checking only on receipt cannot fence delayed publication.
+ *   Reject a missing or invalid fence and throw {@link StaleFenceError} for a lower token.
+ *   Failure must leave both policy and mark unchanged. Never retry unfenced or fail open.
+ * - A current narrowing carries the current committed fence. Accept equal tokens so that
+ *   rejecting older calls cannot block that narrowing. Providers without `egressAllowlist`,
+ *   including fixed-open owner providers, need no network fence.
  *
  * - Timing: `create`, and a `resume` that re-creates the instance, apply `rules` before any process
  *   in the instance (image entrypoints included) can open a connection. After a restart of the
  *   provider's own process, until it receives new rules, it must not widen the network beyond the
- *   last rules it received. Provider review and the provider's own tests prove the restart
+ *   last successfully fenced policy. Provider review and the provider's own tests prove the restart
  *   behaviour; the conformance suite does not.
  * - Narrowing the public network cuts open connections: when the call carrying a narrower
  *   `rules.publicNetwork` returns, new connections to destinations no longer allowed are refused,
@@ -1258,7 +1285,8 @@ export interface DeviceStream {
  * holder and is accepted); `create` seeds the new instance's token and should refuse when the
  * instance it would replace carries a higher one; `destroy` / `destroyByName` should refuse an
  * instance carrying a higher token. A provider that cannot (no conditional write in its backend)
- * ignores the token and states the residual race in its README. `null` (destroy only) means the
+ * states the residual lifecycle race in its README. This exception never permits an
+ * `egressAllowlist` provider to skip network fencing. `null` (destroy only) means the
  * kernel has no fence for the call (no device record): destroy without a check.
  */
 export interface DeviceProvider {
@@ -1562,6 +1590,17 @@ export interface DeviceProvider {
     opts: { rules: OperationRules; ifRunning?: boolean; placement?: ServicePlacement },
     signal: AbortSignal,
   ): Promise<DeviceServiceStatus>;
+  /**
+   * Owner providers only. Relay the kernel's full replacement as flat
+   * `{ op: "service.network", ...snapshot }` on the authenticated enrollment.
+   * Never widen the service baseline. Require a matching receipt after enforcement
+   * and teardown. A missing method or uncertain receipt cannot authorize routing.
+   */
+  syncServiceNetwork?(
+    h: SandboxHandle,
+    snapshot: ServiceNetworkSnapshot,
+    signal: AbortSignal,
+  ): Promise<ServiceNetworkAck>;
   /** Stops the named service; succeeds when it is not running. */
   stopService?(h: SandboxHandle, name: string, signal: AbortSignal): Promise<void>;
   /**
@@ -1583,6 +1622,8 @@ export interface DeviceProvider {
       signal: AbortSignal;
       /** Kernel-only first-message context, separate from the plugin request body. */
       admission?: ServiceAdmission;
+      /** Kernel-only sandbox route. Never combine with host admission or take from body. */
+      route?: ServiceNetworkRoute;
     },
   ): Promise<Uint8Array>;
   /**
