@@ -97,7 +97,12 @@ export async function listenEcho(
     conn.on("data", (chunk: Buffer) => {
       for (const m of decoder.push(chunk)) {
         if (kind === undefined) {
-          kind = (JSON.parse(text(m)) as { kind: string }).kind;
+          const message = JSON.parse(text(m));
+          kind = message.kind;
+          if (kind === "stopTree") {
+            const { service, placementId, treeId } = message;
+            conn.end(encodeServiceMessage(bytes(JSON.stringify({ service, placementId, treeId }))));
+          }
           continue;
         }
         if (kind === "request") {

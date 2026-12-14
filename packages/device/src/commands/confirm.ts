@@ -1,6 +1,5 @@
 /**
- * The confirmation of a consent the person gives on the machine's terminal (`outside-sandbox on`,
- * `prompts allow`): the question with `[y/N]` (default No) when standard input is a terminal;
+ * The confirmation of a consent the person gives on the machine's terminal, the question with `[y/N]` (default No) when standard input is a terminal;
  * without one only `--yes` confirms. True when confirmed; otherwise it says why nothing changed.
  */
 export async function confirmOnTerminal(o: {

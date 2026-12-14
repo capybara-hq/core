@@ -75,6 +75,7 @@ function operationEntry(
     tag: string;
     actor: { accountId: string; conversationId: string };
     rules?: OperationRules;
+    deadline?: ExecRequest["deadline"];
   },
   exitCode: number | null,
   outcome: WriteOutcome & {
@@ -104,7 +105,16 @@ function operationEntry(
     },
     exitCode,
     isolation: outside ? "full" : "restricted",
-    ...(outside && { grantSource: "call approval" as const }),
+    ...(outside && {
+      grantSource: command.deadline ? ("delegation" as const) : ("call approval" as const),
+    }),
+    ...(command.deadline && {
+      grant: {
+        lineageId: command.deadline.lineageId,
+        revision: command.deadline.revision,
+        expiresAt: command.deadline.expiresAt,
+      },
+    }),
     detail: parts.join("; "),
     ...(dropped.length > 0 && { dropped: dropped.map((p) => clean(p, 4096)) }),
     ...(conflicts.length > 0 && { conflicts: conflicts.map((p) => clean(p, 4096)) }),
@@ -194,7 +204,7 @@ export async function serveOperationV9(
         } catch (error) {
           note(
             owner.log,
-            operationEntry(op, { tag, actor, rules }, null, {
+            operationEntry(op, input, null, {
               failure: errorKind(sdk, error),
             }),
           );
@@ -209,7 +219,7 @@ export async function serveOperationV9(
           const exec = op === "exec" ? (result as ExecResult) : undefined;
           note(
             owner.log,
-            operationEntry(op, { tag, actor, rules }, exec?.exitCode ?? null, {
+            operationEntry(op, input, exec?.exitCode ?? null, {
               ...exec,
               ...(exec && {
                 timings: {

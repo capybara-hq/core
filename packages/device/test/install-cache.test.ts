@@ -16,7 +16,8 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DEVICE_SERVICE_INSTALL_SEAL } from "@capybara-hq/plugin-sdk";
-import { afterEach, expect, it } from "vitest";
+import { build } from "esbuild";
+import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import {
   INSTALL_CACHE_KEEP,
   InstallCache,
@@ -472,19 +473,16 @@ it("a taker that stalled after its read backs off when a later holder is above i
   expect(entered).toBe(true);
 });
 
-it("two processes on one cache never hold its lock at once, past a stale lock", async () => {
-  const { root, cacheRoot, cache } = await fixture();
-  const warm = await cache().acquire(SERVICE, KEY, signal());
-  await warm.release();
-  const dir = await svcDir(cacheRoot);
-  // a crashed capybara-device left the highest generation held
-  writeFileSync(join(dir, "locks", "50"), "holder 999999-1\n");
-  const log = join(root, "lock.log");
-  const script = join(root, "taker.mts");
-  const src = join(import.meta.dirname, "../src/services/install-cache.ts");
-  writeFileSync(
-    script,
-    `import { appendFileSync } from "node:fs";
+describe("independent cache contenders", () => {
+  let bundled: string;
+  beforeAll(async () => {
+    const root = await mkdtemp(join(tmpdir(), "cap-cache-contenders-"));
+    try {
+      const script = join(root, "taker.mts");
+      const src = join(import.meta.dirname, "../src/services/install-cache.ts");
+      writeFileSync(
+        script,
+        `import { appendFileSync } from "node:fs";
 import { InstallCache } from ${JSON.stringify(src)};
 const [, , cacheRoot, dir, log, who] = process.argv as string[];
 const c = new InstallCache({ root: cacheRoot as string, scope: "x" }) as any;
@@ -495,27 +493,50 @@ for (let i = 0; i < 15; i++)
     appendFileSync(log as string, \`exit \${who}\\n\`);
   });
 `,
-  );
-  const tsx = join(import.meta.dirname, "../../../node_modules/.bin/tsx");
-  const run = (who: string) =>
-    new Promise<number | null>((resolve) => {
-      // source condition: the workspace packages it imports (plugin-sdk) are not built in CI
-      const child = spawn(
-        tsx,
-        ["--conditions=@capybara-hq/source", script, cacheRoot, dir, log, who],
-        { stdio: "inherit" },
       );
-      child.on("exit", (code) => resolve(code));
-    });
-  expect(await Promise.all([run("a"), run("b")])).toEqual([0, 0]);
-  const lines = (await readFile(log, "utf8")).trim().split("\n");
-  expect(lines).toHaveLength(60);
-  for (let i = 0; i < lines.length; i += 2) {
-    const who = lines[i]?.split(" ")[1];
-    expect([lines[i], lines[i + 1]]).toEqual([`enter ${who}`, `exit ${who}`]);
-  }
+      // Compile once so that neither contender spends the lock test loading the TypeScript graph.
+      bundled = join(root, "taker.mjs");
+      await build({
+        entryPoints: [script],
+        bundle: true,
+        platform: "node",
+        format: "esm",
+        conditions: ["@capybara-hq/source"],
+        outfile: bundled,
+        banner: {
+          js: 'import {createRequire} from "node:module";const require=createRequire(import.meta.url);',
+        },
+      });
+    } catch (error) {
+      await rm(root, { recursive: true, force: true });
+      throw error;
+    }
+    return () => rm(root, { recursive: true, force: true });
+  });
+  it("two processes on one cache never hold its lock at once, past a stale lock", async () => {
+    const { root, cacheRoot, cache } = await fixture();
+    const warm = await cache().acquire(SERVICE, KEY, signal());
+    await warm.release();
+    const dir = await svcDir(cacheRoot);
+    // a crashed capybara-device left the highest generation held
+    writeFileSync(join(dir, "locks", "50"), "holder 999999-1\n");
+    const log = join(root, "lock.log");
+    const run = (who: string) =>
+      new Promise<number | null>((resolve) => {
+        const child = spawn(process.execPath, [bundled, cacheRoot, dir, log, who], {
+          stdio: "inherit",
+        });
+        child.on("exit", (code) => resolve(code));
+      });
+    expect(await Promise.all([run("a"), run("b")])).toEqual([0, 0]);
+    const lines = (await readFile(log, "utf8")).trim().split("\n");
+    expect(lines).toHaveLength(60);
+    for (let i = 0; i < lines.length; i += 2) {
+      const who = lines[i]?.split(" ")[1];
+      expect([lines[i], lines[i + 1]]).toEqual([`enter ${who}`, `exit ${who}`]);
+    }
+  });
 });
-
 it("a revision change installs the new key; old keys go once no running service holds them", async () => {
   const { cache } = await fixture();
   const c = cache();

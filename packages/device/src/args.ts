@@ -50,7 +50,7 @@ export const USAGE = `Usage:
                                   Forget one connection's credential on this machine
   capybara-device status [--json] [-c <connection>]
                                   Show this machine's connections (all, or the one named) and,
-                                  for one, its consent and approved host services (read only)
+                                  for one, its local limits (read only)
   capybara-device start [-c <connection>]
                                   Connect and serve the device
   capybara-device stop [-c <connection>]

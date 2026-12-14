@@ -1,6 +1,6 @@
 import { type ChildProcess, execFile, execFileSync, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { mkdirSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
+import { lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { DEVICE_SERVICE_ID_RE } from "@capybara-hq/plugin-sdk";
 import { type ProcessRow, parseProcessTable } from "../exec/mac-orphans.js";
@@ -24,9 +24,6 @@ export const HOST_GROUP_GRACE_MS = 2_000;
 
 /** How often a stop checks whether the group it signalled is empty yet. */
 const GROUP_CHECK_MS = 25;
-
-/** How much a recorded start time may be off from the boot time (whole seconds). */
-const _START_SLACK_MS = 2_000;
 
 /** The environment variable carrying a host launch's token (inherited by its descendants). */
 export const HOST_SERVICE_TOKEN_ENV = "CAPYBARA_HOST_SERVICE_TOKEN";
@@ -190,21 +187,6 @@ export function readSweepProcesses(): SweepProcess[] {
   return rows;
 }
 
-/** When the system booted (epoch milliseconds, `kern.boottime`), or undefined when unreadable. */
-export function bootTimeMs(): number | undefined {
-  try {
-    const out = execFileSync("/usr/sbin/sysctl", ["-n", "kern.boottime"], {
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "ignore"],
-      timeout: 5_000,
-    });
-    const m = /sec\s*=\s*(\d+)/.exec(out);
-    return m ? Number(m[1]) * 1000 : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
 /** The live process table (C locale, UTC; zombies left out), read synchronously. */
 export function readProcessTable(pid?: number): ProcessRow[] {
   const out = execFileSync(
@@ -238,8 +220,7 @@ function processRow(pid: number): ProcessRow | undefined {
  * service process: the guard's comment) or its environment where the system shows it (its
  * descendants inherit {@link HOST_SERVICE_TOKEN_ENV}). A process whose token cannot be read is
  * never killed: a reused pid or process group of an unrelated process cannot carry a 128-bit
- * random token. A record from before the last boot is dropped without killing anything (no
- * process of that run can still exist). If `ps` fails, the sweep logs, kills nothing and keeps the
+ * random token. If `ps` fails, the sweep logs, kills nothing and keeps the
  * records for the next start and returns null: host services must not start until a sweep
  * succeeds ({@link sweptHostLauncher}), or a new run's services could stand beside the old run's
  * while the kernel takes them for gone. Called when the program starts, before any service is
@@ -249,7 +230,7 @@ export function sweepHostLeftovers(
   dir: string,
   o: {
     processes?: () => SweepProcess[];
-    bootMs?: () => number | undefined;
+
     kill?: typeof process.kill;
     warn?: (line: string) => void;
   } = {},
@@ -265,9 +246,18 @@ export function sweepHostLeftovers(
     .map((e) => join(dir, e));
   if (files.length === 0) return [];
   const tokens: string[] = [];
+  const groups = new Set<number>();
   for (const file of files) {
     let rec: Partial<HostProcessRecord> | undefined;
     try {
+      const stat = lstatSync(file);
+      if (
+        !stat.isFile() ||
+        stat.uid !== process.getuid?.() ||
+        stat.nlink !== 1 ||
+        stat.mode & 0o077
+      )
+        return null;
       rec = JSON.parse(readFileSync(file, "utf8")) as Partial<HostProcessRecord>;
     } catch {
       rec = undefined;
@@ -286,6 +276,7 @@ export function sweepHostLeftovers(
       rec.pgid !== rec.pid
     )
       return null;
+    groups.add(rec.pgid);
     tokens.push(rec.token as string);
   }
   let processes: SweepProcess[];
@@ -313,6 +304,25 @@ export function sweepHostLeftovers(
   // A delivered signal is not proof. Keep all evidence until a later clean scan.
   if (killed.length || processes.some((p) => tokens.some((t) => p.text.includes(t))))
     return killed.length ? killed : null;
+  if (!o.processes) {
+    try {
+      if (process.platform === "linux") {
+        for (const name of readdirSync("/proc")) {
+          if (!/^\d+$/.test(name)) continue;
+          try {
+            const stat = readFileSync(join("/proc", name, "stat"), "utf8");
+            const fields = stat.slice(stat.lastIndexOf(") ") + 2).split(" ");
+            if (fields[0] !== "Z" && groups.has(Number(fields[2]))) return null;
+          } catch (error) {
+            if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+          }
+        }
+      } else if (readProcessTable().some((p) => p.pid !== process.pid && groups.has(p.pgid)))
+        return null;
+    } catch {
+      return null;
+    }
+  }
   for (const file of files) rmSync(file, { force: true });
   return killed;
 }

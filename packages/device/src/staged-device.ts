@@ -14,7 +14,6 @@ import { CommandLog } from "./command-log.js";
 import { forwardSocketPathFor, listConnections, machineDirOfConnection } from "./connections.js";
 import { ConsentStore, newConsentEpoch } from "./consent/consent-store.js";
 import { outsideSandboxGate } from "./consent/outside-sandbox.js";
-
 import { ConnectionNetns } from "./exec/linux-netns.js";
 import type { MacBackendDependencies, MacOperationBackend } from "./exec/mac-operation-backend.js";
 import type { MacSelfCheckInput } from "./exec/mac-self-check.js";
@@ -23,6 +22,7 @@ import type { MacWorkerHandle, MacWorkerRequest } from "./exec/operation-worker.
 import { overlayUpperProblem } from "./exec/overlay-fs.js";
 import type { EnvironmentInputs, VerifiedRuntime } from "./exec/runtime-manifest.js";
 import { deviceSandboxHome, macUserTempDir, osRoots, RootGuard } from "./exec/shared.js";
+import { settleLegacyOperations } from "./legacy-settlement.js";
 import {
   type FixedRules,
   fixedRules,
@@ -52,7 +52,7 @@ import {
   serviceRoot,
 } from "./services/supervisor.js";
 import { type StagedHello, StagedSessionStates } from "./staged-session.js";
-import { type Credential, deviceWorkspace } from "./state.js";
+import { type Credential, deviceWorkspace, readCredential, removeOldFormatFiles } from "./state.js";
 import { PROGRAM_VERSION } from "./version.js";
 
 /** The directory in a connection's state directory recording its running host processes. */
@@ -122,7 +122,7 @@ export interface StagedDevice {
   readonly owner: StagedOwner;
   /** The device's named services (browser use spec §5); stopped with the instance. */
   readonly services: ServiceSupervisor;
-  /** The owner's consent on this machine for this connection (`consent.json`). */
+  /** The owner's consent on this machine for this connection (`ceiling.json`). */
   readonly consent: ConsentStore;
   /** The machine's fixed rules now (the deny list includes the other connections' directories). */
   fixed(): FixedRules;
@@ -134,7 +134,7 @@ export interface StagedDevice {
   report(opts?: { programVersion?: string; home?: string; bootId?: string }): Promise<StagedHello>;
   /**
    * The consent as the hello reports it (`ConsentStore.read`), or the closed consent when the
-   * file cannot be trusted: everything `never`, so nothing it guards runs.
+   * file cannot be trusted: both switches off, so nothing it guards runs.
    */
   consentReport(): MachineConsent;
   /** `create`: the roots of a new instance; previous sandboxed work stops. */
@@ -223,7 +223,7 @@ function real(dir: string): string {
 
 /**
  * Builds the verified backend and command journal, the per-credential session state, the consent
- * dialogs, and the device services.
+ * ceilings and the device services.
  *
  * Linux: bubblewrap, with one network namespace per connection (run directory in the connection
  * directory, stopped on every terminal end) that every sandboxed command and service joins, and
@@ -321,7 +321,7 @@ export function createStagedDevice(o: StagedDeviceOptions): StagedDevice {
         `Removed ${left.length} overlay(s) a previous run left in ${linux.overlayDir} (a command's writes that were never merged: a crash, or a merge that failed closed)`,
       );
   }
-  const consent = new ConsentStore(stateDir);
+  const consent = new ConsentStore(stateDir, cred.credential);
   const outsideSandbox = outsideSandboxGate(consent);
   // the operations executing now, for the local control socket
   const commandLog = new CommandLog(stateDir);
@@ -431,15 +431,14 @@ export function createStagedDevice(o: StagedDeviceOptions): StagedDevice {
   // now, before anything starts; the sweep reads macOS's process table. While it cannot, host
   // services stay off: the next launch tries the sweep again first
   const sweep = (): boolean => {
-    if (!(hostServices && platform === "darwin")) return true;
+    if (!hostServices) return false;
     const log = o.log ?? ((line: string) => console.error(line));
     const killed = (o.sweepHostLeftovers ?? sweepHostLeftovers)(hostRecordDir, { warn: log });
     if (killed === null) return false;
-    if (killed.length > 0)
-      log(`Stopped ${killed.length} host service process(es) left by a previous run`);
-    return true;
+    if (killed.length) log("Waiting for previous host services to exit");
+    return killed.length === 0;
   };
-  const sweptAtStart = sweep();
+  const sweptAtStart = cred.protocol !== 8 && sweep();
   const hostLauncher = sweptHostLauncher(
     hostServiceLauncher({
       loginEnv: o.hostLoginEnv ?? loginEnvironment(),
@@ -451,11 +450,12 @@ export function createStagedDevice(o: StagedDeviceOptions): StagedDevice {
     networkEpoch: () => consent.read().epoch,
     runtimeHash: () => runtimeHash,
     ...(linux && { dialLoopback: (port: number) => linux.netns.dialLoopback(port) }),
+    enrollment: { orgId: cred.orgId, deviceId: cred.deviceId },
     deviceDir,
     workspace: roots.workspace,
     launcher: () => (platform === "darwin" || platform === "linux" ? serviceLauncher : undefined),
     hostLauncher: () => (hostServices ? hostLauncher : undefined),
-    // host services depend only on the consent's hostServices switch and per-service approvals
+    // host services depend only on the consent's hostServices switch
     hostConsent: new HostConsent(consent),
     installCache,
     warn: o.log ?? ((line) => console.error(line)),
@@ -465,6 +465,7 @@ export function createStagedDevice(o: StagedDeviceOptions): StagedDevice {
   let current: MacOperationBackend | undefined;
   const initialize = () =>
     (initialization ??= createBackend().then((value) => {
+      removeOldFormatFiles(stateDir);
       current = value;
     }));
   const backend = () => {
@@ -474,6 +475,26 @@ export function createStagedDevice(o: StagedDeviceOptions): StagedDevice {
   const owner: StagedOwner = {
     log: commandLog,
     running,
+    async settle() {
+      // The gateway separately checks the enrollment against the migration fence.
+      const original = () =>
+        cred.protocol === 8 && readCredential(stateDir)?.credential === cred.credential;
+      if (!original()) return false;
+      const life = backend().lifecycle;
+      const signal = AbortSignal.timeout(25000);
+      life.beginDrain("stop");
+      await Promise.all([
+        services.stopAll({ includeHost: true, signal }),
+        life.stopOwned({ backgroundOnly: false, graceMs: 0, signal }),
+      ]);
+      await life.settle(signal);
+      await life.checkSettled();
+      const hostsGone = sweep();
+      const commandsGone = await settleLegacyOperations(stateDir, cred.deviceId, platform);
+      if (!hostsGone || !commandsGone || !original() || signal.aborted) return false;
+      life.endDrain("stop");
+      return true;
+    },
     async lower(lower, signal) {
       const applied = consent.lower(lower);
       await Promise.all([

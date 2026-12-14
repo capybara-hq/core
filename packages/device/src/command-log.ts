@@ -16,7 +16,8 @@ export interface CommandLogEntry {
    * Why an operation ran outside the sandbox: a per-call approval the conversation gave (the
    * person, the review model or Full access) with the owner's consent on this machine.
    */
-  grantSource?: "call approval";
+  grantSource?: "call approval" | "delegation";
+  grant?: { lineageId: string; revision: number; expiresAt: number };
   /**
    * The source of the operation's rules as the deployment sent them (`rules: write <roots>;
    * private <hosts>`), the paths the device dropped, or a failure's kind.

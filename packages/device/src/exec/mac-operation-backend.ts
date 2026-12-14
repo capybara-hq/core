@@ -65,7 +65,7 @@ export interface MacOperationBackendOptions {
   fixed: () => FixedRules;
   /**
    * The owner's consent to running a call outside the sandbox (device model spec §6.1, phase 1):
-   * resolves when this call may run outside, after the machine's dialog when the switch is off;
+   * resolves when this call may run outside, when the local switch is on;
    * throws (`outside_sandbox_refused`) otherwise. Called before anything of the call is admitted.
    */
   ceilingEnabled?: () => boolean;
@@ -203,7 +203,7 @@ export async function createMacOperationBackend(
   const now = dependencies.now ?? Date.now;
   const outsidePending = new Set<string>();
   const pending = new Map<string, AbortController>();
-  // Reserve a tag before the first await, including the local consent dialog.
+  // Reserve a tag before the first await, including the local ceiling check.
   // A kill during either prevents launch. Duplicate deliveries cannot remove a running command.
   const command = async (
     input: ExecRequest,

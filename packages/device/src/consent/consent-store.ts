@@ -7,7 +7,8 @@ import {
   parseLowerCeiling,
   parseMachineConsent,
 } from "@capybara-hq/plugin-sdk";
-import { withStateLock, writePrivate } from "../state.js";
+import { digest } from "../exec/operation-types.js";
+import { readCredential, withStateLock, writePrivate } from "../state.js";
 import { isSafeText } from "./texts.js";
 export const CONSENT_FILE = "ceiling.json";
 export const CONSENT_POLL_MS = 2000;
@@ -33,7 +34,7 @@ export function validHostPath(path: unknown): path is string {
   );
 }
 
-type RecordOnDisk = { consent: MachineConsent; reduction?: LowerCeiling };
+type RecordOnDisk = { consent: MachineConsent; reduction?: LowerCeiling; enrollment?: string };
 const empty = () => ({
   epoch: newConsentEpoch(),
   revision: 1,
@@ -43,7 +44,10 @@ const empty = () => ({
 /** The receipt and the ceiling share a single atomic write under the enrollment lock. */
 export class ConsentStore {
   readonly file: string;
-  constructor(private readonly dir: string) {
+  constructor(
+    private readonly dir: string,
+    private readonly credential?: string,
+  ) {
     this.file = join(dir, CONSENT_FILE);
   }
   exists() {
@@ -64,9 +68,9 @@ export class ConsentStore {
   readFile(): MachineConsent {
     return this.load()?.consent ?? empty();
   }
-  initialize(outsideSandbox: boolean, hostServices: boolean) {
+  initialize(outsideSandbox: boolean, hostServices: boolean, credential?: string) {
     return withStateLock(this.dir, () =>
-      this.persist({ ...empty(), outsideSandbox, hostServices }),
+      this.persist({ ...empty(), outsideSandbox, hostServices }, undefined, credential),
     );
   }
   set(key: "outsideSandbox" | "hostServices", value: boolean) {
@@ -87,9 +91,16 @@ export class ConsentStore {
       return this.persist({ ...consent, ...lower }, lower);
     });
   }
-  private persist(value: MachineConsent, reduction?: LowerCeiling) {
+  private persist(
+    value: MachineConsent,
+    reduction?: LowerCeiling,
+    credential = this.credential ?? readCredential(this.dir)?.credential,
+  ) {
     const consent = parseMachineConsent(value);
-    writePrivate(this.file, JSON.stringify({ consent, reduction }));
+    writePrivate(
+      this.file,
+      JSON.stringify({ consent, reduction, ...(credential && { enrollment: digest(credential) }) }),
+    );
     return consent;
   }
   private load(): RecordOnDisk | undefined {
@@ -114,6 +125,11 @@ export class ConsentStore {
     }
 
     const record = raw as RecordOnDisk;
+    if (record.enrollment !== undefined) {
+      const credential = this.credential ?? readCredential(this.dir)?.credential;
+      if (!credential || record.enrollment !== digest(credential))
+        throw new ConsentFileError(this.file, "different enrollment");
+    }
     const consent = parseMachineConsent(record.consent);
     if (record.reduction === undefined) return { consent };
     const reduction = parseLowerCeiling(record.reduction);

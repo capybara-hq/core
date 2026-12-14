@@ -311,7 +311,7 @@ export function connectStaged(device: StagedDevice, opts: StagedConnectOptions =
             sock.close(4400, "Device report unavailable; reconnect");
             return;
           }
-          // the owner changed the consent on the machine (the CLI, a dialog's answer, a removed
+          // the owner changed the consent on the machine (the CLI, a removed
           // file): the new consent goes to the deployment as an event, compared against what was
           // sent last, so a change made while the hello was built is still announced
           consentWatch = device.consent.watch(

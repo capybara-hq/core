@@ -209,7 +209,7 @@ it("real session dispatch reads adjacent retained ranges, terminal data and expi
   const bytes = Buffer.alloc(150000, 67);
   for (let p = 0; p < bytes.length; p += 65536) await f.emit(bytes.subarray(p, p + 65536));
   const read = async (fromByte: number, tag = f.tag) => {
-    const r = await f.request("backgroundTail", { tag, fromByte, maxBytes: 3072 }).response;
+    const r = await f.request("backgroundTail", { tag, fromByte, maxBytes: 24576 }).response;
     if (!r.ok) throw Error(r.error.message);
     return r.result as { stdout: string; nextByte: number };
   };
@@ -222,10 +222,11 @@ it("real session dispatch reads adjacent retained ranges, terminal data and expi
     parts.push(chunk);
     offset = result.nextByte;
   }
-  expect(Buffer.concat(parts)).toEqual(bytes);
+  expect(parts.length).toBeGreaterThan(2);
+  expect(Buffer.concat(parts).equals(bytes)).toBe(true);
   f.finish();
   await expect.poll(() => f.backend.status(f.tag, signal())).toMatchObject({ state: "exited" });
-  expect((await read(0)).stdout).toBe("C".repeat(3072));
+  expect((await read(0)).stdout).toBe("C".repeat(24576));
   expect(await read(0, "other")).toMatchObject({ stdout: "", nextByte: 0 });
   await f.backend.lifecycle.settle(signal());
   f.expire();

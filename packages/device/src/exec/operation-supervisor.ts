@@ -1362,7 +1362,10 @@ export class MacOperationSupervisor {
     const tags = [...this.entries.values()]
       .filter((e) => e.outside && !this.settledEntry(e))
       .map((e) => e.tag);
-    for (let i = 0; i < tags.length; i += 1000) await this.kill(tags.slice(i, i + 1000), signal);
+    const batches = [];
+    for (let i = 0; i < tags.length; i += 1000)
+      batches.push(this.kill(tags.slice(i, i + 1000), signal));
+    await Promise.all(batches);
   }
   private liveEnded(tag: string): void {
     clearTimeout(this.timers.get(tag));

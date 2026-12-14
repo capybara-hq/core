@@ -146,18 +146,6 @@ export interface LoginDeps {
   env?: NodeJS.ProcessEnv;
 }
 
-/** Reads the first line of standard input (the `--json` answer). */
-async function readStdinLine(): Promise<string | undefined> {
-  const { createInterface } = await import("node:readline");
-  const rl = createInterface({ input: process.stdin, terminal: false });
-  try {
-    for await (const line of rl) return line;
-    return undefined;
-  } finally {
-    rl.close();
-  }
-}
-
 /**
  * The login question (device model spec §6.1), default No: whether trusted platform plugins may
  * run programs on this computer as the owner. With `--json` it is a `question` event answered by
@@ -490,16 +478,30 @@ export async function login(
         let noSandbox: string | undefined;
         if (!available.ok) noSandbox = available.reason;
         out(CONSENT_TEXT[lang]);
+        // One iterator preserves both answers even when stdin receives them in one write.
+        const input =
+          json && !deps.readLine
+            ? (await import("node:readline")).createInterface({
+                input: process.stdin,
+                terminal: false,
+              })
+            : undefined;
+        const lines = input?.[Symbol.asyncIterator]();
         const choices = {
           json,
           lang,
           emit,
           ask: deps.ask,
-          readLine: deps.readLine ?? readStdinLine,
+          readLine: deps.readLine ?? (async () => (await lines?.next())?.value),
         };
-        const host = await askMaximum("host-services", choices);
-        const outside = await askMaximum("outside-sandbox", choices);
-        new ConsentStore(connDir).initialize(outside, host);
+        let host: boolean, outside: boolean;
+        try {
+          host = await askMaximum("host-services", choices);
+          outside = await askMaximum("outside-sandbox", choices);
+        } finally {
+          input?.close();
+        }
+        new ConsentStore(connDir).initialize(outside, host, granted.credential);
         writeCredential(connDir, {
           url: baseUrl,
           connectUrl: granted.connectUrl,

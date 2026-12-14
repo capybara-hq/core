@@ -1,4 +1,5 @@
-import { EventEmitter } from "node:events";
+import { createHash, randomUUID } from "node:crypto";
+import { EventEmitter, once } from "node:events";
 import {
   mkdirSync,
   mkdtempSync,
@@ -34,9 +35,10 @@ import {
 import { start } from "../src/commands/start.js";
 import { connectionDir, machineDirOfConnection } from "../src/connections.js";
 import { ConsentStore } from "../src/consent/consent-store.js";
+import { installDeadline } from "../src/deadlines.js";
 import type { ConnectionNetns } from "../src/exec/linux-netns.js";
 import type { MacSelfCheckInput } from "../src/exec/mac-self-check.js";
-import { SandboxRuntimeError } from "../src/exec/operation-types.js";
+import { digest, SandboxRuntimeError } from "../src/exec/operation-types.js";
 import type { MacWorkerRequest } from "../src/exec/operation-worker.js";
 import type { EnvironmentInputs } from "../src/exec/runtime-manifest.js";
 import { serveServiceOp } from "../src/services/ops.js";
@@ -103,6 +105,10 @@ function workers(opts: { cancelRejects?: () => boolean } = {}) {
   const launched: MacWorkerRequest[] = [];
   const finishers: (() => void)[] = [];
   const cancelled: string[] = [];
+  let notify!: (tag: string) => void;
+  const firstCancellation = new Promise<string>((resolve) => {
+    notify = resolve;
+  });
   const startWorker = async (r: MacWorkerRequest) => {
     await r.beforeLaunch();
     await r.onLaunch({ pid: 123, token: "owned-fixture-worker" });
@@ -124,6 +130,7 @@ function workers(opts: { cancelRejects?: () => boolean } = {}) {
         ),
         cancel: async () => {
           cancelled.push(r.tag);
+          notify(r.tag);
           svc.exit(null);
         },
       };
@@ -145,12 +152,13 @@ function workers(opts: { cancelRejects?: () => boolean } = {}) {
       completion,
       cancel: async () => {
         cancelled.push(r.tag);
+        notify(r.tag);
         if (opts.cancelRejects?.()) throw new Error("the process does not end");
         finish();
       },
     };
   };
-  return { launched, finishers, cancelled, startWorker };
+  return { launched, finishers, cancelled, firstCancellation, startWorker };
 }
 
 function staged(
@@ -527,6 +535,71 @@ describe("staged device parts (W3-M)", () => {
     expect(s.launched).toHaveLength(1);
     await s.device.cancelOwners(signal());
   });
+  it("lowers while work runs, confirms exact cancellation and replays the receipt", async () => {
+    const s = staged();
+    await s.startTask("native");
+    await s.run("restricted", true, false);
+    const { epoch, revision } = s.device.consent.read();
+    const lower = { epoch, revision: revision + 1, outsideSandbox: false } as const;
+    const receipt = await s.device.owner.lower?.(lower, signal());
+    expect(receipt).toMatchObject(lower);
+    expect(s.cancelled).toEqual([commandTag("native")]);
+    expect(await s.device.owner.lower?.(lower, signal())).toEqual(receipt);
+    await expect(s.startTask("late")).rejects.toThrow(/disabled/);
+    await s.device.cancelOwners(signal());
+  });
+  it("expires disconnected work after refresh without resetting the timer on duplicate delivery", async () => {
+    const s = staged();
+    await s.device.initialize();
+    const backend = s.device.backend();
+    vi.useFakeTimers({ toFake: ["Date", "performance", "setTimeout", "clearTimeout"] });
+    try {
+      const timing = () => ({
+        receivedAt: performance.now(),
+        wallAt: Date.now(),
+        transportBoundMs: 5000,
+      });
+      const tag = commandTag("timed");
+      const deadline = {
+        lineageId: "grant",
+        revision: 1,
+        expiresAt: Date.now() + 30000,
+        remainingMs: 6000,
+      };
+      await backend.command(
+        {
+          tag,
+          actor: { accountId: "a", conversationId: "c" },
+          rules: { ...baseline, outsideSandbox: true },
+          command: "test",
+          timeoutMs: 10000,
+          maxOutputBytes: 100,
+          deadline,
+        },
+        true,
+        10000,
+        signal(),
+        undefined,
+        timing(),
+      );
+      const next = { ...deadline, revision: 2, remainingMs: 7000 };
+      expect(await backend.refresh(tag, installDeadline(next, timing()))).toMatchObject({
+        revision: 2,
+      });
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(s.cancelled).toEqual([]);
+      await backend.refresh(tag, installDeadline(next, timing()));
+      await expect(backend.refresh(tag, installDeadline(deadline, timing()))).rejects.toThrow();
+      await vi.advanceTimersByTimeAsync(1000);
+      await backend.lifecycle.settle(signal());
+      expect(s.cancelled).toEqual([tag]);
+      await expect(
+        backend.refresh(tag, installDeadline({ ...next, revision: 3 }, timing())),
+      ).rejects.toThrow();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
   it("machine stop exact-stops every owned operation and admits nothing new", async () => {
     const s = staged();
     expect(await s.device.cancelOwners(signal())).toEqual([]);
@@ -585,6 +658,91 @@ describe("staged connection (W3-M)", () => {
     expect(k.headers[0]?.authorization).toBe("Bearer cap_dev_a");
   });
 
+  it.each(["verified", "missing", "replaced"] as const)(
+    "settles before ready only with original evidence (%s)",
+    async (kind) => {
+      const k = await kernel();
+      const cred = credential({ protocol: 8, connectUrl: k.url });
+      writeCredential(state, kind === "replaced" ? { ...cred, credential: "replacement" } : cred);
+      const file = join(state, "operation-journal-" + digest("d") + ".json");
+      if (kind !== "missing")
+        for (const path of [file, file + ".rollback"])
+          writeFileSync(
+            path,
+            JSON.stringify({
+              version: 1,
+              entries: [
+                { ref: { instanceId: "d", operationId: randomUUID() }, state: "completed" },
+              ],
+            }),
+            { mode: 0o600 },
+          );
+      const s = staged({ cred, log: () => {} });
+      const conn = connectStaged(s.device, { err: () => {}, bootId: null });
+      cleanups.push(() => {
+        conn.stop();
+        return conn.done;
+      });
+      await k.waitFor("hello", () => k.of("hello")[0]);
+      const frame = { type: "settle", challenge: randomUUID(), fence: randomUUID() };
+      k.send(0, frame);
+      const receipt = await k.waitFor("receipt", () => k.of("settled")[0]);
+      expect(receipt).toEqual({ ...frame, type: "settled", ok: kind === "verified" });
+      expect(s.launched).toEqual([]);
+    },
+  );
+  it("echoes ordinary pings and requires a fresh single-use ping for deadline work", async () => {
+    const k = await kernel();
+    const s = staged({ cred: credential({ connectUrl: k.url }) });
+    const conn = connectStaged(s.device, { err: () => {}, bootId: null });
+    cleanups.push(() => {
+      conn.stop();
+      return conn.done;
+    });
+    await k.waitFor("hello", () => k.of("hello")[0]);
+    ready(k, 0);
+    const socket = k.sockets[0];
+    if (!socket) throw Error("Missing socket");
+    const ping = async (payload: string) => {
+      const pong = once(socket, "pong");
+      socket.ping(payload);
+      expect(String((await pong)[0])).toBe(payload);
+    };
+    await ping("ordinary");
+    const id = "timed";
+    const req = {
+      type: "req",
+      id,
+      deadlineMs: 10000,
+      transportBoundMs: 5000,
+      body: {
+        op: "exec",
+        args: {
+          tag: commandTag("grant"),
+          actor: { accountId: "a", conversationId: "r" },
+          rules: { ...baseline, outsideSandbox: true },
+          command: "fixture",
+          timeoutMs: 10000,
+          maxOutputBytes: 10,
+          deadline: {
+            lineageId: "g",
+            revision: 1,
+            expiresAt: Date.now() + 60000,
+            remainingMs: 30000,
+          },
+        },
+      },
+    };
+    await ping("cp9:" + createHash("sha256").update(id).digest("hex"));
+    k.send(0, req);
+    await vi.waitFor(() => expect(s.launched).toHaveLength(1));
+    s.finishers[0]?.();
+    expect(await k.answer(id)).toMatchObject({ ok: true });
+    k.send(0, req);
+    const other = await k.waitFor("denied", () => k.of("res")[1]);
+    expect(other.body.error.message).toMatch(/delivery proof/);
+    expect(s.launched).toHaveLength(1);
+  });
   it("hello envelope carries program facts and the body carries the consent", async () => {
     const k = await kernel();
     const s = staged({ cred: credential({ connectUrl: k.url }) });
@@ -750,7 +908,7 @@ describe("staged connection (W3-M)", () => {
       await res(k, "b1");
       await s.startTask("task-1");
       k.send(0, { type: "stop", reason: "stop" });
-      await vi.waitFor(() => expect(s.cancelled).toEqual([commandTag("task-1")]));
+      expect(await s.firstCancellation).toBe(commandTag("task-1"));
       if (close) k.sockets[0]?.close(close[0], close[1]);
       expect(await conn.done).toBe(0);
       expect(errs).toContain(expected);
@@ -834,7 +992,7 @@ describe("staged connection (W3-M)", () => {
     await res(k, "b1");
     await s.startTask("task-1");
     k.send(0, { type: "stop", reason: "stop" });
-    await vi.waitFor(() => expect(s.cancelled).toEqual([commandTag("task-1")]));
+    expect(await s.firstCancellation).toBe(commandTag("task-1"));
     k.sockets[0]?.close(DEVICE_CLOSE_PROVIDER_OFF, "provider off");
     // still off at the next hello: refused again, said once
     await k.waitFor("second hello", () => k.of("hello", 1)[0]);
@@ -890,7 +1048,7 @@ describe("staged connection (W3-M)", () => {
     );
     expect(s.cancelled).toEqual([]);
     release();
-    await vi.waitFor(() => expect(s.cancelled).toEqual([commandTag("task-1")]));
+    expect(await s.firstCancellation).toBe(commandTag("task-1"));
     await k.waitFor("second hello", () => k.of("hello", 1)[0]);
     ready(k, 1);
     // the stop's drain ended after the stop settled: new work is admitted

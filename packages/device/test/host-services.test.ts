@@ -128,6 +128,31 @@ const hostEnsure = (f: Record<string, string> = files(), extra: Record<string, u
   ...extra,
 });
 
+it("persists unseen stops, refuses stale placements and keeps the daemon alive", async () => {
+  const { supervisor, host, consent, root } = await fixture();
+  allow(consent);
+  const tree = { service: KEY, placementId: "p", treeId: "unseen" };
+  const stop = { kind: "stopTree", ...tree } as const;
+  await expect(supervisor.control(stop, signal())).rejects.toThrow();
+  expect(await serveServiceOp(supervisor, hostEnsure(), signal())).toMatchObject({ ok: true });
+  expect(host.calls[0]?.env[DEVICE_SERVICE_PLACEMENT_ENV]).toBe("p");
+  expect(await supervisor.control(stop, signal())).toEqual(tree);
+  expect(host.stopped).toBe(0);
+  expect(supervisor.status(KEY).state).toBe("running");
+  await supervisor.stop(KEY, signal());
+  const restarted = (await fixture({ root })).supervisor;
+  expect(await restarted.control(stop, signal())).toEqual(tree);
+  await expect(restarted.control({ ...stop, placementId: "future" }, signal())).rejects.toThrow();
+  for (let generation = 2; generation <= 6; generation++) {
+    const placement = { placementId: "p" + generation, generation };
+    expect(
+      await serveServiceOp(restarted, hostEnsure(files(), { placement }), signal()),
+    ).toMatchObject({ ok: true });
+    if (generation === 2) expect(await restarted.control(stop, signal())).toEqual(tree);
+    expect(await serveServiceOp(restarted, hostEnsure(), signal())).toMatchObject({ ok: false });
+  }
+  await expect(restarted.control(stop, signal())).rejects.toThrow();
+});
 it("starts a host spec only after consent", async () => {
   const { deviceDir, supervisor, sandboxed, host, consent } = await fixture();
   const digest = digestOf(files());
@@ -250,7 +275,7 @@ it("revoke stops a running host service", async () => {
   expect(supervisor.status(KEY).state).toBe("stopped");
 });
 
-it("turning host services off stops host services and asks again on the next start", async () => {
+it("turning host services off stops host services and blocks the next start", async () => {
   const { supervisor, host, consent } = await fixture({ watch: false });
   allow(consent);
   await serveServiceOp(supervisor, hostEnsure(), signal());
@@ -393,7 +418,7 @@ it("the host start timeout bounds a stalled admitted launch and prevents a late 
   expect(host.calls).toHaveLength(0);
 });
 
-it("a host entry with control or format characters is refused before any dialog", async () => {
+it("refuses host entries with control or format characters", async () => {
   const { supervisor, host } = await fixture();
   for (const entry of [
     "main\n.js",
@@ -969,7 +994,6 @@ it("the sweep leaves a reused pgid without the token alone", async () => {
   const dir = await recordsOf(TOKEN_A);
   const sent: number[] = [];
   const killed = sweepHostLeftovers(dir, {
-    bootMs: () => 0,
     processes: () => [
       // the recorded pid and group id, now another process: no token, never touched
       { pid: 500, text: "/usr/bin/other --serve" },
@@ -988,12 +1012,10 @@ it("the sweep leaves a reused pgid without the token alone", async () => {
   expect(sweepHostLeftovers(dir, { processes: () => [] })).toEqual([]);
   expect(readdirSync(dir)).toEqual([]);
 });
-it("boot time alone never erases an unverified record", async () => {
+it("a signal alone never erases an unverified record", async () => {
   const dir = await recordsOf(TOKEN_A, 1000000);
   const processes = () => [{ pid: 503, text: `node //${TOKEN_A}` }];
-  expect(
-    sweepHostLeftovers(dir, { bootMs: () => 2000000000, processes, kill: recordingKill([]) }),
-  ).toEqual([503]);
+  expect(sweepHostLeftovers(dir, { processes, kill: recordingKill([]) })).toEqual([503]);
   expect(readdirSync(dir)).toHaveLength(1);
 });
 
@@ -1003,7 +1025,6 @@ it("a ps failure does not block start, but keeps host services off", async () =>
   const sent: number[] = [];
   expect(
     sweepHostLeftovers(dir, {
-      bootMs: () => 0,
       processes: () => {
         throw new Error("ps: operation not permitted");
       },

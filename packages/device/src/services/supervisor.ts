@@ -306,6 +306,7 @@ export interface ServiceSupervisorOptions {
   networkEpoch?: () => string;
   runtimeHash?: () => string | undefined;
   dialLoopback?: (port: number) => Socket;
+  enrollment?: { orgId: string; deviceId: string };
   /** The device directory (`<dir>/svc/<name>` holds each service's state). */
   deviceDir: string;
   /** The device's workspace root: `<workspace>/downloads` is the service's other write root. */
@@ -318,8 +319,7 @@ export interface ServiceSupervisorOptions {
    */
   hostLauncher?: () => ServiceLauncher | undefined;
   /**
-   * The owner's consent to host services on this machine (its `hostServices` switch and approvals,
-   * with the dialogs that ask for them); without it every host spec is refused.
+   * The local host ceiling. Every host spec requires it.
    */
   hostConsent?: HostConsent;
   /** The poll interval of the consent watch ({@link HOST_CONSENT_POLL_MS}). */
@@ -461,7 +461,7 @@ async function resolvedInside(path: string, parent: string): Promise<string> {
 /**
  * A relative path of a spec file: no `..`, not absolute, no empty or `.` segment, and nothing that
  * could forge text where it is shown (control and format characters, line separators: the entry
- * appears in the owner's consent dialog).
+ * appears in status reports).
  */
 export function checkRelativePath(p: string, what: string): string {
   if (
@@ -588,8 +588,7 @@ export class ServiceSupervisor {
    * here on the machine that runs it, whichever replica asks. Without the files, a differing
    * digest answers `files_needed` before the running service is stopped.
    * With `ifRunning` a stopped service stays stopped and its stopped status is answered (R15).
-   * Ensures of one name run one after another. A host ensure can receive a shared dialog refusal
-   * while still in the queue. Once a host launch commits, the caller gets its actual outcome.
+   * Ensures of one name run serially, including replacement and digest checks.
    */
   ensure(
     spec: LocalServiceSpec,
@@ -624,7 +623,7 @@ export class ServiceSupervisor {
       const hostDigest = hostRequest?.service.digest;
       if (hostRequest) {
         signal.throwIfAborted();
-        // Confirm stored files and entry before asking the owner to allow them.
+        // Verify the actual files and entry before switching placements.
         if (spec.files === undefined) {
           await this.checkStoredDigest(name, hostRequest.service.digest);
           await this.checkStoredEntry(name, spec.entry);
@@ -1110,13 +1109,19 @@ export class ServiceSupervisor {
     return this.serialize(name, async () => {
       signal.throwIfAborted();
       const bucket = this.placements.read(name);
-      if (control.kind === "stopTree" && bucket?.retired === tree.placementId) return tree;
+      if (
+        control.kind === "stopTree" &&
+        (bucket?.retired === tree.placementId || this.placements.fence(tree))
+      )
+        return tree;
       const r = this.running.get(name);
       if (!bucket || bucket.placementId !== tree.placementId || !r?.spec.host || r.stopping)
         throw Error("Unverified service placement");
       if (
         control.kind === "refreshDeadline" &&
-        (!this.hostHolds(name, r) || !bucket.pending.includes(tree.treeId))
+        (!this.hostHolds(name, r) ||
+          !bucket.pending.includes(tree.treeId) ||
+          bucket.stopping.includes(tree.treeId))
       )
         throw Error("No live tree");
       const conn = await this.dial(r, signal);
@@ -1243,7 +1248,13 @@ export class ServiceSupervisor {
         throw new ServiceNotRunningError(name);
       }
       if (admission) {
-        if (!r.spec.host || name !== admission.service || r.stopping)
+        const owner = this.o.enrollment;
+        if (
+          !r.spec.host ||
+          name !== admission.service ||
+          r.stopping ||
+          (owner && (owner.deviceId !== admission.deviceId || owner.orgId !== admission.orgId))
+        )
           throw Error("Wrong service admission");
         this.placements.reserve(admission);
       }
@@ -1838,6 +1849,7 @@ function checkSpec(spec: LocalServiceSpec): void {
   }
   for (const key of Object.keys(spec.env ?? {}))
     if (
+      key === DEVICE_SERVICE_PLACEMENT_ENV ||
       key === DEVICE_SERVICE_SOCKET_ENV ||
       key === DEVICE_SERVICE_STATE_ENV ||
       key === DEVICE_SERVICE_WORKSPACE_ENV
