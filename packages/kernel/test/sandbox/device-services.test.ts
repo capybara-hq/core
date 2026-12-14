@@ -495,6 +495,94 @@ describe("refresh after an allowlist change", () => {
     JSON.parse(await readFile(join(root, "instances", await instanceId(), "network.json"), "utf8"));
   const hold = () => svc.holdForStream(deviceId, seed.orgId, signal());
 
+  it.each(["use", "refresh"])(
+    "quarantines an open instance without allowlist support on %s",
+    async (path) => {
+      provider.declarations = { ...provider.declarations, egressAllowlist: false };
+      await sql`UPDATE capybara.orgs SET settings = '{"deviceNetwork":{"ceiling":"open"}}'::jsonb WHERE id = ${seed.orgId}`.execute(
+        raw,
+      );
+      await services.ensure(use(), spec(), signal());
+      const id = await instanceId();
+      await setHosts([]);
+      await expect(
+        path === "use"
+          ? services.ensure(use(), spec(), signal())
+          : services.refresh(use(), spec().name, signal()),
+      ).rejects.toMatchObject({ code: "device.provider_no_allowlist" });
+      expect(await fakeSandboxState(root, id)).toBe("suspended");
+      expect((await row())?.status).toBe("suspended");
+      await expect(svc.ensureRunning(use(), signal())).rejects.toMatchObject({
+        code: "device.provider_no_allowlist",
+      });
+      expect(await fakeSandboxState(root, id)).toBe("suspended");
+    },
+  );
+
+  it.each(["failure", "abort"])(
+    "records pending before narrowing and suspends on %s",
+    async (kind) => {
+      await setHosts(["example.com"]);
+      await services.ensure(use(), spec(), signal());
+      const before = await row();
+      const id = await instanceId();
+      await setHosts([]);
+      const ac = new AbortController();
+      const seen: { fence?: number; generation?: number; limits?: unknown } = {};
+      vi.spyOn(provider, "stat").mockImplementationOnce(async (h, _args, sig) => {
+        const current = await row();
+        Object.assign(seen, {
+          fence: h.networkFence?.token,
+          generation: current?.generation,
+          limits: current?.instance_limits,
+        });
+        if (kind === "abort") {
+          ac.abort(new Error("abort narrowing"));
+          sig.throwIfAborted();
+        }
+        throw new Error("failed narrowing");
+      });
+      await expect(
+        kind === "abort"
+          ? svc.ensureRunning(use(), ac.signal)
+          : services.refresh(use(), spec().name, signal()),
+      ).rejects.toThrow();
+      const after = await row();
+      expect(seen).toMatchObject({
+        fence: expect.any(Number),
+        generation: seen.fence,
+        limits: { pending: { network: { kind: "allowlist" } } },
+      });
+      expect(after?.instance_limits).toMatchObject({
+        ...(before?.instance_limits as object),
+        pending: expect.anything(),
+      });
+      expect(after?.status).toBe("suspended");
+      expect(await fakeSandboxState(root, id)).toBe("suspended");
+      const resume = vi.spyOn(provider, "resume");
+      await svc.ensureRunning(use(), signal());
+      expect(resume.mock.calls[0]?.[0].networkFence?.token).toBeGreaterThan(after?.generation ?? 0);
+      expect((await row())?.instance_limits).not.toHaveProperty("pending");
+    },
+  );
+
+  it("uses committed generations for service calls and ignores a provider-supplied fence", async () => {
+    await setHosts(["example.com"]);
+    const create = provider.create.bind(provider);
+    provider.create = async (args) => ({
+      ...(await create(args)),
+      networkFence: { token: 99999999 },
+    });
+    const ensure = vi.spyOn(provider, "ensureService");
+    await services.ensure(use(), spec(), signal());
+    const first = await row();
+    expect(first?.handle).not.toHaveProperty("networkFence");
+    expect(ensure.mock.calls[0]?.[0].networkFence?.token).toBe(first?.generation);
+    await services.ensure(use(), spec(), signal());
+    expect(ensure.mock.calls[1]?.[0].networkFence?.token).toBe((await row())?.generation);
+    expect((await row())?.generation).toBeGreaterThan(first?.generation ?? 0);
+  });
+
   it("applies a widened allowlist to the running instance; the service keeps running and viewers yield", async () => {
     await setHosts([]);
     const started = await services.ensure(use(), spec(), signal());
@@ -694,7 +782,10 @@ describe("refresh after an allowlist change", () => {
     await expect(services.refresh(use(), "fake-ext.echo", signal())).rejects.toThrow(
       "network refusal",
     );
-    expect((await row())?.instance_limits).toEqual(before?.instance_limits);
+    expect((await row())?.instance_limits).toMatchObject({
+      ...(before?.instance_limits as object),
+      pending: expect.anything(),
+    });
     await services.refresh(use(), "fake-ext.echo", signal());
     expect((await appliedNetwork()).allowlist).toContain("example.com");
   });

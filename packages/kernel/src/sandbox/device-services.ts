@@ -161,6 +161,9 @@ export class DeviceServices {
     signal: AbortSignal,
   ): Promise<DeviceServiceStatus | null> {
     assertServiceName(name);
+    // A probe itself carries rules. Narrow a running instance under the exclusive lease
+    // before that probe, even when the named service turns out to have stopped.
+    await this.sandbox.applyLimitsIfRunning(use, signal, true);
     const found = await this.ifRunningEnsure(use.orgId, use.deviceId, name, signal);
     if (found === null || found.state !== "running") return found;
     if ((await this.sandbox.applyLimitsIfRunning(use, signal)) !== "applied") return found;
