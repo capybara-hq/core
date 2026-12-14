@@ -13,6 +13,7 @@ import {
   isFileSystemGoneError,
   isSandboxGoneError,
   isSandboxScopeDeniedError,
+  isStaleFenceError,
   type OperationRules,
   parseExecResult,
   rootsOf,
@@ -71,7 +72,8 @@ export interface DeviceProviderConformanceOptions {
    * A running instance of a fresh device on `provider` (the one the case uses), created with
    * `rules` (pass them to `create`: they are the instance's network baseline, and the instance
    * network cases depend on it), and how to remove it again (also after the case destroyed the
-   * instance). Called once per case.
+   * instance). Use create fence token 1. The suite overwrites any provider-returned
+   * network fence. The replacement probe provisions its own retained file system.
    */
   handle: (
     provider: DeviceProvider,
@@ -205,7 +207,7 @@ interface RunEnv extends CaseEnv {
   exec(command: string, extra?: Partial<OperationRules>): Promise<ExecResult>;
 }
 
-interface Case {
+type Case = {
   name: string;
   /** A bypass probe: skipped in a `policyFixture` run. */
   bypass?: true;
@@ -213,8 +215,12 @@ interface Case {
   applies?(env: CaseEnv): boolean;
   /** A missing environment control, decided before an instance is made. */
   skip?(env: CaseEnv): string | null;
-  run(env: RunEnv): Promise<void>;
-}
+} & (
+  | { run(env: RunEnv): Promise<void> }
+  | {
+      runLifecycle(env: CaseEnv, provider: DeviceProvider): Promise<void>;
+    }
+);
 
 /** Thrown by a case that finds at run time that it would prove nothing; its message is why. */
 class SkipCase extends Error {}
@@ -631,6 +637,92 @@ export async function checkMetadataControl(
     `harness error: the metadataTarget ${host}:${port} must answer GET / from the harness with a 2xx and its exact token`,
   );
 }
+
+// Retain the device name and files across replacement. Replay on the live handle so
+// rejecting a retired instance ID alone cannot pass the test.
+const networkFenceCase: Case = {
+  name: "allowlist publication rejects missing and stale fences across replacement",
+  applies: ({ declarations }) => declarations.egressAllowlist,
+  async runLifecycle(env, provider) {
+    const name = `cap-device-${randomUUID()}`;
+    const fileSystem = await provider.createFileSystem({ name, limits: LIMITS, signal: signal() });
+    const wide: OperationRules = {
+      writeRoots: env.mode === "instance" ? "instance" : [],
+      privateHosts: [],
+      publicNetwork: "open",
+    };
+    const narrow: OperationRules = env.declarations.owner
+      ? wide
+      : { ...wide, publicNetwork: { allowlist: ["example.org"] } };
+    const create = async (token: number, rules: OperationRules) => {
+      const { networkFence: _, ...handle } = await provider.create({
+        name,
+        fileSystem,
+        limits: LIMITS,
+        rules,
+        signal: signal(),
+        fence: { token },
+      });
+      return handle;
+    };
+    const publish = (h: SandboxHandle, rules: OperationRules) =>
+      provider.stat(h, { path: rootsOf(h).workspace, rules }, signal());
+    let live: SandboxHandle | undefined;
+    try {
+      const first = await create(1, wide);
+      live = first;
+      const delayed = { ...first, networkFence: { token: 1 } };
+      await publish(delayed, wide);
+      const current = { ...first, networkFence: { token: 2 } };
+      await publish(current, narrow);
+      for (const bad of [
+        first,
+        ...[-1, 1.5, Number.MAX_SAFE_INTEGER + 1].map((token) => ({
+          ...first,
+          networkFence: { token },
+        })),
+      ]) {
+        await expectRejects(
+          "missing or invalid network fence",
+          () => publish(bad, wide),
+          isRefusal,
+          "a refusal",
+        );
+      }
+      await expectRejects(
+        "delayed network fence after narrowing",
+        () => publish(delayed, wide),
+        isStaleFenceError,
+        "StaleFenceError",
+      );
+      // A refusal cannot block the current holder from reasserting the narrowing.
+      await publish(current, narrow);
+      await provider.destroy(first, signal(), { token: 3 });
+      live = undefined;
+      const replacement = await create(4, narrow);
+      live = replacement;
+      await expectRejects(
+        "missing network fence after replacement",
+        () => publish(replacement, wide),
+        isRefusal,
+        "a refusal",
+      );
+      await expectRejects(
+        "delayed network fence after replacement",
+        () => publish({ ...replacement, networkFence: { token: 3 } }, wide),
+        isStaleFenceError,
+        "StaleFenceError",
+      );
+      await publish({ ...replacement, networkFence: { token: 4 } }, narrow);
+    } finally {
+      try {
+        if (live) await provider.destroy(live, signal(), null);
+      } finally {
+        await provider.destroyFileSystem(fileSystem, signal());
+      }
+    }
+  },
+};
 
 const cases: Case[] = [
   e2bMetadata,
@@ -1157,6 +1249,7 @@ const cases: Case[] = [
       );
     },
   },
+  networkFenceCase,
   {
     name: "the allowlist holds",
     applies: allowlist,
@@ -1198,8 +1291,22 @@ const cases: Case[] = [
             : undefined,
         );
         // a work call with an allowlist that excludes the target narrows the instance network
-        const narrowing = await env.exec("true", { publicNetwork: { allowlist: ["example.org"] } });
+        const narrowing = parseExecResult(
+          await env.provider.exec(
+            { ...env.h, networkFence: { token: 2 } },
+            env.request("true", { publicNetwork: { allowlist: ["example.org"] } }),
+            signal(),
+          ),
+        );
         assert.equal(narrowing.exitCode, 0, `the narrowing exec runs: ${output(narrowing)}`);
+        // A rejection after publication would still widen the live loop. Observe it
+        // through rule-free calls before another current request can repair the policy.
+        await expectRejects(
+          "delayed network fence during background work",
+          () => env.provider.stat(env.h, { path: env.scratch, rules: env.rules() }, signal()),
+          isStaleFenceError,
+          "StaleFenceError",
+        );
         const mark = (await tailAll(env.provider, env.h, tag)).length;
         // either the loop keeps running and is refused, or the provider ended it (a valid way to
         // satisfy a narrowing it cannot apply in place); either way nothing reaches the target
@@ -1483,7 +1590,8 @@ function skipReason(c: Case, env: CaseEnv): string | null {
 
 async function runCase(c: Case, env: CaseEnv): Promise<void> {
   const provider = checkedProvider(env);
-  const { h, dispose } = await env.opts.handle(provider, {
+  if ("runLifecycle" in c) return c.runLifecycle(env, provider);
+  const { h: returned, dispose } = await env.opts.handle(provider, {
     rules: {
       // the roots are known only once the instance exists; the cases send their own write roots
       writeRoots: env.mode === "instance" ? "instance" : [],
@@ -1492,6 +1600,7 @@ async function runCase(c: Case, env: CaseEnv): Promise<void> {
     },
   });
   try {
+    const h = { ...returned, networkFence: { token: 1 } };
     const roots = rootsOf(h);
     const writeRoot = posix.join(roots.workspace, "conformance-root");
     const scratch =

@@ -125,7 +125,7 @@ async function freshInstance(provider: DeviceProvider, { rules }: { rules: Opera
     fence: { token: 1 },
   });
   return {
-    h,
+    h: { ...h, networkFence: { token: 1 } },
     dispose: async () => {
       await provider.destroy(h, signal(), null);
       await provider.destroyFileSystem(fileSystem, signal());
@@ -200,6 +200,7 @@ const policySkips = [
 ];
 runDeviceProviderConformance(options, policySkips);
 
+const FENCE_CASE = "allowlist publication rejects missing and stale fences across replacement";
 const NON_BYPASS = [
   "metadata is refused",
   "a private host is refused, then admitted",
@@ -218,6 +219,7 @@ const NON_BYPASS = [
   "kill matches whole tags only",
   "every work call on a gone instance throws gone",
   "create on a missing file system throws FileSystemGoneError",
+  FENCE_CASE,
   "the allowlist holds",
   "a narrower allowlist applies to running background work",
   "a narrowing call cuts open connections to destinations no longer allowed",
@@ -590,6 +592,7 @@ describe("E2B pause, destruction and metadata contract with an offline VM double
     expect(outcome.skipped).toEqual([]);
     expect(outcome.passed).not.toContain(RESIDUAL);
     expect(outcome.passed).toContain(PAUSED_CASE);
+    expect(outcome.passed).toContain(FENCE_CASE);
     expect(outcome.passed).toContain("every work call on a gone instance throws gone");
     expect(outcome.passed).toContain(DURABLE_CASE);
     expect(outcome.inapplicable).toContain("metadata is refused");
@@ -665,7 +668,7 @@ describe("owner provider", () => {
     expect(outcome.inapplicable).toEqual([
       RESIDUAL,
       PAUSED_CASE,
-      ...NON_BYPASS.slice(-4),
+      ...NON_BYPASS.slice(-5),
       publicDirect,
     ]);
   });
@@ -699,6 +702,28 @@ const broken: {
   fails: string[];
   error?: RegExp;
 }[] = [
+  ...(["missing", "narrowed", "replaced"] as const).map((fault) => ({
+    label: `accepts a ${fault} network fence`,
+    provider: (): DeviceProvider => {
+      const p = fake();
+      return {
+        ...p,
+        async stat(h, args, signal) {
+          if (
+            args.path === "/workspace" &&
+            args.rules.publicNetwork === "open" &&
+            (fault === "missing"
+              ? !h.networkFence
+              : h.networkFence?.token === (fault === "narrowed" ? 1 : 3))
+          )
+            return null;
+          return p.stat(h, args, signal);
+        },
+      };
+    },
+    fails: [FENCE_CASE],
+    error: /network fence/,
+  })),
   {
     label: "ignores writeRoots",
     provider: () => withRules(fake(), (r) => ({ ...r, writeRoots: "instance" })),
