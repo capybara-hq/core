@@ -178,7 +178,10 @@ export { type PrivateAskHost, privateAskHosts, type ReportedHost } from "./priva
  * device" (`always`, remembered on the device when the person approves) or "Deny"; no run grant
  * option, since public hosts no longer ask. It applies from the next command.
  */
-export const PRIVATE_ASK_OFFER: NetworkAskOffer = { scopes: ["always"], appliesAt: "next-command" };
+export const PRIVATE_ASK_OFFER: NetworkAskOffer = {
+  scopes: ["once", "always"],
+  appliesAt: "next-command",
+};
 
 /** "x is a private address ..." (the lead of every private address note). */
 const privateLead = (hosts: readonly string[]) =>

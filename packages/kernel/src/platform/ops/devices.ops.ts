@@ -652,8 +652,8 @@ export class DevicesOperations implements OnModuleInit {
           };
         },
         run: async (input, ctx) => {
-          if (await this.devices.needsSigning(ctx.orgId, input.deviceId))
-            return { signatureRequired: true };
+          if (await this.devices.needsOwnerDecision(ctx.orgId, input.deviceId))
+            return { confirmationRequired: true };
           return {
             project: await this.projects.add(
               ctx.orgId,
@@ -666,12 +666,12 @@ export class DevicesOperations implements OnModuleInit {
           };
         },
         handoff: (input, result) =>
-          (result as { signatureRequired?: boolean } | null)?.signatureRequired
+          (result as { confirmationRequired?: boolean } | null)?.confirmationRequired
             ? {
                 kind: "handoff",
                 title: {
-                  zh: "在设备页面签名添加项目",
-                  en: "Sign to add the project on the device page",
+                  zh: "在设备页面确认添加项目",
+                  en: "Confirm the project path on the device page",
                 },
                 target: { type: "link", url: `/devices/${encodeURIComponent(input.deviceId)}` },
               }

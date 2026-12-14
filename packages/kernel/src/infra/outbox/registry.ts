@@ -596,49 +596,14 @@ export const OUTBOX_JOBS = {
       removeOnFail: true,
     },
   },
-  "device-host-consent-retry": {
-    queue: "cap-kernel-maintenance",
-    idempotent: "Claims the acknowledged row once before running the gated host start",
-    processedIn: "packages/kernel/src/runtime/maintenance.ts",
-    opts: {
-      attempts: 3,
-      backoff: { type: "exponential", delay: 2_000 },
-      removeOnComplete: true,
-      removeOnFail: true,
-    },
-  },
-  "device-project-epoch-renewal": {
+  "device-lower-ceiling": {
     queue: "cap-kernel-maintenance",
     idempotent:
-      "Only the current enrollment offers unsigned paths. Requests deduplicate by epoch and project.",
-    processedIn: "packages/kernel/src/runtime/maintenance.ts",
-    opts: {
-      attempts: 10,
-      backoff: { type: "exponential", delay: 2_000 },
-      removeOnComplete: true,
-      removeOnFail: true,
-    },
-  },
-  "device-project-signature-reoffer": {
-    queue: "cap-kernel-maintenance",
-    idempotent:
-      "Checks that the failed record is still the project's signature. The request and conversation event deduplicate by the failed statement.",
-    processedIn: "packages/kernel/src/runtime/maintenance.ts",
-    opts: {
-      attempts: 3,
-      backoff: { type: "exponential", delay: 2_000 },
-      removeOnComplete: true,
-      removeOnFail: true,
-    },
-  },
-  "device-signed-ops": {
-    queue: "cap-kernel-maintenance",
-    idempotent:
-      "The device lock orders deliveries by seq; acknowledged and definitively refused rows are skipped, and the machine deduplicates a retried statement",
+      "Consume only the matching enrollment and revision at the head of the reduction queue after an exact receipt.",
     processedIn: "packages/kernel/src/runtime/maintenance.ts",
     opts: {
       attempts: 15,
-      backoff: { type: "exponential", delay: 2_000 },
+      backoff: { type: "exponential", delay: 2000 },
       removeOnComplete: true,
       removeOnFail: true,
     },

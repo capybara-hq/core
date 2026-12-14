@@ -433,7 +433,7 @@ export class AutomationsService {
     await this.checkPick(orgId, accountId, agent, target.mode, pick);
     const expiresAt = expiryOf(input.expiresAt ?? null, trigger, now, settings);
     const deviceId = await this.taskDeviceOf(orgId, { ...target, deviceId: pick.deviceId });
-    const pending = deviceId !== null && (await this.devices.needsSigning(orgId, deviceId));
+    const pending = deviceId !== null && (await this.devices.needsOwnerDecision(orgId, deviceId));
     const grants = await this.resolveGrants(
       orgId,
       role,
@@ -625,7 +625,7 @@ export class AutomationsService {
         task.status === "active" &&
         nextDevice &&
         nextDevice !== (await this.taskDeviceOf(orgId, task)) &&
-        (await this.devices.needsSigning(orgId, nextDevice))
+        (await this.devices.needsOwnerDecision(orgId, nextDevice))
       ) {
         changes.status = "paused";
         changes.nextRunAt = null;
@@ -1774,7 +1774,7 @@ export class AutomationsService {
     const deviceId = await this.taskDeviceOf(orgId, task);
     if (
       deviceId &&
-      (await this.devices.needsSigning(orgId, deviceId)) &&
+      (await this.devices.needsOwnerDecision(orgId, deviceId)) &&
       !(await liveDelegation(this.db.db, {
         orgId,
         accountId: task.accountId,

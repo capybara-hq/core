@@ -1,5 +1,6 @@
-import type { PermissionProfile, SignedApproval } from "@capybara-hq/plugin-sdk";
-import type { ProjectWriteAuthority } from "../signing/project-signature-state.js";
+import type { PermissionProfile } from "@capybara-hq/plugin-sdk";
+import type { LiveDelegation } from "../devices/live-delegation.js";
+import type { ProjectWriteAuthority } from "../devices/project-confirmation.js";
 import type { HostGrantCeiling } from "./device-sandbox.js";
 import type { EffectiveDevicePolicy } from "./modes.js";
 import type { PermissionAvailabilityCause } from "./permission-availability.js";
@@ -110,8 +111,7 @@ export type PermissionReviewSnapshot = Readonly<
     owner?: boolean;
     /** An owner device's private hosts (its remembered ones and the run's grants); else empty. */
     privateHosts?: readonly string[];
-    signedApprovals?: SignedApproval[];
-    delegation?: SignedApproval;
+    delegation?: LiveDelegation;
     taskApproval?: boolean;
     projectWriteAuthority?: ProjectWriteAuthority;
     baseWriteDirectories: readonly string[];

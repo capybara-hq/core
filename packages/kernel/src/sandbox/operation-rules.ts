@@ -1,19 +1,11 @@
 import {
   canonicalHost,
   type DeviceProviderDeclarations,
-  delegationAdmits,
   machineWriteRootRefusal,
-  OPERATION_RULES_MAX_APPROVALS,
   OPERATION_RULES_MAX_PRIVATE_HOSTS,
   OPERATION_RULES_MAX_WRITE_ROOTS,
   type OperationRules,
-  operationRulesApprovalsFit,
-  parseDelegationBody,
   parseOperationRules,
-  parseSignedApproval,
-  SandboxScopeDeniedError,
-  type SignedApproval,
-  signedApprovalRefusalMessage,
   validatePrivateHost,
   validateSandboxPathShape,
 } from "@capybara-hq/plugin-sdk";
@@ -23,18 +15,13 @@ import {
   PermissionProfileStore,
   type PermissionRoot,
 } from "../conversations/permission-profile-store.js";
+import { type LiveDelegation, liveDelegation } from "../devices/live-delegation.js";
+import type { ProjectWriteAuthority } from "../devices/project-confirmation.js";
 import { canonicalRoot, workingRootOf as reviewWorkingRootOf } from "../devices/working-root.js";
-import { DialInRelay } from "../dial-in/relay.js";
 import { ApiError } from "../errors.js";
-import { KernelConfigService } from "../infra/config/kernel-config.service.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
-import { liveDelegation } from "../signing/live-delegation.js";
-import {
-  type ProjectWriteAuthority,
-  projectSignatureState,
-} from "../signing/project-signature-state.js";
 import { liveConversationDirectories } from "./conversation-directories.js";
 import { ownerRefusalOpts } from "./machine-write-roots.js";
 import { NetworkGrants } from "./network-grants.js";
@@ -217,8 +204,7 @@ export class OperationRulesService {
     private readonly facts: Pick<PermissionFacts, "readWorkingFacts" | "projectMatches">,
     @Inject(PermissionProfileStore)
     private readonly profiles: Pick<PermissionProfileStore, "readRoot">,
-    @Inject(DialInRelay) private readonly relay: Pick<DialInRelay, "capacity">,
-    @Inject(KernelConfigService) private readonly config: KernelConfigService,
+
     @Inject(NetworkGrants) private readonly grants: NetworkGrants,
   ) {}
 
@@ -261,8 +247,8 @@ export class OperationRulesService {
     deviceId: string;
     runId?: string | undefined;
     place: WorkingPlace;
-    authority?: { delegation: SignedApproval | undefined; fullAccess: boolean };
-    enforceFrame?: boolean;
+    authority?: { delegation: LiveDelegation | undefined; fullAccess: boolean };
+
     project?: ProjectWriteAuthority;
   }): Promise<OperationRules> {
     const { orgId, rootConversationId, deviceId } = input;
@@ -274,145 +260,61 @@ export class OperationRulesService {
     assertAuthorityHeld("device", deviceId);
     assertAuthorityHeld("root", rootConversationId);
     const now = new Date();
-    const [directories, remembered, epoch] = await Promise.all([
+    const [directories, remembered, run, root] = await Promise.all([
       liveConversationDirectories(this.db.db, { orgId, rootConversationId, deviceId, now }),
       this.db
         .selectFrom("device_private_hosts")
-        .select(["host", "signature"])
+        .select(["host", "granted_by"])
         .where("org_id", "=", orgId)
         .where("device_id", "=", deviceId)
         .where("revoked_at", "is", null)
         .execute(),
-      this.keysEpoch(orgId, deviceId),
+      input.runId ? this.grants.runGrants({ orgId, deviceId, runId: input.runId }) : undefined,
+      this.profiles.readRoot(orgId, rootConversationId),
     ]);
-    const project =
-      input.project ?? (await this.projectWriteAuthority(orgId, deviceId, input.place));
-    const blocked = project && project.state !== "applied" ? project.path : undefined;
-    const signedDirectories = directories.flatMap((row) => {
-      const approval = currentCrossingApproval(row.signature, epoch, "directory", row.path, now);
-      return approval ? [{ ...row, approval }] : [];
-    });
-    const signedHosts = remembered.flatMap((row) => {
-      const approval = currentCrossingApproval(row.signature, epoch, "private-host", row.host, now);
-      return approval ? [{ ...row, approval }] : [];
-    });
-    // A task or a reviewed profile still needs a grant in this run tree. Only interactive
-    // Full access can use the signed conversation host list before any network ask.
-    const run =
-      input.runId && !input.authority?.fullAccess
-        ? await this.grants.runGrants({ orgId, deviceId, runId: input.runId })
-        : undefined;
     const delegation = input.authority
       ? input.authority.delegation
-      : run
-        ? await liveDelegation(this.db.db, {
-            orgId,
-            deviceId,
-            rootConversationId,
-            accountId: run.source.accountId,
-            runId: input.runId,
-          })
-        : undefined;
-    const body = delegation && parseDelegationBody(delegation.statement.subject);
-    const candidates =
-      input.authority?.fullAccess && body?.conversationId === rootConversationId
-        ? body.hosts
-        : run?.hosts;
-    const delegatedHosts = body
-      ? (candidates ?? []).filter((host) =>
-          delegationAdmits(body, { kind: "private-host", host }, now.getTime()),
-        )
-      : [];
-    const rules = ownerOperationRules({
+      : await liveDelegation(this.db.db, {
+          orgId,
+          deviceId,
+          accountId: root.account_id,
+          rootConversationId,
+          runId: input.runId,
+        });
+    const project =
+      input.project ?? (await this.projectWriteAuthority(orgId, deviceId, input.place));
+    const blocked = project?.state === "missing" ? project.path : undefined;
+    return ownerOperationRules({
       deviceId,
       place: blocked ? { ...input.place, workingRoot: input.place.workspace } : input.place,
-      directories: signedDirectories.filter(({ path }) => path !== blocked),
+      directories: directories.filter((d) => d.path !== blocked),
       now,
-      remembered: signedHosts.map((r) => r.host),
-      runGrants: delegatedHosts,
+      remembered: remembered.filter((r) => r.granted_by === root.account_id).map((r) => r.host),
+      runGrants: [
+        ...(delegation?.scope.hosts ?? []),
+        ...(run?.source.accountId === root.account_id ? run.hosts : []),
+      ],
     });
-    // One delegation proves every covered host that survived the cap. Do not spend
-    // additional frame slots on remembered proofs for the same hosts.
-    const covered = new Set(delegatedHosts.filter((host) => rules.privateHosts.includes(host)));
-    const approvals = [
-      ...(delegation && covered.size ? [delegation] : []),
-      ...signedDirectories
-        .filter((row) => rules.writeRoots.includes(row.path))
-        .map((row) => row.approval),
-      ...signedHosts
-        .filter((row) => !covered.has(row.host) && rules.privateHosts.includes(row.host))
-        .map((row) => row.approval),
-    ];
-    if (input.enforceFrame === false) return { ...rules, ...(approvals.length && { approvals }) };
-    return this.withApprovals(deviceId, rules, approvals);
   }
-
   async projectWriteAuthority(
     orgId: string,
     deviceId: string,
     place: WorkingPlace,
   ): Promise<ProjectWriteAuthority | undefined> {
     const { projectRoot: path, projectName: name } = place;
-    if (!path || path === place.workspace) return undefined;
-    const [row, epoch] = await Promise.all([
-      this.db
-        .selectFrom("device_projects")
-        .select(["name", "signature"])
-        .where("device_id", "=", deviceId)
-        .where("path", "=", path)
-        .$if(name !== undefined, (q) => q.where("name", "=", name as string))
-        .orderBy("name")
-        .executeTakeFirst(),
-      this.keysEpoch(orgId, deviceId),
-    ]);
-    const state = await projectSignatureState(this.db.db, {
-      orgId,
-      deviceId,
-      path,
-      signature: row?.signature,
-      epoch,
-    });
-    return { name: name ?? row?.name ?? path, path, state };
-  }
-
-  async keysEpoch(orgId: string, deviceId: string): Promise<string | undefined> {
-    return (await this.machineSigningState(orgId, deviceId))?.keys_revision?.epoch;
-  }
-
-  private machineSigningState(orgId: string, deviceId: string) {
-    return this.db
-      .selectFrom("device_machines")
-      .select(["keys_revision", "pinned_keys"])
-      .where("org_id", "=", orgId)
-      .where("device_id", "=", deviceId)
-      .where("revoked_at", "is", null)
+    if (!path || path === place.workspace) return;
+    const row = await this.db
+      .selectFrom("device_projects as p")
+      .innerJoin("devices as d", "d.id", "p.device_id")
+      .select("p.name")
+      .where("d.org_id", "=", orgId)
+      .where("d.deleted_at", "is", null)
+      .where("p.device_id", "=", deviceId)
+      .where("p.name", "=", name ?? "")
+      .where("p.path", "=", path)
+      .where("p.confirmed_at", "is not", null)
       .executeTakeFirst();
-  }
-
-  async withApprovals(
-    deviceId: string,
-    rules: OperationRules,
-    approvals: SignedApproval[],
-  ): Promise<OperationRules> {
-    const lastApproval = approvals.at(-1);
-    if (!lastApproval) return rules;
-    const configured = this.config.get().devices.dialIn.maxFrameBytes;
-    const capacity = await this.relay.capacity(deviceId);
-    const combined = { ...rules, approvals };
-    if (
-      approvals.length > OPERATION_RULES_MAX_APPROVALS ||
-      !operationRulesApprovalsFit(
-        combined,
-        Math.min(capacity?.maxFrameBytes ?? configured, configured),
-      )
-    )
-      throw new SandboxScopeDeniedError(
-        signedApprovalRefusalMessage(
-          { reason: "full", kind: lastApproval.statement.kind },
-          "The operation exceeds the signature frame limit.",
-        ),
-      );
-    return combined;
+    return { name: name ?? path, path, state: row ? "applied" : "missing" };
   }
 
   /**
@@ -477,30 +379,5 @@ export class OperationRulesService {
       ...known,
       ...(root.project_name && { projectName: root.project_name }),
     };
-  }
-}
-
-export function currentCrossingApproval(
-  stored: unknown,
-  epoch: string | undefined,
-  kind: "directory" | "private-host" | "outside-sandbox",
-  subject?: string,
-  now = new Date(),
-): SignedApproval | undefined {
-  if (!stored || !epoch) return undefined;
-  try {
-    const approval = parseSignedApproval(stored);
-    const s = approval.statement;
-    if (
-      s.keysEpoch === epoch &&
-      s.kind === kind &&
-      s.lifetime ===
-        (kind === "directory" ? "conversation" : kind === "outside-sandbox" ? "call" : "device") &&
-      (subject === undefined || s.subject === subject) &&
-      s.expiresAt > now.getTime()
-    )
-      return approval;
-  } catch {
-    return undefined;
   }
 }

@@ -1,5 +1,4 @@
 import { randomUUID } from "node:crypto";
-import type { SignedApproval } from "@capybara-hq/plugin-sdk";
 import { validateSandboxPathShape } from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable } from "@nestjs/common";
 import { sql } from "kysely";
@@ -20,7 +19,6 @@ export interface ConversationDirectory {
   id: string;
   path: string;
   expiresAt: Date;
-  signature?: unknown;
 }
 
 /**
@@ -34,7 +32,7 @@ export async function liveConversationDirectories(
 ): Promise<ConversationDirectory[]> {
   const rows = await db
     .selectFrom("conversation_device_directories")
-    .select(["id", "path", "expires_at", "signature"])
+    .select(["id", "path", "expires_at"])
     .where("org_id", "=", input.orgId)
     .where("root_conversation_id", "=", input.rootConversationId)
     .where("device_id", "=", input.deviceId)
@@ -46,7 +44,6 @@ export async function liveConversationDirectories(
     id: r.id,
     path: r.path,
     expiresAt: r.expires_at,
-    signature: r.signature,
   }));
 }
 
@@ -81,7 +78,6 @@ export class ConversationDirectories {
     path: string;
     approvalId: string | null;
     grantedBy: string;
-    signature?: SignedApproval;
   }): Promise<ConversationDirectory> {
     const { orgId, rootConversationId, deviceId, path } = input;
     const subject = { orgId, deviceId, rootConversationId };
@@ -98,10 +94,7 @@ export class ConversationDirectories {
       .executeTakeFirst();
     if (!owner || owner.owner_account_id !== input.grantedBy)
       throw new ApiError("forbidden", "Only the device's owner approves a directory on it");
-    const expires = input.signature
-      ? new Date(input.signature.statement.expiresAt)
-      : sql<Date>`now() + make_interval(hours => ${CONVERSATION_DIRECTORY_TTL_HOURS})`;
-    const signature = input.signature ? JSON.stringify(input.signature) : null;
+    const expires = sql<Date>`now() + make_interval(hours => ${CONVERSATION_DIRECTORY_TTL_HOURS})`;
     const row = await t
       .insertInto("conversation_device_directories")
       .values({
@@ -113,7 +106,6 @@ export class ConversationDirectories {
         approval_id: input.approvalId,
         granted_by: input.grantedBy,
         expires_at: expires,
-        signature,
       })
       .onConflict((oc) =>
         oc
@@ -123,7 +115,6 @@ export class ConversationDirectories {
             approval_id: input.approvalId,
             granted_by: input.grantedBy,
             expires_at: expires,
-            signature,
           }),
       )
       .returning(["id", "path", "expires_at"])
