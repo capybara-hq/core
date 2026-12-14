@@ -13,8 +13,12 @@ import {
 } from "@capybara-hq/plugin-sdk";
 import { expect, it, vi } from "vitest";
 import { z } from "zod";
+import { startIsolationStack } from "../../../testing/src/isolation/stack.js";
+import { probeIsolationProfile } from "../../../testing/src/isolation-load/environment.js";
 import { bindChannelConfig, brokeredChannel } from "../../src/channels/broker.js";
+import { ChannelSupervisor } from "../../src/channels/supervisor.js";
 import type { KernelExtensionContext } from "../../src/ctx/create-ctx.js";
+import { runChannel } from "../../src/extensions/isolated/child-channel.js";
 import { ChannelExchange, channelBody } from "../../src/extensions/isolated/codecs/channel.js";
 import {
   CODEC_SINK_MAX_BYTES,
@@ -219,10 +223,6 @@ it("requires a complete ordered file pull before a single multipart attachment",
 // Manual Linux evidence uses the same invocation and assertions as the fast child test.
 // Keep the database stub (the fixture never queries it) and replace only the launch transport.
 async function linuxChannelStack() {
-  const { probeIsolationProfile } = await import(
-    "../../../testing/src/isolation-load/environment.js"
-  );
-  const { startIsolationStack } = await import("../../../testing/src/isolation/stack.js");
   const probe = await probeIsolationProfile();
   if (!probe.ok) throw new Error(probe.reason);
   const { engineSocket, image, stateDirectory } = probe.profile;
@@ -667,7 +667,6 @@ it("reopens a failed gateway term and streams a bound multipart file over real c
 it.each(["lost", "replaced"])(
   "fences an in-flight enqueue and further events when the supervisor holder is %s",
   async (reason) => {
-    const { ChannelSupervisor } = await import("../../src/channels/supervisor.js");
     const lost = new AbortController();
     const started = deferred(),
       release = deferred(),
@@ -729,7 +728,6 @@ it.each(["lost", "replaced"])(
 );
 
 it("bounds queued events by count and UTF-8 bytes while keeping one reverse call in flight", async () => {
-  const { runChannel } = await import("../../src/extensions/isolated/child-channel.js");
   const release = deferred();
   let sent = 0;
   const provider: Channel = {

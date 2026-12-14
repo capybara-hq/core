@@ -18,6 +18,7 @@ import { createDb } from "../../src/db/pool.js";
 import { issuePersonHandle, revokePersonHandle } from "../../src/device-access/person-handles.js";
 import { openExtensionCli } from "../../src/extensions/cli.js";
 import { NodeBudgetReader } from "../../src/extensions/isolated/node-budget.js";
+import { resolveUpstreamTarget } from "../../src/extensions/isolated/pg-upstream-target.js";
 import { startExtensionSandbox } from "../../src/extensions/isolated/sandbox.js";
 import { ExtensionPointDefaults } from "../../src/extensions/point-defaults.js";
 import { ExtensionRegistry } from "../../src/extensions/registry.js";
@@ -97,9 +98,6 @@ it("runs targets on two apps with real child RPC, ordered drafts and grant withd
     return plugin === name ? { ...resolved, dedicated: true } : resolved;
   });
   const url = new URL(postgres.url);
-  const { resolveUpstreamTarget } = await import(
-    "../../src/extensions/isolated/pg-upstream-target.js"
-  );
   vi.mocked(resolveUpstreamTarget).mockResolvedValue({
     kind: "tcp",
     host: url.hostname,

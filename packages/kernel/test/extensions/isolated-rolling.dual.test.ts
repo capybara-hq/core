@@ -29,6 +29,7 @@ import {
   IsolatedRejection,
 } from "../../src/extensions/isolated/lanes.js";
 import { NodeBudgetReader } from "../../src/extensions/isolated/node-budget.js";
+import { resolveUpstreamTarget } from "../../src/extensions/isolated/pg-upstream-target.js";
 import {
   IsolatedRpcError,
   LocalLaneDrain,
@@ -105,9 +106,6 @@ it("serves warm policy requests through real child processes across an install b
     return plugin === name ? { ...resolved, dedicated: true } : resolved;
   });
   const url = new URL(postgres.url);
-  const { resolveUpstreamTarget } = await import(
-    "../../src/extensions/isolated/pg-upstream-target.js"
-  );
   vi.mocked(resolveUpstreamTarget).mockResolvedValue({
     kind: "tcp",
     host: url.hostname,

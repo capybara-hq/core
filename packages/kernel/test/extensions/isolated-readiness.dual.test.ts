@@ -15,6 +15,7 @@ import { openExtensionCli } from "../../src/extensions/cli.js";
 import { ExtensionHost } from "../../src/extensions/host.js";
 import * as authorization from "../../src/extensions/isolated/authorization.js";
 import { NodeBudgetReader } from "../../src/extensions/isolated/node-budget.js";
+import { resolveUpstreamTarget } from "../../src/extensions/isolated/pg-upstream-target.js";
 import { isolatedRevision } from "../../src/extensions/isolated/revision.js";
 import { IsolatedRpcPeer } from "../../src/extensions/isolated/rpc.js";
 import { startExtensionSandbox } from "../../src/extensions/isolated/sandbox.js";
@@ -120,9 +121,6 @@ it("holds the joining replica until enabled policy groups without history are wa
     vi.spyOn(KernelLifecycle.prototype, "listen"),
   ];
   const url = new URL(postgres.url);
-  const { resolveUpstreamTarget } = await import(
-    "../../src/extensions/isolated/pg-upstream-target.js"
-  );
   vi.mocked(resolveUpstreamTarget).mockResolvedValue({
     kind: "tcp",
     host: url.hostname,

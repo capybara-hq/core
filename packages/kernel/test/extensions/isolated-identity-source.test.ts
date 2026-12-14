@@ -14,6 +14,11 @@ import { beforeAll, expect, it, vi } from "vitest";
 import { z } from "zod";
 import type { KernelExtensionContext } from "../../src/ctx/create-ctx.js";
 import {
+  executionDecision,
+  IDENTITY_SHAPE_UNSUPPORTED_KEY,
+  identitySourceShapeFits,
+} from "../../src/extensions/execution-realm.js";
+import {
   assertIsolatedSection,
   isolatedDeploymentSchema,
 } from "../../src/extensions/isolated/admission.js";
@@ -28,6 +33,8 @@ import {
   identityExchange,
 } from "../../src/extensions/isolated/codecs/identity-source.js";
 import { CodecInvocation } from "../../src/extensions/isolated/codecs/index.js";
+import { permissionSetOfSection } from "../../src/extensions/package.js";
+import { permissionKeys as kernelPermissionKeys } from "../../src/extensions/permission-set.js";
 
 const issuer = "https://identity.example";
 const endpoint = `${issuer}/token`;
@@ -620,12 +627,7 @@ it("coalesces concurrent unknown-kid callbacks and rate limits further forced re
   }
 });
 
-it("keeps an identity source outside the sign-in slice in process: decision and admission agree", async () => {
-  const { executionDecision, IDENTITY_SHAPE_UNSUPPORTED_KEY } = await import(
-    "../../src/extensions/execution-realm.js"
-  );
-  const { permissionSetOfSection } = await import("../../src/extensions/package.js");
-  const { permissionKeys } = await import("../../src/extensions/permission-set.js");
+it("keeps an identity source outside the sign-in slice in process: decision and admission agree", () => {
   type Shape = {
     provides?: `${string}@${number}`[];
     permissions?: Record<string, unknown>;
@@ -642,7 +644,7 @@ it("keeps an identity source outside the sign-in slice in process: decision and 
       setup() {},
     });
     const section = { manifest, entry: "./dist/index.js" };
-    const keys = permissionKeys(permissionSetOfSection(section, []));
+    const keys = kernelPermissionKeys(permissionSetOfSection(section, []));
     return { section, decision: executionDecision({ keys, server: true, host: "available" }) };
   };
   // the slice: placed isolated and admitted
@@ -761,10 +763,7 @@ it("uses two live sign-in grants and the sign-in app tenant before returning Lar
   for (let i = 0; i <= 4; i++) await check("org-a", i);
 });
 
-it("permits KV and directory only beside a reviewed channel and keeps the production point closed", async () => {
-  const { executionDecision, identitySourceShapeFits } = await import(
-    "../../src/extensions/execution-realm.js"
-  );
+it("permits KV and directory only beside a reviewed channel and keeps the production point closed", () => {
   const keys = permissionKeys({
     provides: ["identity-source@1", "channel@1", "directory@1"],
     permissions: {

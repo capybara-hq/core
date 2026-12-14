@@ -18,6 +18,7 @@ import type { ExtensionEffects } from "../../src/ctx/durable-effects.service.js"
 import { bindCredentialResponse, credentialResponseSignals } from "../../src/ctx/net.js";
 import { createScopedSecrets } from "../../src/ctx/secrets.js";
 import { createIsolatedBroker } from "../../src/extensions/isolated/broker.js";
+import { ChannelExchange } from "../../src/extensions/isolated/codecs/channel.js";
 import {
   CodecInvocation,
   type CodecScope,
@@ -1314,7 +1315,6 @@ it("reserves a shared slot before dialing and fences duplex directions by invoca
 });
 
 it("refuses an upload until the invocation has pulled the entire host attachment", async () => {
-  const { ChannelExchange } = await import("../../src/extensions/isolated/codecs/channel.js");
   const sender = {
     mode: "org",
     orgId: "org-a",
