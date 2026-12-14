@@ -3,7 +3,9 @@ import {
   DeviceOfflineError,
   DialInAnswerTimeoutError,
   type ExtensionContext,
+  parseHostServiceStop,
 } from "@capybara-hq/plugin-sdk";
+import { parseDeviceFrame } from "@capybara-hq/plugin-sdk/device-protocol";
 import { Inject, Injectable } from "@nestjs/common";
 import type { Redis } from "ioredis";
 import { deviceNotFound, machineRevoked } from "../devices/errors.js";
@@ -19,11 +21,14 @@ import {
 } from "../sandbox/request-not-sent.js";
 import {
   type DialInConnectionFence,
+  hostStopOf,
   type QueuedCancel,
   type QueuedRequest,
   type QueuedStop,
   type ReadResult,
   readStoredResult,
+  timedBody,
+  transitClock,
 } from "./envelope.js";
 import {
   deviceLeaseKey,
@@ -31,6 +36,7 @@ import {
   deviceReqTopic,
   deviceResKey,
   deviceResTopic,
+  deviceTransportKey,
 } from "./keys.js";
 import { type DeviceConnectionInfo, type DeviceTargetState, DeviceTargets } from "./targets.js";
 
@@ -134,6 +140,7 @@ type Outcome =
 
 /** The options of {@link DialInRelay.request}. */
 export interface DialInRequestOptions {
+  expectedConnectionId?: string;
   /** How long the machine may take (sent to it as `deadlineMs`). */
   timeoutMs: number;
   /** The caller's signal: aborting gives the request up and rejects with its reason. */
@@ -193,7 +200,12 @@ export class DialInRelay {
 
   /** Whether a gateway replica holds the machine's connection now. */
   async online(deviceId: string): Promise<boolean> {
-    return (await this.locks.holderOf(deviceLeaseKey(deviceId))) !== null;
+    const lease = await this.locks.holderOf(deviceLeaseKey(deviceId));
+    return (
+      lease !== null &&
+      !!(await this.redis.exists(deviceTransportKey(deviceId, lease))) &&
+      (await this.locks.holderOf(deviceLeaseKey(deviceId))) === lease
+    );
   }
 
   /**
@@ -216,10 +228,8 @@ export class DialInRelay {
    * keeps, never put into a frame.
    */
   async connection(deviceId: string): Promise<DeviceConnectionInfo> {
-    if (await this.online(deviceId)) {
-      const current = await this.targets.current(deviceId);
-      if (current) return current;
-    }
+    const current = await this.targets.current(deviceId);
+    if (current) return current;
     throw this.goneError(await this.targetState(deviceId)) ?? deviceOffline();
   }
 
@@ -253,6 +263,8 @@ export class DialInRelay {
    */
   async notify(deviceId: string, body: unknown, deadlineMs = 30_000): Promise<boolean> {
     try {
+      if (hostStopOf(body)) return false;
+      const queuedAt = await this.transitStart(body);
       if (!(await this.online(deviceId))) return false;
       const current = await this.targets.current(deviceId);
       if (!current) return false;
@@ -264,6 +276,7 @@ export class DialInRelay {
         id,
         deadlineMs,
         body,
+        queuedAt,
         connectionId: current.connectionId,
         maxFrameBytes: current.maxFrameBytes,
       };
@@ -277,6 +290,15 @@ export class DialInRelay {
     } catch (e) {
       this.log.warn("device notification not queued", { deviceId, error: errMsg(e) });
       return false;
+    }
+  }
+
+  private async transitStart(body: unknown): Promise<number> {
+    if (!timedBody(body)) return 0;
+    try {
+      return (await transitClock(() => this.redis.time()))("start");
+    } catch {
+      throw new DeviceRequestNotSentError("Unable to establish a reliable relay clock");
     }
   }
 
@@ -294,6 +316,13 @@ export class DialInRelay {
   async request(deviceId: string, body: unknown, opts: DialInRequestOptions): Promise<unknown> {
     const signal = opts.signal ?? new AbortController().signal;
     signal.throwIfAborted();
+    const stop = hostStopOf(body);
+    if (stop) {
+      if (!opts.expectedConnectionId)
+        throw new DeviceRequestNotSentError("Host stop requires a pinned connection");
+      body = { op: "service.stopHost", ...stop };
+    }
+    const queuedAt = await this.transitStart(body);
     let current: DeviceConnectionInfo;
     try {
       // liveness first: a deleted device or a revoked machine keeps its typed error (R27)
@@ -308,9 +337,11 @@ export class DialInRelay {
       maxFrameBytes: current.maxFrameBytes,
     };
     if (
-      opts.connection &&
-      (connection.connectionId !== opts.connection.connectionId ||
-        connection.maxFrameBytes !== opts.connection.maxFrameBytes)
+      (opts.expectedConnectionId !== undefined &&
+        opts.expectedConnectionId !== connection.connectionId) ||
+      (opts.connection &&
+        (connection.connectionId !== opts.connection.connectionId ||
+          connection.maxFrameBytes !== opts.connection.maxFrameBytes))
     )
       // nothing was queued: the request was definitely not sent
       throw new DeviceRequestNotSentError(
@@ -319,7 +350,7 @@ export class DialInRelay {
     // the program run the request goes to: the drain sends it only on this connection (a newer
     // one refuses it as not sent), so a later connection of another run proves its result lost
     const sentToRun = current.programRunId;
-    const fenced = opts.fenced === true;
+    const fenced = opts.fenced === true || opts.expectedConnectionId !== undefined;
     if (!Number.isFinite(opts.timeoutMs) || opts.timeoutMs <= 0)
       throw new RangeError(`timeoutMs must be a positive number, got ${opts.timeoutMs}`);
     if (body === undefined) throw new TypeError("a dial-in request needs a body");
@@ -331,7 +362,7 @@ export class DialInRelay {
     const wire = JSON.stringify({ type: "req", id, deadlineMs, body });
     if (Buffer.byteLength(wire) > connection.maxFrameBytes)
       throw new DialInFrameTooLargeError(connection.maxFrameBytes);
-    const queued: QueuedRequest = { type: "req", id, deadlineMs, body, ...connection };
+    const queued: QueuedRequest = { type: "req", id, deadlineMs, body, queuedAt, ...connection };
     const reqJson = JSON.stringify(queued);
     signal.throwIfAborted();
 
@@ -452,6 +483,19 @@ export class DialInRelay {
         await this.quietly("delete the result", deviceId, () => this.redis.del(deviceResKey(id)));
         // only the gateway's marker says a request never reached the machine
         if (r.res.notSent !== undefined) throw new DeviceRequestNotSentError(r.res.notSent);
+        if (stop) {
+          const response = r.res.body;
+          if (
+            typeof response === "object" &&
+            response !== null &&
+            "ok" in response &&
+            response.ok === false
+          )
+            return response;
+          const ack = parseDeviceFrame(response, "res");
+          if (!ack.ok) throw new Error("Missing host stop receipt");
+          parseHostServiceStop(ack.result, stop);
+        }
         return r.res.body;
       }
       if (r.error instanceof Error) {

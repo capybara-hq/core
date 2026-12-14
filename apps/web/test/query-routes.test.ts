@@ -21,8 +21,8 @@ import { matchRoute, ROUTES } from "../src/lib/query/routes";
 import { pluginInstallsQuery } from "../src/lib/query/settings";
 import { prefetchRoute } from "../src/lib/server/query";
 import { json, stubApi } from "./support/api";
+import { ownerRoutes } from "./support/owner";
 import { ME } from "./support/render";
-import { signingRoutes } from "./support/signing";
 
 vi.mock("server-only", () => ({}));
 // `entry` replaces the matched route entry while set (a test's own `then`).
@@ -363,31 +363,28 @@ describe("the route table", () => {
   });
 
   it.each([
-    { owner: false, loggedOut: false, hosts: false, signing: false },
-    { owner: true, loggedOut: true, hosts: true, signing: false },
-    { owner: true, loggedOut: false, hosts: true, signing: true },
+    { owner: false, loggedOut: false, hosts: false },
+    { owner: true, loggedOut: true, hosts: true },
+    { owner: true, loggedOut: false, hosts: true },
   ])(
-    "the device page gates private hosts and signing reads (owner=$owner, loggedOut=$loggedOut)",
-    async ({ owner, loggedOut, hosts, signing }) => {
+    "the device page gates private hosts and grant reads (owner=$owner, loggedOut=$loggedOut)",
+    async ({ owner, loggedOut, hosts }) => {
       const D = "/api/v1/orgs/o1/devices/d1";
       const calls = stubApi({
-        [`GET ${D}`]: () => json(200, { device: { id: "d1", dialIn: owner, loggedOut } }),
+        [`GET ${D}`]: () =>
+          json(200, {
+            device: { id: "d1", provider: { declarations: { owner } }, dialIn: owner, loggedOut },
+          }),
         [`GET ${D}/projects`]: () => json(200, { projects: [], base: null, supported: true }),
-        ...signingRoutes(D),
+        ...ownerRoutes(D),
         [`GET ${D}/private-hosts`]: () => json(200, { items: [] }),
       });
       const qc = makeQueryClient();
       await expect(prefetchRoute(qc, "/devices/d1", { me: ME, orgId: "o1" })).resolves.toBe("ok");
       const expected = [D, `${D}/projects`];
       if (hosts) expected.push(`${D}/private-hosts`);
-      if (signing) {
-        expected.push(
-          "/api/v1/orgs/o1/signing-keys",
-          `${D}/signing-requests`,
-          `${D}/machine-consents`,
-          `${D}/delegations`,
-        );
-      }
+      expected.push(`${D}/machine-consents`);
+      if (owner) expected.push(`${D}/host-decisions`, `${D}/delegations`);
       expect(calls.map((c) => c.url).sort()).toEqual(expected.sort());
     },
   );

@@ -1,34 +1,47 @@
-import type { SignedApproval } from "./device-signed-approval.js";
 /**
- * Device provider contract `device-provider@1`: a multi, brokered, org-scoped extension point
- * (only the kernel's `SandboxService` consumes it; `requires` orders loading and grants no access). The provider implements only the
- * primitives below; the kernel builds `glob` / `grep` / `edit` from `exec` plus `readFile` /
- * `writeFile`.
+ * Device provider contract `device-provider@2` (device model simplification design, §6.4): a
+ * multi, brokered, org-scoped extension point (only the kernel's `SandboxService` consumes it;
+ * `requires` orders loading and grants no access). The provider implements only the primitives
+ * below; the kernel builds `glob` / `grep` / `edit` from `exec` plus `readFile` / `writeFile`.
  *
  * A device separates its **file system** from its **instance**: the file system
  * (`createFileSystem`) lives until the device is deleted (`destroyFileSystem`); instances
  * (`create`) attach to it and come and go (`destroy` drops the instance and keeps the files).
+ *
+ * Every work call carries the {@link OperationRules} the kernel computed for it; the provider
+ * enforces them inside its fixed rules and states what it can enforce in its static
+ * {@link DeviceProviderDeclarations}.
  */
 
 import { createHash } from "node:crypto";
-import type {
-  SandboxBackground,
-  SandboxBrowse,
-  SandboxBrowseScope,
-  SandboxOperation,
-  SandboxOperationRef,
-  SandboxOperationScope,
-  SandboxPermissionSupport,
-  SandboxPreparation,
-  SandboxPreparationScope,
-} from "./device-operation.js";
-import type { ExecNetworkReport } from "./device-rules.js";
-import type { DeviceSignedOp, DeviceSignedResult } from "./device-signed-approval.js";
+import {
+  type Deadline,
+  type HostServiceStop,
+  parseDeadline,
+  type Refresh,
+  type RefreshAck,
+  type ServicePlacement,
+  type TreeStop,
+} from "./device-controls.js";
+import {
+  type ExecNetworkReport,
+  type LowerCeiling,
+  type MachineConsent,
+  type OperationRules,
+  parseExecNetworkReport,
+  parseOperationRules,
+} from "./device-rules.js";
+import type { ServiceAdmission } from "./device-service.js";
 import type { DialInHandler } from "./dial-in.js";
 import type { AddressClass } from "./network-classes.js";
+import type {
+  ServiceNetworkAck,
+  ServiceNetworkRoute,
+  ServiceNetworkSnapshot,
+} from "./service-network.js";
 
 /** Device provider extension point ref. */
-export const DEVICE_PROVIDER_EXTENSION_POINT = "device-provider@1";
+export const DEVICE_PROVIDER_EXTENSION_POINT = "device-provider@2";
 
 /** The roots inside the sandbox the model may access. */
 export const SANDBOX_ROOTS = ["/workspace", "/skills", "/tmp"] as const;
@@ -36,20 +49,19 @@ export const SANDBOX_ROOTS = ["/workspace", "/skills", "/tmp"] as const;
 const MAX_PATH_LENGTH = 4096;
 
 /**
- * Sandbox resource and network limits: what lifecycle create and update carry (resources and the
- * outer network only; each operation's scope says how it runs). A provider that ignores `network`
- * still runs: it then behaves as an allowlisted sandbox (the safe direction).
+ * The resource limits lifecycle calls carry (`createFileSystem`, `create`). There is no network
+ * here: what a command may reach comes with each call's {@link OperationRules}.
  */
 export interface SandboxLimits {
   cpu: number;
   memoryMb: number;
   diskMb: number;
   /**
-   * The network the instance (cloud) must enforce, or the allowlist a local device's sandbox
-   * intersects with its own list (`open-public` is for cloud instances only). Each entry of
-   * `hosts` passes {@link validateAllowHost}.
+   * The longest one command may run, in seconds. Every `exec` and background start carries its own
+   * `timeoutMs`, at most this; a provider may use it as the instance-wide bound of its in-sandbox
+   * time limit.
    */
-  network: { kind: "open-public" | "allowlist"; hosts: string[] };
+  maxCommandSeconds: number;
 }
 
 /** The absolute roots inside one instance (a device may place them anywhere on its host). */
@@ -72,6 +84,14 @@ export interface SandboxHandle {
   id: string;
   /** The instance's roots; absent means {@link DEFAULT_SANDBOX_ROOTS}. */
   roots?: SandboxRoots;
+  /**
+   * Reserved for the kernel. Discard any provider-returned value. On every call carrying
+   * rules after creation, the kernel stamps a fresh handle copy with the device generation
+   * committed for those rules. Never retag delayed work with a newer generation.
+   * Every provider declaring `egressAllowlist` must enforce this fence at publication
+   * (see {@link DeviceProvider}). Other providers may ignore it.
+   */
+  networkFence?: DeviceFence;
 }
 
 /** The roots of an instance, falling back to {@link DEFAULT_SANDBOX_ROOTS}. */
@@ -85,115 +105,174 @@ export interface FileSystemHandle {
   id: string;
 }
 
-/** Who runs an `exec` (informational in phase 1: audit and attribution). */
-export interface SandboxActor {
+/**
+ * What a provider can enforce, declared once and never changed at run time (design §5.1). The
+ * kernel reads them at registration ({@link assertDeviceProviderDeclarations}) and never sends a
+ * provider rules it did not declare it can enforce.
+ */
+export interface DeviceProviderDeclarations {
+  /**
+   * The device belongs to one person, whose machine it is (a dial-in device). The provider gets
+   * write roots, never `"instance"`, and an open public network, never an allowlist.
+   *
+   * Apply the machine owner's local consent and fixed restrictions to every operation.
+   */
+  owner: boolean;
+  /**
+   * The provider can run an approved call outside its sandbox (`rules.outsideSandbox`). Requires
+   * `owner`.
+   */
+  outsideSandbox: boolean;
+  /**
+   * The provider can admit named private-network hosts (`rules.privateHosts`) and reports the
+   * private hosts a command was refused and reached. Without it the kernel sends no private hosts
+   * and every private address stays closed.
+   */
+  privateHosts: boolean;
+  /**
+   * The provider can hold the public network to an allowlist (`rules.publicNetwork.allowlist`).
+   * Declaring this always requires network fencing, even for open rules and test providers.
+   * Owner devices get open public networking. A non-owner provider without this capability
+   * is unavailable in an org whose device network is an allowlist.
+   */
+  egressAllowlist: boolean;
+  /**
+   * The provider can run device services on the owner's machine outside the sandbox
+   * (`DeviceServiceSpec.host`). Requires `owner`.
+   */
+  hostServices: boolean;
+}
+
+const DECLARATION_KEYS = [
+  "owner",
+  "outsideSandbox",
+  "privateHosts",
+  "egressAllowlist",
+  "hostServices",
+] as const;
+
+/**
+ * Checks a provider's declarations and returns a frozen copy: a plain object with exactly the five
+ * keys of {@link DeviceProviderDeclarations}, each a boolean; `outsideSandbox` and `hostServices`
+ * require `owner`. Throws a `TypeError` with a sentence naming the broken rule.
+ */
+export function assertDeviceProviderDeclarations(d: unknown): DeviceProviderDeclarations {
+  if (!isRecord(d)) throw new TypeError("device provider declarations must be an object");
+  const proto = Object.getPrototypeOf(d);
+  if (proto !== Object.prototype && proto !== null)
+    throw new TypeError("device provider declarations must be a plain object");
+  for (const k of Reflect.ownKeys(d))
+    if (!(DECLARATION_KEYS as readonly PropertyKey[]).includes(k))
+      throw new TypeError(`device provider declarations: unknown key ${String(k)}`);
+  const out = {} as DeviceProviderDeclarations;
+  for (const k of DECLARATION_KEYS) {
+    const value = Object.getOwnPropertyDescriptor(d, k)?.value;
+    if (typeof value !== "boolean")
+      throw new TypeError(`device provider declarations: ${k} must be a boolean`);
+    out[k] = value;
+  }
+  if (out.outsideSandbox && !out.owner)
+    throw new TypeError(
+      "device provider declarations: outsideSandbox requires owner (only a device with an owner runs calls outside its sandbox)",
+    );
+  if (out.hostServices && !out.owner)
+    throw new TypeError(
+      "device provider declarations: hostServices requires owner (only a device with an owner runs host services)",
+    );
+  return Object.freeze(out);
+}
+
+/** Who runs an `exec` (audit and attribution; the provider records it and does not act on it). */
+export interface ExecActor {
   accountId: string;
   conversationId: string;
-  /**
-   * The run the command serves. The kernel uses it to route run grants (network hosts allowed
-   * for the rest of a run) to a connected device; informational for other providers.
-   */
+  /** The run the command serves. */
   runId?: string;
 }
 
-/**
- * The layer that refused a network host: `device` (the org allows it, the device's local policy
- * does not), `org` (not in the org's effective egress), `address` (an IP literal or a name that
- * points to a private or local address; never grantable), `unknown`.
- */
-export type NetworkBlockLayer = "device" | "org" | "address" | "unknown";
+/** The maximum number of milliseconds a command tag may be ahead of the provider clock. */
+export const CLOCK_SKEW_MS = 120_000;
 
 /**
- * A host a device service saw refused, with the layer that refused it
- * (`ctx.deviceAccess.reportBlockedHosts`), the refused port and, for a closed address, its class.
- * A `localhost` or loopback literal refused at the `address` layer is what a loopback port ask
- * starts from.
+ * Grammar for internal labels and tags in status, tail and kill calls. New commands
+ * require the stricter UUIDv7 form checked by {@link deviceExecTagTime}.
  */
-export interface ServiceBlockedHost {
-  host: string;
-  layer: NetworkBlockLayer;
-  /** The refused port; absent: the HTTPS port (443). */
-  port?: number;
-  /**
-   * The closed address class when `layer` is `address` and known (`classifyAddress`, or
-   * `loopback` for `localhost`).
-   */
-  class?: AddressClass;
+export const SANDBOX_TAG_RE = /^[a-z0-9-]{1,64}$/;
+
+const UUID_V4_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+const UUID_V7_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+
+/**
+ * Creates one UUIDv7 command tag from Unix time in milliseconds and a fresh UUIDv4
+ * (`deviceExecTag(Date.now(), randomUUID())`). The low 74 random bits and RFC variant
+ * come from the supplied UUID. Throws TypeError for invalid inputs.
+ */
+export function deviceExecTag(issuedAtMs: number, randomUuid: string): string {
+  if (!Number.isSafeInteger(issuedAtMs) || issuedAtMs < 0 || issuedAtMs >= 2 ** 48)
+    throw new TypeError("issuedAtMs must be an unsigned 48-bit integer");
+  if (typeof randomUuid !== "string" || !UUID_V4_RE.test(randomUuid))
+    throw new TypeError("randomUuid must be a lowercase UUIDv4");
+  const time = issuedAtMs.toString(16).padStart(12, "0");
+  return `${time.slice(0, 8)}-${time.slice(8)}-7${randomUuid.slice(15)}`;
+}
+
+/** Returns the tag's Unix time in milliseconds, or null unless it is a lowercase UUIDv7. */
+export function deviceExecTagTime(tag: string): number | null {
+  if (typeof tag !== "string" || !UUID_V7_RE.test(tag)) return null;
+  return Number.parseInt(tag.slice(0, 8) + tag.slice(9, 13), 16);
 }
 
 /**
- * The only hosts a loopback port grant reaches (`ctx.deviceAccess.grantLoopbackPort`): the IPv4
- * and IPv6 loopback literals and the name `localhost`, which the device dials without DNS. Every
- * other loopback literal (`127.0.0.2`) and every private, link-local or metadata address stays
- * closed.
- */
-export const LOOPBACK_GRANT_HOSTS = Object.freeze(["127.0.0.1", "::1", "localhost"] as const);
-
-/**
- * Whether `host` is one of {@link LOOPBACK_GRANT_HOSTS}: `::1` may also be written `[::1]`, and
- * `localhost` matches case-insensitively. A trailing dot, a subdomain of `localhost` or an
- * IPv4-mapped address is not one.
- */
-export function isLoopbackGrantHost(host: string): boolean {
-  const h = host.toLowerCase();
-  return h === "127.0.0.1" || h === "::1" || h === "[::1]" || h === "localhost";
-}
-
-/**
- * Well-known database ports (PostgreSQL, MySQL, Redis, MongoDB): a grant to one is allowed but
- * flagged (`LoopbackGrantView.database`) and named in the approval and review texts.
- */
-export const LOOPBACK_DATABASE_PORTS: readonly number[] = Object.freeze([5432, 3306, 6379, 27017]);
-
-/** The most live loopback port grants one device service holds at once. */
-export const LOOPBACK_MAX_PORTS_PER_SERVICE = 32;
-
-/**
- * The layer of a refusal by a device's sandbox proxy, read from the reason the proxy gives: the
- * status phrase of its 403 answer to a CONNECT, or the reason in its violation line
- * (`deny network-outbound <host>:<port> (<reason>)`).
+ * One command ({@link DeviceProvider.exec}, {@link DeviceProvider.startBackground}).
  *
- * - `address`: the destination's address is closed (an IP literal in a closed class, or a name
- *   resolving to a private or local address: "address is …", "resolved to …"), or the host is
- *   malformed. No host grant reaches it, only a command run outside the sandbox.
- * - `device`: the host is not on the operation's allowlist ("host is not on the allow list").
- * - `unknown`: any other reason (a proxy that names none, a failed fake-IP lookup).
+ * - `maxOutputBytes` caps stdout and stderr **combined**; the rest is dropped and `truncated` is
+ *   true (for a background command: the output the provider retains for
+ *   {@link DeviceProvider.backgroundTail}).
+ * - `timeoutMs`: the provider stops the command after it, and the command also kills itself inside
+ *   the sandbox shortly (a few seconds) after it, so it ends even when the kernel replica or the
+ *   connection that started it is gone.
+ * - `tag` is a fresh UUIDv7 from {@link deviceExecTag}. Keep it stable across retries,
+ *   status, tail and kill. Never reuse it for another command.
+ * - `rules`: what the command may write and reach ({@link OperationRules}).
  */
-export function sandboxProxyRefusalLayer(reason: string): NetworkBlockLayer {
-  const r = reason.trim().toLowerCase();
-  if (r.startsWith("address is ") || r.startsWith("resolved to ") || r === "malformed host")
-    return "address";
-  if (r === "host is not on the allow list") return "device";
-  return "unknown";
-}
-
-/**
- * A host a command was refused, as a provider of a device without an owner reports it (a device
- * with an owner reports an {@link ExecNetworkReport} instead).
- */
-export interface NetworkBlockedHost {
-  /** The host as the proxy saw it (IPv6 literals bracketed). */
-  host: string;
-  port: number;
-  layer: NetworkBlockLayer;
+export interface ExecRequest {
+  command: string;
+  cwd?: string;
+  env?: Record<string, string>;
+  timeoutMs: number;
+  maxOutputBytes: number;
+  tag: string;
+  actor: ExecActor;
+  /** Required for grant-bound work. Install before launch, independently of the RPC timeout. */
+  deadline?: Deadline;
+  rules: OperationRules;
+  /**
+   * Only for a managed background start. Retain output at this path until the deadline.
+   * The machine checks that the retention deadline is in the future at admission.
+   * The task id (`bt_` then six lowercase base32 characters) is a label. Never derive a path from it.
+   */
+  background?: { outputPath: string; retainUntilMs: number; taskId: string };
 }
 
 /** Result of a command. */
 export interface ExecResult {
   /** null on timeout or when aborted while running (`timedOut` is then true / false). */
   exitCode: number | null;
+  timedOut: boolean;
   stdout: string;
   stderr: string;
   truncated: boolean;
-  timedOut: boolean;
   /**
-   * What the command met on the network (optional for every provider). A device with an owner
-   * reports the private hosts it was refused and reached ({@link ExecNetworkReport}). A device
-   * without an owner reports its refusals: at most `MAX_NETWORK_BLOCKED_HOSTS` hosts, deduped by
-   * host; the kernel recomputes the `org` layer itself and never trusts a provider's word that the
-   * org allows a host.
+   * The private hosts the command was refused and reached ({@link ExecNetworkReport}), from a
+   * provider declaring `privateHosts`. The provider deduplicates each list and keeps at most
+   * `EXEC_NETWORK_REPORT_MAX` entries per list; metadata is never reported.
    */
-  network?: ExecNetworkReport | { blocked: NetworkBlockedHost[] };
+  network?: ExecNetworkReport;
+  /**
+   * The command was refused a write at `path` (outside `rules.writeRoots`), reported when the
+   * provider can tell, so a person can be asked about it.
+   */
+  writeRefused?: { path: string };
   /**
    * The paths of the command's writes a device with an owner did not copy to the machine (Linux:
    * each sandboxed command writes an overlay, and the device merges only what the macOS rules let a
@@ -230,7 +309,7 @@ export const EXEC_MERGE_COUNT_MAX = 1_000_000;
 
 /**
  * What a command's writes became on the machine ({@link ExecResult}'s merge fields): reported by
- * an exec result and, for a background command, by its exited status and its already-exited stop.
+ * an exec result and, for a background command, by its exited status.
  */
 export type ExecWriteMerge = Pick<
   ExecResult,
@@ -254,7 +333,10 @@ export function parseExecWriteMerge(r: Readonly<Record<string, unknown>>): ExecW
       const paths = (r[list] as unknown[])
         .filter((p): p is string => typeof p === "string" && !validateSandboxPathShape(p).length)
         .slice(0, EXEC_DROPPED_MAX);
-      if (paths.length > 0) out[list] = paths;
+      if (paths.length > 0) {
+        Object.freeze(paths);
+        out[list] = paths;
+      }
     }
     const n = r[count];
     const listed = out[list]?.length ?? 0;
@@ -267,14 +349,320 @@ export function parseExecWriteMerge(r: Readonly<Record<string, unknown>>): ExecW
   return out;
 }
 
+const isRecord = (v: unknown): v is Record<string, unknown> =>
+  typeof v === "object" && v !== null && !Array.isArray(v);
+
+function exactKeys(v: Record<string, unknown>, keys: readonly string[], what: string): void {
+  for (const k of Object.keys(v)) {
+    if (!keys.includes(k)) throw new TypeError(`${what}: unknown key ${k}`);
+  }
+}
+
+function positiveInteger(v: unknown, what: string): number {
+  if (typeof v !== "number" || !Number.isSafeInteger(v) || v <= 0)
+    throw new TypeError(`${what} must be a positive integer`);
+  return v;
+}
+
+/** The most environment variables one {@link ExecRequest} sets. */
+export const EXEC_ENV_MAX_ENTRIES = 256;
+
+function boundedId(v: unknown, what: string): string {
+  if (typeof v !== "string" || v === "" || v.length > 128)
+    throw new TypeError(`${what} must be a non-empty string of at most 128 characters`);
+  return v;
+}
+
+/**
+ * Strictly parses an {@link ExecRequest} and returns a frozen copy; throws a `TypeError` naming the
+ * field. `command` is non-empty; `cwd` an absolute path; `env` at most {@link EXEC_ENV_MAX_ENTRIES}
+ * entries, each a non-empty name without `=` or NUL and a string value without NUL; `timeoutMs` and
+ * `maxOutputBytes` positive integers; `tag` passes {@link deviceExecTagTime}; `rules` passes
+ * `parseOperationRules`. Unknown keys are refused.
+ */
+export function parseExecRequest(x: unknown): ExecRequest {
+  if (!isRecord(x)) throw new TypeError("exec request must be an object");
+  exactKeys(
+    x,
+    [
+      "command",
+      "cwd",
+      "env",
+      "timeoutMs",
+      "maxOutputBytes",
+      "tag",
+      "actor",
+      "rules",
+      "deadline",
+      "background",
+    ],
+    "exec request",
+  );
+  if (typeof x.command !== "string" || x.command === "")
+    throw new TypeError("exec request command must be a non-empty string");
+  let cwd: string | undefined;
+  if (x.cwd !== undefined) {
+    const problems = typeof x.cwd === "string" ? validateSandboxPathShape(x.cwd) : ["not a path"];
+    if (problems.length > 0) throw new TypeError(`exec request cwd: ${problems.join("; ")}`);
+    cwd = x.cwd as string;
+  }
+  let env: Record<string, string> | undefined;
+  if (x.env !== undefined) {
+    if (!isRecord(x.env)) throw new TypeError("exec request env must be an object");
+    const entries = Object.entries(x.env);
+    if (entries.length > EXEC_ENV_MAX_ENTRIES)
+      throw new TypeError(`exec request env must have at most ${EXEC_ENV_MAX_ENTRIES} entries`);
+    env = Object.create(null) as Record<string, string>;
+    for (const [k, v] of entries) {
+      if (k === "" || k.includes("=") || k.includes("\0"))
+        throw new TypeError("exec request env names must be non-empty, without = or NUL");
+      if (typeof v !== "string" || v.includes("\0"))
+        throw new TypeError(`exec request env ${k} must be a string without NUL`);
+      env[k] = v;
+    }
+    Object.freeze(env);
+  }
+  let background: ExecRequest["background"];
+  if (x.background !== undefined) {
+    if (!isRecord(x.background)) throw new TypeError("exec request background must be an object");
+    exactKeys(x.background, ["outputPath", "retainUntilMs", "taskId"], "exec request background");
+    const { outputPath, retainUntilMs, taskId } = x.background;
+    if (typeof outputPath !== "string" || validateSandboxPathShape(outputPath).length)
+      throw new TypeError("exec request background.outputPath must be an absolute path");
+    if (typeof taskId !== "string" || !/^bt_[a-z2-7]{6}$/.test(taskId))
+      throw new TypeError(
+        "exec request background.taskId must be bt_ followed by six lowercase base32 characters",
+      );
+    background = Object.freeze({
+      outputPath,
+      retainUntilMs: positiveInteger(retainUntilMs, "exec request background.retainUntilMs"),
+      taskId,
+    });
+  }
+  const timeoutMs = positiveInteger(x.timeoutMs, "exec request timeoutMs");
+  const maxOutputBytes = positiveInteger(x.maxOutputBytes, "exec request maxOutputBytes");
+  if (typeof x.tag !== "string" || deviceExecTagTime(x.tag) === null)
+    throw new TypeError("exec request tag must be a lowercase UUIDv7");
+  if (!isRecord(x.actor)) throw new TypeError("exec request actor must be an object");
+  exactKeys(x.actor, ["accountId", "conversationId", "runId"], "exec request actor");
+  const actor: ExecActor = {
+    accountId: boundedId(x.actor.accountId, "exec request actor.accountId"),
+    conversationId: boundedId(x.actor.conversationId, "exec request actor.conversationId"),
+    ...(x.actor.runId !== undefined && {
+      runId: boundedId(x.actor.runId, "exec request actor.runId"),
+    }),
+  };
+  let rules: OperationRules;
+  try {
+    rules = parseOperationRules(x.rules);
+  } catch (e) {
+    if (e instanceof TypeError) throw new TypeError(`exec request rules: ${e.message}`);
+    throw e;
+  }
+  return Object.freeze({
+    command: x.command,
+    ...(cwd !== undefined && { cwd }),
+    ...(env !== undefined && { env }),
+    timeoutMs,
+    maxOutputBytes,
+    tag: x.tag,
+    actor: Object.freeze(actor),
+    ...(x.deadline !== undefined && { deadline: parseDeadline(x.deadline) }),
+    ...(background && { background }),
+    rules,
+  });
+}
+
+/**
+ * Strictly parses an {@link ExecResult} and returns a frozen copy; throws a `TypeError` naming the
+ * field. `exitCode` is an integer or null; `network` passes `parseExecNetworkReport` (each list
+ * deduplicated, at most `EXEC_NETWORK_REPORT_MAX` entries); `writeRefused.path` is an absolute
+ * path. Unknown keys are refused.
+ */
+export function parseExecResult(x: unknown): ExecResult {
+  if (!isRecord(x)) throw new TypeError("exec result must be an object");
+  exactKeys(
+    x,
+    [
+      "exitCode",
+      "timedOut",
+      "stdout",
+      "stderr",
+      "truncated",
+      "network",
+      "writeRefused",
+      "dropped",
+      "droppedCount",
+      "conflicts",
+      "conflictCount",
+      "mergeError",
+    ],
+    "exec result",
+  );
+  const { exitCode, timedOut, stdout, stderr, truncated } = x;
+  if (exitCode !== null && (typeof exitCode !== "number" || !Number.isSafeInteger(exitCode)))
+    throw new TypeError("exec result exitCode must be an integer or null");
+  if (typeof timedOut !== "boolean") throw new TypeError("exec result timedOut must be a boolean");
+  if (typeof stdout !== "string") throw new TypeError("exec result stdout must be a string");
+  if (typeof stderr !== "string") throw new TypeError("exec result stderr must be a string");
+  if (typeof truncated !== "boolean")
+    throw new TypeError("exec result truncated must be a boolean");
+  let network: ExecNetworkReport | undefined;
+  if (x.network !== undefined) {
+    try {
+      network = parseExecNetworkReport(x.network);
+    } catch (e) {
+      if (e instanceof TypeError) throw new TypeError(`exec result network: ${e.message}`);
+      throw e;
+    }
+  }
+  let writeRefused: { path: string } | undefined;
+  if (x.writeRefused !== undefined) {
+    if (!isRecord(x.writeRefused))
+      throw new TypeError("exec result writeRefused must be an object");
+    exactKeys(x.writeRefused, ["path"], "exec result writeRefused");
+    const p = x.writeRefused.path;
+    const problems = typeof p === "string" ? validateSandboxPathShape(p) : ["not a path"];
+    if (problems.length > 0)
+      throw new TypeError(`exec result writeRefused.path: ${problems.join("; ")}`);
+    writeRefused = Object.freeze({ path: p as string });
+  }
+  return Object.freeze({
+    exitCode: exitCode as number | null,
+    timedOut,
+    stdout,
+    stderr,
+    truncated,
+    ...(network !== undefined && { network }),
+    ...(writeRefused !== undefined && { writeRefused }),
+    ...parseExecWriteMerge(x),
+  });
+}
+
+/** The state of a tagged command ({@link DeviceProvider.backgroundStatus}). */
+export interface ExecStatus extends ExecWriteMerge {
+  /**
+   * `running`; `exited` (it ended: finished, timed out, killed or aborted); `unknown` (the provider
+   * can prove the tag never started on this instance). `too_old` means the tag falls outside
+   * retained history. Its outcome is uncertain. Never rerun it.
+   * On a suspended or paused instance a provider
+   * that cannot tell may answer `exited` without an exit code (`exitCode: null`): the outcome is
+   * unknown, and the call must not be run again.
+   */
+  state: "running" | "exited" | "unknown" | "too_old";
+  /**
+   * With `exited`: the exit code, null when it was killed, timed out or aborted, or when its
+   * outcome is unknown (a suspended or paused instance).
+   */
+  exitCode?: number | null;
+  /**
+   * Only for `exited` with `exitCode: null`, when the provider confirmed that its timeout
+   * ended the command. Omit for cancellation, uncertain exits and ordinary exit code 124.
+   */
+  timedOut?: true;
+  /** What the command met on the private network so far ({@link ExecResult.network}). */
+  network?: ExecNetworkReport;
+}
+
+/** The most bytes one {@link DeviceProvider.backgroundTail} returns. */
+export const DEVICE_BACKGROUND_TAIL_MAX_BYTES = 65_536;
+
+/**
+ * The fewest bytes a {@link DeviceProvider.backgroundTail} may ask for: one UTF-8 character, so a
+ * window that never splits a character always makes progress.
+ */
+export const DEVICE_BACKGROUND_TAIL_MIN_BYTES = 4;
+
+/** A window of a background command's retained output ({@link DeviceProvider.backgroundTail}). */
+export interface ExecTail {
+  stdout: string;
+  stderr: string;
+  /** Where the next window starts: the `fromByte` to ask with next. */
+  nextByte: number;
+  /** The provider dropped output past the command's `maxOutputBytes`. */
+  truncated: boolean;
+}
+
+/**
+ * A host a device service saw refused, with the layer that refused it
+ * (`ctx.deviceAccess.reportBlockedHosts`), the refused port and, for a closed address, its class.
+ * A `localhost` or loopback literal refused at the `address` layer is what a loopback port ask
+ * starts from.
+ */
+export interface ServiceBlockedHost {
+  host: string;
+  layer: NetworkBlockLayer;
+  /** The refused port; absent: the HTTPS port (443). */
+  port?: number;
+  /**
+   * The closed address class when `layer` is `address` and known (`classifyAddress`, or
+   * `loopback` for `localhost`).
+   */
+  class?: AddressClass;
+}
+
+/**
+ * The layer that refused a network host: `device` (the org allows it, the device's local policy
+ * does not), `org` (not in the org's effective egress), `address` (an IP literal or a name that
+ * points to a private or local address; never grantable), `unknown`.
+ */
+export type NetworkBlockLayer = "device" | "org" | "address" | "unknown";
+
+/**
+ * The only hosts a loopback port grant reaches (`ctx.deviceAccess.grantLoopbackPort`): the IPv4
+ * and IPv6 loopback literals and the name `localhost`, which the device dials without DNS. Every
+ * other loopback literal (`127.0.0.2`) and every private, link-local or metadata address stays
+ * closed.
+ */
+export const LOOPBACK_GRANT_HOSTS = Object.freeze(["127.0.0.1", "::1", "localhost"] as const);
+
+/**
+ * Whether `host` is one of {@link LOOPBACK_GRANT_HOSTS}: `::1` may also be written `[::1]`, and
+ * `localhost` matches case-insensitively. A trailing dot, a subdomain of `localhost` or an
+ * IPv4-mapped address is not one.
+ */
+export function isLoopbackGrantHost(host: string): boolean {
+  const h = host.toLowerCase();
+  return h === "127.0.0.1" || h === "::1" || h === "[::1]" || h === "localhost";
+}
+
+/**
+ * Well-known database ports (PostgreSQL, MySQL, Redis, MongoDB): a grant to one is allowed but
+ * flagged (`LoopbackGrantView.database`) and named in the approval and review texts.
+ */
+export const LOOPBACK_DATABASE_PORTS: readonly number[] = Object.freeze([5432, 3306, 6379, 27017]);
+
+/** The most live loopback port grants one device service holds at once. */
+export const LOOPBACK_MAX_PORTS_PER_SERVICE = 32;
+
+/**
+ * The layer of a refusal by a device's sandbox proxy, read from the reason the proxy gives: the
+ * status phrase of its 403 answer to a CONNECT, or the reason in its violation line
+ * (`deny network-outbound <host>:<port> (<reason>)`).
+ *
+ * - `address`: the destination's address is closed (an IP literal in a closed class, or a name
+ *   resolving to a private or local address: "address is …", "resolved to …"), or the host is
+ *   malformed. No host grant reaches it, only a command run outside the sandbox.
+ * - `device`: the host is not on the call's allowlist (`rules.publicNetwork.allowlist`: "host is
+ *   not on the allow list").
+ * - `unknown`: any other reason (a proxy that names none, a failed fake-IP lookup).
+ */
+export function sandboxProxyRefusalLayer(reason: string): NetworkBlockLayer {
+  const r = reason.trim().toLowerCase();
+  if (r.startsWith("address is ") || r.startsWith("resolved to ") || r === "malformed host")
+    return "address";
+  if (r === "host is not on the allow list") return "device";
+  return "unknown";
+}
+
 /**
  * The instance is definitely gone on the provider's side (container removed, E2B sandbox expired).
- * `exec` / `readFile` / `writeFile` / `stat` must throw it (not a plain Error) when they find the
- * instance gone; the kernel then rebuilds the instance and retries once. A transient connection
- * failure throws a plain error. In a managed operation (`operation()`), a gone instance found
- * **before** the request reached the machine throws a `DeviceRequestNotSentError` with this error
- * as its `cause`: the operation is then recorded as not started rather than as an unknown outcome,
- * and the instance is still rebuilt, so the call can be retried on it.
+ * Work calls throw this error when they find the instance gone. The kernel then rebuilds it.
+ * See {@link DeviceProvider.kill} for E2B cancellation after confirmed file system destruction.
+ * A transient connection failure throws a plain error. A gone instance
+ * found **before** the request reached the machine throws a {@link DeviceRequestNotSentError} with
+ * this error as its `cause`: the call is then recorded as not started rather than as an unknown
+ * outcome, and the instance is still rebuilt, so the call can be retried on it.
  */
 export class SandboxGoneError extends Error {
   readonly sandboxGone = true as const;
@@ -295,9 +683,152 @@ export function isSandboxGoneError(e: unknown): e is SandboxGoneError {
 }
 
 /**
- * A lifecycle call's fence (device update fencing design §3): the kernel passes it to `update`,
- * `create`, `destroy` and `destroyByName` made under the device's exclusive lease, so a provider
- * can refuse a call from a holder whose lease ended while the call was in flight.
+ * A provider owns the retirement claim for this instance, but a paused legacy snapshot
+ * needs a cold replacement on the same file system. Destruction remains unconfirmed.
+ * Only a kernel already replacing this instance under its exclusive lease may proceed
+ * to the authorized create. Preserve every pending stop until separately confirmed.
+ */
+export class DeviceReplacementRequiredError extends Error {
+  readonly deviceReplacementRequired = true as const;
+
+  constructor(message: string) {
+    super(message);
+    this.name = "DeviceReplacementRequiredError";
+  }
+}
+
+/** Recognizes the error across SDK copies. It carries no authority to select a provider. */
+export function isDeviceReplacementRequired(e: unknown): e is DeviceReplacementRequiredError {
+  return (
+    e instanceof Error &&
+    e.name === "DeviceReplacementRequiredError" &&
+    (e as { deviceReplacementRequired?: unknown }).deviceReplacementRequired === true
+  );
+}
+
+/** The permission profile selected for a conversation. */
+export type PermissionProfile = "request-approval" | "approve-for-me" | "full-access";
+
+/** Accepts only the supported permission profile names. */
+export function isPermissionProfile(value: unknown): value is PermissionProfile {
+  return value === "request-approval" || value === "approve-for-me" || value === "full-access";
+}
+
+/**
+ * Earlier work on the device has not settled, so it refused to start a new call: a definite
+ * refusal, nothing ran.
+ */
+export class SandboxWorkUnsettledError extends Error {
+  readonly sandboxWorkUnsettled = true as const;
+
+  constructor(message: string, opts?: ErrorOptions) {
+    super(message, opts && "cause" in opts ? { cause: opts.cause } : undefined);
+    this.name = "SandboxWorkUnsettledError";
+  }
+}
+
+/** Recognizes the name and tag across SDK copies without requiring this class's identity. */
+export function isSandboxWorkUnsettledError(e: unknown): e is SandboxWorkUnsettledError {
+  return (
+    e instanceof Error &&
+    e.name === "SandboxWorkUnsettledError" &&
+    (e as { sandboxWorkUnsettled?: unknown }).sandboxWorkUnsettled === true
+  );
+}
+
+/**
+ * The call is outside its rules (a write outside `rules.writeRoots`, a path the device never
+ * serves): a definite refusal, nothing ran.
+ */
+export class SandboxScopeDeniedError extends Error {
+  readonly sandboxScopeDenied = true as const;
+
+  constructor(message: string, opts?: ErrorOptions) {
+    super(message, opts && "cause" in opts ? { cause: opts.cause } : undefined);
+    this.name = "SandboxScopeDeniedError";
+  }
+}
+
+/** Recognizes the name and tag across SDK copies without requiring this class's identity. */
+export function isSandboxScopeDeniedError(e: unknown): e is SandboxScopeDeniedError {
+  return (
+    e instanceof Error &&
+    e.name === "SandboxScopeDeniedError" &&
+    (e as { sandboxScopeDenied?: unknown }).sandboxScopeDenied === true
+  );
+}
+
+/** The local maximum is disabled, or the machine cannot determine its value. */
+export type OutsideSandboxConsentReason = "disabled" | "unreadable";
+export interface OutsideSandboxConsentRefusal {
+  reason: OutsideSandboxConsentReason;
+}
+
+/** A scope denial with a stable prefix for the kernel to recognize. */
+export function outsideSandboxConsentMessage(
+  refusal: OutsideSandboxConsentRefusal,
+  text: string,
+): string {
+  return `outside_sandbox_refused[${refusal.reason}]: ${text}`;
+}
+
+/** Read only the machine's reason. The kernel supplies the message shown to the user. */
+export function outsideSandboxConsentOf(e: unknown): OutsideSandboxConsentRefusal | undefined {
+  if (!isSandboxScopeDeniedError(e)) return undefined;
+  const reason = /^outside_sandbox_refused\[(disabled|unreadable)\]: /.exec(e.message)?.[1];
+  return reason === "disabled" || reason === "unreadable" ? { reason } : undefined;
+}
+
+/**
+ * A request refused because the machine's connection changed before it was sent: the request
+ * never reached the machine, so it ran nothing. A scope refusal (it keeps that error's name, so
+ * every scope check treats it as the definite pre-effect failure it is) that the kernel records as
+ * `not_sent`, never as an unknown outcome ({@link isDeviceRequestNotSent}).
+ *
+ * A provider throws it too when it finds the instance gone before contacting the machine, with a
+ * {@link SandboxGoneError} as its `cause`: nothing ran, and the kernel also rebuilds the instance
+ * so a retry of the call runs on the new one. A gone instance found after the request was sent is
+ * a bare `SandboxGoneError` (its outcome is unknown).
+ */
+export class DeviceRequestNotSentError extends SandboxScopeDeniedError {
+  readonly notSent = true as const;
+}
+
+/** Recognizes {@link DeviceRequestNotSentError} by its scope refusal's name and tags, across SDK copies. */
+export function isDeviceRequestNotSent(e: unknown): boolean {
+  return isSandboxScopeDeniedError(e) && (e as { notSent?: unknown }).notSent === true;
+}
+
+/**
+ * The request reached the provider but its outcome is unknown (the relay was lost mid-call).
+ * Never retried automatically: the kernel settles it by the tag's status
+ * ({@link DeviceProvider.backgroundStatus}).
+ */
+export class SandboxOperationOutcomeUnknownError extends Error {
+  readonly sandboxOperationOutcomeUnknown = true as const;
+
+  constructor(message: string, opts?: ErrorOptions) {
+    super(message, opts && "cause" in opts ? { cause: opts.cause } : undefined);
+    this.name = "SandboxOperationOutcomeUnknownError";
+  }
+}
+
+/** Recognizes unknown outcomes across SDK copies; an unknown outcome is not a gone instance. */
+export function isSandboxOperationOutcomeUnknownError(
+  e: unknown,
+): e is SandboxOperationOutcomeUnknownError {
+  return (
+    e instanceof Error &&
+    e.name === "SandboxOperationOutcomeUnknownError" &&
+    (e as { sandboxOperationOutcomeUnknown?: unknown }).sandboxOperationOutcomeUnknown === true
+  );
+}
+
+/**
+ * The device generation used for lifecycle calls and {@link SandboxHandle.networkFence}.
+ * The kernel passes the lifecycle fence to `create`,
+ * `destroy` and `destroyByName` made under the device's exclusive lease, so a provider can refuse a
+ * call from a holder whose lease ended while the call was in flight.
  */
 export interface DeviceFence {
   /**
@@ -309,7 +840,7 @@ export interface DeviceFence {
 }
 
 /**
- * Thrown by a lifecycle call whose {@link DeviceFence} token is lower than one the instance
+ * Thrown by a lifecycle or network publication call whose {@link DeviceFence} token is lower than one the instance
  * already applied: the caller is a stale holder, and nothing was changed. The kernel handles it as
  * a lost lease (never as a reason to recreate). `current` is the token the instance holds, when the
  * provider knows it.
@@ -357,13 +888,6 @@ export function isFileSystemGoneError(e: unknown): e is FileSystemGoneError {
   );
 }
 
-/**
- * A holder tag (`exec` argument `tag`, {@link DeviceProvider.killTagged}): the kernel passes its
- * lease tokens (UUIDs). Providers check tags against it before putting them in a command line or a
- * kill pattern.
- */
-export const SANDBOX_TAG_RE = /^[a-z0-9-]{1,64}$/;
-
 /** Text in English with an optional Chinese translation (what a person reads). */
 export interface DeviceText {
   en: string;
@@ -390,19 +914,12 @@ export interface DeviceReportLimit {
 /**
  * What a provider tells about a device ({@link DeviceProvider.report}): shown to people, never
  * used for enforcement. `revision` must change whenever anything that affects what was approved
- * against the report changes (how operations are confined, what the device may reach): a new
+ * against the report changes (how commands are confined, what the device may reach): a new
  * revision invalidates the approvals, grants and pending admissions bound to the old one.
  * Display-only facts (for example the shared project roots shown as a limit line) may change
  * without a revision change: announce such a change with `ctx.devices.reportChanged`, and the
  * kernel stores the new text without invalidating anything. `home` is the owner's home directory
  * (absolute) or null; `reset` says whether the provider can reset the device's files.
- *
- * `changeHint` (optional) says in the provider's own words who can change the device's limits and
- * how (for a local connection: the machine's owner, with a command on that machine; for a
- * container: the super admin's deployment config of the extension). The device page shows it
- * under the limits, and the kernel appends it to a refusal that cites the report (an escalated
- * call the provider does not allow now), so a person and the model learn the way out. State the
- * mechanism, not advice for one situation.
  */
 export interface DeviceReport {
   revision: string;
@@ -410,7 +927,6 @@ export interface DeviceReport {
   home: string | null;
   limits: DeviceReportLimit[];
   reset: boolean;
-  changeHint?: DeviceText;
 }
 
 /** Size limits {@link parseDeviceReport} enforces. */
@@ -421,17 +937,7 @@ export const DEVICE_REPORT_LIMITS = Object.freeze({
   limitLabelChars: 60,
   limitValueChars: 60,
   homeChars: 4096,
-  changeHintChars: 400,
 });
-
-const isRecord = (v: unknown): v is Record<string, unknown> =>
-  typeof v === "object" && v !== null && !Array.isArray(v);
-
-function exactKeys(v: Record<string, unknown>, keys: readonly string[], what: string): void {
-  for (const k of Object.keys(v)) {
-    if (!keys.includes(k)) throw new TypeError(`${what}: unknown key ${k}`);
-  }
-}
 
 function parseText(v: unknown, max: number, what: string): DeviceText {
   if (!isRecord(v)) throw new TypeError(`${what} must be an object`);
@@ -451,11 +957,7 @@ function parseText(v: unknown, max: number, what: string): DeviceText {
 export function parseDeviceReport(value: unknown): DeviceReport {
   const L = DEVICE_REPORT_LIMITS;
   if (!isRecord(value)) throw new TypeError("device report must be an object");
-  exactKeys(
-    value,
-    ["revision", "description", "home", "limits", "reset", "changeHint"],
-    "device report",
-  );
+  exactKeys(value, ["revision", "description", "home", "limits", "reset"], "device report");
   const { revision, home, limits, reset } = value;
   if (typeof revision !== "string" || revision === "" || revision.length > L.revisionChars) {
     throw new TypeError(
@@ -483,18 +985,7 @@ export function parseDeviceReport(value: unknown): DeviceReport {
     };
   });
   if (typeof reset !== "boolean") throw new TypeError("device report reset must be a boolean");
-  const changeHint =
-    value.changeHint === undefined
-      ? undefined
-      : parseText(value.changeHint, L.changeHintChars, "device report changeHint");
-  return {
-    revision,
-    description,
-    home,
-    limits: parsedLimits,
-    reset,
-    ...(changeHint !== undefined && { changeHint }),
-  };
+  return { revision, description, home, limits: parsedLimits, reset };
 }
 
 /**
@@ -555,12 +1046,12 @@ export function deviceServiceId(extension: string, name: string): string {
 
 /**
  * A long-lived service process in a device ({@link DeviceProvider.ensureService}), started on an
- * extension's behalf. It runs under the device's own sandbox (not under any one conversation's
- * operation scope), writes only in its own state directory (outside every project root; `files`
- * are written before start into its code directory, read only for the service where the provider
- * can separate code from state, else the state directory), reaches the network through the
- * device's network setting, and is killed with the instance on suspend and destroy. It speaks the service socket protocol
- * (`device-service.ts`).
+ * extension's behalf. It runs under the device's own sandbox (not under any one call's write
+ * roots) and under the device's network rules (`opts.rules` of `ensureService`, never wider), writes
+ * only in its own state directory (outside every project root; `files` are written before start
+ * into its code directory, read only for the service where the provider can separate code from
+ * state, else the state directory), and is killed with the instance on suspend and destroy. It
+ * speaks the service socket protocol (`device-service.ts`).
  */
 export interface DeviceServiceSpec {
   /**
@@ -595,10 +1086,14 @@ export interface DeviceServiceSpec {
   env?: Record<string, string>;
   /**
    * The service runs on the owner's personal machine outside the device sandbox (a host service),
-   * not in the device's sandbox. Only for a service the extension lists in
-   * `permissions.deviceAccess.hostServices`; the kernel refuses it otherwise
-   * (`host_not_declared`) and when the machine's owner refused host services on it
+   * not in the device's sandbox. Only from a provider declaring `hostServices`, and only for a
+   * service the extension lists in `permissions.deviceAccess.hostServices`; the kernel refuses it
+   * otherwise (`host_not_declared`) and when the machine's owner refused host services on it
    * (`host_consent_missing`).
+   *
+   * Only a reviewed platform plugin may run a host service. It must keep every descendant
+   * inside the assigned containment. Never escape through a detached session, double fork
+   * or reparenting. The reported containment mode grants no permission.
    */
   host?: true;
 }
@@ -698,7 +1193,64 @@ export interface DeviceStream {
 }
 
 /**
- * The `device-provider@1` implementation (provided by a sandbox plugin such as Docker or E2B).
+ * The `device-provider@2` implementation (provided by a device plugin such as Docker, E2B or the
+ * local machine relay).
+ *
+ * **Declarations.** {@link DeviceProvider.declarations} says what the provider enforces; the kernel
+ * checks it at registration and shapes every call's rules to it.
+ *
+ * **Rules.** Every work call (`exec`, `startBackground`, `readFile`, `writeFile`, `stat`) carries
+ * its {@link OperationRules}, and the provider enforces them: writes only under
+ * `rules.writeRoots` (or anywhere in the instance for `"instance"`), the private hosts named in
+ * `rules.privateHosts` and no other private address, the public network as `rules.publicNetwork`
+ * says. A provider without an owner may refuse string `rules.writeRoots` it cannot enforce (it
+ * fails closed with {@link SandboxScopeDeniedError}); the kernel sends such a provider `"instance"`.
+ * Whatever the rules say, it closes cloud metadata (`DEVICE_METADATA_CIDRS` and the
+ * metadata host names) for the whole instance and keeps loopback open inside the instance, so a
+ * listener one command starts is reached from the next. A platform that serves metadata the
+ * provider cannot close is an explicit residual the provider documents (for example device-e2b
+ * and E2B's MMDS: design §6.5, the documented residual of `denyOut`).
+ *
+ * Reads are not governed by rules: a device without an owner is readable instance-wide, an owner
+ * device as far as the machine's fixed deny list allows. Among the file calls only `readFile`,
+ * `writeFile` and `stat` carry rules; `list` and `scan` carry none.
+ * File operations reject `outsideSandbox`.
+ *
+ * **Instance network.** Rules reach the provider with `create`, `resume`, `ensureService` and every
+ * work call. The public network must never exceed the rules of the latest committed
+ * generation. Arrival order does not establish authority.
+ *
+ * - Every provider declaring `egressAllowlist: true` MUST require the existing `fence` on
+ *   `create` and {@link SandboxHandle.networkFence} on every subsequent rules-bearing call
+ *   (`resume`, `ensureService`, `exec`, `startBackground`, `readFile`, `writeFile`, `stat`).
+ *   Require a non-negative safe integer token, including when the network is open.
+ * - At publication atomically compare the token against the persisted high-water mark for
+ *   the device, install the network and advance the mark. Preserve the mark across restarts
+ *   and instance replacement. Checking only on receipt cannot fence delayed publication.
+ *   Reject a missing or invalid fence and throw {@link StaleFenceError} for a lower token.
+ *   Failure must leave both policy and mark unchanged. Never retry unfenced or fail open.
+ * - A current narrowing carries the current committed fence. Accept equal tokens so that
+ *   rejecting older calls cannot block that narrowing. Providers without `egressAllowlist`,
+ *   including fixed-open owner providers, need no network fence.
+ *
+ * - Timing: `create`, and a `resume` that re-creates the instance, apply `rules` before any process
+ *   in the instance (image entrypoints included) can open a connection. After a restart of the
+ *   provider's own process, until it receives new rules, it must not widen the network beyond the
+ *   last successfully fenced policy. Provider review and the provider's own tests prove the restart
+ *   behaviour; the conformance suite does not.
+ * - Narrowing the public network cuts open connections: when the call carrying a narrower
+ *   `rules.publicNetwork` returns, new connections to destinations no longer allowed are refused,
+ *   and established connections to such destinations have been terminated within that same call.
+ *   Terminated means both endpoints observe the connection closed (FIN or RST) before the call
+ *   returns; silently dropping its packets does not count. This holds for everything already
+ *   running in the instance, background commands and device services included. Ending the work
+ *   is a valid way to satisfy a narrowing: a provider that cannot narrow what runs in place (a
+ *   creation-time allowlist such as E2B's `denyOut`) may end the running commands and services
+ *   instead, which then answer `exited`; nothing may reach a destination the narrowing removed.
+ * - Private hosts: a provider may apply the union of the `rules.privateHosts` it was sent per tag
+ *   or to the whole instance or connection (design §6.2). When a private host is revoked, the
+ *   kernel enforces it by `kill({ tags })` of the tags that hold it, so the provider need not cut
+ *   connections to it one by one.
  *
  * **File systems and instances.** `createFileSystem` makes a device's files; they live until
  * `destroyFileSystem` (the device is deleted). `create` makes an instance attached to an
@@ -707,87 +1259,49 @@ export interface DeviceStream {
  * {@link FileSystemGoneError} and never create an empty one in its place (a Docker provider checks
  * its volumes exist before mounting them, because Docker would otherwise create empty volumes).
  *
- * **Gone instances.** When the instance is definitely gone: `resume` returns `gone`; `exec` /
- * `readFile` / `writeFile` / `stat` / `killAll` / `killTagged` throw {@link SandboxGoneError};
- * `suspend` / `destroy` succeed as usual.
+ * **Gone instances.** When the instance is definitely gone, `resume` returns `gone`.
+ * `exec`, `startBackground`, `backgroundStatus`, `backgroundTail`, `readFile`, `writeFile` and
+ * `stat` throw {@link SandboxGoneError}. So does {@link DeviceProvider.kill}, except after
+ * confirmed destruction of the entire E2B file system. `suspend` and `destroy` succeed as usual.
  *
  * **Auto-start**: when the instance still exists but is stopped or paused (for a reason outside the
  * kernel: host or daemon restart, a process in the sandbox stopping its init, an idle sweep that
- * stopped the instance before recording `suspended`...), `exec` / `readFile` / `writeFile` /
- * `stat` / `killAll` / `killTagged` must start it transparently first (like `resume`, files kept)
- * and then run, never fail: the kernel trusts only the `running` it recorded itself. Auto-start
- * must be idempotent under concurrent calls: two calls that both find the instance stopped both
- * start it without failing.
+ * stopped the instance before recording `suspended`...), `exec`, `startBackground`, `readFile`,
+ * `writeFile` and `stat` must start it transparently first (like `resume`, files kept) and then
+ * run, never fail: the kernel trusts only the `running` it recorded itself. Auto-start must be
+ * idempotent under concurrent calls. `backgroundStatus`, `backgroundTail` and `kill` never start a
+ * stopped instance: nothing runs in it.
  *
- * **Time limits apply inside the sandbox too**: besides stopping a command after `timeoutMs` on the
- * provider's side, `exec` must make the command in the sandbox kill itself shortly (a few seconds)
- * after `timeoutMs`. When a kernel replica crashes, the provider-side timer goes with it, and a
- * dropped connection does not end the command; the in-sandbox limit keeps it from running
- * indefinitely next to the next holder's commands.
+ * **Time limits apply inside the sandbox too** ({@link ExecRequest}): when a kernel replica
+ * crashes, the provider-side timer goes with it, and a dropped connection does not end the
+ * command; the in-sandbox limit keeps it from running indefinitely.
  *
  * **Abort**: every method must respond to `signal` promptly (fail at once when already aborted, end
  * with the abort reason as soon as possible when aborted mid-way): the kernel relies on it to stop
- * on lock loss, run abort or timeout, and ignoring it may let two holders operate on one instance.
- * An aborted `exec` must kill its running command (and the processes it spawned), not just stop
- * waiting for its output; an `exec` aborted after its command started resolves normally with
- * `exitCode: null`, `timedOut: false` (and the output collected so far), it does not reject. An
- * `exec` called with an already aborted signal rejects at once.
+ * on lock loss, run abort or timeout. An aborted `exec` must kill its running command (and the
+ * processes it spawned), not just stop waiting for its output; an `exec` aborted after its command
+ * started resolves normally with `exitCode: null`, `timedOut: false` (and the output collected so
+ * far), it does not reject. An `exec` called with an already aborted signal rejects at once.
+ * Aborting `startBackground` only stops waiting for the start; the command is stopped by `kill`.
  *
- * **Fencing** (device update fencing design §4): `update`, `create`, `destroy` and
- * `destroyByName` get a {@link DeviceFence} from the kernel. A provider that keeps per-instance
- * state it can update conditionally must store the highest token it applied next to that state,
- * compare and store in one atomic step, and throw {@link StaleFenceError} for a lower token (an
- * equal token is the same holder and is accepted); `create` seeds the new instance's token and
- * should refuse when the instance it would replace carries a higher one; `destroy` /
- * `destroyByName` should refuse an instance carrying a higher token. A provider that cannot (no
- * conditional write in its backend) ignores the token and states the residual race in its README;
- * it should implement {@link DeviceProvider.appliedNetwork}, so the kernel narrows a late stale
- * `update` again at the next lifecycle step.
- * The fence is `undefined` only from an older kernel that sends none: freshness is then unproven,
- * so a provider answers `recreate` to an in-place change it would otherwise fence, seeds 0 at
- * `create` and destroys without a check. `null` (destroy only) means the kernel has no fence for
- * the call (no device record, or the one-off legacy cleanup): destroy without a check.
+ * **Concurrent use**: the sessions of one device share its instance, so the kernel calls the work
+ * methods concurrently on one instance; they must be safe to call concurrently. Each command is
+ * labelled with its `tag`, and aborting or killing one tag touches only that tag's command.
  *
- * **Concurrent use** (required in `@2`): the sessions of one device share its instance, so the
- * kernel calls `exec`, `readFile`, `writeFile` and `stat` concurrently on one instance. Those four
- * methods must be safe to call concurrently. Each `exec` labels its command with its `tag`, and an
- * aborted `exec` kills only its own command.
+ * **Fencing** (device update fencing design §4): `create`, `destroy` and `destroyByName` get a
+ * {@link DeviceFence} from the kernel. A provider that keeps per-instance state it can update
+ * conditionally must store the highest token it applied next to that state, compare and store in
+ * one atomic step, and throw {@link StaleFenceError} for a lower token (an equal token is the same
+ * holder and is accepted); `create` seeds the new instance's token and should refuse when the
+ * instance it would replace carries a higher one; `destroy` / `destroyByName` should refuse an
+ * instance carrying a higher token. A provider that cannot (no conditional write in its backend)
+ * states the residual lifecycle race in its README. This exception never permits an
+ * `egressAllowlist` provider to skip network fencing. `null` (destroy only) means the
+ * kernel has no fence for the call (no device record): destroy without a check.
  */
 export interface DeviceProvider {
-  /** Runtime permission support for this instance; does not grant consent or provision an instance. */
-  permissionSupport?(h: SandboxHandle, signal: AbortSignal): Promise<SandboxPermissionSupport>;
-  /**
-   * Fresh immutable grant for one actual method invocation. Lightweight until a method is called;
-   * never cache grants on the handle or fall back to raw methods when unsupported.
-   */
-  operation?(
-    h: SandboxHandle,
-    scope: SandboxOperationScope,
-    signal: AbortSignal,
-  ): Promise<SandboxOperation>;
-  /** Trusted skill/attachment staging only; never exposed to user operations. */
-  prepare?(
-    h: SandboxHandle,
-    scope: SandboxPreparationScope,
-    signal: AbortSignal,
-  ): Promise<SandboxPreparation>;
-  /** Owner-authenticated metadata browsing without conversation/profile consent. */
-  browse?(h: SandboxHandle, scope: SandboxBrowseScope, signal: AbortSignal): Promise<SandboxBrowse>;
-  /**
-   * Required for permission support: idempotently persist an operation-ID tombstone before
-   * cancelling exact owned work. A delayed launch checks it before effects; retain it through
-   * admitBeforeMs and any owned execution's lifetime, including across kernel restarts.
-   */
-  revokeOperation?(h: SandboxHandle, ref: SandboxOperationRef, signal: AbortSignal): Promise<void>;
-  /** Exact registered background ownership; missing support must not fall back to shell launch. */
-  background?: SandboxBackground;
-  /** `exec` / `readFile` / `writeFile` / `stat` may run concurrently on one instance (required). */
-  readonly concurrentExec: true;
-  /**
-   * Declares that the provider enforces `limits.network` allowlists (required, always `true`):
-   * a provider that cannot restrict outbound hosts does not implement `device-provider@1`.
-   */
-  readonly networkAllowlist: true;
+  /** What the provider enforces (static; passes {@link assertDeviceProviderDeclarations}). */
+  readonly declarations: DeviceProviderDeclarations;
   /**
    * What the provider tells about the device: a description, the owner's home, limits and whether
    * files can be reset ({@link DeviceReport}). Shown to people only; the answer passes
@@ -800,73 +1314,34 @@ export interface DeviceProvider {
    */
   readonly dialIn?: DialInHandler;
   /**
-   * Delivers an owed signed operation to the device's machine (device model simplification §5.4):
-   * revocations of signed statements, or one recorded statement (a machine consent or its removal,
-   * a key added or removed, a project's directory). The machine verifies and applies it and
-   * answers `{ applied: true }`, or `{ applied: false, reason }` when it refused it (a refusal is
-   * final: the kernel audits it and does not retry). Throws when the machine could not be reached,
-   * so the kernel retries the owed operation. The kernel owes signed operations only to a provider
-   * that implements this (a device with an owner and enrolled keys).
+   * Required for owner devices. On the matching enrollment, persist a reduction at the next
+   * revision and stop affected work before replying with the full resulting local maxima.
+   * Acknowledge an already applied reduction on retry. Never raise either switch remotely.
    */
-  deliverSigned?(
+  lowerCeiling?(
     device: DeviceRef,
-    op: DeviceSignedOp,
+    lower: LowerCeiling,
     signal: AbortSignal,
-  ): Promise<DeviceSignedResult>;
+  ): Promise<MachineConsent>;
   /**
-   * Whether the provider isolates the sessions of one device from each other inside the
-   * instance (a declared capability; absent means false).
+   * Required for owner devices. Refresh only a matching live binding at a newer revision.
+   * A retry acknowledges an installed revision without resetting the budget. A terminal stop
+   * wins over every delayed start and refresh. Compare the reply with the original request.
    */
-  readonly sessionIsolation?: boolean;
+  refreshDeadline?(h: SandboxHandle, refresh: Refresh, signal: AbortSignal): Promise<RefreshAck>;
   /**
-   * Where `create`-time limits are fixed: `instance` (absent; Docker: a new instance applies new
-   * limits) or `fileSystem` (E2B: the instance is the file system, so only a file reset applies
-   * them without {@link DeviceProvider.update}).
+   * Required for host services. Fence this placement and tree durably against late starts,
+   * even when unseen. Track each tree individually. Require receipts for that exact placement
+   * and tree proving queued work is cancelled and every descendant has exited before echoing
+   * the tree, including on retries. A `tree_ended` notice cannot discharge this stop.
+   * Persist exact tombstones across restarts without time or count eviction, even after
+   * expiry, idle or deletion. At the placement limit seal against new launches and keep
+   * processing stops. Compact only after verified retirement and installation of a new
+   * placement. The old placement must durably refuse all launches and still acknowledge
+   * repeated stops.
+   * Never stop the daemon or infer that descendants exited because the daemon restarted.
    */
-  readonly limitsApplyAt?: "instance" | "fileSystem";
-  /**
-   * Applies new limits to a running instance without recreating it (optional). `recreate` asks
-   * the kernel to destroy the instance and create one on the same files instead.
-   *
-   * `updated` means the instance now enforces `limits.network`, and no later rebuild of the
-   * instance (resume, auto-start, a lost egress component) can enforce a wider network than this
-   * one. For a narrowing (a host removed, or a kind that allows less), answer `updated` only once
-   * no connection to a removed host survives and no new one can open; otherwise answer `recreate`
-   * or throw. A thrown `update` is the kernel's to handle (recreate, or quarantine and retry on the
-   * next use), so a repeated call with the same limits must be safe.
-   *
-   * `fence`: a provider that can must refuse a token lower than the one the instance applied last
-   * with {@link StaleFenceError}, checked and stored in the same atomic step as the new limits (see
-   * "Fencing" above); an equal or higher token with limits already in force raises the stored
-   * token and answers `updated`. Any answer to a call whose token is not lower (`updated` or
-   * `recreate`) leaves the stored token at least that high, so an older call arriving later is
-   * still refused.
-   */
-  update?(
-    h: SandboxHandle,
-    limits: SandboxLimits,
-    signal: AbortSignal,
-    fence: DeviceFence,
-  ): Promise<"updated" | "recreate">;
-  /**
-   * The network the instance `h` enforces now, as the provider's backend reports it, or null when
-   * the provider cannot tell (optional; read only with {@link DeviceProvider.update}). A read
-   * only: it must not resume, start or change the instance, and must respond to `signal`.
-   *
-   * For a provider whose `update` cannot honor the fence (no conditional write in its backend), a
-   * stale holder's late `update` can leave the instance wider than the kernel's record. At a
-   * lifecycle step under the exclusive lease (a resumed instance, a running one the use holds
-   * exclusively, an instance created on kept files whose limits are fixed at the file system)
-   * the kernel compares this answer with the limits it recorded and, when it allows more (the
-   * open public network over an allowlist, or a host the record does not cover), is null or
-   * fails, applies the desired limits again through `update` with its own fence (a provider bound
-   * to its file system that cannot apply them is stopped until it can). Equal or narrower changes
-   * nothing. Since null forces that `update` at every such step, answer null only for a state the
-   * provider really cannot read, never as a routine answer. Shared uses of a running instance read
-   * nothing, so a late call that lands while the instance keeps running is narrowed at its next
-   * resume or rebuild (at the latest after the kernel's maximum running time).
-   */
-  appliedNetwork?(h: SandboxHandle, signal: AbortSignal): Promise<SandboxLimits["network"] | null>;
+  stopTree?(h: SandboxHandle, tree: TreeStop, signal: AbortSignal): Promise<TreeStop>;
   /**
    * Creates a device's file system. `name` looks like `cap-device-<deviceId>`. If a file
    * system with this name already exists, return it.
@@ -881,100 +1356,159 @@ export interface DeviceProvider {
   /**
    * Deletes the file system made under `name` by `createFileSystem`; succeeds when there is none.
    * The kernel uses it when it has no handle (`createFileSystem` finished on the provider's side
-   * but the kernel stopped before recording the handle), and in its one-off cleanup of
-   * per-conversation sandboxes with `cap-<conversationId>` names that a `sandbox@1` provider's
-   * `create` made together with their files (Docker: the `cap-<conversationId>-workspace` and
-   * `-skills` volumes); a provider removes those under the same call.
+   * but the kernel stopped before recording the handle).
    */
   destroyFileSystemByName(name: string, signal: AbortSignal): Promise<void>;
   /**
    * Creates an instance attached to `fileSystem`. Without `image` the provider uses its own
    * published image. Throws {@link FileSystemGoneError} when the file system is gone.
    *
-   * `fence`: the new instance starts with this token stored (so a stale `update` is refused
-   * against it); a provider should throw {@link StaleFenceError}, leaving everything as it is,
-   * when an instance it would replace under `name` carries a higher token.
+   * `rules`: the instance's network baseline (see "Instance network"), so a provider whose egress
+   * is fixed at creation applies it from the start. Reject `outsideSandbox`.
+   *
+   * `fence`: the new instance starts with this token stored; a provider should throw
+   * {@link StaleFenceError}, leaving everything as it is, when an instance it would replace under
+   * `name` carries a higher token.
    */
   create(args: {
     name: string;
     image?: string;
     limits: SandboxLimits;
+    rules: OperationRules;
     fileSystem: FileSystemHandle;
     signal: AbortSignal;
     fence: DeviceFence;
   }): Promise<SandboxHandle>;
-  /** `gone` means the provider no longer has this instance. */
-  resume(h: SandboxHandle, signal: AbortSignal): Promise<"resumed" | "gone">;
+  /**
+   * Starts a suspended instance again, files kept. `gone` means the provider no longer has this
+   * instance. `rules` is the network baseline the restarted instance applies (a resume may restart
+   * the instance's egress components, which then apply these rules, never older ones).
+   * Enforce the same baseline restrictions as `create`. Reject `outsideSandbox`.
+   */
+  resume(
+    h: SandboxHandle,
+    args: { rules: OperationRules },
+    signal: AbortSignal,
+  ): Promise<"resumed" | "gone">;
   /** Files must be kept. Succeeds when the instance does not exist. */
   suspend(h: SandboxHandle, signal: AbortSignal): Promise<void>;
   /**
    * Drops the instance only; the file system and its files are kept. Succeeds when it does not
    * exist. `fence`: a provider should throw {@link StaleFenceError} when the instance carries a
    * higher token; `null` when the kernel has no fence for the call (nothing to compare).
+   * A claimed legacy snapshot that requires cold replacement on the same files throws
+   * {@link DeviceReplacementRequiredError}. This leaves destruction and stops unconfirmed.
    */
   destroy(h: SandboxHandle, signal: AbortSignal, fence: DeviceFence | null): Promise<void>;
   /**
    * Drops the instance made under `name` by `create` (instance only, files kept); succeeds when
    * there is none. The kernel uses it when it has no handle (`create` finished on the provider's
-   * side but the kernel stopped before recording the handle), and in its one-off cleanup of
-   * per-conversation sandboxes with `cap-<conversationId>` names made by a `sandbox@1` provider's
-   * `create`. `fence` as for {@link DeviceProvider.destroy} (`null` in that one-off cleanup,
-   * which has no device record).
+   * side but the kernel stopped before recording the handle). `fence` as for
+   * {@link DeviceProvider.destroy}.
    */
   destroyByName(name: string, signal: AbortSignal, fence: DeviceFence | null): Promise<void>;
-  /**
-   * Kills every running command started through `exec` in this instance (and the processes they
-   * spawned that did not start their own session). The kernel calls it only when no other holder
-   * can be running commands (an instance just resumed from `suspended`, or under the exclusive
-   * lease), never while another session may be; to clean up after one crashed holder it uses
-   * {@link DeviceProvider.killTagged}. Processes a command put in the background in their own
-   * session are not guaranteed to be killed.
-   */
-  killAll(h: SandboxHandle, signal: AbortSignal): Promise<void>;
-  /**
-   * Kills every running `exec` command labelled with one of `tags` (and its process tree), leaving
-   * other commands running. The kernel calls it for the tags of holders that crashed while live
-   * holders keep running commands. Tags match {@link SANDBOX_TAG_RE}. Match whole tags: one tag
-   * may be a prefix of another (`ab` of `ab-cd`), and killing `ab` must not touch `ab-cd`'s
-   * commands.
-   */
-  killTagged(h: SandboxHandle, tags: string[], signal: AbortSignal): Promise<void>;
-  /**
-   * Runs a command. `maxOutputBytes` caps stdout and stderr **combined**; the rest is dropped and
-   * `truncated` is true.
-   */
+  /** Runs a foreground command and waits for it. Refuse any background fields. */
   exec(
     h: SandboxHandle,
-    args: {
-      command: string;
-      cwd?: string;
-      env?: Record<string, string>;
-      timeoutMs: number;
-      maxOutputBytes: number;
-      signal: AbortSignal;
-      /**
-       * The holder's tag ({@link SANDBOX_TAG_RE}); label the command with it so
-       * {@link DeviceProvider.killTagged} can find it.
-       */
-      tag: string;
-      /** Who runs the command; informational in phase 1 (record it, do not act on it). */
-      actor: SandboxActor;
-    },
+    req: Omit<ExecRequest, "background">,
+    signal: AbortSignal,
   ): Promise<ExecResult>;
   /**
-   * Reads a file (at most `maxBytes`; longer files are truncated and `truncated` is true). Returns
-   * null when it does not exist or is a directory.
+   * Starts a command in the background under its rules and returns once it runs, with the ISO 8601
+   * time it started. A repeated start of a retained tag that already ran answers the first start's
+   * `startedAt` and starts nothing. Follow it with {@link DeviceProvider.backgroundStatus},
+   * {@link DeviceProvider.backgroundTail} and {@link DeviceProvider.kill} on the same tag.
+   */
+  startBackground(
+    h: SandboxHandle,
+    req: ExecRequest,
+    signal: AbortSignal,
+  ): Promise<{ startedAt: string }>;
+  /**
+   * The state of the command run under `tag`, for **any** tag the provider ran on this instance,
+   * foreground (`exec`) or background (`startBackground`): the kernel asks it to learn that an
+   * aborted command ended and to settle a call whose outcome it lost.
+   *
+   * For `exec` and `startBackground`, refuse any tag other than a lowercase UUIDv7 and
+   * any issue time beyond the provider clock plus {@link CLOCK_SKEW_MS}. Keep records across
+   * suspend and resume. Before evicting a completed record, durably advance a monotonic
+   * watermark through its issue time in milliseconds. Keep live records. Consult retained
+   * records first. For an absent tag issued at or before the watermark, return `too_old`
+   * and refuse to start it, even after restart or clock rollback. Return `unknown` only
+   * with proof the tag never started. Never rerun a command whose record was evicted.
+   * A `too_old` status alone never proves a command stopped.
+   *
+   * On a suspended or paused instance it may answer
+   * `{ state: "exited", exitCode: null }` when it cannot tell more: outcome unknown, never re-run.
+   * A gone instance throws {@link SandboxGoneError}. A read only: it never starts or resumes the
+   * instance.
+   */
+  backgroundStatus(
+    h: SandboxHandle,
+    args: { tag: string },
+    signal: AbortSignal,
+  ): Promise<ExecStatus>;
+  /**
+   * A window of a background command's retained output. `fromByte` and `nextByte` count bytes of
+   * the combined output (stdout and stderr in the order the provider received them); the window's
+   * bytes come back split by stream, at most `maxBytes` of them (from
+   * {@link DEVICE_BACKGROUND_TAIL_MIN_BYTES} to {@link DEVICE_BACKGROUND_TAIL_MAX_BYTES}), ending
+   * early rather than splitting a UTF-8 character. The bytes are decoded as UTF-8, an invalid
+   * sequence replaced by U+FFFD. At or past the end, and for a tag the provider has no record of,
+   * both strings are empty, `nextByte` is `fromByte` and `truncated` is false (the kernel tells
+   * the two apart with {@link DeviceProvider.backgroundStatus}). A gone instance throws
+   * {@link SandboxGoneError}. A read only: it never starts or resumes the instance.
+   */
+  backgroundTail(
+    h: SandboxHandle,
+    args: { tag: string; fromByte: number; maxBytes: number },
+    signal: AbortSignal,
+  ): Promise<ExecTail>;
+  /**
+   * Stop the requested commands and their process trees, matching whole tags only
+   * ({@link SANDBOX_TAG_RE}). Leave unrelated commands running. Serialize cancellation with
+   * admission so even a delayed first delivery cannot start a cancelled command.
+   *
+   * `killed` lists live commands this call actually stopped, for information only. Include a
+   * tag in `stopped` only once the command is no longer running and can never start again on
+   * this instance. Persist tombstones even for unseen tags until the durable watermark
+   * covers them. A retry after a lost reply must acknowledge those tags again in `stopped`.
+   * The kernel still owes cancellation for every tag missing from `stopped`.
+   *
+   * A gone instance throws {@link SandboxGoneError}. E2B alone must return an empty
+   * `killed` and exactly the requested tags in `stopped` once it has confirmed destruction
+   * of the entire file system and its VM. This holds on every retry, including after a
+   * provider restart. A pause, missing binding alone or transient failure proves no stop.
+   *
+   * Each array holds at most 1,000 tags. Respect negotiated frame limits. The caller checks
+   * both arrays are subsets of the request for this authenticated org, device and instance.
+   */
+  kill(
+    h: SandboxHandle,
+    args: { tags: string[] },
+    signal: AbortSignal,
+  ): Promise<{ killed: string[]; stopped: string[] }>;
+  /**
+   * Reads a file under the call's rules (at most `maxBytes`; longer files are truncated and
+   * `truncated` is true). Returns null when it does not exist or is a directory.
    */
   readFile(
     h: SandboxHandle,
-    path: string,
-    opts: { maxBytes: number; signal: AbortSignal },
+    args: { path: string; maxBytes: number; rules: OperationRules },
+    signal: AbortSignal,
   ): Promise<{ data: Uint8Array; truncated: boolean } | null>;
-  /** Parent directories are created. */
-  writeFile(h: SandboxHandle, path: string, data: Uint8Array, signal: AbortSignal): Promise<void>;
+  /**
+   * Writes a file under the call's rules; parent directories are created. A path outside
+   * `rules.writeRoots` throws {@link SandboxScopeDeniedError} and writes nothing.
+   */
+  writeFile(
+    h: SandboxHandle,
+    args: { path: string; bytes: Uint8Array; rules: OperationRules },
+    signal: AbortSignal,
+  ): Promise<void>;
   stat(
     h: SandboxHandle,
-    path: string,
+    args: { path: string; rules: OperationRules },
     signal: AbortSignal,
   ): Promise<{ size: number; isDir: boolean } | null>;
   /**
@@ -985,6 +1519,8 @@ export interface DeviceProvider {
    * `false`, and so is a link whose target the device cannot reach). Returns null only when the
    * path does not exist and the device could reach it; a path it cannot reach throws (a policy
    * refusal), as does a path that is a file or a directory that cannot be read.
+   *
+   * It carries no rules: reads are not governed by rules (see "Rules" above).
    *
    * Optional: a provider without it (or without {@link DeviceProvider.scan}) offers no projects,
    * and its conversations stay in free mode.
@@ -1036,36 +1572,57 @@ export interface DeviceProvider {
    * it runs other files than the spec's: then it is stopped and started on them. The kernel has
    * passed the launch through the command review before it calls this.
    *
+   * `opts.rules` carries the same network baseline as `create`. Reject `outsideSandbox`.
+   * The machine checks this with `parseDeviceServiceRules`. A running
+   * service must apply a narrower network at once, restarting if needed. The service never
+   * inherits a calling conversation's authority, even when another conversation reuses it.
+   *
+   * A host start requires the machine's local maximum and server consent for the exact
+   * service and files digest. The machine cannot grant server consent. Require the kernel's
+   * `opts.placement` on every host start, including retries. Forbid it on sandbox services
+   * and with `ifRunning: true`. Relay it as the flat `placement` field of `service.ensure`.
+   * Never take it from `spec`, the environment or a service request.
+   *
+   * Verify the start under the current enrollment and service fence. Persist the generation
+   * across restarts and reject stale starts. The same generation requires the same ID and
+   * is idempotent. Install a higher generation only with a fresh ID after verified retirement.
+   * The supervisor injects the active ID as `DEVICE_SERVICE_PLACEMENT_ENV` at startup.
+   *
    * With `opts.ifRunning` it never starts anything and reads only `spec.name` (the kernel sends
    * `{ name, runtime: "node", entry: "", args: [], files: {} }`, which must not be refused): a
-   * running service is kept and the device's current network limits are applied to it again,
-   * a restart for that runs the spec it was launched with and its stored code (the kernel calls
-   * this after the device's allowlist changed, and before reviewing a launch); a stopped one
+   * running service is kept and answers its status (with its `filesDigest` when known, so the
+   * kernel reviews a start on new files before calling this without `ifRunning`); a stopped one
    * answers its `stopped` status (with `stateDir`, and `codeDir` where kept apart) and stays
-   * stopped. A running one answers its `filesDigest` when known, so the kernel reviews a start on
-   * new files before calling this without `ifRunning`.
-   *
-   * `opts.loopbackPorts` is the whole sorted set of the service's live loopback port grants
-   * (`DeviceServiceNetwork.loopbackPorts`, at most {@link LOOPBACK_MAX_PORTS_PER_SERVICE}): the
-   * service may reach {@link LOOPBACK_GRANT_HOSTS} on exactly these ports and no other loopback
-   * port. The kernel sends only a non-empty set, while the device's permission support reports
-   * `network.loopbackPorts` or is not known (none, or one naming an `unavailableReason`); on a
-   * known refusal the key is absent. A changed set applies like changed network limits (the
-   * running service is restarted on it), and an absent or empty set closes every loopback port
-   * again.
+   * stopped.
    */
   ensureService?(
     h: SandboxHandle,
     spec: DeviceServiceSpec,
+    opts: { rules: OperationRules; ifRunning?: boolean; placement?: ServicePlacement },
     signal: AbortSignal,
-    opts?: {
-      ifRunning?: boolean;
-      loopbackPorts?: readonly number[];
-      /** Signed authority for a host start, relayed unchanged to the machine. */
-      approvals?: readonly SignedApproval[];
-    },
   ): Promise<DeviceServiceStatus>;
-  /** Stops the named service; succeeds when it is not running. */
+  /**
+   * Owner providers only. Relay the kernel's full replacement as flat
+   * `{ op: "service.network", ...snapshot }` on the authenticated enrollment.
+   * Never widen the service baseline. Require a matching receipt after enforcement
+   * and teardown. A missing method or uncertain receipt cannot authorize routing.
+   */
+  syncServiceNetwork?(
+    h: SandboxHandle,
+    snapshot: ServiceNetworkSnapshot,
+    signal: AbortSignal,
+  ): Promise<ServiceNetworkAck>;
+  /**
+   * Relay flat `{op:"service.stopHost", ...stop}` only on the original enrollment.
+   * Pin the connection and require an exact receipt after verified exit of that
+   * installation or proof of its retirement. Refuse unknown placements.
+   */
+  stopHostService?(
+    h: SandboxHandle,
+    stop: HostServiceStop,
+    signal: AbortSignal,
+  ): Promise<HostServiceStop>;
+  /** Stops a sandbox service only. Never use a name alone to stop a host installation. */
   stopService?(h: SandboxHandle, name: string, signal: AbortSignal): Promise<void>;
   /**
    * The named service's state in the instance, without starting it (optional; the kernel's
@@ -1084,8 +1641,10 @@ export interface DeviceProvider {
     opts: {
       timeoutMs: number;
       signal: AbortSignal;
-      /** Host calls carry these unchanged to the service for verification on its machine. */
-      approvals?: readonly SignedApproval[];
+      /** Kernel-only first-message context, separate from the plugin request body. */
+      admission?: ServiceAdmission;
+      /** Kernel-only sandbox route. Never combine with host admission or take from body. */
+      route?: ServiceNetworkRoute;
     },
   ): Promise<Uint8Array>;
   /**

@@ -5,6 +5,7 @@ import {
   DIAL_IN_PROTOCOL_RE,
   DialInAnswerTimeoutError,
   DialInProtocolError,
+  debtProofBytes,
   isDeviceOfflineError,
   isDeviceRequestNotSent,
   isDialInAnswerTimeoutError,
@@ -16,7 +17,7 @@ import {
 
 const hello = (over: Record<string, unknown> = {}) => ({
   type: "hello",
-  protocol: "capybara-device/6",
+  protocol: "capybara-device/9",
   programRunId: "run-1",
   program: { version: "1.2.3", os: "darwin", arch: "arm64", bootId: "boot-1" },
   transport: { maxFrameBytes: 4096 },
@@ -35,6 +36,22 @@ describe("parseDialInMachineFrame", () => {
     expect(f.body).toEqual({ any: [1] });
     const noBoot = hello({ program: { version: "1.2.3", os: "linux", arch: "x64" } });
     expect(parse(noBoot)).toEqual(noBoot);
+  });
+
+  it("accepts only known optional containment labels in the program facts", () => {
+    const program = { ...hello().program, os: "linux" };
+    for (const containment of ["cgroup", "process-group"]) {
+      const frame = hello({ program: { ...program, containment } });
+      expect(parse(frame)).toEqual(frame);
+    }
+    for (const containment of ["systemd", "Cgroup", "", false, null, {}]) {
+      expect(() => parse(hello({ program: { ...program, containment } }))).toThrow(
+        DialInProtocolError,
+      );
+    }
+    expect(() =>
+      parse(hello({ program: { ...program, containment: "cgroup", extra: true } })),
+    ).toThrow(DialInProtocolError);
   });
 
   it("parses res and event envelopes with any JSON body", () => {
@@ -93,8 +110,8 @@ describe("parseDialInMachineFrame", () => {
   it("rejects a hello whose protocol does not match DIAL_IN_PROTOCOL_RE", () => {
     for (const protocol of ["5", "Capybara/5", "capybara-device/0", "capybara-device/", 5])
       expect(() => parse(hello({ protocol })), String(protocol)).toThrow(DialInProtocolError);
-    expect(parse(hello({ protocol: "capybara-device/6" })).type).toBe("hello");
-    expect(DIAL_IN_PROTOCOL_RE.test("capybara-device/6")).toBe(true);
+    expect(parse(hello({ protocol: "capybara-device/9" })).type).toBe("hello");
+    expect(DIAL_IN_PROTOCOL_RE.test("capybara-device/9")).toBe(true);
     expect(DIAL_IN_PROTOCOL_RE.test("a/9999")).toBe(true);
     expect(DIAL_IN_PROTOCOL_RE.test("a/10000")).toBe(false);
     expect(DIAL_IN_PROTOCOL_RE.test(`a${"b".repeat(41)}/1`)).toBe(false);
@@ -106,8 +123,148 @@ describe("parseDialInMachineFrame", () => {
   });
 });
 
+describe("protocol 9 pre-ready settlement", () => {
+  const fence = "dfad74dd-e7ca-4063-a8bf-68680ae2d688";
+  const challenge = "77656c3f-1455-4761-95ff-2c78d9c34ca8";
+  const evidence = { bootId: fence, operationIds: ["op"] };
+  const settle = { type: "settle", fence, challenge, evidence };
+  const denied = { type: "settled", fence, challenge, ok: false };
+  const settled = { ...denied, ok: true, proof: "sameBoot", operationIds: ["op"] };
+  const kernel = (frame: unknown) => parseDialInKernelFrame(JSON.stringify(frame), 4096);
+
+  it("requires bounded, unambiguous operation evidence", () => {
+    for (const value of [
+      undefined,
+      {},
+      { ...evidence, extra: 1 },
+      { ...evidence, bootId: "" },
+      ...[[""], ["one", "one"], Array.from({ length: 4097 }, (_, i) => String(i))].map(
+        (operationIds) => ({ ...evidence, operationIds }),
+      ),
+    ])
+      expect(() =>
+        parseDialInKernelFrame(JSON.stringify({ ...settle, evidence: value }), 100000),
+      ).toThrow(DialInProtocolError);
+    expect(() =>
+      parseDialInKernelFrame(
+        JSON.stringify(settle).replace('"bootId":', '"bootId":"old","bootId":'),
+        4096,
+      ),
+    ).toThrow(DialInProtocolError);
+  });
+
+  it("preserves the exact challenge and both settlement outcomes, only in the right direction", () => {
+    expect(kernel(settle)).toEqual(settle);
+    expect(kernel({ ...settle, evidence: { bootId: fence, operationIds: [] } })).toBeDefined();
+    const reboot = { ...denied, ok: true, proof: "reboot", bootId: challenge.toUpperCase() };
+    for (const value of [denied, settled, reboot]) expect(parse(value)).toEqual(value);
+    for (const value of [
+      { ...denied, ok: true },
+      { ...settled, ok: false },
+      { ...settled, operationIds: [] },
+      { ...settled, operationIds: ["dup", "dup"] },
+      { ...reboot, bootId: "boot" },
+      { ...reboot, operationIds: ["op"] },
+    ])
+      expect(() => parse(value)).toThrow(DialInProtocolError);
+    expect(() => kernel(settled)).toThrow(DialInProtocolError);
+    expect(() => parse(settle)).toThrow(DialInProtocolError);
+  });
+
+  it.each([
+    '"ok":false,"ok":true',
+    '"ok":true,"ok":false',
+    '"ok":false,"\\u006fk":true',
+    '"ok":{"nested":"\\":}, "},"ok":true',
+  ])("rejects repeated receipt outcomes on the wire (%s)", (fields) => {
+    const wire = JSON.stringify(settled).replace('"ok":true', fields);
+    expect(() => parseDialInMachineFrame(wire, 4096)).toThrow(DialInProtocolError);
+  });
+
+  it.each([
+    '"type":"event"',
+    `"fence":"${challenge}"`,
+    `"challenge":"${fence}"`,
+    `"challe\\u006ege":"${challenge}"`,
+  ])("rejects a repeated settlement member in both directions (%s)", (first) => {
+    const wire = (frame: unknown) => `{${first},${JSON.stringify(frame).slice(1)}`;
+    expect(() => parseDialInKernelFrame(wire(settle), 4096)).toThrow(DialInProtocolError);
+    expect(() => parseDialInMachineFrame(wire(settled), 4096)).toThrow(DialInProtocolError);
+  });
+
+  it("allows unique escaped keys and leaves opaque provider bodies alone", () => {
+    const wire = JSON.stringify(settled).replace('"ok"', '"\\u006fk"');
+    expect(parseDialInMachineFrame(wire, 4096)).toEqual(settled);
+    expect(parseDialInMachineFrame('{"type":"event","body":{"ok":false,"ok":true}}', 4096)).toEqual(
+      { type: "event", body: { ok: true } },
+    );
+  });
+
+  it("requires both canonical UUIDs on each side", () => {
+    for (const key of ["fence", "challenge"]) {
+      for (const value of [
+        undefined,
+        null,
+        1,
+        "machine",
+        fence.toUpperCase(),
+        fence.replaceAll("-", ""),
+        "00000000-0000-0000-0000-000000000000",
+        "dfad74dd-e7ca-9063-a8bf-68680ae2d688",
+        "dfad74dd-e7ca-4063-48bf-68680ae2d688",
+        " dfad74dd-e7ca-4063-a8bf-68680ae2d688",
+      ]) {
+        expect(() => kernel({ ...settle, [key]: value })).toThrow(DialInProtocolError);
+        expect(() => parse({ ...settled, [key]: value })).toThrow(DialInProtocolError);
+      }
+    }
+  });
+
+  it("rejects extra identity, authority or diagnostic fields on proof receipts", () => {
+    for (const ok of [undefined, null, "true", 1, {}])
+      expect(() => parse({ ...settled, ok })).toThrow(DialInProtocolError);
+    expect(() => kernel({ ...settle, ok: true })).toThrow(DialInProtocolError);
+    for (const extra of [
+      { orgId: "org" },
+      { accountId: "person" },
+      { deviceId: "device" },
+      { machineId: "machine" },
+      { connectionId: "connection" },
+      { bootId: "boot" },
+      { tags: [] },
+      { consent: true },
+      { body: {} },
+      { error: "details" },
+    ]) {
+      expect(() => kernel({ ...settle, ...extra })).toThrow(DialInProtocolError);
+      expect(() => parse({ ...settled, ...extra })).toThrow(DialInProtocolError);
+    }
+  });
+
+  it("enforces the frame bound before parsing settlement", () => {
+    for (const [read, frame] of [
+      [parseDialInKernelFrame, settle],
+      [parseDialInMachineFrame, settled],
+    ] as const) {
+      const text = JSON.stringify(frame);
+      expect(read(text, text.length)).toEqual(frame);
+      expect(() => read(text, text.length - 1)).toThrow(/frame exceeds/);
+    }
+  });
+});
+
 describe("parseDialInKernelFrame", () => {
   const parse = (frame: unknown, max = 4096) => parseDialInKernelFrame(JSON.stringify(frame), max);
+
+  it("accepts the kernel transport bound independently of RPC timeout", () => {
+    const req = { type: "req", id: "r", deadlineMs: 5000, transportBoundMs: 10, body: {} };
+    expect(parse(req)).toEqual(req);
+    for (const transportBoundMs of [0, -1, 1.5, 2 ** 53, null, "10"])
+      expect(() => parse({ ...req, transportBoundMs })).toThrow(DialInProtocolError);
+    expect(() => parse({ type: "cancel", id: "r", transportBoundMs: 10 })).toThrow(
+      DialInProtocolError,
+    );
+  });
   it("parses ready, req, cancel and stop and keeps a request body opaque", () => {
     expect(parse({ type: "ready", connectionId: "c-1", maxFrameBytes: 4096 })).toEqual({
       type: "ready",
@@ -122,7 +279,7 @@ describe("parseDialInKernelFrame", () => {
   });
   it("rejects machine frames, extra keys, bad ids, deadlines and stop reasons", () => {
     for (const bad of [
-      { type: "hello", protocol: "capybara-device/6" },
+      { type: "hello", protocol: "capybara-device/9" },
       { type: "res", id: "r", body: null },
       { type: "ready", connectionId: "c" },
       { type: "ready", connectionId: "c", maxFrameBytes: 1023 },
@@ -203,5 +360,136 @@ describe("DialInAnswerTimeoutError", () => {
     });
     expect(isDialInAnswerTimeoutError(copy)).toBe(true);
     expect(isDialInAnswerTimeoutError(new DeviceOfflineError("d"))).toBe(false);
+  });
+});
+
+it("rejects duplicate machine, service or placement keys in raw stop receipts", () => {
+  const result = {
+    machineId: "80000000-0000-4000-8000-000000000001",
+    placementId: "p1",
+    service: "ext.service",
+  };
+  const raw = JSON.stringify({ type: "res", id: "r", body: { ok: true, result } });
+  expect(parseDialInMachineFrame(raw, 4096)).toMatchObject({ body: { result } });
+  for (const key of Object.keys(result)) {
+    expect(() =>
+      parseDialInMachineFrame(raw.replace(`"${key}":`, `"${key}":"old","${key}":`), 4096),
+    ).toThrow(DialInProtocolError);
+  }
+});
+
+describe("protocol 9 detached enrollment proof", () => {
+  const attempt = "00000000-0000-4000-8000-000000000001";
+  const machineId = "00000000-0000-4000-8000-000000000002";
+  const newMachineId = "00000000-0000-4000-8000-000000000003";
+  const bootId = "00000000-0000-4000-8000-000000000004";
+  const tag = { tag: "00000000-0000-7000-8000-000000000005" };
+  const host = { service: "ext.agent", placementId: "p" };
+  const tree = { ...host, treeId: "t" };
+  const challenge = {
+    type: "debt.settle" as const,
+    attempt,
+    machineId,
+    newMachineId,
+    bootId,
+    currentBootId: bootId,
+    work: [tag, tree, host],
+  };
+  const exact = {
+    type: "debt.settled" as const,
+    ok: true as const,
+    attempt,
+    machineId,
+    mode: "exact" as const,
+    bootId,
+    work: [tag, host],
+  };
+  const receipt = { ...exact, proof: "ab".repeat(64) };
+  const complete = { type: "debt.complete", attempt, machineId, newMachineId };
+  const kernel = (v: unknown) => parseDialInKernelFrame(JSON.stringify(v), 1 << 20);
+  it("binds both enrollments and exact ordered subsets independent of member ordering", () => {
+    const bytes = debtProofBytes(challenge, exact);
+    expect(debtProofBytes(challenge, receipt)).toEqual(bytes);
+    expect(
+      debtProofBytes(challenge, {
+        ...exact,
+        work: [tag, { placementId: "p", service: "ext.agent" }],
+      }),
+    ).toEqual(bytes);
+    expect(debtProofBytes({ ...challenge, newMachineId: attempt }, exact)).not.toEqual(bytes);
+    expect(debtProofBytes(challenge, { ...exact, work: [tree] })).not.toEqual(bytes);
+    for (const work of [[], [host, tag], [tag, tag], [{ ...host, placementId: "other" }]])
+      expect(() => debtProofBytes(challenge, { ...exact, work })).toThrow();
+    expect(() => debtProofBytes(challenge, { ...exact, attempt: machineId })).toThrow();
+    expect(() => debtProofBytes(challenge, { ...exact, bootId: attempt })).toThrow();
+    const changed = { ...challenge, currentBootId: attempt, work: [] };
+    expect(kernel(changed)).toEqual(changed);
+    expect(
+      debtProofBytes(changed, { ...exact, bootId: attempt, mode: "reboot", work: [] }),
+    ).toBeInstanceOf(Uint8Array);
+    expect(() => debtProofBytes(changed, exact)).toThrow();
+  });
+  it("strictly separates directions and rejects ambiguous receipts, boot claims and echoes", () => {
+    const refused = { type: "debt.settled", attempt, machineId, ok: false };
+    for (const v of [refused, receipt]) {
+      expect(parse(v)).toEqual(v);
+      expect(() => kernel(v)).toThrow();
+    }
+    for (const v of [challenge, complete]) {
+      expect(kernel(v)).toEqual(v);
+      expect(() => parse(v)).toThrow();
+    }
+    for (const v of [
+      { proof: undefined },
+      { proof: "ff" },
+      { work: [] },
+      { mode: "reboot" },
+      { work: [tag, tag] },
+      { work: [{ tag: machineId }] },
+      { work: [{ ...host, tag: tag.tag }] },
+      { ok: false },
+    ])
+      expect(() => parse({ ...receipt, ...v })).toThrow();
+    for (const v of [
+      { work: [] },
+      { work: [tree, tree] },
+      { newMachineId: machineId },
+      { currentBootId: attempt },
+      { work: [{ ...tree, service: "bare" }] },
+    ])
+      expect(() => kernel({ ...challenge, ...v })).toThrow();
+    const repeat = (v: unknown) =>
+      JSON.stringify(v).replace('"placementId":', '"placementId":"old","placementId":');
+    expect(() => parseDialInMachineFrame(repeat(receipt), 4096)).toThrow();
+    expect(() => parseDialInKernelFrame(repeat(challenge), 4096)).toThrow();
+  });
+  it("bounds origin hints and accepts only a single well-formed commitment", () => {
+    const program = {
+      ...hello().program,
+      debtCommitment: "ab".repeat(32),
+      debtOrigins: [machineId],
+    };
+    expect(parse(hello({ program }))).toMatchObject({ program });
+    for (const v of [
+      { debtCommitment: "AB".repeat(32) },
+      { debtOrigins: [machineId, machineId] },
+      { debtOrigins: ["bad"] },
+      {
+        debtOrigins: Array.from(
+          { length: 17 },
+          (_, i) => machineId.slice(0, -2) + String(i).padStart(2, "0"),
+        ),
+      },
+    ])
+      expect(() => parse(hello({ program: { ...program, ...v } }))).toThrow();
+    expect(() =>
+      parseDialInMachineFrame(
+        JSON.stringify(hello({ program })).replace(
+          '"debtCommitment":',
+          '"debtCommitment":"old","debtCommitment":',
+        ),
+        4096,
+      ),
+    ).toThrow();
   });
 });

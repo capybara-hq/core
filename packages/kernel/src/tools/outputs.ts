@@ -44,12 +44,29 @@ export class ToolOutputs {
     conversationId: string;
     callId: string;
     content: string;
+    bashRunId?: string;
   }): Promise<SavedOutput> {
-    const id = randomUUID();
+    // The archive belongs to one execution. A later run can reuse both the model call id
+    // and the command output, so neither identifies the worker's original spill.
+    const intent = a.bashRunId
+      ? await this.db
+          .selectFrom("sandbox_operation_intents")
+          .select("input")
+          .where("org_id", "=", a.orgId)
+          .where("conversation_id", "=", a.conversationId)
+          .where("run_id", "=", a.bashRunId)
+          .where("call_id", "=", a.callId)
+          .where("method", "=", "exec")
+          .where("ordinal", "=", 0)
+          .where("legacy", "=", false)
+          .executeTakeFirst()
+      : undefined;
+    const reserved = (intent?.input as { outputId?: string } | null)?.outputId;
+    const id = reserved ?? randomUUID();
     const sizeChars = a.content.length;
     const lineCount = countLines(a.content);
     const days = this.config.get().tools.outputRetentionDays;
-    await this.db
+    const inserted = await this.db
       .insertInto("tool_outputs")
       .values({
         id,
@@ -61,7 +78,21 @@ export class ToolOutputs {
         content: a.content,
         expires_at: sql<Date>`now() + make_interval(days => ${days})`,
       })
-      .execute();
+      .onConflict((oc) => oc.column("id").doNothing())
+      .executeTakeFirst();
+    if (!inserted.numInsertedOrUpdatedRows) {
+      const prior = await this.db
+        .selectFrom("tool_outputs")
+        .select(["id", "size_chars as sizeChars", "line_count as lineCount"])
+        .where("id", "=", id)
+        .where("org_id", "=", a.orgId)
+        .where("conversation_id", "=", a.conversationId)
+        .where("call_id", "=", a.callId)
+        .where("content", "=", a.content)
+        .where("expires_at", ">", sql<Date>`now()`)
+        .executeTakeFirstOrThrow();
+      return prior;
+    }
     return { id, sizeChars, lineCount };
   }
 

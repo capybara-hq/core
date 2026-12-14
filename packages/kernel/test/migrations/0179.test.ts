@@ -96,8 +96,12 @@ describe("0179 device report limit text", () => {
         { label: { en: "CPU" }, value: { en: "2" } },
       ],
     });
-    // the stored report passes the parser again (the device shows it and keeps its home)
-    expect(storedReport(after)?.home).toBe("/home/a");
+    // The v2 reader rejects legacy support declarations. Check the migrated limits independently.
+    expect(storedReport(after)).toBeNull();
+    const { support, ...report } = after as typeof OLD;
+    expect(support).toEqual(SUPPORT);
+    expect(storedReport(report)?.home).toBe("/home/a");
+    expect(storedReport({ ...report, limits: OLD.limits })).toBeNull();
     expect(storedReport(OLD)).toBeNull();
   });
 

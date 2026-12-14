@@ -88,7 +88,9 @@ async function launch(
   const worker = await startMacOperationWorker(
     {
       kind: "exec",
-      scope: { operationId: name, tag: name, deviceId: DEVICE_ID } as never,
+      tag: name,
+      deviceId: DEVICE_ID,
+      admitBeforeMs: Date.now() + 30000,
       rules: { writeRoots: [project], privateHosts: [], publicNetwork: "open" },
       fixed: {
         denyRead: [state],
@@ -122,14 +124,21 @@ function sweep(pids: number[]): void {
       } catch {}
 }
 
-// Found by the Task 14 acceptance run (the permission conformance's cancellation step on the real
-// macOS backend). A restricted command's descendant that leaves the owned process group (fork +
-// setpgid) keeps the command's stdout pipe open. The abort stops the command's descendants it can
-// still find by parent pid (one already reparented to launchd is outside the macOS promise) and,
-// once the owned group is gone, closes the pipes after a short grace: the call completes, the
-// worker (with its runtime and proxy) ends, and nothing waits for the escaped processes.
+// A closed pipe only frees the worker. A live session member keeps the stop
+// pending until the next complete process snapshot proves its absence.
+async function verifyPendingStop(worker: MacWorkerHandle, survivor: number) {
+  expect(survivor).toBeGreaterThan(1);
+  expect(alive(survivor)).toBe(true);
+  await expect(worker.cancel("retry while live")).rejects.toThrow(
+    "Darwin process exit remains pending",
+  );
+  process.kill(survivor, "SIGKILL");
+  await until("the test session member to exit", () => !alive(survivor));
+  await expect(worker.cancel("retry after exit")).resolves.toBeUndefined();
+}
+
 it.runIf(process.platform === "darwin")(
-  "an aborted restricted command completes and kills its escaped descendants",
+  "abort kills linked descendants but keeps a reparented session member pending",
   async () => {
     const abort = new AbortController();
     const { worker, project, pid, runtimePid } = await launch(
@@ -152,9 +161,8 @@ it.runIf(process.platform === "darwin")(
       expect(parentOf(held)).not.toBe(1);
       const started = Date.now();
       abort.abort(new Error("aborted by the test"));
-      const result = await worker.completion;
+      await expect(worker.completion).rejects.toThrow("Darwin process exit remains pending");
       const elapsed = Date.now() - started;
-      expect(result).toMatchObject({ exitCode: null, timedOut: false });
       expect(elapsed).toBeLessThan(10_000);
       expect(alive(pid())).toBe(false);
       // the worker process ended with the call
@@ -163,6 +171,7 @@ it.runIf(process.platform === "darwin")(
       expect(await privateTemps()).toEqual([]);
       // the escaped descendant that was still a descendant at abort time is killed
       await until("the held escaped process to end", () => !alive(held));
+      await verifyPendingStop(worker, orphan);
     } finally {
       sweep(pids);
       void worker.cancel("cleanup").catch(() => {});
@@ -223,7 +232,7 @@ it.runIf(process.platform === "darwin")(
 // zombie stays in the group for as long as the test wants: its parent left the group and never
 // reaps it.
 it.runIf(process.platform === "darwin")(
-  "a restricted command whose group holds only an unreaped zombie at exit completes",
+  "a zombie-only group ends but its live parent in the same session still blocks proof",
   async () => {
     const zombieMaker = python([
       "import os, time",
@@ -245,9 +254,11 @@ it.runIf(process.platform === "darwin")(
     const pids: number[] = [runtimePid()];
     try {
       await waitFile(project, "parent");
-      pids.push(readPid(project, "parent"));
-      expect(await worker.completion).toMatchObject({ exitCode: 0, timedOut: false });
+      const parent = readPid(project, "parent");
+      pids.push(parent);
+      await expect(worker.completion).rejects.toThrow("Darwin process exit remains pending");
       expect(alive(runtimePid())).toBe(false);
+      await verifyPendingStop(worker, parent);
     } finally {
       sweep(pids);
       void worker.cancel("cleanup").catch(() => {});
@@ -257,9 +268,9 @@ it.runIf(process.platform === "darwin")(
 );
 
 it.runIf(process.platform === "darwin")(
-  "a timed-out restricted command completes although a process reparented to launchd holds its stdout",
+  "forced stdout closure after normal exit proves neither a timeout nor a clean session",
   async () => {
-    // the command itself exits at once; only the escaped process holds the pipe, until the timeout
+    // The command exits at once. Only the reparented process keeps the pipe open.
     const { worker, project, runtimePid } = await launch(
       "timeout-escape",
       `/usr/bin/python3 -c '${escaper("orphan", false)}' & until [ -e orphan ]; do sleep 0.01; done`,
@@ -269,10 +280,11 @@ it.runIf(process.platform === "darwin")(
     const pids: number[] = [runtimePid()];
     try {
       await waitFile(project, "orphan");
-      pids.push(readPid(project, "orphan"));
-      const result = await worker.completion;
-      expect(result).toMatchObject({ exitCode: null, timedOut: true });
+      const orphan = readPid(project, "orphan");
+      pids.push(orphan);
+      await expect(worker.completion).rejects.toThrow("Darwin process exit remains pending");
       expect(alive(runtimePid())).toBe(false);
+      await verifyPendingStop(worker, orphan);
     } finally {
       sweep(pids);
       void worker.cancel("cleanup").catch(() => {});

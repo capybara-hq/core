@@ -174,11 +174,12 @@ export function serviceAskTerms(
 export { type PrivateAskHost, privateAskHosts, type ReportedHost } from "./private-asks.js";
 
 /**
- * What a private address ask offers (device model simplification design §6.2): "Allow on this
- * device" (`always`, remembered on the device when the person approves) or "Deny"; no run grant
- * option, since public hosts no longer ask. It applies from the next command.
+ * A private host is approved for this run unless the owner explicitly remembers it.
  */
-export const PRIVATE_ASK_OFFER: NetworkAskOffer = { scopes: ["always"], appliesAt: "next-command" };
+export const PRIVATE_ASK_OFFER: NetworkAskOffer = {
+  scopes: ["once", "always"],
+  appliesAt: "next-command",
+};
 
 /** "x is a private address ..." (the lead of every private address note). */
 const privateLead = (hosts: readonly string[]) =>
@@ -193,7 +194,7 @@ export const privateRunGrantNote = (
   hosts: readonly string[],
   source: "review-model" | "full-access" | "task-grant",
 ) =>
-  `${privateLead(hosts)} ${source === "task-grant" ? "The signed task delegation" : source === "review-model" ? "The reviewer" : "This conversation's Full access"} allowed ${pron(hosts)} for the rest of this task. Run the command again.`;
+  `${privateLead(hosts)} ${source === "task-grant" ? "The task grant" : source === "review-model" ? "The reviewer" : "This conversation's Full access"} allowed ${pron(hosts)} for the rest of this task. Run the command again.`;
 
 /** The reviewer declined a private address (Approve for me). */
 export const reviewerDeniedNote = (hosts: readonly string[], reason?: string | null) =>
@@ -458,7 +459,10 @@ export function blockedEventHosts(blocked: readonly ReportedHost[]): ReportedHos
   return hostsOf(blocked)
     .filter(
       (b) =>
-        Number.isInteger(b.port) && b.port >= (b.layer === "private" ? 0 : 1) && b.port <= 65535,
+        b.port !== undefined &&
+        Number.isInteger(b.port) &&
+        b.port >= (b.layer === "private" ? 0 : 1) &&
+        b.port <= 65535,
     )
     .slice(0, NETWORK_ASK_MAX_HOSTS);
 }
@@ -535,7 +539,7 @@ export function planNetworkAsk(
       else if (unattendedFails(ctx.unattended)) {
         unattended.push(b.host);
         missingGrants.push(networkGrantKey(b.host));
-      } else candidates.push({ host: b.host, port: b.port });
+      } else if (b.port !== undefined) candidates.push({ host: b.host, port: b.port });
     }
   }
   const notes: string[] = [];
@@ -555,7 +559,7 @@ export function planNetworkAsk(
     else if (run?.pending === true) notes.push(otherAskPendingNote(names));
     else if ((run?.asks ?? 0) >= MAX_NETWORK_ASKS_PER_RUN) notes.push(tooManyNote(names));
     else {
-      ask = privates.slice(0, NETWORK_ASK_MAX_HOSTS);
+      ask = privates.slice(0, 1);
       offer = PRIVATE_ASK_OFFER;
     }
   } else if (candidates.length > 0) {
@@ -614,7 +618,7 @@ export function settledNetworkNotes(a: ApprovalRecord, hours: number): string[] 
       const granted = detail?.grantedHosts ?? asked;
       const rest = asked.filter((h) => !granted.includes(h));
       const notes: string[] = [];
-      const priv = detail !== null && detail.kind !== "service" && detail.class === "private";
+      const priv = detail !== null && detail.class === "private";
       if (granted.length > 0) {
         notes.push(
           priv

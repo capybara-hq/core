@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { SDK_VERSION } from "@capybara-hq/plugin-sdk";
+import { extensionPointRefs, SDK_VERSION } from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable, Optional } from "@nestjs/common";
 import { sql } from "kysely";
 import semver from "semver";
@@ -55,6 +55,10 @@ import {
   readBootstrapGitPlugin,
   resolveBootstrapPackages,
 } from "./bootstrap-packages.js";
+import {
+  type IncompatibleExtensionPoint,
+  incompatibleExtensionPoint,
+} from "./incompatible-extension-point.js";
 import { ExtensionInstalls } from "./installs.js";
 import { ExtensionRegistry } from "./registry.js";
 import { isLive } from "./revision-grants.js";
@@ -140,13 +144,14 @@ import type { SingleProviderNote } from "./single-provider.js";
 
 /** Why a bootstrap entry was installed (or kept) disabled instead of enabled. */
 export type BootstrapLeftDisabled =
+  | IncompatibleExtensionPoint
   | SingleProviderNote
   | { code: "extension.admission_refused"; message: string };
 
 /** What the bootstrap step did with one entry (or one install record that left the manifest). */
 export interface BootstrapEntryResult {
   name: string;
-  action: "installed" | "upgraded" | "kept" | "imported" | "required_cleared";
+  action: "refused" | "installed" | "upgraded" | "kept" | "imported" | "required_cleared";
   /** The version installed / imported now, or the version kept. */
   version: string;
   /**
@@ -468,6 +473,19 @@ export class BootstrapService {
             manifest: o.manifest,
             tree: gitTrees.get(e.name),
           });
+          if (
+            r.action === "refused" &&
+            !o.carry?.some(
+              (prior) =>
+                prior.name === r.name && prior.version === r.version && prior.action === "refused",
+            )
+          ) {
+            this.log.warn("bootstrap: incompatible extension point", {
+              plugin: r.name,
+              version: r.version,
+              ...r.leftDisabled,
+            });
+          }
           const c = carried(r, o.carry);
           results.push(fromExtra.has(e.name) ? { ...c, extra: true } : c);
         } catch (err) {
@@ -687,7 +705,11 @@ export class BootstrapService {
   private async lastRunNames(): Promise<Set<string> | undefined> {
     const results = await this.lastRunResults();
     if (!results) return undefined;
-    return new Set(results.filter((r) => r.action !== "required_cleared").map((r) => r.name));
+    return new Set(
+      results
+        .filter((r) => r.action !== "refused" && r.action !== "required_cleared")
+        .map((r) => r.name),
+    );
   }
 
   private async entry(
@@ -698,7 +720,7 @@ export class BootstrapService {
     /** For a git entry: the manifest (its marketplaces) and the tree oid when read from git now. */
     at: { manifest: MergedBootstrapManifest; tree: string | undefined },
   ): Promise<BootstrapEntryResult> {
-    let plugin: { name: string; version: string; extension: boolean };
+    let plugin: { name: string; version: string; extension: boolean; provides?: readonly string[] };
     let source: PluginImportSource;
     let git: GitEntryImport | undefined;
     if (e.source === "git") {
@@ -746,6 +768,9 @@ export class BootstrapService {
         name: pkg.manifest.name,
         version: pkg.manifest.version,
         extension: pkg.manifest.extension !== undefined,
+        ...(pkg.manifest.extension && {
+          provides: extensionPointRefs(pkg.manifest.extension.manifest.provides),
+        }),
       };
       source = {
         kind: "bootstrap",
@@ -806,6 +831,19 @@ export class BootstrapService {
         plugin: e.name,
       });
       return { name: e.name, action: "kept", version: e.version };
+    }
+    // A refused pin never enters the install pipeline. Leave any admin-selected revision intact.
+    const refusal = incompatibleExtensionPoint(plugin.provides ?? []);
+    if (refusal && (!row || raisable(row, e.version) || row.version === e.version)) {
+      // Validate the complete archive, including a Git entry's module graph. The offline
+      // approval batch still needs these exact bytes even though no install is created.
+      await this.installs.ingest(
+        null,
+        bytes,
+        { source: "bootstrap", ref: source.ref },
+        { store: "pg" },
+      );
+      return { name: e.name, version: e.version, action: "refused", leftDisabled: refusal };
     }
     let result: BootstrapEntryResult;
     let leftDisabled: BootstrapLeftDisabled | undefined;
@@ -1081,7 +1119,7 @@ export class BootstrapService {
   private gitPlugin(
     e: BootstrapGitRunEntry,
     git: GitEntryImport,
-  ): { name: string; version: string; extension: boolean } {
+  ): { name: string; version: string; extension: boolean; provides?: readonly string[] } {
     try {
       return readBootstrapGitPlugin(git.files, e, {
         publisher: git.publisher,

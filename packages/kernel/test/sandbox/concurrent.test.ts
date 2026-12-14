@@ -58,6 +58,7 @@ let redis: Redis;
 let config: KernelConfig;
 let root: string;
 let provider: DeviceProvider;
+let intervals: { tag: string; start: number; end: number }[];
 const log = { info() {}, warn() {}, error() {} };
 const MIN = 60_000;
 const later = (ms: number) => new Date(Date.now() + ms);
@@ -111,7 +112,20 @@ beforeEach(async () => {
   );
   if (root) await rm(root, { recursive: true, force: true, maxRetries: 5 });
   root = await mkdtemp(join(tmpdir(), "cap-sandbox-cc-"));
-  provider = createFakeSandbox(root);
+  const fake = createFakeSandbox(root);
+  intervals = [];
+  provider = {
+    ...fake,
+    kill: vi.fn(fake.kill),
+    async exec(h, req, sig) {
+      const start = performance.now();
+      try {
+        return await fake.exec(h, req, sig);
+      } finally {
+        intervals.push({ tag: req.tag, start, end: performance.now() });
+      }
+    },
+  };
   config = KernelConfigSchema.parse({
     db: { url: pgc.url },
     redis: { url: rdc.url },
@@ -143,9 +157,6 @@ const ctx = () => ({
 });
 const ops = async (op?: string) =>
   (await readFakeSandboxOps(root)).filter((o) => op === undefined || o[0] === op);
-/** `exec <id> <tag> <startMs> <endMs>` lines of the fake's ops log. */
-const execIntervals = async () =>
-  (await ops("exec")).map((o) => ({ tag: o[2], start: Number(o[3]), end: Number(o[4]) }));
 
 /** Waits until `check` holds (the old polling loop's 10 s budget); an error surfaces. */
 const until = (what: string, check: () => Promise<boolean>) =>
@@ -189,50 +200,34 @@ const allOverlap = (xs: { start: number; end: number }[]) =>
  */
 function sameNameProvider(inner: DeviceProvider): DeviceProvider {
   const byName = new Map<string, string>();
-  const r = (h: SandboxHandle) => ({ id: byName.get(h.id as string) ?? "missing" });
-  const killAll = inner.killAll.bind(inner);
-  const killTagged = inner.killTagged.bind(inner);
-  const { permissionSupport, operation, revokeOperation } = inner;
-  if (!permissionSupport || !operation || !revokeOperation)
-    throw new Error("the inner provider opens operations");
+  const r = (h: SandboxHandle) => ({ ...h, id: byName.get(h.id) ?? "missing" });
   return {
-    concurrentExec: true,
-    networkAllowlist: true,
-    report: (d, sig) => inner.report(d, sig),
-    createFileSystem: (a) => inner.createFileSystem(a),
-    destroyFileSystem: (fs, sig) => inner.destroyFileSystem(fs, sig),
-    destroyFileSystemByName: (n, sig) => inner.destroyFileSystemByName(n, sig),
-    destroyByName: (n, sig, f) => inner.destroyByName(n, sig, f),
+    ...inner,
     async create(a) {
       const old = byName.get(a.name);
       if (old) await removeFakeSandbox(root, old);
       byName.set(a.name, (await inner.create(a)).id as string);
       return { id: a.name };
     },
-    resume: (h, s) => inner.resume(r(h), s),
+    resume: (h, o, s) => inner.resume(r(h), o, s),
     suspend: (h, s) => inner.suspend(r(h), s),
     destroy: (h, s, f) => inner.destroy(r(h), s, f),
-    exec: (h, a) => inner.exec(r(h), a),
-    readFile: (h, p, o) => inner.readFile(r(h), p, o),
-    writeFile: (h, p, d, s) => inner.writeFile(r(h), p, d, s),
-    stat: (h, p, s) => inner.stat(r(h), p, s),
-    killAll: (h, s) => killAll(r(h), s),
-    killTagged: (h, t, s) => killTagged(r(h), t, s),
-    // the permission surface of the managed route, on the instance behind the name
-    permissionSupport: (h, s) => permissionSupport(r(h), s),
-    operation: (h, scope, s) => operation(r(h), scope, s),
-    revokeOperation: (h, ref, s) => revokeOperation(r(h), ref, s),
+    exec: (h, a, s) => inner.exec(r(h), a, s),
+    readFile: (h, a, s) => inner.readFile(r(h), a, s),
+    writeFile: (h, a, s) => inner.writeFile(r(h), a, s),
+    stat: (h, a, s) => inner.stat(r(h), a, s),
+    kill: (h, a, s) => inner.kill(r(h), a, s),
   };
 }
 
 describe("concurrent commands (fake sandbox)", () => {
-  it("three held-open commands overlap (ops log intervals)", async () => {
+  it("three held-open commands overlap at the provider", async () => {
     withCap(3);
     const s = service();
     await run(s, "true");
     const out = await Promise.all([0, 1, 2].map(() => run(s, barrier("held", 3))));
     for (const o of out) expect(o.r.exitCode).toBe(0);
-    const xs = (await execIntervals()).slice(1);
+    const xs = intervals.slice(1);
     expect(xs).toHaveLength(3);
     expect(allOverlap(xs)).toBe(true);
     // every command carries its own operation's tag (the admitted scope's)
@@ -245,7 +240,7 @@ describe("concurrent commands (fake sandbox)", () => {
     await run(s, "true");
     const out = await Promise.all([0, 1, 2, 3].map(() => run(s, barrier("cap", 3))));
     for (const o of out) expect(o.r.exitCode).toBe(0);
-    const xs = (await execIntervals()).slice(1).sort((a, b) => a.start - b.start);
+    const xs = intervals.slice(1).sort((a, b) => a.start - b.start);
     expect(xs).toHaveLength(4);
     expect(allOverlap(xs.slice(0, 3))).toBe(true);
     const fourth = xs[3] as { start: number };
@@ -346,12 +341,17 @@ describe("concurrent commands (fake sandbox)", () => {
               allIn();
             }
             await together;
-            await p.stat(h, "/workspace", sig);
+            await p.exec(h, {
+              command: "true",
+              timeoutMs: 20_000,
+              maxOutputBytes: 1000,
+              signal: sig,
+            });
           },
           signal(),
         ).catch((e: unknown) => e);
       const out = await Promise.all([holder(), holder(), holder()]);
-      // each dispatched stat found the instance gone: its outcome stays unknown, never retried
+      // Each durable dispatch hit the missing instance. Reads can be retried, commands cannot.
       for (const err of out) {
         expect(isSandboxOperationOutcomeUnknownError(err)).toBe(true);
         expect(isSandboxGoneError((err as { cause?: unknown }).cause)).toBe(true);
@@ -363,8 +363,10 @@ describe("concurrent commands (fake sandbox)", () => {
       // only the gone instance is destroyed (confirmed and recorded), once, before the rebuild
       expect(await ops("destroy")).toEqual([["destroy", id]]);
       const next = await managedUse(s, ctx(), async (h, _p, info) => ({ h, info }), signal());
-      if (byName) expect(next.h).toEqual(before);
+      if (byName) expect(next.h.id).toBe(before.id);
       else expect(next.h.id).not.toBe(id);
+      expect(before.networkFence).toBeDefined();
+      expect(next.h.networkFence?.token).toBeGreaterThan(before.networkFence?.token as number);
       expect(next.info).toEqual({ fresh: false, restarted: true, roots: DEFAULT_SANDBOX_ROOTS });
     },
   );
@@ -445,8 +447,9 @@ describe("concurrent commands (fake sandbox)", () => {
     }
     expect(await ops("resume")).toHaveLength(1);
     // the resume revokes exactly, never by a broad kill (B-1)
-    expect(await ops("kill-all")).toHaveLength(0);
-    const xs = (await execIntervals()).slice(1);
+    expect(provider.kill).not.toHaveBeenCalled();
+    const xs = intervals.slice(1);
+    expect(xs).toHaveLength(3);
     expect(allOverlap(xs)).toBe(true);
   });
 
@@ -458,15 +461,16 @@ describe("concurrent commands (fake sandbox)", () => {
     for (const o of out) expect(o.r.exitCode).toBe(0);
     expect(out.filter((o) => o.info.fresh)).toHaveLength(1);
     expect(await ops("create")).toHaveLength(1);
-    expect(allOverlap(await execIntervals())).toBe(true);
+    expect(intervals).toHaveLength(3);
+    expect(allOverlap(intervals)).toBe(true);
   });
 
-  it("Review Focus 3: with one holder the ops sequence equals today's", async () => {
+  it("one holder makes only the requested calls after instance creation", async () => {
     const s = service();
     await run(s, "true");
     await run(s, "true");
     await managedUse(s, ctx(), async (h, p, _i, sig) => p.stat(h, "/workspace", sig), signal());
-    expect((await ops()).map((o) => o[0])).toEqual(["create-fs", "create", "exec", "exec"]);
+    expect((await ops()).map((o) => o[0])).toEqual(["create-fs", "create", "exec", "exec", "stat"]);
     // no lease key is left; only the holder's last-seen instance (final review m5), with a TTL
     const seen = `capk:sandbox-seen:${envId}:${conversationId}`;
     expect(await redis.keys("capk:*")).toEqual([seen]);
@@ -525,8 +529,7 @@ describe("concurrent commands (fake sandbox)", () => {
     expect(owed).toEqual([[dead]]);
     expect(revoked).toEqual([[dead]]);
     expect(await redis.hkeys(`capk:sandbox-holders:${envId}`)).toEqual([]);
-    expect(await ops("kill-tagged")).toHaveLength(0);
-    expect(await ops("kill-all")).toHaveLength(0);
+    expect(provider.kill).not.toHaveBeenCalled();
   });
 
   it("a dead holder whose revocation cannot be owed keeps its record for the next acquirer", async () => {
@@ -557,18 +560,22 @@ describe("concurrent commands (fake sandbox)", () => {
     expect(owed).toEqual([[dead]]);
     expect(revoked).toEqual([[dead]]);
     expect(await redis.hkeys(`capk:sandbox-holders:${envId}`)).toEqual([]);
-    expect(await ops("kill-tagged")).toHaveLength(0);
-    expect(await ops("kill-all")).toHaveLength(0);
+    expect(provider.kill).not.toHaveBeenCalled();
   });
 
-  it("resume from suspended revokes the incarnation and the dead holder once, never killAll", async () => {
+  it("resume checks the incarnation before and after wake and revokes the dead holder once", async () => {
     withCap(3);
-    const incarnations: string[] = [];
+    const steps: string[] = [];
     const revoked: string[][] = [];
+    const resume = provider.resume;
+    provider.resume = async (h, args, signal) => {
+      steps.push("resume");
+      return resume(h, args, signal);
+    };
     const s = service(undefined, {
       operationIntents: {
         revokeIncarnation: async (_env, inst) =>
-          void incarnations.push(`${inst.provider}@${inst.generation}`),
+          void steps.push(`${inst.provider}@${inst.generation}`),
         revokeHolders: async (_env, tokens) => void revoked.push([...tokens]),
       },
     });
@@ -587,14 +594,13 @@ describe("concurrent commands (fake sandbox)", () => {
     const out = await Promise.all([0, 1, 2].map(() => run(s, "echo ok")));
     for (const o of out) expect(o.r.stdout).toBe("ok\n");
     expect(await ops("resume")).toHaveLength(1);
-    expect(incarnations).toEqual([`device-fake@${created}`]);
+    expect(steps).toEqual([`device-fake@${created}`, "resume", `device-fake@${created}`]);
     expect(revoked).toEqual([[dead]]);
-    expect(await ops("kill-all")).toHaveLength(0);
-    expect(await ops("kill-tagged")).toHaveLength(0);
+    expect(provider.kill).not.toHaveBeenCalled();
     expect(await redis.hkeys(`capk:sandbox-holders:${envId}`)).toEqual([]);
     // later uses of the running instance revoke nothing more
     await run(s, "true");
-    expect(incarnations).toHaveLength(1);
+    expect(steps).toHaveLength(3);
     expect(revoked).toHaveLength(1);
   });
 

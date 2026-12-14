@@ -278,7 +278,7 @@ export class ConversationNoticeDelivery {
     const r = await this.sandbox
       .ifRunning(
         row.device_id,
-        { createdAt: current.createdAt },
+        { createdAt: current.createdAt, maintenance: true },
         async (p, h, signal) => {
           if (!p.serviceStatus || !p.serviceRequest) return;
           for (const id of pending) {

@@ -8,85 +8,24 @@ import {
   type DeviceServiceStatus,
   defineExtension,
   deviceServiceFilesDigest,
-  type ExecResult,
   FileSystemGoneError,
   type FileSystemHandle,
   isDeviceOfflineError,
   ProjectPathRefusedError,
-  type SandboxBackground,
-  type SandboxExecutionRef,
+  parseHostServiceStop,
+  parseMachineConsent,
+  parseRefreshAck,
+  parseTreeStop,
   SandboxGoneError,
   type SandboxHandle,
-  type SandboxPermissionSupport,
   SandboxScopeDeniedError,
   ToolError,
 } from "@capybara-hq/plugin-sdk";
+
+import { parseOpResult } from "@capybara-hq/plugin-sdk/device-protocol";
 import { withFixturePurposes } from "@capybara-hq/testing/fixture-purposes";
 
-/**
- * Test `device-provider@1` served over the generic dial-in channel (for tests only): a machine
- * that connects with the protocol {@link PROTOCOL} serves the device, and every provider
- * operation is relayed to it as the request body `{ op, args }` through `ctx.dialIn.request`; the
- * machine answers with the operation's result (bytes as base64). The kernel tests drive it with
- * `FakeDialInMachine` from `@capybara-hq/testing`, never with the real device-local plugin.
- *
- * A machine refuses an operation by answering `{ error: { kind, message } }`: kind `gone` throws
- * `SandboxGoneError` (the instance is gone), `fileSystemGone` `FileSystemGoneError`, `refused`
- * `ProjectPathRefusedError` (the message is its reason's `en`, an optional `zh` its `zh`),
- * `offline` `DeviceOfflineError`, `tool` a `ToolError` with the message (a provider passing the
- * machine's text on); any other kind is an ordinary error with the message. An unconnected machine is the relay's own
- * `DeviceOfflineError`.
- *
- * The machine's hello body is `{ revision: string; outsideSandbox: boolean; perOperationHosts?:
- * boolean; openPublic?: boolean; background?: boolean; home?: string; refuse?: string }`: a
- * `refuse` makes `onHello` refuse with code `fake.refused`; `perOperationHosts` (default true),
- * `openPublic` and `background` (default false) are what its permission support reports, `home`
- * the report's home (default none). The accepted hello is kept in `ctx.kv`
- * (`hello:<deviceId>`, one hour) and `report()` is built from it; an `event` frame
- * `{ revision, outsideSandbox? }` replaces the revision (and the outside-sandbox answer, when
- * given). Both tell the kernel through `ctx.devices.reportChanged`. `permissionSupport` is an
- * operation boundary whose `outsideSandbox` is the stored answer. The permission-scoped surface
- * is relayed method by method, each with its scope in `args.scope`: `operation` (`stat`,
- * `readFile`, `writeFile`, `exec`, `list`, `scan` as the raw ops), `prepare` (`prepareStat`,
- * `prepareReadFile`, `prepareWriteFile`), `browse` (`browseStat`, `browseList`
- * `{ path, limit }`, `browseScan` `{ base }`), `background` (`backgroundStart` with the start's
- * input, `backgroundStatus`, `backgroundTail` `{ ref, maxBytes }`, `backgroundReadOutput`
- * `{ ref, offset, maxBytes }`, `backgroundStop` `{ ref, graceMs }`; output bytes as `data` in
- * base64) and `revokeOperation` `{ ref }`; raw `list` / `scan` likewise. Every event body is
- * kept as `frame:<deviceId>` and the reason of the last close as `closed:<deviceId>` (one hour),
- * for the tests to read; the connection info (`{ machineId, connectionId }`) of the last
- * `onHello`, `onFrame` and `onClose` as `hello-connection:`, `frame-connection:` and
- * `closed-connection:<deviceId>`; an event `{ hang: true }` is never finished, one with
- * `{ hang: "<key>" }` finishes once the kv key is set. The seqs of `{ op: "service.event" }`
- * bodies are appended to `service-seqs:<deviceId>` (a JSON array) in the order handled.
- *
- * The public route `POST /plugins/fake-dial-in/request` (body `{ deviceId, body, timeoutMs? }`)
- * is a test seam: it calls `ctx.dialIn.request` on the replica that serves it, with the HTTP
- * request's signal (a client that disconnects gives the request up), and answers 200 with
- * `{ ok: true, body }` or `{ ok: false, error: { name, message, code?, offline } }`; the error is
- * also kept as `request-error:<deviceId>` (one hour). `GET /plugins/fake-dial-in/online?deviceId=`
- * answers `{ online }` from `ctx.dialIn.online`, and `GET /plugins/fake-dial-in/capacity?deviceId=`
- * answers `{ ok: true, capacity }` from `ctx.dialIn.capacity` or `{ ok: false, error: { name,
- * message } }`. `POST /plugins/fake-dial-in/stream` (body `{ deviceId, body }`) opens a stream
- * with `ctx.dialIn.openStream`, sends the UTF-8 `message` when given, waits for one message back,
- * closes it and answers `{ ok: true, echo }` (the answer as UTF-8, null without a message), or
- * `{ ok: false, error: { name, message, code? } }`. The dual-replica tests drive the relay with
- * them. The provider's `openStream(h, { service })` opens a dial-in stream with the open body
- * `{ service }` (the viewer endpoint's path to a local device's service).
- *
- * Device services are relayed as `capybara-device` takes them (the body is the service op itself,
- * not `{ op, args }`): `service.ensure` (`{ spec: { name, entry, args, files (base64), env? },
- * filesDigest, host?, ifRunning? }`), `service.stop`, `service.status` and `service.request`
- * (`{ name, body (base64), timeoutMs }`); the machine answers `{ ok: true, result }` or
- * `{ ok: false, error: { kind, message } }`. A `consent_needed` answer (a host service the owner
- * has not allowed on the machine) is thrown as `DeviceAccessError("host_consent_missing")` with
- * the machine's `reason` and `prompt` as its details, any
- * other refusal as an ordinary error with its message. `FakeDialInMachine` answers them with
- * `fakeHostServiceHandler` from `@capybara-hq/testing`.
- *
- * Handles are the device id: the device's file system and its instance are both named
- * `cap-device-<deviceId>`, so every operation can address its machine.
- */
+/** Test-only owner provider. The fake handles use the authenticated device ID. */
 const PROTOCOL = "fake-dial-in/1";
 const NAME_PREFIX = "cap-device-";
 const HELLO_TTL_SECONDS = 3600;
@@ -213,8 +152,10 @@ export default defineExtension(
         body: Record<string, unknown>,
         signal: AbortSignal,
         timeoutMs = DEFAULT_TIMEOUT_MS,
+        expectedConnectionId?: string,
       ): Promise<unknown> => {
         const answer = await ctx.dialIn.request(deviceId, body, {
+          ...(expectedConnectionId && { expectedConnectionId }),
           timeoutMs: timeoutMs + SLACK_MS,
           signal,
         });
@@ -228,46 +169,29 @@ export default defineExtension(
           throw new DeviceAccessError("host_consent_missing", message, {
             details: {
               reason: error.reason as DeviceConsentRefusalReason,
-              ...(typeof error.prompt === "string" && { prompt: error.prompt }),
             },
           });
         throw new Error(message);
       };
       const b64 = (b: Uint8Array): string => Buffer.from(b).toString("base64");
 
-      type Output = { data: string } & Record<string, unknown>;
-      const output = (r: unknown) => {
-        const o = r as Output | { unavailable: "lost" | "expired" };
-        return "unavailable" in o ? o : { ...o, data: bytes(o.data) };
-      };
-      const background: SandboxBackground = {
-        async start(h, scope, { signal, ...args }) {
-          return (await relayHandle(
-            h,
-            "backgroundStart",
-            { ...args, scope },
-            signal,
-          )) as SandboxExecutionRef;
-        },
-        async status(h, ref, signal) {
-          return (await relayHandle(h, "backgroundStatus", { ref }, signal)) as never;
-        },
-        async tail(h, ref, { maxBytes, signal }) {
-          return output(await relayHandle(h, "backgroundTail", { ref, maxBytes }, signal)) as never;
-        },
-        async readOutput(h, ref, { offset, maxBytes, signal }) {
-          return output(
-            await relayHandle(h, "backgroundReadOutput", { ref, offset, maxBytes }, signal),
-          ) as never;
-        },
-        async stop(h, ref, { graceMs, signal }) {
-          return (await relayHandle(h, "backgroundStop", { ref, graceMs }, signal)) as never;
-        },
-      };
-
       const provider: DeviceProvider = {
-        concurrentExec: true,
-        networkAllowlist: true,
+        declarations: {
+          owner: true,
+          privateHosts: true,
+          hostServices: true,
+          outsideSandbox: true,
+          egressAllowlist: false,
+        },
+        async lowerCeiling(device, args, signal) {
+          return parseMachineConsent(await relay(device.deviceId, "lowerCeiling", args, signal));
+        },
+        async refreshDeadline(h, args, signal) {
+          return parseRefreshAck(await relayHandle(h, "refreshDeadline", args, signal), args);
+        },
+        async stopTree(h, args, signal) {
+          return parseTreeStop(await relayHandle(h, "stopTree", args, signal), args);
+        },
         async report(device, signal): Promise<DeviceReport> {
           void signal;
           const hello = await readHello(device.deviceId);
@@ -279,111 +203,6 @@ export default defineExtension(
             reset: false,
           };
         },
-        async permissionSupport(h): Promise<SandboxPermissionSupport> {
-          const hello = await readHello(h.id);
-          return {
-            version: 2,
-            boundary: "operation",
-            restricted: { filesystem: true, network: true, native: true, concurrentScopes: true },
-            network: {
-              openPublic: hello?.openPublic ?? false,
-              allowlist: true,
-              perOperationHosts: hello?.perOperationHosts ?? true,
-            },
-            outsideSandbox: hello?.outsideSandbox ?? false,
-            background: hello?.background ?? false,
-          };
-        },
-        // the permission-scoped surface, relayed with the admitted scope: the machine answers each
-        // operation's method as it answers the raw one
-        async operation(h, scope, _signal) {
-          const op = (method: string, args: Record<string, unknown>, sig: AbortSignal) =>
-            relayHandle(h, method, { ...args, scope }, sig);
-          return {
-            async stat(path: string, sig: AbortSignal) {
-              return (await op("stat", { path }, sig)) as { size: number; isDir: boolean } | null;
-            },
-            async readFile(path: string, opts: { maxBytes: number; signal: AbortSignal }) {
-              const r = (await op("readFile", { path, maxBytes: opts.maxBytes }, opts.signal)) as {
-                data: string;
-                truncated: boolean;
-              } | null;
-              return r === null
-                ? null
-                : { data: Buffer.from(r.data, "base64"), truncated: r.truncated };
-            },
-            async writeFile(path: string, data: Uint8Array, sig: AbortSignal) {
-              await op("writeFile", { path, data: Buffer.from(data).toString("base64") }, sig);
-            },
-            async exec({
-              signal: sig,
-              ...args
-            }: { signal: AbortSignal } & Record<string, unknown>) {
-              return (await op("exec", args, sig)) as ExecResult;
-            },
-            async list(path: string, opts: { limit: number; signal: AbortSignal }) {
-              return await op("list", { path, limit: opts.limit }, opts.signal);
-            },
-            async scan(base: string, opts: { signal: AbortSignal }) {
-              return await op("scan", { base }, opts.signal);
-            },
-          } as never;
-        },
-        async prepare(h, scope, _signal) {
-          return {
-            async stat(path: string, sig: AbortSignal) {
-              return (await relayHandle(h, "prepareStat", { path, scope }, sig)) as {
-                size: number;
-                isDir: boolean;
-              } | null;
-            },
-            async readFile(path: string, opts: { maxBytes: number; signal: AbortSignal }) {
-              const r = (await relayHandle(
-                h,
-                "prepareReadFile",
-                { path, maxBytes: opts.maxBytes, scope },
-                opts.signal,
-              )) as { data: string; truncated: boolean } | null;
-              return r === null ? null : { data: bytes(r.data), truncated: r.truncated };
-            },
-            async writeFile(path: string, data: Uint8Array, sig: AbortSignal) {
-              await relayHandle(
-                h,
-                "prepareWriteFile",
-                { path, data: Buffer.from(data).toString("base64"), scope },
-                sig,
-              );
-            },
-          };
-        },
-        async browse(h, scope, _signal) {
-          return {
-            async stat(path: string, sig: AbortSignal) {
-              return (await relayHandle(h, "browseStat", { path, scope }, sig)) as {
-                size: number;
-                isDir: boolean;
-              } | null;
-            },
-            async list(path: string, opts: { limit: number; signal: AbortSignal }) {
-              return (await relayHandle(
-                h,
-                "browseList",
-                { path, limit: opts.limit, scope },
-                opts.signal,
-              )) as { entries: { name: string; isDir: boolean }[]; truncated: boolean } | null;
-            },
-            async scan(base: string, opts: { signal: AbortSignal }) {
-              return (await relayHandle(h, "browseScan", { base, scope }, opts.signal)) as {
-                path: string;
-                suggestedName: string;
-              }[];
-            },
-          };
-        },
-        async revokeOperation(h, ref, signal) {
-          await relayHandle(h, "revokeOperation", { ref }, signal);
-        },
-        background,
         dialIn: {
           async onHello(deviceId, hello, _signal, connection) {
             await keepConnection("hello", deviceId, connection);
@@ -465,13 +284,16 @@ export default defineExtension(
         async destroyFileSystemByName(name, signal) {
           await relay(deviceIdOfName(name), "destroyFileSystemByName", { name }, signal);
         },
-        async create({ name, image, limits, fileSystem, signal }): Promise<SandboxHandle> {
+        async create({ name, image, limits, rules, fileSystem, signal }): Promise<SandboxHandle> {
           const id = deviceIdOfName(name);
-          await relay(id, "create", { name, image, limits, fileSystem }, signal);
-          return { id };
+          const { roots } = parseOpResult(
+            "create",
+            await relay(id, "create", { name, image, limits, rules, fileSystem }, signal),
+          );
+          return { id, roots };
         },
-        async resume(h, signal) {
-          return (await relayHandle(h, "resume", {}, signal)) === "gone" ? "gone" : "resumed";
+        async resume(h, args, signal) {
+          return parseOpResult("resume", await relayHandle(h, "resume", args, signal)).state;
         },
         async suspend(h, signal) {
           await relayHandle(h, "suspend", {}, signal);
@@ -482,37 +304,45 @@ export default defineExtension(
         async destroyByName(name, signal) {
           await relay(deviceIdOfName(name), "destroyByName", { name }, signal);
         },
-        async killAll(h, signal) {
-          await relayHandle(h, "killAll", {}, signal);
+        async kill(h, args, signal) {
+          const result = parseOpResult("kill", await relayHandle(h, "kill", args, signal));
+          const sent = new Set(args.tags);
+          if ([...result.killed, ...result.stopped].some((tag) => !sent.has(tag)))
+            throw new Error("Unexpected tag in kill response");
+          return result;
         },
-        async killTagged(h, tags, signal) {
-          await relayHandle(h, "killTagged", { tags }, signal);
+        async exec(h, args, signal) {
+          return parseOpResult("exec", await relay(h.id, "exec", args, signal, args.timeoutMs));
         },
-        async exec(h, { signal, ...args }) {
-          return (await relay(h.id, "exec", args, signal, args.timeoutMs)) as ExecResult;
-        },
-        async readFile(h, path, { maxBytes, signal }) {
-          const r = (await relayHandle(h, "readFile", { path, maxBytes }, signal)) as {
-            data: string;
-            truncated: boolean;
-          } | null;
-          return r === null
-            ? null
-            : { data: Buffer.from(r.data, "base64"), truncated: r.truncated };
-        },
-        async writeFile(h, path, data, signal) {
-          await relayHandle(
-            h,
-            "writeFile",
-            { path, data: Buffer.from(data).toString("base64") },
-            signal,
+        async startBackground(h, args, signal) {
+          return parseOpResult(
+            "backgroundStart",
+            await relayHandle(h, "backgroundStart", args, signal),
           );
         },
-        async stat(h, path, signal) {
-          return (await relayHandle(h, "stat", { path }, signal)) as {
-            size: number;
-            isDir: boolean;
-          } | null;
+        async backgroundStatus(h, args, signal) {
+          return parseOpResult(
+            "backgroundStatus",
+            await relayHandle(h, "backgroundStatus", args, signal),
+          );
+        },
+        async backgroundTail(h, args, signal) {
+          return parseOpResult(
+            "backgroundTail",
+            await relayHandle(h, "backgroundTail", args, signal),
+          );
+        },
+        async readFile(h, args, signal) {
+          const result = parseOpResult("readFile", await relayHandle(h, "readFile", args, signal));
+          return result === null
+            ? null
+            : { data: bytes(result.dataB64), truncated: result.truncated };
+        },
+        async writeFile(h, { bytes: data, ...args }, signal) {
+          await relayHandle(h, "writeFile", { ...args, dataB64: b64(data) }, signal);
+        },
+        async stat(h, args, signal) {
+          return parseOpResult("stat", await relayHandle(h, "stat", args, signal));
         },
         async list(h, path, { limit, signal }) {
           return (await relayHandle(h, "list", { path, limit }, signal)) as {
@@ -526,16 +356,16 @@ export default defineExtension(
             suggestedName: string;
           }[];
         },
-        async deliverSigned(device, op, signal) {
-          return (await relay(device.deviceId, "signed", op, signal)) as Awaited<
-            ReturnType<NonNullable<DeviceProvider["deliverSigned"]>>
-          >;
-        },
-        async ensureService(h, spec, signal, opts) {
+        async ensureService(h, spec, opts, signal) {
           if (opts?.ifRunning === true)
             return (await serviceCall(
               h.id,
-              { op: "service.ensure", spec: { name: spec.name }, ifRunning: true },
+              {
+                op: "service.ensure",
+                rules: opts.rules,
+                spec: { name: spec.name },
+                ifRunning: true,
+              },
               signal,
             )) as DeviceServiceStatus;
           const files: Record<string, string> = {};
@@ -544,6 +374,7 @@ export default defineExtension(
             h.id,
             {
               op: "service.ensure",
+              rules: opts.rules,
               spec: {
                 name: spec.name,
                 entry: spec.entry,
@@ -553,11 +384,36 @@ export default defineExtension(
               },
               filesDigest: deviceServiceFilesDigest(spec.files),
               ...(spec.host === true && { host: true }),
-              ...(opts?.approvals?.length && { approvals: opts.approvals }),
+              ...(opts.placement && { placement: opts.placement }),
             },
             signal,
             spec.host === true ? HOST_START_TIMEOUT_MS : DEFAULT_TIMEOUT_MS,
           )) as DeviceServiceStatus;
+        },
+        async stopHostService(h, input, signal) {
+          const stop = parseHostServiceStop(input);
+          const pin = async () => {
+            const raw = await ctx.kv.get(`hello-connection:${h.id}`);
+            const info: unknown = raw && JSON.parse(raw);
+            if (
+              !isRecord(info) ||
+              info.machineId !== stop.machineId ||
+              typeof info.connectionId !== "string"
+            )
+              throw new SandboxGoneError("Host stop enrollment changed");
+            return info.connectionId;
+          };
+          const connectionId = await pin();
+          const result = await serviceCall(
+            h.id,
+            { op: "service.stopHost", ...stop },
+            signal,
+            DEFAULT_TIMEOUT_MS,
+            connectionId,
+          );
+          if ((await pin()) !== connectionId)
+            throw new SandboxGoneError("Host stop connection changed");
+          return parseHostServiceStop(result, stop);
         },
         async stopService(h, name, signal) {
           await serviceCall(h.id, { op: "service.stop", name }, signal);
@@ -577,7 +433,7 @@ export default defineExtension(
               name,
               body: b64(body),
               timeoutMs: opts.timeoutMs,
-              ...(opts.approvals && { approvals: opts.approvals }),
+              ...(opts.admission && { admission: opts.admission }),
             },
             opts.signal,
             opts.timeoutMs,

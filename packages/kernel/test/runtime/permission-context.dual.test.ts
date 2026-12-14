@@ -15,6 +15,8 @@ import { SandboxOperationAuthority } from "../../src/sandbox/operation-authority
 import { PermissionFacts } from "../../src/sandbox/permission-facts.js";
 import { PermissionTransitions } from "../../src/sandbox/permission-transitions.js";
 import { truncateTables } from "../helpers/db.js";
+import { seedOutsideConsent } from "../helpers/installed-evidence.js";
+import { seedLoopbackProfile } from "../helpers/loopback-provider.js";
 import { MODEL_PLUGINS_CONFIG } from "../helpers/model-plugins.js";
 import { gate, startKernel, type TestKernel, waitFor } from "../helpers/runs.js";
 import {
@@ -26,6 +28,7 @@ import {
   recordUnder,
   seedContext,
   spyProvider,
+  workspaceFor,
 } from "./permission-context-fixture.js";
 
 /**
@@ -73,6 +76,11 @@ beforeEach(async () => {
     "capybara.accounts, capybara.orgs, capybara.audit_events, capybara.outbox, capybara.device_permission_reports, capybara.device_generation_high_water",
   );
 });
+
+async function delegateProfile(f: ContextFixture) {
+  const enrollment = await seedOutsideConsent(f.db, f);
+  await seedLoopbackProfile(f.db, f, enrollment);
+}
 
 /** A backend of either replica waits on a lock the other holds (the readiness barrier). */
 const lockWaiter = () =>
@@ -135,6 +143,7 @@ describe("permission context across replicas", () => {
 
   it("A to B to A across replicas is three snapshots decided from the persisted log", async () => {
     const f = await seedContext(a, raw);
+    await delegateProfile(f);
     await recordOn(a, f);
     await withOrgScope(f.orgId, () =>
       b.app.get(PermissionProfilesService).set(f.orgId, f.rootId, f.accountId, {
@@ -174,6 +183,7 @@ describe("permission context across replicas", () => {
 
   it("an authority writer on one replica and the recorder on the other complete in fixed order", async () => {
     const f = await seedContext(a, raw);
+    await delegateProfile(f);
     const transitions = b.app.get(PermissionTransitions);
     const original = transitions.recordLocked.bind(transitions);
     const entered = gate(),
@@ -246,8 +256,8 @@ describe("permission context across replicas", () => {
               .readHeldEnvironment({ orgId: f.orgId, deviceId: f.deviceId }),
           )
         )?.revision ?? "",
-      roots: ROOTS,
-      workingRoot: "/work",
+      roots: { ...ROOTS, workspace: workspaceFor(f.deviceId) },
+      workingRoot: workspaceFor(f.deviceId),
     };
     const writeOn = (k: TestKernel) =>
       k.app.get(RunExecution).withClaim(

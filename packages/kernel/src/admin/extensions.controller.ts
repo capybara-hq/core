@@ -7,6 +7,7 @@ import {
 import { ApiError } from "../errors.js";
 import { ExtensionAdminOps } from "../extensions/admin-ops.js";
 import { ExtensionAdmin } from "../extensions/admin-view.js";
+import type { BootstrapRefusal } from "../extensions/bootstrap-refusals.js";
 import {
   type DataKeptExtension,
   type DeleteDataPreflight,
@@ -156,11 +157,13 @@ export class AdminExtensionsController {
   @Get()
   async list(): Promise<{
     extensions: AdminExtensionView[];
+    bootstrapRefusals: BootstrapRefusal[];
     drainSeconds: number;
     dataKept: DataKeptExtension[];
   }> {
     return {
       extensions: await this.admin.list(),
+      bootstrapRefusals: await this.admin.bootstrapRefusals(),
       drainSeconds: this.kernelConfig.get().extensionHost.drainSeconds,
       dataKept: await this.dataPurge.dataKept(),
     };

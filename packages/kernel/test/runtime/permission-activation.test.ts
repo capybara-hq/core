@@ -1,7 +1,9 @@
+import { randomUUID } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { DEFAULT_SANDBOX_ROOTS } from "@capybara-hq/plugin-sdk";
 import {
   fakeDm as dm,
   type FakeChannelServer,
@@ -52,7 +54,7 @@ import {
  * Permission activation, gate on end to end (W6 Task Q, B-20 and the cross-path smoke test): the
  * kernel as production starts it (no activation override) records a v2 permission context before
  * every agent request and answers, on each path a run reaches a device by: an anonymous IM guest
- * (no device), a member's local device whose machine speaks protocol 3 over the real gateway
+ * (no device), a member's local device whose machine speaks the fake provider protocol over the real gateway
  * route, and a member's cloud device on the device-fake provider through the managed operation
  * route.
  */
@@ -255,9 +257,9 @@ describe("every path records a v2 permission context and replies", () => {
     );
   });
 
-  it("a dial-in device: the command reaches the machine by its operation scope, the context is supported", async () => {
+  it("a dial-in device: the command reaches the machine with its operation rules, the context is supported", async () => {
     const m = await member("local-member");
-    const { deviceId, credential } = await withOrgScope(orgId, () =>
+    const { deviceId, credential, machineId } = await withOrgScope(orgId, () =>
       k.app.get(TransactionHost).run(async () => {
         const { id } = await k.app
           .get(DevicesService)
@@ -271,14 +273,20 @@ describe("every path records a v2 permission context and replies", () => {
           arch: "x64",
           programVersion: "0.1.0",
         });
-        return { deviceId: id, credential: issued.credential };
+        return { deviceId: id, credential: issued.credential, machineId: issued.machineId };
       }),
     );
     // the `fake-dial-in` machine: its provider relays every operation as `{ op, args }`
+    const home = "/home/test";
+    const workspace = `${home}/.capybara/workspace/${deviceId}`;
     const answer = (req: KernelReq): Answer => {
       switch (req.op) {
+        case "create":
+          return { roots: { ...DEFAULT_SANDBOX_ROOTS, workspace } };
         case "resume":
-          return "resumed";
+          return { state: "resumed" };
+        case "list":
+          return { entries: [], truncated: false };
         case "exec":
           return {
             exitCode: 0,
@@ -295,15 +303,29 @@ describe("every path records a v2 permission context and replies", () => {
       `ws://127.0.0.1:${k.port}/device/connect`,
       credential,
       answer,
+      { hello: false },
     );
     machines.push(machine);
     await machine.opened;
+    const epoch = randomUUID();
+    machine.hello({
+      home,
+      consent: { epoch, revision: 1, outsideSandbox: false, hostServices: false },
+    });
     await machine.ready;
     const targets = k.app.get(DeviceTargets);
     await waitFor(
-      () => targets.transport(deviceId).catch(() => null),
+      async () => {
+        const row = await db
+          .selectFrom("devices")
+          .select("report")
+          .where("id", "=", deviceId)
+          .executeTakeFirst();
+        if ((row?.report as { home?: string } | null)?.home !== home) return null;
+        return targets.transport(deviceId).catch(() => null);
+      },
       20_000,
-      "the machine's transport",
+      "the machine's transport and home report",
     );
 
     const res = await m.req({
@@ -313,6 +335,27 @@ describe("every path records a v2 permission context and replies", () => {
     });
     expect(res.statusCode, res.body).toBe(201);
     const conv = (res.json() as { conversation: { id: string } }).conversation.id;
+    // Start on the higher profile so the next turn can switch back to Request approval.
+    const grant = await m.req({
+      method: "POST",
+      url: `/api/v1/orgs/${orgId}/devices/${deviceId}/delegations`,
+      payload: {
+        machineId,
+        epoch,
+        ceilingRevision: 1,
+        expectedRevision: 0,
+        conversationId: conv,
+        kinds: [],
+        expiresAt: Date.now() + 3600000,
+      },
+    });
+    expect(grant.statusCode, grant.body).toBe(201);
+    const selected = await m.req({
+      method: "PATCH",
+      url: `/api/v1/orgs/${orgId}/conversations/${conv}/permissions`,
+      payload: { profile: "approve-for-me", expectedRevision: 0 },
+    });
+    expect(selected.statusCode, selected.body).toBe(200);
     const input = { description: "Say hi", command: "echo hi" };
     await postMessage(m.req, orgId, conv, `tool:Bash:${JSON.stringify(input)}`);
     const { contexts, events } = await recorded(conv);
@@ -323,10 +366,12 @@ describe("every path records a v2 permission context and replies", () => {
       | KernelReq
       | undefined;
     expect(exec).toBeDefined();
-    const scope = (
-      exec?.args as { scope?: { deviceId: string; rootConversationId: string } } | undefined
-    )?.scope;
-    expect(scope).toMatchObject({ deviceId, rootConversationId: conv });
+    expect(exec?.args).not.toHaveProperty("scope");
+    expect(exec?.args).toMatchObject({
+      command: input.command,
+      cwd: workspace,
+      rules: { writeRoots: [workspace], privateHosts: [] },
+    });
     expect(
       machine.frames.some(
         (f) => f.type === "req" && ["killAll", "killTagged"].includes(String(f.op)),
@@ -339,8 +384,10 @@ describe("every path records a v2 permission context and replies", () => {
     // the request answering with the command's result runs under a supported context
     expect(contexts.at(-1)?.payload).toMatchObject({
       deviceId,
+      rootConversationId: conv,
+      effectiveProfile: "approve-for-me",
       availability: { state: "supported" },
-      scope: { boundary: "operation" },
+      scope: { boundary: "operation", workingRoot: workspace },
     });
   });
 
@@ -371,8 +418,7 @@ describe("every path records a v2 permission context and replies", () => {
     expect(contexts.at(-1)?.payload).toMatchObject({
       deviceId: device.id,
       availability: { state: "supported" },
-      // device-fake reports an operation boundary: its context records the provider's boundary
-      scope: { boundary: "operation" },
+      scope: { boundary: "instance" },
     });
   });
   it("a profile change on the dial-in device's conversation appends a new context before the next request", async () => {

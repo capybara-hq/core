@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, open, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -15,7 +15,7 @@ import { asPlatform, withOrgScope } from "../../src/infra/database/org-scope.js"
 import { SandboxService } from "../../src/sandbox/sandbox.service.js";
 import { fakeWorkspaceDir } from "../fixtures/plugins/device-fake/index.js";
 import type { ScriptRule } from "../fixtures/plugins/model-script/index.js";
-import { launchManaged } from "../helpers/background-fake.js";
+import { fakeExecutionExited, launchManaged } from "../helpers/background-fake.js";
 import { taskReservation } from "../helpers/background-reservation.js";
 import { legacyDbFor } from "../helpers/conversations.js";
 import { onlyBuiltins } from "../helpers/disabled-tools.js";
@@ -25,7 +25,6 @@ import { startClaimedRun } from "../helpers/managed-calls.js";
 import { testMembers } from "../helpers/members.js";
 import { MODEL_FAKE } from "../helpers/model-plugins.js";
 import {
-  createConv,
   createOrgWithProviders,
   PW,
   postMessage,
@@ -79,7 +78,7 @@ let ownerId: string;
 let ownerCookie: () => string;
 let orgId: string;
 let agentId: string;
-let used: string[] = [];
+let testDevice: string | undefined;
 
 beforeAll(async () => {
   [pgc, rd] = await Promise.all([startTestPostgres(), startTestRedis()]);
@@ -146,30 +145,49 @@ afterAll(async () => {
 });
 
 afterEach(async () => {
-  for (const e of new Set(used))
-    await withOrgScope(orgId, () => sandbox.destroyDevice(e)).catch(() => {});
-  used = [];
+  const deviceId = testDevice;
+  testDevice = undefined;
+  if (deviceId) {
+    // Terminal teardown must release the owner's device slot as well as the instance.
+    await db
+      .updateTable("devices")
+      .set({ deleted_at: new Date() })
+      .where("org_id", "=", orgId)
+      .where("id", "=", deviceId)
+      .where("deleted_at", "is", null)
+      .execute();
+    await withOrgScope(orgId, () => sandbox.destroyDevice(deviceId));
+  }
   await sql`UPDATE capybara.background_tasks SET status = 'lost', finished_at = now()
     WHERE status = 'running'`.execute(raw);
 });
 
 const base = (conv: string) => `/api/v1/orgs/${orgId}/conversations/${conv}/background-tasks`;
 
-/** A new conversation of the owner (in the owner's default device). */
+/** One device per test. Terminal teardown deletes its row, but the provider retains its fence. */
 async function conversation(): Promise<{
   orgId: string;
   conversationId: string;
   accountId: string;
   deviceId: string;
 }> {
-  const conversationId = await createConv(owner, orgId, agentId);
-  const { device_id } = await db
-    .selectFrom("conversations")
-    .select("device_id")
-    .where("id", "=", conversationId)
-    .executeTakeFirstOrThrow();
-  const deviceId = device_id as string;
-  used.push(deviceId);
+  if (!testDevice) {
+    const device = await owner({
+      method: "POST",
+      url: `/api/v1/orgs/${orgId}/devices`,
+      payload: { name: `Background ${randomUUID().slice(0, 8)}` },
+    });
+    expect(device.statusCode, device.body).toBe(201);
+    testDevice = (device.json() as { device: { id: string } }).device.id;
+  }
+  const deviceId = testDevice;
+  const res = await owner({
+    method: "POST",
+    url: `/api/v1/orgs/${orgId}/conversations`,
+    payload: { agentId, deviceId },
+  });
+  expect(res.statusCode, res.body).toBe(201);
+  const conversationId = (res.json() as { conversation: { id: string } }).conversation.id;
   return { orgId, conversationId, accountId: ownerId, deviceId };
 }
 
@@ -389,23 +407,32 @@ describe("background task routes", () => {
     }
   });
 
-  it("returns 64 KiB with truncated true for a 20 MB output", async () => {
+  it("returns the retained 64 KiB prefix with truncated true for a 20 MB output", async () => {
     const c = await conversation();
     const t = await launch(c, "head -c 20000000 /dev/zero | tr '\\000' 'a'; echo END");
-    await waitFor(
-      async () => {
-        const r = await owner({ method: "GET", url: `${base(c.conversationId)}/${t.id}/output` });
-        return r.statusCode === 200 && (r.json() as { text: string }).text.endsWith("END\n");
-      },
-      30_000,
-      "the 20 MB output",
-      300,
-    );
+    await waitFor(async () => fakeExecutionExited(root, t), 30_000, "the 20 MB output", 300);
     const r = await owner({ method: "GET", url: `${base(c.conversationId)}/${t.id}/output` });
     const body = r.json() as { text: string; truncated: boolean; source: string };
     expect(Buffer.byteLength(body.text)).toBe(65_536);
     expect(body).toMatchObject({ truncated: true, source: "live" });
-    expect(body.text.endsWith("aaaaEND\n")).toBe(true);
+    expect(body.text).toBe("a".repeat(65_536));
+    const artifact = await open(
+      join(
+        fakeWorkspaceDir(root, t.instanceId as string),
+        t.outputPath.replace(/^\/workspace\//, ""),
+      ),
+      "r",
+    );
+    try {
+      const { size } = await artifact.stat();
+      expect(size).toBe(20_000_004);
+      const suffix = Buffer.alloc(4);
+      const { bytesRead } = await artifact.read(suffix, 0, suffix.length, size - suffix.length);
+      expect(bytesRead).toBe(suffix.length);
+      expect(suffix.toString()).toBe("END\n");
+    } finally {
+      await artifact.close();
+    }
   });
 
   it("with the sandbox suspended answers a finished task from its event and a running one with 409", async () => {
@@ -475,42 +502,25 @@ describe("background task routes", () => {
     expect(details(no)).toEqual([{ reason: "not_started", provider: "device-fake" }]);
   });
 
-  it("a running instance without the task's output file answers 409 output_missing", async () => {
+  it("reads the retained spool after the workspace artifact is removed", async () => {
     const c = await conversation();
-    const t = await launch(c, "sleep 326");
-    // the task's output file removed on the provider's side
+    const t = await launch(c, "echo kept");
+    await waitFor(async () => fakeExecutionExited(root, t), 10_000, "the task's exit");
     await rm(
       join(
         fakeWorkspaceDir(root, t.instanceId as string),
         t.outputPath.replace(/^\/workspace\//, ""),
       ),
     );
-    const no = await owner({ method: "GET", url: `${base(c.conversationId)}/${t.id}/output` });
-    expect([no.statusCode, code(no)]).toEqual([409, "background_task.output_unavailable"]);
-    expect(details(no)).toEqual([{ reason: "output_missing", provider: "device-fake" }]);
+    const res = await owner({ method: "GET", url: `${base(c.conversationId)}/${t.id}/output` });
+    expect(res.statusCode, res.body).toBe(200);
+    expect(res.json()).toEqual({ text: "kept\n", truncated: false, source: "live" });
   });
 
   it("without access to the device any more answers from the finished event or 409, never live", async () => {
-    const env = await owner({
-      method: "POST",
-      url: `/api/v1/orgs/${orgId}/devices`,
-      payload: { name: `Revoked ${randomUUID().slice(0, 6)}` },
-    });
-    expect(env.statusCode, env.body).toBe(201);
-    const deviceId = (env.json() as { device: { id: string } }).device.id;
-    used.push(deviceId);
-    const inEnv = async () => {
-      const res = await owner({
-        method: "POST",
-        url: `/api/v1/orgs/${orgId}/conversations`,
-        payload: { agentId, deviceId },
-      });
-      expect(res.statusCode, res.body).toBe(201);
-      const conversationId = (res.json() as { conversation: { id: string } }).conversation.id;
-      return { orgId, conversationId, accountId: ownerId, deviceId };
-    };
-    const c = await inEnv();
-    const c2 = await inEnv();
+    const c = await conversation();
+    const c2 = await conversation();
+    const { deviceId } = c;
     const done = await launch(c, "echo finished-line");
     const running = await launch(c2, "sleep 329");
     await waitFor(

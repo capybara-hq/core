@@ -162,7 +162,6 @@ function NewAutomationForm({
         },
       }}
     >
-      {actions.dialog}
       {loading ? (
         <>
           <FormSection

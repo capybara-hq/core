@@ -11,20 +11,11 @@ import { createDb } from "../../src/db/pool.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { DeviceServices } from "../../src/sandbox/device-services.js";
 import { CommandReviewService } from "../../src/sandbox/review/review.service.js";
-import {
-  addedToDeviceNote,
-  addressLayerNote,
-  onListNote,
-  serviceAskedNote,
-} from "../../src/tools/network-asks.js";
+import { addedToDeviceNote, addressLayerNote, onListNote } from "../../src/tools/network-asks.js";
 import {
   fakeDeviceAccessCalls,
   setFakeDeviceAccessBeforeReport,
 } from "../fixtures/extensions/fake-device-access/index.js";
-import {
-  FAKE_INSTANCE_PERMISSION_SUPPORT,
-  FAKE_PERMISSION_SUPPORT,
-} from "../fixtures/plugins/device-fake/index.js";
 import { legacyDbFor } from "../helpers/conversations.js";
 import { accountsFor } from "../helpers/identity.js";
 import { testMembers } from "../helpers/members.js";
@@ -51,7 +42,7 @@ import {
  * service saw hosts refused by the device's allowlist reports them in the call scope; the pipeline
  * asks the device owner in the call's conversation, offering only "always" (the device's own
  * list: a run grant cannot reach a long-lived service). Approving adds the hosts to the device's
- * list and runs the call again; a host outside the org's hosts is refused without an ask. The
+ * list for the next use; a host outside the org's hosts is refused without an ask. The
  * `fake-device-access` fixture reports through `ctx.deviceAccess.reportBlockedHosts`.
  */
 
@@ -120,7 +111,7 @@ let s: Setup;
 
 /**
  * A member with a session, a `device-fake` device of their own with a host list of its own (a.dev)
- * and per-operation hosts (a host added to its list applies from the next command), and a
+ * whose network changes apply at next use, and a
  * conversation on it.
  */
 beforeEach(async () => {
@@ -142,7 +133,6 @@ beforeEach(async () => {
       provider: "device-fake",
       network_mode: "allowlist",
       network_hosts: JSON.stringify(["a.dev"]),
-      report: JSON.stringify({ support: FAKE_PERMISSION_SUPPORT }),
     })
     .execute();
   const agentId = await createAgent(req, orgId);
@@ -154,17 +144,6 @@ beforeEach(async () => {
     .execute();
   s = { accountId, req, deviceId, conversationId };
 });
-
-/**
- * The setup's device becomes list-only (an instance boundary): a host added to its list applies
- * the next time the device is used, not to a re-run now.
- */
-const listOnly = () =>
-  db
-    .updateTable("devices")
-    .set({ report: JSON.stringify({ support: FAKE_INSTANCE_PERMISSION_SUPPORT }) })
-    .where("id", "=", s.deviceId)
-    .execute();
 
 /**
  * The model calls `navigate` once, its service refused `blocked` (and `blockedAgain` on a re-run);
@@ -243,7 +222,7 @@ describe("network asks for extension service calls", () => {
       deviceId: s.deviceId,
       hosts: ["example.org"],
       url: "https://example.org/",
-      appliesAt: "next-command",
+      appliesAt: "next-use",
     });
     await waitFor(async () => (await runStatus()) === "waiting", 10_000, "run waiting");
     const evs = await eventsOf(db, s.conversationId);
@@ -258,7 +237,7 @@ describe("network asks for extension service calls", () => {
     expect(res.statusCode).toBe(409);
   });
 
-  it("approving adds the host to the device allowlist and re-runs the call", async () => {
+  it("approving adds the host to the device allowlist and retains the original result", async () => {
     await navigate(["example.org"]);
     const ask = await nextAsk();
     const res = await decide(ask.id, { decision: "approve", scope: "always" });
@@ -270,12 +249,13 @@ describe("network asks for extension service calls", () => {
       .where("id", "=", s.deviceId)
       .executeTakeFirstOrThrow();
     expect(device.network_hosts).toContain("example.org");
-    // one logical call, its handler ran twice: the re-run loaded the page
-    expect(await invocations()).toEqual({ keys: 1, counts: [2] });
+    // A next-use decision cannot repeat the original service call.
+    expect(await invocations()).toEqual({ keys: 1, counts: [1] });
     const [r, ...rest] = await results();
     expect(rest).toEqual([]);
     expect(r).toMatchObject({ toolKey: NAVIGATE, isError: false });
-    expect(r?.content).toContain("Loaded https://example.org/.");
+    expect(r?.content).toContain("Could not load https://example.org/.");
+    expect(r?.content).toContain(addedToDeviceNote(["example.org"], "next-use"));
   });
 
   it("a denied ask writes the first run's result with the denied note; the call is not run again", async () => {
@@ -322,32 +302,34 @@ describe("network asks for extension service calls", () => {
     expect(r?.content).toContain(addressLayerNote(["10.8.0.1"]));
   });
 
-  it("a re-run refused more hosts gets the already-asked note; no second ask", async () => {
+  it("a next-use approval does not discover or ask about a later host", async () => {
     await navigate(["example.org"], ["cdn.example.org"]);
     const ask = await nextAsk();
     expect((await decide(ask.id, { decision: "approve", scope: "always" })).statusCode).toBe(200);
     await waitForTerminal(db, s.conversationId, 1, 20_000);
-    expect(await invocations()).toEqual({ keys: 1, counts: [2] });
+    expect(await invocations()).toEqual({ keys: 1, counts: [1] });
     expect(await networkAsks()).toHaveLength(1);
     const [r] = await results();
     expect(r?.content).toContain("Could not load https://example.org/.");
-    expect(r?.content).toContain(serviceAskedNote(["cdn.example.org"]));
+    expect(r?.content).toContain(addedToDeviceNote(["example.org"], "next-use"));
+    expect(r?.content).not.toContain("cdn.example.org");
   });
 
-  it("a re-run refused a host no ask could offer gets that host's own note, not the already-asked one", async () => {
+  it("a next-use approval does not attribute a later refusal to the first call", async () => {
     await navigate(["example.org"], ["evil.dev"]);
     const ask = await nextAsk();
     expect((await decide(ask.id, { decision: "approve", scope: "always" })).statusCode).toBe(200);
     await waitForTerminal(db, s.conversationId, 1, 20_000);
-    expect(await invocations()).toEqual({ keys: 1, counts: [2] });
+    expect(await invocations()).toEqual({ keys: 1, counts: [1] });
     const [r] = await results();
-    expect(r?.content).toContain("an organization admin adds evil.dev");
+    expect(r?.content).not.toContain("evil.dev");
+    expect(r?.content).toContain(addedToDeviceNote(["example.org"], "next-use"));
     expect(r?.content).not.toContain("already asked for network access");
   });
 
   it("a host the device's list already holds, not yet applied, is not asked about", async () => {
     // a.dev is on the device's own list; the list-only device applies it at its next use
-    await listOnly();
+
     await navigate(["a.dev"]);
     await waitForTerminal(db, s.conversationId, 1, 20_000);
     expect(await networkAsks()).toEqual([]);
@@ -356,7 +338,6 @@ describe("network asks for extension service calls", () => {
   });
 
   it("on a list-only device approving adds the host but does not re-run the call: the note says when it applies", async () => {
-    await listOnly();
     await navigate(["example.org"]);
     const ask = await nextAsk();
     expect(ask.scopes).toEqual(["always"]);
@@ -393,7 +374,6 @@ describe("network asks for extension service calls", () => {
         provider: "device-fake",
         network_mode: "allowlist",
         network_hosts: JSON.stringify(["a.dev"]),
-        report: JSON.stringify({ support: FAKE_PERMISSION_SUPPORT }),
       })
       .execute();
     setFakeDeviceAccessBeforeReport(async () => {

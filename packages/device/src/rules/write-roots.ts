@@ -54,6 +54,7 @@ export function machineRefusal(
 export function effectiveWriteRoots(
   rules: OperationRules,
   f: FixedRules,
+  ownRoots: readonly string[] = [],
 ): { roots: string[]; refused: { root: string; reason: string }[] } {
   if (rules.writeRoots === "instance")
     return { roots: [], refused: [{ root: "instance", reason: "instance" }] };
@@ -64,13 +65,12 @@ export function effectiveWriteRoots(
     let reason: string | null;
     try {
       resolved = resolveMachinePath(root);
-      reason = writeRootRefusal(resolved, f);
+      reason = writeRootRefusal(resolved, f, ownRoots);
     } catch {
       refused.push({ root, reason: "unresolvable" });
       continue;
     }
-    // a root reached through a link is refused: the signatures that admit a root name the
-    // directory itself (`MachineSignatures`), so the backend writes only where they were checked
+    // A root reached through a link must not grant access to the link target.
     if (reason === null && resolved !== root) reason = "link";
     if (reason !== null) refused.push({ root, reason });
     else if (!roots.includes(resolved)) roots.push(resolved);

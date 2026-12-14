@@ -1,6 +1,4 @@
 import { PassThrough } from "node:stream";
-import { hostCallSubject } from "@capybara-hq/plugin-sdk";
-import { createFakeAppKey } from "@capybara-hq/testing";
 import { afterEach, expect, it, vi } from "vitest";
 import {
   dispatchDeviceCallback,
@@ -23,6 +21,7 @@ const peers: IsolatedRpcPeer[] = [];
 afterEach(() => {
   for (const peer of peers.splice(0)) peer.close();
 });
+const connectionId = "8b5ba645-21fa-4528-9456-f2377cbe0349";
 const canary = `cap_dev_${"x".repeat(43)}`;
 function pair(override?: RpcHandler) {
   const scope: CodecScope = {
@@ -42,7 +41,7 @@ function pair(override?: RpcHandler) {
   const check = vi.fn(async () => true);
   const connection = {
     machineId: "machine",
-    connectionId: "old",
+    connectionId,
     leaseGeneration: "private-fence",
     credential: canary,
   };
@@ -90,7 +89,7 @@ it("sends the authenticated identity and a credit-framed hello without connectio
   expect(handler.onHello).toHaveBeenCalledWith("device", body, expect.any(AbortSignal), {
     orgId: "org",
     machineId: "machine",
-    connectionId: "old",
+    connectionId,
   });
   const wire = Buffer.concat(frames).toString();
   expect(wire).toContain("machine");
@@ -106,7 +105,7 @@ it("awaits close of the original machine with a separate terminal invocation", a
   expect(handler.onClose).toHaveBeenCalledWith("device", "replaced", {
     orgId: "org",
     machineId: "machine",
-    connectionId: "old",
+    connectionId,
   });
 });
 
@@ -139,36 +138,21 @@ it("closes a live invocation on lane loss without accepting a late success", asy
   expect(budget.usedBytes).toBe(0);
 });
 
-it("binds a signed operation across RPC and rejects the raw request method", async () => {
+it("binds a scoped service operation across RPC and rejects raw requests", async () => {
   const { controls, child, frames } = pair();
-  const key = await createFakeAppKey();
-  const scope = { mode: "ask", roots: ["~/project"] };
-  const approval = await key.sign({
-    v: 1,
-    kind: "host-call",
-    orgId: "org",
-    deviceId: "device",
-    keysEpoch: "epoch",
-    origin: "https://example.org",
-    service: "test.echo",
-    lifetime: "call",
-    scope,
-    subject: await hostCallSubject(scope),
-    issuedAt: 1800000000000,
-    expiresAt: 1800000900000,
-    nonce: "AAAAAAAAAAAAAAAAAAAAAA",
-  });
+  const route = { conversationId: "conversation", scopeId: "aafca94d-666a-4474-bacc-e6878484dfd5" };
+  const originalScopeId = route.scopeId;
   const frame = {
     op: "service.request",
     name: "test.echo",
     body: "AQ==",
     timeoutMs: 500,
-    approvals: [approval],
+    route,
   };
   const send = vi.fn(async (_id: string, _body: unknown) => ({ ok: true }));
   const ref = controls.request(frame, 500, send);
   const expected = JSON.stringify(frame);
-  scope.mode = "changed";
+  route.scopeId = "changed";
   await expect(child.call("dialIn.request", ref)).rejects.toBeDefined();
   expect(send).not.toHaveBeenCalled();
   const reply = await child.call("device.control", ref);
@@ -176,7 +160,7 @@ it("binds a signed operation across RPC and rejects the raw request method", asy
   expect(await readDeviceBody(reply, 160000, (t) => child.call("device.control", t))).toEqual({
     ok: true,
   });
-  expect(Buffer.concat(frames).toString()).not.toContain(approval.keyId);
+  expect(Buffer.concat(frames).toString()).not.toContain(originalScopeId);
 });
 
 it("ignores late service event completion after loss of the controlling peer", async () => {

@@ -111,6 +111,12 @@ export function stateLockPath(dir: string): string {
  * by `login` ({@link removeOldFormatFiles}).
  */
 export const OLD_FORMAT_FILES: readonly string[] = Object.freeze([
+  "keys.json",
+  "replay.json",
+  "revoked.json",
+  "signed.json",
+  "prompts.json",
+  "consent.json",
   "policy.json",
   "policy.json.lock",
   "host-services.json",
@@ -273,7 +279,7 @@ function takeOver(lock: string, judged: { ino: number; mtimeMs: number }): void 
 
 /**
  * Runs `fn` holding the connection's state lock (created with O_EXCL), so a read-modify-write of
- * its consent or prompts by this program and a concurrent CLI command never loses an update. A lock older
+ * its local ceiling by this program and a concurrent CLI command never loses an update. A lock older
  * than 10 s whose holder pid no longer runs is stale and taken over, and so is a lock written
  * before the current boot whatever its pid (after a reboot the pid may name an unrelated
  * process); a held one is retried for about 2 s, then this throws. The lock is removed at the end only while it is still this

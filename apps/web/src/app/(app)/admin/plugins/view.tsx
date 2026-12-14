@@ -150,6 +150,7 @@ function AdminPlugins({
   const extensionQuery = useQuery({ ...xq, retryOnMount: retryOnMountOf(xq.queryKey) });
   const extensionsRead = extensionQuery.data;
   const extensions = extensionsRead?.extensions;
+  const refusals = extensionsRead?.bootstrapRefusals ?? [];
   const sourceLabel = useSourceLabel(marketplaces ?? []);
   const scopeLabel = useScopeLabel();
   const componentsLabel = useComponentsLabel();
@@ -300,11 +301,12 @@ function AdminPlugins({
       cell: (i) => <PluginStatusText status={status(i)} name={displayNameOf(i, locale)} />,
     },
   ];
-  // Only a successful read of all three collections can establish a page-wide empty state.
+  // Only a successful read of all collections can establish a page-wide empty state.
   const empty =
     all.length === 0 &&
     extensionQuery.isSuccess &&
     extensions?.length === 0 &&
+    refusals.length === 0 &&
     dataKept.length === 0
       ? {
           text: t("empty"),
@@ -316,7 +318,11 @@ function AdminPlugins({
         }
       : undefined;
   const showPlugins =
-    rows.length > 0 || (extensionQuery.isSuccess && deployment.length === 0 && kept.length === 0);
+    rows.length > 0 ||
+    (extensionQuery.isSuccess &&
+      deployment.length === 0 &&
+      kept.length === 0 &&
+      (all.length > 0 || refusals.length === 0));
   return (
     <ListPage
       header={{
@@ -357,6 +363,16 @@ function AdminPlugins({
             {tx("dbLogin.kept.loadError")}
           </Callout>
         )}
+        {refusals.map(({ name, version, leftDisabled }) => (
+          <Callout key={name} tone="warn">
+            {tx("bootstrapRefused", {
+              name,
+              version: versionLabel(version),
+              offered: leftDisabled.offered,
+              accepted: leftDisabled.accepted,
+            })}
+          </Callout>
+        ))}
         {showPlugins && (
           <DataTable<CatalogItem>
             label={t("title")}

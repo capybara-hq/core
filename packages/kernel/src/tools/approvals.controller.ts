@@ -124,20 +124,9 @@ export class ApprovalsController {
     @Param("id") id: string,
     @ZBody(ApprovalDecisionBody) body: z.infer<typeof DecisionBody>,
   ): Promise<{ approval: ApprovalPublicRecord }> {
-    const p = requireUser(principal);
-    // a network ask's kept command result stays in the kernel
+    // A network ask's kept command result stays in the kernel.
     return {
-      approval: publicRecord(
-        await this.approvals.decide(
-          org.orgId,
-          id,
-          p.account.id,
-          body,
-          patTokenId(p),
-          "web",
-          p.via === "session" ? p.account.id : undefined,
-        ),
-      ),
+      approval: publicRecord(await this.approvals.decide(org.orgId, id, principal, body)),
     };
   }
 }

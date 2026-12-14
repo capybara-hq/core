@@ -1,12 +1,11 @@
 import { randomUUID } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, posix } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   DEFAULT_SANDBOX_ROOTS,
   type DeviceProvider,
-  type SandboxBrowseScope,
   SandboxScopeDeniedError,
 } from "@capybara-hq/plugin-sdk";
 import { startTestPostgres, startTestRedis, type TestContainer } from "@capybara-hq/testing";
@@ -15,7 +14,6 @@ import { sql } from "kysely";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import type { KernelSchemaDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
-import { DeviceAccess } from "../../src/devices/access.js";
 import {
   DeviceProjectsService,
   MAX_DEVICE_PROJECTS,
@@ -24,21 +22,12 @@ import { DevicesService } from "../../src/devices/devices.service.js";
 import { deviceLeaseKey } from "../../src/dial-in/keys.js";
 import { DialInMachines } from "../../src/dial-in/machines.js";
 import { ApiError } from "../../src/errors.js";
-import { KernelConfigService } from "../../src/infra/config/kernel-config.service.js";
-import { KernelDb } from "../../src/infra/database/kernel-db.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { TransactionHost } from "../../src/infra/database/transaction-host.js";
-import { OrgSecuritySettingsService } from "../../src/orgs/security-settings.service.js";
 import { SandboxOperationAuthority } from "../../src/sandbox/operation-authority.js";
-import { PermissionCeilingWrites } from "../../src/sandbox/permission-ceiling-writes.js";
-import { PermissionFacts } from "../../src/sandbox/permission-facts.js";
 import { DeviceProviders } from "../../src/sandbox/providers.js";
 import { SandboxService } from "../../src/sandbox/sandbox.service.js";
-import { SignedOps } from "../../src/signing/signed-ops.js";
-import type { SigningRequest } from "../../src/signing/signing-requests.service.js";
-import { SigningRequests } from "../../src/signing/signing-requests.service.js";
 import { legacyDbFor } from "../helpers/conversations.js";
-import { pinTestDeviceKey } from "../helpers/device-signing.js";
 import {
   type Answer,
   EnvelopeMachine as FakeMachine,
@@ -63,7 +52,7 @@ import {
  * A device's projects (project root design §4.1, §4.2): `device_projects` written only by the
  * kernel, owner-only routes, every stored project listed (the provider refuses what it will not
  * serve, with a reason; the kernel hides none), the device asked
- * through its provider's owner browse (`browse`: `stat` / `list` / `scan`). A dial-in device on
+ * through its provider's project operations (`stat` / `list` / `scan`). A dial-in device on
  * the `fake-dial-in` provider offers projects (a machine on a real WebSocket answers each relayed
  * browse); a cloud device on `device-fake`, which has no `list` / `scan`, offers none.
  */
@@ -73,7 +62,6 @@ const SANDBOX_FAKE = fileURLToPath(
 );
 
 const origin = "https://cap.example";
-const projectSigners = new Map<string, Awaited<ReturnType<typeof pinTestDeviceKey>>>();
 const HOME = "/home/me";
 
 /** Directories the fake machine has; a path ending in `.txt` is a file. */
@@ -109,8 +97,7 @@ beforeAll(async () => {
       {
         roles: ["api", "worker", "gateway"],
         extensions: [SANDBOX_FAKE],
-        // limits fixed at the file system: a narrowed cloud device can await a files reset
-        extensionConfig: { "device-fake": { root: sandboxRoot, limitsApplyAt: "fileSystem" } },
+        extensionConfig: { "device-fake": { root: sandboxRoot } },
         devices: { dialIn: { reconnectGraceSeconds: 2, leaseTtlMs: 6000 } },
         http: { publicUrl: origin },
       },
@@ -170,9 +157,7 @@ async function owned() {
       return { deviceId, ...issued };
     }),
   );
-  const signer = await pinTestDeviceKey(db, { orgId, accountId, deviceId: d.deviceId, origin });
-  projectSigners.set(d.deviceId, signer);
-  return { accountId, login, req: await session(k, login), signer, ...d };
+  return { accountId, login, req: await session(k, login), ...d };
 }
 
 /** A machine with the directories of {@link DIRS} answering the owner browse and `scan`. */
@@ -184,19 +169,17 @@ function answering(
     const p = (req.args as { path?: string }).path as string;
     switch (req.op) {
       case "resume":
-        return "resumed";
-      case "signed":
-        return { applied: true };
-      case "browseList":
+        return { state: "resumed" };
+      case "list":
         // the test answers itself (two adds held at the device at once)
         if (opts.holdList === true) return undefined;
         return listAnswer(p);
-      case "browseStat":
+      case "stat":
         if (p.endsWith("/flaky")) return { error: { kind: "error", message: "EIO" } };
         if (p.endsWith(".txt")) return { size: 3, isDir: false };
         if (p.endsWith("/secret") || DIRS.has(p)) return { size: 0, isDir: true };
         return null;
-      case "browseScan":
+      case "scan":
         return scan;
       default:
         return null;
@@ -204,7 +187,7 @@ function answering(
   };
 }
 
-/** What the fake machine's `browseList` answers for `p`. */
+/** What the fake machine's `list` answers for `p`. */
 function listAnswer(p: string): NonNullable<Answer> | null {
   // a file, an unreadable directory, a failing disk: an ordinary error
   if (p.endsWith(".txt") || p.endsWith("/flaky")) {
@@ -236,10 +219,23 @@ async function connect(
   home: string = HOME,
   answer: (req: KernelReq) => Answer = answering(),
 ) {
-  const machine = new FakeMachine(url, d.credential, answer, { hello: false });
+  const roots = {
+    ...DEFAULT_SANDBOX_ROOTS,
+    workspace: `${home}/.capybara/workspace/${d.deviceId}`,
+  };
+  const machine = new FakeMachine(
+    url,
+    d.credential,
+    (req) => (req.op === "create" ? { roots } : answer(req)),
+    { hello: false },
+  );
   open.push(machine);
   await machine.opened;
-  machine.hello({ home });
+  machine.hello({
+    home,
+    consent: { epoch: randomUUID(), revision: 1, outsideSandbox: false, hostServices: false },
+  });
+  await machine.ready;
   await waitFor(
     async () => (await redis.get(deviceLeaseKey(d.deviceId))) !== null,
     10_000,
@@ -263,47 +259,13 @@ async function connect(
   return machine;
 }
 
-async function signProjectFailure(
-  d: Pick<Awaited<ReturnType<typeof owned>>, "req" | "signer">,
-  error: unknown,
-): Promise<string> {
-  expect(error).toMatchObject({ code: "signature_required" });
-  const details = (error as ApiError).details as { signingRequest: SigningRequest }[];
-  const [detail] = details;
-  if (!detail) throw new Error("Expected a project signing request");
-  const { signingRequest } = detail;
-  const asserted = await d.req({
+const add = (req: Req, deviceId: string, payload: { path: string; name?: string }) =>
+  req({
     method: "POST",
-    url: `/api/v1/orgs/${orgId}/signing-requests/${signingRequest.id}/assertion`,
-    payload: await d.signer.sign(signingRequest.statement),
+    url: base(deviceId),
+    payload: { ...payload, confirmedPath: posix.resolve(HOME, payload.path) },
   });
-  expect(asserted.statusCode, asserted.body).toBe(204);
-  return signingRequest.id;
-}
 
-async function signedProjectInputs(
-  d: Awaited<ReturnType<typeof owned>>,
-  candidates: { path: string; name: string }[],
-  prepared: PromiseSettledResult<unknown>[],
-) {
-  const inputs = [];
-  for (const [index, result] of prepared.entries()) {
-    if (result.status !== "rejected") throw new Error("Expected a signing request before adding");
-    const candidate = candidates[index];
-    if (!candidate) throw new Error("Missing project candidate");
-    inputs.push({ ...candidate, signingRequestId: await signProjectFailure(d, result.reason) });
-  }
-  return inputs;
-}
-
-const add = async (req: Req, deviceId: string, payload: Record<string, unknown>) => {
-  const response = await req({ method: "POST", url: base(deviceId), payload });
-  if (response.statusCode !== 409 || errCode(response) !== "signature_required") return response;
-  const signer = projectSigners.get(deviceId);
-  if (!signer) throw new Error("The test device has no signing key");
-  const signingRequestId = await signProjectFailure({ req, signer }, response.json().error);
-  return req({ method: "POST", url: base(deviceId), payload: { ...payload, signingRequestId } });
-};
 const listOf = async (req: Req, deviceId: string) => {
   const res = await req({ method: "GET", url: base(deviceId) });
   expect(res.statusCode, res.body).toBe(200);
@@ -315,10 +277,7 @@ const listOf = async (req: Req, deviceId: string) => {
 };
 /** The machine's owner-browse requests of one method (`stat`, `list`, `scan`). */
 const reqsOf = (m: FakeMachine, method: string) =>
-  m.frames.filter(
-    (f): f is KernelReq =>
-      f.type === "req" && f.op === `browse${method.charAt(0).toUpperCase()}${method.slice(1)}`,
-  );
+  m.frames.filter((f): f is KernelReq => f.type === "req" && f.op === method);
 const storedOf = (deviceId: string) =>
   db
     .selectFrom("device_projects")
@@ -327,10 +286,19 @@ const storedOf = (deviceId: string) =>
     .orderBy("name")
     .execute();
 
-/** An owner browse starts at the provider's reported home (else the workspace). */
-const browsed = (deviceId: string) => expect.objectContaining({ deviceId, readRoots: [HOME] });
-
 describe("device projects", () => {
+  it("requires the owner to confirm the exact resolved path before asking the machine", async () => {
+    const d = await owned();
+    const machine = await connect(d);
+    for (const payload of [{ path: "src" }, { path: "src", confirmedPath: `${HOME}/other` }]) {
+      const denied = await d.req({ method: "POST", url: base(d.deviceId), payload });
+      expect(denied.statusCode, denied.body).toBe(403);
+      expect(errCode(denied)).toBe("auth.session_required");
+    }
+    expect(reqsOf(machine, "list")).toEqual([]);
+    expect(await storedOf(d.deviceId)).toEqual([]);
+  });
+
   it("adds a readable directory: relative to the home, stored absolute, named by its basename", async () => {
     const d = await owned();
     const machine = await connect(d);
@@ -352,7 +320,7 @@ describe("device projects", () => {
     });
     // the device was asked for one entry
     expect(reqsOf(machine, "list").map((r) => r.args)).toEqual([
-      { path: `${HOME}/src/capybara`, limit: 1, scope: browsed(d.deviceId) },
+      { path: `${HOME}/src/capybara`, limit: 1 },
     ]);
     expect(await storedOf(d.deviceId)).toEqual([
       { name: "capybara", path: `${HOME}/src/capybara`, created_by: d.accountId },
@@ -450,64 +418,32 @@ describe("device projects", () => {
         { path: `${HOME}/src/capybara`, relativePath: "src/capybara", suggestedName: "capybara" },
       ],
     });
-    expect(reqsOf(machine, "scan").map((r) => r.args)).toEqual([
-      { base: HOME, scope: browsed(d.deviceId) },
-    ]);
+    expect(reqsOf(machine, "scan").map((r) => r.args)).toEqual([{ base: HOME }]);
   });
 
   it("add-project accepts a directory under the home on an owner device", async () => {
-    // core#1543: the org caps project reach at the workspace, which once dropped the reported
-    // home and refused every directory under it; no platform or org setting reaches a device
-    // with an owner (device model simplification design, §6.2), so the picker starts from the
-    // home and the machine alone refuses what it will not serve
-    const before = await db
-      .selectFrom("orgs")
-      .select("settings")
-      .where("id", "=", orgId)
-      .executeTakeFirstOrThrow();
-    await db
-      .updateTable("orgs")
-      .set({
-        settings: JSON.stringify({
-          ...(before.settings as Record<string, unknown>),
-          projectReach: "workspace",
-          outsideSandbox: "off",
-        }),
-      })
-      .where("id", "=", orgId)
-      .execute();
-    try {
-      const d = await owned();
-      const machine = await connect(
-        d,
-        HOME,
-        answering([{ path: `${HOME}/src`, suggestedName: "src" }]),
-      );
-      expect(await listOf(d.req, d.deviceId)).toMatchObject({ base: HOME, supported: true });
-      const candidates = await d.req({ method: "GET", url: `${base(d.deviceId)}/candidates` });
-      expect(candidates.statusCode, candidates.body).toBe(200);
-      expect(candidates.json()).toMatchObject({
-        base: HOME,
-        candidates: [{ path: `${HOME}/src`, relativePath: "src" }],
-      });
-      const res = await add(d.req, d.deviceId, { path: "src/capybara" });
-      expect(res.statusCode, res.body).toBe(201);
-      expect(reqsOf(machine, "list").map((r) => r.args)).toEqual([
-        { path: `${HOME}/src/capybara`, limit: 1, scope: browsed(d.deviceId) },
-      ]);
-      expect(reqsOf(machine, "scan").map((r) => r.args)).toEqual([
-        { base: HOME, scope: browsed(d.deviceId) },
-      ]);
-      expect(await storedOf(d.deviceId)).toEqual([
-        { name: "capybara", path: `${HOME}/src/capybara`, created_by: d.accountId },
-      ]);
-    } finally {
-      await db
-        .updateTable("orgs")
-        .set({ settings: JSON.stringify(before.settings ?? {}) })
-        .where("id", "=", orgId)
-        .execute();
-    }
+    const d = await owned();
+    const machine = await connect(
+      d,
+      HOME,
+      answering([{ path: `${HOME}/src`, suggestedName: "src" }]),
+    );
+    expect(await listOf(d.req, d.deviceId)).toMatchObject({ base: HOME, supported: true });
+    const candidates = await d.req({ method: "GET", url: `${base(d.deviceId)}/candidates` });
+    expect(candidates.statusCode, candidates.body).toBe(200);
+    expect(candidates.json()).toMatchObject({
+      base: HOME,
+      candidates: [{ path: `${HOME}/src`, relativePath: "src" }],
+    });
+    const res = await add(d.req, d.deviceId, { path: "src/capybara" });
+    expect(res.statusCode, res.body).toBe(201);
+    expect(reqsOf(machine, "list").map((r) => r.args)).toEqual([
+      { path: `${HOME}/src/capybara`, limit: 1 },
+    ]);
+    expect(reqsOf(machine, "scan").map((r) => r.args)).toEqual([{ base: HOME }]);
+    expect(await storedOf(d.deviceId)).toEqual([
+      { name: "capybara", path: `${HOME}/src/capybara`, created_by: d.accountId },
+    ]);
   });
 
   it("add-project refuses a directory the machine never writes, without asking the device", async () => {
@@ -751,73 +687,47 @@ describe("device projects", () => {
     ];
     const preparing = withOrgScope(orgId, () =>
       Promise.allSettled(
-        candidates.map((input) => projects.add(orgId, d.accountId, d.deviceId, input)),
+        candidates.map((input) =>
+          projects.add(orgId, d.accountId, d.deviceId, {
+            ...input,
+            sessionAccountId: d.accountId,
+            confirmedPath: posix.resolve(HOME, input.path),
+          }),
+        ),
       ),
     );
     await waitFor(async () => reqsOf(machine, "list").length === 2, 10_000, "two lists held");
     for (const r of reqsOf(machine, "list"))
       machine.respond(r.id, listAnswer((r.args as { path: string }).path));
-    const inputs = await signedProjectInputs(d, candidates, await preparing);
-    const out = await withOrgScope(orgId, () =>
-      Promise.allSettled(
-        inputs.map((input) => projects.add(orgId, d.accountId, d.deviceId, input)),
-      ),
-    );
+    const out = await preparing;
     expect(out.filter((r) => r.status === "fulfilled")).toHaveLength(1);
     const failed = out.filter((r): r is PromiseRejectedResult => r.status === "rejected");
     expect(failed.map((r) => (r.reason as ApiError).code)).toEqual(["device.project_name_taken"]);
     expect((await storedOf(d.deviceId)).map((r) => r.name)).toEqual(["same"]);
   });
 
-  it("an org narrowing project reach never revokes an owner's browse in flight", async () => {
-    // no platform or org setting reaches a device with an owner (device model simplification
-    // design, §5.2): its browse binds no org epoch, so the reach narrowing leaves it running
+  it("keeps the original owner path when another project is confirmed during discovery", async () => {
     const d = await owned();
     const machine = await connect(d, HOME, answering([], { holdList: true }));
-    const input = { path: "src/capybara", name: "held" };
-    const prepared = withOrgScope(orgId, () =>
-      projects.add(orgId, d.accountId, d.deviceId, input).catch((error: unknown) => error),
-    );
-    await waitFor(async () => reqsOf(machine, "list").length === 1, 10_000, "the list held");
-    const intents = () =>
-      db
-        .selectFrom("sandbox_operation_intents")
-        .select(["state", "epochs"])
-        .where("device_id", "=", d.deviceId)
-        .execute();
-    expect(await intents()).toMatchObject([{ state: "dispatching", epochs: { org: null } }]);
-    const security = k.app.get(OrgSecuritySettingsService);
-    const before = await db
-      .selectFrom("orgs")
-      .select("settings")
-      .where("id", "=", orgId)
-      .executeTakeFirstOrThrow();
-    try {
-      await withOrgScope(orgId, async () => {
-        const { revision } = await security.view(orgId, { page: 1, size: 1 } as never);
-        await security.update(
-          orgId,
-          { expectedRevision: revision, projectReach: "workspace" } as never,
-          ownerId,
-          {},
-        );
-      });
-      expect(await intents()).toMatchObject([{ state: "dispatching" }]);
-      const [held] = reqsOf(machine, "list");
-      machine.respond(held?.id as string, listAnswer(`${HOME}/src/capybara`));
-      const signingRequestId = await signProjectFailure(d, await prepared);
-      await expect(
-        withOrgScope(orgId, () =>
-          projects.add(orgId, d.accountId, d.deviceId, { ...input, signingRequestId }),
-        ),
-      ).resolves.toMatchObject({ name: "held" });
-    } finally {
-      await db
-        .updateTable("orgs")
-        .set({ settings: JSON.stringify(before.settings ?? {}) })
-        .where("id", "=", orgId)
-        .execute();
+    const first = add(d.req, d.deviceId, { path: "src/capybara", name: "held" });
+    await waitFor(async () => reqsOf(machine, "list").length === 1, 10000, "first list held");
+    const second = add(d.req, d.deviceId, { path: "src" });
+    await waitFor(async () => reqsOf(machine, "list").length === 2, 10000, "second list held");
+    const requests = reqsOf(machine, "list");
+    for (const [index, response] of [
+      [1, second],
+      [0, first],
+    ] as const) {
+      const frame = requests[index];
+      if (!frame) throw new Error("Missing held list");
+      machine.respond(frame.id, listAnswer((frame.args as { path: string }).path));
+      const result = await response;
+      expect(result.statusCode, result.body).toBe(201);
     }
+    expect((await storedOf(d.deviceId)).map(({ path }) => path)).toEqual([
+      `${HOME}/src/capybara`,
+      `${HOME}/src`,
+    ]);
   });
 
   it("two concurrent adds at 99 projects: exactly one is stored, the other is limit_reached", async () => {
@@ -840,18 +750,19 @@ describe("device projects", () => {
     ];
     const preparing = withOrgScope(orgId, () =>
       Promise.allSettled(
-        candidates.map((input) => projects.add(orgId, d.accountId, d.deviceId, input)),
+        candidates.map((input) =>
+          projects.add(orgId, d.accountId, d.deviceId, {
+            ...input,
+            sessionAccountId: d.accountId,
+            confirmedPath: posix.resolve(HOME, input.path),
+          }),
+        ),
       ),
     );
     await waitFor(async () => reqsOf(machine, "list").length === 2, 10_000, "two lists held");
     for (const r of reqsOf(machine, "list"))
       machine.respond(r.id, listAnswer((r.args as { path: string }).path));
-    const inputs = await signedProjectInputs(d, candidates, await preparing);
-    const out = await withOrgScope(orgId, () =>
-      Promise.allSettled(
-        inputs.map((input) => projects.add(orgId, d.accountId, d.deviceId, input)),
-      ),
-    );
+    const out = await preparing;
     expect(out.filter((r) => r.status === "fulfilled")).toHaveLength(1);
     const failed = out.filter((r): r is PromiseRejectedResult => r.status === "rejected");
     expect(failed.map((r) => (r.reason as ApiError).code)).toEqual([
@@ -912,7 +823,7 @@ describe("device projects", () => {
     expect((await storedOf(d.deviceId)).map((r) => r.name)).toEqual(["src"]);
   });
 
-  it("a cloud device is browsed in its workspace at its effective mode, not a wider one", async () => {
+  it("the cloud provider restricts project discovery to its workspace", async () => {
     const d = await owned();
     const created = await d.req({
       method: "POST",
@@ -923,80 +834,28 @@ describe("device projects", () => {
     const id = (created.json() as { device: { id: string } }).device.id;
     const workspace = DEFAULT_SANDBOX_ROOTS.workspace;
     const seen: { op: string; path: string }[] = [];
-    const scopes: SandboxBrowseScope[] = [];
-    // admission reads the app's provider (the fixture offers no list / scan): this provider
-    // stands in for it there too, so only its support differs; reach and workspace stay real
-    const facts = k.app.get(PermissionFacts);
-    const projectScope = facts.projectScope.bind(facts);
-    vi.spyOn(facts, "projectScope").mockImplementation(async (...a) => ({
-      ...(await projectScope(...a)),
-      supported: true,
-    }));
-    // the owner browse the activated route opens (its scope is SandboxService.withBrowse's: the
-    // effective policy's, never the instance's wider applied mode), on a stand-in provider
-    // the stand-in enforces the workspace-only browse scope as a real provider does
-    const browse = {
-      stat: async () => ({ size: 0, isDir: true }),
-      list: async (path: string) => {
+    const providers = k.app.get(DeviceProviders);
+    const lookup = providers.forDevice.bind(providers);
+    const cloud = lookup("device-fake");
+    if (!cloud) throw new Error("device-fake is not loaded");
+    expect(cloud.impl.declarations.owner).toBe(false);
+    const impl: DeviceProvider = {
+      ...cloud.impl,
+      async list(_handle, path) {
         seen.push({ op: "list", path });
-        if (path !== workspace && !path.startsWith(`${workspace}/`)) {
-          throw new SandboxScopeDeniedError(`${path} is outside the browse scope`);
-        }
+        if (path !== workspace && !path.startsWith(`${workspace}/`))
+          throw new SandboxScopeDeniedError("private provider detail");
         return { entries: [], truncated: false };
       },
-      scan: async (path: string) => {
+      async scan(_handle, path) {
         seen.push({ op: "scan", path });
         return [{ path: `${workspace}/app`, suggestedName: "app" }];
       },
     };
-    // a provider that can list and scan offers projects (the calls go through `browse` above)
-    const impl = { list: browse.list, scan: browse.scan } as unknown as DeviceProvider;
-    const cloud = k.app.get(DeviceProviders).forDevice("device-fake");
-    if (!cloud) throw new Error("device-fake is not loaded");
-    const service = new DeviceProjectsService(
-      k.app.get(KernelDb),
-      txHost,
-      {
-        // the owner browse scope admission gives each call (SandboxService.withBrowse admits it
-        // the same way), then the stand-in provider
-        withBrowse: async (ctx, fn, signal) => {
-          scopes.push(await k.app.get(SandboxOperationAuthority).resolveBrowse(ctx, signal));
-          return fn(browse as never, signal);
-        },
-        ensureRunningForOwner: async () => {},
-      },
-      k.app.get(DeviceAccess),
-      new PermissionFacts(
-        k.app.get(KernelDb),
-        k.app.get(KernelConfigService),
-        { forDevice: () => ({ plugin: cloud.plugin, version: cloud.version, impl }) },
-        k.app.get(DeviceAccess),
-      ),
-      k.app.get(PermissionCeilingWrites),
-      { warn: () => {} },
-      k.app.get(SigningRequests),
-      k.app.get(SignedOps),
+    vi.spyOn(providers, "forDevice").mockImplementation((name) =>
+      name === cloud.plugin ? { ...cloud, impl } : lookup(name),
     );
-    // its files were made in auto mode with the open network, then the device was narrowed to
-    // sandbox mode: the kernel-only mode is no dimension of a cloud instance's limits (it has no
-    // outside of its sandbox), so no files reset is pending and modeLevel reports the effective mode
-    await db
-      .insertInto("device_instances")
-      .values({
-        device_id: id,
-        org_id: orgId,
-        provider: cloud.plugin,
-        fs_handle: JSON.stringify({ id: `fs-${id}` }),
-        fs_status: "ready",
-        instance_limits: JSON.stringify({
-          mode: "auto",
-          network: { kind: "open-public", hosts: [] },
-        }),
-      })
-      .execute();
-    await db.updateTable("devices").set({ mode: "sandbox" }).where("id", "=", id).execute();
-    expect((await withOrgScope(orgId, () => devices.modeLevel(orgId, id)))?.mode).toBe("sandbox");
-    // the ceiling and the scope follow the effective policy: sandbox
+    const service = projects;
     expect(
       await withOrgScope(orgId, () => service.add(orgId, d.accountId, id, { path: "app" })),
     ).toMatchObject({
@@ -1009,22 +868,16 @@ describe("device projects", () => {
       { op: "list", path: `${workspace}/app` },
       { op: "scan", path: workspace },
     ]);
-    // asked at the effective (sandbox) policy: the workspace only, never the instance's wider
-    // applied auto mode
-    expect(scopes.map((x) => x.readRoots)).toEqual([[workspace], [workspace]]);
-    // auto mode (the platform allows it) widens the ceiling, never the scope: still the workspace;
-    // the kernel no longer narrows the path itself, the device's browse scope refuses it, with
-    // the kernel's reason (the scope gives none the person may read)
-    await db.updateTable("devices").set({ mode: null }).where("id", "=", id).execute();
     const outside = withOrgScope(orgId, () =>
       service.add(orgId, d.accountId, id, { path: "../etc" }),
     );
     await expect(outside).rejects.toMatchObject({ code: "device.project_refused" });
     // the device's own text never reaches the person
     await expect(outside).rejects.not.toMatchObject({
-      message: expect.stringContaining("outside the browse scope"),
+      message: expect.stringContaining("private provider detail"),
     });
-    expect(seen.at(-1)).toEqual({ op: "list", path: "/etc" });
+    // The kernel checks the workspace boundary before calling the provider.
+    expect(seen).toHaveLength(2);
     expect(
       await withOrgScope(orgId, () =>
         service.add(orgId, d.accountId, id, { path: "", name: "ws" }),
@@ -1033,10 +886,6 @@ describe("device projects", () => {
       path: workspace,
     });
     expect(seen.at(-1)).toEqual({ op: "list", path: workspace });
-    // auto mode widens the ceiling, never a cloud device's browse scope: still the workspace
-    expect(new Set(scopes.map((x) => JSON.stringify(x.readRoots)))).toEqual(
-      new Set([JSON.stringify([workspace])]),
-    );
     expect(
       (await withOrgScope(orgId, () => service.list(orgId, d.accountId, id))).projects.map(
         (p) => p.name,
@@ -1045,40 +894,45 @@ describe("device projects", () => {
   });
 });
 
-describe("the device view's host services consent", () => {
+describe("the device owner's machine consent view", () => {
   const view = async (req: Req, id: string) => {
-    const res = await req({ method: "GET", url: `/api/v1/orgs/${orgId}/devices/${id}` });
-    expect(res.statusCode, res.body).toBe(200);
-    return (res.json() as { device: { hostServices: unknown } }).device.hostServices;
-  };
-  const DIGEST = `sha256:${"a".repeat(64)}`;
-
-  it("an owner device shows its machine's stored consent; none stored, unreadable or no machine is a null state", async () => {
-    const d = await owned();
-    // signed in, no consent reported yet
-    expect(await view(d.req, d.deviceId)).toEqual({ state: null, services: [] });
-    await sql`UPDATE capybara.device_machines SET consent = ${JSON.stringify({
-      epoch: "e1",
-      revision: 3,
-      outsideSandbox: "off",
-      hostServices: "on",
-      services: [{ id: "local-agents.claude", digest: DIGEST }],
-    })}::jsonb WHERE device_id = ${d.deviceId}`.execute(raw);
-    expect(await view(d.req, d.deviceId)).toEqual({
-      state: "on",
-      services: [{ id: "local-agents.claude", digest: DIGEST }],
+    const res = await req({
+      method: "GET",
+      url: `/api/v1/orgs/${orgId}/devices/${id}/machine-consents`,
     });
-    // a stored consent the kernel cannot read is never a 500
-    await sql`UPDATE capybara.device_machines SET consent = '{"epoch": 1}'::jsonb
-      WHERE device_id = ${d.deviceId}`.execute(raw);
-    expect(await view(d.req, d.deviceId)).toEqual({ state: null, services: [] });
-    // the machine signed out: no machine row
-    await sql`UPDATE capybara.device_machines SET revoked_at = now()
-      WHERE device_id = ${d.deviceId}`.execute(raw);
-    expect(await view(d.req, d.deviceId)).toEqual({ state: null, services: [] });
+    expect(res.statusCode, res.body).toBe(200);
+    return res.json();
+  };
+  it("distinguishes a local limit from service consent and fails closed for invalid or revoked enrollment", async () => {
+    const d = await owned();
+    expect(await view(d.req, d.deviceId)).toMatchObject({
+      machineId: d.machineId,
+      ceiling: null,
+      consents: [],
+    });
+    const ceiling = { epoch: randomUUID(), revision: 3, outsideSandbox: false, hostServices: true };
+    await sql`UPDATE capybara.device_machines SET consent = ${JSON.stringify(ceiling)}::jsonb, consent_revision=3 WHERE device_id = ${d.deviceId}`.execute(
+      raw,
+    );
+    expect(await view(d.req, d.deviceId)).toMatchObject({
+      machineId: d.machineId,
+      ceiling,
+      consents: [],
+    });
+    await sql`UPDATE capybara.device_machines SET consent = '{"epoch": 1}'::jsonb WHERE device_id = ${d.deviceId}`.execute(
+      raw,
+    );
+    expect(await view(d.req, d.deviceId)).toMatchObject({ ceiling: null, consents: [] });
+    await sql`UPDATE capybara.device_machines SET revoked_at=now() WHERE device_id = ${d.deviceId}`.execute(
+      raw,
+    );
+    expect(await view(d.req, d.deviceId)).toMatchObject({
+      machineId: null,
+      ceiling: null,
+      consents: [],
+    });
   });
-
-  it("a device without an owner has none", async () => {
+  it("a cloud device has no machine consent", async () => {
     const d = await owned();
     const created = await d.req({
       method: "POST",
@@ -1086,7 +940,10 @@ describe("the device view's host services consent", () => {
       payload: { name: "Cloud", provider: "device-fake" },
     });
     expect(created.statusCode, created.body).toBe(201);
-    const id = (created.json() as { device: { id: string } }).device.id;
-    expect(await view(d.req, id)).toBeNull();
+    expect(await view(d.req, created.json().device.id)).toMatchObject({
+      machineId: null,
+      ceiling: null,
+      consents: [],
+    });
   });
 });

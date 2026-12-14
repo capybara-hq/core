@@ -4,10 +4,9 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vites
 import { KernelConfigSchema } from "../../src/config/schema.js";
 import { EventLog } from "../../src/conversations/event-log.js";
 import { createDb } from "../../src/db/pool.js";
-import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { OUTBOX_DISPATCH_FAILS } from "../../src/infra/outbox/outbox.dispatcher.js";
 import { createLogger } from "../../src/log.js";
-import { describeOperationPayload } from "../../src/sandbox/operation-payloads.js";
+import { parseStartingExecutionGrants } from "../../src/sandbox/operation-authority-types.js";
 import { truncateTables } from "../helpers/db.js";
 import { orgKernelTransaction } from "../helpers/identity.js";
 import { MODEL_PLUGINS_CONFIG } from "../helpers/model-plugins.js";
@@ -51,10 +50,17 @@ const fixture = (
   staged = false,
 ) => permissionFixture(k, raw, toolKey, input, staged);
 
+import { outsideExecSubject } from "../../src/background/launch.js";
 import { PermissionProfileStore } from "../../src/conversations/permission-profile-store.js";
-import { PermissionAuthorityEpochStore } from "../../src/sandbox/permission-authority-epochs.js";
+import {
+  authorityVectorFor,
+  PermissionAuthorityEpochStore,
+} from "../../src/sandbox/permission-authority-epochs.js";
 import { PermissionAuthorityLock } from "../../src/sandbox/permission-authority-lock.js";
-import { PermissionCallGrants } from "../../src/sandbox/permission-call-grants.js";
+import {
+  confirmedOwnerCall,
+  PermissionCallGrants,
+} from "../../src/sandbox/permission-call-grants.js";
 import type { PermissionReviewSnapshot } from "../../src/sandbox/permission-call-types.js";
 import { PermissionFacts, permissionScopeHash } from "../../src/sandbox/permission-facts.js";
 import { buildPermissionCandidate } from "../../src/sandbox/review/permission-candidate.js";
@@ -255,6 +261,7 @@ it("independent classifier receives the same normalized object and refuses repla
 
 it("exact binding is required for expansion and exact evidence retries are immutable", async () => {
   const f = await fixture();
+  await f.delegate({ directories: ["/outside/reports"] });
   const grants = k.app.get(PermissionCallGrants);
   let binding!: import("../../src/sandbox/permission-call-types.js").PermissionCallBinding;
   await orgKernelTransaction(k, f.orgId, async () => {
@@ -268,7 +275,10 @@ it("exact binding is required for expansion and exact evidence retries are immut
       .get(PermissionProfileStore)
       .readOwnedRoot(f.orgId, f.conversationId, f.accountId);
     const view = await k.app.get(PermissionFacts).view(f.orgId, f.accountId, root);
-    const vector = await k.app.get(PermissionAuthorityEpochStore).readLocked(subject);
+    const vector = authorityVectorFor(
+      await k.app.get(PermissionAuthorityEpochStore).readLocked(subject),
+      view.owner,
+    );
     const { policy } = await k.app.get(PermissionFacts).readDevice(f.orgId, f.deviceId);
     const input = { file_path: "/outside/reports/report.txt" };
     // This second logged call is the actual input consumed by the trusted builder.
@@ -380,130 +390,23 @@ it("exact binding is required for expansion and exact evidence retries are immut
   });
 });
 
-it.each(["exec", "backgroundStart"] as const)(
-  "%s dispatch validates exact admitted input and original source across consumed retries",
-  async (method) => {
-    const f = await fixture();
-    const service = k.app.get(PermissionCallGrants);
-    const operationId = randomUUID();
-    const scope = {
-      operationId,
-      admitBeforeMs: Date.now() + 30000,
-      deviceId: f.deviceId,
-      rootConversationId: f.conversationId,
-      profileRevision: 1,
-      ceilingRevision: "authority",
-      profile: "approve-for-me" as const,
-      actor: { accountId: f.accountId, conversationId: f.conversationId, runId: f.runId },
-      tag: operationId,
-      filesystem: { kind: "scoped" as const, projectRoot: "/work", writeRoots: ["/work"] },
-      network: { kind: "allowlist" as const, hosts: ["registry.npmjs.org"] },
-    };
-    const input = {
-      command: "curl https://registry.npmjs.org",
-      timeoutMs: 100,
-      maxOutputBytes: 100,
-    };
-    const inputDigest = describeOperationPayload(input).digest;
-    const original = {
-      hosts: ["registry.npmjs.org"],
-      source: { kind: "task" as const, id: "original-task", accountId: "original-decider" },
-    };
-    const executionGrants = { version: 1 as const, grants: original };
-    await f.db
-      .insertInto("sandbox_operation_intents")
-      .values({
-        operation_id: operationId,
-        org_id: f.orgId,
-        account_id: f.accountId,
-        device_id: f.deviceId,
-        root_conversation_id: f.conversationId,
-        conversation_id: f.conversationId,
-        run_id: f.runId,
-        call_id: "transport-proof",
-        ordinal: 0,
-        method,
-        input_hash: permissionScopeHash({ method, inputDigest }),
-        admission_hash: permissionScopeHash({ method, inputDigest, scope, executionGrants }),
-        granted_hosts: JSON.stringify(original.hosts),
-        execution_grants: JSON.stringify(executionGrants),
-        input: JSON.stringify(input),
-        scope: JSON.stringify(scope),
-        epochs: JSON.stringify({ platform: 0, org: 0, device: 0, root: 0 }),
-        provider: "@in-process",
-        provider_version: "test",
-        instance_generation: "g",
-        deadline: new Date(Date.now() + 30000),
-        retain_until: new Date(Date.now() + 60000),
-        execution_id: f.claim.executionId,
-        state: "dispatching",
-      })
-      .execute();
-    const dispatch = (payload = input, evidence = scope) =>
-      withOrgScope(f.orgId, () =>
-        service.forExecution(operationId, f.deviceId, method, evidence, payload),
-      );
-    expect(await dispatch()).toEqual(original);
-    await f.db
-      .updateTable("sandbox_operation_intents")
-      .set({ state: "started-or-unknown" })
-      .where("operation_id", "=", operationId)
-      .execute();
-    expect(await dispatch()).toEqual(original);
-    await expect(dispatch({ ...input, command: "different" })).rejects.toThrow(
-      "exact admitted execution",
-    );
-    await expect(dispatch(input, { ...scope, profileRevision: 2 })).rejects.toThrow(
-      "exact admitted method and scope",
-    );
-    await f.db
-      .updateTable("sandbox_operation_intents")
-      .set({
-        execution_grants: JSON.stringify({
-          version: 1,
-          grants: { ...original, source: { ...original.source, id: "forged" } },
-        }),
-      })
-      .where("operation_id", "=", operationId)
-      .execute();
-    await expect(dispatch()).rejects.toThrow("exact admitted execution");
-    const noGrant = { version: 1, grants: null };
-    await f.db
-      .updateTable("sandbox_operation_intents")
-      .set({
-        execution_grants: JSON.stringify(noGrant),
-        granted_hosts: "[]",
-        admission_hash: permissionScopeHash({
-          method,
-          inputDigest,
-          scope,
-          executionGrants: noGrant,
-        }),
-      })
-      .where("operation_id", "=", operationId)
-      .execute();
-    expect(await dispatch()).toBeUndefined();
-    await expect(
-      f.db
-        .updateTable("sandbox_operation_intents")
-        .set({ method: "stat" })
-        .where("operation_id", "=", operationId)
-        .execute(),
-    ).rejects.toThrow("execution_grants_check");
-    await f.db
-      .updateTable("sandbox_operation_intents")
-      .set({ execution_grants: null })
-      .where("operation_id", "=", operationId)
-      .execute();
-    await expect(dispatch()).rejects.toThrow("provenance is unavailable");
-    await f.db
-      .updateTable("sandbox_operation_intents")
-      .set({ state: "revoked" })
-      .where("operation_id", "=", operationId)
-      .execute();
-    await expect(dispatch()).rejects.toThrow("no current admitted execution identity");
-  },
-);
+it("distinguishes an execution without grants from missing or malformed provenance", () => {
+  const grant = {
+    hosts: ["registry.npmjs.org"],
+    source: { kind: "task", id: "original-task", accountId: "original-decider" },
+  };
+  const recorded = { version: 1, grants: grant };
+  expect(parseStartingExecutionGrants(recorded)).toEqual(recorded);
+  expect(parseStartingExecutionGrants({ version: 1, grants: null }).grants).toBeNull();
+  for (const invalid of [
+    null,
+    {},
+    { ...recorded, version: 2 },
+    { ...recorded, grants: { ...grant, hosts: ["*.example.org"] } },
+    { ...recorded, grants: { ...grant, source: { ...grant.source, accountId: "" } } },
+  ])
+    expect(() => parseStartingExecutionGrants(invalid)).toThrow();
+});
 
 import {
   approverForCrossing,
@@ -776,7 +679,7 @@ describe("per-call hosts within the device sandbox's host ceiling", () => {
       ).toEqual({ kind: "in-scope" });
   });
 
-  it("issuance re-checks the live host ceiling: beyond an org allowlist ceiling it refuses", async () => {
+  it("issuance refuses a stale per-call host proposal on an owner device even under an org allowlist", async () => {
     const f = await fixture("Bash", { command: "curl https://evil.test/x" });
     await sql`UPDATE capybara.orgs SET settings = ${JSON.stringify({
       deviceNetwork: { ceiling: "allowlist" },
@@ -793,7 +696,10 @@ describe("per-call hosts within the device sandbox's host ceiling", () => {
         .get(PermissionProfileStore)
         .readOwnedRoot(f.orgId, f.conversationId, f.accountId);
       const view = await k.app.get(PermissionFacts).view(f.orgId, f.accountId, root);
-      const vector = await k.app.get(PermissionAuthorityEpochStore).readLocked(subject);
+      const vector = authorityVectorFor(
+        await k.app.get(PermissionAuthorityEpochStore).readLocked(subject),
+        view.owner,
+      );
       const { policy } = await k.app.get(PermissionFacts).readDevice(f.orgId, f.deviceId);
       const input = { command: "curl https://evil.test/x" };
       await k.app.get(EventLog).appendIn(f.conversationId, [
@@ -843,9 +749,44 @@ describe("per-call hosts within the device sandbox's host ceiling", () => {
           approvalId: randomUUID(),
           decidedBy: f.accountId,
         }),
-      ).rejects.toThrow(
-        "an organization admin adds evil.test to the organization's device network list",
-      );
+      ).rejects.toThrow("evil.test needs no grant on this device: its internet is open");
     });
+    expect(
+      await f.db
+        .selectFrom("permission_call_grants")
+        .select("id")
+        .where("run_id", "=", f.runId)
+        .execute(),
+    ).toEqual([]);
   });
+});
+
+it("rejects pre-migration evidence and a changed command, directory or environment", async () => {
+  const enrollment = { machineId: randomUUID(), epoch: randomUUID(), ceilingRevision: 1 };
+  const outsideExec = {
+    command: "printf hello",
+    cwd: "/work",
+    env: { LANG: "C" },
+    timeoutMs: 1000,
+  };
+  const outsideSubject = await outsideExecSubject(outsideExec);
+  const approved = { ...enrollment, sessionConfirmed: true, outsideExec, outsideSubject };
+  expect(await confirmedOwnerCall(approved, true, outsideSubject)).toEqual(enrollment);
+  await expect(
+    confirmedOwnerCall({ ...approved, sessionConfirmed: false }, true, outsideSubject),
+  ).rejects.toMatchObject({ code: "forbidden" });
+  for (const change of [
+    { command: "printf changed" },
+    { cwd: "/other" },
+    { env: { LANG: "en" } },
+    { timeoutMs: 2000 },
+  ]) {
+    const altered = { ...outsideExec, ...change };
+    await expect(
+      confirmedOwnerCall({ ...approved, outsideExec: altered }, true, outsideSubject),
+    ).rejects.toMatchObject({ code: "forbidden" });
+    await expect(
+      confirmedOwnerCall(approved, true, await outsideExecSubject(altered)),
+    ).rejects.toMatchObject({ code: "forbidden" });
+  }
 });

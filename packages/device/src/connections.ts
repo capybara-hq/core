@@ -12,7 +12,7 @@ import { credentialPath, readCredential, stateDir, writePrivate } from "./state.
  *     <sha256(deviceId)[:16]>.sock         its control socket
  *     <sha256(deviceId)[:16]>.<4 hex>      Linux: its network namespace's forwarder bridge
  *     probe-<8 hex>.f                      Linux: login's sandbox probe, while it runs
- *   connections/<deviceId>/      0700; credential.json, consent.json, prompts.json, state.lock,
+ *   connections/<deviceId>/      0700; credential.json, ceiling.json, state.lock,
  *                                pid, commands.log, service.log, other private files
  *
  * A device id comes from the deployment: it becomes a path segment only after

@@ -322,6 +322,19 @@ describe("HTTP suffix assembly", () => {
     expect(empty.requests.every((q) => q.maxBytes === 0)).toBe(true);
   });
 
+  it("reports a provider-truncated prefix even when it fits in the HTTP response", async () => {
+    const s = retained(enc("short"), 2);
+    const read: OutputReader = async (offset, limit) => ({
+      ...(await s.read(offset, limit)),
+      truncated: true,
+    });
+    expect(await assembleOutputSuffix(read, 1000)).toEqual({
+      text: "short",
+      truncated: true,
+      end: 5,
+    });
+  });
+
   it("zero capacity with a needed range is a capacity error", async () => {
     const s = retained(enc("data"), 0);
     await expect(assembleOutputSuffix(s.read, 10)).rejects.toBeInstanceOf(

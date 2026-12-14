@@ -16,7 +16,8 @@ export interface CommandLogEntry {
    * Why an operation ran outside the sandbox: a per-call approval the conversation gave (the
    * person, the review model or Full access) with the owner's consent on this machine.
    */
-  grantSource?: "call approval";
+  grantSource?: "call approval" | "delegation";
+  grant?: { lineageId: string; revision: number; expiresAt: number };
   /**
    * The source of the operation's rules as the deployment sent them (`rules: write <roots>;
    * private <hosts>`), the paths the device dropped, or a failure's kind.
@@ -31,13 +32,6 @@ export interface CommandLogEntry {
    * operation in this program, the rest the worker's phases. Never sent to the deployment.
    */
   timings?: Record<string, number | boolean>;
-  /**
-   * The signatures that admitted the operation's widening parts (key id, kind, statement digest),
-   * or the one refused (`signature.refused`, key id empty when unknown).
-   */
-  signatures?: { keyId: string; kind: string; digest: string; via?: string }[];
-  /** The key that signed a key or consent change (`signed.record`), or the machine (`keys`). */
-  signedBy?: { keyId: string; clientName: string; fingerprint: string } | "machine";
 }
 
 /** One JSON line per operation in `<stateDir>/commands.log`; rotated to `commands.log.1` at 10 MiB. */

@@ -442,10 +442,10 @@ export async function personFieldsCard(
   product = "Capybara",
 ): Promise<Extract<ChannelCard, { kind: "bind" }> | undefined> {
   const v = await d.approvals.describe(approvalId);
-  if (v?.status === "pending" && v.signingRequests?.length) {
+  if (v?.status === "pending" && (v.command?.machineId || v.detail?.machineId)) {
     return {
       kind: "bind",
-      text: phrase("signApprovalOnWeb", locale, product),
+      text: phrase("deviceApprovalOnWeb", locale, product),
       url: `${base}${v.conversationPath}${v.conversationPath.includes("?") ? "&" : "?"}approval=${encodeURIComponent(v.id)}`,
     };
   }
@@ -488,7 +488,7 @@ export async function approvalCard(
     !v ||
     v.kind === "secure_input" ||
     v.detail?.kind === "site" ||
-    (v.status === "pending" && v.signingRequests?.length)
+    (v.status === "pending" && (v.command?.machineId || v.detail?.machineId))
   )
     return undefined;
   const decidedBy = await displayName(d.db, v.decidedBy);

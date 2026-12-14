@@ -3082,7 +3082,7 @@ export const KernelConfigSchema = z.strictObject({
           }),
         ),
       /**
-       * The device provider that makes a person's default device (several `device-provider@1`
+       * The device provider that makes a person's default device (several `device-provider@2`
        * extensions may coexist). Also a deployment setting the super admin changes in the admin
        * console (`devicesDefaultProvider`); the startup config wins over it, so this field is
        * optional with no schema default. An empty string means none. An org may override it.

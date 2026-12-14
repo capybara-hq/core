@@ -11,12 +11,12 @@ import { kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import type { Account, AccountsService } from "../../src/identity/accounts.js";
 import { KernelConfigService } from "../../src/infra/config/kernel-config.service.js";
-import { KernelDb } from "../../src/infra/database/kernel-db.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { TransactionHost } from "../../src/infra/database/transaction-host.js";
 import type { LockService } from "../../src/infra/lock/lock.service.js";
 import { OutboxService } from "../../src/infra/outbox/outbox.service.js";
 import { createLogger } from "../../src/log.js";
+import { SandboxLeases } from "../../src/sandbox/leases.js";
 import { SandboxOperationIntents } from "../../src/sandbox/operation-intents.js";
 import { SandboxOperationReconcileJob } from "../../src/sandbox/operation-reconcile.job.js";
 import { PermissionCeilingWrites } from "../../src/sandbox/permission-ceiling-writes.js";
@@ -109,12 +109,10 @@ const poller = (k: TestKernel) =>
 const reconciler = (k: TestKernel) =>
   new SandboxOperationReconcileJob(
     k.app.get(SandboxOperationIntents),
-    k.app.get(KernelDb),
     k.app.get(DeviceProviders),
-    k.app.get(SandboxService),
     k.app.get(BackgroundTaskStore),
     k.app.get(BackgroundTaskStopper),
-    k.app.get(KernelConfigService),
+    k.app.get(SandboxLeases),
   );
 
 const revokeOperation = (k: TestKernel, f: { orgId: string; operationId: string }) =>
@@ -188,7 +186,7 @@ describe("managed background tasks across two replicas", () => {
     expect((await f.intent()).state).toBe("revoked");
     const [na, nb] = await Promise.all([poller(a).pollOnce(), poller(b).pollOnce()]);
     expect(na + nb).toBe(1);
-    expect(f.provider.calls.stop).toEqual([{ graceMs: 5000 }]);
+    expect(f.provider.calls.stop).toEqual([f.provider.only().ref.tag]);
     expect(await f.taskRow()).toMatchObject({ status: "stopped", launch_state: "terminal" });
     expect(await f.finishedEvents()).toHaveLength(1);
   });
@@ -211,20 +209,22 @@ describe("managed background tasks across two replicas", () => {
         instance_generation: String(MANAGED_GENERATION),
       })
       .execute();
-    // The old handle is still recorded. Definitive evidence needs no device request.
+    // Destruction cannot confirm a stop. Only a later durable receipt settles it.
+    await revokeOperation(a, f);
+    expect((await f.intent()).revoke_acknowledged).toBe(false);
+    f.provider.only().stopAs = "stopped";
     const writes = [a, b].map((k) => vi.spyOn(k.app.get(OutboxService), "add"));
     await Promise.all([revokeOperation(a, f), revokeOperation(b, f)]);
     await revokeOperation(a, f);
     expect(await f.intent()).toMatchObject({ state: "revoked", revoke_acknowledged: true });
     expect(await f.taskRow()).toMatchObject({
-      status: "lost",
+      status: "stopped",
       launch_state: "terminal",
-      lost_reason: "sandbox_gone",
     });
     expect((await f.finishedEvents()).map((e) => e.payload)).toEqual([
-      expect.objectContaining({ status: "lost", stoppedBy: "person", reported: false }),
+      expect.objectContaining({ status: "stopped", stoppedBy: "person", reported: false }),
     ]);
-    expect(f.provider.calls.stop).toEqual([{ graceMs: 5000 }]);
+    expect(new Set(f.provider.calls.stop)).toEqual(new Set([f.provider.only().ref.tag]));
     const jobs = writes.flatMap((spy) => spy.mock.calls.map(([job]) => job.name));
     expect(jobs).not.toContain("ensure-run");
     for (const spy of writes) spy.mockRestore();
@@ -268,7 +268,7 @@ describe("managed background tasks across two replicas", () => {
       intercepted.mockRestore();
     }
     expect((await f.finishedEvents()).map((event) => event.payload)).toEqual([
-      expect.objectContaining({ status: "lost", stoppedBy: "person" }),
+      expect.objectContaining({ status: "stopped", stoppedBy: "person" }),
     ]);
   });
 
@@ -282,7 +282,6 @@ describe("managed background tasks across two replicas", () => {
       reads++;
       if (reads === 2) probes.resolve();
       if (reads <= 2) await probes.promise;
-      if (reads === 3) f.provider.write("GROWN\n");
     };
     const http = f.req({
       method: "GET",
@@ -290,7 +289,7 @@ describe("managed background tasks across two replicas", () => {
     });
     const tool = (async () => {
       const r = await f.taskOutput({}, b);
-      f.provider.write("second part\n");
+      f.provider.write("GROWN\nsecond part\n");
       f.provider.exit(0);
       return r;
     })();

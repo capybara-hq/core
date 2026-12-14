@@ -8,18 +8,12 @@ import {
   type PickerProps,
   Stack,
   Text,
+  useNow,
   useToast,
 } from "@capybara-hq/design";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useTranslations } from "next-intl";
-import {
-  type ReactNode,
-  useCallback,
-  useEffect,
-  useRef,
-  useState,
-  useSyncExternalStore,
-} from "react";
+import { type ReactNode, useCallback, useRef, useState, useSyncExternalStore } from "react";
 import { useRouter } from "../../i18n/navigation";
 import { ApiClientError } from "../../lib/api";
 import type { Conversation, ConversationEvent } from "../../lib/conversations";
@@ -35,6 +29,7 @@ import { openWaitReads } from "../../lib/query/conversation";
 import { inboxChangeKeys } from "../../lib/query/inbox";
 import { keys } from "../../lib/query/keys";
 import { useAppMutation } from "../../lib/query/mutation";
+import { delegationsQuery, type GrantInput, issueGrant } from "../../lib/query/owner";
 import {
   permissionKeysOfRoot,
   permissionsConfirmed,
@@ -45,10 +40,8 @@ import {
 } from "../../lib/query/permission-state";
 import { permissionPreviewQuery, permissionsQuery } from "../../lib/query/permissions";
 import { orgSettingsQuery } from "../../lib/query/settings";
-import { delegationsQuery } from "../../lib/query/signing";
-import { delegationScope, matchesContext } from "../../lib/signing";
 import { ApiErrorDetail } from "../ApiErrorDetail";
-import { useSigningRetry } from "../SigningCard";
+import { GrantControls, GrantDialog } from "../Grant";
 import { useSession } from "../shell/session";
 
 /**
@@ -210,7 +203,12 @@ export function modeMenuFromPickers(
 
 type Consent = { deviceId: string; project: string | null; scopeRevision: string };
 /** `noDevice`: Auto confirmed for a conversation without a device (no consent row exists). */
-type Choice = { profile: PermissionProfile; consent?: Consent; noDevice?: true };
+type Choice = {
+  grant?: GrantInput;
+  profile: PermissionProfile;
+  consent?: Consent;
+  noDevice?: true;
+};
 
 export type PermissionChoiceInput = {
   orgId: string;
@@ -247,8 +245,10 @@ export type PermissionChoiceInput = {
    * An existing conversation's edit: each new choice (Auto only after its confirmation) goes here
    * instead of into local state; the shown value stays `initial` until the authoritative read.
    */
+  ownerDevice?: boolean;
+  conversationId?: string;
   grantMissing?: boolean;
-  onChange?(selection: PermissionSelection): void;
+  onChange?(selection: PermissionSelection, grant?: GrantInput): void;
   /**
    * The Auto consent the kernel holds for this conversation (its device and scope
    * revision): choosing Auto again for that same scope needs no confirmation.
@@ -271,6 +271,7 @@ export function usePermissionChoice(input: PermissionChoiceInput): {
    * state, unchanged): an Auto selection is never synthesized without consent.
    */
   selection: PermissionSelection | null;
+  grant: GrantInput | undefined;
   /**
    * Drops an Auto consent back to Approve for me (the kernel refused the displayed scope);
    * any other choice stays. Consent is only ever given again through the dialog, which the next
@@ -314,9 +315,11 @@ export function usePermissionChoice(input: PermissionChoiceInput): {
         PERMISSION_PROFILES
       ).includes(profile),
   );
-  const fallback = allowed.includes(DEFAULT_PERMISSION_PROFILE)
-    ? DEFAULT_PERMISSION_PROFILE
-    : "request-approval";
+  const ownerDevice = input.ownerDevice || shown?.owner;
+  const fallback =
+    !ownerDevice && allowed.includes(DEFAULT_PERMISSION_PROFILE)
+      ? DEFAULT_PERMISSION_PROFILE
+      : "request-approval";
   const [choice, setChoice] = useState<Choice>({
     profile: input.initial ?? fallback,
   });
@@ -338,7 +341,7 @@ export function usePermissionChoice(input: PermissionChoiceInput): {
   // revision clears it (adjusted during render, so no frame shows a stale Auto).
   const c = choice.consent;
   if (
-    choice.profile === "full-access" &&
+    (choice.profile === "full-access" || choice.grant) &&
     c !== undefined &&
     (c.deviceId !== deviceId ||
       c.project !== (project ?? null) ||
@@ -381,11 +384,27 @@ export function usePermissionChoice(input: PermissionChoiceInput): {
   const choose = (next: Choice) => {
     if (input.onChange === undefined) return setChoice(next);
     input.onChange(
-      next.consent !== undefined
+      next.consent !== undefined && next.profile === "full-access"
         ? { profile: next.profile, consentScopeRevision: next.consent.scopeRevision }
         : { profile: next.profile },
+      next.grant,
     );
   };
+  const [review, setReview] = useState<{
+    profile: PermissionProfile;
+    preview: PermissionPreview;
+    revision: number | undefined;
+  }>();
+  if (
+    review &&
+    (input.editable === false ||
+      !allowed.includes(review.profile) ||
+      review.revision !== input.revision ||
+      review.preview.deviceId !== deviceId ||
+      review.preview.project !== (project ?? null) ||
+      review.preview.scopeRevision !== shown?.scopeRevision)
+  )
+    setReview(undefined);
   const pick = (id: string) => {
     const profile = allowed.find((p) => p === id);
     if (
@@ -394,6 +413,11 @@ export function usePermissionChoice(input: PermissionChoiceInput): {
       (profile === choice.profile && !input.grantMissing)
     )
       return;
+    if (ownerDevice && profile !== "request-approval") {
+      if (shown && input.deviceLabel)
+        setReview({ profile, preview: shown, revision: input.revision });
+      return;
+    }
     if (profile !== "full-access") choose({ profile });
     else if (deviceId === undefined) setAsking("no-device");
     else if (shown !== undefined) {
@@ -446,7 +470,8 @@ export function usePermissionChoice(input: PermissionChoiceInput): {
     groups: [
       {
         items: allowed.map((p) => {
-          const reason = reasons[p];
+          const reason =
+            ownerDevice && p !== "request-approval" ? reasons["full-access"] : reasons[p];
           return {
             id: p,
             label: t(`profile.${PROFILE_KEY[p]}`),
@@ -470,38 +495,60 @@ export function usePermissionChoice(input: PermissionChoiceInput): {
     ...(notice !== undefined ? { notice } : {}),
     onPick: pick,
   };
-  const dialog = !asking ? null : (
-    <Dialog
-      open
-      onOpenChange={(open) => {
-        if (!open) setAsking(null);
-      }}
-      title={
-        askedPreview === null
-          ? t("full.titleNoDevice")
-          : t("full.title", { device: input.deviceLabel ?? "" })
-      }
-      footer={
-        <>
-          <Button variant="ghost" onClick={() => setAsking(null)}>
-            {t("full.cancel")}
-          </Button>
-          <Button variant="primary" onClick={confirm}>
-            {t("full.confirm")}
-          </Button>
-        </>
-      }
-    >
-      <Stack gap={8}>
-        <Text variant="prose">
-          {askedPreview === null ? t("full.bodyNoDevice") : fullAccessBody(askedPreview, t)}
-        </Text>
-        <Text variant="prose" tone="muted">
-          {t("full.limits")}
-        </Text>
-      </Stack>
-    </Dialog>
-  );
+  const dialog =
+    review && deviceId && input.deviceLabel ? (
+      <GrantDialog
+        orgId={orgId}
+        id={deviceId}
+        name={input.deviceLabel}
+        profile={review.profile}
+        target={input.conversationId ? { conversationId: input.conversationId } : null}
+        close={() => setReview(undefined)}
+        confirm={(grant) => {
+          setReview(undefined);
+          choose({
+            grant,
+            profile: review.profile,
+            consent: {
+              deviceId,
+              project: project ?? null,
+              scopeRevision: review.preview.scopeRevision,
+            },
+          });
+        }}
+      />
+    ) : !asking ? null : (
+      <Dialog
+        open
+        onOpenChange={(open) => {
+          if (!open) setAsking(null);
+        }}
+        title={
+          askedPreview === null
+            ? t("full.titleNoDevice")
+            : t("full.title", { device: input.deviceLabel ?? "" })
+        }
+        footer={
+          <>
+            <Button variant="ghost" onClick={() => setAsking(null)}>
+              {t("full.cancel")}
+            </Button>
+            <Button variant="primary" onClick={confirm}>
+              {t("full.confirm")}
+            </Button>
+          </>
+        }
+      >
+        <Stack gap={8}>
+          <Text variant="prose">
+            {askedPreview === null ? t("full.bodyNoDevice") : fullAccessBody(askedPreview, t)}
+          </Text>
+          <Text variant="prose" tone="muted">
+            {t("full.limits")}
+          </Text>
+        </Stack>
+      </Dialog>
+    );
   const selection: PermissionSelection | null =
     choice.profile !== "full-access"
       ? { profile: choice.profile }
@@ -515,7 +562,7 @@ export function usePermissionChoice(input: PermissionChoiceInput): {
     setConsented(null);
     setChoice((cur) => (cur.profile === "full-access" ? { profile: fallback } : cur));
   };
-  return { picker, dialog, selection, clearFullAccess };
+  return { picker, dialog, selection, grant: choice.grant, clearFullAccess };
 }
 
 /**
@@ -621,15 +668,20 @@ export function useConversationPermission(o: {
   const [failure, setFailure] = useState<unknown>(null);
   /** Filled below with the choice's `clearFullAccess` (the mutation is declared first). */
   const clearConsent = useRef<() => void>(() => {});
-  const signing = useSigningRetry(orgId, view?.deviceId ?? undefined, conversationId);
   const patch = useAppMutation({
-    fn: async (v: PermissionSelection & { expectedRevision: number }) => {
-      const r = await signing.retry(() => setConversationPermissions(orgId, conversationId, v));
+    fn: async ({
+      grant,
+      ...v
+    }: PermissionSelection & { expectedRevision: number; grant?: GrantInput }) => {
+      if (grant && view?.deviceId)
+        await issueGrant(orgId, view.deviceId, grant, { conversationId });
+      const r = await setConversationPermissions(orgId, conversationId, v);
       // the barrier first: the reads below may fail, and a cached older view must not unlock
       raisePermissionWatermark(qc, { accountId, orgId, rootId: conversationId }, r.revision);
       return r;
     },
     invalidates: () => [
+      ...(view?.deviceId ? [keys.org(orgId).deviceOwner(view.deviceId, "delegations")] : []),
       ...permissionKeysOfRoot(qc, orgId, conversationId),
       // pending asks of this log and the sub-agent waits it shows (a change supersedes both)
       ...openWaitReads(o.events ?? []).approvals.map((id) => keys.org(orgId).approval(id)),
@@ -667,26 +719,12 @@ export function useConversationPermission(o: {
     refetchOnMount: "always",
     retry: false,
   });
-  const grant = watchGrant
-    ? grants.data?.delegations.find(
-        ({ statement }) =>
-          matchesContext(statement, { orgId, deviceId: deviceId ?? "" }) &&
-          delegationScope(statement)?.conversationId === conversationId,
-      )
-    : undefined;
-  const expiresAt = grant?.statement.expiresAt;
-  // The cached grant can expire while the server is unreachable.
-  const [, refreshDeadline] = useState(0);
-  useEffect(() => {
-    if (expiresAt === undefined) return;
-    const timer = window.setTimeout(
-      () => refreshDeadline((n) => n + 1),
-      Math.max(0, expiresAt - Date.now()),
-    );
-    return () => window.clearTimeout(timer);
-  }, [expiresAt]);
+  const grant = grants.data?.delegations.find((g) => g.conversationId === conversationId);
+  const now = useNow(watchGrant ? 1000 : 0);
   const grantMissing =
-    watchGrant && !!grants.data && (expiresAt === undefined || expiresAt <= Date.now());
+    watchGrant &&
+    !grants.isPending &&
+    (!grant || !!grant.revokedAt || grant.expiresAt <= now || grants.isError);
   const project = row?.project?.name;
   const choice = usePermissionChoice({
     orgId,
@@ -695,6 +733,7 @@ export function useConversationPermission(o: {
     deviceLabel: o.deviceLabel,
     context: "existing",
     grantMissing,
+    conversationId,
     ...(view !== undefined ? { revision: view.revision } : {}),
     editable: interactiveRoot && view !== undefined && confirmed && !patch.isPending,
     ...(view !== undefined ? { initial: view.profile, consentScope: view.consentScope } : {}),
@@ -715,11 +754,11 @@ export function useConversationPermission(o: {
           : undefined,
       failed: view?.deviceId != null && (view.scopeRevision === null || view.consentReach === null),
     },
-    onChange: (selection) => {
+    onChange: (selection, grant) => {
       if (view === undefined || !confirmed || patch.isPending) return;
       setFailure(null);
       setUnknownAt(null);
-      patch.mutate({ ...selection, expectedRevision: view.revision });
+      patch.mutate({ ...selection, ...(grant && { grant }), expectedRevision: view.revision });
     },
   });
   clearConsent.current = choice.clearFullAccess;
@@ -764,8 +803,19 @@ export function useConversationPermission(o: {
     ) : null;
   return {
     picker: editable ? choice.picker : locked,
-    dialog: signing.dialog ?? (editable ? choice.dialog : null),
-    notice,
+    dialog: editable ? choice.dialog : null,
+    notice:
+      notice ??
+      (editable && watchGrant && deviceId && grant && !grantMissing ? (
+        <GrantControls
+          orgId={orgId}
+          id={deviceId}
+          name={o.deviceLabel ?? deviceId}
+          target={{ conversationId }}
+          grant={grant}
+          profile={view.profile}
+        />
+      ) : null),
     inheritedRootId: owner && child ? rootId : undefined,
   };
 }

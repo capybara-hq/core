@@ -9,9 +9,25 @@ import { KernelDb } from "../infra/database/kernel-db.js";
 import { asPlatform, currentScope, withOrgScope } from "../infra/database/org-scope.js";
 import { DialInRelay, type DialInRequestOptions } from "./relay.js";
 
+/** Only the gateway can choose a connection. A caller may restrict a match. */
+export function expectedConnection(id: unknown): string | undefined {
+  if (id === undefined) return undefined;
+  if (
+    typeof id !== "string" ||
+    !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(id)
+  )
+    throw new TypeError("Invalid dial-in connection ID");
+  return id;
+}
+
 /** What opens streams on the machine sockets this process holds (`DialInGateway`). */
 export interface DialInStreamOpener {
-  openStream(deviceId: string, body: unknown, signal: AbortSignal): Promise<DeviceStream>;
+  openStream(
+    deviceId: string,
+    body: unknown,
+    signal: AbortSignal,
+    expectedConnectionId?: string,
+  ): Promise<DeviceStream>;
 }
 
 /**
@@ -66,10 +82,12 @@ export class DialInAccess {
   request(
     deviceId: string,
     body: unknown,
-    opts: Pick<DialInRequestOptions, "timeoutMs" | "signal">,
+    opts: Pick<DialInRequestOptions, "timeoutMs" | "signal" | "expectedConnectionId">,
   ): Promise<unknown> {
+    const expectedConnectionId = expectedConnection(opts.expectedConnectionId);
     return this.relay.request(deviceId, body, {
       timeoutMs: opts.timeoutMs,
+      ...(expectedConnectionId !== undefined && { expectedConnectionId }),
       ...(opts.signal !== undefined && { signal: opts.signal }),
     });
   }
@@ -97,8 +115,14 @@ export class DialInAccess {
    * `DialInStreamElsewhereError` when some replica holds the machine, `DeviceOfflineError` when
    * none does.
    */
-  async openStream(deviceId: string, body: unknown, signal: AbortSignal): Promise<DeviceStream> {
-    if (this.streams) return this.streams.openStream(deviceId, body, signal);
+  async openStream(
+    deviceId: string,
+    body: unknown,
+    signal: AbortSignal,
+    expectedConnectionId?: string,
+  ): Promise<DeviceStream> {
+    expectedConnection(expectedConnectionId);
+    if (this.streams) return this.streams.openStream(deviceId, body, signal, expectedConnectionId);
     if (await this.relay.online(deviceId)) throw new DialInStreamElsewhereError(deviceId);
     throw new DeviceOfflineError(deviceId);
   }

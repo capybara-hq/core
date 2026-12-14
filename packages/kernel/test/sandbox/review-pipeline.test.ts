@@ -14,7 +14,7 @@ import {
 } from "@capybara-hq/testing";
 import { SchedulerRegistry } from "@nestjs/schedule";
 import { sql } from "kysely";
-import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { AutomationsService } from "../../src/automations/automations.service.js";
 import { AutomationFirer } from "../../src/automations/fire.js";
 import { AUTOMATION_SCAN_JOB } from "../../src/automations/job-ids.js";
@@ -36,16 +36,14 @@ import { Waits } from "../../src/runtime/waits.js";
 import { SandboxOperationAuthority } from "../../src/sandbox/operation-authority.js";
 import { PermissionFacts } from "../../src/sandbox/permission-facts.js";
 import { REVIEW_SYSTEM_PROMPT } from "../../src/sandbox/review/index.js";
+import { ESCALATION_NO_OUTSIDE_WHY } from "../../src/sandbox/review/permission-candidate.js";
 import {
   admissionUnavailableText,
   DEVICE_OF_ANOTHER_ACCOUNT_TEXT,
+  SCOPE_DENIED_TOOL_TEXT,
 } from "../../src/tools/builtins/sandbox/common.js";
 import { PERMISSION_SUPPORT_UNVERIFIED_TEXT, ToolPipeline } from "../../src/tools/pipeline.js";
-import {
-  FAKE_INSTANCE_PERMISSION_SUPPORT,
-  readFakeSandboxOps,
-  setFakeSandboxPermissionSupport,
-} from "../fixtures/plugins/device-fake/index.js";
+import { readFakeSandboxOps } from "../fixtures/plugins/device-fake/index.js";
 import { scriptRules } from "../fixtures/plugins/model-script/index.js";
 import { onlyBuiltins } from "../helpers/disabled-tools.js";
 import { accountsFor } from "../helpers/identity.js";
@@ -438,11 +436,11 @@ describe("the command review in the pipeline", () => {
         k.app.get(ConversationDevices).reviewFacts(orgId, conv),
       );
       const bash = execute.mock.calls.find(([tool]) => tool.key === "Bash");
-      // device-fake's support runs a call outside the sandbox: the hints invite one
+      // The cloud instance itself is the sandbox, so Bash cannot suggest an outside retry.
       expect(bash?.[6]).toEqual({
         workingRoot: undefined,
         against: facts?.workingRoot,
-        escalation: "available",
+        escalationRefusal: ESCALATION_NO_OUTSIDE_WHY,
       });
       expect(facts?.workingRoot).toBe(facts?.workspace);
     } finally {
@@ -472,7 +470,7 @@ describe("the command review in the pipeline", () => {
       expect(bash?.[6]).toEqual({
         workingRoot: undefined,
         against: approvedRoot,
-        escalation: "available",
+        escalationRefusal: ESCALATION_NO_OUTSIDE_WHY,
       });
     } finally {
       execute.mockRestore();
@@ -669,16 +667,12 @@ describe("the command review in the pipeline", () => {
     await waitForTerminal(db, conv, 1, 30_000);
     const exec = await db
       .selectFrom("sandbox_operation_intents")
-      .select(["scope", "permission_grant_id"])
+      .select(["rules", "call_id"])
       .where("conversation_id", "=", conv)
       .where("method", "=", "exec")
       .executeTakeFirstOrThrow();
-    expect(exec.permission_grant_id).toBeNull();
-    expect((exec.scope as { filesystem: unknown }).filesystem).toEqual({
-      kind: "scoped",
-      projectRoot: null,
-      writeRoots: ["/workspace"],
-    });
+    expect(exec.call_id).toBeTruthy();
+    expect(exec.rules).toMatchObject({ writeRoots: "instance" });
   });
 
   it("a command over the ask ceiling is refused with an actionable error and never runs", async () => {
@@ -859,41 +853,20 @@ describe("the command review in the pipeline", () => {
     expect((await decide(ask.id, { decision: "deny" })).statusCode).toBe(200);
   });
 
-  it("file writes: outside the workspace asks (once), Capybara's own files are denied", async () => {
+  it("cloud writes respect provider mounts and the review still denies tooling edits", async () => {
     const conv = await createConv(owner, orgId, agentId);
-    await postMessage(
-      owner,
-      orgId,
+    // The instance boundary needs no directory approval. The fake mounts still exclude /etc.
+    const refused = await call(
       conv,
-      `tool:Write:${JSON.stringify({ file_path: "/etc/capybara-t7/note.txt", content: "x" })}`,
+      "Write",
+      { file_path: "/etc/capybara-t7/note.txt", content: "x" },
+      1,
     );
-    const ask = await pendingCommandAsk(conv);
-    await waitRunWaiting(conv);
-    expect(ask.tool_key).toBe("Write");
-    expect(ask.detail as Record<string, unknown>).toMatchObject({
-      kind: "write",
-      command: "Write",
-      path: "/etc/capybara-t7/note.txt",
-      rule: "ask.outside-write",
-    });
-    // the ask is about the proposed directory: a grant belongs to this one call, never the session
-    expect(ask.scopes).toEqual(["once"]);
-    expect(ask.detail as Record<string, unknown>).toMatchObject({
-      permissionScope: {
-        writeDirectories: ["/etc/capybara-t7"],
-        hosts: [],
-      },
-    });
-    expect((await decide(ask.id, { decision: "approve", scope: "once" })).statusCode).toBe(200);
-    await waitForTerminal(db, conv, 1, 30_000);
-    const written = (await results(conv)).at(-1) as ToolResult;
-    expect(written.payload.isError).toBe(false);
-    expect(written.payload.content).toContain("Created /etc/capybara-t7/note.txt");
-    expect(written.payload.review).toMatchObject({
-      decision: "allow",
-      by: "person",
-      rule: "ask.outside-write",
-    });
+    expect(refused.payload.isError).toBe(true);
+    expect(refused.payload.content).toContain(SCOPE_DENIED_TOOL_TEXT);
+    expect(
+      await db.selectFrom("approvals").select("id").where("conversation_id", "=", conv).execute(),
+    ).toEqual([]);
 
     // Capybara's own device files: denied by the review, never a card
     const denied = await call(
@@ -1030,7 +1003,15 @@ describe("runs of accounts that own no device here", () => {
       .executeTakeFirstOrThrow();
     expect(bound.account_id).toBe(ownerId);
     expect(bound.device_id).not.toBeNull();
-    expect(JSON.stringify(await readFakeSandboxOps(root))).toContain(ownerId);
+    // The provider records the instance and tag, not the account or command.
+    const intent = await db
+      .selectFrom("sandbox_operation_intents")
+      .select(["instance_id", "tag"])
+      .where("conversation_id", "=", conv)
+      .where("method", "=", "exec")
+      .executeTakeFirstOrThrow();
+    const ownerOps = await readFakeSandboxOps(root);
+    expect(ownerOps).toContainEqual(["exec", intent.instance_id, intent.tag]);
 
     // a member's already-authorized message (as a wake or a shared thread attributes a run to
     // another member; the HTTP entrance itself checks ownership)
@@ -1076,9 +1057,7 @@ describe("runs of accounts that own no device here", () => {
     expect(result?.payload.content).toBe(DEVICE_OF_ANOTHER_ACCOUNT_TEXT);
     // refused before any review: no review model, no command review record of an allow
     expect(result?.payload.review).toMatchObject({ decision: "deny", by: "rule", rule: null });
-    const ops = JSON.stringify(await readFakeSandboxOps(root));
-    expect(ops).not.toContain(otherId);
-    expect(ops).not.toContain("from-member");
+    expect((await readFakeSandboxOps(root)).slice(ownerOps.length)).toEqual([]);
   });
 
   it("another member's run never reads, stops or launches background tasks on the owner's device", async () => {
@@ -1179,7 +1158,7 @@ describe("the permission review order", () => {
   const intentsOf = (conv: string) =>
     db
       .selectFrom("sandbox_operation_intents")
-      .select(["method", "scope", "permission_grant_id"])
+      .select(["method", "rules", "call_id"])
       .where("conversation_id", "=", conv)
       .execute();
   const grantsOf = (conv: string) =>
@@ -1223,12 +1202,8 @@ describe("the permission review order", () => {
     // no expansion: no grant, and the command ran under the base scope
     expect(await grantsOf(conv)).toEqual([]);
     const exec = (await intentsOf(conv)).filter((i) => i.method === "exec").at(-1);
-    expect(exec?.permission_grant_id).toBeNull();
-    expect((exec?.scope as { filesystem: unknown } | undefined)?.filesystem).toEqual({
-      kind: "scoped",
-      projectRoot: null,
-      writeRoots: ["/workspace"],
-    });
+    expect(exec?.call_id).toBeTruthy();
+    expect(exec?.rules).toMatchObject({ writeRoots: "instance" });
   });
 
   it("Approve for me: sudo goes to the review model, which allows it without asking anyone", async () => {
@@ -1283,34 +1258,15 @@ describe("the permission review order", () => {
     expect(asks).toEqual([]);
   });
 
-  it("an outside Write asks with the directory proposal; approved, the grant lets it write", async () => {
+  it("cloud writes outside the working directory use instance rules without a grant", async () => {
     const conv = await createConv(owner, orgId, agentId);
-    const target = "/etc/capybara-grant/note.txt";
-    await postMessage(
-      owner,
-      orgId,
-      conv,
-      `tool:Write:${JSON.stringify({ file_path: target, content: "granted" })}`,
-    );
-    const ask = await pendingCommandAsk(conv);
-    await waitRunWaiting(conv);
-    expect(ask.detail as Record<string, unknown>).toMatchObject({
-      kind: "write",
-      targetPath: target,
-      permissionScope: {
-        writeDirectories: ["/etc/capybara-grant"],
-        hosts: [],
-      },
-    });
-    expect((await decide(ask.id, { decision: "approve", scope: "once" })).statusCode).toBe(200);
-    await waitForTerminal(db, conv, 1, 30_000);
-    const r = (await results(conv)).at(-1) as ToolResult;
+    const target = "/tmp/capybara-grant/note.txt";
+    const r = await call(conv, "Write", { file_path: target, content: "inside" }, 1);
     expect(r.payload.isError, r.payload.content).toBe(false);
     expect(r.payload.content).toContain(`Created ${target}`);
-    const [grant] = await grantsOf(conv);
-    expect(grant).toMatchObject({ source: "human" });
+    expect(await grantsOf(conv)).toEqual([]);
     const write = (await intentsOf(conv)).find((i) => i.method === "writeFile");
-    expect(write?.permission_grant_id).toBe((grant as { id: string }).id);
+    expect(write?.rules).toMatchObject({ writeRoots: "instance" });
   });
 });
 
@@ -1348,8 +1304,6 @@ describe("the first managed call of a device", () => {
   it("a fresh cloud device's first call is reviewed as supported: Full access runs sudo with no ask", async () => {
     // an instance-boundary provider: its first support allows no crossing the consent did not
     // cover (one that did would ask the person to confirm Full again)
-    await setFakeSandboxPermissionSupport(root, FAKE_INSTANCE_PERMISSION_SUPPORT);
-    onTestFinished(() => setFakeSandboxPermissionSupport(root, null));
     const conv = await createConv(owner, orgId, agentId);
     const deviceId = await freshDevice(conv);
     const consent = (
@@ -1367,30 +1321,23 @@ describe("the first managed call of a device", () => {
     expect(await asksOf(conv)).toEqual([]);
   });
 
-  it("a fresh cloud device's first outside Write asks with the proposal; approved, the grant lets it write", async () => {
+  it("the first cloud write uses the whole instance without an approval", async () => {
     const conv = await createConv(owner, orgId, agentId);
     await freshDevice(conv);
-    const target = "/etc/capybara-first/note.txt";
-    await postMessage(
-      owner,
-      orgId,
-      conv,
-      `tool:Write:${JSON.stringify({ file_path: target, content: "first" })}`,
-    );
-    const ask = await pendingCommandAsk(conv);
-    expect(ask.detail as Record<string, unknown>).toMatchObject({
-      permissionScope: { writeDirectories: ["/etc/capybara-first"] },
-    });
-    expect((await decide(ask.id, { decision: "approve", scope: "once" })).statusCode).toBe(200);
-    await waitForTerminal(db, conv, 1, 30_000);
-    const r = (await results(conv)).at(-1) as ToolResult;
+    const target = "/tmp/capybara-first/note.txt";
+    const r = await call(conv, "Write", { file_path: target, content: "first" }, 1);
     expect(r.payload.isError, r.payload.content).toBe(false);
     expect(r.payload.content).toContain(`Created ${target}`);
+    expect(await asksOf(conv)).toEqual([]);
   });
 
-  it("a device whose permission support stays unverified refuses an outside Write with no ask", async () => {
-    // the provider reports no usable support: the device stays unprobed after it starts
-    await setFakeSandboxPermissionSupport(root, { version: 99 } as never);
+  it("a device whose instance stays unverified refuses an outside Write with no ask", async () => {
+    const authority = k.app.get(SandboxOperationAuthority);
+    const real = authority.previewCall.bind(authority);
+    const preview = vi.spyOn(authority, "previewCall").mockImplementation(async (...args) => ({
+      ...(await real(...args)),
+      availability: { state: "unprobed", reason: "No committed instance" },
+    }));
     try {
       const conv = await createConv(owner, orgId, agentId);
       await freshDevice(conv);
@@ -1404,7 +1351,7 @@ describe("the first managed call of a device", () => {
       expect(r.payload.content).toBe(PERMISSION_SUPPORT_UNVERIFIED_TEXT);
       expect(await asksOf(conv)).toEqual([]);
     } finally {
-      await setFakeSandboxPermissionSupport(root, null);
+      preview.mockRestore();
     }
   });
 

@@ -1,29 +1,31 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import {
   type DialInMachineFrame,
   decodeDialInStreamData,
+  type OperationRules,
   parseDialInKernelFrame,
   parseDialInMachineFrame,
-  type SandboxHandle,
+  type ServiceNetworkAccess,
 } from "@capybara-hq/plugin-sdk";
 import {
   DEVICE_DIAL_IN_PROTOCOL,
   type DeviceConsentChanged,
+  type DeviceContainmentChanged,
   type DeviceHello,
-  type DeviceKeysChanged,
   type DeviceResponse,
   type DeviceResponseBody,
   type DeviceSettings,
-  type DeviceSignatureRefused,
   type KernelRequest,
   parseDeviceFrame,
 } from "@capybara-hq/plugin-sdk/device-protocol";
 import type WebSocket from "ws";
 import { currentBootId } from "./boot-id.js";
-import { credentialIdentity, type InstanceBinder } from "./exec/instance-binding.js";
+import { DeliveryProofs, type ReceiptTiming } from "./deadlines.js";
+import type { DebtKeys } from "./debt-keys.js";
+
 import type { MacOperationBackend } from "./exec/mac-operation-backend.js";
 import { DrainPendingError } from "./exec/operation-supervisor.js";
-import { type StagedOwner, serveOperationV3 } from "./server-ops.js";
+import { type StagedOwner, serveOperationV9 } from "./server-ops.js";
 import type { ServiceEventMessage } from "./services/host-events.js";
 import { isServiceOpBody, serveServiceOp } from "./services/ops.js";
 import { DialInStreamBridge, isKernelStreamFrame } from "./services/stream-bridge.js";
@@ -41,7 +43,7 @@ export const PROGRAM_RUN_ID = randomUUID();
 export const MAX_HELD_ANSWERS = 64;
 
 /**
- * What a staged (protocol 7) program keeps across its sockets, like protocol 2's connection
+ * What a staged (protocol 9) program keeps across its sockets, like protocol 2's connection
  * (`client.ts`): the running operations and the answers produced while no socket was ready.
  * One state belongs to one machine credential ({@link StagedSessionStates}); it never serves
  * another credential's sockets.
@@ -61,10 +63,13 @@ export interface StagedSessionState {
   draining: boolean;
   /** Set when a credential change replaced this state: it holds nothing and serves no socket. */
   discarded: boolean;
+  settling?: Promise<import("./legacy-settlement.js").SettlementResult>;
+  admitted?: boolean;
   /** Closes each socket this state serves; a discard closes them all. */
   readonly sockets: Set<() => void>;
   /** Answers waiting for the next ready socket, with their expiry. */
   readonly pending: Map<string, { res: DeviceResponse; expires: number }>;
+  resetNetworks?: () => void;
   /** Delivers on the current ready socket; undefined while none is ready. */
   current: ((res: DeviceResponse) => void) | undefined;
   /**
@@ -114,7 +119,13 @@ export type StagedSessionCredential = Pick<
 /** The machine and credential a session state belongs to (never the secret itself). */
 export const stagedSessionIdentity = (
   cred: Omit<StagedSessionCredential, "reconnectGraceSeconds">,
-) => JSON.stringify([cred.url, cred.orgId, cred.deviceId, credentialIdentity(cred.credential)]);
+) =>
+  JSON.stringify([
+    cred.url,
+    cred.orgId,
+    cred.deviceId,
+    createHash("sha256").update(cred.credential).digest("hex"),
+  ]);
 
 /**
  * The program's session states, one per machine credential (8.1 rereview N2): the same credential
@@ -138,6 +149,8 @@ export class StagedSessionStates {
 
 function discardStagedSessionState(state: StagedSessionState): void {
   state.discarded = true;
+  state.resetNetworks?.();
+  delete state.resetNetworks;
   state.pending.clear();
   state.current = undefined;
   for (const close of [...state.sockets]) close();
@@ -166,76 +179,29 @@ function holdAnswer(state: StagedSessionState, res: DeviceResponse): void {
  * sized for that connection's capacity and the kernel refuses its answer on another one, so a
  * socket close aborts it (the kernel retries the read from the same offset).
  */
-const CONNECTION_FENCED = new Set(["backgroundReadOutput"]);
+const CONNECTION_FENCED = new Set(["backgroundTail"]);
+const REFUSED_WHILE_DRAINING = new Set([
+  "create",
+  "resume",
+  "exec",
+  "backgroundStart",
+  "writeFile",
+  "readFile",
+  "stat",
+  "list",
+  "scan",
+]);
+const CONTROLS = new Set(["create", "resume", "suspend", "destroy", "settings"]);
 
-/**
- * Admissions a draining session refuses here: instance creation, which no supervisor owns, and a
- * new instance binding, since a drained session never takes on a new generation (8.4 B4 M9); a
- * retried bindInstance is refused too, and a drained session is never reused.
- * Execution, background starts and native, preparation and browsing operations all reach the
- * supervisor, whose admission refuses only fresh operations while draining: a retry of an admitted
- * id (an answer lost on a socket blip) still recovers. Exact status, read, tail, stop, revoke and
- * policy reconciliation are always served.
- */
-const REFUSED_WHILE_DRAINING = new Set(["create", "bindInstance"]);
+/** The events a session sends. */
+export type StagedEvent = DeviceConsentChanged | ServiceEventMessage | DeviceContainmentChanged;
 
-/**
- * Controls served while no generation is bound: binding, the machine lifecycle, settings, and the
- * signed statements the kernel owes (revocations and recorded statements are the machine's, not
- * an instance's).
- */
-const CONTROLS = new Set(["bindInstance", "create", "stop", "settings", "signed"]);
-
-/** The events a session sends: consent, pinned keys, refused signatures, host service events. */
-export type StagedEvent =
-  | DeviceConsentChanged
-  | DeviceKeysChanged
-  | DeviceSignatureRefused
-  | ServiceEventMessage;
-
-/**
- * The `signed` operation (§5.4): a revocation, a deferred approval or a recorded statement, verified and applied by the
- * machine's signature checks in this process. Its result is the SDK's `DeviceSignedResult`.
- */
-async function serveSigned(
-  owner: StagedOwner,
-  req: { id: string; args: Readonly<Record<string, unknown>> },
-): Promise<DeviceResponse> {
-  const sdk = await import("@capybara-hq/plugin-sdk");
-  const proto = await import("@capybara-hq/plugin-sdk/device-protocol");
-  try {
-    const op = sdk.parseDeviceSignedOp(req.args);
-    const result = await owner.signatures.applySigned(op);
-    return {
-      type: "res",
-      id: req.id,
-      ok: true,
-      result: proto.parseOperationResult("signed", result),
-    };
-  } catch (error) {
-    return {
-      type: "res",
-      id: req.id,
-      ok: false,
-      error: {
-        kind: sdk.isSandboxPermissionUnsupportedError(error) ? "unsupported" : "error",
-        message: error instanceof Error ? error.message : String(error),
-      },
-    };
-  }
-}
-
-/**
- * The machine lifecycle of a staged program (`start` supplies it): `create` reports the roots of
- * a new instance, `stop` (revoked or deleted on the deployment) exact-stops what the program owns
- * before it is answered; `stopped` is called once that answer was handed to the socket, and ends
- * the program. `kernelStop` is the envelope's `stop` frame: the kernel asks the program to drain
- * (finish its work, then disconnect) or to stop at once.
- */
+/** The instance lifecycle. The envelope's stop and drain apply to the entire connection. */
 export interface StagedMachineControl {
   create(signal: AbortSignal): Promise<{ roots: import("@capybara-hq/plugin-sdk").SandboxRoots }>;
-  stop(reason: "revoked" | "deleted", signal: AbortSignal): Promise<void>;
-  stopped(reason: "revoked" | "deleted"): void;
+  resume(signal: AbortSignal): Promise<{ state: "resumed" | "gone" }>;
+  suspend(signal: AbortSignal): Promise<void>;
+  destroy(signal: AbortSignal): Promise<void>;
   kernelStop?(reason: "drain" | "stop"): void;
   /** Applies the device's settings (`settings`: keep awake); best effort, never fails a request. */
   settings?(settings: DeviceSettings): void;
@@ -273,24 +239,26 @@ async function serveMachineControl(
   const proto = await import("@capybara-hq/plugin-sdk/device-protocol");
   try {
     if (!machine)
-      throw new sdk.SandboxPermissionUnsupportedError(
-        "This program cannot serve the machine lifecycle; update capybara-device",
-      );
+      throw new Error("This program cannot serve the machine lifecycle; update capybara-device");
     if (req.op === "settings") {
       machine.settings?.(req.args as unknown as DeviceSettings);
       return { type: "res", id: req.id, ok: true, result: null };
     }
-    if (req.op === "create")
+    if (
+      (req.op === "create" || req.op === "resume") &&
+      (req.args.rules as OperationRules).privateHosts.length
+    )
+      throw new sdk.SandboxScopeDeniedError("This device has no baseline private host approvals");
+    if (req.op === "create" || req.op === "resume")
       return {
         type: "res",
         id: req.id,
         ok: true,
-        result: proto.parseOperationResult("create", await machine.create(signal)),
+        result: proto.parseOpResult(req.op, await machine[req.op](signal)),
       };
-    const reason = (req.args as { reason?: unknown }).reason;
-    if (reason !== "revoked" && reason !== "deleted")
-      throw new proto.DeviceProtocolError("A machine stop names its reason: revoked or deleted");
-    await machine.stop(reason, signal);
+    if (req.op !== "suspend" && req.op !== "destroy")
+      throw new proto.DeviceProtocolError("Unknown control");
+    await machine[req.op](signal);
     return { type: "res", id: req.id, ok: true, result: null };
   } catch (error) {
     return {
@@ -302,8 +270,8 @@ async function serveMachineControl(
           ? "fs_gone"
           : sdk.isSandboxWorkUnsettledError(error)
             ? "unsettled"
-            : sdk.isSandboxPermissionUnsupportedError(error)
-              ? "unsupported"
+            : sdk.isSandboxScopeDeniedError(error)
+              ? "denied"
               : "error",
         message: error instanceof Error ? error.message : String(error),
       },
@@ -369,7 +337,7 @@ export async function drainStagedSession(
 
 /**
  * Serves one authenticated socket with the dial-in envelope: sends the hello (protocol
- * `capybara-device/7`, this run's id, the program facts, the credential's frame capacity and the
+ * `capybara-device/9`, this run's id, the program facts, the credential's frame capacity and the
  * device protocol body), waits for `ready`, then answers each `req` body with a `res` body and
  * honours `cancel` and the kernel's `stop`. Every frame from the kernel is parsed strictly (the
  * envelope, then the request body) and bounded by the connection's capacity (the credential's
@@ -386,30 +354,24 @@ export function serveStagedSession(
   report: StagedHello,
   credential: Pick<Credential, "maxFrameBytes">,
   backend: MacOperationBackend,
-  handle: SandboxHandle,
   /** Required: from {@link StagedSessionStates}, so the grace and the credential are explicit. */
   state: StagedSessionState,
-  /**
-   * The post-commit binder (B4). With one, operations go to the generation it bound (none while
-   * unbound) and `bindInstance` is served; without one, the fixed backend serves a bound hello.
-   */
-  binder: InstanceBinder | undefined,
-  /**
-   * The owner's local records (the command log, the running operations it lists) and the
-   * machine's signature checks: required, so no session serves an operation unchecked.
-   */
+  /** The command log and the list of running operations. */
   owner: StagedOwner,
-  /** Serves the machine lifecycle `create` and `stop`; without it they are unsupported. */
+  /** Serves the machine lifecycle and settings; without it they are unsupported. */
   machine?: StagedMachineControl,
   /**
    * The device's services (browser use spec §5, §6.1): the relay's `service.*` bodies and the
    * dial-in streams to them; without it both are refused.
    */
   services?: ServiceSupervisor,
+  proofs = new DeliveryProofs(),
+  debtKeys?: DebtKeys,
 ): StagedSession {
   if (!state || state.discarded)
     throw new Error("Serve the session with the current credential's session state");
   const bootId = report.envelope.program.bootId ?? currentBootId();
+  const debt = debtKeys?.open(bootId);
   const cap = credential.maxFrameBytes;
   // offered unless a kernel already refused the offer (an older kernel: it stays JSON there)
   const offerBinary = !state.binaryStreamDataRefused;
@@ -419,6 +381,7 @@ export function serveStagedSession(
     programRunId: PROGRAM_RUN_ID,
     program: {
       ...report.envelope.program,
+      ...debt?.program,
       // the host's OS boot identity: the deployment's evidence that the host restarted (8.5)
       ...(bootId !== undefined && { bootId }),
     },
@@ -428,13 +391,18 @@ export function serveStagedSession(
   } satisfies DialInMachineFrame;
   let ready: { connectionId: string; maxFrameBytes: number; binary: boolean } | undefined;
   /** Sends an event body once the connection is ready; false when it is not or does not fit. */
-  const sendEvent = (body: StagedEvent): boolean => {
+  const sendEvent = (body: StagedEvent | ServiceNetworkAccess): boolean => {
     if (ready === undefined || socket.readyState !== socket.OPEN) return false;
     const raw = JSON.stringify({ type: "event", body });
     if (Buffer.byteLength(raw) > limit()) return false;
     socket.send(raw);
     return true;
   };
+  const accessSink = (body: ServiceNetworkAccess) =>
+    state.current === deliverHere &&
+    report.body.consent.epoch === body.epoch &&
+    socket.bufferedAmount < limit() &&
+    sendEvent(body);
   const eventSink = (m: ServiceEventMessage) => sendEvent(m);
   /** This connection's capacity: the kernel's effective one once ready, the credential's before. */
   const limit = () => ready?.maxFrameBytes ?? cap;
@@ -485,11 +453,8 @@ export function serveStagedSession(
     if (state.current) state.current(res);
     else hold(res);
   };
-  const refuse = (id: string, kind: "unsupported" | "error", message: string) =>
+  const refuse = (id: string, kind: "denied" | "error", message: string) =>
     deliverHere({ type: "res", id, ok: false, error: { kind, message } });
-  /** Services and streams run under the bound generation's sandbox: none while unbound. */
-  const bound = () =>
-    binder ? binder.current() !== undefined : report.body.instanceGeneration !== null;
   // this socket's streams: frames go straight over it, each within its capacity
   const streams = new DialInStreamBridge(
     {
@@ -506,8 +471,6 @@ export function serveStagedSession(
     },
     async (body, signal) => {
       if (!services) throw new Error("This device program serves no device streams");
-      if (!bound())
-        throw new Error("Instance is unbound; complete authenticated binding before streams");
       return services.openStream(body, signal);
     },
   );
@@ -518,6 +481,8 @@ export function serveStagedSession(
   });
   const credentialChanged = () => socket.close(4401, "Credential changed; reconnect");
   state.sockets.add(credentialChanged);
+  let challenged = false,
+    verified = false;
   socket.on("message", (data, binary) => {
     // a socket opened before its credential's state was discarded admits nothing more
     if (state.discarded) {
@@ -541,16 +506,89 @@ export function serveStagedSession(
         return;
       }
       const envelope = parseDialInKernelFrame(data.toString(), limit());
+      if (envelope.type === "debt.settle") {
+        if (ready || challenged) throw Error("Unexpected enrollment settlement");
+        const { attempt, machineId } = envelope;
+        const no = { type: "debt.settled", attempt, machineId, ok: false } as const;
+        if (!debt) {
+          send(no);
+          return;
+        }
+        void debt
+          .settle(envelope, async (id, work) => {
+            const tags = work.some((w) => "tag" in w)
+              ? await backend.lifecycle.debtExits(id).catch(() => new Set<string>())
+              : new Set<string>();
+            if (ready || state.discarded || socket.readyState !== socket.OPEN) return [];
+            return work.filter((w) => {
+              try {
+                return "tag" in w ? tags.has(w.tag) : services?.debtExit(id, w) === true;
+              } catch {
+                return false;
+              }
+            });
+          })
+          .then((receipt) => {
+            if (!ready && !state.discarded && socket.readyState === socket.OPEN)
+              send(Buffer.byteLength(JSON.stringify(receipt)) <= limit() ? receipt : no);
+          })
+          .catch(fail);
+        return;
+      }
+      if (envelope.type === "debt.complete") {
+        if (ready || challenged) throw Error("Unexpected enrollment completion");
+        debt?.complete(envelope);
+        return;
+      }
+      if (envelope.type === "settle") {
+        if (ready || challenged || state.admitted || state.current)
+          throw Error("Unexpected settlement");
+        challenged = true;
+        const { fence, challenge } = envelope;
+        if (state.settling) throw Error("Settlement already in progress");
+        state.settling = Promise.resolve()
+          .then(async () => {
+            if (state.discarded || state.admitted || state.running.size || !owner.settle)
+              return false;
+            if (!bootId || bootId !== currentBootId()) return false as const;
+            return owner.settle(envelope);
+          })
+          .catch(() => false as const);
+        const task = state.settling;
+        void task
+          .then((result) => {
+            if (state.settling === task) delete state.settling;
+            if (state.discarded || state.admitted || socket.readyState !== socket.OPEN) return;
+            verified =
+              !!result &&
+              (result.proof === "reboot" ||
+                result.operationIds.length === envelope.evidence.operationIds.length);
+            send({
+              type: "settled",
+              fence,
+              challenge,
+              ...(result ? { ok: true, ...result } : { ok: false }),
+            });
+          })
+          .catch(fail);
+        return;
+      }
       if (envelope.type === "ready") {
+        if (state.settling || (challenged && !verified)) throw Error("Settlement incomplete");
+        state.admitted = true;
         // the effective capacity is at most what this program announced
         if (ready || envelope.maxFrameBytes > cap)
           throw new Error("Invalid ready capacity; reconnect");
+        debt?.ready(envelope.machineId);
         ready = {
           connectionId: envelope.connectionId,
           maxFrameBytes: envelope.maxFrameBytes,
           binary: envelope.binaryStreamData === true,
         };
+        state.resetNetworks?.();
+        state.resetNetworks = () => services?.resetNetworks();
         state.current = deliverHere;
+        services?.networkAccess.attach(accessSink);
         // host service events go on this connection now, the ones not yet acknowledged first
         services?.setEventSink(eventSink, () =>
           socket.close(1000, "Host service events unacknowledged; reconnecting"),
@@ -563,7 +601,12 @@ export function serveStagedSession(
         }
         return;
       }
-      if (!ready) throw new Error("Wait for ready before sending requests");
+      if (!ready || state.current !== deliverHere)
+        throw new Error("Wait for ready before sending requests");
+      if (envelope.type === "service.network.access.ack") {
+        services?.networkAccess.ack(accessSink, envelope);
+        return;
+      }
       if (envelope.type === "stop") {
         // a session served without the machine lifecycle (tests) has nothing to stop
         machine?.kernelStop?.(envelope.reason);
@@ -580,27 +623,35 @@ export function serveStagedSession(
       }
       if (envelope.type !== "req")
         throw new Error(`Unexpected ${(envelope as { type: string }).type} frame`);
+      const request = envelope.body as {
+        op?: string;
+        args?: { deadline?: unknown };
+        admission?: { deadline?: unknown };
+      } | null;
+      let timing: ReceiptTiming | undefined;
+      if (
+        request?.op === "service.network" ||
+        request?.op === "refreshDeadline" ||
+        request?.args?.deadline !== undefined ||
+        request?.admission?.deadline !== undefined
+      ) {
+        try {
+          timing = proofs.consume(envelope.id, envelope.transportBoundMs);
+        } catch {
+          refuse(envelope.id, "denied", "Missing or stale delivery proof");
+          return;
+        }
+      }
       // a device service body (`service.*`, the device-local provider's): answered like an
       // operation, with a typed error for a malformed one
       if (isServiceOpBody(envelope.body)) {
         const id = envelope.id;
-        // a stop (and a status read) is served unbound too: a host service is no instance's, and
-        // the stops the kernel owes (a provider turned off and on again) must always be answered
-        const op = (envelope.body as { op: string }).op;
-        if (!bound() && op !== "service.stop" && op !== "service.status") {
-          refuse(
-            id,
-            "unsupported",
-            "Instance is unbound; complete authenticated binding before services",
-          );
-          return;
-        }
         if (state.running.has(id)) {
           refuse(id, "error", "Duplicate request; use a fresh request id");
           return;
         }
         if (state.draining && (envelope.body as { op: string }).op === "service.ensure") {
-          refuse(id, "unsupported", "The device is draining; retry after it reconnects");
+          refuse(id, "denied", "The device is draining; retry after it reconnects");
           return;
         }
         const ctl = new AbortController();
@@ -611,11 +662,18 @@ export function serveStagedSession(
         // always answered, an elapsed deadline as a typed error: a request's own wait ends
         // before the deadline (clamped), so the kernel hears why instead of nothing
         const done = serveServiceOp(services, envelope.body, ctl.signal, {
+          ...(timing && { timing }),
           deadlineMs: envelope.deadlineMs,
-          instanceGeneration: () =>
-            binder ? binder.current()?.binding.instanceGeneration : report.body.instanceGeneration,
         })
-          .then((answer) => deliver({ type: "res", id, ...answer } as DeviceResponse))
+          .then((answer) => {
+            if (request?.op === "service.network") {
+              // An ack for an old socket can never certify the replacement connection.
+              if (state.current === deliverHere && ready && socket.readyState === socket.OPEN)
+                send(wire({ type: "res", id, ...answer } as DeviceResponse));
+              return;
+            }
+            deliver({ type: "res", id, ...answer } as DeviceResponse);
+          })
           .catch(fail)
           .finally(() => {
             clearTimeout(timer);
@@ -635,29 +693,12 @@ export function serveStagedSession(
         deadlineMs: envelope.deadlineMs,
       };
       // per-request problems get a typed answer; the socket and its other requests carry on
-      const target =
-        // binding and the machine lifecycle are served while unbound too
-        CONTROLS.has(frame.op)
-          ? { backend, handle }
-          : binder
-            ? binder.current()
-            : report.body.instanceGeneration === null
-              ? undefined
-              : { backend, handle };
-      if (!target) {
-        refuse(
-          frame.id,
-          "unsupported",
-          "Instance is unbound; complete authenticated binding before operations",
-        );
-        return;
-      }
       if (state.running.has(frame.id)) {
         refuse(frame.id, "error", "Duplicate request; use a fresh request id");
         return;
       }
       if (state.draining && REFUSED_WHILE_DRAINING.has(frame.op)) {
-        refuse(frame.id, "unsupported", "The device is draining; retry after it reconnects");
+        refuse(frame.id, "denied", "The device is draining; retry after it reconnects");
         return;
       }
       const ctl = new AbortController();
@@ -665,8 +706,8 @@ export function serveStagedSession(
       const timer = setTimeout(() => {
         ctl.abort(new Error("Request deadline elapsed; retry the request"));
         // answered now, whatever the work does with its signal: the kernel hears that the
-        // deadline passed instead of waiting in silence (a machine stop answers when it ends)
-        if (frame.op === "stop") return;
+        // deadline passed instead of waiting in silence
+
         overdue = true;
         deliver({
           type: "res",
@@ -678,32 +719,21 @@ export function serveStagedSession(
           },
         });
       }, frame.deadlineMs);
-      const lifecycle = frame.op === "create" || frame.op === "stop" || frame.op === "settings";
       const done = (
-        frame.op === "signed"
-          ? serveSigned(owner, frame)
-          : lifecycle
-            ? serveMachineControl(machine, frame, ctl.signal)
-            : serveOperationV3(
-                target.backend,
-                target.handle,
-                frame,
-                ctl.signal,
-                binder,
-                owner,
-                (e) => sendEvent(e),
-              )
+        CONTROLS.has(frame.op)
+          ? serveMachineControl(machine, frame, ctl.signal)
+          : serveOperationV9(backend, frame, ctl.signal, owner, services, timing)
       )
         .then((res) => {
-          // a machine stop is answered even when its deadline passed: the program ends anyway
-          // after the deadline (answered then) or a cancel (the kernel gave up): one answer at most
-          if (overdue || (ctl.signal.aborted && frame.op !== "stop")) return;
+          if (overdue || ctl.signal.aborted) return;
+          // Only the durable acknowledgments are required. A full batch can fit
+          // inbound yet exceed the negotiated limit when live tags appear twice.
+          if (frame.op === "kill" && res.ok && !fit(res).ok) {
+            const { stopped } = res.result as { stopped: string[] };
+            deliver({ ...res, result: { killed: [], stopped } });
+            return;
+          }
           deliver(res);
-          // a valid machine stop ends the program even when some stops are still pending (its
-          // answer names them): the machine is revoked or deleted either way
-          const reason = (frame.args as { reason?: unknown }).reason;
-          if (frame.op === "stop" && machine && (reason === "revoked" || reason === "deleted"))
-            machine.stopped(reason);
         })
         // work that fails after its overdue answer went out has nothing left to tell
         .catch((error: unknown) => {
@@ -719,16 +749,25 @@ export function serveStagedSession(
     }
   });
   socket.on("close", () => {
+    services?.networkAccess.detach(accessSink);
     services?.clearEventSink(eventSink);
     streams.closeAll("connection closed");
     state.sockets.delete(credentialChanged);
     ready = undefined;
-    if (state.current === deliverHere) state.current = undefined;
+    if (state.current === deliverHere) {
+      state.resetNetworks?.();
+      delete state.resetNetworks;
+      state.current = undefined;
+    }
     for (const { op, ctl } of state.running.values())
       if (CONNECTION_FENCED.has(op)) ctl.abort(new Error("Connection closed; retry the read"));
   });
   try {
     // the hello as the kernel and the provider will read it: the envelope, then the body
+    // The advertised array also bounds which origins this socket may prove.
+    const origins = hello.program.debtOrigins;
+    while (origins?.length && Buffer.byteLength(JSON.stringify(hello)) > cap) origins.pop();
+    if (origins?.length === 0) delete hello.program.debtOrigins;
     const text = JSON.stringify(hello);
     parseDialInMachineFrame(text, cap);
     parseDeviceFrame(hello.body, "hello");

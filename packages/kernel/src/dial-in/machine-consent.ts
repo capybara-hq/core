@@ -1,13 +1,25 @@
-import { type MachineConsent, parseMachineConsent } from "@capybara-hq/plugin-sdk";
+import {
+  type ExtensionContext,
+  type LowerCeiling,
+  type MachineConsent,
+  parseLowerCeiling,
+  parseMachineConsent,
+} from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable } from "@nestjs/common";
 import type { KernelSchemaDb } from "../db/kernel-schema.js";
 import { oweHostServicesStopOnDevice } from "../device-access/host-service-stop.js";
+import { ApiError } from "../errors.js";
 import { audit } from "../identity/audit.js";
+import { afterCommit } from "../infra/database/after-commit.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { OutboxService } from "../infra/outbox/outbox.service.js";
+import { KERNEL_BUS } from "../infra/tokens.js";
+import { revokeLoopbackGrantsOfDevice } from "../sandbox/loopback-grant-records.js";
 import { PermissionCeilingWrites } from "../sandbox/permission-ceiling-writes.js";
+import { deviceStreamCheckTopic } from "./keys.js";
+import { assertDeviceSettled } from "./settlement.js";
 
 /** The audit action of a consent report the kernel recorded (device model design §6.9). */
 export const DEVICE_CONSENT_REPORTED_ACTION = "device.consent_reported";
@@ -32,32 +44,16 @@ export async function storedMachineConsent(
   return row?.consent == null ? null : parseMachineConsent(row.consent);
 }
 
-/**
- * Which placed host services a newer consent report withdraws, given the report it replaces (null:
- * none stored, or one the kernel cannot read): `all` when host services are `never`, when they
- * leave `on` within one consent file, or when they are not `on` in a new consent file (a first
- * report, a new sign-in, a consent file created again: the machine runs no host service while they
- * are off); otherwise every placed service the report does not list (`keep`), compared with the
- * device's placements, not only with the previous report. A service whose approval moved to other
- * files is kept: that is the owner allowing the files a start asked for, and the machine itself
- * refuses a process on files it no longer allows.
- */
+/** A new enrollment cannot inherit the old enrollment's services. */
 export function withdrawnHostServices(
   before: MachineConsent | null,
   after: MachineConsent,
-): "all" | { keep: string[] } {
-  if (after.hostServices === "never") return "all";
-  const sameFile = before !== null && before.epoch === after.epoch;
-  if (after.hostServices !== "on" && (!sameFile || before.hostServices === "on")) return "all";
-  return { keep: after.services.map((s) => s.id) };
+): boolean {
+  return before?.epoch !== after.epoch || !after.hostServices;
 }
 
-/**
- * Whether a report replaces the stored consent: none is stored, it comes from another consent file
- * (`epoch`: the machine's counting restarted), or its revision is higher.
- */
 export function replacesConsent(stored: MachineConsent | null, report: MachineConsent): boolean {
-  return stored === null || stored.epoch !== report.epoch || report.revision > stored.revision;
+  return stored === null || (stored.epoch === report.epoch && report.revision > stored.revision);
 }
 
 /** A stored consent, or null when none is stored or it no longer parses (a report replaces it). */
@@ -73,8 +69,8 @@ function readStored(value: unknown): MachineConsent | null {
 /**
  * The consent of a machine's owner as the kernel records it (device model design §6.2, §6.9): the
  * machine reports it in its hello and in a `consent` event whenever its owner changes it. A report
- * is stored on the machine's row only when it comes from another consent file (`epoch`) or its
- * revision is higher than the stored one, so a stale or replayed report (a reconnect, a second
+ * is stored on the machine's row on first report or a higher revision
+ * in the same epoch than the stored one, so a stale or replayed report (a reconnect, a second
  * replica, a late frame) changes nothing. A recorded
  * report is audited ({@link DEVICE_CONSENT_REPORTED_ACTION}), moves the device authority epoch
  * (owner devices bind only their device and root epochs, `authorityVectorFor`), and owes the stop
@@ -86,6 +82,7 @@ function readStored(value: unknown): MachineConsent | null {
 @Injectable()
 export class MachineConsents {
   constructor(
+    @Inject(KERNEL_BUS) private readonly bus: ExtensionContext["bus"],
     @Inject(KernelDb) private readonly kdb: KernelDb,
     @Inject(TransactionHost) readonly txHost: TransactionHost,
     @Inject(PermissionCeilingWrites)
@@ -93,15 +90,53 @@ export class MachineConsents {
     @Inject(OutboxService) private readonly outbox: Pick<OutboxService, "add">,
   ) {}
 
+  /** Owner transaction only. Pending delivery and its outbox row commit with the denial. */
+  // org-filter: machineId is the enrollment locked by the owner's decision transaction
+  @Transactional({ propagation: "mandatory" })
+  async lower(machineId: string, lower: LowerCeiling): Promise<MachineConsent> {
+    const change = parseLowerCeiling(lower);
+    const row = await this.kdb
+      .selectFrom("device_machines")
+      .select(["org_id", "device_id", "consent"])
+      .where("id", "=", machineId)
+      .where("revoked_at", "is", null)
+      .forUpdate()
+      .executeTakeFirst();
+    const before = readStored(row?.consent);
+    if (
+      !row ||
+      !before ||
+      before.epoch !== change.epoch ||
+      before.revision + 1 !== change.revision ||
+      !(
+        (change.outsideSandbox === false && before.outsideSandbox) ||
+        (change.hostServices === false && before.hostServices)
+      )
+    )
+      throw new ApiError(
+        "validation_failed",
+        "Refresh the device and confirm a current ceiling reduction.",
+      );
+    await assertDeviceSettled(this.kdb.db, row.org_id, row.device_id);
+    const expected = parseMachineConsent({ ...before, ...change });
+    if (!(await this.write(machineId, expected, true)))
+      throw new Error("Ceiling reduction lost its enrollment");
+    return expected;
+  }
+
   /**
    * Records `consent` for the machine `machineId` (unrevoked); whether it was stored (false for a
    * revoked machine or a report that does not replace the stored one, {@link replacesConsent}).
    * Takes the device's exclusive authority lock before any row lock of the machine: a caller must
    * not hold the machine's row lock (lock order: authority, then `device_machines`).
    */
-  // org-filter: machineId is the connection's authenticated machine credential, not caller input
   @Transactional()
   async record(machineId: string, consent: MachineConsent): Promise<boolean> {
+    return this.write(machineId, consent, false);
+  }
+
+  // org-filter: machineId belongs to the authenticated connection or locked owner decision
+  private async write(machineId: string, consent: MachineConsent, ownerReduction: boolean) {
     const db = this.kdb.db;
     const machine = await db
       .selectFrom("device_machines")
@@ -114,15 +149,17 @@ export class MachineConsents {
     const subject = { orgId: machine.org_id, deviceId: machine.device_id };
     // the authority lock before the row lock, as every device writer takes them
     await this.ceilings.lock(subject, "device");
+    await assertDeviceSettled(db, subject.orgId, subject.deviceId);
     const row = await db
       .selectFrom("device_machines")
-      .select(["account_id", "consent", "consent_revision"])
+      .select(["account_id", "consent", "consent_revision", "pending_ceiling_reductions"])
       .where("id", "=", machineId)
       .where("revoked_at", "is", null)
       .forUpdate()
       .executeTakeFirst();
     const before = readStored(row?.consent);
     if (row === undefined || !replacesConsent(before, consent)) return false;
+    if (!ownerReduction && row.pending_ceiling_reductions.length) return false;
     await db
       .updateTable("device_machines")
       .set({ consent: JSON.stringify(consent), consent_revision: consent.revision })
@@ -142,17 +179,20 @@ export class MachineConsents {
         previousRevision: row.consent_revision,
         outsideSandbox: consent.outsideSandbox,
         hostServices: consent.hostServices,
-        services: consent.services.map((s) => s.id),
       },
     });
+    // Both a lower-ceiling request and an authenticated local switch change come through here.
+    // A newly enrolled machine must not inherit ports from the previous one.
+    if (!before || (before.outsideSandbox && !consent.outsideSandbox))
+      await revokeLoopbackGrantsOfDevice(db, this.outbox, subject, "outside-sandbox-off");
     // the device epoch moves: authority bound to the old consent is stale (no running work is
     // revoked here: the machine enforces its own consent on what it runs)
     await this.ceilings.publishLocked(subject, "device", false);
-    const withdrawn = withdrawnHostServices(before, consent);
-    await oweHostServicesStopOnDevice(db, this.outbox, {
-      ...subject,
-      ...(withdrawn !== "all" && { keepServiceIds: withdrawn.keep }),
+    afterCommit(async () => {
+      await this.bus.publish(deviceStreamCheckTopic(machine.device_id), {});
     });
+    if (withdrawnHostServices(before, consent))
+      await oweHostServicesStopOnDevice(db, this.outbox, { ...subject, unowedOnly: true });
     return true;
   }
 }

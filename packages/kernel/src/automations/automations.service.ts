@@ -14,6 +14,7 @@ import { ConversationAccess } from "../conversations/access.js";
 import { readMessageContext } from "../conversations/message-context.js";
 import type { KernelSchemaDb } from "../db/kernel-schema.js";
 import { DevicesService } from "../devices/devices.service.js";
+import { liveDelegation } from "../devices/live-delegation.js";
 import { ApiError } from "../errors.js";
 import { CapabilityAvailability } from "../extensions/capability-availability.js";
 import { ExtensionDisplayNames } from "../extensions/display-name.js";
@@ -44,7 +45,7 @@ import { ProviderRegistry } from "../runtime/providers.js";
 import { orgHostOutsideCeiling } from "../sandbox/modes.js";
 import { orgAllows } from "../sandbox/network-grants.js";
 import { SandboxService } from "../sandbox/sandbox.service.js";
-import { liveDelegation } from "../signing/live-delegation.js";
+import { ServiceNetworks } from "../sandbox/service-networks.js";
 import { isTimeZone } from "../time-zone.js";
 import {
   readOrgGitPushDenials,
@@ -61,6 +62,7 @@ import {
   type CalendarLimits,
   calendarRunReadLimit,
 } from "./calendar.js";
+import { invalidateDeviceGrant } from "./device-grant.js";
 import { type EffectiveAutomationSettings, readAutomationSettings } from "./effective-settings.js";
 import {
   acceptanceFixed,
@@ -356,6 +358,7 @@ export class AutomationsService {
     @Inject(ProviderRegistry) private readonly providers: Pick<ProviderRegistry, "resolve">,
     @Inject(KERNEL_LOGGER) private readonly log: Pick<KernelLogger, "warn">,
     /** "Run now" owes the fire job (consumed by the worker role). */
+    @Inject(ServiceNetworks) private readonly networks: ServiceNetworks,
     @Inject(OutboxService) private readonly outbox: Pick<OutboxService, "add">,
     /** Network grants: the org's sandbox-mode network (network ask-to-allow spec §8.1). */
     @Inject(SandboxService)
@@ -433,7 +436,7 @@ export class AutomationsService {
     await this.checkPick(orgId, accountId, agent, target.mode, pick);
     const expiresAt = expiryOf(input.expiresAt ?? null, trigger, now, settings);
     const deviceId = await this.taskDeviceOf(orgId, { ...target, deviceId: pick.deviceId });
-    const pending = deviceId !== null && (await this.devices.needsSigning(orgId, deviceId));
+    const pending = deviceId !== null && (await this.devices.needsOwnerDecision(orgId, deviceId));
     const grants = await this.resolveGrants(
       orgId,
       role,
@@ -625,7 +628,7 @@ export class AutomationsService {
         task.status === "active" &&
         nextDevice &&
         nextDevice !== (await this.taskDeviceOf(orgId, task)) &&
-        (await this.devices.needsSigning(orgId, nextDevice))
+        (await this.devices.needsOwnerDecision(orgId, nextDevice))
       ) {
         changes.status = "paused";
         changes.nextRunAt = null;
@@ -635,6 +638,18 @@ export class AutomationsService {
       changes.expiresAt = expiryOf(patch.expiresAt, changes.trigger ?? task.trigger, now, settings);
     }
 
+    if (
+      Object.keys(changes).length &&
+      (await this.invalidateDeviceGrant(orgId, task.id, accountId)) &&
+      task.status === "active"
+    ) {
+      Object.assign(changes, {
+        status: "paused",
+        pauseReason: "creator",
+        pausedBy: accountId,
+        nextRunAt: null,
+      });
+    }
     const updated = (await this.store.updateTask(t, task.id, changes)) ?? task;
     await audit(t, {
       actorAccountId: accountId,
@@ -707,6 +722,7 @@ export class AutomationsService {
   @Transactional()
   async remove(orgId: string, actor: AutomationActor, id: string): Promise<void> {
     const { task, byAdmin } = await this.lockManaged(orgId, actor.accountId, id, "org.read");
+    await this.invalidateDeviceGrant(orgId, task.id, actor.accountId);
     await this.store.softDelete(this.db.db, task.id);
     await audit(this.db.db, {
       actorAccountId: actor.accountId,
@@ -1178,6 +1194,7 @@ export class AutomationsService {
       await this.taskDeviceOf(orgId, task),
       source,
     );
+    if (resolved.length) await this.invalidateDeviceGrant(orgId, task.id, accountId);
     for (const g of resolved) await this.store.addGrant(t, task.id, g);
     await audit(t, {
       actorAccountId: accountId,
@@ -1196,6 +1213,7 @@ export class AutomationsService {
     const t = this.db.db;
     const task = await this.lockOwn(orgId, accountId, role, id);
     if (await this.store.removeGrant(t, task.id, toolKey)) {
+      await this.invalidateDeviceGrant(orgId, task.id, accountId);
       await audit(t, {
         actorAccountId: accountId,
         orgId,
@@ -1770,11 +1788,21 @@ export class AutomationsService {
     return { limits, outsideCeiling: (h) => orgHostOutsideCeiling(platform, h) };
   }
 
+  private async invalidateDeviceGrant(orgId: string, taskId: string, actorAccountId: string) {
+    return invalidateDeviceGrant(
+      this.db.db,
+      this.outbox,
+      this.networks,
+      orgId,
+      taskId,
+      actorAccountId,
+    );
+  }
   private async requireDelegation(orgId: string, task: Automation) {
     const deviceId = await this.taskDeviceOf(orgId, task);
     if (
       deviceId &&
-      (await this.devices.needsSigning(orgId, deviceId)) &&
+      (await this.devices.needsOwnerDecision(orgId, deviceId)) &&
       !(await liveDelegation(this.db.db, {
         orgId,
         accountId: task.accountId,
@@ -1784,7 +1812,7 @@ export class AutomationsService {
     )
       throw new ApiError(
         "delegation_required",
-        "Sign a delegation for this automation before enabling it.",
+        "Confirm device access for this automation before enabling it.",
         [{ deviceId }],
       );
   }

@@ -52,7 +52,7 @@ it.runIf(darwin)(
     const dir = await stateDir();
     const deviceIds: string[] = [];
     const recording = async (request: MacWorkerRequest, s: AbortSignal) => {
-      deviceIds.push(request.scope.deviceId);
+      deviceIds.push(request.deviceId);
       return startMacOperationWorker(request, s);
     };
     expect(
@@ -81,7 +81,7 @@ it.runIf(darwin)(
 );
 
 it.runIf(darwin)(
-  "a runtime hash the binding did not attest fails the check with the reason",
+  "a runtime hash that was never verified fails the check with the reason",
   async () => {
     const dir = await stateDir();
     const reason = await macRestrictedSelfCheck(

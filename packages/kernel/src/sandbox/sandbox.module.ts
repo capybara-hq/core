@@ -8,7 +8,6 @@ import { QueueModule } from "../infra/queue/queue.module.js";
 import { ModelsModule } from "../models/models.module.js";
 import { MAINTENANCE_QUEUE_NAME } from "../runtime/maintenance-queue.js";
 import { StepLogModule } from "../runtime/step-log.js";
-import { SigningModule } from "../signing/signing.module.js";
 import { DeviceReportsModule } from "./device-reports.module.js";
 import { DeviceServices } from "./device-services.js";
 import { SandboxJobs } from "./jobs.js";
@@ -22,10 +21,13 @@ import { PermissionFactsModule } from "./permission-facts.module.js";
 import { SandboxProviderRegistryModule } from "./providers.module.js";
 import { CommandReviewService } from "./review/review.service.js";
 import { SandboxService } from "./sandbox.service.js";
+import { ServiceNetworkAuthority } from "./service-network-authority.js";
+import { ServiceNetworkDelivery } from "./service-network-delivery.js";
+import { NetworkLedger } from "./service-network-ledger.js";
 
 /**
  * Sandboxes: the one {@link SandboxService} (a device's file system and instance over the
- * `device-provider@1` provider, with the shared / exclusive leases of {@link SandboxLeases}), the review
+ * `device-provider@2` provider, with the shared / exclusive leases of {@link SandboxLeases}), the review
  * every command passes in auto mode ({@link CommandReviewService}), device services
  * ({@link DeviceServices}) with their loopback port grants ({@link LoopbackGrants}), and the producer of the
  * one-off `sandbox-destroy-for` jobs (`MaintenanceProcessor` consumes them). The sweeps
@@ -33,7 +35,6 @@ import { SandboxService } from "./sandbox.service.js";
  */
 @Module({
   imports: [
-    SigningModule,
     // which providers serve an org: a use needs the device's provider on in its org
     DeviceProviderSelectionModule,
     SandboxProviderRegistryModule,
@@ -57,6 +58,9 @@ import { SandboxService } from "./sandbox.service.js";
     SandboxLeases,
     SandboxJobs,
     CommandReviewService,
+    ServiceNetworkAuthority,
+    ServiceNetworkDelivery,
+    NetworkLedger,
     DeviceServices,
     LoopbackLivePorts,
     LoopbackGrantLock,
@@ -67,6 +71,7 @@ import { SandboxService } from "./sandbox.service.js";
     PermissionAuthorityModule,
     SandboxService,
     SandboxLeases,
+    ServiceNetworkDelivery,
     DeviceServices,
     LoopbackGrants,
     OperationIntentsModule,

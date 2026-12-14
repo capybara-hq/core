@@ -20,29 +20,38 @@ import {
   DEVICE_SERVICE_INSTALL_ENV,
   DEVICE_SERVICE_INSTALL_KEY_FILE,
   DEVICE_SERVICE_INSTALL_SEAL,
+  DEVICE_SERVICE_PLACEMENT_ENV,
   DEVICE_SERVICE_SOCKET_ENV,
   DEVICE_SERVICE_STATE_ENV,
   DEVICE_SERVICE_WORKSPACE_ENV,
-  type DeviceServiceNetwork,
   type DeviceServiceStatus,
+  decodeServiceNetworkAck,
   deviceServiceFilesDigest,
+  encodeServiceControlEnvelope,
   encodeServiceMessage,
+  encodeServiceNetworkEnvelope,
   encodeServiceRequestEnvelope,
-  SandboxPermissionUnsupportedError,
+  type HostServiceStop,
+  type OperationRules,
+  parseRefreshAck,
+  parseServicePlacement,
+  parseTreeStop,
   SandboxScopeDeniedError,
+  type ServiceAdmission,
+  type ServiceControlEnvelope,
   ServiceMessageDecoder,
-  type ServiceVerifyResult,
-  type SignedApproval,
-  signedApprovalRefusalMessage,
+  type ServiceNetworkRoute,
+  type ServiceNetworkSnapshot,
+  type ServicePlacement,
+  type TreeStop,
 } from "@capybara-hq/plugin-sdk";
+import { currentBootId } from "../boot-id.js";
 import { validHostPath } from "../consent/consent-store.js";
 import { isSafeText } from "../consent/texts.js";
-import {
-  HOST_DIGEST_RE,
-  type HostConsent,
-  HostConsentNeededError,
-  hostConsentQuestionKey,
-} from "./host-consent.js";
+import { forwarded, installDeadline, type ReceiptTiming } from "../deadlines.js";
+import { SandboxRuntimeError } from "../exec/operation-types.js";
+import { acquireSealedRuntime } from "../exec/runtime-source.js";
+import { HOST_DIGEST_RE, type HostConsent, HostConsentNeededError } from "./host-consent.js";
 import {
   HostServiceEvents,
   SERVICE_EVENT_SOCKET_NAME,
@@ -51,6 +60,10 @@ import {
 } from "./host-events.js";
 import { HOST_NETWORK_KEY } from "./host-launcher.js";
 import { type InstallCache, type InstallLease, validInstallKey } from "./install-cache.js";
+import { NetworkAccessQueue } from "./network-access.js";
+import { createNetworkProxy, loadNetworkGuard } from "./network-proxy.js";
+import { NetworkScopes } from "./network-scopes.js";
+import { Placements } from "./placements.js";
 
 /**
  * The longest unix socket path a service is given, in bytes: macOS's `sun_path` holds 104 bytes
@@ -188,6 +201,8 @@ export interface LocalServiceSpec {
  * ignores the roots and the network: it runs the process as the machine's user).
  */
 export interface ServiceLaunch {
+  verifyBeforeSpawn?: () => void;
+  hostLifecycle?: { begin(token: string): void; confirmExit(name: string, token: string): void };
   name: string;
   /** `process.execPath`, the script, then the spec's arguments. */
   argv: string[];
@@ -209,7 +224,7 @@ export interface ServiceLaunch {
    * The device's network as the deployment holds it (the provider's limits), applied by the
    * launcher; absent, the service gets no network (fail closed).
    */
-  network?: DeviceServiceNetwork;
+  network?: OperationRules["publicNetwork"];
 }
 
 /** A running service process. */
@@ -229,7 +244,7 @@ export interface ServiceLauncher {
    * The network a launch with `network` would get now, as a comparable key: a running service
    * whose key differs is restarted. Absent: {@link networkKey}.
    */
-  networkKey?(network: DeviceServiceNetwork | undefined): Promise<string>;
+  networkKey?(network: OperationRules["publicNetwork"] | undefined): Promise<string>;
   /**
    * What this launcher tells a service that may change what it installs (the macOS launcher's
    * Mach allowances decide which Chromium build the browser installs): part of the install
@@ -265,11 +280,13 @@ export class ServiceSpecError extends Error {
 }
 
 interface Running {
+  hostToken?: string;
+  hostBinding?: string | undefined;
   proc: ServiceProcess;
   /** The effective network it was started with ({@link ServiceLauncher.networkKey}). */
   network: string;
   /** The device's network as the launch was asked for. */
-  launchNetwork: DeviceServiceNetwork | undefined;
+  launchNetwork: OperationRules["publicNetwork"] | undefined;
   /** The spec it was launched with, its files left out: a restart runs exactly this again. */
   spec: Omit<LocalServiceSpec, "files">;
   /**
@@ -289,35 +306,17 @@ interface Running {
   gone: Promise<void>;
   /** Set when this program stops it (a stop, a restart, a reconcile): it is not started again. */
   stopping: boolean;
-}
-
-/** What the supervisor needs of the machine's signature checks (`MachineSignatures`). */
-export interface HostSignatures {
-  rememberPending(
-    approvals: readonly SignedApproval[],
-  ): Promise<{ ok: true; approvals: SignedApproval[] } | { ok: false; message: string }>;
-  /**
-   * Checks a host start's signature (nothing spent); `commit` spends it, run only when the start
-   * is admitted, in the turn that launches it.
-   */
-  admitHostStart(o: {
-    service: string;
-    digest: string;
-    entry: string;
-    args: readonly string[];
-    approvals?: readonly SignedApproval[];
-  }): Promise<
-    | { ok: false; message: string }
-    | { ok: true; commit: () => { ok: true } | { ok: false; message: string } }
-  >;
-  verifyForService(service: string, approval: SignedApproval): Promise<ServiceVerifyResult>;
-  /** Logs and reports a service asking to verify past the rate (called once per second). */
-  reportRateLimited(service: string): void;
-  /** The keys epoch now: a host service revived on its own needs the one its start was under. */
-  keysEpoch(): string | undefined;
+  scopes?: NetworkScopes;
+  retiring?: Promise<void>;
 }
 
 export interface ServiceSupervisorOptions {
+  networkEpoch?: () => string;
+  runtimeHash?: () => string | undefined;
+  dialLoopback?: (port: number) => Socket;
+  machineId?: () => string | undefined;
+  verifyHostExit?: (service?: string) => boolean;
+  enrollment?: { orgId: string; deviceId: string };
   /** The device directory (`<dir>/svc/<name>` holds each service's state). */
   deviceDir: string;
   /** The device's workspace root: `<workspace>/downloads` is the service's other write root. */
@@ -330,17 +329,9 @@ export interface ServiceSupervisorOptions {
    */
   hostLauncher?: () => ServiceLauncher | undefined;
   /**
-   * The owner's consent to host services on this machine (its `hostServices` switch and approvals,
-   * with the dialogs that ask for them); without it every host spec is refused.
+   * The local host ceiling. Every host spec requires it.
    */
   hostConsent?: HostConsent;
-  /**
-   * The machine's signature checks for host services (spec §6.1 phase 2, §6.10): a host start is
-   * admitted by a signature before the owner's consent is asked, and a running host service has
-   * statements verified on its event socket. With `hostConsent` and without these, every host
-   * start is refused (fail closed).
-   */
-  hostSignatures?: HostSignatures;
   /** The poll interval of the consent watch ({@link HOST_CONSENT_POLL_MS}). */
   hostConsentPollMs?: number;
   /** A test seam: false runs no consent watch (the reconcile and connection checks remain). */
@@ -365,20 +356,11 @@ export interface ServiceSupervisorOptions {
   now?: () => Date;
 }
 
-/**
- * The network a service runs with, comparable: kind and sorted hosts, or none; then
- * `;loopback:<sorted ports>` when loopback ports are granted, so a changed set restarts it.
- */
-export function networkKey(n: DeviceServiceNetwork | undefined): string {
+/** The public-network baseline a service runs with, comparable across ensures. */
+export function networkKey(n: OperationRules["publicNetwork"] | undefined): string {
   if (!n) return "none";
-  const base = `${n.kind}:${[...new Set(n.hosts.map((h) => h.toLowerCase()))].sort().join(",")}`;
-  return base + loopbackKey(n.loopbackPorts);
-}
-
-/** The loopback part of a network key: empty without ports, else `;loopback:<sorted ports>`. */
-export function loopbackKey(ports: readonly number[] | undefined): string {
-  if (!ports || ports.length === 0) return "";
-  return `;loopback:${[...new Set(ports)].sort((a, b) => a - b).join(",")}`;
+  if (n === "open") return "open";
+  return `allowlist:${[...new Set(n.allowlist.map((h) => h.toLowerCase()))].sort().join(",")}`;
 }
 
 /** Ends the caller's wait when `signal` aborts first. */
@@ -489,7 +471,7 @@ async function resolvedInside(path: string, parent: string): Promise<string> {
 /**
  * A relative path of a spec file: no `..`, not absolute, no empty or `.` segment, and nothing that
  * could forge text where it is shown (control and format characters, line separators: the entry
- * appears in the owner's consent dialog).
+ * appears in status reports).
  */
 export function checkRelativePath(p: string, what: string): string {
   if (
@@ -529,10 +511,11 @@ export function checkRelativePath(p: string, what: string): string {
  * stop it.
  */
 export class ServiceSupervisor {
+  private networkGeneration = 0;
   private readonly running = new Map<string, Running>();
   /** The ensure or restart in flight per name (they run one after another per name). */
   private readonly starting = new Map<string, Promise<unknown>>();
-  private readonly hostEnsures = new Map<string, Set<Promise<DeviceServiceStatus>>>();
+  private readonly placements: Placements;
   /** Aborts the start in flight per name (a stop during a start), and whether it is a host one. */
   private readonly startCtl = new Map<string, { ctl: AbortController; host: boolean }>();
   private readonly aliasRoot: string;
@@ -542,27 +525,21 @@ export class ServiceSupervisor {
   /** A consent check is running: a notification meanwhile is covered by the next poll. */
   private consentChecking = false;
 
-  /**
-   * The keys epoch each host service's last admitted (signed) start was under: a revival of its
-   * socket relaunches the same spec and files only under that epoch, otherwise it needs a new
-   * signed start.
-   */
-  private readonly admittedEpochs = new Map<string, string | undefined>();
-
+  readonly networkAccess: NetworkAccessQueue;
   /** Host service events kept until the provider acknowledges them (`<device dir>/svc-host-events`). */
   private readonly hostEvents: HostServiceEvents;
 
   constructor(private readonly o: ServiceSupervisorOptions) {
+    this.networkAccess = new NetworkAccessQueue(
+      join(o.deviceDir, "network-access"),
+      () => o.networkEpoch?.() ?? "",
+      o.warn ?? console.warn,
+    );
+    this.placements = new Placements(o.deviceDir);
     this.aliasRoot = o.socketAliasRoot ?? defaultSocketAliasRoot();
     this.now = o.now ?? (() => new Date());
-    const signatures = o.hostSignatures;
     this.hostEvents = new HostServiceEvents(join(o.deviceDir, "svc-host-events"), o.warn, {
       ...(o.eventResendMs !== undefined && { resendMs: o.eventResendMs }),
-      ...(signatures && {
-        verify: (service: string, approval: SignedApproval) =>
-          signatures.verifyForService(service, approval),
-        onRateLimited: (service: string) => signatures.reportRateLimited(service),
-      }),
     });
   }
 
@@ -612,15 +589,6 @@ export class ServiceSupervisor {
       : { name, state: "stopped", startedAt: null, stateDir, codeDir };
   }
 
-  private async unbundle(approvals: readonly SignedApproval[]) {
-    const result = await this.o.hostSignatures?.rememberPending(approvals);
-    if (!result?.ok)
-      throw new SandboxScopeDeniedError(
-        result?.message ?? "Device signature verification is unavailable.",
-      );
-    return result.approvals;
-  }
-
   /** Resolves once the service's current process is gone (now, when none runs). */
   async exited(name: string): Promise<void> {
     await this.running.get(name)?.gone;
@@ -636,25 +604,15 @@ export class ServiceSupervisor {
    * here on the machine that runs it, whichever replica asks. Without the files, a differing
    * digest answers `files_needed` before the running service is stopped.
    * With `ifRunning` a stopped service stays stopped and its stopped status is answered (R15).
-   * Ensures of one name run one after another. A host ensure can receive a shared dialog refusal
-   * while still in the queue. Once a host launch commits, the caller gets its actual outcome.
+   * Ensures of one name run serially, including replacement and digest checks.
    */
   ensure(
     spec: LocalServiceSpec,
-    network: DeviceServiceNetwork | undefined,
+    network: OperationRules["publicNetwork"] | undefined,
     signal: AbortSignal,
-    opts: {
-      ifRunning?: boolean;
-      filesDigest?: string;
-      /** The signed approvals the start carries (a host start on a machine with keys needs one). */
-      approvals?: readonly SignedApproval[];
-    } = {},
+    opts: { ifRunning?: boolean; filesDigest?: string; placement?: ServicePlacement } = {},
   ): Promise<DeviceServiceStatus> {
     signal.throwIfAborted();
-    if (opts.approvals?.some((a) => a.rememberOnly))
-      return this.unbundle(opts.approvals).then((approvals) =>
-        this.ensure(spec, network, signal, { ...opts, approvals }),
-      );
     // an ifRunning ensure reads only the name (the kernel sends `{ name, entry: "", args: [],
     // files: {} }`): it never starts a service from the request's spec
     if (opts.ifRunning) checkName(spec.name);
@@ -662,25 +620,46 @@ export class ServiceSupervisor {
     const name = spec.name;
     const hostRequest =
       spec.host === true && !opts.ifRunning ? this.hostQuestion(spec, opts.filesDigest) : undefined;
-    const question = hostRequest && hostConsentQuestionKey(hostRequest.service);
-    const pending =
-      question === undefined
-        ? undefined
-        : (this.hostEnsures.get(question) ?? new Set<Promise<DeviceServiceStatus>>());
-    const prior = pending?.values().next().value;
-    // Share the answer to the question. Pending belongs to the wait that ran out of time.
-    const shared = prior?.catch((error: unknown) => {
-      if (
-        error instanceof HostConsentNeededError &&
-        (error.reason === "not-now" || error.reason === "declined" || error.reason === "timeout")
-      )
-        throw error;
+    const placement = parseServicePlacement(opts.placement, {
+      host: spec.host,
+      ifRunning: opts.ifRunning,
     });
-    let awaitingConsent = hostRequest !== undefined;
+    const hostBinding = hostRequest ? this.o.hostConsent?.binding() : undefined;
     let launchCommitted = false;
     const startDeadline = hostRequest && new AbortController();
     const run = this.serialize(name, async () => {
-      if (shared) await shared;
+      // Both kinds share the code directory. A sandbox ensure has no authority
+      // to reap an exiting host, replace its files or choose a host placement.
+      if (opts.ifRunning && this.running.get(name)?.spec.host) return this.status(name);
+      if (!hostRequest && !opts.ifRunning) {
+        const installed = this.placements.read(name);
+        if (this.running.get(name)?.spec.host || (installed && !installed.retiredCurrent))
+          throw Error("Host placement requires qualified retirement");
+      }
+      // a host start runs only files the owner allowed: refused before anything is stopped or
+      // written, and checked again on the files themselves right before the launch
+      const hostDigest = hostRequest?.service.digest;
+      if (hostRequest) {
+        signal.throwIfAborted();
+        // Verify the actual files and entry before switching placements.
+        if (spec.files === undefined) {
+          await this.checkStoredDigest(name, hostRequest.service.digest);
+          await this.checkStoredEntry(name, spec.entry);
+        }
+        this.requireConsent(name, hostDigest);
+        if (!hostBinding || hostBinding !== this.o.hostConsent?.binding())
+          throw Error("Host authority withdrawn");
+        if (!placement) throw Error("Missing host placement");
+        const installed = this.placements.check(
+          name,
+          placement,
+          hostRequest.service.digest,
+          spec.entry,
+        );
+        if (installed && installed.machineId !== this.o.machineId?.())
+          throw Error("Placement belongs to another enrollment");
+        signal.throwIfAborted();
+      }
       // a process that removed its socket is on its way out: it is not running for this ensure
       await this.settleExiting(name);
       const current = this.running.get(name);
@@ -688,37 +667,22 @@ export class ServiceSupervisor {
       const host = opts.ifRunning ? current?.spec.host === true : spec.host === true;
       // the effective network now (the device's network may have changed since the start)
       const key = await this.keyOf(host, network);
-      // a host start runs only files the owner allowed: refused before anything is stopped or
-      // written, and checked again on the files themselves right before the launch
-      const hostDigest = hostRequest?.service.digest;
-      /** The host start's signature check, committed when the launch is. */
-      let signed: { commit: () => { ok: true } | { ok: false; message: string } } | undefined;
       // the code the ensure names (an ifRunning ensure names none: it keeps the launched code)
       const wanted = opts.ifRunning
         ? undefined
         : (hostDigest ??
           opts.filesDigest ??
           (spec.files ? deviceServiceFilesDigest(spec.files) : undefined));
-      if (hostRequest) {
-        signal.throwIfAborted();
-        // Confirm stored files and entry before asking the owner to allow them.
-        if (spec.files === undefined) {
-          await this.checkStoredDigest(name, hostRequest.service.digest);
-          await this.checkStoredEntry(name, spec.entry);
-        }
-        // a launch needs the person's signature, checked before any dialog: a forged approval
-        // never shows one (the running service with these files needs nothing new)
-        const launches = !(
-          current?.network === key &&
-          (wanted === undefined || wanted === current.filesDigest)
-        );
-        if (launches)
-          signed = await this.admitHostStart(hostRequest.service, spec.args, opts.approvals);
-        await hostRequest.consent.admit(hostRequest.service, signal);
-        awaitingConsent = false;
-        signal.throwIfAborted();
+      if (current?.spec.host && !this.hostHolds(name, current)) {
+        await this.withdraw(name, current, signal);
+        throw new ServiceNotRunningError(name);
       }
-      if (current?.network === key && (wanted === undefined || wanted === current.filesDigest))
+      if (
+        current?.network === key &&
+        host === (current.spec.host === true) &&
+        (!placement || this.placements.read(name)?.placementId === placement.placementId) &&
+        (wanted === undefined || wanted === current.filesDigest)
+      )
         return this.status(name);
       if (!current && opts.ifRunning) return this.status(name);
       // under ifRunning a running service is restarted with the new network from the spec it was
@@ -729,26 +693,37 @@ export class ServiceSupervisor {
       if (launch === undefined) return this.status(name);
       if (!opts.ifRunning && spec.files === undefined)
         await this.checkStoredDigest(name, hostDigest ?? opts.filesDigest);
-      if (hostRequest && signed) {
-        signal.throwIfAborted();
-        // the signature is spent only now, with the start admitted (a start refused for the
-        // owner's consent leaves it usable for the retry), and before a running service is
-        // stopped: a refusal here leaves the old one running
-        const epoch = this.o.hostSignatures?.keysEpoch();
-        const spent = signed.commit();
-        if (!spent.ok) throw new SandboxScopeDeniedError(spent.message);
-        this.admittedEpochs.set(name, epoch);
-      }
       if (current) {
         if (hostRequest) signal.throwIfAborted();
-        current.stopping = true;
-        await current.proc.stop(SERVICE_STOP_GRACE_MS);
-        await current.gone;
+        current.scopes?.reset(true);
+        if (current.spec.host) await this.withdraw(name, current, signal);
+        else {
+          current.stopping = true;
+          await current.proc.stop(SERVICE_STOP_GRACE_MS);
+          await current.gone;
+        }
       }
       const filesDigest = hostDigest ?? opts.filesDigest;
       if (hostRequest) {
         // Commit the launch in the same turn as the deadline check and starting it.
         signal.throwIfAborted();
+        if (!placement) throw Error("Missing host placement");
+        const previous = this.placements.read(name);
+        if (
+          previous &&
+          (previous.placementId !== placement.placementId || typeof previous.launch === "object") &&
+          this.o.verifyHostExit &&
+          !this.o.verifyHostExit(name)
+        )
+          throw Error("Host placement exit pending");
+        signal.throwIfAborted();
+        this.placements.install(
+          name,
+          placement,
+          hostRequest.service.digest,
+          spec.entry,
+          this.o.machineId?.(),
+        );
         launchCommitted = true;
       }
       return this.controlledStart(
@@ -756,58 +731,18 @@ export class ServiceSupervisor {
         host,
         (startSignal) =>
           this.start(launch, network, key, startSignal, {
+            hostBinding: hostRequest ? hostBinding : current?.hostBinding,
             ...(opts.ifRunning ? { storedCode: true, runningDigest: current?.filesDigest } : {}),
             ...(filesDigest !== undefined && { filesDigest }),
           }),
         startDeadline,
       );
     });
-    if (question === undefined || pending === undefined || !hostRequest || !startDeadline)
-      return withSignal(run, signal);
-    // A different revision can be queued ahead of us. Deliver a shared refusal immediately.
-    const result = shared ? Promise.race([run, shared.then(() => run)]) : run;
-    pending.add(result);
-    this.hostEnsures.set(question, pending);
-    void result
-      .finally(() => {
-        pending.delete(result);
-        if (pending.size === 0) this.hostEnsures.delete(question);
-      })
-      .catch(() => {});
-    // The start timeout also bounds the caller's wait. Serialization still covers cleanup.
-    return withSignal(withSignal(result, startDeadline.signal), signal, {
+    if (!startDeadline) return withSignal(run, signal);
+    return withSignal(withSignal(run, startDeadline.signal), signal, {
       committed: () => launchCommitted,
-      reason: () =>
-        awaitingConsent && hostRequest.consent.isAsking()
-          ? new HostConsentNeededError(name, hostRequest.service.digest, "pending")
-          : signal.reason,
+      reason: () => signal.reason,
     });
-  }
-
-  /**
-   * The signature that admits a host start ({@link HostSignatures}), checked and not yet spent;
-   * throws a scope denial whose message carries the SDK head (`approval_signature_invalid[...]`)
-   * when none does, and when this supervisor has no signature checks at all.
-   */
-  private async admitHostStart(
-    service: { id: string; digest: string; entry: string },
-    args: readonly string[],
-    approvals: readonly SignedApproval[] | undefined,
-  ): Promise<{ commit: () => { ok: true } | { ok: false; message: string } }> {
-    const signatures = this.o.hostSignatures;
-    if (!signatures)
-      throw new SandboxScopeDeniedError(
-        "This program checks no signatures for host services, so it starts none; update capybara-device",
-      );
-    const verdict = await signatures.admitHostStart({
-      service: service.id,
-      digest: service.digest,
-      entry: service.entry,
-      args,
-      ...(approvals !== undefined && { approvals }),
-    });
-    if (!verdict.ok) throw new SandboxScopeDeniedError(verdict.message);
-    return verdict;
   }
 
   /** The launcher a start of this kind uses (the host launcher for a host service). */
@@ -816,7 +751,10 @@ export class ServiceSupervisor {
   }
 
   /** The comparable network a launch would get now ({@link ServiceLauncher.networkKey}). */
-  private async keyOf(host: boolean, network: DeviceServiceNetwork | undefined): Promise<string> {
+  private async keyOf(
+    host: boolean,
+    network: OperationRules["publicNetwork"] | undefined,
+  ): Promise<string> {
     if (host) return HOST_NETWORK_KEY;
     const launcher = this.o.launcher();
     return launcher?.networkKey ? await launcher.networkKey(network) : networkKey(network);
@@ -853,49 +791,14 @@ export class ServiceSupervisor {
     const digest = sent ?? filesDigest;
     if (digest === undefined)
       throw new ServiceFilesNeededError(spec.name, "no files and no digest");
-    const dot = spec.name.indexOf(".");
-    // the dialog is built only from the request: the plugin, the service and the program it runs
-    const service = {
-      id: spec.name,
-      plugin: spec.name.slice(0, dot),
-      name: spec.name.slice(dot + 1),
-      program: join(serviceCodeRoot(this.o.deviceDir), spec.name, spec.entry),
-      entry: spec.entry,
-      digest,
-    };
-    return { service, consent };
+    return { service: { digest } };
   }
-
-  /**
-   * Throws {@link HostConsentNeededError} unless the consent holds for exactly `digest` and
-   * `entry` (no dialog: the files read back right before a launch, or a running service's, are
-   * checked as they are).
-   */
-  private requireConsent(name: string, digest: string | undefined, entry: string): void {
-    if (this.o.hostConsent?.holds(name, digest, entry)) return;
-    if (digest === undefined)
-      throw new SandboxScopeDeniedError(
-        `The files of the host service ${name} cannot be read back for their digest; it is not started`,
-      );
-    throw new HostConsentNeededError(
-      name,
-      digest,
-      this.o.hostConsent?.refusal(name, digest, entry) ?? "revoked",
-    );
+  private requireConsent(name: string, digest: string | undefined) {
+    if (!digest) throw new SandboxScopeDeniedError("Host files could not be verified");
+    if (!this.o.hostConsent) throw hostUnsupported();
+    const reason = this.o.hostConsent.refusal();
+    if (reason) throw new HostConsentNeededError(name, digest, reason);
   }
-
-  /**
-   * The owner's consent to a host service: whether it is approved while host services are on, and
-   * the digest a prompt queued on a headless machine waits with.
-   */
-  consent(name: string): { allowed: boolean; pendingDigest?: string } {
-    checkName(name);
-    const consent = this.o.hostConsent;
-    if (!consent) throw hostUnsupported();
-    return consent.status(name);
-  }
-
-  /** Runs `fn` after the ensure or restart of `name` in flight, as the one in flight now. */
   private serialize<T>(name: string, fn: () => Promise<T>): Promise<T> {
     const previous = this.starting.get(name);
     const run = (async () => {
@@ -945,6 +848,7 @@ export class ServiceSupervisor {
    */
   private async settleExiting(name: string): Promise<void> {
     const r = this.running.get(name);
+    if (r?.retiring) return r.retiring;
     if (!r || (await isSocket(join(r.stateDir, SOCKET_NAME)))) return;
     const graceMs = this.o.exitingGraceMs ?? SERVICE_EXITING_GRACE_MS;
     let timer: NodeJS.Timeout | undefined;
@@ -956,21 +860,12 @@ export class ServiceSupervisor {
     ]);
     clearTimeout(timer);
     if (exited) return;
+    // A lost socket cannot stand in for a queue receipt.
+    if (r.spec.host && this.placements.read(name)?.pending.length)
+      return this.withdraw(name, r, AbortSignal.timeout(30000));
     // it was stopping on its own: still not a stop by this program, so a request revives it
     await r.proc.stop(SERVICE_STOP_GRACE_MS);
     await r.gone;
-  }
-
-  /** The last signed start is usable only in its enrollment with a live pinned key. */
-  private requireLiveEnrollment(name: string): void {
-    const epoch = this.o.hostSignatures?.keysEpoch();
-    if (epoch === undefined || this.admittedEpochs.get(name) !== epoch)
-      throw new SandboxScopeDeniedError(
-        signedApprovalRefusalMessage(
-          { reason: "revoked", kind: "host-service" },
-          `The last signed start for ${name} no longer holds. Start it again with a new signature.`,
-        ),
-      );
   }
 
   /**
@@ -985,12 +880,10 @@ export class ServiceSupervisor {
     if (current) return current;
     if (was.stopping) throw new ServiceNotRunningError(name);
     const host = was.spec.host === true;
-    // a host service relaunches on its own only with the spec and files of its last signed
-    // start (`was`), under the same enrollment; anything else is a new start through the gate
-    if (host) this.requireLiveEnrollment(name);
     const key = await this.keyOf(host, was.launchNetwork);
     await this.controlledStart(name, host, (startSignal) =>
       this.start({ ...was.spec }, was.launchNetwork, key, startSignal, {
+        hostBinding: was.hostBinding,
         storedCode: true,
         runningDigest: was.filesDigest,
       }),
@@ -1000,13 +893,62 @@ export class ServiceSupervisor {
     return started;
   }
 
+  // Remote stops share the ensure queue. A name-only abort could otherwise
+  // reach a new host launch while waiting for an earlier start to finish.
+  async stopSandbox(name: string, signal: AbortSignal) {
+    checkName(name);
+    return this.serialize(name, async () => {
+      signal.throwIfAborted();
+      const r = this.running.get(name);
+      if (r?.spec.host || (!r && this.placements.read(name)))
+        throw Error("Host stop requires a placement");
+      if (!r) return;
+      r.stopping = true;
+      await r.proc.stop(SERVICE_STOP_GRACE_MS);
+      await r.gone;
+    });
+  }
+
+  // The gateway authenticates machineId before delivery. Only the installed
+  // placement or its verified predecessor can echo this tuple.
+  async stopHost(stop: HostServiceStop, signal: AbortSignal) {
+    const { service: name, placementId } = stop;
+    return this.serialize(name, async () => {
+      signal.throwIfAborted();
+      const bucket = this.placements.read(name);
+      const original =
+        bucket?.retired === placementId ? bucket.retiredMachineId : bucket?.machineId;
+      if (original && original !== stop.machineId) throw Error("Wrong host enrollment");
+      if (
+        bucket?.retired === placementId ||
+        (bucket?.retiredCurrent && bucket.placementId === placementId)
+      )
+        return stop;
+      if (!bucket || bucket.placementId !== placementId) throw Error("Unverified host placement");
+      const r = this.running.get(name);
+      if (r?.spec.host) await this.withdraw(name, r, signal);
+      else if (!this.o.verifyHostExit) throw Error("Host exit evidence unavailable");
+      signal.throwIfAborted();
+      if (this.o.verifyHostExit && !this.o.verifyHostExit(name))
+        throw Error("Host placement exit pending");
+      this.recoverStops(name);
+      this.placements.retire(name, placementId);
+      return stop;
+    });
+  }
+
   async stop(name: string, signal: AbortSignal, graceMs = SERVICE_STOP_GRACE_MS): Promise<void> {
     this.startCtl.get(name)?.ctl.abort(new Error(`The device service ${name} was stopped`));
     await this.starting.get(name)?.catch(() => {});
     const r = this.running.get(name);
     if (!r) return;
     signal.throwIfAborted();
+    if (r.spec.host)
+      return this.serialize(name, async () => {
+        if (this.running.get(name) === r) await this.withdraw(name, r, signal, graceMs);
+      });
     r.stopping = true;
+    r.scopes?.reset(true);
     await r.proc.stop(graceMs);
     await r.gone;
   }
@@ -1035,9 +977,7 @@ export class ServiceSupervisor {
             // the owner's consent: host services on and these files approved
             holds = this.hostHolds(name, r);
             if (holds) return;
-            r.stopping = true;
-            await r.proc.stop(SERVICE_STOP_GRACE_MS);
-            await r.gone;
+            await this.withdraw(name, r, signal);
             return;
           }
           const launcher = this.o.launcher();
@@ -1050,6 +990,7 @@ export class ServiceSupervisor {
             holds = false;
           }
           if (holds) return;
+          r.scopes?.reset(true);
           r.stopping = true;
           await r.proc.stop(SERVICE_STOP_GRACE_MS);
           await r.gone;
@@ -1064,7 +1005,12 @@ export class ServiceSupervisor {
    * exactly the files it runs (a consent file that cannot be read says no).
    */
   private hostHolds(name: string, r: Running): boolean {
-    return this.o.hostConsent?.holds(name, r.filesDigest, r.spec.entry) === true;
+    return (
+      !!this.o.hostConsent &&
+      !!r.hostBinding &&
+      this.o.hostConsent.binding() === r.hostBinding &&
+      this.placements.read(name)?.digest === r.filesDigest
+    );
   }
 
   /**
@@ -1074,6 +1020,114 @@ export class ServiceSupervisor {
    * connected or not. A service whose start is in flight is left to that start, which checks
    * itself right before the launch.
    */
+  // Caller holds the service queue. Only stop controls bypass the withdrawn ceiling.
+  private async withdraw(
+    name: string,
+    r: Running,
+    signal: AbortSignal,
+    graceMs = SERVICE_STOP_GRACE_MS,
+  ) {
+    r.stopping = true;
+    try {
+      const b = this.placements.read(name);
+      if (!b) throw Error("Missing host placement");
+      let pending = false;
+      const stops: TreeStop[] = [];
+      // Fence all reserved queues before the first potentially blocking dial.
+      for (const treeId of b.pending) {
+        const tree = { service: name, placementId: b.placementId, treeId };
+        try {
+          if (!this.placements.fence(tree) && !this.placements.recover(tree)) stops.push(tree);
+        } catch {
+          pending = true;
+        }
+      }
+      for (const tree of stops) {
+        try {
+          await this.sendTreeStop(r, tree, signal);
+        } catch {
+          // An interrupted exchange may have already produced an exact receipt.
+          try {
+            if (this.placements.recover(tree)) continue;
+          } catch {}
+          pending = true;
+        }
+      }
+      if (pending) throw Error("Host tree cleanup pending");
+    } finally {
+      await r.proc.stop(graceMs);
+      await r.gone;
+    }
+  }
+  private async sendTreeStop(r: Running, tree: TreeStop, signal: AbortSignal) {
+    const conn = await this.dial(r, signal);
+    try {
+      const data = await this.exchange(
+        tree.service,
+        conn,
+        encodeServiceControlEnvelope({ kind: "stopTree", ...tree }),
+        { signal, timeoutMs: 30000 },
+      );
+      const ack = parseTreeStop(JSON.parse(Buffer.from(data).toString("utf8")), tree);
+      this.placements.settled(tree);
+      return ack;
+    } finally {
+      conn.destroy();
+    }
+  }
+  async stopHosts(signal: AbortSignal) {
+    for (const { ctl, host } of this.startCtl.values()) if (host) ctl.abort();
+    await Promise.allSettled([...this.starting.values()]);
+    const results = await Promise.allSettled(
+      [...this.running]
+        .filter(([, r]) => r.spec.host)
+        .map(([name, r]) =>
+          this.serialize(name, async () => {
+            if (this.running.get(name) === r) await this.withdraw(name, r, signal);
+          }),
+        ),
+    );
+    signal.throwIfAborted();
+    if (this.o.verifyHostExit && !this.o.verifyHostExit()) throw Error("Host sweep pending");
+    for (const name of this.placements.names()) this.recoverStops(name);
+    if (results.some((r) => r.status === "rejected")) throw Error("Host cleanup pending");
+  }
+  // Inspect only already recorded obligations. Never fence an ID from a challenge.
+  debtExit(machineId: string, work: { service: string; placementId: string; treeId?: string }) {
+    const { service: name, placementId, treeId } = work;
+    const b = this.placements.read(name);
+    if (!b) return false;
+    const boot = currentBootId()?.toLowerCase();
+    if (!boot) return false;
+    if (b.retired === placementId && b.retiredMachineId === machineId)
+      return b.retiredBootId === boot && treeId === undefined;
+    if (b.bootId !== boot) return false;
+    if (
+      b.placementId !== placementId ||
+      b.machineId !== machineId ||
+      this.running.has(name) ||
+      this.starting.has(name) ||
+      b.launch !== "exited"
+    )
+      return false;
+    if (treeId !== undefined) {
+      if (b.stopped.includes(treeId)) return true;
+      if (!b.pending.includes(treeId)) return false;
+      const tree = { service: name, placementId, treeId };
+      return this.placements.fence(tree) || this.placements.recover(tree);
+    }
+    this.recoverStops(name);
+    this.placements.retire(name, placementId);
+    return true;
+  }
+  private recoverStops(name: string) {
+    const b = this.placements.requireExit(name);
+    for (const treeId of b.pending) {
+      const tree = { service: name, placementId: b.placementId, treeId };
+      if (!this.placements.fence(tree) && !this.placements.recover(tree))
+        throw Error("Host tree cleanup pending");
+    }
+  }
   async stopRevokedHostServices(): Promise<void> {
     const revoked = [...this.running].filter(
       ([name, r]) => r.spec.host === true && !this.starting.has(name) && !this.hostHolds(name, r),
@@ -1081,9 +1135,10 @@ export class ServiceSupervisor {
     await Promise.all(
       revoked.map(async ([name, r]) => {
         if (this.running.get(name) !== r) return;
-        r.stopping = true;
-        await r.proc.stop(SERVICE_STOP_GRACE_MS);
-        await r.gone;
+        await this.serialize(name, async () => {
+          if (this.running.get(name) === r)
+            await this.withdraw(name, r, AbortSignal.timeout(30000));
+        });
       }),
     );
     if (![...this.running.values()].some((r) => r.spec.host === true)) this.unwatchHostConsent();
@@ -1129,12 +1184,147 @@ export class ServiceSupervisor {
     for (const { ctl, host } of this.startCtl.values())
       if (opts.includeHost || !host) ctl.abort(new Error("Device services were stopped"));
     await Promise.allSettled([...this.starting.values()]);
-    await Promise.all(
-      [...this.running]
-        .filter(([, r]) => opts.includeHost || r.spec.host !== true)
-        .map(([name]) => this.stop(name, signal)),
+    const closing = [...this.running].filter(([, r]) => opts.includeHost || !r.spec.host);
+    const results = await Promise.allSettled(
+      closing.map(([name, r]) =>
+        r.spec.host
+          ? this.serialize(name, async () => {
+              if (this.running.get(name) === r) await this.withdraw(name, r, signal);
+            })
+          : this.stop(name, signal),
+      ),
     );
     if (opts.includeHost) this.unwatchHostConsent();
+    // A live exit can lose its process table during shutdown. After every stop
+    // has settled, reconcile that exact launch through the restart path. A
+    // missing record, another launch or a failed sweep cannot discharge it.
+    for (const [index, result] of results.entries()) {
+      if (result.status === "fulfilled") continue;
+      const service = closing[index];
+      if (!service?.[1].spec.host || !this.o.verifyHostExit) throw result.reason;
+      const [name, r] = service;
+      const prior = this.placements.read(name)?.launch;
+      if (
+        typeof prior !== "object" ||
+        prior.token !== r.hostToken ||
+        this.running.has(name) ||
+        this.starting.has(name) ||
+        !r.stopping ||
+        signal.aborted
+      )
+        throw result.reason;
+      if (!this.o.verifyHostExit(name)) throw result.reason;
+      this.placements.requireExit(name);
+    }
+    // A previous failed stop may already have removed its running entry.
+    if (opts.includeHost)
+      for (const name of this.placements.names()) {
+        const bucket = this.placements.read(name);
+        if (typeof bucket?.launch !== "object") {
+          if (bucket?.pending.length) this.recoverStops(name);
+          continue;
+        }
+        signal.throwIfAborted();
+        if (this.running.has(name) || this.starting.has(name) || !this.o.verifyHostExit?.(name))
+          throw Error("Host exit unverified");
+        this.recoverStops(name);
+      }
+  }
+
+  /** Called only for the connection losing authority. Queued calls carry the old generation. */
+  resetNetworks(): void {
+    this.networkGeneration++;
+    for (const r of this.running.values()) {
+      r.scopes?.reset();
+      delete r.scopes;
+    }
+  }
+
+  syncNetwork(snapshot: ServiceNetworkSnapshot, timing: ReceiptTiming, signal: AbortSignal) {
+    const generation = this.networkGeneration;
+    const name = snapshot.service;
+    const target = this.running.get(name);
+    return this.serialize(name, async () => {
+      signal.throwIfAborted();
+      const epoch = this.o.networkEpoch;
+      const r = this.running.get(name);
+      if (
+        !epoch ||
+        generation !== this.networkGeneration ||
+        !r ||
+        target !== r ||
+        r.stopping ||
+        r.spec.host
+      )
+        throw new ServiceNotRunningError(name);
+      r.scopes ??= new NetworkScopes(this.o.deviceDir, name, epoch, () => {
+        // Retire only this process. A late callback never stops a new launch of the same name.
+        if (this.running.get(name) !== r || r.stopping) return;
+        r.stopping = true;
+        r.retiring = r.proc.stop(0).then(() => r.gone);
+        void r.retiring.catch(() => this.o.warn?.("Could not verify browser retirement"));
+      });
+      const scopes = r.scopes;
+      let guard: Awaited<ReturnType<typeof loadNetworkGuard>> | undefined;
+      const abort = () => scopes.reset();
+      signal.addEventListener("abort", abort, { once: true });
+      try {
+        return await scopes.sync(
+          snapshot,
+          timing,
+          async (hosts, live, identity) => {
+            if (!guard) {
+              const runtime = await acquireSealedRuntime(this.o.runtimeHash?.());
+              try {
+                const file = runtime.stagedFile("dist/sandbox/resolved-address-guard.js");
+                if (!file) throw Error("Missing verified sandbox network guard");
+                guard = await loadNetworkGuard(file);
+              } finally {
+                runtime.release();
+              }
+            }
+            if (!live()) throw Error("Service network expired");
+            return createNetworkProxy(
+              hosts,
+              r.launchNetwork ?? { allowlist: [] },
+              guard,
+              live,
+              undefined,
+              undefined,
+              (authority) => this.networkAccess.reserve(identity(authority)),
+            );
+          },
+          async (frame, lease, beforeSend) => {
+            const wait = AbortSignal.any([signal, lease, AbortSignal.timeout(5000)]);
+            const conn = await this.dial(r, wait);
+            try {
+              wait.throwIfAborted();
+              const body = encodeServiceNetworkEnvelope(frame);
+              // Dialing can outlast one binding. No control bytes have been sent yet.
+              beforeSend();
+              const reply = await this.exchange(name, conn, body, {
+                signal: wait,
+                timeoutMs: 5000,
+              });
+              const ack = decodeServiceNetworkAck(reply, frame);
+              if (
+                !ack ||
+                r.stopping ||
+                this.running.get(name) !== r ||
+                generation !== this.networkGeneration
+              )
+                throw Error("Service did not confirm network replacement");
+              return ack;
+            } finally {
+              conn.destroy();
+            }
+          },
+          this.o.dialLoopback,
+        );
+      } finally {
+        signal.removeEventListener("abort", abort);
+      }
+    });
   }
 
   /**
@@ -1147,17 +1337,87 @@ export class ServiceSupervisor {
     opts: {
       timeoutMs: number;
       signal: AbortSignal;
-      /**
-       * Signed approvals for the service (spec §6.10): sent unread in the request envelope, before
-       * the body; the service has each verified on its event socket.
-       */
-      approvals?: readonly SignedApproval[];
+      route?: ServiceNetworkRoute;
+      admission?: ServiceAdmission;
+      timing?: ReceiptTiming;
     },
   ): Promise<Uint8Array> {
-    const approvals = opts.approvals?.some((a) => a.rememberOnly)
-      ? await this.unbundle(opts.approvals)
-      : opts.approvals;
-    const conn = await this.connect(name, "request", opts.signal, approvals);
+    const grant = opts.admission?.deadline && installDeadline(opts.admission.deadline, opts.timing);
+    const conn = await this.connect(
+      name,
+      "request",
+      opts.signal,
+      opts.admission,
+      grant,
+      opts.route,
+    );
+    return this.exchange(name, conn, body, opts);
+  }
+  async control(control: ServiceControlEnvelope, signal: AbortSignal, timing?: ReceiptTiming) {
+    const tree =
+      control.kind === "stopTree"
+        ? parseTreeStop({
+            service: control.service,
+            placementId: control.placementId,
+            treeId: control.treeId,
+          })
+        : control.work;
+    const grant =
+      control.kind === "refreshDeadline" ? installDeadline(control.deadline, timing) : undefined;
+    const name = tree.service;
+    return this.serialize(name, async () => {
+      signal.throwIfAborted();
+      const bucket = this.placements.read(name);
+      if (
+        control.kind === "stopTree" &&
+        (bucket?.retired === tree.placementId || this.placements.fence(tree))
+      )
+        return tree;
+      const r = this.running.get(name);
+      if (!bucket || bucket.placementId !== tree.placementId)
+        throw Error("Unverified service placement");
+      if (control.kind === "stopTree") {
+        if (!r && !bucket.pending.includes(tree.treeId)) {
+          // Only the machine can admit a tree. This ID never crossed that boundary.
+          this.placements.settled(tree);
+          return tree;
+        }
+        if (this.placements.recover(tree)) return tree;
+        if (!r?.spec.host || r.stopping) throw Error("Host tree cleanup pending");
+        return this.sendTreeStop(r, tree, signal);
+      }
+      if (
+        !grant ||
+        !r?.spec.host ||
+        r.stopping ||
+        !this.hostHolds(name, r) ||
+        !bucket.pending.includes(tree.treeId) ||
+        bucket.stopping.includes(tree.treeId)
+      )
+        throw Error("No live tree");
+      const conn = await this.dial(r, signal);
+      try {
+        if (!this.hostHolds(name, r)) throw Error("Host authority withdrawn");
+        const message = { ...control, deadline: forwarded(grant) };
+        const data = await this.exchange(name, conn, encodeServiceControlEnvelope(message), {
+          signal,
+          timeoutMs: 30000,
+        });
+        return parseRefreshAck(JSON.parse(Buffer.from(data).toString("utf8")), {
+          work: tree,
+          deadline: control.deadline,
+        });
+      } finally {
+        conn.destroy();
+      }
+    });
+  }
+  private exchange(
+    name: string,
+    conn: Socket,
+    body: Uint8Array,
+    opts: { signal: AbortSignal; timeoutMs: number },
+  ): Promise<Uint8Array> {
     return new Promise<Uint8Array>((resolve, reject) => {
       const decoder = new ServiceMessageDecoder();
       let settled = false;
@@ -1195,6 +1455,7 @@ export class ServiceSupervisor {
         finish(new Error(`The device service ${name} closed the connection without an answer`)),
       );
       try {
+        opts.signal.throwIfAborted();
         conn.write(encodeServiceMessage(body));
       } catch (error) {
         finish(error as Error);
@@ -1230,44 +1491,87 @@ export class ServiceSupervisor {
     name: string,
     kind: "request" | "stream",
     signal: AbortSignal,
-    approvals?: readonly SignedApproval[],
+    admission?: ServiceAdmission,
+    grant?: ReturnType<typeof installDeadline>,
+    route?: ServiceNetworkRoute,
   ): Promise<Socket> {
-    // the envelope is built (and its approvals checked against the limits) before connecting
-    const envelope =
-      kind === "request"
-        ? encodeServiceRequestEnvelope({
-            kind: "request",
-            ...(approvals !== undefined && approvals.length > 0 && { approvals: [...approvals] }),
-          })
-        : encodeServiceMessage(Buffer.from(JSON.stringify({ kind })));
     signal.throwIfAborted();
-    // Keep a socket revival and an authority refresh in order. A request must never revive
-    // a wider launch after a refresh has acknowledged that the service is stopped.
-    const run = this.serialize(name, async () => {
+    const open = async () => {
       signal.throwIfAborted();
       const r = this.running.get(name);
       if (!r) throw new ServiceNotRunningError(name);
+      if (r.stopping || (route && (admission || r.spec.host || !r.scopes?.allows(route))))
+        throw new ServiceSpecError("No live network scope for this request");
       // a host service whose consent no longer holds (revoked, host services turned off) is
       // never reached, even in the moment before the consent watch stops it
       if (r.spec.host === true && !this.hostHolds(name, r)) {
-        r.stopping = true;
-        await r.proc.stop(SERVICE_STOP_GRACE_MS);
-        await r.gone;
-        this.requireConsent(name, r.filesDigest, r.spec.entry);
+        await this.withdraw(name, r, signal);
+        this.requireConsent(name, r.filesDigest);
         // allowed again meanwhile: it was stopped all the same, so it starts with the next ensure
         throw new ServiceNotRunningError(name);
+      }
+      if (admission) {
+        const owner = this.o.enrollment;
+        if (
+          !r.spec.host ||
+          name !== admission.service ||
+          r.stopping ||
+          (owner && (owner.deviceId !== admission.deviceId || owner.orgId !== admission.orgId))
+        )
+          throw Error("Wrong service admission");
+        this.placements.reserve(admission, true);
       }
       let conn: Socket;
       try {
         conn = await this.dial(r, signal);
       } catch (error) {
         const code = (error as NodeJS.ErrnoException).code;
+        if (admission) {
+          this.placements.abandonUnsent(admission);
+          throw error;
+        }
+        if (route) throw error;
         if (code !== "ENOENT" && code !== "ECONNREFUSED") throw error;
         conn = await this.dial(await this.revive(name, r), signal);
       }
-      conn.write(kind === "request" ? encodeServiceMessage(envelope) : envelope);
+      let cancelFirst: (() => void) | undefined;
+      try {
+        // The dispatch fsync can outlast either the grant or the host binding.
+        if (admission) cancelFirst = this.placements.dispatch(admission);
+        signal.throwIfAborted();
+        if (route && (!r.scopes?.allows(route) || r.stopping || this.running.get(name) !== r))
+          throw new ServiceSpecError("Service network scope retired");
+        const active = this.running.get(name);
+        if (
+          (admission && (active !== r || r.stopping)) ||
+          (active?.spec.host && !this.hostHolds(name, active))
+        )
+          throw Error("Host authority withdrawn");
+        const envelope =
+          kind === "request"
+            ? encodeServiceRequestEnvelope({
+                kind,
+                ...(route && { route }),
+                ...(admission && {
+                  admission: grant ? { ...admission, deadline: forwarded(grant) } : admission,
+                }),
+              })
+            : Buffer.from(JSON.stringify({ kind }));
+        const frame = encodeServiceMessage(envelope);
+        cancelFirst = undefined;
+        conn.write(frame);
+      } catch (error) {
+        conn.destroy();
+        if (cancelFirst) cancelFirst();
+        else if (admission) this.placements.abandonUnsent(admission);
+        throw error;
+      }
       return conn;
-    });
+    };
+    // A routed request cannot revive a process. Its confirmed scope and process
+    // are checked on both sides of the dial, even during a renewal. Serialize
+    // everything that can revive a socket with starts and authority changes.
+    const run = route ? open() : this.serialize(name, open);
     return withSignal(run, signal);
   }
 
@@ -1297,7 +1601,7 @@ export class ServiceSupervisor {
 
   private async start(
     spec: LocalServiceSpec,
-    network: DeviceServiceNetwork | undefined,
+    network: OperationRules["publicNetwork"] | undefined,
     key: string,
     signal: AbortSignal,
     /**
@@ -1306,6 +1610,7 @@ export class ServiceSupervisor {
      * against a digest or written.
      */
     o: {
+      hostBinding?: string | undefined;
       filesDigest?: string;
       storedCode?: boolean;
       runningDigest?: string | undefined;
@@ -1313,9 +1618,11 @@ export class ServiceSupervisor {
   ): Promise<DeviceServiceStatus> {
     const filesDigest = o.filesDigest;
     const host = spec.host === true;
+    if (host && this.placements.requireExit(spec.name).retiredCurrent)
+      throw Error("Host placement retired");
     const launcher = this.launcherOf(host);
     if (!launcher)
-      throw new SandboxPermissionUnsupportedError(
+      throw new SandboxRuntimeError(
         host
           ? hostUnsupported().message
           : "Device services need a macOS host device in this version of capybara-device",
@@ -1354,7 +1661,11 @@ export class ServiceSupervisor {
     // a host service runs as the machine's user: only the files now in its code directory, read
     // back, decide, whichever path led here (an ensure, a restart on stored code, a revival)
     const hostDigest = host ? await codeDirectoryDigest(codeDir) : undefined;
-    if (host) this.requireConsent(spec.name, hostDigest, spec.entry);
+    if (host) {
+      this.requireConsent(spec.name, hostDigest);
+      if (hostDigest !== this.placements.read(spec.name)?.digest)
+        throw new SandboxScopeDeniedError("Installed host service digest mismatch");
+    }
     // what the service installed once (a browser): read only once it sealed it, emptied when
     // its files change; a restart on stored code keeps it as it is. A service that names its
     // install key gets it from the machine-wide cache instead, keyed by that
@@ -1433,10 +1744,11 @@ export class ServiceSupervisor {
   /** The launch of {@link start}, once every directory was made and the install resolved. */
   private async launchWith(
     spec: LocalServiceSpec,
-    network: DeviceServiceNetwork | undefined,
+    network: OperationRules["publicNetwork"] | undefined,
     key: string,
     signal: AbortSignal,
     o: {
+      hostBinding?: string | undefined;
       filesDigest?: string;
       storedCode?: boolean;
       runningDigest?: string | undefined;
@@ -1455,7 +1767,7 @@ export class ServiceSupervisor {
     const { filesDigest, paths, stateDir, downloads, tmpDir, codeDir, install, lease } = o;
     const launcher = this.launcherOf(spec.host === true);
     if (!launcher)
-      throw new SandboxPermissionUnsupportedError(
+      throw new SandboxRuntimeError(
         "Device services need a macOS host device in this version of capybara-device",
       );
     // a socket left by an earlier run would make the bind fail
@@ -1489,14 +1801,39 @@ export class ServiceSupervisor {
     const realInstall = await resolvedInside(install.dir, o.installRoot);
     const events =
       eventSocket !== undefined ? await this.hostEvents.listen(spec.name, eventSocket) : undefined;
+    let hostToken: string | undefined;
     let proc: ServiceProcess;
     try {
       signal.throwIfAborted();
-      // Setup and stopping the previous process can outlast the enrollment.
-      if (spec.host === true) this.requireLiveEnrollment(spec.name);
+      if (spec.host) {
+        this.requireConsent(spec.name, o.filesDigest ?? this.placements.read(spec.name)?.digest);
+        if (!o.hostBinding || o.hostBinding !== this.o.hostConsent?.binding())
+          throw Error("Host authority withdrawn");
+        const current = this.placements.read(spec.name);
+        if (!current) throw Error("Missing placement");
+        env[DEVICE_SERVICE_PLACEMENT_ENV] = current.placementId;
+      }
       proc = await launcher.launch(
         {
           name: spec.name,
+          ...(spec.host && {
+            hostLifecycle: {
+              begin: (token: string) => {
+                this.placements.begin(
+                  spec.name,
+                  env[DEVICE_SERVICE_PLACEMENT_ENV] as string,
+                  token,
+                );
+                hostToken = token;
+              },
+              confirmExit: (name: string, token: string) =>
+                this.placements.confirmExit(name, token),
+            },
+            verifyBeforeSpawn: () => {
+              if (!o.hostBinding || o.hostBinding !== this.o.hostConsent?.binding())
+                throw Error("Host authority withdrawn");
+            },
+          }),
           // the code directory exactly as the status reports it (the kernel reviews that path); it
           // was checked link-free above and resolves inside the code root
           argv: [process.execPath, join(codeDir, spec.entry), ...spec.args],
@@ -1525,8 +1862,10 @@ export class ServiceSupervisor {
     const { files: _files, ...launched } = spec;
     const record: Running = {
       proc,
+      ...(hostToken && { hostToken }),
       network: key,
       launchNetwork: network,
+      hostBinding: o.hostBinding,
       spec: launched,
       filesDigest:
         o.hostDigest ??
@@ -1547,6 +1886,7 @@ export class ServiceSupervisor {
     let exited = false;
     record.gone = record.gone.then(async () => {
       exited = true;
+      record.scopes?.reset(true);
       for (const c of record.conns) c.destroy();
       record.events?.close();
       // published (or let go) before the name is free: the next start finds the sealed install
@@ -1562,6 +1902,7 @@ export class ServiceSupervisor {
         exited: () => exited,
       });
       signal.throwIfAborted();
+      if (spec.host && !this.hostHolds(spec.name, record)) throw Error("Host authority withdrawn");
     } catch (error) {
       await proc.stop(0).catch(() => {});
       await record.gone;
@@ -1820,6 +2161,7 @@ function checkSpec(spec: LocalServiceSpec): void {
   }
   for (const key of Object.keys(spec.env ?? {}))
     if (
+      key === DEVICE_SERVICE_PLACEMENT_ENV ||
       key === DEVICE_SERVICE_SOCKET_ENV ||
       key === DEVICE_SERVICE_STATE_ENV ||
       key === DEVICE_SERVICE_WORKSPACE_ENV
@@ -1848,8 +2190,8 @@ async function waitForSocket(
 }
 
 /** A host spec on a machine without a host launcher (native Windows) or without the consent. */
-function hostUnsupported(): SandboxPermissionUnsupportedError {
-  return new SandboxPermissionUnsupportedError(
+function hostUnsupported(): SandboxRuntimeError {
+  return new SandboxRuntimeError(
     "Host device services need a macOS or Linux machine in this version of capybara-device",
   );
 }

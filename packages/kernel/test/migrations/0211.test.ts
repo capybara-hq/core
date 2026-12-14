@@ -437,7 +437,7 @@ describe("0211_pre_release_cleanup", () => {
 
     it("reads current device settings and lists the managed task", async () => {
       await read(owner, `${base}/devices/${deviceId}`, {
-        device: { id: deviceId, provider: "device-fake" },
+        device: { id: deviceId, provider: { id: "device-fake" } },
       });
       await read(owner, `${base}/settings`, { settings: { outsideSandbox: "off" } });
       await read(owner, `${base}/conversations/${convId}/background-tasks`, {

@@ -1,4 +1,4 @@
-import { isSandboxPermissionUnsupportedError } from "@capybara-hq/plugin-sdk";
+import { isSandboxScopeDeniedError } from "@capybara-hq/plugin-sdk";
 import { DeviceProtocolError } from "@capybara-hq/plugin-sdk/device-protocol";
 import { Inject, Injectable, Optional } from "@nestjs/common";
 import { EventLog } from "../../conversations/event-log.js";
@@ -285,12 +285,12 @@ export class ProjectKnowledgeService {
               // a runtime refusing the read's scope refuses every read of it: thrown, so no
               // half-read snapshot is recorded
               isDeviceFailure: (e) =>
-                sig.aborted || isDeviceFailure(e) || isSandboxPermissionUnsupportedError(e),
+                sig.aborted || isDeviceFailure(e) || isSandboxScopeDeniedError(e),
             });
           } catch (e) {
             // the device's runtime refused the kernel read's scope: the project is recorded
             // unreadable (the provider's text is logged, never recorded) and the run goes on
-            if (isSandboxPermissionUnsupportedError(e) && !sig.aborted) {
+            if (isSandboxScopeDeniedError(e) && !sig.aborted) {
               this.log.warn("project knowledge not read: the device refused the read's scope", {
                 ...where,
                 deviceId,

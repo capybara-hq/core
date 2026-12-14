@@ -1,20 +1,13 @@
 import { randomUUID } from "node:crypto";
-import {
-  DEFAULT_SANDBOX_ROOTS,
-  type DeviceProvider,
-  type SandboxPermissionSupport,
-} from "@capybara-hq/plugin-sdk";
+import { DEFAULT_SANDBOX_ROOTS, type DeviceProvider } from "@capybara-hq/plugin-sdk";
 import type { Kysely } from "kysely";
 import type { PermissionContextV2 } from "../../src/conversations/events.js";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
-import { TransactionHost } from "../../src/infra/database/transaction-host.js";
 import { PermissionContextRecorder } from "../../src/runtime/permission-context.service.js";
 import { type ExecutionClaim, RunExecution } from "../../src/runtime/run-execution.js";
 import type { AppliedLimits } from "../../src/sandbox/modes.js";
-import { PermissionAuthorityLock } from "../../src/sandbox/permission-authority-lock.js";
 import { PermissionFacts } from "../../src/sandbox/permission-facts.js";
-import { PermissionRuntimeReports } from "../../src/sandbox/permission-runtime-reports.js";
 import { DeviceProviders } from "../../src/sandbox/providers.js";
 import { KERNEL_VERSION } from "../../src/version.js";
 import { startClaimedRun } from "../helpers/managed-calls.js";
@@ -22,65 +15,7 @@ import type { TestKernel } from "../helpers/runs.js";
 import { seedConversation } from "../helpers/tool-fixtures.js";
 
 export const ROOTS = { ...DEFAULT_SANDBOX_ROOTS, workspace: "/work" };
-const RESTRICTED = {
-  filesystem: true,
-  network: true,
-  native: true,
-  concurrentScopes: true,
-} as const;
-export const REPORTS = {
-  both: {
-    version: 2,
-    restricted: RESTRICTED,
-    boundary: "operation",
-    network: { openPublic: false, allowlist: true, perOperationHosts: true },
-    outsideSandbox: true,
-    background: false,
-  },
-  "restricted-only": {
-    version: 2,
-    restricted: RESTRICTED,
-    boundary: "operation",
-    network: { openPublic: false, allowlist: true, perOperationHosts: true },
-    outsideSandbox: false,
-    background: false,
-  },
-  "full-only": {
-    version: 2,
-    restricted: null,
-    boundary: "operation",
-    network: { openPublic: false, allowlist: false, perOperationHosts: false },
-    outsideSandbox: true,
-    background: false,
-  },
-  /** An instance-boundary provider: the instance is the sandbox, nothing runs outside it. */
-  instance: {
-    version: 2,
-    restricted: null,
-    boundary: "instance",
-    network: { openPublic: true, allowlist: true, perOperationHosts: false },
-    outsideSandbox: false,
-    background: false,
-  },
-  neither: {
-    version: 2,
-    restricted: null,
-    boundary: "operation",
-    network: { openPublic: false, allowlist: false, perOperationHosts: false },
-    outsideSandbox: false,
-    background: false,
-    unavailableReason: "No enforcement on this machine",
-  },
-} satisfies Record<string, SandboxPermissionSupport>;
-export type ReportKind = keyof typeof REPORTS;
-
-export const identityFor = (instanceGeneration: string, helper = "b") => ({
-  runtimeHash: "a".repeat(64),
-  helperHash: helper.repeat(64),
-  imageFingerprint: "c".repeat(64),
-  instanceGeneration,
-});
-
+export const workspaceFor = (deviceId: string) => `/home/test/.capybara/workspace/${deviceId}`;
 /** Every provider method a context read must never reach: each call is recorded and throws. */
 const PROVIDER_METHODS = [
   "create",
@@ -93,15 +28,11 @@ const PROVIDER_METHODS = [
   "stat",
   "list",
   "scan",
-  "killAll",
-  "killTagged",
+  "kill",
+  "status",
+  "tail",
   "createFileSystem",
   "destroyFileSystem",
-  "prepare",
-  "browse",
-  "operation",
-  "permissionSupport",
-  "revokeOperation",
 ];
 /** The in-process provider of the fixture's device (an operation-boundary machine runtime). */
 export const CONTEXT_PROVIDER = "@context-test";
@@ -112,19 +43,22 @@ export const CONTEXT_PROVIDER = "@context-test";
  */
 export function spyProvider(
   k: TestKernel,
-  opts: { contract?: boolean; plugin?: string; version?: string } = {},
+  opts: { outsideSandbox?: boolean; plugin?: string; version?: string } = {},
 ) {
   const plugin = opts.plugin ?? CONTEXT_PROVIDER;
   const providers = k.app.get(DeviceProviders);
   const previous = providers.forDevice(plugin);
   const calls: string[] = [];
-  const impl: Record<string, unknown> = {};
+  const impl: Record<string, unknown> = {
+    declarations: {
+      owner: plugin === CONTEXT_PROVIDER,
+      privateHosts: plugin === CONTEXT_PROVIDER,
+      outsideSandbox: plugin === CONTEXT_PROVIDER && (opts.outsideSandbox ?? true),
+      egressAllowlist: plugin !== CONTEXT_PROVIDER,
+      hostServices: false,
+    },
+  };
   for (const name of PROVIDER_METHODS) {
-    if (
-      opts.contract === false &&
-      ["operation", "permissionSupport", "revokeOperation"].includes(name)
-    )
-      continue;
     impl[name] = async () => {
       calls.push(name);
       throw new Error(`a permission context read called provider ${name}`);
@@ -158,7 +92,6 @@ export async function toCloudDevice(
   f: { orgId: string; deviceId: string; db: KernelSchemaDb },
   opts: {
     evidence?: boolean;
-    report?: ReportKind;
     limits?: (desired: AppliedLimits) => unknown;
     /** The device's narrowing switch: its desired mode is then `sandbox`. */
     sandboxMode?: boolean;
@@ -192,28 +125,22 @@ export async function toCloudDevice(
     .updateTable("device_instances")
     .set({
       provider: CLOUD_PROVIDER,
-      instance_limits: JSON.stringify(opts.limits ? opts.limits(desired) : desired),
+      handle: JSON.stringify({ id: f.deviceId, roots: ROOTS }),
+      permission_roots: opts.evidence ? JSON.stringify(ROOTS) : null,
+      instance_limits: JSON.stringify({
+        networkGeneration: 0,
+        ...(opts.limits ? (opts.limits(desired) as object) : desired),
+      }),
     })
     .where("device_id", "=", f.deviceId)
     .execute();
-  if (opts.evidence)
-    await withOrgScope(f.orgId, () =>
-      k.app.get(TransactionHost).run(async () => {
-        await k.app
-          .get(PermissionAuthorityLock)
-          .acquire({ orgId: f.orgId, deviceId: f.deviceId }, { kind: "write", level: "device" });
-        await k.app
-          .get(PermissionRuntimeReports)
-          .recordSupport(f.deviceId, CLOUD_PROVIDER, CLOUD_VERSION, REPORTS[opts.report ?? "both"]);
-      }),
-    );
   return { spy, desired };
 }
 
 export interface ContextSeed {
   /** Null: no device selected. */
   device?: boolean | undefined;
-  report?: ReportKind | null | undefined;
+  missingRoots?: boolean;
   status?: "running" | "suspended" | undefined;
   profile?: "request-approval" | "approve-for-me" | "full-access" | undefined;
   /** Full consent for the current scope (true), for a stale one (false); default true for Full. */
@@ -227,7 +154,7 @@ export type ContextFixture = Awaited<ReturnType<typeof seedContext>>;
 
 /**
  * One org, its owner, a root conversation bound to a device of {@link CONTEXT_PROVIDER} (with its
- * recorded runtime report unless `report` is null) and a claimed run.
+ * committed roots unless `missingRoots` is set) and a claimed run.
  */
 export async function seedContext(k: TestKernel, raw: Kysely<unknown>, seed: ContextSeed = {}) {
   // biome-ignore lint/suspicious/noExplicitAny: the test pool carries no schema types
@@ -270,6 +197,7 @@ export async function seedContext(k: TestKernel, raw: Kysely<unknown>, seed: Con
         name: "Laptop",
       })
       .execute();
+    const roots = { ...ROOTS, workspace: workspaceFor(deviceId) };
     await db
       .insertInto("device_instances")
       .values({
@@ -277,34 +205,18 @@ export async function seedContext(k: TestKernel, raw: Kysely<unknown>, seed: Con
         org_id: s.orgId,
         provider: CONTEXT_PROVIDER,
         status: seed.status ?? "running",
-        handle: JSON.stringify({ id: deviceId, roots: ROOTS }),
-        permission_roots: JSON.stringify(ROOTS),
+        handle: JSON.stringify({ id: deviceId, roots }),
+        permission_roots: seed.missingRoots ? null : JSON.stringify(roots),
         created_at: new Date(Number(generation)),
         fs_status: "ready",
         had_instance: true,
         instance_limits: JSON.stringify({
+          networkGeneration: 0,
           mode: "auto",
           network: { kind: "open-public", hosts: [] },
         }),
       })
       .execute();
-    // the provider's support is recorded with the kernel-built identity, as for every provider
-    if (seed.report !== null)
-      await withOrgScope(s.orgId, () =>
-        k.app.get(TransactionHost).run(async () => {
-          await k.app
-            .get(PermissionAuthorityLock)
-            .acquire({ orgId: s.orgId, deviceId }, { kind: "write", level: "device" });
-          await k.app
-            .get(PermissionRuntimeReports)
-            .recordSupport(
-              deviceId,
-              CONTEXT_PROVIDER,
-              KERNEL_VERSION,
-              REPORTS[seed.report ?? "both"],
-            );
-        }),
-      );
   }
   let taskId: string | null = null;
   if (seed.scheduledRoot) taskId = await seedTask(db, s);

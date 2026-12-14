@@ -5,12 +5,7 @@ import { createServer as createHttpServer, type Server } from "node:http";
 import { createServer as createNetServer, type Server as NetServer } from "node:net";
 import { homedir, networkInterfaces, tmpdir } from "node:os";
 import { join } from "node:path";
-import type {
-  ExecNetworkReport,
-  ExecResult,
-  OperationRules,
-  SandboxOperationScope,
-} from "@capybara-hq/plugin-sdk";
+import type { ExecNetworkReport, ExecResult, OperationRules } from "@capybara-hq/plugin-sdk";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { execTimingsOf } from "../src/exec/exec-timing.js";
 import { discardSpareWorker, spareWorkerLoaded } from "../src/exec/operation-worker.js";
@@ -105,10 +100,10 @@ function run(
   over: Partial<OperationRules> = {},
   signal: AbortSignal = AbortSignal.timeout(50_000),
 ): Promise<ExecResult> {
-  const scope = { operationId: `op-${++ops}`, tag: "t", deviceId: DEVICE_ID } as never;
+  const scope = { tag: `op-${++ops}`, deviceId: DEVICE_ID };
   return backend.exec(
     {
-      scope: scope as SandboxOperationScope,
+      scope,
       args: { command, cwd: project, timeoutMs: 40_000, maxOutputBytes: 1 << 16 },
     },
     rulesWith(over),
@@ -163,37 +158,34 @@ describe.skipIf(!darwin)("macOS commands through sandbox-runtime", () => {
     expect(proxy).toMatch(/^http:\/\/.*@?localhost:\d+$/);
   });
 
-  it.skipIf(!lanAddress)("private host refused and reported as ask", async () => {
-    const r = await run(curl(`http://${lanAddress}:${lanPort}/`));
-    expect(r.stdout).not.toContain("lan-response");
-    expect(network(r)).toEqual({ asks: [`${lanAddress}:${lanPort}`], privateAccess: [] });
-  });
-
   it.skipIf(!lanAddress)(
-    "private host admitted when listed and reported as privateAccess",
+    "proxy refuses the local LAN address without requesting access",
     async () => {
-      const r = await run(curl(`http://${lanAddress}:${lanPort}/`), {
-        privateHosts: [`${lanAddress}:${lanPort}`],
-      });
-      expect(r.stdout).toBe("lan-response exit=0\n");
-      expect(network(r)).toEqual({ asks: [], privateAccess: [`${lanAddress}:${lanPort}`] });
-    },
-  );
-
-  it.skipIf(!lanAddress)(
-    "this Mac's own private address is reached directly, like loopback",
-    async () => {
-      // Seatbelt's `(remote ip "localhost:*")` admits a connect to the host's own interface
-      // addresses: no proxy, so no ask. Recorded behavior (a listener there is this machine's own).
-      const r = await run(
-        `/usr/bin/curl --silent --max-time 5 --noproxy '*' http://${lanAddress}:${lanPort}/; echo " exit=$?"`,
-      );
-      console.log(
-        `runtime-backend-mac: direct connect to this Mac's ${lanAddress}: ${r.stdout.trim()}`,
-      );
+      const r = await run(curl(`http://${lanAddress}:${lanPort}/`));
+      expect(r.stdout).toContain("Connection blocked");
       expect(network(r)).toBeUndefined();
     },
   );
+
+  it.skipIf(!lanAddress)("proxy refuses the local LAN address even when listed", async () => {
+    const r = await run(curl(`http://${lanAddress}:${lanPort}/`), {
+      privateHosts: [`${lanAddress}:${lanPort}`],
+    });
+    expect(r.stdout).toContain("Connection blocked");
+    expect(network(r)).toBeUndefined();
+  });
+
+  it.skipIf(!lanAddress)("direct local connections bypass private-host reporting", async () => {
+    // Seatbelt's `(remote ip "localhost:*")` admits a connect to the host's own interface
+    // addresses: no proxy, so no ask. Recorded behavior (a listener there is this machine's own).
+    const r = await run(
+      `/usr/bin/curl --silent --max-time 5 --noproxy '*' http://${lanAddress}:${lanPort}/; echo " exit=$?"`,
+    );
+    console.log(
+      `runtime-backend-mac: direct connect to this Mac's ${lanAddress}: ${r.stdout.trim()}`,
+    );
+    expect(network(r)).toBeUndefined();
+  });
 
   it("metadata refused and not reported, even when listed", async () => {
     const r = await run(
@@ -697,7 +689,7 @@ describe.skipIf(!darwin)("macOS commands through sandbox-runtime", () => {
       .join("; ");
     const r = await homeBackend.exec(
       {
-        scope: { operationId: "free", tag: "t", deviceId: DEVICE_ID } as never,
+        scope: { tag: "free", deviceId: DEVICE_ID },
         args: { command: script, cwd: home, timeoutMs: 40_000, maxOutputBytes: 1 << 16 },
       },
       // the home is dropped; its directories are roots

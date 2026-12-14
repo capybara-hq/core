@@ -289,7 +289,6 @@ function AutomationForm({
   ];
   return (
     <>
-      {actions.dialog}
       <FormPage
         header={{
           path: [...scope, pw("automations", "/automations"), { label: task.name }],

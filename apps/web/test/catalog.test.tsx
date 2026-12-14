@@ -14,7 +14,6 @@ import {
   CATALOG_ROUTES,
   REFERENCE_COMPONENTS,
   REFERENCE_ROUTES,
-  SIGNING_ROUTES,
   TEMPLATE_ROUTES,
 } from "../src/dev/catalog/routes";
 import { ACCEPTED } from "../visual/accepted";
@@ -97,7 +96,7 @@ describe("/dev/ui 目录页", () => {
     expect(container.textContent?.length ?? 0).toBeGreaterThan(0);
   });
 
-  it("lists the catalog and signing routes on the index", () => {
+  it("lists the catalog routes on the index", () => {
     renderRoute("");
     // Compute accessibility once for the whole index instead of walking every link per route.
     const links = new Map<string, Element[]>();
@@ -107,7 +106,7 @@ describe("/dev/ui 目录页", () => {
         return true;
       },
     });
-    for (const r of [...CATALOG_ROUTES, ...SIGNING_ROUTES]) {
+    for (const r of CATALOG_ROUTES) {
       const matching = links.get(r) ?? [];
       expect(matching).toHaveLength(1);
 

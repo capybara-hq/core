@@ -16,19 +16,7 @@ import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { afterAll, beforeAll, expect, it } from "vitest";
-import { KeyStore } from "../src/keys/key-store.js";
 import { skipUnlessRequired } from "./helpers/require-os-sandbox.js";
-import {
-  createFakePasskey,
-  DEVICE,
-  ENROLLED_AT,
-  EPOCH,
-  ORG,
-  ORIGIN,
-  RP_ID,
-  statement,
-  T0,
-} from "./helpers/signing.js";
 
 // The published tarball must install exactly the bytes its manifest names (B4 fix round 1, I3):
 // pack it as the release does (pnpm pack: prepack bundles the runtime closure and writes the
@@ -183,7 +171,7 @@ it("a restricted launch imports the staged copy of the npm-installed closure (B-
   // tarball keeps no execute bit (0.1.0-rc.60 staged it 0400: every Linux command exited 127)
   expect(out.seccomp).toEqual({ x64: 0o500, arm64: 0o500 });
   expect(out.refused).toMatch(
-    /^SandboxPermissionUnsupportedError: The sandbox runtime changed after it was verified \(changed .*zod\/package\.json\)/,
+    /^SandboxRuntimeError: The sandbox runtime changed after it was verified \(changed .*zod\/package\.json\)/,
   );
 });
 
@@ -233,7 +221,7 @@ it.runIf(process.platform === "darwin" || process.platform === "linux")(
       try {
         const handle = await worker.startMacOperationWorker({
           kind: "exec",
-          scope: { operationId: "op-smoke", tag: "smoke", deviceId },
+          tag:"op-smoke",deviceId,admitBeforeMs:Date.now()+30000,
           rules,
           fixed: fixedRules({ home, stateDir: state, connectionDir, otherConnectionDirs: [] }),
           args: { command: "printf sandboxed > out.txt && cat out.txt", cwd: project,
@@ -277,35 +265,4 @@ it("a changed installed byte fails verification", async () => {
   await expect(verifyInstalled()).rejects.toThrow(
     /changed node_modules\/@anthropic-ai\/sandbox-runtime/,
   );
-});
-
-it("a signed approval verifies with the installed package's own code", async () => {
-  // the keys pinned as login pins them, and one approval signed by the pinned passkey
-  const state = join(dir, "signed-state");
-  await mkdir(state, { mode: 0o700 });
-  const passkey = await createFakePasskey({ rpId: RP_ID, origin: ORIGIN });
-  new KeyStore(state).enroll([passkey.key], ENROLLED_AT, EPOCH);
-  const signed = await passkey.sign(statement("directory", "/srv/data", "conversation", T0));
-  const stranger = await createFakePasskey({ rpId: RP_ID, origin: ORIGIN });
-  const forged = await stranger.sign(statement("directory", "/srv/data", "conversation", T0));
-  const script = `
-    const { MachineSignatures } = await import(${JSON.stringify(join(installed, "dist/keys/admit.js"))});
-    const s = new MachineSignatures({
-      dir: ${JSON.stringify(state)},
-      context: () => (${JSON.stringify({ origin: ORIGIN, rpId: RP_ID, orgId: ORG, deviceId: DEVICE })}),
-      baseRoots: () => [],
-      now: () => ${T0},
-    });
-    const rules = (a) => ({ writeRoots: ["/srv/data"], privateHosts: [], publicNetwork: "open", approvals: [a] });
-    const out = [];
-    for (const a of ${JSON.stringify([signed, forged])}) {
-      const r = await s.admitWidening({}, rules(a));
-      out.push(r.ok ? "ok" : r.reason);
-    }
-    console.log(JSON.stringify(out));`;
-  const { stdout } = await run(process.execPath, ["--input-type=module", "-e", script], {
-    cwd: dir,
-    env,
-  });
-  expect(JSON.parse(stdout)).toEqual(["ok", "unknown_key"]);
 });

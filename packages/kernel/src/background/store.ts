@@ -1,8 +1,11 @@
-import type { SandboxExecutionRef } from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable } from "@nestjs/common";
 import type { Selectable } from "kysely";
 import { sql } from "kysely";
-import type { BackgroundLaunchState, BackgroundTasksTable } from "../db/kernel-schema.js";
+import type {
+  BackgroundExecution,
+  BackgroundLaunchState,
+  BackgroundTasksTable,
+} from "../db/kernel-schema.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import { asPlatform } from "../infra/database/org-scope.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
@@ -64,7 +67,8 @@ export interface BackgroundTaskRow {
   /** A managed task's output retention deadline, part of its start input. */
   retainUntil: Date | null;
   /** The exact execution reference returned by the provider. */
-  executionRef: SandboxExecutionRef | null;
+  taskTag: string | null;
+  executionRef: BackgroundExecution | null;
   /** A managed task's held instance (its handle id), bound at dispatch. */
   instanceId: string | null;
   /** A managed task's exact instance generation (its `created_at` in ms), bound at dispatch. */
@@ -142,6 +146,7 @@ const toRow = (r: Selectable<BackgroundTasksTable>): BackgroundTaskRow => ({
   operationId: r.operation_id,
   workingRoot: r.working_root,
   retainUntil: r.retain_until === null ? null : new Date(r.retain_until),
+  taskTag: r.task_tag,
   executionRef: r.execution_ref,
   instanceId: r.instance_id,
   instanceGeneration: r.instance_generation,
@@ -432,7 +437,7 @@ export class BackgroundTaskStore {
                 .select("i.operation_id")
                 .whereRef("i.org_id", "=", "background_tasks.org_id")
                 .whereRef("i.operation_id", "=", "background_tasks.operation_id")
-                .where("i.revoke_attempt", ">", 0),
+                .where((eb) => eb.or([eb("i.revoke_attempt", ">", 0), eb("i.legacy", "=", true)])),
             ),
           ),
         )
@@ -514,7 +519,7 @@ export class BackgroundTaskStore {
       .set({
         cancel_requested_by: sql<CancelRequester | null>`COALESCE(cancel_requested_by, ${by}::text)`,
         cancel_requested_at: sql<Date>`COALESCE(cancel_requested_at, now())`,
-        launch_state: sql<BackgroundLaunchState>`CASE WHEN launch_state = 'acknowledged' THEN 'cancel-pending' ELSE launch_state END`,
+        launch_state: sql<BackgroundLaunchState>`CASE WHEN launch_state IN ('acknowledged','dispatched') THEN 'cancel-pending' ELSE launch_state END`,
       })
       .where("id", "=", id)
       .where("status", "=", "running")
@@ -529,7 +534,8 @@ export class BackgroundTaskStore {
       .select("operation_id")
       .where("operation_id", "=", task.operation_id)
       .where("org_id", "=", task.org_id)
-      .where("state", "=", "background-running")
+      .where("state", "in", ["background-running", "dispatching", "started-or-unknown"])
+      .where("legacy", "=", false)
       .executeTakeFirst();
     if (running)
       await this.outbox.add({

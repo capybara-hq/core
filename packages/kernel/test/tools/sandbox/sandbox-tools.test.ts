@@ -1336,6 +1336,7 @@ describe("a sandbox provider that refuses the open tier", () => {
       k.app.get(SandboxService).resetFileSystem(await envOf(conv)),
     );
     await setFakeSandboxRefuseOpenEgress(root, true);
+    const beforeRefusal = logLines.length;
     const failedBefore = logLines.filter((l) => l.includes('"msg":"tool call failed"')).length;
     const r = await call(conv, "Bash", { description: "Test step", command: "echo open" }, 2);
     expect(r.isError).toBe(true);
@@ -1345,12 +1346,20 @@ describe("a sandbox provider that refuses the open tier", () => {
       failedBefore,
     );
     // the kernel log keeps the provider's reason for the operator
-    expect(
-      logLines.some(
-        (l) =>
-          l.includes("refused an instance with the open public network") &&
-          l.includes("refuseOpenNetwork"),
-      ),
-    ).toBe(true);
+    const warnings = logLines
+      .slice(beforeRefusal)
+      .map((l) => JSON.parse(l) as { msg?: string })
+      .filter((l) => l.msg?.includes("refused an instance with the open public network"));
+    expect(warnings.length).toBeGreaterThan(0);
+    const deviceId = await envOf(conv);
+    for (const warning of warnings) {
+      expect(warning).toMatchObject({
+        level: "warn",
+        deviceId,
+        provider: "device-fake",
+        op: "create",
+        err: { message: `Open network refused ${FAKE_REFUSAL_SECRET}` },
+      });
+    }
   });
 });

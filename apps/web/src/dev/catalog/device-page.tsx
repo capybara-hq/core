@@ -8,12 +8,7 @@ import { pathLevel } from "../../components/shell/levels";
 import { SessionContext } from "../../components/shell/session";
 import type { Device, DevicePrivateHost } from "../../lib/devices";
 import { devicePrivateHostsQuery, deviceProjectsQuery, deviceQuery } from "../../lib/query/devices";
-import {
-  delegationsQuery,
-  machineKeysQuery,
-  requestsQuery,
-  signingKeysQuery,
-} from "../../lib/query/signing";
+import { delegationsQuery, hostDecisionsQuery, machineQuery } from "../../lib/query/owner";
 import { COMMANDS } from "./fixtures";
 import { ORG, SESSION, seeded, T } from "./member-pages";
 import { sidebarProps } from "./shell-fixture";
@@ -32,8 +27,17 @@ const DEVICE: Device = {
   name: "MacBook",
   isDefault: false,
   ownerKind: "personal",
-  provider: "device-local",
-  providerDisplayName: { en: "capybara-device", zh: "capybara-device" },
+  provider: {
+    id: "device-local",
+    displayName: { en: "capybara-device", zh: "capybara-device" },
+    declarations: {
+      owner: true,
+      outsideSandbox: true,
+      hostServices: true,
+      privateHosts: true,
+      egressAllowlist: false,
+    },
+  },
   dialIn: true,
   available: true,
   report: {
@@ -69,15 +73,8 @@ const DEVICE: Device = {
   },
   filesLost: false,
   instance: null,
-  limits: { cpu: 0, memoryMb: 0, diskMb: 0, network: { kind: "open-public", hosts: [] } },
+  limits: { cpu: 0, memoryMb: 0, diskMb: 0 },
   keepAwake: "while-busy",
-  hostServices: {
-    state: "on",
-    services: [
-      { id: "browser", digest: `sha256:${"4f9c2b7e1a03".repeat(5)}d6e8` },
-      { id: "claude-code", digest: `sha256:${"0b1e8a6f3c52".repeat(5)}a9f1` },
-    ],
-  },
   createdAt: T,
 };
 
@@ -90,13 +87,13 @@ export function DevicePageCatalog() {
   const [client] = useState(() => {
     const qc = seeded();
     qc.setQueryData(deviceQuery(ORG, ID).queryKey, { device: DEVICE });
-    qc.setQueryData(requestsQuery(ORG, ID).queryKey, { signingRequests: [] });
-    qc.setQueryData(machineKeysQuery(ORG, ID).queryKey, {
-      keys: [],
-      signedSubjects: [],
-      keysEpoch: null,
+    qc.setQueryData(machineQuery(ORG, ID).queryKey, {
+      machineId: "m1",
+      ceiling: { epoch: "local", revision: 1, outsideSandbox: true, hostServices: false },
+      pending: false,
+      consents: [],
     });
-    qc.setQueryData(signingKeysQuery(ORG).queryKey, { keys: [] });
+    qc.setQueryData(hostDecisionsQuery(ORG, ID).queryKey, { pending: [] });
     qc.setQueryData(delegationsQuery(ORG, ID).queryKey, { delegations: [] });
     qc.setQueryData(devicePrivateHostsQuery(ORG, ID).queryKey, { items: HOSTS });
     qc.setQueryData(deviceProjectsQuery(ORG, ID).queryKey, {

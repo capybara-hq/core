@@ -9,25 +9,9 @@ export interface PermissionSelection {
 }
 export type PermissionPatch = PermissionSelection & { expectedRevision: number };
 
-/** Persisted runtime support is independent of consent and the device's outside-sandbox ceiling. */
+/** The provider's declared capabilities when available. */
 export type PermissionAvailability =
-  | {
-      state: "supported";
-      report: {
-        version: 2;
-        boundary: "operation" | "instance";
-        restricted: {
-          filesystem: true;
-          network: true;
-          native: true;
-          concurrentScopes: true;
-        } | null;
-        network: { openPublic: boolean; allowlist: boolean; perOperationHosts: boolean };
-        outsideSandbox: boolean;
-        background: boolean;
-        unavailableReason?: string;
-      };
-    }
+  | { state: "supported"; declarations: import("./devices").DeviceProviderDeclarations }
   | {
       state: "unsupported";
       reason: string;

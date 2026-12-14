@@ -1,9 +1,9 @@
 import { createHash } from "node:crypto";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { DEFAULT_SANDBOX_ROOTS } from "@capybara-hq/plugin-sdk";
+import { DEFAULT_SANDBOX_ROOTS, deviceExecTagTime } from "@capybara-hq/plugin-sdk";
 import {
   createDualReplicaHarness,
   fakeExtensionEntry,
@@ -22,7 +22,7 @@ import { KernelConfigSchema } from "../../src/config/schema.js";
 import type { ConversationEvent } from "../../src/conversations/events.js";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
-import { UNKNOWN_RESULT_TEXT } from "../../src/runtime/context/pairing.js";
+import { UNCERTAIN_COMMAND_TEXT } from "../../src/runtime/context/pairing.js";
 import { runJobId } from "../../src/runtime/run-queue.js";
 import { SANDBOX_LOCK_TTL_MS } from "../../src/sandbox/sandbox.service.js";
 import {
@@ -57,8 +57,7 @@ import { sandboxServiceFor } from "../helpers/sandbox.js";
  *    the survivor takes over the run (result unknown); the next call runs at once under a shared
  *    lease beside the dead replica's command and reuses the same instance, files kept, no
  *    "restarted" notice; once the dead replica's lease has expired (TTL 60 s), the next call finds
- *    its holder record and revokes exactly its operation (`revokeOperation` by operation id,
- *    never a broad kill; permission runtime cutover B-1);
+ *    its holder record and stops only the command with the abandoned execution tag;
  * 5. idle past the limit (last_used_at moved back) -> the maintenance job suspends it -> state
  *    suspended, instance stopped -> the next call resumes it transparently, files kept, no notice.
  *
@@ -380,6 +379,22 @@ describe("sandbox and artifacts (dual replica, fake sandbox)", () => {
       .execute();
     expect(running).toHaveLength(1);
     const run = running[0] as (typeof running)[number];
+    const intent = await db
+      .selectFrom("sandbox_operation_intents")
+      .select(["operation_id", "tag", "instance_id"])
+      .where("run_id", "=", run.id)
+      .where("method", "=", "exec")
+      .executeTakeFirstOrThrow();
+    expect(intent.instance_id).toBe(c2.id);
+    expect(deviceExecTagTime(intent.tag)).not.toBeNull();
+    const tagsDir = join(root, "instances", c2.id, "tags");
+    const tombstones = async () =>
+      (await readdir(tagsDir)).filter((name) => name.endsWith(".stopped"));
+    expect(await tombstones()).toEqual([]);
+    expect(JSON.parse(await readFile(join(tagsDir, `${intent.tag}.json`), "utf8"))).toMatchObject({
+      state: "running",
+      pgid: step4Group,
+    });
     const jobId = run.job_id ?? runJobId(convId, Number(run.trigger_seq));
     const processedBy = await redis.hget(`bull:cap-kernel-runs:${jobId}`, "pb");
     const victim = h.replicas.find((r) => processedBy?.endsWith(`-${r.pid}`));
@@ -390,13 +405,14 @@ describe("sandbox and artifacts (dual replica, fake sandbox)", () => {
     const killedAt = Date.now();
     await h.kill(victimIndex);
 
-    // 存活副本接手：这次调用结果未知（不重复执行），模型收尾
+    // The survivor has a dispatch without a result. Never repeat the command.
     const r4 = await finished(convId, 5, 60_000);
     expect(r4.evs[0]?.runId).toBe(run.id);
     expect(r4.result).toMatchObject({
       toolKey: "Bash",
       isError: true,
-      content: UNKNOWN_RESULT_TEXT,
+      content: UNCERTAIN_COMMAND_TEXT,
+      recovery: "uncertain",
     });
     expect(ofType(r4.evs, "tool_call_started")).toHaveLength(1);
     const takeoverMs = Date.now() - killedAt;
@@ -432,16 +448,38 @@ describe("sandbox and artifacts (dual replica, fake sandbox)", () => {
     });
     const r4c = await finished(convId, 7, 60_000);
     expect(r4c.result.isError, r4c.result.content).toBe(false);
-    // revoked by the takeover, by its operation id (the sleep cannot end on its own); the dead
-    // group may take a moment to be reaped
+    // Prove both the exact provider tombstone and the kernel's durable acknowledgment.
     const group = step4Group;
     await waitFor(async () => !groupAlive(group), 5000, "step 4 command revoked", 50);
-    expect(
-      (await readFakeSandboxOps(root)).some(([op, id]) => op === "revoke" && id === c2.id),
-    ).toBe(true);
-    expect(
-      (await readFakeSandboxOps(root)).some(([op]) => op === "kill-all" || op === "kill-tagged"),
-    ).toBe(false);
+    const settled = await waitFor(
+      async () => {
+        const row = await db
+          .selectFrom("sandbox_operation_intents")
+          .select([
+            "state",
+            "revoke_acknowledged",
+            "outcome_unknown",
+            "owner_acknowledged_uncertain",
+            "tag",
+            "instance_id",
+          ])
+          .where("operation_id", "=", intent.operation_id)
+          .executeTakeFirst();
+        return row?.revoke_acknowledged ? row : null;
+      },
+      5000,
+      "step 4 exact stop acknowledged",
+      50,
+    );
+    expect(settled).toMatchObject({
+      tag: intent.tag,
+      instance_id: c2.id,
+      state: "revoked",
+      outcome_unknown: true,
+      owner_acknowledged_uncertain: false,
+      revoke_acknowledged: true,
+    });
+    expect(await tombstones()).toEqual([`${intent.tag}.stopped`]);
     const c4 = await instanceOf(convId);
     expect(c4.id).toBe(c2.id);
     const row4 = await sandboxRow(convId);

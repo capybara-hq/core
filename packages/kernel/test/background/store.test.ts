@@ -99,6 +99,7 @@ describe("BackgroundTaskStore", () => {
       readOffset: 0,
       stoppingAt: null,
       launchState: "pending",
+      taskTag: null,
       executionRef: null,
       instanceId: null,
       instanceGeneration: null,
@@ -149,11 +150,13 @@ describe("BackgroundTaskStore", () => {
   });
 
   it("a lost task keeps its reason and its owed cancellation", async () => {
-    await seedAcknowledgedTask(raw, task("bt_000001"));
+    const { tag } = await seedAcknowledgedTask(raw, task("bt_000001"));
     await finish("bt_000001", { status: "lost", lostReason: "supervision_lost" });
     expect(await store.get("bt_000001")).toMatchObject({
       status: "lost",
       lostReason: "supervision_lost",
+      taskTag: tag,
+      executionRef: { tag },
       launchState: "cancel-pending",
     });
   });

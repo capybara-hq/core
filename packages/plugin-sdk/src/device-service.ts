@@ -13,6 +13,10 @@
  *
  * - A {@link ServiceRequestEnvelope}: the next provider message is the request body; the service
  *   answers with exactly one message and closes the connection.
+ * - A {@link ServiceControlEnvelope} from the kernel. Reply with one JSON acknowledgement
+ *   and close. Never interpret plugin request bytes as a control.
+ * - A `ServiceNetworkEnvelope` from the supervisor. Close retired contexts before
+ *   replying with the matching receipt. Keep proxy credentials on this socket only.
  * - `{"kind":"stream"}`: both sides keep exchanging messages until either side closes.
  *
  * **Viewer streams.** On a stream the kernel opens for a viewer (a person's panel, through a
@@ -24,15 +28,14 @@
  * follow, unchanged and in order. A service reads only that first message as context
  * ({@link parseViewerContext}); a later message of the same shape comes from the panel and is
  * never context. Providers and the device program pass the viewer context through like any
- * stream message.
+ * stream message. Select a private context only by this exact conversation, never its root.
+ * Browser also requires the kernel-written browserScopeId. Close viewer connections on retirement.
  *
  * **Service events.** A host service may also emit events: it connects to the unix socket named
  * by {@link DEVICE_SERVICE_EVENT_SOCKET_ENV} and writes frames ({@link encodeServiceEventFrame}),
  * each a length-prefixed JSON message `{"seq":<int>,"body":"<base64>"}`. The device reports them
  * to the kernel as `service.event` messages; the kernel stores them and delivers them to the
  * extension's `onServiceEvent` handler.
- * The service can also send a {@link ServiceVerifyFrame} on this socket. The machine answers
- * with a {@link ServiceVerifiedFrame} carrying the same id.
  *
  * **Event seqs.** The seq an event is delivered with is the device's: it numbers the events of a
  * service in the order it accepts them, starting at 1 and rising by exactly 1 per (device,
@@ -48,53 +51,17 @@
  * and the conversation-deleted notice ({@link encodeConversationDeleted}).
  */
 
-import { DEVICE_SERVICE_ID_RE, LOOPBACK_MAX_PORTS_PER_SERVICE } from "./device-provider.js";
-import { OPERATION_RULES_MAX_APPROVALS } from "./device-rules.js";
 import {
-  parseSignedApproval,
-  SIGNING_KEY_ID_RE,
-  type SignedApproval,
-  STATEMENT_DIGEST_ID_RE,
-  scopeIssue,
-  VERIFY_REASONS,
-  type VerifyReason,
-} from "./device-signed-approval.js";
-import type { JsonValue } from "./ui.js";
-
-/**
- * The network a device service runs under (`service.ensure`): the device's network setting plus
- * the service's live loopback port grants, which let it reach the loopback grant hosts
- * (`LOOPBACK_GRANT_HOSTS`) on exactly those ports. The set is always sent whole, so an absent or
- * empty one closes every loopback port again.
- */
-export interface DeviceServiceNetwork {
-  kind: "open-public" | "allowlist";
-  hosts: string[];
-  /**
-   * Live granted loopback ports, sorted ascending, unique, 1–65535, at most
-   * {@link LOOPBACK_MAX_PORTS_PER_SERVICE}.
-   */
-  loopbackPorts?: number[];
-}
-
-/**
- * Strictly parses a set of loopback ports ({@link DeviceServiceNetwork.loopbackPorts}): an array
- * of unique integers 1–65535, at most {@link LOOPBACK_MAX_PORTS_PER_SERVICE}; returns a sorted
- * copy. Throws a `TypeError` naming `what` otherwise.
- */
-export function parseLoopbackPorts(value: unknown, what: string): number[] {
-  if (!Array.isArray(value)) throw new TypeError(`${what} must be an array of ports`);
-  if (value.length > LOOPBACK_MAX_PORTS_PER_SERVICE)
-    throw new TypeError(`${what} lists at most ${LOOPBACK_MAX_PORTS_PER_SERVICE} ports`);
-  const seen = new Set<number>();
-  for (const p of value) {
-    if (typeof p !== "number" || !Number.isInteger(p) || p < 1 || p > 65535)
-      throw new TypeError(`${what} must list integer ports from 1 to 65535`);
-    if (seen.has(p)) throw new TypeError(`${what} lists port ${p} twice`);
-    seen.add(p);
-  }
-  return [...seen].sort((a, b) => a - b);
-}
+  type AnswerDecision,
+  EXTERNAL_OPTION_ID_RE,
+  parsePendingAnswer,
+  parseTargetLaunch,
+  type TargetLaunch,
+} from "./conversation-target.js";
+import { controlId, memberCount, strictRecord } from "./device-control-fields.js";
+import { type Deadline, parseDeadline, parseTreeStop, type TreeStop } from "./device-controls.js";
+import { validateSandboxPathShape } from "./device-provider.js";
+import { parseServiceNetworkRoute, type ServiceNetworkRoute } from "./service-network.js";
 
 /**
  * The request body the kernel sends a running service before restarting it on new files (an
@@ -209,6 +176,21 @@ export const DEVICE_SERVICE_SOCKET_ENV = "CAPYBARA_SERVICE_SOCKET";
 /** Names the service's state directory (its own data, its write root; not where its code is). */
 export const DEVICE_SERVICE_STATE_ENV = "CAPYBARA_SERVICE_STATE";
 /**
+ * The trusted active placement ID set by the supervisor on host daemon startup.
+ * Preserve it across ordinary restarts. Refuse tree work if it is missing or mismatched.
+ * A plugin environment, admission or control message can never select or rotate a placement.
+ */
+export const DEVICE_SERVICE_PLACEMENT_ENV = "CAPYBARA_SERVICE_PLACEMENT";
+/**
+ * Maximum distinct tree IDs in one local-agents placement. Reserve each ID before launch.
+ * Include pending, live and stopped trees, including stops received before launch. At the
+ * limit durably seal against new launches and request replacement without evicting entries
+ * or stopping live siblings. Continue controls and cleanup. A sealed placement can acknowledge
+ * an unrecorded stop without allocating a row only when it can prove the tree absent.
+ */
+export const LOCAL_AGENT_PLACEMENT_TREE_LIMIT = 4096;
+
+/**
  * Names the device's workspace root. Every provider sets it for every service (a spec cannot set
  * it); a service confines the files it takes in (uploads) and lets out (downloads) to it.
  */
@@ -260,7 +242,13 @@ export const DEVICE_SERVICE_MACH_CHROMIUM = "chromium";
 /** The largest message body, in bytes, either side may send on a service connection. */
 export const DEVICE_SERVICE_MAX_MESSAGE = 8 * 1024 * 1024;
 /** The kinds a connection's first message may name. */
-export const SERVICE_CONNECTION_KINDS = ["request", "stream"] as const;
+export const SERVICE_CONNECTION_KINDS = [
+  "request",
+  "stream",
+  "refreshDeadline",
+  "stopTree",
+  "network",
+] as const;
 
 /** A service connection kind ({@link SERVICE_CONNECTION_KINDS}). */
 export type ServiceConnectionKind = (typeof SERVICE_CONNECTION_KINDS)[number];
@@ -352,109 +340,206 @@ export interface DeviceServiceViewerContext {
   kind: "viewer";
   conversationId: string;
   rootConversationId: string;
+  /**
+   * Required own field for browser.browser only. The kernel rechecks after openStream
+   * and sends this before either pump starts. Null explicitly selects shared browsing.
+   * A private viewer requires the exact live scope UUID for this conversation.
+   * Browser must refuse missing or mismatched bindings before forwarding any frames,
+   * pin the target for the whole stream and close on retirement. Omit for other services.
+   */
+  browserScopeId?: string | null;
+}
+
+function viewerBinding(
+  value: object,
+  conversationId: string,
+): Pick<DeviceServiceViewerContext, "browserScopeId"> {
+  const field = Object.getOwnPropertyDescriptor(value, "browserScopeId");
+  if (!field) return {};
+  if (!("value" in field)) throw new TypeError("Expected a Browser binding data property");
+  if (field.value === null) return { browserScopeId: null };
+  const route = parseServiceNetworkRoute({ conversationId, scopeId: field.value });
+  return { browserScopeId: route.scopeId };
 }
 
 /** The body of the viewer context stream message (UTF-8 JSON; the provider frames it). */
 export function encodeViewerContext(ctx: DeviceServiceViewerContext): Uint8Array {
+  const { conversationId, rootConversationId } = ctx;
   return new TextEncoder().encode(
     JSON.stringify({
       kind: "viewer",
-      conversationId: ctx.conversationId,
-      rootConversationId: ctx.rootConversationId,
+      conversationId,
+      rootConversationId,
+      ...viewerBinding(ctx, conversationId),
     }),
   );
 }
 
 /**
- * Reads a stream message body as the viewer context: `kind` is `"viewer"` and both ids are
- * non-empty strings; only those three fields are returned. Null for anything else (not UTF-8,
- * not JSON, another shape).
+ * Decode the kernel's first viewer message. Missing browserScopeId stays absent.
+ * The receiver knows the service and must enforce whether the field is required.
+ * Malformed bindings invalidate the whole message.
  */
 export function parseViewerContext(body: Uint8Array | string): DeviceServiceViewerContext | null {
-  let msg: unknown;
   try {
     const text =
       typeof body === "string" ? body : new TextDecoder("utf-8", { fatal: true }).decode(body);
-    msg = JSON.parse(text);
+    const msg: unknown = JSON.parse(text);
+    if (typeof msg !== "object" || msg === null || Array.isArray(msg)) return null;
+    const { kind, conversationId, rootConversationId } = msg as Record<string, unknown>;
+    if (kind !== "viewer") return null;
+    if (typeof conversationId !== "string" || conversationId === "") return null;
+    if (typeof rootConversationId !== "string" || rootConversationId === "") return null;
+    // A bound viewer message has exactly four scalar fields. Reject overwritten keys.
+    if (Object.hasOwn(msg, "browserScopeId") && memberCount(text) !== 4) return null;
+    return { kind, conversationId, rootConversationId, ...viewerBinding(msg, conversationId) };
   } catch {
     return null;
   }
-  if (typeof msg !== "object" || msg === null || Array.isArray(msg)) return null;
-  const { kind, conversationId, rootConversationId } = msg as Record<string, unknown>;
-  if (kind !== "viewer") return null;
-  if (typeof conversationId !== "string" || conversationId === "") return null;
-  if (typeof rootConversationId !== "string" || rootConversationId === "") return null;
-  return { kind: "viewer", conversationId, rootConversationId };
 }
 
-/** The environment variable naming the unix socket for host service events and verification. */
+/** The environment variable naming the unix socket for host service events. */
 export const DEVICE_SERVICE_EVENT_SOCKET_ENV = "CAPYBARA_SERVICE_EVENT_SOCKET";
 
 /** The largest event body a frame carries. */
 export const DEVICE_SERVICE_EVENT_MAX_BODY = 256 * 1024;
 
-/** Limits for verifying approvals on the event socket. */
-export const HOST_SERVICE_VERIFY_LIMITS = Object.freeze({
-  /** UTF-8 bytes of a full SignedApproval as compact JSON. The statement itself is at most 16,384 bytes. */
-  approvalBytes: 20_480,
-  /** UTF-8 bytes of the statement as compact JSON. */
-  statementBytes: 16_384,
-  /** Attempts per second per service. The machine replies `rate_limited` above this rate. */
-  verifiesPerSecond: 20,
-});
+/**
+ * Trusted first-message context. Only the kernel constructs this after authorization.
+ * Match every field against the authenticated placement and exact requested action.
+ * A new tree needs fresh admission, including resume and queued relaunch. On each agent
+ * turn check the live tree's delegation again before delivery. Treat the plugin body and
+ * mirrored events as untrusted. Reject any initiator or admission supplied there.
+ */
+export interface ServiceAdmission extends TreeStop, TargetLaunch {
+  service: "local-agents.agents";
+  orgId: string;
+  accountId: string;
+  deviceId: string;
+  conversationId: string;
+  taskId?: string;
+  initiator: "person" | "agent";
+  root: string;
+  cwd: string;
+  /** Required on delegated trees even for person turns. Turns never extend the binding. */
+  deadline?: Deadline;
+  /** In-place set-mode is reserved and refused. Fence the old tree and re-admit a new launch. */
+  action:
+    | { kind: "launch" | "turn" | "set-mode"; messageId: string }
+    | {
+        kind: "answer";
+        requestId: string;
+        optionId: string;
+        turnId: string;
+        decision: AnswerDecision;
+        route: "web" | "im";
+      };
+}
 
-/** The first message on a request connection. The service verifies approvals on its event socket. */
+function admissionAction(
+  value: unknown,
+  initiator: ServiceAdmission["initiator"],
+): ServiceAdmission["action"] {
+  const o = strictRecord(
+    value,
+    ["kind", "messageId", "requestId", "optionId", "turnId", "decision", "route"],
+    "action",
+  );
+  if (o.kind === "answer") {
+    if (initiator !== "person" || "messageId" in o)
+      throw new TypeError("Only an owner may answer a pending request");
+    const { decision } = parsePendingAnswer({ decision: o.decision });
+    if (o.route !== "web" && !(o.route === "im" && decision === "deny"))
+      throw new TypeError("Only owner denial may use IM");
+    if (typeof o.optionId !== "string" || !EXTERNAL_OPTION_ID_RE.test(o.optionId))
+      throw new TypeError("Invalid optionId");
+    return Object.freeze({
+      kind: o.kind,
+      requestId: controlId(o.requestId, "requestId"),
+      optionId: o.optionId,
+      turnId: controlId(o.turnId, "turnId"),
+      decision,
+      route: o.route,
+    });
+  }
+  if ((o.kind !== "launch" && o.kind !== "turn") || Object.keys(o).length !== 2)
+    throw new TypeError("Invalid admission action");
+  return Object.freeze({ kind: o.kind, messageId: controlId(o.messageId, "messageId") });
+}
+
+/** The daemon expands home, checks canonical paths, rejects links and enforces containment. */
+function admissionPath(value: unknown): string {
+  if (typeof value !== "string") throw new TypeError("Expected a root and cwd");
+  const path = value === "~" || value.startsWith("~/") ? `/home${value.slice(1)}` : value;
+  if (validateSandboxPathShape(path).length)
+    throw new TypeError("Expected an absolute or home-relative path");
+  return value;
+}
+
+/** Validates shape only. The caller verifies owner, route, grant and live tree. */
+export function parseServiceAdmission(value: unknown): ServiceAdmission {
+  const o = strictRecord(
+    value,
+    [
+      "service",
+      "placementId",
+      "treeId",
+      "orgId",
+      "accountId",
+      "deviceId",
+      "conversationId",
+      "taskId",
+      "initiator",
+      "agent",
+      "mode",
+      "root",
+      "cwd",
+      "deadline",
+      "action",
+    ],
+    "admission",
+  );
+  const { service, placementId, treeId, initiator } = o;
+  if (service !== "local-agents.agents") throw new TypeError("Unknown admission service");
+  if (initiator !== "person" && initiator !== "agent") throw new TypeError("Unknown initiator");
+  if (initiator === "agent" && o.deadline === undefined)
+    throw new TypeError("Agent work requires a live deadline");
+  if (initiator === "person" && o.taskId !== undefined)
+    throw new TypeError("Person work cannot use an automation task");
+  return Object.freeze({
+    ...parseTreeStop({ service, placementId, treeId }),
+    service,
+    ...parseTargetLaunch({ agent: o.agent, mode: o.mode }),
+    orgId: controlId(o.orgId, "orgId"),
+    accountId: controlId(o.accountId, "accountId"),
+    deviceId: controlId(o.deviceId, "deviceId"),
+    conversationId: controlId(o.conversationId, "conversationId"),
+    ...(o.taskId !== undefined && { taskId: controlId(o.taskId, "taskId") }),
+    initiator,
+    root: admissionPath(o.root),
+    cwd: admissionPath(o.cwd),
+    ...(o.deadline !== undefined && { deadline: parseDeadline(o.deadline) }),
+    action: admissionAction(o.action, initiator),
+  });
+}
+
+/** One control on the service socket. Neither operation takes a plugin request body. */
+export type ServiceControlEnvelope =
+  | { kind: "refreshDeadline"; work: TreeStop; deadline: Deadline }
+  | ({ kind: "stopTree" } & TreeStop);
+
+/** The first message on a request connection. */
 export interface ServiceRequestEnvelope {
   kind: "request";
-  approvals?: SignedApproval[];
+  admission?: ServiceAdmission;
+  /** Only a matching live sandbox scope can serve this route. No fallback to shared state. */
+  route?: ServiceNetworkRoute;
 }
 
 /** A service event, with its service-local sequence and decoded body. */
 export interface ServiceEventFrame {
   seq: number;
   body: Uint8Array;
-}
-
-/** A service's verification request. Its correlation id matches `^[A-Za-z0-9_-]{1,128}$`. */
-export interface ServiceVerifyFrame {
-  op: "verify";
-  id: string;
-  approval: SignedApproval;
-}
-
-/**
- * A machine verdict. Compare `digest` with the approval's statement digest before using the
- * claims. A refusal may omit the digest if the machine could not compute it. A delegation's
- * scope is its entry for the calling service, when present.
- */
-export type ServiceVerifyResult =
-  | { valid: false; reason: ServiceVerifyRefusal; digest?: string }
-  | ({
-      valid: true;
-      digest: string;
-      service: string;
-      issuedAt: number;
-      expiresAt: number;
-      conversationId?: string;
-      taskId?: string;
-      keyId: string;
-      clientName: string;
-    } & (
-      | { kind: "host-call"; scope: JsonValue; lifetime: "call" }
-      | { kind: "delegation"; scope?: JsonValue; lifetime: "conversation" | "device" }
-    ));
-
-/**
- * Why the machine refused a service's verification: a {@link VerifyReason}, or `rate_limited`
- * (more than {@link HOST_SERVICE_VERIFY_LIMITS} `verifiesPerSecond` attempts: not checked).
- */
-export type ServiceVerifyRefusal = VerifyReason | "rate_limited";
-
-/** The machine's answer to a {@link ServiceVerifyFrame}, echoing its id. */
-export interface ServiceVerifiedFrame {
-  op: "verified";
-  id: string;
-  result: ServiceVerifyResult;
 }
 
 const SERVICE_TEXT = new TextEncoder();
@@ -471,24 +556,42 @@ function onlyFields(value: Record<string, unknown>, fields: readonly string[]): 
   return Object.keys(value).every((key) => fields.includes(key));
 }
 
-function parseServiceApproval(value: unknown): SignedApproval {
-  const approval = parseSignedApproval(value);
-  if (encodeServiceJson(approval).length > HOST_SERVICE_VERIFY_LIMITS.approvalBytes)
-    throw new RangeError("Service approval exceeds the envelope byte limit");
-  if (encodeServiceJson(approval.statement).length > HOST_SERVICE_VERIFY_LIMITS.statementBytes)
-    throw new RangeError("Service approval exceeds the statement byte limit");
-  return approval;
+function parseRequestEnvelope(value: unknown): ServiceRequestEnvelope {
+  const o = strictRecord(value, ["kind", "admission", "route"], "service request envelope");
+  if (o.kind !== "request" || (o.route !== undefined && o.admission !== undefined))
+    throw new TypeError("Invalid service request envelope");
+  return {
+    kind: "request",
+    ...(o.route !== undefined && { route: parseServiceNetworkRoute(o.route) }),
+    ...(o.admission !== undefined && { admission: parseServiceAdmission(o.admission) }),
+  };
 }
 
-function parseRequestEnvelope(value: unknown): ServiceRequestEnvelope {
-  if (!record(value) || value.kind !== "request" || !onlyFields(value, ["kind", "approvals"]))
-    throw new TypeError("Invalid service request envelope");
-  if (value.approvals === undefined) return { kind: "request" };
-  if (!Array.isArray(value.approvals) || value.approvals.length > OPERATION_RULES_MAX_APPROVALS)
-    throw new TypeError(
-      `Service request needs an array of at most ${OPERATION_RULES_MAX_APPROVALS} approvals`,
-    );
-  return { kind: "request", approvals: value.approvals.map(parseServiceApproval) };
+function controlEnvelope(value: unknown): ServiceControlEnvelope {
+  const { kind, ...fields } = strictRecord(
+    value,
+    ["kind", "service", "placementId", "treeId", "work", "deadline"],
+    "service control envelope",
+  );
+  if (kind === "stopTree") return { kind, ...parseTreeStop(fields) };
+  if (kind === "refreshDeadline" && Object.keys(fields).length === 2)
+    return { kind, work: parseTreeStop(fields.work), deadline: parseDeadline(fields.deadline) };
+  throw new TypeError("Invalid service control envelope");
+}
+
+/** UTF-8 JSON ready for {@link encodeServiceMessage}. */
+export function encodeServiceControlEnvelope(envelope: ServiceControlEnvelope): Uint8Array {
+  return encodeServiceJson(controlEnvelope(envelope));
+}
+
+/** Read only the first message on a connection. Reject malformed and mixed controls. */
+export function parseServiceControlEnvelope(body: Uint8Array): ServiceControlEnvelope | null {
+  if (body.byteLength > DEVICE_SERVICE_MAX_MESSAGE) return null;
+  try {
+    return controlEnvelope(readServiceJson(body));
+  } catch {
+    return null;
+  }
 }
 
 /** Encodes the request envelope as UTF-8 JSON, ready for {@link encodeServiceMessage}. */
@@ -496,115 +599,18 @@ export function encodeServiceRequestEnvelope(envelope: ServiceRequestEnvelope): 
   return encodeServiceJson(parseRequestEnvelope(envelope));
 }
 
-/** Reads an unframed request envelope. Returns null for malformed JSON, fields or approvals. */
+/** Reads an unframed request envelope. Returns null for malformed JSON or unknown fields. */
 export function parseServiceRequestEnvelope(body: Uint8Array): ServiceRequestEnvelope | null {
   if (body.byteLength > DEVICE_SERVICE_MAX_MESSAGE) return null;
   try {
-    return parseRequestEnvelope(readServiceJson(body));
+    const text = SERVICE_JSON.decode(body);
+    const envelope = parseRequestEnvelope(JSON.parse(text));
+    // A routed request has exactly kind, route, conversationId and scopeId.
+    if (envelope.route && memberCount(text) !== 4) return null;
+    return envelope;
   } catch {
     return null;
   }
-}
-
-/** Encodes a complete length-prefixed verification request. */
-export function encodeServiceVerifyFrame(frame: ServiceVerifyFrame): Uint8Array {
-  if (!isFrameId(frame.id)) throw new TypeError("Invalid service verification id");
-  return encodeServiceMessage(
-    encodeServiceJson({
-      op: "verify",
-      id: frame.id,
-      approval: parseServiceApproval(frame.approval),
-    }),
-  );
-}
-
-/** Encodes a complete length-prefixed verification answer. Throws for a malformed answer. */
-export function encodeServiceVerifiedFrame(frame: ServiceVerifiedFrame): Uint8Array {
-  const parsed = parseVerifiedFrame(frame);
-  if (!parsed) throw new TypeError("Invalid service verification answer");
-  return encodeServiceMessage(encodeServiceJson(parsed));
-}
-
-const VERIFIED_FIELDS = [
-  "valid",
-  "digest",
-  "kind",
-  "service",
-  "scope",
-  "lifetime",
-  "issuedAt",
-  "expiresAt",
-  "conversationId",
-  "taskId",
-  "keyId",
-  "clientName",
-];
-
-const FRAME_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
-const isFrameId = (value: unknown): value is string =>
-  typeof value === "string" && FRAME_ID_RE.test(value);
-const isStatementDigest = (value: unknown): value is string =>
-  typeof value === "string" && STATEMENT_DIGEST_ID_RE.test(value);
-const timestamp = (value: unknown): value is number =>
-  typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
-
-function parseVerifyResult(value: unknown): ServiceVerifyResult | null {
-  if (!record(value)) return null;
-  const { digest } = value;
-  if (value.valid === false) {
-    const reason = ([...VERIFY_REASONS, "rate_limited"] as const).find(
-      (reason) => reason === value.reason,
-    );
-    if (!reason || !onlyFields(value, ["valid", "reason", "digest"])) return null;
-    if (digest !== undefined && !isStatementDigest(digest)) return null;
-    return { valid: false, reason, ...(digest !== undefined && { digest }) };
-  }
-  if (value.valid !== true || !onlyFields(value, VERIFIED_FIELDS)) return null;
-  const {
-    kind,
-    service,
-    lifetime,
-    issuedAt,
-    expiresAt,
-    conversationId,
-    taskId,
-    keyId,
-    clientName,
-  } = value;
-  const scope = value.scope as JsonValue | undefined;
-  if (
-    !isStatementDigest(digest) ||
-    typeof service !== "string" ||
-    !DEVICE_SERVICE_ID_RE.test(service) ||
-    !timestamp(issuedAt) ||
-    !timestamp(expiresAt) ||
-    expiresAt <= issuedAt ||
-    (conversationId !== undefined && !isFrameId(conversationId)) ||
-    (taskId !== undefined && !isFrameId(taskId)) ||
-    typeof keyId !== "string" ||
-    !SIGNING_KEY_ID_RE.test(keyId) ||
-    typeof clientName !== "string" ||
-    clientName.length === 0 ||
-    clientName.length > 200 ||
-    (scope !== undefined && scopeIssue(scope))
-  )
-    return null;
-  const claims = {
-    valid: true as const,
-    digest,
-    service,
-    issuedAt,
-    expiresAt,
-    ...(conversationId !== undefined && { conversationId }),
-    ...(taskId !== undefined && { taskId }),
-    keyId,
-    clientName,
-  };
-  if (kind === "host-call" && lifetime === "call" && scope !== undefined)
-    return { ...claims, kind, lifetime, scope };
-  if (kind === "delegation" && (lifetime === "conversation" || lifetime === "device"))
-    return { ...claims, kind, lifetime, ...(scope !== undefined && { scope }) };
-  return null;
 }
 
 /**
@@ -635,33 +641,10 @@ function readServiceFrame(b: Uint8Array): Record<string, unknown> | null {
   }
 }
 
-/** Reads an event or verification request from the service. Requires one complete frame. */
-export function parseServiceFrameFromService(
-  b: Uint8Array,
-): ServiceEventFrame | ServiceVerifyFrame | null {
+/** Reads a single complete event frame from the service. */
+export function parseServiceFrameFromService(b: Uint8Array): ServiceEventFrame | null {
   const msg = readServiceFrame(b);
-  if (!msg) return null;
-  if (onlyFields(msg, ["seq", "body"])) return parseEvent(msg);
-  const { op, id } = msg;
-  if (op !== "verify" || !isFrameId(id) || !onlyFields(msg, ["op", "id", "approval"])) return null;
-  try {
-    return { op, id, approval: parseServiceApproval(msg.approval) };
-  } catch {
-    return null;
-  }
-}
-
-function parseVerifiedFrame(msg: unknown): ServiceVerifiedFrame | null {
-  if (!record(msg) || !onlyFields(msg, ["op", "id", "result"])) return null;
-  const { op, id } = msg;
-  if (op !== "verified" || !isFrameId(id)) return null;
-  const result = parseVerifyResult(msg.result);
-  return result ? { op, id, result } : null;
-}
-
-/** Reads a verification answer from the machine. Requires one complete frame. */
-export function parseServiceFrameFromMachine(b: Uint8Array): ServiceVerifiedFrame | null {
-  return parseVerifiedFrame(readServiceFrame(b));
+  return msg && onlyFields(msg, ["seq", "body"]) ? parseEvent(msg) : null;
 }
 
 function parseEvent({ seq, body }: Record<string, unknown>): ServiceEventFrame | null {

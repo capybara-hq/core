@@ -159,6 +159,7 @@ export function conversationsFor(
     { emit: async () => {} },
     h.txHost,
     ceilingWritesOver(h),
+    { invalidate: async () => {} },
     // owed share snapshot deletions are dropped here
     { add: async () => true },
     // no connectors here: a message naming one refuses

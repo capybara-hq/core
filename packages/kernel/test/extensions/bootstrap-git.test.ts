@@ -263,6 +263,20 @@ beforeEach(async () => {
 });
 
 describe("git entries of the extra bootstrap manifest", () => {
+  it("rejects missing build output even on an incompatible Git pin", async () => {
+    const files = await extFiles("broken-provider", "1.0.0");
+    const path = ".capybara-plugin/plugin.json";
+    const meta = JSON.parse(files[path] as string);
+    meta.extension.manifest.provides = ["device-provider@1"];
+    files[path] = JSON.stringify(meta);
+    delete files["dist/index.mjs"];
+    const commit = await srv.commit("dist", under("plugins/broken-provider", files));
+    const entry = await gitEntry("broken-provider", "dist", commit, files);
+    await expect(run(manifestOf([entry]))).rejects.toMatchObject({
+      failures: [{ name: "broken-provider", code: "extension.package_invalid" }],
+    });
+  });
+
   it("a git entry is installed from the fake git server at its commit", async () => {
     const { commit, theme, ext } = await distCommit();
     // the branch moves on: the entry still reads its pinned commit

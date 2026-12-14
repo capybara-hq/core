@@ -8,13 +8,9 @@
  */
 
 import { canonicalHost } from "./canonical-host.js";
+import { boundedArray, controlRevision, strictRecord } from "./device-control-fields.js";
 import { DEVICE_DEFAULT_STATE_PATH, DEVICE_DENIED_SECRET_PATHS } from "./device-denied-paths.js";
-import {
-  DEVICE_SERVICE_ID_RE,
-  validateAllowHost,
-  validateSandboxPathShape,
-} from "./device-provider.js";
-import { parseSignedApproval, type SignedApproval } from "./device-signed-approval.js";
+import { validateAllowHost, validateSandboxPathShape } from "./device-provider.js";
 import { classifyAddress } from "./network-classes.js";
 import {
   isSandboxHomeWriteDenied,
@@ -32,20 +28,13 @@ import {
  * - `privateHosts`: the private-network hosts the operation may reach (a hostname, an IP literal
  *   or `host:port`); every other private address stays closed. Metadata is never admitted.
  * - `publicNetwork`: `"open"`, or an allowlist (only for a device without an owner).
- * - `outsideSandbox`: present only for a call approved to run outside the sandbox, this call only.
- * - `approvals`: the signed approvals (and delegations) that admit the widening parts on a device
- *   with an owner and enrolled keys: write roots beyond the base, private hosts, outside the
- *   sandbox. The machine verifies each before acting (device model simplification §5.4). At most
- *   {@link OPERATION_RULES_MAX_APPROVALS}, and they must fit the connection's frame
- *   ({@link operationRulesApprovalsFit}): the kernel refuses an operation that would not before
- *   sending it.
+ * - `outsideSandbox`: present only on an approved exec or background start, for that call only.
  */
 export interface OperationRules {
   writeRoots: string[] | "instance";
   privateHosts: string[];
   publicNetwork: "open" | { allowlist: string[] };
   outsideSandbox?: true;
-  approvals?: SignedApproval[];
 }
 
 /** The most write roots one {@link OperationRules} carries. */
@@ -54,18 +43,6 @@ export const OPERATION_RULES_MAX_WRITE_ROOTS = 64;
 export const OPERATION_RULES_MAX_PRIVATE_HOSTS = 256;
 /** The most allowlist hosts one {@link OperationRules} carries. */
 export const OPERATION_RULES_MAX_ALLOWLIST = 100;
-/** The most signed approvals one {@link OperationRules} carries. */
-export const OPERATION_RULES_MAX_APPROVALS = 32;
-
-/**
- * Whether the rules' approvals fit a frame of `maxFrameBytes` (the connection's negotiated
- * capacity): their JSON takes at most half of it, leaving the rest to the operation. The kernel
- * refuses an operation whose approvals do not fit before sending it.
- */
-export function operationRulesApprovalsFit(rules: OperationRules, maxFrameBytes: number): boolean {
-  if (!rules.approvals?.length) return true;
-  return new TextEncoder().encode(JSON.stringify(rules.approvals)).length <= maxFrameBytes / 2;
-}
 
 /**
  * What a command reports about the private network, per operation: `asks` are the private hosts
@@ -82,37 +59,27 @@ export interface ExecNetworkReport {
 export const EXEC_NETWORK_REPORT_MAX = 20;
 
 /**
- * The owner's answer to one consent question on the machine: `on` (allowed), `off` (not allowed
- * yet: the machine asks on the next request) or `never` (refused without asking, until the owner
- * changes it on the machine).
- */
-export type ConsentState = "on" | "off" | "never";
-
-/**
- * The consent of a machine's owner for one connection, as the machine reports it (in the hello and
- * in a `consent` event). `epoch` names one consent file: random, made when the file is created
- * (a deleted file comes back with a new epoch). `revision` grows with every change within an
- * epoch, at most {@link MACHINE_CONSENT_MAX_REVISION}. `outsideSandbox`: whether approved calls
- * may run outside the sandbox. `hostServices`: whether trusted platform plugins may run programs
- * on the machine. `services`: the host services the owner approved, each bound to the digest of
- * its files (`deviceServiceFilesDigest`).
+ * The two local maxima at this enrollment and revision. A true switch grants no server
+ * permission by itself. Unknown local state denies both capabilities.
  */
 export interface MachineConsent {
   epoch: string;
   revision: number;
-  outsideSandbox: ConsentState;
-  hostServices: ConsentState;
-  services: { id: string; digest: string }[];
+  outsideSandbox: boolean;
+  hostServices: boolean;
 }
+
+/** A remote reduction naming the enrollment, next revision and at least one switch to turn off. */
+export type LowerCeiling = { epoch: string; revision: number } & (
+  | { outsideSandbox: false; hostServices?: false }
+  | { outsideSandbox?: false; hostServices: false }
+);
 
 /** The largest {@link MachineConsent.revision}: the kernel stores it as a 32-bit integer. */
 export const MACHINE_CONSENT_MAX_REVISION = 2 ** 31 - 1;
 
 /** The shape of a {@link MachineConsent.epoch}: 1 to 64 characters of `A-Z a-z 0-9 _ -`. */
 export const MACHINE_CONSENT_EPOCH_RE = /^[A-Za-z0-9_-]{1,64}$/;
-
-/** The most approved services one {@link MachineConsent} lists. */
-export const MACHINE_CONSENT_MAX_SERVICES = 256;
 
 /** Why the machine refuses a directory as a write root ({@link machineWriteRootRefusal}). */
 export type MachineWriteRootRefusal =
@@ -176,41 +143,6 @@ const METADATA_HOST_NAMES: readonly string[] = [
   "instance-data",
   "instance-data.ec2.internal",
 ];
-const SHA256_DIGEST = /^sha256:[0-9a-f]{64}$/;
-
-function isRecord(v: unknown): v is Record<string, unknown> {
-  if (typeof v !== "object" || v === null || Array.isArray(v)) return false;
-  const proto = Object.getPrototypeOf(v);
-  return proto === Object.prototype || proto === null;
-}
-
-/** A plain object of own data properties, each key in `allowed`; a frozen copy. */
-function strictRecord(v: unknown, allowed: readonly string[], what: string) {
-  if (!isRecord(v)) throw new TypeError(`${what} must be a plain object`);
-  const out: Record<string, unknown> = {};
-  for (const key of Reflect.ownKeys(v)) {
-    if (typeof key !== "string" || !allowed.includes(key))
-      throw new TypeError(`${what} has an unknown field ${String(key)}`);
-    const d = Object.getOwnPropertyDescriptor(v, key);
-    if (!d || !("value" in d)) throw new TypeError(`${what}.${key} must be a data property`);
-    if (d.value !== undefined) out[key] = d.value;
-  }
-  return out;
-}
-
-/** A dense array of at most `max` entries, copied entry by entry (no accessor runs). */
-function boundedArray(v: unknown, max: number, what: string): unknown[] {
-  if (!Array.isArray(v)) throw new TypeError(`${what} must be an array`);
-  const length: number = v.length;
-  if (length > max) throw new TypeError(`${what} must have at most ${max} entries`);
-  const out: unknown[] = [];
-  for (let i = 0; i < length; i++) {
-    const d = Object.getOwnPropertyDescriptor(v, i);
-    if (!d || !("value" in d)) throw new TypeError(`${what}[${i}] must be an array entry`);
-    out.push(d.value);
-  }
-  return out;
-}
 
 /** Whether `ip` is an IP literal the device rules never admit (metadata and link-local). */
 function isMetadataLiteral(ip: string): boolean {
@@ -304,14 +236,12 @@ function normalizedPathProblems(p: string): string[] {
  * field. Write roots are `"instance"` or at most {@link OPERATION_RULES_MAX_WRITE_ROOTS} absolute,
  * normalized paths; private hosts at most {@link OPERATION_RULES_MAX_PRIVATE_HOSTS} entries
  * ({@link validatePrivateHost}); an allowlist at most {@link OPERATION_RULES_MAX_ALLOWLIST} hosts
- * (`validateAllowHost`); `outsideSandbox` is `true` or absent; `approvals` at most
- * {@link OPERATION_RULES_MAX_APPROVALS} well-shaped signed approvals (`parseSignedApproval`; the
- * machine verifies them). Unknown fields are refused.
+ * (`validateAllowHost`); `outsideSandbox` is `true` or absent. Unknown fields are refused.
  */
 export function parseOperationRules(x: unknown): OperationRules {
   const o = strictRecord(
     x,
-    ["writeRoots", "privateHosts", "publicNetwork", "outsideSandbox", "approvals"],
+    ["writeRoots", "privateHosts", "publicNetwork", "outsideSandbox"],
     "rules",
   );
   let writeRoots: string[] | "instance";
@@ -350,24 +280,11 @@ export function parseOperationRules(x: unknown): OperationRules {
   }
   if (o.outsideSandbox !== undefined && o.outsideSandbox !== true)
     throw new TypeError("outsideSandbox must be true or absent");
-  const approvals =
-    o.approvals === undefined
-      ? undefined
-      : (Object.freeze(
-          boundedArray(o.approvals, OPERATION_RULES_MAX_APPROVALS, "approvals").map((a, i) => {
-            try {
-              return parseSignedApproval(a);
-            } catch (e) {
-              throw e instanceof TypeError ? new TypeError(`approvals[${i}]: ${e.message}`) : e;
-            }
-          }),
-        ) as SignedApproval[]);
   return Object.freeze({
     writeRoots,
     privateHosts,
     publicNetwork,
     ...(o.outsideSandbox === true && { outsideSandbox: true as const }),
-    ...(approvals !== undefined && { approvals }),
   });
 }
 
@@ -384,55 +301,55 @@ export function parseExecNetworkReport(x: unknown): ExecNetworkReport {
   return Object.freeze({ asks: list("asks"), privateAccess: list("privateAccess") });
 }
 
-const CONSENT_STATES: readonly string[] = ["on", "off", "never"];
+function ceilingFields(value: unknown) {
+  const o = strictRecord(value, ["epoch", "revision", "outsideSandbox", "hostServices"], "consent");
+  if (typeof o.epoch !== "string" || !MACHINE_CONSENT_EPOCH_RE.test(o.epoch))
+    throw new TypeError("consent.epoch must be 1 to 64 characters of A-Z a-z 0-9 _ -");
+  return {
+    epoch: o.epoch,
+    revision: controlRevision(o.revision),
+    outsideSandbox: o.outsideSandbox,
+    hostServices: o.hostServices,
+  };
+}
 
-function consentState(v: unknown, what: string): ConsentState {
-  if (typeof v !== "string" || !CONSENT_STATES.includes(v))
-    throw new TypeError(`${what} must be on, off or never`);
-  return v as ConsentState;
+/** Parses a full report. Refuse missing switches, old prompt states and per-service approvals. */
+export function parseMachineConsent(value: unknown): MachineConsent {
+  const { epoch, revision, outsideSandbox, hostServices } = ceilingFields(value);
+  if (typeof outsideSandbox !== "boolean")
+    throw new TypeError("consent.outsideSandbox must be boolean");
+  if (typeof hostServices !== "boolean")
+    throw new TypeError("consent.hostServices must be boolean");
+  return Object.freeze({ epoch, revision, outsideSandbox, hostServices });
+}
+
+/** Only the local CLI may raise either maximum. */
+export function parseLowerCeiling(value: unknown): LowerCeiling {
+  const { epoch, revision, outsideSandbox, hostServices } = ceilingFields(value);
+  if (outsideSandbox === false && hostServices === false)
+    return Object.freeze({ epoch, revision, outsideSandbox, hostServices });
+  if (outsideSandbox === false && hostServices === undefined)
+    return Object.freeze({ epoch, revision, outsideSandbox });
+  if (outsideSandbox === undefined && hostServices === false)
+    return Object.freeze({ epoch, revision, hostServices });
+  throw new TypeError("lowerCeiling requires one or both switches set to false");
 }
 
 /**
- * Strictly parses a {@link MachineConsent} and returns a frozen copy; throws a `TypeError` naming
- * the field. `epoch` matches {@link MACHINE_CONSENT_EPOCH_RE}; `revision` is an integer from 0 to
- * {@link MACHINE_CONSENT_MAX_REVISION}; `services` at most
- * {@link MACHINE_CONSENT_MAX_SERVICES} entries with distinct service ids (`DEVICE_SERVICE_ID_RE`)
- * and `sha256:<hex>` digests. Unknown fields are refused.
+ * Check a reduction acknowledgement against the issued enrollment, revision and both
+ * expected switch values. A report alone can never grant server permission.
  */
-export function parseMachineConsent(x: unknown): MachineConsent {
-  const o = strictRecord(
-    x,
-    ["epoch", "revision", "outsideSandbox", "hostServices", "services"],
-    "consent",
-  );
-  if (typeof o.epoch !== "string" || !MACHINE_CONSENT_EPOCH_RE.test(o.epoch))
-    throw new TypeError("consent.epoch must be 1 to 64 characters of A-Z a-z 0-9 _ -");
-  const revision = o.revision;
-  if (typeof revision !== "number" || !Number.isSafeInteger(revision) || revision < 0)
-    throw new TypeError("consent.revision must be a non-negative safe integer");
-  if (revision > MACHINE_CONSENT_MAX_REVISION)
-    throw new TypeError(`consent.revision must be at most ${MACHINE_CONSENT_MAX_REVISION}`);
-  const seen = new Set<string>();
-  const services = boundedArray(o.services, MACHINE_CONSENT_MAX_SERVICES, "consent.services").map(
-    (s, i) => {
-      const what = `consent.services[${i}]`;
-      const e = strictRecord(s, ["id", "digest"], what);
-      if (typeof e.id !== "string" || !DEVICE_SERVICE_ID_RE.test(e.id))
-        throw new TypeError(`${what}.id must be a service id (<extension>.<name>)`);
-      if (seen.has(e.id)) throw new TypeError(`${what}.id repeats ${e.id}`);
-      seen.add(e.id);
-      if (typeof e.digest !== "string" || !SHA256_DIGEST.test(e.digest))
-        throw new TypeError(`${what}.digest must be sha256:<64 lowercase hex digits>`);
-      return Object.freeze({ id: e.id, digest: e.digest });
-    },
-  );
-  return Object.freeze({
-    epoch: o.epoch,
-    revision,
-    outsideSandbox: consentState(o.outsideSandbox, "consent.outsideSandbox"),
-    hostServices: consentState(o.hostServices, "consent.hostServices"),
-    services: Object.freeze(services) as MachineConsent["services"],
-  });
+export function parseLowerCeilingAck(value: unknown, expected: MachineConsent): MachineConsent {
+  const report = parseMachineConsent(value);
+  if (
+    (report.hostServices && report.outsideSandbox) ||
+    report.epoch !== expected.epoch ||
+    report.revision !== expected.revision ||
+    report.outsideSandbox !== expected.outsideSandbox ||
+    report.hostServices !== expected.hostServices
+  )
+    throw new TypeError("Ceiling acknowledgement does not match the expected reduction");
+  return report;
 }
 
 const folded = (path: string) =>

@@ -1,16 +1,13 @@
 import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { keyFingerprint } from "@capybara-hq/plugin-sdk";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { status } from "../src/commands/status.js";
 import { connectionDir } from "../src/connections.js";
 import { ConsentStore } from "../src/consent/consent-store.js";
 import { controlSocketPath, type LiveStatus } from "../src/control/protocol.js";
 import { startControlServer } from "../src/control/server.js";
-import { KeyStore } from "../src/keys/key-store.js";
 import { writeCredential } from "../src/state.js";
-import { createFakePasskey } from "./helpers/signing.js";
 
 /** The machine directory, and `dir` the connection directory in it. */
 let m: string;
@@ -219,85 +216,26 @@ describe("status: every connection of the machine", () => {
   it("status shows the consent and the approved host services read only", async () => {
     const a = addConnection("dev-a", { url: "http://a.test" });
     const store = new ConsentStore(a);
-    store.initialize("on");
-    store.set("outsideSandbox", "never");
-    store.allowService("ext.agents", `sha256:${"1".repeat(64)}`, "main.js");
+    store.initialize(false, true);
     const before = JSON.stringify(store.readFile());
     addConnection("dev-b", { url: "http://b.test" });
     const one = await run(m, false, { running: () => undefined }, "dev-a");
     const text = one.out.join("\n");
-    expect(text).toContain("outside the sandbox: never");
-    expect(text).toContain("host services:       on");
-    expect(text).toContain("ext.agents (main.js, sha256:");
+    expect(text).toContain("outside the sandbox: false");
+    expect(text).toContain("host services:       true");
     const json = await run(m, true, { running: () => undefined }, "dev-a");
     expect(JSON.parse(json.out[0] ?? "")).toMatchObject({
       workspace: join(dirname(m), "workspace", "dev-a"),
       consent: {
-        outsideSandbox: "never",
-        hostServices: "on",
-        services: [{ id: "ext.agents", entry: "main.js" }],
+        outsideSandbox: false,
+        hostServices: true,
       },
     });
     // read only: nothing changed, and a connection without a file still has none
     expect(JSON.stringify(store.readFile())).toBe(before);
     const b = await run(m, true, { running: () => undefined }, "dev-b");
-    expect(JSON.parse(b.out[0] ?? "").consent).toMatchObject({ hostServices: "off", services: [] });
+    expect(JSON.parse(b.out[0] ?? "").consent).toMatchObject({ hostServices: false });
     expect(new ConsentStore(connectionDir(m, "dev-b")).exists()).toBe(false);
-  });
-
-  it("status shows pinned keys and signed consents", async () => {
-    const a = addConnection("dev-a", { url: "http://a.test" });
-    const laptop = await createFakePasskey({
-      rpId: "a.test",
-      origin: "http://a.test",
-      clientName: "Laptop",
-    });
-    new KeyStore(a).enroll([laptop.key], 1_700_000_000_000);
-    const fingerprint = await keyFingerprint(laptop.key.publicKeySpki);
-    const signedBy = { keyId: laptop.key.keyId, clientName: "Laptop", fingerprint };
-    const store = new ConsentStore(a);
-    store.initialize("off");
-    store.allowService("ext.agents", `sha256:${"1".repeat(64)}`, "main.js", signedBy);
-    store.set("hostServices", "on", signedBy);
-    const text = (await run(m, false, { running: () => undefined }, "dev-a")).out.join("\n");
-    expect(text).toContain(`signing keys:        Laptop ${fingerprint}`);
-    expect(text).toContain(`host services:       on (signed by Laptop ${fingerprint})`);
-    expect(text).toContain(`(signed by Laptop ${fingerprint})`);
-    const json = JSON.parse(
-      (await run(m, true, { running: () => undefined }, "dev-a")).out[0] ?? "",
-    );
-    expect(json.keys).toMatchObject({
-      enrolledAt: 1_700_000_000_000,
-      keys: [{ keyId: laptop.key.keyId, clientName: "Laptop", fingerprint, kind: "webauthn" }],
-      directories: [],
-    });
-    expect(json.consent).toMatchObject({
-      signedBy: { hostServices: signedBy },
-      services: [{ id: "ext.agents", signedBy }],
-    });
-    // a removed key is shown retired, with when it was removed
-    const phone = await createFakePasskey({
-      rpId: "a.test",
-      origin: "http://a.test",
-      clientName: "Phone",
-    });
-    new KeyStore(a).add(phone.key);
-    new KeyStore(a).remove(phone.key.keyId, 1_700_000_100_000);
-    const retired = (await run(m, false, { running: () => undefined }, "dev-a")).out.join("\n");
-    expect(retired).toContain(
-      `retired keys:        Phone ${await keyFingerprint(phone.key.publicKeySpki)} (${phone.key.keyId}, removed 2023-11-14T22:15:00.000Z`,
-    );
-    const again = JSON.parse(
-      (await run(m, true, { running: () => undefined }, "dev-a")).out[0] ?? "",
-    );
-    expect(again.keys.retired).toMatchObject([
-      { keyId: phone.key.keyId, clientName: "Phone", removedAt: 1_700_000_100_000 },
-    ]);
-    // a connection without keys says how to connect one
-    addConnection("dev-b", { url: "http://b.test" });
-    expect((await run(m, false, { running: () => undefined }, "dev-b")).out.join("\n")).toContain(
-      "signing keys:        none",
-    );
   });
 
   it("--json lists every connection with its live state and never a credential", async () => {

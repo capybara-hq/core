@@ -6,6 +6,7 @@ export interface ProcessRow {
   pid: number;
   ppid: number;
   pgid: number;
+  sid?: number;
   /**
    * Start time in epoch milliseconds, truncated to the second as `ps` reports it: the process
    * started somewhere in `[startMs, startMs + 1000)`.
@@ -67,14 +68,23 @@ export function orphanVerdict(
   table: readonly ProcessRow[],
 ): OrphanVerdict {
   const leader = table.find((row) => row.pid === identity.pid);
-  const members = table.some((row) => row.pgid === identity.pid && row.pid !== identity.pid);
+  const members = table.some(
+    (row) =>
+      row.pid !== identity.pid &&
+      (row.pgid === identity.pid ||
+        row.sid === identity.pid ||
+        identity.tracked?.includes(row.pid)),
+  );
+  if (identity.incompleteTree) return "unprovable";
   if (!leader) return members ? "unprovable" : "gone";
   // the pid is in use by another process: ours, if it ever existed, is gone, and so is its group
   // (a pid is never handed out while a group of that id exists)
-  if (leader.pgid !== identity.pid) return "gone";
+  if (leader.pgid !== identity.pid || (leader.sid !== undefined && leader.sid !== identity.pid))
+    return members ? "unprovable" : "gone";
   if (identity.launchedAtMs !== undefined) {
     // certainly started after the launch (even its truncated start is later)
-    if (leader.startMs > identity.launchedAtMs) return "gone";
+    if (leader.startMs > identity.launchedAtMs)
+      return table.some((row) => identity.tracked?.includes(row.pid)) ? "unprovable" : "gone";
     // possibly started inside the window (its latest possible start reaches it)
     if (leader.startMs + SECOND > identity.launchedAtMs - LAUNCH_SLACK_MS) return "ours";
     return "unprovable";
@@ -125,7 +135,10 @@ async function freezeAndKill(
     const found = rows.filter(
       (row) =>
         !frozen.has(row.pid) &&
-        (row.pid === identity.pid || row.pgid === identity.pid || frozen.has(row.ppid)),
+        (row.pid === identity.pid ||
+          row.pgid === identity.pid ||
+          row.sid === identity.pid ||
+          frozen.has(row.ppid)),
     );
     if (!found.length) break;
     for (const row of found) {
@@ -168,18 +181,50 @@ export async function reapOrphans(
       settled[i] = false;
     }
   }
-  const remains = (rows: readonly ProcessRow[], pgid: number, tree: Map<number, number>) =>
-    rows.some((row) => row.pgid === pgid || tree.get(row.pid) === row.startMs);
+  const remains = (
+    rows: readonly ProcessRow[],
+    { pid: pgid, tracked }: TrustedLaunchIdentity,
+    tree: Map<number, number>,
+  ) =>
+    rows.some(
+      (row) =>
+        row.pgid === pgid ||
+        row.sid === pgid ||
+        tracked?.includes(row.pid) ||
+        tree.get(row.pid) === row.startMs,
+    );
   for (let attempt = 0; killed.size && attempt < KILL_VERIFY_ATTEMPTS; attempt++) {
     const rows = await processes.list();
     for (const [i, tree] of killed)
-      if (!remains(rows, (items[i] as (typeof items)[number]).identity.pid, tree)) {
+      if (!remains(rows, (items[i] as (typeof items)[number]).identity, tree)) {
         killed.delete(i);
         settled[i] = true;
       }
     if (killed.size) await processes.pause();
   }
   return items.map((_, i) => settled[i] === true);
+}
+
+/** A closed output channel, including a forcibly drained one, is never exit evidence. */
+export async function verifyMacCompletion(
+  identity: TrustedLaunchIdentity,
+  forced: boolean,
+  processes: OrphanProcesses = macOrphanProcesses,
+) {
+  if (forced || identity.incompleteTree) throw Error("Darwin process exit remains pending");
+  const rows = await processes.list();
+  if (
+    rows.some(
+      (row) =>
+        !Number.isSafeInteger(row.sid) ||
+        !row.sid ||
+        row.pid === identity.pid ||
+        row.pgid === identity.pid ||
+        row.sid === identity.pid ||
+        identity.tracked?.includes(row.pid),
+    )
+  )
+    throw Error("Darwin process exit remains pending");
 }
 
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
@@ -196,24 +241,40 @@ function parseUtcStart(text: string): number | undefined {
     number,
     number,
   ];
-  return Date.UTC(year, month, day, hours, minutes, seconds);
+  const ms = Date.UTC(year, month, day, hours, minutes, seconds);
+  if (hours > 23 || minutes > 59 || seconds > 59 || new Date(ms).getUTCDate() !== day)
+    return undefined;
+  return ms;
 }
 
 /**
  * Parses `ps -axo pid=,ppid=,pgid=,stat=,lstart=` (C locale, UTC); zombies and exiting processes
  * dropped. UTC has no repeated hour, so no start time is ambiguous.
  */
-export function parseProcessTable(text: string): ProcessRow[] {
+export function parseProcessTable(text: string, sessions = false): ProcessRow[] {
   const rows: ProcessRow[] = [];
   for (const line of text.split("\n")) {
-    const match = /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(\S+)\s+(.+?)\s*$/.exec(line);
-    if (!match) continue;
+    if (!line.trim()) continue;
+    const sid = sessions ? Number(line.split(" ", 1)[0]) : undefined;
+    if (sessions && (!Number.isSafeInteger(sid) || !sid)) throw Error("Missing session");
+    const match = /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(\S+)\s+(.+?)\s*$/.exec(
+      sessions ? line.slice(line.indexOf(" ") + 1) : line,
+    );
+    if (!match) throw Error("Invalid process row");
     const [, pid, ppid, pgid, stat, lstart] = match as unknown as string[];
     if (stat?.startsWith("Z") || stat?.includes("E")) continue;
     const startMs = parseUtcStart(lstart as string);
-    if (startMs === undefined) continue;
-    rows.push({ pid: Number(pid), ppid: Number(ppid), pgid: Number(pgid), startMs });
+    if (startMs === undefined) throw Error("Invalid process start");
+    rows.push({
+      ...(sessions ? { sid: Number(sid) } : {}),
+      pid: Number(pid),
+      ppid: Number(ppid),
+      pgid: Number(pgid),
+      startMs,
+    });
   }
+  if (sessions && (!rows.length || new Set(rows.map((r) => r.pid)).size !== rows.length))
+    throw Error("Incomplete process table");
   return rows;
 }
 
@@ -224,20 +285,56 @@ const ignoreGone = (send: () => void) => {
     if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
   }
 };
-/** The macOS process table through `/bin/ps`. */
+// Darwin ps exposes a masked kernel pointer for sess. Ask getsid for each PID.
+// A PID missing at getsid could have forked since ps. Discard the entire pass,
+// including the last pass, if any live row loses its session evidence.
+export const DARWIN_SNAPSHOT = `
+import os, subprocess, time
+# A busy host may retire unrelated processes throughout several consecutive
+# scans. Bound both the scan count and the time spent seeking a complete pass.
+until = time.monotonic() + 4
+for attempt in range(32):
+    ps = subprocess.Popen(['/bin/ps','-axo','pid=,ppid=,pgid=,stat=,lstart='],stdout=subprocess.PIPE,text=True)
+    data = ps.communicate()[0]
+    if ps.returncode:
+        raise RuntimeError('Process table unavailable')
+    rows = []
+    try:
+        for line in data.splitlines():
+            fields = line.split()
+            pid = int(fields[0])
+            if pid == ps.pid or fields[3].startswith('Z') or 'E' in fields[3]:
+                continue
+            rows.append(str(os.getsid(pid))+' '+line)
+    except ProcessLookupError:
+        if time.monotonic() >= until:
+            raise RuntimeError('Unstable Darwin process table')
+        continue
+    print(*rows, sep='\\n')
+    break
+else:
+    raise RuntimeError('Unstable Darwin process table')
+`;
 export const macOrphanProcesses: OrphanProcesses = {
   list: () =>
     new Promise((resolve, reject) => {
       execFile(
-        "/bin/ps",
-        ["-axo", "pid=,ppid=,pgid=,stat=,lstart="],
+        "/usr/bin/python3",
+        ["-I", "-S", "-c", DARWIN_SNAPSHOT],
         {
           encoding: "utf8",
           timeout: 10_000,
           maxBuffer: 16 * 1024 * 1024,
           env: { LC_ALL: "C", TZ: "UTC0" },
         },
-        (error, stdout) => (error ? reject(error) : resolve(parseProcessTable(stdout))),
+        (error, stdout, stderr) => {
+          if (error || stderr) return reject(error ?? Error("Incomplete process snapshot"));
+          try {
+            resolve(parseProcessTable(stdout, true));
+          } catch (failure) {
+            reject(failure);
+          }
+        },
       );
     }),
   signal: (pid, signal) => ignoreGone(() => process.kill(pid, signal)),

@@ -68,6 +68,18 @@ export class PrivateHostKills {
       .where("device_id", "=", data.deviceId)
       .where("revoked_at", "is not", null)
       .where("kill_acked_at", "is", null)
+      // Only enrollment settlement or explicit retirement may clear legacy debt.
+      .where(({ not, exists, selectFrom }) =>
+        not(
+          exists(
+            selectFrom("device_machines")
+              .select("id")
+              .where("org_id", "=", data.orgId)
+              .where("device_id", "=", data.deviceId)
+              .where("legacy_settlement_fence", "is not", null),
+          ),
+        ),
+      )
       .executeTakeFirst();
     if (!row) return;
     await this.sandbox.killTags(
@@ -82,6 +94,18 @@ export class PrivateHostKills {
       .where("id", "=", data.hostId)
       .where("org_id", "=", data.orgId)
       .where("kill_acked_at", "is", null)
+      // Only enrollment settlement or explicit retirement may clear legacy debt.
+      .where(({ not, exists, selectFrom }) =>
+        not(
+          exists(
+            selectFrom("device_machines")
+              .select("id")
+              .where("org_id", "=", data.orgId)
+              .where("device_id", "=", data.deviceId)
+              .where("legacy_settlement_fence", "is not", null),
+          ),
+        ),
+      )
       .execute();
   }
 
@@ -118,6 +142,17 @@ export class PrivateHostKills {
                 ">",
                 sql<Date>`now() - make_interval(secs => ${CONNECTED_SEEN_MS / 1000})`,
               ),
+          ),
+        )
+        .where(({ not, exists, selectFrom }) =>
+          not(
+            exists(
+              selectFrom("device_machines as f")
+                .select("f.id")
+                .whereRef("f.org_id", "=", "p.org_id")
+                .whereRef("f.device_id", "=", "p.device_id")
+                .where("f.legacy_settlement_fence", "is not", null),
+            ),
           ),
         )
         .orderBy("p.revoked_at")

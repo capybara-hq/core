@@ -1,15 +1,14 @@
 import {
   isDeviceOfflineError,
-  isSandboxPermissionUnsupportedError,
   isSandboxScopeDeniedError,
   MAX_DEVICE_LIST_ENTRIES,
-  type SandboxBrowse,
 } from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable } from "@nestjs/common";
 import { deviceOffline } from "../dial-in/relay.js";
 import { ApiError } from "../errors.js";
 import { KERNEL_LOGGER } from "../infra/tokens.js";
 import type { KernelLogger } from "../log.js";
+import type { SandboxBrowse } from "../sandbox/held-operations.js";
 import { SandboxService } from "../sandbox/sandbox.service.js";
 import { SandboxProviderUnreachableError } from "../sandbox/unreachable.js";
 import {
@@ -308,7 +307,7 @@ export class DeviceProjectFilesService {
       if (e instanceof ApiError && e.code === "device.projects_unsupported")
         throw listUnsupported();
       if (e instanceof ApiError) throw e;
-      if (isSandboxPermissionUnsupportedError(e)) throw listUnsupported();
+
       if (isDeviceOfflineError(e)) throw deviceOffline();
       if (e instanceof SandboxProviderUnreachableError) throw providerUnreachable();
       this.log.warn("device project files: the device could not be asked", { deviceId, err: e });

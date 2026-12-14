@@ -1,7 +1,9 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { hostname } from "node:os";
 import {
   DEVICE_CLOSE_PROVIDER_OFF,
+  type DebtChallenge,
+  type DebtReceipt,
   DeviceOfflineError,
   type DeviceStream,
   DIAL_IN_PROTOCOL_RE,
@@ -12,13 +14,14 @@ import {
   decodeDialInStreamData,
   type ExtensionContext,
   type MachineConsent,
+  parseDialInKernelFrame,
   parseDialInMachineFrame,
   parseMachineConsent,
+  type ServiceNetworkAccess,
 } from "@capybara-hq/plugin-sdk";
 import {
   DEVICE_DIAL_IN_PROTOCOL,
   type DeviceBodies,
-  type DeviceKeysChanged,
   parseDeviceFrame,
 } from "@capybara-hq/plugin-sdk/device-protocol";
 import type { WebSocket } from "@fastify/websocket";
@@ -30,9 +33,19 @@ import { asPlatform, withOrgScope, withoutOrgScope } from "../infra/database/org
 import { type LeaseHandle, LockService } from "../infra/lock/lock.service.js";
 import { KERNEL_BUS, KERNEL_LOGGER, REDIS } from "../infra/tokens.js";
 import type { KernelLogger } from "../log.js";
+import { ServiceNetworks } from "../sandbox/service-networks.js";
 import { DialInAccess } from "./access.js";
 import { DeviceSettingsPush } from "./device-settings.js";
-import { storedResult, wireFrameOf } from "./envelope.js";
+import {
+  cleanupBody,
+  type RequestFrame,
+  storedResult,
+  TRANSPORT_BOUND_MS,
+  timedBody,
+  timedFrame,
+  transitClock,
+  wireFrameOf,
+} from "./envelope.js";
 import { DialInHandlers, type DialInServing, type DialInUnavailable } from "./handlers.js";
 import {
   DEVICE_TAKEN_PREFIX,
@@ -43,6 +56,7 @@ import {
   deviceResKey,
   deviceResTopic,
   deviceRevokedTopic,
+  deviceStreamCheckTopic,
   deviceTakenKey,
   deviceTakeoverTopic,
   deviceTransportKey,
@@ -107,6 +121,8 @@ const MAX_PUBLISH_FAILURES = 3;
  * `packages/device/src/services/host-events.ts`); change both together.
  */
 export const MAX_EVENTS_IN_FLIGHT = 32;
+/** One replay batch including the active transaction. The device retains unacknowledged reports. */
+const MAX_ACCESS_IN_FLIGHT = 32;
 /** How often a held connection re-checks its credential (membership, org, device). */
 const REAUTH_EVERY_MS = 60_000;
 
@@ -228,7 +244,14 @@ const isServiceEvent = (body: unknown): boolean =>
 const isMachineSecurityEvent = (body: unknown): boolean =>
   typeof body === "object" &&
   body !== null &&
-  ["consent", "keys", "signature.refused"].includes(String((body as { type?: unknown }).type));
+  [
+    "consent",
+    "containment",
+    "keys",
+    "signature.refused",
+    "service.network.access",
+    "service.network.access.ack",
+  ].includes(String((body as { type?: unknown }).type));
 
 /**
  * The machine's consent in a hello body: required by the device protocol
@@ -268,7 +291,10 @@ class DeviceConnection {
   private chain: Promise<void> = Promise.resolve();
   /** Resolves once the lease is handed back (or was never held). */
   private released: Promise<void> | undefined;
-  /** The hello's handling, then each event's, one after another (never rejects). */
+  /** Private socket observations never wait on the provider or block consent. */
+  private accessWrites: Promise<void> = Promise.resolve();
+  private accessInFlight = 0;
+  /** The hello's handling, then each provider event's, one after another (never rejects). */
   private handled: Promise<void> = Promise.resolve();
   /** Aborted when the connection closes: the provider's `onHello` stops waiting. */
   private readonly ended = new AbortController();
@@ -328,6 +354,212 @@ class DeviceConnection {
   /** The program run the hello named (`programRunId`), published with the capacity. */
   private programRunId: string | undefined;
   private ready = false;
+  private debtReceipt: ((frame: DebtReceipt) => void) | undefined;
+  private receipt: ((frame: Extract<DialInMachineFrame, { type: "settled" }>) => void) | undefined;
+  private readonly probes = new Map<string, { pong: () => void; cancel: () => void }>();
+
+  private async generation(cleanup: boolean) {
+    if (this.state !== "holding") return undefined;
+    const generation = await this.gw.machines.dispatchGeneration(
+      this.identity,
+      this.credential,
+      cleanup,
+    );
+    return generation && (await this.ownsLease()) ? generation : undefined;
+  }
+
+  private async current(cleanup: boolean) {
+    return (await this.generation(cleanup)) !== undefined;
+  }
+
+  private async ownsLease() {
+    return (
+      (await this.gw.redis.get(deviceLeaseKey(this.deviceId))) === this.token &&
+      this.state === "holding" &&
+      !this.lease?.lost.aborted &&
+      this.socket.readyState === this.socket.OPEN
+    );
+  }
+
+  /** One waiter per socket. A stale response cannot consume the next origin's attempt. */
+  private waitForDebt(challenge: DebtChallenge, text: string, ms: number) {
+    return new Promise<DebtReceipt | undefined>((resolve, reject) => {
+      const finish = (receipt?: DebtReceipt) => {
+        clearTimeout(timer);
+        this.ended.signal.removeEventListener("abort", abort);
+        this.debtReceipt = undefined;
+        resolve(receipt);
+      };
+      const abort = () => finish();
+      const timer = setTimeout(abort, ms);
+      this.ended.signal.addEventListener("abort", abort, { once: true });
+      this.debtReceipt = (receipt) => {
+        if (receipt.machineId === challenge.machineId && receipt.attempt === challenge.attempt)
+          finish(receipt);
+      };
+      try {
+        this.socket.send(text);
+      } catch (error) {
+        reject(error);
+        abort();
+      }
+    });
+  }
+
+  /** Detached v9 work is not a legacy admission gate. An unproven exit remains owed. */
+  private async reconcileDebt(program: Extract<DialInMachineFrame, { type: "hello" }>["program"]) {
+    const { debtOrigins, bootId, debtCommitment } = program;
+    const cap = this.effectiveCap;
+    if (
+      this.protocol !== DEVICE_DIAL_IN_PROTOCOL ||
+      !cap ||
+      !debtCommitment ||
+      !debtOrigins?.length ||
+      !bootId ||
+      !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(bootId)
+    )
+      return;
+    const start = performance.now(),
+      wall = Date.now();
+    const remaining = () => {
+      const elapsed = performance.now() - start,
+        delta = Date.now() - wall;
+      if (delta < 0 || elapsed < 0 || Math.abs(delta - elapsed) > 1000) return 0;
+      return Math.min(15000, this.gw.settlementTimeoutMs) - Math.max(delta, elapsed);
+    };
+    const live = async () =>
+      (await this.ownsLease()) && remaining() > 0 && !this.ended.signal.aborted;
+    for (const original of debtOrigins) {
+      if (original === this.identity.machineId) continue;
+      if (!(await live())) return;
+      try {
+        const snapshot = await this.gw.machines.challengeDebt(
+          this.identity,
+          this.credential,
+          original,
+          bootId,
+          cap,
+          live,
+        );
+        if (!snapshot) continue;
+        if ("type" in snapshot) {
+          await this.sendDebtCompletion(snapshot, cap, remaining);
+          continue;
+        }
+        const { challenge } = snapshot;
+        const text = JSON.stringify(challenge);
+        parseDialInKernelFrame(text, Math.min(cap, this.gw.maxFrameBytes()));
+        if (!(await live())) return;
+        const receipt = await this.waitForDebt(challenge, text, remaining());
+        if (!receipt || !(await live())) return;
+        const final = await this.gw.machines.acceptDebt(
+          this.identity,
+          this.credential,
+          snapshot,
+          receipt,
+          live,
+        );
+        if (final && receipt.ok) {
+          const complete: DialInKernelFrame = {
+            type: "debt.complete",
+            attempt: challenge.attempt,
+            machineId: original,
+            newMachineId: this.identity.machineId,
+          };
+          await this.sendDebtCompletion(complete, cap, remaining);
+        }
+      } catch {
+        // The worker and owner can still settle an outstanding debt. Do not log proof material.
+        this.gw.log.warn("Enrollment settlement unavailable", { deviceId: this.deviceId });
+        return;
+      }
+    }
+  }
+
+  /** Fresh and replayed completion both require the same live replacement. */
+  private async sendDebtCompletion(
+    frame: Extract<DialInKernelFrame, { type: "debt.complete" }>,
+    cap: number,
+    remaining: () => number,
+  ) {
+    if (frame.newMachineId !== this.identity.machineId || !(await this.current(true))) return;
+    const raw = JSON.stringify(frame);
+    if (remaining() > 0 && Buffer.byteLength(raw) <= Math.min(cap, this.gw.maxFrameBytes()))
+      this.socket.send(raw);
+  }
+
+  private async settle(bootId: string | undefined): Promise<boolean> {
+    const challenge = randomUUID();
+    const snapshot = await this.gw.machines.settlement(
+      this.identity,
+      this.credential,
+      challenge,
+      () => this.ownsLease(),
+    );
+    if (!(await this.ownsLease())) return false;
+    if (!snapshot) return true;
+    if (this.protocol !== DEVICE_DIAL_IN_PROTOCOL) return false;
+    const { fence } = snapshot;
+    if (
+      !bootId ||
+      !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(bootId)
+    )
+      return false;
+    const reboot = bootId.toLowerCase() !== snapshot.bootId.toLowerCase();
+    if (!reboot && snapshot.operations.length === 0) return false;
+    const text = JSON.stringify({
+      type: "settle",
+      fence,
+      challenge,
+      // A reboot covers the whole locked snapshot, even when the old work
+      // cannot fit one frame. Never send a truncated operation challenge.
+      evidence: { bootId: snapshot.bootId, operationIds: reboot ? [] : snapshot.operations },
+    });
+    parseDialInKernelFrame(text, this.effectiveCap ?? 0);
+    const timeout = this.gw.settlementTimeoutMs;
+    const start = performance.now();
+    const wall = Date.now();
+    const active = () =>
+      performance.now() - start <= timeout && Date.now() >= wall && Date.now() - wall <= timeout;
+    type Proof = Extract<DialInMachineFrame, { type: "settled"; ok: true }>;
+    const proof = await new Promise<Proof | undefined>((resolve, reject) => {
+      const finish = (result?: Proof) => {
+        clearTimeout(timer);
+        this.ended.signal.removeEventListener("abort", abort);
+        this.receipt = undefined;
+        resolve(result);
+      };
+      const abort = () => finish();
+      const timer = setTimeout(abort, timeout);
+      this.ended.signal.addEventListener("abort", abort, { once: true });
+      this.receipt = (frame) =>
+        finish(
+          frame.ok && frame.fence === fence && frame.challenge === challenge && active()
+            ? frame
+            : undefined,
+        );
+      try {
+        this.socket.send(text);
+      } catch (error) {
+        reject(error);
+        abort();
+      }
+    });
+    if (!proof || !(await this.ownsLease()) || !active()) return false;
+    let complete = false;
+    await this.whileHolding(async () => {
+      complete = await this.gw.machines.confirmSettlement(
+        this.identity,
+        this.credential,
+        snapshot,
+        async () => (await this.ownsLease()) && active() && !this.ended.signal.aborted,
+        bootId,
+        proof,
+      );
+    });
+    return complete && this.ownsLease();
+  }
+
   /** Consecutive failed capacity publications on ping (this socket's own state). */
   private publishFailures = 0;
   private async publishCapacity(): Promise<void> {
@@ -352,7 +584,7 @@ class DeviceConnection {
 
   /**
    * Where other replicas hop a device stream to: the holder record `{ token, address }` next to
-   * the lease (written at the claim, refreshed with the capacity), read only under that token.
+   * the lease (written at ready, refreshed with the capacity), read only under that token.
    */
   private async writeAddress(): Promise<void> {
     await this.gw.redis.eval(
@@ -372,9 +604,14 @@ class DeviceConnection {
   }
 
   /** Opens a stream to the machine on this socket ({@link DialInStreams.openStream}). */
-  openStream(body: unknown, signal: AbortSignal): Promise<DeviceStream> {
-    if (!this.serving) return Promise.reject(new DeviceOfflineError(this.deviceId));
-    return this.streams.openStream(body, signal);
+  async openStream(body: unknown, signal: AbortSignal): Promise<DeviceStream> {
+    const generation = await this.inOrg(() => this.generation(false));
+    if (!this.serving || generation === undefined) throw new DeviceOfflineError(this.deviceId);
+    return this.streams.openStream(
+      body,
+      signal,
+      async () => generation === (await this.inOrg(() => this.generation(false))),
+    );
   }
 
   get deviceId(): string {
@@ -405,7 +642,11 @@ class DeviceConnection {
       HELLO_TIMEOUT_MS,
     );
     this.schedulePing();
-    socket.on("pong", () => {
+    socket.on("pong", (data) => {
+      if (data.length) {
+        this.probes.get(data.toString("hex"))?.pong();
+        return;
+      }
       this.missedPongs = 0;
       this.inOrg(() => this.traffic());
     });
@@ -496,6 +737,23 @@ class DeviceConnection {
       this.close(DEVICE_CLOSE.protocol, "invalid frame");
       return;
     }
+    if (frame.type === "debt.settled") {
+      // A late or replayed receipt has no outstanding matching socket attempt.
+      if (this.protocol !== DEVICE_DIAL_IN_PROTOCOL || this.state === "hello") {
+        await this.close(DEVICE_CLOSE.protocol, "Unexpected debt receipt");
+        return;
+      }
+      this.debtReceipt?.(frame);
+      return;
+    }
+    if (frame.type === "settled") {
+      if (!this.receipt) {
+        await this.close(DEVICE_CLOSE.protocol, "Unexpected settlement receipt");
+        return;
+      }
+      this.receipt(frame);
+      return;
+    }
     if (frame.type === "hello") {
       if (this.state !== "hello") {
         this.close(DEVICE_CLOSE.protocol, "hello sent twice");
@@ -513,19 +771,22 @@ class DeviceConnection {
         return;
       }
       let consent: MachineConsent | undefined;
-      let keys: Pick<DeviceKeysChanged, "keys" | "keysRevision"> | undefined;
       try {
         consent = helloConsent(this.protocol, frame.body);
         if (this.protocol === DEVICE_DIAL_IN_PROTOCOL) {
-          const hello = parseDeviceFrame(frame.body, "hello");
-          keys = { keys: hello.keys ?? [], keysRevision: hello.keysRevision };
+          parseDeviceFrame(frame.body, "hello");
+        } else if (
+          frame.program.debtCommitment !== undefined ||
+          frame.program.debtOrigins !== undefined
+        ) {
+          throw new Error("Settlement requires protocol 9");
         }
       } catch (e) {
-        this.gw.log.warn("device sent an invalid consent in its hello", {
+        this.gw.log.warn("device sent an invalid hello", {
           deviceId: this.deviceId,
           error: errMsg(e),
         });
-        this.close(DEVICE_CLOSE.protocol, "invalid consent");
+        this.close(DEVICE_CLOSE.protocol, "invalid hello");
         return;
       }
       clearTimeout(this.helloTimer);
@@ -533,14 +794,47 @@ class DeviceConnection {
       this.state = "claiming";
       // set before the first await: an event that follows is handled after the hello
       const hello = frame;
-      this.handled = this.welcome(hello, consent, keys);
+      this.handled = this.welcome(hello, consent);
       await this.handled;
       return;
     }
     if (frame.type === "event") {
-      if (this.state === "hello") {
+      if (this.state === "hello" || (!this.ready && this.protocol === DEVICE_DIAL_IN_PROTOCOL)) {
         this.close(DEVICE_CLOSE.protocol, "hello expected");
         return;
+      }
+      // Validate security reports before recording or forwarding them.
+      let event: DeviceBodies["event"] | undefined;
+      if (isMachineSecurityEvent(frame.body)) {
+        try {
+          event = parseDeviceFrame(frame.body, "event");
+          if (event.type === "containment" && this.protocol !== DEVICE_DIAL_IN_PROTOCOL)
+            throw new Error("Unexpected containment report");
+          if (
+            event.type === "service.network.access" &&
+            (this.protocol !== DEVICE_DIAL_IN_PROTOCOL || Buffer.byteLength(text) > 2048)
+          )
+            throw new Error("Invalid access report envelope");
+        } catch (e) {
+          this.gw.log.warn("device sent an invalid security event", {
+            deviceId: this.deviceId,
+            error: errMsg(e),
+          });
+          this.close(DEVICE_CLOSE.protocol, "invalid security event");
+          return;
+        }
+      }
+      if (event?.type === "service.network.access") {
+        // Validate even when full. A blocked ledger must not consume the control queue.
+        if (this.accessInFlight >= MAX_ACCESS_IN_FLIGHT) return;
+        const report = event;
+        this.accessInFlight++;
+        this.accessWrites = this.accessWrites
+          .then(() => this.recordAccess(report))
+          .finally(() => {
+            this.accessInFlight--;
+          });
+        return this.accessWrites;
       }
       if (this.eventsInFlight >= MAX_EVENTS_IN_FLIGHT) {
         if (isServiceEvent(frame.body)) {
@@ -558,20 +852,6 @@ class DeviceConnection {
         });
         this.close(DEVICE_CLOSE.protocol, "too many events in flight; slow down and reconnect");
         return;
-      }
-      // Validate security reports before recording or forwarding them.
-      let event: DeviceBodies["event"] | undefined;
-      if (isMachineSecurityEvent(frame.body)) {
-        try {
-          event = parseDeviceFrame(frame.body, "event");
-        } catch (e) {
-          this.gw.log.warn("device sent an invalid security event", {
-            deviceId: this.deviceId,
-            error: errMsg(e),
-          });
-          this.close(DEVICE_CLOSE.protocol, "invalid security event");
-          return;
-        }
       }
       this.eventsInFlight++;
       // after the hello and the earlier events, in the order they came
@@ -608,29 +888,34 @@ class DeviceConnection {
   private async welcome(
     hello: Extract<DialInMachineFrame, { type: "hello" }>,
     consent: MachineConsent | undefined,
-    keys: Pick<DeviceKeysChanged, "keys" | "keysRevision"> | undefined,
   ): Promise<void> {
     if (!(await this.claim())) return;
+    let canSettleDebt = false;
     try {
-      await this.whileHolding(() =>
-        this.gw.machines.recordConnect(
+      if (!(await this.settle(hello.program.bootId))) {
+        await this.close(DEVICE_CLOSE.internal, "Legacy settlement unconfirmed; reconnect");
+        return;
+      }
+      await this.whileHolding(async () => {
+        canSettleDebt = await this.gw.machines.recordConnect(
           this.identity.machineId,
           { ...hello.program, runId: hello.programRunId },
           consent,
-          keys,
-        ),
-      );
+        );
+      });
     } catch (e) {
       this.gw.log.warn("could not record a device connection", {
         deviceId: this.deviceId,
         error: errMsg(e),
       });
-      if (consent !== undefined || keys !== undefined) {
-        await this.close(DEVICE_CLOSE.internal, "internal error");
-        return;
-      }
+      await this.close(DEVICE_CLOSE.internal, "internal error");
+      return;
     }
     if (this.state !== "holding") return;
+    if (!(await this.current(true))) {
+      await this.close(DEVICE_CLOSE.internal, "Enrollment changed");
+      return;
+    }
     let serving: DialInServing | DialInUnavailable;
     try {
       serving = await this.gw.handlers.forDevice(this.deviceId);
@@ -663,7 +948,15 @@ class DeviceConnection {
     }
     this.accepted = serving;
     try {
+      if (canSettleDebt) await this.reconcileDebt(hello.program);
+      if (this.state !== "holding") return;
       await this.sendReady();
+      // Only now can a worker reach the provider and this socket. Pending
+      // reductions continue to fence work in dispatchGeneration until acknowledged.
+      if (consent && this.serving)
+        await this.whileHolding(() =>
+          this.gw.machines.oweConnectedReductions(this.identity, consent.epoch, this.connectionId),
+        );
       // the device's settings follow the ready (best effort: a machine that misses them gets them
       // with its next hello)
       void this.inOrg(() =>
@@ -734,6 +1027,27 @@ class DeviceConnection {
     return running;
   }
 
+  /** A retry can earn the same receipt if delivery failed after the ledger commit. */
+  private async recordAccess(event: ServiceNetworkAccess): Promise<void> {
+    if (!this.serving) return;
+    try {
+      // Separate from consent reports. Allow one retry per operation at the ledger cap.
+      if (!(await withinDeviceLimit(this.gw.redis, "network-access", this.deviceId, 4096))) return;
+      if (!(await this.current(true))) return;
+      const committed = await this.gw.networks.access(this.identity, event);
+      if (!committed || !(await this.current(true))) return;
+      const ack = JSON.stringify({
+        ...event,
+        type: "service.network.access.ack",
+      } satisfies DialInKernelFrame);
+      if (Buffer.byteLength(ack) <= Math.min(this.effectiveCap ?? 0, this.gw.maxFrameBytes()))
+        this.socket.send(ack);
+    } catch {
+      // Do not log untrusted device fields or database errors containing audit payloads.
+      await this.close(DEVICE_CLOSE.internal, "network observation unavailable");
+    }
+  }
+
   /**
    * Hands one event body to the provider that accepted the hello (dropped otherwise). A consent
    * report is recorded first ({@link MachineConsents.record}), then forwarded; one the kernel
@@ -750,12 +1064,12 @@ class DeviceConnection {
           return;
         }
         await this.whileHolding(async () => {
+          if (event.type === "containment") {
+            if (!this.programRunId) throw new Error("Missing program identity");
+            await this.gw.machines.reportProcessGroup(this.identity, this.programRunId);
+          }
           if (event.type === "consent")
             await this.gw.consents.record(this.identity.machineId, event.consent);
-          else if (event.type === "keys")
-            await this.gw.machines.recordKeys(this.identity.machineId, event);
-          else if (event.type === "signature.refused")
-            await this.gw.machines.recordSignatureRefusal(this.identity, event);
         });
       } catch (e) {
         this.gw.log.warn("could not record a device's security event", {
@@ -766,7 +1080,9 @@ class DeviceConnection {
         return;
       }
     }
-    if (this.state === "closed" || this.accepted === undefined) return;
+    if (event?.type === "containment") return;
+    if (this.state === "closed" || this.accepted === undefined || !(await this.current(false)))
+      return;
     try {
       // read again: a provider switched off (or replaced) since the hello gets no more frames; one
       // switched off closes the machine (a backstop for a lost switch-off notice)
@@ -867,7 +1183,7 @@ class DeviceConnection {
         return false;
       }
       lease.lost.addEventListener("abort", onLost, { once: true });
-      await this.writeAddress();
+      await this.subscribe(deviceStreamCheckTopic(env), () => this.streams.checkAll());
       await this.subscribe(deviceReqTopic(env), () => this.drain());
       await this.subscribe(deviceRevokedTopic(env), (p) => {
         const message = p as Partial<MachineRevokedMessage> | null;
@@ -907,6 +1223,7 @@ class DeviceConnection {
     // the effective capacity: the smaller of the machine's announced limit and the kernel's
     const ready: DialInKernelFrame = {
       type: "ready",
+      ...(this.protocol === DEVICE_DIAL_IN_PROTOCOL && { machineId: this.identity.machineId }),
       connectionId: this.connectionId,
       maxFrameBytes: this.effectiveCap ?? 0,
       ...(this.binaryStreamData && { binaryStreamData: true as const }),
@@ -915,6 +1232,7 @@ class DeviceConnection {
     if (this.effectiveCap === undefined || Buffer.byteLength(raw) > this.effectiveCap)
       throw new Error("Check frame limits: ready cannot fit");
     // published before ready: a reader that sees the machine ready also finds its capacity
+    if (!(await this.current(true))) throw new Error("Enrollment changed before ready");
     await this.publishCapacity();
     if (this.state !== "holding") return;
     this.gw.log.info("device connected", {
@@ -937,7 +1255,7 @@ class DeviceConnection {
   /** Queues one drain of the request list after the ones already queued. */
   private drain(): void {
     this.chain = this.chain
-      .then(() => this.drainOnce())
+      .then(() => this.inOrg(() => this.drainOnce()))
       .catch((e: unknown) => {
         this.gw.log.warn("device request drain failed", {
           deviceId: this.deviceId,
@@ -954,8 +1272,7 @@ class DeviceConnection {
         await this.close(DEVICE_CLOSE.protocol, "Frame capacity changed; reconnect");
         return;
       }
-      // no lease fencing needed: the pop is atomic, so each frame reaches one connection only, and
-      // a holder that lost its lease still talks to the device's own machine (or puts it back)
+      // The pop is atomic. Check current authority and the lease again before dispatch.
       const raw = (await this.gw.redis.eval(
         TAKE,
         1,
@@ -982,6 +1299,19 @@ class DeviceConnection {
         continue;
       }
       const { send, text } = decision;
+      if (send.type === "cancel") this.probes.get(this.probeKey(send.id).toString("hex"))?.cancel();
+      if (
+        send.type === "req" &&
+        this.protocol === DEVICE_DIAL_IN_PROTOCOL &&
+        timedBody(send.body)
+      ) {
+        this.probe(send, decision.queuedAt, cap);
+        continue;
+      }
+      if (send.type === "req" && !(await this.current(cleanupBody(send.body)).catch(() => false))) {
+        await this.store({ id: send.id }, "Machine is not ready for this request");
+        continue;
+      }
       const ttlMs =
         this.gw.graceMs() + (send.type === "req" ? send.deadlineMs : 0) + LIST_TTL_MARGIN_MS;
       if (this.state !== "holding" || this.socket.readyState !== this.socket.OPEN) {
@@ -997,6 +1327,72 @@ class DeviceConnection {
         continue;
       }
       this.socket.send(text);
+    }
+  }
+
+  private probeKey(id: string): Buffer {
+    return Buffer.from(`cp9:${createHash("sha256").update(id, "utf8").digest("hex")}`, "ascii");
+  }
+
+  /** A delayed pong must never hold up the stop and cancellation lane. */
+  private probe(req: RequestFrame, queuedAt: number | undefined, cap: number): void {
+    const { id } = req;
+    const payload = this.probeKey(id);
+    const key = payload.toString("hex");
+    const start = performance.now();
+    const wall = Date.now();
+    const refuse = () => this.store({ id }, "Unable to establish a fresh device deadline; retry");
+    if (queuedAt === undefined || this.probes.size >= 32 || this.probes.has(key) || !this.serving) {
+      void refuse();
+      return;
+    }
+    const finish = () => {
+      clearTimeout(timer);
+      this.probes.delete(key);
+    };
+    const cancel = () => {
+      finish();
+      void refuse();
+    };
+    const timer = setTimeout(cancel, TRANSPORT_BOUND_MS);
+    let consumed = false;
+    const dispatch = async () => {
+      try {
+        const clock = await transitClock(() => this.gw.redis.time());
+        const current = await this.current(false);
+        if (!this.probes.has(key)) return;
+        const now = Date.now();
+        const elapsed = performance.now() - start;
+        if (
+          !current ||
+          elapsed > TRANSPORT_BOUND_MS ||
+          now - wall > TRANSPORT_BOUND_MS ||
+          now < wall ||
+          Math.abs(now - wall - elapsed) > 100 ||
+          this.gw.maxFrameBytes() < cap
+        )
+          return cancel();
+        const text = JSON.stringify(timedFrame(req, queuedAt, clock("end")));
+        if (Buffer.byteLength(text) > cap) return cancel();
+        finish();
+        this.socket.send(text);
+      } catch {
+        if (this.probes.has(key)) cancel();
+        else this.close(DEVICE_CLOSE.internal, "Request delivery failed");
+      }
+    };
+    this.probes.set(key, {
+      cancel,
+      pong: () => {
+        if (consumed) return;
+        consumed = true;
+        void this.inOrg(dispatch);
+      },
+    });
+    try {
+      this.socket.ping(payload);
+    } catch {
+      cancel();
     }
   }
 
@@ -1020,6 +1416,7 @@ class DeviceConnection {
     this.socket.ping();
     // a backstop for a lost nudge (the bus delivers at most once)
     if (this.state === "holding" && this.ready) {
+      this.streams.checkAll();
       void this.publishCapacity().then(
         () => {
           this.publishFailures = 0;
@@ -1139,6 +1536,7 @@ class DeviceConnection {
     // never rejects: timers, listeners and chains call close() without awaiting it
     this.released = (async () => {
       this.ended.abort();
+      for (const probe of this.probes.values()) probe.cancel();
       this.streams.closeAll();
       // a consent write already running ends before a newer connection can claim the lease
       await this.consentWrites;
@@ -1250,6 +1648,7 @@ export class DialInGateway {
   private stopping = false;
   /** How often connections are pinged ({@link PING_INTERVAL_MS}; a test seam). */
   pingIntervalMs = PING_INTERVAL_MS;
+  settlementTimeoutMs = 30000;
   /** How long a machine has to answer a stream open ({@link STREAM_OPEN_TIMEOUT_MS}; test seam). */
   streamOpenTimeoutMs = STREAM_OPEN_TIMEOUT_MS;
   /** How often a held connection re-checks its credential ({@link REAUTH_EVERY_MS}; test seam). */
@@ -1262,8 +1661,13 @@ export class DialInGateway {
       | "authenticate"
       | "isDeviceDeleted"
       | "recordConnect"
-      | "recordKeys"
-      | "recordSignatureRefusal"
+      | "reportProcessGroup"
+      | "settlement"
+      | "confirmSettlement"
+      | "challengeDebt"
+      | "acceptDebt"
+      | "oweConnectedReductions"
+      | "dispatchGeneration"
       | "touch"
       | "oweProviderOffStops"
     >,
@@ -1276,6 +1680,7 @@ export class DialInGateway {
     @Inject(DialInAccess) access: Pick<DialInAccess, "serveStreams">,
     /** The consent reports of connected machines (mid-connection `consent` events). */
     @Inject(MachineConsents) readonly consents: Pick<MachineConsents, "record">,
+    @Inject(ServiceNetworks) readonly networks: Pick<ServiceNetworks, "access">,
     @Inject(DeviceSettingsPush) readonly settings: Pick<DeviceSettingsPush, "sendCurrent">,
   ) {
     // ctx.dialIn.openStream on this process reaches the sockets this gateway holds
@@ -1332,8 +1737,15 @@ export class DialInGateway {
    * ({@link DialInStreams}). Throws `DialInStreamElsewhereError` when another replica holds it
    * (hop to {@link holderAddress}), `DeviceOfflineError` when none does.
    */
-  async openStream(deviceId: string, body: unknown, signal: AbortSignal): Promise<DeviceStream> {
+  async openStream(
+    deviceId: string,
+    body: unknown,
+    signal: AbortSignal,
+    expectedConnectionId?: string,
+  ): Promise<DeviceStream> {
     const conn = this.serving(deviceId);
+    if (conn && expectedConnectionId !== undefined && conn.connectionId !== expectedConnectionId)
+      throw new DeviceOfflineError(deviceId);
     if (conn !== undefined) return conn.openStream(body, signal);
     const holder = await this.redis.get(deviceLeaseKey(deviceId));
     // a connection of this replica still claiming or before ready is not elsewhere
@@ -1445,7 +1857,7 @@ export class DialInGateway {
    */
   connectionCount(): number {
     let n = 0;
-    for (const c of this.connections) if (c.state === "holding") n++;
+    for (const c of this.connections) if (c.serving) n++;
     return n;
   }
 

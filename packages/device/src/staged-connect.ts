@@ -16,6 +16,7 @@ import {
 } from "./client.js";
 import { type ConsentLanguage, consentLanguage } from "./consent/texts.js";
 import type { LiveStatus } from "./control/protocol.js";
+import { DeliveryProofs } from "./deadlines.js";
 import { type OwnedStop, type StagedDevice, unconfirmedStops } from "./staged-device.js";
 import {
   drainStagedSession,
@@ -94,13 +95,13 @@ function defaultSleep(ms: number, signal: AbortSignal): Promise<void> {
 }
 
 /**
- * Connects a staged (protocol 7, `capybara-device/7`) program and serves it until told to stop
+ * Connects a staged (protocol 9, `capybara-device/9`) program and serves it until told to stop
  * (permission activation W3-M), with protocol 2's lifetime rules (`connect`): backoff, liveness,
  * 401 / 426 / replaced / revoked endings, and the kernel's `stop` frame. Each socket is served by
  * {@link serveStagedSession} with the credential's one session state ({@link StagedDevice.states},
- * grace from the credential), the binder and the owner's records; a machine stop exact-stops the
+ * grace from the credential), the owner's records; a machine stop exact-stops the
  * owned work before it is answered; a drain refuses new admissions and ends once the requests and
- * everything the bound backend owns settled.
+ * everything the backend owns settled.
  */
 export function connectStaged(device: StagedDevice, opts: StagedConnectOptions = {}): Connection {
   const err = opts.err ?? ((l: string) => console.error(l));
@@ -194,7 +195,7 @@ export function connectStaged(device: StagedDevice, opts: StagedConnectOptions =
         if (pending.length > 0)
           err(
             `${pending.length} operation(s) still stopping after the stop request: ` +
-              `${pending.map((p) => p.operationId).join(", ")}. They may keep running; check them on this machine.`,
+              `${pending.map((p) => p.tag).join(", ")}. They may keep running; check them on this machine.`,
           );
         return pending;
       });
@@ -217,20 +218,9 @@ export function connectStaged(device: StagedDevice, opts: StagedConnectOptions =
 
   const machine = {
     create: (signal: AbortSignal) => device.create(signal),
-    stop: async (_reason: "revoked" | "deleted", signal: AbortSignal) => {
-      // the machine is going away: nothing new is admitted, the owned work is stopped exactly
-      const pending = await stopOwned(signal);
-      if (pending.length > 0)
-        throw new Error(
-          `The machine stopped admitting work, but ${pending.length} operation(s) are still ` +
-            `stopping: ${pending.map((p) => p.operationId).join(", ")}`,
-        );
-    },
-    stopped: (reason: "revoked" | "deleted") =>
-      finish({
-        exit: 0,
-        message: reason === "revoked" ? DISCONNECTED_MESSAGE : DELETED_MESSAGE,
-      }),
+    resume: device.resume,
+    suspend: device.suspend,
+    destroy: device.destroy,
     // the envelope's `stop`: the kernel asks for a drain (then exit 0) or an immediate stop
     kernelStop: (reason: "drain" | "stop") => (reason === "drain" ? drain() : kernelStop()),
     settings: (settings: DeviceSettings) => {
@@ -256,7 +246,9 @@ export function connectStaged(device: StagedDevice, opts: StagedConnectOptions =
   const runSession = (cred: Credential): Promise<SessionEnd> =>
     new Promise<SessionEnd>((resolveSession) => {
       session = resolveSession;
+      const proofs = new DeliveryProofs();
       const sock = new WebSocket(cred.connectUrl, {
+        autoPong: false,
         headers: {
           Authorization: `Bearer ${cred.credential}`,
           "X-Capybara-Device-Protocol": DEVICE_DIAL_IN_PROTOCOL,
@@ -265,11 +257,8 @@ export function connectStaged(device: StagedDevice, opts: StagedConnectOptions =
       ws = sock;
       let liveness: ReturnType<typeof setTimeout> | undefined;
       let stable: ReturnType<typeof setTimeout> | undefined;
+      let unwatchContainment: (() => void) | undefined;
       let consentWatch: { close(): void } | undefined;
-      let keysWatch: { close(): void } | undefined;
-      // signatures refused outside an operation (a host start, a service's verify) are reported
-      // on this connection for the kernel's audit
-      let refusals: (() => void) | undefined;
       let served: ReturnType<typeof serveStagedSession> | undefined;
       let opened = false;
       let answered = false;
@@ -279,7 +268,13 @@ export function connectStaged(device: StagedDevice, opts: StagedConnectOptions =
         clearTimeout(liveness);
         liveness = setTimeout(() => sock.terminate(), livenessMs);
       };
-      sock.on("ping", heard);
+      sock.on("ping", (data) => {
+        heard();
+        if (sock.readyState === WebSocket.OPEN) {
+          proofs.ping(data);
+          sock.pong(data);
+        }
+      });
       sock.on("message", heard);
       sock.on("open", () => {
         opened = true;
@@ -293,8 +288,6 @@ export function connectStaged(device: StagedDevice, opts: StagedConnectOptions =
         void (async () => {
           // what the hello carried: a consent event is sent only for another epoch or revision
           let sent = "";
-          // the keys revision the hello carried: a keys event goes only for another one
-          let sentKeys = "";
           try {
             const report = await device.report({
               ...(opts.programVersion !== undefined && { programVersion: opts.programVersion }),
@@ -303,25 +296,28 @@ export function connectStaged(device: StagedDevice, opts: StagedConnectOptions =
             });
             if (sock.readyState !== WebSocket.OPEN) return;
             sent = consentKey(report.body.consent);
-            sentKeys = consentKey(report.body.keysRevision);
             served = serveStagedSession(
               sock,
               report,
               cred,
               device.backend(),
-              device.handle,
               state,
-              device.binder,
               device.owner,
               machine,
               device.services,
+              proofs,
+              device.debtKeys,
             );
           } catch (error) {
             err(`Cannot report this device: ${(error as Error).message}`);
             sock.close(4400, "Device report unavailable; reconnect");
             return;
           }
-          // the owner changed the consent on the machine (the CLI, a dialog's answer, a removed
+          unwatchContainment = device.containment?.watch(() => {
+            if (!served?.event({ type: "containment", containment: "process-group" }))
+              sock.close(1011, "Refresh containment report");
+          });
+          // the owner changed the consent on the machine (the CLI, a removed
           // file): the new consent goes to the deployment as an event, compared against what was
           // sent last, so a change made while the hello was built is still announced
           consentWatch = device.consent.watch(
@@ -336,31 +332,6 @@ export function connectStaged(device: StagedDevice, opts: StagedConnectOptions =
                   "The consent does not fit the connection's frame capacity; the deployment " +
                     "learns the change at the next connection.",
                 );
-            },
-            { pollMs: consentPollMs },
-          );
-          refusals = device.signatures.onRefusal((e) => {
-            if (served?.ready()) served.event(e);
-          });
-          // the pinned keys changed (a signed key added or removed, `keys remove` on the machine):
-          // the deployment hears the new set and revision, as for the consent
-          let reading = false;
-          keysWatch = device.signatures.keys.watch(
-            () => {
-              if (reading || !served?.ready() || sock.readyState !== WebSocket.OPEN) return;
-              const keysRevision = device.signatures.keys.revision();
-              const key = consentKey(keysRevision);
-              if (key === sentKeys) return;
-              reading = true;
-              void device.signatures.keys
-                .report()
-                .then((keys) => {
-                  if (served?.event({ type: "keys", keys, keysRevision })) sentKeys = key;
-                })
-                .catch(() => {})
-                .finally(() => {
-                  reading = false;
-                });
             },
             { pollMs: consentPollMs },
           );
@@ -393,9 +364,8 @@ export function connectStaged(device: StagedDevice, opts: StagedConnectOptions =
       sock.on("close", (code, reason) => {
         clearTimeout(liveness);
         clearTimeout(stable);
+        unwatchContainment?.();
         consentWatch?.close();
-        keysWatch?.close();
-        refusals?.();
         if (ws === sock) ws = undefined;
         if (!stopping && !exitAfterStop) {
           const why = reason.toString("utf8");

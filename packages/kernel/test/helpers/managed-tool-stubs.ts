@@ -2,13 +2,12 @@ import { posix } from "node:path";
 import {
   DEFAULT_SANDBOX_ROOTS,
   type SandboxHandle,
-  type SandboxPreparation,
-  type SandboxPreparationScope,
   type SandboxRoots,
   SandboxScopeDeniedError,
 } from "@capybara-hq/plugin-sdk";
 import type { ExecutionClaim } from "../../src/runtime/run-execution.js";
 import { attachmentsDir } from "../../src/sandbox/attachments-path.js";
+import type { PreparationPurpose, SandboxPreparation } from "../../src/sandbox/held-operations.js";
 import type { ManagedDeviceContextPort } from "../../src/sandbox/managed-device-context.js";
 import type {
   HeldDeviceContextEvidence,
@@ -40,7 +39,7 @@ export interface ManagedEntry {
 
 /** One trusted preparation the kernel staged through `beforeUser` (`staging.prepare`). */
 export interface StagedPreparation {
-  purpose: SandboxPreparationScope["purpose"];
+  purpose: PreparationPurpose;
   roots: readonly string[];
 }
 

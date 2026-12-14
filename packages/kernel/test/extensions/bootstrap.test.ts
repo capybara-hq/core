@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { existsSync } from "node:fs";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -9,6 +10,7 @@ import {
   type BootstrapManifest,
   bootstrapFileName,
   PRIVATE_ENDPOINT_KEY_PREFIX,
+  SDK_VERSION,
 } from "@capybara-hq/plugin-sdk";
 import {
   type FakeNpmPackage,
@@ -39,6 +41,7 @@ import { bootstrapManifestSha256 } from "../../src/extensions/bootstrap-manifest
 import { enabledExtensionsByOrg, isExtensionEnabled } from "../../src/extensions/enabled.js";
 import { ExtensionHost } from "../../src/extensions/host.js";
 import { ExtensionLifecycle } from "../../src/extensions/lifecycle.js";
+import { readExtensionPackage } from "../../src/extensions/package.js";
 import { ExtensionRevocations } from "../../src/extensions/revocation.js";
 import { asPlatform, withOrgScope } from "../../src/infra/database/org-scope.js";
 import { REDIS } from "../../src/infra/tokens.js";
@@ -50,6 +53,7 @@ import {
   readDeploymentPrivateEndpointGaps,
 } from "../../src/net/private-endpoint-preflight.js";
 import type { KernelOverride } from "../../src/overrides.js";
+import { DeviceProviders } from "../../src/sandbox/providers.js";
 import { StorageService } from "../../src/storage/storage.service.js";
 import { ToolRegistry } from "../../src/tools/registry.js";
 import {
@@ -58,12 +62,14 @@ import {
 } from "../helpers/approve-configured-fixture.js";
 import { truncateTables } from "../helpers/db.js";
 import { onlyBuiltins } from "../helpers/disabled-tools.js";
+import { blobsFor } from "../helpers/extensions.js";
 import { accountsFor } from "../helpers/identity.js";
 import { MODEL_FAKE } from "../helpers/model-plugins.js";
 import { approveBody } from "../helpers/permissions.js";
 import {
   bootstrapFixture,
   bootstrapPreseed,
+  fakeDialInPkg,
   lifePkg,
   packFake,
   pluginTgz,
@@ -206,6 +212,163 @@ afterAll(async () => {
   await destroyDb?.();
   await rm(extensionsDir, { recursive: true, force: true });
   await Promise.all([pgc?.stop(), rd?.stop()]);
+});
+
+describe("an incompatible provider pin", () => {
+  afterAll(stopAll);
+
+  it("records the refusal without loading code and installs the next compatible pin", async () => {
+    await reset();
+    const bytes = await pluginTgz({
+      manifest: { name: "old-provider" },
+      extension: {
+        manifest: {
+          provides: ["device-provider@1"],
+          permissions: { dialIn: { protocol: "local/1" } },
+        },
+        entry: 'throw new Error("must never be evaluated")',
+      },
+    });
+    const other = { bytes: await lifePkg({ name: "alpha", version: "1.0.0" }), required: true };
+    const fx = await fixture([{ bytes, required: false }, other]);
+    const first = await boot(fx);
+    expect(first.app.get(ExtensionHost).current("alpha")).toBeDefined();
+    expect(await installs()).toEqual([expect.objectContaining({ name: "alpha" })]);
+    expect(await audits("bootstrap.completed")).toMatchObject([
+      {
+        detail: {
+          results: expect.arrayContaining([
+            {
+              name: "old-provider",
+              version: "1.0.0",
+              action: "refused",
+              leftDisabled: expect.objectContaining({
+                code: "incompatible_extension_point",
+                offered: "device-provider@1",
+                accepted: "device-provider@2",
+              }),
+            },
+          ]),
+        },
+      },
+    ]);
+    await stopAll();
+    await boot(fx);
+    expect(await audits("bootstrap.completed")).toHaveLength(1);
+    await stopAll();
+    const next = await boot(
+      await fixture([
+        { bytes: await lifePkg({ name: "old-provider", version: "2.0.0" }), required: false },
+        other,
+      ]),
+    );
+    expect(next.app.get(ExtensionHost).current("old-provider")?.manifest.version).toBe("2.0.0");
+  });
+});
+
+describe("an enabled provider stored before the kernel changed device-provider majors", () => {
+  afterAll(stopAll);
+
+  it("refuses the unchanged install on convergence and registers the refreshed provider", async () => {
+    await reset();
+    const name = "stored-device";
+    const version = "0.0.1";
+    const marker = join(extensionsDir, "stored-device-evaluated");
+    const bytes = await pluginTgz({
+      manifest: { name, version },
+      extension: {
+        manifest: { provides: ["device-provider@1"] },
+        entry: [
+          'import { writeFileSync } from "node:fs";',
+          'import { defineExtension } from "@capybara-hq/plugin-sdk";',
+          `writeFileSync(${JSON.stringify(marker)}, "evaluated");`,
+          `export default defineExtension({ name: "${name}", version: "${version}", sdk: "^0.1.0-rc.0",`,
+          `  provides: ["device-provider@1"], permissions: {}, setup() { writeFileSync(${JSON.stringify(marker)}, "setup"); } });`,
+        ].join("\n"),
+      },
+    });
+    const old = await fixture([{ bytes, required: false }]);
+    // Persist the previous kernel's completed run and actual archive. The current kernel
+    // would refuse a fresh import before it could create this enabled install.
+    const maxBytes = 4 * 1024 * 1024;
+    const pkg = await readExtensionPackage(bytes, { maxBytes, hostSdkVersion: SDK_VERSION });
+    await blobsFor(db, { maxBytes }).put(pkg, bytes, {
+      source: "bootstrap",
+      ref: name,
+      actor: null,
+      store: "pg",
+    });
+    await db
+      .insertInto("extension_installs")
+      .values({
+        name,
+        version,
+        sha256: pkg.sha256,
+        source: "bootstrap",
+        desired_state: "enabled",
+      })
+      .execute();
+    const results = [{ name, version, action: "installed" }];
+    await db
+      .insertInto("bootstrap_runs")
+      .values({
+        manifest_sha256: bootstrapManifestSha256(old.manifest),
+        completed_at: new Date(),
+        results: JSON.stringify(results),
+      })
+      .execute();
+    const inventory = async (req: Req) => {
+      const res = await req({ method: "GET", url: "/api/v1/admin/extensions" });
+      expect(res.statusCode, res.body).toBe(200);
+      return res.json();
+    };
+    const restarted = await boot(old);
+    await loginAdmin(restarted);
+    await restarted.app.get(ExtensionLifecycle).reconcile("test");
+    expect(await db.selectFrom("bootstrap_runs").select("results").execute()).toEqual([
+      { results },
+    ]);
+    expect(await installs()).toMatchObject([{ name, version, desired_state: "enabled" }]);
+    expect(
+      await db
+        .selectFrom("extension_replica_status")
+        .select(["state", "detail"])
+        .where("plugin", "=", name)
+        .execute(),
+    ).toContainEqual({
+      state: "failed",
+      detail: expect.stringContaining("device-provider@2"),
+    });
+    expect(restarted.app.get(ExtensionHost).current(name)).toBeUndefined();
+    expect(restarted.app.get(DeviceProviders).forDevice(name)).toBeUndefined();
+    expect(existsSync(marker)).toBe(false);
+    expect(await inventory(admin)).toMatchObject({
+      extensions: expect.arrayContaining([expect.objectContaining({ name, version })]),
+      bootstrapRefusals: [
+        {
+          name,
+          version,
+          action: "refused",
+          leftDisabled: {
+            code: "incompatible_extension_point",
+            offered: "device-provider@1",
+            accepted: "device-provider@2",
+          },
+        },
+      ],
+    });
+    await stopAll();
+
+    const next = await fixture([{ bytes: await fakeDialInPkg({ name }), required: false }]);
+    const refreshed = await boot(next);
+    expect(refreshed.app.get(DeviceProviders).forDevice(name)).toMatchObject({
+      plugin: name,
+      version: "0.1.0",
+      impl: { dialIn: expect.any(Object) },
+    });
+    expect((await inventory(await session(refreshed, "root"))).bootstrapRefusals).toEqual([]);
+    expect(existsSync(marker)).toBe(false);
+  });
 });
 
 describe("a fresh deployment", () => {
@@ -1207,6 +1370,41 @@ describe("obtaining the packages: offline directory, else npm (startup bootstrap
     await stopAll();
     await reg?.stop();
     reg = undefined;
+  });
+
+  it("retains refused downloads for complete offline approval review across starts", async () => {
+    const fx = await fixture(
+      [
+        { bytes: await lifePkg({ name: "alpha", version: "1.0.0" }) },
+        {
+          bytes: await pluginTgz({
+            manifest: { name: "old-provider" },
+            extension: {
+              manifest: {
+                provides: ["device-provider@1"],
+                permissions: { dialIn: { protocol: "local/1" } },
+              },
+            },
+          }),
+          required: false,
+        },
+      ],
+      { source: "npm" },
+    );
+    await serve(fx.packages);
+    const config = {
+      extensions: [],
+      extensionPermissions: { autoApprove: false },
+      bootstrap: { approvedReviews: [await bootstrapPreseed(fx)] },
+      packages: { npmRegistry: reg?.url },
+    };
+    for (let n = 0; n < 2; ++n) {
+      const k = await boot(fx, config);
+      expect(k.app.get(ExtensionHost).current("alpha")?.manifest.version).toBe("1.0.0");
+      expect((await installs()).map((r) => r.name)).toEqual(["alpha"]);
+      expect(tarballs()).toHaveLength(2);
+      await stopAll();
+    }
   });
 
   it("a registry mirror serves pinned bytes without any startup attestation request", async () => {

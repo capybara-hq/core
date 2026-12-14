@@ -1,14 +1,11 @@
 import { randomUUID } from "node:crypto";
-import {
-  canonicalHost,
-  parseSignedApproval,
-  type SignedApproval,
-  statementDigestId,
-  validatePrivateHost,
-} from "@capybara-hq/plugin-sdk";
+import { canonicalHost, validatePrivateHost } from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable } from "@nestjs/common";
 import { sql } from "kysely";
+import type { KernelSchemaDb } from "../db/kernel-schema.js";
 import { deviceNotFound } from "../devices/errors.js";
+import { changeAuthority } from "../devices/grant-lifecycle.js";
+import { readEnrollment } from "../devices/owner-consent.js";
 import { ApiError } from "../errors.js";
 import { audit } from "../identity/audit.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
@@ -16,13 +13,11 @@ import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { OutboxService } from "../infra/outbox/outbox.service.js";
 import { type OrgRole, roleAtLeast } from "../orgs/roles.js";
-import { SignedOps } from "../signing/signed-ops.js";
-import { isExecutionMethod } from "./operation-authority-types.js";
 import { PermissionAuthorityEpochStore } from "./permission-authority-epochs.js";
 import { assertAuthorityWriteHeld, PermissionAuthorityLock } from "./permission-authority-lock.js";
 import { PermissionCeilingWrites } from "./permission-ceiling-writes.js";
-import { type PrivateHostPredecessor, privateHostProofDigest } from "./private-host-proof.js";
-
+import { exactBrowserHost } from "./private-destination.js";
+import { ServiceNetworks } from "./service-networks.js";
 /** The outbox job a private host's revoke owes: kill the device's commands that may hold it. */
 export const PRIVATE_HOST_REVOKE_JOB = "device-private-host-revoke";
 
@@ -70,11 +65,11 @@ export class DevicePrivateHosts {
     @Inject(PermissionAuthorityEpochStore) private readonly epochs: PermissionAuthorityEpochStore,
     @Inject(PermissionCeilingWrites) private readonly ceilings: PermissionCeilingWrites,
     @Inject(OutboxService) private readonly outbox: OutboxService,
-    @Inject(SignedOps) private readonly signedOps: SignedOps,
+    @Inject(ServiceNetworks) private readonly networks: ServiceNetworks,
   ) {}
 
   /**
-   * Remembers `host` on `deviceId` (only a signed recovery replaces a live proof), audits
+   * Remembers `host` on `deviceId`, audits
    * `device.private_host_granted` and bumps the device epoch. The caller holds the device write
    * lock of `{ orgId, deviceId }`. `grantedBy` must be the device's owner: any other account is
    * refused (`forbidden`) and nothing is written. Returns the live row.
@@ -86,8 +81,6 @@ export class DevicePrivateHosts {
     host: string;
     approvalId: string | null;
     grantedBy: string;
-    signature?: SignedApproval | null;
-    replace?: PrivateHostPredecessor | null;
   }): Promise<DevicePrivateHost> {
     const { orgId, deviceId } = input;
     assertAuthorityWriteHeld({ orgId, deviceId }, "device");
@@ -95,60 +88,21 @@ export class DevicePrivateHosts {
     if (validatePrivateHost(host).length > 0)
       throw new ApiError("validation_failed", `${input.host} is not a private host`);
     const t = this.db.db;
-    const prior =
-      input.replace && input.signature
-        ? await t
-            .selectFrom("device_private_hosts")
-            .select(["id", "signature"])
-            .where("org_id", "=", orgId)
-            .where("device_id", "=", deviceId)
-            .where("host", "=", host)
-            .where("id", "=", input.replace.id)
-            .where(privateHostProofDigest, "=", input.replace.digest)
-            .where("revoked_at", "is", null)
-            .forUpdate()
-            .executeTakeFirst()
-        : undefined;
-    if (input.replace !== undefined && !prior)
-      throw new ApiError("conflict", `The remembered approval for ${host} changed. Approve again.`);
-    // The matching row stays locked through the write. Only a new grant can insert a row.
-    const signature = input.signature ? JSON.stringify(input.signature) : null;
-    const inserted = prior
-      ? await sql<{ id: string }>`
-      UPDATE capybara.device_private_hosts h
-      SET signature = ${signature}::jsonb, approval_id = ${input.approvalId}
-      FROM capybara.devices d
-      WHERE h.id = ${prior.id} AND h.org_id = ${orgId} AND h.device_id = ${deviceId}
-        AND d.id = h.device_id AND d.org_id = h.org_id AND d.deleted_at IS NULL
-        AND d.owner_account_id = ${input.grantedBy}
-      RETURNING h.id`.execute(t)
-      : await sql<{ id: string }>`
-      INSERT INTO capybara.device_private_hosts (id, org_id, device_id, host, approval_id, granted_by, signature)
-      SELECT ${randomUUID()}, d.org_id, d.id, ${host}, ${input.approvalId}, d.owner_account_id, ${signature}::jsonb
+    const enrollment = await readEnrollment(t, { orgId, deviceId, accountId: input.grantedBy });
+    if (!enrollment) throw new ApiError("forbidden", "The device enrollment is unavailable.");
+    const inserted = await sql<{ id: string }>`
+      INSERT INTO capybara.device_private_hosts (id, org_id, device_id, host, approval_id, granted_by)
+      SELECT ${randomUUID()}, d.org_id, d.id, ${host}, ${input.approvalId}, d.owner_account_id
       FROM capybara.devices d
       WHERE d.id = ${deviceId} AND d.org_id = ${orgId} AND d.deleted_at IS NULL
         AND d.owner_account_id = ${input.grantedBy}
-      ON CONFLICT (device_id, host) WHERE revoked_at IS NULL DO UPDATE
-      SET signature = EXCLUDED.signature, approval_id = EXCLUDED.approval_id
-      WHERE device_private_hosts.signature IS NULL AND EXCLUDED.signature IS NOT NULL
+      ON CONFLICT (device_id, host) WHERE revoked_at IS NULL DO NOTHING
       RETURNING id`.execute(t);
     const live = await this.liveRow(orgId, deviceId, host);
     if (!live || live.grantedBy !== input.grantedBy)
       throw new ApiError("forbidden", "Only the device's owner remembers a private host on it");
     if (inserted.rows.length === 0) return live;
-    if (prior?.signature && input.signature) {
-      let old: SignedApproval | undefined;
-      try {
-        old = parseSignedApproval(prior.signature);
-      } catch {
-        // Malformed saved data must not prevent a fresh approval.
-      }
-      if (old?.statement.kind === "private-host" && old.statement.subject === host) {
-        const digest = await statementDigestId(old.statement);
-        if (digest !== (await statementDigestId(input.signature.statement)))
-          await this.signedOps.owe(orgId, deviceId, { type: "revocations", digests: [digest] });
-      }
-    }
+    await this.networks.invalidate(orgId, deviceId);
     await audit(t, {
       actorAccountId: input.grantedBy,
       orgId,
@@ -156,7 +110,7 @@ export class DevicePrivateHosts {
       target: deviceId,
       detail: {
         hostId: live.id,
-        signed: input.signature != null,
+
         deviceId,
         host,
         ...(input.approvalId !== null && { approvalId: input.approvalId }),
@@ -201,13 +155,12 @@ export class DevicePrivateHosts {
   }): Promise<boolean> {
     const { orgId, deviceId } = input;
     const subject = { orgId, deviceId };
-    // SignedOps advances the sequence on the device row before owing the operation.
     await this.db
       .selectFrom("devices")
       .select("id")
       .where("org_id", "=", orgId)
       .where("id", "=", deviceId)
-      .forUpdate()
+      .forNoKeyUpdate()
       .executeTakeFirst();
     await this.locks.acquire(subject, { kind: "write", level: "device" });
     const row = await this.db
@@ -217,25 +170,24 @@ export class DevicePrivateHosts {
       .where("org_id", "=", orgId)
       .where("device_id", "=", deviceId)
       .where("revoked_at", "is", null)
-      .returning(["id", "host", "signature"])
+      .returning(["id", "host"])
       .executeTakeFirst();
     if (!row) return false;
-    if (row.signature !== null) {
-      const digest = await statementDigestId(parseSignedApproval(row.signature).statement);
-      await this.signedOps.owe(orgId, deviceId, { type: "revocations", digests: [digest] });
-    }
-    // phase 1: the device cannot tell which command holds the host, so every running and
-    // background command of the device is killed
     const running = await this.db
       .selectFrom("sandbox_operation_intents")
-      .select(["operation_id", "method"])
+      .select(["tag", "rules"])
       .where("org_id", "=", orgId)
       .where("device_id", "=", deviceId)
+      .where("legacy", "=", false)
+      .where("method", "in", ["exec", "background"])
       .where("state", "in", ["admitted", "dispatching", "started-or-unknown", "background-running"])
       .execute();
     const tags = running
-      .filter((r) => isExecutionMethod(r.method as never))
-      .map((r) => r.operation_id)
+      .flatMap((r) =>
+        r.tag && (!Array.isArray(r.rules?.privateHosts) || r.rules.privateHosts.includes(row.host))
+          ? [r.tag]
+          : [],
+      )
       .sort();
     await this.db
       .updateTable("device_private_hosts")
@@ -243,9 +195,13 @@ export class DevicePrivateHosts {
       .where("id", "=", row.id)
       .where("org_id", "=", orgId)
       .execute();
-    await this.ceilings.publishLocked(subject, "device", (_scope, intent) =>
-      isExecutionMethod(intent.method as never),
+    await changeAuthority(this.db.db, this.outbox, orgId, "private-host", row.id, "host_withdrawn");
+    await this.ceilings.publishLocked(
+      subject,
+      "device",
+      (_rules, intent) => intent.tag !== null && tags.includes(intent.tag),
     );
+    await this.networks.invalidate(orgId, deviceId);
     await audit(this.db.db, {
       actorAccountId: input.actorAccountId,
       orgId,
@@ -257,7 +213,6 @@ export class DevicePrivateHosts {
         host: row.host,
         killed: tags.length,
         ...input.auditDetail,
-        signed: row.signature !== null,
       },
     });
     await this.outbox.add({
@@ -361,4 +316,75 @@ function viewOf(r: {
     grantedBy: r.granted_by,
     createdAt: r.created_at,
   };
+}
+
+/** Only the exact conversation's human decisions can authorize a private Browser context.
+ * A remembered approval needs its live host row. A once-only decision ends with its run. */
+export async function browserPrivateHosts(
+  db: KernelSchemaDb,
+  input: { orgId: string; deviceId: string; accountId: string; conversationId: string },
+): Promise<{ id: string; host: string }[]> {
+  const { orgId, deviceId, accountId, conversationId } = input;
+  const current = await readEnrollment(db, input);
+  if (!current) return [];
+  const rows = await db
+    .selectFrom("approvals as a")
+    .innerJoin("conversations as c", "c.id", "a.conversation_id")
+    .innerJoin("runs as r", "r.id", "a.run_id")
+    .leftJoin("device_private_hosts as h", (j) =>
+      j
+        .on("h.id", "=", sql<string>`a.detail->>'rememberedHostId'`)
+        .on("h.org_id", "=", orgId)
+        .on("h.device_id", "=", deviceId)
+        .on("h.granted_by", "=", accountId)
+        .on("h.revoked_at", "is", null),
+    )
+    .select(["a.id", "a.detail", "a.scope", "h.host", "h.id as hostId"])
+    .where("a.org_id", "=", orgId)
+    .where("c.org_id", "=", orgId)
+    .where("c.id", "=", conversationId)
+    .where("c.account_id", "=", accountId)
+    .where("c.deleted_at", "is", null)
+    .where("c.device_id", "=", deviceId)
+    .where("r.conversation_id", "=", conversationId)
+    .where("r.trigger_account_id", "=", accountId)
+    .where("r.automation_run_id", "is", null)
+    .where("a.kind", "=", "network")
+    .where("a.status", "=", "approved")
+    .where("a.requested_for", "=", accountId)
+    .where("a.decided_by", "=", accountId)
+    .where((eb) =>
+      eb.or([
+        eb("h.id", "is not", null),
+        eb.and([
+          eb("a.scope", "=", "once"),
+          eb("r.status", "in", ["running", "queued", "waiting"]),
+        ]),
+      ]),
+    )
+    .execute();
+  return rows.flatMap((r) => {
+    const d = r.detail as {
+      sessionConfirmed?: boolean;
+      class?: string;
+      deviceId?: string;
+      machineId?: string;
+      epoch?: string;
+      grantedHosts?: unknown;
+    } | null;
+    if (
+      !d?.sessionConfirmed ||
+      d.class !== "private" ||
+      d.deviceId !== deviceId ||
+      d.machineId !== current.machineId ||
+      d.epoch !== current.ceiling.epoch ||
+      !Array.isArray(d.grantedHosts)
+    )
+      return [];
+    return d.grantedHosts.flatMap((host) => {
+      if (!exactBrowserHost(host)) return [];
+      if (r.scope === "always" && r.hostId && r.host === host) return [{ id: r.hostId, host }];
+      return r.scope === "once" ? [{ id: r.id, host }] : [];
+    });
+  });
 }

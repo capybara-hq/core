@@ -1,33 +1,30 @@
 import { type ChildProcess, spawn } from "node:child_process";
-import { EventEmitter } from "node:events";
+import { createHash } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
-import { mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { createConnection } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { PassThrough, type Writable } from "node:stream";
+import type { Writable } from "node:stream";
 import {
   DEVICE_SERVICE_EVENT_SOCKET_ENV,
   DEVICE_SERVICE_INSTALL_ENV,
   DEVICE_SERVICE_INSTALL_KEY_FILE,
+  DEVICE_SERVICE_PLACEMENT_ENV,
   DEVICE_SERVICE_SOCKET_ENV,
   DEVICE_SERVICE_STATE_ENV,
   DEVICE_SERVICE_WORKSPACE_ENV,
   deviceServiceFilesDigest,
   encodeServiceEventFrame,
+  type ServiceAdmission,
 } from "@capybara-hq/plugin-sdk";
 import { afterEach, expect, it, vi } from "vitest";
-import { runCli } from "../src/cli.js";
 import { connectionDir } from "../src/connections.js";
 import { CONSENT_FILE, ConsentStore, validHostPath } from "../src/consent/consent-store.js";
-import type { Dialog, DialogAnswer, DialogChild, DialogSpawn } from "../src/consent/dialog.js";
-import { HeadlessDialog, pickDialog } from "../src/consent/dialog.js";
-import { PromptsQueue } from "../src/consent/prompts-queue.js";
-import type { DialogQuestion } from "../src/consent/texts.js";
 import { deviceSandboxHome, osRoots } from "../src/exec/shared.js";
 import { fixedRules } from "../src/rules/fixed.js";
 import { effectiveWriteRoots } from "../src/rules/write-roots.js";
-import { HOST_CONSENT_REASONS, HostConsent } from "../src/services/host-consent.js";
+import { HostConsent } from "../src/services/host-consent.js";
 import type { ServiceEventMessage } from "../src/services/host-events.js";
 import {
   HOST_SWEEP_PENDING_MESSAGE,
@@ -41,6 +38,7 @@ import {
 } from "../src/services/host-launcher.js";
 import { defaultInstallCacheRoot, type InstallCache } from "../src/services/install-cache.js";
 import { serveServiceOp } from "../src/services/ops.js";
+import { Placements } from "../src/services/placements.js";
 import {
   HOST_SERVICE_START_TIMEOUT_MS,
   type ServiceLauncher,
@@ -48,8 +46,6 @@ import {
   serviceInstallRoot,
   serviceRoot,
 } from "../src/services/supervisor.js";
-import { writeCredential } from "../src/state.js";
-import { signedHostStarts } from "./helpers/no-widening.js";
 import { bytes, echoLauncher, text } from "./service-fixture.js";
 
 const cleanups: (() => Promise<unknown>)[] = [];
@@ -60,6 +56,12 @@ afterEach(async () => {
 const signal = () => AbortSignal.timeout(10_000);
 const b64 = (s: string) => Buffer.from(s, "utf8").toString("base64");
 const KEY = "ext.agents";
+const hostStop = {
+  service: KEY,
+  placementId: "p",
+  machineId: "01234567-89ab-4abc-8123-456789abcdef",
+};
+const stopHost = { op: "service.stopHost", ...hostStop };
 
 function deferred<T = void>() {
   let resolve!: (value: T) => void;
@@ -71,17 +73,15 @@ function deferred<T = void>() {
 
 async function fixture(
   o: {
+    verifyHostExit?: (service?: string) => boolean;
     hostLauncher?: ServiceLauncher;
     root?: string;
     pollMs?: number;
     watch?: boolean;
+    machineId?: string;
     /** Another connection's directory to read the consent from. */
     consentDir?: string;
     installCache?: InstallCache;
-    /** The answers the fake dialog gives, in order (then Not now). */
-    answers?: DialogAnswer[];
-    /** Another dialog (default: the fake one answering {@link answers}). */
-    dialog?: ((queue: PromptsQueue) => Dialog) | null;
     beforeLaunch?: () => Promise<void>;
     /** The clock of the remembered refusals. */
     now?: () => number;
@@ -100,28 +100,14 @@ async function fixture(
   const sandboxed = echoLauncher();
   const host = echoLauncher();
   const consent = new ConsentStore(o.consentDir ?? connDir);
-  const queue = new PromptsQueue(o.consentDir ?? connDir);
-  // the fake dialog records what it is asked and answers from the list
-  const asked: DialogQuestion[] = [];
-  const answers = o.answers ?? [];
-  const dialog: Dialog = o.dialog?.(queue) ?? {
-    ask: async (q) => {
-      asked.push(q);
-      return { answer: answers.shift() ?? "not-now" };
-    },
-  };
   const supervisor = new ServiceSupervisor({
     deviceDir,
     workspace,
+    machineId: () => o.machineId,
     launcher: () => sandboxed.launcher,
+    hostConsent: new HostConsent(consent),
+    ...(o.verifyHostExit && { verifyHostExit: o.verifyHostExit }),
     hostLauncher: () => o.hostLauncher ?? host.launcher,
-    hostConsent: new HostConsent(consent, {
-      dialog: () => (o.dialog === null ? undefined : dialog),
-      queue,
-      ...(o.now && { now: o.now }),
-    }),
-    // every start treated as signed: the signature gate has its own tests (host-verify.test.ts)
-    hostSignatures: signedHostStarts(),
     ...(o.installCache && { installCache: o.installCache }),
     ...(o.pollMs !== undefined && { hostConsentPollMs: o.pollMs }),
     ...(o.watch !== undefined && { hostConsentWatch: o.watch }),
@@ -130,15 +116,12 @@ async function fixture(
     ...(o.beforeLaunch && { beforeLaunch: o.beforeLaunch }),
   });
   cleanups.push(() => supervisor.stopAll({ includeHost: true, signal: signal() }));
-  return { root, deviceDir, connDir, supervisor, sandboxed, host, consent, queue, asked, answers };
+  return { root, deviceDir, connDir, supervisor, sandboxed, host, consent };
 }
 
-/** The owner turns host services on and approves `f` of the service (as a dialog's Allow does). */
-function allow(consent: ConsentStore, f: Record<string, string> = files()) {
-  consent.set("hostServices", "on");
-  consent.allowService(KEY, digestOf(f), Object.keys(f)[0] as string);
+function allow(consent: ConsentStore, _files?: Record<string, string>) {
+  consent.set("hostServices", true);
 }
-
 const files = (main = "// agents v1") => ({ "main.js": main });
 const digestOf = (f: Record<string, string>) =>
   deviceServiceFilesDigest(
@@ -146,7 +129,9 @@ const digestOf = (f: Record<string, string>) =>
   );
 const hostEnsure = (f: Record<string, string> = files(), extra: Record<string, unknown> = {}) => ({
   op: "service.ensure",
+  rules: { writeRoots: [], privateHosts: [], publicNetwork: "open" },
   host: true,
+  placement: { placementId: "p", generation: 1 },
   spec: {
     name: KEY,
     entry: Object.keys(f)[0],
@@ -156,22 +141,147 @@ const hostEnsure = (f: Record<string, string> = files(), extra: Record<string, u
   ...extra,
 });
 
+it("persists unseen stops, refuses stale placements and keeps the daemon alive", async () => {
+  const { supervisor, host, consent, root } = await fixture();
+  allow(consent);
+  const tree = { service: KEY, placementId: "p", treeId: "unseen" };
+  const stop = { kind: "stopTree", ...tree } as const;
+  await expect(supervisor.control(stop, signal())).rejects.toThrow();
+  expect(await serveServiceOp(supervisor, hostEnsure(), signal())).toMatchObject({ ok: true });
+  expect(host.calls[0]?.env[DEVICE_SERVICE_PLACEMENT_ENV]).toBe("p");
+  expect(await supervisor.control(stop, signal())).toEqual(tree);
+  expect(host.stopped).toBe(0);
+  expect(supervisor.status(KEY).state).toBe("running");
+  await supervisor.stop(KEY, signal());
+  const restarted = (await fixture({ root })).supervisor;
+  expect(await restarted.control(stop, signal())).toEqual(tree);
+  await expect(restarted.control({ ...stop, placementId: "future" }, signal())).rejects.toThrow();
+  for (let generation = 2; generation <= 6; generation++) {
+    const placement = { placementId: "p" + generation, generation };
+    expect(
+      await serveServiceOp(restarted, hostEnsure(files(), { placement }), signal()),
+    ).toMatchObject({ ok: true });
+    if (generation === 2) expect(await restarted.control(stop, signal())).toEqual(tree);
+    expect(await serveServiceOp(restarted, hostEnsure(), signal())).toMatchObject({ ok: false });
+  }
+  await expect(restarted.control(stop, signal())).rejects.toThrow();
+});
+it("durably retires a qualified placement before delayed ensures and restart", async () => {
+  const f = await fixture({ watch: false });
+  allow(f.consent);
+  const send = (s: typeof f.supervisor, body: unknown) => serveServiceOp(s, body, signal());
+  expect(await send(f.supervisor, hostEnsure())).toMatchObject({ ok: true });
+  const retiring = send(f.supervisor, stopHost);
+  const delayed = send(f.supervisor, hostEnsure());
+  expect(await retiring).toEqual({ ok: true, result: hostStop });
+  expect(await delayed).toMatchObject({ ok: false });
+  const restart = await fixture({ root: f.root, watch: false });
+  expect(await send(restart.supervisor, stopHost)).toEqual({ ok: true, result: hostStop });
+  expect(await send(restart.supervisor, hostEnsure())).toMatchObject({ ok: false });
+  expect(restart.host.calls).toHaveLength(0);
+  expect(
+    await send(
+      restart.supervisor,
+      hostEnsure(files(), { placement: { generation: 2, placementId: "next" } }),
+    ),
+  ).toMatchObject({ ok: true });
+  expect(await send(restart.supervisor, stopHost)).toEqual({ ok: true, result: hostStop });
+  expect(restart.host.stopped).toBe(0);
+});
+it("rejects a sandbox ensure with files before it can stop a host or rewrite code", async () => {
+  const f = await fixture({ watch: false });
+  allow(f.consent);
+  const start = await serveServiceOp(f.supervisor, hostEnsure(), signal());
+  if (!start.ok) throw Error(start.error.message);
+  const file = join((start.result as { codeDir: string }).codeDir, "main.js");
+  const { host: _, placement: __, ...sandbox } = hostEnsure(files("// replacement"));
+  expect(await serveServiceOp(f.supervisor, sandbox, signal())).toMatchObject({ ok: false });
+  expect(f.host.stopped).toBe(0);
+  expect(f.sandboxed.calls).toHaveLength(0);
+  expect(readFileSync(file, "utf8")).toBe("// agents v1");
+  expect(await serveServiceOp(f.supervisor, stopHost, signal())).toMatchObject({ ok: true });
+  expect(await serveServiceOp(f.supervisor, sandbox, signal())).toMatchObject({ ok: true });
+});
+it.each([true, false])(
+  "shutdown requires a verified sweep after a lost live snapshot (confirmed %s)",
+  async (confirmed) => {
+    const echo = echoLauncher();
+    const token = TOKEN_A;
+    const sweep = vi.fn((name?: string) => {
+      expect(name).toBe(KEY);
+      if (confirmed) store.confirmExit(KEY, token);
+      return true;
+    });
+    const f = await fixture({
+      watch: false,
+      verifyHostExit: sweep,
+      hostLauncher: {
+        async launch(req, signal) {
+          req.hostLifecycle?.begin(token);
+          const proc = await echo.launcher.launch(req, signal);
+          const exited = proc.exited.then(() => {
+            throw Error("lost snapshot");
+          });
+          return {
+            ...proc,
+            exited,
+            async stop(grace) {
+              await proc.stop(grace);
+              await exited;
+            },
+          };
+        },
+      },
+    });
+    const store = new Placements(f.deviceDir);
+    allow(f.consent);
+    expect(await serveServiceOp(f.supervisor, hostEnsure(), signal())).toMatchObject({ ok: true });
+    const stop = f.supervisor.stopAll({ includeHost: true, signal: signal() });
+    if (confirmed) await stop;
+    else await expect(stop).rejects.toThrow(/unverified/);
+    expect(sweep).toHaveBeenCalledOnce();
+    if (!confirmed) {
+      await expect(f.supervisor.stopAll({ includeHost: true })).rejects.toThrow(/unverified/);
+      store.confirmExit(KEY, token);
+    }
+  },
+);
+it("cannot discharge a pending launch with a stale token or missing process record", async () => {
+  const f = await fixture({ watch: false, verifyHostExit: () => true });
+  allow(f.consent);
+  const store = new Placements(f.deviceDir);
+  store.install(KEY, { placementId: "p", generation: 1 }, digestOf(files()), "main.js");
+  store.begin(KEY, "p", TOKEN_A);
+  const dir = await recordsOf(TOKEN_B);
+  expect(
+    sweepHostLeftovers(dir, {
+      processes: () => [],
+      sessions: () => [],
+      confirmExit: (name, token) => store.confirmExit(name, token),
+    }),
+  ).toBeNull();
+  expect(readdirSync(dir)).toEqual([KEY + ".json"]);
+  expect(await serveServiceOp(f.supervisor, stopHost, signal())).toMatchObject({ ok: false });
+  expect(() => store.install(KEY, { placementId: "next", generation: 2 }, "d", "main.js")).toThrow(
+    /unverified/,
+  );
+  store.confirmExit(KEY, TOKEN_A);
+  expect(await serveServiceOp(f.supervisor, stopHost, signal())).toEqual({
+    ok: true,
+    result: hostStop,
+  });
+});
 it("starts a host spec only after consent", async () => {
   const { deviceDir, supervisor, sandboxed, host, consent } = await fixture();
   const digest = digestOf(files());
   const refused = await serveServiceOp(supervisor, hostEnsure(), signal());
-  // the owner answered Not now in the dialog
   expect(refused).toMatchObject({
     ok: false,
-    error: { kind: "consent_needed", key: KEY, digest, reason: "not-now" },
+    error: { kind: "consent_needed", key: KEY, digest, reason: "disabled" },
   });
   // nothing started, nothing written
   expect(host.calls).toHaveLength(0);
   await expect(stat(join(deviceDir, "svc-files", KEY, "main.js"))).rejects.toThrow();
-  expect(await serveServiceOp(supervisor, { op: "service.consent", name: KEY }, signal())).toEqual({
-    ok: true,
-    result: { allowed: false },
-  });
 
   allow(consent);
   const started = await serveServiceOp(supervisor, hostEnsure(), signal());
@@ -182,58 +292,22 @@ it("starts a host spec only after consent", async () => {
   // the host launcher started it, never the sandbox's
   expect(host.calls).toHaveLength(1);
   expect(sandboxed.calls).toHaveLength(0);
-  expect(await serveServiceOp(supervisor, { op: "service.consent", name: KEY }, signal())).toEqual({
-    ok: true,
-    result: { allowed: true },
-  });
   const reply = await supervisor.request(KEY, bytes("hi"), { timeoutMs: 5000, signal: signal() });
   expect(text(reply)).toBe("echo:hi");
   // an ifRunning ensure (device-local's name-only spec) keeps the host service as it is
   expect(
     await serveServiceOp(
       supervisor,
-      { op: "service.ensure", spec: { name: KEY }, ifRunning: true },
+      {
+        op: "service.ensure",
+        rules: { writeRoots: [], privateHosts: [], publicNetwork: "open" },
+        spec: { name: KEY },
+        ifRunning: true,
+      },
       signal(),
     ),
   ).toMatchObject({ ok: true, result: { state: "running", filesDigest: digest } });
   expect(host.calls).toHaveLength(1);
-});
-
-it("digest change asks with updated", async () => {
-  const { supervisor, host, consent, asked } = await fixture();
-  allow(consent);
-  await serveServiceOp(supervisor, hostEnsure(), signal());
-  const v2 = files("// agents v2");
-  const refused = await serveServiceOp(supervisor, hostEnsure(v2), signal());
-  expect(refused).toMatchObject({
-    ok: false,
-    error: { kind: "consent_needed", key: KEY, digest: digestOf(v2), reason: "not-now" },
-  });
-  // asked once, for this service only, worded as an update of the new files
-  expect(asked).toEqual([
-    {
-      kind: "service",
-      updated: true,
-      service: expect.objectContaining({
-        id: KEY,
-        plugin: "ext",
-        name: "agents",
-        digest: digestOf(v2),
-      }),
-    },
-  ]);
-  // the allowed version keeps running until the new one is allowed
-  expect(host.stopped).toBe(0);
-  expect(supervisor.status(KEY)).toMatchObject({
-    state: "running",
-    filesDigest: digestOf(files()),
-  });
-  allow(consent, v2);
-  expect(await serveServiceOp(supervisor, hostEnsure(v2), signal())).toMatchObject({
-    ok: true,
-    result: { state: "running", filesDigest: digestOf(v2) },
-  });
-  expect(host.calls).toHaveLength(2);
 });
 
 it("a host start on stored files checks the files on disk, not the digest it was sent", async () => {
@@ -246,12 +320,19 @@ it("a host start on stored files checks the files on disk, not the digest it was
   const { files: _files, ...noFiles } = hostEnsure().spec;
   const res = await serveServiceOp(
     supervisor,
-    { op: "service.ensure", host: true, spec: noFiles, filesDigest: digestOf(files()) },
+    {
+      op: "service.ensure",
+      rules: { writeRoots: [], privateHosts: [], publicNetwork: "open" },
+      host: true,
+      placement: { placementId: "p", generation: 1 },
+      spec: noFiles,
+      filesDigest: digestOf(files()),
+    },
     signal(),
   );
   expect(res).toMatchObject({
     ok: false,
-    error: { kind: "consent_needed", key: KEY, digest: digestOf(files("// tampered")) },
+    error: { kind: "denied" },
   });
   expect(host.calls).toHaveLength(1);
   // a host filesDigest that is not the files' SDK digest is refused outright
@@ -268,6 +349,7 @@ it("keeps host services across stopAll({ includeHost: false }) and stops them wi
     supervisor,
     {
       op: "service.ensure",
+      rules: { writeRoots: [], privateHosts: [], publicNetwork: "open" },
       spec: { name: "browser.browser", entry: "main.js", args: [], files: { "main.js": b64("x") } },
     },
     signal(),
@@ -291,7 +373,7 @@ it("revoke stops a running host service", async () => {
   const { supervisor, host, consent } = await fixture({ watch: false });
   allow(consent);
   await serveServiceOp(supervisor, hostEnsure(), signal());
-  expect(consent.revokeService(KEY)).toBe(true);
+  consent.set("hostServices", false);
   // the owner reconcile (the program's periodic policy check) stops it
   await supervisor.reconcile(signal());
   expect(supervisor.status(KEY).state).toBe("stopped");
@@ -303,20 +385,23 @@ it("revoke stops a running host service", async () => {
 
   // a request after a revoke never reaches it, even before the next reconcile
   allow(consent);
+  await supervisor.reconcile(signal());
+  expect(supervisor.status(KEY).state).toBe("stopped");
+  expect(host.calls).toHaveLength(1);
   await serveServiceOp(supervisor, hostEnsure(), signal());
-  consent.revokeService(KEY);
+  consent.set("hostServices", false);
   await expect(
     supervisor.request(KEY, bytes("x"), { timeoutMs: 5000, signal: signal() }),
-  ).rejects.toThrow(/ext\.agents is not allowed on this machine/);
+  ).rejects.toThrow(/enabled locally/);
   expect(supervisor.status(KEY).state).toBe("stopped");
 });
 
-it("turning host services off stops host services and asks again on the next start", async () => {
-  const { supervisor, host, consent, asked } = await fixture({ watch: false });
+it("turning host services off stops host services and blocks the next start", async () => {
+  const { supervisor, host, consent } = await fixture({ watch: false });
   allow(consent);
   await serveServiceOp(supervisor, hostEnsure(), signal());
   expect(supervisor.status(KEY).state).toBe("running");
-  consent.set("hostServices", "off");
+  consent.set("hostServices", false);
   // the owner reconcile (the program's periodic policy check) stops it
   await supervisor.reconcile(signal());
   expect(supervisor.status(KEY).state).toBe("stopped");
@@ -324,11 +409,10 @@ it("turning host services off stops host services and asks again on the next sta
   // the approval stands, but a start while off asks the combined question first
   expect(await serveServiceOp(supervisor, hostEnsure(), signal())).toMatchObject({
     ok: false,
-    error: { kind: "consent_needed", reason: "not-now" },
+    error: { kind: "consent_needed", reason: "disabled" },
   });
-  expect(asked.map((q) => q.kind)).toEqual(["host-services"]);
   expect(host.calls).toHaveLength(1);
-  consent.set("hostServices", "on");
+  consent.set("hostServices", true);
   expect(await serveServiceOp(supervisor, hostEnsure(), signal())).toMatchObject({
     ok: true,
     result: { state: "running" },
@@ -341,260 +425,21 @@ it("turning host services off stops host services while disconnected", async () 
   allow(consent);
   await serveServiceOp(supervisor, hostEnsure(), signal());
   expect(supervisor.status(KEY).state).toBe("running");
-  consent.set("hostServices", "never");
+  consent.set("hostServices", false);
   // a request in the moment before the watch stops it never reaches the process
   await expect(
     supervisor.request(KEY, bytes("x"), { timeoutMs: 5000, signal: signal() }),
-  ).rejects.toThrow(/not to be asked again/);
+  ).rejects.toThrow(/enabled locally/);
   expect(supervisor.status(KEY).state).toBe("stopped");
   // and the watch stops one with no request at all
-  consent.set("hostServices", "on");
+  consent.set("hostServices", true);
   await serveServiceOp(supervisor, hostEnsure(), signal());
   expect(supervisor.status(KEY).state).toBe("running");
-  consent.set("hostServices", "off");
+  consent.set("hostServices", false);
   await vi.waitFor(() => expect(supervisor.status(KEY).state).toBe("stopped"), {
     timeout: 5000,
   });
   expect(host.stopped).toBe(2);
-});
-
-it("never state refuses without a dialog", async () => {
-  const { supervisor, host, consent, asked } = await fixture({ answers: ["allow"] });
-  allow(consent);
-  consent.set("hostServices", "never");
-  const res = await serveServiceOp(supervisor, hostEnsure(), signal());
-  expect(res).toMatchObject({
-    ok: false,
-    error: { kind: "consent_needed", key: KEY, reason: "never" },
-  });
-  expect((res as { error: { message: string } }).error.message).toContain(
-    "capybara-device services enable",
-  );
-  expect(asked).toEqual([]);
-  expect(host.calls).toHaveLength(0);
-});
-
-it("off shows the combined dialog once and Allow sets on plus the service", async () => {
-  const { supervisor, host, consent, asked } = await fixture({ answers: ["allow"] });
-  expect(consent.read()).toMatchObject({ hostServices: "off", services: [] });
-  expect(await serveServiceOp(supervisor, hostEnsure(), signal())).toMatchObject({
-    ok: true,
-    result: { state: "running", filesDigest: digestOf(files()) },
-  });
-  expect(asked).toEqual([
-    {
-      kind: "host-services",
-      service: {
-        id: KEY,
-        plugin: "ext",
-        name: "agents",
-        program: expect.stringMatching(/svc-files\/ext\.agents\/main\.js$/),
-        entry: "main.js",
-        digest: digestOf(files()),
-      },
-    },
-  ]);
-  expect(consent.read()).toMatchObject({
-    hostServices: "on",
-    services: [{ id: KEY, digest: digestOf(files()) }],
-  });
-  // a later start of the same files asks nothing
-  await supervisor.stop(KEY, signal());
-  await serveServiceOp(supervisor, hostEnsure(), signal());
-  expect(asked).toHaveLength(1);
-  expect(host.calls).toHaveLength(2);
-});
-
-it("Don't ask again sets never; concurrent requests share one dialog", async () => {
-  const { supervisor, consent, asked } = await fixture({ answers: ["never"] });
-  const [a, b] = await Promise.all([
-    serveServiceOp(supervisor, hostEnsure(), signal()),
-    serveServiceOp(
-      supervisor,
-      { ...hostEnsure(), spec: { ...hostEnsure().spec, name: "ext.other" } },
-      signal(),
-    ),
-  ]);
-  expect(a).toMatchObject({ ok: false, error: { reason: "never" } });
-  expect(b).toMatchObject({ ok: false, error: { reason: "never" } });
-  expect(asked).toHaveLength(1);
-  expect(consent.read().hostServices).toBe("never");
-});
-
-it.each(["not-now", "allow"] as const)(
-  "concurrent ensures share the open dialog's %s answer, within each request's deadline",
-  async (answer) => {
-    const opened = deferred<EventEmitter>();
-    const stdout = new PassThrough();
-    const spawn: DialogSpawn = vi.fn(() => {
-      const child = Object.assign(new EventEmitter(), { stdout, kill: () => true });
-      opened.resolve(child);
-      return child;
-    });
-    const { supervisor, host, consent } = await fixture({
-      dialog: (queue) => pickDialog({ queue, platform: "darwin", lang: "en", spawn }),
-    });
-    allow(consent);
-    const request = hostEnsure(files("// updated"));
-    const first = serveServiceOp(supervisor, request, signal());
-    const child = await opened.promise;
-    const waiting = serveServiceOp(supervisor, request, signal());
-    const expired = await serveServiceOp(supervisor, request, AbortSignal.timeout(500), {
-      deadlineMs: 250,
-    });
-    stdout.write(answer === "allow" ? "Allow\n" : "Not now\n");
-    child.emit("exit", 0);
-    const results = await Promise.all([first, waiting]);
-
-    expect(expired).toMatchObject({
-      ok: false,
-      error: { kind: "consent_needed", reason: "pending" },
-    });
-    expect(spawn).toHaveBeenCalledTimes(1);
-    if (answer === "allow") {
-      expect(results).toMatchObject([{ ok: true }, { ok: true }]);
-      expect(host.calls).toHaveLength(1);
-    } else {
-      expect(results[0]).toMatchObject({ ok: false, error: { reason: "not-now" } });
-      expect(results[1]).toEqual(results[0]);
-      expect(host.calls).toHaveLength(0);
-    }
-  },
-);
-
-it("a queued update does not delay a refusal from the open dialog", async () => {
-  const first = deferred<DialogAnswer>();
-  const firstOpened = deferred();
-  const update = deferred<DialogAnswer>();
-  const ask = vi
-    .fn<Dialog["ask"]>()
-    .mockImplementationOnce(async () => {
-      firstOpened.resolve();
-      return { answer: await first.promise };
-    })
-    .mockImplementationOnce(async () => ({ answer: await update.promise }));
-  const { supervisor } = await fixture({ dialog: () => ({ ask }) });
-  const original = serveServiceOp(supervisor, hostEnsure(), signal());
-  await firstOpened.promise;
-  const updated = serveServiceOp(supervisor, hostEnsure(files("// queued update")), signal());
-  const joined = serveServiceOp(supervisor, hostEnsure(), AbortSignal.timeout(500));
-  let fresh: ReturnType<typeof serveServiceOp>;
-  try {
-    first.resolve("not-now");
-    expect(await joined).toEqual(await original);
-    expect(await original).toMatchObject({ ok: false, error: { reason: "not-now" } });
-    fresh = serveServiceOp(supervisor, hostEnsure(), signal());
-  } finally {
-    update.resolve("not-now");
-    await updated;
-  }
-  expect(await fresh).toMatchObject({ ok: false, error: { reason: "declined" } });
-  expect(ask).toHaveBeenCalledTimes(2);
-});
-
-it("reports pending while a different service is showing the combined consent dialog", async () => {
-  const opened = deferred<DialogQuestion>();
-  const answer = deferred();
-  const ask = vi.fn<Dialog["ask"]>(async (question) => {
-    opened.resolve(question);
-    await answer.promise;
-    return { answer: "not-now" };
-  });
-  const { supervisor } = await fixture({ dialog: () => ({ ask }) });
-  const first = serveServiceOp(supervisor, hostEnsure(), signal());
-  const named = hostEnsure();
-  const other = { ...named, spec: { ...named.spec, name: "ext.other" } };
-  try {
-    expect(await opened.promise).toMatchObject({ kind: "host-services" });
-    expect(await serveServiceOp(supervisor, other, signal(), { deadlineMs: 250 })).toMatchObject({
-      ok: false,
-      error: { reason: "pending", key: "ext.other" },
-    });
-  } finally {
-    answer.resolve();
-    await first;
-  }
-  await supervisor.stop("ext.other", signal());
-  expect(ask).toHaveBeenCalledTimes(1);
-});
-
-it.each(["allow", "not-now"] as const)(
-  "a different entry of the same files has its own dialog after %s",
-  async (answer) => {
-    const { supervisor, asked, host } = await fixture({ answers: [answer, "not-now"] });
-    const first = hostEnsure({ "main.js": "// main", "other.js": "// other" });
-    const other = { ...first, spec: { ...first.spec, entry: "other.js" } };
-    const results = await Promise.all([
-      serveServiceOp(supervisor, first, signal()),
-      serveServiceOp(supervisor, other, signal()),
-    ]);
-    expect(results).toMatchObject([
-      answer === "allow" ? { ok: true } : { error: { reason: "not-now" } },
-      { error: { reason: "not-now" } },
-    ]);
-    expect(asked).toMatchObject([
-      { service: { entry: "main.js" } },
-      { service: { entry: "other.js" } },
-    ]);
-    expect(host.calls).toHaveLength(answer === "allow" ? 1 : 0);
-  },
-);
-
-it.each(["changed", "revoked"] as const)(
-  "a joiner checks consent again after the first launch is refused as %s",
-  async (reason) => {
-    const { supervisor, consent, host, asked } = await fixture({
-      answers: ["allow"],
-      watch: false,
-    });
-    allow(consent);
-    vi.spyOn(consent, "holds").mockImplementationOnce(() => {
-      if (reason === "changed") allow(consent, files("// different files"));
-      else consent.revokeService(KEY);
-      return false;
-    });
-    const results = await Promise.all([
-      serveServiceOp(supervisor, hostEnsure(), signal()),
-      serveServiceOp(supervisor, hostEnsure(), signal()),
-    ]);
-    expect(results).toMatchObject([
-      { error: { reason } },
-      { ok: true, result: { state: "running" } },
-    ]);
-    expect(asked).toHaveLength(1);
-    expect(host.calls).toHaveLength(1);
-  },
-);
-
-it("a device with no dialog does not report or remember Not now", async () => {
-  const { supervisor, host } = await fixture({ dialog: null });
-  for (let attempt = 0; attempt < 2; attempt++)
-    expect(await serveServiceOp(supervisor, hostEnsure(), signal())).toMatchObject({
-      error: { reason: "timeout" },
-    });
-  expect(host.calls).toHaveLength(0);
-});
-
-it("a late Allow saves consent without launching on an expired request", async () => {
-  const opened = deferred();
-  const allowLate = deferred();
-  const ask = vi.fn(async () => {
-    opened.resolve();
-    await allowLate.promise;
-    return { answer: "allow" as const };
-  });
-  const { supervisor, host } = await fixture({ dialog: () => ({ ask }) });
-  const request = serveServiceOp(supervisor, hostEnsure(), signal(), { deadlineMs: 250 });
-  await opened.promise;
-  try {
-    expect(await request).toMatchObject({ ok: false, error: { reason: "pending" } });
-  } finally {
-    allowLate.resolve();
-  }
-  await supervisor.stop(KEY, signal());
-  expect(host.calls).toHaveLength(0);
-  expect(await serveServiceOp(supervisor, hostEnsure(), signal())).toMatchObject({ ok: true });
-  expect(ask).toHaveBeenCalledTimes(1);
 });
 
 it("a deadline during the old process's stop prevents the replacement launch", async () => {
@@ -624,7 +469,11 @@ it("a deadline during the old process's stop prevents the replacement launch", a
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   const deadline = new AbortController();
   setTimeout(() => deadline.abort(new Error("Request deadline elapsed")), 100);
-  const replacement = serveServiceOp(supervisor, hostEnsure(updated), deadline.signal);
+  const replacement = serveServiceOp(
+    supervisor,
+    hostEnsure(updated, { placement: { placementId: "p2", generation: 2 } }),
+    deadline.signal,
+  );
   try {
     await stopping.promise;
     await vi.advanceTimersByTimeAsync(100);
@@ -690,8 +539,8 @@ it("the host start timeout bounds a stalled admitted launch and prevents a late 
   expect(host.calls).toHaveLength(0);
 });
 
-it("a host entry with control or format characters is refused before any dialog", async () => {
-  const { supervisor, asked, host } = await fixture({ answers: ["allow"] });
+it("refuses host entries with control or format characters", async () => {
+  const { supervisor, host } = await fixture();
   for (const entry of [
     "main\n.js",
     "a\u202e.js",
@@ -709,7 +558,9 @@ it("a host entry with control or format characters is refused before any dialog"
         supervisor,
         {
           op: "service.ensure",
+          rules: { writeRoots: [], privateHosts: [], publicNetwork: "open" },
           host: true,
+          placement: { placementId: "p", generation: 1 },
           spec: { name: KEY, entry, args: [] },
           filesDigest: digestOf(files()),
         },
@@ -717,15 +568,16 @@ it("a host entry with control or format characters is refused before any dialog"
       ),
     ).toMatchObject({ ok: false, error: { kind: "invalid" } });
   }
-  expect(asked).toEqual([]);
   expect(host.calls).toHaveLength(0);
 });
 
 it("a digest-only start without stored files answers files_needed before asking", async () => {
-  const { supervisor, asked, consent } = await fixture({ answers: ["allow"] });
+  const { supervisor, consent } = await fixture();
   const digestOnly = (digest: string) => ({
     op: "service.ensure",
+    rules: { writeRoots: [], privateHosts: [], publicNetwork: "open" },
     host: true,
+    placement: { placementId: "p", generation: 1 },
     spec: { name: KEY, entry: "main.js", args: [] },
     filesDigest: digest,
   });
@@ -737,100 +589,10 @@ it("a digest-only start without stored files answers files_needed before asking"
   allow(consent);
   await serveServiceOp(supervisor, hostEnsure(), signal());
   await supervisor.stop(KEY, signal());
-  consent.set("hostServices", "off");
+  consent.set("hostServices", false);
   expect(
     await serveServiceOp(supervisor, digestOnly(`sha256:${"9".repeat(64)}`), signal()),
   ).toMatchObject({ ok: false, error: { kind: "files_needed" } });
-  expect(asked).toEqual([]);
-});
-
-it("Not now is remembered for the same question for five minutes", async () => {
-  let now = 1_000_000;
-  const { supervisor, asked } = await fixture({ now: () => now });
-  expect(await serveServiceOp(supervisor, hostEnsure(), signal())).toMatchObject({
-    ok: false,
-    error: { kind: "consent_needed", reason: "not-now" },
-  });
-  // the same service with the same files: no fresh dialog
-  expect(await serveServiceOp(supervisor, hostEnsure(), signal())).toMatchObject({
-    error: { kind: "consent_needed", reason: "declined" },
-  });
-  expect(asked).toHaveLength(1);
-  // other files are another question: asked (the plugin's dialog budget bounds how often)
-  expect(await serveServiceOp(supervisor, hostEnsure(files("// v2")), signal())).toMatchObject({
-    error: { reason: "not-now" },
-  });
-  expect(asked).toHaveLength(2);
-  // five minutes later the owner is asked again
-  now += 5 * 60_000;
-  expect(await serveServiceOp(supervisor, hostEnsure(), signal())).toMatchObject({
-    error: { reason: "not-now" },
-  });
-  expect(asked).toHaveLength(3);
-});
-
-it("a plugin gets at most three dialogs per ten minutes", async () => {
-  let now = 1_000_000;
-  const { supervisor, asked } = await fixture({ now: () => now });
-  const named = (name: string) => ({ ...hostEnsure(), spec: { ...hostEnsure().spec, name } });
-  for (const name of ["ext.a", "ext.b"])
-    expect(await serveServiceOp(supervisor, named(name), signal())).toMatchObject({
-      error: { reason: "not-now" },
-    });
-  const concurrent = await Promise.all([
-    serveServiceOp(supervisor, named("ext.c"), signal()),
-    serveServiceOp(supervisor, named("ext.c"), signal()),
-  ]);
-  expect(concurrent).toMatchObject([
-    { error: { reason: "not-now" } },
-    { error: { reason: "not-now" } },
-  ]);
-  // a fourth distinct service of the same plugin: refused without a dialog
-  expect(await serveServiceOp(supervisor, named("ext.d"), signal())).toMatchObject({
-    ok: false,
-    error: { kind: "consent_needed", key: "ext.d", reason: "rate_limited" },
-  });
-  expect(asked).toHaveLength(3);
-  // another plugin is asked; ten minutes later this one is too
-  await serveServiceOp(supervisor, named("other.a"), signal());
-  expect(asked).toHaveLength(4);
-  now += 10 * 60_000;
-  await serveServiceOp(supervisor, named("ext.d"), signal());
-  expect(asked).toHaveLength(5);
-});
-
-it("the machine shows at most five dialogs per ten minutes across plugins: rate_limited", async () => {
-  let now = 1_000_000;
-  const { supervisor, asked } = await fixture({ now: () => now });
-  const named = (name: string) => ({ ...hostEnsure(), spec: { ...hostEnsure().spec, name } });
-  // five plugins named by the deployment, one service each: five dialogs
-  for (const plugin of ["p1", "p2", "p3", "p4", "p5"])
-    expect(await serveServiceOp(supervisor, named(`${plugin}.svc`), signal())).toMatchObject({
-      error: { reason: "not-now" },
-    });
-  // a sixth plugin: no dialog, refused rate_limited (not declined)
-  expect(await serveServiceOp(supervisor, named("p6.svc"), signal())).toMatchObject({
-    ok: false,
-    error: { kind: "consent_needed", key: "p6.svc", reason: "rate_limited" },
-  });
-  expect(asked).toHaveLength(5);
-  now += 10 * 60_000;
-  await serveServiceOp(supervisor, named("p6.svc"), signal());
-  expect(asked).toHaveLength(6);
-});
-
-it("consent_needed reasons are the full enum", () => {
-  expect([...HOST_CONSENT_REASONS]).toEqual([
-    "never",
-    "not-now",
-    "timeout",
-    "pending",
-    "declined",
-    "changed",
-    "revoked",
-    "full",
-    "rate_limited",
-  ]);
 });
 
 it("host-spec paths with empty, . or .. segments are refused", () => {
@@ -852,7 +614,7 @@ it("host-spec paths with empty, . or .. segments are refused", () => {
 });
 
 it("a digest-only start refuses the digest marker file as its entry", async () => {
-  const { supervisor, consent, asked } = await fixture();
+  const { supervisor, consent } = await fixture();
   allow(consent);
   await serveServiceOp(supervisor, hostEnsure(), signal());
   await supervisor.stop(KEY, signal());
@@ -861,7 +623,9 @@ it("a digest-only start refuses the digest marker file as its entry", async () =
       supervisor,
       {
         op: "service.ensure",
+        rules: { writeRoots: [], privateHosts: [], publicNetwork: "open" },
         host: true,
+        placement: { placementId: "p", generation: 1 },
         spec: { name: KEY, entry: ".files-digest", args: [] },
         filesDigest: digestOf(files()),
       },
@@ -871,17 +635,18 @@ it("a digest-only start refuses the digest marker file as its entry", async () =
     ok: false,
     error: { kind: "invalid", message: expect.stringContaining("not one of its stored files") },
   });
-  expect(asked).toEqual([]);
 });
 
 it("a digest-only start refuses an entry that is not among the stored files", async () => {
-  const { supervisor, consent, asked, host } = await fixture();
+  const { supervisor, consent, host } = await fixture();
   allow(consent);
   await serveServiceOp(supervisor, hostEnsure(), signal());
   await supervisor.stop(KEY, signal());
   const digestOnly = (entry: string) => ({
     op: "service.ensure",
+    rules: { writeRoots: [], privateHosts: [], publicNetwork: "open" },
     host: true,
+    placement: { placementId: "p", generation: 1 },
     spec: { name: KEY, entry, args: [] },
     filesDigest: digestOf(files()),
   });
@@ -889,7 +654,6 @@ it("a digest-only start refuses an entry that is not among the stored files", as
     ok: false,
     error: { kind: "invalid", message: expect.stringContaining("not one of its stored files") },
   });
-  expect(asked).toEqual([]);
   expect(await serveServiceOp(supervisor, digestOnly("main.js"), signal())).toMatchObject({
     ok: true,
     result: { state: "running" },
@@ -898,7 +662,8 @@ it("a digest-only start refuses an entry that is not among the stored files", as
 });
 
 it("host paths keep to letters, digits and . _ - / @ +, at most 200", async () => {
-  const { supervisor, asked } = await fixture({ answers: ["allow"] });
+  const { supervisor, consent } = await fixture();
+  allow(consent);
   for (const f of [
     { "main file.js": "// x" },
     { "main.js": "// x", "lib/a b.js": "// y" },
@@ -909,223 +674,9 @@ it("host paths keep to letters, digits and . _ - / @ +, at most 200", async () =
       ok: false,
       error: { kind: "invalid" },
     });
-  expect(asked).toEqual([]);
   expect(
     await serveServiceOp(supervisor, hostEnsure({ "lib/@scope/a+b_c-1.js": "// x" }), signal()),
   ).toMatchObject({ ok: true, result: { state: "running" } });
-});
-
-it("a different entry with the same digest asks again", async () => {
-  const { supervisor, asked, consent, host } = await fixture();
-  const both = { "main.js": "// main", "other.js": "// other" };
-  allow(consent, both);
-  const other = hostEnsure(both);
-  const res = await serveServiceOp(
-    supervisor,
-    { ...other, spec: { ...other.spec, entry: "other.js" } },
-    signal(),
-  );
-  expect(res).toMatchObject({
-    ok: false,
-    error: { kind: "consent_needed", digest: digestOf(both) },
-  });
-  expect(asked).toMatchObject([
-    { kind: "service", updated: true, service: { entry: "other.js", digest: digestOf(both) } },
-  ]);
-  expect(host.calls).toHaveLength(0);
-});
-
-it("the combined Allow past the approval limit changes nothing", async () => {
-  const { connDir, supervisor, consent } = await fixture({ answers: ["allow"] });
-  const at = new Date().toISOString();
-  const services = Array.from({ length: 256 }, (_, i) => ({
-    id: `ext.s${i}`,
-    digest: digestOf(files()),
-    entry: "main.js",
-    allowedAt: at,
-  }));
-  await writeFile(
-    join(connDir, CONSENT_FILE),
-    JSON.stringify({
-      version: 1,
-      epoch: "e1",
-      textDigest: `sha256:${"0".repeat(64)}`,
-      consentedAt: at,
-      outsideSandbox: "off",
-      hostServices: "off",
-      services,
-      revision: 7,
-    }),
-    { mode: 0o600 },
-  );
-  expect(await serveServiceOp(supervisor, hostEnsure(), signal())).toMatchObject({
-    ok: false,
-    error: { kind: "consent_needed", reason: "full" },
-  });
-  expect(consent.read()).toMatchObject({ hostServices: "off", revision: 7 });
-});
-
-it("prompts allow admits exactly the queued digest", async () => {
-  const { connDir, supervisor, host, queue } = await fixture({
-    dialog: (q) => new HeadlessDialog(q),
-  });
-  const refused = await serveServiceOp(supervisor, hostEnsure(), signal());
-  const prompt = (refused as { error: { prompt?: string } }).error.prompt as string;
-  expect(refused).toMatchObject({
-    ok: false,
-    error: {
-      kind: "consent_needed",
-      reason: "timeout",
-      prompt: expect.stringMatching(/^[0-9a-f]{8}$/),
-    },
-  });
-  expect((refused as { error: { message: string } }).error.message).toContain(
-    `capybara-device prompts allow ${prompt}`,
-  );
-  // the same question asked again keeps its prompt
-  expect(await serveServiceOp(supervisor, hostEnsure(), signal())).toMatchObject({
-    error: { prompt },
-  });
-  expect(queue.list()).toHaveLength(1);
-  expect(await serveServiceOp(supervisor, { op: "service.consent", name: KEY }, signal())).toEqual({
-    ok: true,
-    result: { allowed: false, pendingDigest: digestOf(files()) },
-  });
-  // the owner answers on the machine
-  const lines: string[] = [];
-  const { promptsCommand } = await import("../src/commands/prompts.js");
-  expect(
-    await promptsCommand(
-      { command: "prompts", action: "allow", id: prompt, yes: true },
-      { stateDir: connDir, out: (l) => lines.push(l), err: (l) => lines.push(l) },
-    ),
-  ).toBe(0);
-  expect(queue.list()).toEqual([]);
-  expect(new ConsentStore(connDir).read()).toMatchObject({
-    hostServices: "on",
-    services: [{ id: KEY, digest: digestOf(files()) }],
-  });
-  expect(await serveServiceOp(supervisor, hostEnsure(), signal())).toMatchObject({
-    ok: true,
-    result: { state: "running" },
-  });
-  // other files are not admitted by it: they queue a new question
-  await supervisor.stop(KEY, signal());
-  const v2 = files("// agents v2");
-  expect(await serveServiceOp(supervisor, hostEnsure(v2), signal())).toMatchObject({
-    ok: false,
-    error: { reason: "timeout" },
-  });
-  expect(queue.list()).toMatchObject([
-    { kind: "service", updated: true, service: { id: KEY, digest: digestOf(v2) } },
-  ]);
-  expect(host.calls).toHaveLength(1);
-});
-
-it("a macOS dialog nobody answered queues the question for prompts allow over ssh", async () => {
-  // osascript gave up: the dialog was shown, and nobody answered it
-  const shown: string[][] = [];
-  const gaveUp: DialogSpawn = (_command, args) => {
-    shown.push(args);
-    const child = new EventEmitter() as EventEmitter & DialogChild;
-    const stdout = new PassThrough();
-    Object.assign(child, { stdout, kill: () => true });
-    setImmediate(() => {
-      stdout.write("capybara:gave-up\n");
-      setImmediate(() => child.emit("exit", 0));
-    });
-    return child;
-  };
-  const { connDir, supervisor, host, queue } = await fixture({
-    dialog: (q) => pickDialog({ queue: q, platform: "darwin", lang: "en", spawn: gaveUp }),
-  });
-  const refused = await serveServiceOp(supervisor, hostEnsure(), signal());
-  const prompt = (refused as { error: { prompt?: string } }).error.prompt as string;
-  expect(refused).toMatchObject({
-    ok: false,
-    error: {
-      kind: "consent_needed",
-      reason: "timeout",
-      prompt: expect.stringMatching(/^[0-9a-f]{8}$/),
-    },
-  });
-  expect(shown).toHaveLength(1);
-  expect(queue.list()).toMatchObject([{ id: prompt, kind: "host-services", service: { id: KEY } }]);
-  // while it waits, a start is refused naming it, without another dialog
-  expect(await serveServiceOp(supervisor, hostEnsure(), signal())).toMatchObject({
-    error: { reason: "declined", prompt },
-  });
-  expect(shown).toHaveLength(1);
-  // the owner answers over ssh
-  const { promptsCommand } = await import("../src/commands/prompts.js");
-  expect(
-    await promptsCommand(
-      { command: "prompts", action: "allow", id: prompt, yes: true },
-      { stateDir: connDir, out: () => {}, err: () => {} },
-    ),
-  ).toBe(0);
-  expect(await serveServiceOp(supervisor, hostEnsure(), signal())).toMatchObject({
-    ok: true,
-    result: { state: "running" },
-  });
-  expect(host.calls).toHaveLength(1);
-  expect(shown).toHaveLength(1);
-});
-
-it("a refusal naming a prompt stands only for the files that prompt names", async () => {
-  const { supervisor, queue } = await fixture({ dialog: (q) => new HeadlessDialog(q) });
-  const v1 = await serveServiceOp(supervisor, hostEnsure(), signal());
-  const p1 = (v1 as { error: { prompt?: string } }).error.prompt as string;
-  expect(v1).toMatchObject({ error: { reason: "timeout", prompt: p1 } });
-  // other files: never refused naming the prompt for the first ones; asked, and queued instead
-  const v2files = files("// v2");
-  const v2 = await serveServiceOp(supervisor, hostEnsure(v2files), signal());
-  const p2 = (v2 as { error: { prompt?: string } }).error.prompt as string;
-  expect(v2).toMatchObject({ error: { reason: "timeout", digest: digestOf(v2files) } });
-  expect(p2).not.toBe(p1);
-  expect(queue.list()).toMatchObject([{ id: p2, service: { digest: digestOf(v2files) } }]);
-  // the same files again: refused naming their own prompt
-  expect(await serveServiceOp(supervisor, hostEnsure(v2files), signal())).toMatchObject({
-    error: { reason: "declined", prompt: p2, digest: digestOf(v2files) },
-  });
-});
-
-it("Don't ask again drops every queued host-service question", async () => {
-  const { supervisor, queue, consent } = await fixture({ answers: ["never"] });
-  const other = {
-    id: "ext.other",
-    plugin: "ext",
-    name: "other",
-    program: "/d/svc-files/ext.other/main.js",
-    entry: "main.js",
-    digest: `sha256:${"3".repeat(64)}`,
-  };
-  queue.enqueue({ kind: "host-services", service: other });
-  const outside = queue.enqueue({ kind: "outside-sandbox" });
-  expect(await serveServiceOp(supervisor, hostEnsure(), signal())).toMatchObject({
-    error: { reason: "never" },
-  });
-  expect(consent.readFile().hostServices).toBe("never");
-  expect(queue.list().map((p) => p.id)).toEqual([outside]);
-});
-
-it("consent survives a supervisor restart", async () => {
-  const first = await fixture();
-  allow(first.consent);
-  await first.supervisor.stopAll({ includeHost: true, signal: signal() });
-  const file = JSON.parse(await readFile(join(first.connDir, CONSENT_FILE), "utf8"));
-  expect(file).toMatchObject({
-    version: 1,
-    hostServices: "on",
-    services: [{ id: KEY, digest: digestOf(files()) }],
-    revision: 2,
-  });
-  expect((await stat(join(first.connDir, CONSENT_FILE))).mode & 0o777).toBe(0o600);
-  const second = await fixture({ root: first.root });
-  expect(await serveServiceOp(second.supervisor, hostEnsure(), signal())).toMatchObject({
-    ok: true,
-    result: { state: "running" },
-  });
 });
 
 it("a consent file other users can write allows nothing", async () => {
@@ -1133,10 +684,9 @@ it("a consent file other users can write allows nothing", async () => {
   allow(consent);
   const { chmod } = await import("node:fs/promises");
   await chmod(join(connDir, CONSENT_FILE), 0o666);
-  expect(consent.holds(KEY, digestOf(files()), "main.js")).toBe(false);
   expect(await serveServiceOp(supervisor, hostEnsure(), signal())).toMatchObject({
     ok: false,
-    error: { kind: "denied" },
+    error: { kind: "consent_needed", reason: "unreadable" },
   });
 });
 
@@ -1145,6 +695,7 @@ it("host launch gets the login PATH and the real HOME", async () => {
   cleanups.push(() => rm(home, { recursive: true, force: true }));
   const loginPath = `/opt/login/bin:${process.env.PATH ?? "/usr/bin:/bin"}`;
   const launcher = hostServiceLauncher({
+    recordDir: join(home, "records"),
     loginEnv: async () => ({ PATH: loginPath, HOME: home, LANG: "en_US.UTF-8" }),
   });
   const { deviceDir, supervisor, consent } = await fixture({ hostLauncher: launcher });
@@ -1199,7 +750,7 @@ it("revoke stops a running host service while disconnected", async () => {
   const { supervisor, host, consent } = await fixture({ pollMs: 20 });
   allow(consent);
   await serveServiceOp(supervisor, hostEnsure(), signal());
-  consent.revokeService(KEY);
+  consent.set("hostServices", false);
   await supervisor.exited(KEY);
   expect(supervisor.status(KEY).state).toBe("stopped");
   expect(host.stopped).toBe(1);
@@ -1210,85 +761,9 @@ it("the consent file's change notification alone stops a revoked host service", 
   const { supervisor, host, consent } = await fixture({ pollMs: 3_600_000 });
   allow(consent);
   await serveServiceOp(supervisor, hostEnsure(), signal());
-  consent.revokeService(KEY);
+  consent.set("hostServices", false);
   await supervisor.exited(KEY);
   expect(host.stopped).toBe(1);
-});
-
-async function machineWithConnections(ids: string[]) {
-  const home = await realpath(await mkdtemp(join(tmpdir(), "cap-cfg-")));
-  cleanups.push(() => rm(home, { recursive: true, force: true }));
-  const dirs: Record<string, string> = {};
-  for (const id of ids) {
-    const d = connectionDir(join(home, ".capybara", "device"), id);
-    await mkdir(d, { recursive: true, mode: 0o700 });
-    writeCredential(d, {
-      url: `https://${id}.test`,
-      connectUrl: `wss://${id}.test/device/connect`,
-      credential: `cap_dev_${id}`,
-      orgId: "org-1",
-      deviceId: id,
-      dir: join(home, "work", id),
-      protocol: 8,
-      reconnectGraceSeconds: 90,
-      maxFrameBytes: 16_777_216,
-    });
-    dirs[id] = d;
-  }
-  const lines: string[] = [];
-  const errors: string[] = [];
-  const cli = (argv: string[], o: { tty?: boolean; answer?: string } = {}) =>
-    runCli(argv, {
-      env: {},
-      home,
-      platform: "darwin",
-      out: (l) => lines.push(l),
-      err: (l) => errors.push(l),
-      stdinIsTTY: o.tty ?? false,
-      ...(o.answer !== undefined && { ask: async () => o.answer as string }),
-    });
-  return { dirs, cli, lines, errors };
-}
-
-it("services list, enable, revoke and revoke --all change the consent", async () => {
-  const { dirs, cli, lines } = await machineWithConnections(["dev-a"]);
-  const store = new ConsentStore(dirs["dev-a"] as string);
-  const digest = digestOf(files());
-  expect(await cli(["services", "list"])).toBe(0);
-  expect(lines.join("\n")).toContain("Host services: off");
-  expect(lines.join("\n")).toContain("Approved services: none");
-  expect(await cli(["services", "enable"])).toBe(0);
-  expect(store.read().hostServices).toBe("on");
-  store.allowService(KEY, digest, "main.js");
-  store.allowService("ext.other", digest, "main.js");
-  lines.length = 0;
-  expect(await cli(["services", "list"])).toBe(0);
-  expect(lines.join("\n")).toContain("Host services: on");
-  expect(lines.join("\n")).toContain(`${KEY}  ${digest}`);
-  expect(await cli(["services", "revoke", KEY])).toBe(0);
-  expect(store.holds(KEY, digest, "main.js")).toBe(false);
-  expect(store.holds("ext.other", digest, "main.js")).toBe(true);
-  expect(await cli(["services", "revoke", "--all"])).toBe(0);
-  expect(store.read()).toMatchObject({ hostServices: "off", services: [] });
-});
-
-it("consent for one connection does not allow another", async () => {
-  const { dirs, cli } = await machineWithConnections(["dev-a", "dev-b"]);
-  const a = new ConsentStore(dirs["dev-a"] as string);
-  const b = new ConsentStore(dirs["dev-b"] as string);
-  const digest = digestOf(files());
-  // with two connections the command needs one named, like every per-connection command
-  expect(await cli(["services", "enable"])).toBe(1);
-  expect(await cli(["services", "enable", "-c", "dev-a"])).toBe(0);
-  a.allowService(KEY, digest, "main.js");
-  expect(a.holds(KEY, digest, "main.js")).toBe(true);
-  expect(b.holds(KEY, digest, "main.js")).toBe(false);
-  // dev-b's program, reading its own consent, still refuses the start
-  const { supervisor } = await fixture({ consentDir: dirs["dev-b"] as string });
-  expect(await serveServiceOp(supervisor, hostEnsure(), signal())).toMatchObject({
-    ok: false,
-    error: { kind: "consent_needed", key: KEY, digest },
-  });
 });
 
 it("a host ensure with NODE_OPTIONS in env is refused or ignored", async () => {
@@ -1311,6 +786,7 @@ it("a host ensure with NODE_OPTIONS in env is refused or ignored", async () => {
   expect(Object.keys(host.calls[0]?.env ?? {}).sort()).toEqual(
     [
       DEVICE_SERVICE_EVENT_SOCKET_ENV,
+      DEVICE_SERVICE_PLACEMENT_ENV,
       DEVICE_SERVICE_INSTALL_ENV,
       DEVICE_SERVICE_SOCKET_ENV,
       DEVICE_SERVICE_STATE_ENV,
@@ -1349,6 +825,7 @@ it("a host service never reads the shared install cache", async () => {
     supervisor,
     {
       op: "service.ensure",
+      rules: { writeRoots: [], privateHosts: [], publicNetwork: "open" },
       spec: {
         name: "browser.browser",
         entry: "main.js",
@@ -1394,6 +871,7 @@ it.runIf(process.platform === "darwin")(
     });
     expect(sweepHostLeftovers(records)).toEqual([pid]);
     await gone;
+    expect(sweepHostLeftovers(records)).toEqual([]);
     expect(readdirSync(records)).toEqual([]);
   },
 );
@@ -1427,7 +905,9 @@ it("a host child exits when its parent's lifeline closes", async () => {
     },
     signal(),
   );
-  cleanups.push(() => proc.stop(0));
+  cleanups.push(async () => {
+    await expect(proc.stop(0)).rejects.toThrow(/observation/);
+  });
   // recorded while it runs
   expect(JSON.parse(readFileSync(join(records, `${KEY}.json`), "utf8"))).toMatchObject({
     pid: child?.pid,
@@ -1435,8 +915,11 @@ it("a host child exits when its parent's lifeline closes", async () => {
   });
   // this program dies: the kernel closes the lifeline's write end, as destroying it does here
   ((child as ChildProcess).stdio[3] as Writable).destroy();
-  expect(await proc.exited).toEqual({ code: null });
-  expect(readdirSync(records)).toEqual([]);
+  await expect(proc.exited).rejects.toThrow(/observation/);
+  expect(child?.signalCode ?? child?.exitCode).not.toBeNull();
+  expect(JSON.parse(readFileSync(join(records, KEY + ".json"), "utf8")).observation).toBe(
+    "pending",
+  );
 });
 
 it("the per-connection consent file is outside every sandbox write root the device computes", async () => {
@@ -1616,6 +1099,7 @@ it.runIf(process.platform === "darwin")(
     await exited;
     expect(sweepHostLeftovers(records)).toEqual([gc]);
     await untilGone(gc);
+    expect(sweepHostLeftovers(records)).toEqual([]);
     expect(readdirSync(records)).toEqual([]);
   },
 );
@@ -1624,7 +1108,14 @@ it.runIf(process.platform === "darwin")(
 async function recordsOf(token: string, startMs = Date.now()) {
   const dir = await realpath(await mkdtemp(join(tmpdir(), "cap-rec-")));
   cleanups.push(() => rm(dir, { recursive: true, force: true }));
-  recordHostProcess(dir, KEY, { pid: 500, pgid: 500, startMs, entry: "/x/main.cjs", token });
+  recordHostProcess(dir, KEY, {
+    pid: 500,
+    pgid: 500,
+    startMs,
+    observation: "quiesced",
+    entry: "/x/main.cjs",
+    token,
+  });
   return dir;
 }
 const recordingKill = (sent: number[]) =>
@@ -1633,11 +1124,41 @@ const recordingKill = (sent: number[]) =>
     return true;
   }) as unknown as typeof process.kill;
 
+it("withholds exit on uncertain scans and on a tracked helper after a session change", async () => {
+  const dir = await recordsOf(TOKEN_A);
+  const rec = join(dir, KEY + ".json");
+  let rows = [{ pid: 701, ppid: 1, pgid: 701, sid: 500 }];
+  let confirmed = false;
+  const run = () =>
+    sweepHostLeftovers(dir, {
+      sessions: () => rows,
+      processes: () => [],
+      confirmExit: () => {
+        confirmed = true;
+      },
+    });
+  expect(run()).toBeNull();
+  expect(JSON.parse(readFileSync(rec, "utf8")).tracked).toContain(701);
+  rows = [{ pid: 701, ppid: 1, pgid: 701, sid: 701 }];
+  expect(run()).toBeNull();
+  expect(
+    sweepHostLeftovers(dir, {
+      sessions: () => {
+        throw Error("incomplete");
+      },
+      processes: () => [],
+    }),
+  ).toBeNull();
+  expect(confirmed).toBe(false);
+  rows = [];
+  expect(run()).toEqual([]);
+  expect(confirmed).toBe(true);
+});
 it("the sweep leaves a reused pgid without the token alone", async () => {
   const dir = await recordsOf(TOKEN_A);
   const sent: number[] = [];
   const killed = sweepHostLeftovers(dir, {
-    bootMs: () => 0,
+    sessions: () => [],
     processes: () => [
       // the recorded pid and group id, now another process: no token, never touched
       { pid: 500, text: "/usr/bin/other --serve" },
@@ -1652,27 +1173,17 @@ it("the sweep leaves a reused pgid without the token alone", async () => {
   });
   expect(killed).toEqual([503, 504]);
   expect(sent).toEqual([503, 504]);
+  expect(readdirSync(dir)).toHaveLength(1);
+  expect(sweepHostLeftovers(dir, { processes: () => [], sessions: () => [] })).toEqual([]);
   expect(readdirSync(dir)).toEqual([]);
 });
-
-it("the sweep drops records from before the last boot", async () => {
-  const dir = await recordsOf(TOKEN_A, 1_000_000);
-  const sent: number[] = [];
-  let listed = false;
+it("a signal alone never erases an unverified record", async () => {
+  const dir = await recordsOf(TOKEN_A, 1000000);
+  const processes = () => [{ pid: 503, text: `node //${TOKEN_A}` }];
   expect(
-    sweepHostLeftovers(dir, {
-      bootMs: () => 2_000_000_000,
-      processes: () => {
-        listed = true;
-        return [{ pid: 503, text: `node //${TOKEN_A}` }];
-      },
-      kill: recordingKill(sent),
-    }),
-  ).toEqual([]);
-  // nothing of that run can exist: no process is even looked at, and the record goes
-  expect(listed).toBe(false);
-  expect(sent).toEqual([]);
-  expect(readdirSync(dir)).toEqual([]);
+    sweepHostLeftovers(dir, { processes, sessions: () => [], kill: recordingKill([]) }),
+  ).toEqual([503]);
+  expect(readdirSync(dir)).toHaveLength(1);
 });
 
 it("a ps failure does not block start, but keeps host services off", async () => {
@@ -1681,7 +1192,6 @@ it("a ps failure does not block start, but keeps host services off", async () =>
   const sent: number[] = [];
   expect(
     sweepHostLeftovers(dir, {
-      bootMs: () => 0,
       processes: () => {
         throw new Error("ps: operation not permitted");
       },
@@ -1760,6 +1270,7 @@ it("relays frames and resends unacknowledged ones after reconnect", async () => 
     supervisor,
     {
       op: "service.ensure",
+      rules: { writeRoots: [], privateHosts: [], publicNetwork: "open" },
       spec: { name: "browser.browser", entry: "main.js", args: [], files: { "main.js": b64("x") } },
     },
     signal(),
@@ -1822,8 +1333,15 @@ it("relays frames and resends unacknowledged ones after reconnect", async () => 
   await new Promise<void>((resolve) => conn.once("close", () => resolve()));
 
   // numbering goes on across a stop and start of the service: no seq is used twice
-  await serveServiceOp(supervisor, { op: "service.stop", name: KEY }, signal());
-  await serveServiceOp(supervisor, hostEnsure(), signal());
+  expect(await serveServiceOp(supervisor, stopHost, signal())).toEqual({
+    ok: true,
+    result: hostStop,
+  });
+  await serveServiceOp(
+    supervisor,
+    hostEnsure(files(), { placement: { placementId: "next", generation: 2 } }),
+    signal(),
+  );
   const again = createConnection(host.calls.at(-1)?.env[DEVICE_SERVICE_EVENT_SOCKET_ENV] as string);
   cleanups.push(async () => again.destroy());
   await new Promise<void>((resolve) => again.once("connect", () => resolve()));
@@ -1955,4 +1473,327 @@ it("switching the event sink mid-resend stops the stale pass and resets the wait
 
   await ack(1);
   supervisor.setEventSink(undefined);
+});
+
+it("qualifies host stops before touching an installed or replacing daemon", async () => {
+  const checked: (string | undefined)[] = [];
+  let swept = true;
+  const f = await fixture({
+    watch: false,
+    verifyHostExit: (name) => {
+      checked.push(name);
+      return swept;
+    },
+  });
+  const send = (body: unknown) => serveServiceOp(f.supervisor, body, signal());
+  allow(f.consent);
+  expect(await send(stopHost)).toMatchObject({ ok: false });
+  expect(await send(hostEnsure())).toMatchObject({ ok: true });
+  for (const bad of [
+    { op: "service.stop", name: KEY },
+    { ...stopHost, placementId: "future" },
+    { ...stopHost, name: KEY },
+    { ...stopHost, machineId: "wrong" },
+  ])
+    expect(await send(bad)).toMatchObject({ ok: false });
+  expect(f.host.stopped).toBe(0);
+  const replacement = send(
+    hostEnsure(files(), { placement: { generation: 2, placementId: "new" } }),
+  );
+  const delayed = send(stopHost);
+  expect(await replacement).toMatchObject({ ok: true });
+  expect(await delayed).toEqual({ ok: true, result: hostStop });
+  expect(checked).toEqual([KEY]);
+  expect(f.host.stopped).toBe(1);
+  expect(f.supervisor.status(KEY).state).toBe("running");
+  swept = false;
+  const current = { ...hostStop, placementId: "new" };
+  expect(await send({ op: "service.stopHost", ...current })).toMatchObject({ ok: false });
+  expect(f.host.stopped).toBe(2);
+  swept = true;
+  expect(await send({ op: "service.stopHost", ...current })).toEqual({ ok: true, result: current });
+  expect(await send({ op: "service.stop", name: KEY })).toMatchObject({ ok: false });
+  expect(checked).toEqual([KEY, KEY, KEY]);
+  const restart = await fixture({ root: f.root, watch: false, verifyHostExit: () => true });
+  expect(await serveServiceOp(restart.supervisor, stopHost, signal())).toEqual({
+    ok: true,
+    result: hostStop,
+  });
+  expect(restart.host.calls).toHaveLength(0);
+});
+
+it.each(["withdraw", "stop", "dispose"])(
+  "settles outstanding queues when %s comes first without reviving the daemon",
+  async (first) => {
+    const { deviceDir, supervisor, host, consent, root } = await fixture({ watch: false });
+    allow(consent);
+    await serveServiceOp(supervisor, hostEnsure(), signal());
+    const tree = { service: KEY, placementId: "p", treeId: "owed" };
+    const stop = { kind: "stopTree", ...tree } as const;
+    new Placements(deviceDir).reserve(tree);
+    if (first === "stop") expect(await supervisor.control(stop, signal())).toEqual(tree);
+    consent.set("hostServices", false);
+    if (first === "dispose") await supervisor.stopAll({ includeHost: true });
+    else await supervisor.stopHosts(signal());
+    expect(host.stopped).toBe(1);
+    const restarted = await fixture({ root, watch: false });
+    expect(await restarted.supervisor.control(stop, signal())).toEqual(tree);
+    expect(restarted.host.calls).toHaveLength(0);
+    const store = new Placements(deviceDir);
+    store.install(KEY, { placementId: "next", generation: 2 }, "digest", "entry");
+    expect(store.read(KEY)?.placementId).toBe("next");
+  },
+);
+it.each(["expire", "retry", "short", "withdraw", "abort"])(
+  "rechecks grant and authority after dispatch fsync (%s)",
+  async (mode) => {
+    const f = await fixture({ watch: false });
+    allow(f.consent);
+    const name = "local-agents.agents";
+    const ensure = hostEnsure();
+    ensure.spec.name = name;
+    expect(await serveServiceOp(f.supervisor, ensure, signal())).toMatchObject({ ok: true });
+    const tree = { service: name, placementId: "p", treeId: "dispatch" } as const;
+    const store = new Placements(f.deviceDir);
+    if (mode === "retry") store.reserve(tree);
+    const ctl = new AbortController();
+    const frames: Uint8Array[] = [];
+    const dial = vi
+      .spyOn(f.supervisor as unknown as { dial(): Promise<unknown> }, "dial")
+      .mockResolvedValueOnce({
+        write(frame: Uint8Array) {
+          frames.push(frame);
+          throw Error("write attempted");
+        },
+        destroy() {},
+      });
+    const original = Placements.prototype.dispatch;
+    let elapsed = 0;
+    const now = Date.now();
+    const wall = vi.spyOn(Date, "now").mockImplementation(() => now + elapsed);
+    const mono = vi.spyOn(performance, "now").mockImplementation(() => elapsed);
+    const dispatch = vi.spyOn(Placements.prototype, "dispatch").mockImplementationOnce(function (
+      this: Placements,
+      work,
+    ) {
+      const cancel = original.call(this, work);
+      elapsed = mode === "short" ? 30 : mode === "withdraw" || mode === "abort" ? 0 : 300;
+      if (mode === "withdraw") f.consent.set("hostServices", false);
+      if (mode === "abort") ctl.abort(Error("aborted"));
+      return cancel;
+    });
+    try {
+      const sent = f.supervisor.request(name, bytes("x"), {
+        signal: ctl.signal,
+        timeoutMs: 5000,
+        timing: { receivedAt: 0, wallAt: now, transportBoundMs: 5000 },
+        admission: {
+          ...tree,
+          initiator: "agent",
+          agent: "claude",
+          mode: "auto",
+          orgId: "org",
+          accountId: "owner",
+          deviceId: "device",
+          conversationId: "conversation",
+          taskId: "task",
+          root: "~/project",
+          cwd: "~/project/work",
+          action: { kind: "launch", messageId: "m" },
+          deadline: {
+            lineageId: "lineage",
+            revision: 1,
+            expiresAt: now + 60000,
+            remainingMs: 5100,
+          },
+        },
+      });
+      await expect(sent).rejects.toThrow(
+        mode === "short"
+          ? /write attempted/
+          : mode === "abort"
+            ? /aborted/
+            : mode === "withdraw"
+              ? /withdrawn/
+              : /expired/,
+      );
+      expect(dispatch).toHaveBeenCalledOnce();
+    } finally {
+      wall.mockRestore();
+      mono.mockRestore();
+      dispatch.mockRestore();
+      dial.mockRestore();
+    }
+    expect(frames).toHaveLength(mode === "short" ? 1 : 0);
+    if (mode === "short")
+      expect(
+        JSON.parse(
+          Buffer.from(frames[0] as Uint8Array)
+            .subarray(4)
+            .toString(),
+        ).admission.deadline.remainingMs,
+      ).toBe(70);
+    const ambiguous = mode === "short" || mode === "retry";
+    expect(store.read(name)?.pending).toEqual(ambiguous ? [tree.treeId] : []);
+    expect(store.read(name)?.stopped).toEqual(ambiguous ? [] : [tree.treeId]);
+  },
+);
+it.each(["failed dial", "crash", "retry"])(
+  "recovers only provably unsent reservations after %s",
+  async (mode) => {
+    const f = await fixture({ watch: false });
+    allow(f.consent);
+    await serveServiceOp(f.supervisor, hostEnsure(), signal());
+    const tree = { service: KEY, placementId: "p", treeId: "dial" };
+    const store = new Placements(f.deviceDir);
+    if (mode === "crash") {
+      store.reserve(tree, true);
+      f.host.exitAll(1);
+      await f.supervisor.exited(KEY);
+    } else {
+      if (mode === "retry") store.reserve(tree);
+      const dial = vi
+        .spyOn(f.supervisor as unknown as { dial(): Promise<never> }, "dial")
+        .mockRejectedValueOnce(Error("dial failed"));
+      await expect(
+        f.supervisor.request(KEY, bytes("x"), {
+          signal: signal(),
+          timeoutMs: 5000,
+          admission: tree as ServiceAdmission,
+        }),
+      ).rejects.toThrow("dial failed");
+      dial.mockRestore();
+      if (mode === "retry") {
+        f.host.exitAll(1);
+        await f.supervisor.exited(KEY);
+      }
+    }
+    f.consent.set("hostServices", false);
+    if (mode === "failed dial") await f.supervisor.stopHosts(signal());
+    const restarted = await fixture({ root: f.root, watch: false });
+    const rotate = () =>
+      store.install(KEY, { placementId: "next", generation: 2 }, "digest", "entry");
+    if (mode === "retry") {
+      await expect(restarted.supervisor.stopHosts(signal())).rejects.toThrow(/pending/);
+      expect(rotate).toThrow(/unsettled/);
+      await expect(restarted.supervisor.stopAll({ includeHost: true })).rejects.toThrow(/pending/);
+      store.settled(tree);
+    } else {
+      await restarted.supervisor.stopHosts(signal());
+      expect(await restarted.supervisor.control({ kind: "stopTree", ...tree }, signal())).toEqual(
+        tree,
+      );
+      expect(() => store.reserve(tree)).toThrow(/terminal/);
+      rotate();
+    }
+    expect(restarted.host.calls).toHaveLength(0);
+  },
+);
+it("requires a private exact daemon receipt and clean sweep after losing a stop reply", async () => {
+  let gone = false;
+  const f = await fixture({ watch: false, verifyHostExit: () => gone });
+  allow(f.consent);
+  await serveServiceOp(f.supervisor, hostEnsure(), signal());
+  const tree = { service: KEY, placementId: "p", treeId: "pending" };
+  const store = new Placements(f.deviceDir);
+  store.reserve(tree);
+  store.fence(tree);
+  f.host.exitAll(1);
+  await f.supervisor.exited(KEY);
+  f.consent.set("hostServices", false);
+  const restart = await fixture({ root: f.root, watch: false, verifyHostExit: () => gone });
+  const cleanup = () => restart.supervisor.stopHosts(signal());
+  await expect(cleanup()).rejects.toThrow(/sweep/);
+  gone = true;
+  await expect(cleanup()).rejects.toThrow(/pending/);
+  const hash = (id: string) => createHash("sha256").update(id).digest("hex");
+  const dir = join(f.deviceDir, "svc-host", KEY, ".cap-tree-stops", hash("p"));
+  await mkdir(dir, { recursive: true, mode: 0o700 });
+  const path = join(dir, hash(tree.treeId));
+  await writeFile(path, JSON.stringify({ ...tree, treeId: "wrong" }), { mode: 0o600 });
+  await expect(cleanup()).rejects.toThrow(/pending/);
+  await writeFile(path, JSON.stringify(tree));
+  await cleanup();
+  expect(await restart.supervisor.control({ kind: "stopTree", ...tree }, signal())).toEqual(tree);
+  expect(restart.host.calls).toHaveLength(0);
+  store.install(KEY, { placementId: "new", generation: 2 }, "digest", "entry");
+  await expect(stat(dir)).rejects.toMatchObject({ code: "ENOENT" });
+});
+it("cannot retain an old host across local off/on even when both notifications coalesce", async () => {
+  const f = await fixture({ watch: false });
+  allow(f.consent);
+  await serveServiceOp(f.supervisor, hostEnsure(), signal());
+  f.consent.set("outsideSandbox", true);
+  await f.supervisor.stopRevokedHostServices();
+  expect(f.host.stopped).toBe(0);
+  f.consent.set("hostServices", false);
+  allow(f.consent);
+  await f.supervisor.stopRevokedHostServices();
+  expect(f.host.stopped).toBe(1);
+});
+it("cannot launch a pending host across off/on", async () => {
+  const f = await fixture({
+    watch: false,
+    beforeLaunch: async () => {
+      f.consent.set("hostServices", false);
+      allow(f.consent);
+    },
+  });
+  allow(f.consent);
+  expect(await serveServiceOp(f.supervisor, hostEnsure(), signal())).toMatchObject({ ok: false });
+  expect(f.host.calls).toHaveLength(0);
+});
+
+it("fences all queues before disposal dials and keeps missing receipts owed", async () => {
+  const f = await fixture({ watch: false });
+  allow(f.consent);
+  await serveServiceOp(f.supervisor, hostEnsure(), signal());
+  const store = new Placements(f.deviceDir);
+  const trees = ["first", "second"].map((treeId) => ({ service: KEY, placementId: "p", treeId }));
+  for (const tree of trees) store.reserve(tree);
+  const snapshots: string[][] = [];
+  const dial = vi
+    .spyOn(f.supervisor as unknown as { dial(): Promise<never> }, "dial")
+    .mockImplementation(async () => {
+      snapshots.push(store.read(KEY)?.stopping ?? []);
+      throw Error("lost stop");
+    });
+  await expect(f.supervisor.stopAll({ includeHost: true })).rejects.toThrow(/pending/);
+  dial.mockRestore();
+  expect(snapshots).toEqual([
+    ["first", "second"],
+    ["first", "second"],
+  ]);
+  expect(f.host.stopped).toBe(1);
+  await expect(f.supervisor.stopAll({ includeHost: true })).rejects.toThrow(/pending/);
+  for (const tree of trees) store.settled(tree);
+});
+
+it("rejects prior-boot placement replay and same-boot exit claims, including after replacement", async () => {
+  const f = await fixture({ watch: false });
+  allow(f.consent);
+  const store = new Placements(f.deviceDir);
+  store.install(KEY, { placementId: "p", generation: 1 }, digestOf(files()), "main.js", "old");
+  store.begin(KEY, "p", TOKEN_A);
+  store.confirmExit(KEY, TOKEN_A);
+  const entry = store.read(KEY);
+  await writeFile(
+    join(f.deviceDir, "placements", KEY + ".json"),
+    JSON.stringify({ ...entry, bootId: "01234567-89ab-4abc-8123-456789abcdef" }),
+  );
+  const restarted = await fixture({ root: f.root, watch: false, machineId: "old" });
+  const work = { service: KEY, placementId: "p" };
+  expect(restarted.supervisor.debtExit("old", work)).toBe(false);
+  expect(await serveServiceOp(restarted.supervisor, hostEnsure(), signal())).toMatchObject({
+    ok: false,
+  });
+  expect(restarted.host.calls).toHaveLength(0);
+  expect(
+    await serveServiceOp(
+      restarted.supervisor,
+      hostEnsure(files(), { placement: { generation: 2, placementId: "next" } }),
+      signal(),
+    ),
+  ).toMatchObject({ ok: true });
+  expect(restarted.supervisor.debtExit("old", work)).toBe(false);
 });

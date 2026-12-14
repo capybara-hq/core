@@ -147,22 +147,16 @@ export interface AgentTemplateSubagents {
 export type AgentTemplateTier = "inherit" | "fast" | "standard" | "capable";
 
 // @public
+export type AnswerDecision = "allow" | "allow-session" | "deny" | "cancel" | "choice";
+
+// @public
 export function appearanceIssues(manifest: PluginManifest, themeIds: readonly string[]): string[];
 
 // @public
-export type AppKeySignature = {
-    type: "app";
-    signature: string;
-};
-
-// @public
-export const APPROVAL_KINDS: readonly ApprovalKind[];
-
-// @public
-export type ApprovalKind = "outside-sandbox" | "private-host" | "directory" | "host-service" | "host-call" | "machine-consent" | "machine-consent-remove" | "delegation" | "key-add" | "key-remove";
-
-// @public
 export function asCode(s: string): string;
+
+// @public
+export function assertDeviceProviderDeclarations(d: unknown): DeviceProviderDeclarations;
 
 // @public
 export function assertValidDeclarations(plugin: string, decl: ModelParameter[]): void;
@@ -329,9 +323,6 @@ export interface CacheWriteByTtl {
 
 // @public
 export function canonicalHost(host: string): string;
-
-// @public
-export function canonicalStatement(s: SignedStatement): string;
 
 // @public
 export function canonicalThemeValue(group: "color" | "shadow", value: unknown): string | undefined;
@@ -1030,9 +1021,6 @@ export interface ConnectorTemplateSpec {
 export function connectorToolKey(slug: string, tool: string): string;
 
 // @public
-export type ConsentState = "on" | "off" | "never";
-
-// @public
 export type ContentBlock =
 /**
 * Opaque for text: vendor-private data that must be replayed with the text (e.g. the id of an
@@ -1183,8 +1171,7 @@ export interface ConversationTarget {
         deviceId: string | null;
         requestId: string;
         optionId: string;
-        approval?: SignedApproval;
-    }): Promise<void>;
+    }): Promise<ConversationTargetResult>;
     deleted(a: ConversationTargetCall & {
         conversationId: string;
         deviceId: string | null;
@@ -1195,7 +1182,7 @@ export interface ConversationTarget {
         text: string;
         messageId: string;
         interrupt: boolean;
-    }): Promise<void>;
+    }): Promise<ConversationTargetResult>;
     start(a: ConversationTargetCall & {
         conversationId: string;
         targetKey: string;
@@ -1209,7 +1196,6 @@ export interface ConversationTarget {
         mode?: string;
         text: string;
         messageId: string;
-        approval?: SignedApproval;
     }): Promise<void>;
     stop(a: ConversationTargetCall & {
         conversationId: string;
@@ -1235,6 +1221,11 @@ export interface ConversationTargetInfo {
     key: string;
     label: LocalizedName;
 }
+
+// @public
+export type ConversationTargetResult = void | {
+    code: "tree_gone";
+};
 
 // @public
 export const COUNTER_PROVIDER_METHODS: readonly ["readUsageCounters", "report", "configured"];
@@ -1343,10 +1334,68 @@ export class CtxReadError extends Error {
 export type CtxReadErrorCode = "invalid_args" | "org_disabled" | "external_event_limit";
 
 // @public
+export interface Deadline {
+    expiresAt: number;
+    lineageId: string;
+    remainingMs: number;
+    revision: number;
+}
+
+// @public
+export function deadlineBudgetMs(deadline: Deadline, transportBoundMs: number | undefined, nowMs: number): number;
+
+// @public
+export interface DebtChallenge {
+    attempt: string;
+    bootId: string;
+    currentBootId: string;
+    machineId: string;
+    newMachineId: string;
+    type: "debt.settle";
+    work: DebtWork[];
+}
+
+// @public
+export interface DebtEvidence {
+    attempt: string;
+    bootId: string;
+    machineId: string;
+    mode: "reboot" | "exact";
+    ok: true;
+    type: "debt.settled";
+    work: DebtWork[];
+}
+
+// @public
+export function debtProofBytes(challenge: DebtChallenge, evidence: DebtEvidence): Uint8Array;
+
+// @public
+export type DebtReceipt = {
+    type: "debt.settled";
+    attempt: string;
+    machineId: string;
+    ok: false;
+} | (DebtEvidence & {
+    proof: string;
+});
+
+// @public
+export type DebtWork = {
+    tag: string;
+} | {
+    service: string;
+    placementId: string;
+    treeId?: string;
+};
+
+// @public
 export function decodeDialInStreamData(message: Uint8Array): {
     streamId: string;
     data: Uint8Array;
 };
+
+// @public
+export function decodeServiceNetworkAck(body: Uint8Array, expected: ServiceNetworkAck): ServiceNetworkAck | null;
 
 // @public
 export const DEFAULT_SANDBOX_ROOTS: Readonly<SandboxRoots>;
@@ -1355,44 +1404,16 @@ export const DEFAULT_SANDBOX_ROOTS: Readonly<SandboxRoots>;
 export function defineExtension(input: ExtensionDefinition): ExtensionManifest;
 
 // @public
-export const DELEGATION_MAX_MS: Readonly<{
-    conversation: 86400000;
-    task: 2592000000;
-}>;
-
-// @public
-export function delegationAdmits(body: DelegationBody, request: {
-    kind: DelegationKind;
-    path?: string;
-    host?: string;
-    service?: string;
-}, now: number): boolean;
-
-// @public
-export interface DelegationBody {
-    conversationId?: string;
-    deviceId: string;
-    directories?: string[];
-    expiresAt: number;
-    hosts?: string[];
-    kinds: DelegationKind[];
-    notBefore: number;
-    services?: string[];
-    serviceScopes?: Record<string, JsonValue>;
-    taskId?: string;
-}
-
-// @public
-export type DelegationKind = "outside-sandbox" | "directory" | "private-host" | "host-service";
-
-// @public
-export function delegationSubject(body: DelegationBody): string;
-
-// @public
 export const DEVICE_ACCESS_KEY_PREFIX = "permissions.deviceaccess:";
 
 // @public
 export const DEVICE_ACCESS_MAX_SERVICES = 4;
+
+// @public
+export const DEVICE_BACKGROUND_TAIL_MAX_BYTES = 65536;
+
+// @public
+export const DEVICE_BACKGROUND_TAIL_MIN_BYTES = 4;
 
 // @public
 export const DEVICE_CLOSE_PROVIDER_OFF = 4004;
@@ -1419,7 +1440,7 @@ export const DEVICE_METADATA_CIDRS: readonly string[];
 export const DEVICE_PRIVATE_CIDRS: readonly string[];
 
 // @public
-export const DEVICE_PROVIDER_EXTENSION_POINT = "device-provider@1";
+export const DEVICE_PROVIDER_EXTENSION_POINT = "device-provider@2";
 
 // @public
 export const DEVICE_REPORT_LIMITS: Readonly<{
@@ -1429,7 +1450,6 @@ export const DEVICE_REPORT_LIMITS: Readonly<{
     limitLabelChars: 60;
     limitValueChars: 60;
     homeChars: 4096;
-    changeHintChars: 400;
 }>;
 
 // @public
@@ -1478,6 +1498,9 @@ export const DEVICE_SERVICE_MAX_MESSAGE: number;
 export const DEVICE_SERVICE_NAME_RE: RegExp;
 
 // @public
+export const DEVICE_SERVICE_PLACEMENT_ENV = "CAPYBARA_SERVICE_PLACEMENT";
+
+// @public
 export const DEVICE_SERVICE_RESTORE_MAX_AGE_MS: number;
 
 // @public
@@ -1508,12 +1531,7 @@ export interface DeviceAccessCtx {
         handoffConversationId: string;
         done: boolean;
     }): Promise<void>;
-    delegations(at: DeviceToolScope | DevicePersonScope, req: {
-        service: string;
-    }): Promise<SignedApproval[]>;
-    ensureHostService(at: DeviceToolScope | DevicePersonScope, spec: DeviceServiceSpec, options?: {
-        approvals?: SignedApproval[];
-    }): Promise<DeviceServiceStatus>;
+    ensureHostService(at: DeviceToolScope | DevicePersonScope, spec: DeviceServiceSpec): Promise<DeviceServiceStatus>;
     ensureService(call: ToolCallContext, spec: DeviceServiceSpec): Promise<DeviceServiceStatus>;
     grantLoopbackPort(scope: DeviceAccessScope & {
         service: string;
@@ -1524,7 +1542,6 @@ export interface DeviceAccessCtx {
         body: Uint8Array;
         timeoutMs: number;
         ifRunning?: boolean;
-        approvals?: SignedApproval[];
     }): Promise<Uint8Array>;
     loopbackPorts(scope: DeviceAccessScope & {
         service: string;
@@ -1550,13 +1567,6 @@ export interface DeviceAccessCtx {
         timeoutMs: number;
         ifRunning?: boolean;
     }): Promise<Uint8Array>;
-    requestSignature(at: DeviceToolScope, req: {
-        service: string;
-        kind: "host-call" | "delegation";
-        scope: JsonValue;
-        text: string;
-        expiresInMs?: number;
-    }): Promise<SignedApproval>;
     requestSiteAccess(call: ToolCallContext, ask: SiteAccessAsk): Promise<void>;
     revokeLoopbackPort(scope: DeviceAccessScope & {
         service: string;
@@ -1608,24 +1618,12 @@ export type DeviceAccessErrorCode = "no_device" | "provider_unavailable" | "capa
 | "invalid_request"
 /** A host service call for a service the extension did not list in `hostServices`. */
 | "host_not_declared"
-/**
-* The machine's owner has not consented to host services on this device (`hostServices` is
-* `never`), or not to this service.
-*/
+/** The local maximum or server consent for this host service is missing. */
 | "host_consent_missing"
+/** Rotation alone blocked `ensureHostService` or `hostRequest` before dispatch. */
+| "host_service_restarting"
 /** A host service call for a device that is not the person's own personal device. */
-| "not_personal_device"
-/** The machine refused the signed approval that came with the call (device model §5.4). */
-| "approval_signature_invalid"
-/**
-* A signature is needed and cannot be made: the device has no owner, or no enrolled signing key
-* (connect one: `capybara-device keys add` on the computer).
-*/
-| "signature_unavailable"
-/** A host start begun outside a conversation needs a signature or a delegation first. */
-| "signature_required"
-/** The person declined to sign. */
-| "approval_denied";
+| "not_personal_device";
 
 // @public
 export type DeviceAccessScope = {
@@ -1636,13 +1634,11 @@ export type DeviceAccessScope = {
 
 // @public
 export interface DeviceConsentRefusalDetails {
-    prompt?: string;
     reason: DeviceConsentRefusalReason;
-    signingRequestId?: string;
 }
 
 // @public
-export type DeviceConsentRefusalReason = "never" | "not-now" | "timeout" | "pending" | "declined" | "changed" | "revoked" | "full" | "rate_limited";
+export type DeviceConsentRefusalReason = "disabled" | "unreadable";
 
 // @public
 export interface DeviceEngineClient {
@@ -1662,6 +1658,12 @@ export interface DeviceEngineUpgrade {
     body: string;
     signal?: AbortSignal;
 }
+
+// @public
+export function deviceExecTag(issuedAtMs: number, randomUuid: string): string;
+
+// @public
+export function deviceExecTagTime(tag: string): number | null;
 
 // @public
 export interface DeviceFence {
@@ -1689,14 +1691,19 @@ export interface DevicePersonScope {
 
 // @public
 export interface DeviceProvider {
-    appliedNetwork?(h: SandboxHandle, signal: AbortSignal): Promise<SandboxLimits["network"] | null>;
-    background?: SandboxBackground;
-    browse?(h: SandboxHandle, scope: SandboxBrowseScope, signal: AbortSignal): Promise<SandboxBrowse>;
-    readonly concurrentExec: true;
+    backgroundStatus(h: SandboxHandle, args: {
+        tag: string;
+    }, signal: AbortSignal): Promise<ExecStatus>;
+    backgroundTail(h: SandboxHandle, args: {
+        tag: string;
+        fromByte: number;
+        maxBytes: number;
+    }, signal: AbortSignal): Promise<ExecTail>;
     create(args: {
         name: string;
         image?: string;
         limits: SandboxLimits;
+        rules: OperationRules;
         fileSystem: FileSystemHandle_2;
         signal: AbortSignal;
         fence: DeviceFence;
@@ -1706,30 +1713,24 @@ export interface DeviceProvider {
         limits: SandboxLimits;
         signal: AbortSignal;
     }): Promise<FileSystemHandle_2>;
-    deliverSigned?(device: DeviceRef, op: DeviceSignedOp, signal: AbortSignal): Promise<DeviceSignedResult>;
+    readonly declarations: DeviceProviderDeclarations;
     destroy(h: SandboxHandle, signal: AbortSignal, fence: DeviceFence | null): Promise<void>;
     destroyByName(name: string, signal: AbortSignal, fence: DeviceFence | null): Promise<void>;
     destroyFileSystem(fs: FileSystemHandle_2, signal: AbortSignal): Promise<void>;
     destroyFileSystemByName(name: string, signal: AbortSignal): Promise<void>;
     readonly dialIn?: DialInHandler;
-    ensureService?(h: SandboxHandle, spec: DeviceServiceSpec, signal: AbortSignal, opts?: {
+    ensureService?(h: SandboxHandle, spec: DeviceServiceSpec, opts: {
+        rules: OperationRules;
         ifRunning?: boolean;
-        loopbackPorts?: readonly number[];
-        approvals?: readonly SignedApproval[];
-    }): Promise<DeviceServiceStatus>;
-    exec(h: SandboxHandle, args: {
-        command: string;
-        cwd?: string;
-        env?: Record<string, string>;
-        timeoutMs: number;
-        maxOutputBytes: number;
-        signal: AbortSignal;
-        tag: string;
-        actor: SandboxActor;
-    }): Promise<ExecResult>;
-    killAll(h: SandboxHandle, signal: AbortSignal): Promise<void>;
-    killTagged(h: SandboxHandle, tags: string[], signal: AbortSignal): Promise<void>;
-    readonly limitsApplyAt?: "instance" | "fileSystem";
+        placement?: ServicePlacement;
+    }, signal: AbortSignal): Promise<DeviceServiceStatus>;
+    exec(h: SandboxHandle, req: Omit<ExecRequest, "background">, signal: AbortSignal): Promise<ExecResult>;
+    kill(h: SandboxHandle, args: {
+        tags: string[];
+    }, signal: AbortSignal): Promise<{
+        killed: string[];
+        stopped: string[];
+    }>;
     list?(h: SandboxHandle, path: string, opts: {
         limit: number;
         signal: AbortSignal;
@@ -1740,23 +1741,23 @@ export interface DeviceProvider {
         }[];
         truncated: boolean;
     } | null>;
-    readonly networkAllowlist: true;
+    lowerCeiling?(device: DeviceRef, lower: LowerCeiling, signal: AbortSignal): Promise<MachineConsent>;
     openStream?(h: SandboxHandle, target: {
         service: string;
     }, signal: AbortSignal): Promise<DeviceStream>;
-    operation?(h: SandboxHandle, scope: SandboxOperationScope, signal: AbortSignal): Promise<SandboxOperation>;
-    permissionSupport?(h: SandboxHandle, signal: AbortSignal): Promise<SandboxPermissionSupport>;
-    prepare?(h: SandboxHandle, scope: SandboxPreparationScope, signal: AbortSignal): Promise<SandboxPreparation>;
-    readFile(h: SandboxHandle, path: string, opts: {
+    readFile(h: SandboxHandle, args: {
+        path: string;
         maxBytes: number;
-        signal: AbortSignal;
-    }): Promise<{
+        rules: OperationRules;
+    }, signal: AbortSignal): Promise<{
         data: Uint8Array;
         truncated: boolean;
     } | null>;
+    refreshDeadline?(h: SandboxHandle, refresh: Refresh, signal: AbortSignal): Promise<RefreshAck>;
     report(device: DeviceRef, signal: AbortSignal): Promise<DeviceReport>;
-    resume(h: SandboxHandle, signal: AbortSignal): Promise<"resumed" | "gone">;
-    revokeOperation?(h: SandboxHandle, ref: SandboxOperationRef, signal: AbortSignal): Promise<void>;
+    resume(h: SandboxHandle, args: {
+        rules: OperationRules;
+    }, signal: AbortSignal): Promise<"resumed" | "gone">;
     scan?(h: SandboxHandle, base: string, opts: {
         signal: AbortSignal;
     }): Promise<{
@@ -1766,18 +1767,39 @@ export interface DeviceProvider {
     serviceRequest?(h: SandboxHandle, name: string, body: Uint8Array, opts: {
         timeoutMs: number;
         signal: AbortSignal;
-        approvals?: readonly SignedApproval[];
+        admission?: ServiceAdmission;
+        route?: ServiceNetworkRoute;
     }): Promise<Uint8Array>;
     serviceStatus?(h: SandboxHandle, name: string, signal: AbortSignal): Promise<DeviceServiceStatus>;
-    readonly sessionIsolation?: boolean;
-    stat(h: SandboxHandle, path: string, signal: AbortSignal): Promise<{
+    startBackground(h: SandboxHandle, req: ExecRequest, signal: AbortSignal): Promise<{
+        startedAt: string;
+    }>;
+    stat(h: SandboxHandle, args: {
+        path: string;
+        rules: OperationRules;
+    }, signal: AbortSignal): Promise<{
         size: number;
         isDir: boolean;
     } | null>;
+    stopHostService?(h: SandboxHandle, stop: HostServiceStop, signal: AbortSignal): Promise<HostServiceStop>;
     stopService?(h: SandboxHandle, name: string, signal: AbortSignal): Promise<void>;
+    stopTree?(h: SandboxHandle, tree: TreeStop, signal: AbortSignal): Promise<TreeStop>;
     suspend(h: SandboxHandle, signal: AbortSignal): Promise<void>;
-    update?(h: SandboxHandle, limits: SandboxLimits, signal: AbortSignal, fence: DeviceFence): Promise<"updated" | "recreate">;
-    writeFile(h: SandboxHandle, path: string, data: Uint8Array, signal: AbortSignal): Promise<void>;
+    syncServiceNetwork?(h: SandboxHandle, snapshot: ServiceNetworkSnapshot, signal: AbortSignal): Promise<ServiceNetworkAck>;
+    writeFile(h: SandboxHandle, args: {
+        path: string;
+        bytes: Uint8Array;
+        rules: OperationRules;
+    }, signal: AbortSignal): Promise<void>;
+}
+
+// @public
+export interface DeviceProviderDeclarations {
+    egressAllowlist: boolean;
+    hostServices: boolean;
+    outsideSandbox: boolean;
+    owner: boolean;
+    privateHosts: boolean;
 }
 
 // @public
@@ -1788,8 +1810,13 @@ export interface DeviceRef {
 }
 
 // @public
+export class DeviceReplacementRequiredError extends Error {
+    constructor(message: string);
+    readonly deviceReplacementRequired: true;
+}
+
+// @public
 export interface DeviceReport {
-    changeHint?: DeviceText;
     description: DeviceText;
     home: string | null;
     limits: DeviceReportLimit[];
@@ -1832,13 +1859,6 @@ export function deviceServiceFilesDigest(files: Record<string, Uint8Array>): str
 export function deviceServiceId(extension: string, name: string): string;
 
 // @public
-export interface DeviceServiceNetwork {
-    hosts: string[];
-    kind: "open-public" | "allowlist";
-    loopbackPorts?: number[];
-}
-
-// @public
 export interface DeviceServiceRollCheck {
     busy: boolean;
     reason?: string;
@@ -1867,30 +1887,11 @@ export interface DeviceServiceStatus {
 
 // @public
 export interface DeviceServiceViewerContext {
+    browserScopeId?: string | null;
     conversationId: string;
     kind: "viewer";
     rootConversationId: string;
 }
-
-// @public
-export type DeviceSignedOp = {
-    type: "revocations";
-    digests: string[];
-} | {
-    type: "remember";
-    approval: SignedApproval;
-} | {
-    type: "record";
-    approval: SignedApproval;
-};
-
-// @public
-export type DeviceSignedResult = {
-    applied: true;
-} | {
-    applied: false;
-    reason: VerifyReason | "never" | "full";
-};
 
 // @public
 export interface DeviceStream {
@@ -1942,10 +1943,12 @@ export interface DialInChannel {
     online(deviceId: string): Promise<boolean>;
     openStream(deviceId: string, body: unknown, opts: {
         signal: AbortSignal;
+        expectedConnectionId?: string;
     }): Promise<DeviceStream>;
     request(deviceId: string, frame: unknown, opts: {
         timeoutMs: number;
         signal?: AbortSignal;
+        expectedConnectionId?: string;
     }): Promise<unknown>;
     stop(deviceId: string, reason: "drain" | "stop"): Promise<void>;
 }
@@ -1971,23 +1974,50 @@ export interface DialInHandler {
 }
 
 // @public
-export type DialInKernelFrame =
+export type DialInKernelFrame = DebtChallenge
+/** Only a final committed proof permits deleting the corresponding local key. */
+| {
+    type: "debt.complete";
+    attempt: string;
+    machineId: string;
+    newMachineId: string;
+}
+/**
+* Protocol 9 only, after hello validation and before provider admission or `ready`.
+* The kernel supplies the enrollment fence and a fresh challenge for this attempt.
+* Failed, missing, late or mismatched replies keep the machine unavailable.
+*/
+| {
+    type: "settle";
+    fence: string;
+    challenge: string;
+    evidence: {
+        bootId: string;
+        operationIds: string[];
+    };
+}
 /**
 * The kernel accepted the hello (the provider's `onHello` answered ok). `maxFrameBytes` is the
 * connection's effective frame capacity: the smaller of the machine's `transport.maxFrameBytes`
 * and the kernel's limit. Neither side sends a larger frame on this connection.
 */
-    {
+| {
     type: "ready";
+    machineId?: string;
     connectionId: string;
     maxFrameBytes: number;
     binaryStreamData?: true;
 }
-/** A provider's request ({@link DialInChannel.request}); answered by a `res` with its `id`. */
+/**
+* A provider request. `deadlineMs` is the RPC timeout. Only the kernel sets
+* `transportBoundMs` at send from this connection's conservative timing bound.
+* Refuse deadline-bearing work without a reliable bound or sufficient remaining budget.
+*/
 | {
     type: "req";
     id: string;
     deadlineMs: number;
+    transportBoundMs?: number;
     body: unknown;
 }
 /** The kernel no longer waits for request `id` (aborted or timed out). */
@@ -2005,10 +2035,10 @@ export type DialInKernelFrame =
     type: "stream-open";
     streamId: string;
     body: unknown;
-} | DialInStreamFrame;
+} | ServiceNetworkAccessAck | DialInStreamFrame;
 
 // @public
-export type DialInMachineFrame = {
+export type DialInMachineFrame = DebtReceipt | {
     type: "hello";
     protocol: string;
     programRunId: string;
@@ -2017,12 +2047,41 @@ export type DialInMachineFrame = {
         os: string;
         arch: string;
         bootId?: string;
+        debtCommitment?: string;
+        debtOrigins?: string[];
+        containment?: "cgroup" | "process-group";
     };
     transport: {
         maxFrameBytes: number;
         binaryStreamData?: true;
     };
     body: unknown;
+}
+/**
+* Protocol 9 receipt for this connection's outstanding `settle` only. Echo both UUIDs.
+* Reboot covers the original enrollment's exact snapshot. On the same boot,
+* report only individually verified exits from the challenged set. Never
+* resume legacy work. Missing or uncertain evidence cannot earn a positive receipt.
+*/
+| {
+    type: "settled";
+    fence: string;
+    challenge: string;
+    ok: false;
+} | {
+    type: "settled";
+    fence: string;
+    challenge: string;
+    ok: true;
+    proof: "reboot";
+    bootId: string;
+} | {
+    type: "settled";
+    fence: string;
+    challenge: string;
+    ok: true;
+    proof: "sameBoot";
+    operationIds: string[];
 }
 /** The answer to the kernel's `req` with the same `id`. */
 | {
@@ -2320,6 +2379,9 @@ export function encodeConversationDeleted(conversationId: string): Uint8Array;
 export function encodeDialInStreamData(streamId: string, data: Uint8Array): Uint8Array;
 
 // @public
+export function encodeServiceControlEnvelope(envelope: ServiceControlEnvelope): Uint8Array;
+
+// @public
 export function encodeServiceEventFrame(e: {
     seq: number;
     body: Uint8Array;
@@ -2329,13 +2391,13 @@ export function encodeServiceEventFrame(e: {
 export function encodeServiceMessage(body: Uint8Array): Uint8Array;
 
 // @public
+export function encodeServiceNetworkAck(value: ServiceNetworkAck): Uint8Array;
+
+// @public
+export function encodeServiceNetworkEnvelope(value: ServiceNetworkEnvelope): Uint8Array;
+
+// @public
 export function encodeServiceRequestEnvelope(envelope: ServiceRequestEnvelope): Uint8Array;
-
-// @public
-export function encodeServiceVerifiedFrame(frame: ServiceVerifiedFrame): Uint8Array;
-
-// @public
-export function encodeServiceVerifyFrame(frame: ServiceVerifyFrame): Uint8Array;
 
 // @public
 export function encodeViewerContext(ctx: DeviceServiceViewerContext): Uint8Array;
@@ -2364,6 +2426,9 @@ export interface EventFilterClause {
 export const EXEC_DROPPED_MAX = 20;
 
 // @public
+export const EXEC_ENV_MAX_ENTRIES = 256;
+
+// @public
 export const EXEC_MERGE_COUNT_MAX = 1000000;
 
 // @public
@@ -2373,9 +2438,34 @@ export const EXEC_MERGE_ERROR_MAX = 4096;
 export const EXEC_NETWORK_REPORT_MAX = 20;
 
 // @public
+export interface ExecActor {
+    accountId: string;
+    conversationId: string;
+    runId?: string;
+}
+
+// @public
 export interface ExecNetworkReport {
     asks: string[];
     privateAccess: string[];
+}
+
+// @public
+export interface ExecRequest {
+    actor: ExecActor;
+    background?: {
+        outputPath: string;
+        retainUntilMs: number;
+        taskId: string;
+    };
+    command: string;
+    cwd?: string;
+    deadline?: Deadline;
+    env?: Record<string, string>;
+    maxOutputBytes: number;
+    rules: OperationRules;
+    tag: string;
+    timeoutMs: number;
 }
 
 // @public
@@ -2386,26 +2476,34 @@ export interface ExecResult {
     droppedCount?: number;
     exitCode: number | null;
     mergeError?: string;
-    network?: ExecNetworkReport | {
-        blocked: NetworkBlockedHost[];
-    };
+    network?: ExecNetworkReport;
     stderr: string;
     stdout: string;
     timedOut: boolean;
+    truncated: boolean;
+    writeRefused?: {
+        path: string;
+    };
+}
+
+// @public
+export interface ExecStatus extends ExecWriteMerge {
+    exitCode?: number | null;
+    network?: ExecNetworkReport;
+    state: "running" | "exited" | "unknown" | "too_old";
+    timedOut?: true;
+}
+
+// @public
+export interface ExecTail {
+    nextByte: number;
+    stderr: string;
+    stdout: string;
     truncated: boolean;
 }
 
 // @public
 export type ExecWriteMerge = Pick<ExecResult, "dropped" | "droppedCount" | "conflicts" | "conflictCount" | "mergeError">;
-
-// @public
-export type ExpectedSubject = {
-    kind: Exclude<ApprovalKind, "delegation">;
-    subject: string;
-    lifetime: Lifetime;
-} | {
-    kind: "delegation";
-};
 
 // @public
 export const EXTENSION_NAME_RE: RegExp;
@@ -2668,7 +2766,6 @@ export interface ExtensionPermissionDeclarations extends Omit<ExtensionPermissio
         hostServices?: PermissionDeclaration<string>[];
         loopbackPorts?: PermissionFlagDeclaration;
         siteAccess?: PermissionFlagDeclaration;
-        signingTexts?: NonNullable<ExtensionPermissions["deviceAccess"]>["signingTexts"];
     };
     // Warning: (ae-forgotten-export) The symbol "WithPurpose" needs to be exported by the entry point index.d.ts
     //
@@ -2713,7 +2810,6 @@ export interface ExtensionPermissions {
         loopbackPorts?: boolean;
         siteAccess?: boolean;
         hostServices?: string[];
-        signingTexts?: Record<string, SigningTextTemplate>;
     };
     dialIn?: {
         protocol: string;
@@ -2942,6 +3038,7 @@ export const EXTERNAL_EVENT_ID_RE: RegExp;
 export const EXTERNAL_EVENT_LIMITS: {
     readonly events: 50;
     readonly textBytes: number;
+    readonly treeErrorBytes: 1024;
     readonly titleChars: 200;
     readonly idChars: 128;
     readonly options: 8;
@@ -2975,6 +3072,8 @@ export type ExternalEvent = {
 } | {
     type: "external_request";
     payload: {
+        treeId: string;
+        turnId: string;
         requestId: string;
         title: string;
         detail?: string;
@@ -2987,9 +3086,17 @@ export type ExternalEvent = {
         reason: ExternalRequestCloseReason;
     };
 } | {
+    type: "tree_ended";
+    payload: TreeStop & {
+        reason: "exited" | "expired" | "interrupted" | "failed";
+        error?: string;
+    };
+} | {
     type: "external_turn";
     payload: {
         state: "ended" | "failed";
+        treeId?: string;
+        turnId?: string;
         error?: string;
     };
 };
@@ -3247,26 +3354,14 @@ export type HookVerdict = void | {
 export const HOST_PROVIDED_PACKAGES: readonly ["@capybara-hq/plugin-sdk", "zod"];
 
 // @public
-export const HOST_SERVICE_VERIFY_LIMITS: Readonly<{
-    approvalBytes: 20480;
-    statementBytes: 16384;
-    verifiesPerSecond: 20;
-}>;
-
-// @public
-export function hostCallSubject(scope: JsonValue): Promise<string>;
-
-// @public
 export function hostSdkProblem(sdk: string, hostSdkVersion: string): string | undefined;
 
 // @public
-export function hostServiceArgsDigest(args: readonly string[]): Promise<string>;
-
-// @public
-export function hostServiceStartSubject(start: {
-    filesDigest: string;
-    argsDigest: string;
-}): Promise<string>;
+export interface HostServiceStop {
+    machineId: string;
+    placementId: string;
+    service: string;
+}
 
 // @public
 export const HTTP_ACCESS: readonly ["public", "embed", "member", "admin"];
@@ -3695,9 +3790,6 @@ export interface InputRequired {
 }
 
 // @public
-export function instanceSupported(report: SandboxPermissionSupport): boolean;
-
-// @public
 export function isAttachmentId(s: unknown): s is string;
 
 // @public
@@ -3710,13 +3802,13 @@ export function isChannelSendError(e: unknown): e is ChannelSendError;
 export function isCompactForm(v: unknown): v is CompactForm;
 
 // @public
-export function isDeferredStatement(s: Pick<SignedStatement, "kind">): boolean;
-
-// @public
 export function isDeviceOfflineError(e: unknown): e is DeviceOfflineError;
 
 // @public
 export function isDeviceProjectName(v: unknown): v is string;
+
+// @public
+export function isDeviceReplacementRequired(e: unknown): e is DeviceReplacementRequiredError;
 
 // @public
 export function isDeviceRequestNotSent(e: unknown): boolean;
@@ -3773,9 +3865,6 @@ export function isProjectPathRefusedError(e: unknown): e is ProjectPathRefusedEr
 export function isPublicHostname(host: string): boolean;
 
 // @public
-export function isRecordedStatement(s: Pick<SignedStatement, "kind" | "lifetime">): boolean;
-
-// @public
 export function isRetryableKind(kind: ModelErrorKind): boolean;
 
 // @public
@@ -3797,13 +3886,7 @@ export function isSandboxMoveDenied(source: string, destination: string, sourceI
 export function isSandboxOperationOutcomeUnknownError(e: unknown): e is SandboxOperationOutcomeUnknownError;
 
 // @public
-export function isSandboxPermissionUnsupportedError(e: unknown): e is SandboxPermissionUnsupportedError;
-
-// @public
 export function isSandboxScopeDeniedError(e: unknown): e is SandboxScopeDeniedError;
-
-// @public
-export function isSandboxScopeValidationError(e: unknown): e is SandboxScopeValidationError;
 
 // @public
 export function isSandboxWorkUnsettledError(e: unknown): e is SandboxWorkUnsettledError;
@@ -3841,12 +3924,6 @@ export type JsonValue = string | number | boolean | null | JsonValue[] | {
 export type KernelCloseCode = 1001 | 1008 | 1009 | 1011;
 
 // @public
-export const KEY_FINGERPRINT_RE: RegExp;
-
-// @public
-export function keyFingerprint(spki: string | Uint8Array): Promise<string>;
-
-// @public
 export interface Lease {
     release(): Promise<void>;
     renew(): Promise<boolean>;
@@ -3856,20 +3933,30 @@ export interface Lease {
 export const LIFECYCLE_HOOKS: readonly ["org.member_removed", "agent.deleted", "org.deleted"];
 
 // @public
-export type Lifetime = "call" | "conversation" | "device";
-
-// @public
-export const LIFETIME_MS: Readonly<{
-    call: 900000;
-    conversation: 86400000;
-}>;
-
-// @public
 export function lintPermissionPurposes(input: PermissionKeyInput, inline?: ReadonlyMap<string, PermissionPurpose>): {
     purposes: Map<string, PermissionPurpose>;
     errors: string[];
     warnings: string[];
 };
+
+// @public
+export const LOCAL_AGENT_PLACEMENT_TREE_LIMIT = 4096;
+
+// @public
+export type LocalAgentKind = "claude" | "codex" | "agy";
+
+// @public
+export type LocalAgentMode = "manual" | "acceptEdits" | "auto" | "plan" | "bypassPermissions" | "default" | "untrusted" | "read-only" | "full-access" | "accept-edits" | "yolo";
+
+// @public
+export interface LocalAgentModePolicy extends TargetLaunch {
+    elevated: boolean;
+    requiresGrant: boolean;
+    requiresOwnerReview: boolean;
+}
+
+// @public
+export function localAgentModePolicy(agent: string, initiator: "person" | "agent", mode?: string): LocalAgentModePolicy;
 
 // @public
 export type Locale = "zh" | "en";
@@ -3914,13 +4001,22 @@ export interface LoopbackGrantView {
 }
 
 // @public
+export type LowerCeiling = {
+    epoch: string;
+    revision: number;
+} & ({
+    outsideSandbox: false;
+    hostServices?: false;
+} | {
+    outsideSandbox?: false;
+    hostServices: false;
+});
+
+// @public
 export const MACHINE_CONSENT_EPOCH_RE: RegExp;
 
 // @public
 export const MACHINE_CONSENT_MAX_REVISION: number;
-
-// @public
-export const MACHINE_CONSENT_MAX_SERVICES = 256;
 
 // @public
 export const MACHINE_SYSTEM_DIRECTORIES: readonly string[];
@@ -3928,33 +4024,10 @@ export const MACHINE_SYSTEM_DIRECTORIES: readonly string[];
 // @public
 export interface MachineConsent {
     epoch: string;
-    hostServices: ConsentState;
-    outsideSandbox: ConsentState;
+    hostServices: boolean;
+    outsideSandbox: boolean;
     revision: number;
-    services: {
-        id: string;
-        digest: string;
-    }[];
 }
-
-// @public
-export type MachineConsentSubject = {
-    switch: "outside-sandbox";
-} | {
-    switch: "host-services";
-    service: string;
-    digest: string;
-    entry: string;
-    argsDigest: string;
-} | {
-    service: string;
-    digest: string;
-    entry: string;
-    argsDigest: string;
-};
-
-// @public
-export function machineConsentSubject(subject: MachineConsentSubject): string;
 
 // @public
 export type MachineWriteRootRefusal = "root" | "system" | "home" | "home-ancestor" | "denied" | "protected";
@@ -4440,13 +4513,6 @@ export class NetDeniedError extends Error {
 }
 
 // @public
-export interface NetworkBlockedHost {
-    host: string;
-    layer: NetworkBlockLayer;
-    port: number;
-}
-
-// @public
 export type NetworkBlockLayer = "device" | "org" | "address" | "unknown";
 
 // @public
@@ -4531,9 +4597,6 @@ export interface OpenExternalCapabilityV1 {
 export const OPERATION_RULES_MAX_ALLOWLIST = 100;
 
 // @public
-export const OPERATION_RULES_MAX_APPROVALS = 32;
-
-// @public
 export const OPERATION_RULES_MAX_PRIVATE_HOSTS = 256;
 
 // @public
@@ -4541,7 +4604,6 @@ export const OPERATION_RULES_MAX_WRITE_ROOTS = 64;
 
 // @public
 export interface OperationRules {
-    approvals?: SignedApproval[];
     outsideSandbox?: true;
     privateHosts: string[];
     publicNetwork: "open" | {
@@ -4549,9 +4611,6 @@ export interface OperationRules {
     };
     writeRoots: string[] | "instance";
 }
-
-// @public
-export function operationRulesApprovalsFit(rules: OperationRules, maxFrameBytes: number): boolean;
 
 // @public
 export const ORG_CLIENT_ACCENT_SELECTOR = "[data-part=\"org-style-accent\"]";
@@ -4590,49 +4649,18 @@ export interface OutboundMessage {
 }
 
 // @public
-export const OUTSIDE_SANDBOX_BACKGROUND_FIELDS: Readonly<{
-    readonly outputPath: "bound";
-    readonly retainUntilMs: "bound";
-    readonly taskId: "unbound";
-}>;
-
-// @public
-export const OUTSIDE_SANDBOX_EXEC_FIELDS: Readonly<{
-    readonly command: "bound";
-    readonly cwd: "bound";
-    readonly env: "bound";
-    readonly timeoutMs: "bound";
-    readonly maxOutputBytes: "unbound";
-    readonly tag: "unbound";
-    readonly actor: "unbound";
-}>;
-
-// @public
 export function outsideSandboxConsentMessage(refusal: OutsideSandboxConsentRefusal, text: string): string;
 
 // @public
 export function outsideSandboxConsentOf(e: unknown): OutsideSandboxConsentRefusal | undefined;
 
 // @public
-export type OutsideSandboxConsentReason = "never" | "not-now" | "timeout" | "rate_limited" | "unreadable" | "allowed-late";
+export type OutsideSandboxConsentReason = "disabled" | "unreadable";
 
 // @public
 export interface OutsideSandboxConsentRefusal {
-    prompt?: string;
     reason: OutsideSandboxConsentReason;
 }
-
-// @public
-export function outsideSandboxSubject(args: {
-    command: string;
-    cwd?: string;
-    env?: Record<string, string>;
-    timeoutMs: number;
-    background?: {
-        outputPath: string;
-        retainUntilMs: number;
-    };
-}): Promise<string>;
 
 // @public
 export interface ParamIssue {
@@ -4686,16 +4714,13 @@ export function parseConnectorTemplateFile(json: unknown): ConnectorTemplateFile
 export function parseConversationDeleted(body: Uint8Array | string): DeviceServiceConversationDeleted | null;
 
 // @public
-export function parseDelegationBody(subject: string): DelegationBody;
+export function parseConversationTargetResult(value: unknown): ConversationTargetResult;
+
+// @public
+export function parseDeadline(value: unknown): Deadline;
 
 // @public
 export function parseDeviceReport(value: unknown): DeviceReport;
-
-// @public
-export function parseDeviceSignedOp(x: unknown): DeviceSignedOp;
-
-// @public
-export function parseDeviceSignedResult(x: unknown): DeviceSignedResult;
 
 // @public
 export function parseDialInKernelFrame(text: string, maxBytes: number): DialInKernelFrame;
@@ -4747,6 +4772,12 @@ export function parseEmbedChildMessage(m: unknown): EmbedChildMessage | null;
 export function parseExecNetworkReport(x: unknown): ExecNetworkReport;
 
 // @public
+export function parseExecRequest(x: unknown): ExecRequest;
+
+// @public
+export function parseExecResult(x: unknown): ExecResult;
+
+// @public
 export function parseExecWriteMerge(r: Readonly<Record<string, unknown>>): ExecWriteMerge;
 
 // @public
@@ -4764,13 +4795,16 @@ export function parseGitSource(git: unknown): GitSource | {
 };
 
 // @public
-export function parseLoopbackPorts(value: unknown, what: string): number[];
+export function parseHostServiceStop(value: unknown, expected?: HostServiceStop): HostServiceStop;
 
 // @public
-export function parseMachineConsent(x: unknown): MachineConsent;
+export function parseLowerCeiling(value: unknown): LowerCeiling;
 
 // @public
-export function parseMachineConsentSubject(subject: string): MachineConsentSubject;
+export function parseLowerCeilingAck(value: unknown, expected: MachineConsent): MachineConsent;
+
+// @public
+export function parseMachineConsent(value: unknown): MachineConsent;
 
 // @public
 export function parseMarketplaceManifest(json: unknown, opts?: MarketplaceParseOptions): MarketplaceManifest | {
@@ -4781,45 +4815,60 @@ export function parseMarketplaceManifest(json: unknown, opts?: MarketplaceParseO
 export function parseOperationRules(x: unknown): OperationRules;
 
 // @public
+export function parsePendingAnswer(value: unknown): PendingAnswer;
+
+// @public
 export function parsePluginManifest(json: unknown): PluginManifest | {
     errors: string[];
 };
 
 // @public
+export function parseRefresh(value: unknown): Refresh;
+
+// @public
+export function parseRefreshAck(value: unknown, expected?: Refresh): RefreshAck;
+
+// @public
 export function parseRollCheck(body: Uint8Array | string): DeviceServiceRollCheck;
 
 // @public
-export function parseSandboxBrowseScope(value: unknown): SandboxBrowseScope;
+export function parseServiceAdmission(value: unknown): ServiceAdmission;
 
 // @public
-export function parseSandboxExecutionRef(value: unknown): SandboxExecutionRef;
+export function parseServiceControlEnvelope(body: Uint8Array): ServiceControlEnvelope | null;
 
 // @public
-export function parseSandboxOperationRef(value: unknown): SandboxOperationRef;
+export function parseServiceFrameFromService(b: Uint8Array): ServiceEventFrame | null;
 
 // @public
-export function parseSandboxOperationScope(value: unknown): SandboxOperationScope;
+export function parseServiceNetworkAccess(value: unknown): ServiceNetworkAccess;
 
 // @public
-export function parseSandboxPreparationScope(value: unknown): SandboxPreparationScope;
+export function parseServiceNetworkAccessAck(value: unknown, expected: ServiceNetworkAccess): ServiceNetworkAccessAck;
 
 // @public
-export function parseServiceFrameFromMachine(b: Uint8Array): ServiceVerifiedFrame | null;
+export function parseServiceNetworkAck(value: unknown, expected: ServiceNetworkAck): ServiceNetworkAck;
 
 // @public
-export function parseServiceFrameFromService(b: Uint8Array): ServiceEventFrame | ServiceVerifyFrame | null;
+export function parseServiceNetworkEnvelope(body: Uint8Array): ServiceNetworkEnvelope | null;
+
+// @public
+export function parseServiceNetworkRoute(value: unknown): ServiceNetworkRoute;
+
+// @public
+export function parseServiceNetworkSnapshot(value: unknown): ServiceNetworkSnapshot;
+
+// @public
+export function parseServicePlacement(value: unknown, flags: {
+    host?: true | undefined;
+    ifRunning?: boolean | undefined;
+}): ServicePlacement | undefined;
 
 // @public
 export function parseServiceRequestEnvelope(body: Uint8Array): ServiceRequestEnvelope | null;
 
 // @public
 export function parseSetupGuide(source: string): ParsedSetupGuide;
-
-// @public
-export function parseSignedApproval(x: unknown): SignedApproval;
-
-// @public
-export function parseSigningKeySubject(subject: string): SigningKeySubject;
 
 // @public
 export function parseSkillArguments(args: string): string[];
@@ -4841,6 +4890,9 @@ export function parseSlotRef(ref: string): {
 } | null;
 
 // @public
+export function parseTargetLaunch(value: unknown): TargetLaunch;
+
+// @public
 export function parseThemeFile(id: string, json: unknown, options?: ParseThemeOptions): ParsedTheme | {
     errors: string[];
 };
@@ -4854,10 +4906,21 @@ export interface ParseThemeOptions {
 export function parseToolKey(key: string): ParsedToolKey | null;
 
 // @public
+export function parseTreeStop(value: unknown, expected?: TreeStop): TreeStop;
+
+// @public
 export function parseViewerContext(body: Uint8Array | string): DeviceServiceViewerContext | null;
 
 // @public
+export function parseWork(value: unknown): Work;
+
+// @public
 export function pathProblems(path: string): string[];
+
+// @public
+export interface PendingAnswer {
+    decision: AnswerDecision;
+}
 
 // @public
 export const PEOPLE_FIELD_KEY_PREFIX = "permissions.people.fields:";
@@ -5288,9 +5351,10 @@ export const PERSONAL_CREDENTIALS_KEY = "permissions.credentials.personal";
 // @public
 export interface PersonalDeviceView {
     deviceId: string;
-    hostServices: ConsentState | null;
+    hostServices: boolean | null;
     name: string;
     online: boolean;
+    restartingHostServices: string[];
 }
 
 // @public
@@ -5312,16 +5376,6 @@ export function pickImageSize(info: ModelImageGenerationInfo, opts: {
     ok: false;
     error: string;
 };
-
-// @public
-export interface PinnedKey {
-    alg: -7 | -257 | -8;
-    clientName: string;
-    keyId: string;
-    kind: "webauthn" | "app";
-    publicKeySpki: string;
-    signCount: number;
-}
 
 // @public
 export interface PlatformEmbedClaims extends EmbedClaimsBase {
@@ -5746,7 +5800,17 @@ export type ReadabilityIssue = {
 };
 
 // @public
-export const RECORDED_DELIVERY_MS = 900000;
+export interface Refresh {
+    deadline: Deadline;
+    work: Work;
+}
+
+// @public
+export interface RefreshAck {
+    lineageId: string;
+    revision: number;
+    work: Work;
+}
 
 // @public
 export function renderCardAsText(card: ChannelCard, locale: Locale): string;
@@ -5781,9 +5845,6 @@ export function renderSetupGuide(source: string, input: {
     audience: SetupGuideAudience;
     values: Readonly<Record<string, string | null | undefined>>;
 }): RenderedSetupGuideDoc;
-
-// @public
-export function renderSigningText(template: SigningTextTemplate, scope: JsonValue, locale: keyof SigningTextTemplate): string;
 
 // @public
 export function renderSkillBody(body: string, invocation: SkillInvocation, args: string, skillName: string, digest: string, skillsRoot?: string): string;
@@ -5959,107 +6020,10 @@ export const SANDBOX_ROOTS: readonly ["/workspace", "/skills", "/tmp"];
 export const SANDBOX_RUNTIME_DIRECTORIES: readonly string[];
 
 // @public
-export const SANDBOX_RUNTIME_SOURCE: {
-    readonly version: number;
-    readonly files: readonly SandboxRuntimeFile[];
-    readonly current: readonly SandboxRuntimeFile[];
-    readonly accepted: Readonly<Record<string, readonly string[]>>;
-};
-
-// @public
 export const SANDBOX_SYSTEM_WRITE_DENIES: readonly string[];
 
 // @public
 export const SANDBOX_TAG_RE: RegExp;
-
-// @public
-export interface SandboxActor {
-    accountId: string;
-    conversationId: string;
-    runId?: string;
-}
-
-// @public
-export interface SandboxBackground {
-    readOutput(h: SandboxHandle, ref: SandboxExecutionRef, opts: {
-        offset: number;
-        maxBytes: number;
-        signal: AbortSignal;
-    }): Promise<{
-        data: Uint8Array;
-        offset: number;
-        nextOffset: number;
-        totalBytes: number;
-    } | {
-        unavailable: "lost" | "expired";
-    }>;
-    start(h: SandboxHandle, scope: SandboxOperationScope, args: SandboxExecOptions & {
-        taskId: string;
-        outputPath: string;
-        retainUntilMs: number;
-        instanceGeneration?: string;
-    }): Promise<SandboxExecutionRef>;
-    status(h: SandboxHandle, ref: SandboxExecutionRef, signal: AbortSignal): Promise<SandboxExecutionStatus>;
-    stop(h: SandboxHandle, ref: SandboxExecutionRef, opts: {
-        graceMs: number;
-        signal: AbortSignal;
-    }): Promise<SandboxStopResult>;
-    tail(h: SandboxHandle, ref: SandboxExecutionRef, opts: {
-        maxBytes: number;
-        signal: AbortSignal;
-    }): Promise<{
-        data: Uint8Array;
-        truncated: boolean;
-    } | {
-        unavailable: "lost" | "expired";
-    }>;
-}
-
-// @public
-export type SandboxBoundary = "operation" | "instance";
-
-// @public
-export type SandboxBrowse = Pick<SandboxOperation, "stat"> & Required<Pick<SandboxOperation, "list" | "scan">>;
-
-// @public
-export interface SandboxBrowseScope extends SandboxOperationRef {
-    readonly accountId: string;
-    readonly ceilingRevision: string;
-    readonly deviceId: string;
-    readonly readRoots: readonly string[];
-    readonly tag: string;
-}
-
-// @public
-export type SandboxExecOptions = Omit<Parameters<DeviceProvider["exec"]>[1], "tag" | "actor">;
-
-// @public
-export interface SandboxExecutionRef {
-    readonly executionId: string;
-    readonly instanceGeneration: string;
-    readonly instanceId: string;
-    readonly operationId: string;
-}
-
-// @public
-export type SandboxExecutionStatus = {
-    state: "running";
-} | ({
-    state: "exited";
-    exitCode: number | null;
-    timedOut: boolean;
-} & ExecWriteMerge) | {
-    state: "lost";
-};
-
-// @public
-export type SandboxFileScope = {
-    readonly kind: "scoped";
-    readonly projectRoot: string | null;
-    readonly writeRoots: readonly string[];
-} | {
-    readonly kind: "device";
-};
 
 // @public
 export class SandboxGoneError extends Error {
@@ -6072,6 +6036,7 @@ export class SandboxGoneError extends Error {
 // @public
 export interface SandboxHandle {
     id: string;
+    networkFence?: DeviceFence;
     roots?: SandboxRoots;
 }
 
@@ -6079,136 +6044,14 @@ export interface SandboxHandle {
 export interface SandboxLimits {
     cpu: number;
     diskMb: number;
+    maxCommandSeconds: number;
     memoryMb: number;
-    network: {
-        kind: "open-public" | "allowlist";
-        hosts: string[];
-    };
-}
-
-// @public
-export type SandboxNetworkScope = {
-    readonly kind: "none";
-} | {
-    readonly kind: "allowlist";
-    readonly hosts: readonly string[];
-}
-/**
-* The public internet, decided on the resolved address against `AddressClass`
-* (`network-classes.ts`): every class in `OPEN_PUBLIC_DENIED_CLASSES` stays closed.
-*/
-| {
-    readonly kind: "open-public";
-}
-/** Only with `filesystem: { kind: "device" }` (and the reverse): the escalated (outside) call. */
-| {
-    readonly kind: "environment";
-};
-
-// @public
-export interface SandboxOperation {
-    exec(args: SandboxExecOptions): Promise<ExecResult>;
-    list?(path: string, opts: {
-        limit: number;
-        signal: AbortSignal;
-    }): Promise<{
-        entries: {
-            name: string;
-            isDir: boolean;
-        }[];
-        truncated: boolean;
-    } | null>;
-    readFile(path: string, opts: {
-        maxBytes: number;
-        signal: AbortSignal;
-    }): Promise<{
-        data: Uint8Array;
-        truncated: boolean;
-    } | null>;
-    scan?(base: string, opts: {
-        signal: AbortSignal;
-    }): Promise<{
-        path: string;
-        suggestedName: string;
-    }[]>;
-    stat(path: string, signal: AbortSignal): Promise<{
-        size: number;
-        isDir: boolean;
-    } | null>;
-    writeFile(path: string, data: Uint8Array, signal: AbortSignal): Promise<void>;
 }
 
 // @public
 export class SandboxOperationOutcomeUnknownError extends Error {
     constructor(message: string, opts?: ErrorOptions);
     readonly sandboxOperationOutcomeUnknown: true;
-}
-
-// @public
-export interface SandboxOperationRef {
-    readonly admitBeforeMs: number;
-    readonly operationId: string;
-}
-
-// @public
-export type SandboxOperationScope = SandboxOperationScopeBase & ({
-    readonly rules: OperationRules;
-    readonly filesystem?: never;
-    readonly network?: never;
-} | {
-    readonly rules?: never;
-    readonly filesystem: SandboxFileScope;
-    readonly network: SandboxNetworkScope;
-});
-
-// @public
-export interface SandboxOperationScopeBase extends SandboxOperationRef {
-    readonly actor: Readonly<SandboxActor>;
-    readonly ceilingRevision: string;
-    readonly deviceId: string;
-    readonly profile: PermissionProfile;
-    readonly profileRevision: number;
-    readonly rootConversationId: string;
-    readonly tag: string;
-}
-
-// @public
-export interface SandboxPermissionSupport {
-    readonly background: boolean;
-    readonly boundary: SandboxBoundary;
-    readonly network: {
-        readonly openPublic: boolean;
-        readonly allowlist: boolean;
-        readonly perOperationHosts: boolean;
-        readonly loopbackPorts?: boolean;
-    };
-    readonly outsideSandbox: boolean;
-    readonly restricted: {
-        readonly filesystem: true;
-        readonly network: true;
-        readonly native: true;
-        readonly concurrentScopes: true;
-    } | null;
-    readonly unavailableReason?: string;
-    readonly version: 2;
-}
-
-// @public
-export class SandboxPermissionUnsupportedError extends Error {
-    constructor(message: string, opts?: ErrorOptions);
-    readonly sandboxPermissionUnsupported: true;
-}
-
-// @public
-export type SandboxPreparation = Pick<SandboxOperation, "readFile" | "writeFile" | "stat">;
-
-// @public
-export interface SandboxPreparationScope {
-    readonly deviceId: string;
-    readonly operationId: string;
-    readonly purpose: "skills" | "attachments";
-    readonly tag: string;
-    readonly writeRoots: readonly string[];
 }
 
 // @public
@@ -6225,43 +6068,13 @@ export interface SandboxRoots {
 export function sandboxRuntimeDirectoryOf(root: string): string | null;
 
 // @public
-export type SandboxRuntimeFeature = "fileReadRoots";
-
-// @public
-export interface SandboxRuntimeFile {
-    readonly features?: readonly SandboxRuntimeFeature[];
-    readonly name: string;
-    readonly sha256: string;
-    readonly source: string;
-}
-
-// @public
 export class SandboxScopeDeniedError extends Error {
     constructor(message: string, opts?: ErrorOptions);
     readonly sandboxScopeDenied: true;
 }
 
 // @public
-export class SandboxScopeValidationError extends Error {
-    constructor(message: string, opts?: ErrorOptions);
-    readonly sandboxScopeValidation: true;
-}
-
-// @public
-export type SandboxStopResult = ({
-    outcome: "already-exited";
-    exitCode: number | null;
-    timedOut: boolean;
-} & ExecWriteMerge) | ({
-    outcome: "stopped";
-} & ExecWriteMerge) | {
-    outcome: "cancel-pending";
-} | {
-    outcome: "lost";
-};
-
-// @public
-export class SandboxWorkUnsettledError extends SandboxPermissionUnsupportedError {
+export class SandboxWorkUnsettledError extends Error {
     constructor(message: string, opts?: ErrorOptions);
     readonly sandboxWorkUnsettled: true;
 }
@@ -6284,9 +6097,6 @@ export const SCOPED_SECRET_DECLARATIONS_MAX = 64;
 
 // @public
 export const SCOPED_SECRET_NAME_RE: RegExp;
-
-// @public
-export function scopeIssue(scope: JsonValue): string | null;
 
 // @public
 export const SDK_VERSION = "0.1.0-rc.129";
@@ -6331,7 +6141,44 @@ export interface SecretReferenceUse {
 export const SEMVER_VERSION_RE: RegExp;
 
 // @public
-export const SERVICE_CONNECTION_KINDS: readonly ["request", "stream"];
+export const SERVICE_CONNECTION_KINDS: readonly ["request", "stream", "refreshDeadline", "stopTree", "network"];
+
+// @public
+export const SERVICE_NETWORK_MAX_HOSTS = 64;
+
+// @public
+export const SERVICE_NETWORK_MAX_LEASE_MS = 60000;
+
+// @public
+export const SERVICE_NETWORK_MAX_LOOPBACK_PORTS = 64;
+
+// @public
+export const SERVICE_NETWORK_MAX_SCOPES = 64;
+
+// @public
+export interface ServiceAdmission extends TreeStop, TargetLaunch {
+    accountId: string;
+    action: {
+        kind: "launch" | "turn" | "set-mode";
+        messageId: string;
+    } | {
+        kind: "answer";
+        requestId: string;
+        optionId: string;
+        turnId: string;
+        decision: AnswerDecision;
+        route: "web" | "im";
+    };
+    conversationId: string;
+    cwd: string;
+    deadline?: Deadline;
+    deviceId: string;
+    initiator: "person" | "agent";
+    orgId: string;
+    root: string;
+    service: "local-agents.agents";
+    taskId?: string;
+}
 
 // @public
 export interface ServiceBlockedHost {
@@ -6345,6 +6192,15 @@ export interface ServiceBlockedHost {
 export type ServiceConnectionKind = (typeof SERVICE_CONNECTION_KINDS)[number];
 
 // @public
+export type ServiceControlEnvelope = {
+    kind: "refreshDeadline";
+    work: TreeStop;
+    deadline: Deadline;
+} | ({
+    kind: "stopTree";
+} & TreeStop);
+
+// @public
 export interface ServiceEventFrame {
     body: Uint8Array;
     seq: number;
@@ -6356,52 +6212,85 @@ export class ServiceMessageDecoder {
 }
 
 // @public
-export interface ServiceRequestEnvelope {
-    approvals?: SignedApproval[];
-    kind: "request";
+export interface ServiceNetworkAccess extends ServiceNetworkAck {
+    hostIndex: number;
+    operationId: string;
+    scopeId: string;
+    type: "service.network.access";
 }
 
 // @public
-export interface ServiceVerifiedFrame {
-    id: string;
-    op: "verified";
-    result: ServiceVerifyResult;
+export interface ServiceNetworkAccessAck extends ServiceNetworkAck {
+    hostIndex: number;
+    operationId: string;
+    scopeId: string;
+    type: "service.network.access.ack";
 }
 
 // @public
-export interface ServiceVerifyFrame {
-    approval: SignedApproval;
-    id: string;
-    op: "verify";
-}
-
-// @public
-export type ServiceVerifyRefusal = VerifyReason | "rate_limited";
-
-// @public
-export type ServiceVerifyResult = {
-    valid: false;
-    reason: ServiceVerifyRefusal;
-    digest?: string;
-} | ({
-    valid: true;
-    digest: string;
+export interface ServiceNetworkAck {
+    epoch: string;
+    revision: number;
     service: string;
-    issuedAt: number;
+}
+
+// @public
+export interface ServiceNetworkBinding extends ServiceNetworkRoute {
+    idleExpiresAt: number;
+    proxy: ServiceNetworkProxy;
+}
+
+// @public
+export interface ServiceNetworkEnvelope extends ServiceNetworkAck {
     expiresAt: number;
-    conversationId?: string;
-    taskId?: string;
-    keyId: string;
-    clientName: string;
-} & ({
-    kind: "host-call";
-    scope: JsonValue;
-    lifetime: "call";
-} | {
-    kind: "delegation";
-    scope?: JsonValue;
-    lifetime: "conversation" | "device";
-}));
+    kind: "network";
+    scopes: ServiceNetworkBinding[];
+}
+
+// @public
+export interface ServiceNetworkLoopbackPort {
+    expiresAt: number;
+    port: number;
+}
+
+// @public
+export interface ServiceNetworkProxy {
+    password: string;
+    server: string;
+    username: string;
+}
+
+// @public
+export interface ServiceNetworkRoute {
+    conversationId: string;
+    scopeId: string;
+}
+
+// @public
+export interface ServiceNetworkScope extends ServiceNetworkRoute {
+    hosts: string[];
+    idleExpiresAt: number;
+    loopbackPorts?: ServiceNetworkLoopbackPort[];
+}
+
+// @public
+export interface ServiceNetworkSnapshot extends ServiceNetworkAck {
+    expiresAt: number;
+    scopes: ServiceNetworkScope[];
+}
+
+// @public
+export interface ServicePlacement {
+    generation: number;
+    placementId: string;
+}
+
+// @public
+export interface ServiceRequestEnvelope {
+    admission?: ServiceAdmission;
+    kind: "request";
+    route?: ServiceNetworkRoute;
+}
 
 // @public
 export const SETUP_CHECK_ID_RE: RegExp;
@@ -6649,84 +6538,8 @@ export interface ShellChromeTokens {
 }
 
 // @public
-export const SIGNED_ADMISSION_REASONS: readonly SignedAdmissionReason[];
-
-// @public
-export const SIGNED_SCOPE_MAX_BYTES = 4096;
-
-// @public
-export type SignedAdmissionReason = VerifyReason | "missing" | "full" | "rate_limited";
-
-// @public
-export interface SignedApproval {
-    keyId: string;
-    rememberOnly?: true;
-    signature: WebAuthnSignature | AppKeySignature;
-    statement: SignedStatement;
-}
-
-// @public
-export function signedApprovalRefusalMessage(r: {
-    reason: SignedAdmissionReason;
-    kind: ApprovalKind;
-}, text: string): string;
-
-// @public
-export function signedApprovalRefusalOf(e: unknown): {
-    reason: SignedAdmissionReason;
-    kind: ApprovalKind;
-} | undefined;
-
-// @public
-export interface SignedStatement {
-    conversationId?: string;
-    deviceId: string;
-    expiresAt: number;
-    issuedAt: number;
-    keysEpoch: string;
-    kind: ApprovalKind;
-    lifetime: Lifetime;
-    nonce: string;
-    orgId: string;
-    origin: string;
-    scope?: JsonValue;
-    service?: string;
-    subject: string;
-    text?: {
-        zh: string;
-        en: string;
-    };
-    toolCallId?: string;
-    v: 1;
-}
-
-// @public
 export interface SignInCapabilityV1 {
     start(): Promise<"signedIn" | "cancelled">;
-}
-
-// @public
-export const SIGNING_KEY_ID_RE: RegExp;
-
-// @public
-export const SIGNING_KEY_MIN_RSA_BITS = 2048;
-
-// @public
-export const SIGNING_TEXT_ID_RE: RegExp;
-
-// @public
-export function signingKeyIssue(key: Pick<PinnedKey, "alg" | "publicKeySpki">): Promise<string | null>;
-
-// @public
-export type SigningKeySubject = Omit<PinnedKey, "signCount">;
-
-// @public
-export function signingKeySubject(key: SigningKeySubject): string;
-
-// @public
-export interface SigningTextTemplate {
-    en: string;
-    zh: string;
 }
 
 // @public
@@ -6864,18 +6677,6 @@ export const STANDARD_KNOBS: readonly StandardKnob[];
 export type StandardKnob = "effort" | "thinking" | "temperature" | "maxOutputTokens";
 
 // @public
-export const STATEMENT_DIGEST_ID_RE: RegExp;
-
-// @public
-export function statementDigest(s: SignedStatement): Promise<Uint8Array>;
-
-// @public
-export function statementDigestId(s: SignedStatement): Promise<string>;
-
-// @public
-export function statementIssue(s: SignedStatement): string | null;
-
-// @public
 export interface StaticConfigField {
     hot: boolean;
     path: string;
@@ -7010,13 +6811,17 @@ export interface TargetDeviceOptions {
 }
 
 // @public
+export interface TargetLaunch {
+    agent: LocalAgentKind;
+    mode: LocalAgentMode;
+}
+
+// @public
 export interface TargetOption {
+    answer?: PendingAnswer;
     id: string;
     label: LocalizedName;
-    signing?: {
-        scope: JsonValue;
-        text: string;
-    };
+    launch?: TargetLaunch;
 }
 
 // @public
@@ -7585,6 +7390,13 @@ export interface ToolWatchContext extends Omit<ToolCallContext, "resume"> {
 
 // @public
 export type ToolWatcher = (ctx: ToolWatchContext) => Promise<"settle" | "pending">;
+
+// @public
+export interface TreeStop {
+    placementId: string;
+    service: string;
+    treeId: string;
+}
 
 // @public
 export const TRIGGER_MAX_TYPES = 64;
@@ -8230,73 +8042,6 @@ export function validateUiView(v: unknown, opts?: {
 }): string[];
 
 // @public
-export const VERIFY_REASONS: readonly VerifyReason[];
-
-// @public
-export type VerifyBinding = {
-    expect: ExpectedSubject;
-    service?: never;
-    recorded?: never;
-} | {
-    service: string;
-    expect?: never;
-    recorded?: never;
-} | {
-    recorded: true;
-    expect?: never;
-    service?: never;
-};
-
-// @public
-export interface VerifyContext {
-    deviceId: string;
-    enrolledAt?: number;
-    keys: PinnedKey[];
-    keysEpoch: string;
-    now: number;
-    orgId: string;
-    origin: string;
-    revokedBefore?: (s: SignedStatement) => number | undefined;
-    rpId: string;
-    seen?: (nonce: string) => boolean;
-}
-
-// @public
-export type VerifyOptions = VerifyContext & VerifyBinding;
-
-// @public
-export type VerifyReason = "bad_signature" | "unknown_key" | "wrong_device" | "wrong_service" | "expired" | "not_yet_valid" | "replayed" | "revoked" | "malformed";
-
-// @public
-export type VerifyResult = {
-    valid: true;
-    keyId: string;
-    clientName: string;
-    newSignCount: number;
-} | {
-    valid: false;
-    reason: VerifyReason;
-};
-
-// @public
-export function verifySignedApproval(a: SignedApproval, opts: VerifyOptions): Promise<VerifyResult>;
-
-// Warning: (ae-internal-missing-underscore) The name "verifyWebAuthnAssertion" should be prefixed with an underscore because the declaration is marked as @internal
-//
-// @internal
-export function verifyWebAuthnAssertion(signature: WebAuthnSignature, key: Pick<PinnedKey, "alg" | "publicKeySpki">, opts: {
-    challenge: Uint8Array;
-    origin: string;
-    rpId: string;
-    requireUserVerification?: boolean;
-}): Promise<{
-    valid: true;
-    signCount: number;
-} | {
-    valid: false;
-}>;
-
-// @public
 export const WARNINGS_KEY_PREFIX = "migration.warnings:";
 
 // @public
@@ -8304,15 +8049,6 @@ export const WEB_FETCH_EXTENSION_POINT = "web-fetch@1";
 
 // @public
 export const WEB_SEARCH_EXTENSION_POINT = "web-search@1";
-
-// @public
-export type WebAuthnSignature = {
-    type: "webauthn";
-    credentialId: string;
-    authenticatorData: string;
-    clientDataJSON: string;
-    signature: string;
-};
 
 // @public
 export interface WebFetchPage {
@@ -8371,6 +8107,11 @@ export interface WebSearchResult {
     title: string;
     url: string;
 }
+
+// @public
+export type Work = {
+    tag: string;
+} | TreeStop;
 
 // @public
 export function wrapClientCss(css: string): string;

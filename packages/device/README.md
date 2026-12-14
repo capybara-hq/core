@@ -28,10 +28,12 @@ its consent, logs, device directory and workspace stay.
 
 `login --json` is for programs that drive the CLI (the desktop app): it opens no browser and writes one
 JSON object per line to stdout, the human lines going to stderr: `{"event":"verification","url":…,
-"userCode":…,"expiresIn":…}`, the login question (below) as `{"event":"question",…}`, then
+"userCode":…,"expiresIn":…}`, two `{"event":"question",…}` events, then
 `{"event":"done","deviceId":…,"orgId":…,"dir":…,"workspace":…}` or
 `{"event":"error","code":…,"message":…}` (for example `device_sign_in.expired`, `device_sign_in.denied`).
-It never prints the credential.
+It never prints the credential. Answer each question on stdin with one line of JSON,
+`{"answer":"yes"}` or `{"answer":"no"}`. The IDs are `host-services` then `outside-sandbox`.
+Only an explicit yes enables that capability.
 
 `login` shows a code like `BCDF-GHJK`; with `--no-browser` it prints the address (`<url>/devices/link`) and
 the code to enter on any signed-in browser, where you pick the org and the device (a new one or
@@ -58,7 +60,7 @@ the close reason, or the network error.
 connection of this device replaced this one, `stop` / `drain` / `logout`, or the machine is not
 logged in. The login service (below) leaves such an exit stopped. Every exit it must recover from is
 non-zero, and the service restarts it: a crash, an invalid start (`Cannot start: …`), a credential
-issued for an older protocol (`Log in again: capybara-device login`), or a deployment that needs a
+issued before protocol 8 (`Log in again: capybara-device login`), or a deployment that needs a
 newer program (426: upgrade the package in place and the next restart runs the new one). A failing
 connection never ends the program: it reconnects with backoff, so a kernel restart needs no service
 restart. When the deployment turns the device provider off for the organization or the deployment
@@ -75,11 +77,9 @@ device on its next use.
 
 Commands: `login --url <url> [--no-browser] [--json]`, `logout`, `status [--json]`, `start`, `stop`,
 `drain [--wait] [--timeout <seconds>]`, `service install|uninstall|start|stop|restart|status`,
-`services list | enable | revoke <extension>.<service> | revoke --all`,
-`outside-sandbox status | on [--yes] | off | never`, `prompts list | allow <id> | deny <id>` and
-`keys list | add [--no-browser] | remove <fingerprint>`. The old `ceiling`, `policy`, `keep-awake` and `mode`
-commands and the `--mode` and `--dir` options are gone: keep awake is a setting on the device page,
-and the rules below replace the owner ceiling.
+`services list`, `services enable`, `services revoke --all`,
+`outside-sandbox status`, `outside-sandbox on [--yes]` and `outside-sandbox off`.
+Use the device page for keep-awake settings and individual service approvals.
 
 ## Where things live
 
@@ -89,8 +89,7 @@ Everything is in `~/.capybara` (it does not move with `XDG_CONFIG_HOME`):
   (the control sockets, 0700) and one directory per connection, `connections/<deviceId>/` (0700),
   with `credential.json` (0600; the program refuses a file other users can read; it also holds the
   device protocol it was issued for, the deployment's reconnect grace and frame limit),
-  `consent.json`, `prompts.json`, the signed state (`keys.json`, `replay.json`, `revoked.json`,
-  `signed.json`, all 0600), `commands.log`, `service.log`, the pid file, the running host
+  `consent.json`, `commands.log`, `service.log`, the pid file, the running host
   services' records and, on Linux, the network namespace's run directory and the commands' overlays.
 - `~/.capybara/devices/<deviceId>`: the device's own directory: `skills/`, `tmp/`, `home/` (the
   sandboxed commands' home), and the device services' state, code and installs (`svc*`).
@@ -113,14 +112,18 @@ Every operation runs under three things:
   and what it includes, git hooks and configuration in any repository, persistence locations, and
   the rest of the SDK's `sandbox-write-denies.ts`), and the cloud metadata addresses.
 - **The operation's rules**, sent by the deployment with each operation: the write roots (the
-  project or, without a project, the workspace; plus the directories approved in the
+  workspace, the selected project and the extra directories approved in the
   conversation), the private hosts it may reach, and whether this one call runs outside the sandbox.
   The machine refuses a write root that is `/`, a system directory, an ancestor of your home, on the
   deny list or protected, or anywhere under `~/.capybara` but this connection's own workspace,
-  whatever the deployment sends.
-- **Your consent** on this machine (`consent.json`, 0600, per connection): whether approved calls
-  may run outside the sandbox, whether trusted platform plugins may run programs as you, and the
-  host services you approved. `status -c <connection>` shows it, read only.
+  whatever the deployment sends. File operations may also stage skills under this device’s
+  own skills directory when the rules name it explicitly. The machine trusts the authenticated
+  deployment’s record of project and network approvals.
+- **Local limits.** At login, decide separately whether this deployment may run host services
+  and whether it may run commands outside the sandbox. Both default to off. Each permits code
+  to run as your local user. Only connect to a deployment you trust. A compromised server can
+  use the capabilities you allow. Check the limits for this enrollment in
+  `status -c <connection>`. The program stores them in `consent.json` (0600).
 
 Reads cover the whole machine except the deny list. The public internet is open; loopback is open
 (the host's `127.0.0.0/8`, `::1` and `localhost`), and commands get `HOST=127.0.0.1` so dev servers
@@ -129,17 +132,17 @@ is reached only through the operation's proxy and only when its host is in the o
 hosts (other private hosts are refused and reported, so the conversation can ask you); metadata
 is never reached; unix-domain sockets are closed.
 
-**Running outside the sandbox.** An approved call that runs outside the sandbox needs your consent
-on this machine: off at first, the first such call shows a system dialog ("Allow Capybara to run
-commands you approve in conversations outside the sandbox on this computer?": Allow, Not now,
-Don't ask again). After Allow such calls run as you, with the program's environment minus every
-`CAPYBARA_*` variable; after Don't ask again they are refused (`outside_sandbox_refused`) without a
-dialog. On a machine without a display, and when nobody answers the dialog in time, the question
-waits for `prompts allow <id>` (in a terminal on the machine, or over ssh); while it waits (at
-most five minutes) the next calls are refused naming it, without another dialog. `outside-sandbox on`
-answers ahead of time from a terminal: it prints what it lets through and asks to confirm (without
-a terminal it needs `--yes`); `outside-sandbox off` asks in a dialog again, `outside-sandbox never`
-refuses without asking, and `outside-sandbox status` shows the switch.
+**Running outside the sandbox.** Check the local limit with `outside-sandbox status`.
+Use `outside-sandbox on` to allow the deployment to request native commands
+(`--yes` confirms without a terminal) or `outside-sandbox off` to block them.
+Raising the limit grants no server permission. Review the command, working directory and
+device in your signed-in session. A call needs approval or an applicable delegation even
+when the server switch is on. There are no system dialogs or queued prompts after login.
+
+You can switch off server permission on the device page and restore it there within your
+local limits. Lowering the machine limit instead requires local action to raise it again.
+While offline, a remote reduction blocks new work on the server and stays pending until
+the machine applies it. On reconnect the machine reconciles changes before accepting work.
 
 **macOS** runs every sandboxed command in `@anthropic-ai/sandbox-runtime` (Seatbelt). **Linux**
 runs it in bubblewrap inside the connection's one network namespace (so a dev server started in one
@@ -179,30 +182,15 @@ so git never treats a directory a command prepared as a repository unless it is 
 
 ## Host services
 
-Host services (macOS and Linux) are plugin services that run outside the device sandbox as
-you, with your login environment, for platform plugins that declare them. `login` asks once
-whether trusted platform plugins may run programs on this computer as you (default No). After a
-No, the first request shows one system dialog combining that question and the service (Allow,
-Not now, Don't ask again); after Don't ask again requests are refused without a dialog until
-`services enable`. Each service's first start shows a dialog naming the plugin, the service and
-the program, and the approval is bound to the digest of its files (an upgrade that changes them
-asks again, worded "updated"; so does another entry). After Not now or no answer, that service
-with the same files is refused without a dialog for five minutes. The machine shows at most five
-consent dialogs per
-ten minutes, and at most three per plugin; past that a request is refused `rate_limited` without a
-dialog. kdialog offers only Not now (the default) and Allow. A host service's file and entry paths
-use only letters, digits and `. _ - / @ +` (at most 200 characters, no empty, `.` or `..` part).
-The dialog is `osascript` on macOS and `zenity` or `kdialog` on Linux with a display; a machine
-without one queues the question for `prompts list` and `prompts allow|deny <id>`; so does a dialog
-nobody answered in time (the request is refused `timeout` naming the prompt), so the owner can
-answer it over ssh. One question waits per service: a newer one (other files) replaces it; a full
-queue (64) keeps the waiting ones and refuses the new one (plain `timeout`). `prompts allow <id>`
-shows what it grants and asks to confirm (without a terminal it needs `--yes`), approves exactly
-the files it names, and never turns on a switch set to never (`outside-sandbox on` and
-`services enable` do that); Don't ask again drops every queued host-service question. `services list`
-shows the consent, `services revoke <extension>.<service>` removes one approval and
-`services revoke --all` turns host services off: the running program stops what no longer holds at
-once (it watches the file, connected or not). A host service takes no environment from the
+A platform plugin can run a service as your local user. Use `services list` to check the
+host services limit, `services enable` to raise it or `services revoke --all` to turn it off.
+Review the named service and exact files digest in your signed-in owner session before
+first start. Each new digest, including each local-agents daemon update, needs fresh approval
+on each device. Withdraw individual approvals on the device page. Starting the service
+does not authorize its calls. Expiry of an agent grant stops the dependent agent processes
+and leaves the daemon running. Withdrawing service consent stops the daemon.
+
+A host service takes no environment from the
 deployment and keeps its state and installs in `svc-host/` and `svc-host-install/` of the device
 directory. Host services keep running through idle suspensions and new instances, and never
 outlive the program: each is tied to it by a pipe and ends when the program ends, even when it is
@@ -210,80 +198,15 @@ killed, and each running one is recorded in the connection directory (`host-serv
 next start stops any that were left. The program stops every host service and exits when its
 connection ends for good; a lost network connection keeps them running while it reconnects.
 
-A host service's start also needs the person's signature, checked before any dialog: a
-`host-service` call for exactly this service, files and arguments, the machine consent answering
-exactly this start (applied on this computer, and good for one start), or a delegation listing the
-service; a forged one never shows a dialog. Without an enrolled key no host service starts
-("Connect a signing key: run capybara-device keys add on the computer."): there is no fallback to
-the deployment's word. The signature is spent only when the start is admitted, before a running
-service with other files is stopped (a refusal leaves it running), so a start refused for the
-owner's consent can be retried with it. A host service whose socket goes away is relaunched on its
-own only with the spec of its last signed start, under the same enrollment; anything else needs a
-new signed start. A running host service has signed statements verified on its event socket
-(`CAPYBARA_SERVICE_EVENT_SOCKET`): it sends `{ op: "verify", id, approval }` and gets
-`{ op: "verified", id, result }`. Only a `host-call` of that service or a delegation listing it
-verifies (a delegation answers its scope for that service); a call is used once, a revocation
-refuses, and the result names the statement's digest. At most 20 verifies a second per service:
-more answer `rate_limited` (reported once a second, and a connection over the rate five seconds in
-a row is closed). Request approvals reach the service unread in its request envelope. The event
-socket's directory is private to the service, but any process running as the same OS user could
-reach a socket it can find: the machine names the service by the socket it listens on, never by
-what a frame says, and a host service runs as that user anyway.
-
-The consent file carries an `epoch` (random, made with the file; a removed file comes back with a
-new one) and a `revision` (at most 2^31−1). The hello reports it, and a change made on the machine
-is reported at once as a `consent` event.
-
-## Signing keys and signed approvals
-
-Every approval that widens what the device may do (a directory beyond the workspace and the
-temporary directory, a private host, running a command outside the sandbox, a host service start)
-needs the person's signature. `login` pins the signing keys the person chose on the link page (a
-passkey, the mobile app's key) in `keys.json` and prints each client name and fingerprint. A new
-`login` or `keys add` (the link flow again, without the sandbox check or the consent question) is a
-clean slate: it replaces the pinned keys, takes back every answer a signed statement gave in the
-consent (even one the same key signed; what the person set on the machine stays) and forgets the
-remembered approvals and recorded project directories, which are signed again for the new keys;
-`keys remove <fingerprint>` unpins one and stops what its delegations admitted; `logout` clears
-the keys, the answers signed statements gave in the consent, and the replay, revocation and
-recorded-project lists.
-
-A write root reached through a link is refused, by the checks and by the backend alike: a
-signature, a delegation root and the workspace name the directory itself. A removed key is kept
-as retired: it still verifies the remembered approvals (private hosts, a conversation's
-directories) this machine verified with it before its removal, never anything else; `status`
-lists it, and a new enrollment or `logout` drops it. Every statement names the keys epoch of the
-enrollment it is for (the hello reports it, the kernel mirrors it): a new `login` or `keys add`
-refuses everything signed before it, exactly, and the person can sign right away. A revocation on
-this computer refuses what was issued up to two minutes after it (the clock skew a statement may
-carry): signing the same thing again works a couple of minutes later.
-
-The program checks every signature itself, before an operation reaches a consent dialog or a
-worker: against a pinned key, this deployment's origin, this device, the exact operation (the
-outside-sandbox subject covers the command, its directory, its environment, its time limit and a
-background start's output), the time, revocations and the enrollment cutoff. A `call` approval is
-used once (`replay.json`); a refused one is a scope denial whose message starts with
-`approval_signature_invalid[<reason> kind=<kind>]: `, a `signature.refused` event and a line in the
-command log. Without a pinned key every widening part is refused: connect one with
-`capybara-device keys add`.
-
-The kernel also delivers signed statements as the `signed` operation: revocations, and recorded
-statements applied once (a machine consent, never over `never`; its removal; a key added or
-removed; a project directory). A consent answered that way records the signer in `consent.json`
-and drops the queued prompt for the same question. Any revocation on the machine
-(`outside-sandbox off|never`, `services revoke`, `keys remove`) records a time, and an older
-statement for the same subject is refused. Every store is written to a temporary file, fsynced
-and renamed; the running program reads them fresh, and the hello reports the pinned keys and their
-revision (a change is a `keys` event).
+The machine reports the enrollment epoch, revision and limits when connecting and reports
+changes while online. A report alone cannot grant permission.
 
 ## The command log
 
 `commands.log` (in the connection directory, mode 0600, rotated to `commands.log.1` at 10 MiB)
 records one line per command (exec or background start: tag, account, conversation, `restricted`
 or `full`, exit code) with the source of its rules (its write roots, its private hosts, whether it
-ran outside the sandbox), the signatures that admitted it (key id, kind, statement digest), every
-refused signature, every key and signed consent change with its signer, and the paths the device
-dropped or kept on Linux. It never holds a
+ran outside the sandbox), and the paths the device dropped or kept on Linux. It never holds a
 command's text, its environment or file contents.
 
 ```text
@@ -319,7 +242,7 @@ or more than 1 MiB of answers a peer leaves unread, closes it.
 
 `status --json` asks the socket (for at most 500 ms) and adds `control` (`ok`, `absent` or
 `unavailable` with `controlReason`), `live` (the live status above, or `null`), `workspace` and
-`consent` (the consent read only: `outsideSandbox`, `hostServices` and the approved services, or
+`consent` (the consent read only: `outsideSandbox` and `hostServices`, or
 `unreadable` with the reason).
 
 The credential is never part of any answer.
@@ -368,7 +291,7 @@ Every line the program writes while it runs as `start` (so everything in `servic
 local-time ISO-8601 timestamp with offset, e.g.
 `2026-11-21T12:56:30.913+08:00 capybara-device: serving device <id>`; an uncaught
 exception is logged the same way, stack included, and the program exits 1. The interactive commands
-(`status`, `login`, `services`, `prompts`, ...) print plain lines.
+(`status`, `login`, `services`, ...) print plain lines.
 
 `service start|stop|restart` control it without knowing launchctl or systemctl. `stop` unloads the
 service (the plist or unit stays) rather than signalling the program; running commands end with
@@ -406,20 +329,41 @@ times. On Linux, installing again restarts the unit so the new file applies.
 
 ## Operation backend
 
-The program speaks device protocol 8 only; the kernel and this program upgrade together (a
-protocol 8 program facing an older deployment says the deployment must be upgraded, and a
-credential issued for protocol 7 or older asks to log in again). Every operation scope carries the
-operation's rules; the hello carries the consent instead of an owner ceiling. The program binds each
-instance generation the deployment creates to a verified, sealed runtime and reports sandbox support
-only once a self-check on that runtime passed (macOS: a write in its root goes through, while a
-write outside it, a read of a denied secret, a direct non-loopback connection and a private address
-through the proxy are refused) or the sandbox's dependencies are present (Linux); nothing falls back
-to running outside the sandbox.
+The program speaks only `capybara-device/9`. During deployment, older programs cannot connect
+once the server switches to protocol 9. Upgrade the program in place and restart it with the
+original enrollment. Keep the credential issued under protocol 8 while the new program checks
+for old processes. It can verify individual exits using process IDs and start times. If work
+remains unresolved, reboot this computer and reconnect so the server can verify a change from
+the recorded boot ID. If it cannot verify the old enrollment or boot, check that the old work
+has stopped and use the owner's retirement action on the device page. Reconfirm projects and
+grants before use.
 
-Each sandboxed command has its own sandbox-runtime process and proxy lifetime. The private
-supervisor consumes operation IDs durably before launch, records trusted child identities, bounds
-output tails to 65,536 bytes and preserves cancellation and unknown outcomes. A restarted
-supervisor never signals a recorded PID or relaunches a consumed operation. Cleanup covers its
-registered execution groups; it does not discover arbitrary unregistered detached processes.
-Journals fail closed when their bounded capacity is exhausted; terminal results remain subject to
-their reference retention deadlines.
+Each connection keeps its private continuity keys in its local state directory
+(`~/.capybara/device/connections/<deviceId>/`), separate from the login credential.
+Logout preserves these keys. Erasing that connection directory locally also erases its keys.
+A confirmed settlement removes the old key. A missing reply leaves the outcome unknown.
+The program keeps at most eight previous keys, preferring pending confirmations and their
+replacement keys, then newer records. If a key was evicted, lost or unreadable, check that
+the old work has stopped and use owner retirement on the device page. A failed current key
+does not prevent sign-in. If you restore the original key before reconnecting, restart the
+program to use it. Once the device page says automatic cleanup is unavailable, restoring
+the key alone cannot clear that warning. Sign in again to create a new enrollment. To clear
+the old work automatically, the device must prove a reboot with the original key on the new
+enrollment. If that proof is unavailable, verify that the old work has stopped before
+retiring it on the device page.
+
+The program verifies the sealed
+runtime at startup. On macOS, sandboxed execution also requires a successful self-check. If
+sandbox support is unavailable, sandboxed commands fail closed.
+
+Commands carry UUIDv7 tags, and each command runs under its own rules. The machine records the
+tag before launch. After retention expires it keeps a bounded record of spent tags and a durable
+time watermark. Missing tags issued at or before that watermark return `too_old` and cannot
+start. A cancellation can arrive before a command. The `stopped` reply confirms that the
+command has stopped and cannot start later, including after restart. The `killed` list is
+informational.
+
+The command journal holds exit and cancellation records. Private files hold background output,
+read in windows of up to 65,536 bytes. A managed command also writes its merged output to the
+requested file. For sandboxed commands the machine checks the file and its parent directories
+against the local write policy before creating anything.

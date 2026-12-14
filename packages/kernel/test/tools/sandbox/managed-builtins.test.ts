@@ -7,7 +7,6 @@ import {
   type DeviceProvider,
   type ExecResult,
   outsideSandboxConsentMessage,
-  type SandboxExecutionRef,
   SandboxScopeDeniedError,
   ToolError,
 } from "@capybara-hq/plugin-sdk";
@@ -71,7 +70,6 @@ let root: string;
 const reached: { method: string; marked: number }[] = [];
 /** The conversation whose marked paths `reached` counts, and its device. */
 let watched = "";
-let watchedDevice = "";
 /** Set: the provider refuses a background start with its own words. */
 let startRefuses = false;
 /** Set: the provider refuses a background start with this error instead. */
@@ -119,81 +117,36 @@ beforeAll(async () => {
   const facade = base;
   const impl: DeviceProvider = {
     ...facade,
-    async permissionSupport() {
-      return {
-        version: 2,
-        restricted: { filesystem: true, network: true, native: true, concurrentScopes: true },
-        boundary: "operation",
-        network: { openPublic: false, allowlist: true, perOperationHosts: true },
-        outsideSandbox: true,
-        background: true,
-      };
+    async exec(h, args, signal) {
+      await reach("exec");
+      const result = await base.exec(h, args, signal);
+      return execReport === undefined ? result : { ...result, ...execReport };
     },
-    // the fixture enforces no scope: what matters here is which route reached the provider
-    async operation(h, scope) {
-      return {
-        exec: async (args) => {
-          await reach("exec");
-          const r = await base.exec(h, { ...args, actor: scope.actor, tag: scope.tag });
-          return execReport === undefined ? r : { ...r, ...execReport };
-        },
-        readFile: async (path, opts) => {
-          await reach("readFile");
-          const fs = scope.filesystem;
-          if (readsInScope && fs?.kind === "scoped") {
-            const admitted = [
-              ...(fs.projectRoot === null ? [] : [fs.projectRoot]),
-              ...fs.writeRoots,
-            ];
-            if (!admitted.some((r) => path === r || path.startsWith(`${r}/`)))
-              throw new SandboxScopeDeniedError(`provider: ${path} is outside the read scope`);
-          }
-          return base.readFile(h, path, opts);
-        },
-        writeFile: async (path, data, signal) => {
-          await reach("writeFile");
-          return base.writeFile(h, path, data, signal);
-        },
-        stat: async (path, signal) => {
-          await reach("stat");
-          return base.stat(h, path, signal);
-        },
-      };
+    async readFile(h, args, signal) {
+      await reach("readFile");
+      const { path, rules } = args;
+      if (
+        readsInScope &&
+        rules.writeRoots !== "instance" &&
+        !rules.writeRoots.some((r) => path === r || path.startsWith(`${r}/`))
+      )
+        throw new SandboxScopeDeniedError(`provider: ${path} is outside the read scope`);
+      return base.readFile(h, args, signal);
     },
-    async prepare(h, scope, signal) {
-      await reach("prepare");
-      return (facade.prepare as NonNullable<DeviceProvider["prepare"]>)(h, scope, signal);
+    async writeFile(h, args, signal) {
+      await reach("writeFile");
+      return base.writeFile(h, args, signal);
     },
-    background: {
-      async start(h, scope) {
-        await reach("backgroundStart");
-        if (startRefusesWith !== undefined) throw startRefusesWith;
-        if (startRefuses)
-          throw new SandboxScopeDeniedError("provider secret: /etc/provider/config denied");
-        const row = await kernelDb(raw)
-          .selectFrom("device_instances")
-          .select("created_at")
-          .where("device_id", "=", watchedDevice)
-          .executeTakeFirstOrThrow();
-        return {
-          executionId: `x-${scope.operationId.slice(0, 12)}`,
-          operationId: scope.operationId,
-          instanceId: h.id,
-          instanceGeneration: String(row.created_at.getTime()),
-        } satisfies SandboxExecutionRef;
-      },
-      async status() {
-        return { state: "running" };
-      },
-      async readOutput() {
-        return { unavailable: "lost" };
-      },
-      async tail() {
-        return { unavailable: "lost" };
-      },
-      async stop() {
-        return { outcome: "stopped" };
-      },
+    async stat(h, args, signal) {
+      await reach("stat");
+      return base.stat(h, args, signal);
+    },
+    async startBackground() {
+      await reach("backgroundStart");
+      if (startRefusesWith !== undefined) throw startRefusesWith;
+      if (startRefuses)
+        throw new SandboxScopeDeniedError("provider secret: /etc/provider/config denied");
+      return { startedAt: new Date().toISOString() };
     },
   };
   k.app.get(DeviceProviders).register({ plugin: CLOUD, version: "v1", impl });
@@ -243,7 +196,6 @@ async function seed() {
     .execute();
   const run = await startRun(k, raw, s.conversationId, s.accountId);
   watched = s.conversationId;
-  watchedDevice = deviceId;
   return { ...s, db, deviceId, ...run };
 }
 type Fixture = Awaited<ReturnType<typeof seed>>;
@@ -695,7 +647,7 @@ describe("builtin tools on the managed route", () => {
     const f = await seed();
     startRefusesWith = new SandboxScopeDeniedError(
       outsideSandboxConsentMessage(
-        { reason: "timeout", prompt: "0a1b2c3d" },
+        { reason: "disabled" },
         "device words (check the path or command and retry)",
       ),
     );
@@ -705,10 +657,8 @@ describe("builtin tools on the managed route", () => {
     expect(err).toBeInstanceOf(ToolError);
     const message = (err as ToolError).message;
     expect(message).toMatch(/^The background task was not started\. /);
-    expect(message).toContain(
-      "the owner can answer it with capybara-device prompts allow 0a1b2c3d, on the computer or over ssh",
-    );
-    expect(message).toContain("Do not retry it in a loop");
+    expect(message).toContain("The owner has disabled commands outside the sandbox");
+    expect(message).toContain("Do not retry in a loop");
     expect(message).not.toContain("device words");
     const task = await f.db
       .selectFrom("background_tasks")
@@ -716,7 +666,7 @@ describe("builtin tools on the managed route", () => {
       .where("conversation_id", "=", f.conversationId)
       .executeTakeFirstOrThrow();
     expect(task.status).toBe("failed");
-    expect(task.lost_reason).toContain("capybara-device prompts allow 0a1b2c3d");
+    expect(task.lost_reason).toContain("The owner has disabled commands outside the sandbox");
   });
 
   it("a background start the scope refuses invites an escalation only where one is possible", async () => {
@@ -747,7 +697,7 @@ describe("builtin tools on the managed route", () => {
       /Copied notes\.txt to \/workspace\/attachments\/[0-9a-f]{12}\/notes\.txt/,
     );
     expect(await markedPaths(f)).toHaveLength(1);
-    expect(reached).toEqual([{ method: "prepare", marked: 1 }]);
+    expect(reached).toEqual([{ method: "writeFile", marked: 1 }]);
   });
 
   it("Skill reads a project skill through managed operations after its own marked paths", async () => {
@@ -793,7 +743,7 @@ describe("builtin tools on the managed route", () => {
     const r = await runTool(f, "Skill", { skill: "plug" });
     expect(textOf(r)).toContain("Plug body.");
     expect(textOf(r)).toMatch(/copied to \/skills\/plug@/);
-    expectManaged(["prepare"]);
+    expectManaged(["readFile", "writeFile"]);
   });
 
   it("GenerateImage writes its device copy through managed operations after the marked paths", async () => {

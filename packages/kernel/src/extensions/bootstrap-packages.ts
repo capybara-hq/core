@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import {
   type BootstrapExtraMarketplace,
+  extensionPointRefs,
   type Logger,
   PLUGIN_MANIFEST_FILE,
   type PluginManifest,
@@ -358,6 +359,7 @@ export interface BootstrapGitPlugin {
   version: string;
   /** The plugin has an extension (only a `capybara` tree can). */
   extension: boolean;
+  provides?: readonly string[];
 }
 
 /**
@@ -383,6 +385,7 @@ export function readBootstrapGitPlugin(
       name: m.name,
       version: m.version,
       extension: m.extension !== undefined,
+      ...(m.extension && { provides: extensionPointRefs(m.extension.manifest.provides) }),
     };
   }
   if (isClaudePluginTree(files)) {

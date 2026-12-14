@@ -42,7 +42,7 @@ export interface ExternalCallJobData {
   /** `answer`: the request and the chosen option. */
   requestId?: string;
   optionId?: string;
-  approval?: import("@capybara-hq/plugin-sdk").SignedApproval;
+  decisionId?: string;
 }
 
 /** A part of a job id taken from a target's own id: kept when plain, else a digest (no `:`). */
@@ -59,7 +59,7 @@ const idPart = (s: string): string =>
  */
 export function externalCallJob(
   d: ExternalCallJobData,
-  suffix?: "next" | "tail" | `stall${number}`,
+  suffix?: "next" | "tail" | `stall${number}` | `consent-${string}`,
 ): OutboxJob<ExternalCallJobData> {
   const key = d.call === "answer" ? idPart(d.requestId ?? "") : String(d.seq ?? 0);
   return {

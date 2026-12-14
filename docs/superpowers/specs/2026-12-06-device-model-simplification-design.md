@@ -828,16 +828,56 @@ permission-support report.
 
 ### 6.6 Browser (plugins: `browser`)
 
-The loopback port grant (2026-11-28) is deleted **(decided)**, because localhost is open. A private
-host the browser reaches goes through the same private-host ask, planned on the tool call that drove
-the tab. Metadata stays closed. Also deleted:
+**Amendment of 2026-12-14 for #1427.** The owner can use an intranet site interactively
+from the live panel and from Browser tools. A blocked navigation reports the exact host and
+port through `reportBlockedHosts`. The kernel validates the report and asks the owner about
+each eligible private destination separately. Only a verified owner session can approve or
+remember a destination. A refusal report grants nothing. Site decisions still use
+`requestSiteAccess`. The existing viewer authorization and per-conversation loopback port
+grant remain separate. A scoped tab can use both at once. A local service requires the
+conversation's live loopback port grant. Admit only the exact granted port on `localhost`,
+`127.0.0.1` or `[::1]`. A loopback-only update keeps the context and closes connections on
+withdrawn ports before acknowledgement. Each port expires independently.
 
-- `permissions.deviceAccess.loopbackPorts`;
-- the `loopback` approval kind;
-- the panel's 「允许本会话访问」 action;
-- `ctx.deviceAccess.grantLoopbackPort`.
+**Name and address checks.** Both the sandbox and the Browser proxy bind a name approval
+to a canonical hostname and port. For each connection, resolve once, validate the selected
+address, then dial that same numeric address without another lookup. Check literal addresses
+as well. Before any private match, deny metadata, link-local, loopback and every address of
+the device's own interfaces, including IPv6 and IPv4-mapped forms. Refresh the interface
+set as it changes. Fail closed if the destination cannot be verified. A matching name never
+overrides a closed address class. This rule does not change direct sandbox loopback policy.
 
-Site access and the viewer are unchanged.
+**Conversation isolation.** Only the approved platform Browser revision may receive private
+scopes. It runs in the sandbox. Keep the shared profile and its proxy closed to private
+destinations. Each authorized conversation has a separate Chromium context with its own
+authenticated proxy, the ordinary public network policy and exactly its approved private
+hosts. Login cookies survive follow-up navigation, clicks and typing in that context only.
+The reviewed daemon sees the proxy credentials for all active scopes. It routes tools by
+the kernel's trusted conversation and scope ID and the panel by the verified viewer's exact
+conversation. Reject mismatches and stale tab IDs. An extension body, parent conversation
+or panel message cannot select a private context.
+
+**Delivery and retirement.** The kernel sends one full snapshot per service and enrollment,
+including all active scopes, and renews it in one batch. Each renewal advances the revision.
+A duplicate cannot extend the lease. The machine enforces at most 60 seconds using both wall
+and monotonic time. It delivers proxy credentials only on a separate local control frame.
+Close affected tunnels and contexts when approval ends or narrows, a run or conversation
+ends, enrollment changes, the connection is lost or the lease expires. An empty snapshot
+retires every scope. Close affected tunnels and detach the retired contexts before
+acknowledging. Chromium can finish closing asynchronously after the contexts are inaccessible.
+Keep unchanged scopes and public requests available during replacement. A missing receipt
+leaves delivery owed. Never widen the shared proxy or leave the sandbox to recover access.
+
+Close idle private contexts after 30 minutes without tool or viewer activity. Retire the idle
+scope even when the owner remembered the host. On the next authorized use create a fresh
+context. The owner may need to log in again.
+
+**Access audit (§6.9).** Each successful private outbound socket connection counts as one
+operation, including traffic from the live panel. Generate one UUID and reuse it on delivery
+retries. The kernel validates the event against the authenticated enrollment and the exact
+issued scope and host entry. Record each unique event once and aggregate the audit count
+per scope and host:port per minute. Store no URL paths, credentials, content or inferred tool
+IDs. An access report is an observation and never grants permission.
 
 ### 6.7 Local agents (plugins: `local-agents`)
 

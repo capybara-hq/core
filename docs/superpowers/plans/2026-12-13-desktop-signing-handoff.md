@@ -1,5 +1,9 @@
 # Desktop signing in the system browser — implementation plan
 
+> **Superseded.** This document records an earlier design. Follow
+> [Owner decisions and device grants](../specs/2026-12-13-remove-signing-design.md)
+> for implementation and review.
+
 Follow the [step 1 design](../specs/2026-12-13-desktop-signing-handoff-design.md).
 Deliver core before enabling the capability in clients. Keep hardware keys,
 device linking and changes to the signed statement format out of these PRs.

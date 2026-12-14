@@ -45,7 +45,6 @@ export interface ExtensionPermissionDeclarations
     hostServices?: PermissionDeclaration<string>[];
     loopbackPorts?: PermissionFlagDeclaration;
     siteAccess?: PermissionFlagDeclaration;
-    signingTexts?: NonNullable<ExtensionPermissions["deviceAccess"]>["signingTexts"];
   };
   triggers?: { emit: PermissionDeclaration<string>[] };
   dialIn?: WithPurpose<{ protocol: string }>;

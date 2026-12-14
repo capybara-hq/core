@@ -116,10 +116,17 @@ describe("org-layer network facts (network ask spec §5.3)", () => {
 });
 
 describe("devices with an owner (device model simplification §6.8)", () => {
-  it("draws no org layer and never reads the org settings: no org writer reaches its rules", async () => {
+  it("omits the org layer and settings read when the provider declares an owner", async () => {
     const calls = stubApi({
       [`GET ${ORG}/conversations/c1/device`]: () =>
-        json(200, { device: { id: "d1", name: "MacBook", dialIn: true } }),
+        json(200, {
+          device: {
+            id: "d1",
+            name: "MacBook",
+            dialIn: true,
+            provider: { declarations: { owner: true } },
+          },
+        }),
       [`GET ${ORG}/settings`]: () => json(200, settings(false)),
     });
     const { container } = renderFacts();
@@ -134,17 +141,27 @@ describe("devices with an owner (device model simplification §6.8)", () => {
     expect(calls.some((c) => c.url.endsWith(`${ORG}/settings`))).toBe(false);
   });
 
-  it("a device without an owner keeps the org layer once its read answers", async () => {
-    stubApi({
-      [`GET ${ORG}/conversations/c1/device`]: () =>
-        json(200, { device: { id: "d1", name: "Build box", dialIn: false } }),
-      [`GET ${ORG}/settings`]: () => json(200, settings(false)),
-    });
-    const { container } = renderFacts();
-    expect(await screen.findByRole("button", { name: N.ask })).toBeTruthy();
-    expect(container.textContent).toContain("files.slack.com");
-    expect(container.textContent).toContain("10.0.0.2");
-  });
+  it.each([false, true])(
+    "the org layer remains when the provider declares no owner (dial-in %s)",
+    async (dialIn) => {
+      stubApi({
+        [`GET ${ORG}/conversations/c1/device`]: () =>
+          json(200, {
+            device: {
+              id: "d1",
+              name: "Build box",
+              dialIn,
+              provider: { declarations: { owner: false } },
+            },
+          }),
+        [`GET ${ORG}/settings`]: () => json(200, settings(false)),
+      });
+      const { container } = renderFacts();
+      expect(await screen.findByRole("button", { name: N.ask })).toBeTruthy();
+      expect(container.textContent).toContain("files.slack.com");
+      expect(container.textContent).toContain("10.0.0.2");
+    },
+  );
 
   it("while the device read is pending it shows a loading line, never either form", async () => {
     stubApi({

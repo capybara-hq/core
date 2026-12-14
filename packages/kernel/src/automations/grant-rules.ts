@@ -1,6 +1,7 @@
-import { type SandboxLimits, validateAllowHost } from "@capybara-hq/plugin-sdk";
+import { validateAllowHost } from "@capybara-hq/plugin-sdk";
 import { GIT_REPO_MAX_CHARS } from "../conversations/events.js";
 import { type OrgRole, roleAtLeast } from "../orgs/roles.js";
+import type { DeviceLimits } from "../sandbox/modes.js";
 import { orgAllows } from "../sandbox/network-grants.js";
 import { isFixedAsk } from "../tools/fixed-ask.js";
 import type { ResolvedTool } from "../tools/registry.js";
@@ -124,7 +125,7 @@ export interface NetworkGrantContext {
    * The org's sandbox-mode network now (`SandboxService.ceilingLimits`): the most a device's
    * command may reach in sandbox mode.
    */
-  limits: Pick<SandboxLimits, "network">;
+  limits: Pick<DeviceLimits, "network">;
   /** Whether a host is beyond the platform's ceiling (org egress ceiling spec §D2). */
   outsideCeiling?: (host: string) => boolean;
 }

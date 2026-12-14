@@ -79,6 +79,7 @@ class Stream implements DeviceStream {
     readonly id: string,
     private readonly transport: DialInStreamTransport,
     private readonly forget: (id: string) => void,
+    private readonly current: () => Promise<boolean>,
   ) {
     this.closed = new Promise((resolve) => {
       this.resolveClosed = resolve;
@@ -89,10 +90,13 @@ class Stream implements DeviceStream {
         return Promise.reject(
           new Error("A stream's messages are read by one consumer: await each next() in turn"),
         );
-      const m = this.inbox.shift();
-      if (m !== undefined) {
-        this.consumed();
-        return Promise.resolve({ value: m, done: false });
+      if (this.inbox.length) {
+        return this.check().then((ok) => {
+          const value = ok ? this.inbox.shift() : undefined;
+          if (value === undefined) return { value: undefined, done: true as const };
+          this.consumed();
+          return { value, done: false as const };
+        });
       }
       if (this.endedWith !== undefined) return Promise.resolve({ value: undefined, done: true });
       return new Promise((resolve) => {
@@ -204,8 +208,61 @@ class Stream implements DeviceStream {
     this.transport.send(JSON.stringify({ type: "stream-credit", streamId: this.id, messages: 1 }));
   }
 
+  /** A lost nudge or a reduction already delivered cannot restore an old stream. */
+  async check(): Promise<boolean> {
+    if (!(await this.current().catch(() => false))) {
+      this.inbox.length = 0;
+      this.close("authority changed");
+      return false;
+    }
+    return true;
+  }
+
+  private incoming = Promise.resolve();
+  private pending = 0;
+
+  /** Preserve wire order across async reads and cap unverified frames. */
+  receive(deliver: () => void): void {
+    if (++this.pending > 4 * DIAL_IN_STREAM_INITIAL_CREDIT) {
+      this.close("too many pending frames");
+      return;
+    }
+    this.incoming = this.incoming
+      .then(async () => {
+        if (this.endedWith === undefined && (await this.check()) && this.endedWith === undefined)
+          deliver();
+      })
+      .catch(() => this.end(STREAM_OFFLINE_REASON))
+      .finally(() => {
+        this.pending--;
+      });
+  }
+
+  private flushing = false;
   private flush(): void {
-    while (this.sendCredit > 0 && this.waiting.length > 0 && this.endedWith === undefined) {
+    if (this.flushing || !this.sendCredit || !this.waiting.length || this.endedWith !== undefined)
+      return;
+    this.flushing = true;
+    // Only release messages already queued before this read. Later sends get a fresh check.
+    const batch = Math.min(this.waiting.length, this.sendCredit);
+    void this.check()
+      .then((ok) => {
+        if (ok) this.deliver(batch);
+      })
+      .catch(() => this.end(STREAM_OFFLINE_REASON))
+      .finally(() => {
+        this.flushing = false;
+        this.flush();
+      });
+  }
+
+  private deliver(batch: number): void {
+    while (
+      batch-- > 0 &&
+      this.sendCredit > 0 &&
+      this.waiting.length > 0 &&
+      this.endedWith === undefined
+    ) {
       const w = this.waiting.shift() as (typeof this.waiting)[number];
       if (!this.transport.send(w.frame)) {
         w.reject(new Error(`The stream is closed: ${STREAM_OFFLINE_REASON}`));
@@ -251,7 +308,11 @@ export class DialInStreams {
    * kernel's own deadline ({@link STREAM_OPEN_TIMEOUT_MS}: `stream-close` and a clear error); the
    * socket's close rejects with `DeviceOfflineError`.
    */
-  openStream(body: unknown, signal: AbortSignal): Promise<DeviceStream> {
+  openStream(
+    body: unknown,
+    signal: AbortSignal,
+    current: () => Promise<boolean>,
+  ): Promise<DeviceStream> {
     if (this.ended) return Promise.reject(new DeviceOfflineError(this.deviceId));
     signal.throwIfAborted();
     const streamId = randomUUID();
@@ -267,7 +328,17 @@ export class DialInStreams {
           `The stream-open frame does not fit the connection's frame capacity of ${cap} bytes; send a smaller target`,
         ),
       );
-    const stream = new Stream(streamId, this.transport, (id) => this.open.delete(id));
+    const stream = new Stream(
+      streamId,
+      this.transport,
+      (id) => {
+        this.open.delete(id);
+        const pending = this.opening.get(id);
+        this.opening.delete(id);
+        pending?.reject(new DeviceOfflineError(this.deviceId));
+      },
+      current,
+    );
     return new Promise<DeviceStream>((resolve, reject) => {
       let timer: NodeJS.Timeout | undefined;
       const settle = () => {
@@ -315,8 +386,18 @@ export class DialInStreams {
     });
   }
 
+  checkAll(): void {
+    for (const { stream } of this.opening.values()) void stream.check();
+    for (const stream of this.open.values()) void stream.check();
+  }
+
   /** A stream frame from the machine; a frame of a stream that is not open is dropped. */
   onFrame(frame: DialInMachineStreamFrame): void {
+    const stream = this.open.get(frame.streamId) ?? this.opening.get(frame.streamId)?.stream;
+    stream?.receive(() => this.accept(frame));
+  }
+
+  private accept(frame: DialInMachineStreamFrame): void {
     if (frame.type === "stream-opened") {
       const pending = this.opening.get(frame.streamId);
       if (pending === undefined) return;
@@ -338,7 +419,8 @@ export class DialInStreams {
 
   /** A binary `stream-data` message from the machine; one of a stream not open is dropped. */
   onData(streamId: string, data: Uint8Array): void {
-    this.open.get(streamId)?.onData(data);
+    const stream = this.open.get(streamId) ?? this.opening.get(streamId)?.stream;
+    stream?.receive(() => this.open.get(streamId)?.onData(data));
   }
 
   /** The socket closed: every stream ends, every opening fails. */

@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import type { LocalizedName, PinnedKey } from "@capybara-hq/plugin-sdk";
+import type { LocalizedName } from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable } from "@nestjs/common";
 import type { Redis } from "ioredis";
 import { sql } from "kysely";
@@ -20,7 +20,6 @@ import type { KernelLogger } from "../log.js";
 import { authorizeOrgAction } from "../orgs/org.guard.js";
 import { readOrgSettings } from "../orgs/settings.service.js";
 import { allowedDeviceMode, readDeploymentDevicePolicy } from "../sandbox/modes.js";
-import { liveSigningKeys, pinnedSigningKey } from "../signing/signing-keys.service.js";
 import { DialInHandlers } from "./handlers.js";
 import { DialInMachines } from "./machines.js";
 
@@ -38,11 +37,11 @@ export const DEVICE_PAGE_PATH = "/devices/link";
 /** The machine's WebSocket route: `ws(s)://<http.publicUrl host>/device/connect`. */
 export const DEVICE_CONNECT_PATH = "/device/connect";
 
-/** The sign-in state of one device code: `capk:device-auth:<sha256(deviceCode)>` (a hash). */
+/** The sign-in state of one device code: `capk:device-auth:v9:<sha256(deviceCode)>` (a hash). */
 export const deviceAuthKey = (deviceCode: string): string => authKeyOf(sha256Hex(deviceCode));
-const authKeyOf = (deviceCodeHash: string) => `capk:device-auth:${deviceCodeHash}`;
-/** The user code's pointer to its device code's hash: `capk:device-user:<XXXX-XXXX>`. */
-export const deviceUserKey = (userCode: string): string => `capk:device-user:${userCode}`;
+const authKeyOf = (deviceCodeHash: string) => `capk:device-auth:v9:${deviceCodeHash}`;
+/** The user code's pointer to its device code's hash: `capk:device-user:v9:<XXXX-XXXX>`. */
+export const deviceUserKey = (userCode: string): string => `capk:device-user:v9:${userCode}`;
 
 /**
  * The poll (`ARGV[1]` now in ms, `ARGV[2]` jitter ms, `ARGV[3]` slow-down step s). Missing →
@@ -110,7 +109,6 @@ interface CodeInfo {
 }
 
 interface Grant {
-  keys: PinnedKey[];
   credential: string;
   orgId: string;
   deviceId: string;
@@ -189,9 +187,9 @@ function newUserCode(): string {
  * for a code pair (`authorize`), the signed-in person confirms the user code on the web page
  * `/device` (`pending`, `confirm` or `deny`), and the program polls `token` until it gets the
  * machine credential, once. State lives only in Redis, both keys with the code's TTL
- * (`devices.dialIn.authCodeTtlSeconds`): `capk:device-auth:<sha256(deviceCode)>` (a hash:
+ * (`devices.dialIn.authCodeTtlSeconds`): `capk:device-auth:v9:<sha256(deviceCode)>` (a hash:
  * `info` JSON, `status`, `interval`, `lastPollAt`, the parked `grant`) and
- * `capk:device-user:<userCode>` → the device code's hash. The device code itself is never stored.
+ * `capk:device-user:v9:<userCode>` → the device code's hash. The device code itself is never stored.
  */
 @Injectable()
 export class DialInAuthService {
@@ -406,7 +404,6 @@ export class DialInAuthService {
       userCode: string;
       orgId: string;
       provider: string;
-      keyIds?: string[] | undefined;
       deviceId?: string | undefined;
       name?: string | undefined;
     },
@@ -513,7 +510,6 @@ export class DialInAuthService {
     input: {
       orgId: string;
       provider: string;
-      keyIds?: string[] | undefined;
       deviceId?: string | undefined;
       name?: string | undefined;
     },
@@ -539,23 +535,6 @@ export class DialInAuthService {
       throw new ApiError("auth.session_revoked", "Session has been revoked");
     const { orgId, provider } = input;
     const { machine } = info;
-    const keyIds = input.keyIds ?? [];
-    const selected =
-      keyIds.length === 0
-        ? []
-        : await liveSigningKeys(this.db.db, orgId, accountId)
-            .where("key_id", "in", keyIds)
-            .execute();
-    const rowsById = new Map(selected.map((row) => [row.key_id, row]));
-    const keys = keyIds.map((id) => {
-      const row = rowsById.get(id);
-      if (!row)
-        throw new ApiError(
-          "validation_failed",
-          "Choose live signing keys registered to your account.",
-        );
-      return pinnedSigningKey(row);
-    });
     // the provider takes machines in this org and speaks this program's protocol
     const served = (await this.dialIn.onInOrg(orgId)).find((p) => p.plugin === provider);
     if (served === undefined || served.protocol !== machine.protocol) {
@@ -600,7 +579,7 @@ export class DialInAuthService {
       deviceId,
       machineId,
       accountId,
-      grant: { credential, orgId, deviceId, keys },
+      grant: { credential, orgId, deviceId },
     };
   }
 

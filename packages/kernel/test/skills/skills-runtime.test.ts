@@ -3,7 +3,12 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { renderSkillBody, renderSkillInvocation, type ToolResult } from "@capybara-hq/plugin-sdk";
+import {
+  DEFAULT_SANDBOX_ROOTS,
+  renderSkillBody,
+  renderSkillInvocation,
+  type ToolResult,
+} from "@capybara-hq/plugin-sdk";
 import {
   fakeExtensionEntry,
   startTestPostgres,
@@ -12,25 +17,31 @@ import {
   type TestContainer,
   type TestS3,
 } from "@capybara-hq/testing";
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { sql } from "kysely";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentDefinition } from "../../src/agents/definition.js";
 import { EventLog } from "../../src/conversations/event-log.js";
 import type { ConversationEvent, EventPayload } from "../../src/conversations/events.js";
 import { type KernelSchemaDb, kernelDb, type SkillManifest } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
+import { DevicesService } from "../../src/devices/devices.service.js";
+import { DialInMachines } from "../../src/dial-in/machines.js";
 import { KernelConfigService } from "../../src/infra/config/kernel-config.service.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
+import { TransactionHost } from "../../src/infra/database/transaction-host.js";
 import { buildModelRequest } from "../../src/runtime/context/build.js";
 import { CLAUDE_CODE_TOOL_MAP } from "../../src/runtime/context/claude-tools.js";
+import { SandboxOperationAuthority } from "../../src/sandbox/operation-authority.js";
 import { StorageService } from "../../src/storage/storage.service.js";
 import { skillLoadTool } from "../../src/tools/builtins/skill-load.js";
 import { specHash } from "../../src/tools/registry.js";
 import { removeFakeSandbox } from "../fixtures/plugins/device-fake/index.js";
-import { truncateTables } from "../helpers/db.js";
+import { EnvelopeMachine } from "../helpers/dial-in-machine.js";
 import { onlyBuiltins } from "../helpers/disabled-tools.js";
 import { accountsFor } from "../helpers/identity.js";
 import { managedCall, managedRoute, managedSandbox } from "../helpers/managed-tool-stubs.js";
 import { MODEL_FAKE } from "../helpers/model-plugins.js";
+import { bootstrapFixture, fakeDialInPkg } from "../helpers/plugin-packages.js";
 import {
   createConv,
   createOrgWithProviders,
@@ -64,6 +75,7 @@ let db: KernelSchemaDb;
 let destroyDb: () => Promise<void>;
 let k: TestKernel;
 let root: string;
+let bootstrap: Awaited<ReturnType<typeof bootstrapFixture>>;
 
 beforeAll(async () => {
   [pgc, rd, s3] = await Promise.all([startTestPostgres(), startTestRedis(), startTestS3()]);
@@ -71,11 +83,13 @@ beforeAll(async () => {
   db = kernelDb(raw);
   destroyDb = () => raw.destroy();
   root = await mkdtemp(join(tmpdir(), "cap-skills-rt-"));
+  bootstrap = await bootstrapFixture([{ bytes: await fakeDialInPkg(), required: false }]);
   k = await startKernel(
     runConfig(
       { pg: pgc.url, redis: rd.url },
       {
-        roles: ["api", "worker"],
+        roles: ["api", "worker", "gateway"],
+        http: { publicUrl: "https://cap.example" },
         extensions: [MODEL_FAKE, OBJECT_STORE, SANDBOX_FAKE],
         extensionConfig: {
           "fake-object-store": {
@@ -90,11 +104,13 @@ beforeAll(async () => {
         },
       },
     ),
+    { bootstrap: { dir: bootstrap.dir }, bootstrapManifest: bootstrap.manifest },
   );
 });
 
 afterAll(async () => {
   await k?.close();
+  await bootstrap?.cleanup();
   await destroyDb?.();
   await Promise.all([pgc?.stop(), rd?.stop(), s3?.stop()]);
   if (root) await rm(root, { recursive: true, force: true });
@@ -105,14 +121,14 @@ let ownerId: string;
 let orgId: string;
 
 beforeEach(async () => {
-  await truncateTables(
+  // Isolate each test by org. Keep the dial-in provider’s bootstrap installation intact.
+  const login = `owner-${randomUUID().slice(0, 8)}`;
+  ownerId = (await accountsFor(db).createLocal({ login, password: PW, displayName: "O" })).id;
+  owner = await session(k, login);
+  orgId = await createOrgWithProviders(k, owner, login);
+  await sql`UPDATE capybara.orgs SET settings = settings || '{"deviceDefaultProvider":"device-fake"}'::jsonb WHERE id = ${orgId}`.execute(
     db,
-    "capybara.agent_template_versions, capybara.agent_templates, capybara.skill_versions, capybara.skills, capybara.catalog_items, capybara.device_instances, capybara.devices, capybara.attachments, capybara.approvals, capybara.tool_outputs, capybara.conversation_events, capybara.runs, capybara.conversations, capybara.agent_versions, capybara.agent_members, capybara.agents, capybara.memberships, capybara.orgs, capybara.sessions, capybara.local_passwords, capybara.identities, capybara.accounts",
   );
-  const accounts = accountsFor(db);
-  ownerId = (await accounts.createLocal({ login: "owner", password: PW, displayName: "O" })).id;
-  owner = await session(k, "owner");
-  orgId = await createOrgWithProviders(k, owner);
 });
 
 const skillMd = (name: string, body: string, description = `Use for ${name} work.`) =>
@@ -222,7 +238,7 @@ async function catalogItem(name: string): Promise<string> {
  * An agent that has only `keep` of the org's skills (and its own): every other org skill is turned
  * off (skills default-on spec §4), so the catalogs stay what selecting `keep` gave.
  */
-async function createSkillAgent(keep: string[]): Promise<string> {
+async function createSkillAgent(keep: string[], sandboxTools = true): Promise<string> {
   const res = await owner({
     method: "POST",
     url: `/api/v1/orgs/${orgId}/agents`,
@@ -231,7 +247,7 @@ async function createSkillAgent(keep: string[]): Promise<string> {
         name: "Skilled",
         instructions: "Use skills.",
         model: { provider: "model-fake", model: "fake-1" },
-        disabledTools: onlyBuiltins([{ kind: "builtin", name: "Bash" }]),
+        disabledTools: onlyBuiltins(sandboxTools ? [{ kind: "builtin", name: "Bash" }] : []),
         disabledSkills: await onlySkills(db, orgId, keep),
       },
       visibility: "org",
@@ -305,6 +321,98 @@ const sandboxFile = async (convId: string, path: string) =>
   readFile(await sandboxFilePath(convId, path), "utf8").catch(() => null);
 
 describe("skills at runtime", () => {
+  it("only previews and starts the owner device when Skill needs to copy files", async () => {
+    const plain = await seedSkill({
+      name: "plain",
+      files: { "SKILL.md": skillMd("plain", "Instructions only.") },
+    });
+    const script = await seedSkill({
+      name: "script",
+      files: { "SKILL.md": skillMd("script", "Script instructions."), "run.sh": "echo hello" },
+    });
+    const { deviceId, credential } = await withOrgScope(orgId, () =>
+      k.app.get(TransactionHost).run(async () => {
+        const { id: deviceId } = await k.app
+          .get(DevicesService)
+          .createDialIn(orgId, ownerId, "fake-dial-in", "Box");
+        const issued = await k.app.get(DialInMachines).issue({
+          orgId,
+          deviceId,
+          accountId: ownerId,
+          name: "box",
+          os: "linux",
+          arch: "x64",
+          programVersion: "0.1.0",
+        });
+        return { deviceId, ...issued };
+      }),
+    );
+    const boundConversation = async (sandboxTools: boolean) => {
+      const agentId = await createSkillAgent([plain.id, script.id], sandboxTools);
+      const res = await owner({
+        method: "POST",
+        url: `/api/v1/orgs/${orgId}/conversations`,
+        payload: { agentId, deviceId },
+      });
+      expect(res.statusCode, res.body).toBe(201);
+      return (res.json() as { conversation: { id: string } }).conversation.id;
+    };
+    let available = false;
+    const operations: string[] = [];
+    const machine = new EnvelopeMachine(
+      `ws://127.0.0.1:${k.port}/device/connect`,
+      credential,
+      ({ op }) => {
+        operations.push(op);
+        if (!available) return { error: { kind: "offline" } };
+        if (op === "create")
+          return {
+            roots: {
+              ...DEFAULT_SANDBOX_ROOTS,
+              workspace: `/home/me/.capybara/workspace/${deviceId}`,
+            },
+          };
+        if (op === "resume") return { state: "resumed" };
+        return null;
+      },
+      { hello: false },
+    );
+    const preview = vi.spyOn(k.app.get(SandboxOperationAuthority), "previewCall");
+    try {
+      await machine.opened;
+      machine.hello({
+        home: "/home/me",
+        consent: { epoch: randomUUID(), revision: 1, outsideSandbox: false, hostServices: false },
+      });
+      await machine.ready;
+      const enabled = await boundConversation(true);
+      const disabled = await boundConversation(false);
+      const body = await call(enabled, "Skill", { skill: "plain" }, 1);
+      const reference = await call(disabled, "Skill", { skill: "script" }, 1);
+      expect(body.content).toContain("Instructions only.");
+      expect(reference.content).toContain("Script instructions.");
+      expect(reference.content).toContain("no sandbox tools");
+      expect(preview).not.toHaveBeenCalled();
+      expect(operations).toEqual([]);
+      expect(
+        await db
+          .selectFrom("device_instances")
+          .select("device_id")
+          .where("device_id", "=", deviceId)
+          .execute(),
+      ).toEqual([]);
+      available = true;
+      const copied = await call(enabled, "Skill", { skill: "script" }, 2);
+      expect(copied.content).toContain("copied to");
+      expect(preview).toHaveBeenCalled();
+      expect(operations).toContain("create");
+      expect(operations).toContain("writeFile");
+    } finally {
+      preview.mockRestore();
+      machine.close();
+    }
+  });
+
   it("catalog snapshot lists the org skills left on + agent skills; Skill returns the body; turned-off skills are invisible", async () => {
     const alpha = await seedSkill({
       name: "alpha",
@@ -331,7 +439,11 @@ describe("skills at runtime", () => {
     expect(r.display?.summary.en).toContain("alpha");
     expect(r.display?.summary.zh).toContain("alpha");
     // 只有 SKILL.md：不创建沙箱
-    const boxes = await db.selectFrom("device_instances").select("device_id").execute();
+    const boxes = await db
+      .selectFrom("device_instances")
+      .where("org_id", "=", orgId)
+      .select("device_id")
+      .execute();
     expect(boxes).toHaveLength(0);
 
     const snaps = await catalogs(conv);
@@ -423,18 +535,19 @@ describe("skills at runtime", () => {
       2,
     );
     expect(run.content).toContain("delta-v1");
-    // the staged skills root is readable by the restricted profile, never writable
+    // The cloud provider confines the command to its instance. The skills copy is not an extra grant.
     const scoped = (await eventsOf(db, conv))
       .filter(
         (e): e is Extract<ConversationEvent, { type: "permission_context" }> =>
           e.type === "permission_context",
       )
-      .map((e) => e.payload.scope?.filesystem)
-      .filter((f) => f?.kind === "scoped")
+      .map((e) => e.payload.scope)
+      .filter((scope) => scope?.filesystem.kind === "scoped")
       .at(-1);
-    expect(scoped).toEqual({
+    expect(scoped?.boundary).toBe("instance");
+    expect(scoped?.filesystem).toEqual({
       kind: "scoped",
-      writeDirectories: ["/workspace"],
+      writeDirectories: ["/", "/workspace"],
     });
 
     // the same version again: the marker hits, nothing is copied again (a touched file stays)

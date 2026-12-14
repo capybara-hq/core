@@ -34,7 +34,6 @@ const EXPECTED: Record<OrgAction, OrgRole[]> = {
   "connectors.manage": [A, O],
   "connectors.use": [G, M, A, O],
   "approvals.decide": [G, M, A, O],
-  "signing.manage": [G, M, A, O],
   "channels.manage": [A, O],
   "channels.connect": [M, A, O],
   "skills.read": [M, A, O],
@@ -71,8 +70,8 @@ describe("roles", () => {
       (action) => [role, action, EXPECTED[action].includes(role)] as const,
     ),
   );
-  it("the truth table includes all 33 actions for all four roles", () => {
-    expect(cases.length).toBe(132);
+  it("the truth table includes all 32 actions for all four roles", () => {
+    expect(cases.length).toBe(128);
   });
   it.each(cases)("can(%s, %s) = %s", (role, action, allowed) => {
     expect(can(role, action)).toBe(allowed);
@@ -85,7 +84,6 @@ describe("roles", () => {
       "connectors.manage",
       "connectors.use",
       "approvals.decide",
-      "signing.manage",
       "channels.manage",
       "channels.connect",
       "ui.use",

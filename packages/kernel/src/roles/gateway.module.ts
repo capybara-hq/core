@@ -8,6 +8,7 @@ import { DialInModule } from "../dial-in/dial-in.module.js";
 import { DialInGateway } from "../dial-in/gateway.js";
 import { ExtensionsModule } from "../extensions/extensions.module.js";
 import { SandboxModule } from "../sandbox/sandbox.module.js";
+import { ServiceNetworksModule } from "../sandbox/service-networks.js";
 import { GatewayRole } from "./gateway-role.js";
 
 /**
@@ -24,6 +25,7 @@ import { GatewayRole } from "./gateway-role.js";
     ExtensionsModule,
     DialInModule,
     SandboxModule,
+    ServiceNetworksModule,
     ExtensionDeviceAccessModule,
   ],
   providers: [ChannelSupervisor, ChannelWebhooks, DialInGateway, DeviceStreamViewers, GatewayRole],

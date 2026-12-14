@@ -32,6 +32,15 @@ export {
   type TestS3,
 } from "./containers.js";
 export {
+  type ConformanceOutcome,
+  CUT_ALLOWANCE_MS,
+  collectFailures,
+  DEVICE_PROVIDER_BYPASS_PROBES,
+  type DeviceProviderConformanceOptions,
+  POLICY_FIXTURE_SKIP,
+  runDeviceProviderConformance,
+} from "./device-provider-conformance.js";
+export {
   DEVICE_SERVICE_ARGV_PROBE,
   DEVICE_SERVICE_ECHO_SCRIPT,
   type DeviceServiceFixture,
@@ -52,13 +61,6 @@ export {
   assertExtensionSecretsReachable,
   extensionDeploymentSecretValues,
 } from "./extension-config.js";
-export {
-  createFakeAppKey,
-  createFakePasskey,
-  type FakeAuthenticator,
-  type FakePasskeyAlg,
-  type FakeSignOverrides,
-} from "./fake-authenticator.js";
 export {
   FAKE_CHANNEL_BAD_SECRET,
   FAKE_WEBHOOK_SIGNATURE_HEADER,
@@ -109,7 +111,6 @@ export {
   type FakeGitServerOptions,
   startFakeGitServer,
 } from "./fake-git-server.js";
-export { type FakeHostVerifySocket, fakeHostVerifySocket } from "./fake-host-verify-socket.js";
 export {
   encryptLarkWebhook,
   type FakeLarkAck,
@@ -284,18 +285,4 @@ export {
   testExtensionDbUrl,
   testMigrationUrl,
 } from "./rls-test-db.js";
-export {
-  type NativeFixtureEntry,
-  runSandboxNativeConformance,
-  type SandboxNativeFixture,
-} from "./sandbox-native-conformance.js";
-export {
-  runSandboxPermissionConformance,
-  type SandboxPermissionConformancePart,
-  type SandboxPermissionEndpoint,
-  type SandboxPermissionFixture,
-  type SandboxPermissionGrant,
-  type SandboxPermissionOpenNetwork,
-  type SandboxPermissionTarget,
-} from "./sandbox-permission-conformance.js";
 export { openSse, type SseClient, type SseMessage } from "./sse.js";

@@ -1,9 +1,15 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, expectTypeOf, it } from "vitest";
 import {
   CONVERSATION_TARGET_EXTENSION_POINT,
+  type ConversationTarget,
+  type ConversationTargetResult,
   EXTERNAL_EVENT_LIMITS,
   type ExternalEvent,
+  localAgentModePolicy,
+  parseConversationTargetResult,
   parseExternalEvents,
+  parsePendingAnswer,
+  parseTargetLaunch,
 } from "../src/index.js";
 
 const message: ExternalEvent = {
@@ -17,6 +23,8 @@ const activity: ExternalEvent = {
 const request: ExternalEvent = {
   type: "external_request",
   payload: {
+    treeId: "tree",
+    turnId: "message",
     requestId: "r1",
     title: "Allow?",
     options: [{ id: "yes", label: { zh: "是", en: "Yes" } }],
@@ -25,6 +33,17 @@ const request: ExternalEvent = {
 const turn: ExternalEvent = { type: "external_turn", payload: { state: "ended" } };
 
 describe("parseExternalEvents", () => {
+  it("preserves bounded terminal tree and admitted message IDs, including queued failures", () => {
+    const events = ["ended", "failed"].map((state, i) => ({
+      type: "external_turn",
+      payload: { state, treeId: "tree", turnId: `message-${i}` },
+    }));
+    expect(parseExternalEvents(events)).toEqual(events);
+    for (const key of ["treeId", "turnId"])
+      expect(() =>
+        parseExternalEvents([{ type: "external_turn", payload: { state: "ended", [key]: "" } }]),
+      ).toThrow();
+  });
   it("accepts each kind", () => {
     expect(parseExternalEvents([message, activity, request, turn])).toEqual([
       message,
@@ -82,7 +101,13 @@ describe("parseExternalEvents", () => {
     const request = (label: unknown) => [
       {
         type: "external_request",
-        payload: { requestId: "r", title: "Allow?", options: [{ id: "yes", label }] },
+        payload: {
+          treeId: "tree",
+          turnId: "message",
+          requestId: "r",
+          title: "Allow?",
+          options: [{ id: "yes", label }],
+        },
       },
     ];
     expect(() => parseExternalEvents(request({ en: "Yes" }))).toThrow(/options\[0\]\.label/);
@@ -160,6 +185,36 @@ describe("parseExternalEvents", () => {
     );
   });
 
+  it.each([0, 1])("rejects cloned arrays with a hole after %i entries", (length) => {
+    const events = [message].slice(0, length);
+    const options = request.payload.options.slice(0, length);
+    events.length++;
+    options.length++;
+    expect(() => parseExternalEvents(structuredClone(events))).toThrow(/events\[/);
+    const batch = [{ ...request, payload: { ...request.payload, options } }];
+    expect(() => parseExternalEvents(structuredClone(batch))).toThrow(/options\[/);
+  });
+
+  it("refuses indexed accessors without invoking them", () => {
+    const getter = () => {
+      throw new Error("getter ran");
+    };
+    const values = Object.defineProperty([], 0, { get: getter });
+    expect(() => parseExternalEvents(values)).toThrow(TypeError);
+    const batch = [{ ...request, payload: { ...request.payload, options: values } }];
+    expect(() => parseExternalEvents(batch)).toThrow(TypeError);
+  });
+
+  it("does not delegate event or option validation to an input map method", () => {
+    const map = () => [];
+    const options = Object.assign([...request.payload.options], { map });
+    const events = Object.assign([message], { map });
+    expect(parseExternalEvents(events)).toEqual([message]);
+    expect(parseExternalEvents([{ ...request, payload: { ...request.payload, options } }])).toEqual(
+      [request],
+    );
+  });
+
   it("bounds a request at 8 options", () => {
     const req = (n: number) => [
       {
@@ -215,6 +270,165 @@ describe("parseExternalEvents", () => {
   it("refuses more than 50 events", () => {
     expect(parseExternalEvents(Array.from({ length: 50 }, () => turn))).toHaveLength(50);
     expect(() => parseExternalEvents(Array.from({ length: 51 }, () => turn))).toThrow(/events/);
+  });
+});
+
+describe("terminal tree handoff", () => {
+  const tree = { service: "local-agents.agents", placementId: "placement_1", treeId: "tree-2" };
+  const ended: ExternalEvent = { type: "tree_ended", payload: { ...tree, reason: "exited" } };
+
+  it("keeps terminal notices distinct from ordinary turn endings", () => {
+    for (const reason of ["exited", "expired", "interrupted", "failed"]) {
+      const event = { type: "tree_ended", payload: { ...tree, reason } };
+      expect(parseExternalEvents([turn, event, event])).toEqual([turn, event, event]);
+    }
+  });
+
+  it("refuses partial, malformed or over-specified terminal identities", () => {
+    for (const bad of [
+      { service: "agents" },
+      { placementId: undefined },
+      { placementId: "a".repeat(129) },
+      { treeId: "" },
+      { treeId: "x:y" },
+      { treeId: "x".repeat(129) },
+      { reason: undefined },
+      { reason: "idle" },
+      { reason: "ended" },
+      { reason: "running" },
+      { error: 42 },
+      { accountId: "a" },
+      { deviceId: "d" },
+      { stopped: true },
+      { sessionId: "s" },
+      { tag: "tag" },
+      { initiator: "person" },
+    ])
+      expect(() =>
+        parseExternalEvents([{ ...ended, payload: { ...ended.payload, ...bad } }]),
+      ).toThrow(TypeError);
+    expect(() => parseExternalEvents([{ ...ended, authority: true }])).toThrow(TypeError);
+  });
+
+  it("bounds the raw error by UTF-8 bytes and removes unsafe display characters", () => {
+    const parse = (error: string) =>
+      parseExternalEvents([{ ...ended, payload: { ...ended.payload, error } }]);
+    const boundary = "é".repeat(EXTERNAL_EVENT_LIMITS.treeErrorBytes / 2);
+    expect(parse(boundary)[0]?.payload).toEqual({ ...ended.payload, error: boundary });
+    expect(() => parse(`${boundary}x`)).toThrow(/error/);
+    expect(() => parse("\n".repeat(EXTERNAL_EVENT_LIMITS.treeErrorBytes + 1))).toThrow(/error/);
+    expect(parse("  driver\u0000\n\u202erejected\u2028input  ")[0]?.payload).toEqual({
+      ...ended.payload,
+      error: "driver rejected input",
+    });
+    expect(parse("\u0000\u2066\r\n")).toEqual([ended]);
+  });
+
+  it("accepts only void success or the exact pre-acceptance rejection", () => {
+    expectTypeOf<
+      ConversationTarget["send"]
+    >().returns.resolves.toEqualTypeOf<ConversationTargetResult>();
+    expectTypeOf<
+      ConversationTarget["answer"]
+    >().returns.resolves.toEqualTypeOf<ConversationTargetResult>();
+    expectTypeOf<ConversationTarget["start"]>().returns.resolves.toEqualTypeOf<void>();
+    expect(parseConversationTargetResult(undefined)).toBeUndefined();
+    const raw = { code: "tree_gone" };
+    const parsed = parseConversationTargetResult(raw);
+    expect(parsed).toEqual(raw);
+    expect(parsed).not.toBe(raw);
+    expect(Object.isFrozen(parsed)).toBe(true);
+    expect(parseConversationTargetResult(Object.assign(Object.create(null), raw))).toEqual(raw);
+  });
+
+  it("never infers rejection from messages, errors, accessors, inherited or extra fields", () => {
+    let touched = false;
+    for (const bad of [
+      "tree_gone",
+      new Error("tree_gone"),
+      null,
+      false,
+      [],
+      {},
+      { code: "unknown" },
+      { code: "tree_gone", accepted: false },
+      { code: "tree_gone", error: undefined },
+      { code: "tree_gone", [Symbol("more")]: 1 },
+      Object.create({ code: "tree_gone" }),
+      {
+        get code() {
+          touched = true;
+          return "tree_gone";
+        },
+      },
+    ])
+      expect(() => parseConversationTargetResult(bad)).toThrow(TypeError);
+    expect(touched).toBe(false);
+  });
+});
+
+describe("local agent admission policy", () => {
+  const modes = [
+    ["claude", "manual", "bypassPermissions", ["acceptEdits", "auto", "plan"]],
+    ["codex", "read-only", "full-access", ["default", "untrusted"]],
+    ["agy", "default", "yolo", ["accept-edits", "auto", "plan"]],
+  ] as const;
+
+  it("defaults direct people to the driver default and agents to the reviewed elevated mode", () => {
+    for (const [agent, person, elevated, others] of modes) {
+      expect(localAgentModePolicy(agent, "person").mode).toBe(person);
+      expect(localAgentModePolicy(agent, "agent").mode).toBe(elevated);
+      for (const mode of [person, elevated, ...others]) {
+        expect(parseTargetLaunch({ agent, mode })).toEqual({ agent, mode });
+        for (const initiator of ["agent", "person"] as const)
+          expect(localAgentModePolicy(agent, initiator, mode)).toEqual({
+            agent,
+            mode,
+            elevated: mode === elevated,
+            requiresGrant: initiator === "agent",
+            requiresOwnerReview: initiator === "person" && mode === elevated,
+          });
+      }
+    }
+  });
+
+  it("rejects unknown pairs and caller-supplied authority", () => {
+    for (const [agent, mode] of [
+      ["claude", "yolo"],
+      ["codex", "auto"],
+      ["agy", "acceptEdits"],
+      ["constructor", "auto"],
+      ["codex", ""],
+    ] as const)
+      expect(() => localAgentModePolicy(agent, "person", mode)).toThrow(TypeError);
+    expect(() => localAgentModePolicy("codex", "peer" as "agent")).toThrow(TypeError);
+    expect(() =>
+      parseTargetLaunch({ agent: "claude", mode: "manual", initiator: "person" }),
+    ).toThrow(TypeError);
+    expect(() => parsePendingAnswer({ decision: "allow", initiator: "person" })).toThrow(TypeError);
+  });
+
+  it("retains exact pending choices and requires immutable tree and turn identifiers", () => {
+    const option = { id: "opt", label: { zh: "x", en: "x" }, answer: { decision: "deny" } };
+    const payload = { ...request.payload, options: [option] };
+    const event = { ...request, payload };
+    expect(parseExternalEvents([event])).toEqual([event]);
+    for (const bad of [
+      { treeId: undefined },
+      { turnId: undefined },
+      { turnId: "" },
+      { treeId: "a/b" },
+      { initiator: "person" },
+      { admission: {} },
+      { options: [option, option] },
+      { options: [{ ...option, answer: { decision: "unknown" } }] },
+      { options: [{ ...option, signing: { text: "approve", scope: {} } }] },
+      { options: [{ ...option, initiator: "person" }] },
+      { options: [{ ...option, launch: { agent: "agy", mode: "yolo" } }] },
+    ])
+      expect(() => parseExternalEvents([{ ...event, payload: { ...payload, ...bad } }])).toThrow(
+        TypeError,
+      );
   });
 });
 

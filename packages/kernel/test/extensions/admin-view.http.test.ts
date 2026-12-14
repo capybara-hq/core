@@ -133,10 +133,10 @@ beforeAll(async () => {
     await pluginTgz({
       manifest: { name: "demo-device" },
       extension: {
-        manifest: { provides: ["device-provider@1"] },
+        manifest: { provides: ["device-provider@2"] },
         entry: [
           'import { defineExtension } from "@capybara-hq/plugin-sdk";',
-          'export default defineExtension({ name: "demo-device", version: "1.0.0", sdk: "^0.1.0-rc.0", provides: ["device-provider@1"], permissions: {}, setup() {} });',
+          'export default defineExtension({ name: "demo-device", version: "1.0.0", sdk: "^0.1.0-rc.0", provides: ["device-provider@2"], permissions: {}, setup() {} });',
         ].join("\n"),
       },
     }),
@@ -174,6 +174,77 @@ afterAll(async () => {
 });
 
 describe("Deployment extension views", () => {
+  it("reads unchanged bootstrap installs and refused pins, preferring an enabled compatible revision", async () => {
+    const current = await db
+      .selectFrom("bootstrap_runs")
+      .selectAll()
+      .orderBy("completed_at", "desc")
+      .executeTakeFirstOrThrow();
+    const pkg = await db
+      .selectFrom("extension_packages")
+      .selectAll()
+      .where("name", "=", "demo-device")
+      .executeTakeFirstOrThrow();
+    const reason = {
+      code: "incompatible_extension_point",
+      offered: "device-provider@1",
+      accepted: "device-provider@2",
+      message: "Update the device plugin.",
+    };
+    const pin = {
+      name: "absent-plugin",
+      version: "1.0.0",
+      action: "refused",
+      leftDisabled: reason,
+    };
+    const read = async () => {
+      const res = await admin({ method: "GET", url: "/api/v1/admin/extensions" });
+      expect(res.statusCode, res.body).toBe(200);
+      expect(res.json().extensions.some((e: View) => e.name === "demo-device")).toBe(true);
+      return res.json().bootstrapRefusals;
+    };
+    const results = async (entries: unknown) =>
+      db
+        .updateTable("bootstrap_runs")
+        .set({ results: JSON.stringify(entries) })
+        .where("manifest_sha256", "=", current.manifest_sha256)
+        .execute();
+    const section = async (value: unknown) =>
+      db
+        .updateTable("extension_packages")
+        .set({ section: JSON.stringify(value) })
+        .where("sha256", "=", pkg.sha256)
+        .execute();
+    try {
+      await results([{ name: "demo-device", version: "1.0.0", action: "installed" }]);
+      await section({ manifest: { provides: ["device-provider@1"] } });
+      expect(await read()).toMatchObject([
+        {
+          name: "demo-device",
+          version: "1.0.0",
+          action: "refused",
+          leftDisabled: { ...reason, message: expect.stringContaining("device-provider@2") },
+        },
+      ]);
+      await section(pkg.section);
+      await results([pin, { ...pin, name: "demo-device" }]);
+      await db
+        .updateTable("extension_installs")
+        .set({ desired_state: "enabled" })
+        .where("name", "=", "demo-device")
+        .execute();
+      expect(await read()).toEqual([pin]);
+    } finally {
+      await db
+        .updateTable("extension_installs")
+        .set({ desired_state: "disabled" })
+        .where("name", "=", "demo-device")
+        .execute();
+      await section(pkg.section);
+      await results(current.results);
+    }
+  });
+
   it("requires a super administrator to read the list or detail", async () => {
     for (const res of [
       await member({ method: "GET", url: "/api/v1/admin/extensions" }),
@@ -189,7 +260,7 @@ describe("Deployment extension views", () => {
     expect(res.json().drainSeconds).toBe(30);
   });
 
-  it("list: config declarations / install records / bootstrap installs; providers of device-provider@1 / object-store@1 marked sensitive", async () => {
+  it("list: config declarations / install records / bootstrap installs; providers of device-provider@2 / object-store@1 marked sensitive", async () => {
     const decisions = vi.spyOn(k.app.get(ExtensionRevisionApprovals), "decideRevisions");
     const all = await list()
       .then((result) => {
@@ -249,18 +320,18 @@ describe("Deployment extension views", () => {
     // its grant covers it: nothing is added
     expect(sandbox.added).toEqual([]);
     // Each added item carries its sensitivity and reason code: the UI only renders them. A
-    // pending install record that provides device-provider@1 has it added.
+    // pending install record that provides device-provider@2 has it added.
     const device = all.get("demo-device") as View;
     expect(device).toMatchObject({
       source: "install",
       status: "pending_approval",
       sensitive: true,
     });
-    expect(device.added).toContain("provides:device-provider@1");
+    expect(device.added).toContain("provides:device-provider@2");
     const addedItems = (device as View & { addedItems: unknown[] }).addedItems;
     expect(addedItems).toHaveLength(device.added.length);
     expect(addedItems).toContainEqual({
-      value: "provides:device-provider@1",
+      value: "provides:device-provider@2",
       sensitive: true,
       reason: "device_provider",
     });

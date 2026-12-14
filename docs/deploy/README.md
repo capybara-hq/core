@@ -1737,10 +1737,22 @@ People can connect their own laptop or server as a local device with `@capybara-
 (`capybara-device`, see [its README](../../packages/device/README.md)). Local devices are the
 `device-local` plugin's (a bootstrap preinstall, on in every organization; an org admin may switch it
 off), served over the kernel's dial-in channel (config `devices.dialIn`,
-`CAPYBARA_DEVICES__DIAL_IN__*`). Upgrade `capybara-device` together with the kernel: the program and
-`device-local` speak one device protocol major, and `GET /api/v1/meta` reports the range of majors the
-loaded `device-local` speaks (`protocols.device`). The program opens one
-long-lived WebSocket connection to the kernel's `gateway` role.
+`CAPYBARA_DEVICES__DIAL_IN__*`). The program opens one long-lived WebSocket to the kernel's
+`gateway` role. Check `protocols.device` in `GET /api/v1/meta` for the loaded provider.
+
+**Protocol 9 only.** Schedule the [cutover](release.md#device-provider-and-protocol-cutover)
+with a short connection outage. Protocol 8 programs cannot connect once the matching
+`device-local` is active. Upgrade in place and restart with the original enrollment. Keep its
+credential while the program checks for old processes. When work remains unresolved, reboot the
+computer and reconnect. The server can verify the boot change only for the original enrollment
+with a known baseline. If it cannot establish that the old work ended, have the owner verify
+shutdown and retire the old work on the device page. Reconfirm projects and grants.
+
+**Host service updates.** The super admin reviews the local-agents revision on each deployment
+([#1940](https://github.com/capybara-hq/core/issues/1940)). Each new daemon files digest also
+requires the owner to approve the named service again on each device. The owner can do this
+remotely within the local limit selected at login. Only local action can raise that limit.
+Background jobs cannot accept the update for the owner.
 
 - **Route and origin.** The program connects to `wss://<http.publicUrl host>/device/connect`
   (`GET`, outside `/api`, `Authorization: Bearer cap_dev_...`), which must reach a **gateway**

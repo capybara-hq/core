@@ -113,7 +113,7 @@ const DEVICE = {
   sessionIsolation: false,
   filesLost: false,
   instance: null,
-  limits: { cpu: 2, memoryMb: 2048, diskMb: 10240, network: { kind: "open-public", hosts: [] } },
+  limits: { cpu: 2, memoryMb: 2048, diskMb: 10240 },
   report: null,
   sandbox: {
     network: "open",

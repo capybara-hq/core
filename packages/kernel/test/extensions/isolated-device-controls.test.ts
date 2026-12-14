@@ -24,9 +24,9 @@ const frame = () => ({
   name: "plugin.svc",
   body: "AQ==",
   timeoutMs: 900,
-  approvals: [
-    { statement: { kind: "host-call" }, signature: "first" },
-    { statement: { kind: "delegation" }, signature: "second" },
+  scopes: [
+    { conversationId: "a", scopeId: "first" },
+    { conversationId: "b", scopeId: "second" },
   ],
 });
 const invocations: CodecInvocation<unknown, unknown>[] = [];
@@ -34,7 +34,11 @@ afterEach(() => {
   for (const invocation of invocations.splice(0)) invocation.close();
 });
 
-function fixture(role: CodecScope["role"] = "gateway") {
+const connectionId = "787ab4d8-7e88-4411-ba72-4581311fe927";
+function fixture(
+  role: CodecScope["role"] = "gateway",
+  connection: { connectionId: string } | null = { connectionId },
+) {
   let now = 0;
   const invocation = new CodecInvocation<unknown, unknown>(
     { ...scope, role },
@@ -49,7 +53,13 @@ function fixture(role: CodecScope["role"] = "gateway") {
   const check = vi.fn(async () => true);
   const budget = new CodecSinkBudget();
   const controls = new DeviceControls(invocation, {
-    connection: { machineId: "machine", connectionId: "connection", leaseGeneration: "lease" },
+    ...(connection && {
+      connection: {
+        machineId: "machine",
+        connectionId: connection.connectionId,
+        leaseGeneration: "lease",
+      },
+    }),
     deviceId: "device",
     provider: "local",
     generation: "generation",
@@ -77,13 +87,13 @@ function fixture(role: CodecScope["role"] = "gateway") {
 }
 
 it.each([
-  ["insert", (v: ReturnType<typeof frame>) => v.approvals.push(...v.approvals.slice(0, 1))],
-  ["delete", (v: ReturnType<typeof frame>) => v.approvals.pop()],
-  ["reorder", (v: ReturnType<typeof frame>) => v.approvals.reverse()],
+  ["insert", (v: ReturnType<typeof frame>) => v.scopes.push(...v.scopes.slice(0, 1))],
+  ["delete", (v: ReturnType<typeof frame>) => v.scopes.pop()],
+  ["reorder", (v: ReturnType<typeof frame>) => v.scopes.reverse()],
   [
     "replace",
     (v: ReturnType<typeof frame>) => {
-      v.approvals[0] = { statement: { kind: "host-call" }, signature: "other" };
+      v.scopes[0] = { conversationId: "a", scopeId: "other" };
     },
   ],
   [
@@ -112,7 +122,8 @@ it("never accepts raw dial-in requests or a different verb", async () => {
     frame(),
     { kind: "request", body: frame() },
     { ...ticket, kind: "stop" },
-    { ...ticket, approvals: [] },
+    { ...ticket, scopes: [] },
+    { ...ticket, expectedConnectionId: "8b5ba645-21fa-4528-9456-f2377cbe0349" },
   ])
     await expect(controls.dispatch(scope, raw)).rejects.toBeDefined();
   expect(send).not.toHaveBeenCalled();
@@ -120,7 +131,7 @@ it("never accepts raw dial-in requests or a different verb", async () => {
 
 it("spends the private operation before the first await and ignores later source mutation", async () => {
   const { controls, ticket, send, original } = fixture();
-  original.approvals.reverse();
+  original.scopes.reverse();
   original.name = "other";
   expect(Object.keys(ticket).sort()).toEqual(["handle", "kind"]);
   const first = controls.dispatch(scope, ticket);
@@ -128,7 +139,11 @@ it("spends the private operation before the first await and ignores later source
   await first;
   await expect(controls.dispatch(scope, ticket)).rejects.toBeDefined();
   expect(send).toHaveBeenCalledTimes(1);
-  expect(send).toHaveBeenCalledWith("device", frame(), expect.objectContaining({ timeoutMs: 900 }));
+  expect(send).toHaveBeenCalledWith(
+    "device",
+    frame(),
+    expect.objectContaining({ timeoutMs: 900, expectedConnectionId: connectionId }),
+  );
 });
 
 it.each(["role", "lane", "orgId", "revision", "invocation"] as const)(
@@ -271,11 +286,18 @@ it("pins stream opens to the gateway, bounds each credit and closes on cancellat
     })(),
   }));
   const ref = controls.openStream({ service: "svc" }, open);
+  await expect(
+    controls.dispatch(scope, { ...ref, expectedConnectionId: connectionId }),
+  ).rejects.toBeDefined();
+  expect(open).not.toHaveBeenCalled();
   const stream = (await controls.dispatch(scope, ref)) as { send: object; read: object };
   expect(open).toHaveBeenCalledWith(
     "device",
     { service: "svc" },
-    expect.objectContaining({ signal: expect.any(AbortSignal) }),
+    expect.objectContaining({
+      signal: expect.any(AbortSignal),
+      expectedConnectionId: connectionId,
+    }),
   );
   await expect(
     controls.dispatch(
@@ -299,20 +321,18 @@ it("rejects stream opens on a non-holder role", () => {
 });
 
 const reversed = [
-  { statement: { kind: "host-call" }, signature: "z" },
-  { statement: { kind: "delegation" }, signature: "a" },
+  { conversationId: "a", scopeId: "z" },
+  { conversationId: "b", scopeId: "a" },
 ];
-// A test encoder can bind several operations. Revocations are signed operations,
-// never extra SignedApproval entries in a host service request.
 it.each([
   ["absent", {}],
-  ["empty", { approvals: [] }],
-  ["reverse order", { approvals: reversed }],
+  ["empty", { scopes: [] }],
+  ["reverse order", { scopes: reversed }],
   [
-    "multiple signatures and revocations",
+    "active and retired scopes",
     {
-      approvals: reversed,
-      signed: [{ type: "revocations", digests: ["f".repeat(64), "a".repeat(64)] }],
+      scopes: reversed,
+      retired: ["previous", "older"],
     },
   ],
 ] as const)("preserves the exact bytes selected at issuance (%s)", async (_, fields) => {
@@ -320,7 +340,7 @@ it.each([
   const operation = structuredClone({ op: "fixture.bundle", service: "plugin.svc", ...fields });
   const expected = Buffer.from(JSON.stringify(operation));
   const ref = controls.request(operation, 900, send);
-  Object.assign(operation, { approvals: null, signed: null });
+  Object.assign(operation, { scopes: null, retired: null });
   await controls.dispatch(scope, ref);
   expect(send).toHaveBeenCalledOnce();
   expect(Buffer.from(JSON.stringify(send.mock.calls[0]?.[1]))).toEqual(expected);
@@ -353,4 +373,18 @@ it("records a later site report even if the previous report failed", async () =>
     { status: "fulfilled", value: { recorded: true } },
   ]);
   expect(record.mock.calls.map(([ask]) => ask.detail)).toEqual(["first", "second"]);
+});
+
+it.each(["", "connection", null, undefined, 42, `${connectionId} `])(
+  "refuses malformed bound connection ID %#",
+  (id) => {
+    expect(() => fixture("gateway", { connectionId: id as string })).toThrow();
+  },
+);
+
+it("keeps unbound requests unpinned and refuses unbound streams", async () => {
+  const { controls, send, ticket } = fixture("gateway", null);
+  await controls.dispatch(scope, ticket);
+  expect(send.mock.calls[0]?.[2]).not.toHaveProperty("expectedConnectionId");
+  expect(() => controls.openStream({}, vi.fn())).toThrowError(/refused/);
 });

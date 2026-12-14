@@ -185,6 +185,34 @@ describe("DialInRelay", () => {
     await h.disconnect();
   });
 
+  it("requires the pinned socket and an exact host retirement receipt", async () => {
+    const env = randomUUID();
+    await holdLeaseOnly(env);
+    const stop = { service: "ext.agent", machineId: randomUUID(), placementId: "one" };
+    const body = { op: "service.stopHost", ...stop };
+    const opts = { timeoutMs: 5000, expectedConnectionId: TEST_HOLDER_CONNECTION.connectionId };
+    expect(
+      isDeviceRequestNotSent(await rejection(relay.request(env, body, { timeoutMs: 5000 }))),
+    ).toBe(true);
+    expect(await relay.notify(env, body)).toBe(false);
+    expect(await redis.exists(deviceReqKey(env))).toBe(0);
+    const answer = (result: unknown) =>
+      relayAnsweringInPush(async ({ id }) => {
+        await bus.publish(
+          deviceResTopic(id),
+          storedResult({ id, body: { ok: true, result } }, TEST_HOLDER_CONNECTION),
+        );
+      }).request(env, body, opts);
+    await expect(answer(stop)).resolves.toEqual({ ok: true, result: stop });
+    for (const result of [
+      null,
+      { ...stop, machineId: randomUUID() },
+      { ...stop, placementId: "two" },
+    ])
+      await expect(answer(result)).rejects.toThrow();
+    await redis.del(deviceLeaseKey(env), deviceReqKey(env));
+  });
+
   it("a result stored before the publish could reach anyone is found by the read after pushing", async () => {
     const env = randomUUID();
     await holdLeaseOnly(env);

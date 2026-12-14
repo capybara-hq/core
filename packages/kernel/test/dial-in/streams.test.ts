@@ -240,6 +240,46 @@ describe("dial-in streams", () => {
     );
   });
 
+  it.each([true, false])(
+    "fences established streams and queued sends across a missed denial (binary %s)",
+    async (binaryStreamData) => {
+      let peer!: FakeMachineStream;
+      const c = await connected(
+        (_, s) => {
+          peer = s;
+          s.autoCredit = false;
+        },
+        { binaryStreamData },
+      );
+      const stream = await gateway.openStream(c.deviceId, {}, AbortSignal.timeout(10000));
+      for (let i = 0; i < 8; i++) await stream.send(bytes(i));
+      await peer.receivedCount(8);
+      const queued = expect(stream.send(bytes(9))).rejects.toThrow(/closed/);
+      const incoming = stream.messages[Symbol.asyncIterator]().next();
+      await db
+        .updateTable("device_machines")
+        .set({ pending_ceiling_reductions: "[{}]" })
+        .where("id", "=", c.machineId)
+        .execute();
+      await peer.grant(1);
+      await peer.send(bytes(10));
+      await queued;
+      expect(await incoming).toMatchObject({ done: true });
+      expect(peer.received).toHaveLength(8);
+      expect(await stream.closed).toEqual({ reason: "authority changed" });
+    },
+  );
+
+  it("does not reopen a stream after the pending reduction is acknowledged", async () => {
+    const { deviceId, stream } = await openPair();
+    await db
+      .updateTable("device_machines")
+      .set({ consent_revision: 3 })
+      .where("device_id", "=", deviceId)
+      .execute();
+    await expect(stream.send(bytes(1))).rejects.toThrow(/closed/);
+  });
+
   it("sender waits for credit", async () => {
     const { stream, peer } = await openPair();
     peer.autoCredit = false;

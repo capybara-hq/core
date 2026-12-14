@@ -342,7 +342,9 @@ jobs:
       - name: Device OS sandbox tests (with the packed tarball's smoke test)
         env:
           CAPYBARA_TEST_REQUIRE_OS_SANDBOX: "1"
-        run: pnpm exec vitest run --project device-os
+        run: |
+          pnpm exec vitest run --project device-os --reporter=default --reporter=json --outputFile.json="$RUNNER_TEMP/device-os.json"
+          node tools/ci/src/check-device-os.ts "$RUNNER_TEMP/device-os.json"
 
   device-macos:
     needs: changes
@@ -362,7 +364,9 @@ jobs:
       - name: Device OS sandbox tests (real Seatbelt)
         env:
           CAPYBARA_TEST_REQUIRE_OS_SANDBOX: "1"
-        run: pnpm exec vitest run --project device-os
+        run: |
+          pnpm exec vitest run --project device-os --reporter=default --reporter=json --outputFile.json="$RUNNER_TEMP/device-os.json"
+          node tools/ci/src/check-device-os.ts "$RUNNER_TEMP/device-os.json"
 
   # The release images, built for linux/amd64 only (the runner's platform), loaded into the runner's
   # Docker and never pushed; then the compose smoke test runs against them (docker/compose.yaml from

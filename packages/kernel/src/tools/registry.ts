@@ -60,6 +60,7 @@ import { canonicalJson } from "./canonical-json.js";
 import { connectorSetups } from "./connector-setup.js";
 import { type ConnectorAuth, Credentials } from "./credentials.js";
 import { extensionToolPolicies } from "./default-policy.js";
+import { bindHostCall } from "./host-call.js";
 import { toolKeyIssue } from "./naming.js";
 import type { DenialHint, ReportedHost } from "./network-asks.js";
 import { OrgToolSwitches, toolTurnedOffReason } from "./org-tool-switches.js";
@@ -117,6 +118,10 @@ export interface BuiltinCallContext extends ToolCallContext {
    * runs. Absent for a call the review does not cover.
    */
   reviewedAgainstRoot?: string;
+  /** Check device authority only when Skill actually needs the sandbox. */
+  reviewSkillDevice?: (
+    signal: AbortSignal,
+  ) => Promise<Pick<BuiltinCallContext, "reviewedWorkingRoot" | "reviewedAgainstRoot">>;
   /**
    * A reviewed `Bash` call under a restricted profile (per-call sandbox escalation): `escalated`
    * when this call was approved to run outside the OS sandbox, `available` when it runs sandboxed
@@ -617,7 +622,15 @@ export class ToolRegistry {
     const invoke = (selected: typeof tool, context: BuiltinCallContext) =>
       selected.inflight.run(
         context.signal,
-        (signal) => whileLive({ ...context, signal }, (call) => run(selected, call)),
+        (signal) =>
+          whileLive({ ...context, signal }, (call) => {
+            bindHostCall(
+              call,
+              selected.plugin,
+              extensionToolKey(selected.plugin, selected.spec.name),
+            );
+            return run(selected, call);
+          }),
         registrationKeys.tool(selected.spec.name),
       );
     const deadline = callScopeOf(ctx)?.facts?.deadlineAt;

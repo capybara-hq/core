@@ -240,7 +240,11 @@ export class DevicesController {
         {
           path: body.path,
           ...(body.name !== undefined && { name: body.name }),
-          ...(body.signingRequestId !== undefined && { signingRequestId: body.signingRequestId }),
+          ...(p.via === "session" &&
+            body.confirmedPath !== undefined && {
+              confirmedPath: body.confirmedPath,
+              sessionAccountId: p.account.id,
+            }),
         },
         patTokenId(p),
       ),

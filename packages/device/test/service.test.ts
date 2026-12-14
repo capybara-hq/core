@@ -668,7 +668,7 @@ describe("service command", () => {
       orgId: "o",
       deviceId: id,
       dir: "/w",
-      protocol: 8,
+      protocol: 9,
       reconnectGraceSeconds: 120,
       maxFrameBytes: 16 * 1024 * 1024,
     });

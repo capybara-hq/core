@@ -1,4 +1,10 @@
-import type { DialInKernelFrame } from "@capybara-hq/plugin-sdk";
+import {
+  type DialInKernelFrame,
+  deadlineBudgetMs,
+  parseDeadline,
+  parseHostServiceStop,
+  SERVICE_NETWORK_MAX_LEASE_MS,
+} from "@capybara-hq/plugin-sdk";
 
 /**
  * The dial-in envelope as it crosses Redis between the relay (any replica) and the gateway replica
@@ -6,8 +12,7 @@ import type { DialInKernelFrame } from "@capybara-hq/plugin-sdk";
  * them (the connection a request is fenced to, the machine a `stop` is for); the holder strips
  * them before a frame goes out ({@link wireFrameOf}). The holder stores each machine `res` with
  * the connection it arrived on (and, only for its own refusal, {@link GATEWAY_NOT_SENT}); the relay
- * strips those again before the provider sees the body ({@link readStoredResult}). The kernel never
- * reads a `body`.
+ * strips those again before the provider sees the body ({@link readStoredResult}). Only the defined execution controls carry timing metadata.
  */
 
 /** The connection a request is fenced to: the id the gateway sent in `ready` and its capacity. */
@@ -18,6 +23,7 @@ export interface DialInConnectionFence {
 
 /** A request on the device's list: the wire frame plus the connection it may go out on. */
 export interface QueuedRequest extends DialInConnectionFence {
+  queuedAt: number;
   type: "req";
   id: string;
   deadlineMs: number;
@@ -58,7 +64,7 @@ export interface StoredResult extends DialInConnectionFence {
 
 /** Why the holder did not send a queued frame. */
 export type WireDecision =
-  | { send: DialInKernelFrame; text: string }
+  | { send: DialInKernelFrame; text: string; queuedAt?: number }
   /** A request fenced to another connection: refused as not sent. */
   | { refuse: string; id: string }
   /** Nothing to send (a stop for another machine, or a malformed item): with the reason to log. */
@@ -66,6 +72,13 @@ export type WireDecision =
 
 const isRecord = (v: unknown): v is Record<string, unknown> =>
   typeof v === "object" && v !== null && !Array.isArray(v);
+
+/** Snapshot the exact target before waiting for a connection. Reparse at final dispatch. */
+export function hostStopOf(body: unknown) {
+  if (!isRecord(body) || body.op !== "service.stopHost") return;
+  const { op: _, ...fields } = body;
+  return parseHostServiceStop(fields);
+}
 
 /**
  * What the holder sends for one queued item (`raw`, as popped from the list) on its connection:
@@ -93,8 +106,19 @@ export function wireFrameOf(
         refuse: "The machine's connection changed before the request was sent; retry it",
         id,
       };
+    try {
+      const stop = hostStopOf(body);
+      if (stop && stop.machineId !== conn.machineId)
+        return { refuse: "Host stop belongs to another enrollment", id };
+    } catch {
+      return { refuse: "Invalid host stop target", id };
+    }
     const send: DialInKernelFrame = { type: "req", id, deadlineMs, body };
-    return { send, text: JSON.stringify(send) };
+    return {
+      send,
+      text: JSON.stringify(send),
+      ...(typeof item.queuedAt === "number" && { queuedAt: item.queuedAt }),
+    };
   }
   if (item.type === "cancel") {
     if (typeof item.id !== "string") return { drop: "a queued cancel is malformed" };
@@ -165,4 +189,93 @@ export function readStoredResult(stored: unknown): ReadResult {
   if (!("body" in r) || r.body === undefined)
     throw new Error("the gateway stored a result without a body");
   return { id: r.id, body: r.body, connection };
+}
+
+export const TRANSPORT_BOUND_MS = 5000;
+/** Both endpoints use the same Redis primary. Charge the full sampling interval
+ * on either side, including local scheduling and authority checks. Wall clocks
+ * only detect a local suspension or discontinuity, never define the budget. */
+export async function transitClock(read: () => Promise<number[]>) {
+  const start = performance.now();
+  const wall = Date.now();
+  const [seconds, micros] = await read();
+  if (!Number.isSafeInteger(Number(micros)) || Number(micros) < 0 || Number(micros) >= 1000000)
+    throw new Error("Invalid relay clock");
+  const sample = Number(seconds) * 1000 + Math.floor(Number(micros) / 1000);
+  return (edge: "start" | "end") => {
+    const elapsed = performance.now() - start;
+    const delta = Date.now() - wall;
+    if (
+      !Number.isSafeInteger(sample) ||
+      sample <= 0 ||
+      elapsed < 0 ||
+      delta < 0 ||
+      Math.abs(elapsed - delta) > 100 ||
+      Math.max(elapsed, delta) > TRANSPORT_BOUND_MS
+    )
+      throw new Error("Uncertain relay clock");
+    const margin = Math.ceil(Math.max(elapsed, delta)) + 1;
+    return edge === "start" ? sample - margin : sample + margin;
+  };
+}
+export type RequestFrame = Extract<DialInKernelFrame, { type: "req" }>;
+
+/** Only inspect protocol controls, never an application payload nested under body. */
+export function timedBody(body: unknown): boolean {
+  if (!isRecord(body)) return false;
+  if (body.op === "service.network" || body.op === "refreshDeadline") return true;
+  if (body.op === "service.request")
+    return isRecord(body.admission) && body.admission.deadline !== undefined;
+  return (
+    (body.op === "exec" || body.op === "backgroundStart") &&
+    isRecord(body.args) &&
+    body.args.deadline !== undefined
+  );
+}
+
+export function cleanupBody(body: unknown): boolean {
+  return (
+    isRecord(body) &&
+    (body.op === "lowerCeiling" ||
+      body.op === "kill" ||
+      body.op === "stopTree" ||
+      body.op === "service.stopHost" ||
+      body.op === "service.stop")
+  );
+}
+
+/** Called once at final send, after the connection's one-use timing challenge. */
+export function timedFrame(req: RequestFrame, queuedAt: number, now: number): RequestFrame {
+  const { body } = req;
+  if (
+    !isRecord(body) ||
+    !Number.isSafeInteger(queuedAt) ||
+    queuedAt <= 0 ||
+    !Number.isSafeInteger(now) ||
+    now < queuedAt ||
+    now - queuedAt >= req.deadlineMs
+  )
+    throw new Error("No reliable request budget");
+  const transportBoundMs = TRANSPORT_BOUND_MS;
+  if (body.op === "service.network") {
+    const expiry = body.expiresAt;
+    if (
+      typeof expiry !== "number" ||
+      !Number.isSafeInteger(expiry) ||
+      expiry - now <= transportBoundMs ||
+      expiry - now > SERVICE_NETWORK_MAX_LEASE_MS
+    )
+      throw new Error("Invalid service network lease");
+    return { ...req, transportBoundMs };
+  }
+  const key = body.op === "service.request" ? "admission" : "args";
+  const control = body[key];
+  if (!isRecord(control)) throw new Error("Missing deadline control");
+  const prior = parseDeadline(control.deadline);
+  const deadline = {
+    ...prior,
+    remainingMs: Math.min(prior.remainingMs - (now - queuedAt), prior.expiresAt - now),
+  };
+  deadlineBudgetMs(deadline, transportBoundMs, now);
+  return { ...req, transportBoundMs, body: { ...body, [key]: { ...control, deadline } } };
 }

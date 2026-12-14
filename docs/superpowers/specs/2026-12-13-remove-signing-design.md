@@ -199,6 +199,52 @@ it. A compromised device sees prompts sent to it and can forge mirrored events i
 owner's external conversations. Keep mirrored content untrusted and external events out
 of model input. Neither reports nor mirrored options constitute human decisions.
 
+### Device continuity key — not an approval
+
+At enrollment the device generates an independent Ed25519 key pair. It keeps the private
+key in a mode-0600 file separate from login credentials across logout. The kernel pins
+only the public key to the authenticated org, device, owner and original enrollment.
+This evidence cannot log in, approve work, widen a grant or authorize a new placement.
+
+On re-enrollment, the kernel selects outstanding debt within that identity. A single-use
+challenge expires after 15 seconds. The proof binds the attempt, both enrollment IDs,
+both OS boot IDs and either the exact challenged work and proven subset or a reboot
+claim. Under lock the kernel verifies the proof and compares the outstanding debt with
+the challenged snapshot before committing. A verified boot change clears all local
+debt on that original enrollment. On the same boot only exact proven stops settle.
+A fresh credential, an echoed challenge or a missing key proves nothing.
+
+The device deletes the key on local erasure or after the kernel confirms final settlement.
+If continuity evidence is lost, the owner can retire the work as uncertain. No old command
+is replayed. These keys are independent of the removed owner passkeys.
+
+### Host process containment (amendment of 2026-12-14)
+
+Reviewed platform host services must keep every descendant in containment. Plugin review
+checks how the service launches, tracks and reaps children. Deliberately leaving containment
+by starting a detached session, double-forking or reparenting violates the contract. Each
+tree stop needs a durable queue fence and an exact receipt for the service, placement and
+tree after exit. A launcher exit alone cannot settle its trees.
+
+On Linux, start each host service and its trees in a systemd user scope when available.
+Otherwise use a dedicated cgroup v2 subtree delegated to the device. If neither is available
+at launch, use process groups and sessions as on macOS. Record the selected mechanism
+with the work. For a cgroup, verify that the whole group is empty. An unreadable group
+cannot be downgraded to a process-group check after launch.
+
+On macOS and the Linux fallback, track the session and process groups together with
+each recorded member's PID and start time. For same-boot settlement verify that all
+recorded members exited and all required containment receipts exist. Missing receipts
+and ambiguous PID reuse leave work owed. The mere possibility of an unrecorded escape
+does not block settlement. A user command that intentionally daemonizes outside this
+tree may survive a same-boot stop on these systems. The cgroup covers this case on Linux
+when available. A verified reboot of the original machine remains the strongest proof.
+
+The capability detail shows the reported mode as cgroup or process group. Protocol 9
+carries it in the optional `hello.program.containment` field. A `containment` event can
+lower the displayed guarantee to `process-group` during a connection. Missing data
+means unknown. These reports never authorize work or prove that a process stopped.
+
 ## Removal and release
 
 A fresh migration drops signing keys, signed operations, proof columns, signing-only

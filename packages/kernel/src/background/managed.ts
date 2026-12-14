@@ -1,25 +1,22 @@
 import {
-  type ExecWriteMerge,
-  parseExecWriteMerge,
-  parseSandboxExecutionRef,
-  type SandboxBackground,
-  type SandboxExecutionRef,
-  type SandboxExecutionStatus,
+  type DeviceProvider,
+  deviceExecTagTime,
+  type ExecStatus,
   type SandboxHandle,
-  SandboxPermissionUnsupportedError,
-  type SandboxStopResult,
 } from "@capybara-hq/plugin-sdk";
+import { parseOpResult } from "@capybara-hq/plugin-sdk/device-protocol";
+import type { BackgroundExecution } from "../db/kernel-schema.js";
 import type { IfRunningResult, SandboxService } from "../sandbox/sandbox.service.js";
 import type { BackgroundFinish } from "./finish.js";
-import { lastLinesOf, type OutputReader } from "./managed-output.js";
+import {
+  lastLinesOf,
+  MANAGED_READ_MAX_BYTES,
+  ManagedOutputUnavailableError,
+  type OutputReader,
+} from "./managed-output.js";
 import type { BackgroundTaskRow } from "./store.js";
 
-/*
- * The consumers' side of a managed background task (permission runtime cutover phase 8.3): every
- * status, read, tail and stop goes to the task's exact recorded execution ref on its exact
- * recorded instance generation, through `SandboxService.ifRunning` (never creating, resuming or
- * rebuilding an instance) and `SandboxBackground` (never an exec, a path or a new scope).
- */
+type Supervision = Pick<DeviceProvider, "backgroundTail" | "backgroundStatus" | "kill">;
 
 /** The task's recorded ref or generation is malformed or inconsistent: it is never used. */
 export class ManagedRefError extends Error {
@@ -39,18 +36,9 @@ export class ManagedInstanceMismatchError extends Error {
   }
 }
 
-/** The grace a stop gives the task's processes before they are killed. */
-export const MANAGED_STOP_GRACE_MS = 5000;
-/** The most bytes a summary's tail asks for (the summary keeps 20 lines, 4,000 characters). */
-export const MANAGED_TAIL_BYTES = 12_000;
-
-/**
- * The task's exact ref and instance generation, validated against its own recorded identity. The
- * generation is the kernel's (the task's recorded instance); the ref's own `instanceGeneration` is
- * the provider's locator (device-local's machine names its bound generation) and is not compared.
- */
+/** Validate the bound task tag and exact instance before looking up any output or process. */
 export function exactRefOf(task: BackgroundTaskRow): {
-  ref: SandboxExecutionRef;
+  ref: BackgroundExecution;
   deviceId: string;
   generation: number;
 } {
@@ -64,16 +52,12 @@ export function exactRefOf(task: BackgroundTaskRow): {
     !/^[0-9]{1,16}$/.test(task.instanceGeneration)
   )
     throw bad();
-  let ref: SandboxExecutionRef;
-  try {
-    ref = parseSandboxExecutionRef(task.executionRef);
-  } catch {
-    throw bad();
-  }
+  const ref = task.executionRef;
   const generation = Number(task.instanceGeneration);
   if (
     !Number.isSafeInteger(generation) ||
-    ref.operationId !== task.operationId ||
+    ref.tag !== task.taskTag ||
+    deviceExecTagTime(ref.tag) === null ||
     ref.instanceId !== task.instanceId ||
     (task.sandboxCreatedAt !== null && task.sandboxCreatedAt.getTime() !== generation)
   )
@@ -90,9 +74,9 @@ export async function onManagedInstance<T>(
   ifRunning: SandboxService["ifRunning"],
   task: BackgroundTaskRow,
   fn: (
-    bg: SandboxBackground,
+    bg: Supervision,
     h: SandboxHandle,
-    ref: SandboxExecutionRef,
+    ref: BackgroundExecution,
     signal: AbortSignal,
   ) => Promise<T>,
   signal?: AbortSignal,
@@ -100,15 +84,10 @@ export async function onManagedInstance<T>(
   const { ref, deviceId, generation } = exactRefOf(task);
   return ifRunning(
     deviceId,
-    { createdAt: new Date(generation) },
+    { createdAt: new Date(generation), maintenance: true },
     async (p, h, sig) => {
       if (h.id !== ref.instanceId) throw new ManagedInstanceMismatchError();
-      const bg = p.background;
-      if (!bg)
-        throw new SandboxPermissionUnsupportedError(
-          "Managed background tasks are unavailable on this device",
-        );
-      return fn(bg, h, ref, sig);
+      return fn(p, h, ref, sig);
     },
     signal,
   );
@@ -120,41 +99,23 @@ export const SUPERVISION_LOST: BackgroundFinish = {
   lostReason: "supervision_lost",
 };
 
-/**
- * The merge report a status or stop carried, as a finish keeps it: validated again here (any
- * provider answers `status` and `stop`, not only the device protocol's parser), kept only when it
- * says something.
- */
-function reportedMerge(r: object): { merge?: ExecWriteMerge } {
-  const merge = parseExecWriteMerge(r as Record<string, unknown>);
-  return Object.keys(merge).length > 0 ? { merge } : {};
+export async function commandStatus(
+  bg: Supervision,
+  h: SandboxHandle,
+  ref: BackgroundExecution,
+  signal: AbortSignal,
+) {
+  return parseOpResult("backgroundStatus", await bg.backgroundStatus(h, { tag: ref.tag }, signal));
 }
 
-/** A reported exit as a finish, with its merge report. */
-function exitedEnd(r: { exitCode: number | null; timedOut: boolean }): BackgroundFinish {
-  const reported = reportedMerge(r);
-  if (r.timedOut) return { status: "timed_out", exitCode: r.exitCode, ...reported };
-  if (r.exitCode === 0) return { status: "completed", exitCode: 0, ...reported };
-  return { status: "failed", exitCode: r.exitCode, ...reported };
-}
-
-/** How an exact status ends the task, or null while it runs. */
-export function statusEnd(s: SandboxExecutionStatus): BackgroundFinish | null {
+export function statusEnd(s: ExecStatus): BackgroundFinish | null {
   if (s.state === "running") return null;
-  if (s.state === "lost") return SUPERVISION_LOST;
-  return exitedEnd(s);
-}
-
-/**
- * How an exact stop ends the task: `already-exited` keeps the natural exit, `stopped` is stopped,
- * `lost` is lost; null for `cancel-pending` (recorded, not applied: no finish yet).
- */
-export function stopEnd(r: SandboxStopResult): BackgroundFinish | null {
-  if (r.outcome === "already-exited") return exitedEnd(r);
-  // a killed command's writes are merged as it ends: its report goes with the stop
-  if (r.outcome === "stopped") return { status: "stopped", ...reportedMerge(r) };
-  if (r.outcome === "lost") return SUPERVISION_LOST;
-  return null;
+  if (s.state !== "exited") return SUPERVISION_LOST;
+  const { state: _, exitCode, timedOut, network: _network, ...merge } = s;
+  const report = Object.keys(merge).length ? { merge } : {};
+  if (timedOut && exitCode === null) return { status: "timed_out", exitCode: 124, ...report };
+  if (exitCode == null) return SUPERVISION_LOST;
+  return { status: exitCode === 0 ? "completed" : "failed", exitCode, ...report };
 }
 
 /**
@@ -169,14 +130,13 @@ export const LAST_LINES_UNAVAILABLE =
  * unavailable (lost or expired) or the tail read failed.
  */
 export async function lastLinesByRef(
-  bg: SandboxBackground,
+  bg: Supervision,
   h: SandboxHandle,
-  ref: SandboxExecutionRef,
+  ref: BackgroundExecution,
   signal: AbortSignal,
 ): Promise<string | null> {
   try {
-    const r = await bg.tail(h, ref, { maxBytes: MANAGED_TAIL_BYTES, signal });
-    return "unavailable" in r ? null : lastLinesOf(r.data);
+    return lastLinesOf((await snapshot(bg, h, ref, signal)).bytes);
   } catch {
     // the end the caller already established stands; only its last lines are missing
     signal.throwIfAborted();
@@ -187,13 +147,59 @@ export async function lastLinesByRef(
 /** {@link lastLinesByRef}'s answer as a finish event keeps it. */
 export const summaryLines = (lines: string | null): string => lines ?? LAST_LINES_UNAVAILABLE;
 
-/** The positional reader of the task's retained output by its exact ref. */
-export const readerOf =
-  (
-    bg: SandboxBackground,
-    h: SandboxHandle,
-    ref: SandboxExecutionRef,
-    signal: AbortSignal,
-  ): OutputReader =>
-  (offset, maxBytes) =>
-    bg.readOutput(h, ref, { offset, maxBytes, signal });
+/**
+ * Managed launches retain at most 64 KiB. Read the bounded snapshot once for history,
+ * suffix and fresh output. The transport may split it over several UTF-8 windows.
+ */
+async function snapshot(
+  bg: Supervision,
+  h: SandboxHandle,
+  ref: BackgroundExecution,
+  signal: AbortSignal,
+) {
+  const chunks: Buffer[] = [];
+  let fromByte = 0;
+  let truncated = false;
+  while (fromByte < MANAGED_READ_MAX_BYTES) {
+    signal.throwIfAborted();
+    const maxBytes = Math.max(4, MANAGED_READ_MAX_BYTES - fromByte);
+    const r = parseOpResult(
+      "backgroundTail",
+      await bg.backgroundTail(h, { tag: ref.tag, fromByte, maxBytes }, signal),
+    );
+    truncated ||= r.truncated;
+    const bytes = Buffer.from(r.stdout + r.stderr);
+    if (r.nextByte !== fromByte + bytes.length || r.nextByte > MANAGED_READ_MAX_BYTES)
+      throw new ManagedOutputUnavailableError(
+        "mismatch",
+        "The device returned an inconsistent output position",
+      );
+    if (!bytes.length) break;
+    chunks.push(bytes);
+    fromByte = r.nextByte;
+  }
+  if (!fromByte) {
+    const status = await commandStatus(bg, h, ref, signal);
+    if (status.state === "unknown" || status.state === "too_old")
+      throw new ManagedOutputUnavailableError(
+        status.state === "too_old" ? "expired" : "lost",
+        "The device no longer retains this task",
+      );
+  }
+  return { bytes: Buffer.concat(chunks), truncated };
+}
+
+export function readerOf(
+  bg: Supervision,
+  h: SandboxHandle,
+  ref: BackgroundExecution,
+  signal: AbortSignal,
+): OutputReader {
+  let retained: Awaited<ReturnType<typeof snapshot>> | undefined;
+  return async (offset, maxBytes) => {
+    retained ??= await snapshot(bg, h, ref, signal);
+    const { bytes, truncated } = retained;
+    const data = bytes.subarray(offset, offset + maxBytes);
+    return { data, offset, nextOffset: offset + data.length, totalBytes: bytes.length, truncated };
+  };
+}

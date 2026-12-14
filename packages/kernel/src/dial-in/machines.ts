@@ -1,14 +1,13 @@
-import { randomBytes } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import {
+  type DebtReceipt,
+  type DialInMachineFrame,
   type ExtensionContext,
-  keyFingerprint,
   type MachineConsent,
+  parseMachineConsent,
 } from "@capybara-hq/plugin-sdk";
-import {
-  type DeviceKeysChanged,
-  type DeviceSignatureRefused,
-  isDeviceBootId,
-} from "@capybara-hq/plugin-sdk/device-protocol";
+import { isDeviceBootId } from "@capybara-hq/plugin-sdk/device-protocol";
 import { Inject, Injectable } from "@nestjs/common";
 import { sql } from "kysely";
 import {
@@ -18,6 +17,12 @@ import {
   oweHostServicesStopOnDevice,
   oweHostServicesStopOnDevices,
 } from "../device-access/host-service-stop.js";
+import {
+  completedDebt,
+  confirmDebt,
+  type DebtSnapshot,
+  snapshotDebt,
+} from "../devices/debt-settlement.js";
 import { audit } from "../identity/audit.js";
 import { sha256Hex } from "../identity/hash.js";
 import { afterCommit } from "../infra/database/after-commit.js";
@@ -27,14 +32,27 @@ import { Transactional } from "../infra/database/transactional.decorator.js";
 import { OutboxService } from "../infra/outbox/outbox.service.js";
 import { KERNEL_BUS, KERNEL_LOGGER } from "../infra/tokens.js";
 import type { KernelLogger } from "../log.js";
-import { MAINTENANCE_QUEUE_NAME } from "../runtime/maintenance-queue.js";
+import { settleLegacyOperations, snapshotLegacyOperations } from "../sandbox/legacy-settlement.js";
 import { PermissionCeilingWrites } from "../sandbox/permission-ceiling-writes.js";
-import { SignedOps } from "../signing/signed-ops.js";
-import { liveSigningKeys } from "../signing/signing-keys.service.js";
-import { PROJECT_EPOCH_RENEWAL_JOB } from "../signing/signing-requests.service.js";
+import { ServiceNetworks } from "../sandbox/service-networks.js";
 import { deviceRevokedTopic } from "./keys.js";
 import { MachineConsents } from "./machine-consent.js";
 import { DialInRelay } from "./relay.js";
+import { revokeEnrollment } from "./revoke-enrollment.js";
+import {
+  assertDeviceSettled,
+  finishLegacyHostDebt,
+  type LegacyHostDebt,
+  snapshotLegacyHostDebt,
+} from "./settlement.js";
+
+export interface SettlementSnapshot {
+  fence: string;
+  bootId: string;
+  attempt: string;
+  operations: string[];
+  hosts: LegacyHostDebt;
+}
 
 /** The machine credential's prefix (`cap_dev_` plus 32 random bytes, base64url). */
 export const MACHINE_CREDENTIAL_PREFIX = "cap_dev_";
@@ -90,6 +108,7 @@ export interface ActiveMachine {
 @Injectable()
 export class DialInMachines {
   constructor(
+    @Inject(ServiceNetworks) private readonly networks: ServiceNetworks,
     @Inject(KernelDb) private readonly db: KernelDb,
     @Inject(TransactionHost) readonly txHost: TransactionHost,
     @Inject(DialInRelay) private readonly relay: Pick<DialInRelay, "stop">,
@@ -100,7 +119,6 @@ export class DialInMachines {
     @Inject(OutboxService) private readonly outbox: Pick<OutboxService, "add">,
     /** The consent a hello reports ({@link recordConnect}). */
     @Inject(MachineConsents) private readonly consents: Pick<MachineConsents, "record">,
-    @Inject(SignedOps) private readonly signedOps: SignedOps,
   ) {}
 
   /**
@@ -192,7 +210,19 @@ export class DialInMachines {
    */
   async authenticate(credential: string): Promise<MachineIdentity | null> {
     if (!CREDENTIAL_RE.test(credential)) return null;
-    const row = await this.db
+    const row = await this.liveCredential(credential).executeTakeFirst();
+    return row
+      ? {
+          machineId: row.id,
+          orgId: row.org_id,
+          deviceId: row.device_id,
+          accountId: row.account_id,
+        }
+      : null;
+  }
+
+  private liveCredential(credential: string) {
+    return this.db
       .selectFrom("device_machines as m")
       .innerJoin("devices as e", "e.id", "m.device_id")
       .innerJoin("orgs as o", "o.id", "m.org_id")
@@ -204,18 +234,319 @@ export class DialInMachines {
       .where("m.credential_hash", "=", sha256Hex(credential))
       .where("m.revoked_at", "is", null)
       .whereRef("e.org_id", "=", "m.org_id")
+      .where("e.owner_kind", "=", "personal")
+      .whereRef("e.owner_account_id", "=", "m.account_id")
       .where("e.deleted_at", "is", null)
       .where("o.deleted_at", "is", null)
+      .where("a.status", "=", "active");
+  }
+
+  /** Both sides of the exchange take the same locks. Never hold them across the wire. */
+  private async lockDebtConnection(
+    identity: MachineIdentity,
+    credential: string,
+    bootId: string,
+    live: () => Promise<boolean>,
+  ) {
+    const { orgId, deviceId, machineId, accountId } = identity;
+    const device = await this.lockDeviceOf(machineId);
+    if (
+      !device ||
+      device.org_id !== orgId ||
+      device.id !== deviceId ||
+      device.account_id !== accountId
+    )
+      throw new Error("Device enrollment changed");
+    await this.ceilings.lock({ orgId, deviceId }, "device");
+    await assertDeviceSettled(this.db.db, orgId, deviceId);
+    await this.liveCredential(credential)
+      .where("m.org_id", "=", orgId)
+      .where("m.device_id", "=", deviceId)
+      .where("m.account_id", "=", accountId)
+      .where("m.id", "=", machineId)
+      .where("m.boot_id", "=", bootId)
+      .where("m.debt_commitment", "is not", null)
+      .forShare()
+      .executeTakeFirstOrThrow();
+    if (!(await live())) throw new Error("Debt settlement lease lost");
+  }
+
+  @Transactional()
+  async challengeDebt(
+    identity: MachineIdentity,
+    credential: string,
+    original: string,
+    currentBootId: string,
+    maxFrameBytes: number,
+    live: () => Promise<boolean>,
+  ) {
+    await this.lockDebtConnection(identity, credential, currentBootId, live);
+    const target = {
+      orgId: identity.orgId,
+      deviceId: identity.deviceId,
+      accountId: identity.accountId,
+      machineId: original,
+      newMachineId: identity.machineId,
+    };
+    const completion = await completedDebt(this.db.db, target);
+    if (completion) {
+      if (!(await live())) throw new Error("Debt settlement lease lost");
+      return completion;
+    }
+    const snapshot = await snapshotDebt(this.db.db, {
+      ...target,
+      currentBootId,
+      maxFrameBytes,
+      attempt: randomUUID(),
+    });
+    if (!(await live())) throw new Error("Debt settlement lease lost");
+    return snapshot;
+  }
+
+  @Transactional()
+  async acceptDebt(
+    identity: MachineIdentity,
+    credential: string,
+    snapshot: DebtSnapshot,
+    receipt: DebtReceipt,
+    live: () => Promise<boolean>,
+  ): Promise<boolean> {
+    const { challenge } = snapshot;
+    if (
+      snapshot.orgId !== identity.orgId ||
+      snapshot.deviceId !== identity.deviceId ||
+      snapshot.accountId !== identity.accountId ||
+      challenge.newMachineId !== identity.machineId ||
+      challenge.machineId !== snapshot.machineId ||
+      challenge.machineId === identity.machineId
+    )
+      throw new Error("Debt settlement enrollment changed");
+    await this.lockDebtConnection(identity, credential, challenge.currentBootId, live);
+    const complete = await confirmDebt(this.db.db, snapshot, receipt);
+    // A partial receipt commits its proven subset even when complete is false.
+    if (!(await live())) throw new Error("Debt settlement lease lost");
+    return complete;
+  }
+
+  /** Never hold locks across the machine round trip. The attempt is a server challenge. */
+  @Transactional()
+  async settlement(
+    identity: MachineIdentity,
+    credential: string,
+    attempt: string,
+    live: () => Promise<boolean>,
+    confirming = false,
+  ): Promise<SettlementSnapshot | null> {
+    const { orgId, deviceId, machineId, accountId } = identity;
+    const device = await this.lockDeviceOf(machineId);
+    if (
+      !device ||
+      device.org_id !== orgId ||
+      device.id !== deviceId ||
+      device.account_id !== accountId
+    )
+      throw new Error("Device enrollment changed");
+    await this.ceilings.lock({ orgId, deviceId }, "device");
+    const rows = await this.db
+      .selectFrom("device_machines")
+      .select([
+        "id",
+        "account_id",
+        "revoked_at",
+        "credential_hash",
+        "legacy_settlement_fence",
+        "legacy_settlement_boot_id",
+        "legacy_settlement_attempt",
+      ])
+      .where("org_id", "=", orgId)
+      .where("device_id", "=", deviceId)
+      .orderBy("id")
+      .forUpdate()
+      .execute();
+    const current = rows.find((m) => m.id === machineId);
+    if (
+      rows.some(
+        (m) => m.id !== machineId && (m.revoked_at === null || m.legacy_settlement_fence !== null),
+      ) ||
+      !current ||
+      current.revoked_at !== null ||
+      current.account_id !== accountId ||
+      current.credential_hash !== sha256Hex(credential)
+    )
+      throw new Error("Original enrollment required");
+    const fence = current.legacy_settlement_fence;
+    if (!fence) return null;
+    const bootId = current.legacy_settlement_boot_id;
+    if (
+      rows.length !== 1 ||
+      !isDeviceBootId(bootId) ||
+      (confirming && current.legacy_settlement_attempt !== attempt)
+    )
+      throw new Error("Ambiguous settlement provenance");
+    await this.db
+      .selectFrom("memberships as ms")
+      .innerJoin("accounts as a", "a.id", "ms.account_id")
+      .innerJoin("orgs as o", "o.id", "ms.org_id")
+      .select("ms.account_id")
+      .where("ms.org_id", "=", orgId)
+      .where("ms.account_id", "=", accountId)
       .where("a.status", "=", "active")
+      .where("o.deleted_at", "is", null)
+      .forShare()
+      .executeTakeFirstOrThrow();
+    const operations = await snapshotLegacyOperations(this.db.db, orgId, deviceId);
+    const hosts = await snapshotLegacyHostDebt(this.db.db, orgId, deviceId);
+    if (!(await live())) throw new Error("Settlement lease lost");
+    if (!confirming)
+      await this.db
+        .updateTable("device_machines")
+        .set({ legacy_settlement_attempt: attempt })
+        .where("org_id", "=", orgId)
+        .where("device_id", "=", deviceId)
+        .where("id", "=", machineId)
+        .where("legacy_settlement_fence", "=", fence)
+        .returning("id")
+        .executeTakeFirstOrThrow();
+    return { fence, operations, bootId, attempt, hosts };
+  }
+
+  @Transactional()
+  async confirmSettlement(
+    identity: MachineIdentity,
+    credential: string,
+    expected: SettlementSnapshot,
+    live: () => Promise<boolean>,
+    helloBoot: string,
+    proof: Extract<DialInMachineFrame, { type: "settled"; ok: true }>,
+  ): Promise<boolean> {
+    const { orgId, deviceId, machineId } = identity;
+    const current = await this.settlement(identity, credential, expected.attempt, live, true);
+    if (!current || !isDeepStrictEqual(current, expected))
+      throw new Error("Settlement obligations changed");
+    if (proof.challenge !== current.attempt || proof.fence !== current.fence)
+      throw new Error("Settlement attempt changed");
+    const reboot = helloBoot.toLowerCase() !== current.bootId.toLowerCase();
+    if (
+      proof.proof === "reboot"
+        ? !reboot || proof.bootId.toLowerCase() !== helloBoot.toLowerCase()
+        : reboot
+    )
+      throw new Error("Boot proof does not match this connection");
+
+    // v8 has no immutable placement or durable host queue proof on the same boot.
+    const proven = proof.proof === "sameBoot" ? proof.operationIds : current.operations;
+    await settleLegacyOperations(this.db.db, orgId, deviceId, current.operations, proven);
+    if (reboot) await finishLegacyHostDebt(this.db.db, orgId, deviceId, current.hosts, "reboot");
+    const complete =
+      reboot ||
+      (proven.length === current.operations.length &&
+        !current.hosts.services.length &&
+        !current.hosts.privateHosts.length);
+    await this.db
+      .updateTable("device_machines")
+      .set({
+        // A partial proof consumes this attempt and invalidates any cached receipt.
+        legacy_settlement_fence: complete ? null : randomUUID(),
+        legacy_settlement_boot_id: complete ? null : current.bootId,
+        legacy_settlement_attempt: null,
+      })
+      .where("org_id", "=", orgId)
+      .where("device_id", "=", deviceId)
+      .where("id", "=", machineId)
+      .where("revoked_at", "is", null)
+      .where("legacy_settlement_fence", "=", current.fence)
+      .where("legacy_settlement_attempt", "=", current.attempt)
+      .returning("id")
+      .executeTakeFirstOrThrow();
+    await audit(this.db.db, {
+      orgId,
+      action: "device.legacy_work_stopped",
+      target: deviceId,
+      detail: {
+        machineId,
+        proof: proof.proof,
+        complete,
+        operations: proven.length,
+        services: reboot ? current.hosts.services.length : 0,
+        privateHosts: reboot ? current.hosts.privateHosts.length : 0,
+      },
+    });
+    if (!(await live())) throw new Error("Settlement lease lost");
+    return complete;
+  }
+
+  /**
+   * A retry for an offline machine can still be delayed in BullMQ. Give each
+   * outstanding revision one immediate delivery per accepted socket. The worker
+   * rechecks the enrollment and consumes only the head after an exact receipt.
+   */
+  @Transactional()
+  async oweConnectedReductions(
+    { orgId, deviceId, machineId, accountId }: MachineIdentity,
+    epoch: string,
+    connectionId: string,
+  ): Promise<void> {
+    const row = await this.db
+      .selectFrom("device_machines")
+      .select(["consent", "pending_ceiling_reductions"])
+      .where("org_id", "=", orgId)
+      .where("device_id", "=", deviceId)
+      .where("id", "=", machineId)
+      .where("account_id", "=", accountId)
+      .where("revoked_at", "is", null)
+      .where("legacy_settlement_fence", "is", null)
+      .where(sql<boolean>`jsonb_array_length(pending_ceiling_reductions)>0`)
+      .forUpdate()
       .executeTakeFirst();
-    return row
-      ? {
-          machineId: row.id,
-          orgId: row.org_id,
-          deviceId: row.device_id,
-          accountId: row.account_id,
-        }
-      : null;
+    if (!row) return;
+    if (parseMachineConsent(row.consent).epoch !== epoch)
+      throw new Error("Enrollment changed before reduction delivery");
+    for (const { lower, expected } of row.pending_ceiling_reductions) {
+      const { revision } = parseMachineConsent(expected);
+      if (expected.epoch !== epoch || lower.epoch !== epoch || lower.revision !== revision)
+        throw new Error("Invalid pending reduction");
+      await this.outbox.add({
+        orgId,
+        queue: "cap-kernel-maintenance",
+        name: "device-lower-ceiling",
+        jobId: `device-lower-ceiling-${machineId}-${revision}-${connectionId}`,
+        data: { orgId, deviceId, machineId, epoch, revision },
+      });
+    }
+  }
+
+  /** Read live at dispatch. Even a missed revocation hint cannot route to a replacement. */
+  async dispatchGeneration(
+    identity: MachineIdentity,
+    credential: string,
+    cleanup: boolean,
+  ): Promise<string | undefined> {
+    const row = await this.liveCredential(credential)
+      .leftJoin("permission_authority_epochs as epoch", (j) =>
+        j.on("epoch.kind", "=", "device").onRef("epoch.id", "=", "m.device_id"),
+      )
+      .select(["epoch.revision as generation", "m.consent_revision"])
+      .where("m.account_id", "=", identity.accountId)
+      .where("m.org_id", "=", identity.orgId)
+      .where("m.device_id", "=", identity.deviceId)
+      .$if(!cleanup, (q) =>
+        q.where(sql<boolean>`jsonb_array_length(m.pending_ceiling_reductions) = 0`),
+      )
+      .where("m.id", "=", identity.machineId)
+      .where((eb) =>
+        eb.not(
+          eb.exists(
+            eb
+              .selectFrom("device_machines as f")
+              .select("f.id")
+              .where("f.org_id", "=", identity.orgId)
+              .where("f.device_id", "=", identity.deviceId)
+              .where("f.legacy_settlement_fence", "is not", null),
+          ),
+        ),
+      )
+      .executeTakeFirst();
+    return row ? JSON.stringify([row.generation, row.consent_revision]) : undefined;
   }
 
   /** Whether the device is deleted (soft-deleted, or gone): why its credential stopped working. */
@@ -255,41 +586,63 @@ export class DialInMachines {
    * in the same transaction ({@link MachineConsents.record}: a revision no higher than the stored
    * one changes nothing). A device with host service stops still owed (its extension was switched
    * off while the machine was away, or the consent withdrew them) owes their delivery now:
-   * requests to the machine wait for its `ready`, so the stop reaches it once this connection is
-   * up. A hello naming another program run (`runId`, the envelope's `programRunId`) than the
-   * machine's last one means the program ended in between, and capybara-device stops every host
-   * service it runs when it ends (SIGTERM, `stop`, a terminal close): the device's placements no
-   * stop is owed for are deleted then (#1556 e5), so nothing takes a service of the old run for
-   * running, and the next start asks the machine afresh. An owed stop stays owed and is delivered
-   * as before. A start in flight meanwhile writes its placement again when the machine confirms it.
+   * requests wait for ready. A new program identity is never evidence of a stop.
    */
   // org-filter: machineId is the connection's authenticated machine credential, not caller input
   @Transactional()
   async recordConnect(
     machineId: string,
-    program: { version: string; os: string; arch: string; bootId?: string; runId?: string },
+    program: {
+      version: string;
+      os: string;
+      arch: string;
+      bootId?: string;
+      runId?: string;
+      debtCommitment?: string;
+      containment?: "cgroup" | "process-group";
+    },
     consent?: MachineConsent,
-    keys?: Pick<DeviceKeysChanged, "keys" | "keysRevision">,
-  ): Promise<void> {
+  ): Promise<boolean> {
     const identity = await this.lockDeviceOf(machineId);
-    if (identity === undefined) return;
+    if (identity === undefined) throw new Error("Inactive enrollment");
+    await this.ceilings.lock({ orgId: identity.org_id, deviceId: identity.id }, "device");
+    await assertDeviceSettled(this.db.db, identity.org_id, identity.id);
     // the consent first: it takes the device's authority lock, which comes before the machine's
     // row lock (revokeActive and the sign-out take them in that order)
-    if (consent !== undefined) await this.consents.record(machineId, consent);
-    if (keys !== undefined) await this.recordKeys(machineId, keys);
-    // the run the machine's last hello named, read under the row lock the update below keeps
-    const before = await this.db
-      .selectFrom("device_machines")
-      .select("program_run_id")
-      .where("id", "=", machineId)
-      .where("revoked_at", "is", null)
-      .forUpdate()
-      .executeTakeFirst();
+    if (consent !== undefined) {
+      await this.consents.record(machineId, consent);
+      const report = await this.db
+        .selectFrom("device_machines")
+        .select(["consent", "pending_ceiling_reductions"])
+        .where("org_id", "=", identity.org_id)
+        .where("id", "=", machineId)
+        .where("revoked_at", "is", null)
+        .forUpdate()
+        .executeTakeFirstOrThrow();
+      if (
+        parseMachineConsent(report.consent).epoch !== consent.epoch ||
+        (!report.pending_ceiling_reductions.length && !isDeepStrictEqual(report.consent, consent))
+      )
+        throw new Error("Stale enrollment report");
+    }
     const machine = await this.db
       .updateTable("device_machines")
       .set({
         ...(program.runId !== undefined && { program_run_id: program.runId }),
+        // Only the first connection can bind a key. A keyless enrollment may
+        // reconnect (including a legacy upgrade), but must re-enroll to pin one.
+        // Every accepted hello sets program_run_id here. Traffic can set last_seen_at earlier.
+        debt_commitment: sql<string | null>`CASE
+          WHEN debt_commitment IS NULL AND program_run_id IS NULL AND NOT debt_key_unavailable
+          THEN ${program.debtCommitment ?? null}::text ELSE debt_commitment END`,
+        // A lost continuity key never invalidates the login credential. Once lost, require
+        // a new enrollment for automatic settlement and keep the original verifier intact.
+        debt_key_unavailable: sql<boolean>`debt_key_unavailable OR
+          ${program.debtCommitment ?? null}::text IS NULL OR
+          ((program_run_id IS NOT NULL OR debt_commitment IS NOT NULL)
+           AND debt_commitment IS DISTINCT FROM ${program.debtCommitment ?? null}::text)`,
         program_version: program.version,
+        host_containment: program.containment ?? null,
         os: program.os,
         arch: program.arch,
         boot_id:
@@ -298,10 +651,10 @@ export class DialInMachines {
       })
       .where("id", "=", machineId)
       .where("revoked_at", "is", null)
-      .returning(["org_id", "device_id"])
+      .returning(["org_id", "device_id", "debt_key_unavailable"])
       .executeTakeFirst();
-    if (machine === undefined) return;
-    await this.signedOps.requeuePending(machine.org_id, machine.device_id);
+    if (machine === undefined) throw new Error("Inactive enrollment");
+    await this.networks.invalidate(machine.org_id, machine.device_id);
     // a machine connected with its credential ends the device's logged-out state (a sign-in
     // confirmed on the web whose credential never reached a program leaves it)
     await this.db
@@ -311,18 +664,6 @@ export class DialInMachines {
       .where("org_id", "=", machine.org_id)
       .where("logged_out_at", "is not", null)
       .execute();
-    if (
-      program.runId !== undefined &&
-      before?.program_run_id != null &&
-      before.program_run_id !== program.runId
-    )
-      // the old run stopped its host services as it ended: forget what no stop is owed for
-      await this.db
-        .deleteFrom("device_host_services")
-        .where("org_id", "=", machine.org_id)
-        .where("device_id", "=", machine.device_id)
-        .where("stop_owed_at", "is", null)
-        .execute();
     const owed = await this.db
       .selectFrom("device_host_services")
       .select(owedMarkMicros.as("mark"))
@@ -338,13 +679,12 @@ export class DialInMachines {
         { orgId: machine.org_id, deviceId: machine.device_id },
         mark,
       );
+    return !machine.debt_key_unavailable;
   }
 
   /**
-   * The device row precedes its authority lock and the machine row. Keeping it locked across
-   * report writes also prevents verification against keys replaced by this transaction.
+   * The device row precedes its authority lock and the machine row.
    */
-  // org-filter: machineId is the connection's authenticated machine credential, not caller input
   private lockDeviceOf(machineId: string) {
     return this.db
       .selectFrom("devices")
@@ -353,146 +693,27 @@ export class DialInMachines {
       .where("device_machines.id", "=", machineId)
       .where("device_machines.revoked_at", "is", null)
       .where("devices.deleted_at", "is", null)
+      .where("devices.owner_kind", "=", "personal")
+      .whereRef("devices.owner_account_id", "=", "device_machines.account_id")
+      .whereRef("devices.org_id", "=", "device_machines.org_id")
       .forNoKeyUpdate("devices")
       .executeTakeFirst();
   }
 
+  /** A live report can only downgrade the label on the authenticated program's own row. */
   @Transactional()
-  async recordKeys(
-    machineId: string,
-    report: Pick<DeviceKeysChanged, "keys" | "keysRevision">,
-  ): Promise<void> {
-    const device = await this.lockDeviceOf(machineId);
-    if (!device) return;
-    const { org_id: orgId, id: deviceId, account_id: accountId } = device;
-    const subject = { orgId, deviceId };
-    await this.ceilings.lock(subject, "device");
-    const row = await this.db
-      .selectFrom("device_machines")
-      .select(["keys_revision", "pinned_keys"])
-      .where("org_id", "=", orgId)
-      .where("id", "=", machineId)
-      .where("revoked_at", "is", null)
-      .forUpdate()
-      .executeTakeFirst();
-    if (!row) return;
-    const enrolled = row.keys_revision?.epoch !== report.keysRevision.epoch;
-    if (!enrolled && (row.keys_revision?.revision ?? -1) >= report.keysRevision.revision) return;
-    const registered =
-      report.keys.length === 0
-        ? []
-        : await liveSigningKeys(this.db.db, orgId, accountId)
-            .where(
-              "key_id",
-              "in",
-              report.keys.map((key) => key.keyId),
-            )
-            .execute();
-    const names = new Map(registered.map((key) => [key.key_id, key]));
-    const pinned = await Promise.all(
-      report.keys.map(async (key) => {
-        const known = names.get(key.keyId);
-        return {
-          ...key,
-          clientName:
-            known && key.fingerprint === (await keyFingerprint(known.public_key_spki))
-              ? known.client_name
-              : null,
-        };
-      }),
-    );
+  async reportProcessGroup(identity: MachineIdentity, runId: string): Promise<void> {
     await this.db
       .updateTable("device_machines")
-      .set({
-        pinned_keys: JSON.stringify(pinned),
-        keys_revision: JSON.stringify({
-          ...report.keysRevision,
-          enrolledAt: enrolled ? Date.now() : row.keys_revision?.enrolledAt,
-        }),
-      })
-      .where("org_id", "=", orgId)
-      .where("id", "=", machineId)
-      .execute();
-
-    if (enrolled) {
-      await this.revokeDelegations(orgId, deviceId, "re-enrolled");
-      await this.db
-        .updateTable("device_private_hosts")
-        .set({ signature: null })
-        .where("org_id", "=", orgId)
-        .where("device_id", "=", deviceId)
-        .where("signature", "is not", null)
-        .execute();
-      const cleared = await this.db
-        .updateTable("device_projects")
-        .set({ signature: null })
-        .where("device_id", "=", deviceId)
-        .executeTakeFirst();
-      if (cleared.numUpdatedRows > 0n) {
-        const epoch = report.keysRevision.epoch;
-        await this.outbox.add({
-          orgId,
-          queue: MAINTENANCE_QUEUE_NAME,
-          name: PROJECT_EPOCH_RENEWAL_JOB,
-          jobId: `${PROJECT_EPOCH_RENEWAL_JOB}-${machineId}-${sha256Hex(epoch)}`,
-          data: { orgId, accountId, deviceId, epoch },
-        });
-      }
-    }
-    const current = new Map(pinned.map((key) => [key.keyId, key.fingerprint]));
-    const removed = (row.pinned_keys ?? []).filter(
-      (key) => current.get(key.keyId) !== key.fingerprint,
-    );
-    for (const key of removed) {
-      if (!enrolled)
-        await this.signedOps.revokeKeyDelegations(orgId, accountId, key.keyId, deviceId);
-      await audit(this.db.db, {
-        orgId,
-        actorAccountId: accountId,
-        action: "device.key_removed",
-        target: deviceId,
-        detail: { deviceId, ...key },
-      });
-    }
-    await this.ceilings.publishLocked(subject, "device", enrolled || removed.length > 0, true);
-  }
-
-  @Transactional()
-  async recordSignatureRefusal(
-    machine: MachineIdentity,
-    event: DeviceSignatureRefused,
-  ): Promise<void> {
-    const { orgId, deviceId, accountId } = machine;
-    const { kind, reason, digest } = event;
-    await audit(this.db.db, {
-      orgId,
-      actorAccountId: accountId,
-      action: "device.signature_refused",
-      target: deviceId,
-      detail: { deviceId, kind, reason, ...(digest !== undefined && { digest }) },
-    });
-  }
-
-  private async revokeDelegations(
-    orgId: string,
-    deviceId: string,
-    reason: "logout" | "re-enrolled" | "deleted",
-  ) {
-    const revoked = await this.db
-      .updateTable("device_delegations")
-      .set({ revoked_at: sql<Date>`now()`, revoked_reason: reason })
-      .where("org_id", "=", orgId)
-      .where("device_id", "=", deviceId)
+      .set({ host_containment: "process-group" })
+      .where("org_id", "=", identity.orgId)
+      .where("device_id", "=", identity.deviceId)
+      .where("account_id", "=", identity.accountId)
+      .where("id", "=", identity.machineId)
+      .where("program_run_id", "=", runId)
       .where("revoked_at", "is", null)
-      .returning("id")
+      .where("host_containment", "is distinct from", "process-group")
       .execute();
-    for (const row of revoked)
-      await audit(this.db.db, {
-        orgId,
-        action: "device.delegation_revoked",
-        target: row.id,
-        detail: { deviceId, reason },
-      });
   }
 
   /** Marks the machine seen (a ping); writes at most once every 60 seconds. */
@@ -529,20 +750,18 @@ export class DialInMachines {
       .forNoKeyUpdate()
       .executeTakeFirstOrThrow();
     await this.ceilings.lock({ orgId: device.org_id, deviceId }, "device");
-    await this.ceilings.publishLocked({ orgId: device.org_id, deviceId }, "device", true, true);
-    if (reason === "deleted" || reason === "replaced")
-      await this.signedOps.cancelPending(device.org_id, deviceId);
-    if (reason === "deleted") await this.revokeDelegations(device.org_id, deviceId, "deleted");
-    if (reason === "replaced") await this.revokeDelegations(device.org_id, deviceId, "re-enrolled");
-    const row = await this.db
-      .updateTable("device_machines")
-      .set({ revoked_at: sql<Date>`now()`, pinned_keys: null, keys_revision: null })
-      .where("device_id", "=", deviceId)
-      .where("revoked_at", "is", null)
-      .returning("id")
-      .executeTakeFirst();
-    if (!row) return null;
-    const machineId = row.id;
+    const scope = { orgId: device.org_id, deviceId };
+    const machineId = await revokeEnrollment(
+      this.db.db,
+      this.outbox,
+      scope,
+      reason === "replaced" ? "re-enrolled" : reason === "deleted" ? "deleted" : "logout",
+      async () => {
+        await this.ceilings.publishLocked(scope, "device", true, true);
+        await this.networks.invalidate(device.org_id, deviceId);
+      },
+    );
+    if (!machineId) return null;
     afterCommit(() => this.disconnect(deviceId, machineId, reason));
     return machineId;
   }
@@ -560,22 +779,23 @@ export class DialInMachines {
       .where("id", "=", machineId)
       .executeTakeFirst();
     if (!machine) return false;
+    await this.db
+      .selectFrom("devices")
+      .select("id")
+      .where("org_id", "=", machine.org_id)
+      .where("id", "=", machine.device_id)
+      .forNoKeyUpdate()
+      .executeTakeFirstOrThrow();
     await this.ceilings.lock({ orgId: machine.org_id, deviceId: machine.device_id }, "device");
-    await this.ceilings.publishLocked(
-      { orgId: machine.org_id, deviceId: machine.device_id },
-      "device",
-      true,
-      true,
-    );
-    const row = await this.db
-      .updateTable("device_machines")
-      .set({ revoked_at: sql<Date>`now()` })
-      .where("id", "=", machineId)
-      .where("revoked_at", "is", null)
-      .returning("device_id")
-      .executeTakeFirst();
-    if (!row) return false;
-    const deviceId = row.device_id;
+    const deviceId = machine.device_id;
+    const scope = { orgId: machine.org_id, deviceId };
+    if (
+      !(await revokeEnrollment(this.db.db, this.outbox, { ...scope, machineId }, "logout", () =>
+        this.ceilings.publishLocked(scope, "device", true, true),
+      ))
+    )
+      return false;
+    await this.networks.invalidate(machine.org_id, deviceId);
     afterCommit(() => this.disconnect(deviceId, machineId, "revoked", { stop: false }));
     return true;
   }
@@ -622,24 +842,19 @@ export class DialInMachines {
     const { orgId, deviceId, machineId } = machine;
     if (!(await this.lockDeviceOf(machineId))) return false;
     await this.ceilings.lock({ orgId, deviceId }, "device");
-    await this.ceilings.publishLocked({ orgId, deviceId }, "device", true, true);
-    const row = await this.db
-      .updateTable("device_machines")
-      .set({ revoked_at: sql<Date>`now()`, pinned_keys: null, keys_revision: null })
-      .where("id", "=", machineId)
-      .where("org_id", "=", orgId)
-      .where("revoked_at", "is", null)
-      .returning("id")
-      .executeTakeFirst();
-    if (!row) return false;
+    if (
+      !(await revokeEnrollment(this.db.db, this.outbox, machine, "logout", () =>
+        this.ceilings.publishLocked({ orgId, deviceId }, "device", true, true),
+      ))
+    )
+      return false;
     await this.db
       .updateTable("devices")
       .set({ logged_out_at: sql<Date>`now()` })
       .where("id", "=", deviceId)
       .where("org_id", "=", orgId)
       .execute();
-    await this.revokeDelegations(orgId, deviceId, "logout");
-    await this.signedOps.cancelPending(orgId, deviceId);
+    await this.networks.invalidate(orgId, deviceId);
     await oweHostServicesStopOnDevices(this.db.db, this.outbox, { orgId, deviceIds: [deviceId] });
     await audit(this.db.db, {
       actorAccountId: revokedBy ?? machine.accountId,

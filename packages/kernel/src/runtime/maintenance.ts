@@ -1,5 +1,5 @@
 import { OnWorkerEvent, WorkerHost } from "@nestjs/bullmq";
-import { Inject, Injectable, Module, Optional } from "@nestjs/common";
+import { Inject, Injectable, Module } from "@nestjs/common";
 import { DelayedError, type Job, type Worker } from "bullmq";
 import { EventCoalescer } from "../automations/events/coalesce.js";
 import { TriggerDispatcher, TriggerDispatchModule } from "../automations/events/dispatcher.js";
@@ -37,6 +37,8 @@ import {
   type HostServicesStopJobData,
 } from "../device-access/host-service-stop.js";
 import { HostServiceAccess } from "../device-access/host-services.js";
+import { GrantRepair } from "../devices/grant-repair.js";
+import { GrantWorker } from "../devices/grant-worker.js";
 import { DATA_ERASURE_JOB } from "../erasure/jobs.js";
 import { ErasureWorker, ErasureWorkerModule } from "../erasure/worker.js";
 import {
@@ -58,6 +60,7 @@ import {
 import { FileLibraryJobsModule } from "../files/library-jobs.module.js";
 import { GitModule } from "../git/git.module.js";
 import { GIT_FETCH_AUDIT_JOB, type GitFetchAuditJobData, GitRunEnd } from "../git/run-end.js";
+import { InboxItemsModule } from "../inbox/inbox-items.service.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import { asPlatform, withOrgScope } from "../infra/database/org-scope.js";
 import { configuredProcessor } from "../infra/queue/configured-processor.js";
@@ -89,27 +92,20 @@ import {
   OPERATION_RECONCILE,
   OPERATION_REVOKE,
 } from "../sandbox/operation-intents.js";
-import { SandboxOperationReconcileJob } from "../sandbox/operation-reconcile.job.js";
-import type { ResumeStopProof } from "../sandbox/operation-revoke.js";
+import {
+  SandboxOperationReconcileJob,
+  SandboxStopSweep,
+} from "../sandbox/operation-reconcile.job.js";
+
+import { PermissionCeilingWritesModule } from "../sandbox/permission-authority.module.js";
 import { PERMISSION_APPROVAL_RECHECK } from "../sandbox/permission-transitions.js";
 import { PrivateHostKills, PrivateHostKillsModule } from "../sandbox/private-host-kills.js";
 import { PRIVATE_HOST_REVOKE_JOB, type PrivateHostRevokeData } from "../sandbox/private-hosts.js";
+import { SandboxProviderRegistryModule } from "../sandbox/providers.module.js";
 import { SandboxModule } from "../sandbox/sandbox.module.js";
 import { SandboxService } from "../sandbox/sandbox.service.js";
-import {
-  DEVICE_SIGNED_OPS_JOB,
-  HOST_CONSENT_RETRY_JOB,
-  PROJECT_SIGNATURE_REOFFER_JOB,
-  SignedOps,
-  type SignedOpsJobData,
-  SignedOpsModule,
-} from "../signing/signed-ops.js";
-import { SigningModule } from "../signing/signing.module.js";
-import {
-  PROJECT_EPOCH_RENEWAL_JOB,
-  type ProjectEpochRenewal,
-  SigningRequests,
-} from "../signing/signing-requests.service.js";
+import { ServiceNetworkDelivery } from "../sandbox/service-network-delivery.js";
+import { ServiceNetworks, ServiceNetworksModule } from "../sandbox/service-networks.js";
 import {
   PLATFORM_ICON_DELETE_JOB,
   type PlatformIconDeleteData,
@@ -186,10 +182,7 @@ export class MaintenanceProcessor extends WorkerHost<Worker> {
     @Inject(ScheduledRuns) private readonly scheduled: Pick<ScheduledRuns, "runNow">,
     @Inject(KERNEL_LOGGER) private readonly log: Pick<KernelLogger, "error" | "warn">,
     @Inject(SandboxOperationReconcileJob)
-    private readonly operations: Pick<
-      SandboxOperationReconcileJob,
-      "reconcile" | "revoke" | "settleResumeProof"
-    >,
+    private readonly operations: Pick<SandboxOperationReconcileJob, "reconcile" | "revoke">,
     @Inject(BlobObjects)
     private readonly blobObjects: Pick<BlobObjects, "deleteBlob" | "deleteStaging" | "releaseFile">,
     @Inject(FileLibraryHashJob)
@@ -206,15 +199,18 @@ export class MaintenanceProcessor extends WorkerHost<Worker> {
     @Inject(HostServiceAccess)
     private readonly hostServices: Pick<
       HostServiceAccess,
-      "deliverOwedStops" | "announceProviderOff" | "retryConsentedStart"
+      "deliverOwedStops" | "announceProviderOff" | "retryHostIntent"
     >,
     @Inject(RetentionWorker) private readonly retention: Pick<RetentionWorker, "run">,
     @Inject(ErasureWorker) private readonly erasure: Pick<ErasureWorker, "run">,
     @Inject(GitRunEnd) private readonly gitRunEnd: Pick<GitRunEnd, "writeFetchSummaries">,
     @Inject(ClientKillJob) private readonly clientKill: Pick<ClientKillJob, "run">,
     @Inject(PrivateHostKills) private readonly privateHostKills: Pick<PrivateHostKills, "deliver">,
-    @Inject(SignedOps) private readonly signedOps: Pick<SignedOps, "deliver">,
-    @Optional() @Inject(SigningRequests) private readonly signingRequests?: SigningRequests,
+    @Inject(ServiceNetworkDelivery)
+    private readonly networkDelivery: Pick<ServiceNetworkDelivery, "deliver">,
+    @Inject(ServiceNetworks)
+    private readonly networks: Pick<ServiceNetworks, "flushAccessMinute" | "pruneHistory">,
+    @Inject(GrantWorker) private readonly grants: Pick<GrantWorker, "process" | "lower">,
   ) {
     super();
   }
@@ -243,6 +239,25 @@ export class MaintenanceProcessor extends WorkerHost<Worker> {
     await withOrgScope(orgId, () => handle(orgId));
   }
 
+  private async recoveryOwner(data: { orgId?: string; operationId?: string; deviceId?: string }) {
+    if (data.orgId) return data.orgId;
+    // org-filter: deployment-wide lookup of only the owner of a queued pre-upgrade intent
+    const row = await asPlatform("resolve legacy operation job scope", () =>
+      data.operationId
+        ? this.db
+            .selectFrom("sandbox_operation_intents")
+            .select("org_id")
+            .where("operation_id", "=", data.operationId)
+            .executeTakeFirst()
+        : this.db
+            .selectFrom("devices")
+            .select("org_id")
+            .where("id", "=", data.deviceId ?? "")
+            .executeTakeFirst(),
+    );
+    return row?.org_id;
+  }
+
   private async waitOwner({ kind, id, runId }: WaitTimeoutData): Promise<string | undefined> {
     if (kind === "subagents")
       return runId === undefined ? undefined : resolveRunOrg(this.db.db, runId);
@@ -268,27 +283,38 @@ export class MaintenanceProcessor extends WorkerHost<Worker> {
       case PERMISSION_APPROVAL_RECHECK:
         await this.permissionApprovals.recheck(job.data as PermissionRecheckData);
         return;
+      case "device-host-intent":
+        await this.hostServices.retryHostIntent(job.data as { orgId: string; intentId: string });
+        return;
+      case "service-network":
+        await this.networkDelivery.deliver(job.data);
+        return;
+      case "service-access-minute":
+        await this.networks.flushAccessMinute(job.data);
+        return;
+      case "service-network-prune":
+        await this.networks.pruneHistory(job.data);
+        return;
+      case "device-grant":
+        await this.grants.process(job.data, job.id);
+        return;
+      case "device-lower-ceiling":
+        await this.grants.lower(job.data);
+        return;
       case OPERATION_RECONCILE:
-        await this.operations.reconcile((job.data as { operationId: string }).operationId);
-        return;
       case OPERATION_REVOKE: {
-        const { orgId, operationId, attempt, proof, repair } = job.data as {
-          orgId?: string;
-          operationId: string;
-          attempt?: number;
-          proof?: ResumeStopProof;
-          repair?: number;
-        };
-        if (proof && orgId)
-          await this.operations.settleResumeProof(orgId, operationId, proof, repair);
-        else await this.operations.revoke(operationId, attempt ?? 0, orgId);
-        return;
+        const data = job.data as { orgId?: string; operationId: string; attempt?: number };
+        return this.inOwnerScope(job, this.recoveryOwner(data), (orgId) =>
+          job.name === OPERATION_RECONCILE
+            ? this.operations.reconcile(data.operationId, orgId)
+            : this.operations.revoke(data.operationId, data.attempt, orgId),
+        );
       }
-      // a crashed sandbox holder's intents, owed before its record was forgotten (B-1)
       case HOLDER_REVOKE: {
-        const { deviceId, token } = job.data as { deviceId: string; token: string };
-        await this.sandbox.revokeDeadHolder(deviceId, token);
-        return;
+        const data = job.data as { orgId?: string; deviceId: string; token: string };
+        return this.inOwnerScope(job, this.recoveryOwner(data), (orgId) =>
+          this.sandbox.revokeDeadHolder(data.deviceId, data.token, orgId),
+        );
       }
       case STOP_DELETED_ORG_JOB:
         await this.deletion.stopOrg(job.data as StopDeletedOrgData);
@@ -437,18 +463,6 @@ export class MaintenanceProcessor extends WorkerHost<Worker> {
           AbortSignal.timeout(LOOPBACK_REFRESH_TIMEOUT_MS),
         );
         return;
-      case HOST_CONSENT_RETRY_JOB:
-        await this.hostServices.retryConsentedStart(job.data as SignedOpsJobData);
-        return;
-      case DEVICE_SIGNED_OPS_JOB:
-        await this.signedOps.deliver(job.data as SignedOpsJobData);
-        return;
-      case PROJECT_EPOCH_RENEWAL_JOB:
-        await this.signingRequests?.offerUnsignedProjects(job.data as ProjectEpochRenewal);
-        return;
-      case PROJECT_SIGNATURE_REOFFER_JOB:
-        await this.signingRequests?.reofferFailedProject(job.data as SignedOpsJobData);
-        return;
       // a revoked private host: the device's commands that may hold it are killed by their exec
       // tags. A failure throws (the job is retried); once its retries are spent the row stays
       // owed and the sweep owes it again (`PrivateHostKills`)
@@ -548,12 +562,17 @@ export class MaintenanceProcessor extends WorkerHost<Worker> {
     ClientModule,
     // a revoked private host's owed kill
     PrivateHostKillsModule,
-    SignedOpsModule,
-    SigningModule,
+    PermissionCeilingWritesModule,
+    ServiceNetworksModule,
+    SandboxProviderRegistryModule,
+    InboxItemsModule,
     QueueModule.registerQueue(MAINTENANCE_QUEUE_NAME),
   ],
   providers: [
+    GrantRepair,
+    GrantWorker,
     SandboxOperationReconcileJob,
+    SandboxStopSweep,
     configuredProcessor(MaintenanceProcessor, MAINTENANCE_QUEUE_NAME, {
       concurrency: MAINTENANCE_CONCURRENCY,
     }),

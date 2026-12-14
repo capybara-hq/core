@@ -8,15 +8,10 @@ import type { SetupGuideRef } from "./setup-guides";
  * fields the UI uses). Web code never imports kernel code.
  */
 
-/** A device network: the open public network (private ranges and loopback blocked) or an allowlist. */
-export type DeviceNetworkKind = "open-public" | "allowlist";
-
 export interface DeviceLimits {
   cpu: number;
   memoryMb: number;
   diskMb: number;
-  /** Mirrored from the kernel view; the web reads `sandbox` (the effective network) instead. */
-  network: { kind: DeviceNetworkKind; hosts: string[] };
 }
 
 /** The machine signed in to a dial-in device (its unrevoked one). */
@@ -26,6 +21,8 @@ export interface DeviceMachine {
   /** As the program reports it: `darwin`, `linux`. */
   os: string;
   programVersion: string | null;
+  debtKeyUnavailable?: boolean;
+  containment?: "cgroup" | "process-group" | null;
   lastSeenAt: string | null;
 }
 
@@ -84,6 +81,13 @@ export interface DeviceSandboxView {
   recent: DeviceSettingChange[];
 }
 
+export interface DeviceProviderDeclarations {
+  owner: boolean;
+  outsideSandbox: boolean;
+  privateHosts: boolean;
+  hostServices: boolean;
+  egressAllowlist: boolean;
+}
 export interface Device {
   id: string;
   /**
@@ -94,13 +98,16 @@ export interface Device {
   isDefault: boolean;
   ownerKind: "personal";
   /** The provider it is bound to for life. */
-  provider: string | null;
-  /** The provider's extension display name (also when the provider is off); null without one. */
-  providerDisplayName: LocalizedName | null;
+  provider: {
+    id: string;
+    displayName: LocalizedName | null;
+    declarations: DeviceProviderDeclarations | null;
+  } | null;
   /** Its provider serves its devices over the dial-in channel (a machine signs in to the device). */
   dialIn: boolean;
   /** Its provider serves the org now (on in the org). */
   available: boolean;
+  unavailableReason?: "incompatible_extension_point";
   /** What its provider last reported about it (the stored copy); null until a first one. */
   report: DeviceReport | null;
   /** A dial-in device: its machine is connected now; null for any other. */
@@ -126,15 +133,6 @@ export interface Device {
    * a device without an owner.
    */
   keepAwake: DeviceKeepAwake | null;
-  /**
-   * A device with an owner: what its computer's owner allowed for host services, on the computer
-   * (read only): `state` its answer (null while none was reported) and the services allowed, each
-   * with the digest of its files (`sha256:<hex>`). Null for a device without an owner.
-   */
-  hostServices: {
-    state: "on" | "off" | "never" | null;
-    services: { id: string; digest: string }[];
-  } | null;
   createdAt: string;
 }
 
@@ -151,8 +149,6 @@ export interface DeviceReport {
   home: string | null;
   limits: { label: DeviceText; value: DeviceText }[];
   reset: boolean;
-  /** Who can change the device's limits and how, in its provider's words; absent when none. */
-  changeHint?: DeviceText;
 }
 
 /** The text in the page language (English when it has no translation). */
@@ -202,13 +198,10 @@ export function deviceState(e: Device): DeviceState {
 }
 
 /** A device's provider for people: its display name in the page language, else the plugin name. */
-export const providerLabel = (
-  e: Pick<Device, "provider" | "providerDisplayName">,
-  locale: "zh" | "en",
-): string =>
+export const providerLabel = (e: Pick<Device, "provider">, locale: "zh" | "en"): string =>
   e.provider === null
     ? ""
-    : extensionLabel({ name: e.provider, displayName: e.providerDisplayName }, locale);
+    : extensionLabel({ name: e.provider.id, displayName: e.provider.displayName }, locale);
 
 /** How often the device page reads a device while a file reset it requested is pending. */
 export const RESET_POLL_MS = 1500;
@@ -237,10 +230,10 @@ export function resetPollInterval(
 /**
  * Whether a person owns the device's machine (device model simplification §5.1): its rules are the
  * §5.2 owner column, it remembers approvals and has keep awake instead of a network setting. In
- * phase 1 a device whose provider serves dial-in (`device-local`), as the kernel's
- * `deviceHasOwner`; phase 3 reads the provider's `owner` declaration here.
+ * particular, transport alone does not establish ownership.
  */
-export const deviceHasOwner = (e: Pick<Device, "dialIn">): boolean => e.dialIn;
+export const deviceHasOwner = (e: Pick<Device, "provider">): boolean =>
+  e.provider?.declarations?.owner === true;
 
 /** A device's name for people: its own name, else the localized "Personal" for the default. */
 export const deviceName = (e: Pick<Device, "name">, personal: string): string => e.name ?? personal;
@@ -387,6 +380,7 @@ export const revokeDevicePrivateHost = (orgId: string, id: string, hostId: strin
 
 /** A project on a device (project root §4.1; kernel `DeviceProjectView`). */
 export interface DeviceProject {
+  needsConfirmation?: boolean;
   name: string;
   /** The absolute path on the device. */
   path: string;
@@ -484,7 +478,7 @@ export const listDeviceProjectFiles = (
 export const addDeviceProject = (
   orgId: string,
   id: string,
-  input: { path: string; name?: string; signingRequestId?: string },
+  input: { path: string; name?: string; confirmedPath?: string },
 ) =>
   apiFetch<{ project: DeviceProject }>(`${org(orgId)}/${enc(id)}/projects`, {
     method: "POST",
@@ -493,3 +487,9 @@ export const addDeviceProject = (
 
 export const removeDeviceProject = (orgId: string, id: string, name: string) =>
   apiFetch<void>(`${org(orgId)}/${enc(id)}/projects/${enc(name)}`, { method: "DELETE" });
+
+export const confirmProject = (orgId: string, id: string, { name, path }: DeviceProject) =>
+  apiFetch(`${org(orgId)}/${enc(id)}/projects/confirm`, {
+    method: "POST",
+    body: JSON.stringify({ name, path }),
+  });

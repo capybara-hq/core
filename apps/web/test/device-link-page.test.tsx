@@ -13,7 +13,6 @@ import { resetNavigation, router } from "./support/navigation";
 import { renderAuthRouteWithCache, renderRouteEmptyCache } from "./support/query";
 import { ME } from "./support/render";
 import { expectNoFirstPaintFetch, type Routes } from "./support/server";
-import { fakePasskey } from "./support/signing";
 
 vi.mock("../src/i18n/navigation", () => import("./support/navigation"));
 const navigateBrowser = vi.hoisted(() => vi.fn());
@@ -52,8 +51,6 @@ const providers =
   () =>
     json(200, { providers: items });
 const ROUTES: Routes = {
-  "GET /api/v1/orgs/o1/signing-keys": () => json(200, { keys: [] }),
-  "GET /api/v1/orgs/o2/signing-keys": () => json(200, { keys: [] }),
   "GET /api/v1/me": () => json(200, ME),
   [`GET ${PENDING}`]: () => json(200, { machine: MACHINE, expiresAt: "2026-11-08T08:10:00.000Z" }),
   [`GET ${PROVIDERS_URL("o1")}`]: providers(SSH),
@@ -382,23 +379,4 @@ describe("/devices/link", () => {
     await act(async () => release());
     expect(await screen.findByText("grant-mbp")).toBeTruthy();
   });
-});
-
-it("link page registers a passkey and lists fingerprints", async () => {
-  fakePasskey();
-  const calls = stubApi({
-    ...ROUTES,
-    "GET /api/v1/orgs/o1/signing-keys": () => json(200, { keys: [] }),
-    "POST /api/v1/orgs/o1/signing-keys/registration-options": () =>
-      json(200, { challenge: "AQ", user: { id: "AQ" } }),
-    "POST /api/v1/orgs/o1/signing-keys": () =>
-      json(201, { key: { keyId: "kid", clientName: "Laptop", fingerprint: "SHA256:abc" } }),
-    "POST /api/v1/device/confirm": () => json(200, { deviceId: "d9" }),
-  });
-  await renderAuthRouteWithCache(PAGE, lastStubRoutes());
-  const user = userEvent.setup();
-  await user.click(await screen.findByText(en.signing.add));
-  expect(await screen.findByText(/SHA256:abc/)).toBeTruthy();
-  await user.click(screen.getByText(D.confirm));
-  expect(bodyOf(calls.find((c) => c.url.endsWith("/confirm")))).toMatchObject({ keyIds: ["kid"] });
 });

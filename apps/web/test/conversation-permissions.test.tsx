@@ -365,14 +365,12 @@ describe("permission query lifecycle without activating product UI", () => {
     permissionAvailability("unsupported"),
     {
       state: "supported" as const,
-      report: {
-        version: 2 as const,
-        restricted: null,
-        boundary: "operation" as const,
-        network: { openPublic: false, allowlist: false, perOperationHosts: false },
+      declarations: {
+        owner: false,
         outsideSandbox: false,
-        background: false,
-        unavailableReason: "Runtime unavailable",
+        hostServices: false,
+        privateHosts: false,
+        egressAllowlist: true,
       },
     },
   ])(

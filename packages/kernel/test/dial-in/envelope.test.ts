@@ -1,9 +1,11 @@
 import { parseDialInMachineFrame } from "@capybara-hq/plugin-sdk";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
+  cleanupBody,
   GATEWAY_NOT_SENT,
   readStoredResult,
   storedResult,
+  timedBody,
   wireFrameOf,
 } from "../../src/dial-in/envelope.js";
 
@@ -63,6 +65,26 @@ describe("the dial-in envelope between the relay and the gateway", () => {
     expect(wireFrameOf(queued, { ...machine, maxFrameBytes: 8192 })).toMatchObject({ id: "q-1" });
   });
 
+  it("dispatches a host stop only to its authenticated enrollment on its pinned socket", () => {
+    const machineId = "80000000-0000-4000-8000-000000000001";
+    const body = { op: "service.stopHost", service: "ext.agent", machineId, placementId: "p1" };
+    const queued = (fields: unknown) =>
+      JSON.stringify({ ...conn, type: "req", id: "q", deadlineMs: 500, body: fields });
+    const target = { ...conn, machineId };
+    expect(cleanupBody(body)).toBe(true);
+    expect(timedBody(body)).toBe(false);
+    expect(wireFrameOf(queued(body), target)).toMatchObject({ send: { body } });
+    expect(wireFrameOf(queued(body), machine)).toHaveProperty("refuse");
+    expect(wireFrameOf(queued(body), { ...target, connectionId: "new" })).toHaveProperty("refuse");
+    for (const bad of [
+      { name: body.service },
+      { placementId: undefined },
+      { machineId: undefined },
+    ]) {
+      expect(wireFrameOf(queued({ ...body, ...bad }), target)).toHaveProperty("refuse");
+    }
+  });
+
   it("a cancel always goes out; a stop only to the machine it names", () => {
     expect(wireFrameOf(JSON.stringify({ type: "cancel", id: "q-1" }), machine)).toMatchObject({
       send: { type: "cancel", id: "q-1" },
@@ -96,5 +118,73 @@ describe("the dial-in envelope between the relay and the gateway", () => {
     });
     expect(() => readStoredResult({ type: "res", id: "q-1", body: 1 })).toThrow("connection");
     expect(() => readStoredResult({ type: "res", id: "q-1", ...conn })).toThrow("body");
+  });
+});
+
+import { timedFrame, transitClock } from "../../src/dial-in/envelope.js";
+
+describe("protocol 9 deadline budgets", () => {
+  it("charges ten seconds of transit despite an eight second replica offset", async () => {
+    const wall = vi.spyOn(Date, "now");
+    try {
+      wall.mockReturnValue(10000);
+      const queued = (await transitClock(async () => [10, 0]))("start");
+      wall.mockReturnValue(12000);
+      const now = (await transitClock(async () => [20, 0]))("end");
+      for (const body of [
+        {
+          op: "exec",
+          args: {
+            deadline: { lineageId: "grant", revision: 1, remainingMs: 12000, expiresAt: 22000 },
+          },
+        },
+        { op: "service.network", expiresAt: 22000 },
+      ]) {
+        expect(() =>
+          timedFrame({ id: "q", type: "req", deadlineMs: 30000, body }, queued, now),
+        ).toThrow();
+      }
+      const end = await transitClock(async () => [20, 0]);
+      wall.mockReturnValue(11999);
+      expect(() => end("end")).toThrow();
+    } finally {
+      wall.mockRestore();
+    }
+  });
+  const deadline = { lineageId: "lineage", revision: 1, remainingMs: 12000, expiresAt: 20000 };
+  it.each(["exec", "backgroundStart", "refreshDeadline", "service.request"])(
+    "clamps %s at send without resetting queue time",
+    (op) => {
+      const key = op === "service.request" ? "admission" : "args";
+      const req = {
+        type: "req" as const,
+        id: "r",
+        deadlineMs: 9000,
+        body: { op, [key]: { deadline } },
+      };
+      expect(timedBody(req.body)).toBe(true);
+      expect(timedFrame(req, 9000, 10000)).toMatchObject({
+        transportBoundMs: 5000,
+        body: { [key]: { deadline: { remainingMs: 10000 } } },
+      });
+      expect(timedFrame(req, 1000, 4000)).toMatchObject({
+        body: { [key]: { deadline: { remainingMs: 9000 } } },
+      });
+      for (const now of [8999, 15000]) expect(() => timedFrame(req, 9000, now)).toThrow();
+    },
+  );
+  it("times service.network without extending its absolute lease and leaves stops alone", () => {
+    const req = {
+      type: "req" as const,
+      id: "r",
+      deadlineMs: 9000,
+      body: { op: "service.network", expiresAt: 20000 },
+    };
+    expect(timedBody(req.body)).toBe(true);
+    expect(timedFrame(req, 9000, 10000)).toEqual({ ...req, transportBoundMs: 5000 });
+    expect(() => timedFrame(req, 9000, 15000)).toThrow();
+    for (const op of ["kill", "service.stop", "stopTree", "lowerCeiling"])
+      expect(timedBody({ op, args: { deadline } })).toBe(false);
+    expect(timedBody({ op: "service.request", body: { admission: { deadline } } })).toBe(false);
   });
 });

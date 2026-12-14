@@ -40,31 +40,17 @@ describe("parseCommandLine", () => {
       command: "services",
       action: "enable",
     });
-    expect(parseCommandLine(["services", "revoke", "ext.agents"])).toEqual({
-      command: "services",
-      action: "revoke",
-      key: "ext.agents",
-    });
     expect(parseCommandLine(["services", "revoke", "--all"])).toEqual({
       command: "services",
       action: "revoke",
       all: true,
-    });
-    // consent is per connection: -c names it like every per-connection command
-    expect(parseCommandLine(["services", "revoke", "ext.agents", "-c", "dev-a"])).toEqual({
-      command: "services",
-      action: "revoke",
-      key: "ext.agents",
-      connection: "dev-a",
     });
   });
 
   it("refuses services allow and malformed revokes", () => {
     // allowing happens in the dialog on the machine, or with prompts allow
     expect(() => parseCommandLine(["services", "allow", "ext.agents"])).toThrow(UsageError);
-    expect(() => parseCommandLine(["services", "revoke", "nodot"])).toThrow(
-      /<extension>\.<service>/,
-    );
+    expect(() => parseCommandLine(["services", "revoke", "ext.agents"])).toThrow(UsageError);
     expect(() => parseCommandLine(["services", "revoke"])).toThrow(UsageError);
     expect(() => parseCommandLine(["services", "revoke", "ext.agents", "--all"])).toThrow(
       UsageError,
@@ -74,7 +60,7 @@ describe("parseCommandLine", () => {
   });
 
   it("parses outside-sandbox status, on, off and never", () => {
-    for (const action of ["status", "on", "off", "never"] as const)
+    for (const action of ["status", "on", "off"] as const)
       expect(parseCommandLine(["outside-sandbox", action])).toEqual({
         command: "outside-sandbox",
         action,
@@ -92,32 +78,8 @@ describe("parseCommandLine", () => {
     expect(() => parseCommandLine(["outside-sandbox", "on", "now"])).toThrow(UsageError);
   });
 
-  it("parses prompts list, allow and deny", () => {
-    expect(parseCommandLine(["prompts", "list"])).toEqual({ command: "prompts", action: "list" });
-    expect(parseCommandLine(["prompts", "allow", "0a1b2c3d", "-c", "dev-a"])).toEqual({
-      command: "prompts",
-      action: "allow",
-      id: "0a1b2c3d",
-      connection: "dev-a",
-    });
-    expect(parseCommandLine(["prompts", "deny", "0a1b2c3d"])).toEqual({
-      command: "prompts",
-      action: "deny",
-      id: "0a1b2c3d",
-    });
-    expect(parseCommandLine(["prompts", "allow", "0a1b2c3d", "--yes"])).toEqual({
-      command: "prompts",
-      action: "allow",
-      id: "0a1b2c3d",
-      yes: true,
-    });
-    expect(() => parseCommandLine(["prompts", "deny", "0a1b2c3d", "--yes"])).toThrow(/only for/);
-    expect(() => parseCommandLine(["prompts", "list", "--yes"])).toThrow(UsageError);
-    expect(() => parseCommandLine(["prompts", "allow"])).toThrow(UsageError);
-    expect(() => parseCommandLine(["prompts", "allow", "../x"])).toThrow(/not a prompt id/);
-    expect(() => parseCommandLine(["prompts"])).toThrow(UsageError);
-  });
-
+  it("rejects the removed prompt queue", () =>
+    expect(() => parseCommandLine(["prompts", "list"])).toThrow(UsageError));
   it("parses --json for service status only", () => {
     expect(parseCommandLine(["service", "status", "--json"])).toEqual({
       command: "service",
@@ -185,7 +147,7 @@ describe("--connection / -c", () => {
       ["drain"],
       ["drain", "--wait"],
       ["services", "list"],
-      ["prompts", "list"],
+
       ["service", "status"],
     ]) {
       expect(parseCommandLine([...line, "-c", "dev-1"])).toMatchObject({ connection: "dev-1" });

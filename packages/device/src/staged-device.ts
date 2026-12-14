@@ -5,35 +5,35 @@ import { basename, join, resolve } from "node:path";
 import {
   FileSystemGoneError,
   type MachineConsent,
-  type SandboxHandle,
-  type SandboxPermissionSupport,
-  SandboxPermissionUnsupportedError,
   type SandboxRoots,
-  type SandboxStopResult,
   validateSandboxPathShape,
 } from "@capybara-hq/plugin-sdk";
 import type { DeviceFeature } from "@capybara-hq/plugin-sdk/device-protocol";
 import { RunningOperations } from "./activity.js";
+import { currentBootId } from "./boot-id.js";
 import { CommandLog } from "./command-log.js";
 import { forwardSocketPathFor, listConnections, machineDirOfConnection } from "./connections.js";
 import { ConsentStore, newConsentEpoch } from "./consent/consent-store.js";
-import { type Dialog, pickDialog } from "./consent/dialog.js";
-import { DialogBudget } from "./consent/dialog-budget.js";
 import { outsideSandboxGate } from "./consent/outside-sandbox.js";
-import { PromptsQueue } from "./consent/prompts-queue.js";
-import { consentLanguage, KEY_ALLOW_HINT } from "./consent/texts.js";
-import { credentialIdentity, InstanceBinder, type StoredBinding } from "./exec/instance-binding.js";
+import { DebtKeys } from "./debt-keys.js";
 import { ConnectionNetns } from "./exec/linux-netns.js";
 import type { MacBackendDependencies, MacOperationBackend } from "./exec/mac-operation-backend.js";
 import type { MacSelfCheckInput } from "./exec/mac-self-check.js";
+import type { StopResult } from "./exec/operation-supervisor.js";
 import type { MacWorkerHandle, MacWorkerRequest } from "./exec/operation-worker.js";
 import { overlayUpperProblem } from "./exec/overlay-fs.js";
 import type { EnvironmentInputs, VerifiedRuntime } from "./exec/runtime-manifest.js";
 import { deviceSandboxHome, macUserTempDir, osRoots, RootGuard } from "./exec/shared.js";
-import { MachineSignatures, signatureContext } from "./keys/admit.js";
-import { type FixedRules, fixedRules, otherConnectionDirs } from "./rules/fixed.js";
+import { reapLegacyHosts, settleLegacyOperations } from "./legacy-settlement.js";
+import {
+  type FixedRules,
+  fixedRules,
+  otherConnectionDirs,
+  resolveMachinePath,
+} from "./rules/fixed.js";
 import type { StagedOwner } from "./server-ops.js";
 import { HostConsent } from "./services/host-consent.js";
+import { HostContainment } from "./services/host-containment.js";
 import {
   hostServiceLauncher,
   loginEnvironment,
@@ -46,8 +46,8 @@ import {
   installCacheScope,
 } from "./services/install-cache.js";
 import { macServiceLauncher } from "./services/mac-launcher.js";
+import { Placements } from "./services/placements.js";
 import {
-  type HostSignatures,
   ServiceSupervisor,
   serviceCodeRoot,
   serviceHostInstallRoot,
@@ -56,7 +56,7 @@ import {
   serviceRoot,
 } from "./services/supervisor.js";
 import { type StagedHello, StagedSessionStates } from "./staged-session.js";
-import { type Credential, deviceWorkspace } from "./state.js";
+import { type Credential, deviceWorkspace, readCredential, removeOldFormatFiles } from "./state.js";
 import { PROGRAM_VERSION } from "./version.js";
 
 /** The directory in a connection's state directory recording its running host processes. */
@@ -66,51 +66,10 @@ export const HOST_RECORD_DIR = "host-services-run";
 export const HOST_PYTHON = "/usr/bin/python3";
 /** How long a stopped operation gets to end on its own before it is killed (machine stop). */
 export const MACHINE_STOP_GRACE_MS = 2000;
-/**
- * The longest the sandbox self-check of one binding may take. The kernel's bind deadline
- * (`OP_DEADLINE_MS`, 30 s) covers verification (about 1 to 3 s) and this check (about 2 to 4 s on
- * a real worker), with room left for the answer.
- */
+/** Timeout of the verified worker self-check. */
 export const SELF_CHECK_TIMEOUT_MS = 12_000;
 /** A failed self-check is retried by a later report at most this often. */
 export const SELF_CHECK_RETRY_MS = 60_000;
-
-const UNBOUND_REASON =
-  "The instance is not bound yet; the deployment binds it before running operations";
-
-/** The permission support an unbound program reports: nothing runs until the bind. */
-export const UNBOUND_SUPPORT: SandboxPermissionSupport = Object.freeze({
-  version: 2,
-  boundary: "operation",
-  restricted: null,
-  network: Object.freeze({ openPublic: false, allowlist: false, perOperationHosts: false }),
-  outsideSandbox: false,
-  background: false,
-  unavailableReason: UNBOUND_REASON,
-});
-
-/** The operation backend while no generation is bound: every operation on it is refused. */
-const UNBOUND_BACKEND = new Proxy(
-  {},
-  {
-    get: () => () => {
-      throw new SandboxPermissionUnsupportedError(UNBOUND_REASON);
-    },
-  },
-) as MacOperationBackend;
-
-/** The lifecycle of an unbound program: it owns nothing. */
-const IDLE_LIFECYCLE: MacOperationBackend["lifecycle"] = {
-  beginDrain: () => {},
-  endDrain: () => {},
-  ownership: () => ({ workers: 0, cancellations: 0, collectors: 0, persistence: 0 }),
-  settle: async () => {},
-  unsettledOtherGenerations: () => 0,
-  settleOrphans: async () => {},
-  stopOwned: async () => [],
-  blockersBesidesLiveBackground: () => 0,
-  dispose: () => {},
-};
 
 /** Trusted construction input of a staged program; nothing here comes off the wire. */
 export interface StagedDeviceOptions {
@@ -144,9 +103,8 @@ export interface StagedDeviceOptions {
   hostLoginEnv?: () => Promise<Record<string, string>>;
   /** The sweep of a previous run's host services (default: {@link sweepHostLeftovers}). */
   sweepHostLeftovers?: typeof sweepHostLeftovers;
-  /** The consent dialog of this machine (default: {@link pickDialog} for it). */
-  consentDialog?: Dialog;
-  /** Test seams of every generation's backend: its clock and housekeeping tick. */
+
+  /** Test seams of this connection's backend: its clock and housekeeping tick. */
   backendDependencies?: Pick<MacBackendDependencies, "now" | "watch">;
   /**
    * Linux: whether the OS sandbox can run here (default: `sandboxAvailability`), and the
@@ -155,50 +113,43 @@ export interface StagedDeviceOptions {
    */
   sandboxCheck?: () => { ok: true } | { ok: false; reason: string };
   netns?: ConnectionNetns;
-  /**
-   * Test seam: the host services' signature checks (default: this connection's machine
-   * signatures). Tests of the host service lifecycle treat every start as signed; the gate has its
-   * own tests on the real checks.
-   */
-  hostSignatures?: HostSignatures;
+  containment?: HostContainment;
 }
 
 /** What `start` serves a staged connection with: one per process and machine credential. */
 export interface StagedDevice {
   readonly cred: Credential;
   readonly roots: SandboxRoots;
-  readonly handle: SandboxHandle;
+
   /** One session state per machine credential ({@link StagedSessionStates}). */
   readonly states: StagedSessionStates;
-  readonly binder: InstanceBinder;
+  initialize(): Promise<void>;
   readonly owner: StagedOwner;
   /** The device's named services (browser use spec §5); stopped with the instance. */
   readonly services: ServiceSupervisor;
-  /** The owner's consent on this machine for this connection (`consent.json`). */
+  readonly containment?: HostContainment;
+  readonly debtKeys?: DebtKeys;
+  /** The owner's consent on this machine for this connection (`ceiling.json`). */
   readonly consent: ConsentStore;
-  /** The pinned keys and the signature checks of this connection (§5.4). */
-  readonly signatures: MachineSignatures;
-  /**
-   * The consent dialog of this machine (a system dialog, or the prompts queue on a headless
-   * machine): host service starts ask through it, and so does the first approved
-   * outside-sandbox call.
-   */
-  readonly dialog: Dialog;
   /** The machine's fixed rules now (the deny list includes the other connections' directories). */
   fixed(): FixedRules;
-  /** The bound generation's backend, or the refusing placeholder while unbound. */
+  /** The one verified backend for this credential. */
   backend(): MacOperationBackend;
-  /** What a drain waits for: the bound backend's owned work (nothing while unbound). */
+  /** What a drain waits for: the backend's owned work. */
   drainTarget(): Pick<MacOperationBackend, "lifecycle">;
-  /** The hello of a new socket: the program facts, the bound generation and the consent. */
+  /** The hello of a new socket: the program facts and consent. */
   report(opts?: { programVersion?: string; home?: string; bootId?: string }): Promise<StagedHello>;
   /**
    * The consent as the hello reports it (`ConsentStore.read`), or the closed consent when the
-   * file cannot be trusted: everything `never`, so nothing it guards runs.
+   * file cannot be trusted: both switches off, so nothing it guards runs.
    */
   consentReport(): MachineConsent;
-  /** `create`: the roots of a new instance; the bound (now older) generation's tasks are dropped. */
+  /** `create`: the roots of a new instance; previous sandboxed work stops. */
   create(signal: AbortSignal): Promise<{ roots: SandboxRoots }>;
+  resume(signal: AbortSignal): Promise<{ state: "resumed" | "gone" }>;
+  suspend(signal: AbortSignal): Promise<void>;
+  destroy(signal: AbortSignal): Promise<void>;
+
   /**
    * Machine stop: no new admission, then every owned operation is exact-stopped; an attempt not
    * settled when `signal` aborts reports `cancel-pending`.
@@ -217,7 +168,7 @@ export interface StagedDevice {
 }
 
 /** One exact stop of an owned operation. */
-export type OwnedStop = { operationId: string; result: SandboxStopResult };
+export type OwnedStop = { tag: string; result: StopResult };
 
 /** The stops whose outcome is not confirmed (neither stopped nor already exited). */
 export const unconfirmedStops = (stops: readonly OwnedStop[]) =>
@@ -230,10 +181,9 @@ export const unconfirmedStops = (stops: readonly OwnedStop[]) =>
 const closedConsent = (epoch: string): MachineConsent =>
   Object.freeze({
     epoch,
-    revision: 0,
-    outsideSandbox: "never",
-    hostServices: "never",
-    services: [],
+    revision: 1,
+    outsideSandbox: false,
+    hostServices: false,
   }) as MachineConsent;
 
 /**
@@ -279,10 +229,8 @@ function real(dir: string): string {
 }
 
 /**
- * Builds a staged program's production parts: the post-commit binder, which builds one
- * operation backend per bound generation (macOS: sandbox support only after the verified manifest
- * and a real worker self-check at bind), the per-credential session states, the consent with its
- * dialogs, and the device services.
+ * Builds the verified backend and command journal, the per-credential session state, the consent
+ * ceilings and the device services.
  *
  * Linux: bubblewrap, with one network namespace per connection (run directory in the connection
  * directory, stopped on every terminal end) that every sandboxed command and service joins, and
@@ -292,6 +240,7 @@ function real(dir: string): string {
 export function createStagedDevice(o: StagedDeviceOptions): StagedDevice {
   const { cred, stateDir } = o;
   const platform = o.platform ?? process.platform;
+  const debtKeys = new DebtKeys(stateDir, cred, currentBootId, o.log);
   const home = o.home ?? homedir();
   const machineDir = machineDirOfConnection(resolve(stateDir));
   const deviceDir = resolve(cred.dir);
@@ -300,7 +249,11 @@ export function createStagedDevice(o: StagedDeviceOptions): StagedDevice {
   const workspace = deviceWorkspace(machineDir, cred.deviceId);
   mkdirSync(workspace, { recursive: true, mode: 0o700 });
   const roots = osRoots(deviceDir, workspace);
-  const handle: SandboxHandle = { id: cred.deviceId };
+  // HOME itself may be a symlink. Canonicalize that trusted prefix only, never a
+  // skills link planted below it. File admission rechecks the whole path for links.
+  if (roots.skills.startsWith(`${home}/`))
+    roots.skills = join(resolveMachinePath(home), roots.skills.slice(home.length));
+
   const guard = new RootGuard(deviceDir, roots);
   // what services install once (a browser), shared by this OS user's devices of the deployment
   const installCache = new InstallCache({
@@ -376,61 +329,34 @@ export function createStagedDevice(o: StagedDeviceOptions): StagedDevice {
         `Removed ${left.length} overlay(s) a previous run left in ${linux.overlayDir} (a command's writes that were never merged: a crash, or a merge that failed closed)`,
       );
   }
-  const consent = new ConsentStore(stateDir);
-  const prompts = new PromptsQueue(stateDir);
-  // the signature checks run here, in the program process, before any dialog or worker
-  const commandLog = new CommandLog(stateDir);
-  const signatures = new MachineSignatures({
-    dir: stateDir,
-    context: () => signatureContext(cred),
-    // free mode's root (the workspace this program computes) and the temporary directory need
-    // no signature: never a root the deployment names
-    baseRoots: () => [...new Set([workspace, real(workspace), tempBase(), real(tempBase())])],
-    consent,
-    prompts,
-    log: commandLog,
-  });
-  const dialog = o.consentDialog ?? pickDialog({ queue: prompts, platform });
-  // one dialog budget for the machine's questions, host services and outside-sandbox calls alike
-  const budget = new DialogBudget();
-  // a question still open can also be answered with a pinned key (§5.4)
-  const lang = consentLanguage();
-  const keysHint = () => (signatures.hasKeys() ? KEY_ALLOW_HINT[lang] : undefined);
-  const outsideSandbox = outsideSandboxGate({
-    consent,
-    dialog: () => dialog,
-    budget,
-    queue: prompts,
-    keysHint,
-    ...(o.backendDependencies?.now && { now: o.backendDependencies.now }),
-  });
-
+  const consent = new ConsentStore(stateDir, cred.credential);
+  const outsideSandbox = outsideSandboxGate(consent);
   // the operations executing now, for the local control socket
+  const commandLog = new CommandLog(stateDir);
   const running = new RunningOperations();
-  const createBackend = async (
-    _generation: string,
-    binding: StoredBinding,
-  ): Promise<MacOperationBackend> => {
-    const runtimeHash = binding.runtimeIdentity.runtimeHash;
-    // a new generation's backend: no sandboxed service keeps the old generation's runtime (a host
-    // service has none and keeps running)
-    await services.stopAll({ includeHost: false, signal: AbortSignal.timeout(30_000) });
+  let runtimeHash: string | undefined;
+  const createBackend = async (): Promise<MacOperationBackend> => {
+    const verified = await verify();
+    runtimeHash = verified.runtimeHash;
     const { createMacOperationBackend } = await import("./exec/mac-operation-backend.js");
     const options = {
       deviceId: cred.deviceId,
-      instanceGeneration: binding.instanceGeneration,
+      machineId: debtKeys.machineId,
       stateDir,
       roots,
       fixed,
-      outsideSandbox: (scope: { admitBeforeMs: number }) => outsideSandbox(scope),
+      outsideSandbox,
+      outsideBinding: () => {
+        try {
+          return consent.binding("outsideSandbox");
+        } catch {
+          return undefined;
+        }
+      },
       // HOME of a sandboxed command: the device's own, next to its roots
       sandboxHome: deviceSandboxHome(deviceDir),
       runtimeHash,
-      onOperationEnded: (operationId: string) => {
-        running.endOperation(operationId);
-        // a background task's end: nothing to stop for it when its signer is revoked
-        signatures.untrack(operationId);
-      },
+      onOperationEnded: (tag: string) => running.endOperation(tag),
       ...(o.log && { onDiagnostic: o.log }),
       ...(linux && { linux }),
     };
@@ -456,17 +382,17 @@ export function createStagedDevice(o: StagedDeviceOptions): StagedDevice {
       });
     }
     // macOS: sandbox support only once a real worker on the verified, sealed runtime proved it
-    // here (the binder verified the manifest just before building this backend)
+
     const startWorker =
       o.startWorker ?? (await import("./exec/operation-worker.js")).startMacOperationWorker;
     const { createRestrictedProof, macRestrictedSelfCheck } = await import(
       "./exec/mac-self-check.js"
     );
     const selfCheck = o.selfCheck ?? macRestrictedSelfCheck;
-    // on the bind's critical path, bounded so verify + check stay inside the kernel's bind
-    // deadline; a failure is retried by a later report rather than kept for the generation
+    // A failed proof can be retried by a later command.
     const proof = createRestrictedProof(
-      (signal) => selfCheck({ stateDir, runtimeHash, platform, startWorker }, signal),
+      (signal) =>
+        selfCheck({ stateDir, runtimeHash: verified.runtimeHash, platform, startWorker }, signal),
       {
         timeoutMs: SELF_CHECK_TIMEOUT_MS,
         retryMs: o.selfCheckRetryMs ?? SELF_CHECK_RETRY_MS,
@@ -489,18 +415,20 @@ export function createStagedDevice(o: StagedDeviceOptions): StagedDevice {
     });
   };
 
-  // a service is a sandboxed exec of the operation worker (macOS for now)
+  // a sandboxed service uses the same verified runtime and proof as a command
   const serviceLauncher = macServiceLauncher({
     deviceId: cred.deviceId,
     stateDir,
-    runtimeHash: () => binder.current()?.binding.runtimeIdentity.runtimeHash,
+    runtimeHash: () => runtimeHash,
     fixed: () => rulesNow(true),
     ...(linux && { netns: linux.netns }),
-    startWorker: async (request, signal) =>
-      (o.startWorker ?? (await import("./exec/operation-worker.js")).startMacOperationWorker)(
-        request,
-        signal,
-      ),
+    startWorker: async (request, signal) => {
+      await backend().lifecycle.checkSandbox();
+      signal.throwIfAborted();
+      return (
+        o.startWorker ?? (await import("./exec/operation-worker.js")).startMacOperationWorker
+      )(request, signal);
+    },
   });
   // a host service runs outside the sandbox as the machine's user with the owner's login
   // environment, only with the owner's consent kept in this connection's directory; every
@@ -508,68 +436,145 @@ export function createStagedDevice(o: StagedDeviceOptions): StagedDevice {
   const hostServices = platform !== "win32";
   const hostRecordDir = join(stateDir, HOST_RECORD_DIR);
   // what a previous run of this program left running (it died without stopping them) is killed
-  // now, before anything starts; the sweep reads macOS's process table
   // now, before anything starts; the sweep reads macOS's process table. While it cannot, host
   // services stay off: the next launch tries the sweep again first
-  const sweep = (): boolean => {
-    if (!(hostServices && platform === "darwin")) return true;
+  const containment = o.containment ?? new HostContainment(platform);
+  const hostPlacements = new Placements(deviceDir);
+  const sweep = (service?: string): boolean => {
+    if (!hostServices) return false;
     const log = o.log ?? ((line: string) => console.error(line));
-    const killed = (o.sweepHostLeftovers ?? sweepHostLeftovers)(hostRecordDir, { warn: log });
+    const killed = (o.sweepHostLeftovers ?? sweepHostLeftovers)(hostRecordDir, {
+      warn: log,
+      containment,
+      confirmExit: (name, token) => hostPlacements.confirmExit(name, token),
+      ...(service && { service }),
+    });
     if (killed === null) return false;
-    if (killed.length > 0)
-      log(`Stopped ${killed.length} host service process(es) left by a previous run`);
-    return true;
+    if (killed.length) log("Waiting for previous host services to exit");
+    return killed.length === 0;
   };
-  const sweptAtStart = sweep();
+  const sweptAtStart = cred.protocol !== 8 && sweep();
   const hostLauncher = sweptHostLauncher(
     hostServiceLauncher({
       loginEnv: o.hostLoginEnv ?? loginEnvironment(),
       recordDir: hostRecordDir,
+      containment,
     }),
     () => sweptAtStart || sweep(),
   );
   const services = new ServiceSupervisor({
+    networkEpoch: () => consent.read().epoch,
+    runtimeHash: () => runtimeHash,
+    ...(linux && { dialLoopback: (port: number) => linux.netns.dialLoopback(port) }),
+    machineId: debtKeys.machineId,
+    enrollment: { orgId: cred.orgId, deviceId: cred.deviceId },
     deviceDir,
     workspace: roots.workspace,
     launcher: () => (platform === "darwin" || platform === "linux" ? serviceLauncher : undefined),
     hostLauncher: () => (hostServices ? hostLauncher : undefined),
-    // host services depend only on the consent's hostServices switch and per-service approvals
-    hostConsent: new HostConsent(consent, {
-      dialog: () => dialog,
-      queue: prompts,
-      budget,
-      keysHint,
-    }),
-    // a host start is admitted by a signature before any dialog; a running host service has
-    // statements verified on its event socket (spec §6.10)
-    hostSignatures: o.hostSignatures ?? signatures,
+    // host services depend only on the consent's hostServices switch
+    hostConsent: new HostConsent(consent),
+    verifyHostExit: sweep,
     installCache,
     warn: o.log ?? ((line) => console.error(line)),
   });
 
-  const binder = new InstanceBinder({
-    deviceId: cred.deviceId,
-    credentialIdentity: credentialIdentity(cred.credential),
-    stateDir,
-    createBackend,
-    verify,
-  });
-  const owner: StagedOwner = { log: commandLog, running, signatures };
-  // a key removed (signed, or on the machine) or a delegation revoked stops what it admitted
-  signatures.onRevokedOperations((refs) => {
-    const bound = binder.current();
-    if (!bound) return;
-    for (const ref of refs)
-      void bound.backend
-        .revokeOperation(bound.handle, ref, AbortSignal.timeout(10_000))
-        .catch((e: unknown) =>
-          (o.log ?? ((line: string) => console.error(line)))(
-            `Stopping operation ${ref.operationId} after its signer was revoked failed: ${String(e)}`,
-          ),
+  let initialization: Promise<void> | undefined;
+  let current: MacOperationBackend | undefined;
+  const initialize = () =>
+    (initialization ??= createBackend().then((value) => {
+      removeOldFormatFiles(stateDir);
+      current = value;
+    }));
+  const backend = () => {
+    if (!current) throw Error("Verify the device runtime before use");
+    return current;
+  };
+  let reductions = Promise.resolve();
+  const owner: StagedOwner = {
+    log: commandLog,
+    running,
+    async settle(proof) {
+      // The gateway separately checks the enrollment against the migration fence.
+      const original = () => {
+        const stored = readCredential(stateDir);
+        return (
+          cred.protocol === 8 &&
+          stored?.protocol === 8 &&
+          stored.deviceId === cred.deviceId &&
+          stored.orgId === cred.orgId &&
+          stored.credential === cred.credential
         );
-  });
-  const keysWatch = signatures.watchKeys();
-  const backend = () => binder.current()?.backend ?? UNBOUND_BACKEND;
+      };
+      if (!original()) return false;
+      const life = backend().lifecycle;
+      const signal = AbortSignal.timeout(25000);
+      life.beginDrain("stop");
+      await Promise.all([
+        services.stopAll({ includeHost: true, signal }),
+        life.stopOwned({ backgroundOnly: false, graceMs: 0, signal }),
+      ]);
+      await life.settle(signal);
+      await life.checkSettled();
+      if (proof.evidence.bootId.toLowerCase() === currentBootId()?.toLowerCase()) {
+        // Host debt remains with the gateway even if stopping a verified leader succeeds.
+        await reapLegacyHosts(hostRecordDir).catch(() => false);
+      }
+      const result = await settleLegacyOperations(
+        stateDir,
+        cred.deviceId,
+        platform,
+        proof,
+        cred.credential,
+      );
+      if (!result || !original() || signal.aborted) return false;
+      if (
+        result.proof === "reboot" ||
+        result.operationIds.length === proof.evidence.operationIds.length
+      )
+        life.endDrain("stop");
+      return result;
+    },
+    lower(lower, signal) {
+      const run = reductions.then(async () => {
+        const applied = consent.lower(lower);
+        if (applied.complete) return applied.reply;
+        await Promise.all([
+          lower.hostServices === false && services.stopHosts(signal),
+          lower.outsideSandbox === false && backend().stopOutside(signal),
+        ]);
+        signal.throwIfAborted();
+        return consent.complete(lower);
+      });
+      reductions = run.then(
+        () => {},
+        () => {},
+      );
+      return run;
+    },
+  };
+  // The provider fences instance changes. Here every change waits for exact cancellation,
+  // including recovered orphans. Host services are independent of the instance.
+  let suspended = false;
+  let transition = Promise.resolve();
+  function change<T>(run: () => Promise<T>): Promise<T> {
+    const result = transition.then(run);
+    transition = result.then(
+      () => {},
+      () => {},
+    );
+    return result;
+  }
+  const suspend = async (signal: AbortSignal) => {
+    signal.throwIfAborted();
+    const life = backend().lifecycle;
+    life.beginDrain("suspend");
+    suspended = true;
+    await services.stopAll({ includeHost: false, signal });
+    await life.stopOwned({ backgroundOnly: false, graceMs: MACHINE_STOP_GRACE_MS, signal });
+    signal.throwIfAborted();
+    await life.checkSettled();
+  };
   /** The machine stop in flight or last made ({@link StagedDevice.cancelOwners}). */
   let cancelling: Promise<unknown> = Promise.resolve();
   /**
@@ -593,27 +598,22 @@ export function createStagedDevice(o: StagedDeviceOptions): StagedDevice {
   return {
     cred,
     roots,
-    handle,
+
     states: new StagedSessionStates(),
-    binder,
+    initialize,
     owner,
     services,
+    debtKeys,
+    containment,
     consent,
-    signatures,
-    dialog,
+
     fixed,
     backend,
     consentReport,
-    drainTarget: () => binder.current()?.backend ?? { lifecycle: IDLE_LIFECYCLE },
+    drainTarget: backend,
     async report(r = {}) {
-      const bound = binder.current();
-      const permissionSupport = bound
-        ? await bound.backend.permissionSupport(bound.handle, AbortSignal.timeout(30_000))
-        : UNBOUND_SUPPORT;
+      await initialize();
       const ownerHome = r.home ?? home;
-      // the revision first: a change while the keys are read reports again by the keys watch
-      const keysRevision = signatures.keys.revision();
-      const keys = await signatures.keys.report();
       const features: DeviceFeature[] = [
         "networkReport",
         "projects",
@@ -626,6 +626,7 @@ export function createStagedDevice(o: StagedDeviceOptions): StagedDevice {
             version: r.programVersion ?? PROGRAM_VERSION,
             os: platform === "darwin" ? "darwin" : "linux",
             arch: process.arch,
+            ...(hostServices && { containment: await containment.mode() }),
             ...(r.bootId !== undefined && { bootId: r.bootId }),
           },
         },
@@ -634,38 +635,49 @@ export function createStagedDevice(o: StagedDeviceOptions): StagedDevice {
           sessionIsolation: false,
           features,
           ...(validateSandboxPathShape(ownerHome).length === 0 && { home: ownerHome }),
-          permissionSupport,
+
           consent: consentReport(),
-          instanceGeneration: bound?.binding.instanceGeneration ?? null,
-          ...(bound && { runtimeIdentity: bound.binding.runtimeIdentity }),
-          ...(keys.length > 0 && { keys }),
-          keysRevision,
         },
       };
     },
-    async create(signal) {
-      signal.throwIfAborted();
-      if (guard.ensure() === "gone")
-        throw new FileSystemGoneError(
-          "The device directory on this machine existed and is gone. It is not recreated automatically.",
-        );
-      // a new instance replaces the bound generation: its background tasks and sandboxed services
-      // end (host services are not the instance's)
-      await binder.dropOlderGenerations(signal);
-      await services.stopAll({ includeHost: false, signal });
-      return { roots };
-    },
+    create: (signal) =>
+      change(async () => {
+        signal.throwIfAborted();
+        if (guard.ensure() === "gone")
+          throw new FileSystemGoneError(
+            "The device directory on this machine existed and is gone. It is not recreated automatically.",
+          );
+        await suspend(signal);
+        signal.throwIfAborted();
+        backend().lifecycle.endDrain("suspend");
+        suspended = false;
+        return { roots };
+      }),
+    suspend: (signal) => change(() => suspend(signal)),
+    destroy: (signal) => change(() => suspend(signal)),
+    resume: (signal) =>
+      change(async () => {
+        signal.throwIfAborted();
+        if (guard.ensure() === "gone") return { state: "gone" as const };
+        if (suspended) {
+          await backend().lifecycle.checkSettled();
+          signal.throwIfAborted();
+          backend().lifecycle.endDrain("suspend");
+          suspended = false;
+        }
+        return { state: "resumed" as const };
+      }),
     cancelOwners(signal) {
       // admits nothing new from the first moment (a `stop` drain, which a provider-off close may
       // end again once this settles); a machine stop ends sandboxed work only: host services
       // keep running
-      binder.current()?.backend.lifecycle.beginDrain("stop");
+      current?.lifecycle.beginDrain("stop");
       const run = (async () => {
         await services.stopAll({ includeHost: false, signal });
-        const bound = binder.current();
+        const bound = current;
         if (!bound) return [];
-        bound.backend.lifecycle.beginDrain("stop");
-        return bound.backend.lifecycle.stopOwned({
+        bound.lifecycle.beginDrain("stop");
+        return bound.lifecycle.stopOwned({
           backgroundOnly: false,
           graceMs: MACHINE_STOP_GRACE_MS,
           signal,
@@ -677,15 +689,24 @@ export function createStagedDevice(o: StagedDeviceOptions): StagedDevice {
     async resumeAdmission() {
       // a machine stop still in flight drains first: its drain is ended only after it settled
       await cancelling;
-      binder.current()?.backend.lifecycle.endDrain();
+      current?.lifecycle.endDrain();
     },
     async dispose() {
-      keysWatch.close();
       // this program ends: every service ends with it, host services included, and the
       // connection's network namespace
-      await services.stopAll({ includeHost: true, signal: AbortSignal.timeout(10_000) });
-      await linux?.netns.stop();
-      await o.dispose?.();
+      try {
+        await services.stopAll({ includeHost: true, signal: AbortSignal.timeout(10_000) });
+      } finally {
+        try {
+          try {
+            await containment.dispose();
+          } finally {
+            await linux?.netns.stop();
+          }
+        } finally {
+          await o.dispose?.();
+        }
+      }
     },
   };
 }

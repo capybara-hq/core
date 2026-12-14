@@ -355,6 +355,29 @@ describe("readProjectKnowledge", () => {
     ).rejects.toBeInstanceOf(FileSystemGoneError);
   });
 
+  it.each(["AGENTS.md", ".agents/skills/a/SKILL.md"])(
+    "drains the outstanding skill read before surfacing failure in %s",
+    async (failed) => {
+      const down = new Error("device disconnected");
+      const held = `${ROOT}/.agents/skills/b/SKILL.md`;
+      const io = device({ [`${ROOT}/${failed}`]: down, [held]: skill("b", "Held") });
+      const read = io.readFile;
+      const order: string[] = [];
+      io.readFile = async (path, limit) => {
+        if (path === held) {
+          await new Promise<void>((resolve) => setImmediate(resolve));
+          order.push("drained");
+        }
+        return read(path, limit);
+      };
+      const result = readProjectKnowledge(io, TARGET, {
+        isDeviceFailure: (error) => error === down,
+      }).finally(() => order.push("released"));
+      await expect(result).rejects.toBe(down);
+      expect(order).toEqual(["drained", "released"]);
+    },
+  );
+
   it("throws a device failure from any read instead of recording a half-read project", async () => {
     const down = Object.assign(new Error("connect ECONNREFUSED"), { code: "ECONNREFUSED" });
     const isDeviceFailure = (e: unknown) => e === down;

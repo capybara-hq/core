@@ -17,72 +17,59 @@ export const PLATFORM_EXCLUSIONS: readonly {
     reason: "The owner or an org admin signs a specific machine out.",
   },
   {
-    route: "POST /api/v1/orgs/:orgId/signing-keys/registration-options",
+    route: "GET /api/v1/orgs/:orgId/devices/:id/delegations",
     category: "human-only",
-    reason:
-      "Human security consent: signing keys and approvals are managed by the device owner in a human session",
-  },
-  {
-    route: "POST /api/v1/orgs/:orgId/signing-keys",
-    category: "human-only",
-    reason:
-      "Human security consent: signing keys and approvals are managed by the device owner in a human session",
-  },
-  {
-    route: "GET /api/v1/orgs/:orgId/signing-keys",
-    category: "human-only",
-    reason:
-      "Human security consent: signing keys and approvals are managed by the device owner in a human session",
-  },
-  {
-    route: "DELETE /api/v1/orgs/:orgId/signing-keys/:keyId",
-    category: "human-only",
-    reason:
-      "Human security consent: signing keys and approvals are managed by the device owner in a human session",
-  },
-  {
-    route: "POST /api/v1/orgs/:orgId/signing-requests/:id/review",
-    category: "human-only",
-    reason: "Human security consent: only the device owner can review a changed delegation",
-  },
-  {
-    route: "POST /api/v1/orgs/:orgId/signing-requests/:id/assertion",
-    category: "human-only",
-    reason:
-      "Human security consent: signing keys and approvals are managed by the device owner in a human session",
+    reason: "Human security consent requires the device owner in an interactive session.",
   },
   {
     route: "POST /api/v1/orgs/:orgId/devices/:id/delegations",
     category: "human-only",
-    reason: "Human security consent: only the device owner can manage signed delegations",
-  },
-  {
-    route: "GET /api/v1/orgs/:orgId/devices/:id/delegations",
-    category: "human-only",
-    reason: "Human security consent: only the device owner can manage signed delegations",
+    reason: "Human security consent requires the device owner in an interactive session.",
   },
   {
     route: "DELETE /api/v1/orgs/:orgId/devices/:id/delegations/:delegationId",
     category: "human-only",
-    reason: "Human security consent: only the device owner can manage signed delegations",
+    reason: "Human security consent requires the device owner in an interactive session.",
   },
   {
-    route: "GET /api/v1/orgs/:orgId/devices/:id/signing-requests",
+    route: "GET /api/v1/orgs/:orgId/devices/:id/host-decisions",
     category: "human-only",
-    reason:
-      "Human security consent: signing keys and approvals are managed by the device owner in a human session",
+    reason: "Only the device owner can review pending host service starts.",
+  },
+  {
+    route: "POST /api/v1/orgs/:orgId/devices/:id/host-decisions",
+    category: "human-only",
+    reason: "Only the device owner can review pending host service starts.",
   },
   {
     route: "GET /api/v1/orgs/:orgId/devices/:id/machine-consents",
     category: "human-only",
-    reason:
-      "Human security consent: signing keys and approvals are managed by the device owner in a human session",
+    reason: "Human security consent requires the device owner in an interactive session.",
+  },
+  {
+    route: "POST /api/v1/orgs/:orgId/devices/:id/machine-consents",
+    category: "human-only",
+    reason: "Human security consent requires the device owner in an interactive session.",
   },
   {
     route: "DELETE /api/v1/orgs/:orgId/devices/:id/machine-consents",
     category: "human-only",
-    reason:
-      "Human security consent: signing keys and approvals are managed by the device owner in a human session",
+    reason: "Human security consent requires the device owner in an interactive session.",
+  },
+  {
+    route: "POST /api/v1/orgs/:orgId/devices/:id/lower-ceiling",
+    category: "human-only",
+    reason: "Human security consent requires the device owner in an interactive session.",
+  },
+  {
+    route: "POST /api/v1/orgs/:orgId/devices/:id/retire-old-work",
+    category: "human-only",
+    reason: "Human security consent requires the device owner in an interactive session.",
+  },
+  {
+    route: "POST /api/v1/orgs/:orgId/devices/:id/projects/confirm",
+    category: "human-only",
+    reason: "Human security consent requires the device owner in an interactive session.",
   },
   {
     route: "POST /api/v1/orgs/:orgId/connectors",
@@ -130,6 +117,11 @@ export const PLATFORM_EXCLUSIONS: readonly {
     route: "GET /api/v1/orgs/:orgId/conversation-targets",
     category: "human-only",
     reason: "lists the person's local agents for the web new conversation page",
+  },
+  {
+    route: "POST /api/v1/orgs/:orgId/conversations/:id/local-mode",
+    category: "human-only",
+    reason: "An owner confirms the local agent mode and starting directory in a session.",
   },
   {
     route: "POST /api/v1/orgs/:orgId/conversations/:id/external-requests/:requestId",

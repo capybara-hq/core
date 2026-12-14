@@ -1,7 +1,6 @@
 import {
   OPERATION_RULES_MAX_PRIVATE_HOSTS,
   OPERATION_RULES_MAX_WRITE_ROOTS,
-  type SandboxPermissionSupport,
 } from "@capybara-hq/plugin-sdk";
 import { describe, expect, it } from "vitest";
 import {
@@ -9,7 +8,7 @@ import {
   ownerDeviceSandbox,
   providerLayerOf,
 } from "../../src/sandbox/device-sandbox.js";
-import { intersectPermissionScope } from "../../src/sandbox/operation-authority.js";
+import { operationRulesFor } from "../../src/sandbox/operation-authority.js";
 import {
   type OwnerWriteFacts,
   ownerOperationRules,
@@ -17,6 +16,7 @@ import {
   ownerRootRefusal,
   ownerWriteRoots,
 } from "../../src/sandbox/operation-rules.js";
+import { browserDestination } from "../../src/sandbox/private-destination.js";
 import { PRIVATE_HOSTS_FULL_TEXT, WRITE_ROOTS_FULL_TEXT } from "../../src/sandbox/rule-caps.js";
 
 /**
@@ -29,6 +29,7 @@ const WORKSPACE = "/Users/me/.capybara/workspace/device-1";
 const NOW = new Date("2026-12-11T12:00:00Z");
 
 const free = (over: Partial<OwnerWriteFacts> = {}): OwnerWriteFacts => ({
+  deviceId: "device-1",
   place: { workingRoot: WORKSPACE, projectRoot: null, workspace: WORKSPACE, home: HOME },
   directories: [],
   now: NOW,
@@ -36,22 +37,38 @@ const free = (over: Partial<OwnerWriteFacts> = {}): OwnerWriteFacts => ({
 });
 
 const project = (path: string, over: Partial<OwnerWriteFacts> = {}): OwnerWriteFacts => ({
+  deviceId: "device-1",
   place: { workingRoot: path, projectRoot: path, workspace: WORKSPACE, home: HOME },
   directories: [],
   now: NOW,
   ...over,
 });
 
-const support: SandboxPermissionSupport = {
-  version: 2,
-  boundary: "operation",
-  restricted: { filesystem: true, network: true, native: true, concurrentScopes: true },
-  network: { openPublic: true, allowlist: true, perOperationHosts: true },
+const network = { kind: "open-public" as const, hosts: [] };
+const owner = {
+  owner: true,
   outsideSandbox: true,
-  background: true,
+  privateHosts: true,
+  hostServices: false,
+  egressAllowlist: false,
 };
 
 describe("owner operation rules", () => {
+  it.each([
+    "/tmp",
+    "/Users/me/.capybara/workspace/device-2",
+    `${WORKSPACE}/`,
+    `${WORKSPACE}/child`,
+    WORKSPACE.replace("/me/", "/other/"),
+    WORKSPACE.slice(1),
+    WORKSPACE.replace("/me/", "/me/./"),
+    WORKSPACE.replace("/me/", "/me//"),
+    WORKSPACE.replace("/me/", "/me/../"),
+  ])("never admits an invalid workspace %s", (workspace) => {
+    const place = { ...free().place, workingRoot: workspace, workspace };
+    expect(ownerWriteRoots(free({ place }))).toEqual([]);
+  });
+
   it("free mode writes only the reported workspace, not the home", () => {
     expect(ownerWriteRoots(free())).toEqual([WORKSPACE]);
     expect(ownerOperationRules({ ...free(), remembered: [], runGrants: [] })).toEqual({
@@ -67,6 +84,23 @@ describe("owner operation rules", () => {
         }),
       ),
     ).toEqual([WORKSPACE]);
+  });
+
+  it("sends remembered and granted private hosts only with a positive provider declaration", () => {
+    const facts = { ...free(), remembered: ["db.corp"], runGrants: ["10.0.0.2"] };
+    expect(ownerOperationRules(facts).privateHosts).toEqual([]);
+    for (const privateHosts of [false, true]) {
+      const declarations = {
+        owner: true,
+        privateHosts,
+        egressAllowlist: false,
+        hostServices: false,
+        outsideSandbox: false,
+      };
+      expect(
+        ownerOperationRules({ ...facts, place: { ...facts.place, declarations } }).privateHosts,
+      ).toEqual(privateHosts ? ["10.0.0.2", "db.corp"] : []);
+    }
   });
 
   it("project mode writes project plus workspace", () => {
@@ -115,11 +149,11 @@ describe("owner operation rules", () => {
       platform,
       { outsideSandbox: "off", projectReach: "workspace", deviceNetwork: { ceiling: "allowlist" } },
       device,
-      providerLayerOf(support),
+      providerLayerOf(),
     );
     expect(ownerless).toMatchObject({ outsideSandbox: false, networkMode: "allowlist" });
     // a device with an owner reads no platform, org or device layer at all
-    const box = ownerDeviceSandbox(support);
+    const box = ownerDeviceSandbox(owner);
     expect(box).toMatchObject({
       outsideSandbox: true,
       networkMode: "open",
@@ -128,101 +162,52 @@ describe("owner operation rules", () => {
     });
     expect(box).not.toHaveProperty("projectReach");
     const writeRoots = ownerWriteRoots(free());
-    const scope = intersectPermissionScope({
-      operationId: "op-1",
-      admitBeforeMs: NOW.getTime() + 30_000,
-      deviceId: "device-1",
-      rootConversationId: "root-1",
-      profileRevision: 1,
-      ceilingRevision: "rev",
-      profile: "approve-for-me",
-      actor: { accountId: "a", conversationId: "root-1" },
-      tag: "op-1",
-      workingRoot: WORKSPACE,
-      projectRoot: null,
+    const scope = operationRulesFor(
+      owner,
+      network,
       writeRoots,
-      allowedHosts: [],
-      network: "open-public",
-      boundary: box.boundary,
-      outsideSandboxCeiling: box.outsideSandbox,
-      owner: true,
-      privateHosts: ownerPrivateHosts(["db.corp:5432"], []),
-    });
-    expect(scope.rules).toEqual({
+      ownerPrivateHosts(["db.corp:5432"], []),
+    );
+    expect(scope).toEqual({
       writeRoots: [WORKSPACE],
       privateHosts: ["db.corp:5432"],
       publicNetwork: "open",
     });
     expect(scope).not.toHaveProperty("filesystem");
     // an approved escalation of one call runs it outside the sandbox, the rules otherwise kept
-    const escalated = intersectPermissionScope({
-      operationId: "op-2",
-      admitBeforeMs: NOW.getTime() + 30_000,
-      deviceId: "device-1",
-      rootConversationId: "root-1",
-      profileRevision: 1,
-      ceilingRevision: "rev",
-      profile: "approve-for-me",
-      actor: { accountId: "a", conversationId: "root-1" },
-      tag: "op-2",
-      workingRoot: WORKSPACE,
-      projectRoot: null,
-      writeRoots,
-      allowedHosts: [],
-      network: "open-public",
-      boundary: box.boundary,
-      outsideSandboxCeiling: box.outsideSandbox,
-      owner: true,
-      privateHosts: [],
-      escalated: true,
-    });
-    expect(escalated.rules).toMatchObject({
+    const escalated = operationRulesFor(owner, network, writeRoots, [], true);
+    expect(escalated).toMatchObject({
       outsideSandbox: true,
       writeRoots: [WORKSPACE],
     });
   });
 
   it("a per-call grant past what one operation's rules carry is a clear refusal, never a parse failure", () => {
-    const facts = {
-      operationId: "op-3",
-      admitBeforeMs: NOW.getTime() + 30_000,
-      deviceId: "device-1",
-      rootConversationId: "root-1",
-      profileRevision: 1,
-      ceilingRevision: "rev",
-      profile: "approve-for-me" as const,
-      actor: { accountId: "a", conversationId: "root-1" },
-      tag: "op-3",
-      workingRoot: WORKSPACE,
-      projectRoot: null,
-      allowedHosts: [],
-      network: "open-public" as const,
-      boundary: "operation" as const,
-      outsideSandboxCeiling: true,
-      owner: true as const,
-    };
+    const unsupported = { ...owner, privateHosts: false, outsideSandbox: false };
+    expect(
+      operationRulesFor(unsupported, network, [WORKSPACE], ["10.0.0.1:5432"]).privateHosts,
+    ).toEqual([]);
+    expect(() => operationRulesFor(unsupported, network, [WORKSPACE], [], true)).toThrow(
+      /outside the sandbox/,
+    );
     const roots = Array.from(
       { length: OPERATION_RULES_MAX_WRITE_ROOTS + 1 },
       (_, i) => `${HOME}/d${i}`,
     );
-    expect(() =>
-      intersectPermissionScope({ ...facts, writeRoots: roots, privateHosts: [] }),
-    ).toThrow(expect.objectContaining({ code: "forbidden", message: WRITE_ROOTS_FULL_TEXT }));
+    expect(() => operationRulesFor(owner, network, roots, [])).toThrow(
+      expect.objectContaining({ code: "forbidden", message: WRITE_ROOTS_FULL_TEXT }),
+    );
     const hosts = Array.from(
       { length: OPERATION_RULES_MAX_PRIVATE_HOSTS + 1 },
       (_, i) => `10.2.${Math.floor(i / 200)}.${(i % 200) + 1}`,
     );
-    expect(() =>
-      intersectPermissionScope({ ...facts, writeRoots: [WORKSPACE], privateHosts: hosts }),
-    ).toThrow(expect.objectContaining({ code: "forbidden", message: PRIVATE_HOSTS_FULL_TEXT }));
+    expect(() => operationRulesFor(owner, network, [WORKSPACE], hosts)).toThrow(
+      expect.objectContaining({ code: "forbidden", message: PRIVATE_HOSTS_FULL_TEXT }),
+    );
     expect(PRIVATE_HOSTS_FULL_TEXT).toContain("revoke some on the device page");
     // at the caps exactly the rules are built
     expect(
-      intersectPermissionScope({
-        ...facts,
-        writeRoots: roots.slice(1),
-        privateHosts: hosts.slice(1),
-      }).rules?.writeRoots,
+      operationRulesFor(owner, network, roots.slice(1), hosts.slice(1)).writeRoots,
     ).toHaveLength(OPERATION_RULES_MAX_WRITE_ROOTS);
   });
 
@@ -245,7 +230,7 @@ describe("owner operation rules", () => {
       place: { workingRoot: "/work", projectRoot: null, workspace: "/work", home: "/" },
     });
     expect(ownerRootRefusal("/", "/", null)).toBe("root");
-    expect(ownerWriteRoots(rootHome)).toEqual(["/work"]);
+    expect(ownerWriteRoots(rootHome)).toEqual([]);
   });
 
   it("private hosts: remembered plus run grants, single private hosts only", () => {
@@ -301,4 +286,36 @@ describe("owner operation rules", () => {
       ownerRootRefusal(`${HOME}/.capybara/workspace/a/b`, HOME, `${HOME}/.capybara/workspace/a/b`),
     ).toBe("denied");
   });
+});
+
+it("keeps a Browser refusal's exact private destination and rejects forged address classes", () => {
+  for (const [host, port, expected] of [
+    ["DB.Example.", 5432, "db.example:5432"],
+    ["10.2.3.4", 8443, "10.2.3.4:8443"],
+    ["fd00::1", 80, "[fd00::1]:80"],
+    ["127.0.0.1", 443, null],
+    ["localhost", 443, null],
+    ["a.localhost", 443, null],
+    ["::1", 443, null],
+    ["fe80::1", 443, null],
+    ["169.254.169.254", 443, null],
+    ["metadata.google.internal", 443, null],
+    ["10.1.2.3:8443", 443, null],
+    ["10.1.2.3", 0, null],
+    ["0x7f000001", 443, null],
+    ["2130706433", 443, null],
+    ["8.8.8.8", 443, null],
+  ] as const) {
+    const result = browserDestination({ layer: "address", class: "private", host, port });
+    expect(result?.destination ?? null, host).toBe(expected);
+  }
+  expect(
+    browserDestination({ layer: "address", host: "internal.test", port: 4443 })?.destination,
+  ).toBe("internal.test:4443");
+  expect(
+    browserDestination({ layer: "address", class: "metadata", host: "internal.test", port: 443 }),
+  ).toBeUndefined();
+  expect(
+    browserDestination({ layer: "address", class: "private", host: "internal.test" }),
+  ).toBeUndefined();
 });

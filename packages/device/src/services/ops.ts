@@ -1,15 +1,22 @@
 import {
   DEVICE_SERVICE_ID_RE,
   DEVICE_SERVICE_MAX_MESSAGE,
-  type DeviceServiceNetwork,
-  isSandboxPermissionUnsupportedError,
+  type HostServiceStop,
   isSandboxScopeDeniedError,
-  OPERATION_RULES_MAX_APPROVALS,
-  parseLoopbackPorts,
-  parseSignedApproval,
-  type SignedApproval,
-  validateAllowHost,
+  type OperationRules,
+  parseHostServiceStop,
+  parseServiceAdmission,
+  parseServiceNetworkRoute,
+  parseServiceNetworkSnapshot,
+  parseServicePlacement,
+  type ServiceAdmission,
+  type ServiceNetworkRoute,
+  type ServiceNetworkSnapshot,
+  type ServicePlacement,
 } from "@capybara-hq/plugin-sdk";
+import { parseDeviceServiceRules } from "@capybara-hq/plugin-sdk/device-protocol";
+import type { ReceiptTiming } from "../deadlines.js";
+import { SandboxRuntimeError } from "../exec/operation-types.js";
 import { ENV_NAME_RE } from "../exec/shared.js";
 import { HostConsentNeededError, type HostConsentReason } from "./host-consent.js";
 import {
@@ -30,11 +37,9 @@ export const MAX_SERVICE_REQUEST_TIMEOUT_MS = 600_000;
  * The service request bodies the device-local provider sends on the dial-in relay (browser use
  * plan Task 10/11), beside the device protocol's `{ op, args }` operations:
  *
- * - `{ op: "service.ensure", spec: { name, entry, args, files, env? }, network?, ifRunning? }`
- *   answers the `DeviceServiceStatus`; `files` values are standard base64; `network` is the
- *   device's network as the provider holds it (its limits), absent = no network, with
- *   `loopbackPorts` the whole set of loopback ports granted to the service (strict: integers
- *   1–65535, at most 32, no duplicates; absent or empty = none); a running service
+ * - `{ op: "service.ensure", spec: { name, entry, args, files, env? }, rules, ifRunning? }`
+ *   answers the `DeviceServiceStatus`; `files` values are standard base64. Services use their
+ *   own state directories and only the public network baseline. A running service
  *   started with another network is restarted with this one; `ifRunning: true` reads only
  *   `spec.name` (device-local sends `{ name }`; `entry` and `args` may then be left out), starts nothing when
  *   the service is stopped (it answers the stopped status) and restarts a running one whose
@@ -44,15 +49,9 @@ export const MAX_SERVICE_REQUEST_TIMEOUT_MS = 600_000;
  *   (`<device dir>/svc-files/<name>`) when they were written under the same digest, and otherwise
  *   answers `files_needed` (send again with the files). A start with neither files nor a digest
  *   answers `files_needed` too. `host: true` starts a host service (outside the device sandbox, as
- *   the machine's user) and only while the owner's consent on the machine holds for its files (the
- *   start may ask in a dialog there): otherwise it answers `consent_needed` with `{ key, digest,
- *   reason, prompt? }` (the service id, the SDK digest of the files, why, and the prompt a
- *   headless machine queued for `capybara-device prompts allow <id>`); a host `filesDigest` must
- *   be that SDK digest.
- * - `{ op: "service.consent", name }` answers `{ allowed, pendingDigest? }`: whether the owner
- *   approved the host service while host services are on, and the digest a queued prompt waits
- *   with.
- * - `{ op: "service.stop", name }` answers null.
+ *   the machine's user) within its local ceiling and under a kernel placement.
+ * - `{ op: "service.stop", name }` stops a sandbox service and answers null.
+ * - `service.stopHost` echoes the exact enrollment and placement after verified exit.
  * - `{ op: "service.status", name }` answers the `DeviceServiceStatus`.
  * - `{ op: "service.request", name, body, timeoutMs }` answers `{ body }` (base64 both ways).
  * - `{ op: "service.event.ack", name, seq }` answers null: the provider had the kernel store the
@@ -63,23 +62,23 @@ export type ServiceOpBody =
   | {
       op: "service.ensure";
       spec: LocalServiceSpec;
-      network?: DeviceServiceNetwork;
+      rules: OperationRules;
       ifRunning?: boolean;
       filesDigest?: string;
       host?: true;
-      /** Signed approvals for a host start (spec §6.1 phase 2): checked before any dialog. */
-      approvals?: SignedApproval[];
+      placement?: ServicePlacement;
     }
-  | { op: "service.consent"; name: string }
+  | { op: "service.network"; snapshot: ServiceNetworkSnapshot }
   | { op: "service.stop"; name: string }
+  | { op: "service.stopHost"; stop: HostServiceStop }
   | { op: "service.status"; name: string }
   | {
       op: "service.request";
       name: string;
       body: Uint8Array;
       timeoutMs: number;
-      /** Signed approvals passed to the service unread, in its request envelope (§6.10). */
-      approvals?: SignedApproval[];
+      admission?: ServiceAdmission;
+      route?: ServiceNetworkRoute;
     }
   | { op: "service.event.ack"; name: string; seq: number };
 
@@ -94,7 +93,6 @@ export type ServiceOpAnswer =
         key: string;
         digest: string;
         reason: HostConsentReason;
-        prompt?: string;
       };
     }
   | {
@@ -137,23 +135,6 @@ function str(v: unknown, what: string, max = 4096): string {
   return v;
 }
 
-/**
- * The `approvals` of a service op: at most {@link OPERATION_RULES_MAX_APPROVALS} well-shaped
- * signed approvals (`parseSignedApproval`); verifying them is the machine's or the service's.
- */
-function approvalsOf(v: unknown, what: string): SignedApproval[] | undefined {
-  if (v === undefined) return undefined;
-  if (!Array.isArray(v) || v.length > OPERATION_RULES_MAX_APPROVALS)
-    invalid(`${what} approvals must be an array of at most ${OPERATION_RULES_MAX_APPROVALS}`);
-  return v.map((a, i) => {
-    try {
-      return parseSignedApproval(a);
-    } catch (error) {
-      return invalid(`${what} approvals[${i}]: ${(error as Error).message}`);
-    }
-  });
-}
-
 function base64(v: unknown, what: string): Uint8Array {
   const s = str(v, what, Number.MAX_SAFE_INTEGER);
   if (s.length % 4 !== 0 || !BASE64_RE.test(s)) invalid(`${what} must be standard padded base64`);
@@ -164,13 +145,20 @@ function base64(v: unknown, what: string): Uint8Array {
 export function parseServiceOpBody(body: unknown): ServiceOpBody {
   const o = record(body, "A service request");
   const op = o.op;
+  if (op === "service.network") {
+    const { op: _, ...snapshot } = o;
+    try {
+      return { op, snapshot: parseServiceNetworkSnapshot(snapshot) };
+    } catch {
+      invalid("Invalid service network snapshot");
+    }
+  }
   if (op === "service.ensure") {
     keys(
       o,
-      ["op", "spec", "network", "ifRunning", "filesDigest", "host", "approvals"],
+      ["op", "spec", "rules", "ifRunning", "filesDigest", "host", "placement"],
       "service.ensure",
     );
-    const approvals = approvalsOf(o.approvals, "service.ensure");
     if (o.host !== undefined && o.host !== true) invalid("service.ensure host must be true");
     if (
       o.filesDigest !== undefined &&
@@ -179,6 +167,15 @@ export function parseServiceOpBody(body: unknown): ServiceOpBody {
       invalid("service.ensure filesDigest must be 1 to 128 characters of A-Z a-z 0-9 : _ -");
     if (o.ifRunning !== undefined && typeof o.ifRunning !== "boolean")
       invalid("service.ensure ifRunning must be a boolean");
+    let placement: ServicePlacement | undefined;
+    try {
+      placement = parseServicePlacement(o.placement, {
+        host: o.host as true | undefined,
+        ifRunning: o.ifRunning as boolean | undefined,
+      });
+    } catch (e) {
+      invalid((e as Error).message);
+    }
     const s = record(o.spec, "service.ensure spec");
     keys(s, ["name", "runtime", "entry", "args", "files", "env"], "service.ensure spec");
     if (s.runtime !== undefined && s.runtime !== "node")
@@ -203,28 +200,13 @@ export function parseServiceOpBody(body: unknown): ServiceOpBody {
         env[k] = str(v, `spec.env.${k}`, 65536);
       }
     }
-    let network: DeviceServiceNetwork | undefined;
-    if (o.network !== undefined) {
-      const n = record(o.network, "network");
-      keys(n, ["kind", "hosts", "loopbackPorts"], "network");
-      if (n.kind !== "open-public" && n.kind !== "allowlist")
-        invalid('network.kind must be "open-public" or "allowlist"');
-      if (!Array.isArray(n.hosts) || n.hosts.length > 1000)
-        invalid("network.hosts must be an array");
-      const hosts = n.hosts.map((h) => str(h, "network.hosts entry", 253));
-      for (const h of hosts)
-        if (validateAllowHost(h).length > 0) invalid(`network.hosts has an invalid host ${h}`);
-      // the whole set of granted loopback ports, sent whole (absent or empty: none)
-      let loopbackPorts: number[] | undefined;
-      if (n.loopbackPorts !== undefined) {
-        try {
-          loopbackPorts = parseLoopbackPorts(n.loopbackPorts, "network.loopbackPorts");
-        } catch (error) {
-          invalid((error as Error).message);
-        }
-      }
-      network = { kind: n.kind, hosts, ...(loopbackPorts && { loopbackPorts }) };
+    let rules: OperationRules;
+    try {
+      rules = parseDeviceServiceRules(o.rules);
+    } catch (e) {
+      invalid((e as Error).message);
     }
+    if (rules.privateHosts.length) invalid("A service has no private host approvals");
     return {
       op,
       spec: {
@@ -235,20 +217,27 @@ export function parseServiceOpBody(body: unknown): ServiceOpBody {
         ...(env && { env }),
         ...(o.host === true && { host: true as const }),
       },
-      ...(network && { network }),
+      rules,
+      ...(placement && { placement }),
       ...(o.ifRunning === true && { ifRunning: true }),
       ...(typeof o.filesDigest === "string" && { filesDigest: o.filesDigest }),
       ...(o.host === true && { host: true as const }),
-      ...(approvals && { approvals }),
     };
   }
-  if (op === "service.stop" || op === "service.status" || op === "service.consent") {
+  if (op === "service.stopHost") {
+    const { op: _, ...fields } = o;
+    try {
+      return { op, stop: parseHostServiceStop(fields) };
+    } catch (error) {
+      return invalid((error as Error).message);
+    }
+  }
+  if (op === "service.stop" || op === "service.status") {
     keys(o, ["op", "name"], op);
     return { op, name: str(o.name, `${op} name`, 80) };
   }
   if (op === "service.request") {
-    keys(o, ["op", "name", "body", "timeoutMs", "approvals"], op);
-    const approvals = approvalsOf(o.approvals, "service.request");
+    keys(o, ["op", "name", "body", "timeoutMs", "admission", "route"], op);
     const timeoutMs = o.timeoutMs;
     if (
       typeof timeoutMs !== "number" ||
@@ -262,12 +251,29 @@ export function parseServiceOpBody(body: unknown): ServiceOpBody {
     const decoded = base64(o.body, "service.request body");
     if (decoded.byteLength > DEVICE_SERVICE_MAX_MESSAGE)
       invalid(`service.request body exceeds ${DEVICE_SERVICE_MAX_MESSAGE} bytes`);
+    let route: ServiceNetworkRoute | undefined;
+    if (o.route !== undefined) {
+      if (o.admission !== undefined) invalid("A sandbox route cannot carry host admission");
+      try {
+        route = parseServiceNetworkRoute(o.route);
+      } catch {
+        invalid("Invalid service network route");
+      }
+    }
+    let admission: ServiceAdmission | undefined;
+    try {
+      if (o.admission !== undefined) admission = parseServiceAdmission(o.admission);
+    } catch (e) {
+      invalid((e as Error).message);
+    }
+    if (admission && admission.service !== o.name) invalid("Wrong service admission");
     return {
       op,
       name: str(o.name, "service.request name", 80),
       body: decoded,
       timeoutMs,
-      ...(approvals && { approvals }),
+      ...(route && { route }),
+      ...(admission && { admission }),
     };
   }
   if (op === "service.event.ack") {
@@ -291,7 +297,7 @@ export async function serveServiceOp(
   body: unknown,
   signal: AbortSignal,
   /** Waits that can outlast the request envelope end early enough to send a response. */
-  opts: { deadlineMs?: number; instanceGeneration?: () => string | null | undefined } = {},
+  opts: { deadlineMs?: number; timing?: ReceiptTiming } = {},
 ): Promise<ServiceOpAnswer> {
   try {
     const parsed = parseServiceOpBody(body);
@@ -309,23 +315,30 @@ export async function serveServiceOp(
                 AbortSignal.timeout(Math.max(1, opts.deadlineMs - DEADLINE_MARGIN_MS)),
               ])
             : signal;
-        const result = await services.ensure(parsed.spec, parsed.network, wait, {
+        const result = await services.ensure(parsed.spec, parsed.rules.publicNetwork, wait, {
+          ...(parsed.placement && { placement: parsed.placement }),
           ...(parsed.ifRunning && { ifRunning: true }),
           ...(parsed.filesDigest !== undefined && { filesDigest: parsed.filesDigest }),
-          ...(parsed.approvals && { approvals: parsed.approvals }),
         });
         return { ok: true, result };
       }
       case "service.stop":
-        await services.stop(parsed.name, signal);
+        await services.stopSandbox(parsed.name, signal);
         return { ok: true, result: null };
+      case "service.stopHost":
+        return { ok: true, result: await services.stopHost(parsed.stop, signal) };
       case "service.status":
         return { ok: true, result: services.status(parsed.name) };
-      case "service.consent":
-        return { ok: true, result: services.consent(parsed.name) };
       case "service.event.ack":
         await services.ackEvent(parsed.name, parsed.seq);
         return { ok: true, result: null };
+      case "service.network": {
+        if (!opts.timing) invalid("Missing service network delivery proof");
+        return {
+          ok: true,
+          result: await services.syncNetwork(parsed.snapshot, opts.timing, signal),
+        };
+      }
       case "service.request": {
         const timeoutMs =
           opts.deadlineMs === undefined
@@ -334,7 +347,9 @@ export async function serveServiceOp(
         const reply = await services.request(parsed.name, parsed.body, {
           timeoutMs,
           signal,
-          ...(parsed.approvals && { approvals: parsed.approvals }),
+          ...(parsed.route && { route: parsed.route }),
+          ...(parsed.admission && { admission: parsed.admission }),
+          ...(opts.timing && { timing: opts.timing }),
         });
         return { ok: true, result: { body: Buffer.from(reply).toString("base64") } };
       }
@@ -350,7 +365,6 @@ export async function serveServiceOp(
           key: error.key,
           digest: error.digest,
           reason: error.reason,
-          ...(error.prompt !== undefined && { prompt: error.prompt }),
         },
       };
     return {
@@ -361,7 +375,7 @@ export async function serveServiceOp(
             ? "files_needed"
             : error instanceof ServiceSpecError
               ? "invalid"
-              : isSandboxPermissionUnsupportedError(error)
+              : error instanceof SandboxRuntimeError
                 ? "unsupported"
                 : isSandboxScopeDeniedError(error)
                   ? "denied"

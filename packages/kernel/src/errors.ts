@@ -78,7 +78,7 @@ export const ERROR_CODES = {
   "retention.confirmation_required": 409,
   "org.security_confirmation_required": 409,
   "org.permission_profile_not_allowed": 400,
-  /** The org's default device provider names an extension that is not a `device-provider@1` provider on in the org. */
+  /** The org's default device provider names an extension that is not a `device-provider@2` provider on in the org. */
   "org.device_provider_not_available": 400,
   /** An org network allowance entry that is malformed, names a link-local address, or is over the cap. */
   "org.network_allowance_invalid": 400,
@@ -657,10 +657,6 @@ export const ERROR_CODES = {
   "sandbox.file_too_large": 422,
   /** The device is missing, deleted, or not the caller's (never 403, so ids cannot be probed). */
   "device.not_found": 404,
-  approval_signature_invalid: 422,
-  signature_unavailable: 409,
-  signature_required: 409,
-  approval_denied: 403,
   delegation_required: 409,
   /** The cloud device's file system is gone at the provider; reset its files to start empty. */
   "device.files_lost": 409,
@@ -668,6 +664,7 @@ export const ERROR_CODES = {
   "device.forbidden": 403,
   /** The device's provider is off in its org or not loaded, or it has none. */
   "device.unavailable": 503,
+  "device.provider_no_allowlist": 503,
   /**
    * A new device names no provider and its org has no default device provider serving it; the
    * message lists the providers on in the org.

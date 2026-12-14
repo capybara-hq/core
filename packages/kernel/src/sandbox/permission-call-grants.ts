@@ -1,27 +1,18 @@
 import { randomUUID } from "node:crypto";
-import type { SignedApproval } from "@capybara-hq/plugin-sdk";
-import {
-  SandboxOperationOutcomeUnknownError,
-  type SandboxOperationScope,
-} from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable } from "@nestjs/common";
 import type { Selectable } from "kysely";
 import { unattendedTaskRunOf } from "../automations/unattended.js";
+import { type OutsideSandboxExec, outsideExecSubject } from "../background/launch.js";
 import { PermissionProfileStore } from "../conversations/permission-profile-store.js";
 import type { PermissionCallGrantsTable } from "../db/kernel-schema.js";
+import { coversExpansion, liveDelegation } from "../devices/live-delegation.js";
+import { requireEnrollment, serverAllows } from "../devices/owner-consent.js";
 import { ApiError } from "../errors.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
-import { coversExpansion, liveDelegation } from "../signing/live-delegation.js";
 import { ConversationDirectories } from "./conversation-directories.js";
 import { hostGrantable } from "./device-sandbox.js";
-import {
-  type ExecutionGrants,
-  isExecutionMethod,
-  parseStartingExecutionGrants,
-} from "./operation-authority-types.js";
-import { describeOperationPayload } from "./operation-payloads.js";
 import { ownerRootRefusal } from "./operation-rules.js";
 import {
   authorityVectorFor,
@@ -45,6 +36,41 @@ import {
 } from "./review/permission-candidate.js";
 import { homeOf } from "./review/rules.js";
 
+/** Recheck the exact immutable plan, including the command environment and execution deadline. */
+export async function confirmedOwnerCall(
+  value: unknown,
+  escalation: boolean,
+  dispatchedSubject?: string,
+) {
+  const detail = value as {
+    machineId?: string;
+    epoch?: string;
+    ceilingRevision?: number;
+    sessionConfirmed?: boolean;
+    outsideSubject?: string;
+    outsideExec?: OutsideSandboxExec;
+  } | null;
+  if (
+    detail?.sessionConfirmed !== true ||
+    !detail.machineId ||
+    !detail.epoch ||
+    !detail.ceilingRevision ||
+    (escalation &&
+      (!detail.outsideExec ||
+        !detail.outsideSubject ||
+        (dispatchedSubject !== undefined && dispatchedSubject !== detail.outsideSubject) ||
+        (await outsideExecSubject(detail.outsideExec)) !== detail.outsideSubject))
+  )
+    throw new ApiError(
+      "forbidden",
+      "Device permissions require a confirmed owner decision for this exact operation.",
+    );
+  return {
+    machineId: detail.machineId,
+    epoch: detail.epoch,
+    ceilingRevision: detail.ceilingRevision,
+  };
+}
 type GrantRow = Selectable<PermissionCallGrantsTable>;
 export function bindingOfGrant(r: GrantRow): PermissionCallBinding {
   return {
@@ -207,14 +233,14 @@ export class PermissionCallGrants {
         "forbidden",
         "Permission proposal evidence does not match its exact directory scope",
       );
-    // A task grant requires task lineage plus the exact signed scope checked below.
+    // A task grant requires task lineage plus the exact delegated scope checked below.
     // Other automated sources only where the profile names them as the approver of this crossing
     // (approval-only profiles design): the review model under Approve for me and for an
     // escalation under Full access that a sub-agent asks for or that carries a credential consent
     // (the review verdict knows the consents: issuance accepts the stricter review model for any
     // Full access escalation), Full access itself for every other crossing, never a sub-agent's
     // escalation. The person's own approval is always evidence; assertCurrent checked the actor
-    // and run lineage. Automatic owner grants also need a covering signature below.
+    // and run lineage. Automatic owner grants also need a live delegation below.
     const crossing = crossingOfCandidate(candidate);
     const approver = approverForCrossing({
       profile: b.profile,
@@ -252,7 +278,9 @@ export class PermissionCallGrants {
         b.toolKey !== "Bash" ||
         !view.outsideSandboxCeiling ||
         view.availability.state !== "supported" ||
-        !view.availability.report.outsideSandbox
+        !("declarations" in view.availability) ||
+        !view.availability.declarations.outsideSandbox ||
+        !(await serverAllows(this.db.db, b, "outsideSandbox"))
       )
         throw new ApiError(
           "forbidden",
@@ -303,7 +331,7 @@ export class PermissionCallGrants {
   @Transactional({ propagation: "mandatory" })
   async grantDirectoriesLocked(
     candidate: PermissionCandidate,
-    decision: { approvalId: string; decidedBy: string; signatures?: SignedApproval[] },
+    decision: { approvalId: string; decidedBy: string },
   ): Promise<boolean> {
     const b = candidate.binding;
     if (
@@ -345,7 +373,6 @@ export class PermissionCallGrants {
         throw new ApiError("forbidden", `The device never lets sandboxed work write ${dir}`);
     await this.verifyEvidence(candidate, { source: "human", ...decision });
     for (const path of normalized.writeDirectories) {
-      const signature = decision.signatures?.find(({ statement }) => statement.subject === path);
       await this.directories.grantLocked({
         orgId: b.orgId,
         rootConversationId: b.rootConversationId,
@@ -353,7 +380,6 @@ export class PermissionCallGrants {
         path,
         approvalId: decision.approvalId,
         grantedBy: decision.decidedBy,
-        ...(signature && { signature }),
       });
     }
     return true;
@@ -427,6 +453,7 @@ export class PermissionCallGrants {
   private async verifyEvidence(
     candidate: PermissionCandidate,
     decision: PermissionGrantDecision,
+    dispatchedSubject?: string,
   ): Promise<void> {
     const b = candidate.binding;
     let evidence: unknown;
@@ -453,6 +480,15 @@ export class PermissionCallGrants {
           "forbidden",
           "Permission grant requires this owner's exact approved call",
         );
+      const root = await this.profiles.readOwnedRoot(b.orgId, b.conversationId, b.accountId);
+      if ((await this.facts.view(b.orgId, b.accountId, root)).owner) {
+        const expected = await confirmedOwnerCall(
+          approval.detail,
+          candidate.scopeKind === "sandbox-escalation",
+          dispatchedSubject,
+        );
+        await requireEnrollment(this.db.db, b, expected);
+      }
       evidence = (approval.detail as { permissionCandidate?: unknown } | null)?.permissionCandidate;
     } else {
       // org-filter: b.conversationId was verified in b.orgId under the permission grant lock
@@ -484,7 +520,10 @@ export class PermissionCallGrants {
       throw new ApiError("forbidden", "The approved directory and host proposal does not match");
   }
   @Transactional({ propagation: "mandatory" })
-  async findForAdmission(binding: PermissionCallBinding): Promise<{
+  async findForAdmission(
+    binding: PermissionCallBinding,
+    dispatchedSubject?: string,
+  ): Promise<{
     id: string;
     expansion: PermissionCandidate["permissionScope"];
     scopeKind: PermissionCandidate["scopeKind"];
@@ -516,6 +555,7 @@ export class PermissionCallGrants {
       row.source === "human"
         ? { source: "human", approvalId: row.approval_id ?? "", decidedBy: row.decided_by ?? "" }
         : { source: row.source, reviewEventSeq: row.review_event_seq ?? -1, decidedBy: null },
+      dispatchedSubject,
     );
     return {
       id: row.id,
@@ -524,95 +564,5 @@ export class PermissionCallGrants {
       source: row.source,
       ...(row.approval_id !== null && { approvalId: row.approval_id }),
     };
-  }
-  /** Starting authority belongs to this admitted exec, never to another call or native method. */
-  async forExecution(
-    operationId: string,
-    deviceId: string,
-    method: "exec" | "backgroundStart",
-    scope: SandboxOperationScope,
-    input: unknown,
-  ): Promise<ExecutionGrants | undefined> {
-    // org-filter: operationId is the kernel-minted id of an admitted operation scope (never tool
-    // input), and the row must also match deviceId below
-    const intent = await this.db
-      .selectFrom("sandbox_operation_intents")
-      .selectAll()
-      .where("operation_id", "=", operationId)
-      .executeTakeFirst();
-    if (
-      !intent ||
-      intent.device_id !== deviceId ||
-      !(
-        ["admitted", "dispatching", "started-or-unknown"].includes(intent.state) ||
-        // an acknowledged start keeps its starting authority while it runs: a retried start of
-        // the same operation (the provider returns the same ref) reuses it, never a new envelope
-        (intent.state === "background-running" && intent.method === "backgroundStart")
-      )
-    )
-      throw new ApiError("forbidden", "The operation has no current admitted execution identity");
-    if (
-      !isExecutionMethod(intent.method) ||
-      intent.method !== method ||
-      permissionScopeHash(scope) !== permissionScopeHash(intent.scope)
-    )
-      throw new ApiError(
-        "forbidden",
-        "The execution does not match its exact admitted method and scope",
-      );
-    if (intent.execution_grants === null || intent.execution_grants === undefined) {
-      const message =
-        "Starting grant provenance is unavailable; check the original operation before retrying";
-      if (intent.state === "admitted") throw new ApiError("forbidden", message);
-      throw new SandboxOperationOutcomeUnknownError(message);
-    }
-    const metadata = parseStartingExecutionGrants(intent.execution_grants);
-    const inputDigest = describeOperationPayload(input).digest;
-    if (
-      intent.input_hash !== permissionScopeHash({ method, inputDigest }) ||
-      intent.admission_hash !==
-        permissionScopeHash({ method, inputDigest, scope, executionGrants: metadata }) ||
-      permissionScopeHash(metadata.grants?.hosts ?? []) !==
-        permissionScopeHash(intent.granted_hosts)
-    )
-      throw new ApiError(
-        "forbidden",
-        "Starting grants or input do not match the exact admitted execution",
-      );
-    if (!intent.permission_grant_id) return metadata.grants ?? undefined;
-    const grant = await this.db
-      .selectFrom("permission_call_grants")
-      .selectAll()
-      .where("id", "=", intent.permission_grant_id)
-      .where("org_id", "=", intent.org_id)
-      .executeTakeFirstOrThrow();
-    const admittedScope = intent.scope;
-    if (
-      !("profileRevision" in admittedScope) ||
-      grant.device_id !== deviceId ||
-      grant.org_id !== intent.org_id ||
-      grant.account_id !== intent.account_id ||
-      grant.run_id !== intent.run_id ||
-      grant.call_id !== intent.call_id ||
-      grant.conversation_id !== intent.conversation_id ||
-      grant.root_conversation_id !== intent.root_conversation_id ||
-      grant.profile_revision !== admittedScope.profileRevision ||
-      grant.authority_revision !== admittedScope.ceilingRevision ||
-      grant.expansion.hosts.some((host) => !intent.granted_hosts.includes(host))
-    )
-      throw new ApiError(
-        "forbidden",
-        "The operation's explicit host evidence does not match its admitted call",
-      );
-    if (
-      grant.expansion.hosts.length &&
-      permissionScopeHash(metadata.grants?.source) !==
-        permissionScopeHash({ kind: "run", id: grant.run_id, accountId: grant.account_id })
-    )
-      throw new ApiError(
-        "forbidden",
-        "Starting grant source does not match the admitted call evidence",
-      );
-    return metadata.grants ?? undefined;
   }
 }

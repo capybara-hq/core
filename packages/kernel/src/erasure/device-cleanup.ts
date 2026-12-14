@@ -7,18 +7,31 @@ import { asPlatform, currentScope } from "../infra/database/org-scope.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { PURGE_BATCH_SIZE } from "../retention/purge-batch.js";
+import {
+  auditDebtDiscard,
+  type DiscardRow,
+  debtProjection,
+  discardJournalBatch,
+} from "./device-discard.js";
 import { orgCatalogDrift } from "./org-catalog.js";
 
-// The device is deleted before these go: its owed host service stops are settled on the
-// device-side guarantee (the deleted device's machine is closed or refused, and capybara-device
-// stops every host service at that terminal end), as the stop delivery settles them.
+// Terminal erasure retains the provider destruction and ownership checks.
 const dependents = [
   ["device_service_events", "extension, service, seq"],
   ["device_service_event_cursors", "extension, service"],
   ["device_host_services", "extension, service"],
   ["device_defaults", "account_id"],
   ["device_delegations", "id"],
-  ["device_signed_ops", "seq"],
+  ["device_host_decisions", "id"],
+  ["device_enrollment_debts", "machine_id, id"],
+  ["device_service_placements", "extension, service"],
+  ["device_owner_consents", "id"],
+  ["device_person_modes", "id"],
+  ["device_service_access_events", "operation_id"],
+  ["device_service_access_minutes", "minute"],
+  ["device_service_network_history", "first_revision"],
+  ["device_service_networks", "service"],
+  ["device_work_bindings", "id"],
   ["device_machines", "id"],
   ["device_loopback_grants", "id"],
   ["device_site_grants", "id"],
@@ -49,7 +62,16 @@ const scopedDeviceReferences = [
   "device_private_hosts",
   "device_service_event_cursors",
   "device_service_events",
-  "device_signed_ops",
+  "device_host_decisions",
+  "device_enrollment_debts",
+  "device_service_placements",
+  "device_owner_consents",
+  "device_person_modes",
+  "device_service_access_events",
+  "device_service_access_minutes",
+  "device_service_network_history",
+  "device_service_networks",
+  "device_work_bindings",
   "device_site_grants",
   "permission_call_grants",
   "sandbox_operation_intents",
@@ -137,15 +159,23 @@ export class AccountDeviceCleanup {
       UNION ALL SELECT FROM capybara.automations WHERE device_id=${device.id}
       UNION ALL SELECT FROM capybara.permission_call_grants WHERE device_id=${device.id}
       UNION ALL SELECT FROM capybara.background_tasks WHERE device_id=${device.id}
-      UNION ALL SELECT FROM capybara.sandbox_operation_intents WHERE device_id=${device.id}
+      UNION ALL SELECT FROM capybara.sandbox_operation_intents i WHERE i.device_id=${device.id}
+        AND (i.org_id<>${orgId} OR i.account_id<>${accountId} OR EXISTS (
+          SELECT FROM capybara.conversations c WHERE c.id IN (i.conversation_id,i.root_conversation_id)))
       UNION ALL SELECT FROM capybara.device_conversation_notices WHERE device_id=${device.id}
       UNION ALL SELECT FROM capybara.device_instances WHERE device_id=${device.id} AND org_id<>${orgId}
       UNION ALL SELECT FROM capybara.device_host_services WHERE device_id=${device.id} AND org_id<>${orgId}
       UNION ALL SELECT FROM capybara.device_service_events WHERE device_id=${device.id} AND org_id<>${orgId}
       UNION ALL SELECT FROM capybara.device_service_event_cursors WHERE device_id=${device.id} AND org_id<>${orgId}
+      UNION ALL SELECT FROM capybara.device_enrollment_debts WHERE device_id=${device.id}
+        AND (org_id<>${orgId} OR account_id<>${accountId})
+      UNION ALL SELECT FROM capybara.device_host_decisions WHERE device_id=${device.id}
+        AND (org_id<>${orgId} OR account_id<>${accountId})
+      UNION ALL SELECT FROM capybara.device_service_placements WHERE device_id=${device.id}
+        AND (org_id<>${orgId} OR account_id<>${accountId})
       UNION ALL SELECT FROM capybara.device_delegations WHERE device_id=${device.id}
         AND (org_id<>${orgId} OR account_id<>${accountId})
-      UNION ALL SELECT FROM capybara.device_signed_ops WHERE device_id=${device.id} AND org_id<>${orgId}
+
       UNION ALL SELECT FROM capybara.device_defaults WHERE device_id=${device.id}
         AND (org_id<>${orgId} OR account_id<>${accountId})
       UNION ALL SELECT FROM capybara.device_machines WHERE device_id=${device.id}
@@ -167,6 +197,23 @@ export class AccountDeviceCleanup {
     }
     const proof = await this.verifyDevice(orgId, device);
     if (!proof.done) return proof;
+    if (
+      await discardJournalBatch(
+        this.db.db,
+        orgId,
+        { scope: "account", deviceId: device.id, accountId },
+        PURGE_BATCH_SIZE,
+      )
+    )
+      return { done: false };
+    const deps = await sql`WITH page AS (
+    SELECT d.ctid FROM capybara.device_work_dependencies d JOIN capybara.device_work_bindings b ON b.id=d.binding_id AND b.org_id=d.org_id
+    WHERE d.org_id=${orgId} AND b.device_id=${device.id}
+    ORDER BY d.binding_id,d.authority_kind,d.authority_id LIMIT ${PURGE_BATCH_SIZE} FOR UPDATE OF d)
+    DELETE FROM capybara.device_work_dependencies d USING page WHERE d.ctid=page.ctid`.execute(
+      this.db.db,
+    );
+    if (Number(deps.numAffectedRows)) return { done: false };
     for (const [table, order] of dependents) {
       const relation = sql.id("capybara", table);
       const predicate =
@@ -175,11 +222,15 @@ export class AccountDeviceCleanup {
           : table === "device_generation_high_water"
             ? sql`device_id::text=${device.id}`
             : sql`device_id=${device.id}`;
-      const result = await sql`WITH page AS (
+      const result = await sql<DiscardRow>`WITH page AS (
         SELECT ctid FROM ${relation} WHERE ${predicate} ORDER BY ${sql.raw(order)}
         LIMIT ${PURGE_BATCH_SIZE} FOR UPDATE
-      ) DELETE FROM ${relation} USING page WHERE ${relation}.ctid=page.ctid`.execute(this.db.db);
-      if (Number(result.numAffectedRows)) return { done: false };
+      ) DELETE FROM ${relation} USING page WHERE ${relation}.ctid=page.ctid ${debtProjection(table)}`.execute(
+        this.db.db,
+      );
+      const removed = Number(result.numAffectedRows);
+      await auditDebtDiscard(this.db.db, orgId, "account", table, result.rows);
+      if (removed) return { done: false };
     }
     await this.db
       .deleteFrom("devices")

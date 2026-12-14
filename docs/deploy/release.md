@@ -127,6 +127,15 @@ acceptance ship as further rcs (`0.1.0-rc.1`, ...), and then everything is promo
   built), so the images of the round bake the round's plugins. Then the tag `v<version>` and its
   GitHub release.
 
+### Protocol 9 rollout
+
+Publish the core SDK release candidate first. During the interval before the plugin pin
+refresh, development and production kernels can boot with a refused `device-provider@1`
+plugin. Check the super admin plugin inventory for `incompatible_extension_point` and the
+offered and accepted versions. Devices using that plugin are unavailable until the refresh.
+Publish the plugins together against that SDK, refresh the core pins and verify the provider
+is active and accepts sign-in. Release `capybara-device` last.
+
 ### One commit pins what core takes from `capybara-hq/plugins`
 
 `marketplace.commit` in `packages/kernel/bootstrap.json` pins the npm versions and SHA-512 values
@@ -427,12 +436,35 @@ version changed since the preseed was computed: run `pnpm release:bootstrap-pres
 compose smoke test proves the hash matches a fresh `up` and that a stale preseed grants nothing.
 Publish both hashes in the release notes for operators who preseed them themselves.
 
+### Device provider and protocol cutover
+
+Schedule a maintenance window. Drain old jobs and commands, stop new work, fence old replicas
+and back up the deployment. The migration discards obsolete grants and pending decisions.
+Keep audit history and outstanding stops. Ask owners to reconfirm projects before use.
+
+1. Publish the cumulative SDK release candidate. Pin and test the matching providers, Browser
+   and local-agents together. Release the plugins, refresh the kernel bootstrap pins and deploy
+   the matching server. Verify the loaded `device-local` reports only major 9 in
+   `GET /api/v1/meta` under `protocols.device`.
+2. Release `@capybara-hq/device` **last**, immediately after the matching pins land.
+   Announce the connection gap. Protocol 8 programs, including rc.66, cannot connect to the
+   new provider. There is no fallback. Upgrade in place using the
+   [connected device instructions](README.md#connected-devices).
+3. Have the super admin review the pending local-agents revision on each deployment
+   ([#1940](https://github.com/capybara-hq/core/issues/1940)). Each release changes the daemon
+   files. Every new digest also needs fresh owner consent on **each device** in the owner's
+   signed-in session, within the local host services limit. Include both steps in release notes.
+4. Verify owner login, project confirmation, delegated first host access, renewal, selective
+   revoke, offline expiry and reconnect. Check that expiry stops the dependent agent tree and
+   leaves the daemon running. Verify the browser retires an idle private session after
+   30 minutes even when the host is remembered. Record the versions and results.
+
 ### The device package's bundled dependencies
 
 `@capybara-hq/device` declares no dependencies. Its `prepack` (`packages/device/tools/runtime-manifest.ts`)
 copies its whole runtime closure into `dist/node_modules`: the SDK, the patched
 `@anthropic-ai/sandbox-runtime` (with its Apache-2.0 modification notice) and `ws`, plus everything
-they depend on. It then writes the runtime manifest the device verifies before it attests anything.
+they depend on. It then writes the runtime manifest the device verifies at startup.
 The published tarball therefore installs exactly those bytes, and they are frozen per release.
 
 `npm audit` on a user's machine does not see them. Advisories reach maintainers through the

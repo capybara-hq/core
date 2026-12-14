@@ -6,16 +6,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { parseCommandLine, USAGE } from "../src/args.js";
 import { runCli } from "../src/cli.js";
 import type { MacOperationBackend } from "../src/exec/mac-operation-backend.js";
-import { serveOperationV3 } from "../src/server-ops.js";
-import { testOwner } from "./helpers/no-widening.js";
-
-/** The widening parts these tests treat as signed (the signatures have their own tests). */
-const SIGNED = {};
+import { serveOperationV9 } from "../src/server-ops.js";
 
 // The protocol-2 surface is gone (permission activation W5-P1): the only dispatch left is the
-// protocol 3 one, and the operations only the old dispatch served are refused there as unknown.
+// protocol 9 one, and the operations only the old dispatch served are refused there as unknown.
 
-const handle = { id: "d" };
 const signal = new AbortController().signal;
 const request = (op: string, args: unknown): KernelRequest =>
   ({ type: "req", id: "request", op, args, deadlineMs: 1000 }) as unknown as KernelRequest;
@@ -39,6 +34,14 @@ function recordingBackend() {
 
 /** The removed operations, with the arguments the protocol 2 kernel sent. */
 const REMOVED: [op: string, args: unknown][] = [
+  ["signed", {}],
+  ["bindInstance", {}],
+  ["revokeOperation", {}],
+  ["prepareWriteFile", {}],
+  ["browseList", {}],
+  ["backgroundReadOutput", {}],
+  ["backgroundStop", {}],
+  ["stop", {}],
   ["killTagged", { tags: ["t1"] }],
   ["killAll", {}],
   // the deployment-side policy ops (protocol 5: the owner changes the policy on the machine)
@@ -51,25 +54,17 @@ const REMOVED: [op: string, args: unknown][] = [
 
 describe("removed protocol 2 operations", () => {
   for (const [op, args] of REMOVED) {
-    it(`${op} is refused as an unknown operation by the protocol 3 dispatch`, async () => {
+    it(`${op} is refused as an unknown operation by the protocol 9 dispatch`, async () => {
       const { backend, touched } = recordingBackend();
-      const binder = { bind: vi.fn() };
-      const res = await serveOperationV3(
-        backend,
-        handle,
-        request(op, args),
-        signal,
-        binder,
-        testOwner(SIGNED),
-      );
+
+      const res = await serveOperationV9(backend, request(op, args), signal, {});
       expect(res).toEqual({
         type: "res",
         id: "request",
         ok: false,
-        error: { kind: "error", message: "Unknown operation" },
+        error: { kind: "invalid", message: expect.stringContaining("Unknown operation") },
       });
       expect(touched).toEqual([]);
-      expect(binder.bind).not.toHaveBeenCalled();
     });
 
     it(`${op} is refused as unknown by the session's body parser (the socket closes)`, () => {
@@ -116,14 +111,7 @@ describe("unscoped protocol 2 operation shapes", () => {
   for (const [op, args] of SHAPES) {
     it(`an unscoped ${op} is refused before the backend`, async () => {
       const { backend, touched } = recordingBackend();
-      const res = await serveOperationV3(
-        backend,
-        handle,
-        request(op, args),
-        signal,
-        undefined,
-        testOwner(SIGNED),
-      );
+      const res = await serveOperationV9(backend, request(op, args), signal, {});
       expect(res).toMatchObject({ ok: false });
       expect(touched).toEqual([]);
     });

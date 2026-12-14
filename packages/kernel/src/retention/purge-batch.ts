@@ -1,5 +1,6 @@
 import { sql } from "kysely";
 import type { KernelSchemaDb } from "../db/kernel-schema.js";
+import { discardErasedConversationWork } from "../erasure/device-discard.js";
 import { ACTIVE_RUN_STATUSES } from "../runtime/run-jobs.js";
 import { usageReportJobId } from "../runtime/usage-report-jobs.js";
 import { recordRetentionLoss } from "./jobs.js";
@@ -69,7 +70,30 @@ export async function prepareConversationBatch(
   return { leaf: leaf.id, checked: ids, clear: await reports.clear(target.orgId, ids) };
 }
 
-async function obligationsCleared(db: KernelSchemaDb, orgId: string, id: string): Promise<boolean> {
+/** A host revocation needs the original journal row until its own receipt is durable. */
+const pendingHostStop = (orgId: string) => sql<boolean>`EXISTS (
+ SELECT FROM capybara.device_private_hosts h
+ WHERE h.org_id=${orgId} AND h.device_id=sandbox_operation_intents.device_id
+   AND h.revoked_at IS NOT NULL AND h.kill_acked_at IS NULL
+   AND (sandbox_operation_intents.tag=ANY(h.kill_tags)
+        OR (sandbox_operation_intents.legacy AND sandbox_operation_intents.operation_id=ANY(h.kill_tags)))
+)`;
+
+// A retired operation quarantines its original instance until that instance is replaced.
+const instanceQuarantined = (orgId: string) => sql<boolean>`(
+ sandbox_operation_intents.owner_acknowledged_uncertain AND EXISTS (
+   SELECT FROM capybara.device_instances d
+   WHERE d.org_id=${orgId} AND d.device_id=sandbox_operation_intents.device_id
+     AND date_trunc('milliseconds',d.created_at)=sandbox_operation_intents.instance_created_at
+ )
+)`;
+
+async function obligations(
+  db: KernelSchemaDb,
+  orgId: string,
+  id: string,
+  erasureEnabled: boolean,
+): Promise<"blocked" | "more" | "clear"> {
   const runs = await db
     .selectFrom("runs")
     .select("id")
@@ -77,7 +101,21 @@ async function obligationsCleared(db: KernelSchemaDb, orgId: string, id: string)
     .where("status", "in", ACTIVE_RUN_STATUSES)
     .limit(1)
     .executeTakeFirst();
-  if (runs) return false;
+  if (runs) return "blocked";
+  // These legacy read copies have object keys. Let the existing attachment sweep delete bytes
+  // before the parent FK can remove their only record. Library files use independent blobs.
+  const attachment = await db
+    .selectFrom("attachments")
+    .select("id")
+    .where("org_id", "=", orgId)
+    .where("conversation_id", "=", id)
+    .limit(1)
+    .executeTakeFirst();
+  if (attachment) return "blocked";
+  const erasure = () =>
+    erasureEnabled
+      ? discardErasedConversationWork(db, orgId, id, PURGE_BATCH_SIZE)
+      : ("blocked" as const);
   const tasks = await db
     .selectFrom("background_tasks")
     .select("id")
@@ -92,7 +130,7 @@ async function obligationsCleared(db: KernelSchemaDb, orgId: string, id: string)
     )
     .limit(1)
     .executeTakeFirst();
-  if (tasks) return false;
+  if (tasks) return erasure();
   const intents = await db
     .selectFrom("sandbox_operation_intents")
     .select("operation_id")
@@ -100,28 +138,48 @@ async function obligationsCleared(db: KernelSchemaDb, orgId: string, id: string)
     .where((eb) => eb.or([eb("conversation_id", "=", id), eb("root_conversation_id", "=", id)]))
     .where((eb) =>
       eb.or([
+        pendingHostStop(orgId),
         eb("state", "not in", ["completed", "revoked"]),
         eb.and([
-          eb("method", "=", "backgroundStart"),
+          eb("owner_acknowledged_uncertain", "=", false),
           eb("state", "=", "revoked"),
-          eb("execution_ref", "is not", null),
           eb("revoke_acknowledged", "=", false),
         ]),
+        instanceQuarantined(orgId),
       ]),
     )
     .limit(1)
     .executeTakeFirst();
-  if (intents) return false;
-  // These legacy read copies have object keys. Let the existing attachment sweep delete bytes
-  // before the parent FK can remove their only record. Library files use independent blobs.
-  const attachment = await db
-    .selectFrom("attachments")
+  if (intents) return erasure();
+  // Closing a tree's decisions precedes delivery of its stop. Keep the journal until
+  // the device has confirmed that stop, even if every decision is already closed.
+  const binding = await db
+    .selectFrom("device_work_bindings")
     .select("id")
     .where("org_id", "=", orgId)
     .where("conversation_id", "=", id)
+    .where("status", "!=", "stopped")
     .limit(1)
     .executeTakeFirst();
-  return attachment === undefined;
+  if (binding) return erasure();
+  // A start can be closed by an approval while its outbox claim is still outstanding.
+  // A live child of a deleted root may still admit a turn under its own row lock.
+  const host = await db
+    .selectFrom("device_host_decisions as d")
+    .innerJoin("conversations as c", "c.id", "d.conversation_id")
+    .select("d.id")
+    .where("d.org_id", "=", orgId)
+    .where("c.org_id", "=", orgId)
+    .where("d.conversation_id", "=", id)
+    .where(sql<boolean>`(c.deleted_at IS NULL OR (
+      (d.kind = 'message' OR d.expires_at IS NULL OR d.expires_at > clock_timestamp())
+      AND (d.closed_at IS NULL OR
+        (d.kind = 'start' AND d.decision->>'allow' = 'true' AND d.dispatched_at IS NULL))
+    ))`)
+    .limit(1)
+    .executeTakeFirst();
+  if (host) return erasure();
+  return "clear";
 }
 
 async function removeEventBatch(
@@ -173,6 +231,10 @@ const leafDependents = [
   ["device_site_grants", ["id"], true],
   ["device_loopback_grants", ["id"], true],
   ["device_delegations", ["id"], true],
+  ["device_person_modes", ["id"], true],
+  // Only after all source events have gone. Local admission locks the conversation
+  // and requires the external_user_message, so no accepted or uncertain turn can replay.
+  ["device_host_decisions", ["id"], true],
   ["channel_card_messages", ["conversation_id", "connection_id", "card_kind", "card_id"], false],
   ["conversation_tool_grants", ["conversation_id", "tool_key"], false],
   ["account_initial_passwords", ["account_id"], false],
@@ -186,6 +248,20 @@ async function removeDependentBatch(
   const intents = await db
     .deleteFrom("sandbox_operation_intents")
     .where("org_id", "=", orgId)
+    .where((eb) => eb.not(pendingHostStop(orgId)))
+    .where((eb) => eb.not(instanceQuarantined(orgId)))
+    .where((eb) =>
+      eb.or([
+        eb("state", "=", "completed"),
+        eb.and([
+          eb("state", "=", "revoked"),
+          eb.or([
+            eb("owner_acknowledged_uncertain", "=", true),
+            eb("revoke_acknowledged", "=", true),
+          ]),
+        ]),
+      ]),
+    )
     .where("operation_id", "in", (eb) =>
       eb
         .selectFrom("sandbox_operation_intents as i")
@@ -334,6 +410,7 @@ export async function purgeConversationBatch(
   db: KernelSchemaDb,
   target: Target,
   prepared: Preparation | undefined,
+  erasureEnabled = false,
 ): Promise<"more" | "done" | "blocked"> {
   const { orgId, conversationId } = target;
   const branch = await leafOf(db, target);
@@ -347,7 +424,8 @@ export async function purgeConversationBatch(
     .forUpdate()
     .executeTakeFirst();
   if (!leaf) return "more";
-  if (!(await obligationsCleared(db, orgId, leaf.id))) return "blocked";
+  const outcome = await obligations(db, orgId, leaf.id, erasureEnabled);
+  if (outcome !== "clear") return outcome;
 
   const events = await eventBatch(db, orgId, leaf.id);
   if (events.length) {

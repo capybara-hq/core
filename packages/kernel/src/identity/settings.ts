@@ -504,7 +504,7 @@ export const DEPLOYMENT_SETTINGS_PATCH = z
     devicesAllowedProfiles: DEVICES_ALLOWED_PROFILES_PATCH.optional(),
     devicesProjectReach: DEVICES_PROJECT_REACH_PATCH.optional(),
     /**
-     * The platform's default device provider (the `device-provider@1` extension that makes a
+     * The platform's default device provider (the `device-provider@2` extension that makes a
      * person's default device): `provider` replaced, null clears it (back to none). A value set in
      * the startup config is read-only (409 `deployment.setting_readonly`).
      */

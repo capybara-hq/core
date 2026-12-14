@@ -37,7 +37,7 @@ import { ProviderRegistry } from "../../src/runtime/providers.js";
 import { RUN_ORPHAN_CHECK_JOB, RunOrphanCheck } from "../../src/runtime/run-orphan-check.job.js";
 import { RunQueue } from "../../src/runtime/run-queue.js";
 import type { ScriptRule } from "../fixtures/plugins/model-script/index.js";
-import { seedAcknowledgedTask } from "../helpers/background-reservation.js";
+import { seedAcknowledgedTaskWithIntent } from "../helpers/background-reservation.js";
 import { legacyDbFor } from "../helpers/conversations.js";
 import { onlyBuiltins } from "../helpers/disabled-tools.js";
 import { accountsFor } from "../helpers/identity.js";
@@ -233,7 +233,7 @@ type Finished = Extract<ConversationEvent, { type: "background_task_finished" }>
 async function runningTask(conversationId: string, account = ownerId) {
   const id = newTaskId();
   const startedAt = new Date(Date.now() - 5_000);
-  await seedAcknowledgedTask(raw, {
+  await seedAcknowledgedTaskWithIntent(raw, {
     id,
     orgId,
     conversationId,
@@ -259,7 +259,7 @@ async function finishTask(
 ): Promise<Finished> {
   const id = newTaskId();
   const startedAt = new Date(Date.now() - 5_000);
-  await seedAcknowledgedTask(raw, {
+  await seedAcknowledgedTaskWithIntent(raw, {
     id,
     orgId,
     conversationId,
@@ -676,7 +676,12 @@ describe("fix round 1", () => {
     const task = await runningTask(conv);
     await withOrgScope(orgId, () => k.app.get(BackgroundTaskStopper).stop(task, "person"));
     const f = await finishedEvent(conv, task.id);
-    expect(f.payload).toMatchObject({ reported: false, stoppedBy: "person" });
+    expect(f.payload).toMatchObject({
+      status: "lost",
+      lostReason: "sandbox_gone",
+      reported: false,
+      stoppedBy: "person",
+    });
     await expectNoWake(conv, 1);
     expect(await consumedSeq(db, conv)).toBeLessThan(f.seq);
     await postMessage(owner, orgId, conv, "next");

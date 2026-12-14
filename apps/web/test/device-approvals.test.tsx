@@ -6,8 +6,8 @@ import en from "../messages/en.json";
 import zh from "../messages/zh.json";
 import { bodyOf, type Call, json, lastStubRoutes, noContent, stubApi } from "./support/api";
 import { resetNavigation } from "./support/navigation";
+import { ownerRoutes } from "./support/owner";
 import { renderRouteWithCache } from "./support/query";
-import { fakePasskey, signingRequest, signingRoutes } from "./support/signing";
 
 vi.mock("../src/i18n/navigation", () => import("./support/navigation"));
 vi.mock("next/navigation", () => ({
@@ -47,8 +47,17 @@ const dev = (owner: boolean, over: Record<string, unknown> = {}) => ({
   name: "MacBook",
   isDefault: false,
   ownerKind: "personal",
-  provider: owner ? "device-local" : "device-docker",
-  providerDisplayName: owner ? { en: "capybara-device" } : { en: "Docker" },
+  provider: {
+    id: owner ? "device-local" : "device-docker",
+    displayName: { en: "Computer" },
+    declarations: {
+      owner,
+      outsideSandbox: owner,
+      hostServices: owner,
+      privateHosts: owner,
+      egressAllowlist: !owner,
+    },
+  },
   dialIn: owner,
   available: true,
   report: {
@@ -65,9 +74,8 @@ const dev = (owner: boolean, over: Record<string, unknown> = {}) => ({
   sandbox,
   filesLost: false,
   instance: null,
-  limits: { cpu: 2, memoryMb: 2048, diskMb: 10240, network: { kind: "open-public", hosts: [] } },
+  limits: { cpu: 2, memoryMb: 2048, diskMb: 10240 },
   keepAwake: owner ? "while-busy" : null,
-  hostServices: owner ? { state: "on", services: [] } : null,
   createdAt: T,
   ...over,
 });
@@ -92,7 +100,7 @@ const render = (
     [`GET ${BASE}/e1`]: () => json(200, { device }),
     [`GET ${BASE}/e1/projects`]: () =>
       json(200, { projects: [], base: "/Users/grant", supported: true }),
-    ...signingRoutes(`${BASE}/e1`),
+    ...ownerRoutes(`${BASE}/e1`),
     [`GET ${HOSTS}`]: () => json(200, { items: [host("h1", "nas.lan"), host("h2", "10.0.0.5")] }),
     [`PATCH ${BASE}/e1`]: () => json(200, { device }),
     ...opts.routes,
@@ -111,15 +119,6 @@ afterEach(() => {
 });
 
 describe("the approvals of a device with an owner", () => {
-  it("uses compact text for empty grants and computer permissions", async () => {
-    await render(dev(true));
-    for (const id of ["delegations", "consents"]) {
-      const section = document.getElementById(id) as HTMLElement;
-      const empty = await within(section).findByText(en.signing.none);
-      expect(empty.closest('[data-part="empty-state"]')).toBeNull();
-    }
-  });
-
   it("owner device shows approvals, not network", async () => {
     await render(dev(true));
     const section = await screen.findByRole("region", { name: E.approvals.title });
@@ -130,6 +129,7 @@ describe("the approvals of a device with an owner", () => {
     // what the device may do, in the rule table's words
     const about = document.getElementById("about") as HTMLElement;
     expect(within(about).getByText(E.overview.rules.title)).toBeTruthy();
+    expect(within(about).queryByText(E.declarations.egressAllowlist)).toBeNull();
     expect(about.textContent).toContain(E.overview.rules.metadataValue);
     expect(about.textContent).toContain("~/.capybara/workspace/e1");
     // running outside the sandbox is off until the owner turns it on, on the computer
@@ -139,12 +139,51 @@ describe("the approvals of a device with an owner", () => {
     expect(findNestedBoxes(document.body)).toEqual([]);
   });
 
+  it.each([
+    ["en", "cgroup", "Process isolation", "cgroup", "until reboot"],
+    ["en", "process-group", "Process isolation", "Process group", "until reboot"],
+    ["zh", "cgroup", "进程隔离", "cgroup", "重启"],
+    ["zh", "process-group", "进程隔离", "进程组", "重启"],
+  ] as const)(
+    "discloses %s process isolation for %s on the owner's computer",
+    async (locale, containment, label, mode, residual) => {
+      const machine = { ...dev(true).machine, id: "private-machine-id", containment };
+      await render(dev(true, { machine }), { locale });
+      const about = document.getElementById("about") as HTMLElement;
+      const programs = within(about)
+        .getByText((locale === "zh" ? Z : E).overview.rules.groupPrograms)
+        .closest("li");
+      expect(programs?.textContent).toContain(label);
+      expect(programs?.textContent).toContain(mode);
+      expect(programs?.textContent?.includes(residual)).toBe(containment === "process-group");
+      expect(about.textContent).not.toContain(machine.id);
+      expect(about.textContent).not.toContain("process-group");
+      expect(findNestedBoxes(document.body)).toEqual([]);
+    },
+  );
+
+  it.each([
+    [true, null],
+    [true, undefined],
+    [true, "unrecognized"],
+    [false, "process-group"],
+  ] as const)(
+    "does not infer isolation from OS or connection (owner %s, report %s)",
+    async (owner, containment) => {
+      await render(dev(owner, { machine: { ...dev(true).machine, containment } }));
+      const about = document.getElementById("about") as HTMLElement;
+      expect(about.textContent).not.toContain("Process isolation");
+      expect(about.textContent).not.toContain("until reboot");
+    },
+  );
+
   it("a device without an owner keeps the network section and has no approvals", async () => {
     await render(dev(false));
     await screen.findByRole("tab", { name: E.detail.tabOverview });
     expect(document.getElementById("network")).not.toBeNull();
     expect(document.getElementById("approvals")).toBeNull();
-    expect(document.getElementById("about")?.textContent).not.toContain(E.overview.rules.title);
+    expect(document.getElementById("about")?.textContent).not.toContain(E.overview.rules.consent);
+    expect(screen.getByText(E.declarations.egressAllowlist)).toBeTruthy();
     expect(of("GET", HOSTS)).toHaveLength(0);
   });
 
@@ -202,62 +241,6 @@ describe("the approvals of a device with an owner", () => {
     await user.type(within(dialog).getByRole("textbox"), "nas.lan");
     await user.click(within(dialog).getByRole("button", { name: Z.approvals.revoke }));
     expect(await within(dialog).findByText(zh.errors.device.private_host_not_found)).toBeTruthy();
-  });
-});
-
-const DIGEST = `sha256:${"ab12cd34ef56".repeat(5)}abcd`;
-
-describe("host services (device model simplification §6.8)", () => {
-  it("lists the services the computer allows, read only, with how to revoke them", async () => {
-    await render(
-      dev(true, { hostServices: { state: "on", services: [{ id: "browser", digest: DIGEST }] } }),
-    );
-    const section = await screen.findByRole("region", { name: E.approvals.title });
-    const list = within(section).getByRole("list", { name: E.approvals.services });
-    expect(within(list).getByText("browser")).toBeTruthy();
-    // the digest only abbreviated
-    expect(section.textContent).not.toContain(DIGEST);
-    expect(section.textContent).toContain("sha256:ab12cd34ef56…");
-    expect(within(list).queryByRole("button")).toBeNull();
-    expect(within(section).getByText(E.approvals.servicesNote)).toBeTruthy();
-  });
-
-  it("the rules' host-services line follows the computer's answer", async () => {
-    const R = E.overview.rules;
-    for (const [state, text] of [
-      ["on", R.servicesOn],
-      ["off", R.servicesOff],
-      ["never", R.servicesNever],
-      [null, R.servicesUnknown],
-    ] as const) {
-      await render(dev(true, { hostServices: { state, services: [] } }));
-      await screen.findByRole("region", { name: E.approvals.title });
-      expect(document.getElementById("about")?.textContent).toContain(text);
-      cleanup();
-    }
-    expect(R.servicesNever).toContain("capybara-device services enable");
-    // spec §6.1: allowed services still ask on their first start; off asks when a plugin first asks
-    expect(R.servicesOn).toBe("Allowed by the owner; each service still asks on its first start");
-    expect(R.servicesOff).toBe(
-      "The computer asks its owner when a plugin first asks to run a program",
-    );
-  });
-
-  it.each(["off", "never", null] as const)(
-    "no services list unless the owner allows them (%s)",
-    async (state) => {
-      await render(
-        dev(true, { hostServices: { state, services: [{ id: "browser", digest: DIGEST }] } }),
-      );
-      await screen.findByRole("region", { name: E.approvals.title });
-      expect(screen.queryByRole("list", { name: E.approvals.services })).toBeNull();
-    },
-  );
-
-  it("a device without an owner lists no host services", async () => {
-    await render(dev(false));
-    await screen.findByRole("tab", { name: E.detail.tabOverview });
-    expect(screen.queryByRole("list", { name: E.approvals.services })).toBeNull();
   });
 });
 
@@ -329,95 +312,133 @@ describe("keep awake", () => {
   });
 });
 
-it("logged out device shows the keys view", async () => {
-  await render(dev(true, { loggedOut: true }));
-  expect(await screen.findByText(en.signing.loginHint)).toBeTruthy();
-});
-it("device page lists a page-started signing request", async () => {
-  const req = await signingRequest("machine-consent");
-  await render(dev(true), {
+it.each([
+  ["zh", true],
+  ["en", true],
+  ["zh", false],
+  ["en", undefined],
+] as const)(
+  "retirement hides internal IDs and submits only the snapshot (%s, sign-in %s)",
+  async (locale, retirementRequiresSignIn) => {
+    const copy = locale === "zh" ? zh.owner : en.owner;
+    const retirement = { machineId: "old", fence: "old-fence" };
+    await render(dev(true), {
+      locale,
+      routes: {
+        [`GET ${BASE}/e1/machine-consents`]: () =>
+          json(200, {
+            machineId: "other",
+            retirement,
+            retirementRequiresSignIn,
+            pending: false,
+            consents: [],
+            ceiling: null,
+          }),
+        [`POST ${BASE}/e1/retire-old-work`]: () =>
+          json(201, { outcome: "owner_acknowledged_uncertain" }),
+      },
+    });
+    expect(await screen.findByText(copy.reboot)).toBeTruthy();
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: copy.retire }));
+    const dialog = await screen.findByRole("dialog");
+    expect(dialog.textContent).toContain(copy.retireWarning.replace("{product}", "Capybara"));
+    expect(dialog.textContent?.includes(copy.retireSignIn)).toBe(retirementRequiresSignIn === true);
+    expect(document.body.textContent).not.toContain("old-fence");
+    expect(dialog.textContent).not.toContain("e1");
+    expect(calls.some((c) => c.method === "POST")).toBe(false);
+    await user.click(within(dialog).getByRole("button", { name: copy.retire }));
+    await waitFor(() =>
+      expect(bodyOf(of("POST", `${BASE}/e1/retire-old-work`)[0])).toEqual(retirement),
+    );
+  },
+);
+it("retires cloud debt with the returned opaque snapshot and null enrollment", async () => {
+  const retirement = { machineId: null, fence: "ab".repeat(32) };
+  await render(dev(false), {
     routes: {
       [`GET ${BASE}/e1/machine-consents`]: () =>
-        json(200, {
-          keys: [{ keyId: "other", fingerprint: "fp" }],
-          keysEpoch: "current",
-          signedSubjects: [],
-          consent: { outsideSandbox: "off", hostServices: "off", services: [] },
-        }),
-      [`GET ${BASE}/e1/signing-requests`]: () => json(200, { signingRequests: [req] }),
-    },
-  });
-  expect(await screen.findByText(req.statement.text.en)).toBeTruthy();
-});
-it("key remove signs a key-remove statement", async () => {
-  fakePasskey();
-  const keys = ["kid", "other"].map((keyId) => ({
-    keyId,
-    clientName: keyId,
-    credentialId: "AQ",
-    fingerprint: `${keyId}-fp`,
-    pinnedDeviceIds: ["e1"],
-  }));
-  const { client } = await render(dev(true), {
-    routes: {
-      "GET /api/v1/orgs/o1/signing-keys": () => json(200, { keys }),
-      [`GET ${BASE}/e1/machine-consents`]: () =>
-        json(200, { keys, keysEpoch: "current", signedSubjects: [] }),
-      "DELETE /api/v1/orgs/o1/signing-keys/kid": () => noContent(),
+        json(200, { retirement, pending: false, consents: [], ceiling: null, machineId: null }),
+      [`POST ${BASE}/e1/retire-old-work`]: () =>
+        json(409, { error: { code: "conflict", message: "stale" } }),
     },
   });
   const user = userEvent.setup();
-  const [remove] = await screen.findAllByText("Remove");
-  if (!remove) throw new Error("Missing Remove");
-  await user.click(remove);
-  await user.click(await screen.findByRole("button", { name: "Sign" }));
+  await user.click(await screen.findByText(en.owner.retire));
+  expect(screen.queryByText(en.owner.reboot)).toBeNull();
+  await user.click(
+    within(await screen.findByRole("dialog")).getByRole("button", { name: en.owner.retire }),
+  );
   await waitFor(() =>
-    expect(bodyOf(calls.find((c) => c.method === "DELETE"))).toMatchObject({
-      approvals: [{ statement: { kind: "key-remove", subject: "kid", keysEpoch: "current" } }],
+    expect(bodyOf(of("POST", `${BASE}/e1/retire-old-work`)[0])).toEqual(retirement),
+  );
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+});
+it("warns before lowering one local maximum and sends only that reduction", async () => {
+  await render(dev(true), { routes: { [`POST ${BASE}/e1/lower-ceiling`]: () => json(201, {}) } });
+  const user = userEvent.setup();
+  await user.click((await screen.findAllByText(en.owner.lower))[0] as HTMLElement);
+  const dialog = await screen.findByRole("dialog");
+  expect(dialog.textContent).toContain("change the setting locally");
+  await user.click(within(dialog).getByRole("button", { name: en.owner.lower }));
+  await waitFor(() =>
+    expect(bodyOf(of("POST", `${BASE}/e1/lower-ceiling`)[0])).toEqual({
+      machineId: "m1",
+      epoch: "enrolled",
+      ceilingRevision: 1,
+      outsideSandbox: false,
     }),
   );
-  expect(
-    JSON.stringify(
-      client
-        .getMutationCache()
-        .getAll()
-        .map((m) => m.state.variables),
-    ),
-  ).not.toContain("authenticatorData");
 });
-
-it("removes an applied machine permission with a signed removal", async () => {
-  fakePasskey();
-  const keys = [
-    {
-      keyId: "other",
-      clientName: "Passkey",
-      fingerprint: "abc",
-      credentialId: "AQ",
-      pinnedDeviceIds: ["e1"],
-    },
-  ];
-  const subject = JSON.stringify({ switch: "outside-sandbox" });
+it("reviews the complete changed digest and decides only its pending intent", async () => {
+  const digest = `sha256:${"a".repeat(64)}`;
   await render(dev(true), {
     routes: {
-      "GET /api/v1/orgs/o1/signing-keys": () => json(200, { keys }),
-      [`GET ${BASE}/e1/machine-consents`]: () =>
+      [`GET ${BASE}/e1/host-decisions`]: () =>
         json(200, {
-          keys,
-          keysEpoch: "current",
-          signedSubjects: [subject],
-          consent: { outsideSandbox: "on", hostServices: "off", services: [] },
+          pending: [
+            { intentId: "no-expiry", service: "browser.worker", digest },
+            { intentId: "review", service: "browser.main", digest, expiresAt: Date.now() + 60000 },
+          ],
         }),
-      [`DELETE ${BASE}/e1/machine-consents`]: () => noContent(),
+      [`POST ${BASE}/e1/host-decisions`]: () => json(201, {}),
     },
   });
-  const area = await screen.findByRole("region", { name: en.signing.consents });
   const user = userEvent.setup();
-  await user.click(within(area).getByText("Remove"));
-  await user.click(await screen.findByRole("button", { name: "Sign" }));
+  expect(await screen.findByText("browser.worker")).toBeTruthy();
+  await user.click(await screen.findByText(en.owner.allow));
+  const dialog = await screen.findByRole("dialog");
+  expect(dialog.textContent).toContain(digest);
+  await user.click(within(dialog).getByRole("button", { name: en.owner.allow }));
   await waitFor(() =>
-    expect(bodyOf(calls.find((c) => c.method === "DELETE"))).toMatchObject({
-      statement: { kind: "machine-consent-remove", subject },
+    expect(bodyOf(of("POST", `${BASE}/e1/host-decisions`)[0])).toEqual({
+      intentId: "review",
+      allow: true,
     }),
+  );
+});
+
+it("shows an expiry reminder, renewal link and revision-bound stop", async () => {
+  const grant = {
+    id: "g",
+    revision: 4,
+    conversationId: "c",
+    taskId: null,
+    expiresAt: Date.now() + 600000,
+    revokedAt: null,
+    scope: { kinds: [], directories: [], hosts: [], services: [], serviceScopes: {} },
+  };
+  await render(dev(true), {
+    routes: {
+      [`GET ${BASE}/e1/delegations`]: () => json(200, { delegations: [grant] }),
+      [`DELETE ${BASE}/e1/delegations/g`]: () => noContent(),
+    },
+  });
+  expect(await screen.findByText(en.owner.reminder)).toBeTruthy();
+  expect(screen.getByText(/local time · .* left/)).toBeTruthy();
+  expect(screen.getByText(en.owner.renew).closest("a")?.getAttribute("href")).toBe("/chat/c");
+  await userEvent.setup().click(screen.getByText(en.owner.revoke));
+  await waitFor(() =>
+    expect(bodyOf(of("DELETE", `${BASE}/e1/delegations/g`)[0])).toEqual({ expectedRevision: 4 }),
   );
 });

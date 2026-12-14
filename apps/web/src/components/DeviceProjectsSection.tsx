@@ -18,10 +18,12 @@ import { useState } from "react";
 import { ApiClientError } from "../lib/api";
 import {
   addDeviceProject,
+  confirmProject,
   type Device,
   type DeviceProjectList,
   type DeviceText,
   defaultProjectName,
+  deviceHasOwner,
   deviceText,
   normalizeProjectPath,
   projectBasePrefix,
@@ -34,7 +36,6 @@ import { keys } from "../lib/query/keys";
 import { useAppMutation } from "../lib/query/mutation";
 import { useErrorMessage } from "../lib/use-error-message";
 import { FormError } from "./form-error";
-import { useSigningRetry } from "./SigningCard";
 
 /** The project instruction file's name, a placeholder in the copy (never translated). */
 const FILE = "AGENTS.md";
@@ -86,6 +87,12 @@ export function DeviceProjectsSection({ orgId, device }: { orgId: string; device
   const t = useTranslations("devices.projects");
   const toast = useToast();
   const read = useDeviceProjects(orgId, device.id);
+  const errorMessage = useErrorMessage();
+  const review = useAppMutation({
+    fn: (p: DeviceProjectList["projects"][number]) => confirmProject(orgId, device.id, p),
+    invalidates: () => [keys.org(orgId).device(device.id)],
+    onError: (e) => toast.error(errorMessage(e)),
+  });
   const [adding, setAdding] = useState(false);
   const [removing, setRemoving] = useState<string | null>(null);
   if (read.isError && refused(read.error)) return null;
@@ -110,15 +117,28 @@ export function DeviceProjectsSection({ orgId, device }: { orgId: string; device
             rows={list.projects.map((p) => ({
               id: p.name,
               title: p.name,
-              meta: p.path,
+              meta: p.needsConfirmation
+                ? t("reviewPath", { device: device.name ?? device.id, id: device.id, path: p.path })
+                : p.path,
               actions: (
-                <Button
-                  density="dense"
-                  aria-label={t("removeLabel", { name: p.name })}
-                  onClick={() => setRemoving(p.name)}
-                >
-                  {t("remove")}
-                </Button>
+                <Stack direction="row" wrap>
+                  {p.needsConfirmation && (
+                    <Button
+                      density="dense"
+                      disabled={review.isPending}
+                      onClick={() => review.mutate(p)}
+                    >
+                      {t("reconfirm")}
+                    </Button>
+                  )}
+                  <Button
+                    density="dense"
+                    aria-label={t("removeLabel", { name: p.name })}
+                    onClick={() => setRemoving(p.name)}
+                  >
+                    {t("remove")}
+                  </Button>
+                </Stack>
               ),
             }))}
             empty={t("empty")}
@@ -211,10 +231,15 @@ function AddProjectDialog({
   const [name, setName] = useState("");
   const [failure, setFailure] = useState<{ field: "path" | "name" | "form"; message: string }>();
   const candidates = useQuery(deviceProjectCandidatesQuery(orgId, device.id));
-  const signing = useSigningRetry(orgId, device.id);
+  const resolved = normalizeProjectPath(path)
+    ? projectBasePrefix(base) + normalizeProjectPath(path)
+    : base;
   const add = useAppMutation({
     fn: (input: { path: string; name?: string }) =>
-      signing.retry((proof) => addDeviceProject(orgId, device.id, { ...input, ...proof })),
+      addDeviceProject(orgId, device.id, {
+        ...input,
+        ...(deviceHasOwner(device) && { confirmedPath: resolved }),
+      }),
     // a project's roots decide a conversation's permission preview there: read those again too
     // (never the suggestions, which would ask the device again)
     invalidates: () => [
@@ -299,7 +324,11 @@ function AddProjectDialog({
       }
     >
       <Stack gap={12}>
-        {signing.dialog}
+        {deviceHasOwner(device) && (
+          <Text variant="prose">
+            {t("reviewPath", { device: device.name ?? device.id, id: device.id, path: resolved })}
+          </Text>
+        )}
         <Field label={t("pathLabel")} help={t("pathHelp", { base })} {...pathError}>
           <Input
             value={path}

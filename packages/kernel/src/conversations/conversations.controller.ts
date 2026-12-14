@@ -323,6 +323,14 @@ class ExternalRequestParamsDto extends createZodDto(
   ExternalRequestParams,
   "ConversationExternalRequestParams",
 ) {}
+const LocalMode = z.strictObject({
+  expectedRevision: z.number().int().nonnegative().max(2147483646),
+  deviceId: z.string().min(1),
+  agent: z.string().min(1),
+  mode: z.string().min(1),
+  root: z.string().min(1),
+});
+class LocalModeDto extends createZodDto(LocalMode, "LocalAgentMode") {}
 class ExternalAnswerBodyDto extends createZodDto(
   ExternalAnswerBody,
   "ConversationExternalAnswer",
@@ -346,7 +354,7 @@ export class ConversationsController {
     @Inject(ExternalConversationsService)
     private readonly external: Pick<
       ExternalConversationsService,
-      "find" | "send" | "stop" | "answer"
+      "find" | "send" | "stop" | "answer" | "changeLocalMode"
     >,
   ) {}
 
@@ -756,6 +764,11 @@ export class ConversationsController {
     const p = requireUser(principal);
     const toExternal = async (): Promise<{ event: ConversationEvent } | null> => {
       if (!(await this.external.find(org.orgId, id, p.account.id))) return null;
+      if (p.via !== "session")
+        throw new ApiError(
+          "auth.session_required",
+          "Send local agent messages in a signed-in session.",
+        );
       const extra = NOT_EXTERNAL_FIELDS.filter((k) => body[k] !== undefined);
       if (extra.length > 0)
         throw new ApiError(
@@ -922,6 +935,18 @@ export class ConversationsController {
     return { runId: await this.conversations.abort(org.orgId, id, p.account.id) };
   }
 
+  @Post(":id/local-mode")
+  @SessionOnly()
+  @OrgAction("agents.use")
+  async localMode(
+    @CurrentPrincipal() p: Principal,
+    @CurrentOrg() org: OrgContext,
+    @Param("id") id: string,
+    @ZBody(LocalModeDto) body: z.infer<typeof LocalMode>,
+  ) {
+    return this.external.changeLocalMode(org.orgId, id, p, body);
+  }
+
   /**
    * The person's answer to a local agent's request (`external_request`, local agents spec Part 2,
    * call 8): 202 `{ event }`, the `external_request_answered` written once (the first answer wins;
@@ -939,15 +964,13 @@ export class ConversationsController {
     @ZParam(ExternalRequestParamsDto) params: z.infer<typeof ExternalRequestParams>,
     @ZBody(ExternalAnswerBodyDto) body: z.infer<typeof ExternalAnswerBody>,
   ): Promise<{ event: ConversationEvent }> {
-    const p = requireUser(principal);
     return {
       event: await this.external.answer(
         org.orgId,
         params.id,
-        p.account.id,
+        principal,
         params.requestId,
         body.optionId,
-        body.signingRequestId,
       ),
     };
   }

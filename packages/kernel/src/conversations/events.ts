@@ -42,7 +42,7 @@ import {
   TOOL_VIEW_LINE_MAX_CHARS,
   TOOL_VIEW_PATH_MAX_CHARS,
 } from "../tools/view.js";
-import { TargetSigningSchema } from "./external/external.schemas.js";
+
 import { AllowedProfilesSchema } from "./permission-profiles.schemas.js";
 
 /** Code-point ordering is independent of the host locale and UTF-16 surrogate ordering. */
@@ -313,7 +313,7 @@ export const PermissionContextV2Schema = z
     }
     if (s.filesystem.kind === "scoped") {
       const { writeDirectories } = s.filesystem;
-      // An owner device can use an unsigned project as its working directory with workspace-only writes.
+      // An owner device can use an unconfirmed project as its working directory with workspace-only writes.
       if (p.sandbox?.owner !== true && !writeDirectories.includes(s.workingRoot))
         reject("Writable roots must include the working root");
       if (new Set(writeDirectories).size > 64) reject("At most 64 roots are allowed");
@@ -971,40 +971,6 @@ const externalId = z.string().regex(EXTERNAL_EVENT_ID_RE);
  * 读出时按写入时的形状原样返回。
  */
 export const ConversationEventSchema = z.discriminatedUnion("type", [
-  ev(
-    "machine_consent_requested",
-    z.object({
-      kind: z.literal("machine-consent"),
-      signingRequest: z.object({
-        id: z.uuid(),
-        statement: z.record(z.string(), z.unknown()),
-        challenge: z.string(),
-        reason: z.string().optional(),
-        answerBy: z.number().int().optional(),
-        allowCredentials: z.array(
-          z.object({ type: z.literal("public-key"), id: z.string(), keyId: z.string() }),
-        ),
-      }),
-    }),
-  ),
-  ev("project_signature_completed", z.object({ signingRequestId: z.uuid() })),
-  ev("machine_consent_signed", z.object({ signingRequestId: z.uuid() })),
-  ev(
-    "project_signature_requested",
-    z.object({
-      projectName: z.string(),
-      reason: z.enum(["missing", "failed"]),
-      signingRequest: z.object({
-        id: z.uuid(),
-        statement: z.record(z.string(), z.unknown()),
-        challenge: z.string(),
-        answerBy: z.number().int().optional(),
-        allowCredentials: z.array(
-          z.object({ type: z.literal("public-key"), id: z.string(), keyId: z.string() }),
-        ),
-      }),
-    }),
-  ),
   ev("permission_context", PermissionContextV2Schema),
   /**
    * An ask addressed to the conversation's person that the profile decided without asking (Auto,
@@ -1658,6 +1624,8 @@ export const ConversationEventSchema = z.discriminatedUnion("type", [
       toolKey: z.string(),
       content: z.string(),
       isError: z.boolean(),
+      /** Recovery after dispatch with no confirmed command outcome. */
+      recovery: z.literal("uncertain").optional(),
       outputId: z.string().optional(),
       contentTypes: z.array(z.string()).optional(),
       /**
@@ -1745,8 +1713,6 @@ export const ConversationEventSchema = z.discriminatedUnion("type", [
       approvalId: z.string(),
       toolKey: z.string(),
       expiresAt: z.string(),
-      /** Signing is available through the approval detail in the owner's signed-in session. */
-      signatureRequired: z.literal(true).optional(),
       /** Which rule asked a tool approval (UI refresh B; display only; absent on the other asks). */
       policy: z
         .enum(["agent", "connector", "member", "default", "role", "org", "fixed"])
@@ -2394,6 +2360,12 @@ export const ConversationEventSchema = z.discriminatedUnion("type", [
       text: externalText,
       interrupt: z.boolean(),
       deliverySeq: z.number().int().positive(),
+      localAuthority: z
+        .union([
+          z.object({ modeId: z.string() }),
+          z.object({ bindingId: z.string(), revision: z.number().int() }),
+        ])
+        .optional(),
     }),
   ),
   /**
@@ -2424,6 +2396,8 @@ export const ConversationEventSchema = z.discriminatedUnion("type", [
   ev(
     "external_request",
     z.object({
+      treeId: externalId,
+      turnId: externalId,
       requestId: externalId,
       title: externalTitle,
       detail: externalText.optional(),
@@ -2431,7 +2405,11 @@ export const ConversationEventSchema = z.discriminatedUnion("type", [
         .array(
           z.object({
             id: z.string().regex(EXTERNAL_OPTION_ID_RE),
-            signing: TargetSigningSchema.optional(),
+            answer: z
+              .strictObject({
+                decision: z.enum(["allow", "allow-session", "deny", "cancel", "choice"]),
+              })
+              .optional(),
             label: z.object({
               zh: z.string().max(EXTERNAL_EVENT_LIMITS.titleChars),
               en: z.string().max(EXTERNAL_EVENT_LIMITS.titleChars),
@@ -2472,7 +2450,12 @@ export const ConversationEventSchema = z.discriminatedUnion("type", [
    */
   ev(
     "external_turn",
-    z.object({ state: z.enum(["ended", "failed"]), error: externalText.optional() }),
+    z.object({
+      state: z.enum(["ended", "failed"]),
+      treeId: externalId.optional(),
+      turnId: externalId.optional(),
+      error: externalText.optional(),
+    }),
   ),
 ]);
 

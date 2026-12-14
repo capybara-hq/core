@@ -4,12 +4,9 @@ import {
   type ExecResult,
   isDeviceRequestNotSent,
   isSandboxOperationOutcomeUnknownError,
-  isSandboxPermissionUnsupportedError,
   isSandboxScopeDeniedError,
   isSandboxWorkUnsettledError,
-  type NetworkBlockedHost,
   outsideSandboxConsentOf,
-  signedApprovalRefusalOf,
   ToolError,
   type ToolSpec,
 } from "@capybara-hq/plugin-sdk";
@@ -26,17 +23,14 @@ import {
 import { taskReasonText } from "../../../background/render.js";
 import type { BackgroundTaskRow } from "../../../background/store.js";
 import type { KernelConfig } from "../../../config/schema.js";
-import { ApiError } from "../../../errors.js";
+import type { ExecPresentation } from "../../../sandbox/held-operations.js";
 import { isEscalationGrantMissing } from "../../../sandbox/operation-authority-types.js";
 import { launchRefusedText, operationIdFor } from "../../../sandbox/operation-intents.js";
-import { outsideConsentOffered } from "../../../sandbox/outside-consent-text.js";
 import {
   ESCALATION_JUSTIFICATION_MAX_CHARS,
   ESCALATION_RETRY_HINT,
   SANDBOX_ESCALATED,
 } from "../../../sandbox/review/permission-candidate.js";
-import { SIGNATURE_REFUSAL_TEXT } from "../../../sandbox/signature-refusal-text.js";
-import { SIGNATURE_UNAVAILABLE_TEXT } from "../../../signing/signing-requests.service.js";
 import type { DenialHint } from "../../network-asks.js";
 import { privateAskHosts, type ReportedHost } from "../../private-asks.js";
 import type { BuiltinCallContext, BuiltinResult, BuiltinTool } from "../../registry.js";
@@ -188,7 +182,7 @@ export interface BashInput {
 const msFor = (input: BashInput, maxSeconds: number): number =>
   Math.min(input.timeout ?? BASH_DEFAULT_TIMEOUT_SECONDS * 1000, maxSeconds * 1000);
 
-/** Resolve the effect fields before asking for a signed outside-sandbox approval.
+/** Resolve the effect fields before asking for an outside-sandbox approval.
  * Bash has no environment input. Owner-device Bash sends no env override in either launch mode.
  */
 export function planOutsideExec(
@@ -308,8 +302,8 @@ export async function runInBackgroundManaged(
   const cfg = deps.config.get();
   const maxMs = backgroundMaxSeconds(cfg) * 1000;
   const requested = input.timeout;
-  const signed = ctx.outsideExec;
-  const seconds = (signed?.timeoutMs ?? backgroundTimeoutMs(input, cfg)) / 1000;
+  const reviewedExec = ctx.outsideExec;
+  const seconds = (reviewedExec?.timeoutMs ?? backgroundTimeoutMs(input, cfg)) / 1000;
   const root = sandboxConversationOf(ctx);
   const maxTasks = cfg.sandbox.background.maxTasks;
   const description = input.description ?? clip(input.command, 120);
@@ -328,7 +322,7 @@ export async function runInBackgroundManaged(
         "Background tasks are not available on this device; call Bash without run_in_background.",
       );
     }
-    const id = signed?.background?.taskId ?? newTaskId();
+    const id = reviewedExec?.background?.taskId ?? newTaskId();
     const startedAt = new Date();
     const deadlineAt = new Date(startedAt.getTime() + seconds * 1000);
     const reserved = await reserveManaged(
@@ -345,11 +339,12 @@ export async function runInBackgroundManaged(
         command: input.command,
         operationId,
         workingRoot: s.workingRoot,
-        outputPath: signed?.background?.outputPath ?? managedTaskArtifactPath(s.workingRoot, id),
+        outputPath:
+          reviewedExec?.background?.outputPath ?? managedTaskArtifactPath(s.workingRoot, id),
         startedAt,
         deadlineAt,
         retainUntil: new Date(
-          signed?.background?.retainUntilMs ??
+          reviewedExec?.background?.retainUntilMs ??
             deadlineAt.getTime() + cfg.tools.outputRetentionDays * 86_400_000,
         ),
       },
@@ -367,9 +362,9 @@ export async function runInBackgroundManaged(
       return { kind: "launched", task } satisfies ManagedLaunch;
     try {
       await start(s.h, {
-        command: signed?.command ?? input.command,
-        cwd: signed?.cwd ?? task.workingRoot,
-        ...(signed?.env !== undefined && { env: signed.env }),
+        command: reviewedExec?.command ?? input.command,
+        cwd: reviewedExec?.cwd ?? task.workingRoot,
+        ...(reviewedExec?.env !== undefined && { env: reviewedExec.env }),
         timeoutMs: task.deadlineAt.getTime() - task.startedAt.getTime(),
         maxOutputBytes: LAUNCH_MAX_OUTPUT_BYTES,
         taskId: task.id,
@@ -523,8 +518,6 @@ function launchUnconfirmed(taskId: string, text: string): BuiltinResult {
 function launchRefusedWhy(e: unknown): { why: string; text?: string } {
   if (e instanceof OutsideExecSubjectMismatch)
     return { why: OUTSIDE_EXEC_MISMATCH_TEXT, text: OUTSIDE_EXEC_MISMATCH_TEXT };
-  if (e instanceof ApiError && e.code === "signature_unavailable")
-    return { why: SIGNATURE_UNAVAILABLE_TEXT, text: SIGNATURE_UNAVAILABLE_TEXT };
   if (isEscalationGrantMissing(e)) return { why: ESCALATION_GRANT_MISSING_LAUNCH_WHY };
   if (e instanceof PermissionAdmissionUnavailable) {
     const text = admissionUnavailableText(e.cause);
@@ -533,14 +526,9 @@ function launchRefusedWhy(e: unknown): { why: string; text?: string } {
   if (isSandboxWorkUnsettledError(e))
     return { why: WORK_UNSETTLED_TOOL_TEXT, text: WORK_UNSETTLED_TOOL_TEXT };
   // the machine's owner has not allowed running it outside the sandbox (yet)
-  const signature = signedApprovalRefusalOf(e);
-  if (signature) {
-    const text = SIGNATURE_REFUSAL_TEXT[signature.reason];
-    return { why: text, text };
-  }
   const consent = outsideSandboxConsentOf(e);
   if (consent) {
-    const text = outsideSandboxConsentText(consent, outsideConsentOffered(e));
+    const text = outsideSandboxConsentText(consent);
     return { why: text, text };
   }
   return {
@@ -549,11 +537,9 @@ function launchRefusedWhy(e: unknown): { why: string; text?: string } {
         ? "not_sent"
         : isSandboxScopeDeniedError(e)
           ? "denied"
-          : isSandboxPermissionUnsupportedError(e)
-            ? "unsupported"
-            : e instanceof ToolError
-              ? "failed"
-              : undefined,
+          : e instanceof ToolError
+            ? "failed"
+            : undefined,
     ),
   };
 }
@@ -564,9 +550,7 @@ function launchRefusedWhy(e: unknown): { why: string; text?: string } {
  */
 const isRefusal = (e: unknown): boolean =>
   !isSandboxOperationOutcomeUnknownError(e) &&
-  (isSandboxScopeDeniedError(e) ||
-    isSandboxPermissionUnsupportedError(e) ||
-    e instanceof ToolError);
+  (isSandboxScopeDeniedError(e) || e instanceof ToolError);
 
 /**
  * Sandbox-specific signals in a command's output: the EPERM a Seatbelt or Landlock write denial
@@ -601,19 +585,12 @@ const closedAddress = (host: string): boolean => {
 const AUTH_FAILURE_RE =
   /Permission denied \(publickey|Host key verification failed|Authentication failed|authentication required|could not read (?:Username|Password)|Bad credentials|invalid credentials|remote: Permission to \S+ denied|The requested URL returned error: 40[13]|\b401 Unauthorized\b/i;
 /**
- * The hosts a device without an owner refused a command (`network.blocked`). A device with an
- * owner reports its private-network asks instead (`ExecNetworkReport`), which are no refusal of
- * the public network and no host list here.
- */
-export const blockedHostsOf = (r: ExecResult): NetworkBlockedHost[] =>
-  r.network !== undefined && "blocked" in r.network ? r.network.blocked : [];
-/**
  * A device with an owner's network report (`ExecNetworkReport`): the private addresses the
  * command was refused, asked as class `private` ({@link privateAskHosts}: never metadata), and the
  * private hosts it reached. Empty lists for any other report.
  */
 export const ownerNetworkOf = (r: ExecResult): { asks: ReportedHost[]; privateAccess: string[] } =>
-  r.network !== undefined && "asks" in r.network
+  r.network !== undefined
     ? {
         asks: privateAskHosts(r.network.asks),
         privateAccess: [...new Set(r.network.privateAccess.map((h) => h.toLowerCase()))],
@@ -621,7 +598,7 @@ export const ownerNetworkOf = (r: ExecResult): { asks: ReportedHost[]; privateAc
     : { asks: [], privateAccess: [] };
 /**
  * How a finished command failed in a way the OS sandbox may have caused: `network` for a host the
- * device refused (`network.blocked`), the proxy's refusal or a direct connect to a closed address;
+ * device refused (`network.asks`), the proxy's refusal or a direct connect to a closed address;
  * `other` for a sandbox-specific message; null when neither, or on a credential or auth failure.
  */
 export const sandboxDenial = (r: ExecResult): "network" | "other" | null => {
@@ -629,7 +606,6 @@ export const sandboxDenial = (r: ExecResult): "network" | "other" | null => {
   const out = `${r.stdout}\n${r.stderr}`;
   if (AUTH_FAILURE_RE.test(out)) return null;
   if (
-    blockedHostsOf(r).length > 0 ||
     ownerNetworkOf(r).asks.length > 0 ||
     SANDBOX_PROXY_REFUSED_RE.test(out) ||
     [...out.matchAll(DIRECT_CONNECT_FAILED_RE)].some((m) => closedAddress(m[1] as string))
@@ -689,6 +665,63 @@ async function withEscalationHint<T>(ctx: BuiltinCallContext, fn: () => Promise<
   }
 }
 
+/** Rebuild the text and display of an already-finished command without running the tool. */
+export function recoveredBashResult(
+  input: BashInput,
+  recorded: {
+    result: ExecResult;
+    workspace: string;
+    timeoutMs: number | undefined;
+    presentation?: ExecPresentation | undefined;
+  },
+  maxSeconds: number,
+) {
+  const asked = msFor(input, maxSeconds);
+  const ms = recorded.timeoutMs ?? asked;
+  const r = recorded.result;
+  const saved = recorded.presentation;
+  const lowered = saved?.lowered ?? timeoutReduction(input.timeout, maxSeconds * 1000);
+  return {
+    text: withNotices(
+      saved?.notices ?? [],
+      formatExec(r, ms / 1000, saved?.clamped ?? ms < asked, recorded.workspace) +
+        lowered +
+        (saved?.deferHint ? "" : (saved?.hint ?? "")),
+    ),
+    deferredHint: saved?.deferHint ? saved.hint : "",
+    isError: r.timedOut || r.exitCode === null || saved?.projectRefusal !== undefined,
+    view: commandView(input.description, r),
+    display: commandDisplay(input.command, r, ms / 1000),
+  };
+}
+
+function commandView(description: string | undefined, r: ExecResult) {
+  return {
+    kind: "command" as const,
+    ...(description !== undefined && { description }),
+    exitCode: r.exitCode,
+    timedOut: r.timedOut,
+  };
+}
+
+function commandDisplay(command: string, r: ExecResult, seconds: number) {
+  const shown = clip(command, 120);
+  return r.timedOut
+    ? display(`命令超时（${seconds} 秒）：${shown}`, `Command timed out (${seconds}s): ${shown}`)
+    : r.exitCode === null
+      ? display(`命令被中止：${shown}`, `Command stopped: ${shown}`)
+      : display(
+          `运行命令（退出码 ${r.exitCode}）：${shown}`,
+          `Ran command (exit ${r.exitCode}): ${shown}`,
+        );
+}
+
+function timeoutReduction(requested: number | undefined, maxMs: number) {
+  return requested !== undefined && requested > maxMs
+    ? `\n[timeout ${requested} ms is over the deployment maximum; it was lowered to ${maxMs} ms.]`
+    : "";
+}
+
 /** 内置工具 `Bash`：在本对话的沙箱里执行命令。 */
 export function sandboxBashTool(deps: SandboxToolDeps): BuiltinTool {
   return {
@@ -722,10 +755,34 @@ export function sandboxBashTool(deps: SandboxToolDeps): BuiltinTool {
       let workspace = DEFAULT_SANDBOX_ROOTS.workspace;
       // the device the command ran on (a refused network host is asked about there)
       let deviceId = "";
+      const facts = {
+        ...(ctx.sandboxEscalation !== undefined && { escalation: ctx.sandboxEscalation }),
+        ...(ctx.sandboxEscalationRefusal !== undefined && {
+          refusal: ctx.sandboxEscalationRefusal,
+        }),
+      };
+      let saved: ExecPresentation | undefined;
+      const present = async (
+        r: ExecResult,
+        notices: readonly string[],
+      ): Promise<ExecPresentation> => {
+        const projectRefusal = r.dropped?.length
+          ? await ctx.projectWriteRefusal?.(r.dropped)
+          : undefined;
+        saved = {
+          notices,
+          clamped: ms < askedMs,
+          lowered: timeoutReduction(requested, maxMs),
+          ...(projectRefusal && { projectRefusal }),
+          deferHint: deviceId !== "" && ownerNetworkOf(r).asks.length > 0,
+          hint: projectRefusal ? `\n[sandbox] ${projectRefusal}` : sandboxDenialHint(r, facts),
+        };
+        return saved;
+      };
       const { value: r, notices } = await withEscalationHint(ctx, () =>
         inToolSandbox(deps, ctx, (s) => {
           const left = Math.floor(runTimeLeftMs(ctx.runDeadline) / 1000) * 1000;
-          // Acquisition can consume the run budget. Changing timeoutMs would invalidate the signature.
+          // Acquisition can consume the run budget. Changing timeoutMs would invalidate the reviewed command.
           if (ctx.outsideExec && ctx.outsideExec.timeoutMs > left)
             throw new ToolError(
               "The approved command no longer fits in this run. Retry with a shorter timeout or start a new run.",
@@ -734,6 +791,7 @@ export function sandboxBashTool(deps: SandboxToolDeps): BuiltinTool {
           workspace = s.roots.workspace;
           deviceId = s.deviceId;
           return s.p.exec(s.h, {
+            present: (result) => present(result, s.notices ?? []),
             command: ctx.outsideExec?.command ?? command,
             ...(ctx.outsideExec?.env !== undefined && { env: ctx.outsideExec.env }),
             // the working root: a bound project's root, else the workspace
@@ -745,32 +803,20 @@ export function sandboxBashTool(deps: SandboxToolDeps): BuiltinTool {
         }),
       );
       const owner = ownerNetworkOf(r);
-      const blocked: ReportedHost[] = [...blockedHostsOf(r), ...owner.asks];
+      const blocked = owner.asks;
       // kernel-internal (auto mode spec §6, P-D13): `gh auth login --web`'s device code, which the
       // pipeline shows to the person. It never becomes part of the result the model sees.
       const loginCode = parseDeviceCode(`${r.stdout}\n${r.stderr}`);
       const seconds = ms / 1000;
-      const clamped = ms < askedMs;
-      const shown = clip(command, 120);
-      const lowered =
-        requested !== undefined && requested > maxMs
-          ? `\n[timeout ${requested} ms is over the deployment maximum; it was lowered to ${maxMs} ms.]`
-          : "";
-      const facts = {
-        ...(ctx.sandboxEscalation !== undefined && { escalation: ctx.sandboxEscalation }),
-        ...(ctx.sandboxEscalationRefusal !== undefined && {
-          refusal: ctx.sandboxEscalationRefusal,
-        }),
-      };
-      // refused hosts become network notes in the pipeline, which picks the denial line that goes
-      // with them (`denialHintFor`): none after an address note that says how to run outside the
-      // sandbox, so the result carries one instruction about it
-      const reported = blocked.length > 0 && deviceId !== "";
-      const projectRefusal = r.dropped?.length
-        ? await ctx.projectWriteRefusal?.(r.dropped)
-        : undefined;
+      const {
+        clamped,
+        lowered,
+        projectRefusal,
+        hint,
+        deferHint: reported,
+      } = saved ?? (await present(r, notices));
       const denialHint: DenialHint = {
-        full: projectRefusal ? `\n[sandbox] ${projectRefusal}` : sandboxDenialHint(r, facts),
+        full: hint,
         afterAddressFact: sandboxDenialHint(r, facts, true),
       };
       const text =
@@ -779,23 +825,8 @@ export function sandboxBashTool(deps: SandboxToolDeps): BuiltinTool {
         content: [{ type: "text", text: withNotices(notices, text) }],
         isError: r.timedOut || r.exitCode === null || projectRefusal !== undefined,
         // display only: a non-zero exit is information on the row (not a failure), like `isError`
-        view: {
-          kind: "command",
-          ...(description !== undefined && { description }),
-          exitCode: r.exitCode,
-          timedOut: r.timedOut,
-        },
-        display: r.timedOut
-          ? display(
-              `命令超时（${seconds} 秒）：${shown}`,
-              `Command timed out (${seconds}s): ${shown}`,
-            )
-          : r.exitCode === null
-            ? display(`命令被中止：${shown}`, `Command stopped: ${shown}`)
-            : display(
-                `运行命令（退出码 ${r.exitCode}）：${shown}`,
-                `Ran command (exit ${r.exitCode}): ${shown}`,
-              ),
+        view: commandView(description, r),
+        display: commandDisplay(command, r, seconds),
         // kernel-internal: the pipeline asks the device owner or writes notes (spec §6.2)
         ...((reported || (owner.privateAccess.length > 0 && deviceId !== "")) && {
           networkReport: {

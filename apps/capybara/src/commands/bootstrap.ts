@@ -58,6 +58,7 @@ const ACTION_TEXT: Record<BootstrapEntryResult["action"], string> = {
   upgraded: "upgraded",
   kept: "kept",
   imported: "imported into the catalog",
+  refused: "activation refused",
   required_cleared: "no longer required",
 };
 

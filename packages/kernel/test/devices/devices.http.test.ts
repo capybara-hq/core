@@ -4,6 +4,7 @@ import { mkdtemp, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { deviceExecTag } from "@capybara-hq/plugin-sdk";
 import { DEVICE_DIAL_IN_PROTOCOL } from "@capybara-hq/plugin-sdk/device-protocol";
 import { startTestPostgres, startTestRedis, type TestContainer } from "@capybara-hq/testing";
 import { sql } from "kysely";
@@ -245,7 +246,9 @@ describe("devices API", () => {
       }
       expect(await countDevices(newcomer.id)).toBe(0);
       const bound = await existing.req({ method: "GET", url: `${base()}/${device.id}` });
-      expect(bound.json()).toMatchObject({ device: { provider: "device-fake", available: true } });
+      expect(bound.json()).toMatchObject({
+        device: { provider: { id: "device-fake" }, available: true },
+      });
       const before = new Set(await fakeFileSystems(root));
       await use(at, async () => {});
       const files = (await fakeFileSystems(root)).find((id) => !before.has(id));
@@ -270,7 +273,7 @@ describe("devices API", () => {
       name: "Repo",
       isDefault: false,
       ownerKind: "personal",
-      provider: "device-fake",
+      provider: { id: "device-fake" },
       dialIn: false,
       available: true,
       online: null,
@@ -571,6 +574,45 @@ describe("devices API", () => {
     expect((err as ApiError).code).toBe("device.not_found");
   });
 
+  it("explains an incompatible device on list and detail without exposing bootstrap metadata", async () => {
+    const me = await member();
+    const id = randomUUID();
+    const hash = "a".repeat(64);
+    const pin = {
+      name: "device-local",
+      version: "1.0.0",
+      action: "refused",
+      leftDisabled: {
+        code: "incompatible_extension_point",
+        offered: "device-provider@1",
+        accepted: "device-provider@2",
+        message: "Update the device plugin.",
+      },
+    };
+    await sql`INSERT INTO capybara.devices (id, org_id, owner_kind, owner_account_id, name, provider)
+      VALUES (${id}, ${orgId}, 'personal', ${me.id}, 'Old laptop', 'device-local')`.execute(raw);
+    await sql`INSERT INTO capybara.bootstrap_runs (manifest_sha256, completed_at, results)
+      VALUES (${hash}, now(), ${JSON.stringify([pin])}::jsonb)`.execute(raw);
+    try {
+      const list = await me.req({ method: "GET", url: base() });
+      const detail = await me.req({ method: "GET", url: `${base()}/${id}` });
+      for (const device of [
+        (list.json() as DeviceList).items.find((d) => d.id === id),
+        detail.json().device,
+      ]) {
+        expect(device).toMatchObject({
+          available: false,
+          unavailableReason: "incompatible_extension_point",
+        });
+        expect(JSON.stringify(device)).not.toContain("device-provider@");
+      }
+    } finally {
+      await sql`DELETE FROM capybara.bootstrap_runs WHERE manifest_sha256 = ${hash}`.execute(raw);
+    }
+    const restored = await me.req({ method: "GET", url: `${base()}/${id}` });
+    expect(restored.json().device).not.toHaveProperty("unavailableReason");
+  });
+
   it("a leftover device of a provider that no longer exists (@local) is deleted and cleaned up", async () => {
     const me = await member();
     // a local device from before local devices left the kernel: bound to `@local` for life, with
@@ -583,7 +625,7 @@ describe("devices API", () => {
       VALUES (${orgId}, ${id}, ${me.id}, ${randomUUID()}, 'mbp', 'darwin', 'arm64')`.execute(raw);
     const list = await me.req({ method: "GET", url: base() });
     expect((list.json() as DeviceList).items.find((d) => d.id === id)).toMatchObject({
-      provider: "@local",
+      provider: { id: "@local", declarations: null },
       available: false,
     });
     const del = await me.req({ method: "DELETE", url: `${base()}/${id}` });
@@ -666,7 +708,11 @@ describe("device providers (device-provider spec §6.1)", () => {
     const m = await member();
     const before = new Set(await fakeFileSystems(root));
     const onB = await create(m.req, "On B", "device-fake-b");
-    expect(onB).toMatchObject({ provider: "device-fake-b", available: true, dialIn: false });
+    expect(onB).toMatchObject({
+      provider: { id: "device-fake-b" },
+      available: true,
+      dialIn: false,
+    });
     const created = await db
       .selectFrom("audit_events")
       .select("detail")
@@ -685,17 +731,17 @@ describe("device providers (device-provider spec §6.1)", () => {
     try {
       const onA = await create(m.req, "On A", "device-fake");
       const got = await m.req({ method: "GET", url: `${base()}/${onA.id}` });
-      expect((got.json() as { device: DeviceView }).device.provider).toBe("device-fake");
+      expect((got.json() as { device: DeviceView }).device.provider?.id).toBe("device-fake");
     } finally {
       await setDefaultProvider("device-fake");
     }
     const again = await m.req({ method: "GET", url: `${base()}/${onB.id}` });
-    expect((again.json() as { device: DeviceView }).device.provider).toBe("device-fake-b");
+    expect((again.json() as { device: DeviceView }).device.provider?.id).toBe("device-fake-b");
   });
 
   it("POST /devices without provider uses the org default; with none answers device.provider_required", async () => {
     const m = await member();
-    expect((await create(m.req, "Default one")).provider).toBe("device-fake");
+    expect((await create(m.req, "Default one")).provider?.id).toBe("device-fake");
     const created = await db
       .selectFrom("audit_events")
       .select("detail")
@@ -721,7 +767,7 @@ describe("device providers (device-provider spec §6.1)", () => {
         expect(await checkCreate(m.id, "No default").catch((e: ApiError) => e.code)).toBe(
           "device.provider_required",
         );
-        expect((await create(m.req, `Named ${stale}`, "device-fake-b")).provider).toBe(
+        expect((await create(m.req, `Named ${stale}`, "device-fake-b")).provider?.id).toBe(
           "device-fake-b",
         );
       } finally {
@@ -757,7 +803,7 @@ describe("device providers (device-provider spec §6.1)", () => {
     } finally {
       await setEnabled("device-fake-b", true);
     }
-    expect((await create(m.req, "x", "device-fake-b")).provider).toBe("device-fake-b");
+    expect((await create(m.req, "x", "device-fake-b")).provider?.id).toBe("device-fake-b");
   });
 
   it("GET /devices lists the providers on in the org and the default provider; no cloudAvailable", async () => {
@@ -884,14 +930,16 @@ describe("device providers (device-provider spec §6.1)", () => {
   it("a device carries its provider's display name, also while the provider is off", async () => {
     const m = await member();
     const onB = await create(m.req, "Named", "device-fake-b");
-    expect(onB.providerDisplayName).toEqual(
+    expect(onB.provider).toMatchObject({ id: "device-fake-b", declarations: { owner: false } });
+    expect(onB.sandbox).not.toHaveProperty("support");
+    expect(onB.provider?.displayName).toEqual(
       (await k.app.get(ExtensionDisplayNames).get("device-fake-b")) ?? null,
     );
     await setEnabled("device-fake-b", false);
     try {
       const off = (await list(m.req)).items.find((d) => d.id === onB.id);
       expect(off).toMatchObject({ available: false });
-      expect(off?.providerDisplayName).toEqual(onB.providerDisplayName);
+      expect(off?.provider?.displayName).toEqual(onB.provider?.displayName);
     } finally {
       await setEnabled("device-fake-b", true);
     }
@@ -915,14 +963,14 @@ describe("device providers (device-provider spec §6.1)", () => {
     try {
       const l = await list(m.req);
       expect(l.items.find((e) => e.id === onB.id)).toMatchObject({
-        provider: "device-fake-b",
+        provider: { id: "device-fake-b" },
         available: false,
         report: stored,
       });
       expect(l.items.find((e) => e.id === onB.id)).not.toHaveProperty("demotedFrom");
       // the person's default on device-fake is untouched
       expect(l.items.find((e) => e.isDefault)).toMatchObject({
-        provider: "device-fake",
+        provider: { id: "device-fake" },
         available: true,
       });
     } finally {
@@ -984,16 +1032,11 @@ describe("a cloud device's sandbox network (approval-only profiles design)", () 
     const intent = async (network: Record<string, unknown>) => {
       const operationId = randomUUID();
       const scope = {
-        operationId,
-        deviceId,
-        rootConversationId: conversationId,
-        profileRevision: 0,
-        ceilingRevision: "test",
-        profile: "full-access",
-        actor: { accountId, conversationId },
-        tag: "test",
-        filesystem: { kind: "scoped", projectRoot: "/w", writeRoots: ["/w"] },
-        network,
+        rules: {
+          writeRoots: "instance",
+          privateHosts: [],
+          publicNetwork: network.kind === "open-public" ? "open" : { allowlist: network.hosts },
+        },
       };
       await db
         .insertInto("sandbox_operation_intents")
@@ -1009,13 +1052,14 @@ describe("a cloud device's sandbox network (approval-only profiles design)", () 
           ordinal: 0,
           method: "exec",
           input_hash: "a".repeat(64),
-          admission_hash: "b".repeat(64),
+          tag: deviceExecTag(Date.now(), randomUUID()),
           input: "{}",
-          scope: JSON.stringify(scope),
+          rules: JSON.stringify(scope.rules),
           epochs: JSON.stringify({ platform: 0, org: 0, device: 0, root: 0 }),
           provider: "device-fake",
           provider_version: "test",
-          instance_generation: "test",
+          instance_id: deviceId,
+          instance_created_at: new Date(),
           deadline: new Date(Date.now() + 30_000),
           retain_until: new Date(Date.now() + 60_000),
           state: "admitted",

@@ -345,6 +345,17 @@ export const listAdminExtensions = () =>
   apiFetch<{
     extensions: AdminExtension[];
     drainSeconds: number;
+    bootstrapRefusals: {
+      name: string;
+      version: string;
+      action: "refused";
+      leftDisabled: {
+        code: "incompatible_extension_point";
+        offered: string;
+        accepted: string;
+        message: string;
+      };
+    }[];
     dataKept?: DataKeptExtension[];
   }>(base);
 

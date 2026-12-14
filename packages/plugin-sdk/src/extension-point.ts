@@ -37,7 +37,7 @@ const info = (
 /** The registered extension points. All implementations are consumed through kernel services. */
 export const EXTENSION_POINTS: Record<string, ExtensionPointInfo> = {
   "device-provider": info(
-    [1],
+    [2],
     "Provides devices (an instance plus kept files) agents run commands in: containers, microVMs, connected machines.",
     "multi",
     true,

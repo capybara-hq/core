@@ -98,15 +98,11 @@ export function reviewPermissionRows(set: PermissionSet) {
 }
 
 /**
- * Review digest: the first 16 hex digits of `sha256(permissionKeys(set).join("\n"))`; with migration
- * warnings or signing texts their reviewed contents are folded in. The caller sends it back when approving, and approval is refused when it
- * differs from the one recomputed now (permissions or warnings changed after the review,
- * `extension.approval_stale`).
+ * Bind the review to the permission keys and any migration warnings. The caller returns
+ * this digest when approving so the kernel can reject stale reviews.
  */
 export function reviewHash(set: PermissionSet, warnings: readonly PackageWarning[] = []): string {
   const h = createHash("sha256").update(permissionKeys(set).join("\n"));
-  const texts = signingTextRows(set);
-  if (texts.length) h.update(JSON.stringify(texts));
   if (warnings.length > 0) {
     h.update("\n--warnings--\n");
     h.update(warnings.map((w) => `${w.kind}\t${w.file}:${w.line}\t${w.statement}`).join("\n"));
@@ -228,7 +224,7 @@ const ROUTE_CATEGORIES: ReadonlySet<string> = new Set(["http", "publicRoutes", "
 type EmailVerifiedRule = NonNullable<IdentityPolicy["mapping"]["emailVerifiedRequireAny"]>;
 
 /**
- * Sensitive capabilities (D10 + planned extensions, F-AI): `device-provider@1` runs arbitrary commands in
+ * Sensitive capabilities (D10 + planned extensions, F-AI): `device-provider@2` runs arbitrary commands in
  * the deployment, `object-store@1` holds every attachment and plugin package (D10); `channel@1`
  * receives the org's IM conversations (Ruling A33), `directory@1` can add people to orgs (creating
  * their accounts and identities), `identity-source@1` decides who can sign in as which account;
@@ -245,7 +241,7 @@ export const SENSITIVE_EXTENSION_POINTS: readonly string[] = [
   "channel@1",
   "directory@1",
   "identity-source@1",
-  "device-provider@1",
+  "device-provider@2",
   "object-store@1",
   "context@1",
   "push-provider@1",
@@ -570,9 +566,6 @@ export function permissionGroups(
       category: "deviceAccess",
       items: [
         ...(p.deviceAccess?.services ?? []),
-        ...Object.entries(p.deviceAccess?.signingTexts ?? {})
-          .sort(([a], [b]) => (a < b ? -1 : 1))
-          .map(([id, t]) => `signing:${id} (zh: ${t.zh}, en: ${t.en})`),
         ...(p.deviceAccess?.loopbackPorts === true ? [LOOPBACK_PORTS_ITEM] : []),
         ...(p.deviceAccess?.siteAccess === true ? [SITE_ACCESS_ITEM] : []),
         ...(p.deviceAccess?.hostServices ?? []).map((s) => `${HOST_ITEM_PREFIX}${s}`),
@@ -1027,16 +1020,4 @@ export interface ExtensionOrgCounts {
   name: string;
   enabledOrgs: number;
   orgsNeedingConfig?: number;
-}
-
-/** Display-only rows. Templates describe a host permission, they grant no additional authority. */
-export function signingTextRows(set: PermissionSet) {
-  const texts = set.permissions.deviceAccess?.signingTexts ?? {};
-  return Object.keys(texts)
-    .sort()
-    .map((id) => ({
-      key: `permissions.deviceAccess.signingTexts:${id}`,
-      zh: texts[id]?.zh ?? "",
-      en: texts[id]?.en ?? "",
-    }));
 }

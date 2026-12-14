@@ -1,0 +1,358 @@
+import { randomUUID } from "node:crypto";
+import { sql } from "kysely";
+import { expect, it, vi } from "vitest";
+import { completedDebt } from "../../src/devices/debt-settlement.js";
+import {
+  confirmTree,
+  reserveTree,
+  sealPlacement,
+  stopTreeBinding,
+} from "../../src/devices/grant-lifecycle.js";
+import { GrantRepair } from "../../src/devices/grant-repair.js";
+import { GrantWorker } from "../../src/devices/grant-worker.js";
+import { OwnerDecisions } from "../../src/devices/owner-decisions.service.js";
+import { OwnerLock } from "../../src/devices/owner-lock.js";
+import { DialInMachines } from "../../src/dial-in/machines.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
+import { withTransactionFence } from "../../src/infra/database/transaction-host.js";
+import { conversationsFor, eventLogFor } from "../helpers/conversations.js";
+import { ceilingWritesOver } from "../helpers/identity.js";
+import { fixture, machineId, owner, placementId, service, tree } from "./grant-fixture.js";
+
+const replica = fixture(true);
+
+it("archives under an inherited run fence and detaches old trees on logout without granting a replacement the right to settle them", () =>
+  withOrgScope("o", async () => {
+    const { db, tx, raw, grant, outbox } = replica();
+    const handles = { db, txHost: tx };
+    const ceilings = ceilingWritesOver(handles);
+    const conversations = conversationsFor(handles, {
+      eventLog: eventLogFor(raw, { publish: async () => {} }),
+      agents: { get: async () => ({}) as never },
+    });
+    const g = await grant();
+    await sql`INSERT INTO capybara.device_delegations(id,org_id,device_id,account_id,conversation_id,scope,decision,expires_at)
+   VALUES ('direct','o','d','a','two',${JSON.stringify(g.scope)}::jsonb,'{}',now()+interval '5 minutes')`.execute(
+      db.db,
+    );
+    await sql`UPDATE capybara.device_machines SET legacy_settlement_fence=gen_random_uuid()
+      WHERE org_id='o' AND id=${machineId}`.execute(db.db);
+    let prelude = false;
+    await withTransactionFence(
+      async ({ prelude: beforeRows }) => {
+        await beforeRows?.();
+        if (beforeRows) prelude = true;
+        return "exclusive";
+      },
+      () => conversations.setArchived("o", "two", "a", true),
+    );
+    expect(prelude).toBe(true);
+    const cleared = await sql`UPDATE capybara.device_machines SET legacy_settlement_fence=NULL
+      WHERE org_id='o' AND id=${machineId} AND legacy_settlement_fence IS NOT NULL`.execute(db.db);
+    expect(cleared.numAffectedRows).toBe(1n);
+    expect(
+      await db
+        .selectFrom("device_delegations")
+        .select("revoked_reason")
+        .where("org_id", "=", "o")
+        .where("id", "=", "direct")
+        .executeTakeFirst(),
+    ).toEqual({ revoked_reason: "archived" });
+    const agent = tree("one"),
+      person = { ...tree("other"), initiator: "person" as const };
+    await tx.run(async () => {
+      for (const input of [{ ...agent, grant: g }, person]) {
+        await reserveTree(db.db, outbox, input);
+        expect(await confirmTree(db.db, input, 1)).toBe(true);
+      }
+      await sql`INSERT INTO capybara.device_host_services(org_id,device_id,extension,service,placement_id,digest)
+     VALUES ('o','d','local-agents','agents',${placementId},'digest')`.execute(db.db);
+    });
+    const networks = { invalidate: vi.fn() } as never;
+    const dial = new DialInMachines(
+      networks,
+      db,
+      tx,
+      {} as never,
+      { publish: async () => {} } as never,
+      { warn: () => {} },
+      ceilings,
+      outbox,
+      {} as never,
+    );
+    await sql`UPDATE capybara.device_machines SET boot_id=${randomUUID()},debt_commitment=repeat('a',64) WHERE org_id='o' AND id=${machineId}`.execute(
+      db.db,
+    );
+    expect(await dial.logOut({ ...owner, machineId })).toBe(true);
+    const debts = () =>
+      db
+        .selectFrom("device_enrollment_debts")
+        .selectAll()
+        .where("org_id", "=", "o")
+        .where("device_id", "=", "d")
+        .execute();
+    const old = await debts();
+    expect(old).toHaveLength(3);
+    expect(old.every((b) => b.machine_id === machineId && b.epoch === "test")).toBe(true);
+    expect(old.map((b) => b.tree_id)).toEqual(
+      expect.arrayContaining([agent.treeId, person.treeId]),
+    );
+    const fresh = await dial.issue({
+      ...owner,
+      name: "Test",
+      os: "linux",
+      arch: "arm64",
+      programVersion: "1",
+    });
+    await db
+      .updateTable("devices")
+      .set({ logged_out_at: null })
+      .where("org_id", "=", "o")
+      .where("id", "=", "d")
+      .execute();
+    await db
+      .updateTable("device_machines")
+      .set({
+        consent_revision: 1,
+        consent: JSON.stringify({
+          epoch: "new",
+          revision: 1,
+          outsideSandbox: false,
+          hostServices: true,
+        }),
+      })
+      .where("org_id", "=", "o")
+      .where("id", "=", fresh.machineId)
+      .execute();
+    expect(await debts()).toHaveLength(3);
+    const owners = new OwnerLock(
+      {} as never,
+      db,
+      tx,
+      { lockAndAuthorize: async () => {} } as never,
+      ceilings,
+    );
+    const decisions = new OwnerDecisions(db, tx, owners, ceilings, outbox, {} as never, networks);
+    const retirement = (await decisions.list(owner)).retirement;
+    if (!retirement) throw new Error("Missing retirement");
+    expect(retirement.machineId).toBe(machineId);
+    await expect(decisions.retire(owner, { ...retirement, fence: randomUUID() })).rejects.toThrow();
+    expect(await debts()).toHaveLength(3);
+    const next = randomUUID();
+    await sql`INSERT INTO capybara.device_owner_consents(id,org_id,device_id,account_id,machine_id,epoch,kind,service,files_digest,decision)
+ VALUES ('next-host','o','d','a',${fresh.machineId},'new','hostServices',null,null,'{}'),
+ ('next-service','o','d','a',${fresh.machineId},'new','service',${service},'digest','{}')`.execute(
+      db.db,
+    );
+    await db
+      .updateTable("device_service_placements")
+      .set({
+        machine_id: fresh.machineId,
+        epoch: "new",
+        placement_id: next,
+        generation: 2,
+        status: "ready",
+        reservations: 0,
+      })
+      .where("org_id", "=", "o")
+      .where("status", "=", "stopped")
+      .returning("placement_id")
+      .executeTakeFirstOrThrow();
+    await decisions.retire(owner, retirement);
+    expect(await debts()).toHaveLength(0);
+    expect(
+      await tx.run(() =>
+        completedDebt(db.db, { ...owner, machineId, newMachineId: fresh.machineId }),
+      ),
+    ).toBeUndefined();
+    const original = await db
+      .selectFrom("device_machines")
+      .select("legacy_retirement")
+      .where("org_id", "=", "o")
+      .where("id", "=", machineId)
+      .executeTakeFirstOrThrow();
+    expect(original.legacy_retirement).toMatchObject({
+      outcome: "owner_acknowledged_uncertain",
+      enrollmentDebts: expect.arrayContaining([expect.objectContaining({ tree_id: agent.treeId })]),
+    });
+    const key = { ...owner, extension: "local-agents", service: "agents", placementId: next };
+    const stopTree = vi.fn(),
+      retire = vi.fn(async () => {
+        await db
+          .updateTable("device_service_placements")
+          .set({ status: "retired" })
+          .where("org_id", "=", "o")
+          .where("placement_id", "=", next)
+          .execute();
+        return true;
+      }),
+      replace = vi.fn(async () => true);
+    const worker = new GrantWorker(
+      db,
+      tx,
+      outbox,
+      ceilings,
+      { forDevice: () => ({ impl: { declarations: { owner: true }, stopTree } }) } as never,
+      { retire, replace } as never,
+      networks,
+      {} as never,
+    );
+    for (const b of old) await worker.process({ ...owner, id: b.id, kind: "stop", revision: 1 });
+    await worker.process({ ...key, placementId, kind: "rotate" });
+    expect(retire).not.toHaveBeenCalled();
+    expect(stopTree).not.toHaveBeenCalled();
+    await tx.run(() => sealPlacement(db.db, outbox, key));
+    await worker.process({ ...key, kind: "rotate" });
+    expect(retire).toHaveBeenCalledOnce();
+    expect(replace).toHaveBeenCalledOnce();
+  }));
+
+it("prunes only a bounded page of conclusively stopped bindings and cascades dependencies", () =>
+  withOrgScope("o", async () => {
+    const { db, tx, outbox } = replica();
+    await sql`INSERT INTO capybara.device_work_bindings(org_id,device_id,account_id,id,instance_id,tag,required_scope,status,stopped_at)
+ SELECT 'o','d','a','prune-'||n,'i','prune-'||n,'{}','stopped',now()-interval '1 hour' FROM generate_series(1,501) n`.execute(
+      db.db,
+    );
+    await sql`INSERT INTO capybara.device_work_dependencies(org_id,binding_id,authority_kind,authority_id,revision,required_scope)
+ SELECT 'o',id,'outside','old',1,'{}' FROM capybara.device_work_bindings WHERE id LIKE 'prune-%'`.execute(
+      db.db,
+    );
+    const repair = new GrantRepair(
+      {} as never,
+      {} as never,
+      {} as never,
+      db,
+      tx,
+      outbox,
+      ceilingWritesOver({ db, txHost: tx }),
+    );
+    await repair.repair("o");
+    const remaining = () =>
+      db
+        .selectFrom("device_work_dependencies")
+        .select("binding_id")
+        .where("org_id", "=", "o")
+        .where("authority_id", "=", "old")
+        .execute();
+    expect(await remaining()).toHaveLength(1);
+    await repair.repair("o");
+    expect(await remaining()).toHaveLength(0);
+  }));
+
+it("keeps detached tree debt after re-enrollment between stop dispatch and reply", () =>
+  withOrgScope("o", async () => {
+    const { db, tx, outbox } = replica();
+    const ceilings = ceilingWritesOver({ db, txHost: tx });
+    const networks = { invalidate: vi.fn() } as never;
+    const dial = new DialInMachines(
+      networks,
+      db,
+      tx,
+      {} as never,
+      { publish: async () => {} } as never,
+      { warn: () => {} },
+      ceilings,
+      outbox,
+      {} as never,
+    );
+    const person = { ...tree("one"), initiator: "person" as const };
+    const id = await tx.run(async () => {
+      const { bindingId } = await reserveTree(db.db, outbox, person);
+      expect(await confirmTree(db.db, person, 1)).toBe(true);
+      await stopTreeBinding(db.db, outbox, person, "withdrawn");
+      return bindingId;
+    });
+    const stopTree = vi.fn(async (_handle: unknown, work: unknown) => {
+      expect(tx.current()).toBeUndefined();
+      const replacement = await dial.issue({
+        ...owner,
+        name: "replacement",
+        os: "linux",
+        arch: "arm64",
+        programVersion: "1",
+      });
+      expect(replacement.machineId).not.toBe(machineId);
+      return work;
+    });
+    const worker = new GrantWorker(
+      db,
+      tx,
+      outbox,
+      ceilings,
+      { forDevice: () => ({ impl: { declarations: { owner: true }, stopTree } }) } as never,
+      {} as never,
+      networks,
+      {} as never,
+    );
+    await worker.process({ ...owner, id, kind: "stop", revision: 1 });
+    expect(stopTree).toHaveBeenCalledOnce();
+    expect(
+      await db
+        .selectFrom("device_enrollment_debts")
+        .select(["machine_id", "tree_id", "placement_id"])
+        .where("org_id", "=", owner.orgId)
+        .where("device_id", "=", owner.deviceId)
+        .where("id", "=", id)
+        .execute(),
+    ).toEqual([{ machine_id: machineId, tree_id: person.treeId, placement_id: placementId }]);
+  }));
+
+it("retains exact stopped trees only while a refused message awaits external delivery", () =>
+  withOrgScope("o", async () => {
+    const { db, tx, outbox } = replica();
+    const repair = new GrantRepair(
+      {} as never,
+      {} as never,
+      {} as never,
+      db,
+      tx,
+      outbox,
+      ceilingWritesOver({ db, txHost: tx }),
+    );
+    const outcomes = [
+      "tree_gone",
+      "placement_sealed",
+      "reconciliation_pending",
+      "unsent",
+      "uncertain",
+      "unsent",
+      "tree_gone",
+    ];
+    for (const [i, outcome] of outcomes.entries()) {
+      const key = `retry-${i}`;
+      await sql`INSERT INTO capybara.conversations(id,org_id,device_id,account_id,kind,external) VALUES (${key},'o','d','a','external','{"extension":"local-agents"}')`.execute(
+        db.db,
+      );
+      await sql`INSERT INTO capybara.conversation_events(org_id,conversation_id,seq,type,payload) VALUES ('o',${key},1,'external_user_message',${JSON.stringify({ messageId: i === 6 ? "different" : key, deliverySeq: 1 })}::jsonb)`.execute(
+        db.db,
+      );
+      await sql`INSERT INTO capybara.device_work_bindings(org_id,device_id,account_id,id,instance_id,conversation_id,service,placement_id,tree_id,required_scope,status,stopped_at)
+ VALUES ('o','d','a',${key},'i',${key},${service},${placementId},${key},'{}','stopped',now()-interval '1 hour')`.execute(
+        db.db,
+      );
+      await sql`INSERT INTO capybara.device_host_decisions(id,org_id,device_id,account_id,kind,conversation_id,placement_id,tree_id,turn_id,scope,decision,closed_at)
+ VALUES (${key},'o','d','a','message',${key},${i === 5 ? "another" : placementId},${key},${key},'{}',${JSON.stringify({ outcome, launch: true })}::jsonb,now())`.execute(
+        db.db,
+      );
+    }
+    const retained = async () =>
+      (
+        await db
+          .selectFrom("device_work_bindings")
+          .select("id")
+          .where("org_id", "=", "o")
+          .where("id", "like", "retry-%")
+          .orderBy("id")
+          .execute()
+      ).map((row) => row.id);
+    await repair.repair("o");
+    expect(await retained()).toEqual(["retry-0", "retry-1", "retry-2", "retry-3"]);
+    await sql`UPDATE capybara.conversations SET external_delivered_seq=1 WHERE org_id='o' AND id IN ('retry-0','retry-1');
+ UPDATE capybara.conversations SET external_delivered_seq=-1 WHERE org_id='o' AND id='retry-2';
+ UPDATE capybara.conversations SET deleted_at=now() WHERE org_id='o' AND id='retry-3'`.execute(
+      db.db,
+    );
+    await repair.repair("o");
+    expect(await retained()).toEqual([]);
+  }));

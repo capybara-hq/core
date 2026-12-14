@@ -1,4 +1,5 @@
-import { SandboxScopeDeniedError } from "@capybara-hq/plugin-sdk";
+import { randomUUID } from "node:crypto";
+import { deviceExecTag, SandboxScopeDeniedError } from "@capybara-hq/plugin-sdk";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { BackgroundTaskRow } from "../../src/background/store.js";
 import { BackgroundTasks } from "../../src/background/tasks.service.js";
@@ -118,7 +119,6 @@ describe("device projects (owner browse)", () => {
       { projectScope: async () => scope } as never,
       {} as never,
       log,
-      {} as never,
       {} as never,
     );
 
@@ -426,6 +426,7 @@ describe("the kernel's file read (agents.register-skill)", () => {
 });
 
 describe("background tasks (HTTP output and stop)", () => {
+  const taskTag = deviceExecTag(Date.now(), randomUUID());
   const managed: BackgroundTaskRow = {
     id: "bt_aaaaaa",
     orgId: ORG,
@@ -451,12 +452,8 @@ describe("background tasks (HTTP output and stop)", () => {
     operationId: "op1",
     workingRoot: WS,
     retainUntil: null,
-    executionRef: {
-      executionId: "x1",
-      operationId: "op1",
-      instanceId: "h1",
-      instanceGeneration: "1000",
-    },
+    taskTag,
+    executionRef: { instanceId: "h1", tag: taskTag, startedAt: new Date(0).toISOString() },
     instanceId: "h1",
     instanceGeneration: "1000",
     cancelRequestedAt: null,
@@ -482,7 +479,10 @@ describe("background tasks (HTTP output and stop)", () => {
       ApiError,
     );
     expect(sb.ifRunning).toHaveBeenCalledTimes(1);
-    expect(sb.ifRunning.mock.calls[0]?.[1]).toEqual({ createdAt: new Date(1000) });
+    expect(sb.ifRunning.mock.calls[0]?.[1]).toEqual({
+      createdAt: new Date(1000),
+      maintenance: true,
+    });
     await tasks(managed)
       .stop(ORG, CONV, ACC, managed.id)
       .catch(() => undefined);

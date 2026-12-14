@@ -4,7 +4,6 @@ import {
   LOOPBACK_DATABASE_PORTS,
   LOOPBACK_MAX_PORTS_PER_SERVICE,
   type LoopbackGrantSource,
-  type SandboxPermissionSupport,
 } from "@capybara-hq/plugin-sdk";
 import { type Selectable, sql } from "kysely";
 import type { DeviceLoopbackGrantsTable, KernelSchemaDb } from "../db/kernel-schema.js";
@@ -13,6 +12,7 @@ import { asPlatform } from "../infra/database/org-scope.js";
 import type { OutboxService } from "../infra/outbox/outbox.service.js";
 import { MAINTENANCE_QUEUE_NAME } from "../runtime/maintenance-queue.js";
 import type { DeviceSandbox } from "./device-sandbox.js";
+import { BROWSER_SERVICE, invalidateServiceNetwork } from "./service-network-jobs.js";
 
 /**
  * Loopback port grants (browser loopback port grants design §4, §6): one device service of a
@@ -20,8 +20,8 @@ import type { DeviceSandbox } from "./device-sandbox.js";
  * records in `device_loopback_grants` are the live set; every change to it (a grant, a revoke, an
  * expiry, a conversation's deletion, a narrowing ceiling) owes a `device-loopback-refresh` job per
  * affected (device, service), which sends the whole live set to an `ifRunning` ensure of the
- * service. A ceiling narrows by revocation: the refresh job revokes (`outside-sandbox-off`) when
- * the device refuses loopback grants now.
+ * service. Withdrawal of owner consent or its local ceiling ends the grants in the same
+ * transaction. Refresh also revokes grants when other ceilings no longer permit them.
  */
 
 /** A grant's lifetime from issue. */
@@ -143,38 +143,23 @@ export class LoopbackLimitError extends DeviceAccessError {
  */
 export function loopbackRefusal(
   box: DeviceSandbox,
-  support: SandboxPermissionSupport | null,
   escalationRefusal: string | null | undefined,
 ): string | null {
   if (escalationRefusal !== null && escalationRefusal !== undefined)
     return `running outside the sandbox is not possible here (${escalationRefusal})`;
-  if (support?.network.loopbackPorts !== true || !box.loopbackPorts)
+  if (!box.loopbackPorts)
     return "this device's provider cannot open a local port to a device service";
   return null;
 }
 
-/**
- * Whether the device refuses loopback grants now, as far as that is known: a ceiling layer keeps
- * running outside the sandbox off (`ceiling`), or a known, usable support lacks loopback ports
- * (`provider-support`: no `network.loopbackPorts`, an old capybara-device, or nothing run outside
- * the sandbox). A support not known (none stored, a failed read, or a closed one naming an
- * `unavailableReason`, as while a device re-binds) refuses nothing: grants are consents and are
- * kept until the support is known again. Null when nothing known refuses.
- */
-export function knownLoopbackRefusal(facts: {
+/** Keep loopback authority within the effective owner and platform ceiling. */
+export function knownLoopbackRefusal({
+  box,
+}: {
   box: DeviceSandbox;
-  support: SandboxPermissionSupport | null;
 }): "ceiling" | "provider-support" | null {
-  const { box, support } = facts;
-  // no run here: only the device's ceiling decides whether a call could run outside now
   if (!box.outsideSandbox && box.layer.outsideSandbox !== "provider") return "ceiling";
-  if (support === null || support.unavailableReason !== undefined) return null;
-  const refusal = loopbackRefusal(
-    box,
-    support,
-    box.outsideSandbox ? null : "the provider runs nothing outside the sandbox",
-  );
-  return refusal === null ? null : "provider-support";
+  return box.loopbackPorts ? null : "provider-support";
 }
 
 export const rowOf = (r: Selectable<DeviceLoopbackGrantsTable>): LoopbackGrantRow => ({
@@ -308,24 +293,35 @@ export async function oweLoopbackRefreshes(
 }
 
 /**
- * Revokes a deleted device's live grants (reason `revoked`, audited with `cause: "device-deleted"`)
- * and owes their refreshes, in the caller's transaction (the device's deletion or its owner's
- * offboarding).
+ * End all grants on device deletion or withdrawal of outside-sandbox authority. Do not defer
+ * revocation to a worker that might see consent enabled again. endedGrants also invalidates
+ * the Browser snapshot in the writer's transaction.
  */
 export async function revokeLoopbackGrantsOfDevice(
   db: KernelSchemaDb,
   outbox: Pick<OutboxService, "add">,
   target: { orgId: string; deviceId: string },
+  reason: "revoked" | "outside-sandbox-off" = "revoked",
 ): Promise<void> {
   const rows = await db
     .updateTable("device_loopback_grants")
-    .set({ revoked_at: sql<Date>`now()`, revoke_reason: "revoked" })
+    .set({ revoked_at: sql<Date>`now()`, revoke_reason: reason })
     .where("org_id", "=", target.orgId)
     .where("device_id", "=", target.deviceId)
     .where("revoked_at", "is", null)
     .returning(["id", "org_id", "device_id", "service_id", "conversation_id", "port"])
     .execute();
-  await endedGrants(db, outbox, rows, "revoked", null, "device-deleted");
+  await endedGrants(
+    db,
+    outbox,
+    rows,
+    reason,
+    null,
+    reason === "revoked" ? "device-deleted" : undefined,
+  );
+  // Even if a prior revoke already ended the Browser row, fence its outstanding snapshot.
+  if (reason === "outside-sandbox-off" && !rows.some((r) => r.service_id === BROWSER_SERVICE))
+    await invalidateServiceNetwork(db, outbox, target.orgId, target.deviceId);
 }
 
 /**
@@ -393,5 +389,9 @@ export async function endedGrants(
         grantId: r.id,
       });
   }
-  for (const { target, grantId } of owed.values()) await oweRefresh(outbox, target, `r${grantId}`);
+  for (const { target, grantId } of owed.values()) {
+    if (target.serviceId === BROWSER_SERVICE)
+      await invalidateServiceNetwork(db, outbox, target.orgId, target.deviceId);
+    await oweRefresh(outbox, target, `r${grantId}`);
+  }
 }

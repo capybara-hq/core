@@ -3,25 +3,24 @@ import { lstatSync } from "node:fs";
 import { mkdir, realpath } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
-import {
-  type ExecResult,
-  type OperationRules,
-  type SandboxExecOptions,
-  type SandboxOperationScope,
-  SandboxPermissionUnsupportedError,
-} from "@capybara-hq/plugin-sdk";
+import type { ExecRequest, ExecResult, OperationRules } from "@capybara-hq/plugin-sdk";
+import { type InstalledDeadline, remaining } from "../deadlines.js";
 import type { FixedRules } from "../rules/fixed.js";
 import { effectiveWriteRoots } from "../rules/write-roots.js";
 import { attachExecTimings, phaseClock } from "./exec-timing.js";
 import { linuxBinaries } from "./linux-binaries.js";
+import { LINUX_GUARDIAN } from "./linux-orphans.js";
 import {
   CommandOverlay,
   OVERLAY_MOUNTER,
+  OVERLAY_PYTHON,
   type OverlayReport,
   type OverlaySeams,
 } from "./linux-overlay.js";
 import { linuxHostSocketMasks } from "./linux-service-sockets.js";
 import { linuxDenyWrite, linuxServiceDenyWrite } from "./linux-write-denies.js";
+import { verifyMacCompletion } from "./mac-orphans.js";
+import { SandboxRuntimeError } from "./operation-types.js";
 import {
   askAllFor,
   emptyGitSequencers,
@@ -47,13 +46,8 @@ import {
 export interface TrustedLaunchIdentity {
   pid: number;
   token: string;
-  /**
-   * Linux only: the closed session the operation agent owns (its SID and the leader's start
-   * time), and the device process that launched it. A later device process reaps that exact
-   * session after a lost supervisor; nothing is ever found by an environment marker.
-   */
-  session?: { sid: number; start: number };
-  process?: string;
+  /** Linux guardian and its single-launch completion commitment. */
+  session?: { sid: number; boot: string; commitment: string };
   /**
    * When the launch happened (wall clock, epoch ms), read by the worker next to its spawn: the
    * launched process started at or just before it. With the pid it identifies that process after a
@@ -61,6 +55,9 @@ export interface TrustedLaunchIdentity {
    * another process.
    */
   launchedAtMs?: number;
+  /** Descendants observed before killing a Darwin tree, including other sessions. */
+  tracked?: number[];
+  incompleteTree?: boolean;
 }
 
 /**
@@ -73,15 +70,23 @@ export interface TrustedLaunchIdentity {
  * before the request is built.
  */
 export interface MacWorkerRequest {
+  grant?: InstalledDeadline;
+  outsideBinding?: string;
+  /** Test seam at the final private IPC boundary. */
+  beforeExecuteSend?: () => Promise<void>;
   kind: "exec";
   /** The operation's identity (its id and admission deadline, read by the supervisor). */
-  scope: SandboxOperationScope;
+  deviceId: string;
+  tag: string;
+  admitBeforeMs: number;
   rules: OperationRules;
   fixed: FixedRules;
-  args: Omit<SandboxExecOptions, "signal">;
+  args: Omit<ExecRequest, "tag" | "actor" | "rules" | "background">;
   stateDir: string;
+  /** Private per-device receipt prefix, supplied by the durable supervisor only. */
+  linuxReceiptPrefix?: string;
   /**
-   * The runtime hash the instance binding attested (from the bound backend). A sandboxed launch
+   * The runtime hash this process verified. A sandboxed launch
    * runs only the sealed runtime with exactly this hash; absent, it is refused.
    */
   runtimeHash?: string;
@@ -96,6 +101,7 @@ export interface MacWorkerRequest {
     bufferedBytes: number;
     producerLimit: number;
   }) => void;
+  onTreeObserved?: () => void;
   onControl?: (event: "cancelled" | "process-exit") => void;
   onRuntimeReady?: (info: { pid: number; proxyUrl: string }) => Promise<void>;
   /**
@@ -157,6 +163,7 @@ export interface MacWorkerHandle {
   ready: Promise<void>;
   completion: Promise<ExecResult>;
   cancel(reason: string, graceMs?: number): Promise<void>;
+  refreshDeadline?: (grant: InstalledDeadline) => Promise<void>;
 }
 /** Coalesce an active owned cancellation; a failed attempt never becomes a cached outcome. */
 export function createCancellationAttempt(
@@ -220,10 +227,29 @@ export function escalatedEnvironment(
   return { ...out, ...own };
 }
 
+/**
+ * A detached gate owns the command's future PID and session. Only the private
+ * pipe can release it. EOF, including loss of the supervisor during setup, cannot.
+ * Apply the caller's extra environment (including loader options) only at release.
+ * Keep it off the command line, as with the original direct spawn.
+ */
+const LAUNCH_GATE = `
+while IFS= read -r -d "" assignment <&3; do
+  if [[ -z "$assignment" ]]; then
+    exec 3<&-
+    if (( $# > 1 )); then export -- "\${@:2}" || exit 125; fi
+    exec /bin/bash -c 'builtin printf R >&4 || exit 125; exec 4>&-; '"$1"
+  fi
+  set -- "$@" "$assignment"
+done
+exit 125`;
+
 /** The JVM proxy agent the sandbox runtime points sandboxed JVMs at, inside its package. */
 export const JAVA_PROXY_AGENT_JAR = "vendor/java-proxy-agent/srt-proxy-agent.jar";
 /**
- * The fixed private worker bootstrap (a runtime-manifest helper entry). A kill (cancel, timeout,
+ * The fixed private worker bootstrap (a runtime-manifest helper entry). Linux supervisor
+ * commands use LINUX_GUARDIAN for cancellation and tree completion. For other launches a
+ * kill (cancel, timeout,
  * stop) first stops the launched command's descendant tree by parent pid (`stopTree`: top down,
  * each process stopped before its children are read, so a pid is never reused under it), then
  * kills that tree and the owned groups. Once the launched process has exited and its group is
@@ -245,8 +271,35 @@ export const JAVA_PROXY_AGENT_JAR = "vendor/java-proxy-agent/srt-proxy-agent.jar
 export const WORKER = `import {pathToFileURL} from 'node:url';
 import {spawn,spawnSync} from 'node:child_process';
 import {randomUUID} from 'node:crypto';
+import {readFileSync,readlinkSync} from 'node:fs';
 import * as net from 'node:net';
-let manager,initialized=false,wrapped=false,closing=false,full=false,child,childClosed,timer,timedOut=false,killed=false,exited=false,forced=false,settling=false,settleTimer,closed=false,loaded;
+import {networkInterfaces} from 'node:os';
+const interfaces=()=>Object.values(networkInterfaces()).flatMap(entries=>entries?.map(e=>e.address)??[]);
+const gate=${JSON.stringify(LAUNCH_GATE)};
+let permitted=false,guarded=false,guardianEvidence='';
+let manager,initialized=false,wrapped=false,closing=false,full=false,child,childClosed,timer,timeoutRequested=false,killed=false,exited=false,forced=false,settling=false,settleTimer,closed=false,loaded;
+let cutoff,expiry,withdrawal,terminal,deadlineSignal=false;
+// Latch the first observation. A timer requests cancellation, but only a matching
+// kill signal at exit proves it won the race with an already completed command.
+function finishCommand(cause){
+ if(terminal)return;
+ terminal=cause;clearTimeout(timer);clearTimeout(expiry);
+ timeoutRequested=cause==='timeout';killed=cause==='cancelled';
+}
+function left(c){
+ const dt=Number(process.hrtime.bigint())/1e6-c.mono;
+ const wall=Date.now()-c.wall;
+ if(!(dt>=0&&wall>=0&&Math.abs(wall-dt)<=50))return 0;
+ return Math.floor(c.ms-Math.max(wall,dt));
+}
+function enforce(){
+ clearTimeout(expiry);
+ if(!cutoff||closed)return;
+ const ms=left(cutoff);
+ if(ms>0){expiry=setTimeout(enforce,Math.min(250,ms));return;}
+ finishCommand('cancelled');
+ try{signalOwned();settle();}catch{expiry=setTimeout(enforce,100);}
+}
 const owned=new Map(),signaled=new Set(),report={asks:new Set(),privateAccess:new Set()};
 const record=(list,host)=>{const s=report[list];if(s&&s.size<20)s.add(host);};
 let credit,sequence=0,outputFailed=false,outputDone=Promise.resolve();
@@ -262,18 +315,19 @@ async function collect(stream){
  }}catch(error){if(forced)return;const alreadyFailed=outputFailed;outputFailed=true;stream.resume();if(!alreadyFailed)send({event:'error',message:'Managed producer failed'});}
 }
 const send=value=>{if(process.connected)process.send(value,()=>{});};
-function stopTree(){
+function stopTree(freeze=true){
  if(!child?.pid||child.exitCode!==null||child.signalCode!==null)return [];
- try{process.kill(child.pid,'SIGSTOP');}catch{return [];}
- const tree=new Set([child.pid]);
+ if(freeze)try{process.kill(child.pid,'SIGSTOP');}catch{return [];}
+ const tree=new Set([child.pid]);let complete=false;
  for(let round=0;round<64;round++){
   const ps=spawnSync('/bin/ps',['-axo','pid=,ppid='],{encoding:'utf8',timeout:5000});
-  if(ps.status!==0){send({event:'diagnostic',text:'Descendant snapshot failed'});break;}
+  if(ps.status!==0||ps.stderr||!ps.stdout.trim()||ps.stdout.trim().split('\\n').some(line=>!/^\\s*\\d+\\s+\\d+\\s*$/.test(line))){send({event:'diagnostic',text:'Descendant snapshot failed'});break;}
   const found=[];
   for(const line of ps.stdout.split('\\n')){const [pid,ppid]=line.trim().split(/\\s+/).map(Number);if(pid>1&&tree.has(ppid)&&!tree.has(pid))found.push(pid);}
-  if(!found.length)break;
-  for(const pid of found)try{process.kill(pid,'SIGSTOP');tree.add(pid);}catch{}
+  if(!found.length){complete=true;break;}
+  for(const pid of found){if(freeze)try{process.kill(pid,'SIGSTOP');}catch(error){if(error.code==='ESRCH')continue;}tree.add(pid);}
  }
+ if(process.platform==='darwin')send({event:'tracked',pids:[...tree].slice(1),complete});
  return [...tree];
 }
 function deadGroup(pgid){
@@ -283,11 +337,29 @@ function deadGroup(pgid){
  return true;
 }
 function signalGroup(pgid,signal){try{process.kill(-pgid,signal);return true;}catch(error){if(error.code==='ESRCH'||(error.code==='EPERM'&&deadGroup(pgid)))return false;throw error;}}
-function signalOwned(signal='SIGKILL'){if(signal==='SIGKILL')for(const pid of stopTree())try{process.kill(pid,'SIGKILL');}catch{}for(const pid of owned.keys()){if(signaled.has(pid))continue;if(!signalGroup(pid,signal)||signal==='SIGKILL')signaled.add(pid);}}
+function signalOwned(signal='SIGKILL',deadline=false){
+ if(guarded){if(!exited&&child?.stdio[5]?.writable)child.stdio[5].write(signal==='SIGTERM'?'T':deadline?'D':'K');return;}
+ if(signal==='SIGTERM'&&process.platform==='darwin')stopTree(false);
+ if(signal==='SIGKILL')for(const pid of stopTree())try{
+  process.kill(pid,'SIGKILL');if(deadline&&pid===child.pid)deadlineSignal=true;
+ }catch{}
+ for(const pid of owned.keys()){
+  if(signaled.has(pid))continue;
+  const sent=signalGroup(pid,signal);
+  if(deadline&&pid===child.pid&&sent)deadlineSignal=true;
+  if(!sent||signal==='SIGKILL')signaled.add(pid);
+ }
+}
+function deadlineWon(){
+ return timeoutRequested&&(guarded?guardianEvidence[65]==='T':deadlineSignal&&child.signalCode==='SIGKILL');
+}
 function settle(){
- if(!child||closed||settling||!exited||!(killed||timedOut||closing))return;settling=true;
+ if(!child||closed||settling||!exited)return;settling=true;
  const started=Date.now();let goneAt=0;
  const tick=()=>{
+  // A healthy sink may hold credit beyond the deadline. Only force a stalled
+  // pipe after the sink has drained, or when the owner explicitly cancels it.
+  if(credit&&!killed&&!closing&&!deadlineWon()){settleTimer=setTimeout(tick,50);return;}
   let gone=false;try{gone=!signalGroup(child.pid,0);}catch{}
   const now=Date.now();if(gone&&!goneAt)goneAt=now;
   if((goneAt&&now-goneAt>=250)||now-started>=5000){
@@ -299,7 +371,7 @@ function settle(){
  settleTimer=setTimeout(tick,50);
 }
 async function stop(){
- if(closing)return;closing=true;
+ if(closing)return;closing=true;finishCommand('cancelled');
  if(credit){outputFailed=true;const pending=credit;credit=undefined;pending.reject(Error('Owned output channel closed'));child?.stdout.resume();}
  try{signalOwned();}catch(error){closing=false;send({event:'error',message:'Owned cancellation remains pending: '+error.code});return;}
  settle();await childClosed;owned.clear();await manager?.reset();process.disconnect?.();
@@ -315,27 +387,71 @@ process.on('message',async message=>{try{
   if(initialized)throw Error('Worker initialization is immutable');initialized=true;full=message.full;
   const t={};let at=performance.now();
   if(full&&loaded)throw Error('An outside-sandbox call never enters a runtime worker');
-  if(!full){if(loaded===undefined){await load(message);t.import=performance.now()-at;}else if(loaded!==message.runtime)throw Error('Preloaded runtime mismatch');at=performance.now();message.config.network.allowResolved=${PRIVATE_HOST_GUARD_SOURCE}(message.privateHosts,net,record);const deps=manager.checkDependencies();if(!manager.isSupportedPlatform()||deps.errors?.length)throw Error('Unsupported sandbox runtime: '+(deps.errors||[]).join('; '));await manager.initialize(message.config,message.askAll?async()=>true:undefined,false);t.initialize=performance.now()-at;}
+  // Only the sandboxed command joins the connection namespace. The proxy needs the device's interfaces.
+  if(!full&&process.platform==='linux'&&readlinkSync('/proc/self/ns/net')!==readlinkSync('/proc/'+process.ppid+'/ns/net'))
+    throw Error('Sandbox proxy worker is outside the device network namespace');
+  if(!full){if(loaded===undefined){await load(message);t.import=performance.now()-at;}else if(loaded!==message.runtime)throw Error('Preloaded runtime mismatch');at=performance.now();message.config.network.allowResolved=${PRIVATE_HOST_GUARD_SOURCE}(message.privateHosts,net,record,interfaces);const deps=manager.checkDependencies();if(!manager.isSupportedPlatform()||deps.errors?.length)throw Error('Unsupported sandbox runtime: '+(deps.errors||[]).join('; '));await manager.initialize(message.config,message.askAll?async()=>true:undefined,false);t.initialize=performance.now()-at;}
   send({event:'ready',t,proxyUrl:full?'':'http://srt:'+manager.getProxyAuthToken()+'@127.0.0.1:'+manager.getProxyPort()});
  }else if(message.type==='wrap'){
   if(!initialized||wrapped)throw Error('One command per worker');wrapped=true;
   const script=full?message.script:await manager.wrapWithSandbox(message.script,'/bin/bash');send({event:'wrapped',script});
- }else if(message.type==='execute'){
+ }else if(message.type==='prepare'){
   if(!wrapped||child||closing)throw Error('Immutable worker already consumed');
-  child=spawn('/bin/bash',['-c',message.script],{cwd:message.cwd,env:message.env,detached:true,stdio:['ignore','pipe','pipe']});
-  const identity={pid:child.pid,token:randomUUID(),launchedAtMs:Date.now()};if(!identity.pid)throw Error('Missing trusted launch identity');
-  owned.set(identity.pid,identity.token);
-  childClosed=new Promise(resolve=>child.once('close',async code=>{closed=true;clearTimeout(timer);clearTimeout(settleTimer);await outputDone;send({event:'completed',code,timedOut,killed,outputFailed,network:full?undefined:{asks:[...report.asks],privateAccess:[...report.privateAccess]}});resolve();}));
+  const token=randomUUID();
+  const command=['/bin/bash','--noprofile','--norc','-p','-c',gate,'launch',message.script];
+  guarded=process.platform==='linux'&&!!message.linuxReceiptPrefix;
+  const argv=guarded?[${JSON.stringify(OVERLAY_PYTHON)},'-I','-S','-c',${JSON.stringify(LINUX_GUARDIAN)},message.linuxReceiptPrefix+token,...command]:command;
+  const stdio=['ignore','pipe','pipe','pipe','pipe'];
+  if(guarded)stdio.push('pipe','pipe');
+  child=spawn(argv[0],argv.slice(1),{cwd:message.cwd,env:message.env,detached:true,stdio});
   child.once('error',error=>send({event:'error',message:String(error)}));
-  child.once('exit',code=>{exited=true;send({event:'process-exit',code,timedOut,killed});try{signalOwned();}catch(error){send({event:'error',message:'Owned group cleanup pending: '+error.code});}settle();});
+  child.stdio[3].on('error',error=>{if(!killed&&!closing&&!timeoutRequested)send({event:'error',message:String(error)});});
+  const identity={pid:child.pid,token,launchedAtMs:Date.now()};if(!identity.pid)throw Error('Missing trusted launch identity');
+  owned.set(identity.pid,identity.token);
+  child.stdio[4].on('error',()=>{});
+  child.stdio[4].once('data',data=>{if(permitted&&data.toString()==='R')send({event:'started',token:identity.token});});
+  childClosed=new Promise(resolve=>child.once('close',async code=>{closed=true;clearTimeout(expiry);clearTimeout(timer);clearTimeout(settleTimer);await outputDone;
+   if(guarded&&(guardianEvidence.length!==66||guardianEvidence[64]!=='E'||!['!','S','T'].includes(guardianEvidence[65]))){send({event:'error',message:'Linux guardian did not confirm process-tree exit'});resolve();return;}
+   const timedOut=deadlineWon();
+   send({event:'completed',forced,code:guarded&&guardianEvidence[65]!=='!'?null:code,timedOut,killed,outputFailed,network:full?undefined:{asks:[...report.asks],privateAccess:[...report.privateAccess]}});resolve();}));
+  child.once('exit',code=>{exited=true;finishCommand('exited');send({event:'process-exit',code,killed});try{signalOwned();}catch(error){send({event:'error',message:'Owned group cleanup pending: '+error.code});}settle();});
   if(message.managed){
     if(child.stdout.readableHighWaterMark>65536)throw Error('Unbounded managed producer buffer');
     outputDone=collect(child.stdout);let diagnosticBytes=0;child.stderr.on('data',bytes=>{diagnosticBytes+=bytes.length;if(diagnosticBytes<=65536)send({event:'diagnostic',text:bytes.toString()});});
   }else for(const stream of ['stdout','stderr'])child[stream].on('data',bytes=>{child[stream].pause();if(!process.connected){child[stream].resume();return;}process.send({event:'output',stream,data:bytes.toString('base64')},()=>child[stream].resume());});
-  timer=setTimeout(()=>{timedOut=true;try{signalOwned();}catch(error){send({event:'error',message:'Owned timeout cancellation pending: '+error.code});}settle();},message.timeoutMs);
-  send({event:'launched',...identity});
+  timer=setTimeout(()=>{finishCommand('timeout');try{signalOwned('SIGKILL',true);}catch(error){send({event:'error',message:'Owned timeout cancellation pending: '+error.code});}settle();},message.timeoutMs);
+  withdrawal=message.withdrawal;cutoff=message.cutoff;
+  enforce();
+  if(!guarded)send({event:'launched',...identity});
+  else{
+   const boot=readFileSync('/proc/sys/kernel/random/boot_id','utf8').trim();
+   for(const fd of [5,6])child.stdio[fd].on('error',()=>{});
+   child.stdio[6].on('data',chunk=>{
+    guardianEvidence+=chunk.toString('ascii');
+    if(guardianEvidence[64]==='E')finishCommand('exited');
+    if(identity.session||guardianEvidence.length<64)return;
+    identity.session={sid:child.pid,boot,commitment:guardianEvidence.slice(0,64)};
+    send({event:'launched',...identity});
+   });
+  }
+ }else if(message.type==='execute'){
+  if(!child||permitted||owned.get(child.pid)!==message.token)throw Error('Invalid launch permission');
+  if(killed||closing||timeoutRequested||exited)return;
+  if(withdrawal){
+    const {consent,withdrawals}=JSON.parse(readFileSync(withdrawal.file,'utf8'));
+    if(!consent.outsideSandbox||consent.epoch+'.'+withdrawals.outsideSandbox!==withdrawal.binding)throw Error('Outside execution withdrawn');
+  }
+  if(cutoff&&!(left(cutoff)>0)){enforce();return;}
+  permitted=true;
+  child.stdio[3].end(Object.entries(message.extraEnv).map(([key,value])=>key+'='+value+'\\0').join('')+'\\0');
+ }else if(message.type==='refresh-deadline'){
+  const next=message.cutoff;
+  if(!permitted||closing||terminal||!cutoff||!(left(cutoff)>0)||!(left(next)>0)||
+    next.lineageId!==cutoff.lineageId||!(next.revision>cutoff.revision)||next.expiresAt<cutoff.expiresAt)
+      throw Error('Invalid or expired worker refresh');
+  cutoff=next;enforce();send({event:'refreshed-'+next.revision});
  }else if(message.type==='cancel'){
-  killed=true;try{if(message.graceMs>0&&child){signalOwned('SIGTERM');const force=setTimeout(()=>{try{signalOwned();}catch(error){send({event:'error',message:'Owned graceful cancellation pending: '+error.code});}},message.graceMs);childClosed.finally(()=>clearTimeout(force));}else signalOwned();send({event:'cancelled',ok:true});}catch(error){send({event:'cancelled',ok:false,message:'Owned cancellation pending: '+error.code});}settle();
+  finishCommand('cancelled');try{if(message.graceMs>0&&child){signalOwned('SIGTERM');const force=setTimeout(()=>{try{signalOwned();}catch(error){send({event:'error',message:'Owned graceful cancellation pending: '+error.code});}},message.graceMs);childClosed.finally(()=>clearTimeout(force));}else signalOwned();send({event:'cancelled',ok:true});}catch(error){send({event:'cancelled',ok:false,message:'Owned cancellation pending: '+error.code});}settle();
  }else if(message.type==='register'){
   if(!Number.isSafeInteger(message.pid)||message.pid<=1||typeof message.token!=='string')throw Error('Invalid trusted launch identity');
   owned.set(message.pid,message.token);send({event:'registered'});
@@ -366,11 +482,7 @@ function message(child: ChildProcess, event: string): Promise<Record<string, unk
   return new Promise((resolve, reject) => {
     // a worker that already exited never answers, and its `exit` will not fire again
     if (child.exitCode !== null || child.signalCode !== null) {
-      reject(
-        new SandboxPermissionUnsupportedError(
-          "Immutable worker exited before private IPC readiness",
-        ),
-      );
+      reject(new SandboxRuntimeError("Immutable worker exited before private IPC readiness"));
       return;
     }
     const cleanup = () => {
@@ -382,7 +494,7 @@ function message(child: ChildProcess, event: string): Promise<Record<string, unk
       const value = m as Record<string, unknown>;
       if (value.event === "error") {
         cleanup();
-        reject(new SandboxPermissionUnsupportedError(String(value.message)));
+        reject(new SandboxRuntimeError(String(value.message)));
       } else if (value.event === event) {
         cleanup();
         resolve(value);
@@ -390,11 +502,7 @@ function message(child: ChildProcess, event: string): Promise<Record<string, unk
     };
     const exit = () => {
       cleanup();
-      reject(
-        new SandboxPermissionUnsupportedError(
-          "Immutable worker exited before private IPC readiness",
-        ),
-      );
+      reject(new SandboxRuntimeError("Immutable worker exited before private IPC readiness"));
     };
     const error = (e: Error) => {
       cleanup();
@@ -640,21 +748,26 @@ async function startSpareWorker(
 const spareKey = (source: string, runtime: string, cwd: string | undefined) =>
   JSON.stringify([source, runtime, cwd ?? null]);
 
+function workerCutoff(grant: InstalledDeadline) {
+  // hrtime uses a machine-wide monotonic origin shared by both processes.
+  const mono = Number(process.hrtime.bigint()) / 1e6;
+  const wall = Date.now();
+  const { lineageId, revision, expiresAt } = grant.deadline;
+  return { mono, wall, ms: remaining(grant), lineageId, revision, expiresAt };
+}
 export async function startMacOperationWorker(
   request: MacWorkerRequest,
   signal: AbortSignal,
 ): Promise<MacWorkerHandle> {
   signal.throwIfAborted();
   if (process.platform !== "darwin" && process.platform !== "linux")
-    throw new SandboxPermissionUnsupportedError(
-      "Operation workers are unavailable on this platform",
-    );
+    throw new SandboxRuntimeError("Operation workers are unavailable on this platform");
   if (
     process.platform === "linux" &&
     request.rules.outsideSandbox !== true &&
     !(Number.isSafeInteger(request.linuxNetnsPid) && (request.linuxNetnsPid as number) > 1)
   )
-    throw new SandboxPermissionUnsupportedError(
+    throw new SandboxRuntimeError(
       "A sandboxed command on Linux needs the connection's network namespace",
     );
   let readyResolve!: () => void;
@@ -670,6 +783,7 @@ export async function startMacOperationWorker(
   let cancellationFailure: unknown;
   let registered: TrustedLaunchIdentity | undefined;
   let execStarted = false;
+  let commandReleased = false;
   let execCompleted = false;
   // the command's leader was seen to end (its process-exit or its completion): its process group
   // may be empty and its pgid free for reuse from then on
@@ -714,8 +828,8 @@ export async function startMacOperationWorker(
   let spareFor: { cwd: string | undefined } | undefined;
   const completion = (async (): Promise<ExecResult> => {
     try {
-      // Sandboxed workers import only the sealed private copy of the verified runtime closure the
-      // binding attested; anything else is refused here, before anything is spawned.
+      // Sandboxed workers import only the sealed private copy of the verified runtime closure.
+      // Anything else is refused before spawning.
       if (!full) sealed = await acquireSealedRuntime(request.runtimeHash);
       const runtimeEntry = sealed?.entry ?? "";
       // sandboxed JVMs load the staged agent, named explicitly so the runtime never looks for a
@@ -750,7 +864,7 @@ export async function startMacOperationWorker(
           request.tempDir ??
           (await privateTempParent(
             macUserTempDir() ?? (await realpath(tmpdir())),
-            request.scope.deviceId,
+            request.deviceId,
             request.fixed.denyRead,
           )));
       const source = await stagePrivateSource(request.stateDir, "mac-worker.mjs", WORKER);
@@ -826,7 +940,7 @@ export async function startMacOperationWorker(
             : effectiveWriteRoots(request.rules, request.fixed).roots.filter(isDirectory);
           if (roots.length > 0) {
             if (!request.overlayDir)
-              throw new SandboxPermissionUnsupportedError(
+              throw new SandboxRuntimeError(
                 "A sandboxed command on Linux needs the connection's overlay directory",
               );
             overlay = await CommandOverlay.create({
@@ -933,8 +1047,10 @@ export async function startMacOperationWorker(
       });
       controller.signal.throwIfAborted();
       const args = request.args;
-      for (const key of Object.keys(args.env ?? {}))
+      for (const [key, value] of Object.entries(args.env ?? {})) {
         if (!ENV_NAME_RE.test(key)) throw new Error("Invalid environment variable name");
+        if (value.includes("\0")) throw new Error("Invalid environment variable value");
+      }
       const outerEnv = sandboxEnv({
         ...toolHomes?.env,
         PATH: process.env.PATH,
@@ -958,7 +1074,15 @@ export async function startMacOperationWorker(
       controller.signal.throwIfAborted();
       const cap = new OutputCap(args.maxOutputBytes);
       const launched = message(worker, "launched");
-      const completed = message(worker, "completed");
+      const started = message(worker, "started");
+      void started.catch(() => {});
+      const completed = message(worker, "completed").then(async (result) => {
+        if (process.platform === "darwin" && commandReleased) {
+          if (!registered) throw Error("Missing Darwin launch identity");
+          await verifyMacCompletion(registered, result.forced === true);
+        }
+        return result;
+      });
       void launched.catch(() => {});
       void completed.catch(() => {});
       let outputPending: Promise<void> | undefined;
@@ -975,7 +1099,15 @@ export async function startMacOperationWorker(
           frameBytes: number;
           bufferedBytes: number;
           producerLimit: number;
+          pids: number[];
+          complete: boolean;
         };
+        if (item.event === "tracked" && registered) {
+          registered.tracked = [...new Set([...(registered.tracked ?? []), ...item.pids])];
+          if (!item.complete) registered.incompleteTree = true;
+          request.onTreeObserved?.();
+          return;
+        }
         if (item.event === "output-flow") {
           request.onOutputFlow?.(item);
           return;
@@ -1000,7 +1132,16 @@ export async function startMacOperationWorker(
         const bytes = Buffer.from(item.data, "base64");
         if (!request.managedOutput) {
           cap.push(item.stream, bytes);
-          void request.onOutput?.(bytes, item.stream);
+          if (request.onOutput) {
+            outputPending = (outputPending ?? Promise.resolve())
+              .then(() => {
+                if (!outputFault) return request.onOutput?.(bytes, item.stream);
+              })
+              .catch((error) => {
+                outputFault = error ?? Error("Command output collection failed");
+                abort();
+              });
+          }
           return;
         }
         const ack = (ok: boolean) => {
@@ -1032,10 +1173,18 @@ export async function startMacOperationWorker(
       overlay?.start();
       if (request.background || request.managedOutput) overlay?.startPeriodic();
       worker.send({
-        type: "execute",
+        type: "prepare",
+        ...(request.outsideBinding && {
+          withdrawal: {
+            binding: request.outsideBinding,
+            file: join(request.stateDir, "ceiling.json"),
+          },
+        }),
+        ...(request.grant && { cutoff: workerCutoff(request.grant) }),
+        linuxReceiptPrefix: request.linuxReceiptPrefix,
         script,
         cwd: args.cwd,
-        env: full ? escalatedEnvironment(process.env, args.env) : outerEnv,
+        env: full ? escalatedEnvironment(process.env, undefined) : outerEnv,
         timeoutMs: args.timeoutMs,
         managed: request.managedOutput !== undefined,
       });
@@ -1046,12 +1195,32 @@ export async function startMacOperationWorker(
         registered = {
           pid: Number(identity.pid),
           token: String(identity.token),
+          ...(identity.session
+            ? { session: identity.session as NonNullable<TrustedLaunchIdentity["session"]> }
+            : {}),
           // the worker's own clock reading next to its spawn (the same machine's wall clock)
           ...(Number.isSafeInteger(identity.launchedAtMs)
             ? { launchedAtMs: Number(identity.launchedAtMs) }
             : {}),
         };
+        // The supervisor commits this identity before a command can run. The worker
+        // cannot turn a delayed prepare message into a command on its own.
         await request.onLaunch(registered);
+        controller.signal.throwIfAborted();
+        if (request.beforeExecuteSend) await request.beforeExecuteSend();
+        commandReleased = true;
+        worker.send({
+          type: "execute",
+          token: registered.token,
+          extraEnv: full ? (args.env ?? {}) : {},
+        });
+        // A prepare response only identifies the gate. The command shell itself
+        // confirms release on a separate pipe before evaluating the command.
+        const confirmation = await Promise.race([started, completed.then(() => undefined)]);
+        if (confirmation?.token !== registered.token) {
+          if (!confirmation) execCompleted = true;
+          throw new SandboxRuntimeError("Command start was not confirmed before the gate closed");
+        }
         readyResolve();
         const result = await completed;
         clock.skip();
@@ -1103,7 +1272,7 @@ export async function startMacOperationWorker(
             worker,
             request.onDiagnostic,
             WORKER_STOP_GRACE_MS,
-            commandClosed ? undefined : registered?.pid,
+            commandClosed || registered?.session ? undefined : registered?.pid,
           );
         } else if (!exited()) worker.kill("SIGTERM");
       }
@@ -1133,7 +1302,20 @@ export async function startMacOperationWorker(
   })();
   void completion.catch(() => {});
   const cancelAttempt = createCancellationAttempt(async (graceMs) => {
-    if (execStarted && !execCompleted && !runtime?.connected)
+    // A collector can still own a failed worker after its IPC has closed. Retry
+    // against the saved tree rather than accepting the previous stream close.
+    if (
+      process.platform === "darwin" &&
+      commandReleased &&
+      !execCompleted &&
+      finished &&
+      registered &&
+      commandClosed
+    ) {
+      await verifyMacCompletion(registered, false);
+      return;
+    }
+    if (!execCompleted && ((execStarted && !runtime?.connected) || (commandReleased && finished)))
       throw new Error("Private supervisor lost; owned cancellation remains pending");
     if (finished) return;
     cancellationFailure = undefined;
@@ -1148,6 +1330,22 @@ export async function startMacOperationWorker(
     await cancellation;
     if (cancellationFailure) throw cancellationFailure;
     await completion.catch(() => {});
+    // A cancel response only confirms signal dispatch. A lost IPC channel
+    // before completion still requires independent proof of session exit.
+    if (commandReleased && !execCompleted)
+      throw new Error("Private supervisor lost; owned cancellation remains pending");
   });
-  return { ready, completion, cancel: async (_reason, graceMs = 0) => cancelAttempt(graceMs) };
+  return {
+    ready,
+    completion,
+    cancel: async (_reason, graceMs = 0) => cancelAttempt(graceMs),
+    async refreshDeadline(grant) {
+      if (!runtime?.connected || !commandReleased || finished || cancelled)
+        throw Error("Worker unavailable");
+      const cutoff = workerCutoff(grant);
+      const ack = message(runtime, "refreshed-" + cutoff.revision);
+      runtime.send({ type: "refresh-deadline", cutoff });
+      await ack;
+    },
+  };
 }

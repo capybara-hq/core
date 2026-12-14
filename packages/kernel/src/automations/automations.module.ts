@@ -10,6 +10,7 @@ import { OrgLockModule } from "../orgs/org-lock.js";
 import { ProvidersModule } from "../runtime/providers.js";
 import { NetworkGrantsModule } from "../sandbox/network-grants.module.js";
 import { SandboxModule } from "../sandbox/sandbox.module.js";
+import { ServiceNetworksModule } from "../sandbox/service-networks.js";
 import { AutomationToolsPort } from "../tools/builtins/automations.js";
 import { ToolsModule } from "../tools/tools.module.js";
 import { AutomationsService } from "./automations.service.js";
@@ -26,6 +27,7 @@ import { AutomationStoreModule } from "./store.module.js";
 @Module({
   imports: [
     DevicesModule,
+    ServiceNetworksModule,
     AutomationStoreModule,
     OrgLockModule,
     AgentLookupModule,

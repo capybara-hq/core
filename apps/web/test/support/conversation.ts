@@ -89,20 +89,19 @@ export const CONV = (id = "c1", extra: Record<string, unknown> = {}) => ({
   },
 });
 
-/** Direct runtime-report fixtures; method presence alone is not a supported report. */
+/** Permission probes expose declarations only on success. */
 export function permissionAvailability(
   state: PermissionAvailability["state"] = "unprobed",
 ): PermissionAvailability {
   if (state === "supported")
     return {
       state,
-      report: {
-        version: 2,
-        restricted: { filesystem: true, network: true, native: true, concurrentScopes: true },
-        boundary: "operation",
-        network: { openPublic: false, allowlist: true, perOperationHosts: true },
+      declarations: {
+        owner: true,
         outsideSandbox: true,
-        background: true,
+        hostServices: true,
+        privateHosts: true,
+        egressAllowlist: false,
       },
     };
   if (state === "unsupported")
@@ -172,7 +171,6 @@ const ENV_LIMITS = {
   cpu: 2,
   memoryMb: 2048,
   diskMb: 10240,
-  network: { kind: "open-public", hosts: [] },
 };
 /** A device's sandbox (kernel `DeviceSandboxView`): a cloud device following its org's open network. */
 export const ENV_SANDBOX = {
@@ -193,7 +191,6 @@ export const envView = (id: string, name: string | null, over: Record<string, un
   isDefault: name === null,
   ownerKind: "personal",
   dialIn: false,
-  provider: "sandbox-docker",
   available: true,
   report: null,
   online: null,
@@ -204,6 +201,11 @@ export const envView = (id: string, name: string | null, over: Record<string, un
   sandbox: ENV_SANDBOX,
   createdAt: "2026-11-07T08:00:00.000Z",
   ...over,
+  provider: {
+    id: over.provider ?? "sandbox-docker",
+    displayName: null,
+    declarations: { owner: over.dialIn === true },
+  },
 });
 
 /** The person's devices as `GET /devices` answers them (the composer's picker reads it). */

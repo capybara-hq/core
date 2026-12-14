@@ -20,6 +20,7 @@ import type {
   TitleSource,
 } from "../db/kernel-schema.js";
 import { oweConversationDeletedNotice } from "../device-access/conversation-notices.js";
+import { archiveLocalAgent } from "../device-access/local-admissions.js";
 import { revokeSiteGrantsOfConversation } from "../device-access/site-grants.js";
 import {
   ConversationDevices,
@@ -27,6 +28,7 @@ import {
 } from "../devices/conversation-devices.js";
 import { DeviceProjectFilesService } from "../devices/device-project-files.service.js";
 import { DeviceProjectsService } from "../devices/device-projects.service.js";
+import { changeAuthority, stopBinding } from "../devices/grant-lifecycle.js";
 import { projectFilePath } from "../devices/project-paths.js";
 import { clipped } from "../devices/project-rules.js";
 import { ApiError } from "../errors.js";
@@ -38,6 +40,7 @@ import { afterCommit } from "../infra/database/after-commit.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import {
   TransactionHost,
+  withOrderedLocks,
   withTransactionFencePrelude,
 } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
@@ -54,6 +57,7 @@ import { rootConversationOf } from "../runtime/subagents/child.js";
 import { revokeLoopbackGrantsOfConversation } from "../sandbox/loopback-grant-records.js";
 import { PermissionCeilingWrites } from "../sandbox/permission-ceiling-writes.js";
 import { permissionScopeHash } from "../sandbox/permission-facts.js";
+import { ServiceNetworks } from "../sandbox/service-networks.js";
 import { revokeSharesIn } from "../shares/revoke.js";
 import { type RenderedInvocation, SkillInvoker } from "../skills/invoke.js";
 import { type ApprovalRecord, ApprovalsService } from "../tools/approvals.service.js";
@@ -167,6 +171,7 @@ export interface ConversationView {
 
 /** An external conversation's target and state ({@link ConversationView.external}). */
 export interface ExternalConversationView {
+  modeRevision?: number;
   extension: string;
   targetKey: string;
   label: string;
@@ -844,6 +849,7 @@ export class ConversationsService {
     @Inject(KernelEvents) private readonly events: Pick<KernelEvents, "emit">,
     @Inject(TransactionHost) readonly txHost: TransactionHost,
     @Inject(PermissionCeilingWrites) private readonly ceilings: PermissionCeilingWrites,
+    @Inject(ServiceNetworks) private readonly grantNetworks: Pick<ServiceNetworks, "invalidate">,
     /** Owes the snapshot deletions of the shares a deletion revokes (file sharing spec §9). */
     @Inject(OutboxService) private readonly outbox: Pick<OutboxService, "add">,
     /** The agent's tools for a message naming connectors or resources (inline tokens §3.4). */
@@ -1220,15 +1226,81 @@ export class ConversationsService {
     accountId: string,
     archived: boolean,
   ): Promise<ConversationView> {
-    await this.owned(orgId, conversationId, accountId);
+    const { deviceId } = await this.owned(orgId, conversationId, accountId);
+    const view = await withOrderedLocks(
+      async () => {
+        if (archived && deviceId) {
+          await this.db
+            .selectFrom("devices")
+            .select("id")
+            .where("org_id", "=", orgId)
+            .where("id", "=", deviceId)
+            .forNoKeyUpdate()
+            .executeTakeFirstOrThrow();
+          await this.ceilings.lock({ orgId, deviceId }, "device");
+          await this.db
+            .selectFrom("device_machines")
+            .select("id")
+            .where("org_id", "=", orgId)
+            .where("device_id", "=", deviceId)
+            .orderBy("id")
+            .forUpdate()
+            .execute();
+          // Archiving only withdraws authority. Keep legacy settlement debt intact.
+        }
+      },
+      () => this.writeArchive(orgId, conversationId, accountId, archived, deviceId),
+    );
+    await this.eventLog.publishChanged(conversationId, "archived");
+    return view;
+  }
+
+  @Transactional()
+  private async writeArchive(
+    orgId: string,
+    conversationId: string,
+    accountId: string,
+    archived: boolean,
+    deviceId: string | null,
+  ): Promise<ConversationView> {
     const row = await this.db
       .updateTable("conversations")
       .set({ archived_at: archived ? sql<Date>`now()` : null })
       .where("id", "=", conversationId)
       .where("org_id", "=", orgId)
+      .where("account_id", "=", accountId)
+      .where("deleted_at", "is", null)
       .returning(viewColumns())
       .executeTakeFirstOrThrow();
-    await this.eventLog.publishChanged(conversationId, "archived");
+    if (row.device_id !== deviceId)
+      throw new ApiError(
+        "conflict",
+        "The conversation's device changed. Retry the archive operation.",
+      );
+    if (archived && deviceId) {
+      if (row.external?.extension === "local-agents") {
+        await archiveLocalAgent(this.db.db, this.outbox, {
+          orgId,
+          deviceId,
+          accountId,
+          conversationId,
+        });
+      }
+      const grants = await this.db
+        .updateTable("device_delegations")
+        .set({ revoked_at: sql`clock_timestamp()`, revoked_reason: "archived" })
+        .where("org_id", "=", orgId)
+        .where("device_id", "=", deviceId)
+        .where("account_id", "=", accountId)
+        .where("conversation_id", "=", conversationId)
+        .where("revoked_at", "is", null)
+        .returning("id")
+        .execute();
+      for (const grant of grants)
+        await changeAuthority(this.db.db, this.outbox, orgId, "delegation", grant.id, "archived");
+      if (grants.length) await this.ceilings.publishLocked({ orgId, deviceId }, "device", false);
+      await this.grantNetworks.invalidate(orgId, deviceId, conversationId);
+    }
     return toView(row);
   }
 
@@ -1435,6 +1507,38 @@ export class ConversationsService {
       .where("id", "=", conversationId)
       .where("org_id", "=", orgId)
       .execute();
+    if (subject.deviceId) {
+      const grants = await this.db
+        .updateTable("device_delegations")
+        .set({ revoked_at: sql`clock_timestamp()`, revoked_reason: "conversation_deleted" })
+        .where("org_id", "=", orgId)
+        .where("conversation_id", "=", conversationId)
+        .where("revoked_at", "is", null)
+        .returning("id")
+        .execute();
+      for (const grant of grants)
+        await changeAuthority(
+          this.db.db,
+          this.outbox,
+          orgId,
+          "delegation",
+          grant.id,
+          "conversation_deleted",
+        );
+      const trees = await this.db
+        .selectFrom("device_work_bindings")
+        .selectAll()
+        .where("org_id", "=", orgId)
+        .where("conversation_id", "=", conversationId)
+        .where("tree_id", "is not", null)
+        .where("status", "not in", ["stopping", "stopped"])
+        .orderBy("id")
+        .forUpdate()
+        .execute();
+      for (const tree of trees)
+        await stopBinding(this.db.db, this.outbox, tree, "conversation_deleted");
+      await this.grantNetworks.invalidate(orgId, subject.deviceId, conversationId);
+    }
     await this.runs.oweStopDeletedTree(conversationId, accountId, orgId);
     // Queued messages must not start a run on a deleted conversation
     await this.db
@@ -1514,7 +1618,18 @@ export class ConversationsService {
     conversationId: string,
     viewerAccountId: string,
   ): Promise<ConversationView> {
-    return toView(await this.readable(orgId, conversationId, viewerAccountId));
+    const view = toView(await this.readable(orgId, conversationId, viewerAccountId));
+    if (view.external?.extension === "local-agents") {
+      const latest = await this.db
+        .selectFrom("device_person_modes")
+        .select("revision")
+        .where("org_id", "=", orgId)
+        .where("conversation_id", "=", conversationId)
+        .orderBy("revision", "desc")
+        .executeTakeFirst();
+      view.external.modeRevision = latest?.revision ?? 0;
+    }
+    return view;
   }
 
   /**

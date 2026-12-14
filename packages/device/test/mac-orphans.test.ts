@@ -63,13 +63,14 @@ describe("orphanVerdict", () => {
 });
 
 it("parses ps output (C locale, UTC) and leaves zombies and exiting processes out", () => {
+  expect(() => parseProcessTable("garbage")).toThrow();
+  expect(() => parseProcessTable("  900   812   812 S+   invalid")).toThrow();
   const rows = parseProcessTable(
     [
       "    1     0     1 Ss   Sat Nov 21 09:00:00 2026",
       "  812     1   812 Z    Sat Nov 21 09:00:01 2026",
       "  813   812   812 RE   Sat Nov 21 09:00:01 2026",
       "  900   812   812 S+   Sun Nov  1 10:00:00 2026   ",
-      "garbage",
     ].join("\n"),
   );
   expect(rows).toEqual([
@@ -177,15 +178,14 @@ it.runIf(process.platform === "darwin")(
     };
     let escaped: number | undefined;
     try {
-      // the shell, its sleep, and the perl that left the group: forked perl shows up in the
-      // shell's group until its setsid() runs, so wait for the departure as well
-      await expect
-        .poll(async () => {
-          const rows = await tree();
-          return rows.length === 3 && rows.some((r) => r.pgid !== pid);
-        })
-        .toBe(true);
-      escaped = (await tree()).find((r) => r.pgid !== pid)?.pid;
+      // A complete session snapshot may itself take longer than a poll interval.
+      // Wait for both forks and the perl setsid, retaining the actual observed PID.
+      for (let attempt = 0; attempt < 12; attempt++) {
+        const rows = await tree();
+        escaped = rows.find((r) => r.pgid !== pid)?.pid;
+        if (rows.length === 3 && escaped) break;
+        if (child.exitCode !== null || child.signalCode !== null) throw Error("Tree exited early");
+      }
       expect(escaped).toBeDefined();
       // recorded an hour before the process started: a reused pid, settled with no signal
       const [reused] = await reapOrphans(macOrphanProcesses, [

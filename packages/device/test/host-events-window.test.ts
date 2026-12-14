@@ -28,8 +28,14 @@ async function root(): Promise<string> {
 /** Events kept by an earlier run of the program: `<root>/<name>/<seq>` plus the seq record. */
 async function seedBacklog(dir: string, name: string, count: number): Promise<void> {
   await mkdir(join(dir, name), { recursive: true });
-  for (let seq = 1; seq <= count; seq++)
-    await writeFile(join(dir, name, String(seq).padStart(16, "0")), `${name}-${seq}`);
+  // Independent fixtures can be prepared together before the first delivery.
+  for (let first = 1; first <= count; first += 16) {
+    await Promise.all(
+      range(first, Math.min(first + 15, count)).map((seq) =>
+        writeFile(join(dir, name, String(seq).padStart(16, "0")), `${name}-${seq}`),
+      ),
+    );
+  }
   await writeFile(join(dir, name, ".seq"), `${count}\n`);
 }
 

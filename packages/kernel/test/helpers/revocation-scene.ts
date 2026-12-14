@@ -1,6 +1,8 @@
+import { randomUUID } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DEFAULT_SANDBOX_ROOTS, type ExecRequest } from "@capybara-hq/plugin-sdk";
 import {
   createDualReplicaHarness,
   FAKE_DIAL_IN_PROTOCOL,
@@ -10,19 +12,14 @@ import {
 import { afterEach, expect } from "vitest";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
-import { pinTestDeviceKey } from "../helpers/device-signing.js";
+import { type ExpectedEnrollment, readEnrollment } from "../../src/devices/owner-consent.js";
 import { onlyBuiltins } from "../helpers/disabled-tools.js";
 import { accountsFor } from "../helpers/identity.js";
 import { MODEL_FAKE } from "../helpers/model-plugins.js";
 import { bootstrapFixture, fakeDialInPkg } from "../helpers/plugin-packages.js";
-import { enableExtensions, PW } from "../helpers/runs.js";
+import { enableExtensions, PW, waitFor } from "../helpers/runs.js";
 
 const DB = "db.corp:5432";
-/** The tags the machine was asked to kill, and the hung commands by tag. */
-export const revoked: string[] = [];
-const killed: string[] = [];
-const hung = new Map<string, () => void>();
-
 let h: Harness | undefined;
 const cleanups: (() => Promise<unknown> | unknown)[] = [];
 
@@ -48,9 +45,11 @@ interface Scene {
     status: number;
     json: Json;
   }>;
-  signing: Awaited<ReturnType<typeof pinTestDeviceKey>>;
-  /** The exec bodies the machine got, with the private hosts their rules carried. */
-  execs: { command: string; scope?: { tag?: string; rules?: { privateHosts?: string[] } } }[];
+  accountId: string;
+  enrollment: ExpectedEnrollment;
+  newConversation: () => Promise<string>;
+  execs: ExecRequest[];
+  killed: string[];
   machine: FakeDialInMachine;
 }
 
@@ -128,34 +127,55 @@ async function scene(): Promise<Scene> {
   const { credential, deviceId } = t.json as { credential: string; deviceId: string };
 
   // the machine refuses DB unless the operation's rules carry it, and reports it either way
+  const consent = { epoch: randomUUID(), revision: 1, outsideSandbox: true, hostServices: false };
   const machine = await FakeDialInMachine.connect({
     url: `ws://127.0.0.1:${harness.replicas[0].port}/device/connect`,
     credential,
-    hello: { revision: "r1", outsideSandbox: true, openPublic: true },
+    hello: { revision: "r1", home: "/home/me", consent },
   });
   cleanups.push(() => machine.close());
-  const signing = await pinTestDeviceKey(db, {
-    orgId,
-    deviceId,
-    accountId: account.id,
-    origin: "https://cap.example",
-  });
-
+  const current = await readEnrollment(db, { orgId, deviceId, accountId: account.id });
+  if (!current) throw new Error("The gateway did not record the machine consent");
+  expect(current.ceiling).toEqual(consent);
+  const enrollment = {
+    machineId: current.machineId,
+    epoch: consent.epoch,
+    ceilingRevision: consent.revision,
+  };
+  await waitFor(
+    async () =>
+      (
+        await db
+          .selectFrom("devices")
+          .select("report")
+          .where("id", "=", deviceId)
+          .executeTakeFirstOrThrow()
+      ).report != null,
+    15000,
+    "device report",
+  );
+  const killed: string[] = [];
+  const hung = new Map<string, () => void>();
   const execs: Scene["execs"] = [];
   machine.onRequest((body) => {
-    const { op, args } = body as { op: string; args: Scene["execs"][number] & { tags?: string[] } };
-    if (op === "resume") return "resumed";
-    if (op === "revokeOperation") {
-      const tag = (args as unknown as { ref: { operationId: string } }).ref.operationId;
-      revoked.push(tag);
-      hung.get(tag)?.();
-      return {};
-    }
-    if (op === "signed") return { applied: true };
-    if (op === "killTagged") {
-      killed.push(...(args.tags ?? []));
-      for (const tag of args.tags ?? []) hung.get(tag)?.();
-      return {};
+    const { op, args } = body as
+      | { op: "exec"; args: ExecRequest }
+      | { op: "kill"; args: { tags: string[] } }
+      | { op: "resume" | "create" | "createFileSystem"; args: unknown };
+    if (op === "create")
+      return {
+        roots: { ...DEFAULT_SANDBOX_ROOTS, workspace: `/home/me/.capybara/workspace/${deviceId}` },
+      };
+    if (op === "resume") return { state: "resumed" };
+    if (op === "kill") {
+      const stopped = args.tags;
+      const running = stopped.filter((tag) => hung.has(tag));
+      for (const tag of running) {
+        hung.get(tag)?.();
+        hung.delete(tag);
+        killed.push(tag);
+      }
+      return { killed: running, stopped };
     }
     if (op !== "exec") return null;
     execs.push(args);
@@ -163,7 +183,7 @@ async function scene(): Promise<Scene> {
       return { exitCode: 0, stdout: "", stderr: "", truncated: false, timedOut: false };
     if (args.command.startsWith("sleep")) {
       // a long command: it ends only when the kernel kills its tag
-      const tag = args.scope?.tag ?? "";
+      const tag = args.tag;
       return new Promise((resolve) =>
         hung.set(tag, () =>
           resolve({
@@ -176,7 +196,7 @@ async function scene(): Promise<Scene> {
         ),
       );
     }
-    const allowed = (args.scope?.rules?.privateHosts ?? []).includes(DB);
+    const allowed = args.rules.privateHosts.includes(DB);
     return {
       exitCode: allowed ? 0 : 7,
       stdout: allowed ? "fetched\n" : "",
@@ -198,14 +218,30 @@ async function scene(): Promise<Scene> {
   });
   expect(agent.status, JSON.stringify(agent.json)).toBe(201);
   const agentId = (agent.json.agent as { id: string }).id;
-  const conv = await call(0, "POST", `/api/v1/orgs/${orgId}/conversations`, { agentId });
-  const conversationId = (conv.json.conversation as { id: string }).id;
-  await db
-    .updateTable("conversations")
-    .set({ device_id: deviceId, permission_profile: "request-approval" })
-    .where("id", "=", conversationId)
-    .execute();
-  return { db, orgId, deviceId, conversationId, call, execs, machine, signing };
+  const newConversation = async () => {
+    const conv = await call(0, "POST", `/api/v1/orgs/${orgId}/conversations`, { agentId });
+    expect(conv.status, JSON.stringify(conv.json)).toBe(201);
+    const conversationId = (conv.json.conversation as { id: string }).id;
+    await db
+      .updateTable("conversations")
+      .set({ device_id: deviceId, permission_profile: "request-approval" })
+      .where("id", "=", conversationId)
+      .execute();
+    return conversationId;
+  };
+  return {
+    db,
+    orgId,
+    deviceId,
+    conversationId: await newConversation(),
+    newConversation,
+    call,
+    execs,
+    machine,
+    accountId: account.id,
+    enrollment,
+    killed,
+  };
 }
 
 const post = (s: Scene, conv: string, input: Record<string, unknown>, replica = 0) =>
@@ -213,4 +249,31 @@ const post = (s: Scene, conv: string, input: Record<string, unknown>, replica = 
     text: `tool:Bash:${JSON.stringify(input)}`,
   });
 
-export { DB, killed, post, type Scene, scene };
+export const pendingAsk = (s: Scene, conv: string) =>
+  waitFor(
+    async () =>
+      s.db
+        .selectFrom("approvals")
+        .select(["id", "detail"])
+        .where("conversation_id", "=", conv)
+        .where("kind", "=", "network")
+        .where("status", "=", "pending")
+        .executeTakeFirst(),
+    30_000,
+    "a pending network ask",
+  );
+
+export async function askForHost(s: Scene, conv: string) {
+  expect((await post(s, conv, { command: `curl ${DB}`, description: "Fetch" })).status).toBe(202);
+  const ask = await pendingAsk(s, conv);
+  expect(ask.detail).toMatchObject({ ...s.enrollment, class: "private", deviceId: s.deviceId });
+  return ask.id;
+}
+
+export const approve = (s: Scene, id: string, replica = 1) =>
+  s.call(replica, "POST", `/api/v1/orgs/${s.orgId}/approvals/${id}/decision`, {
+    decision: "approve",
+    scope: "always",
+  });
+
+export { DB, post, type Scene, scene };

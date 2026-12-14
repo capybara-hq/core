@@ -4,12 +4,10 @@ import type {
   ExternalConversationState,
   FileSystemHandle,
   GitHostEntry,
+  OperationRules,
   ParsedTheme,
   PermissionProfile,
-  SandboxBrowseScope,
-  SandboxExecutionRef,
-  SandboxOperationScope,
-  SandboxPermissionSupport,
+  SandboxHandle,
   SandboxRoots,
   SiteAccessAction,
   SkillInvocation,
@@ -44,7 +42,6 @@ import type {
   PermissionScopeKind,
 } from "../sandbox/permission-call-types.js";
 import type { PermissionConfigProjection } from "../sandbox/permission-config-publication.js";
-import type { PermissionRuntimeIdentity } from "../sandbox/permission-runtime-reports.js";
 
 /** 带默认值的时间戳列：插入可省略，读出为 Date。 */
 type Ts = ColumnType<Date, Date | string | undefined, Date | string>;
@@ -85,8 +82,18 @@ export interface PermissionCallGrantsTable {
   created_at: Ts;
 }
 
+export interface BackgroundExecution {
+  instanceId: string;
+  tag: string;
+  startedAt: string | null;
+}
+
 export interface SandboxOperationIntentsTable {
-  permission_grant_id: Generated<string | null>;
+  legacy: Generated<boolean>;
+  legacy_method: Generated<string | null>;
+  owner_acknowledged_uncertain: Generated<boolean>;
+  tag: string;
+  rules: Json<OperationRules>;
   operation_id: string;
   org_id: string;
   account_id: string;
@@ -96,21 +103,17 @@ export interface SandboxOperationIntentsTable {
   run_id: string | null;
   call_id: string | null;
   ordinal: number;
-  method: "exec" | "backgroundStart" | "readFile" | "writeFile" | "stat" | "list" | "scan";
-  execution_grants: ColumnType<
-    StartingExecutionGrants | null,
-    string | null | undefined,
-    string | null
-  >;
+  method: "exec" | "background" | "writeFile" | null;
   input_hash: string;
-  admission_hash: string;
   granted_hosts: Json<string[]>;
   input: Json<unknown>;
-  scope: Json<SandboxOperationScope | SandboxBrowseScope>;
   epochs: Json<AuthorityEpochVector>;
   provider: string;
   provider_version: string;
-  instance_generation: string;
+  instance_id: string | null;
+  instance_created_at: Date | null;
+  instance_machine_id: NullableText;
+  instance_handle: ColumnType<SandboxHandle | null, string | null | undefined, string | null>;
   deadline: Date;
   retain_until: Date;
   state: Generated<
@@ -123,7 +126,7 @@ export interface SandboxOperationIntentsTable {
     | "revoked"
   >;
   /** 0152: the exact typed start result of an acknowledged backgroundStart. */
-  execution_ref: ColumnType<SandboxExecutionRef | null, string | null | undefined, string | null>;
+  execution_ref: ColumnType<BackgroundExecution | null, string | null | undefined, string | null>;
   execution_id: string;
   holder_token: Generated<string>;
   result: Json<unknown>;
@@ -559,7 +562,7 @@ export interface ConversationsTable {
 
 /** `conversations.external` (0227): the `conversation-target@1` target of an external conversation. */
 export interface ExternalRef {
-  startApproval?: import("@capybara-hq/plugin-sdk").SignedApproval;
+  launch?: import("@capybara-hq/plugin-sdk").TargetLaunch;
   /** The extension that provides the target. */
   extension: string;
   targetKey: string;
@@ -948,10 +951,9 @@ export interface ApprovalsTable {
    * request for a call's secret fields ('secure_input'; profiles govern every approval, R4; the
    * migration widening the CHECK comes with the approvals service change).
    */
-  kind: Generated<"tool" | "network" | "git" | "command" | "secure_input" | "signature">;
+  kind: Generated<"tool" | "network" | "git" | "command" | "secure_input">;
   /** 0114: a network or git ask's facts, kept result and outcome; 0130: a command ask's facts. */
   detail: ColumnType<unknown | null, string | null | undefined, string | null>;
-  signature: ColumnType<unknown | null, string | null | undefined, string | null>;
 }
 
 /** 0010_tools.sql：AskUserQuestion 提问。 */
@@ -1350,7 +1352,7 @@ export interface BackgroundTasksTable {
   >;
   working_root: NullableText;
   retain_until: ColumnType<Date | null, Date | string | null | undefined, Date | string | null>;
-  execution_ref: ColumnType<SandboxExecutionRef | null, string | null | undefined, string | null>;
+  execution_ref: ColumnType<BackgroundExecution | null, string | null | undefined, string | null>;
   cancel_requested_at: ColumnType<
     Date | null,
     Date | string | null | undefined,
@@ -1434,8 +1436,6 @@ export interface DevicesTable {
   >;
   /** 0262: when its machine logged out (`capybara-device logout`); null: logged in, or never out. */
   logged_out_at: TsNullable;
-  /** 0264: the last sequence allocated, including signed operations already pruned. */
-  signed_ops_last_seq: Int8;
   created_at: Ts;
   updated_at: Ts;
   deleted_at: TsNullable;
@@ -1444,11 +1444,6 @@ export interface DevicesTable {
 /** 0088_environments.sql, renamed in 0105: the instance and file system of a device. */
 export interface DeviceInstancesTable {
   permission_roots: ColumnType<SandboxRoots | null, string | null | undefined, string | null>;
-  permission_runtime_identity: ColumnType<
-    PermissionRuntimeIdentity | null,
-    string | null | undefined,
-    string | null
-  >;
   device_id: string;
   org_id: string;
   provider: ColumnType<string | null, string | null | undefined, string | null>;
@@ -1500,6 +1495,26 @@ export interface DeviceInstancesTable {
  * what the kernel's former local provider kept here (a provider keeps its own machine facts).
  */
 export interface DeviceMachinesTable {
+  debt_key_unavailable: Generated<boolean>;
+  debt_commitment: NullableText;
+  debt_attempt: NullableText;
+  debt_attempt_at: TsNullable;
+  debt_snapshot: NullableText;
+  debt_cursor: NullableText;
+  pending_ceiling_reductions: ColumnType<
+    {
+      lower: import("@capybara-hq/plugin-sdk").LowerCeiling;
+      expected: import("@capybara-hq/plugin-sdk").MachineConsent;
+    }[],
+    string | undefined,
+    string
+  >;
+  legacy_retirement: ColumnType<unknown | null, string | null | undefined, string | null>;
+  /** 0268: reject new work until this enrollment proves legacy work has stopped. */
+  legacy_settlement_fence: NullableText;
+  /** The boot at cutover, independent of subsequent authenticated reports. */
+  legacy_settlement_boot_id: NullableText;
+  legacy_settlement_attempt: NullableText;
   id: Generated<string>;
   /** 0157: the OS boot identity its last connection reported; null: none reported. */
   boot_id: ColumnType<string | null, string | null | undefined, string | null>;
@@ -1512,6 +1527,12 @@ export interface DeviceMachinesTable {
   os: string;
   arch: string;
   program_version: ColumnType<string | null, string | null | undefined, string | null>;
+  /** Last reported host containment mode, for display only. */
+  host_containment: ColumnType<
+    "cgroup" | "process-group" | null,
+    "cgroup" | "process-group" | null | undefined,
+    "cgroup" | "process-group" | null
+  >;
   last_seen_at: TsNullable;
   created_at: Ts;
   revoked_at: TsNullable;
@@ -1521,58 +1542,101 @@ export interface DeviceMachinesTable {
   consent_revision: ColumnType<number | null, number | null | undefined, number | null>;
   /** 0263: the program run its last hello named (`programRunId`); null: none recorded yet. */
   program_run_id: ColumnType<string | null, string | null | undefined, string | null>;
-  pinned_keys: ColumnType<
-    { keyId: string; clientName: string | null; fingerprint: string }[] | null,
-    string | null | undefined,
-    string | null
-  >;
-  keys_revision: ColumnType<
-    { epoch: string; revision: number; enrolledAt?: number } | null,
-    string | null | undefined,
-    string | null
-  >;
 }
 
-export interface AccountSigningKeysTable {
-  key_id: Generated<string>;
-  org_id: string;
-  account_id: string;
-  kind: "webauthn" | "app";
-  alg: number;
-  public_key_spki: string;
-  credential_id: string | null;
-  client_name: string;
-  sign_count: Int8;
-  created_at: Ts;
-  revoked_at: TsNullable;
-}
-
-export interface DeviceDelegationsTable {
+/** 0268: one current owner decision per subject, retained on withdrawal. */
+interface DeviceOwnerDecision {
   id: string;
   org_id: string;
   device_id: string;
   account_id: string;
-  conversation_id: string | null;
-  task_id: string | null;
-  statement: ColumnType<unknown, string, string>;
-  signature: ColumnType<unknown, string, string>;
-  expires_at: ColumnType<Date, Date | string, Date | string>;
+  revision: Generated<number>;
+  decision: ColumnType<unknown, string, string>;
   revoked_at: TsNullable;
-  revoked_reason: string | null;
+  revoked_reason: NullableText;
   created_at: Ts;
 }
 
-export interface DeviceSignedOpsTable {
+export interface DeviceDelegationsTable extends DeviceOwnerDecision {
+  conversation_id: NullableText;
+  task_id: NullableText;
+  scope: ColumnType<unknown, string, string>;
+  starts_at: Ts;
+  expires_at: ColumnType<Date, Date | string, Date | string>;
+  reminded_revision: NullableCol<number>;
+}
+
+export interface DeviceOwnerConsentsTable extends DeviceOwnerDecision {
+  machine_id: string;
+  epoch: string;
+  kind: "outsideSandbox" | "hostServices" | "service";
+  service: NullableText;
+  files_digest: NullableText;
+}
+
+export interface DevicePersonModesTable extends DeviceOwnerDecision {
+  conversation_id: string;
+  agent: string;
+  mode: string;
+  root: string;
+}
+
+/** 0268: dispatch identity and outstanding delivery survive deletion of the grant or target. */
+export interface DeviceWorkBindingsTable {
+  machine_id: NullableText;
+  epoch: NullableText;
+  id: string;
   org_id: string;
   device_id: string;
-  seq: ColumnType<string, number | string, number | string>;
-  kind: "revocations" | "record" | "remember";
-  payload: ColumnType<unknown, string, string>;
+  account_id: string;
+  instance_id: string;
+  conversation_id: NullableText;
+  task_id: NullableText;
+  tag: NullableText;
+  service: NullableText;
+  placement_id: NullableText;
+  tree_id: NullableText;
+  required_scope: ColumnType<unknown, string, string>;
+  revision: Generated<number>;
+  deadline: TsNullable;
+  status:
+    | "admitted"
+    | "dispatching"
+    | "started-or-unknown"
+    | "background-running"
+    | "running"
+    | "stopping"
+    | "stopped";
+  acked_revision: NullableCol<number>;
+  stop_reason: NullableText;
+  stopped_at: TsNullable;
   created_at: Ts;
-  acked_at: TsNullable;
-  failed_reason: string | null;
-  host_retry_request_id: NullableCol<string>;
-  host_retry_claimed_at: TsNullable;
+  updated_at: Ts;
+}
+
+export interface DeviceEnrollmentDebtsTable {
+  boot_id: NullableText;
+  org_id: string;
+  device_id: string;
+  account_id: string;
+  machine_id: string;
+  epoch: string;
+  id: string;
+  placement_id: NullableText;
+  service: NullableText;
+  tree_id: NullableText;
+  tag: NullableText;
+  instance_id: NullableText;
+  created_at: Ts;
+}
+export interface DeviceWorkDependenciesTable {
+  org_id: string;
+  binding_id: string;
+  authority_kind: string;
+  authority_id: string;
+  revision: number;
+  required_scope: ColumnType<unknown, string, string>;
+  expires_at: TsNullable;
 }
 
 /**
@@ -1586,8 +1650,6 @@ export interface DevicePrivateHostsTable {
   host: string;
   /** The approval card that granted it; null when the owner added it in the device panel. */
   approval_id: ColumnType<string | null, string | null | undefined, string | null>;
-  /** The signed approval, when one was given. */
-  signature: ColumnType<unknown | null, string | null | undefined, string | null>;
   /** The account that granted it (the device's owner). */
   granted_by: string;
   created_at: Ts;
@@ -1615,11 +1677,12 @@ export interface ConversationDeviceDirectoriesTable {
   created_at: Ts;
   expires_at: ColumnType<Date, Date | string, Date | string>;
   revoked_at: TsNullable;
-  signature: ColumnType<unknown | null, string | null | undefined, string | null>;
 }
 
 /** 0133: a device's projects (project root design §4.1), written only by the kernel. */
 export interface DeviceProjectsTable {
+  /** 0268: an owner-device path from before cutover still needs confirmation. */
+  confirmed_at: TsNullable;
   device_id: string;
   /** The project's identity on its device (`isDeviceProjectName`). */
   name: string;
@@ -1627,7 +1690,6 @@ export interface DeviceProjectsTable {
   path: string;
   created_by: string | null;
   created_at: Ts;
-  signature: ColumnType<unknown | null, string | null | undefined, string | null>;
 }
 
 /**
@@ -1704,6 +1766,7 @@ export interface DeviceSiteGrantsTable {
  * confirms it.
  */
 export interface DeviceHostServicesTable {
+  placement_id: NullableText;
   org_id: string;
   device_id: string;
   extension: string;
@@ -2276,6 +2339,7 @@ type NullableTs = ColumnType<Date | null, Date | string | null | undefined, Date
 
 /** 0113 (renamed in 0188 from the scheduled tasks table): an automation (scheduled tasks spec §4). */
 export interface AutomationsTable {
+  device_grant_revision: Generated<number>;
   id: string;
   org_id: string;
   account_id: string;
@@ -2676,7 +2740,7 @@ export interface DevicePermissionReportsTable {
   provider_version: string;
   instance_generation: string;
   identity_hash: string;
-  report: Json<SandboxPermissionSupport>;
+  report: Json<unknown>;
   observed_at: Ts;
 }
 
@@ -2838,15 +2902,24 @@ export interface KernelDatabase {
   device_instances: DeviceInstancesTable;
   device_defaults: DeviceDefaultsTable;
   device_machines: DeviceMachinesTable;
-  account_signing_keys: AccountSigningKeysTable;
   device_delegations: DeviceDelegationsTable;
-  device_signed_ops: DeviceSignedOpsTable;
+  device_owner_consents: DeviceOwnerConsentsTable;
+  device_person_modes: DevicePersonModesTable;
+  device_work_bindings: DeviceWorkBindingsTable;
+  device_enrollment_debts: DeviceEnrollmentDebtsTable;
+  device_work_dependencies: DeviceWorkDependenciesTable;
   device_projects: DeviceProjectsTable;
   device_conversation_notices: DeviceConversationNoticesTable;
   device_loopback_grants: DeviceLoopbackGrantsTable;
   device_site_grants: DeviceSiteGrantsTable;
+  device_service_network_history: ServiceNetworkHistoryTable;
+  device_service_access_minutes: ServiceAccessMinutesTable;
+  device_service_access_events: ServiceAccessEventsTable;
+  device_service_networks: DeviceServiceNetworksTable;
   device_private_hosts: DevicePrivateHostsTable;
   conversation_device_directories: ConversationDeviceDirectoriesTable;
+  device_service_placements: DeviceServicePlacementsTable;
+  device_host_decisions: DeviceHostDecisionsTable;
   device_host_services: DeviceHostServicesTable;
   device_service_events: DeviceServiceEventsTable;
   device_service_event_cursors: DeviceServiceEventCursorsTable;
@@ -3608,4 +3681,104 @@ export type KernelSchemaDb = Kysely<KernelDatabase>;
 // biome-ignore lint/suspicious/noExplicitAny: 入口处接收无表结构类型的实例
 export function kernelDb(db: Kysely<any>): KernelSchemaDb {
   return db.withSchema("capybara") as unknown as KernelSchemaDb;
+}
+
+/** 0271. One full replacement per device service, bound to its authenticated enrollment. */
+export interface DeviceServiceNetworksTable {
+  confirmed: Json<{ conversationId: string; scopeId: string; idleExpiresAt: number }[]>;
+  confirmed_until: TsNullable;
+  attempts: Generated<number>;
+  org_id: string;
+  device_id: string;
+  account_id: string;
+  machine_id: string;
+  epoch: string;
+  service: string;
+  generation: string;
+  revision: Int8;
+  expires_at: Ts;
+  pending: boolean;
+  provenance: string;
+  scopes: Json<
+    {
+      conversationId: string;
+      scopeId: string;
+      hosts: string[];
+      loopbackPorts?: import("@capybara-hq/plugin-sdk").ServiceNetworkLoopbackPort[];
+      lastUsedAt: number;
+      idleExpiresAt: number;
+      authority: string;
+    }[]
+  >;
+}
+
+export interface ServiceNetworkOwner {
+  org_id: string;
+  device_id: string;
+  account_id: string;
+}
+export interface ServiceNetworkHistoryTable extends ServiceNetworkOwner {
+  machine_id: string;
+  epoch: string;
+  first_revision: Int8;
+  last_revision: Int8;
+  issued_ms: Json<number[]>;
+  scopes: Json<{ conversationId: string; scopeId: string; hosts: string[] }[]>;
+  bytes: number;
+  last_issued_at: Ts;
+}
+export interface ServiceAccessMinutesTable extends ServiceNetworkOwner {
+  minute: Int8;
+  count: number;
+  flushed: Generated<boolean>;
+}
+export interface ServiceAccessEventsTable extends ServiceNetworkOwner {
+  machine_id: string;
+  epoch: string;
+  revision: Int8;
+  scope_id: string;
+  host_index: number;
+  operation_id: string;
+  minute: Int8;
+  conversation_id: string;
+  host: string;
+}
+
+export interface DeviceServicePlacementsTable {
+  install_dispatched_at: TsNullable;
+  org_id: string;
+  device_id: string;
+  extension: string;
+  service: string;
+  account_id: string;
+  machine_id: string;
+  epoch: string;
+  digest: string;
+  placement_id: string;
+  generation: number;
+  status: "installing" | "ready" | "sealed" | "retiring" | "retired" | "stopped";
+  spec: ColumnType<unknown, string, string>;
+  rotation_from: NullableText;
+  next_spec: ColumnType<unknown, string | null | undefined, string | null>;
+  reservations: Generated<number>;
+  updated_at: Ts;
+}
+
+export interface DeviceHostDecisionsTable {
+  id: string;
+  org_id: string;
+  device_id: string;
+  account_id: string;
+  kind: "start" | "request" | "message";
+  conversation_id: NullableText;
+  placement_id: NullableText;
+  tree_id: NullableText;
+  turn_id: NullableText;
+  request_id: NullableText;
+  scope: ColumnType<unknown, string, string>;
+  decision: ColumnType<unknown, string | null | undefined, string | null>;
+  expires_at: TsNullable;
+  created_at: Ts;
+  closed_at: TsNullable;
+  dispatched_at: TsNullable;
 }

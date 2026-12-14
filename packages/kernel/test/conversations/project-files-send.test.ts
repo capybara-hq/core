@@ -3,6 +3,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { DEFAULT_SANDBOX_ROOTS } from "@capybara-hq/plugin-sdk";
 import { startTestPostgres, startTestRedis, type TestContainer } from "@capybara-hq/testing";
 import { Redis } from "ioredis";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
@@ -89,7 +90,8 @@ beforeAll(async () => {
     runConfig(
       { pg: pgc.url, redis: rd.url },
       {
-        roles: ["api", "worker", "gateway"],
+        // Keep runs queued. Run-start project discovery uses the same stat operation as send.
+        roles: ["api", "gateway"],
         extensions: [MODEL_FAKE, SANDBOX_FAKE],
         extensionConfig: { "device-fake": { root: sandboxRoot } },
         devices: { dialIn: { reconnectGraceSeconds: 2, leaseTtlMs: 6000 } },
@@ -150,7 +152,13 @@ async function owned() {
   );
   await db
     .insertInto("device_projects")
-    .values({ device_id: d.deviceId, name: "app", path: ROOT, created_by: accountId })
+    .values({
+      device_id: d.deviceId,
+      name: "app",
+      path: ROOT,
+      created_by: accountId,
+      confirmed_at: new Date(),
+    })
     .execute();
   return { accountId, req: await session(k, login), ...d };
 }
@@ -159,8 +167,8 @@ function answering(req: KernelReq): Answer {
   const p = (req.args as { path?: string }).path as string;
   switch (req.op) {
     case "resume":
-      return "resumed";
-    case "browseStat":
+      return { state: "resumed" };
+    case "stat":
       if (FILES.has(p)) return { size: 7, isDir: false };
       if (DIRS.has(p)) return { size: 0, isDir: true };
       return null;
@@ -171,10 +179,23 @@ function answering(req: KernelReq): Answer {
 
 /** Connects the machine (its hello reports `home`) and waits until its lease and report are stored. */
 async function connect(d: { deviceId: string; credential: string }) {
-  const machine = new FakeMachine(url, d.credential, answering, { hello: false });
+  const roots = {
+    ...DEFAULT_SANDBOX_ROOTS,
+    workspace: `${HOME}/.capybara/workspace/${d.deviceId}`,
+  };
+  const machine = new FakeMachine(
+    url,
+    d.credential,
+    (req) => (req.op === "create" ? { roots } : answering(req)),
+    { hello: false },
+  );
   open.push(machine);
   await machine.opened;
-  machine.hello({ home: HOME });
+  machine.hello({
+    home: HOME,
+    consent: { epoch: randomUUID(), revision: 1, outsideSandbox: false, hostServices: false },
+  });
+  await machine.ready;
   await waitFor(
     async () => (await redis.get(deviceLeaseKey(d.deviceId))) !== null,
     10_000,
@@ -199,7 +220,7 @@ async function connect(d: { deviceId: string; credential: string }) {
 
 const statPaths = (m: FakeMachine) =>
   m.frames
-    .filter((f): f is KernelReq => f.type === "req" && f.op === "browseStat")
+    .filter((f): f is KernelReq => f.type === "req" && f.op === "stat")
     .map((r) => (r.args as { path: string }).path);
 
 type Owned = Awaited<ReturnType<typeof owned>>;

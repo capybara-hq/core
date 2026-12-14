@@ -1,4 +1,12 @@
 import { randomUUID } from "node:crypto";
+import {
+  type DeviceConsentRefusalReason,
+  type DialInKernelFrame,
+  parseDialInKernelFrame,
+  parseHostServiceStop,
+  parseRefresh,
+  parseTreeStop,
+} from "@capybara-hq/plugin-sdk";
 import { WebSocket } from "ws";
 import type { KernelResponse, TestKernel } from "./kernel-helpers.js";
 
@@ -14,6 +22,11 @@ export interface FakeDialInMachineOptions {
   protocol?: string;
   /** The hello's `body`: the provider's own. */
   hello: unknown;
+  /** Choose the settlement result explicitly. Without a verifier a fake cannot prove an exit. */
+  bootId?: string;
+  settle?: (
+    request: Extract<DialInKernelFrame, { type: "settle" }>,
+  ) => false | { proof: "reboot"; bootId: string } | { proof: "sameBoot"; operationIds: string[] };
   /** The largest frame this machine accepts, announced in the hello (default 1 MiB). */
   maxFrameBytes?: number;
   /** Random per program run (default: a fresh one). */
@@ -169,26 +182,16 @@ export class FakeMachineStream {
 type StreamHandler = (open: unknown, stream: FakeMachineStream) => void;
 
 interface FakeHostState {
-  /**
-   * Consent per service key (`<extension>.<service>`): the files digest the owner allowed, `"*"`
-   * for any digest, or absent / false for none.
-   */
-  consent: Map<string, string | false>;
-  /** The digest a refused start asked consent for, per service key. */
-  pending: Map<string, string>;
-  /** Services started (and not stopped) on the device, by key: their start time and digest. */
-  running: Map<string, { startedAt: string; digest: string }>;
-  /** The refusal a start without consent answers with, per service key (default `not-now`). */
+  allowed: Set<string>;
+  running: Map<
+    string,
+    { startedAt: string; digest: string; placementId: string; machineId: string | undefined }
+  >;
+  retired: Map<string, { placementId: string; machineId: string }>;
   refusal: Map<string, FakeHostRefusal>;
 }
-
-/**
- * Why the fake machine refuses a host start without consent, as `capybara-device` says it in a
- * `consent_needed` answer: the reason and, for a machine without a display, the queued prompt id.
- */
 export interface FakeHostRefusal {
-  reason: string;
-  prompt?: string;
+  reason: DeviceConsentRefusalReason;
 }
 
 const fakeHostStates = new Map<string, FakeHostState>();
@@ -196,40 +199,25 @@ const fakeHostStates = new Map<string, FakeHostState>();
 function hostState(deviceId: string): FakeHostState {
   let s = fakeHostStates.get(deviceId);
   if (s === undefined) {
-    s = { consent: new Map(), pending: new Map(), running: new Map(), refusal: new Map() };
+    s = { allowed: new Set(), running: new Map(), retired: new Map(), refusal: new Map() };
     fakeHostStates.set(deviceId, s);
   }
   return s;
 }
 
-/**
- * Test only: the owner's consent on the fake device `deviceId` for the host service `key`
- * (`<extension>.<service>`), as the owner's Allow in the dialog on the machine (or `capybara-device
- * prompts allow <id>` on a machine without a display) would set it. Consent binds a files digest:
- * `digest` when given, else the digest a refused start is waiting with (as the real answer allows
- * the pending digest), else any digest. `allowed: false` revokes it and stops the running service,
- * as `services revoke` does.
- */
-export function setFakeHostConsent(
-  deviceId: string,
-  key: string,
-  allowed: boolean,
-  digest?: string,
-): void {
+/** Test only. Simulate the host ceiling for a service without creating owner authority. */
+export function setFakeHostConsent(deviceId: string, key: string, allowed: boolean): void {
   const state = hostState(deviceId);
-  if (!allowed) {
-    state.consent.set(key, false);
+  if (allowed) state.allowed.add(key);
+  else {
+    state.allowed.delete(key);
+    const run = state.running.get(key);
+    if (run?.machineId)
+      state.retired.set(key, { placementId: run.placementId, machineId: run.machineId });
     state.running.delete(key);
-    return;
   }
-  state.consent.set(key, digest ?? state.pending.get(key) ?? "*");
-  state.pending.delete(key);
 }
 
-/**
- * Test only: what a start of the host service `key` without consent on the fake device `deviceId`
- * answers (`consent_needed` with this `reason` and `prompt`); null: the default, `not-now`.
- */
 export function setFakeHostRefusal(
   deviceId: string,
   key: string,
@@ -248,23 +236,12 @@ export function fakeHostServiceRunning(deviceId: string, name: string): boolean 
   return fakeHostStates.get(deviceId)?.running.has(name) ?? false;
 }
 
-/**
- * A request handler for {@link FakeDialInMachine.onRequest} that answers the device's service
- * ops for host services like the real device (`service.ensure` with `host: true`, `service.stop`,
- * `service.status`, `service.consent`): a start without consent for the start's `filesDigest`
- * (set with {@link setFakeHostConsent}, key `<extension>.<name>`) answers `consent_needed` with
- * the reason {@link setFakeHostRefusal} set (`not-now` by default) and notes the digest as
- * pending; a host spec with an `env` answers `invalid`. A start of a running
- * service on its own digest keeps it (same `startedAt`); on another allowed digest it restarts it.
- * An `ifRunning` ensure answers the service's status without starting anything. `service.request`
- * answers `{ body }` echoing the request's body. Service names are the provider's ids
- * (`<extension>.<name>`); a name without a dot is taken as `<extension>.<name>`. Other bodies go
- * to `fallback`.
- */
+/** Test host controls and echo the application bytes separately from the admission. */
 export function fakeHostServiceHandler(
   deviceId: string,
   extension: string,
   fallback: RequestHandler = () => ({}),
+  machineId?: string,
 ): RequestHandler {
   const keyOf = (name: string) => (name.includes(".") ? name : `${extension}.${name}`);
   return (body) => {
@@ -275,6 +252,9 @@ export function fakeHostServiceHandler(
       ifRunning?: boolean;
       spec?: { name: string; env?: unknown };
       filesDigest?: string;
+      args?: unknown;
+      placement?: { placementId: string };
+      admission?: { placementId: string; service: string };
       body?: string;
     };
     if (typeof b !== "object" || b === null || typeof b.op !== "string") return fallback(body);
@@ -290,6 +270,18 @@ export function fakeHostServiceHandler(
       };
     };
     switch (b.op) {
+      case "refreshDeadline": {
+        const { work, deadline } = parseRefresh(b.args);
+        if ("service" in work && state.running.get(work.service)?.placementId !== work.placementId)
+          return { error: { kind: "gone", message: "Unknown placement" } };
+        return { work, lineageId: deadline.lineageId, revision: deadline.revision };
+      }
+      case "stopTree": {
+        const tree = parseTreeStop(b.args);
+        if (state.running.get(tree.service)?.placementId !== tree.placementId)
+          return { error: { kind: "gone", message: "Unknown placement" } };
+        return tree;
+      }
       case "service.ensure": {
         if (b.spec === undefined) return fallback(body);
         const name = b.spec.name;
@@ -302,47 +294,78 @@ export function fakeHostServiceHandler(
             error: { kind: "invalid", message: "A host service takes no env" },
           };
         const digest = b.filesDigest ?? "fake-digest";
-        const allowed = state.consent.get(key);
-        if (allowed === undefined || allowed === false || (allowed !== "*" && allowed !== digest)) {
-          state.pending.set(key, digest);
-          const refusal = state.refusal.get(key) ?? { reason: "not-now" };
+        if (!state.allowed.has(key)) {
           return {
             ok: false,
             error: {
               kind: "consent_needed",
-              message: `Host service ${key} needs the owner's consent`,
-              key,
-              digest,
-              reason: refusal.reason,
-              ...(refusal.prompt !== undefined && { prompt: refusal.prompt }),
+              message: "Host services are disabled",
+              reason: state.refusal.get(key)?.reason ?? "disabled",
             },
           };
         }
+        if (!b.placement?.placementId)
+          return { ok: false, error: { kind: "invalid", message: "Missing host placement" } };
         const run = state.running.get(key);
-        if (run === undefined || run.digest !== digest)
-          state.running.set(key, { startedAt: new Date().toISOString(), digest });
+        if (
+          state.retired.get(key)?.placementId === b.placement.placementId ||
+          (run &&
+            (run.machineId !== machineId ||
+              run.placementId !== b.placement.placementId ||
+              run.digest !== digest))
+        )
+          return {
+            ok: false,
+            error: { kind: "invalid", message: "Host placement must retire first" },
+          };
+        if (!run)
+          state.running.set(key, {
+            startedAt: new Date().toISOString(),
+            digest,
+            placementId: b.placement.placementId,
+            machineId,
+          });
         return { ok: true, result: status(name) };
       }
-      case "service.consent": {
-        const key = keyOf(b.name as string);
-        const pendingDigest = state.pending.get(key);
-        const allowed = state.consent.get(key);
-        return {
-          ok: true,
-          result: {
-            allowed: allowed !== undefined && allowed !== false,
-            ...(pendingDigest !== undefined && { pendingDigest }),
-          },
+      case "service.stopHost": {
+        const denied = {
+          ok: false,
+          error: { kind: "invalid", message: "Unverified host placement" },
         };
+        const { op: _, ...fields } = b;
+        let stop: ReturnType<typeof parseHostServiceStop>;
+        try {
+          stop = parseHostServiceStop(fields);
+        } catch {
+          return denied;
+        }
+        if (stop.machineId !== machineId) return denied;
+        const key = stop.service;
+        const retired = state.retired.get(key);
+        if (retired?.machineId === machineId && retired.placementId === stop.placementId)
+          return { ok: true, result: stop };
+        const run = state.running.get(key);
+        if (!run || run.machineId !== machineId || run.placementId !== stop.placementId)
+          return denied;
+        state.running.delete(key);
+        state.retired.set(key, stop);
+        return { ok: true, result: stop };
       }
       case "service.stop":
-        state.running.delete(keyOf(b.name as string));
-        return { ok: true, result: null };
+        if (state.running.has(keyOf(b.name as string)))
+          return { ok: false, error: { kind: "invalid", message: "Host stop requires placement" } };
+        return fallback(body);
       case "service.status":
         return { ok: true, result: status(b.name as string) };
       case "service.request":
         if (!state.running.has(keyOf(b.name as string)))
           return { ok: false, error: { kind: "error", message: "service is not running" } };
+        if (
+          b.admission &&
+          (b.admission.service !== keyOf(b.name as string) ||
+            state.running.get(b.admission.service)?.placementId !== b.admission.placementId)
+        )
+          return { ok: false, error: { kind: "invalid", message: "Wrong service placement" } };
         return { ok: true, result: { body: b.body ?? "" } };
       default:
         return fallback(body);
@@ -461,14 +484,17 @@ export class FakeDialInMachine {
             type: "hello",
             protocol,
             programRunId: opts.programRunId ?? randomUUID(),
-            program: { version: "0.0.0-fake", os: "linux", arch: "x64" },
+            program: { version: "0.0.0-fake", os: "linux", arch: "x64", bootId: opts.bootId },
             transport: { maxFrameBytes, ...(opts.binaryStreamData && { binaryStreamData: true }) },
             body: opts.hello,
           }),
         );
-        ws.once("message", (data) => {
+        let challenged = false;
+        ws.once("message", function handshake(data) {
           let frame: {
             type?: unknown;
+            fence?: unknown;
+            challenge?: unknown;
             connectionId?: unknown;
             maxFrameBytes?: unknown;
             binaryStreamData?: unknown;
@@ -478,6 +504,26 @@ export class FakeDialInMachine {
           } catch {
             ws.terminate();
             reject(new Error("the kernel's first frame is not JSON"));
+            return;
+          }
+          if (
+            frame.type === "settle" &&
+            !challenged &&
+            typeof frame.fence === "string" &&
+            typeof frame.challenge === "string"
+          ) {
+            challenged = true;
+            const challenge = { fence: frame.fence, challenge: frame.challenge };
+            try {
+              const request = parseDialInKernelFrame(data.toString(), maxFrameBytes);
+              if (request.type !== "settle") throw new Error("Expected a settlement request");
+              const proof = opts.settle?.(request);
+              ws.once("message", handshake);
+              ws.send(JSON.stringify({ type: "settled", ...challenge, ok: !!proof, ...proof }));
+            } catch (e) {
+              reject(e);
+              ws.terminate();
+            }
             return;
           }
           if (

@@ -10,6 +10,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import en from "../messages/en.json";
 import zh from "../messages/zh.json";
+import { LocalMode } from "../src/components/conversation/LocalMode";
 import { useConversationGroups } from "../src/components/shell/conversations";
 import type { AgentProfile } from "../src/lib/agents";
 import type { LibraryFileView } from "../src/lib/library-files";
@@ -17,7 +18,7 @@ import { agentsQuery } from "../src/lib/query/agents";
 import { keys } from "../src/lib/query/keys";
 import { conversationGroupsQuery } from "../src/lib/query/shell";
 import { onboardingConversationPath } from "../src/lib/routes";
-import { bodyOf, json, noContent, stubApi } from "./support/api";
+import { bodyOf, json, stubApi } from "./support/api";
 import { draftText, sendComposer, typeComposer } from "./support/composer";
 import {
   CONV,
@@ -36,6 +37,7 @@ import {
   userMsg,
 } from "./support/conversation";
 import { Link, resetNavigation, router } from "./support/navigation";
+import { ownerRoutes } from "./support/owner";
 import {
   hydrateRouteWithCache,
   preloadRoute,
@@ -43,8 +45,8 @@ import {
   renderRouteWithCache,
   testQueryClient,
 } from "./support/query";
+import { renderPage } from "./support/render";
 import { expectNoFirstPaintFetch } from "./support/server";
-import { fakePasskey, signingRequest } from "./support/signing";
 
 vi.mock("../src/i18n/navigation", () => import("./support/navigation"));
 vi.mock("next/navigation", () => ({
@@ -660,15 +662,10 @@ describe("the device picker (environments design §4.1)", () => {
     });
   });
 
-  it("starts with Request approval and signs before switching a new owner conversation", async () => {
+  it("starts with Request approval and confirms before switching a new owner conversation", async () => {
     resetNavigation("/");
-    fakePasskey();
-    const request = await signingRequest(
-      "delegation",
-      JSON.stringify({ conversationId: "c9", kinds: ["directory"] }),
-    );
     const permission = `${ORG}/conversations/c9/permissions`;
-    let patches = 0;
+
     const api = {
       ...withDevices({
         ...DEVICES,
@@ -686,18 +683,11 @@ describe("the device picker (environments design §4.1)", () => {
             revision: 2,
           }),
         ),
-      [`PATCH ${permission}`]: () =>
-        ++patches === 1
-          ? json(409, {
-              error: {
-                code: "delegation_required",
-                message: "Sign",
-                details: [{ signingRequest: request }],
-              },
-            })
-          : json(200, { revision: 3 }),
-      [`GET ${ORG}/devices/e1/delegations`]: () => json(200, { delegations: [] }),
-      [`POST ${ORG}/signing-requests/req/assertion`]: () => noContent(),
+      [`PATCH ${permission}`]: () => json(200, { revision: 3 }),
+      [`GET ${ORG}/conversation-permission-preview?deviceId=e1`]: () =>
+        json(200, permissionPreview({ deviceId: "e1", owner: true })),
+      ...ownerRoutes(`${ORG}/devices/e1`),
+      [`POST ${ORG}/devices/e1/delegations`]: () => json(201, {}),
     };
     const calls = stubApi(api);
     await renderRouteWithCache("/", api);
@@ -706,18 +696,22 @@ describe("the device picker (environments design §4.1)", () => {
       await screen.findByRole("button", { name: /^Permissions: Request approval/ }),
     );
     await pickerUser.click(await screen.findByRole("menuitemradio", { name: /^Approve for me/ }));
-    const user = await send("go");
-    const sign = await screen.findByRole("button", { name: "Sign" });
+    const grant = await screen.findByRole("button", { name: en.owner.grant });
+    await vi.waitFor(() => expect(grant.hasAttribute("disabled")).toBe(false));
+    await pickerUser.click(grant);
+    await send("go");
+    await vi.waitFor(() => expect(router.replace).toHaveBeenCalledWith("/chat/c9"));
     expect(bodyOf(calls.find((c) => c.url.endsWith("first-message")))).toMatchObject({
       permission: { profile: "request-approval" },
     });
-    await vi.waitFor(() => expect(sign.hasAttribute("disabled")).toBe(false));
-    await user.click(sign);
+    expect(
+      bodyOf(calls.find((c) => c.url.endsWith("/delegations") && c.method === "POST")),
+    ).toMatchObject({ conversationId: "c9", hosts: [], kinds: [] });
     await vi.waitFor(() => expect(router.replace).toHaveBeenCalledWith("/chat/c9"));
     expect(calls.filter((c) => c.url.endsWith("first-message"))).toHaveLength(1);
-    expect(calls.filter((c) => c.method === "PATCH").map(bodyOf)).toEqual(
-      Array(2).fill({ profile: "approve-for-me", expectedRevision: 2 }),
-    );
+    expect(calls.filter((c) => c.method === "PATCH").map(bodyOf)).toEqual([
+      { profile: "approve-for-me", expectedRevision: 2 },
+    ]);
   });
 
   it("new conversation sends the chosen device", async () => {
@@ -1564,7 +1558,7 @@ describe("local agents on the new conversation page (local agents spec Part 2)",
       event: userMsg(1, "go"),
       events: [userMsg(1, "go")],
     });
-  const chip = (name: string) =>
+  const _chip = (name: string) =>
     within(row() as HTMLElement).getByRole("button", { name: new RegExp(name) });
   const picker = (label: string) =>
     screen.queryByRole("button", { name: new RegExp(`^${label}: `) });
@@ -1639,6 +1633,95 @@ describe("local agents on the new conversation page (local agents spec Part 2)",
     await user.keyboard("{Escape}");
     // the agent's permission picker is gone
     expect(picker(en.chat.permission.label)).toBeNull();
+  });
+
+  it.each([
+    [true, 0],
+    [false, 0],
+    [false, 7],
+    [false, undefined],
+    [false, -1],
+    [false, 1.5],
+  ] as const)(
+    "requires a valid reviewed local mode revision (restarting %s, revision %s)",
+    async (restarting, modeRevision) => {
+      const mode = "read-only";
+      const options = deviceOptions("e2", true, {
+        restarting,
+        modes: [{ ...opt(mode, "Read only"), launch: { agent: "codex", mode } }],
+        defaults: { mode },
+      });
+      const calls = stubApi({
+        ...withTargets([
+          { ...targetItem("codex", "Codex CLI", [options]), extension: "local-agents" },
+        ]),
+        [`POST ${ORG}/conversations/c1/local-mode`]: () => json(409, { message: "pending" }),
+      });
+      renderPage(
+        <LocalMode
+          modeRevision={modeRevision}
+          orgId="o1"
+          id="c1"
+          deviceId="e2"
+          name="Computer"
+          agent="codex"
+          root="/project"
+        />,
+        { locale: "en" },
+      );
+      if (restarting) {
+        expect(await screen.findByText(en.owner.restarting)).toBeTruthy();
+        expect(screen.queryByRole("button", { name: en.owner.takeover })).toBeNull();
+        return;
+      }
+      const user = userEvent.setup();
+      const takeover = await screen.findByRole("button", { name: en.owner.takeover });
+      if (modeRevision === undefined || modeRevision < 0 || !Number.isInteger(modeRevision)) {
+        expect(takeover.hasAttribute("disabled")).toBe(true);
+        return;
+      }
+      await user.click(takeover);
+      const dialog = await screen.findByRole("dialog");
+      expect(dialog.textContent).toContain("/project");
+      expect(calls.some((c) => c.method === "POST")).toBe(false);
+      await user.click(within(dialog).getByRole("button", { name: en.owner.confirm }));
+      expect(await screen.findByText(en.owner.waiting)).toBeTruthy();
+      const writes = calls.filter((c) => c.method === "POST");
+      expect(writes).toHaveLength(1);
+      expect(bodyOf(writes[0])).toEqual({
+        deviceId: "e2",
+        agent: "codex",
+        mode,
+        root: "/project",
+        expectedRevision: modeRevision,
+      });
+    },
+  );
+  it("requires review of the exact local launch before the first message", async () => {
+    const calls = stubApi({ [FIRST]: created });
+    const mode = "full-access";
+    const options = deviceOptions("e2", true, {
+      modes: [{ ...opt(mode, "Full access"), launch: { agent: "codex", mode } }],
+      defaults: { mode },
+    });
+    await renderRouteWithCache(
+      "/",
+      withTargets([{ ...targetItem("codex", "Codex CLI", [options]), extension: "local-agents" }]),
+    );
+    const user = userEvent.setup();
+    await user.click(await within(row() as HTMLElement).findByRole("button", { name: "More +3" }));
+    await user.click(await screen.findByRole("option", { name: /Codex CLI/ }));
+    sendComposer("go");
+    const dialog = await screen.findByRole("dialog");
+    expect(dialog.textContent).toContain(en.owner.yolo);
+    expect(dialog.textContent).toContain(en.owner.restartSession);
+    expect(calls.some((c) => c.method === "POST")).toBe(false);
+    await user.click(within(dialog).getByRole("button", { name: en.owner.confirm }));
+    await vi.waitFor(() =>
+      expect(bodyOf(calls.find((c) => c.method === "POST"))).toMatchObject({
+        confirmedLaunch: { deviceId: "e2", agent: "codex", mode, root: "~/.capybara/workspace/e2" },
+      }),
+    );
   });
 
   it("send posts a target first message", async () => {

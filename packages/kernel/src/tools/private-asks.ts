@@ -1,4 +1,4 @@
-import { type NetworkBlockedHost, validatePrivateHost } from "@capybara-hq/plugin-sdk";
+import { type ServiceBlockedHost, validatePrivateHost } from "@capybara-hq/plugin-sdk";
 
 /**
  * A private address a device with an owner refused (its report's `network.asks`, device model
@@ -12,8 +12,8 @@ export interface PrivateAskHost {
   layer: "private";
 }
 
-/** A refused host of a command's report: a device without an owner's, or a private address. */
-export type ReportedHost = NetworkBlockedHost | PrivateAskHost;
+/** A refused host of a command's report: a service report or a private address. */
+export type ReportedHost = ServiceBlockedHost | PrivateAskHost;
 
 /**
  * The private address asks of an owner report (`ExecNetworkReport.asks`): lower-cased, each a

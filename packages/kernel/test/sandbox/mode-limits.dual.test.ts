@@ -3,33 +3,22 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { StaleFenceError } from "@capybara-hq/plugin-sdk";
 import { startTestPostgres, startTestRedis, type TestContainer } from "@capybara-hq/testing";
 import { Redis } from "ioredis";
 import { sql } from "kysely";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { KernelConfigSchema } from "../../src/config/schema.js";
 import { createDb } from "../../src/db/pool.js";
-import { SandboxLeases, SandboxLockLostError } from "../../src/sandbox/leases.js";
-import { SandboxService } from "../../src/sandbox/sandbox.service.js";
-import {
-  fakeSandboxMeta,
-  holdNextFakeSandboxUpdate,
-  readFakeSandboxLimits,
-  readFakeSandboxOps,
-  releaseFakeSandboxUpdate,
-  setFakeSandboxDelays,
-} from "../fixtures/plugins/device-fake/index.js";
+import { SandboxLeases } from "../../src/sandbox/leases.js";
+import { DeviceProviders } from "../../src/sandbox/providers.js";
+import { createFakeSandbox, readFakeSandboxOps } from "../fixtures/plugins/device-fake/index.js";
+import { fakeNetwork } from "../fixtures/plugins/device-fake/v2.js";
 import { managedUseOn } from "../helpers/managed-calls.js";
 import { startKernel, type TestKernel } from "../helpers/runs.js";
 import { enableFakeProvider } from "../helpers/sandbox.js";
 
-/**
- * Two kernel replicas (two kernels in one process sharing PG, Redis and the fake provider's root)
- * and a device whose effective mode changes (auto mode spec §4.2, §4.3): the org's `fullAccess` is
- * read from PG at each use, and the replicas using the device at once apply it exactly once, under
- * the exclusive lease; the other waits and then uses the updated instance.
- */
-
+/** Two replicas share PostgreSQL, Redis, and the provider's durable network policy. */
 const SANDBOX_FAKE = fileURLToPath(
   new URL("../fixtures/plugins/device-fake/index.ts", import.meta.url),
 );
@@ -50,7 +39,7 @@ const cfg = () =>
     http: { port: 0 },
     roles: ["api"],
     extensions: [SANDBOX_FAKE],
-    extensionConfig: { "device-fake": { root, updateMode: "updated" } },
+    extensionConfig: { "device-fake": { root } },
     extensionPermissions: { autoApprove: true },
   });
 
@@ -59,6 +48,8 @@ beforeAll(async () => {
   root = await mkdtemp(join(tmpdir(), "cap-sandbox-modes-dual-"));
   raw = createDb(pgc.url, 2);
   redis = new Redis(rdc.url);
+  kernels.push(await startKernel(cfg()));
+  kernels.push(await startKernel(cfg()));
 });
 
 afterEach(() => {
@@ -66,11 +57,12 @@ afterEach(() => {
 });
 
 afterAll(async () => {
-  for (const k of [...kernels, ...fencingKernels]) await k.close();
+  for (const k of kernels) await k.close();
+
   redis?.disconnect();
   await raw?.destroy();
   if (root) await rm(root, { recursive: true, force: true });
-  for (const r of roots) await rm(r, { recursive: true, force: true });
+
   await Promise.all([pgc?.stop(), rdc?.stop()]);
 });
 
@@ -97,8 +89,8 @@ async function seed() {
     VALUES (${agentId}, ${orgId}, ${accountId}, 'org', 1)`.execute(raw);
   const use = async <T>(k: TestKernel, fn: Parameters<typeof managedUseOn<T>>[3]): Promise<T> => {
     const conversationId = randomUUID();
-    await sql`INSERT INTO capybara.conversations (id, org_id, agent_id, account_id)
-      VALUES (${conversationId}, ${orgId}, ${agentId}, ${accountId})`.execute(raw);
+    await sql`INSERT INTO capybara.conversations (id, org_id, agent_id, account_id,device_id)
+      VALUES (${conversationId}, ${orgId}, ${agentId}, ${accountId},${deviceId})`.execute(raw);
     return managedUseOn(
       k,
       raw,
@@ -136,8 +128,7 @@ const setAutoMode = (orgId: string, mode: "allowed" | "off") =>
 
 describe("device modes (two replicas)", () => {
   it("a mode changed while both replicas use the device is applied once; both then use the updated instance", async () => {
-    const [k1, k2] = await Promise.all([startKernel(cfg()), startKernel(cfg())]);
-    kernels.push(k1, k2);
+    const [k1, k2] = kernels as [TestKernel, TestKernel];
     const { orgId, deviceId, use: useOn } = await seed();
     const use = (k: TestKernel) => useOn(k, async (h, _p, info) => ({ h, info }));
     const first = await use(k1);
@@ -145,29 +136,28 @@ describe("device modes (two replicas)", () => {
 
     // the org route writes the setting on one replica; the next uses read it from PG
     await setAutoMode(orgId, "off");
-    await setFakeSandboxDelays(root, { update: 300 });
+
     const [a, b] = await Promise.all([use(k1), use(k2)]);
-    expect(a.h).toEqual(first.h);
-    expect(b.h).toEqual(first.h);
-    const ops = await readFakeSandboxOps(root);
-    expect(ops.filter((o) => o[0] === "update")).toEqual([["update", first.h.id, "updated"]]);
+    expect(a.h.id).toBe(first.h.id);
+    expect(b.h.id).toBe(first.h.id);
+    expect(a.h.networkFence).toEqual(b.h.networkFence);
+    expect(a.h.networkFence?.token).toBeGreaterThan(first.h.networkFence?.token ?? 0);
+    const ops = (await readFakeSandboxOps(root)).filter((o) => o[1] === first.h.id);
+    expect(ops.filter((o) => o[0] === "stat")).toHaveLength(1);
     expect(ops.filter((o) => o[0] === "create")).toHaveLength(1);
-    const updates = (await readFakeSandboxLimits(root)).filter((e) => e.op === "update");
-    expect(updates.map((e) => e.limits.network.kind)).toEqual(["allowlist"]);
+    expect(fakeNetwork(root, first.h.id)).toEqual({ allowlist: expect.any(Array) });
     const row = await sql<{ instance_limits: unknown }>`SELECT instance_limits
       FROM capybara.device_instances WHERE device_id = ${deviceId}`.execute(raw);
     expect(row.rows[0]?.instance_limits).toMatchObject({
       mode: "sandbox",
       network: { kind: "allowlist" },
     });
-    await setFakeSandboxDelays(root, {});
   });
 
   it("a replica that read a mode before waiting applies the mode read under the lease", async () => {
     const [k1, k2] = kernels as [TestKernel, TestKernel];
     const { orgId, deviceId, use } = await seed();
     const first = await use(k1, async (h) => h);
-    const before = (await readFakeSandboxLimits(root)).length;
 
     // replica 1 holds the instance (a shared lease) while replica 2 reads the new mode and waits
     let release = () => {};
@@ -190,10 +180,9 @@ describe("device modes (two replicas)", () => {
     release();
     await holder;
     const again = await waiter;
-    expect(again.h).toEqual(first);
+    expect(again.h.id).toBe(first.id);
     expect(again.info).toMatchObject({ fresh: false, restarted: false });
-    const applied = (await readFakeSandboxLimits(root)).slice(before);
-    expect(applied.map((e) => [e.op, e.limits.network.kind])).toEqual([["update", "allowlist"]]);
+    expect(fakeNetwork(root, first.id)).toEqual({ allowlist: expect.any(Array) });
     const row = await sql<{ instance_limits: unknown }>`SELECT instance_limits
       FROM capybara.device_instances WHERE device_id = ${deviceId}`.execute(raw);
     expect(row.rows[0]?.instance_limits).toMatchObject({
@@ -201,238 +190,98 @@ describe("device modes (two replicas)", () => {
       network: { kind: "allowlist" },
     });
   });
-});
 
-/**
- * Device update fencing (design `2026-11-23-device-update-fencing-design.md` §9): two replicas
- * sharing PG, Redis and the fake provider's root. Replica A sends an `update` that stays in flight
- * (held inside the fake after it took its arguments, before it checks and stores) while its lease
- * ends; replica B takes the lease and applies the desired, narrower list. The fake refuses A's
- * late call by its lower token, and the intent A recorded first makes B apply the desired list
- * even though the record of what succeeded already matched it. With the fake set to ignore the
- * fence, the same race ends with the provider enforcing A's wider list while PG records the narrow
- * one: the proof that the test measures the race. A provider that cannot honor the fence (E2B)
- * reports the network it enforces (`appliedNetwork`), so the next lifecycle step on either replica
- * narrows that wider list again (issue #766). These replica pairs run on their own provider roots,
- * next to the pair above.
- */
-
-const fencingKernels: TestKernel[] = [];
-const roots: string[] = [];
-
-const fencingCfg = (root: string, fencing: "enforce" | "ignore") =>
-  KernelConfigSchema.parse({
-    db: { url: pgc.url, poolMax: 5 },
-    redis: { url: rdc.url },
-    masterKey: Buffer.alloc(32, 7).toString("base64"),
-    marketplaces: { official: { enabled: false } },
-    http: { port: 0 },
-    roles: ["api"],
-    extensions: [SANDBOX_FAKE],
-    extensionConfig: {
-      "device-fake": { root, updateMode: "updated", fencing, reportsNetwork: true },
-    },
-    extensionPermissions: { autoApprove: true },
-  });
-
-/** Two replicas over one new provider root, the fake enforcing or ignoring the fence. */
-async function fencingReplicas(fencing: "enforce" | "ignore") {
-  const root = await mkdtemp(join(tmpdir(), `cap-update-fencing-${fencing}-`));
-  roots.push(root);
-  const [a, b] = await Promise.all([
-    startKernel(fencingCfg(root, fencing)),
-    startKernel(fencingCfg(root, fencing)),
-  ]);
-  fencingKernels.push(a, b);
-  return { root, a, b };
-}
-
-/** An org on the allowlist network, a member, its device and `use` (one managed use on a replica). */
-async function fencingSeed() {
-  const accountId = randomUUID();
-  const orgId = randomUUID();
-  const deviceId = randomUUID();
-  const agentId = randomUUID();
-  await sql`INSERT INTO capybara.accounts (id, display_name) VALUES (${accountId}, 'U')`.execute(
-    raw,
-  );
-  await sql`INSERT INTO capybara.orgs (id, slug, name, created_by)
-    VALUES (${orgId}, ${`o-${orgId.slice(0, 8)}`}, 'O', ${accountId})`.execute(raw);
-  await sql`INSERT INTO capybara.memberships (org_id, account_id, role)
-    VALUES (${orgId}, ${accountId}, 'owner')`.execute(raw);
-  await enableFakeProvider(raw, orgId);
-  await sql`INSERT INTO capybara.devices (id, org_id, owner_kind, owner_account_id, provider)
-    VALUES (${deviceId}, ${orgId}, 'personal', ${accountId}, 'device-fake')`.execute(raw);
-  await sql`INSERT INTO capybara.agents (id, org_id, owner_account_id, visibility, current_version)
-    VALUES (${agentId}, ${orgId}, ${accountId}, 'org', 1)`.execute(raw);
-  /** The org's allowlist: the base list plus `extra`. */
-  const setHosts = (extra: string[]) =>
-    sql`UPDATE capybara.orgs SET settings = ${JSON.stringify({
-      outsideSandbox: "off",
-      deviceNetwork: { ceiling: "allowlist", extraHosts: extra },
-    })}::jsonb WHERE id = ${orgId}`.execute(raw);
-  const use = async (k: TestKernel) => {
-    const conversationId = randomUUID();
-    await sql`INSERT INTO capybara.conversations (id, org_id, agent_id, account_id)
-      VALUES (${conversationId}, ${orgId}, ${agentId}, ${accountId})`.execute(raw);
-    return managedUseOn(
-      k,
-      raw,
-      {
-        orgId,
-        deviceId,
-        holderConversationId: conversationId,
-        actor: { accountId, conversationId },
-      },
-      async (h) => h,
-    );
-  };
-  /** Ends every lease on the device, as an expiry would (the holder does not notice). */
-  const expireLeases = async () => {
-    await redis.del(`capk:sandbox:${deviceId}`, `capk:sandbox-users:${deviceId}`);
-  };
-  const recorded = async () =>
-    (
-      await sql<{ instance_limits: Record<string, unknown> | null }>`SELECT instance_limits
-        FROM capybara.device_instances WHERE device_id = ${deviceId}`.execute(raw)
-    ).rows[0]?.instance_limits ?? null;
-  await setHosts([]);
-  return { deviceId, setHosts, use, expireLeases, recorded };
-}
-
-const hostsOf = (v: unknown): string[] =>
-  ((v as { network?: { hosts?: string[] } } | null | undefined)?.network?.hosts ?? []).slice();
-
-/** Resolves once the fake logged that it holds an update under `label`. */
-const heldUpdate = (root: string, label: string) =>
-  vi.waitFor(
-    async () => {
-      const line = (await readFakeSandboxOps(root)).find(
-        (o) => o[0] === "update-held" && o[3] === label,
-      );
-      if (!line) throw new Error(`update ${label} not held yet`);
-      return { instance: line[1] as string, token: Number(line[2]) };
-    },
-    { timeout: 20_000, interval: 20 },
-  );
-
-/** The updates the fake took (arguments captured, before any check), oldest first. */
-const updates = async (root: string) =>
-  (await readFakeSandboxLimits(root)).filter((e) => e.op === "update");
-
-/**
- * Steps 1 to 4 of the design's scenario: the instance on the base list; A's use sends the base
- * list plus `b.example` and is held in flight; the org removes `b.example` again; A's lease ends;
- * B's use (started here, not awaited) takes the lease. Returns both uses, A's held call, and B's.
- */
-async function race(root: string, a: TestKernel, b: TestKernel, holdB: boolean) {
-  const s = await fencingSeed();
-  const created = await s.use(a);
-  await s.setHosts(["b.example"]);
-  // labels unique to this race: the provider root is shared by the tests of a replica pair
-  const labels = { a: `A-${randomUUID().slice(0, 8)}`, b: `B-${randomUUID().slice(0, 8)}` };
-  await holdNextFakeSandboxUpdate(root, labels.a);
-  const useA = s.use(a);
-  // settled is observed later; an unhandled rejection meanwhile is not a failure
-  useA.catch(() => {});
-  const heldA = await heldUpdate(root, labels.a);
-  await s.setHosts([]);
-  await s.expireLeases();
-  if (holdB) await holdNextFakeSandboxUpdate(root, labels.b);
-  const useB = s.use(b);
-  useB.catch(() => {});
-  return { ...s, created, useA, heldA, useB, labels };
-}
-
-describe("device update fencing (two replicas)", () => {
-  it("a stale replica's update that arrives after the newer holder's is refused; nothing recreated", async () => {
-    const { root, a, b } = await fencingReplicas("enforce");
-    const r = await race(root, a, b, false);
-    // B applied the desired list (the record matched it already: the intent made B send it)
-    expect(await r.useB).toEqual(r.created);
-    const [first, second] = await updates(root);
-    expect(hostsOf(first?.limits)).toContain("b.example");
-    expect(hostsOf(second?.limits)).not.toContain("b.example");
-    expect(second?.fence).toBeGreaterThan(r.heldA.token);
-    // A's request lands now
-    await releaseFakeSandboxUpdate(root, r.labels.a);
-    await expect(r.useA).rejects.toBeInstanceOf(SandboxLockLostError);
-    const ops = await readFakeSandboxOps(root);
-    expect(ops.filter((o) => o[0] === "stale-fence")).toEqual([
-      ["stale-fence", r.created.id, "update", String(r.heldA.token), String(second?.fence)],
-    ]);
-    // provider and record agree on the narrow list; the instance was never recreated
-    const meta = await fakeSandboxMeta(root, r.created.id as string);
-    expect(hostsOf(meta?.limits)).not.toContain("b.example");
-    const rec = await r.recorded();
-    expect(hostsOf(rec)).not.toContain("b.example");
-    expect(rec?.pending).toBeUndefined();
-    expect(ops.filter((o) => o[0] === "create")).toHaveLength(1);
-    expect(ops.filter((o) => o[0] === "destroy")).toHaveLength(0);
-  });
-
-  it("no newer write needed: the stale call lands first, the next holder still narrows it", async () => {
-    const { root, a, b } =
-      fencingKernels.length >= 2
-        ? {
-            root: roots[0] as string,
-            a: fencingKernels[0] as TestKernel,
-            b: fencingKernels[1] as TestKernel,
+  it("a successor republishes matching limits when a lost holder left a widening pending", async () => {
+    const [a, b] = kernels as [TestKernel, TestKernel];
+    const { orgId, deviceId, use } = await seed();
+    const plugin = "@fence-test";
+    const base = createFakeSandbox(root);
+    let release = () => {};
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let entered = () => {};
+    const inside = new Promise<void>((resolve) => {
+      entered = resolve;
+    });
+    let rejected = false;
+    a.app.get(DeviceProviders).register({
+      plugin,
+      version: "test",
+      impl: {
+        ...base,
+        async stat(h, args) {
+          entered();
+          await gate;
+          // Simulate an already sent operation arriving after its caller lost the lease.
+          try {
+            return await base.stat(h, args, AbortSignal.timeout(30000));
+          } catch (error) {
+            rejected = error instanceof StaleFenceError;
+            throw error;
           }
-        : await fencingReplicas("enforce");
-    const before = (await updates(root)).length;
-    const r = await race(root, a, b, true);
-    const heldB = await heldUpdate(root, r.labels.b);
-    expect(heldB.token).toBeGreaterThan(r.heldA.token);
-    // A's late call reaches the provider before B's: the fake applies it (its token is newer
-    // than anything the instance has seen); A's record write fails, B already moved the fence
-    await releaseFakeSandboxUpdate(root, r.labels.a);
-    await expect(r.useA).rejects.toBeInstanceOf(SandboxLockLostError);
-    expect(hostsOf((await fakeSandboxMeta(root, r.created.id as string))?.limits)).toContain(
-      "b.example",
+        },
+      },
+    });
+    b.app.get(DeviceProviders).register({ plugin, version: "test", impl: createFakeSandbox(root) });
+    await sql`UPDATE capybara.devices SET provider=${plugin} WHERE id=${deviceId}`.execute(raw);
+    await setAutoMode(orgId, "off");
+    const first = await use(a, async (h) => h);
+    const initial = fakeNetwork(root, first.id);
+    expect(initial).toMatchObject({ allowlist: expect.any(Array) });
+    await setAutoMode(orgId, "allowed");
+    const delayed = use(a, async (h) => h);
+    const failed = expect(delayed).rejects.toThrow();
+    try {
+      await Promise.race([inside, delayed]);
+      await setAutoMode(orgId, "off");
+      await redis.del(`capk:sandbox:${deviceId}`, `capk:sandbox-users:${deviceId}`);
+      const next = await use(b, async (h) => h);
+      expect(next.id).toBe(first.id);
+      expect(next.networkFence?.token).toBeGreaterThan(first.networkFence?.token ?? 0);
+    } finally {
+      release();
+      await failed;
+    }
+    expect(rejected).toBe(true);
+    expect(fakeNetwork(root, first.id)).toEqual(initial);
+    const result = await sql<{
+      instance_limits: Record<string, unknown>;
+    }>`SELECT instance_limits FROM capybara.device_instances WHERE device_id=${deviceId}`.execute(
+      raw,
     );
-    // B's call, sent only because the row carried A's intent, narrows it again
-    await releaseFakeSandboxUpdate(root, r.labels.b);
-    expect(await r.useB).toEqual(r.created);
-    const sent = (await updates(root)).slice(before);
-    expect(sent.map((e) => hostsOf(e.limits).includes("b.example"))).toEqual([true, false]);
-    expect(hostsOf((await fakeSandboxMeta(root, r.created.id as string))?.limits)).not.toContain(
-      "b.example",
-    );
-    const rec = await r.recorded();
-    expect(hostsOf(rec)).not.toContain("b.example");
-    expect(rec?.pending).toBeUndefined();
+    expect(result.rows[0]?.instance_limits).toMatchObject({ network: { kind: "allowlist" } });
+    expect(result.rows[0]?.instance_limits.pending).toBeUndefined();
   });
 
-  it("without the fence the same race leaves the provider wider than the record (red proof); the next lifecycle step narrows it", async () => {
-    const { root, a, b } = await fencingReplicas("ignore");
-    const r = await race(root, a, b, false);
-    expect(await r.useB).toEqual(r.created);
-    await releaseFakeSandboxUpdate(root, r.labels.a);
-    // A's record write still fails (its generation moved) ...
-    await expect(r.useA).rejects.toBeInstanceOf(SandboxLockLostError);
-    // ... but its wider list is what the provider now enforces, behind the record's back
-    expect(hostsOf((await fakeSandboxMeta(root, r.created.id as string))?.limits)).toContain(
-      "b.example",
-    );
-    const rec = await r.recorded();
-    expect(hostsOf(rec)).not.toContain("b.example");
-    expect(rec?.pending).toBeUndefined();
-
-    // #766: the record already matches the desired list, so only the installed network can tell.
-    // The idle sweep suspends the instance; the next use (on the replica that sent the stale call)
-    // resumes it, reads the wider network and applies the desired list again with its own token
-    const before = (await updates(root)).length;
-    await b.app.get(SandboxService).suspendIdle(new Date(Date.now() + 24 * 60 * 60_000));
-    expect(await r.use(a)).toEqual(r.created);
-    const sent = (await updates(root)).slice(before);
-    expect(sent.map((e) => hostsOf(e.limits).includes("b.example"))).toEqual([false]);
-    expect(hostsOf((await fakeSandboxMeta(root, r.created.id as string))?.limits)).not.toContain(
-      "b.example",
-    );
-    expect(await r.recorded()).toEqual(rec);
-    const ops = await readFakeSandboxOps(root);
-    expect(ops.filter((o) => o[0] === "applied-network")).toHaveLength(1);
-    expect(ops.filter((o) => o[0] === "create")).toHaveLength(1);
-  });
+  it.each(["before", "after"] as const)(
+    "a delayed open publication landing %s a peer narrowing cannot leave the device open",
+    async (order) => {
+      const [a, b] = kernels as [TestKernel, TestKernel];
+      const { orgId, use } = await seed();
+      const first = await use(a, async (h) => h);
+      const sender = createFakeSandbox(root);
+      const publish = () =>
+        sender.stat(
+          first,
+          {
+            path: "/workspace",
+            rules: { writeRoots: "instance", publicNetwork: "open", privateHosts: [] },
+          },
+          AbortSignal.timeout(30000),
+        );
+      expect(fakeNetwork(root, first.id)).toBe("open");
+      await setAutoMode(orgId, "off");
+      if (order === "before") await publish();
+      const next = await use(b, async (h) => h);
+      expect(next.id).toBe(first.id);
+      expect(next.networkFence?.token).toBeGreaterThan(first.networkFence?.token ?? 0);
+      if (order === "after") await expect(publish()).rejects.toBeInstanceOf(StaleFenceError);
+      expect(fakeNetwork(root, first.id)).toEqual({ allowlist: expect.any(Array) });
+      expect((await use(a, async (h) => h)).networkFence).toEqual(next.networkFence);
+      expect(
+        (await readFakeSandboxOps(root)).filter((o) => o[0] === "create" && o[1] === first.id),
+      ).toHaveLength(1);
+    },
+  );
 });

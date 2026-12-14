@@ -15,11 +15,7 @@ import { DialInStreamBridge } from "../src/services/stream-bridge.js";
 import { ServiceSupervisor } from "../src/services/supervisor.js";
 import { createStagedSessionState, serveStagedSession } from "../src/staged-session.js";
 import { readyFrame, stagedHello } from "./dial-in-wire.js";
-import { testOwner } from "./helpers/no-widening.js";
 import { bytes, echoLauncher } from "./service-fixture.js";
-
-/** The widening parts these tests treat as signed (the signatures have their own tests). */
-const SIGNED = {};
 
 const cleanups: (() => Promise<unknown>)[] = [];
 afterEach(async () => {
@@ -263,17 +259,7 @@ it("the staged session serves service bodies and stream frames on its socket", a
   const body: DeviceHello = {
     roots,
     sessionIsolation: false,
-    permissionSupport: {
-      version: 2,
-      restricted: null,
-      boundary: "operation",
-      network: { openPublic: false, allowlist: false, perOperationHosts: false },
-      outsideSandbox: false,
-      background: false,
-    },
-    consent: { epoch: "e1", revision: 1, outsideSandbox: "off", hostServices: "off", services: [] },
-    keysRevision: { epoch: "none", revision: 0 },
-    instanceGeneration: "g",
+    consent: { epoch: "e1", revision: 1, outsideSandbox: false, hostServices: false },
   };
   serveStagedSession(
     client,
@@ -281,10 +267,8 @@ it("the staged session serves service bodies and stream frames on its socket", a
     { maxFrameBytes: 69632 },
     // services and streams never reach the operation backend
     {} as MacOperationBackend,
-    { id: "d" },
     createStagedSessionState({ graceMs: 0 }),
-    undefined,
-    testOwner(SIGNED),
+    {},
     undefined,
     f.supervisor,
   );
@@ -387,30 +371,17 @@ it("the staged session offers binary stream data and uses it once the ready agre
     stagedHello({
       roots: { workspace: "/w", skills: "/s", tmp: "/t" },
       sessionIsolation: false,
-      permissionSupport: {
-        version: 2,
-        restricted: null,
-        boundary: "operation",
-        network: { openPublic: false, allowlist: false, perOperationHosts: false },
-        outsideSandbox: false,
-        background: false,
-      },
       consent: {
         epoch: "e1",
         revision: 1,
-        outsideSandbox: "off",
-        hostServices: "off",
-        services: [],
+        outsideSandbox: false,
+        hostServices: false,
       },
-      keysRevision: { epoch: "none", revision: 0 },
-      instanceGeneration: "g",
     }),
     { maxFrameBytes: 69632 },
     {} as MacOperationBackend,
-    { id: "d" },
     createStagedSessionState({ graceMs: 0 }),
-    undefined,
-    testOwner(SIGNED),
+    {},
     undefined,
     f.supervisor,
   );

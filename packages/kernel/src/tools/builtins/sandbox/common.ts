@@ -5,18 +5,13 @@ import {
   isDialInAnswerTimeoutError,
   isFileSystemGoneError,
   isSandboxOperationOutcomeUnknownError,
-  isSandboxPermissionUnsupportedError,
   isSandboxScopeDeniedError,
-  isSandboxScopeValidationError,
   isSandboxWorkUnsettledError,
   type Logger,
   outsideSandboxConsentOf,
   type SandboxHandle,
-  type SandboxPreparation,
-  type SandboxPreparationScope,
   type SandboxRoots,
   SandboxScopeDeniedError,
-  signedApprovalRefusalOf,
   ToolError,
   validateSandboxPath,
   validateSandboxPathShape,
@@ -48,6 +43,7 @@ import {
   attachmentsDir,
   attachmentsRoot,
 } from "../../../sandbox/attachments-path.js";
+import type { PreparationPurpose, SandboxPreparation } from "../../../sandbox/held-operations.js";
 import { SandboxPathBusyError } from "../../../sandbox/leases.js";
 import {
   MANAGED_DEVICE_CONTEXT_FAILED_TEXT,
@@ -59,10 +55,7 @@ import {
   ManagedDeviceContextUnavailable,
 } from "../../../sandbox/managed-device-context.js";
 import { isEscalationGrantMissing } from "../../../sandbox/operation-authority-types.js";
-import {
-  outsideConsentOffered,
-  outsideSandboxConsentText,
-} from "../../../sandbox/outside-consent-text.js";
+import { outsideSandboxConsentText } from "../../../sandbox/outside-consent-text.js";
 import {
   PermissionAdmissionUnavailable,
   type PermissionAvailabilityCause,
@@ -75,14 +68,9 @@ import {
   type SandboxService,
 } from "../../../sandbox/sandbox.service.js";
 import {
-  signatureRefusalToolError,
-  signatureUnavailableToolError,
-} from "../../../sandbox/signature-refusal-text.js";
-import {
   providerConnectionFailure,
   SandboxProviderUnreachableError,
 } from "../../../sandbox/unreachable.js";
-import { ProjectWriteRefusal } from "../../../signing/project-signature-state.js";
 import type { StorageService } from "../../../storage/storage.service.js";
 import type { BuiltinCallContext, ToolListingScope } from "../../registry.js";
 import { assertDeviceOfRunAccount } from "./device-owner.js";
@@ -165,6 +153,7 @@ export interface SandboxToolDeps {
  * path's shape ({@link checkToolPath}).
  */
 export interface SandboxSession {
+  notices?: readonly string[];
   /** The device the call runs in (path leases are taken on it). */
   deviceId: string;
   h: SandboxHandle;
@@ -528,9 +517,6 @@ export const ESCALATION_GRANT_MISSING_LAUNCH_WHY =
 /** A request the machine never got: it reconnected, or its instance was gone, before it was sent. */
 export const DEVICE_REQUEST_NOT_SENT_TOOL_TEXT =
   "The device's machine reconnected or changed before this operation was sent, so nothing ran. Retry the tool call.";
-/** The device itself refused: it cannot enforce its sandbox (`SandboxPermissionUnsupportedError`). */
-export const PERMISSION_UNSUPPORTED_TOOL_TEXT =
-  "This device refused to run the operation because it cannot enforce its sandbox limits, so nothing ran. Ask the device's owner to update its device program (or a super admin to update its device plugin), or continue without the device.";
 /** Earlier work on the device blocks a new operation (`SandboxWorkUnsettledError`). */
 export const WORK_UNSETTLED_TOOL_TEXT =
   "Earlier work on this device has not settled yet, so nothing ran. Retry in a moment; if it keeps happening, ask the device's owner to stop the device's background tasks or restart its device program.";
@@ -622,24 +608,16 @@ export function mapSandboxError(e: unknown, log: Pick<Logger, "warn"> | undefine
     log?.warn("sandbox escalation grant no longer matches", { err: e });
     return new ToolError(ESCALATION_GRANT_MISSING_TEXT);
   }
-  if (isSandboxScopeValidationError(e)) {
-    log?.warn("kernel invariant broken: the device refused an operation scope as invalid", {
-      err: e,
-    });
-    return new ToolError(SCOPE_INVALID_TOOL_TEXT);
-  }
+
   // the machine's owner has not allowed an approved outside-sandbox call (yet): a scope denial
   // whose message head names the reason, before the generic scope text
-  if (e instanceof ProjectWriteRefusal) return e.asToolError();
   if (e instanceof OutsideExecSubjectMismatch) return outsideExecMismatchToolError();
-  const signature = signedApprovalRefusalOf(e);
-  if (signature) return signatureRefusalToolError(signature.reason);
   const consent = outsideSandboxConsentOf(e);
   if (consent) {
     log?.warn("outside-sandbox call refused for the machine owner's consent", { err: e });
-    return new ToolError(outsideSandboxConsentText(consent, outsideConsentOffered(e)));
+    return new ToolError(outsideSandboxConsentText(consent));
   }
-  if (isSandboxScopeDeniedError(e)) {
+  if (isSandboxScopeDeniedError(e) && !(e instanceof PermissionAdmissionUnavailable)) {
     log?.warn("sandbox operation outside its scope", { err: e });
     return new ToolError(SCOPE_DENIED_TOOL_TEXT);
   }
@@ -654,10 +632,7 @@ export function mapSandboxError(e: unknown, log: Pick<Logger, "warn"> | undefine
     log?.warn("device refused: earlier work is not settled", { err: e });
     return new ToolError(WORK_UNSETTLED_TOOL_TEXT);
   }
-  if (isSandboxPermissionUnsupportedError(e)) {
-    log?.warn("device refused: it cannot enforce its sandbox", { err: e });
-    return new ToolError(PERMISSION_UNSUPPORTED_TOOL_TEXT);
-  }
+
   if (e instanceof SandboxProviderUnreachableError) {
     log?.warn("sandbox provider unreachable", { failure: e.failure, err: e.cause });
     if (e.failure === "connect") {
@@ -666,7 +641,6 @@ export function mapSandboxError(e: unknown, log: Pick<Logger, "warn"> | undefine
     return new ToolError(SANDBOX_CONNECTION_DROPPED_TEXT, { kind: "unavailable" });
   }
   if (e instanceof ApiError) {
-    if (e.code === "signature_unavailable") return signatureUnavailableToolError();
     if (e.code === "sandbox.provider_paused") return new ToolError(PROVIDER_PAUSED_TEXT);
     if (e.code === "sandbox.busy") return new ToolError(BUSY_TEXT);
     if (e.code === "sandbox.unavailable") {
@@ -681,6 +655,11 @@ export function mapSandboxError(e: unknown, log: Pick<Logger, "warn"> | undefine
       return new ToolError(DEVICE_REVOKED_TEXT);
     }
     if (e.code === "device.forbidden") return new ToolError(ENV_FORBIDDEN_TEXT);
+    if (e.code === "device.provider_no_allowlist")
+      return new ToolError(
+        "This device provider cannot enforce the organization's network allowlist. Use a device that supports allowlists or ask an org admin to review the device network settings.",
+        { kind: "unavailable" },
+      );
     if (e.code === "device.unavailable") return new ToolError(ENV_UNAVAILABLE_TEXT);
     if (e.code === "device.files_lost") return new ToolError(ENV_FILES_LOST_TEXT);
     if (e.code === "device.offline") return new ToolError(DEVICE_OFFLINE_TEXT);
@@ -725,7 +704,7 @@ export async function inSandboxOperations<T>(
   ctx: BuiltinCallContext,
   fn: (s: SandboxSession) => Promise<T>,
   stage?: {
-    purpose: SandboxPreparationScope["purpose"];
+    purpose: PreparationPurpose;
     roots: (roots: SandboxRoots) => readonly string[];
     run: (s: PreparationSession) => Promise<void>;
   },
@@ -739,7 +718,7 @@ export async function inSandboxOperations<T>(
 export async function inSandboxPreparation<T>(
   deps: SandboxToolDeps,
   ctx: BuiltinCallContext,
-  purpose: SandboxPreparationScope["purpose"],
+  purpose: PreparationPurpose,
   roots: (roots: SandboxRoots) => readonly string[],
   fn: (s: PreparationSession) => Promise<T>,
 ): Promise<{ value: T; notices: string[] }> {
@@ -757,7 +736,7 @@ async function inSandboxWith<T>(
   ctx: BuiltinCallContext,
   fn: (s: SandboxSession) => Promise<T>,
   stage?: {
-    purpose: SandboxPreparationScope["purpose"];
+    purpose: PreparationPurpose;
     roots: (roots: SandboxRoots) => readonly string[];
     run: (s: PreparationSession) => Promise<void>;
   },
@@ -834,7 +813,9 @@ async function inSandboxWith<T>(
         // the held evidence the callback was admitted with (beforeUser refuses without it)
         const evidence = info.contextEvidence;
         if (!evidence) throw new ManagedDeviceContextUnavailable();
+        const notices: string[] = [];
         const s: SandboxSession = {
+          notices,
           deviceId,
           h,
           roots: info.roots,
@@ -844,7 +825,6 @@ async function inSandboxWith<T>(
           p,
           signal,
         };
-        const notices: string[] = [];
         if (info.filesReset) notices.push(sandboxFilesResetNotice(info.roots));
         else if (info.restarted) notices.push(SANDBOX_RESTARTED_NOTICE);
         else if (info.fresh) notices.push(sandboxStartedNotice(info.roots, s.workingRoot));

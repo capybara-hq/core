@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { ToolError } from "@capybara-hq/plugin-sdk";
+import { DEFAULT_SANDBOX_ROOTS, ToolError } from "@capybara-hq/plugin-sdk";
 import {
   FakeDialInMachine,
   startTestPostgres,
@@ -38,6 +38,7 @@ import {
   createAgent,
   createOrgWithProviders,
   enableExtensions,
+  observeFixtureGrants,
   PW,
   type Req,
   runConfig,
@@ -46,7 +47,7 @@ import {
   type TestKernel,
   waitFor,
 } from "../helpers/runs.js";
-import { startRun } from "../runtime/permission-context-fixture.js";
+import { startRun, workspaceFor } from "../runtime/permission-context-fixture.js";
 
 /**
  * A dial-in device handled through its provider like any other (device provider spec §5, §6.1;
@@ -92,6 +93,7 @@ beforeAll(async () => {
   owner = await session(k, "owner");
   orgId = await createOrgWithProviders(k, owner);
   await enableExtensions(raw, orgId, "fake-dial-in");
+  await observeFixtureGrants(k);
   await waitFor(async () => k.app.get(DeviceProviders).forDevice("fake-dial-in") ?? null);
   url = `ws://127.0.0.1:${k.port}/device/connect`;
 });
@@ -135,32 +137,49 @@ async function member() {
   return { accountId, deviceId, req: await session(k, login), ...issued };
 }
 
-/** Connects the member's machine: it answers every relayed operation with `answer`. */
+/** Connects the member's machine and optionally records the operations relayed to it. */
 async function connect(
   m: { deviceId: string; credential: string },
-  answer: (body: { op: string; args: Record<string, unknown> }) => unknown = defaultAnswer,
+  ops?: string[],
 ): Promise<FakeDialInMachine> {
   const machine = await FakeDialInMachine.connect({
     url,
     credential: m.credential,
-    hello: { revision: "r1", outsideSandbox: false },
+    bootId: randomUUID(),
+    hello: {
+      revision: "r1",
+      home: "/home/test",
+      consent: { epoch: randomUUID(), revision: 1, outsideSandbox: false, hostServices: false },
+    },
   });
   open.push(machine);
-  machine.onRequest((body) => answer(body as { op: string; args: Record<string, unknown> }));
+  machine.onRequest((body) => {
+    const { op } = body as { op: string };
+    ops?.push(op);
+    return defaultAnswer(op, m.deviceId);
+  });
   await waitFor(async () => k.app.get(DialInRelay).online(m.deviceId));
   return machine;
 }
 
 /** What the fake machine answers by default: a file system, an instance and empty commands. */
-function defaultAnswer(body: { op: string }): unknown {
-  switch (body.op) {
+function defaultAnswer(op: string, deviceId: string): unknown {
+  switch (op) {
+    case "create":
+      return { roots: { ...DEFAULT_SANDBOX_ROOTS, workspace: workspaceFor(deviceId) } };
     case "exec":
-      return { exitCode: 0, stdout: "on the machine\n", stderr: "", truncated: false };
+      return {
+        exitCode: 0,
+        timedOut: false,
+        stdout: "on the machine\n",
+        stderr: "",
+        truncated: false,
+      };
     case "stat":
     case "readFile":
       return null;
     case "resume":
-      return "resumed";
+      return { state: "resumed" };
     default:
       return null;
   }
@@ -181,7 +200,7 @@ describe("a dial-in device through the devices API", () => {
       return (res.json() as DeviceList).items.find((e) => e.id === m.deviceId);
     };
     expect(await list()).toMatchObject({
-      provider: "fake-dial-in",
+      provider: { id: "fake-dial-in", declarations: { owner: true } },
       dialIn: true,
       available: true,
       online: false,
@@ -297,10 +316,7 @@ describe("a dial-in device through the sandbox tools", () => {
   it("a command runs on the machine through the generic channel", async () => {
     const m = await member();
     const ops: string[] = [];
-    await connect(m, (body) => {
-      ops.push(body.op);
-      return defaultAnswer(body);
-    });
+    await connect(m, ops);
     const run = await conversation(m);
     expect(JSON.stringify(await run("Bash", { command: "echo hi" }))).toContain("on the machine");
     // the lifecycle and the command went to the provider, which relayed them to its machine
@@ -323,10 +339,7 @@ describe("a dial-in device through the sandbox tools", () => {
   it("a revoked machine answers the disconnected text without reaching the provider", async () => {
     const m = await member();
     const ops: string[] = [];
-    const machine = await connect(m, (body) => {
-      ops.push(body.op);
-      return defaultAnswer(body);
-    });
+    const machine = await connect(m, ops);
     const run = await conversation(m);
     await run("Bash", { command: "true" });
     await withOrgScope(orgId, () => k.app.get(DialInMachines).revokeActive(m.deviceId, "revoked"));

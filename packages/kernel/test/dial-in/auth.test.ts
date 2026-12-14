@@ -1,7 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { DEVICE_DIAL_IN_PROTOCOL } from "@capybara-hq/plugin-sdk/device-protocol";
 import {
-  createFakePasskey,
   FAKE_DIAL_IN_PROTOCOL,
   FakeDialInMachine,
   signInFakeMachine,
@@ -332,6 +331,16 @@ describe("device authorization", () => {
     }
   });
 
+  it("expires approved grants parked by the prior signing protocol", async () => {
+    const a = await authorize();
+    const old = deviceAuthKey(a.deviceCode).replace(":v9:", ":");
+    await redis.rename(deviceAuthKey(a.deviceCode), old);
+    await redis.hset(old, "status", "approved", "grant", JSON.stringify({ keys: ["obsolete"] }));
+    const result = await token(a.deviceCode);
+    expect(errCode(result)).toBe("device_sign_in.expired");
+    expect(result.body).not.toContain("obsolete");
+  });
+
   it("full flow: authorize → pending → confirm with a new name → token returns a working credential once", async () => {
     const m = await member();
     const a = await authorize();
@@ -350,26 +359,12 @@ describe("device authorization", () => {
       issueScopes.push(currentScope());
       return issue(input);
     });
-    const chosen = await createFakePasskey({ origin: PUBLIC_URL, rpId: "cap.example.com" });
-    const other = await createFakePasskey({ origin: PUBLIC_URL, rpId: "cap.example.com" });
-    for (const { key } of [chosen, other])
-      await db
-        .insertInto("account_signing_keys")
-        .values({
-          key_id: key.keyId,
-          kind: key.kind,
-          alg: key.alg,
-          public_key_spki: key.publicKeySpki,
-          credential_id: key.keyId,
-          client_name: key.clientName,
-          org_id: orgId,
-          account_id: m.id,
-        })
-        .execute();
+    expect(
+      (await confirm(m.req, { userCode: a.userCode, name: "Laptop", keyIds: [] })).statusCode,
+    ).toBe(400);
     const c = await confirm(m.req, {
       userCode: a.userCode,
       name: "Laptop",
-      keyIds: [chosen.key.keyId],
     });
     expect(issueScopes).toEqual([{ kind: "org", orgId }]);
     expect(c.statusCode, c.body).toBe(200);
@@ -380,7 +375,6 @@ describe("device authorization", () => {
     const g = t.json() as Granted;
     expect(g).toEqual({
       credential: expect.stringMatching(/^cap_dev_[A-Za-z0-9_-]{43}$/),
-      keys: [chosen.key],
       orgId,
       deviceId,
       connectUrl: "wss://cap.example.com/device/connect",
@@ -438,7 +432,7 @@ describe("device authorization", () => {
     expect(v).toMatchObject({
       name: "Laptop",
       dialIn: true,
-      provider: "fake-dial-in",
+      provider: { id: "fake-dial-in" },
       online: false,
       machine: { name: "grant-mbp", os: "darwin", programVersion: "0.1.0" },
     });
@@ -780,7 +774,7 @@ describe("device authorization", () => {
     const m = await member();
     const a = await authorize();
     interceptParking(async (original, hash) => {
-      await redis.del(`capk:device-auth:${hash}`);
+      await redis.del(deviceAuthKey(a.deviceCode));
       return original(hash, "claimed", "approved", "{}");
     });
     const c = await confirm(m.req, { userCode: a.userCode, name: "Late" });
@@ -1014,7 +1008,7 @@ describe("a dial-in device's sandbox network", () => {
     const m = await member();
     const g = await login(m.req, "Laptop");
     expect(await envView(m.req, g.deviceId)).toMatchObject({
-      provider: "fake-dial-in",
+      provider: { id: "fake-dial-in" },
       dialIn: true,
       machine: { name: MACHINE.name },
     });

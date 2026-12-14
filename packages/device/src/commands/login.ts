@@ -18,7 +18,6 @@ import {
 } from "@capybara-hq/plugin-sdk/device-protocol";
 import { ApiError, authorize, type FetchFn, programVersion, token } from "../api.js";
 import type { Command } from "../args.js";
-import { CommandLog } from "../command-log.js";
 import {
   connectionDir,
   connectionLine,
@@ -35,14 +34,13 @@ import {
   type ConsentLanguage,
   consentLanguage,
   LOGIN_QUESTION,
+  OUTSIDE_SANDBOX_QUESTION,
 } from "../consent/texts.js";
 import { linuxAppArmorRestriction } from "../exec/apparmor.js";
 import { overlayUpperProblem } from "../exec/overlay-fs.js";
 import { STAGED_RUNTIME_DIR } from "../exec/runtime-source.js";
 import { SANDBOX_INSTALL_HINT } from "../exec/sandbox-messages.js";
 import { prepareDeviceDir } from "../exec/shared.js";
-import { checkedPinnedKey, KeyStore } from "../keys/key-store.js";
-import { SignedStore } from "../keys/signed-store.js";
 import { pidPath } from "../pid.js";
 import { oldStateDirs } from "../rules/fixed.js";
 import { hasLoginService } from "../service/installed.js";
@@ -146,97 +144,6 @@ export interface LoginDeps {
   lang?: ConsentLanguage;
   /** The environment (default: this process's): where an earlier release kept its state. */
   env?: NodeJS.ProcessEnv;
-  /** The clock of the enrollment time (default: `Date.now`). */
-  now?: () => number;
-  /**
-   * `keys add` (§5.4 key loss and recovery): the link flow again for this connection's device,
-   * without the sandbox probe, the consent text and the consent question; it replaces the pinned
-   * keys like a login.
-   */
-  keysAdd?: { deviceId: string };
-}
-
-/**
- * Pins the link result's keys in `connDir` (a new enrollment: the keys pinned before are replaced,
- * ruling 1) and prints each client name and fingerprint. A key that is malformed or does not
- * import is left out and said; none at all leaves the machine without keys (every widening
- * approval refused until `keys add`).
- */
-async function pinLinkedKeys(
-  connDir: string,
-  raw: unknown,
-  enrolledAt: number,
-  out: (line: string) => void,
-  err: (line: string) => void,
-): Promise<{ keyId: string; clientName: string; fingerprint: string }[]> {
-  const { keyFingerprint } = await import("@capybara-hq/plugin-sdk");
-  const listed = Array.isArray(raw) ? raw : [];
-  if (raw !== undefined && !Array.isArray(raw))
-    err("The deployment sent signing keys that are not a list; none was pinned.");
-  const keys: import("@capybara-hq/plugin-sdk").PinnedKey[] = [];
-  for (const k of listed.slice(0, 32)) {
-    try {
-      const key = await checkedPinnedKey(k);
-      if (!keys.some((x) => x.keyId === key.keyId)) keys.push(key);
-    } catch (e) {
-      err(`Left out a signing key the deployment sent: ${(e as Error).message}`);
-    }
-  }
-  const store = new KeyStore(connDir);
-  store.enroll(keys, enrolledAt);
-  // the clean slate (ruling 1): a new enrollment takes back every answer a signed statement gave
-  // in the consent, even one the same key signed (it is pinned again, for a new epoch), and
-  // forgets the remembered approvals; what the owner set on the machine stays
-  try {
-    new ConsentStore(connDir).clearSigned();
-  } catch (e) {
-    err(`Cannot take back the consent answered by signed statements: ${(e as Error).message}`);
-  }
-  try {
-    new SignedStore(connDir).startEnrollment();
-  } catch (e) {
-    err(`Cannot forget the approvals remembered for the earlier keys: ${(e as Error).message}`);
-  }
-  const shown = await Promise.all(
-    keys.map(async (k) => ({
-      keyId: k.keyId,
-      clientName: k.clientName,
-      fingerprint: await keyFingerprint(k.publicKeySpki),
-    })),
-  );
-  if (shown.length === 0)
-    out(
-      "No signing key is connected: approvals that widen what this device may do are refused until you run capybara-device keys add.",
-    );
-  else {
-    out("Signing keys pinned on this computer (compare each fingerprint with your client):");
-    for (const k of shown) out(`  ${k.clientName}  ${k.fingerprint}`);
-  }
-  new CommandLog(connDir).append({
-    time: new Date(enrolledAt).toISOString(),
-    op: "keys",
-    tag: null,
-    actor: null,
-    exitCode: null,
-    detail: `enrolled ${shown.length} key(s): ${shown.map((k) => `${k.keyId} ${k.fingerprint}`).join(", ") || "none"}`,
-    signedBy: "machine",
-  });
-  return shown;
-}
-
-/** The login question without its terminal answer hint, for a client that draws its own. */
-const questionText = (lang: ConsentLanguage) => LOGIN_QUESTION[lang].replace(/\s*\[y\/N\]$/, "");
-
-/** Reads the first line of standard input (the `--json` answer). */
-async function readStdinLine(): Promise<string | undefined> {
-  const { createInterface } = await import("node:readline");
-  const rl = createInterface({ input: process.stdin, terminal: false });
-  try {
-    for await (const line of rl) return line;
-    return undefined;
-  } finally {
-    rl.close();
-  }
 }
 
 /**
@@ -244,17 +151,22 @@ async function readStdinLine(): Promise<string | undefined> {
  * run programs on this computer as the owner. With `--json` it is a `question` event answered by
  * one line `{ "answer": "yes" | "no" }`; without a terminal it is not asked (No).
  */
-async function askHostServices(o: {
-  json: boolean;
-  lang: ConsentLanguage;
-  emit: (event: Record<string, unknown>) => void;
-  ask: ((question: string) => Promise<string>) | undefined;
-  readLine: () => Promise<string | undefined>;
-}): Promise<boolean> {
+async function askMaximum(
+  id: "host-services" | "outside-sandbox",
+  o: {
+    json: boolean;
+    lang: ConsentLanguage;
+    emit: (event: Record<string, unknown>) => void;
+    ask: ((question: string) => Promise<string>) | undefined;
+    readLine: () => Promise<string | undefined>;
+  },
+): Promise<boolean> {
+  const question = id === "host-services" ? LOGIN_QUESTION : OUTSIDE_SANDBOX_QUESTION;
+  const questionText = (lang: ConsentLanguage) => question[lang].replace(/\s*\[y\/N\]$/, "");
   if (o.json) {
     o.emit({
       event: "question",
-      id: "host-services",
+      id,
       text: { zh: questionText("zh"), en: questionText("en") },
     });
     const line = await o.readLine();
@@ -265,7 +177,7 @@ async function askHostServices(o: {
     }
   }
   if (o.ask === undefined) return false;
-  const answer = (await o.ask(`${LOGIN_QUESTION[o.lang]} `)).trim().toLowerCase();
+  const answer = (await o.ask(`${question[o.lang]} `)).trim().toLowerCase();
   return answer === "y" || answer === "yes";
 }
 
@@ -441,10 +353,13 @@ export async function login(
       return fail("machine_dir_unusable", `Cannot use ${deps.machineDir}: ${problem}.`, 1);
   }
   // also before the person approves anything: one command run as every sandboxed command runs
-  // (`keys add` re-enrolls a connection that already passed it: no probe)
-  const available: SandboxResult = deps.keysAdd
-    ? { ok: true }
-    : await checkSandbox(deps.sandboxAvailable, deps.machineDir, deps.home, platform, deps.sysctl);
+  const available = await checkSandbox(
+    deps.sandboxAvailable,
+    deps.machineDir,
+    deps.home,
+    platform,
+    deps.sysctl,
+  );
   if (!available.ok && available.broken)
     return fail(
       "sandbox_broken",
@@ -493,12 +408,6 @@ export async function login(
           );
         }
         const deviceId = granted.deviceId;
-        if (deps.keysAdd && deviceId !== deps.keysAdd.deviceId)
-          return fail(
-            "device_mismatch",
-            `The link was confirmed for device ${deviceId}, not ${deps.keysAdd.deviceId}; nothing was stored. Run keys add again and choose this device.`,
-            1,
-          );
         const connDir = connectionDir(deps.machineDir, deviceId);
         // lstat before any mkdir: a symlinked connections/ or connection directory is refused
         // (the listing never follows one) and nothing is created at its target
@@ -565,60 +474,34 @@ export async function login(
                 : `Cannot remove old-format files or cached runtime from ${d}: ${(e as Error).message}`,
             );
           }
-        if (deps.keysAdd && served === undefined)
-          return fail(
-            "not_logged_in",
-            `This machine has no connection to ${baseUrl} for device ${deviceId}; log in instead.`,
-            1,
-          );
         /** Why sandboxed work cannot run here: the OS sandbox is missing. */
         let noSandbox: string | undefined;
         if (!available.ok) noSandbox = available.reason;
-        // the consent text says what the deployment can do here; the question is asked once per
-        // connection (a connection that already has its consent keeps it; `keys add` asks nothing)
-        if (!deps.keysAdd) out(CONSENT_TEXT[lang]);
-        const consent = new ConsentStore(connDir);
-        let consentKnown = deps.keysAdd !== undefined;
-        if (!consentKnown)
-          try {
-            consent.readFile();
-            consentKnown = existsSync(consent.file);
-          } catch (e) {
-            err(`Cannot read the consent in ${connDir}: ${(e as Error).message}`);
-            consentKnown = true;
-          }
-        if (!consentKnown) {
-          const yes = await askHostServices({
-            json,
-            lang,
-            emit,
-            ask: deps.ask,
-            readLine: deps.readLine ?? readStdinLine,
-          });
-          try {
-            consent.initialize(yes ? "on" : "off");
-          } catch (e) {
-            err(`Cannot store the consent in ${connDir}: ${(e as Error).message}`);
-          }
-          out(
-            lang === "zh"
-              ? yes
-                ? "受平台信任的插件可以在这台电脑上以你的身份运行程序。每项服务首次启动时都会弹窗请求批准。运行 capybara-device services revoke --all 可撤回权限。"
-                : "主机服务尚未开启。首次使用时可在电脑上允许，也可运行 capybara-device services enable。"
-              : yes
-                ? "Trusted platform plugins may run programs on this computer as you; each service still asks in a dialog the first time. `capybara-device services revoke --all` takes it back."
-                : "Trusted platform plugins do not run programs here: the first request asks in a dialog on this computer, or `capybara-device services enable` turns it on.",
-          );
+        out(CONSENT_TEXT[lang]);
+        // One iterator preserves both answers even when stdin receives them in one write.
+        const input =
+          json && !deps.readLine
+            ? (await import("node:readline")).createInterface({
+                input: process.stdin,
+                terminal: false,
+              })
+            : undefined;
+        const lines = input?.[Symbol.asyncIterator]();
+        const choices = {
+          json,
+          lang,
+          emit,
+          ask: deps.ask,
+          readLine: deps.readLine ?? (async () => (await lines?.next())?.value),
+        };
+        let host: boolean, outside: boolean;
+        try {
+          host = await askMaximum("host-services", choices);
+          outside = await askMaximum("outside-sandbox", choices);
+        } finally {
+          input?.close();
         }
-        // the keys the person chose on the link page replace any pinned before (ruling 1); the
-        // enrollment time is the cutoff for every statement signed before it
-        const pinned = await pinLinkedKeys(
-          connDir,
-          granted.keys,
-          (deps.now ?? Date.now)(),
-          out,
-          err,
-        );
+        new ConsentStore(connDir).initialize(outside, host, granted.credential);
         writeCredential(connDir, {
           url: baseUrl,
           connectUrl: granted.connectUrl,
@@ -667,17 +550,9 @@ export async function login(
           }
         }
         const replaced = served !== undefined;
-        emit({
-          event: "done",
-          deviceId,
-          orgId: granted.orgId,
-          dir,
-          workspace,
-          replaced,
-          keys: pinned,
-        });
+        emit({ event: "done", deviceId, orgId: granted.orgId, dir, workspace, replaced });
         const installed = hasLoginService(deps.home, platform, deviceId);
-        if (lang === "zh" && !deps.keysAdd) {
+        if (lang === "zh") {
           out(
             replaced
               ? `已重新登录。设备 ${deviceId} 保留原连接，工作区为 ${workspace}。`
@@ -691,16 +566,6 @@ export async function login(
             installed
               ? `请运行 capybara-device service restart -c ${deviceId} 重启登录服务以使用新凭据。`
               : `运行 capybara-device start -c ${deviceId} 连接设备，或运行 capybara-device service install -c ${deviceId} 在登录时自动连接。`,
-          );
-          return 0;
-        }
-        if (deps.keysAdd) {
-          out(
-            `Signing keys of device ${deviceId} replaced. ${
-              installed
-                ? `Restart the login service to use the new credential: \`capybara-device service restart -c ${deviceId}\`.`
-                : `A running capybara-device restarts with the new credential; otherwise run \`capybara-device start -c ${deviceId}\`.`
-            }`,
           );
           return 0;
         }

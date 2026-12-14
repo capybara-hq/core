@@ -5,8 +5,6 @@ import type {
   DeviceServiceStatus,
   ServiceBlockedHost,
 } from "./device-provider.js";
-import type { ConsentState } from "./device-rules.js";
-import type { SignedApproval } from "./device-signed-approval.js";
 import type { SiteAccessAction, SiteAccessAsk, SiteGrantView } from "./device-site-access.js";
 import type { DevicesCtx, DialInChannel } from "./dial-in.js";
 import type { ExtensionOutbox } from "./durable-effects.js";
@@ -228,13 +226,14 @@ export interface PersonalDeviceView {
   deviceId: string;
   name: string;
   online: boolean;
+  /** Local host-service maximum. Unknown or unavailable means null and denies admission. */
+  hostServices: boolean | null;
   /**
-   * The machine owner's consent to host services ({@link ConsentState}, from the machine's last
-   * report): `on` allowed, `off` the machine asks its owner on the next start, `never` refused
-   * (`host_consent_missing`). Null while the machine has not reported its consent yet, or when the
-   * device runs no host services.
+   * Bare names of this extension's declared host services rotating to a new placement.
+   * Listed from the seal until replacement readiness is confirmed, independent of `online`
+   * and `hostServices`. Empty during first start and whenever no rotation is owed.
    */
-  hostServices: ConsentState | null;
+  restartingHostServices: string[];
 }
 
 /**
@@ -269,20 +268,18 @@ export interface DeviceAccessCtx {
    * `capability_missing` (the extension is not enabled in the org, or the device's provider cannot
    * run device services), `not_owner`, `not_personal_device`, `no_device`,
    * `provider_unavailable`, `host_consent_missing` or `invalid_request` (a
-   * scope the kernel did not issue).
-   * `approvals` (at most 32) authorize the start on the machine. Supply a call-lifetime
-   * `host-service` approval bound to this start or a live delegation covering the service.
+   * scope the kernel did not issue). A rotation that blocks dispatch throws
+   * `host_service_restarting`. Refresh status without replaying a turn or asking for consent.
    */
   ensureHostService(
     at: DeviceToolScope | DevicePersonScope,
     spec: DeviceServiceSpec,
-    options?: { approvals?: SignedApproval[] },
   ): Promise<DeviceServiceStatus>;
   /**
    * One request to a running host service; `ifRunning` as in {@link request}. Use the local
    * service name from `permissions.deviceAccess.hostServices`; the kernel qualifies it as
-   * `<extension>.<service>` on the wire. The running service verifies the supplied approvals
-   * (at most 32).
+   * `<extension>.<service>` on the wire. A rotation that blocks dispatch throws
+   * `host_service_restarting`. Never infer this from a timeout or replay uncertain work.
    */
   hostRequest(
     at: DeviceToolScope | DevicePersonScope,
@@ -291,37 +288,8 @@ export interface DeviceAccessCtx {
       body: Uint8Array;
       timeoutMs: number;
       ifRunning?: boolean;
-      approvals?: SignedApproval[];
     },
   ): Promise<Uint8Array>;
-  /**
-   * Asks the person to sign a statement for this host service in the tool call's conversation.
-   * Use the local name from `permissions.deviceAccess.hostServices`; the kernel qualifies it as
-   * `<extension>.<service>` in the statement. A `host-call` lasts at most 15 minutes and can
-   * be used once. A `delegation` has conversation lifetime (at most 24 hours), grants only
-   * `host-service` for the named service, and binds the supplied scope to that service.
-   * `text` names a template in `permissions.deviceAccess.signingTexts`. Throws
-   * `approval_denied` when the person declines or `signature_unavailable` when the device has
-   * no owner or enrolled key.
-   */
-  requestSignature(
-    at: DeviceToolScope,
-    req: {
-      service: string;
-      kind: "host-call" | "delegation";
-      scope: JsonValue;
-      text: string;
-      expiresInMs?: number;
-    },
-  ): Promise<SignedApproval>;
-  /**
-   * The person's live delegations for the device and the local host service named in
-   * `permissions.deviceAccess.hostServices`. Returned approvals name the qualified service.
-   */
-  delegations(
-    at: DeviceToolScope | DevicePersonScope,
-    req: { service: string },
-  ): Promise<SignedApproval[]>;
   /**
    * Registers the handler of the events a host service of this extension emits (the service
    * writes frames to the socket named by `DEVICE_SERVICE_EVENT_SOCKET_ENV`; the kernel delivers
@@ -347,13 +315,14 @@ export interface DeviceAccessCtx {
   /**
    * The service saw requests to `hosts` refused by the device's network during this call, each
    * with the layer that refused it (`sandboxProxyRefusalLayer` reads it from the device's
-   * proxy): once the handler returns, the kernel raises the network ask in the call's
-   * conversation for `device` hosts it can offer (and runs the call again once the person
-   * approves), and writes a note for the others (an `address` host: a private or local address,
-   * which no host grant reaches). Only an ask: a layer never widens access, and the kernel's own
-   * planning still applies (a host the device list cannot take is never asked about; an IP
-   * literal is always `address`). A host reported twice keeps its most restrictive layer.
-   * `opts.url` is the page the refusals came from, shown with the ask.
+   * proxy). The kernel evaluates the reports after the handler returns. An eligible
+   * device refusal can prompt for access and the kernel can retry after approval.
+   * An address refusal normally produces a note. For Browser, the kernel can propose
+   * a private host and port for explicit approval by the owner in a web session.
+   * That approval applies only to the conversation's isolated browser context.
+   * Metadata, link-local and the device's own interface addresses stay closed.
+   * A report grants no authority. The most restrictive layer wins for repeated hosts.
+   * The prompt can show the page URL supplied in `opts.url`.
    *
    * A loopback refusal (`layer: "address"`, a loopback grant host with its `port`) of an extension
    * that declares `permissions.deviceAccess.loopbackPorts` raises a loopback port ask instead,
@@ -485,66 +454,23 @@ export type DeviceAccessErrorCode =
   | "invalid_request"
   /** A host service call for a service the extension did not list in `hostServices`. */
   | "host_not_declared"
-  /**
-   * The machine's owner has not consented to host services on this device (`hostServices` is
-   * `never`), or not to this service.
-   */
+  /** The local maximum or server consent for this host service is missing. */
   | "host_consent_missing"
+  /** Rotation alone blocked `ensureHostService` or `hostRequest` before dispatch. */
+  | "host_service_restarting"
   /** A host service call for a device that is not the person's own personal device. */
-  | "not_personal_device"
-  /** The machine refused the signed approval that came with the call (device model §5.4). */
-  | "approval_signature_invalid"
-  /**
-   * A signature is needed and cannot be made: the device has no owner, or no enrolled signing key
-   * (connect one: `capybara-device keys add` on the computer).
-   */
-  | "signature_unavailable"
-  /** A host start begun outside a conversation needs a signature or a delegation first. */
-  | "signature_required"
-  /** The person declined to sign. */
-  | "approval_denied";
+  | "not_personal_device";
 
-/**
- * Why the machine refused a host service start for its owner's consent, as `capybara-device`
- * reports it: `never` (host services are refused without asking), `not-now` (the owner answered
- * Not now), `timeout` (the computer got no answer; if it queued the question in
- * `capybara-device prompts`, `prompt` names it), `pending` (the request expired while waiting for
- * an open question), `declined` (the previous question was declined or went unanswered, so no
- * dialog is shown for a while), `changed` (the owner's approval covers other files of the
- * service), `revoked` (the owner withdrew the permission or turned host services off), `full`
- * (the machine approves as many host services as it can) and `rate_limited` (the machine shows no
- * more dialogs for now: the plugin asked too often).
- */
-export type DeviceConsentRefusalReason =
-  | "never"
-  | "not-now"
-  | "timeout"
-  | "pending"
-  | "declined"
-  | "changed"
-  | "revoked"
-  | "full"
-  | "rate_limited";
-
-/**
- * The structured part of a `host_consent_missing` refusal a device provider throws: the machine's
- * reason and, when the machine queued the question (no display, or a dialog nobody answered in
- * time), the id of the queued question (`capybara-device prompts allow <id>`). The kernel reads only these fields, never the provider's message.
- */
+/** The machine cannot admit a host start under its local maximum. */
+export type DeviceConsentRefusalReason = "disabled" | "unreadable";
 export interface DeviceConsentRefusalDetails {
   reason: DeviceConsentRefusalReason;
-  prompt?: string;
-  /**
-   * The device-scoped signing request the kernel raised for this refusal (a host start begun from
-   * a plugin page, outside a conversation): the person answers it on the device page.
-   */
-  signingRequestId?: string;
 }
 
 /** A {@link DeviceAccessCtx} call was refused; the message is actionable English for the model. */
 export class DeviceAccessError extends Error {
   readonly code: DeviceAccessErrorCode;
-  /** A consent refusal's reason and queued question ({@link DeviceConsentRefusalDetails}). */
+  /** A consent refusal's reason ({@link DeviceConsentRefusalDetails}). */
   readonly details?: DeviceConsentRefusalDetails;
 
   constructor(
@@ -708,7 +634,7 @@ export interface ExtensionContext {
   dialIn: DialInChannel;
   /**
    * Tells the kernel about this extension's devices (requires `provides` to include
-   * `device-provider@1`, see {@link DevicesCtx}).
+   * `device-provider@2`, see {@link DevicesCtx}).
    */
   devices: DevicesCtx;
   /**

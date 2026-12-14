@@ -1,18 +1,23 @@
 /**
  * The dial-in channel: the kernel's generic way for a machine to connect to a deployment and
- * serve one device of a `device-provider@1` extension that declares `permissions.dialIn`. The
+ * serve one device of a `device-provider@2` extension that declares `permissions.dialIn`. The
  * kernel signs the machine in, holds its socket on the gateway role, bounds every frame by the
  * negotiated size and relays the frames' opaque `body` between the machine and the device's
- * provider. It never reads a body: what a body means is the provider's protocol, named by
- * `permissions.dialIn.protocol` and by the machine's hello.
+ * provider. The gateway consumes reserved network access observations itself on
+ * authenticated device connections. Never forward those observations to a plugin.
  */
 
 import { z } from "zod";
-import type { DeviceStream } from "./device-provider.js";
+import { memberCount } from "./device-control-fields.js";
+import { DEVICE_SERVICE_ID_RE, type DeviceStream, deviceExecTagTime } from "./device-provider.js";
+import {
+  type ServiceNetworkAccessAck,
+  serviceNetworkAccessAckSchema,
+} from "./service-network-access.js";
 
 /**
  * A dial-in protocol: `<name>/<major>`, a lower-case name of 1 to 41 characters and a major
- * version from 1 to 9999 (for example `capybara-device/6`). A machine's hello must name exactly
+ * version from 1 to 9999 (for example `capybara-device/9`). A machine's hello must name exactly
  * the protocol of the provider serving its device.
  */
 export const DIAL_IN_PROTOCOL_RE = /^[a-z][a-z0-9-]{0,40}\/[1-9][0-9]{0,3}$/;
@@ -37,8 +42,36 @@ export type DialInStreamFrame =
   /** Either side ends the stream; no frame of it follows. */
   | { type: "stream-close"; streamId: string; reason: string };
 
+/** A command tag, installed service or tree from the original enrollment. */
+export type DebtWork = { tag: string } | { service: string; placementId: string; treeId?: string };
+/** A fresh, bounded challenge. A reboot covers the locked snapshot without enumerating work. */
+export interface DebtChallenge {
+  type: "debt.settle";
+  attempt: string;
+  machineId: string;
+  newMachineId: string;
+  bootId: string;
+  currentBootId: string;
+  work: DebtWork[];
+}
+/** Individually proven exits in challenge order, or reboot with an empty list. */
+export interface DebtEvidence {
+  type: "debt.settled";
+  attempt: string;
+  machineId: string;
+  ok: true;
+  mode: "reboot" | "exact";
+  bootId: string;
+  work: DebtWork[];
+}
+/** The proof is a lowercase hex Ed25519 signature over debtProofBytes. */
+export type DebtReceipt =
+  | { type: "debt.settled"; attempt: string; machineId: string; ok: false }
+  | (DebtEvidence & { proof: string });
+
 /** A frame from the machine. The kernel checks the envelope; `body` is the provider's. */
 export type DialInMachineFrame =
+  | DebtReceipt
   | {
       /** The first frame after the socket opens. */
       type: "hello";
@@ -46,7 +79,23 @@ export type DialInMachineFrame =
       protocol: string;
       /** Random per run of the machine's program, the same on each of its connections. */
       programRunId: string;
-      program: { version: string; os: string; arch: string; bootId?: string };
+      program: {
+        version: string;
+        os: string;
+        arch: string;
+        bootId?: string;
+        /** Raw Ed25519 public key in lowercase hex, pinned for settlement only. */
+        debtCommitment?: string;
+        /** At most 16 prior machine IDs with local evidence. Hints only. */
+        debtOrigins?: string[];
+        /**
+         * Display only. Absence means unknown. This report never authorizes a start or
+         * proves an exit. Linux tries a systemd user scope, then a writable, owned cgroup
+         * v2 subtree. Otherwise it tracks the process group, session, PID and start time
+         * as on macOS. A live fallback reports a containment event.
+         */
+        containment?: "cgroup" | "process-group";
+      };
       /**
        * The largest frame, in UTF-8 bytes, the machine accepts; `binaryStreamData`: the machine
        * sends and accepts binary `stream-data` ({@link encodeDialInStreamData}) once the kernel's
@@ -54,6 +103,22 @@ export type DialInMachineFrame =
        */
       transport: { maxFrameBytes: number; binaryStreamData?: true };
       body: unknown;
+    }
+  /**
+   * Protocol 9 receipt for this connection's outstanding `settle` only. Echo both UUIDs.
+   * Reboot covers the original enrollment's exact snapshot. On the same boot,
+   * report only individually verified exits from the challenged set. Never
+   * resume legacy work. Missing or uncertain evidence cannot earn a positive receipt.
+   */
+  | { type: "settled"; fence: string; challenge: string; ok: false }
+  | { type: "settled"; fence: string; challenge: string; ok: true; proof: "reboot"; bootId: string }
+  | {
+      type: "settled";
+      fence: string;
+      challenge: string;
+      ok: true;
+      proof: "sameBoot";
+      operationIds: string[];
     }
   /** The answer to the kernel's `req` with the same `id`. */
   | { type: "res"; id: string; body: unknown }
@@ -65,6 +130,20 @@ export type DialInMachineFrame =
 
 /** A frame from the kernel to the machine. */
 export type DialInKernelFrame =
+  | DebtChallenge
+  /** Only a final committed proof permits deleting the corresponding local key. */
+  | { type: "debt.complete"; attempt: string; machineId: string; newMachineId: string }
+  /**
+   * Protocol 9 only, after hello validation and before provider admission or `ready`.
+   * The kernel supplies the enrollment fence and a fresh challenge for this attempt.
+   * Failed, missing, late or mismatched replies keep the machine unavailable.
+   */
+  | {
+      type: "settle";
+      fence: string;
+      challenge: string;
+      evidence: { bootId: string; operationIds: string[] };
+    }
   /**
    * The kernel accepted the hello (the provider's `onHello` answered ok). `maxFrameBytes` is the
    * connection's effective frame capacity: the smaller of the machine's `transport.maxFrameBytes`
@@ -72,6 +151,8 @@ export type DialInKernelFrame =
    */
   | {
       type: "ready";
+      /** Authenticated enrollment for the protocol 9 settlement key. */
+      machineId?: string;
       connectionId: string;
       maxFrameBytes: number;
       /**
@@ -80,14 +161,19 @@ export type DialInKernelFrame =
        */
       binaryStreamData?: true;
     }
-  /** A provider's request ({@link DialInChannel.request}); answered by a `res` with its `id`. */
-  | { type: "req"; id: string; deadlineMs: number; body: unknown }
+  /**
+   * A provider request. `deadlineMs` is the RPC timeout. Only the kernel sets
+   * `transportBoundMs` at send from this connection's conservative timing bound.
+   * Refuse deadline-bearing work without a reliable bound or sufficient remaining budget.
+   */
+  | { type: "req"; id: string; deadlineMs: number; transportBoundMs?: number; body: unknown }
   /** The kernel no longer waits for request `id` (aborted or timed out). */
   | { type: "cancel"; id: string }
   /** The machine should finish its work and disconnect (`drain`) or stop at once (`stop`). */
   | { type: "stop"; reason: "drain" | "stop" }
   /** Opens a stream on the machine; `body` names the target in the provider's protocol. */
   | { type: "stream-open"; streamId: string; body: unknown }
+  | ServiceNetworkAccessAck
   | DialInStreamFrame;
 
 /** A machine frame that is not a valid dial-in envelope. The kernel closes the socket on it. */
@@ -102,6 +188,132 @@ export class DialInProtocolError extends Error {
 const ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 const id = z.string().regex(ID_RE);
 const label = z.string().min(1).max(64);
+// Both values are generated by the server. Require the canonical lowercase RFC UUID form.
+const settlementId = z
+  .string()
+  .regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+const settlement = { fence: settlementId, challenge: settlementId };
+const osBoot = z
+  .string()
+  .regex(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i);
+const workId = z.string().regex(/^[A-Za-z0-9_-]{1,128}$/);
+const debtWork = z.union([
+  z.strictObject({ tag: z.string().refine((tag) => deviceExecTagTime(tag) !== null) }),
+  z.strictObject({
+    service: z.string().regex(DEVICE_SERVICE_ID_RE),
+    placementId: workId,
+    treeId: workId.optional(),
+  }),
+]);
+function workKey(item: z.infer<typeof debtWork>) {
+  return JSON.stringify(
+    "tag" in item ? [item.tag] : [item.service, item.placementId, item.treeId ?? null],
+  );
+}
+// Zod array size checks run after member parsing. Reject by length before
+// allocating an output entry or a validation issue for each untrusted item.
+function boundedList<T extends z.ZodType>(element: T, limit: number) {
+  return z.preprocess(
+    (value) => (Array.isArray(value) && value.length <= limit ? value : null),
+    z.array(element),
+  );
+}
+const workList = boundedList(debtWork, 4096).refine(
+  (items) => new Set(items.map(workKey)).size === items.length,
+);
+const debtIds = { attempt: settlementId, machineId: settlementId };
+const debtPair = { ...debtIds, newMachineId: settlementId };
+const debtChallenge = z
+  .strictObject({
+    type: z.literal("debt.settle"),
+    ...debtPair,
+    bootId: osBoot,
+    currentBootId: osBoot,
+    work: workList,
+  })
+  .refine(
+    (c) =>
+      c.machineId !== c.newMachineId &&
+      (c.bootId.toLowerCase() === c.currentBootId.toLowerCase()) === c.work.length > 0,
+  );
+const debtResponse = { type: z.literal("debt.settled"), ...debtIds };
+const debtSuccess = {
+  ...debtResponse,
+  ok: z.literal(true),
+  mode: z.enum(["reboot", "exact"]),
+  bootId: osBoot,
+  work: workList,
+};
+const debtReceipt = z.union([
+  z.strictObject({ ...debtResponse, ok: z.literal(false) }),
+  z
+    .strictObject({ ...debtSuccess, proof: z.string().regex(/^[a-f0-9]{128}$/) })
+    .refine((r) => (r.mode === "exact") === r.work.length > 0),
+]);
+
+/**
+ * Domain-separated bytes for the settlement-only Ed25519 key. Bind both
+ * enrollments, both boots, the single-use attempt and the ordered work sets.
+ * Never sign an unverified exit. The caller checks local proof or the pinned key.
+ */
+export function debtProofBytes(challenge: DebtChallenge, evidence: DebtEvidence): Uint8Array {
+  const c = debtChallenge.parse(challenge);
+  const e = z
+    .strictObject({
+      ...debtSuccess,
+      proof: z
+        .string()
+        .regex(/^[a-f0-9]{128}$/)
+        .optional(),
+    })
+    .parse(evidence);
+  if (
+    e.attempt !== c.attempt ||
+    e.machineId !== c.machineId ||
+    e.bootId.toLowerCase() !== c.currentBootId.toLowerCase() ||
+    (e.mode === "exact") !== c.work.length > 0 ||
+    (e.mode === "exact") !== e.work.length > 0
+  )
+    throw new TypeError("Debt evidence does not match challenge");
+  const keys = c.work.map(workKey);
+  let index = 0;
+  for (const item of e.work) {
+    const key = workKey(item);
+    while (index < keys.length && keys[index] !== key) index++;
+    if (index++ === keys.length) throw new TypeError("Debt evidence must be an ordered subset");
+  }
+  return new TextEncoder().encode(
+    JSON.stringify([
+      "capybara-device/9/debt.settled",
+      c.attempt,
+      c.machineId,
+      c.newMachineId,
+      c.bootId,
+      c.currentBootId,
+      keys,
+      e.mode,
+      e.bootId,
+      e.work.map(workKey),
+    ]),
+  );
+}
+
+const operationIds = z
+  .array(id)
+  .max(4096)
+  .refine((ids) => new Set(ids).size === ids.length);
+const receipt = { type: z.literal("settled"), ...settlement };
+const settledFrame = z.union([
+  z.strictObject({ ...receipt, ok: z.literal(false) }),
+  z.strictObject({ ...receipt, ok: z.literal(true), proof: z.literal("reboot"), bootId: osBoot }),
+  z.strictObject({
+    ...receipt,
+    ok: z.literal(true),
+    proof: z.literal("sameBoot"),
+    operationIds: operationIds.min(1),
+  }),
+]);
+
 // a frame without a body is malformed (JSON has no undefined, so this is a missing key)
 const body = z.unknown().refine((v) => v !== undefined, "body is required");
 // standard base64, padded; empty is an empty message
@@ -129,6 +341,14 @@ const machineFrame = z.discriminatedUnion("type", [
       os: label,
       arch: label,
       bootId: id.optional(),
+      debtCommitment: z
+        .string()
+        .regex(/^[a-f0-9]{64}$/)
+        .optional(),
+      debtOrigins: boundedList(settlementId, 16)
+        .refine((ids) => new Set(ids).size === ids.length)
+        .optional(),
+      containment: z.enum(["cgroup", "process-group"]).optional(),
     }),
     transport: z.strictObject({
       maxFrameBytes: z.number().int().min(1024).max(Number.MAX_SAFE_INTEGER),
@@ -150,11 +370,42 @@ const machineFrame = z.discriminatedUnion("type", [
 /**
  * Strictly parses one machine frame: the text must be at most `maxBytes` UTF-8 bytes (checked
  * before `JSON.parse`), an object of a known `type` with exactly that type's keys. `body` is kept
- * as parsed, never inspected. Throws {@link DialInProtocolError}; a `maxBytes` that is not a
- * positive integer throws a `RangeError`.
+ * as parsed. Reserved audit observations reject duplicate fields. Throws {@link DialInProtocolError}.
+ * A `maxBytes` that is not a positive integer throws a `RangeError`.
  */
 export function parseDialInMachineFrame(text: string, maxBytes: number): DialInMachineFrame {
-  return parseFrame(machineFrame, text, maxBytes) as DialInMachineFrame;
+  const frame = parseFrame(machineFrame, text, maxBytes) as DialInMachineFrame;
+  if (
+    frame.type === "event" &&
+    typeof frame.body === "object" &&
+    frame.body !== null &&
+    "type" in frame.body &&
+    frame.body.type === "service.network.access" &&
+    memberCount(text) !== 2 + Object.keys(frame.body).length
+  )
+    throw new DialInProtocolError("Invalid network access event members");
+  // A successful host stop is a flat three-field receipt in {ok,result}.
+  // Reject duplicate keys before the relay can mistake the last value for proof.
+  if (
+    frame.type === "res" &&
+    typeof frame.body === "object" &&
+    frame.body !== null &&
+    "result" in frame.body
+  ) {
+    const result = frame.body.result;
+    if (
+      typeof result === "object" &&
+      result !== null &&
+      "machineId" in result &&
+      "placementId" in result &&
+      "service" in result &&
+      Object.keys(result).length === 3 &&
+      Object.keys(frame.body).length === 2 &&
+      memberCount(text) !== 8
+    )
+      throw new DialInProtocolError("Invalid host stop receipt members");
+  }
+  return frame;
 }
 
 function parseFrame(schema: z.ZodType, text: string, maxBytes: number): unknown {
@@ -169,18 +420,66 @@ function parseFrame(schema: z.ZodType, text: string, maxBytes: number): unknown 
   } catch {
     throw new DialInProtocolError("frame is not valid JSON");
   }
-  const r = schema.safeParse(parsed);
+  const isReceipt =
+    schema === machineFrame &&
+    parsed !== null &&
+    typeof parsed === "object" &&
+    "type" in parsed &&
+    parsed.type === "settled";
+  const kind =
+    typeof parsed === "object" && parsed !== null && "type" in parsed ? parsed.type : undefined;
+  const isDebtReceipt = schema === machineFrame && kind === "debt.settled";
+  const r = (isReceipt ? settledFrame : isDebtReceipt ? debtReceipt : schema).safeParse(parsed);
+  if (
+    kind === "debt.settled" ||
+    kind === "debt.settle" ||
+    kind === "debt.complete" ||
+    kind === "ready" ||
+    kind === "hello"
+  ) {
+    if (!r.success) throw new DialInProtocolError("Invalid connection or debt frame");
+    const stack: unknown[] = [parsed];
+    let members = 0;
+    while (stack.length) {
+      const value = stack.pop();
+      if (value === null || typeof value !== "object") continue;
+      if (!Array.isArray(value)) members += Object.keys(value).length;
+      for (const child of Object.values(value))
+        if (child !== null && typeof child === "object") stack.push(child);
+    }
+    if (memberCount(text) !== members)
+      throw new DialInProtocolError("Duplicate connection or debt member");
+  }
   if (!r.success) {
     const issue = r.error.issues[0];
     const at = issue?.path.length ? ` at ${issue.path.join(".")}` : "";
     throw new DialInProtocolError(`invalid dial-in frame${at}: ${issue?.message ?? "malformed"}`);
   }
+  if (
+    parsed !== null &&
+    typeof parsed === "object" &&
+    "type" in parsed &&
+    (parsed.type === "settle" || parsed.type === "settled")
+  ) {
+    if (memberCount(text) !== Object.keys(parsed).length + (parsed.type === "settle" ? 2 : 0))
+      throw new DialInProtocolError("duplicate settlement member");
+  }
   return r.data;
 }
 
 const kernelFrame = z.discriminatedUnion("type", [
+  debtChallenge,
+  z
+    .strictObject({ type: z.literal("debt.complete"), ...debtPair })
+    .refine((c) => c.machineId !== c.newMachineId),
+  z.strictObject({
+    type: z.literal("settle"),
+    ...settlement,
+    evidence: z.strictObject({ bootId: osBoot, operationIds }),
+  }),
   z.strictObject({
     type: z.literal("ready"),
+    machineId: settlementId.optional(),
     connectionId: id,
     maxFrameBytes: z.number().int().min(1024).max(Number.MAX_SAFE_INTEGER),
     binaryStreamData: z.literal(true).optional(),
@@ -189,11 +488,13 @@ const kernelFrame = z.discriminatedUnion("type", [
     type: z.literal("req"),
     id,
     deadlineMs: z.number().int().min(1).max(Number.MAX_SAFE_INTEGER),
+    transportBoundMs: z.number().int().min(1).max(Number.MAX_SAFE_INTEGER).optional(),
     body,
   }),
   z.strictObject({ type: z.literal("cancel"), id }),
   z.strictObject({ type: z.literal("stop"), reason: z.enum(["drain", "stop"]) }),
   z.strictObject({ type: z.literal("stream-open"), streamId: id, body }),
+  serviceNetworkAccessAckSchema,
   ...streamFrames,
 ]);
 
@@ -204,7 +505,13 @@ const kernelFrame = z.discriminatedUnion("type", [
  * that is not a positive integer throws a `RangeError`.
  */
 export function parseDialInKernelFrame(text: string, maxBytes: number): DialInKernelFrame {
-  return parseFrame(kernelFrame, text, maxBytes) as DialInKernelFrame;
+  const frame = parseFrame(kernelFrame, text, maxBytes) as DialInKernelFrame;
+  if (
+    frame.type === "service.network.access.ack" &&
+    memberCount(text) !== Object.keys(frame).length
+  )
+    throw new DialInProtocolError("Duplicate network access receipt member");
+  return frame;
 }
 
 /** The first byte of a binary `stream-data` message (the only binary dial-in message). */
@@ -253,7 +560,7 @@ export function decodeDialInStreamData(message: Uint8Array): {
  */
 export interface DialInHandler {
   /**
-   * Called on the gateway replica holding the socket, after the kernel authenticated it.
+   * Called on the gateway replica after authentication and any required settlement.
    * `connection` names the authenticated organization, machine and connection.
    */
   onHello(
@@ -292,6 +599,12 @@ export interface DialInConnectionInfo {
 /**
  * `ctx.dialIn` (requires `permissions.dialIn`): talks to the machines serving this extension's
  * devices. Each call checks that the device is served by the calling extension.
+ *
+ * For requests and stream opens, `expectedConnectionId` is an optional restriction to
+ * the exact UUID received as `connection.connectionId` in {@link DialInHandler.onHello}.
+ * Resolve the holder normally. Reject malformed values and refuse to send or open if
+ * the current connection differs, including after a reconnect. This check can only
+ * narrow delivery. Never use it to select a connection or bypass other fences.
  */
 export interface DialInChannel {
   /**
@@ -304,7 +617,7 @@ export interface DialInChannel {
   request(
     deviceId: string,
     frame: unknown,
-    opts: { timeoutMs: number; signal?: AbortSignal },
+    opts: { timeoutMs: number; signal?: AbortSignal; expectedConnectionId?: string },
   ): Promise<unknown>;
   online(deviceId: string): Promise<boolean>;
   /**
@@ -326,7 +639,11 @@ export interface DialInChannel {
    * device. Each message must fit the connection's frame capacity once base64-encoded in a
    * `stream-data` frame. `signal` bounds the opening only.
    */
-  openStream(deviceId: string, body: unknown, opts: { signal: AbortSignal }): Promise<DeviceStream>;
+  openStream(
+    deviceId: string,
+    body: unknown,
+    opts: { signal: AbortSignal; expectedConnectionId?: string },
+  ): Promise<DeviceStream>;
 }
 
 /**
@@ -346,15 +663,14 @@ export class DialInStreamElsewhereError extends Error {
 }
 
 /**
- * `ctx.devices` (requires `provides: ["device-provider@1"]`): what a device provider tells the
+ * `ctx.devices` (requires `provides: ["device-provider@2"]`): what a device provider tells the
  * kernel about its devices.
  */
 export interface DevicesCtx {
   /**
-   * The device's report (`DeviceProvider.report`) or its permission support may have changed: the
-   * kernel reads the report (and the permission support of the device's instance, if any) again
-   * and stores them. When the revision changed, it invalidates what was approved against the old
-   * one; when only display text changed under the same revision, the new text is stored and no
+   * The device's report (`DeviceProvider.report`) may have changed: the kernel reads the report
+   * again and stores it. When the revision changed, it invalidates what was approved against the
+   * old one; when only display text changed under the same revision, the new text is stored and no
    * approval is invalidated.
    */
   reportChanged(deviceId: string): Promise<void>;

@@ -251,6 +251,7 @@ export type DeviceChoice = {
    * undefined: 自由模式.
    */
   project: string | undefined;
+  projectPath?: string | undefined;
   /**
    * Without a cloud sandbox, when none of the local devices can be used now (their
    * machines are offline): the first send goes without a device (any permission profile), and
@@ -324,7 +325,9 @@ export function useDeviceChoice(
           items: fullList.items.filter((e) => target.some((d) => d.deviceId === e.id)),
         }
       : fullList;
-  const notReady = new Set(target?.filter((d) => d.ready === false).map((d) => d.deviceId));
+  const notReady = new Set(
+    target?.filter((d) => d.ready === false || d.restarting).map((d) => d.deviceId),
+  );
   const id = list === undefined ? undefined : chosenDeviceId(list, picked, notReady);
   // prefetched with the page for the device it starts on (the route's `then`)
   const projectsQ = deviceProjectsQuery(orgId, id ?? "");
@@ -382,6 +385,8 @@ export function useDeviceChoice(
   const tagOf = (e: Device) => {
     const state = deviceState(e);
     if (deviceStateBlocksUse(state)) return { disabled: true, tag: te(`state.${state}`) };
+    if (target?.find((d) => d.deviceId === e.id)?.restarting)
+      return { disabled: true, tag: t("restarting") };
     if (notReady.has(e.id)) return { disabled: true, tag: t("targetNotReady") };
     if (state === "online") return { tag: te("state.online") };
     return {};
@@ -400,6 +405,7 @@ export function useDeviceChoice(
   return {
     deviceId: id,
     project,
+    projectPath: offered.find((p) => p.name === project)?.path,
     ...(id === undefined && list.providers.length === 0 ? { unavailable: t("deviceOffline") } : {}),
     picker: locked ?? {
       label: t("pickDevice"),

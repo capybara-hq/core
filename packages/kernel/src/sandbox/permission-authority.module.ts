@@ -6,7 +6,6 @@ import { PermissionAuthorityLock } from "./permission-authority-lock.js";
 import { PermissionCeilingWrites } from "./permission-ceiling-writes.js";
 import { PermissionConfigPublication } from "./permission-config-publication.js";
 import { PermissionInstanceWrites } from "./permission-instance-writes.js";
-import { PermissionRuntimeReports } from "./permission-runtime-reports.js";
 import { PermissionTransitions } from "./permission-transitions.js";
 /**
  * The writers that narrow or revoke authority (ceiling writes, transitions and their locks) without
@@ -36,12 +35,7 @@ export class PermissionCeilingWritesModule {}
 
 @Module({
   imports: [EventLogModule, PermissionCeilingWritesModule],
-  providers: [PermissionInstanceWrites, PermissionRuntimeReports, PermissionConfigPublication],
-  exports: [
-    PermissionCeilingWritesModule,
-    PermissionInstanceWrites,
-    PermissionRuntimeReports,
-    PermissionConfigPublication,
-  ],
+  providers: [PermissionInstanceWrites, PermissionConfigPublication],
+  exports: [PermissionCeilingWritesModule, PermissionInstanceWrites, PermissionConfigPublication],
 })
 export class PermissionAuthorityModule {}

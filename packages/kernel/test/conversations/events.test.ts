@@ -400,7 +400,13 @@ describe("external conversation events", () => {
     },
     {
       type: "external_request",
-      payload: { requestId: "r1", title: "Edit package.json?", options: [{ id: "yes", label }] },
+      payload: {
+        treeId: "tree-1",
+        turnId: "turn-1",
+        requestId: "r1",
+        title: "Edit package.json?",
+        options: [{ id: "yes", label }],
+      },
     },
     {
       type: "external_request_answered",
@@ -435,7 +441,10 @@ describe("external conversation events", () => {
       }),
     ).toBe(false);
     expect(
-      bad({ type: "external_request", payload: { requestId: "r", title: "x", options: [] } }),
+      bad({
+        type: "external_request",
+        payload: { treeId: "tree-1", turnId: "turn-1", requestId: "r", title: "x", options: [] },
+      }),
     ).toBe(false);
     expect(
       bad({

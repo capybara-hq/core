@@ -7,9 +7,9 @@ import zh from "../messages/zh.json";
 import { keys } from "../src/lib/query/keys";
 import { bodyOf, type Call, json, lastStubRoutes, stubApi } from "./support/api";
 import { resetNavigation } from "./support/navigation";
+import { ownerRoutes } from "./support/owner";
 import { preloadRoute, renderRouteEmptyCache, renderRouteWithCache } from "./support/query";
 import { expectNoFirstPaintFetch } from "./support/server";
-import { signingRoutes } from "./support/signing";
 
 vi.mock("../src/i18n/navigation", () => import("./support/navigation"));
 vi.mock("next/navigation", () => ({
@@ -46,7 +46,7 @@ const cloud = (over: Record<string, unknown> = {}) => ({
   isDefault: true,
   ownerKind: "personal",
   dialIn: false,
-  provider: "sandbox-docker",
+  provider: { id: "sandbox-docker", displayName: null, declarations: { owner: false } },
   available: true,
   report: null,
   online: null,
@@ -58,11 +58,9 @@ const cloud = (over: Record<string, unknown> = {}) => ({
     cpu: 2,
     memoryMb: 2048,
     diskMb: 10240,
-    network: { kind: "open-public", hosts: [] },
   },
   sandbox: sandbox(),
   keepAwake: over.dialIn === true ? "while-busy" : null,
-  hostServices: over.dialIn === true ? { state: null, services: [] } : null,
   createdAt: T,
   ...over,
 });
@@ -70,7 +68,7 @@ const local = (over: Record<string, unknown> = {}) =>
   cloud({
     name: "Laptop",
     dialIn: true,
-    provider: "@local",
+    provider: { id: "@local", displayName: null, declarations: { owner: true } },
     online: true,
     machine: {
       id: "m1",
@@ -99,7 +97,7 @@ const projectList = (over: Record<string, unknown> = {}) => ({
 const routes = (device: unknown, list: unknown = projectList()) => ({
   [`GET ${BASE}/e1`]: () => json(200, { device }),
   [`GET ${PROJECTS}`]: () => json(200, list),
-  ...signingRoutes(`${BASE}/e1`),
+  ...ownerRoutes(`${BASE}/e1`),
   [`GET ${BASE}/e1/private-hosts`]: () => json(200, { items: [] }),
 });
 // Drains the effects and promise callbacks already queued: a fetch a render starts is issued
@@ -398,8 +396,9 @@ describe("the 项目 tab", () => {
   });
 
   it("the prefix is the base the kernel returns (a provider-reported home), never a guess", async () => {
-    stubApi({
+    const calls = stubApi({
       ...routes(local(), projectList({ base: "/Users/grant", projects: [] })),
+      [`POST ${PROJECTS}`]: () => json(201, { project: project("app", "/Users/grant/app") }),
       [`GET ${PROJECTS}/candidates`]: () =>
         json(200, { candidates: [], base: "/Users/grant", supported: true }),
     });
@@ -413,6 +412,15 @@ describe("the 项目 tab", () => {
     const dialog = await screen.findByRole("dialog", { name: zh.devices.projects.addTitle });
     expect(within(dialog).getByText("/Users/grant/")).toBeTruthy();
     expect(within(dialog).queryByText("~/")).toBeNull();
+    await user.type(within(dialog).getAllByRole("textbox")[0] as HTMLElement, "app");
+    expect(dialog.textContent).toContain("/Users/grant/app");
+    await user.click(within(dialog).getByRole("button", { name: zh.devices.projects.addSubmit }));
+    await vi.waitFor(() =>
+      expect(bodyOf(calls.find((c) => c.method === "POST"))).toEqual({
+        path: "app",
+        confirmedPath: "/Users/grant/app",
+      }),
+    );
   });
 
   it("a device without project support explains why and offers no form", async () => {
@@ -511,4 +519,24 @@ describe("the 项目 tab", () => {
     await settle();
     expect(screen.queryByRole("region", { name: P.title })).toBeNull();
   });
+});
+
+it("reconfirms only the exact path shown on an unconfirmed owner project", async () => {
+  const calls = stubApi({
+    ...routes(
+      local(),
+      projectList({ projects: [{ ...project("app", "/Users/me/app"), needsConfirmation: true }] }),
+    ),
+    [`POST ${PROJECTS}/confirm`]: () => json(201, {}),
+  });
+  await renderDetail();
+  const user = await openProjects();
+  expect((await projectsSection()).textContent).toContain("/Users/me/app");
+  await user.click(await screen.findByRole("button", { name: P.reconfirm }));
+  await vi.waitFor(() =>
+    expect(bodyOf(calls.find((c) => c.method === "POST"))).toEqual({
+      name: "app",
+      path: "/Users/me/app",
+    }),
+  );
 });

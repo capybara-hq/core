@@ -49,19 +49,16 @@ const cred = {
   orgId: "o",
   deviceId: "e1",
   dir: "/w",
-  protocol: 8,
+  protocol: 9,
   reconnectGraceSeconds: 120,
   maxFrameBytes: 16 * 1024 * 1024,
 };
 
-/** A staged program's parts as start sees them: the binder's recovery and the disposal. */
+/** A staged program's parts as start sees them: the journal recovery and the disposal. */
 const stagedParts = (calls: string[] = []) =>
   ({
-    binder: {
-      recover: async () => {
-        calls.push("recover");
-        return undefined;
-      },
+    initialize: async () => {
+      calls.push("recover");
     },
     dispose: async () => {
       calls.push("dispose");
@@ -69,9 +66,9 @@ const stagedParts = (calls: string[] = []) =>
   }) as unknown as StagedDevice;
 
 describe("start: the credential", () => {
-  it("a credential of protocol 6 or older is refused, reading nothing of the old format", async () => {
+  it("a credential of protocol 7 or older is refused, reading nothing of the old format", async () => {
     const { protocol: _p, ...old } = cred;
-    for (const credential of [old, { ...cred, protocol: 6 }]) {
+    for (const credential of [old, { ...cred, protocol: 7 }]) {
       writeCredential(dir, credential as typeof cred);
       // an old-format policy file is never read
       writeFileSync(join(dir, "policy.json"), "{broken");
@@ -334,21 +331,18 @@ describe("a login service", () => {
 });
 
 describe("start: the staged protocol (W3-M)", () => {
-  /** A staged program's parts as start sees them: the binder's recovery and the program's end. */
+  /** A staged program's parts as start sees them: the journal recovery and the program's end. */
   const fakeStaged = (calls: string[]) =>
     ({
-      binder: {
-        recover: async () => {
-          calls.push("recover");
-          return undefined;
-        },
+      initialize: async () => {
+        calls.push("recover");
       },
       dispose: async () => {
         calls.push("dispose");
       },
     }) as unknown as StagedDevice;
 
-  it("start always serves the protocol 3 program", async () => {
+  it("start always serves the protocol 9 program", async () => {
     writeCredential(dir, cred);
     const calls: string[] = [];
     const conn: Connection = { done: Promise.resolve(0), drain: () => {}, stop: () => {} };
@@ -383,7 +377,7 @@ describe("start: the staged protocol (W3-M)", () => {
     expect(err[0]).toContain("no execution backend");
   });
 
-  it("builds the program's parts, recovers the binding and maps signals", async () => {
+  it("builds the program's parts, recovers the journal and maps signals", async () => {
     writeCredential(dir, cred);
     const proc = Object.assign(new EventEmitter(), { pid: 4261 });
     const calls: string[] = [];

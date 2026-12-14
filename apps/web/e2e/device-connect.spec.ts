@@ -124,13 +124,35 @@ test("connect a machine: authorize → confirm on /devices/link → token → th
  * it on, offers it to a program speaking `capybara-device` and creates a device on it. No real
  * `capybara-device` connects: the program's side is the public API, as in the case above.
  */
-test("device-local is pinned, on in the org by default and takes a capybara-device sign-in", async ({
+test("device-local reports a refused legacy pin or accepts a capybara-device sign-in", async ({
   page,
   playwright,
   baseURL,
 }) => {
   await signIn(page);
   const orgId = await currentOrg(page);
+  const pins = JSON.parse(
+    readFileSync(new URL("../../../packages/kernel/bootstrap.json", import.meta.url), "utf8"),
+  ) as { plugins: { name: string; version: string }[] };
+  const pin = pins.plugins.find((p) => p.name === "device-local");
+  // Exercise the release window on the last @1 pin. Every new pin must pass actual sign-in.
+  if (pin?.version === "0.1.0-rc.30") {
+    const response = await page.request.get("/api/v1/admin/extensions");
+    expect(response.status()).toBe(200);
+    expect((await response.json()).bootstrapRefusals).toContainEqual(
+      expect.objectContaining({
+        name: pin.name,
+        version: pin.version,
+        action: "refused",
+        leftDisabled: expect.objectContaining({
+          code: "incompatible_extension_point",
+          offered: "device-provider@1",
+          accepted: "device-provider@2",
+        }),
+      }),
+    );
+    return;
+  }
   const meta = (await (await page.request.get("/api/v1/meta")).json()) as {
     protocols: { device: { min: number; max: number } };
   };

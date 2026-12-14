@@ -302,7 +302,7 @@ describe("permissions.dialIn", () => {
   it("a declared dial-in protocol is a blocking key; a changed protocol is a new item", () => {
     const set = (protocol?: string) =>
       buildPermissionSet({
-        provides: ["device-provider@1"],
+        provides: ["device-provider@2"],
         config: { deployment: [] },
         tables: [],
         permissions: protocol ? { dialIn: { protocol } } : {},
@@ -323,7 +323,7 @@ describe("permissions.dialIn", () => {
   it("the approval display lists the protocol in its own group", () => {
     const groups = permissionGroups(
       buildPermissionSet({
-        provides: ["device-provider@1"],
+        provides: ["device-provider@2"],
         config: { deployment: [] },
         tables: [],
         permissions: { dialIn: { protocol: "fake-dial-in/1" } },

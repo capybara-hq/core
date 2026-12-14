@@ -10,9 +10,11 @@ import {
   accountRootBatch,
   accountRootBlocker,
 } from "../../src/erasure/account-batches.js";
+import { AccountDeviceCleanup } from "../../src/erasure/device-cleanup.js";
 import { orgCatalogDrift } from "../../src/erasure/org-catalog.js";
 import { asPlatform, withOrgScope } from "../../src/infra/database/org-scope.js";
 import { KERNEL_MIGRATIONS_DIR } from "../../src/kernel.js";
+import { handlesFor } from "../helpers/identity.js";
 import { seedConversation } from "../helpers/tool-fixtures.js";
 
 let server: Awaited<ReturnType<typeof startTestPostgres>>;
@@ -185,52 +187,39 @@ it("erases nested audit attribution and exact connector credentials in a former 
     actor_account_id: "other",
   });
 });
-it("erases an account's signing keys and delegations while preserving other accounts' rows", async () => {
+it("erases an account's device delegations while preserving other accounts' rows", async () => {
   const db = kernelDb(pool);
-  const orgId = "signing-org";
-  const accountId = "signing-erasure";
+  const orgId = "owner-org";
+  const accountId = "owner-erasure";
   await sql`
-    INSERT INTO capybara.orgs (id, slug, name) VALUES ('signing-org', 'signing-org', 'Signing');
+    INSERT INTO capybara.orgs (id, slug, name) VALUES ('owner-org', 'owner-org', 'Device permissions');
     INSERT INTO capybara.accounts (id, display_name, status, erasure_requested)
-    VALUES ('signing-erasure', 'Erased', 'disabled', true), ('signing-other', 'Preserved', 'active', false);
+    VALUES ('owner-erasure', 'Erased', 'disabled', true), ('owner-other', 'Preserved', 'active', false);
     INSERT INTO capybara.devices (id, org_id, owner_kind, owner_account_id)
-    VALUES ('signing-device', 'signing-org', 'personal', 'signing-other');
+    VALUES ('owner-device', 'owner-org', 'personal', 'owner-other'), ('erased-device','owner-org','personal','owner-erasure');
     INSERT INTO capybara.conversations (id, org_id, account_id, kind, external)
-    VALUES ('signing-conv', 'signing-org', 'signing-other', 'external', '{}');
-    INSERT INTO capybara.account_signing_keys
-      (key_id, org_id, account_id, kind, alg, public_key_spki, client_name, revoked_at)
-    VALUES ('signing-key-erased', 'signing-org', 'signing-erasure', 'app', -7, 'spki', 'Client', now()),
-      ('signing-key-kept', 'signing-org', 'signing-other', 'app', -7, 'spki', 'Client', null);
+    VALUES ('owner-conv', 'owner-org', 'owner-other', 'external', '{}');
     INSERT INTO capybara.device_delegations
-      (id, org_id, device_id, account_id, conversation_id, statement, signature, expires_at, revoked_at)
-    VALUES ('signing-grant-erased', 'signing-org', 'signing-device', 'signing-erasure', 'signing-conv', '{}', '{}', now() + interval '1 day', now()),
-      ('signing-grant-kept', 'signing-org', 'signing-device', 'signing-other', 'signing-conv', '{}', '{}', now() + interval '1 day', null);
+      (id, org_id, device_id, account_id, conversation_id, scope, decision, expires_at, revoked_at, revoked_reason)
+    VALUES ('owner-grant-erased', 'owner-org', 'erased-device', 'owner-erasure', 'owner-conv', '{}', '{}', now() + interval '1 day', now(), 'owner'),
+      ('owner-grant-kept', 'owner-org', 'owner-device', 'owner-other', 'owner-conv', '{}', '{}', now() + interval '1 day', null, null);
   `.execute(db);
 
   const residual = () =>
-    asPlatform("Verify signing data cleanup", () => accountResidual(db, accountId));
+    asPlatform("Verify device decision cleanup", () => accountResidual(db, accountId));
   const batch = () =>
     withOrgScope(orgId, () =>
       db.transaction().execute((tx) => accountErasureBatch(tx, accountId, orgId)),
     );
 
-  expect(await residual()).toBe("account-reference-account_signing_keys");
-  expect(await batch()).toEqual({ removed: 1 });
   expect(await residual()).toBe("account-reference-device_delegations");
   expect(await batch()).toEqual({ removed: 1 });
   expect(await batch()).toEqual({ removed: 0 });
-  expect(await residual()).toBeUndefined();
-  expect(
-    (
-      await sql`SELECT key_id FROM capybara.account_signing_keys WHERE org_id = ${orgId}`.execute(
-        db,
-      )
-    ).rows,
-  ).toEqual([{ key_id: "signing-key-kept" }]);
+  expect(await residual()).toBe("account-reference-devices");
   expect(
     (await sql`SELECT id FROM capybara.device_delegations WHERE org_id = ${orgId}`.execute(db))
       .rows,
-  ).toEqual([{ id: "signing-grant-kept" }]);
+  ).toEqual([{ id: "owner-grant-kept" }]);
 });
 
 it("clears an erased account's decision on a directory of another person's conversation", async () => {
@@ -487,7 +476,7 @@ it("stops a personal automation and deletes its history only after the active ru
     INSERT INTO capybara.devices (id, org_id, owner_kind, owner_account_id)
     VALUES ('task-device', 'tasks', 'personal', 'task-owner');
     INSERT INTO capybara.device_delegations
-      (id, org_id, device_id, account_id, task_id, statement, signature, expires_at)
+      (id, org_id, device_id, account_id, task_id, scope, decision, expires_at)
     VALUES ('task-delegation', 'tasks', 'task-device', 'task-owner', 'erase-task',
       '{}', '{}', now() + interval '1 day');
   `.execute(db);
@@ -643,4 +632,72 @@ it("drops a subject-directed inbox action while keeping another action, the link
     actions: [action("personx1")],
     dedupe_key: null,
   });
+});
+
+it("audits live commands, trees, host kills and detached debt at terminal account erasure", async () => {
+  const orgId = "debt-org";
+  const accountId = "debt-owner";
+  const db = kernelDb(pool);
+  await sql`
+    INSERT INTO capybara.orgs(id,slug,name) VALUES ('debt-org','debt-org','Debt');
+    INSERT INTO capybara.accounts(id,display_name,status,erasure_requested)
+      VALUES ('debt-owner','Owner','disabled',true);
+    INSERT INTO capybara.devices(id,org_id,owner_kind,owner_account_id,deleted_at,files_destroyed_at)
+      VALUES ('debt-device','debt-org','personal','debt-owner',now(),now());
+    INSERT INTO capybara.device_machines(org_id,device_id,account_id,credential_hash,name,os,arch,revoked_at,legacy_settlement_fence)
+      VALUES ('debt-org','debt-device','debt-owner','old-debt-machine','Machine','linux','x64',now(),gen_random_uuid());
+    INSERT INTO capybara.device_work_bindings(id,org_id,device_id,account_id,instance_id,tag,service,placement_id,tree_id,required_scope,status,machine_id,epoch)
+      VALUES ('active-debt','debt-org','debt-device','debt-owner','instance','tag',null,null,null,'{}','started-or-unknown',gen_random_uuid(),'epoch'),
+        ('active-tree','debt-org','debt-device','debt-owner','instance',null,'local-agents.agents','p','tree','{}','running',gen_random_uuid(),'epoch');
+    INSERT INTO capybara.device_private_hosts(id,org_id,device_id,host,granted_by,revoked_at,kill_tags)
+      VALUES ('host-debt','debt-org','debt-device','db.test:5432','debt-owner',now(),ARRAY['tag']);
+    INSERT INTO capybara.device_host_services(org_id,device_id,extension,service,stop_owed_at)
+      VALUES ('debt-org','debt-device','legacy','server',now());
+    INSERT INTO capybara.device_enrollment_debts(org_id,device_id,account_id,machine_id,epoch,id,instance_id,tag)
+      SELECT 'debt-org','debt-device','debt-owner',gen_random_uuid(),'epoch','same-id','instance',n::text
+      FROM generate_series(1,129) n;
+  `.execute(db);
+  const h = handlesFor(pool);
+  const cleanup = new AccountDeviceCleanup(h.db, h.txHost, {
+    retireForErasure: async () => {},
+    oweErasureVerification: async () => undefined,
+    eraseHistoricalMachine: async () => false,
+    revokeOrgMachine: async () => false,
+  });
+  const batch = () =>
+    withOrgScope(orgId, () => h.txHost.run(() => cleanup.batch(orgId, accountId)));
+  const remaining = () =>
+    db.selectFrom("device_enrollment_debts").select("id").where("org_id", "=", orgId).execute();
+  expect(await asPlatform("Check debt ownership", () => accountResidual(db, accountId))).toBe(
+    "account-reference-device_enrollment_debts",
+  );
+  expect(await batch()).toEqual({ done: false });
+  expect(await remaining()).toHaveLength(129);
+  expect(await batch()).toEqual({ done: false });
+  expect(await remaining()).toHaveLength(1);
+  expect(await batch()).toEqual({ done: false });
+  expect(await remaining()).toHaveLength(0);
+  for (let pass = 0; pass < 6; pass++) if ((await batch()).done) break;
+  expect(
+    await db.selectFrom("devices").select("id").where("id", "=", "debt-device").execute(),
+  ).toEqual([]);
+  const audits = await db
+    .selectFrom("audit_events")
+    .select("detail")
+    .where("org_id", "=", orgId)
+    .where("action", "=", "device.enrollment_debt_discarded")
+    .orderBy("id")
+    .execute();
+  expect(audits).toEqual(
+    [
+      ["device_host_services", 1],
+      ["device_enrollment_debts", 128],
+      ["device_enrollment_debts", 1],
+      ["device_work_bindings", 2],
+      ["device_machines", 1],
+      ["device_private_hosts", 1],
+    ].map(([table, count]) => ({
+      detail: { reason: "terminal_erasure", scope: "account", table, count },
+    })),
+  );
 });

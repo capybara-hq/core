@@ -1,14 +1,15 @@
 import { createHash, randomUUID } from "node:crypto";
 import {
+  deviceExecTag,
+  isSandboxOperationOutcomeUnknownError,
+  type OperationRules,
   outsideSandboxConsentOf,
-  parseSandboxBrowseScope,
-  parseSandboxExecutionRef,
-  parseSandboxOperationScope,
-  type SandboxExecutionRef,
+  parseExecResult,
+  parseOperationRules,
+  rootsOf,
+  type SandboxHandle,
   SandboxOperationOutcomeUnknownError,
-  SandboxPermissionUnsupportedError,
   SandboxScopeDeniedError,
-  signedApprovalRefusalOf,
   ToolError,
   type ToolErrorKind,
 } from "@capybara-hq/plugin-sdk";
@@ -16,49 +17,37 @@ import { Inject, Injectable } from "@nestjs/common";
 import type { Expression, ExpressionBuilder, Selectable, SqlBool } from "kysely";
 import { sql } from "kysely";
 import {
+  assertManagedArtifactAdmitted,
   OutsideExecSubjectMismatch,
   type OutsideSandboxExec,
   outsideExecSubject,
 } from "../background/launch.js";
 import { STOP_CLAIM_TTL_MS } from "../background/store.js";
-import { EventLog } from "../conversations/event-log.js";
 import type { KernelDatabase, SandboxOperationIntentsTable } from "../db/kernel-schema.js";
-import { audit } from "../identity/audit.js";
-import { afterCommit } from "../infra/database/after-commit.js";
+import { bindExec, trackExec } from "../devices/grant-exec.js";
+import { PROJECT_CONFIRMATION_REQUIRED } from "../devices/project-confirmation.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
+import { asPlatform } from "../infra/database/org-scope.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { OutboxService } from "../infra/outbox/outbox.service.js";
 import type { ExecutionClaim } from "../runtime/run-execution.js";
-import { coversExpansion } from "../signing/live-delegation.js";
-import { ProjectWriteRefusal } from "../signing/project-signature-state.js";
-import type { ManagedStartArgs } from "./held-operations.js";
+import type { ExecPresentation, ManagedStartArgs } from "./held-operations.js";
 import type { KernelReadInvocation, KernelReadMethod } from "./kernel-read.js";
 import type { SandboxAuthorityOperation } from "./operation-authority.js";
 import { SandboxOperationAuthority } from "./operation-authority.js";
-import {
-  describeOperationPayload,
-  OperationPayloads,
-  payloadReference,
-} from "./operation-payloads.js";
-import {
-  MANAGED_REVOKE_ATTEMPTS,
-  OPERATION_REVOKE,
-  type ResumeStopProof,
-} from "./operation-revoke.js";
+import { describeOperationPayload, OperationPayloads } from "./operation-payloads.js";
+import { OPERATION_REVOKE } from "./operation-revoke.js";
 import { outsideSandboxConsentText } from "./outside-consent-text.js";
 import {
   authorityVectorFor,
   PermissionAuthorityEpochStore,
 } from "./permission-authority-epochs.js";
-import { type AuthoritySubject, PermissionAuthorityLock } from "./permission-authority-lock.js";
+import { PermissionAuthorityLock } from "./permission-authority-lock.js";
 import { permissionScopeHash } from "./permission-facts.js";
 import { DeviceRequestNotSentError } from "./request-not-sent.js";
 import { withinDirectory } from "./review/permission-candidate.js";
-import { SIGNATURE_REFUSAL_TEXT } from "./signature-refusal-text.js";
 import type { SandboxUseContext } from "./use-context.js";
-
-export class PermissionAdmissionStale extends Error {}
 
 export const OPERATION_RECONCILE = "sandbox-operation-reconcile";
 export { OPERATION_REVOKE } from "./operation-revoke.js";
@@ -80,7 +69,6 @@ export interface RevokedIncarnation {
 }
 export type OperationIntent = Selectable<SandboxOperationIntentsTable>;
 
-type RevocationRetry = { row: OperationIntent; exhausted: () => Promise<void> } | { retry: number };
 /** Supplied only by the executing tool worker, never tool/model arguments. */
 export interface OperationInvocation {
   claim: ExecutionClaim;
@@ -88,35 +76,18 @@ export interface OperationInvocation {
   ordinal: number;
   deadlineMs: number;
 }
+/** Called after locking authority, before persisting or returning the rules. */
+type VerifyPublication = (rules: OperationRules) => Promise<OperationRules>;
 export interface OperationInstance {
+  verifyPublication: VerifyPublication;
   provider: string;
   providerVersion: string;
+  handle: SandboxHandle;
   generation: string;
 }
-/**
- * The task fields a backgroundStart's dispatch binds: the reservation persisted before dispatch
- * must match the exact start input, so the stable input hash covers the artifact and deadlines.
- */
-export interface BackgroundDispatchBinding {
-  taskId: string;
-  workingRoot: string;
-  outputPath: string;
-  retainUntilMs: number;
-  /** The held instance's handle id; the typed start result must name it. */
-  instanceId: string;
-}
-/** What acknowledging a start did: live running authority, or an owed exact cancellation. */
-export type BackgroundAcknowledgement = "acknowledged" | "cancel-pending";
 const stopClaimed = sql<boolean>`(stopping_at IS NOT NULL AND stopping_at >= now() - ${STOP_CLAIM_TTL_MS}::integer * interval '1 millisecond')`;
 /** A live stop claim, or a recorded cancellation request (it outlives the claim's TTL). */
 const stopRequested = sql<boolean>`(${stopClaimed} OR cancel_requested_at IS NOT NULL)`;
-/** {@link stopRequested} for a task row already read. */
-const stopRequestedOf = (task: {
-  stopping_at: Date | null;
-  cancel_requested_at: Date | null;
-}): boolean =>
-  task.cancel_requested_at !== null ||
-  (task.stopping_at !== null && task.stopping_at.getTime() >= Date.now() - STOP_CLAIM_TTL_MS);
 export function operationIdFor(
   i: Pick<OperationInvocation, "callId" | "ordinal"> & { claim: Pick<ExecutionClaim, "runId"> },
 ): string {
@@ -133,7 +104,6 @@ export function operationIdFor(
  */
 export type OperationFailureKind = "denied" | "unsupported" | "not_sent" | "failed";
 export interface OperationFailure {
-  consentOffered?: boolean;
   kind: OperationFailureKind;
   message: string;
   /** The answered `ToolError`'s kind (`failed` only). */
@@ -148,15 +118,12 @@ export interface OperationFailure {
 export function launchRefusedText(
   kind: OperationFailureKind | undefined,
   message?: string,
-  consentOffered = false,
 ): string {
   // the machine owner's consent refusal: its reason's text, read from the head only (#1556 e2)
   const denial =
     kind === "denied" && message !== undefined ? new SandboxScopeDeniedError(message) : undefined;
-  const signature = signedApprovalRefusalOf(denial);
-  if (signature) return SIGNATURE_REFUSAL_TEXT[signature.reason];
   const consent = outsideSandboxConsentOf(denial);
-  if (consent) return outsideSandboxConsentText(consent, consentOffered);
+  if (consent) return outsideSandboxConsentText(consent);
   switch (kind) {
     case "not_sent":
       return "the device's machine reconnected before the start was sent; retry the call";
@@ -179,10 +146,10 @@ export function operationResult(value: unknown): unknown {
     const f = (value as { $failure: OperationFailure }).$failure;
     if (f.kind === "denied") {
       const refused = new SandboxScopeDeniedError(f.message);
-      throw f.consentOffered ? Object.assign(refused, { outsideConsentOffered: true }) : refused;
+      throw refused;
     }
     if (f.kind === "not_sent") throw new DeviceRequestNotSentError(f.message);
-    if (f.kind === "unsupported") throw new SandboxPermissionUnsupportedError(f.message);
+    if (f.kind === "unsupported") throw new SandboxScopeDeniedError(f.message);
     if (f.kind === "failed") throw new ToolError(f.message, { kind: f.toolKind ?? "error" });
   }
   return hydrateOperationBytes(value);
@@ -199,11 +166,7 @@ function hydrateOperationBytes(value: unknown): unknown {
   }
   return value;
 }
-const subjectOf = (r: OperationIntent): AuthoritySubject => ({
-  orgId: r.org_id,
-  deviceId: r.device_id,
-  ...(r.root_conversation_id ? { rootConversationId: r.root_conversation_id } : {}),
-});
+type Resolved = Awaited<ReturnType<SandboxOperationAuthority["resolveInvocation"]>>;
 const denied = (message: string): never => {
   throw new SandboxScopeDeniedError(message);
 };
@@ -219,25 +182,7 @@ export class SandboxOperationIntents {
     @Inject(SandboxOperationAuthority) private readonly authority: SandboxOperationAuthority,
     @Inject(OutboxService) private readonly outbox: OutboxService,
     @Inject(OperationPayloads) private readonly payloads: OperationPayloads,
-    @Inject(EventLog) private readonly events: Pick<EventLog, "publishChanged">,
   ) {}
-  @Transactional({ propagation: "requires_new" })
-  async auditSignatureRefusal(
-    ctx: SandboxUseContext,
-    invocation: OperationInvocation,
-    error: unknown,
-  ) {
-    const refusal = signedApprovalRefusalOf(error);
-    if (!refusal) return;
-    await audit(this.db.db, {
-      orgId: ctx.orgId,
-      target: ctx.deviceId,
-      actorAccountId: ctx.actor.accountId,
-      action: "device.signature_refused",
-      detail: { ...refusal, operationId: operationIdFor(invocation), source: "admission" },
-    });
-  }
-
   /** Current run claim plus its actual tool_call_started row authorize an internal invocation identity. */
   private async assertClaim(
     ctx: SandboxUseContext,
@@ -277,249 +222,6 @@ export class SandboxOperationIntents {
       .executeTakeFirst();
     if (!call) denied("The operation has no recorded tool invocation");
   }
-  @Transactional({ propagation: "requires_new" })
-  async pending(
-    ctx: SandboxUseContext,
-    invocation: OperationInvocation,
-    instance: OperationInstance,
-    method: SandboxAuthorityOperation,
-    input: unknown,
-    holderTag: string,
-    signal: AbortSignal,
-  ): Promise<OperationIntent> {
-    signal.throwIfAborted();
-    const id = operationIdFor(invocation);
-    const described = describeOperationPayload(input);
-    const payload = payloadReference("input", described);
-    const hash = permissionScopeHash({ method, inputDigest: described.digest });
-    const previous = await this.db
-      .selectFrom("sandbox_operation_intents")
-      .selectAll()
-      .where("operation_id", "=", id)
-      .where("org_id", "=", ctx.orgId)
-      .executeTakeFirst();
-    if (previous) {
-      this.assertIdentity(previous, ctx, instance, method, hash);
-      if (
-        previous.state === "pending" &&
-        (previous.execution_id !== invocation.claim.executionId ||
-          previous.deadline.getTime() <= Date.now())
-      )
-        denied("Pending operation claim changed or admission deadline elapsed");
-      if (previous.state !== "pending") {
-        await this.locks.acquire(subjectOf(previous), { kind: "admit" });
-        await this.assertClaim(ctx, invocation);
-        return previous;
-      }
-    }
-    // resolve joins this transaction and holds every shared ancestor through the insert commit.
-    const {
-      scope: resolved,
-      permissionGrantId,
-      delegatedOutsideSubject,
-      grantedHosts,
-      executionGrants,
-      projectWriteAuthority,
-    } = await this.authority.resolveInvocation(
-      ctx,
-      method,
-      { runId: invocation.claim.runId, callId: invocation.callId },
-      signal,
-    );
-    if (
-      projectWriteAuthority &&
-      method === "writeFile" &&
-      typeof input === "object" &&
-      input !== null &&
-      "path" in input &&
-      typeof input.path === "string" &&
-      withinDirectory(input.path, projectWriteAuthority.path) &&
-      resolved.rules?.writeRoots !== "instance" &&
-      !resolved.rules?.writeRoots.some((root) => withinDirectory(input.path as string, root))
-    ) {
-      throw new ProjectWriteRefusal(projectWriteAuthority);
-    }
-    if (resolved.rules?.outsideSandbox) {
-      const args = input as OutsideSandboxExec &
-        Pick<ManagedStartArgs, "taskId" | "outputPath" | "retainUntilMs">;
-      const subject = await outsideExecSubject({
-        ...args,
-        ...(method === "backgroundStart" && {
-          background: {
-            taskId: args.taskId,
-            outputPath: args.outputPath,
-            retainUntilMs: args.retainUntilMs,
-          },
-        }),
-      });
-      if (
-        !resolved.rules.approvals?.some(
-          (approval) =>
-            (approval.statement.kind === "outside-sandbox" &&
-              approval.statement.subject === subject) ||
-            (subject === delegatedOutsideSubject &&
-              coversExpansion(approval, true, { writeDirectories: [], hosts: [] })),
-        )
-      )
-        throw new OutsideExecSubjectMismatch();
-    }
-    await this.assertClaim(ctx, invocation);
-    if (resolved.rootConversationId !== invocation.claim.rootId)
-      denied("The operation root no longer matches the execution claim");
-    const deadline = Math.min(
-      resolved.admitBeforeMs,
-      invocation.deadlineMs,
-      previous?.deadline.getTime() ?? Infinity,
-    );
-    if (!Number.isSafeInteger(deadline) || deadline <= Date.now())
-      denied("Operation admission deadline elapsed");
-    const scope = parseSandboxOperationScope({
-      ...resolved,
-      operationId: id,
-      tag: id,
-      admitBeforeMs: deadline,
-    });
-    // a device with an owner (its scope carries rules) binds no platform or org epoch
-    const vector = authorityVectorFor(
-      await this.epochs.readLocked({
-        orgId: ctx.orgId,
-        deviceId: ctx.deviceId,
-        rootConversationId: scope.rootConversationId,
-      }),
-      scope.rules !== undefined,
-    );
-    await this.db
-      .insertInto("sandbox_operation_intents")
-      .values({
-        operation_id: id,
-        org_id: ctx.orgId,
-        account_id: ctx.actor.accountId,
-        device_id: ctx.deviceId,
-        root_conversation_id: scope.rootConversationId,
-        conversation_id: ctx.holderConversationId,
-        run_id: invocation.claim.runId,
-        call_id: invocation.callId,
-        ordinal: invocation.ordinal,
-        method,
-        input_hash: hash,
-        permission_grant_id: permissionGrantId,
-        granted_hosts: JSON.stringify(grantedHosts),
-        execution_grants: executionGrants === null ? null : JSON.stringify(executionGrants),
-        admission_hash: permissionScopeHash({
-          method,
-          inputDigest: described.digest,
-          scope,
-          executionGrants,
-        }),
-        input: payload,
-        scope: JSON.stringify(scope),
-        epochs: JSON.stringify(vector),
-        provider: instance.provider,
-        provider_version: instance.providerVersion,
-        instance_generation: instance.generation,
-        deadline: new Date(deadline),
-        retain_until: new Date(deadline + 86_400_000),
-        execution_id: invocation.claim.executionId,
-        holder_token: holderTag,
-      })
-      .onConflict((oc) => oc.column("operation_id").doNothing())
-      .execute();
-    if (previous?.state === "pending")
-      await this.db
-        .updateTable("sandbox_operation_intents")
-        .set({
-          input: payload,
-          scope: JSON.stringify(scope),
-          permission_grant_id: permissionGrantId,
-          granted_hosts: JSON.stringify(grantedHosts),
-          execution_grants: executionGrants === null ? null : JSON.stringify(executionGrants),
-          admission_hash: permissionScopeHash({
-            method,
-            inputDigest: described.digest,
-            scope,
-            executionGrants,
-          }),
-          epochs: JSON.stringify(vector),
-          deadline: new Date(deadline),
-          retain_until: new Date(deadline + 86_400_000),
-          updated_at: new Date(),
-        })
-        .where("operation_id", "=", id)
-        .where("org_id", "=", ctx.orgId)
-        .where("state", "=", "pending")
-        .execute();
-    const row = await this.read(id);
-    this.assertIdentity(row, ctx, instance, method, hash);
-    if (row.state === "pending") await this.payloads.save(id, "input", input, described);
-    await this.scheduleExpiry(row);
-    return row;
-  }
-  /** Owner-native reads have their own admission, without a manufactured conversation or run. */
-  @Transactional({ propagation: "requires_new" })
-  async admitBrowse(
-    ctx: { orgId: string; deviceId: string; accountId: string },
-    instance: OperationInstance,
-    method: "stat" | "list" | "scan",
-    input: unknown,
-    signal: AbortSignal,
-    narrow?: { readRoots: readonly string[] },
-  ): Promise<OperationIntent> {
-    const { scope, owner } = await this.authority.resolveBrowseAdmission(ctx, signal, narrow);
-    const described = describeOperationPayload(input);
-    const payload = payloadReference("input", described);
-    // a device with an owner binds no platform or org epoch: no platform or org setting reaches
-    // its browse (`reachNarrowed`)
-    const vector = authorityVectorFor(
-      await this.epochs.readLocked({ orgId: ctx.orgId, deviceId: ctx.deviceId }),
-      owner,
-    );
-    const row = await this.db
-      .insertInto("sandbox_operation_intents")
-      .values({
-        operation_id: scope.operationId,
-        org_id: ctx.orgId,
-        account_id: ctx.accountId,
-        device_id: ctx.deviceId,
-        root_conversation_id: null,
-        conversation_id: null,
-        run_id: null,
-        call_id: null,
-        ordinal: 0,
-        method,
-        input_hash: permissionScopeHash({ method, inputDigest: described.digest }),
-        admission_hash: permissionScopeHash({ method, inputDigest: described.digest, scope }),
-        input: payload,
-        scope: JSON.stringify(scope),
-        epochs: JSON.stringify(vector),
-        provider: instance.provider,
-        provider_version: instance.providerVersion,
-        instance_generation: instance.generation,
-        deadline: new Date(scope.admitBeforeMs),
-        retain_until: new Date(scope.admitBeforeMs + 86_400_000),
-        state: "admitted",
-        execution_id: scope.operationId,
-      })
-      .returningAll()
-      .executeTakeFirstOrThrow();
-    await this.outbox.add({
-      queue: "cap-kernel-maintenance",
-      name: OPERATION_RECONCILE,
-      jobId: `${OPERATION_RECONCILE}-${row.operation_id}`,
-      data: { operationId: row.operation_id },
-      orgId: ctx.orgId,
-      runAt: row.deadline,
-    });
-    await this.payloads.save(row.operation_id, "input", input, described);
-    await this.scheduleExpiry(row);
-    return row;
-  }
-  /**
-   * The run of a kernel read (permission activation L2): the run must still be the claim's
-   * execution, triggered by the actor and in the state its purpose reads in, checked in PG under
-   * the authority locks the caller already holds. `project_root` reads before its run's first
-   * model call (`queued`); `write_base` reads while its run streams a `Write` (`running`);
-   * `git_root` reads while its run reviews a call (`running`).
-   */
   private async assertKernelReadRun(
     ctx: SandboxUseContext,
     read: KernelReadInvocation,
@@ -546,216 +248,6 @@ export class SandboxOperationIntents {
     )
       denied("The kernel read's execution claim is no longer current");
   }
-  /**
-   * Admits one kernel read (Hook 1), modelled on {@link admitBrowse}: a random operation id per
-   * read, so nothing is a consumed identity and a retried run start reads again; the run is
-   * recorded for audit (`run_id`, no `call_id`). The scope is the profile scope narrowed to the
-   * one path the read may reach (`SandboxOperationAuthority.resolveKernelRead`); the claim is
-   * re-checked under the admit lock ({@link assertKernelReadRun}). The read's `holderTag` is its
-   * lease token, so a dead holder's read is revoked with the holder.
-   */
-  @Transactional({ propagation: "requires_new" })
-  async admitKernelRead(
-    ctx: SandboxUseContext,
-    read: KernelReadInvocation,
-    instance: OperationInstance,
-    method: KernelReadMethod,
-    input: { path: string },
-    holderTag: string,
-    signal: AbortSignal,
-  ): Promise<OperationIntent> {
-    signal.throwIfAborted();
-    const c = read.claim;
-    if (
-      c.orgId !== ctx.orgId ||
-      c.conversationId !== ctx.holderConversationId ||
-      c.runId !== ctx.actor.runId
-    )
-      denied("The kernel read does not match its run start");
-    // resolve takes the authority locks of the root subject and holds them through the insert
-    const scope = await this.authority.resolveKernelRead(ctx, read, method, input.path, signal);
-    if (scope.rootConversationId !== c.rootId)
-      denied("The kernel read's root no longer matches the execution claim");
-    await this.assertKernelReadRun(ctx, read);
-    const described = describeOperationPayload(input);
-    const payload = payloadReference("input", described);
-    // a device with an owner (its scope carries rules) binds no platform or org epoch
-    const vector = authorityVectorFor(
-      await this.epochs.readLocked({
-        orgId: ctx.orgId,
-        deviceId: ctx.deviceId,
-        rootConversationId: scope.rootConversationId,
-      }),
-      scope.rules !== undefined,
-    );
-    const row = await this.db
-      .insertInto("sandbox_operation_intents")
-      .values({
-        operation_id: scope.operationId,
-        org_id: ctx.orgId,
-        account_id: ctx.actor.accountId,
-        device_id: ctx.deviceId,
-        root_conversation_id: scope.rootConversationId,
-        conversation_id: ctx.holderConversationId,
-        run_id: c.runId,
-        call_id: null,
-        ordinal: 0,
-        method,
-        input_hash: permissionScopeHash({ method, inputDigest: described.digest }),
-        admission_hash: permissionScopeHash({ method, inputDigest: described.digest, scope }),
-        input: payload,
-        scope: JSON.stringify(scope),
-        epochs: JSON.stringify(vector),
-        provider: instance.provider,
-        provider_version: instance.providerVersion,
-        instance_generation: instance.generation,
-        deadline: new Date(scope.admitBeforeMs),
-        retain_until: new Date(scope.admitBeforeMs + 86_400_000),
-        state: "admitted",
-        execution_id: c.executionId,
-        holder_token: holderTag,
-      })
-      .returningAll()
-      .executeTakeFirstOrThrow();
-    await this.outbox.add({
-      queue: "cap-kernel-maintenance",
-      name: OPERATION_RECONCILE,
-      jobId: `${OPERATION_RECONCILE}-${row.operation_id}`,
-      data: { operationId: row.operation_id },
-      orgId: ctx.orgId,
-      runAt: row.deadline,
-    });
-    await this.payloads.save(row.operation_id, "input", input, described);
-    await this.scheduleExpiry(row);
-    return row;
-  }
-  /**
-   * Claims an admitted kernel read for dispatch: under the admit lock, the run claim is checked
-   * again, the row must be this read's (same actor, conversation, run and execution, no tool
-   * call) and still admitted before its deadline, and the authority is resolved again: a scope
-   * that changed since admission refuses.
-   */
-  @Transactional({ propagation: "requires_new" })
-  async claimKernelRead(
-    ctx: SandboxUseContext,
-    read: KernelReadInvocation,
-    id: string,
-    method: KernelReadMethod,
-    input: { path: string },
-  ): Promise<OperationIntent> {
-    const initial = await this.read(id);
-    await this.locks.acquire(subjectOf(initial), { kind: "admit" });
-    const c = read.claim;
-    await this.assertKernelReadRun(ctx, read);
-    const row = await this.db
-      .selectFrom("sandbox_operation_intents")
-      .selectAll()
-      .where("operation_id", "=", id)
-      .where("org_id", "=", initial.org_id)
-      .forUpdate()
-      .executeTakeFirstOrThrow();
-    if (
-      row.org_id !== ctx.orgId ||
-      row.device_id !== ctx.deviceId ||
-      row.account_id !== ctx.actor.accountId ||
-      row.conversation_id !== ctx.holderConversationId ||
-      row.run_id !== c.runId ||
-      row.call_id !== null ||
-      row.execution_id !== c.executionId ||
-      row.method !== method ||
-      row.input_hash !==
-        permissionScopeHash({ method, inputDigest: describeOperationPayload(input).digest })
-    )
-      denied("The kernel read admission does not match this read");
-    if (row.state !== "admitted" || row.deadline.getTime() <= Date.now())
-      denied("Kernel read admission was revoked or expired");
-    const fresh = await this.authority.resolveKernelRead(
-      ctx,
-      read,
-      method,
-      input.path,
-      new AbortController().signal,
-    );
-    const admitted = parseSandboxOperationScope(row.scope);
-    if (
-      permissionScopeHash(fresh.filesystem) !== permissionScopeHash(admitted.filesystem) ||
-      permissionScopeHash(fresh.rules) !== permissionScopeHash(admitted.rules) ||
-      fresh.profileRevision !== admitted.profileRevision ||
-      fresh.ceilingRevision !== admitted.ceilingRevision
-    )
-      denied("Authority changed before the kernel read was dispatched");
-    await this.db
-      .updateTable("sandbox_operation_intents")
-      .set({ state: "dispatching", updated_at: new Date() })
-      .where("operation_id", "=", id)
-      .where("org_id", "=", row.org_id)
-      .execute();
-    return { ...row, state: "dispatching" };
-  }
-  @Transactional({ propagation: "requires_new" })
-  async claimBrowse(
-    ctx: { orgId: string; deviceId: string; accountId: string },
-    id: string,
-  ): Promise<OperationIntent> {
-    await this.locks.acquire({ orgId: ctx.orgId, deviceId: ctx.deviceId }, { kind: "admit" });
-    // org-filter: org_id is compared with ctx.orgId right below (denied on a mismatch); the id is
-    // the one admitBrowse returned to the kernel caller
-    const row = await this.db
-      .selectFrom("sandbox_operation_intents")
-      .selectAll()
-      .where("operation_id", "=", id)
-      .forUpdate()
-      .executeTakeFirstOrThrow();
-    if (
-      row.org_id !== ctx.orgId ||
-      row.device_id !== ctx.deviceId ||
-      row.account_id !== ctx.accountId ||
-      row.run_id !== null
-    )
-      denied("The browse admission does not match this owner");
-    if (row.state !== "admitted" || row.deadline.getTime() <= Date.now())
-      denied("Browse admission was revoked or expired");
-    // checked again with the read roots it was admitted with (a project's root narrows them), so
-    // a ceiling that moved since then refuses the browse instead of widening or keeping it
-    const admitted = parseSandboxBrowseScope(row.scope);
-    const fresh = await this.authority.resolveBrowse(ctx, new AbortController().signal, {
-      readRoots: admitted.readRoots,
-    });
-    if (JSON.stringify(fresh.readRoots) !== JSON.stringify(admitted.readRoots))
-      denied("Authority changed before the browse was dispatched");
-    await this.db
-      .updateTable("sandbox_operation_intents")
-      .set({ state: "dispatching", updated_at: new Date() })
-      .where("operation_id", "=", id)
-      .where("org_id", "=", row.org_id)
-      .execute();
-    return { ...row, state: "dispatching" };
-  }
-  private assertIdentity(
-    r: OperationIntent,
-    ctx: SandboxUseContext,
-    instance: OperationInstance,
-    method: SandboxAuthorityOperation,
-    hash: string,
-  ): void {
-    if (
-      r.org_id !== ctx.orgId ||
-      r.account_id !== ctx.actor.accountId ||
-      r.device_id !== ctx.deviceId ||
-      r.conversation_id !== ctx.holderConversationId ||
-      r.method !== method ||
-      r.input_hash !== hash
-    )
-      denied("Stable operation identity was reused with different input");
-    if (
-      r.provider !== instance.provider ||
-      r.provider_version !== instance.providerVersion ||
-      r.instance_generation !== instance.generation
-    )
-      throw new SandboxOperationOutcomeUnknownError(
-        "The recorded operation belongs to another instance; do not repeat it",
-      );
-  }
   async read(id: string): Promise<OperationIntent> {
     // org-filter: operation ids are kernel-minted (operationIdFor over the run claim, or a random
     // scope id) and reach here only from the tool worker, the sandbox lifecycle and the kernel's
@@ -766,174 +258,321 @@ export class SandboxOperationIntents {
       .where("operation_id", "=", id)
       .executeTakeFirstOrThrow();
   }
-  @Transactional({ propagation: "requires_new" })
-  async admit(ctx: SandboxUseContext, invocation: OperationInvocation): Promise<OperationIntent> {
-    const id = operationIdFor(invocation),
-      initial = await this.read(id);
-    await this.locks.acquire(subjectOf(initial), { kind: "admit" });
-    await this.assertClaim(ctx, invocation);
-    const r = await this.db
-      .selectFrom("sandbox_operation_intents")
-      .selectAll()
-      .where("operation_id", "=", id)
-      .where("org_id", "=", initial.org_id)
-      .forUpdate()
-      .executeTakeFirstOrThrow();
-    if (r.state === "revoked") {
-      if (r.outcome_unknown)
-        throw new SandboxOperationOutcomeUnknownError(
-          "Operation authority was revoked after dispatch; its outcome remains unknown",
-        );
-      denied("Operation authority was revoked");
-    }
-    if (r.state !== "pending") return r;
-    if (r.deadline.getTime() <= Date.now()) denied("Operation admission deadline elapsed");
-    const current = authorityVectorFor(
-      await this.epochs.readLocked(subjectOf(r)),
-      (r.scope as { rules?: unknown }).rules !== undefined,
-    );
-    if (permissionScopeHash(current) !== permissionScopeHash(r.epochs))
-      throw new PermissionAdmissionStale(
-        "Authority changed before admission; refresh this pending method only",
-      );
-    if (r.deadline.getTime() <= Date.now()) denied("Operation admission deadline elapsed");
-    // Re-read live access/project/tool state, not only the profile epoch.
-    const {
-      scope: fresh,
-      permissionGrantId,
-      grantedHosts,
-      executionGrants,
-    } = await this.authority.resolveInvocation(
-      ctx,
-      r.method,
-      { runId: invocation.claim.runId, callId: invocation.callId },
-      new AbortController().signal,
-    );
-    if (
-      permissionGrantId !== r.permission_grant_id ||
-      permissionScopeHash(executionGrants) !== permissionScopeHash(r.execution_grants) ||
-      permissionScopeHash(grantedHosts) !== permissionScopeHash(r.granted_hosts) ||
-      permissionScopeHash(fresh.filesystem) !==
-        permissionScopeHash(parseSandboxOperationScope(r.scope).filesystem) ||
-      permissionScopeHash(fresh.network) !==
-        permissionScopeHash(parseSandboxOperationScope(r.scope).network) ||
-      permissionScopeHash(fresh.rules) !==
-        permissionScopeHash(parseSandboxOperationScope(r.scope).rules) ||
-      fresh.ceilingRevision !== r.scope.ceilingRevision ||
-      fresh.profileRevision !== parseSandboxOperationScope(r.scope).profileRevision
-    )
-      throw new PermissionAdmissionStale(
-        "Authority changed before admission; refresh this pending method only",
-      );
-    await this.db
-      .updateTable("sandbox_operation_intents")
-      .set({ state: "admitted", updated_at: new Date() })
-      .where("operation_id", "=", id)
-      .where("org_id", "=", r.org_id)
+
+  /** Even a revoked enrollment's outstanding upgrade fence blocks the device. */
+  private async enrollment(orgId: string, deviceId: string, admission = true) {
+    const machines = await this.db
+      .selectFrom("device_machines")
+      .select(["id", "revoked_at", "legacy_settlement_fence"])
+      .where("org_id", "=", orgId)
+      .where("device_id", "=", deviceId)
+      .where((eb) =>
+        eb.or([eb("revoked_at", "is", null), eb("legacy_settlement_fence", "is not", null)]),
+      )
       .execute();
+    if (machines.some((m) => m.legacy_settlement_fence !== null))
+      denied("Update and restart capybara-device, or restart your computer.");
+    if (admission && machines[0]) {
+      const old = await this.db
+        .selectFrom("sandbox_operation_intents")
+        .select("operation_id")
+        .where("org_id", "=", orgId)
+        .where("device_id", "=", deviceId)
+        .where("state", "=", "revoked")
+        .where("revoke_acknowledged", "=", false)
+        .where("owner_acknowledged_uncertain", "=", false)
+        .where("instance_machine_id", "is not", null)
+        .where("instance_machine_id", "!=", machines[0].id)
+        .executeTakeFirst();
+      if (old)
+        denied("Retire unresolved commands on the previous enrollment before using this device");
+    }
+    return machines[0]?.id ?? null;
+  }
+
+  @Transactional({ propagation: "requires_new" })
+  async browse(
+    ctx: { orgId: string; deviceId: string; accountId: string },
+    signal: AbortSignal,
+    verifyPublication: VerifyPublication,
+    narrow?: { readRoots: readonly string[] },
+  ) {
+    const admission = await this.authority.resolveBrowseAdmission(ctx, signal, narrow);
+    await this.enrollment(ctx.orgId, ctx.deviceId);
+    return { ...admission, rules: await verifyPublication(admission.rules) };
+  }
+
+  @Transactional({ propagation: "requires_new" })
+  async preparation(
+    ctx: SandboxUseContext,
+    signal: AbortSignal,
+    verifyPublication: VerifyPublication,
+  ) {
+    const current = await this.authority.resolve(ctx, "stat", signal);
+    this.locks.assertHeld("device", ctx.deviceId);
+    await this.enrollment(ctx.orgId, ctx.deviceId);
+    return {
+      rootConversationId: current.rootConversationId,
+      rules: await verifyPublication(current.rules),
+    };
+  }
+
+  @Transactional({ propagation: "requires_new" })
+  async kernelRead(
+    ctx: SandboxUseContext,
+    read: KernelReadInvocation,
+    method: KernelReadMethod,
+    path: string,
+    signal: AbortSignal,
+    verifyPublication: VerifyPublication,
+  ) {
+    const c = read.claim;
+    if (
+      c.orgId !== ctx.orgId ||
+      c.conversationId !== ctx.holderConversationId ||
+      c.runId !== ctx.actor.runId
+    )
+      denied("The kernel read does not match its run start");
+    const { rules } = await this.authority.resolveKernelRead(ctx, read, method, path, signal);
+    this.locks.assertHeld("root", c.rootId);
+    await this.assertKernelReadRun(ctx, read);
+    await this.enrollment(ctx.orgId, ctx.deviceId);
+    return verifyPublication(parseOperationRules(rules));
+  }
+
+  @Transactional({ propagation: "requires_new" })
+  async readRules(
+    ctx: SandboxUseContext,
+    i: OperationInvocation,
+    method: SandboxAuthorityOperation,
+    signal: AbortSignal,
+    verifyPublication: VerifyPublication,
+  ) {
+    const current = await this.resolve(ctx, i, method, signal);
+    if (current.rules.outsideSandbox) denied("File operations cannot run outside the sandbox");
+    return verifyPublication(parseOperationRules(current.rules));
+  }
+
+  private async resolve(
+    ctx: SandboxUseContext,
+    i: OperationInvocation,
+    method: SandboxAuthorityOperation,
+    signal: AbortSignal,
+  ) {
+    signal.throwIfAborted();
+    const current = await this.authority.resolveInvocation(
+      ctx,
+      method,
+      { runId: i.claim.runId, callId: i.callId },
+      signal,
+    );
+    this.locks.assertHeld("device", ctx.deviceId);
+    this.locks.assertHeld("root", i.claim.rootId);
+    await this.assertClaim(ctx, i);
+    if (current.rootConversationId !== i.claim.rootId)
+      denied("The operation root no longer matches the execution claim");
+    const deadline = Math.min(current.admitBeforeMs, i.deadlineMs);
+    if (!Number.isSafeInteger(deadline) || deadline <= Date.now())
+      denied("Operation admission deadline elapsed");
+    const machine = await this.enrollment(ctx.orgId, ctx.deviceId);
+    if (current.owner && !machine) denied("The device enrollment is unavailable");
+    return { ...current, deadline, machine };
+  }
+
+  /**
+   * Lock live authority through dispatch commit. Only the inserting transaction may send the
+   * command. A duplicate call, even on the same execution claim, can only read its outcome.
+   */
+  @Transactional({ propagation: "requires_new" })
+  async begin(
+    ctx: SandboxUseContext,
+    i: OperationInvocation,
+    instance: OperationInstance,
+    operation: "exec" | "backgroundStart" | "writeFile",
+    input: unknown,
+    holder: string,
+    signal: AbortSignal,
+  ) {
+    const method = operation === "backgroundStart" ? "background" : operation;
+    const id = operationIdFor(i);
+    const hash = permissionScopeHash({
+      method,
+      inputDigest: describeOperationPayload(input).digest,
+    });
+    const current = await this.resolve(ctx, i, operation, signal);
+    const rules = await instance.verifyPublication(parseOperationRules(current.rules));
+    const project = current.projectWriteAuthority;
+    if (project && method === "writeFile" && rules.writeRoots !== "instance") {
+      const path = (input as { path: string }).path;
+      if (
+        withinDirectory(path, project.path) &&
+        !rules.writeRoots.some((root) => withinDirectory(path, root))
+      )
+        denied(PROJECT_CONFIRMATION_REQUIRED);
+    }
+    const start = input as ManagedStartArgs;
+    if (method === "background") assertManagedArtifactAdmitted(rules, start);
+    if (rules.outsideSandbox) {
+      if (method === "writeFile") denied("A file write cannot run outside the sandbox");
+      const subject = await outsideExecSubject({
+        ...(input as OutsideSandboxExec),
+        ...(method === "background" && {
+          background: {
+            taskId: start.taskId,
+            outputPath: start.outputPath,
+            retainUntilMs: start.retainUntilMs,
+          },
+        }),
+      });
+      if (subject !== current.outsideSubject) throw new OutsideExecSubjectMismatch();
+    }
+    const vector = authorityVectorFor(
+      await this.epochs.readLocked({
+        orgId: ctx.orgId,
+        deviceId: ctx.deviceId,
+        rootConversationId: i.claim.rootId,
+      }),
+      current.owner,
+    );
+    const bound = await this.db
+      .selectFrom("device_instances")
+      .select(["handle", "created_at"])
+      .where("org_id", "=", ctx.orgId)
+      .where("device_id", "=", ctx.deviceId)
+      .where("provider", "=", instance.provider)
+      .where("status", "=", "running")
+      .executeTakeFirst();
+    if (
+      !bound?.handle ||
+      bound.handle.id !== instance.handle.id ||
+      String(bound.created_at.getTime()) !== instance.generation
+    )
+      return denied("The held instance is no longer current");
+    if (
+      !current.machine &&
+      (await this.needsReplacement(ctx.orgId, ctx.deviceId, bound.created_at))
+    )
+      denied("This instance has unresolved work and must be replaced");
+    // Legacy ordinals counted reads. A call with any legacy intent cannot be
+    // renumbered safely, even if the old process has since been stopped.
+    const legacy = await this.db
+      .selectFrom("sandbox_operation_intents")
+      .select("operation_id")
+      .where("org_id", "=", ctx.orgId)
+      .where("run_id", "=", i.claim.runId)
+      .where("call_id", "=", i.callId)
+      .where("legacy", "=", true)
+      .executeTakeFirst();
+    if (legacy) denied("A legacy operation already consumed this call");
+    const tag = deviceExecTag(Date.now(), randomUUID());
+    const inserted = await this.db
+      .insertInto("sandbox_operation_intents")
+      .values({
+        operation_id: id,
+        org_id: ctx.orgId,
+        account_id: ctx.actor.accountId,
+        device_id: ctx.deviceId,
+        root_conversation_id: i.claim.rootId,
+        conversation_id: ctx.holderConversationId,
+        run_id: i.claim.runId,
+        call_id: i.callId,
+        ordinal: i.ordinal,
+        method,
+        input_hash: hash,
+        // Reserve one archive identity per operation before either worker can spill.
+        ...(method === "exec" && {
+          input: JSON.stringify({
+            outputId: randomUUID(),
+            timeoutMs: (input as { timeoutMs: number }).timeoutMs,
+          }),
+        }),
+        tag,
+        granted_hosts: JSON.stringify(current.grantedHosts),
+        rules: JSON.stringify(rules),
+        epochs: JSON.stringify(vector),
+        provider: instance.provider,
+        provider_version: instance.providerVersion,
+        instance_id: instance.handle.id,
+        instance_handle: JSON.stringify(instance.handle),
+        instance_created_at: bound.created_at,
+        instance_machine_id: current.machine,
+        deadline: new Date(current.deadline),
+        retain_until: new Date(current.deadline + 86400000),
+        execution_id: i.claim.executionId,
+        holder_token: holder,
+        state: "dispatching",
+      })
+      .onConflict((oc) => oc.column("operation_id").doNothing())
+      .returningAll()
+      .executeTakeFirst();
+    if (!inserted) {
+      const row = await this.db
+        .selectFrom("sandbox_operation_intents")
+        .selectAll()
+        .where("org_id", "=", ctx.orgId)
+        .where("device_id", "=", ctx.deviceId)
+        .where("operation_id", "=", id)
+        .executeTakeFirstOrThrow();
+      if (
+        row.legacy ||
+        row.instance_id !== instance.handle.id ||
+        row.provider !== instance.provider ||
+        row.instance_machine_id !== current.machine ||
+        row.instance_created_at?.getTime() !== bound.created_at.getTime()
+      )
+        throw new SandboxOperationOutcomeUnknownError(
+          "The original operation cannot be repeated on this instance",
+        );
+      if (
+        row.account_id !== ctx.actor.accountId ||
+        row.conversation_id !== ctx.holderConversationId ||
+        row.root_conversation_id !== i.claim.rootId ||
+        row.method !== method ||
+        row.input_hash !== hash
+      )
+        denied("Stable operation identity was reused with different input");
+      return { row, fresh: false };
+    }
+    const workDeadline =
+      current.owner && method !== "writeFile"
+        ? await bindExec(this.db.db, inserted, rules, current.workSource)
+        : undefined;
+    if (method === "background") await this.bindBackgroundDispatch(inserted, i, start, current);
+    await this.scheduleExpiry(inserted);
     await this.outbox.add({
       queue: "cap-kernel-maintenance",
       name: OPERATION_RECONCILE,
       jobId: `${OPERATION_RECONCILE}-${id}`,
-      data: { operationId: id },
-      orgId: r.org_id,
-      runAt: r.deadline,
+      orgId: ctx.orgId,
+      data: { operationId: id, orgId: ctx.orgId },
+      runAt: new Date(inserted.deadline.getTime() + 5_000),
     });
-    return { ...r, state: "admitted" };
+    signal.throwIfAborted();
+    if (current.deadline <= Date.now()) denied("Operation admission deadline elapsed");
+    return { row: inserted, fresh: true, workDeadline };
   }
-  @Transactional({ propagation: "requires_new" })
-  async claimDispatch(
-    ctx: SandboxUseContext,
-    invocation: OperationInvocation,
-    holderTag: string,
-    background?: BackgroundDispatchBinding,
-  ): Promise<OperationIntent> {
-    const id = operationIdFor(invocation),
-      initial = await this.read(id);
-    await this.locks.acquire(subjectOf(initial), { kind: "admit" });
-    await this.assertClaim(ctx, invocation);
-    const r = await this.db
-      .selectFrom("sandbox_operation_intents")
-      .selectAll()
-      .where("operation_id", "=", id)
-      .where("org_id", "=", initial.org_id)
-      .forUpdate()
-      .executeTakeFirstOrThrow();
-    if (r.state === "completed" || r.state === "background-running") return r;
-    if (r.state === "revoked") {
-      if (r.outcome_unknown)
-        throw new SandboxOperationOutcomeUnknownError(
-          "Operation authority was revoked after dispatch; its outcome remains unknown",
-        );
-      denied("Operation authority was revoked");
-    }
-    // Reconciliation on another current execution may only ask the provider about the SAME ID.
-    if (r.state !== "admitted")
-      throw new SandboxOperationOutcomeUnknownError(
-        "Operation already dispatched; reconcile its recorded identity before continuing",
-      );
-    if (r.deadline.getTime() <= Date.now()) denied("Operation admission deadline elapsed");
-    if (r.method === "backgroundStart" || background) {
-      if (r.method !== "backgroundStart" || !background)
-        return denied("A background start needs its exact task reservation");
-      if (!(await this.bindBackgroundDispatch(r, invocation, background))) {
-        // Pre-effect: the reservation was stopped or settled first. Nothing was dispatched.
-        await this.db
-          .updateTable("sandbox_operation_intents")
-          .set({ state: "revoked", outcome_unknown: false, updated_at: new Date() })
-          .where("operation_id", "=", id)
-          .where("org_id", "=", r.org_id)
-          .execute();
-        return { ...r, state: "revoked", outcome_unknown: false };
-      }
-    }
-    await this.db
-      .updateTable("sandbox_operation_intents")
-      .set({
-        state: "dispatching",
-        execution_id: invocation.claim.executionId,
-        holder_token: holderTag,
-        updated_at: new Date(),
-      })
-      .where("operation_id", "=", id)
-      .where("org_id", "=", r.org_id)
-      .execute();
-    return {
-      ...r,
-      state: "dispatching",
-      execution_id: invocation.claim.executionId,
-      holder_token: holderTag,
-    };
-  }
-  /**
-   * Binds a managed task's reservation to its admitted start in the dispatch transaction: the
-   * operation, per-method input hash, run claim, task-owned tag, exact instance and generation,
-   * starting profile/ceiling revisions, grant locator and network authority. Conditional on the
-   * reservation still being `pending`, running and not claimed by a stop, and on the persisted
-   * working root, artifact and retention matching the start input. False: nothing dispatches; a
-   * stop's claim settles the reservation as `stopped`.
-   */
   private async bindBackgroundDispatch(
     r: OperationIntent,
     invocation: OperationInvocation,
-    b: BackgroundDispatchBinding,
-  ): Promise<boolean> {
-    const scope = parseSandboxOperationScope(r.scope);
+    b: ManagedStartArgs,
+    authority: Resolved,
+  ) {
     const bound = await this.db
       .updateTable("background_tasks")
       .set({
         launch_state: "dispatched",
         input_digest: r.input_hash,
         run_execution_id: invocation.claim.executionId,
-        task_tag: scope.tag,
-        instance_id: b.instanceId,
+        task_tag: r.tag,
+        instance_id: r.instance_id,
         instance_provider: r.provider,
         instance_provider_version: r.provider_version,
-        instance_generation: r.instance_generation,
-        profile_revision: scope.profileRevision,
-        ceiling_revision: scope.ceilingRevision,
-        permission_grant_id: r.permission_grant_id,
-        network_authority: r.execution_grants === null ? null : JSON.stringify(r.execution_grants),
+        instance_generation: String(r.instance_created_at?.getTime()),
+        profile_revision: authority.profileRevision,
+        ceiling_revision: authority.ceilingRevision,
+        permission_grant_id: authority.permissionGrantId,
+        network_authority:
+          authority.executionGrants === null ? null : JSON.stringify(authority.executionGrants),
       })
       .where("id", "=", b.taskId)
       .where("operation_id", "=", r.operation_id)
@@ -943,659 +582,519 @@ export class SandboxOperationIntents {
       .where("call_id", "=", invocation.callId)
       .where("launch_state", "=", "pending")
       .where("status", "=", "running")
-      .where("working_root", "=", b.workingRoot)
+      .where("command", "=", b.command)
+      .where("working_root", "=", b.cwd)
       .where("output_path", "=", b.outputPath)
       .where("retain_until", "=", new Date(b.retainUntilMs))
       .where(sql<boolean>`NOT ${stopRequested}`)
       .executeTakeFirst();
-    if (Number(bound.numUpdatedRows) > 0) return true;
-    await this.db
-      .updateTable("background_tasks")
-      .set({
-        status: "stopped",
-        launch_state: "terminal",
-        finished_at: new Date(),
-        stopping_at: null,
-      })
-      .where("id", "=", b.taskId)
-      .where("org_id", "=", r.org_id)
-      .where("operation_id", "=", r.operation_id)
-      .where("launch_state", "=", "pending")
-      .where("status", "=", "running")
-      .where(stopRequested)
-      .execute();
-    return false;
+
+    if (bound.numUpdatedRows !== 1n)
+      denied("The background task reservation changed or was stopped before dispatch");
   }
-  /**
-   * Records a typed start result. A current dispatch (the same execution claim, or a recovery
-   * claim) moves the intent to `background-running` and the task to `acknowledged` together; the
-   * intent stays live revocable authority and is never completed like a foreground call. When a
-   * writer revoked the intent first, or a stop claimed the task, the ref is attached to the
-   * already owed cancellation (`cancel-pending`) and the exact revoke is enqueued; the revoked
-   * intent is never resurrected. The launching run need not still be running.
-   */
-  @Transactional({ propagation: "requires_new" })
-  async acknowledgeBackground(
-    id: string,
-    executionId: string,
-    result: SandboxExecutionRef,
-    instanceId: string,
-  ): Promise<BackgroundAcknowledgement> {
-    const initial = await this.read(id);
-    await this.locks.acquire(subjectOf(initial), { kind: "admit" });
-    const r = await this.db
-      .selectFrom("sandbox_operation_intents")
-      .selectAll()
-      .where("operation_id", "=", id)
-      .where("org_id", "=", initial.org_id)
-      .forUpdate()
-      .executeTakeFirstOrThrow();
-    const ref = parseSandboxExecutionRef(result);
-    // the ref's generation is the provider's own (device-local's machine names its bound
-    // generation, #765): the exact instance is the intent's generation and the held handle's id
-    if (
-      r.method !== "backgroundStart" ||
-      ref.operationId !== r.operation_id ||
-      ref.instanceId !== instanceId
-    )
-      throw new SandboxOperationOutcomeUnknownError(
-        "The start result does not name this operation's exact instance; reconcile the same identity",
-      );
-    if (r.execution_ref && permissionScopeHash(r.execution_ref) !== permissionScopeHash(ref))
-      throw new SandboxOperationOutcomeUnknownError(
-        "The start result conflicts with the recorded execution; reconcile the same identity",
-      );
-    const task = await this.db
-      .selectFrom("background_tasks")
-      .selectAll()
-      .where("operation_id", "=", id)
-      .where("org_id", "=", r.org_id)
-      .forUpdate()
-      .executeTakeFirst();
-    if (!task || task.instance_id !== instanceId)
-      throw new SandboxOperationOutcomeUnknownError(
-        "The start result has no matching task reservation; reconcile the same identity",
-      );
-    const refJson = JSON.stringify(ref);
-    if (r.state === "background-running") {
-      if (task.launch_state !== "acknowledged")
-        throw new SandboxOperationOutcomeUnknownError("The task record diverged from its start");
-      return "acknowledged";
-    }
-    // A repeat of the same ref never reopens an already delivered stop.
-    if (r.state === "revoked" && r.execution_ref !== null) return "cancel-pending";
-    const live =
-      ["dispatching", "started-or-unknown"].includes(r.state) && r.execution_id === executionId;
-    if (!live && r.state !== "revoked")
-      throw new SandboxOperationOutcomeUnknownError(
-        "The start is not held by this dispatch; reconcile the same identity",
-      );
-    const stopped =
-      task.status !== "running" || task.launch_state !== "dispatched" || stopRequestedOf(task);
-    if (live && !stopped) {
-      await this.db
-        .updateTable("sandbox_operation_intents")
-        .set({
-          state: "background-running",
-          execution_ref: refJson,
-          outcome_unknown: false,
-          updated_at: new Date(),
-        })
-        .where("operation_id", "=", id)
-        .where("org_id", "=", r.org_id)
-        .execute();
-      await this.db
-        .updateTable("background_tasks")
-        .set({
-          launch_state: "acknowledged",
-          execution_ref: refJson,
-          sandbox_created_at: new Date(Number(r.instance_generation)),
-        })
-        .where("id", "=", task.id)
-        .where("org_id", "=", r.org_id)
-        .execute();
-      return "acknowledged";
-    }
-    // Revoked by a writer, or stopped by a person or tool: the cancellation is owed for this ref.
-    // A newly attached ref owes its own exact revoke, even if an earlier one was acknowledged.
-    await this.db
+
+  /** All writes after I/O match the original server-selected identity, even after replacement. */
+  private exact(row: OperationIntent) {
+    return this.db
       .updateTable("sandbox_operation_intents")
+      .where("org_id", "=", row.org_id)
+      .where("device_id", "=", row.device_id)
+      .where("operation_id", "=", row.operation_id)
+      .where("tag", "=", row.tag)
+      .where("provider", "=", row.provider)
+      .where("execution_id", "=", row.execution_id)
+      .where("instance_id", "is not distinct from", row.instance_id)
+      .where("instance_created_at", "is not distinct from", row.instance_created_at)
+      .where("instance_machine_id", "is not distinct from", row.instance_machine_id);
+  }
+
+  @Transactional({ propagation: "requires_new" })
+  async acknowledgeBackground(row: OperationIntent, startedAt: string | null): Promise<void> {
+    if (row.legacy || !row.instance_id || row.method !== "background")
+      throw new Error("Invalid background dispatch");
+    const ref = JSON.stringify({ instanceId: row.instance_id, tag: row.tag, startedAt });
+    const updated = await this.exact(row)
       .set({
-        state: "revoked",
-        execution_ref: refJson,
-        revoke_acknowledged: false,
+        state: "background-running",
+        execution_ref: ref,
+        outcome_unknown: false,
         updated_at: new Date(),
       })
-      .where("operation_id", "=", id)
-      .where("org_id", "=", r.org_id)
-      .execute();
-    await this.db
-      .updateTable("background_tasks")
-      .set({
-        launch_state: "cancel-pending",
-        execution_ref: refJson,
-        sandbox_created_at: new Date(Number(r.instance_generation)),
-        cancel_requested_at: sql<Date>`COALESCE(cancel_requested_at, now())`,
-        // the stop's claim has done its work: the poller owes the exact stop of this ref now
-        stopping_at: null,
-      })
-      .where("id", "=", task.id)
-      .where("org_id", "=", r.org_id)
-      .where("launch_state", "in", ["dispatched", "cancel-pending"])
-      .execute();
-    await this.outbox.add({
-      queue: "cap-kernel-maintenance",
-      name: OPERATION_REVOKE,
-      jobId: `${OPERATION_REVOKE}-${id}-ack`,
-      data: { orgId: r.org_id, operationId: id, attempt: r.revoke_attempt },
-      orgId: r.org_id,
-    });
-    return "cancel-pending";
-  }
-  /**
-   * A task-specific recovery claim for a start whose acknowledgement was lost: a new durable
-   * execution identity (never a borrowed run or holder token) that may only ask the provider about
-   * the same operation and input. Only a start its dispatcher itself left `started-or-unknown` is
-   * taken over; a `dispatching` one still has a live (or not yet proven dead) holder. A task a stop
-   * claimed, or that is no longer a running dispatched task, is never started: the intent is
-   * revoked and the exact revoke (the operation tombstone) owed instead. Null: nothing to start.
-   */
-  @Transactional({ propagation: "requires_new" })
-  async claimBackgroundRecovery(id: string): Promise<OperationIntent | null> {
-    const initial = await this.read(id);
-    await this.locks.acquire(subjectOf(initial), { kind: "admit" });
-    const r = await this.db
-      .selectFrom("sandbox_operation_intents")
-      .selectAll()
-      .where("operation_id", "=", id)
-      .where("org_id", "=", initial.org_id)
-      .forUpdate()
-      .executeTakeFirstOrThrow();
-    if (
-      r.method !== "backgroundStart" ||
-      r.state !== "started-or-unknown" ||
-      r.retain_until.getTime() <= Date.now()
-    )
-      return null;
-    const task = await this.db
-      .selectFrom("background_tasks")
-      .selectAll()
-      .where("operation_id", "=", id)
-      .where("org_id", "=", r.org_id)
-      .forUpdate()
-      .executeTakeFirst();
-    if (!task) {
-      await this.revokeUnknownLocked(r, "recover");
-      return null;
-    }
-    if (!(await this.dispatchStillWanted(r, task, "recover"))) return null;
-    const executionId = `recovery-${randomUUID()}`;
-    await this.db
-      .updateTable("sandbox_operation_intents")
-      .set({ execution_id: executionId, outcome_unknown: true, updated_at: new Date() })
-      .where("operation_id", "=", id)
-      .where("org_id", "=", r.org_id)
-      .execute();
-    return { ...r, execution_id: executionId, outcome_unknown: true };
-  }
-  /**
-   * Whether a possibly dispatched start (its task row locked by the caller) may still be sent to
-   * the provider: its task still runs `dispatched` and no stop asked for it. Otherwise nothing is
-   * started: the intent is revoked with an unknown outcome, the exact revoke (the operation
-   * tombstone) owed, and a running dispatched task becomes `cancel-pending`.
-   */
-  private async dispatchStillWanted(
-    r: OperationIntent,
-    task: { id: string; status: string; launch_state: string } & Parameters<
-      typeof stopRequestedOf
-    >[0],
-    why: string,
-  ): Promise<boolean> {
-    const live = task.status === "running" && task.launch_state === "dispatched";
-    if (live && !stopRequestedOf(task)) return true;
-    await this.revokeUnknownLocked(r, why);
-    if (live)
-      await this.db
-        .updateTable("background_tasks")
-        .set({
-          launch_state: "cancel-pending",
-          cancel_requested_at: sql<Date>`COALESCE(cancel_requested_at, now())`,
-        })
-        .where("id", "=", task.id)
-        .where("org_id", "=", r.org_id)
-        .execute();
-    return false;
-  }
-  /** Revokes a possibly dispatched start; its outcome stays unknown and the exact revoke owed. */
-  private async revokeUnknownLocked(r: OperationIntent, why: string): Promise<void> {
-    await this.db
-      .updateTable("sandbox_operation_intents")
-      .set({
-        state: "revoked",
-        outcome_unknown: true,
-        revoke_acknowledged: false,
-        updated_at: new Date(),
-      })
-      .where("operation_id", "=", r.operation_id)
-      .where("org_id", "=", r.org_id)
-      .execute();
-    await this.outbox.add({
-      queue: "cap-kernel-maintenance",
-      name: OPERATION_REVOKE,
-      jobId: `${OPERATION_REVOKE}-${r.operation_id}-${why}`,
-      data: { operationId: r.operation_id },
-      orgId: r.org_id,
-    });
-  }
-  /**
-   * The kernel refused a start before dispatching it (the artifact or runtime checks on the
-   * admitted scope): recorded as a pre-effect failure, the reservation settled `failed`. Only an
-   * `admitted` intent of the current claim; anything else is left as it is.
-   */
-  @Transactional({ propagation: "requires_new" })
-  async refusePreDispatch(
-    ctx: SandboxUseContext,
-    invocation: OperationInvocation,
-    failure: OperationFailure,
-  ): Promise<void> {
-    const id = operationIdFor(invocation),
-      initial = await this.read(id);
-    await this.locks.acquire(subjectOf(initial), { kind: "admit" });
-    await this.assertClaim(ctx, invocation);
-    const r = await this.db
-      .selectFrom("sandbox_operation_intents")
-      .selectAll()
-      .where("operation_id", "=", id)
-      .where("org_id", "=", initial.org_id)
-      .forUpdate()
-      .executeTakeFirstOrThrow();
-    if (r.state !== "admitted") return;
-    await this.settleFailureLocked(r, failure, "pending");
-  }
-  /**
-   * The provider refused a recovered start with a typed pre-effect error for this exact operation
-   * (it owns the identity, so a launched operation would have returned its ref): a failure.
-   */
-  @Transactional({ propagation: "requires_new" })
-  async settleBackgroundRefusal(
-    id: string,
-    executionId: string,
-    failure: OperationFailure,
-  ): Promise<void> {
-    const initial = await this.read(id);
-    await this.locks.acquire(subjectOf(initial), { kind: "admit" });
-    const r = await this.db
-      .selectFrom("sandbox_operation_intents")
-      .selectAll()
-      .where("operation_id", "=", id)
-      .where("org_id", "=", initial.org_id)
-      .where("execution_id", "=", executionId)
-      .where("state", "=", "started-or-unknown")
-      .forUpdate()
-      .executeTakeFirst();
-    if (r) await this.settleFailureLocked(r, failure, "dispatched");
-  }
-  private async settleFailureLocked(
-    r: OperationIntent,
-    failure: OperationFailure,
-    from: "pending" | "dispatched",
-  ): Promise<void> {
-    const payload = await this.payloads.save(r.operation_id, "result", { $failure: failure });
-    await this.db
-      .updateTable("sandbox_operation_intents")
-      .set({ state: "completed", result: payload, outcome_unknown: false, updated_at: new Date() })
-      .where("operation_id", "=", r.operation_id)
-      .where("org_id", "=", r.org_id)
-      .execute();
-    await this.db
-      .updateTable("background_tasks")
-      .set({
-        status: "failed",
-        launch_state: "terminal",
-        finished_at: new Date(),
-        lost_reason: `launch refused: ${launchRefusedText(failure.kind, failure.message, failure.consentOffered)}`,
-        stopping_at: null,
-      })
-      .where("operation_id", "=", r.operation_id)
-      .where("org_id", "=", r.org_id)
-      .where("launch_state", "=", from)
-      .where("status", "=", "running")
-      .execute();
-  }
-  /**
-   * Gives up on an unknown start (its retention ended, or the kernel would not send it again): the
-   * task becomes terminal `lost` (`launch_unknown`), freeing its slot of `maxTasks`, while the
-   * intent is revoked with an unknown outcome so the exact revoke (the operation tombstone) stays
-   * owed. A reservation that never dispatched settles as a pre-effect failure instead, and a task
-   * already stopped by an acknowledged operation revoke has its record settled.
-   */
-  @Transactional({ propagation: "requires_new" })
-  async abandonBackgroundLaunch(id: string, why: string): Promise<void> {
-    const initial = await this.read(id);
-    await this.locks.acquire(subjectOf(initial), { kind: "admit" });
-    const r = await this.db
-      .selectFrom("sandbox_operation_intents")
-      .selectAll()
-      .where("operation_id", "=", id)
-      .where("org_id", "=", initial.org_id)
-      .forUpdate()
-      .executeTakeFirstOrThrow();
-    if (r.method !== "backgroundStart") return;
-    const task = await this.db
-      .selectFrom("background_tasks")
-      .selectAll()
-      .where("operation_id", "=", id)
-      .where("org_id", "=", r.org_id)
-      .forUpdate()
-      .executeTakeFirst();
-    if (r.state === "pending" || r.state === "admitted") {
-      await this.db
-        .updateTable("sandbox_operation_intents")
-        .set({ state: "revoked", outcome_unknown: false, updated_at: new Date() })
-        .where("operation_id", "=", id)
-        .where("org_id", "=", r.org_id)
-        .execute();
-      if (task?.launch_state === "pending")
-        await this.db
-          .updateTable("background_tasks")
-          .set({
-            status: "failed",
-            launch_state: "terminal",
-            finished_at: new Date(),
-            lost_reason: "launch_abandoned",
-            stopping_at: null,
-          })
-          .where("id", "=", task.id)
-          .where("org_id", "=", r.org_id)
-          .where("status", "=", "running")
-          .execute();
-      return;
-    }
-    if (r.state === "dispatching" || r.state === "started-or-unknown")
-      await this.revokeUnknownLocked(r, why);
-    else if (r.state === "revoked" && !r.revoke_acknowledged)
-      await this.outbox.add({
-        queue: "cap-kernel-maintenance",
-        name: OPERATION_REVOKE,
-        jobId: `${OPERATION_REVOKE}-${id}-${why}`,
-        data: { operationId: id },
-        orgId: r.org_id,
-      });
-    // only a task without an exact ref: an acknowledged one is settled by its consumers
-    if (
-      task &&
-      task.status === "running" &&
-      task.execution_ref === null &&
-      (task.launch_state === "dispatched" || task.launch_state === "cancel-pending")
-    )
-      await this.db
-        .updateTable("background_tasks")
-        .set({
-          status: "lost",
-          launch_state: "terminal",
-          finished_at: new Date(),
-          lost_reason: "launch_unknown",
-          stopping_at: null,
-        })
-        .where("id", "=", task.id)
-        .where("org_id", "=", r.org_id)
-        .execute();
-    // a finished task whose stop was verified by its acknowledged operation revoke only (no ref
-    // ever attached): nothing is owed any more once its start can no longer be acknowledged
-    if (
-      task &&
-      task.status !== "running" &&
-      task.execution_ref === null &&
-      task.launch_state === "cancel-pending" &&
-      r.state === "revoked" &&
-      r.revoke_acknowledged
-    )
-      await this.db
-        .updateTable("background_tasks")
-        .set({ launch_state: "terminal" })
-        .where("id", "=", task.id)
-        .where("org_id", "=", r.org_id)
-        .where("launch_state", "=", "cancel-pending")
-        .where("execution_ref", "is", null)
-        .execute();
-  }
-  /** The recorded input of an operation (for a same-identity retry only). */
-  async input(row: OperationIntent): Promise<unknown> {
-    return hydrateOperationBytes(await this.payloads.load(row.operation_id, "input", row.input));
-  }
-  /**
-   * A deferred recovery check: a new deterministic persisted attempt with exponential backoff
-   * (30 s doubling, at most an hour), while the start is still unresolved and retained. The
-   * retention expiry job settles what is never resolved.
-   */
-  @Transactional({ propagation: "requires_new" })
-  async deferBackgroundRecovery(id: string): Promise<void> {
-    // org-filter: by the kernel-minted operation id of the reconcile job's payload (written by this
-    // service), not caller input
-    const row = await this.db
-      .updateTable("sandbox_operation_intents")
-      .set((eb) => ({ reconcile_attempt: eb("reconcile_attempt", "+", 1), updated_at: new Date() }))
-      .where("operation_id", "=", id)
-      .where("method", "=", "backgroundStart")
       .where("state", "in", ["dispatching", "started-or-unknown"])
-      .where("retain_until", ">", new Date())
-      .returning(["org_id", "reconcile_attempt", "retain_until"])
       .executeTakeFirst();
-    if (!row) return;
-    const delay = Math.min(30_000 * 2 ** Math.min(row.reconcile_attempt - 1, 20), 3_600_000);
-    const runAt = new Date(Math.min(Date.now() + delay, row.retain_until.getTime()));
-    await this.outbox.add({
-      queue: "cap-kernel-maintenance",
-      name: OPERATION_RECONCILE,
-      jobId: `${OPERATION_RECONCILE}-${id}-recover-${row.reconcile_attempt}`,
-      data: { operationId: id },
-      orgId: row.org_id,
-      runAt,
-    });
+    if (!updated.numUpdatedRows) return;
+    await trackExec(this.db.db, row, "background-running");
+    const task = await this.db
+      .updateTable("background_tasks")
+      .set({
+        launch_state: "acknowledged",
+        execution_ref: ref,
+        sandbox_created_at: row.instance_created_at,
+      })
+      .where("org_id", "=", row.org_id)
+      .where("device_id", "=", row.device_id)
+      .where("operation_id", "=", row.operation_id)
+      .where("instance_id", "=", row.instance_id)
+      .where("task_tag", "=", row.tag)
+      .where("status", "=", "running")
+      .where("launch_state", "=", "dispatched")
+      .where(sql<boolean>`NOT ${stopRequested}`)
+      .executeTakeFirst();
+    if (!task.numUpdatedRows) await this.cancel(row, "cancelled");
   }
+
   @Transactional({ propagation: "requires_new" })
-  async complete(
-    id: string,
-    executionId: string,
+  async settle(
+    row: OperationIntent,
     result: unknown,
-    /**
-     * A kernel read's purpose: required for a row with a run and no tool call (a kernel read),
-     * whose run state it decides; never defaulted, so a caller that forgets it fails loudly.
-     */
-    kernelRead?: KernelReadInvocation["purpose"],
+    presentation?: ExecPresentation,
   ): Promise<void> {
-    const initial = await this.read(id);
-    if (initial.run_id !== null) {
-      // a kernel read (no tool call) serves a run start, which reads while its run is queued, or a
-      // write base, which reads while its run is running
-      let status: "queued" | "running" = "running";
-      if (initial.call_id === null) {
-        if (kernelRead === "project_root") status = "queued";
-        else if (kernelRead !== "write_base" && kernelRead !== "git_root")
-          throw new Error("A kernel read's completion must name its purpose");
-      }
-      const run = await this.db
-        .selectFrom("runs")
-        .select("id")
-        .where("id", "=", initial.run_id)
-        .where("execution_id", "=", executionId)
-        .where("status", "=", status)
-        .forShare()
-        .executeTakeFirst();
-      if (!run) return;
-    }
-    const row = await this.db
-      .selectFrom("sandbox_operation_intents")
-      .selectAll()
-      .where("operation_id", "=", id)
-      .where("org_id", "=", initial.org_id)
-      .where("execution_id", "=", executionId)
+    const updated = await this.exact(row)
+      .set({
+        state: "completed",
+        outcome_unknown: false,
+        updated_at: new Date(),
+      })
       .where("state", "in", ["dispatching", "started-or-unknown"])
-      .forUpdate()
+      .where("legacy", "=", false)
       .executeTakeFirst();
-    if (!row) return;
-    const failure =
-      result && typeof result === "object" && "$failure" in result
-        ? (result as { $failure: OperationFailure }).$failure
-        : null;
-    const refusal =
-      failure?.kind === "denied"
-        ? signedApprovalRefusalOf(new SandboxScopeDeniedError(failure.message))
-        : undefined;
-    if (refusal) {
-      await audit(this.db.db, {
-        orgId: row.org_id,
-        target: row.device_id,
-        actorAccountId: row.account_id,
-        action: "device.signature_refused",
-        detail: { ...refusal, operationId: row.operation_id, source: "provider" },
-      });
-    }
-    if (row.method === "backgroundStart") {
-      // A start's success is acknowledged as live authority, never completed like foreground.
-      if (!failure) throw new Error("A background start result must be acknowledged");
+    if (!updated.numUpdatedRows) return;
+    await trackExec(this.db.db, row, "stopped");
+    if (row.method === "background") {
+      if (!result || typeof result !== "object" || !("$failure" in result))
+        throw new Error("A background launch must be acknowledged");
+      const failure = result.$failure as OperationFailure;
       await this.db
         .updateTable("background_tasks")
         .set({
           status: "failed",
           launch_state: "terminal",
           finished_at: new Date(),
-          lost_reason: `launch refused: ${launchRefusedText(failure.kind, failure.message, failure.consentOffered)}`,
+          lost_reason: `launch refused: ${launchRefusedText(failure.kind, failure.message)}`,
           stopping_at: null,
         })
-        .where("operation_id", "=", id)
         .where("org_id", "=", row.org_id)
-        .where("launch_state", "=", "dispatched")
+        .where("device_id", "=", row.device_id)
+        .where("operation_id", "=", row.operation_id)
+        .where("task_tag", "=", row.tag)
         .where("status", "=", "running")
         .execute();
     }
     const payload =
       row.retain_until.getTime() <= Date.now()
         ? JSON.stringify({ $expired: true })
-        : await this.payloads.save(id, "result", result);
-    await this.db
-      .updateTable("sandbox_operation_intents")
-      .set({ state: "completed", result: payload, outcome_unknown: false, updated_at: new Date() })
-      .where("operation_id", "=", id)
-      .where("org_id", "=", row.org_id)
+        : await this.payloads.save(row.operation_id, "result", result);
+    await this.exact(row)
+      .set({
+        result: payload,
+        ...(presentation && { input: JSON.stringify({ ...(row.input as object), presentation }) }),
+      })
       .execute();
   }
-  async result(row: OperationIntent): Promise<unknown> {
-    return operationResult(await this.payloads.load(row.operation_id, "result", row.result));
-  }
-  /**
-   * The dispatcher with `executionId` gave up on its dispatch: its outcome is unknown. Fenced by
-   * the execution, so a superseded dispatcher never clears a newer retry's `dispatching` marker
-   * (without `executionId`: the orphan cleanup of the reconcile job).
-   */
-  @Transactional({ propagation: "requires_new" })
-  async unknown(id: string, executionId?: string): Promise<void> {
-    // org-filter: by the kernel-minted operation id held by its dispatcher or the reconcile job,
-    // not caller input
-    let q = this.db
-      .updateTable("sandbox_operation_intents")
-      .set({ state: "started-or-unknown", outcome_unknown: true, updated_at: new Date() })
-      .where("operation_id", "=", id)
-      .where("state", "=", "dispatching");
-    if (executionId !== undefined) q = q.where("execution_id", "=", executionId);
-    await q.execute();
-  }
-  /** Recovery never borrows a holder token. Only a new live run claim can reconcile by ID. */
-  @Transactional({ propagation: "requires_new" })
-  async claimReconciliation(
-    ctx: SandboxUseContext,
-    invocation: OperationInvocation,
-    instance: OperationInstance,
-    method: SandboxAuthorityOperation,
-    input: unknown,
-    holderTag: string,
-  ): Promise<OperationIntent> {
-    const id = operationIdFor(invocation),
-      initial = await this.read(id);
-    await this.locks.acquire(subjectOf(initial), { kind: "admit" });
-    await this.assertClaim(ctx, invocation);
-    const r = await this.db
+
+  /** Recover only the admitted Bash call. No provider, instance or current grant is needed. */
+  async recoverCommand(key: {
+    orgId: string;
+    accountId: string;
+    conversationId: string;
+    runId: string;
+    callId: string;
+  }) {
+    // Bash has a single mutating invocation. Reads do not consume an ordinal.
+    const id = operationIdFor({ claim: key, callId: key.callId, ordinal: 0 });
+    const row = await this.db
       .selectFrom("sandbox_operation_intents")
       .selectAll()
+      .where("org_id", "=", key.orgId)
+      .where("account_id", "=", key.accountId)
+      .where("conversation_id", "=", key.conversationId)
+      .where("run_id", "=", key.runId)
+      .where("call_id", "=", key.callId)
       .where("operation_id", "=", id)
-      .where("org_id", "=", initial.org_id)
-      .forUpdate()
-      .executeTakeFirstOrThrow();
-    this.assertIdentity(
-      r,
-      ctx,
-      instance,
-      method,
-      permissionScopeHash({ method, inputDigest: describeOperationPayload(input).digest }),
-    );
-    if (r.state === "completed" || r.state === "background-running") return r;
-    if (r.state === "revoked") {
-      if (r.outcome_unknown)
-        throw new SandboxOperationOutcomeUnknownError(
-          "Operation authority was revoked after dispatch; its outcome remains unknown",
-        );
-      denied("Operation authority was revoked");
-    }
+      .where("method", "in", ["exec", "background"])
+      .executeTakeFirst();
+    if (!row || row.state === "pending" || row.state === "admitted") return;
+    const uncertain = { kind: "uncertain" } as const;
+    if (row.legacy || row.outcome_unknown || row.state === "revoked") return uncertain;
     if (
-      !["dispatching", "started-or-unknown"].includes(r.state) ||
-      r.execution_id === invocation.claim.executionId
-    )
-      throw new SandboxOperationOutcomeUnknownError(
-        "Reconciliation requires a newly claimed run execution",
-      );
-    if (r.method === "backgroundStart") {
-      // A stop asked for since the first dispatch: never send the start again, owe its revoke.
+      row.method === "background" &&
+      row.state === "background-running" &&
+      row.execution_ref?.tag === row.tag
+    ) {
       const task = await this.db
         .selectFrom("background_tasks")
-        .selectAll()
+        .select(["id", "description", "output_path"])
+        .where("org_id", "=", key.orgId)
+        .where("conversation_id", "=", key.conversationId)
+        .where("run_id", "=", key.runId)
+        .where("call_id", "=", key.callId)
         .where("operation_id", "=", id)
-        .where("org_id", "=", r.org_id)
-        .forUpdate()
+        .where("task_tag", "=", row.tag)
         .executeTakeFirst();
-      if (!task) await this.revokeUnknownLocked(r, "retry");
-      if (!task || !(await this.dispatchStillWanted(r, task, "retry")))
-        return { ...r, state: "revoked", outcome_unknown: true };
+      return task ? { kind: "background" as const, task } : uncertain;
     }
-    // A background start in flight again is `dispatching` under this holder (as at first
-    // dispatch), so scheduled recovery leaves it to this dispatcher until it gives up (`unknown`)
-    // or its holder is found dead (`revokeHolders`).
-    const state = r.method === "backgroundStart" ? "dispatching" : "started-or-unknown";
-    await this.db
-      .updateTable("sandbox_operation_intents")
-      .set({
-        execution_id: invocation.claim.executionId,
-        holder_token: holderTag,
-        state,
-        updated_at: new Date(),
-      })
-      .where("operation_id", "=", id)
-      .where("org_id", "=", r.org_id)
-      .execute();
+    if (row.state !== "completed" || !row.instance_handle) return uncertain;
+    let value: unknown;
+    try {
+      value = await this.payloads.load(id, "result", row.result);
+    } catch (error) {
+      if (isSandboxOperationOutcomeUnknownError(error)) return uncertain;
+      throw error;
+    }
+    if (value && typeof value === "object" && "$failure" in value) {
+      const failure = value.$failure as OperationFailure;
+      if (failure.kind === "not_sent") return;
+      if (failure.kind !== "failed")
+        return {
+          kind: "refused" as const,
+          consent: outsideSandboxConsentOf(new SandboxScopeDeniedError(failure.message)),
+        };
+      return { kind: "failed" as const, message: failure.message };
+    }
+    if (row.method !== "exec" || !value || typeof value !== "object" || "$expired" in value)
+      return uncertain;
+    const { timeoutMs, presentation, outputId } =
+      (row.input as {
+        timeoutMs?: number;
+        presentation?: ExecPresentation;
+        outputId?: string;
+      } | null) ?? {};
+    // An approval can force a spill below the usual output threshold. Only the
+    // archive reserved by this invocation is evidence that the spill happened.
+    const archive = outputId
+      ? await this.db
+          .selectFrom("tool_outputs")
+          .select(["id", "content", "size_chars as sizeChars", "line_count as lineCount"])
+          .where("org_id", "=", key.orgId)
+          .where("conversation_id", "=", key.conversationId)
+          .where("call_id", "=", key.callId)
+          .where("id", "=", outputId)
+          .where("expires_at", ">", sql<Date>`now()`)
+          .executeTakeFirst()
+      : undefined;
     return {
-      ...r,
-      execution_id: invocation.claim.executionId,
-      state,
-      holder_token: holderTag,
+      kind: "completed" as const,
+      archive,
+      result: parseExecResult(operationResult(value)),
+      workspace: rootsOf(row.instance_handle).workspace,
+      presentation,
+      timeoutMs,
     };
   }
+
+  async result(row: OperationIntent): Promise<unknown> {
+    if (row.legacy || row.outcome_unknown || row.state !== "completed")
+      throw new SandboxOperationOutcomeUnknownError(
+        "This operation may have run. Its outcome is unknown. Do not retry it.",
+      );
+    return operationResult(await this.payloads.load(row.operation_id, "result", row.result));
+  }
+
+  @Transactional({ propagation: "requires_new" })
+  async unknown(row: OperationIntent): Promise<void> {
+    const changed = await this.exact(row)
+      .set({ state: "started-or-unknown", outcome_unknown: true, updated_at: new Date() })
+      .where("state", "=", "dispatching")
+      .executeTakeFirst();
+    if (changed.numUpdatedRows) await trackExec(this.db.db, row, "started-or-unknown");
+    if (changed.numUpdatedRows)
+      await this.outbox.add({
+        queue: "cap-kernel-maintenance",
+        name: OPERATION_RECONCILE,
+        jobId: `${OPERATION_RECONCILE}-${row.operation_id}-unknown`,
+        orgId: row.org_id,
+        data: { operationId: row.operation_id, orgId: row.org_id },
+      });
+  }
+
+  @Transactional({ propagation: "requires_new" })
+  async defer(row: OperationIntent, revoke: boolean): Promise<void> {
+    const key = revoke ? "revoke_attempt" : "reconcile_attempt";
+    // An exhausted stop stays owed. Only a wake or the bounded sweep retries it from here.
+    if (revoke && row.revoke_attempt >= 8) return;
+    const attempt = row[key] + 1;
+    const changed = await this.exact(row)
+      .set({ [key]: attempt, updated_at: new Date() })
+      .where(key, "=", row[key])
+      .where("state", "in", revoke ? ["revoked"] : ["dispatching", "started-or-unknown"])
+      .where("owner_acknowledged_uncertain", "=", false)
+      .where("revoke_acknowledged", "=", false)
+      .executeTakeFirst();
+    if (!changed.numUpdatedRows) return;
+    if (revoke && attempt >= 8) return;
+    const name = revoke ? OPERATION_REVOKE : OPERATION_RECONCILE;
+    await this.outbox.add({
+      queue: "cap-kernel-maintenance",
+      name,
+      jobId: `${name}-${row.operation_id}-retry-${attempt}`,
+      orgId: row.org_id,
+      data: { operationId: row.operation_id, orgId: row.org_id, attempt },
+      runAt: new Date(Date.now() + Math.min(30000 * 2 ** Math.min(attempt - 1, 10), 3600000)),
+    });
+  }
+
+  /** A lost job and a command that exhausted its retries are both still owed. */
+  async requeueStops(signal?: AbortSignal) {
+    // org-filter: deployment-wide scan of overdue stops. Each job carries its own org.
+    return asPlatform("requeue overdue sandbox stops", () =>
+      this.txHost.run(async () => {
+        const now = new Date();
+        const rows = await this.db
+          .selectFrom("sandbox_operation_intents")
+          .select(["operation_id", "org_id", "revoke_attempt"])
+          .where("state", "=", "revoked")
+          .where("owner_acknowledged_uncertain", "=", false)
+          .where("revoke_acknowledged", "=", false)
+          // A legacy ID cannot be sent as a command tag. Only a recorded destruction
+          // can make progress here. Enrolled work belongs to the gateway and owner.
+          .where((eb) =>
+            eb.or([
+              eb("legacy", "=", false),
+              eb.and([
+                eb("instance_machine_id", "is", null),
+                eb.not(
+                  eb.exists(
+                    eb
+                      .selectFrom("device_machines as m")
+                      .select("m.id")
+                      .whereRef("m.org_id", "=", "sandbox_operation_intents.org_id")
+                      .whereRef("m.device_id", "=", "sandbox_operation_intents.device_id"),
+                  ),
+                ),
+                eb.exists(
+                  eb
+                    .selectFrom("device_instance_destructions as d")
+                    .select("d.device_id")
+                    .whereRef("d.device_id", "=", "sandbox_operation_intents.device_id")
+                    .whereRef("d.provider", "=", "sandbox_operation_intents.provider")
+                    .where(
+                      "d.instance_generation",
+                      "=",
+                      sql<string>`trunc(extract(epoch from sandbox_operation_intents.instance_created_at)*1000)::text`,
+                    )
+                    .where("d.confirmed", "=", true),
+                ),
+              ]),
+            ]),
+          )
+          .where("updated_at", "<", new Date(now.getTime() - 3_600_000))
+          .orderBy("updated_at")
+          .limit(100)
+          .forUpdate()
+          .skipLocked()
+          .execute();
+        for (const row of rows) {
+          signal?.throwIfAborted();
+          await this.db
+            .updateTable("sandbox_operation_intents")
+            .set({ updated_at: now })
+            .where("operation_id", "=", row.operation_id)
+            .where("org_id", "=", row.org_id)
+            .execute();
+          await this.outbox.add({
+            queue: "cap-kernel-maintenance",
+            name: OPERATION_REVOKE,
+            jobId: [
+              OPERATION_REVOKE,
+              row.operation_id,
+              "sweep",
+              Math.floor(now.getTime() / 3_600_000),
+            ].join("-"),
+            orgId: row.org_id,
+            data: { operationId: row.operation_id, orgId: row.org_id, attempt: row.revoke_attempt },
+          });
+        }
+        return rows.length;
+      }),
+    );
+  }
+
+  /** A tag status cannot prove that a delayed start is fenced. Owe a tombstone as well. */
+  @Transactional({ propagation: "requires_new" })
+  async abandon(row: OperationIntent): Promise<void> {
+    if (row.method === "writeFile") {
+      await this.exact(row)
+        .set({ state: "completed", outcome_unknown: true, updated_at: new Date() })
+        .where("state", "in", ["dispatching", "started-or-unknown"])
+        .execute();
+      return;
+    }
+    await this.cancel(row, "unconfirmed", true);
+  }
+  private async cancel(row: OperationIntent, reason: string, unconfirmedOnly = false) {
+    const changed = await this.exact(row)
+      .set({ state: "revoked", outcome_unknown: true, updated_at: new Date() })
+      .where(
+        "state",
+        "in",
+        unconfirmedOnly
+          ? ["dispatching", "started-or-unknown"]
+          : ["dispatching", "started-or-unknown", "background-running"],
+      )
+      .executeTakeFirst();
+    if (!changed.numUpdatedRows) return;
+    await trackExec(this.db.db, row, "stopping");
+    if (row.method === "background") {
+      await this.db
+        .updateTable("background_tasks")
+        .set({
+          launch_state: "cancel-pending",
+          cancel_requested_at: sql`coalesce(cancel_requested_at,now())`,
+        })
+        .where("org_id", "=", row.org_id)
+        .where("device_id", "=", row.device_id)
+        .where("operation_id", "=", row.operation_id)
+        .where("task_tag", "=", row.tag)
+        .where("launch_state", "in", ["acknowledged", "dispatched"])
+        .execute();
+    }
+    await this.enqueueStop(row, reason);
+  }
+  private async enqueueStop(row: OperationIntent, reason: string) {
+    await this.outbox.add({
+      queue: "cap-kernel-maintenance",
+      name: OPERATION_REVOKE,
+      jobId: `${OPERATION_REVOKE}-${row.operation_id}`,
+      orgId: row.org_id,
+      data: { orgId: row.org_id, operationId: row.operation_id, reason },
+    });
+  }
+
+  /** Joins the revoking transaction, under the grant writer's exclusive lock. */
+  @Transactional({ propagation: "mandatory" })
+  async oweKill(input: {
+    orgId: string;
+    deviceId: string;
+    tags: readonly string[] | "all";
+    reason: string;
+  }) {
+    this.locks.assertHeld("device", input.deviceId, true);
+    if (input.tags !== "all" && !input.tags.length) return;
+    let q = this.db
+      .selectFrom("sandbox_operation_intents")
+      .selectAll()
+      .where("org_id", "=", input.orgId)
+      .where("device_id", "=", input.deviceId)
+      .where("legacy", "=", false)
+      .where("method", "in", ["exec", "background"])
+      .where("state", "in", ["dispatching", "started-or-unknown", "background-running"]);
+    if (input.tags !== "all") q = q.where("tag", "in", input.tags);
+    for (const row of await q.orderBy("operation_id").forUpdate().execute())
+      await this.cancel(row, input.reason);
+  }
+
+  /** Never resume or reuse an instance with unaddressable or retired work. */
+  async needsReplacement(orgId: string, deviceId: string, createdAt: Date) {
+    const unbound = await this.db
+      .selectFrom("sandbox_operation_intents")
+      .select("operation_id")
+      .where("org_id", "=", orgId)
+      .where("device_id", "=", deviceId)
+      .where("state", "=", "revoked")
+      .where("revoke_acknowledged", "=", false)
+      .where("owner_acknowledged_uncertain", "=", false)
+      .where("instance_created_at", "is", null)
+      .executeTakeFirst();
+    if (unbound) denied("Retire unresolved legacy work before using this device");
+    return !!(await this.db
+      .selectFrom("sandbox_operation_intents")
+      .select("operation_id")
+      .where("org_id", "=", orgId)
+      .where("device_id", "=", deviceId)
+      .where("state", "=", "revoked")
+      .where("revoke_acknowledged", "=", false)
+      .where((eb) =>
+        eb.or([eb("legacy", "=", true), eb("owner_acknowledged_uncertain", "=", true)]),
+      )
+      .where("instance_created_at", "=", createdAt)
+      .executeTakeFirst());
+  }
+
+  /** Only a fenced destruction of this exact cloud generation proves termination. */
+  async confirmedDestruction(row: OperationIntent) {
+    if (row.instance_machine_id || !row.instance_created_at || (await this.legacyEnrollment(row)))
+      return false;
+    return !!(await this.db
+      .selectFrom("device_instance_destructions")
+      .select("device_id")
+      .where("device_id", "=", row.device_id)
+      .where("provider", "=", row.provider)
+      .where("instance_generation", "=", String(row.instance_created_at.getTime()))
+      .where("confirmed", "=", true)
+      .executeTakeFirst());
+  }
+
+  async legacyEnrollment(row: OperationIntent) {
+    return !!(await this.db
+      .selectFrom("device_machines")
+      .select("id")
+      .where("org_id", "=", row.org_id)
+      .where("device_id", "=", row.device_id)
+      .executeTakeFirst());
+  }
+
+  /** Only a matching current enrollment can answer for a dial-in command. */
+  async originalHandle(row: OperationIntent) {
+    if (
+      !row.instance_handle ||
+      !row.instance_id ||
+      row.instance_handle.id !== row.instance_id ||
+      !row.instance_created_at
+    )
+      throw new Error("The original device instance is unavailable");
+    if (row.legacy) throw new Error("A legacy operation ID cannot identify a v2 command");
+    if (row.instance_machine_id !== (await this.enrollment(row.org_id, row.device_id, false)))
+      throw new Error("The original enrollment is unavailable");
+    return row.instance_handle;
+  }
+
+  /** A replacement may answer an in-flight call with a tombstone for a tag it never saw. */
+  async verifyReply(row: OperationIntent) {
+    if (row.instance_machine_id !== null) await this.originalHandle(row);
+  }
+
+  async byTag(orgId: string, deviceId: string, tag: string) {
+    return this.db
+      .selectFrom("sandbox_operation_intents")
+      .selectAll()
+      .where("org_id", "=", orgId)
+      .where("device_id", "=", deviceId)
+      .where("tag", "=", tag)
+      .where("method", "in", ["exec", "background"])
+      .executeTakeFirstOrThrow();
+  }
+
+  @Transactional({ propagation: "requires_new" })
+  async acknowledgeRevocation(row: OperationIntent, finish?: () => Promise<void>) {
+    const updated = await this.exact(row)
+      .set({ revoke_acknowledged: true, updated_at: new Date() })
+      .where("owner_acknowledged_uncertain", "=", false)
+      .where("revoke_acknowledged", "=", false)
+      .where("state", "=", "revoked")
+      .executeTakeFirst();
+    if (updated.numUpdatedRows)
+      await trackExec(this.db.db, { ...row, revoke_acknowledged: true }, "stopped");
+    if (updated.numUpdatedRows) await finish?.();
+  }
+
   private async scheduleExpiry(row: OperationIntent): Promise<void> {
     await this.outbox.add({
       queue: "cap-kernel-maintenance",
       name: OPERATION_RECONCILE,
       jobId: `${OPERATION_RECONCILE}-expiry-${row.operation_id}-${row.retain_until.getTime()}`,
-      data: { operationId: row.operation_id },
+      data: { operationId: row.operation_id, orgId: row.org_id },
+      orgId: row.org_id,
       runAt: row.retain_until,
     });
   }
   /** Keep the consumed ID/hash and cleanup obligations; expired bytes cannot authorize replay. */
   @Transactional({ propagation: "requires_new" })
-  async expirePayload(id: string): Promise<void> {
-    // org-filter: by the kernel-minted operation id of the expiry job's payload (written by this
-    // service), not caller input
+  async expirePayload(id: string, orgId: string): Promise<void> {
     const expired = await this.db
       .updateTable("sandbox_operation_intents")
       .set({ input: "null", result: JSON.stringify({ $expired: true }), updated_at: new Date() })
       .where("operation_id", "=", id)
+      .where("org_id", "=", orgId)
       .where("retain_until", "<=", new Date())
       .returning("operation_id")
       .executeTakeFirst();
@@ -1623,19 +1122,26 @@ export class SandboxOperationIntents {
         queue: "cap-kernel-maintenance",
         name: HOLDER_REVOKE,
         jobId: `${HOLDER_REVOKE}-${deviceId}-${token}`,
-        data: { deviceId, token },
+        data: { deviceId, token, orgId: device?.org_id },
         ...(device && { orgId: device.org_id }),
       });
   }
   /** Cleanup association only: a claimed dead holder can never authorize dispatch. */
   @Transactional({ propagation: "requires_new" })
-  async revokeHolders(deviceId: string, tokens: readonly string[]): Promise<void> {
+  async revokeHolders(
+    deviceId: string,
+    tokens: readonly string[],
+    expectedOrgId?: string,
+  ): Promise<void> {
     if (!tokens.length) return;
-    await this.revokeMatching(deviceId, (eb) =>
-      eb.and([
-        eb("holder_token", "in", [...tokens]),
-        eb("state", "in", ["admitted", "dispatching", "started-or-unknown"]),
-      ]),
+    await this.revokeMatching(
+      deviceId,
+      (eb) =>
+        eb.and([
+          eb("holder_token", "in", [...tokens]),
+          eb("state", "in", ["admitted", "dispatching", "started-or-unknown"]),
+        ]),
+      expectedOrgId,
     );
   }
   /**
@@ -1651,7 +1157,7 @@ export class SandboxOperationIntents {
     await this.revokeMatching(deviceId, (eb) =>
       eb.and([
         eb("provider", "=", instance.provider),
-        eb("instance_generation", "=", instance.generation),
+        eb("instance_created_at", "=", new Date(Number(instance.generation))),
         eb("state", "in", ["admitted", "dispatching", "started-or-unknown"]),
       ]),
     );
@@ -1662,6 +1168,7 @@ export class SandboxOperationIntents {
     where: (
       eb: ExpressionBuilder<KernelDatabase, "sandbox_operation_intents">,
     ) => Expression<SqlBool>,
+    expectedOrgId?: string,
   ): Promise<void> {
     // org-filter: reads the device's own org to lock its subject; deviceId is the lifecycle
     // holder's leased device, not caller input
@@ -1670,7 +1177,7 @@ export class SandboxOperationIntents {
       .select("org_id")
       .where("id", "=", deviceId)
       .executeTakeFirst();
-    if (!device) return;
+    if (!device || (expectedOrgId !== undefined && device.org_id !== expectedOrgId)) return;
     await this.locks.acquire({ orgId: device.org_id, deviceId }, { kind: "admit" });
     const rows = await this.db
       .updateTable("sandbox_operation_intents")
@@ -1678,12 +1185,13 @@ export class SandboxOperationIntents {
       .where("device_id", "=", deviceId)
       .where("org_id", "=", device.org_id)
       .where(where)
-      .returning(["operation_id", "method"])
+      .returningAll()
       .execute();
+    for (const row of rows) await trackExec(this.db.db, row, "stopping");
     // A revoked start never gets its exact ref: its task would keep running and hold its
     // `maxTasks` slot forever. It ends now, in the revocation's transaction; the exact revoke (the
     // operation tombstone) stays owed below, so the possibly launched process is still cancelled.
-    const starts = rows.filter((r) => r.method === "backgroundStart").map((r) => r.operation_id);
+    const starts = rows.filter((r) => r.method === "background").map((r) => r.operation_id);
     if (starts.length > 0)
       await this.db
         .updateTable("background_tasks")
@@ -1705,7 +1213,7 @@ export class SandboxOperationIntents {
         queue: "cap-kernel-maintenance",
         name: OPERATION_REVOKE,
         jobId: `${OPERATION_REVOKE}-${row.operation_id}`,
-        data: { operationId: row.operation_id },
+        data: { operationId: row.operation_id, orgId: device.org_id },
         orgId: device.org_id,
       });
   }
@@ -1736,303 +1244,73 @@ export class SandboxOperationIntents {
       .where("org_id", "=", orgId)
       .where("device_id", "=", deviceId)
       .where("provider", "=", instance.provider)
-      .where("instance_generation", "=", instance.generation)
+      .where("instance_created_at", "=", new Date(Number(instance.generation)))
       .where("state", "=", "revoked")
       .where("revoke_acknowledged", "=", false)
+      .where("owner_acknowledged_uncertain", "=", false)
       .execute();
     for (const { operation_id: operationId } of rows)
       await this.outbox.add({
         queue: "cap-kernel-maintenance",
         name: OPERATION_REVOKE,
         jobId: `${OPERATION_REVOKE}-${operationId}-destroyed`,
-        data: { operationId },
+        data: { operationId, orgId },
         orgId,
       });
   }
 
-  /**
-   * The revoked, unacknowledged operation revokes owed on one instance generation (oldest first,
-   * at most `limit`), which a lifecycle holder delivers before anything else runs there. A
-   * launched background start is left to its exact stop by the revoke job.
-   */
-  async owedRevocations(
-    deviceId: string,
-    instance: RevokedIncarnation,
-    limit: number,
-  ): Promise<{ operationId: string; deadline: Date; method: OperationIntent["method"] }[]> {
-    // org-filter: by the leased device of the lifecycle holder (SandboxService under its exclusive
-    // lease), not caller input
-    const rows = await this.db
-      .selectFrom("sandbox_operation_intents")
-      .select(["operation_id", "deadline", "method"])
-      .where("device_id", "=", deviceId)
-      .where("provider", "=", instance.provider)
-      .where("instance_generation", "=", instance.generation)
-      .where("state", "=", "revoked")
-      .where("revoke_acknowledged", "=", false)
+  async owedRevocations(deviceId: string, instance: RevokedIncarnation, limit?: number) {
+    let q = this.db
+      .selectFrom("sandbox_operation_intents as i")
+      .selectAll("i")
+      .where("i.device_id", "=", deviceId)
+      .where("i.provider", "=", instance.provider)
+      .where("i.instance_created_at", "=", new Date(Number(instance.generation)))
+      .where("i.method", "in", ["exec", "background"])
+      .where("i.revoke_acknowledged", "=", false)
+      .where("i.owner_acknowledged_uncertain", "=", false)
       .where((eb) =>
         eb.or([
-          eb("method", "!=", "backgroundStart"),
+          eb("i.state", "=", "revoked"),
           eb.and([
-            eb("execution_ref", "is", null),
-            eb("revoke_attempt", "<", MANAGED_REVOKE_ATTEMPTS),
+            eb("i.state", "=", "background-running"),
+            eb.exists(
+              eb
+                .selectFrom("background_tasks as t")
+                .select("t.id")
+                .whereRef("t.org_id", "=", "i.org_id")
+                .whereRef("t.device_id", "=", "i.device_id")
+                .whereRef("t.operation_id", "=", "i.operation_id")
+                .where("t.launch_state", "=", "cancel-pending"),
+            ),
           ]),
         ]),
       )
-      .orderBy("created_at")
-      .limit(limit)
-      .execute();
-    return rows.map((r) => ({
-      operationId: r.operation_id,
-      deadline: r.deadline,
-      method: r.method,
-    }));
+      .orderBy("i.created_at");
+    if (limit !== undefined) q = q.limit(limit);
+    return q.execute();
   }
   /** A person's or tool's stop can outlive the replica which first tried it. */
   @Transactional()
   async adoptOwedStop(row: OperationIntent): Promise<boolean> {
-    const updated = await this.db
-      .updateTable("sandbox_operation_intents")
+    const updated = await this.exact(row)
       .set({ state: "revoked", outcome_unknown: true, updated_at: new Date() })
-      .where("org_id", "=", row.org_id)
-      .where("operation_id", "=", row.operation_id)
-      .where("state", "=", "background-running")
+      .where("method", "=", "background")
+      .where("legacy", "=", false)
+      .where("state", "in", ["background-running", "dispatching", "started-or-unknown"])
       .where(({ exists, selectFrom }) =>
         exists(
           selectFrom("background_tasks as t")
             .select("t.id")
             .where("t.org_id", "=", row.org_id)
             .where("t.operation_id", "=", row.operation_id)
+            .where("t.device_id", "=", row.device_id)
+            .where("t.task_tag", "=", row.tag)
             .where("t.launch_state", "=", "cancel-pending"),
         ),
       )
       .executeTakeFirst();
+    if (updated.numUpdatedRows) await trackExec(this.db.db, row, "stopping");
     return updated.numUpdatedRows > 0n;
-  }
-
-  /** Hand authoritative pre-resume evidence to the worker before admitting new work. */
-  @Transactional({ propagation: "requires_new" })
-  async recordResumeProof(
-    orgId: string,
-    operationId: string,
-    proof: ResumeStopProof,
-    repair = 0,
-  ): Promise<void> {
-    await this.outbox.add({
-      queue: "cap-kernel-maintenance",
-      name: OPERATION_REVOKE,
-      jobId: `${OPERATION_REVOKE}-${operationId}-proof-${permissionScopeHash(proof)}-${repair}`,
-      data: { orgId, operationId, proof, ...(repair > 0 && { repair }) },
-      orgId,
-      ...(repair > 0 && {
-        runAt: new Date(Date.now() + Math.min(30_000 * 2 ** Math.min(repair - 1, 20), 3_600_000)),
-      }),
-    });
-  }
-
-  /** The intent lock orders proof settlement with exhaustion, late ref attachment, and stops. */
-  @Transactional({ propagation: "requires_new" })
-  async applyResumeProof(
-    orgId: string,
-    operationId: string,
-    proof: ResumeStopProof,
-    settle: () => Promise<void>,
-  ): Promise<void> {
-    const row = await this.db
-      .selectFrom("sandbox_operation_intents")
-      .selectAll()
-      .where("org_id", "=", orgId)
-      .where("operation_id", "=", operationId)
-      .where("device_id", "=", proof.deviceId)
-      .where("provider", "=", proof.provider)
-      .where("instance_generation", "=", proof.instanceGeneration)
-      .where("method", "=", "backgroundStart")
-      .where("state", "in", ["revoked", "background-running"])
-      .where("revoke_acknowledged", "=", false)
-      .forUpdate()
-      .executeTakeFirst();
-    if (!row || permissionScopeHash(row.execution_ref) !== permissionScopeHash(proof.ref)) return;
-    if (row.state === "background-running" && !(await this.adoptOwedStop(row))) return;
-    await settle();
-    await this.acknowledgeRevocationIn(operationId);
-  }
-
-  /**
-   * A disconnected or still-pending revoke remains owed; every retry is a new deterministic
-   * persisted attempt, backing off from 30 seconds to one hour. After device or org deletion,
-   * only recorded destruction can settle the operation. Recording it wakes a suppressed retry.
-   * If settlement itself fails, the proof keeps its retry owed even after deletion.
-   */
-  @Transactional({ propagation: "requires_new" })
-  async deferRevocation(id: string, delivery?: RevocationRetry): Promise<void> {
-    const managed = delivery && "row" in delivery ? delivery : undefined;
-    const retry = delivery && "retry" in delivery ? delivery.retry : undefined;
-    let update = this.db
-      .updateTable("sandbox_operation_intents")
-      .set((eb) => ({
-        reconcile_attempt: eb("reconcile_attempt", "+", 1),
-        ...(managed && { revoke_attempt: eb("revoke_attempt", "+", 1) }),
-        updated_at: new Date(),
-      }))
-      .where("operation_id", "=", id)
-      .where("state", "=", "revoked")
-      .where("revoke_acknowledged", "=", false)
-      .where((eb) =>
-        eb.or([
-          // A released dead letter must be parked again even after the subject was deleted.
-          eb.val((managed?.row.revoke_attempt ?? retry ?? 0) >= MANAGED_REVOKE_ATTEMPTS),
-          eb.and([
-            retry === undefined
-              ? eb.val(true)
-              : eb.or([eb("method", "!=", "backgroundStart"), eb("revoke_attempt", "=", retry)]),
-            eb.exists(
-              eb
-                .selectFrom("devices as d")
-                .innerJoin("orgs as o", "o.id", "d.org_id")
-                .select("d.id")
-                .whereRef("d.id", "=", "sandbox_operation_intents.device_id")
-                .where("d.deleted_at", "is", null)
-                .where("o.deleted_at", "is", null),
-            ),
-          ]),
-          eb.exists(
-            eb
-              .selectFrom("device_instance_destructions as d")
-              .select("d.device_id")
-              .where("d.confirmed", "=", true)
-              .whereRef("d.device_id", "=", "sandbox_operation_intents.device_id")
-              .whereRef("d.provider", "=", "sandbox_operation_intents.provider")
-              .whereRef(
-                "d.instance_generation",
-                "=",
-                "sandbox_operation_intents.instance_generation",
-              ),
-          ),
-        ]),
-      );
-    if (managed)
-      update = update
-        .where("org_id", "=", managed.row.org_id)
-        .where("revoke_attempt", "=", managed.row.revoke_attempt);
-    const row = await update
-      .returning(["org_id", "reconcile_attempt", "revoke_attempt"])
-      .executeTakeFirst();
-    if (!row) return;
-    const attempt = managed ? row.revoke_attempt : row.reconcile_attempt;
-    const job = {
-      queue: "cap-kernel-maintenance" as const,
-      name: OPERATION_REVOKE,
-      jobId:
-        retry !== undefined
-          ? `${OPERATION_REVOKE}-${id}-check-${row.reconcile_attempt}`
-          : managed
-            ? `${OPERATION_REVOKE}-${id}-attempt-${attempt}`
-            : `${OPERATION_REVOKE}-${id}-${attempt}`,
-      orgId: row.org_id,
-      data: {
-        operationId: id,
-        orgId: row.org_id,
-        ...(managed && { attempt }),
-        ...(retry !== undefined && { attempt: retry }),
-      },
-    } as const;
-    if (managed && attempt >= MANAGED_REVOKE_ATTEMPTS) {
-      if (managed.row.revoke_attempt >= MANAGED_REVOKE_ATTEMPTS)
-        await this.removeDeadRevocation(id, row.org_id, managed.row.revoke_attempt);
-      await managed.exhausted();
-      await this.updateStopReason(id, row.org_id, "stop_unconfirmed");
-      await this.outbox.addDead(
-        job,
-        attempt,
-        "The device did not confirm the exact background stop. Check the command on the device.",
-      );
-      return;
-    }
-    await this.outbox.add({
-      ...job,
-      runAt: new Date(Date.now() + Math.min(30_000 * 2 ** Math.min(attempt - 1, 20), 3_600_000)),
-    });
-  }
-  @Transactional({ propagation: "requires_new" })
-  async acknowledgeRevocation(
-    id: string,
-    opts?: { withoutRef?: boolean; destroyed?: boolean },
-  ): Promise<void> {
-    await this.acknowledgeRevocationIn(id, opts);
-  }
-
-  private async acknowledgeRevocationIn(
-    id: string,
-    opts?: { withoutRef?: boolean; destroyed?: boolean },
-  ): Promise<void> {
-    // org-filter: by the kernel-minted operation id of the revoke job's payload (written by this
-    // service), not caller input
-    const settled = await this.db
-      .updateTable("sandbox_operation_intents")
-      .set({ revoke_acknowledged: true, updated_at: new Date() })
-      .where("operation_id", "=", id)
-      .where("state", "=", "revoked")
-      .$if(opts?.withoutRef === true, (q) => q.where("execution_ref", "is", null))
-      .returning(["org_id", "method", "revoke_attempt"])
-      .executeTakeFirst();
-    if (
-      settled?.method === "backgroundStart" &&
-      settled.revoke_attempt >= MANAGED_REVOKE_ATTEMPTS
-    ) {
-      await this.updateStopReason(
-        id,
-        settled.org_id,
-        opts?.destroyed ? "sandbox_gone" : "stop_confirmed",
-      );
-      await this.removeDeadRevocation(id, settled.org_id, settled.revoke_attempt);
-    }
-  }
-
-  private async removeDeadRevocation(id: string, orgId: string, attempt: number): Promise<void> {
-    await this.db
-      .deleteFrom("outbox")
-      .where("org_id", "=", orgId)
-      .where("queue", "=", "cap-kernel-maintenance")
-      .where("job_name", "=", OPERATION_REVOKE)
-      .where("job_id", "=", `${OPERATION_REVOKE}-${id}-attempt-${attempt}`)
-      .where("dead_at", "is not", null)
-      .execute();
-  }
-
-  /** Reclassify a lost task without appending a second finish or waking its conversation. */
-  private async updateStopReason(
-    id: string,
-    orgId: string,
-    reason: "stop_unconfirmed" | "stop_confirmed" | "sandbox_gone",
-  ): Promise<void> {
-    const updated = await this.db
-      .updateTable("background_tasks")
-      .set({
-        lost_reason: reason,
-        ...(reason === "sandbox_gone" && { launch_state: "terminal" }),
-        ...(reason === "stop_confirmed" && {
-          launch_state: sql<
-            "terminal" | "cancel-pending"
-          >`CASE WHEN execution_ref IS NOT NULL THEN 'terminal' ELSE launch_state END`,
-        }),
-      })
-      .where("operation_id", "=", id)
-      .where("org_id", "=", orgId)
-      .where("status", "=", "lost")
-      .where(
-        "lost_reason",
-        reason === "stop_unconfirmed" ? "is distinct from" : "=",
-        "stop_unconfirmed",
-      )
-      .returning(["conversation_id", "sandbox_conversation_id"])
-      .executeTakeFirst();
-    if (updated)
-      afterCommit(async () => {
-        for (const conversation of new Set([
-          updated.conversation_id,
-          updated.sandbox_conversation_id,
-        ]))
-          await this.events.publishChanged(conversation, "background");
-      });
   }
 }

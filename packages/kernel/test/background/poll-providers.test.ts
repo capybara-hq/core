@@ -1,3 +1,5 @@
+import { randomUUID } from "node:crypto";
+import { deviceExecTag } from "@capybara-hq/plugin-sdk";
 import { describe, expect, it } from "vitest";
 import { BackgroundTaskPollJob } from "../../src/background/poll.job.js";
 import type { BackgroundTaskRow } from "../../src/background/store.js";
@@ -17,24 +19,26 @@ const config = KernelConfigSchema.parse({
   masterKey: Buffer.alloc(32, 7).toString("base64"),
 });
 
-const task = (id: string, deviceId: string): BackgroundTaskRow =>
-  ({
+const task = (id: string, deviceId: string): BackgroundTaskRow => {
+  const taskTag = deviceExecTag(Date.now(), randomUUID());
+  return {
     id,
     deviceId,
     orgId: "org-1",
     operationId: id,
+    taskTag,
     instanceId: deviceId,
     instanceGeneration: "1",
     launchState: "acknowledged",
     executionRef: {
-      executionId: id,
-      operationId: id,
+      tag: taskTag,
       instanceId: deviceId,
-      instanceGeneration: "1",
-    },
+      startedAt: new Date().toISOString(),
+    } satisfies BackgroundTaskRow["executionRef"],
     sandboxCreatedAt: new Date(1),
     conversationId: `c-${id}`,
-  }) as unknown as BackgroundTaskRow;
+  } as unknown as BackgroundTaskRow;
+};
 
 describe("background poll per device provider", () => {
   it("only a group whose device's provider serves its org is polled", async () => {

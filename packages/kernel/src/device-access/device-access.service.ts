@@ -1,5 +1,5 @@
 import { randomBytes, timingSafeEqual } from "node:crypto";
-import type { DeviceAccessCtx, SignedApproval } from "@capybara-hq/plugin-sdk";
+import type { DeviceAccessCtx } from "@capybara-hq/plugin-sdk";
 import {
   DEVICE_SERVICE_ROLL_CHECK,
   DeviceAccessError,
@@ -51,8 +51,10 @@ import {
   type LoopbackGrantRow,
   LoopbackGrants,
 } from "../sandbox/loopback-grants.js";
+import { browserDestination } from "../sandbox/private-destination.js";
 import { DeviceProviders } from "../sandbox/providers.js";
 import { CommandReviewService, LOOPBACK_UNATTENDED_WHY } from "../sandbox/review/review.service.js";
+import { BROWSER_SERVICE } from "../sandbox/service-networks.js";
 import type { SandboxUseContext } from "../sandbox/use-context.js";
 import { ApprovalsService } from "../tools/approvals.service.js";
 import { mapSandboxError } from "../tools/builtins/sandbox/common.js";
@@ -60,6 +62,7 @@ import {
   attachCallScope,
   type CallScope,
   callScopeOf,
+  liveCallIdentity,
   serviceHostKey,
   strongerLayer,
   whileDeviceStarting,
@@ -85,6 +88,7 @@ export const DEVICE_STREAM_TICKET_TTL_SECONDS = 60;
 
 /** What a viewer ticket records: the viewer opens exactly this service of exactly this device. */
 export interface DeviceStreamTicket {
+  browserScopeId?: string;
   binding: string;
   proofHash: string;
   proofExp: number;
@@ -126,7 +130,6 @@ export interface DeviceAccessCaller {
    * the owner's machine outside the device sandbox ({@link HostServiceAccess}).
    */
   hostServices?: readonly string[];
-  signingTexts?: Record<string, import("@capybara-hq/plugin-sdk").SigningTextTemplate>;
 }
 
 /**
@@ -237,20 +240,9 @@ export class DeviceAccessService {
     caller: DeviceAccessCaller,
     at: DeviceToolScope | DevicePersonScope,
     spec: DeviceServiceSpec,
-    options?: { approvals?: SignedApproval[] },
   ): Promise<DeviceServiceStatus> {
-    return this.host.ensure(caller, at, spec, options);
+    return this.host.ensure(caller, at, spec);
   }
-  requestSignature(
-    caller: DeviceAccessCaller,
-    ...args: Parameters<DeviceAccessCtx["requestSignature"]>
-  ) {
-    return this.host.requestSignature(caller, ...args);
-  }
-  delegations(caller: DeviceAccessCaller, ...args: Parameters<DeviceAccessCtx["delegations"]>) {
-    return this.host.delegations(caller, ...args);
-  }
-
   /** `ctx.deviceAccess.hostRequest` ({@link HostServiceAccess.request}). */
   hostRequest(
     caller: DeviceAccessCaller,
@@ -340,11 +332,35 @@ export class DeviceAccessService {
       throw new Error(
         `plugin ${caller.extension}: ctx.deviceAccess.ensureService needs the tool call context the kernel passed to the handler`,
       );
+    const browser = providerSpec.name === BROWSER_SERVICE;
+    const identity = browser ? liveCallIdentity(call) : undefined;
+    if (
+      browser &&
+      (!identity || identity.watch || identity.rootConversationId !== facts.rootConversationId)
+    )
+      throw new DeviceAccessError("not_owner", DEVICE_ACCESS_NOT_OWNER_TEXT);
     const use = await this.callUse(call, facts.rootConversationId, scope);
     const ensure = async (ifRunning: boolean): Promise<DeviceServiceStatus> => {
       try {
         return asNamed(
-          await this.services.ensure(use, providerSpec, call.signal, { ifRunning }),
+          await this.services.ensure(use, providerSpec, call.signal, {
+            ifRunning,
+            ...(identity && {
+              browser: {
+                orgId: use.orgId,
+                deviceId: use.deviceId,
+                conversationId: use.holderConversationId,
+                accountId: identity.accountId,
+                caller,
+                attended: identity.attended,
+                activity: false,
+                trusted: () =>
+                  liveCallIdentity(call) === identity &&
+                  use.orgId === identity.orgId &&
+                  use.holderConversationId === identity.conversationId,
+              },
+            }),
+          }),
           name,
         );
       } catch (e) {
@@ -597,22 +613,62 @@ export class DeviceAccessService {
     call: ToolCallContext,
     req: { service: string; body: Uint8Array; timeoutMs: number; ifRunning?: boolean },
   ): Promise<Uint8Array> {
-    assertDeclared(caller, req.service);
+    const service = req.service;
+    assertDeclared(caller, service);
     assertCallOwner(call);
     const scope = callScopeOf(call) ?? attachCallScope(call);
-    const ifRunning = req.ifRunning === true || scope.watch === true;
-    const root = scope.facts?.rootConversationId ?? (await this.rootOf(call.conversationId));
+    const browser = caller.extension === "browser" && service === "browser";
+    const identity = browser ? liveCallIdentity(call) : undefined;
+    const origin = {
+      orgId: call.orgId,
+      accountId: call.accountId,
+      conversationId: call.conversationId,
+    };
+    // Panel refreshes have no tool invocation. Require the exact authenticated
+    // viewer origin, never the synthetic call object's claim of ownership.
+    const panel =
+      browser && !identity ? await viewerBinding(this.redis, origin, caller.extension) : null;
+    if (
+      browser &&
+      !identity &&
+      (!panel || !(await this.liveViewer(panel.sessionId, origin.accountId)))
+    )
+      throw new DeviceAccessError("not_owner", DEVICE_ACCESS_NOT_OWNER_TEXT);
+    const ifRunning =
+      req.ifRunning === true || scope.watch === true || identity?.watch === true || !!panel;
+    const root = browser
+      ? (identity?.rootConversationId ?? (await this.rootOf(origin.conversationId)))
+      : (scope.facts?.rootConversationId ?? (await this.rootOf(call.conversationId)));
     const use = await this.callUse(call, root, scope);
     // from here the service may act: a timeout of this call never says nothing was sent
     scope.reached = true;
     try {
       return await this.services.request(
         use,
-        deviceServiceId(caller.extension, req.service),
+        deviceServiceId(caller.extension, service),
         req.body,
         req.timeoutMs,
         call.signal,
-        { ifRunning },
+        {
+          ifRunning,
+          ...(browser && {
+            browser: {
+              orgId: use.orgId,
+              deviceId: use.deviceId,
+              conversationId: use.holderConversationId,
+              accountId: origin.accountId,
+              caller,
+              attended: identity?.attended === true,
+              activity: !!identity,
+              trusted: () =>
+                use.orgId === origin.orgId &&
+                use.holderConversationId === origin.conversationId &&
+                (identity
+                  ? liveCallIdentity(call) === identity
+                  : !!panel && panel.proofExp * 1000 > Date.now()),
+            },
+          }),
+        },
       );
     } catch (e) {
       throw refusal(e, this.log);
@@ -655,6 +711,19 @@ export class DeviceAccessService {
     if (scope.blocked === null)
       scope.blocked = { deviceId: scope.device, hosts: new Map(), url, loopback: null };
     else if (url !== null) scope.blocked.url = url;
+    if (
+      caller.extension === "browser" &&
+      reportedService(caller, opts?.service) === "browser" &&
+      !scope.blocked.privateDestination
+    ) {
+      for (const h of valid) {
+        const candidate = browserDestination(h);
+        if (candidate) {
+          scope.blocked.privateDestination = candidate;
+          break;
+        }
+      }
+    }
     const seen = scope.blocked.hosts;
     for (const h of valid) {
       const key = serviceHostKey(h.host);
@@ -968,7 +1037,18 @@ export class DeviceAccessService {
       bound.proofExp * 1000,
     );
     if (expiresAt <= now) throw new DeviceAccessError("not_owner", DEVICE_ACCESS_NOT_OWNER_TEXT);
+    const route =
+      deviceServiceId(caller.extension, service) === BROWSER_SERVICE &&
+      d.provider === "device-local"
+        ? await this.services.checkBrowserViewer({
+            orgId: d.orgId,
+            deviceId: d.deviceId,
+            accountId: scope.accountId,
+            conversationId: d.conversationId,
+          })
+        : undefined;
     const record: DeviceStreamTicket = {
+      ...(route && { browserScopeId: route.scopeId }),
       ...bound,
       orgId: d.orgId,
       accountId: scope.accountId,
@@ -1052,7 +1132,10 @@ export class DeviceAccessService {
    * everything else (the conversation, its owner or device, the extension or its declared
    * services). An open viewer re-checks with it while it lives. Other failures are thrown.
    */
-  async ticketCheck(t: DeviceStreamTicket): Promise<"stands" | "revoked" | "provider_off"> {
+  async ticketCheck(
+    t: DeviceStreamTicket,
+    activity = false,
+  ): Promise<"stands" | "revoked" | "provider_off"> {
     if (!(await this.liveViewer(t.sessionId, t.accountId))) return "revoked";
     const declared =
       this.registry.current(t.extension)?.permissions.permissions.deviceAccess?.services ?? [];
@@ -1071,7 +1154,15 @@ export class DeviceAccessService {
         return "revoked";
       const currentReach = await this.services.projectReachCeiling(d.orgId, d.deviceId);
       const ticketReach = t.projectReach ?? "machine";
-      return narrowerProjectReach(currentReach, ticketReach) === ticketReach ? "stands" : "revoked";
+      if (narrowerProjectReach(currentReach, ticketReach) !== ticketReach) return "revoked";
+      if (
+        deviceServiceId(t.extension, t.service) === BROWSER_SERVICE &&
+        d.provider === "device-local"
+      ) {
+        const route = await this.services.checkBrowserViewer(t, t.browserScopeId, activity);
+        if (route?.scopeId !== t.browserScopeId) return "revoked";
+      }
+      return "stands";
     } catch (e) {
       if (e instanceof DeviceAccessError)
         return e.code === "provider_unavailable" ? "provider_off" : "revoked";

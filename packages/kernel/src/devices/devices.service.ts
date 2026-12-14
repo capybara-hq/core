@@ -1,12 +1,10 @@
 import { randomUUID } from "node:crypto";
 import {
+  type DeviceProviderDeclarations,
   type DeviceReport,
   type LocalizedName,
-  parseMachineConsent,
+  type OperationRules,
   pluginDescription,
-  type SandboxBrowseScope,
-  type SandboxLimits,
-  type SandboxOperationScope,
   validateAllowHost,
 } from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable } from "@nestjs/common";
@@ -19,6 +17,7 @@ import { DialInHandlers } from "../dial-in/handlers.js";
 import { DialInMachines } from "../dial-in/machines.js";
 import { DialInRelay } from "../dial-in/relay.js";
 import { ApiError } from "../errors.js";
+import { bootstrapRefusals } from "../extensions/bootstrap-refusals.js";
 import { ExtensionDisplayNames } from "../extensions/display-name.js";
 import { PluginGuides, type SetupGuideRef } from "../extensions/plugin-guides.js";
 import { avatarColumns, type PersonRef, personAvatarUrl } from "../identity/account-avatar.js";
@@ -43,7 +42,7 @@ import type {
   DeviceSandboxLayer,
   HostGrantCeiling,
 } from "../sandbox/device-sandbox.js";
-import { deviceSideLayer, hostGrantable } from "../sandbox/device-sandbox.js";
+import { hostGrantable } from "../sandbox/device-sandbox.js";
 import { oweDeviceDestroy, SandboxJobs } from "../sandbox/jobs.js";
 import { revokeLoopbackGrantsOfDevice } from "../sandbox/loopback-grant-records.js";
 import {
@@ -81,12 +80,11 @@ export interface DeviceView {
   isDefault: boolean;
   ownerKind: "personal";
   /** The provider it is bound to for life (`devices.provider`). */
-  provider: string | null;
-  /**
-   * The provider's extension display name (`ExtensionDisplayNames`), also while the provider is
-   * off or not loaded when the name is known; null otherwise.
-   */
-  providerDisplayName: LocalizedName | null;
+  provider: {
+    id: string;
+    displayName: LocalizedName | null;
+    declarations: DeviceProviderDeclarations | null;
+  } | null;
   /**
    * Its provider serves its devices over the dial-in channel (a machine signs in to the device);
    * false while the provider is not loaded here.
@@ -94,6 +92,7 @@ export interface DeviceView {
   dialIn: boolean;
   /** Its provider serves the org now (on in the org). */
   available: boolean;
+  unavailableReason?: "incompatible_extension_point";
   /**
    * What its provider last reported about it (`devices.report`, the stored copy: never asked on
    * the request path); null until a first report is stored. Kept while the provider is off.
@@ -115,23 +114,12 @@ export interface DeviceView {
   filesLost: boolean;
   instance: { status: "running" | "suspended"; lastUsedAt: string } | null;
   /** Its sandbox limits: the resources and network its instance is created with. */
-  limits: SandboxLimits;
+  limits: Omit<DeviceLimits, "mode">;
   /**
    * A device with an owner: when its machine keeps itself awake (`while-busy` until set); null
    * for a device without an owner.
    */
   keepAwake: "off" | "while-busy" | "connected" | null;
-  /**
-   * A device with an owner (`deviceHasOwner`): what its signed-in machine's owner consented to on
-   * the machine for host services (`device_machines.consent`, read only): `state` is the machine's
-   * `hostServices` answer and `services` the services allowed, each with the digest of its files;
-   * `state` null and no services while no machine reported a consent (or the stored one cannot be
-   * read). Null for a device without an owner.
-   */
-  hostServices: {
-    state: "on" | "off" | "never" | null;
-    services: { id: string; digest: string }[];
-  } | null;
   createdAt: string;
 }
 
@@ -220,6 +208,8 @@ export interface DeviceMachineView {
   name: string;
   os: string;
   programVersion: string | null;
+  containment?: "cgroup" | "process-group" | null;
+  debtKeyUnavailable?: boolean;
   lastSeenAt: string | null;
 }
 
@@ -832,7 +822,7 @@ export class DevicesService {
     if (to.mode === "open" && next.box.networkMode !== "open")
       throw new ApiError(
         "device.network_not_allowed",
-        `The open network is not allowed for this device: ${networkLayerText(next.box.layer.network)} limits it to ${next.box.networkCeiling === "none" ? "no network" : "the allowlist"}${deviceSideLayer(next.box.layer.network) && next.changeHint ? ` (to change this, as the device's provider says: ${next.changeHint.trim().replace(/\.$/, "")})` : ""}`,
+        `The open network is not allowed for this device: ${networkLayerText(next.box.layer.network)} limits it to ${next.box.networkCeiling === "none" ? "no network" : "the allowlist"}`,
       );
     // a device's own list only narrows its org's hosts, whatever the network in effect now
     const outside = to.hosts.filter(
@@ -1032,7 +1022,22 @@ export class DevicesService {
    * still runs with), and whether its provider runs each operation on its host machine (an
    * operation boundary). Null when the device is not a live device of the org.
    */
-  async needsSigning(orgId: string, deviceId: string): Promise<boolean> {
+  async supportsOwnerOperation(
+    orgId: string,
+    deviceId: string,
+    capability: "privateHosts" | "outsideSandbox",
+  ) {
+    const row = await this.db
+      .selectFrom("devices")
+      .select("provider")
+      .where("org_id", "=", orgId)
+      .where("id", "=", deviceId)
+      .where("deleted_at", "is", null)
+      .executeTakeFirst();
+    const declarations = row && this.providers.forDevice(row.provider)?.impl.declarations;
+    return !!(declarations?.owner && declarations[capability]);
+  }
+  async needsOwnerDecision(orgId: string, deviceId: string): Promise<boolean> {
     const device = await this.db
       .selectFrom("devices")
       .select("provider")
@@ -1040,7 +1045,9 @@ export class DevicesService {
       .where("id", "=", deviceId)
       .where("deleted_at", "is", null)
       .executeTakeFirst();
-    return device !== undefined && deviceHasOwner(this.providers.forDevice(device.provider));
+    const provider = device && this.providers.forDevice(device.provider);
+    if (!provider) throw new ApiError("device.unavailable", "The device provider is unavailable.");
+    return deviceHasOwner(provider);
   }
 
   async modeLevel(orgId: string, deviceId: string): Promise<DeviceModeLevel | null> {
@@ -1254,6 +1261,7 @@ export class DevicesService {
       .where("a.status", "=", "disabled")
       .where("a.erasure_requested", "=", true)
       .where("d.owner_account_id", "!=", accountId)
+      .where("m.legacy_settlement_fence", "is", null)
       .orderBy("m.id")
       .limit(1)
       .forUpdate("d")
@@ -1510,8 +1518,10 @@ export class DevicesService {
         "m.name as machine_name",
         "m.os as machine_os",
         "m.program_version as machine_program_version",
+        "m.host_containment as machine_containment",
+        "m.debt_key_unavailable as machine_debt_key_unavailable",
         "m.last_seen_at as machine_last_seen_at",
-        "m.consent as machine_consent",
+
         "i.provider as instance_provider",
         "i.fs_status",
         "i.handle",
@@ -1538,6 +1548,10 @@ export class DevicesService {
       await Promise.all(
         providerNames.map(async (p) => [p, await this.selection.isOnInOrg(orgId, p)] as const),
       ),
+    );
+    const unavailable = providerNames.filter((name) => !on.get(name));
+    const incompatible = new Set(
+      (await bootstrapRefusals(this.db.db, unavailable)).map((r) => r.name),
     );
     const providerNamesOf = await this.displayNames.many(providerNames);
     // each device's sandbox, limits, its instance's pending change and its stored report
@@ -1571,9 +1585,19 @@ export class DevicesService {
         name: r.name,
         isDefault: r.is_default,
         ownerKind: "personal",
-        provider,
-        providerDisplayName: provider === null ? null : (providerNamesOf.get(provider) ?? null),
+        provider:
+          provider === null
+            ? null
+            : {
+                id: provider,
+                displayName: providerNamesOf.get(provider) ?? null,
+                declarations: this.providers.forDevice(provider)?.impl.declarations ?? null,
+              },
         dialIn: dialIn.has(r.id),
+        ...(provider &&
+          incompatible.has(provider) && {
+            unavailableReason: "incompatible_extension_point" as const,
+          }),
         // an instance row of another provider (never written by this kernel) is refused on use
         available:
           provider !== null &&
@@ -1592,6 +1616,8 @@ export class DevicesService {
                 name: r.machine_name,
                 os: r.machine_os,
                 programVersion: r.machine_program_version,
+                ...(r.machine_debt_key_unavailable && { debtKeyUnavailable: true }),
+                ...(r.machine_containment && { containment: r.machine_containment }),
                 lastSeenAt: r.machine_last_seen_at?.toISOString() ?? null,
               }
             : null,
@@ -1610,9 +1636,6 @@ export class DevicesService {
         limits: limitsView(device?.limits as DeviceLimits),
         keepAwake: deviceHasOwner(this.providers.forDevice(provider))
           ? (r.keep_awake ?? "while-busy")
-          : null,
-        hostServices: deviceHasOwner(this.providers.forDevice(provider))
-          ? hostServicesView(r.machine_consent)
           : null,
         createdAt: r.created_at.toISOString(),
       };
@@ -1769,7 +1792,7 @@ function refuseDeviceReset(report: DeviceReport | null): void {
 }
 
 /** A copy of `l` for a view (its lists not shared; the kernel-internal tier left out). */
-const limitsView = (l: DeviceLimits): SandboxLimits => {
+const limitsView = (l: DeviceLimits): Omit<DeviceLimits, "mode"> => {
   const { mode: _kernelOnly, ...rest } = l;
   return { ...rest, network: { kind: l.network.kind, hosts: [...l.network.hosts] } };
 };
@@ -1819,7 +1842,7 @@ export function storedNetworkWidens(a: DeviceNetworkSetting, b: DeviceNetworkSet
  */
 export function networkNarrowingRevokes(
   next: { box: Pick<DeviceSandbox, "networkMode" | "hosts">; hostCeiling: HostGrantCeiling },
-  scope: SandboxOperationScope | SandboxBrowseScope,
+  scope: OperationRules,
   intent: Pick<Selectable<SandboxOperationIntentsTable>, "method" | "granted_hosts">,
 ): boolean {
   if (next.box.networkMode === "open") return false;
@@ -1889,21 +1912,4 @@ export function sandboxViewOf(
     layer: { ...box.layer },
     ...extra,
   };
-}
-
-/**
- * The host services part of an owner device's view: the stored consent of its signed-in machine
- * (`storedMachineConsent`'s parse), with `state` null when none is stored or it cannot be read.
- */
-function hostServicesView(consent: unknown): NonNullable<DeviceView["hostServices"]> {
-  if (consent == null) return { state: null, services: [] };
-  try {
-    const c = parseMachineConsent(consent);
-    return {
-      state: c.hostServices,
-      services: c.services.map((x) => ({ id: x.id, digest: x.digest })),
-    };
-  } catch {
-    return { state: null, services: [] };
-  }
 }

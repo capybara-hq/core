@@ -1,15 +1,20 @@
+import { randomUUID } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { DEFAULT_SANDBOX_ROOTS } from "@capybara-hq/plugin-sdk";
 import {
   createDualReplicaHarness,
   FAKE_DIAL_IN_PROTOCOL,
   type Harness,
 } from "@capybara-hq/testing";
+import { sql } from "kysely";
 import { afterEach, describe, expect, it } from "vitest";
 import type { ConversationEvent } from "../../src/conversations/events.js";
 import { kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
+import { readFakeSandboxOps } from "../fixtures/plugins/device-fake/index.js";
 import { EnvelopeMachine as FakeMachine, type KernelReq } from "../helpers/dial-in-machine.js";
 import { onlyBuiltins } from "../helpers/disabled-tools.js";
 import { accountsFor } from "../helpers/identity.js";
@@ -35,8 +40,23 @@ afterEach(async () => {
 
 type Json = Record<string, unknown>;
 
-/** The machine's `fake-dial-in` hello: its provider allows work outside the sandbox. */
-const HELLO_BODY = { revision: "r1", outsideSandbox: true };
+const HOME = "/home/test";
+const SANDBOX_FAKE = fileURLToPath(
+  new URL("../fixtures/plugins/device-fake/index.ts", import.meta.url),
+);
+const workspaceFor = (deviceId: string) => `${HOME}/.capybara/workspace/${deviceId}`;
+
+function answerFor(deviceId: string) {
+  const workspace = workspaceFor(deviceId);
+  return (req: KernelReq) => {
+    if (req.op === "create") return { roots: { ...DEFAULT_SANDBOX_ROOTS, workspace } };
+    if (req.op === "resume") return { state: "resumed" };
+    if (req.op === "list") return { entries: [], truncated: false };
+    if (req.op !== "exec") return null;
+    return { exitCode: 0, stdout: "pushed\n", stderr: "", truncated: false, timedOut: false };
+  };
+}
+
 /** An exec request body as the `fake-dial-in` provider relays it. */
 type ExecBody = { command: string };
 const PUSH = { command: "git push origin main", description: "Push the branch" };
@@ -52,32 +72,57 @@ interface AskScene {
     status: number;
     json: Json;
   }>;
-  machine: FakeMachine;
+
   orgId: string;
   conversationId: string;
   askId: string;
   /** The number of `exec` requests the device has received for the pushed command. */
-  execs: () => number;
+  execs: () => Promise<number>;
 }
 
-/**
- * Opens a fresh dual-replica scene up to a parked `command` ask: a signed-in owner, a
- * `fake-dial-in` device on a real WebSocket, an agent and a conversation bound to the device, one posted `git push`
- * (an `ask.force-push`), and the approval row plus the waiting run it produced.
- */
-async function openAskScene(): Promise<AskScene> {
-  const bootstrap = await bootstrapFixture([{ bytes: await fakeDialInPkg(), required: false }]);
-  cleanups.push(() => bootstrap.cleanup());
+async function commandAsk(db: AskScene["db"], conversationId: string) {
+  return waitFor(
+    async () => {
+      const pending = await db
+        .selectFrom("approvals")
+        .select(["id", "scopes", "detail"])
+        .where("conversation_id", "=", conversationId)
+        .where("kind", "=", "command")
+        .where("status", "=", "pending")
+        .executeTakeFirst();
+      if (pending) return pending;
+      const unexpected = (await eventsOf(db, conversationId)).find((e) =>
+        ["tool_result", "run_finished", "run_failed", "run_aborted"].includes(e.type),
+      );
+      if (unexpected)
+        throw new Error(
+          `Expected a pending command ask, received ${unexpected.type}: ${JSON.stringify(unexpected.payload)}`,
+        );
+      return null;
+    },
+    30_000,
+    "the command ask",
+  );
+}
+
+/** Owner commands are one-shot. The managed provider also supports session grants. */
+async function openAskScene(mode: "race" | "remote" | "session"): Promise<AskScene> {
+  const managed = mode === "session";
+  const bootstrap = managed
+    ? undefined
+    : await bootstrapFixture([{ bytes: await fakeDialInPkg(), required: false }]);
+  if (bootstrap) cleanups.push(() => bootstrap.cleanup());
+  const root = await mkdtemp(join(tmpdir(), "cap-review-workspace-"));
+  cleanups.push(() => rm(root, { recursive: true, force: true }));
   const extensionsDir = await mkdtemp(join(tmpdir(), "cap-review-dual-"));
   cleanups.push(() => rm(extensionsDir, { recursive: true, force: true }));
   h = await createDualReplicaHarness({
-    extensions: [MODEL_FAKE],
-    bootstrap: { dir: bootstrap.dir, manifest: bootstrap.manifest },
-    // replica 0 is the only worker and gateway (it runs every job and owns the device's socket);
-    // replica 1 serves the API only. The first message is posted to replica 0, so the run, the ask
-    // and the resume are all processed by replica 0's worker, and a decision posted to replica 1
-    // can only reach it through PG / Redis, never an in-process cache.
-    roles: [["api", "worker", "gateway"], ["api"]],
+    extensions: managed ? [MODEL_FAKE, SANDBOX_FAKE] : [MODEL_FAKE],
+    ...(bootstrap
+      ? { bootstrap: { dir: bootstrap.dir, manifest: bootstrap.manifest } }
+      : { extensionConfig: { "device-fake": { root } } }),
+    // Only the race runs a second worker. In the other cases replica 1 must resume via PG / Redis.
+    roles: [["api", "worker", "gateway"], mode === "race" ? ["api", "worker"] : ["api"]],
     config: {
       auth: { cookieSecure: false },
       extensionHost: { dir: extensionsDir },
@@ -116,169 +161,14 @@ async function openAskScene(): Promise<AskScene> {
   ).toBe(200);
   const org = await call(0, "POST", "/api/v1/orgs", { name: "Acme" });
   const orgId = (org.json.org as { id: string }).id;
-  await enableExtensions(raw, orgId, "model-fake", "fake-dial-in");
-  const a = await call(0, "POST", "/api/v1/device/authorize", {
-    name: "box",
-    os: "linux",
-    arch: "x64",
-    programVersion: "0.1.0",
-    protocol: FAKE_DIAL_IN_PROTOCOL,
-  });
-  await call(0, "POST", "/api/v1/device/confirm", {
-    userCode: a.json.userCode,
-    orgId,
-    name: "Box",
-    provider: "fake-dial-in",
-  });
-  const t = await call(0, "POST", "/api/v1/device/token", { deviceCode: a.json.deviceCode });
-  expect(t.status, JSON.stringify(t.json)).toBe(200);
-  const { credential, deviceId } = t.json as { credential: string; deviceId: string };
-
-  const machine = new FakeMachine(
-    `ws://127.0.0.1:${harness.replicas[0].port}/device/connect`,
-    credential,
-    (req: KernelReq) => {
-      if (req.op === "resume") return "resumed";
-      if (req.op !== "exec") return null;
-      return { exitCode: 0, stdout: "pushed\n", stderr: "", truncated: false, timedOut: false };
-    },
-    { hello: false },
-  );
-  cleanups.push(() => machine.close());
-  await machine.opened;
-  machine.hello(HELLO_BODY);
-  await waitFor(
-    async () =>
-      (
-        await db
-          .selectFrom("devices")
-          .select("report")
-          .where("id", "=", deviceId)
-          .executeTakeFirst()
-      )?.report != null,
-    15_000,
-    "report stored",
-  );
-
-  const agent = await call(0, "POST", `/api/v1/orgs/${orgId}/agents`, {
-    definition: {
-      name: "Coder",
-      instructions: "Use the device.",
-      model: { provider: "model-fake", model: "fake-1" },
-      disabledTools: onlyBuiltins([{ kind: "builtin", name: "Bash" }]),
-    },
-    visibility: "org",
-  });
-  expect(agent.status, JSON.stringify(agent.json)).toBe(201);
-  const agentId = (agent.json.agent as { id: string }).id;
-  const conv = await call(0, "POST", `/api/v1/orgs/${orgId}/conversations`, { agentId });
-  const conversationId = (conv.json.conversation as { id: string }).id;
-  await db
-    .updateTable("conversations")
-    .set({ device_id: deviceId })
-    .where("id", "=", conversationId)
-    .execute();
-  const posted = await call(
-    0,
-    "POST",
-    `/api/v1/orgs/${orgId}/conversations/${conversationId}/messages`,
-    { text: `tool:Bash:${JSON.stringify(PUSH)}` },
-  );
-  expect(posted.status).toBe(202);
-
-  const ask = await waitFor(
-    async () =>
-      db
-        .selectFrom("approvals")
-        .select("id")
-        .where("conversation_id", "=", conversationId)
-        .where("kind", "=", "command")
-        .where("status", "=", "pending")
-        .executeTakeFirst(),
-    30_000,
-    "the command ask",
-  );
-  await waitFor(
-    async () =>
-      (
-        await db
-          .selectFrom("runs")
-          .select("status")
-          .where("conversation_id", "=", conversationId)
-          .executeTakeFirst()
-      )?.status === "waiting",
-    15_000,
-    "run waiting",
-  );
-  // nothing ran while the ask waited
-  expect(machine.frames.filter((f) => f.type === "req" && f.op === "exec")).toHaveLength(0);
-
-  return {
-    db,
-    call,
-    machine,
-    orgId,
-    conversationId,
-    askId: ask.id,
-    execs: () =>
-      machine.frames.filter(
-        (f) => f.type === "req" && f.op === "exec" && (f.args as ExecBody).command === PUSH.command,
-      ).length,
-  };
-}
-
-describe("command ask (dual replica)", () => {
-  it("asked on one replica, decided once on both: one decision, one resume, one exec", async () => {
-    const bootstrap = await bootstrapFixture([{ bytes: await fakeDialInPkg(), required: false }]);
-    cleanups.push(() => bootstrap.cleanup());
-    const extensionsDir = await mkdtemp(join(tmpdir(), "cap-review-dual-"));
-    cleanups.push(() => rm(extensionsDir, { recursive: true, force: true }));
-    h = await createDualReplicaHarness({
-      extensions: [MODEL_FAKE],
-      bootstrap: { dir: bootstrap.dir, manifest: bootstrap.manifest },
-      roles: [
-        ["api", "worker", "gateway"],
-        ["api", "worker"],
-      ],
-      config: {
-        auth: { cookieSecure: false },
-        extensionHost: { dir: extensionsDir },
-        http: { publicUrl: "https://cap.example" },
-      },
-    });
-    const harness = h;
-    const raw = createDb(harness.dbUrl, 2);
-    cleanups.push(() => raw.destroy());
-    const db = kernelDb(raw);
-
-    let cookie = "";
-    const call = async (index: number, method: string, path: string, body?: unknown) => {
-      const res = await harness.requestTo(index, path, {
-        method,
-        headers: {
-          "x-capybara-csrf": "1",
-          ...(cookie !== "" && { cookie }),
-          ...(body !== undefined && { "content-type": "application/json" }),
-        },
-        ...(body !== undefined && { body: JSON.stringify(body) }),
-      });
-      const text = await res.text();
-      if (path === "/api/v1/auth/login") {
-        cookie = res.headers
-          .getSetCookie()
-          .map((c) => c.split(";")[0])
-          .join("; ");
-      }
-      return { status: res.status, json: (text === "" ? {} : JSON.parse(text)) as Json };
-    };
-
-    await accountsFor(db).createLocal({ login: "owner", password: PW, displayName: "O" });
-    expect(
-      (await call(0, "POST", "/api/v1/auth/login", { login: "owner", password: PW })).status,
-    ).toBe(200);
-    const org = await call(0, "POST", "/api/v1/orgs", { name: "Acme" });
-    const orgId = (org.json.org as { id: string }).id;
-    await enableExtensions(raw, orgId, "model-fake", "fake-dial-in");
+  await enableExtensions(raw, orgId, "model-fake", managed ? "device-fake" : "fake-dial-in");
+  if (managed) {
+    await sql`UPDATE capybara.orgs
+      SET settings = settings || '{"deviceDefaultProvider":"device-fake"}'::jsonb
+      WHERE id = ${orgId}`.execute(raw);
+  }
+  const consent = { epoch: randomUUID(), revision: 1, outsideSandbox: false, hostServices: false };
+  async function connectOwnerDevice() {
     const a = await call(0, "POST", "/api/v1/device/authorize", {
       name: "box",
       os: "linux",
@@ -299,16 +189,13 @@ describe("command ask (dual replica)", () => {
     const machine = new FakeMachine(
       `ws://127.0.0.1:${harness.replicas[0].port}/device/connect`,
       credential,
-      (req: KernelReq) => {
-        if (req.op === "resume") return "resumed";
-        if (req.op !== "exec") return null;
-        return { exitCode: 0, stdout: "pushed\n", stderr: "", truncated: false, timedOut: false };
-      },
+      answerFor(deviceId),
       { hello: false },
     );
     cleanups.push(() => machine.close());
     await machine.opened;
-    machine.hello(HELLO_BODY);
+    machine.hello({ home: HOME, consent });
+    await machine.ready;
     await waitFor(
       async () =>
         (
@@ -322,62 +209,98 @@ describe("command ask (dual replica)", () => {
       "report stored",
     );
 
-    const agent = await call(0, "POST", `/api/v1/orgs/${orgId}/agents`, {
-      definition: {
-        name: "Coder",
-        instructions: "Use the device.",
-        model: { provider: "model-fake", model: "fake-1" },
-        disabledTools: onlyBuiltins([{ kind: "builtin", name: "Bash" }]),
-      },
-      visibility: "org",
+    return { deviceId, machine };
+  }
+  const local = managed ? undefined : await connectOwnerDevice();
+  const execs = async () =>
+    local
+      ? local.machine.frames.filter(
+          (f) =>
+            f.type === "req" && f.op === "exec" && (f.args as ExecBody).command === PUSH.command,
+        ).length
+      : (await readFakeSandboxOps(root)).filter(([op]) => op === "exec").length;
+
+  const agent = await call(0, "POST", `/api/v1/orgs/${orgId}/agents`, {
+    definition: {
+      name: "Coder",
+      instructions: "Use the device.",
+      model: { provider: "model-fake", model: "fake-1" },
+      disabledTools: onlyBuiltins([{ kind: "builtin", name: "Bash" }]),
+    },
+    visibility: "org",
+  });
+  expect(agent.status, JSON.stringify(agent.json)).toBe(201);
+  const agentId = (agent.json.agent as { id: string }).id;
+  const conv = await call(0, "POST", `/api/v1/orgs/${orgId}/conversations`, {
+    agentId,
+    deviceId: local?.deviceId,
+  });
+  expect(conv.status, JSON.stringify(conv.json)).toBe(201);
+  const conversationId = (conv.json.conversation as { id: string }).id;
+  const posted = await call(
+    0,
+    "POST",
+    `/api/v1/orgs/${orgId}/conversations/${conversationId}/messages`,
+    { text: `tool:Bash:${JSON.stringify(PUSH)}` },
+  );
+  expect(posted.status).toBe(202);
+
+  const ask = await commandAsk(db, conversationId);
+  expect(ask.detail).toMatchObject({ command: PUSH.command, rule: "ask.force-push" });
+  if (local) {
+    const row = await db
+      .selectFrom("conversations as c")
+      .innerJoin("device_machines as m", "m.device_id", "c.device_id")
+      .innerJoin("device_instances as i", "i.device_id", "c.device_id")
+      .select([
+        "c.permission_profile",
+        "m.id as machineId",
+        "m.consent",
+        "m.consent_revision",
+        "i.permission_roots",
+      ])
+      .where("c.id", "=", conversationId)
+      .where("c.device_id", "=", local.deviceId)
+      .where("m.revoked_at", "is", null)
+      .executeTakeFirstOrThrow();
+    expect(row).toMatchObject({
+      permission_profile: "request-approval",
+      consent,
+      consent_revision: consent.revision,
+      permission_roots: { workspace: workspaceFor(local.deviceId) },
     });
-    expect(agent.status, JSON.stringify(agent.json)).toBe(201);
-    const agentId = (agent.json.agent as { id: string }).id;
-    const conv = await call(0, "POST", `/api/v1/orgs/${orgId}/conversations`, { agentId });
-    const conversationId = (conv.json.conversation as { id: string }).id;
-    await db
-      .updateTable("conversations")
-      .set({ device_id: deviceId })
-      .where("id", "=", conversationId)
-      .execute();
-    const posted = await call(
-      0,
-      "POST",
-      `/api/v1/orgs/${orgId}/conversations/${conversationId}/messages`,
-      { text: `tool:Bash:${JSON.stringify(PUSH)}` },
-    );
-    expect(posted.status).toBe(202);
-
-    const ask = await waitFor(
-      async () =>
-        db
-          .selectFrom("approvals")
-          .select("id")
+    expect(ask.detail).toMatchObject({
+      machineId: row.machineId,
+      epoch: consent.epoch,
+      ceilingRevision: consent.revision,
+    });
+    expect(ask.scopes).toEqual(["once"]);
+  } else expect(ask.scopes).toEqual(["once", "session"]);
+  await waitFor(
+    async () =>
+      (
+        await db
+          .selectFrom("runs")
+          .select("status")
           .where("conversation_id", "=", conversationId)
-          .where("kind", "=", "command")
-          .where("status", "=", "pending")
-          .executeTakeFirst(),
-      30_000,
-      "the command ask",
-    );
-    await waitFor(
-      async () =>
-        (
-          await db
-            .selectFrom("runs")
-            .select("status")
-            .where("conversation_id", "=", conversationId)
-            .executeTakeFirst()
-        )?.status === "waiting",
-      15_000,
-      "run waiting",
-    );
-    // nothing ran while the ask waited
-    expect(machine.frames.filter((f) => f.type === "req" && f.op === "exec")).toHaveLength(0);
+          .executeTakeFirst()
+      )?.status === "waiting",
+    15_000,
+    "run waiting",
+  );
+  // Nothing ran while the ask waited.
+  if (local)
+    expect(local.machine.frames.filter((f) => f.type === "req" && f.op === "exec")).toHaveLength(0);
+  expect(await execs()).toBe(0);
+  return { db, call, orgId, conversationId, askId: ask.id, execs };
+}
 
+describe("command ask (dual replica)", () => {
+  it("asked on one replica, decided once on both: one decision, one resume, one exec", async () => {
+    const { db, call, orgId, conversationId, askId, execs } = await openAskScene("race");
     // the owner decides on both replicas at once: one takes it
     const decision = { decision: "approve", scope: "once" };
-    const url = `/api/v1/orgs/${orgId}/approvals/${ask.id}/decision`;
+    const url = `/api/v1/orgs/${orgId}/approvals/${askId}/decision`;
     const both = await Promise.all([
       call(0, "POST", url, decision),
       call(1, "POST", url, decision),
@@ -409,10 +332,7 @@ describe("command ask (dual replica)", () => {
       scope: "once",
     });
     // the command ran once
-    const execs = machine.frames.filter(
-      (f) => f.type === "req" && f.op === "exec" && (f.args as ExecBody).command === PUSH.command,
-    );
-    expect(execs).toHaveLength(1);
+    expect(await execs()).toBe(1);
     const audits = await db
       .selectFrom("audit_events")
       .select("action")
@@ -423,7 +343,16 @@ describe("command ask (dual replica)", () => {
   });
 
   it("decided only on the other replica: the parked run resumes once and the command runs once", async () => {
-    const scene = await openAskScene();
+    const scene = await openAskScene("remote");
+    const refused = await scene.call(
+      1,
+      "POST",
+      `/api/v1/orgs/${scene.orgId}/approvals/${scene.askId}/decision`,
+      { decision: "approve", scope: "session" },
+    );
+    expect(refused.status, JSON.stringify(refused.json)).toBe(409);
+    expect(refused.json).toMatchObject({ error: { code: "approval.scope_not_allowed" } });
+    expect(await scene.execs()).toBe(0);
     // the run parked on replica 0 (the only worker); the owner's decision reaches only replica 1
     // (api-only), so the resume must travel through PG / Redis to replica 0's worker
     const decision = await scene.call(
@@ -446,11 +375,11 @@ describe("command ask (dual replica)", () => {
     expect(count("approval_decided")).toBe(1);
     expect(count("tool_result")).toBe(1);
     expect(count("run_finished")).toBe(1);
-    expect(scene.execs()).toBe(1);
+    expect(await scene.execs()).toBe(1);
   });
 
   it("a session grant written on one replica suppresses the ask on the other", async () => {
-    const scene = await openAskScene();
+    const scene = await openAskScene("session");
     const granted = await scene.call(
       1,
       "POST",
@@ -464,7 +393,7 @@ describe("command ask (dual replica)", () => {
       30_000,
       "the first run finished",
     );
-    expect(scene.execs()).toBe(1);
+    expect(await scene.execs()).toBe(1);
 
     // the same rule class again, posted to replica 0 (the only worker, where the review runs): the
     // grant was written by replica 1's decision, so this only passes if it is read from PG
@@ -487,7 +416,7 @@ describe("command ask (dual replica)", () => {
     // the second call was never asked: one card for the conversation, two allowed results
     expect(count("approval_requested")).toBe(1);
     expect(count("tool_result")).toBe(2);
-    expect(scene.execs()).toBe(2);
+    expect(await scene.execs()).toBe(2);
     const last = evs.findLast(
       (e): e is Extract<ConversationEvent, { type: "tool_result" }> => e.type === "tool_result",
     );

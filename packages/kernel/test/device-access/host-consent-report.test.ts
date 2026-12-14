@@ -9,7 +9,6 @@ import {
 } from "@capybara-hq/plugin-sdk";
 import {
   FakeDialInMachine,
-  fakeHostServiceHandler,
   fakeHostServiceRunning,
   setFakeHostConsent,
   startTestPostgres,
@@ -18,16 +17,14 @@ import {
 } from "@capybara-hq/testing";
 import { Redis } from "ioredis";
 import { sql } from "kysely";
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import type { KernelSchemaDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import {
   type DeviceAccessCaller,
   DeviceAccessService,
 } from "../../src/device-access/device-access.service.js";
-import { HOST_CONSENT_NEVER_TEXT } from "../../src/device-access/host-services.js";
 import { issuePersonHandle, revokePersonHandle } from "../../src/device-access/person-handles.js";
-import { SignatureAsks } from "../../src/device-access/signature-asks.js";
 import { DevicesService } from "../../src/devices/devices.service.js";
 import { deviceLeaseKey } from "../../src/dial-in/keys.js";
 import { DialInMachines } from "../../src/dial-in/machines.js";
@@ -62,12 +59,13 @@ import {
   type TestKernel,
   waitFor,
 } from "../helpers/runs.js";
+import { approveFixture, hostCeiling, hostMachine } from "./host-fixture.js";
 
 /**
  * The machine's consent as the kernel records it, and the host service stops it owes (device
  * model simplification design §6.2, §6.9; phase 1 plan, task 12): a consent report in the hello or
  * in a mid-connection `consent` event is stored when its revision is higher, audited, and owes the
- * stop of every host service it withdraws; `hostServices: "never"` refuses the next start without
+ * stop of every host service it withdraws; `hostServices:false` refuses the next start without
  * reaching the machine. Revoking an extension's revision grant, or its
  * `permissions.deviceaccess.host:*` key, owes the stop of the host services it covered, in the
  * revoking transaction.
@@ -79,7 +77,7 @@ const FAKE_DEVICE_ACCESS = fileURLToPath(
 );
 const KEY = `${EXT}.echo-host`;
 const HOST_KEY = `${DEVICE_HOST_KEY_PREFIX}echo-host`;
-const DIGEST = deviceServiceFilesDigest(echoHostServiceSpec().files);
+const _DIGEST = deviceServiceFilesDigest(echoHostServiceSpec().files);
 const CALLER: DeviceAccessCaller = {
   extension: EXT,
   services: ["echo", "echo-host"],
@@ -134,11 +132,6 @@ beforeAll(async () => {
   wsUrl = `ws://127.0.0.1:${k.port}/device/connect`;
 });
 
-// These placement, consent and stop scenarios assume an already authorized start.
-beforeEach(() => {
-  const start = vi.spyOn(SignatureAsks.prototype, "start").mockResolvedValue([]);
-  return () => start.mockRestore();
-});
 afterEach(async () => {
   for (const m of open.splice(0)) await m.close();
 });
@@ -152,11 +145,7 @@ afterAll(async () => {
 });
 
 const consentOf = (over: Partial<MachineConsent> = {}): MachineConsent => ({
-  epoch: "epoch-1",
-  revision: 1,
-  outsideSandbox: "off",
-  hostServices: "on",
-  services: [{ id: KEY, digest: DIGEST }],
+  ...hostCeiling,
   ...over,
 });
 
@@ -188,7 +177,7 @@ const signIn = (accountId: string, deviceId: string) =>
         arch: "arm64",
         programVersion: "0.1.0",
       });
-      return issued.credential;
+      return issued;
     }),
   );
 
@@ -198,18 +187,18 @@ const signIn = (accountId: string, deviceId: string) =>
  */
 async function connectMachine(
   deviceId: string,
-  credential: string,
+  credential: { credential: string; machineId: string },
   consent: MachineConsent | undefined,
   before?: (body: unknown) => Promise<void>,
 ) {
   const requests: string[] = [];
   const machine = await FakeDialInMachine.connect({
     url: wsUrl,
-    credential,
-    hello: { revision: "r1", outsideSandbox: true, ...(consent !== undefined && { consent }) },
+    credential: credential.credential,
+    hello: { ...(consent !== undefined && { consent }) },
   });
   open.push(machine);
-  const handler = fakeHostServiceHandler(deviceId, EXT);
+  const handler = hostMachine(deviceId, credential.machineId, EXT);
   machine.onRequest(async (body) => {
     const op = (body as { op?: unknown }).op;
     if (typeof op === "string") requests.push(op);
@@ -254,6 +243,7 @@ async function machineWith(
 /** Starts the host service on the machine (its consent set on the fake machine). */
 async function started(consent: MachineConsent | undefined = consentOf()) {
   const m = await machineWith(consent);
+  await approveFixture(db, orgId, m.deviceId, m.me.accountId, KEY, echoHostServiceSpec());
   setFakeHostConsent(m.deviceId, KEY, true);
   expect(await access.ensureHostService(CALLER, m.at, echoHostServiceSpec())).toMatchObject({
     state: "running",
@@ -321,28 +311,30 @@ describe("machine consent reports", () => {
     expect(audits).toHaveLength(1);
     expect(audits[0]).toMatchObject({
       actor_account_id: me.accountId,
-      detail: { deviceId, revision: 3, hostServices: "on", services: [KEY] },
+      detail: { deviceId, revision: 3, hostServices: true },
     });
   });
 
-  it("consent report withdrawing a service owes its stop", async () => {
-    const m = await started();
-    await report(m, consentOf({ revision: 2, services: [] }));
-    await stoppedOn(m.deviceId);
-    expect(m.requests).toContain("service.stop");
-    expect(await consentAudits(m.deviceId)).toHaveLength(2);
+  it("a device report cannot grant consent for a service", async () => {
+    const m = await machineWith(consentOf());
+    setFakeHostConsent(m.deviceId, KEY, true);
+    await report(m, consentOf({ revision: 2 }));
+    await expect(
+      access.ensureHostService(CALLER, m.at, echoHostServiceSpec()),
+    ).rejects.toMatchObject({ code: "host_consent_missing" });
+    expect(fakeHostServiceRunning(m.deviceId, KEY)).toBe(false);
   });
-
   it("a consent event setting hostServices to never stops the running service and refuses the next start", async () => {
     const m = await started();
-    await report(m, consentOf({ revision: 2, hostServices: "never" }));
+    await report(m, consentOf({ revision: 2, hostServices: false }));
     // (2) the running host service is owed a stop, delivered to the machine
     await stoppedOn(m.deviceId);
     // (1) the next start is refused by the kernel, without asking the machine anything
     const before = m.requests.length;
-    expect(await refusal(access.ensureHostService(CALLER, m.at, echoHostServiceSpec()))).toEqual({
+    expect(
+      await refusal(access.ensureHostService(CALLER, m.at, echoHostServiceSpec())),
+    ).toMatchObject({
       code: "host_consent_missing",
-      message: HOST_CONSENT_NEVER_TEXT,
     });
     expect(m.requests.slice(before)).toEqual([]);
     expect(await placements(m.deviceId)).toEqual([]);
@@ -355,11 +347,11 @@ describe("machine consent reports", () => {
     // an older report (a late frame of an earlier state) changes nothing
     await m.machine.send({
       type: "consent",
-      consent: consentOf({ revision: 4, hostServices: "never" }),
+      consent: consentOf({ revision: 4, hostServices: false }),
     });
     // the same revision again (a reconnect's hello) is no change either; a newer one marks the
     // point the kernel reached
-    await m.machine.send({ type: "consent", consent: consentOf({ revision: 5, services: [] }) });
+    await m.machine.send({ type: "consent", consent: consentOf({ revision: 5 }) });
     await report(m, consentOf({ revision: 6 }));
     expect((await stored(m.deviceId)).consent).toEqual(consentOf({ revision: 6 }));
     expect(
@@ -379,47 +371,56 @@ describe("machine consent reports", () => {
     expect((await stored(m.deviceId)).consent_revision).toBe(1);
   });
 
-  it("a consent file created again restarts the revision and owes the due stops", async () => {
+  it("an event cannot replace the epoch bound to this enrollment", async () => {
     const m = await started(consentOf({ revision: 7 }));
-    // the owner deleted the consent file: a new epoch, counting from 0, host services off
-    await report(
-      m,
-      consentOf({ epoch: "epoch-2", revision: 0, hostServices: "off", services: [] }),
-    );
-    expect((await stored(m.deviceId)).consent).toMatchObject({ epoch: "epoch-2", revision: 0 });
-    await stoppedOn(m.deviceId);
-  });
-
-  it("a hello's closed consent under a fresh epoch replaces stored on and owes the stop", async () => {
-    const m = await started(consentOf({ revision: 4 }));
-    // the machine cannot read its consent file: it reconnects reporting everything never under a
-    // fresh epoch, revision 0
-    const closed = consentOf({
-      epoch: "closed-epoch",
-      revision: 0,
-      outsideSandbox: "never",
-      hostServices: "never",
-      services: [],
+    await m.machine.send({
+      type: "consent",
+      consent: consentOf({ epoch: "epoch-2", revision: 1, hostServices: false }),
     });
-    const again = await connectMachine(m.deviceId, m.credential, closed);
-    await waitFor(
-      async () => (await stored(m.deviceId)).consent_revision === 0,
-      10_000,
-      "closed consent recorded",
+    // The next report on the same socket is a barrier for the refused epoch.
+    await report(m, consentOf({ revision: 8, hostServices: false }));
+    expect((await stored(m.deviceId)).consent).toEqual(
+      consentOf({ revision: 8, hostServices: false }),
     );
-    expect((await stored(m.deviceId)).consent).toEqual(closed);
+    expect(
+      (await consentAudits(m.deviceId)).map((a) => (a.detail as { revision: number }).revision),
+    ).toEqual([7, 8]);
     await stoppedOn(m.deviceId);
-    expect(again.requests).toContain("service.stop");
   });
 
-  it("a new sign-in's first report owes the stops of placed services it does not list", async () => {
+  it("a reconnect cannot replace the enrolled epoch or claim its service stopped", async () => {
+    const m = await started(consentOf({ revision: 4 }));
+    const closed = consentOf({ epoch: "closed-epoch", revision: 1, hostServices: false });
+    await expect(connectMachine(m.deviceId, m.credential, closed)).rejects.toThrow(
+      "closed before ready",
+    );
+    expect((await stored(m.deviceId)).consent).toEqual(consentOf({ revision: 4 }));
+    expect(await placements(m.deviceId)).toHaveLength(1);
+    const again = await connectMachine(
+      m.deviceId,
+      m.credential,
+      consentOf({ revision: 5, hostServices: false }),
+    );
+    await stoppedOn(m.deviceId);
+    expect(again.requests).toContain("service.stopHost");
+  });
+
+  it("a new enrollment cannot acknowledge an old enrollment stop", async () => {
     const m = await started();
     // the machine signs in again (a new credential and machine row, no consent stored yet) and
     // reports a consent that no longer lists the service
     const credential = await signIn(m.me.accountId, m.deviceId);
-    const again = await connectMachine(m.deviceId, credential, consentOf({ services: [] }));
-    await stoppedOn(m.deviceId);
-    expect(again.requests).toContain("service.stop");
+    const again = await connectMachine(m.deviceId, credential, consentOf());
+    expect(await placements(m.deviceId)).toEqual([]);
+    expect(
+      await db
+        .selectFrom("device_enrollment_debts")
+        .select(["machine_id", "service"])
+        .where("org_id", "=", orgId)
+        .where("device_id", "=", m.deviceId)
+        .execute(),
+    ).toEqual([{ machine_id: m.credential.machineId, service: KEY }]);
+    expect(again.requests).not.toContain("service.stopHost");
   });
 
   it("personalDevices shows a stored consent it cannot read as unknown", async () => {
@@ -521,6 +522,7 @@ describe("machine consent reports", () => {
         await held;
       }
     });
+    await approveFixture(db, orgId, m.deviceId, m.me.accountId, KEY, echoHostServiceSpec());
     setFakeHostConsent(m.deviceId, KEY, true);
     const start = access.ensureHostService(CALLER, m.at, echoHostServiceSpec());
     try {
@@ -587,24 +589,22 @@ describe("consent reports across connections", () => {
         30_000,
         "the old socket's consent write waits",
       );
-      // the same machine connects again (a takeover) with a new consent file
-      newer = connectMachine(
-        m.deviceId,
-        m.credential,
-        consentOf({ epoch: "epoch-2", revision: 0 }),
-      ).catch((e: unknown) => e);
+      // the same machine connects again (a takeover) with a newer revision
+      newer = connectMachine(m.deviceId, m.credential, consentOf({ revision: 3 })).catch(
+        (e: unknown) => e,
+      );
       expect((await m.machine.closed).code).toBe(4002);
       // the old connection still holds the lease while its consent write runs
       expect(await redis.get(deviceLeaseKey(m.deviceId))).toBe(oldToken);
       commit();
       await writer;
-      await newer;
+      expect(await newer).not.toBeInstanceOf(Error);
       await waitFor(
-        async () => (await stored(m.deviceId)).consent_revision === 0,
+        async () => (await stored(m.deviceId)).consent_revision === 3,
         10_000,
         "the new connection's consent recorded",
       );
-      expect((await stored(m.deviceId)).consent).toMatchObject({ epoch: "epoch-2", revision: 0 });
+      expect((await stored(m.deviceId)).consent).toMatchObject({ revision: 3 });
     } finally {
       commit();
       await writer.catch(() => {});
@@ -781,6 +781,7 @@ describe("host service stops on grant revocation", () => {
       revision: { version: revision.version, sha512: revision.sha512 },
     };
     const m = await machineWith(consentOf());
+    await approveFixture(db, orgId, m.deviceId, m.me.accountId, KEY, echoHostServiceSpec());
     setFakeHostConsent(m.deviceId, KEY, true);
     // the revocation's transaction holds the grant row, revokes the host key and owes the stops
     // of the placed services (none yet), then stays open
@@ -957,6 +958,7 @@ describe("host service stops on grant revocation", () => {
       await install(before);
       const next = await granted({ purposes: [kv], realms: {} });
       const m = await machineWith(consentOf());
+      await approveFixture(db, orgId, m.deviceId, m.me.accountId, KEY, echoHostServiceSpec());
       setFakeHostConsent(m.deviceId, KEY, true);
       // the promotion to a revision without the host service holds the install row, then stays open
       const promotion = await heldOpen(() => k.app.get(ExtensionRevisionGrants).promote(next));
@@ -982,6 +984,7 @@ describe("host service stops on grant revocation", () => {
       // no install record (a config-declared revision): the start waits on the grant row itself
       const revision = await granted();
       const m = await machineWith(consentOf());
+      await approveFixture(db, orgId, m.deviceId, m.me.accountId, KEY, echoHostServiceSpec());
       setFakeHostConsent(m.deviceId, KEY, true);
       const grants = k.app.get(ExtensionRevisionGrants);
       // the replacement retires the live generation and records the next one, then stays open
@@ -1021,6 +1024,7 @@ describe("host service stops on grant revocation", () => {
       const draining = await granted();
       const caller = runningAs(draining);
       const m = await machineWith(consentOf());
+      await approveFixture(db, orgId, m.deviceId, m.me.accountId, KEY, echoHostServiceSpec());
       setFakeHostConsent(m.deviceId, KEY, true);
       expect(await access.ensureHostService(caller, m.at, echoHostServiceSpec())).toMatchObject({
         state: "running",
@@ -1037,8 +1041,19 @@ describe("host service stops on grant revocation", () => {
         ...echoHostServiceSpec(),
         files: { "echo.mjs": new TextEncoder().encode("// v2\n") },
       };
+      // A different digest needs its own decision before checking the revoked capability.
       expect((await refusal(access.ensureHostService(caller, m.at, v2))).code).toBe(
-        "capability_missing",
+        "host_consent_missing",
+      );
+      await db
+        .updateTable("device_owner_consents")
+        .set({ files_digest: deviceServiceFilesDigest(v2.files) })
+        .where("org_id", "=", orgId)
+        .where("device_id", "=", m.deviceId)
+        .where("kind", "=", "service")
+        .executeTakeFirstOrThrow();
+      expect((await refusal(access.ensureHostService(caller, m.at, v2))).code).toBe(
+        "host_service_restarting",
       );
       await stoppedOn(m.deviceId);
     });

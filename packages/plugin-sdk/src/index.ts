@@ -35,25 +35,25 @@ export {
   credentialPlacementKey,
 } from "./credential-placement.js";
 export * from "./ctx.js";
-export * from "./define-extension.js";
+export {
+  defineExtension,
+  EXTENSION_NAME_RE,
+  type ExtensionDefinition,
+  type ExtensionManifest,
+  ExtensionManifestError,
+  extensionDefinitionOf,
+} from "./define-extension.js";
+export * from "./device-controls.js";
 export {
   DEVICE_DEFAULT_STATE_PATH,
   DEVICE_DENIED_SECRET_PATHS,
   DEVICE_WORKSPACES_PATH,
 } from "./device-denied-paths.js";
-export * from "./device-operation.js";
 export { DEVICE_CLOSE_PROVIDER_OFF } from "./device-protocol.js";
 export * from "./device-provider.js";
 export * from "./device-rules.js";
 export * from "./device-service.js";
-export * from "./device-signed-approval.js";
-export {
-  renderSigningText,
-  SIGNING_TEXT_ID_RE,
-  type SigningTextTemplate,
-} from "./device-signing-text.js";
 export * from "./device-site-access.js";
-export * from "./device-webauthn-verify.js";
 export * from "./dial-in.js";
 export * from "./directory.js";
 export * from "./durable-effects.js";
@@ -78,7 +78,22 @@ export {
   type PermissionDeclaration,
   type PermissionFlagDeclaration,
 } from "./permission-declarations.js";
-export * from "./permissions.js";
+export {
+  DEVICE_ACCESS_MAX_SERVICES,
+  ExtensionPermissionError,
+  type ExtensionPermissions,
+  ExtensionPointUnavailableError,
+  embedSurfaceProblems,
+  HOOK_MOUNT_POINTS,
+  type HookMountPoint,
+  PEOPLE_FIELDS,
+  PERMISSION_DECLARATION_KEYS,
+  PERMISSION_PURPOSE_MAX_CHARS,
+  type PeopleField,
+  type PermissionPurpose,
+  validatePermissions,
+  validateUiContributions,
+} from "./permissions.js";
 export * from "./platform-only.js";
 export * from "./plugin-manifest.js";
 export * from "./plugin-package.js";
@@ -93,11 +108,6 @@ export {
   pushExchangeKey,
   pushPointer,
 } from "./push-delivery.js";
-export {
-  SANDBOX_RUNTIME_SOURCE,
-  type SandboxRuntimeFeature,
-  type SandboxRuntimeFile,
-} from "./sandbox-runtime-source.js";
 export {
   isSandboxHomeWriteDenied,
   isSandboxMoveDenied,
@@ -115,6 +125,13 @@ export {
 } from "./sandbox-write-denies.js";
 export * from "./secret.js";
 export * from "./secret-reference.js";
+export * from "./service-network.js";
+export {
+  parseServiceNetworkAccess,
+  parseServiceNetworkAccessAck,
+  type ServiceNetworkAccess,
+  type ServiceNetworkAccessAck,
+} from "./service-network-access.js";
 export * from "./setup-check.js";
 export * from "./setup-guide.js";
 export {

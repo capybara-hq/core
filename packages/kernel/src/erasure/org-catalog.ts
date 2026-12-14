@@ -1,7 +1,7 @@
 import { sql } from "kysely";
 import type { KernelSchemaDb } from "../db/kernel-schema.js";
 
-// PostgreSQL 17 after 0266. Re-review the ownership map before updating this fingerprint.
+// PostgreSQL 17 after 0278. Re-review the ownership map before updating this fingerprint.
 // 0234 adds extension_grant_epoch: deployment state with no org or account reference, so it
 // needs no erasure rule. 0235 adds extension_revision_grants (approver columns cleared by account
 // erasure, deployment scope) and extension_revision_grant_orgs (an org row rule; the org FK
@@ -49,19 +49,26 @@ import type { KernelSchemaDb } from "../db/kernel-schema.js";
 // account or org reference; the row's own rules erase them with it.
 // 0262 adds devices.logged_out_at: a device state, no account or org reference.
 // 0263 adds device_machines.program_run_id: a program fact, no account or org reference.
-// 0264 adds org-owned account_signing_keys, device_delegations and device_signed_ops, each with
-// an org row rule and cascading org FK. Account batches erase signing keys and delegations.
-// Device cleanup also erases delegations and signed ops. Delegations are removed in bounded
-// batches when their conversation or automation is erased, with same-org cascading FKs.
-// Signatures, pinned keys and the sequence high water are data of the rows that hold them.
-// A signed op's host retry columns hold a temporary request id and an attempt timestamp. They
-// are erased with the signed op and introduce no separate account reference.
+// 0264 signing data was removed by 0268. Its historical audit records remain.
 // 0265 adds cache_revision to extension_org_overrides. This random UUID identifies a row
 // revision, carries no account reference and is erased with the org's override row.
 // 0266 adds deployment install attempts and receipts. Account erasure clears the reviewer.
 // Named review scope is represented by attempt-specific digests. No org rows are owned here.
 // 0267 adds the UTC day and event count to conversations. Both counters are erased with the
 // conversation and introduce no new references.
+// 0268 replaces delegations. Device consent, person mode, work bindings and dependencies
+// are org and device dependents. Outstanding stops fence erasure before any device cascade.
+// 0269 removes the intent to call-grant FK. Retired uncertain work never proves a stop.
+// 0270 device retirement and reductions live on their machine. Task revisions carry no references.
+// 0271 private Browser network snapshots belong to the org and device owner.
+// 0272 drops the obsolete instance identity without changing ownership.
+// 0273 host decisions and placements belong to the device, its owner and org.
+// The optional placement_id on a host service follows the existing service ownership.
+// 0275 network history and access counters are erased with the device and org.
+// 0276 records dispatch on the existing device service placement without changing ownership.
+// 0277 pins live work and settlement challenges to the original enrollment. Terminal erasure
+// audits and discards outstanding work before the device without claiming a confirmed stop.
+// 0278 adds display-only host containment to device_machines without changing ownership.
 // The fingerprint includes relation/column identities and ordered PK, UNIQUE and inbound/outbound FK
 // columns and actions, including FKs from outside the kernel schema.
 export async function orgCatalogDrift(db: KernelSchemaDb): Promise<string | undefined> {
@@ -92,5 +99,6 @@ WITH catalog AS (
 )
 SELECT md5(string_agg(entry, chr(10) ORDER BY entry COLLATE "C")) AS fingerprint FROM catalog
 `.execute(db);
-  return rows[0]?.fingerprint === "6c926241fd6c3f6224e9afc1499e2cc4" ? undefined : "schema-drift";
+
+  return rows[0]?.fingerprint === "0d849439054e70b934f55db47456a244" ? undefined : "schema-drift";
 }

@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { DEFAULT_SANDBOX_ROOTS, type ExecRequest } from "@capybara-hq/plugin-sdk";
 import { startTestPostgres, startTestRedis, type TestContainer } from "@capybara-hq/testing";
 import { Redis } from "ioredis";
 import { sql } from "kysely";
@@ -13,6 +14,7 @@ import type { ConversationEvent } from "../../src/conversations/events.js";
 import type { KernelSchemaDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import { DevicesService } from "../../src/devices/devices.service.js";
+import { type ExpectedEnrollment, readEnrollment } from "../../src/devices/owner-consent.js";
 import { deviceLeaseKey } from "../../src/dial-in/keys.js";
 import { DialInMachines } from "../../src/dial-in/machines.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
@@ -21,8 +23,6 @@ import { PlatformOperations } from "../../src/platform/registry.js";
 import { assistantIdemKey } from "../../src/runtime/model-call.js";
 import { RunExecution } from "../../src/runtime/run-execution.js";
 import { NetworkGrants, type NetworkRunState } from "../../src/sandbox/network-grants.js";
-import { PermissionAuthorityLock } from "../../src/sandbox/permission-authority-lock.js";
-import { DevicePrivateHosts } from "../../src/sandbox/private-hosts.js";
 import { DeviceProviders } from "../../src/sandbox/providers.js";
 import {
   planNetworkAsk,
@@ -31,7 +31,6 @@ import {
 } from "../../src/tools/network-asks.js";
 import { ToolPipeline } from "../../src/tools/pipeline.js";
 import { legacyDbFor } from "../helpers/conversations.js";
-import { approvalSigningRequests, pinTestDeviceKey } from "../helpers/device-signing.js";
 import { EnvelopeMachine as FakeMachine, type KernelReq } from "../helpers/dial-in-machine.js";
 import { onlyBuiltins } from "../helpers/disabled-tools.js";
 import { accountsFor, apiTokensFor } from "../helpers/identity.js";
@@ -55,8 +54,8 @@ import { webCaller } from "../helpers/step-context.js";
 /**
  * Automation network grants (network ask-to-allow spec §8.1, §8.3; plan P2.4, P-D7): the
  * rule for a `network:<host>` grant, adding grants on the route, the task's grants reaching an
- * unattended run's exec (source `task`, no ask), the missing domains and the inbox item, and a
- * trial run's 「这次允许」 kept as a task grant.
+ * unattended run's exec (source `task`, no ask), the missing domains and the inbox item, and the
+ * distinct scopes of a remembered private host and an explicit task delegation.
  */
 
 const OPEN = { network: { kind: "allowlist" as const, hosts: ["*.example.com"] } };
@@ -139,34 +138,32 @@ interface Device {
   private: Set<string>;
 }
 
-/** An exec request body as the `fake-dial-in` provider relays it: its input and admitted scope. */
-interface ExecBody {
-  command: string;
-  scope?: { rules?: { privateHosts?: string[] } };
-}
-
-/** The private hosts the exec's operation rules carry (remembered hosts and run grants). */
-const allowedHosts = (args: ExecBody): string[] => [...(args.scope?.rules?.privateHosts ?? [])];
-
 interface Setup {
   accountId: string;
   req: Req;
   deviceId: string;
   agentId: string;
   conversationId: string;
-  dev: Device;
   machine: FakeMachine;
-  signing: Awaited<ReturnType<typeof pinTestDeviceKey>>;
+  respond: (req: KernelReq) => void;
+  enrollment: ExpectedEnrollment;
 }
 
-function answer(dev: Device) {
+function answer(dev: Device, workspace: string) {
   return (req: KernelReq) => {
     switch (req.op) {
+      case "create":
+        return {
+          roots: {
+            ...DEFAULT_SANDBOX_ROOTS,
+            workspace,
+          },
+        };
       case "resume":
-        return "resumed";
+        return { state: "resumed" };
       case "exec": {
-        const args = req.args as ExecBody;
-        const allowed = new Set(allowedHosts(args));
+        const args = req.args as ExecRequest;
+        const allowed = new Set(args.rules.privateHosts);
         const hosts = args.command.startsWith("curl ") ? args.command.split(" ").slice(1) : [];
         const priv = hosts.filter((h) => dev.private.has(h));
         const asks = priv.filter((h) => !allowed.has(h));
@@ -223,7 +220,7 @@ afterAll(async () => {
   await Promise.all([pgc?.stop(), rd?.stop()]);
 });
 
-async function setup(): Promise<Setup> {
+async function setup(workspace?: string, holdExec = false): Promise<Setup> {
   const login = `m-${randomUUID().slice(0, 8)}`;
   const accountId = (
     await accountsFor(db).createLocal({ login, password: PW, displayName: `Dev ${login}` })
@@ -248,9 +245,19 @@ async function setup(): Promise<Setup> {
     }),
   );
   const dev: Device = { private: new Set([DB, "10.0.0.9"]) };
-  const machine = new FakeMachine(wsUrl, device.credential, answer(dev));
+  const consent = { epoch: randomUUID(), revision: 1, outsideSandbox: false, hostServices: false };
+  const reply = answer(dev, workspace ?? `/home/me/.capybara/workspace/${device.deviceId}`);
+  const machine = new FakeMachine(
+    wsUrl,
+    device.credential,
+    (req) => (holdExec && req.op === "exec" ? undefined : reply(req)),
+    {
+      hello: false,
+    },
+  );
   open.push(machine);
   await machine.opened;
+  machine.hello({ home: "/home/me", consent });
   await machine.ready;
   await waitFor(
     async () => (await redis.get(deviceLeaseKey(device.deviceId))) !== null,
@@ -288,11 +295,14 @@ async function setup(): Promise<Setup> {
   const conversationId = await createConv(req, orgId, agentId);
   await sql`UPDATE capybara.conversations SET device_id = ${device.deviceId}
     WHERE id = ${conversationId}`.execute(raw);
-  const signing = await pinTestDeviceKey(db, {
-    orgId,
-    accountId,
-    deviceId: device.deviceId,
-    origin,
+  const enrollment = {
+    machineId: device.machineId,
+    epoch: consent.epoch,
+    ceilingRevision: consent.revision,
+  };
+  expect(await readEnrollment(db, { orgId, accountId, deviceId: device.deviceId })).toEqual({
+    machineId: device.machineId,
+    ceiling: consent,
   });
   return {
     accountId,
@@ -300,9 +310,9 @@ async function setup(): Promise<Setup> {
     deviceId: device.deviceId,
     agentId,
     conversationId,
-    dev,
     machine,
-    signing,
+    respond: (req) => machine.respond(req.id, reply(req)),
+    enrollment,
   };
 }
 
@@ -408,9 +418,11 @@ async function curlStep(
 }
 
 const curlExecs = (m: FakeMachine) =>
-  m.frames.filter(
-    (f) => f.type === "req" && f.op === "exec" && (f.args as ExecBody).command.startsWith("curl"),
-  ) as KernelReq[];
+  m.frames.flatMap((f) => {
+    if (f.type !== "req" || f.op !== "exec") return [];
+    const request = f.args as ExecRequest;
+    return request.command.startsWith("curl") ? [request] : [];
+  });
 
 const results = async (conversationId: string) =>
   (await eventsOf(db, conversationId))
@@ -427,15 +439,26 @@ const networkAsks = (conversationId: string) =>
     .where("kind", "=", "network")
     .execute();
 
-async function signAsk(s: Setup, ask: { detail: unknown }, host: string) {
-  const request = approvalSigningRequests(ask.detail).find((r) => r.statement.subject === host);
-  if (!request) throw new Error("Missing private host signing request");
-  const res = await s.req({
-    method: "POST",
-    url: `/api/v1/orgs/${orgId}/signing-requests/${request.id}/assertion`,
-    payload: await s.signing.sign(request.statement),
-  });
-  expect(res.statusCode, res.body).toBe(204);
+async function delegateTask(s: Setup, taskId: string, hosts: string[] = []) {
+  const task = await db
+    .selectFrom("automations")
+    .select("updated_at")
+    .where("id", "=", taskId)
+    .executeTakeFirstOrThrow();
+  const url = `/api/v1/orgs/${orgId}/devices/${s.deviceId}/delegations`;
+  const payload = {
+    ...s.enrollment,
+    expectedRevision: 0,
+    taskId,
+    taskUpdatedAt: task.updated_at.toISOString(),
+    expiresAt: Date.now() + 3600000,
+    kinds: hosts.length ? ["private-host"] : [],
+    hosts,
+  };
+  const result = await s.req({ method: "POST", url, payload });
+  expect(result.statusCode, result.body).toBe(201);
+  const { delegation } = result.json() as { delegation: { id: string; revision: number } };
+  return { url, payload, delegation };
 }
 
 const grantKeys = async (s: Setup, taskId: string) => {
@@ -576,38 +599,84 @@ describe("who may approve domains", () => {
   });
 });
 
-/** The device owner allowed `host` on the device earlier (a remembered private host). */
-async function rememberOn(s: Setup, host: string): Promise<void> {
-  await withOrgScope(orgId, () =>
-    k.app.get(TransactionHost).run(async () => {
-      await k.app
-        .get(PermissionAuthorityLock)
-        .acquire({ orgId, deviceId: s.deviceId }, { kind: "write", level: "device" });
-      await k.app.get(DevicePrivateHosts).rememberLocked({
-        orgId,
-        deviceId: s.deviceId,
-        host,
-        approvalId: null,
-        grantedBy: s.accountId,
-        signature: await s.signing.privateHost(DB),
-      });
-    }),
-  );
-}
-
 describe("unattended runs", () => {
-  // a device with an owner: its internet is open, and a private host the owner allowed on the
-  // device applies to automations too (device model simplification design §5.3)
-  it("a remembered private host reaches an unattended run's exec; nothing is asked or missing", async () => {
+  it("a delayed renewal cannot restore a withdrawn task delegation", async () => {
     const s = await setup();
-    await rememberOn(s, DB);
     const taskId = await createTask(s);
-    const run = await taskRun(s, taskId, false);
-    expect(await curlStep(s, run, taskId, [DB, "files.example.com"], false)).toEqual({
-      kind: "done",
+    const { url, payload, delegation } = await delegateTask(s, taskId, [DB]);
+    const expectedRevision = delegation.revision;
+    const revoked = await s.req({
+      method: "DELETE",
+      url: `${url}/${delegation.id}`,
+      payload: { expectedRevision },
     });
-    const [exec] = curlExecs(s.machine);
-    expect(allowedHosts(exec?.args as ExecBody)).toContain(DB);
+    expect(revoked.statusCode, revoked.body).toBe(204);
+    const stale = await s.req({ method: "POST", url, payload: { ...payload, expectedRevision } });
+    expect(stale.statusCode, stale.body).toBe(409);
+    expect(
+      await db
+        .selectFrom("device_delegations")
+        .select("id")
+        .where("task_id", "=", taskId)
+        .where("revoked_at", "is", null)
+        .execute(),
+    ).toEqual([]);
+  });
+
+  it.each(["/workspace", "/home/me/.capybara/workspace/another-device"])(
+    "refuses the first command when the machine returns %s as its workspace",
+    async (workspace) => {
+      const s = await setup(workspace);
+      const taskId = await createTask(s);
+      await delegateTask(s, taskId, [DB]);
+      const run = await taskRun(s, taskId, false);
+      expect(await curlStep(s, run, taskId, [DB], false)).toEqual({ kind: "done" });
+      expect(s.machine.frames.some((f) => f.type === "req" && f.op === "create")).toBe(true);
+      expect(curlExecs(s.machine)).toEqual([]);
+      const [result] = await results(s.conversationId);
+      expect(result?.content).toContain("The reported workspace does not match this device");
+    },
+  );
+
+  it("the first command commits the owner's workspace and uses the explicit task host grant without asking", async () => {
+    const s = await setup(undefined, true);
+    const taskId = await createTask(s);
+    const { delegation } = await delegateTask(s, taskId, [DB]);
+    const run = await taskRun(s, taskId, false);
+    // Completion releases live dependencies. Inspect the grant while the machine holds the command.
+    const step = curlStep(s, run, taskId, [DB, "files.example.com"], false);
+    const frame = await Promise.race([
+      s.machine.next((f) => f.type === "req" && f.op === "exec"),
+      step.then(() => {
+        throw new Error("Command finished without reaching the machine");
+      }),
+    ]);
+    if (frame.type !== "req") throw new Error("Expected command request");
+    const dependency = db
+      .selectFrom("device_work_bindings as b")
+      .innerJoin("device_work_dependencies as d", "d.binding_id", "b.id")
+      .select("d.authority_id")
+      .where("b.task_id", "=", taskId)
+      .where("b.tag", "=", (frame.args as ExecRequest).tag)
+      .where("d.authority_kind", "=", "delegation");
+    const live = await dependency.executeTakeFirst().finally(() => s.respond(frame));
+    expect(await step).toEqual({ kind: "done" });
+    expect(live?.authority_id).toBe(delegation.id);
+    expect(await dependency.executeTakeFirst()).toBeUndefined();
+    const ops = s.machine.frames.flatMap((f) =>
+      f.type === "req" && (f.op === "create" || f.op === "exec") ? [f.op] : [],
+    );
+    expect(ops).toEqual(["create", "exec"]);
+    const instance = await db
+      .selectFrom("device_instances")
+      .select("permission_roots")
+      .where("device_id", "=", s.deviceId)
+      .executeTakeFirstOrThrow();
+    expect(instance.permission_roots?.workspace).toBe(`/home/me/.capybara/workspace/${s.deviceId}`);
+    const [request] = curlExecs(s.machine);
+    if (!request) throw new Error("Missing delegated command");
+    expect(request.rules.privateHosts).toEqual([DB]);
+    expect(request.deadline).toBeDefined();
     const [r] = await results(s.conversationId);
     expect(r?.content).toContain("fetched");
     expect(await networkAsks(s.conversationId)).toEqual([]);
@@ -622,11 +691,12 @@ describe("unattended runs", () => {
   it("without a remembered host: missing network:<host> and an inbox item, no ask", async () => {
     const s = await setup();
     const taskId = await createTask(s);
+    await delegateTask(s, taskId);
     const run = await taskRun(s, taskId, false);
     await curlStep(s, run, taskId, [DB, "files.example.com"], false);
     const [exec] = curlExecs(s.machine);
-    expect(exec).toBeDefined();
-    expect(allowedHosts(exec?.args as ExecBody)).not.toContain(DB);
+    if (!exec) throw new Error("Missing unattended command");
+    expect(exec.rules.privateHosts).not.toContain(DB);
     const [r] = await results(s.conversationId);
     expect(r?.content.endsWith(`\n\n${unattendedNetworkNote([DB])}`)).toBe(true);
     expect(await networkAsks(s.conversationId)).toEqual([]);
@@ -682,9 +752,7 @@ describe("NetworkGrants with task grants", () => {
 });
 
 describe("trial runs", () => {
-  // a private address asks the creator in a trial run; "Allow on this device" remembers it on the
-  // device, which the task's unattended runs then use: no task grant is added
-  it("the creator's 「在这台设备上允许」 is remembered on the device, not a task grant", async () => {
+  it("the creator's session remembers only the chosen private host on the device", async () => {
     const s = await setup();
     const taskId = await createTask(s);
     const run = await taskRun(s, taskId, true);
@@ -695,13 +763,25 @@ describe("trial runs", () => {
       15_000,
       "a pending network ask",
     );
-    await signAsk(s, ask, DB);
+    expect(ask.detail).toMatchObject({ ...s.enrollment, class: "private", deviceId: s.deviceId });
+    const url = `/api/v1/orgs/${orgId}/approvals/${ask.id}/decision`;
+    const payload = { decision: "approve", scope: "always", hosts: [DB] };
+    const pat = await apiTokensFor(db).createPersonal(s.accountId, { name: "cli" });
+    const denied = await k.http.inject({
+      method: "POST",
+      url,
+      headers: { authorization: `Bearer ${pat.token}` },
+      payload,
+    });
+    expect(codeOf(denied)).toBe("auth.session_required");
     const res = await s.req({
       method: "POST",
-      url: `/api/v1/orgs/${orgId}/approvals/${ask.id}/decision`,
-      payload: { decision: "approve", scope: "always", hosts: [DB] },
+      url,
+      payload,
     });
     expect(res.statusCode, res.body).toBe(200);
+    const [decision] = await networkAsks(s.conversationId);
+    expect(decision?.detail).toMatchObject({ sessionConfirmed: true, grantedHosts: [DB] });
     // only the checked host is remembered; nothing joins the task's grants
     const rows = await db
       .selectFrom("device_private_hosts")
@@ -714,7 +794,7 @@ describe("trial runs", () => {
 });
 
 describe("who approved decides what is remembered, in automations too", () => {
-  it("the person's approval in a trial run is remembered and reaches the task's later unattended run", async () => {
+  it("a trial approval is remembered but a later unattended run needs its own host grant", async () => {
     const s = await setup();
     const taskId = await createTask(s);
     const trial = await taskRun(s, taskId, true);
@@ -724,7 +804,7 @@ describe("who approved decides what is remembered, in automations too", () => {
       15_000,
       "a pending network ask",
     );
-    await signAsk(s, ask, DB);
+    expect(ask.detail).toMatchObject({ ...s.enrollment, class: "private", deviceId: s.deviceId });
     const res = await s.req({
       method: "POST",
       url: `/api/v1/orgs/${orgId}/approvals/${ask.id}/decision`,
@@ -732,11 +812,28 @@ describe("who approved decides what is remembered, in automations too", () => {
     });
     expect(res.statusCode, res.body).toBe(200);
     await sql`UPDATE capybara.runs SET status = 'completed' WHERE id = ${trial.runId}`.execute(raw);
-    // a later unattended run of the task reaches it with no ask
+    expect(
+      await db
+        .selectFrom("device_private_hosts")
+        .select("host")
+        .where("device_id", "=", s.deviceId)
+        .where("revoked_at", "is", null)
+        .execute(),
+    ).toEqual([{ host: DB }]);
+    await delegateTask(s, taskId);
+    const before = curlExecs(s.machine).length;
     const run = await taskRun(s, taskId, false);
     expect(await curlStep(s, run, taskId, [DB], false)).toEqual({ kind: "done" });
     const last = curlExecs(s.machine).at(-1);
-    expect(allowedHosts(last?.args as ExecBody)).toContain(DB);
+    expect(curlExecs(s.machine)).toHaveLength(before + 1);
+    if (!last) throw new Error("Missing unattended command");
+    expect(last.rules.privateHosts).not.toContain(DB);
+    const row = await db
+      .selectFrom("automation_runs")
+      .select("missing_grants")
+      .where("id", "=", run.taskRunId)
+      .executeTakeFirstOrThrow();
+    expect(row.missing_grants).toEqual([`network:${DB}`]);
     expect((await networkAsks(s.conversationId)).filter((a) => a.status === "pending")).toEqual([]);
   });
 
@@ -745,6 +842,7 @@ describe("who approved decides what is remembered, in automations too", () => {
     await sql`UPDATE capybara.conversations SET permission_profile = 'full-access'
       WHERE id = ${s.conversationId}`.execute(raw);
     const taskId = await createTask(s);
+    await delegateTask(s, taskId);
     const run = await taskRun(s, taskId, false);
     expect((await curlStep(s, run, taskId, [DB], false, "wait")).kind).toBe("suspended");
     const ask = await waitFor(

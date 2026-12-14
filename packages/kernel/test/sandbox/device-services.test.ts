@@ -7,7 +7,11 @@ import { fileURLToPath } from "node:url";
 import {
   DeviceAccessError,
   type DeviceProvider,
+  DeviceReplacementRequiredError,
+  DeviceRequestNotSentError,
   type DeviceServiceSpec,
+  SandboxGoneError,
+  SandboxOperationOutcomeUnknownError,
 } from "@capybara-hq/plugin-sdk";
 import { startTestPostgres, startTestRedis, type TestContainer } from "@capybara-hq/testing";
 import { Redis } from "ioredis";
@@ -24,8 +28,6 @@ import { LockService } from "../../src/infra/lock/lock.service.js";
 import { createLogger } from "../../src/log.js";
 import type { DeviceProjectReach } from "../../src/sandbox/device-sandbox.js";
 import { DeviceServices } from "../../src/sandbox/device-services.js";
-import { SandboxLockLostError } from "../../src/sandbox/leases.js";
-import { LoopbackLivePorts } from "../../src/sandbox/loopback-live-ports.js";
 import { PermissionAuthorityEpochStore } from "../../src/sandbox/permission-authority-epochs.js";
 import { PermissionAuthorityLock } from "../../src/sandbox/permission-authority-lock.js";
 import type { PermissionFacts } from "../../src/sandbox/permission-facts.js";
@@ -33,18 +35,15 @@ import type { SandboxService } from "../../src/sandbox/sandbox.service.js";
 import type { SandboxUseContext } from "../../src/sandbox/use-context.js";
 import {
   createFakeSandbox,
-  fakeSandboxMeta,
   fakeSandboxState,
   fakeServiceRunning,
   fakeServiceStarts,
   fakeServiceStateDir,
   fakeWorkspaceDir,
-  holdNextFakeSandboxUpdate,
   readFakeSandboxLimits,
   readFakeSandboxOps,
-  readFakeServiceLoopbackPorts,
-  releaseFakeSandboxUpdate,
 } from "../fixtures/plugins/device-fake/index.js";
+import { fakeNetwork } from "../fixtures/plugins/device-fake/v2.js";
 import { truncateTables } from "../helpers/db.js";
 import { sandboxServiceFor, seedDevice } from "../helpers/sandbox.js";
 import { seedConversation } from "../helpers/tool-fixtures.js";
@@ -80,7 +79,7 @@ let onInOrg: string[];
  * A short lease TTL (renewals every 500 ms), so a hold notices that it must yield within about
  * half a second; the tests wait for its signal, never for a fixed time.
  */
-const service = (): SandboxService =>
+const service = (recordDestruction = vi.fn(async () => {})): SandboxService =>
   sandboxServiceFor({
     db,
     redis,
@@ -91,6 +90,7 @@ const service = (): SandboxService =>
     onInOrg: () => onInOrg,
     config: () => config,
     log: {},
+    operationIntents: { recordDestruction },
     lockPollMs: 20,
     lockTtlMs: 1_500,
   });
@@ -148,7 +148,6 @@ let svc: SandboxService;
 let services: DeviceServices;
 let locks: LockService;
 /** Whether the stubbed device's ceilings allow running outside the sandbox. */
-let loopbackAdmitted: boolean;
 let reach: DeviceProjectReach | undefined;
 let afterAdmission: (() => Promise<void>) | undefined;
 let publishNarrowing: () => Promise<void>;
@@ -163,10 +162,6 @@ afterAll(async () => {
 
 beforeEach(async () => {
   await redis.flushdb();
-  await truncateTables(
-    raw,
-    "capybara.device_instances, capybara.devices, capybara.accounts, capybara.orgs",
-  );
   // stop the services an earlier test left running (destroy kills them), then drop the roots
   if (root) {
     for (const r of await db.selectFrom("device_instances").selectAll().execute())
@@ -174,9 +169,13 @@ beforeEach(async () => {
     await rm(root, { recursive: true, force: true });
   }
   if (rootB) await rm(rootB, { recursive: true, force: true });
+  await truncateTables(
+    raw,
+    "capybara.device_instances, capybara.devices, capybara.accounts, capybara.orgs",
+  );
   root = await mkdtemp(join(tmpdir(), "cap-device-services-"));
   rootB = await mkdtemp(join(tmpdir(), "cap-device-services-b-"));
-  provider = createFakeSandbox(root, { updateMode: "updated" });
+  provider = createFakeSandbox(root);
   onInOrg = ["device-fake", "device-fake-b"];
   providerB = createFakeSandbox(rootB, { services: false });
   config = KernelConfigSchema.parse({
@@ -187,18 +186,16 @@ beforeEach(async () => {
   seed = await seedConversation(raw);
   deviceId = await seedDevice(raw, seed.orgId, seed.accountId);
   svc = service();
-  // the live loopback ports read straight from the test's schema view (no transaction context)
-  const kdb = Object.create(KernelDb.prototype, { db: { value: db } }) as KernelDb;
   locks = new LockService(redis, createLogger("error"));
-  loopbackAdmitted = true;
+
   reach = undefined;
   const facts = {
     deviceSandboxFacts: async () => ({
       box: {
         projectReach: reach,
-        outsideSandbox: loopbackAdmitted,
-        loopbackPorts: loopbackAdmitted,
-        layer: { outsideSandbox: loopbackAdmitted ? null : "org" },
+        outsideSandbox: false,
+        loopbackPorts: false,
+        layer: { outsideSandbox: "org" },
       },
       support: null,
     }),
@@ -221,7 +218,7 @@ beforeEach(async () => {
     );
   services = new DeviceServices(
     svc,
-    new LoopbackLivePorts(kdb),
+
     locks,
     facts,
     {
@@ -239,6 +236,88 @@ beforeEach(async () => {
   );
 });
 
+describe("replacement on retained files", () => {
+  it.each(["gone", "unverified"] as const)(
+    "replaces a suspended instance after %s without losing its files",
+    async (state) => {
+      const record = vi.fn(async () => {});
+      svc = service(record);
+      await svc.ensureRunning(use(), signal());
+      const original = await row();
+      const id = await instanceId();
+      await writeFile(join(fakeWorkspaceDir(root, id), "kept"), "hello");
+      await svc.suspendIdle(new Date(Date.now() + DAY));
+      expect((await row())?.status).toBe("suspended");
+      const resume = vi.spyOn(provider, "resume").mockResolvedValueOnce("gone");
+      const create = vi.spyOn(provider, "create");
+      if (state === "unverified") {
+        vi.spyOn(provider, "destroy").mockRejectedValueOnce(
+          new DeviceReplacementRequiredError("pause uncertain"),
+        );
+        create.mockRejectedValueOnce(new DeviceRequestNotSentError("clock fence"));
+        await expect(svc.ensureRunning(use(), signal())).rejects.toMatchObject({
+          code: "sandbox.busy",
+        });
+        expect(await row()).toMatchObject({ fs_status: "ready", fs_handle: original?.fs_handle });
+        expect(record).not.toHaveBeenCalled();
+      }
+      await svc.ensureRunning(use(), signal());
+      expect(resume).toHaveBeenCalledOnce();
+      expect(create).toHaveBeenCalledTimes(state === "unverified" ? 2 : 1);
+      expect(await row()).toMatchObject({
+        fs_status: "ready",
+        fs_handle: original?.fs_handle,
+        status: "running",
+      });
+      expect(await readFile(join(fakeWorkspaceDir(root, await instanceId()), "kept"), "utf8")).toBe(
+        "hello",
+      );
+      const notice = await redis.get(`capk:sandbox-notice:${deviceId}:${seed.conversationId}`);
+      expect(JSON.parse(notice ?? "null")).toMatchObject({ restarted: true, filesReset: false });
+      if (state === "unverified") expect(record).not.toHaveBeenCalled();
+    },
+  );
+
+  it("refuses an ordinary destroy when pause is unverified", async () => {
+    const record = vi.fn(async () => {});
+    svc = service(record);
+    await svc.ensureRunning(use(), signal());
+    const original = await row();
+    const destroyFiles = vi.spyOn(provider, "destroyFileSystem");
+    vi.spyOn(provider, "destroy").mockRejectedValueOnce(
+      new DeviceReplacementRequiredError("unverified pause"),
+    );
+    await expect(svc.destroyDevice(deviceId)).rejects.toThrow("unverified pause");
+    expect(record).not.toHaveBeenCalled();
+    expect(destroyFiles).not.toHaveBeenCalled();
+    expect((await row())?.fs_handle).toEqual(original?.fs_handle);
+  });
+
+  it("rebuilds after a running instance disappears without replaying uncertain work", async () => {
+    const record = vi.fn(async () => {});
+    svc = service(record);
+    await svc.ensureRunning(use(), signal());
+    const id = await instanceId();
+    await writeFile(join(fakeWorkspaceDir(root, id), "kept"), "yes");
+    vi.spyOn(provider, "destroy").mockRejectedValueOnce(
+      new DeviceReplacementRequiredError("uncertain"),
+    );
+    const op = vi.fn(async () => {
+      throw new SandboxOperationOutcomeUnknownError("uncertain result", {
+        cause: new SandboxGoneError("gone"),
+      });
+    });
+    await expect(svc.withDeviceServices(use(), () => {}, op, signal())).rejects.toThrow(
+      "uncertain result",
+    );
+    expect(op).toHaveBeenCalledOnce();
+    expect(record).not.toHaveBeenCalled();
+    expect(await instanceId()).not.toBe(id);
+    expect(await readFile(join(fakeWorkspaceDir(root, await instanceId()), "kept"), "utf8")).toBe(
+      "yes",
+    );
+  });
+});
 describe("device services", () => {
   it("ensure starts the echo service once", async () => {
     const first = await services.ensure(use(), spec(), signal());
@@ -264,7 +343,7 @@ describe("device services", () => {
         deviceId,
         "fake-ext.echo",
         { id: "generation" },
-        {},
+        { declarations: provider.declarations },
         signal(),
         dispatch,
       ),
@@ -371,9 +450,9 @@ describe("device services", () => {
     const seen: { spec: DeviceServiceSpec; ifRunning: boolean }[] = [];
     const ensure = provider.ensureService?.bind(provider);
     if (!ensure) throw new Error("device-fake has services");
-    provider.ensureService = async (h, spec, sig, opts) => {
+    provider.ensureService = async (h, spec, opts, sig) => {
       seen.push({ spec, ifRunning: opts?.ifRunning === true });
-      return ensure(h, spec, sig, opts);
+      return ensure(h, spec, opts, sig);
     };
     const nameOnly = { name: "fake-ext.echo", runtime: "node", entry: "", args: [], files: {} };
     await services.ensure(use(), spec(), signal(), { ifRunning: true });
@@ -386,128 +465,366 @@ describe("device services", () => {
     expect(seen[2]?.spec).toEqual(nameOnly);
   });
 
-  it("sends the live set with every ensure", async () => {
-    const grant = async (port: number, over: { expired?: boolean; revoked?: boolean } = {}) =>
-      sql`INSERT INTO capybara.device_loopback_grants
-        (id, org_id, device_id, service_id, conversation_id, port, source, expires_at,
-         revoked_at, revoke_reason)
-        VALUES (${randomUUID()}, ${seed.orgId}, ${deviceId}, 'fake-ext.echo', ${seed.conversationId},
-          ${port}, 'owner-panel',
-          ${over.expired ? sql`now() - interval '1 second'` : sql`now() + interval '1 hour'`},
-          ${over.revoked ? sql`now()` : null}, ${over.revoked ? "revoked" : null})`.execute(raw);
-    await services.ensure(use(), spec(), signal());
-    await grant(3999);
-    // neither an expired nor a revoked grant is live
-    await grant(4000, { expired: true });
-    await grant(4001, { revoked: true });
-    await services.ensure(use(), spec(), signal());
-    await services.ensure(use(), spec(), signal(), { ifRunning: true });
-    await grant(3000);
-    expect(
-      await services.refreshLoopback(seed.orgId, deviceId, "fake-ext.echo", signal()),
-    ).toMatchObject({ state: "running" });
-    await sql`UPDATE capybara.device_loopback_grants SET revoked_at = now(), revoke_reason = 'revoked'`.execute(
-      raw,
-    );
-    await services.refresh(use(), "fake-ext.echo", signal());
-    expect(await readFakeServiceLoopbackPorts(root)).toEqual([
-      [],
-      [3999],
-      [3999],
-      [3000, 3999],
-      [],
-    ]);
-    // the refresh of a loopback change applies no limits (no update of the instance)
-    expect((await readFakeSandboxOps(root)).filter((o) => o[0] === "update")).toEqual([]);
-  });
-
-  it("leaves the set out when it is empty or a ceiling refuses loopback ports", async () => {
-    const sent: (readonly number[] | undefined)[] = [];
-    const ensure = provider.ensureService?.bind(provider);
-    if (!ensure) throw new Error("device-fake has services");
-    provider.ensureService = async (h, sp, sig, opts) => {
-      sent.push(opts?.loopbackPorts);
-      return ensure(h, sp, sig, opts);
-    };
-    await services.ensure(use(), spec(), signal());
+  it("sends only baseline rules even with an active loopback grant", async () => {
     await sql`INSERT INTO capybara.device_loopback_grants
-      (id, org_id, device_id, service_id, conversation_id, port, source, expires_at)
-      VALUES (${randomUUID()}, ${seed.orgId}, ${deviceId}, 'fake-ext.echo', ${seed.conversationId},
-        3999, 'owner-panel', now() + interval '1 hour')`.execute(raw);
-    await services.ensure(use(), spec(), signal());
-    // the org closed running outside the sandbox
-    loopbackAdmitted = false;
+        (id, org_id, device_id, service_id, conversation_id, port, source, expires_at)
+        VALUES (${randomUUID()}, ${seed.orgId}, ${deviceId}, 'fake-ext.echo', ${seed.conversationId},
+          3999, 'owner-panel', now() + interval '1 hour')`.execute(raw);
+    const ensure = vi.spyOn(provider, "ensureService");
     await services.ensure(use(), spec(), signal());
     await services.refreshLoopback(seed.orgId, deviceId, "fake-ext.echo", signal());
-    expect(sent).toEqual([undefined, [3999], undefined, undefined]);
-  });
-
-  it("a send of an older set never reaches the device after a newer one", async () => {
-    await services.ensure(use(), spec(), signal());
-    await sql`INSERT INTO capybara.device_loopback_grants
-      (id, org_id, device_id, service_id, conversation_id, port, source, expires_at)
-      VALUES (${randomUUID()}, ${seed.orgId}, ${deviceId}, 'fake-ext.echo', ${seed.conversationId},
-        3999, 'owner-panel', now() + interval '1 hour')`.execute(raw);
-    // the grant's refresh reads {3999} and its send is held at the device
-    const ensure = provider.ensureService?.bind(provider);
-    if (!ensure) throw new Error("device-fake has services");
-    const done: number[][] = [];
-    let entered!: () => void;
-    const held = new Promise<void>((r) => {
-      entered = r;
-    });
-    let release!: () => void;
-    const gate = new Promise<void>((r) => {
-      release = r;
-    });
-    let first = true;
-    provider.ensureService = async (h, sp, sig, opts) => {
-      const ports = [...(opts?.loopbackPorts ?? [])];
-      if (first) {
-        first = false;
-        entered();
-        await gate;
-      }
-      const r = await ensure(h, sp, sig, opts);
-      done.push(ports);
-      return r;
-    };
-    const grantSend = services.refreshLoopback(seed.orgId, deviceId, "fake-ext.echo", signal());
-    await held;
-    // the revoke commits, and its refresh waits for the set lock the grant's send holds
-    await sql`UPDATE capybara.device_loopback_grants SET revoked_at = now(), revoke_reason = 'revoked'`.execute(
-      raw,
-    );
-    const waiting = new Promise<void>((resolve) => {
-      const acquire = locks.acquire.bind(locks);
-      vi.spyOn(locks, "acquire").mockImplementation(async (key, o) => {
-        resolve();
-        return acquire(key, o);
+    expect(ensure.mock.calls).toHaveLength(2);
+    for (const [, , opts] of ensure.mock.calls) {
+      expect(opts).not.toHaveProperty("loopbackPorts");
+      expect(opts.rules).toEqual({
+        writeRoots: "instance",
+        privateHosts: [],
+        publicNetwork: expect.anything(),
       });
-    });
-    const revokeSend = services.refreshLoopback(seed.orgId, deviceId, "fake-ext.echo", signal());
-    await waiting;
-    release();
-    await Promise.all([grantSend, revokeSend]);
-    // the newer set (read after the older send finished) lands last
-    expect(done).toEqual([[3999], []]);
+    }
   });
 });
 
-/**
- * The device's allowlist changed outside a tool call (the panel's allow): `refresh` applies the
- * new limits to the running instance under the exclusive lease, as a use would, before its
- * `ifRunning` ensure, and never resumes or starts anything.
- */
 describe("refresh after an allowlist change", () => {
   const setHosts = (extraHosts: string[]) =>
     sql`UPDATE capybara.orgs SET settings = ${JSON.stringify({
       outsideSandbox: "off",
       deviceNetwork: { ceiling: "allowlist", extraHosts },
     })}::jsonb WHERE id = ${seed.orgId}`.execute(raw);
-  const updates = async () => (await readFakeSandboxOps(root)).filter((o) => o[0] === "update");
-  const lastLimits = async () => (await readFakeSandboxLimits(root)).at(-1);
+  const updates = async () => (await readFakeSandboxOps(root)).filter((o) => o[0] === "stat");
+  const appliedNetwork = async () =>
+    fakeNetwork(root, await instanceId()) as { allowlist: string[] };
   const hold = () => svc.holdForStream(deviceId, seed.orgId, signal());
+
+  it.each(["use", "refresh"])(
+    "quarantines an open instance without allowlist support on %s",
+    async (path) => {
+      provider.declarations.egressAllowlist = false;
+      await sql`UPDATE capybara.orgs SET settings = '{"deviceNetwork":{"ceiling":"open"}}'::jsonb WHERE id = ${seed.orgId}`.execute(
+        raw,
+      );
+      await services.ensure(use(), spec(), signal());
+      const id = await instanceId();
+      await setHosts([]);
+      await expect(
+        path === "use"
+          ? services.ensure(use(), spec(), signal())
+          : services.refresh(use(), spec().name, signal()),
+      ).rejects.toMatchObject({ code: "device.provider_no_allowlist" });
+      expect(await fakeSandboxState(root, id)).toBe("suspended");
+      expect((await row())?.status).toBe("suspended");
+      await expect(svc.ensureRunning(use(), signal())).rejects.toMatchObject({
+        code: "device.provider_no_allowlist",
+      });
+      expect(await fakeSandboxState(root, id)).toBe("suspended");
+    },
+  );
+
+  it.each(["failure", "abort"])(
+    "records pending before narrowing and suspends on %s",
+    async (kind) => {
+      await setHosts(["example.com"]);
+      await services.ensure(use(), spec(), signal());
+      const before = await row();
+      const id = await instanceId();
+      await setHosts([]);
+      const ac = new AbortController();
+      const seen: { fence?: number; generation?: number; limits?: unknown } = {};
+      vi.spyOn(provider, "stat").mockImplementationOnce(async (h, _args, sig) => {
+        const current = await row();
+        Object.assign(seen, {
+          fence: h.networkFence?.token,
+          generation: current?.generation,
+          limits: current?.instance_limits,
+        });
+        if (kind === "abort") {
+          ac.abort(new Error("abort narrowing"));
+          sig.throwIfAborted();
+        }
+        throw new Error("failed narrowing");
+      });
+      await expect(
+        kind === "abort"
+          ? svc.ensureRunning(use(), ac.signal)
+          : services.refresh(use(), spec().name, signal()),
+      ).rejects.toThrow();
+      const after = await row();
+      expect(seen).toMatchObject({
+        fence: expect.any(Number),
+        generation: seen.fence,
+        limits: { pending: { network: { kind: "allowlist" } } },
+      });
+      expect(after?.instance_limits).toMatchObject({
+        ...(before?.instance_limits as object),
+        pending: expect.anything(),
+      });
+      expect(after?.status).toBe("suspended");
+      expect(await fakeSandboxState(root, id)).toBe("suspended");
+      const resume = vi.spyOn(provider, "resume");
+      await svc.ensureRunning(use(), signal());
+      expect(resume.mock.calls[0]?.[0].networkFence?.token).toBeGreaterThan(after?.generation ?? 0);
+      expect((await row())?.instance_limits).not.toHaveProperty("pending");
+    },
+  );
+
+  it("uses committed generations for service calls and ignores a provider-supplied fence", async () => {
+    await setHosts(["example.com"]);
+    const create = provider.create.bind(provider);
+    provider.create = async (args) => ({
+      ...(await create(args)),
+      networkFence: { token: 99999999 },
+    });
+    const ensure = vi.spyOn(provider, "ensureService");
+    await services.ensure(use(), spec(), signal());
+    const first = await row();
+    expect(first?.handle).not.toHaveProperty("networkFence");
+    expect(ensure.mock.calls[0]?.[0].networkFence?.token).toBe(first?.generation);
+    await services.ensure(use(), spec(), signal());
+    expect(ensure.mock.calls[1]?.[0].networkFence?.token).toBe(first?.generation);
+    expect((await row())?.generation).toBeGreaterThan(first?.generation ?? 0);
+  });
+
+  const open = () =>
+    sql`UPDATE capybara.orgs SET settings = '{"deviceNetwork":{"ceiling":"open"}}'::jsonb WHERE id = ${seed.orgId}`.execute(
+      raw,
+    );
+
+  it.each(["request", "stream"])(
+    "checks the network before an existing %s even at machine reach",
+    async (path) => {
+      await setHosts(["example.com"]);
+      await services.ensure(use(), spec(), signal());
+      const sent = vi.spyOn(provider, "serviceRequest");
+      const stream = vi.fn(async () => "opened");
+      const admit = async () => {
+        if (path === "request")
+          return services.request(use(), spec().name, text("ping"), 5000, signal(), {
+            ifRunning: true,
+          });
+        const h = await hold();
+        try {
+          return await services.withConfirmedReach(
+            seed.orgId,
+            deviceId,
+            spec().name,
+            h.h,
+            h.p,
+            h.signal,
+            stream,
+          );
+        } finally {
+          await h.release();
+        }
+      };
+      await setHosts([]);
+      await admit();
+      expect((await appliedNetwork()).allowlist).not.toContain("example.com");
+      expect(path === "request" ? sent : stream).toHaveBeenCalledTimes(1);
+
+      await open();
+      await services.ensure(use(), spec(), signal());
+      provider.declarations.egressAllowlist = false;
+      await setHosts([]);
+      await expect(admit()).rejects.toThrow();
+      expect(path === "request" ? sent : stream).toHaveBeenCalledTimes(1);
+      expect(await fakeSandboxState(root, await instanceId())).toBe("suspended");
+    },
+  );
+
+  it("records a loopback refresh widening so the restored ceiling narrows again", async () => {
+    await setHosts([]);
+    await services.ensure(use(), spec(), signal());
+    await setHosts(["example.com"]);
+    await services.refreshLoopback(seed.orgId, deviceId, spec().name, signal());
+    expect((await appliedNetwork()).allowlist).toContain("example.com");
+    await setHosts([]);
+    await svc.ensureRunning(use(), signal());
+    expect((await appliedNetwork()).allowlist).not.toContain("example.com");
+  });
+
+  it("rejects a held service use if the network changes before dispatch", async () => {
+    await setHosts(["example.com"]);
+    await services.ensure(use(), spec(), signal());
+    const h = await hold();
+    const send = vi.fn(async () => "opened");
+    try {
+      afterAdmission = async () => {
+        await setHosts([]);
+      };
+      await expect(
+        services.withConfirmedReach(seed.orgId, deviceId, spec().name, h.h, h.p, h.signal, send),
+      ).rejects.toThrow();
+      expect(send).not.toHaveBeenCalled();
+    } finally {
+      await h.release();
+    }
+  });
+
+  it("retries an interrupted pending narrowing before a stopped service can skip quarantine", async () => {
+    await setHosts([]);
+    await services.ensure(use(), spec(), signal());
+    await services.stop(use(), spec().name, signal());
+    const before = await row();
+    await setHosts(["example.com"]);
+    const stat = provider.stat.bind(provider);
+    vi.spyOn(provider, "stat").mockImplementationOnce(async (...args) => {
+      await stat(...args);
+      throw new Error("lost reply");
+    });
+    await expect(svc.ensureRunning(use(), signal())).rejects.toThrow("lost reply");
+    expect((await appliedNetwork()).allowlist).toContain("example.com");
+    await setHosts([]);
+    // A second holder committed pending A but crashed before sending it. B is still live.
+    await sql`UPDATE capybara.device_instances SET instance_limits = jsonb_set(instance_limits, '{pending}', ${JSON.stringify(before?.instance_limits)}::jsonb) WHERE device_id = ${deviceId}`.execute(
+      raw,
+    );
+    vi.spyOn(provider, "stat").mockRejectedValueOnce(new Error("retry failed"));
+    await expect(services.refresh(use(), spec().name, signal())).rejects.toThrow("retry failed");
+    expect(await fakeSandboxState(root, await instanceId())).toBe("suspended");
+  });
+
+  it.each(["use", "refresh"])("reconciles an uncertain open resume on %s", async (path) => {
+    provider.declarations.egressAllowlist = false;
+    await open();
+    await svc.ensureRunning(use(), signal());
+    await svc.suspendIdle(new Date(Date.now() + DAY));
+    const resume = provider.resume.bind(provider);
+    vi.spyOn(provider, "resume").mockImplementationOnce(async (...args) => {
+      await resume(...args);
+      throw new Error("resume reply lost");
+    });
+    await expect(svc.ensureRunning(use(), signal())).rejects.toThrow();
+    const instance = await row();
+    const id = await instanceId();
+    expect(await fakeSandboxState(root, id)).toBe("suspended");
+    expect(instance?.instance_limits).toHaveProperty("pending");
+    // Model interruption after a remote resume but before its running commit or stop.
+    await resume(
+      { id, networkFence: { token: instance?.generation ?? 0 } },
+      { rules: { writeRoots: "instance", privateHosts: [], publicNetwork: "open" } },
+      signal(),
+    );
+    await setHosts([]);
+    const action =
+      path === "use"
+        ? svc.ensureRunning(use(), signal())
+        : services.refresh(use(), spec().name, signal());
+    await expect(action).rejects.toMatchObject({ code: "device.provider_no_allowlist" });
+    expect(await fakeSandboxState(root, id)).toBe("suspended");
+    expect((await row())?.status).toBe("suspended");
+  });
+
+  it.each(["off", "on"])(
+    "keeps unstamped cleanup bare with provider %s and never wakes a paused instance",
+    async (state) => {
+      await setHosts([]);
+      await services.ensure(use(), spec(), signal());
+      const id = await instanceId();
+      await sql`UPDATE capybara.device_instances SET instance_limits = instance_limits - 'networkGeneration' WHERE device_id = ${deviceId}`.execute(
+        raw,
+      );
+      if (state === "off") onInOrg = [];
+      else await provider.suspend({ id }, signal());
+      const stat = vi.spyOn(provider, "stat");
+      const resume = vi.spyOn(provider, "resume");
+      const status = vi.spyOn(provider, "serviceStatus");
+      const stop = vi.spyOn(provider, "stopService");
+      expect((await services.status(use(), spec().name, signal()))?.state).toBe(
+        state === "off" ? "running" : "stopped",
+      );
+      await services.stop(use(), spec().name, signal());
+      expect(status.mock.calls[0]?.[0]).toEqual({ id });
+      expect(stop.mock.calls[0]?.[0]).toEqual({ id });
+      expect(stat).not.toHaveBeenCalled();
+      expect(resume).not.toHaveBeenCalled();
+      expect(await fakeServiceRunning(root, id, spec().name)).toBe(false);
+      if (state === "on") expect(await fakeSandboxState(root, id)).toBe("suspended");
+    },
+  );
+
+  it("stops preflight on a deleted unstamped row without a caller deadline", async () => {
+    await setHosts([]);
+    await svc.ensureRunning(use(), signal());
+    const current = await svc.currentInstance(deviceId);
+    if (!current) throw new Error("missing instance");
+    await sql`UPDATE capybara.device_instances SET instance_limits = instance_limits - 'networkGeneration' WHERE device_id = ${deviceId}`.execute(
+      raw,
+    );
+    await sql`UPDATE capybara.devices SET deleted_at = now() WHERE id = ${deviceId}`.execute(raw);
+    const apply = svc.applyLimitsIfRunning.bind(svc);
+    const preflight = vi
+      .spyOn(svc, "applyLimitsIfRunning")
+      .mockImplementationOnce(apply)
+      .mockRejectedValue(new Error("repeated not_running"));
+    const send = vi.fn(async () => {});
+    expect(await svc.ifRunning(deviceId, current, send)).toMatchObject({ kind: "not_running" });
+    expect(preflight).toHaveBeenCalledOnce();
+    expect(send).not.toHaveBeenCalled();
+    expect(await updates()).toHaveLength(0);
+    expect(await svc.ifRunning(deviceId, { ...current, maintenance: true }, send)).toMatchObject({
+      kind: "ran",
+    });
+    expect(send).toHaveBeenCalledOnce();
+    expect(preflight).toHaveBeenCalledOnce();
+  });
+
+  it("publishes an unstamped ready baseline exclusively before allowing a shared reader", async () => {
+    await setHosts([]);
+    await svc.ensureRunning(use(), signal());
+    const before = await row();
+    if (!before) throw new Error("missing instance");
+    await sql`UPDATE capybara.device_instances SET instance_limits = instance_limits - 'networkGeneration' WHERE device_id = ${deviceId}`.execute(
+      raw,
+    );
+    const read = vi.fn(async (_p, h) => {
+      expect(await updates()).toHaveLength(1);
+      expect(h.networkFence.token).toBeGreaterThan(before.generation);
+      expect((await row())?.instance_limits).toMatchObject({
+        networkGeneration: h.networkFence.token,
+      });
+    });
+    await svc.ifRunning(deviceId, { createdAt: before.created_at }, read, signal());
+    expect(read).toHaveBeenCalledOnce();
+  });
+
+  it("refuses an ensure whose policy widens after acquisition without publishing that widening", async () => {
+    await setHosts([]);
+    await svc.ensureRunning(use(), signal());
+    const ensure = vi.spyOn(provider, "ensureService");
+    const verify = svc.verifiedNetwork.bind(svc);
+    vi.spyOn(svc, "verifiedNetwork").mockImplementationOnce(async (...args) => {
+      await setHosts(["example.com"]);
+      return verify(...args);
+    });
+    await expect(services.ensure(use(), spec(), signal())).rejects.toThrow(
+      "Device network authority changed",
+    );
+    expect(ensure).not.toHaveBeenCalled();
+    expect((await appliedNetwork()).allowlist).not.toContain("example.com");
+  });
+
+  it("allows reverse-order publication and reuse by equivalent shared readers", async () => {
+    await setHosts([]);
+    await svc.ensureRunning(use(), signal());
+    const args = {
+      path: "/workspace",
+      rules: {
+        writeRoots: "instance" as const,
+        privateHosts: [],
+        publicNetwork: { allowlist: (await appliedNetwork()).allowlist },
+      },
+    };
+    const current = await svc.currentInstance(deviceId);
+    if (!current) throw new Error("missing instance");
+    const entered = await svc.ifRunning(deviceId, current, async (_, first) => {
+      await service().ifRunning(deviceId, current, async (_, second) => {
+        await provider.stat(second, args, signal());
+        await provider.stat(first, args, signal());
+      });
+      await provider.stat(first, args, signal());
+    });
+    expect(entered.kind).toBe("ran");
+  });
 
   it("applies a widened allowlist to the running instance; the service keeps running and viewers yield", async () => {
     await setHosts([]);
@@ -516,11 +833,7 @@ describe("refresh after an allowlist change", () => {
     await setHosts(["example.com"]);
     expect(await services.refresh(use(), "fake-ext.echo", signal())).toEqual(started);
     expect(await updates()).toHaveLength(1);
-    const applied = await lastLimits();
-    expect(applied?.op).toBe("update");
-    expect(applied?.limits.network.hosts).toContain("example.com");
-    // fenced as a use's update is: it carries the holder's token
-    expect(applied?.fence).toEqual(expect.any(Number));
+    expect((await appliedNetwork()).allowlist).toContain("example.com");
     expect(await fakeServiceStarts(root)).toBe(1);
     // the exclusive lease ended the stream hold (ruling R7): the panel reconnects
     await aborted(h.signal);
@@ -552,26 +865,7 @@ describe("refresh after an allowlist change", () => {
     expect(await updates()).toHaveLength(0);
     expect((await readFakeSandboxOps(root)).some((o) => o[0] === "resume")).toBe(false);
     await services.ensure(use(), spec(), signal());
-    expect(await updates()).toHaveLength(1);
-  });
-
-  it("a provider without update recreates the instance on the kept files: the service ends with it", async () => {
-    provider = createFakeSandbox(root);
-    await setHosts([]);
-    await services.ensure(use(), spec(), signal());
-    const before = await instanceId();
-    await setHosts(["example.com"]);
-    const status = await services.refresh(use(), "fake-ext.echo", signal());
-    // the ifRunning ensure on the new instance finds the service stopped and starts nothing
-    expect(status?.state).toBe("stopped");
-    const after = await instanceId();
-    expect(after).not.toBe(before);
-    expect(await fakeServiceRunning(root, before, "fake-ext.echo")).toBe(false);
-    expect(await fakeServiceStarts(root)).toBe(1);
-    const applied = await lastLimits();
-    expect(applied?.op).toBe("create");
-    expect(applied?.limits.network.hosts).toContain("example.com");
-    expect((await row())?.status).toBe("running");
+    expect((await appliedNetwork()).allowlist).toContain("example.com");
   });
 
   it("a use holding the device on another replica keeps it: refresh waits for it, then applies", async () => {
@@ -692,26 +986,25 @@ describe("refresh after an allowlist change", () => {
     await services.ensure(use(), spec(), signal());
     await setHosts(["example.com"]);
     const signals: AbortSignal[] = [];
-    const update = provider.update?.bind(provider);
-    if (!update) throw new Error("device-fake updates");
-    provider.update = async (h, limits, sig, fence) => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const stat = provider.stat.bind(provider);
+    provider.stat = async (h, args, sig) => {
       signals.push(sig);
-      return update(h, limits, sig, fence);
+      await gate;
+      return stat(h, args, sig);
     };
-    await holdNextFakeSandboxUpdate(root, "panel");
     const ac = new AbortController();
     const refreshed = services.refresh(use(), "fake-ext.echo", ac.signal);
-    await vi.waitFor(
-      async () =>
-        expect((await readFakeSandboxOps(root)).some((o) => o[0] === "update-held")).toBe(true),
-      { timeout: 10_000, interval: 20 },
-    );
+    await vi.waitFor(() => expect(signals).toHaveLength(1));
     const ensuresBefore = (await readFakeSandboxOps(root)).filter(
       (o) => o[0] === "service-if-running",
     ).length;
     ac.abort(new Error("caller gave up"));
     expect(signals[0]?.aborted).toBe(false);
-    await releaseFakeSandboxUpdate(root, "panel");
+    release();
     // the update completes and is recorded, and the ifRunning ensure after it runs on its own
     // budget although the caller's signal is spent (a provider restarts the service there)
     expect((await refreshed)?.state).toBe("running");
@@ -722,30 +1015,25 @@ describe("refresh after an allowlist change", () => {
     expect(await updates()).toHaveLength(1);
     expect((await row())?.status).toBe("running");
     const id = await instanceId();
-    expect((await fakeSandboxMeta(root, id))?.limits.network.hosts).toContain("example.com");
+    expect((await appliedNetwork()).allowlist).toContain("example.com");
     expect(await fakeSandboxState(root, id)).toBe("running");
   });
 
-  it("an update refused as stale loses the lease and recreates nothing", async () => {
+  it("a refused baseline change never records success", async () => {
     await setHosts([]);
     await services.ensure(use(), spec(), signal());
-    const id = await instanceId();
-    // a newer holder's token at the provider, ahead of the device record
-    const meta = await fakeSandboxMeta(root, id);
-    await writeFile(
-      join(root, "instances", id, "meta.json"),
-      JSON.stringify({ ...meta, fence: 1_000_000 }),
-    );
+    const before = await row();
     await setHosts(["example.com"]);
-    await expect(services.refresh(use(), "fake-ext.echo", signal())).rejects.toBeInstanceOf(
-      SandboxLockLostError,
+    vi.spyOn(provider, "stat").mockRejectedValueOnce(new Error("network refusal"));
+    await expect(services.refresh(use(), "fake-ext.echo", signal())).rejects.toThrow(
+      "network refusal",
     );
-    const ops = await readFakeSandboxOps(root);
-    expect(ops.some((o) => o[0] === "stale-fence" && o[2] === "update")).toBe(true);
-    expect(ops.some((o) => o[0] === "destroy")).toBe(false);
-    expect((await readFakeSandboxLimits(root)).filter((e) => e.op === "create")).toHaveLength(1);
-    expect(await instanceId()).toBe(id);
-    expect(await fakeServiceRunning(root, id, "fake-ext.echo")).toBe(true);
+    expect((await row())?.instance_limits).toMatchObject({
+      ...(before?.instance_limits as object),
+      pending: expect.anything(),
+    });
+    await services.refresh(use(), "fake-ext.echo", signal());
+    expect((await appliedNetwork()).allowlist).toContain("example.com");
   });
 
   it("a device deleted while the refresh waited gets nothing applied or recreated", async () => {
@@ -833,7 +1121,7 @@ describe("stream holds", () => {
     await setHosts(["example.com"]);
     // the next use applies the widened allowlist under the exclusive lease
     await services.request(use(), "fake-ext.echo", text("ping"), 5_000, signal());
-    const ops = (await readFakeSandboxOps(root)).filter((o) => o[0] === "update");
+    const ops = (await readFakeSandboxOps(root)).filter((o) => o[0] === "stat");
     expect(ops).toHaveLength(1);
     await aborted(h.signal);
     await h.release();

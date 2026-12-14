@@ -51,7 +51,6 @@ export interface NetworkProblem {
     | "bootstrap-marketplace"
     | "bootstrap-marketplace-url"
     | "bootstrap-haproxy"
-    | "bootstrap-sandbox-runtime"
     | "bootstrap-compose-ref";
   message: string;
 }
@@ -62,19 +61,11 @@ export interface PluginsRepoFiles {
   contexts?: ComposeGitContext[];
   /** Core's socket proxy config, which the device-docker plugin's test copy must equal. */
   haproxy?: { file: string; bytes: Uint8Array };
-  /**
-   * Each runtime file of core's SDK `SANDBOX_RUNTIME_SOURCE` the device-docker image stages, with
-   * the sha256 (hex) digests a staged copy may have (the staged set's digest first, then the
-   * others `accepted` lists): the image's `SHA256SUMS` must list each name with one of them.
-   */
-  sandboxRuntime?: readonly { name: string; sha256s: readonly string[] }[];
 }
 
 const MARKETPLACE_FILE = ".capybara-plugin/marketplace.json";
 /** The device-docker plugin's test copy of core's `docker/sandbox-proxy/haproxy.cfg`. */
 export const PLUGIN_HAPROXY_COPY = "plugins/device-docker/test/sandbox-proxy/haproxy.cfg";
-/** The digests of the SDK runtime files the device-docker image stages (`sha256sum` format). */
-export const PLUGIN_SANDBOX_RUNTIME_SUMS = "plugins/device-docker/image/runtime/SHA256SUMS";
 const dockerfileOf = (c: ComposeGitContext) => `${c.dir}/Dockerfile`;
 const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
@@ -195,7 +186,6 @@ async function checkMarketplace(
   const wanted = [
     MARKETPLACE_FILE,
     ...(extra.haproxy === undefined ? [] : [PLUGIN_HAPROXY_COPY]),
-    ...(extra.sandboxRuntime === undefined ? [] : [PLUGIN_SANDBOX_RUNTIME_SUMS]),
     ...(extra.contexts ?? []).map(dockerfileOf),
   ];
   const url = opts.marketplaceUrl ?? m.url;
@@ -267,59 +257,9 @@ async function checkMarketplace(
   return out;
 }
 
-/** `sha256sum` lines (`<hex>  <name>`, or `<hex> *<name>` in binary mode): name to digest. */
-function parseSums(text: string): Map<string, string> {
-  const out = new Map<string, string>();
-  for (const line of text.split("\n")) {
-    const m = /^([0-9a-fA-F]{64}) [ *](.+?)\r?$/.exec(line);
-    if (m?.[1] !== undefined && m[2] !== undefined) out.set(m[2], m[1].toLowerCase());
-  }
-  return out;
-}
-
-/**
- * `bootstrap-sandbox-runtime`: the device-docker image at the commit stages the SDK runtime files
- * a kernel on core's SDK accepts (`SANDBOX_RUNTIME_SOURCE`: the staged set `files`, or any digest
- * `accepted` lists for that name, e.g. `current` while a runtime change is between its steps); its
- * `SHA256SUMS` must list every file with one of those digests. A mismatch means every device on a
- * current kernel refuses the staged file ("does not match its digest").
- */
-function checkSandboxRuntime(
-  files: Map<string, Uint8Array>,
-  expected: readonly { name: string; sha256s: readonly string[] }[],
-  url: string,
-  at: string,
-): NetworkProblem[] {
-  const fix =
-    "restage the device-docker image in capybara-hq/plugins with the current SDK runtime sources " +
-    "(SANDBOX_RUNTIME_SOURCE.current into plugins/device-docker/image/runtime and its SHA256SUMS), " +
-    "then bump marketplace.commit and the device-docker pin in packages/kernel/bootstrap.json in " +
-    "the same change (tools/checks/README.md, Changing the SDK runtime sources)";
-  const raw = files.get(PLUGIN_SANDBOX_RUNTIME_SUMS);
-  if (raw === undefined) {
-    return [
-      {
-        rule: "bootstrap-sandbox-runtime",
-        message: `${PLUGIN_SANDBOX_RUNTIME_SUMS} is missing at ${at} of ${url}; the device-docker image must stage the SDK runtime files with their digests: ${fix}`,
-      },
-    ];
-  }
-  const sums = parseSums(new TextDecoder().decode(raw));
-  const out: NetworkProblem[] = [];
-  for (const f of expected) {
-    const listed = sums.get(f.name);
-    if (listed !== undefined && f.sha256s.includes(listed)) continue;
-    out.push({
-      rule: "bootstrap-sandbox-runtime",
-      message: `${PLUGIN_SANDBOX_RUNTIME_SUMS} at ${at} of ${url} ${listed === undefined ? `does not list ${f.name}` : `lists ${f.name} as ${listed}`}, but core's SDK accepts ${f.sha256s.join(" or ")} for it (SANDBOX_RUNTIME_SOURCE); devices on this kernel would refuse the staged file: ${fix}`,
-    });
-  }
-  return out;
-}
-
 /**
  * `bootstrap-haproxy`: the device-docker plugin's test copy of the socket proxy config equals
- * core's file byte for byte; `bootstrap-sandbox-runtime` ({@link checkSandboxRuntime});
+ * core's file byte for byte;
  * `bootstrap-compose-ref`: every compose build context pinned to the commit has its Dockerfile there.
  */
 function repoFiles(
@@ -338,9 +278,6 @@ function repoFiles(
       });
     }
   }
-  if (extra.sandboxRuntime !== undefined) {
-    out.push(...checkSandboxRuntime(files, extra.sandboxRuntime, url, at));
-  }
   for (const c of extra.contexts ?? []) {
     if (files.has(dockerfileOf(c))) continue;
     out.push({
@@ -358,7 +295,7 @@ function repoFiles(
  * registry (`bootstrap-npm`) and against the official marketplace at `marketplace.commit`
  * (`bootstrap-marketplace`), the official marketplace URL (`bootstrap-marketplace-url`), and what
  * else core takes from that commit ({@link PluginsRepoFiles}: `bootstrap-haproxy`,
- * `bootstrap-sandbox-runtime`, `bootstrap-compose-ref`). Workspace entries are not published and are left to the offline half.
+ * `bootstrap-compose-ref`). Workspace entries are not published and are left to the offline half.
  */
 export async function checkBootstrapNetwork(
   manifest: BootstrapManifest,
@@ -377,10 +314,7 @@ export async function checkBootstrapNetwork(
   }
   for (const e of npm) out.push(...(await checkNpmEntry(e, opts)));
   const needsRepo =
-    npm.length > 0 ||
-    extra.haproxy !== undefined ||
-    extra.sandboxRuntime !== undefined ||
-    (extra.contexts ?? []).length > 0;
+    npm.length > 0 || extra.haproxy !== undefined || (extra.contexts ?? []).length > 0;
   if (m !== undefined && needsRepo) {
     out.push(...(await checkMarketplace(m, npm, opts, extra)));
   }

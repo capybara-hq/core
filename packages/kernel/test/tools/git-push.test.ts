@@ -23,6 +23,7 @@ import {
 import { decideGitPush, gitRunState } from "../../src/tools/git-push-policy.js";
 import { eventLogFor, legacyDbFor } from "../helpers/conversations.js";
 import { truncateTables } from "../helpers/db.js";
+import { sessionPrincipal } from "../helpers/http.js";
 import { eventsOf } from "../helpers/runs.js";
 import { seedConnector, seedConversation } from "../helpers/tool-fixtures.js";
 import { approvalsFor, configFrom } from "../helpers/tools.js";
@@ -261,7 +262,7 @@ describe("git asks", () => {
 
   it("「这次允许」 is a run grant for that repository in the live run tree only", async () => {
     const a = await ask();
-    const d = await approvals.decide(seed.orgId, a.id, seed.accountId, {
+    const d = await approvals.decide(seed.orgId, a.id, sessionPrincipal(seed.accountId), {
       decision: "approve",
       scope: "once",
     });
@@ -287,7 +288,7 @@ describe("git asks", () => {
 
   it("「这个仓库一直允许」 writes the member's git_push:<repo> allow; later runs push without asking", async () => {
     const a = await ask();
-    await approvals.decide(seed.orgId, a.id, seed.accountId, {
+    await approvals.decide(seed.orgId, a.id, sessionPrincipal(seed.accountId), {
       decision: "approve",
       scope: "always",
     });
@@ -309,7 +310,7 @@ describe("git asks", () => {
     const b = await ask({ connectorId: orgOwned });
     expect(
       await errorCode(
-        approvals.decide(seed.orgId, b.id, seed.accountId, {
+        approvals.decide(seed.orgId, b.id, sessionPrincipal(seed.accountId), {
           decision: "approve",
           scope: "always",
         }),
@@ -319,7 +320,7 @@ describe("git asks", () => {
 
   it("a denial refuses the repository for the run; deny stays deny whatever was granted", async () => {
     const a = await ask();
-    const d = await approvals.decide(seed.orgId, a.id, seed.accountId, {
+    const d = await approvals.decide(seed.orgId, a.id, sessionPrincipal(seed.accountId), {
       decision: "deny",
       reason: "not now",
     });
@@ -328,7 +329,9 @@ describe("git asks", () => {
     expect((await push()).decision).toBe("ask");
     // a run grant never lifts the org's deny
     const b = await ask({}, { repo: "acme/two" });
-    await approvals.decide(seed.orgId, b.id, seed.accountId, { decision: "approve" });
+    await approvals.decide(seed.orgId, b.id, sessionPrincipal(seed.accountId), {
+      decision: "approve",
+    });
     expect((await push({ repo: "acme/two" })).reason).toBe("run_grant");
     await setOrgDefault(personal, "deny");
     expect(await push({ repo: "acme/two" })).toMatchObject({
@@ -344,16 +347,23 @@ describe("git asks", () => {
       VALUES (${seed.orgId}, ${other}, 'admin')`.execute(raw);
     const a = await ask();
     expect(
-      await errorCode(approvals.decide(seed.orgId, a.id, other, { decision: "approve" })),
+      await errorCode(
+        approvals.decide(seed.orgId, a.id, sessionPrincipal(other), { decision: "approve" }),
+      ),
     ).toBe("approval.not_found");
     expect(
       await errorCode(
-        approvals.decide(seed.orgId, a.id, seed.accountId, { decision: "approve" }, "tok-1"),
+        approvals.decide(
+          seed.orgId,
+          a.id,
+          { ...sessionPrincipal(seed.accountId), via: "pat", tokenId: "tok-1" },
+          { decision: "approve" },
+        ),
       ),
     ).toBe("auth.session_required");
     expect(
       await errorCode(
-        approvals.decide(seed.orgId, a.id, seed.accountId, {
+        approvals.decide(seed.orgId, a.id, sessionPrincipal(seed.accountId), {
           decision: "approve",
           hosts: ["github.com"],
         }),
@@ -517,7 +527,9 @@ describe("unattended runs", () => {
   it("a forbidden git:push denies over a run grant of the unattended run", async () => {
     const run = await taskRun(false);
     const a = await ask({ runId: run });
-    await approvals.decide(seed.orgId, a.id, seed.accountId, { decision: "approve" });
+    await approvals.decide(seed.orgId, a.id, sessionPrincipal(seed.accountId), {
+      decision: "approve",
+    });
     expect((await push({ runId: run, unattended: u() })).reason).toBe("run_grant");
     await denyPush("*");
     expect(await push({ runId: run, unattended: u() })).toMatchObject({
@@ -530,7 +542,9 @@ describe("unattended runs", () => {
     const run = await taskRun(true);
     expect((await push({ runId: run })).decision).toBe("ask");
     const a = await ask({ runId: run });
-    await approvals.decide(seed.orgId, a.id, seed.accountId, { decision: "approve" });
+    await approvals.decide(seed.orgId, a.id, sessionPrincipal(seed.accountId), {
+      decision: "approve",
+    });
     const grants = await store.listGrants(db, taskId);
     expect(grants.map((g) => [g.toolKey, g.specHash, g.connectorId])).toEqual([
       ["git:push:acme/app", "git", null],

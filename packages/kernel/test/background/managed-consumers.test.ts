@@ -1,9 +1,6 @@
 import { randomUUID } from "node:crypto";
-import {
-  DeviceOfflineError,
-  EXEC_MERGE_COUNT_MAX,
-  type SandboxExecutionRef,
-} from "@capybara-hq/plugin-sdk";
+import { DeviceOfflineError, deviceExecTag, EXEC_MERGE_COUNT_MAX } from "@capybara-hq/plugin-sdk";
+import { DeviceProtocolError } from "@capybara-hq/plugin-sdk/device-protocol";
 import { startTestPostgres, startTestRedis, type TestContainer } from "@capybara-hq/testing";
 import { Redis } from "ioredis";
 import { sql } from "kysely";
@@ -16,7 +13,7 @@ import { BackgroundTaskStore } from "../../src/background/store.js";
 import { KernelConfigSchema } from "../../src/config/schema.js";
 import { EventLog } from "../../src/conversations/event-log.js";
 import type { EventPayload } from "../../src/conversations/events.js";
-import { kernelDb } from "../../src/db/kernel-schema.js";
+import { type BackgroundExecution, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import type { Account, AccountsService } from "../../src/identity/accounts.js";
 import { KernelConfigService } from "../../src/infra/config/kernel-config.service.js";
@@ -25,7 +22,11 @@ import { TransactionHost } from "../../src/infra/database/transaction-host.js";
 import type { LockService } from "../../src/infra/lock/lock.service.js";
 import { OutboxService } from "../../src/infra/outbox/outbox.service.js";
 import { createLogger } from "../../src/log.js";
+import { SandboxLeases } from "../../src/sandbox/leases.js";
+import { SandboxOperationIntents } from "../../src/sandbox/operation-intents.js";
+import { SandboxOperationReconcileJob } from "../../src/sandbox/operation-reconcile.job.js";
 import { PermissionCeilingWrites } from "../../src/sandbox/permission-ceiling-writes.js";
+import { DeviceProviders } from "../../src/sandbox/providers.js";
 import { SandboxService } from "../../src/sandbox/sandbox.service.js";
 import { taskListTool } from "../../src/tools/builtins/sandbox/task-list.js";
 import {
@@ -96,7 +97,11 @@ afterEach(() => {
   stopAttemptMs = 20_000;
 });
 beforeEach(async () => {
-  await truncateTables(raw, "capybara.accounts, capybara.orgs, capybara.audit_events");
+  // Operation intents have no org foreign key, so TRUNCATE CASCADE misses earlier tasks.
+  await truncateTables(
+    raw,
+    "capybara.accounts, capybara.orgs, capybara.audit_events, capybara.sandbox_operation_intents",
+  );
   await redis.flushdb();
   owner = await accounts.createLocal({ login: "owner", password: PW, displayName: "Owner" });
   added = [];
@@ -128,11 +133,11 @@ const ensureRuns = (conversationId: string) =>
   added.filter((j) => j.name === "ensure-run" && j.jobId.includes(conversationId));
 
 describe("TaskOutput on managed output", () => {
-  it("a 200 KiB burst with more than 20 lines before the first read is delivered byte-exactly across reads", async () => {
+  it("a 48 KiB burst with more than 20 lines before the first read is delivered byte-exactly across reads", async () => {
     const f = await fixture();
-    const lines = Array.from({ length: 9000 }, (_, i) => `line ${i} ${"é😀".repeat(i % 5)}`);
+    const lines = Array.from({ length: 2400 }, (_, i) => `line ${i} ${"é😀".repeat(i % 5)}`);
     const all = Buffer.from(`${lines.join("\n")}\n`, "utf8");
-    expect(all.length).toBeGreaterThan(200 * 1024);
+    expect(all.length).toBeGreaterThan(48 * 1024);
     f.provider.write(new Uint8Array(all));
     // a capacity below 4,096 bytes, as from a small negotiated frame
     f.provider.state.capacity = 3072;
@@ -227,7 +232,7 @@ describe("TaskOutput on managed output", () => {
     expect(r).toContain("Status: failed, exit code 3");
     expect(r).toContain("�");
     const row = await f.taskRow();
-    expect(Number(row.read_offset)).toBe(5);
+    expect(Number(row.read_offset)).toBe(6);
     expect(row).toMatchObject({ status: "failed", exit_code: 3, launch_state: "terminal" });
     const events = await f.finishedEvents();
     expect(events).toHaveLength(1);
@@ -240,10 +245,11 @@ describe("TaskOutput on managed output", () => {
     expect(await f.finishedEvents()).toHaveLength(1);
   });
 
-  it("a timed-out exit is reported as timed out", async () => {
+  it("an exit with no confirmed code retains uncertainty", async () => {
     const f = await fixture();
-    f.provider.exit(137, true);
-    expect(textOf(await f.taskOutput({}))).toContain("Status: timed out, exit code 137");
+    f.provider.exit(null);
+    await f.taskOutput({});
+    expect(await f.taskRow()).toMatchObject({ status: "lost", launch_state: "cancel-pending" });
   });
 
   it("expired output is labelled, moves no cursor and never invents bytes", async () => {
@@ -282,7 +288,7 @@ describe("TaskOutput on managed output", () => {
       .updateTable("background_tasks")
       .set({
         instance_generation: String(MANAGED_GENERATION),
-        execution_ref: JSON.stringify({ ...f.provider.only().ref, operationId: "other" }),
+        execution_ref: JSON.stringify({ ...f.provider.only().ref, tag: "other" }),
       })
       .where("id", "=", f.taskId)
       .execute();
@@ -363,7 +369,7 @@ describe("what a background command's writes became on the machine (#1556)", () 
   it("the poller logs the report with the finish; the completion notice and TaskOutput show it", async () => {
     const f = await fixture();
     f.provider.write("Initialized empty Git repository\n");
-    f.provider.exit(0, false, merge);
+    f.provider.exit(0, merge);
     expect(await poller().pollOnce()).toBe(1);
     const [event] = await f.finishedEvents();
     const payload = event?.payload as EventPayload<"background_task_finished">;
@@ -389,7 +395,7 @@ describe("what a background command's writes became on the machine (#1556)", () 
 
   it("TaskOutput that settles the exit itself shows the report; the reported notice stays one line", async () => {
     const f = await fixture();
-    f.provider.exit(1, false, { mergeError: "the overlay is over its size limit; kept in /o/1" });
+    f.provider.exit(1, { mergeError: "the overlay is over its size limit; kept in /o/1" });
     const r = textOf(await f.taskOutput({}));
     expect(r).toContain("Status: failed, exit code 1");
     expect(r).toContain(
@@ -408,7 +414,7 @@ describe("what a background command's writes became on the machine (#1556)", () 
 
   it("TaskStop on a task that had exited shows the report its stop carried", async () => {
     const f = await fixture();
-    f.provider.exit(0, false, merge);
+    f.provider.exit(0, merge);
     const r = textOf(await f.taskStop());
     expect(r).toContain("had already finished");
     expect(r.endsWith(`${dropped}\n${conflict}`)).toBe(true);
@@ -416,7 +422,7 @@ describe("what a background command's writes became on the machine (#1556)", () 
 
   it("TaskStop on a task the poller finished labels the notes as recorded", async () => {
     const f = await fixture();
-    f.provider.exit(0, false, merge);
+    f.provider.exit(0, merge);
     await poller().pollOnce();
     const r = textOf(await f.taskStop());
     expect(r).toContain("had already finished");
@@ -439,7 +445,7 @@ describe("what a background command's writes became on the machine (#1556)", () 
 
   it("a provider's out-of-bound count is clipped before it is logged", async () => {
     const f = await fixture();
-    f.provider.exit(0, false, { dropped: ["/work/.git"], droppedCount: 2 ** 53 - 1 });
+    f.provider.exit(0, { dropped: ["/work/.git"], droppedCount: 2 ** 53 - 1 });
     expect(await poller().pollOnce()).toBe(1);
     const [event] = await f.finishedEvents();
     const payload = event?.payload as EventPayload<"background_task_finished">;
@@ -451,7 +457,7 @@ describe("what a background command's writes became on the machine (#1556)", () 
 
   it("an exit without a report logs no merge and adds no note", async () => {
     const f = await fixture();
-    f.provider.exit(0, false, { dropped: [], mergeError: "" });
+    f.provider.exit(0, { dropped: [], mergeError: "" });
     await poller().pollOnce();
     const [event] = await f.finishedEvents();
     expect(event?.payload).not.toHaveProperty("merge");
@@ -460,14 +466,14 @@ describe("what a background command's writes became on the machine (#1556)", () 
 });
 
 describe("TaskStop and the stopper on managed tasks", () => {
-  it("stops by exact ref with the five-second grace, reports the last 20 lines once", async () => {
+  it("stops by exact issued tag, reports the last 20 lines once", async () => {
     const f = await fixture();
     f.provider.write(`${Array.from({ length: 40 }, (_, i) => `out ${i}`).join("\n")}\n`);
     const r = textOf(await f.taskStop());
     expect(r).toContain("was stopped");
     expect(r).toContain("out 39");
     expect(r).not.toContain("out 19\n");
-    expect(f.provider.calls.stop).toEqual([{ graceMs: 5000 }]);
+    expect(f.provider.calls.stop).toEqual([f.provider.only().ref.tag]);
     expect(f.provider.calls.forbidden).toEqual([]);
     const row = await f.taskRow();
     expect(row).toMatchObject({ status: "stopped", launch_state: "terminal" });
@@ -527,17 +533,13 @@ describe("TaskStop and the stopper on managed tasks", () => {
     expect(ensureRuns(f.conversationId)).toHaveLength(0);
   });
 
-  it("lost supervision is a lost finish that keeps the uncertain record and owes the exact cancellation", async () => {
+  it("a stop without durable proof remains owed even after supervision is lost", async () => {
     const f = await fixture();
     f.provider.only().stopAs = "lost";
-    const r = textOf(await f.taskStop());
-    expect(r).toContain("is lost");
-    expect(await f.taskRow()).toMatchObject({
-      status: "lost",
-      lost_reason: "supervision_lost",
-      launch_state: "cancel-pending",
-    });
-    expect(await f.intent()).toMatchObject({ state: "revoked", revoke_acknowledged: false });
+    await f.taskStop();
+    expect(await f.taskRow()).toMatchObject({ status: "running", launch_state: "cancel-pending" });
+    expect((await f.intent()).revoke_acknowledged).toBe(false);
+    expect(await f.finishedEvents()).toHaveLength(0);
   });
 
   it("a revocation's cancel-pending task with a ref reaches a terminal state through the exact stop", async () => {
@@ -553,9 +555,24 @@ describe("TaskStop and the stopper on managed tasks", () => {
     expect((await f.taskRow()).launch_state).toBe("cancel-pending");
     expect(await poller().pollOnce()).toBe(1);
     expect(await f.taskRow()).toMatchObject({ status: "stopped", launch_state: "terminal" });
-    expect(f.provider.calls.stop).toEqual([{ graceMs: 5000 }]);
+    expect(f.provider.calls.stop).toEqual([f.provider.only().ref.tag]);
+    expect((await f.intent()).revoke_acknowledged).toBe(true);
     // a revocation's stop is told to the model: the durable wake is owed
     expect(ensureRuns(f.conversationId)).toHaveLength(1);
+  });
+
+  it("does not send a stop through another enrollment on the same generation", async () => {
+    const f = await fixture();
+    await f.db
+      .updateTable("sandbox_operation_intents")
+      .set({ instance_machine_id: randomUUID() })
+      .where("org_id", "=", f.orgId)
+      .where("operation_id", "=", f.operationId)
+      .execute();
+    await f.taskStop();
+    expect(f.provider.calls.stop).toEqual([]);
+    expect(await f.taskRow()).toMatchObject({ status: "running", launch_state: "cancel-pending" });
+    expect((await f.intent()).revoke_acknowledged).toBe(false);
   });
 
   it("a stop claimed before the ref settles through the acknowledged cancellation", async () => {
@@ -570,13 +587,9 @@ describe("TaskStop and the stopper on managed tasks", () => {
     const store = k.app.get(BackgroundTaskStore);
     const entered = barrier();
     const release = barrier();
-    const startFn = f.provider.impl.background?.start.bind(f.provider.impl.background);
-    if (!f.provider.impl.background || !startFn) throw new Error("no background");
-    f.provider.impl.background.start = async (...args) => {
-      const ref = await startFn(...args);
+    f.provider.state.afterStart = async () => {
       entered.resolve();
       await release.promise;
-      return ref;
     };
     const { runInBackgroundManaged } = await import("../../src/tools/builtins/sandbox/bash.js");
     const launch = withOrgScope(f.orgId, async () =>
@@ -589,20 +602,32 @@ describe("TaskStop and the stopper on managed tasks", () => {
       () => "ok",
       (e: unknown) => String(e),
     );
-    await entered.promise;
+    await Promise.race([
+      entered.promise,
+      launch.then((result) => {
+        throw new Error(`Launch ended before dispatch: ${result}`);
+      }),
+    ]);
     const row = await f.taskRow();
     const stopped = await withOrgScope(f.orgId, async () =>
       k.app.get(BackgroundTaskStopper).stop(await getTask(store, row.id), "tool"),
     );
     expect(stopped.status).toBe("running");
     release.resolve();
-    expect(await launch).toMatch(/is being stopped/);
+    expect(await launch).toMatch(/is being stopped|cancellation is in progress/);
     expect(await f.taskRow()).toMatchObject({
       launch_state: "cancel-pending",
       cancel_requested_by: "tool",
       stopping_at: null,
     });
-    expect(await poller().pollOnce()).toBe(1);
+    const job = new SandboxOperationReconcileJob(
+      k.app.get(SandboxOperationIntents),
+      k.app.get(DeviceProviders),
+      store,
+      k.app.get(BackgroundTaskStopper),
+      k.app.get(SandboxLeases),
+    );
+    await withOrgScope(f.orgId, () => job.revoke(f.operationId));
     expect(await f.taskRow()).toMatchObject({ status: "stopped", launch_state: "terminal" });
   });
 });
@@ -871,10 +896,11 @@ describe("HTTP output of managed tasks", () => {
     const out = res.json() as { text: string; truncated: boolean; source: string };
     expect(out.source).toBe("live");
     expect(out.truncated).toBe(true);
-    const expected = bytes.subarray(bytes.length - 5000).toString("utf8");
+    const grown = Buffer.concat([bytes, Buffer.from("GROWN AFTER THE PROBE\n")]);
+    const expected = grown.subarray(grown.length - 5000).toString("utf8");
     expect(expected.endsWith(out.text)).toBe(true);
     expect(expected.length - out.text.length).toBeLessThanOrEqual(1);
-    expect(out.text).not.toContain("GROWN");
+    expect(out.text).toContain("GROWN");
     expect(out.text.split("\n").length).toBeGreaterThan(20);
     // the HTTP read never moves the model's cursor
     expect(Number((await f.taskRow()).read_offset)).toBe(0);
@@ -908,6 +934,24 @@ describe("HTTP output of managed tasks", () => {
     const other = await f.req({ method: "POST", url: "/api/v1/orgs", payload: { name: "Other" } });
     const otherOrg = (other.json() as { org: { id: string } }).org.id;
     expect((await f.req({ method: "GET", url: url(otherOrg) })).statusCode).toBe(404);
+  });
+
+  it("returns HTTP 409 when the provider expired output before a finish event", async () => {
+    const f = await fixture();
+    f.provider.write("expired\n");
+    f.provider.exit(0);
+    f.provider.only().retained = "expired";
+    const res = await f.req({
+      method: "GET",
+      url: `/api/v1/orgs/${f.orgId}/conversations/${f.conversationId}/background-tasks/${f.taskId}/output`,
+    });
+    expect(res.statusCode).toBe(409);
+    expect(res.json()).toMatchObject({
+      error: {
+        code: "background_task.output_unavailable",
+        details: [{ reason: "output_missing", provider: "@managed-consumer-test" }],
+      },
+    });
   });
 
   it("a finished task whose output is lost falls back to its labelled finish summary", async () => {
@@ -1141,16 +1185,16 @@ describe("fix round 1", () => {
       .execute();
     f.provider.exit(0);
     await poller().pollOnce();
-    // the provider no longer offers background supervision
-    const bg = f.provider.impl.background;
-    (f.provider.impl as { background?: unknown }).background = undefined;
-    try {
-      const res = await f.req({ method: "GET", url });
-      expect(res.statusCode).toBe(200);
-      expect(res.json()).toMatchObject({ source: "event", unavailable: { reason: "read_failed" } });
-    } finally {
-      (f.provider.impl as { background?: unknown }).background = bg;
-    }
+    f.provider.state.beforeRead = async () => {
+      throw new DeviceProtocolError("Invalid background tail response");
+    };
+    const res = await f.req({ method: "GET", url });
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toMatchObject({
+      source: "event",
+      text: expect.stringContaining("kept"),
+      unavailable: { reason: "read_failed" },
+    });
   });
 
   it("M5: a tail failure after a successful stop keeps the stopped outcome", async () => {
@@ -1167,8 +1211,8 @@ describe("fix round 1", () => {
     const second = await f.launchAnother();
     const [first, other] = [...f.provider.executions.values()];
     if (!first || !other) throw new Error("two launches expected");
-    f.provider.state.statusFailsFor.add(first.ref.operationId);
-    other.status = { state: "exited", exitCode: 0, timedOut: false };
+    f.provider.state.statusFailsFor.add(first.ref.tag);
+    other.status = { state: "exited", exitCode: 0 };
     expect(await poller().pollOnce()).toBe(1);
     expect(
       (await withOrgScope(f.orgId, () => k.app.get(BackgroundTaskStore).get(second)))?.status,
@@ -1218,10 +1262,9 @@ async function owedClones(
     const id = `bt_cl${"abcdefghijklmnop"[i]}aaa`;
     const operationId = `${"c".repeat(60)}${String(i).padStart(4, "0")}`;
     const ref = {
-      executionId: `x-clone-${i}`,
-      operationId,
       instanceId: base.instance_id,
-      instanceGeneration: base.instance_generation,
+      startedAt: new Date().toISOString(),
+      tag: deviceExecTag(Date.now(), randomUUID()),
     };
     const { id: _id, operation_id: _op, call_id: _call, execution_ref: _ref, ...rest } = base;
     await f.db
@@ -1230,6 +1273,7 @@ async function owedClones(
         ...(rest as never as Record<string, never>),
         id,
         operation_id: operationId,
+        task_tag: ref.tag,
         call_id: `clone-call-${i}`,
         device_id: deviceId,
         launch_state: "cancel-pending",
@@ -1240,6 +1284,18 @@ async function owedClones(
         stopping_at: null,
       } as never)
       .execute();
+    await sql`insert into capybara.sandbox_operation_intents
+        (operation_id,org_id,account_id,device_id,ordinal,method,input_hash,tag,rules,epochs,
+         provider,provider_version,instance_id,instance_created_at,deadline,retain_until,state,
+         execution_id,instance_handle,instance_machine_id,execution_ref)
+      select ${operationId},org_id,account_id,${deviceId},ordinal,method,input_hash,${ref.tag},rules,epochs,
+         provider,provider_version,instance_id,instance_created_at,deadline,retain_until,state,
+         execution_id,instance_handle,(select id from capybara.device_machines
+           where org_id=${f.orgId} and device_id=${deviceId} and revoked_at is null),
+         ${JSON.stringify(ref)}::jsonb
+      from capybara.sandbox_operation_intents where org_id=${f.orgId} and operation_id=${f.operationId}`.execute(
+      f.db,
+    );
     ids.push(id);
   }
   return ids;
@@ -1275,6 +1331,18 @@ describe("owed stops of different devices are delivered side by side", () => {
         had_instance: true,
       })
       .execute();
+    await f.db
+      .insertInto("device_machines")
+      .values({
+        org_id: f.orgId,
+        device_id: other,
+        account_id: owner.id,
+        credential_hash: randomUUID(),
+        name: "Other",
+        os: "darwin",
+        arch: "arm64",
+      })
+      .execute();
     // owed: one stop on the silent device (before the fixture's own task, also owed there) and
     // one on the other device, each an execution the provider owns
     // the silent device's stop comes first in the owed order (older), so a one-by-one delivery
@@ -1289,8 +1357,8 @@ describe("owed stops of different devices are delivered side by side", () => {
         .executeTakeFirstOrThrow();
       const ref = (
         typeof row.execution_ref === "string" ? JSON.parse(row.execution_ref) : row.execution_ref
-      ) as SandboxExecutionRef;
-      f.provider.executions.set(ref.operationId, {
+      ) as BackgroundExecution;
+      f.provider.executions.set(ref.tag, {
         ref,
         output: new Uint8Array(),
         status: { state: "running" },
@@ -1306,10 +1374,10 @@ describe("owed stops of different devices are delivered side by side", () => {
       (
         await f.db
           .selectFrom("background_tasks")
-          .select("operation_id")
+          .select("task_tag")
           .where("id", "=", id)
           .executeTakeFirstOrThrow()
-      ).operation_id;
+      ).task_tag;
     const silentOp = await opOf(silentId as string);
     const otherOp = await opOf(otherId as string);
     let otherSettled!: () => void;
@@ -1319,8 +1387,8 @@ describe("owed stops of different devices are delivered side by side", () => {
     let sawOtherWhileSilent = false;
     const attempted: string[] = [];
     f.provider.state.beforeStop = async (signal, ref) => {
-      attempted.push(ref.operationId);
-      if (ref.operationId === otherOp) {
+      attempted.push(ref.tag);
+      if (ref.tag === otherOp) {
         queueMicrotask(otherSettled);
         return;
       }

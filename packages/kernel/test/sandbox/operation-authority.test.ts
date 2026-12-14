@@ -1,60 +1,36 @@
 import { describe, expect, it } from "vitest";
-import { intersectPermissionScope } from "../../src/sandbox/operation-authority.js";
+import { operationRulesFor } from "../../src/sandbox/operation-authority.js";
 import { permissionScopeHash } from "../../src/sandbox/permission-facts.js";
 
-describe("operation authority intersection", () => {
-  const base = {
-    deviceId: "device",
-    rootConversationId: "root",
-    profileRevision: 1,
-    ceilingRevision: "epoch",
-    operationId: "operation",
-    admitBeforeMs: 1000,
-    actor: { accountId: "owner", conversationId: "root" },
-    tag: "operation",
-    workingRoot: "/work",
-    projectRoot: "/work",
-    writeRoots: ["/work"],
-    allowedHosts: ["api.example.com"],
-    network: "allowlist" as const,
-    boundary: "operation" as const,
-    outsideSandboxCeiling: true,
-  };
-  it("both restricted profiles keep independently bounded roots and hosts", () => {
-    for (const profile of ["request-approval", "approve-for-me"] as const)
-      expect(intersectPermissionScope({ ...base, profile })).toMatchObject({
-        profile,
-        filesystem: { kind: "scoped", projectRoot: "/work", writeRoots: ["/work"] },
-        network: { kind: "allowlist", hosts: ["api.example.com"] },
-      });
-  });
-  it("Full access keeps the sandbox: the same scoped roots and hosts, whatever its ceiling", () => {
-    for (const outsideSandboxCeiling of [true, false])
-      expect(
-        intersectPermissionScope({ ...base, profile: "full-access", outsideSandboxCeiling }),
-      ).toMatchObject({
-        profile: "full-access",
-        filesystem: { kind: "scoped", projectRoot: "/work", writeRoots: ["/work"] },
-        network: { kind: "allowlist", hosts: ["api.example.com"] },
-      });
-  });
-  it("empty restricted allowance denies network and returned grants are immutable copies", () => {
-    const writeRoots = ["/work"];
-    const scope = intersectPermissionScope({
-      ...base,
-      profile: "approve-for-me",
-      allowedHosts: [],
-      network: "none",
-      writeRoots,
+const cloud = {
+  owner: false,
+  outsideSandbox: false,
+  privateHosts: false,
+  hostServices: false,
+  egressAllowlist: true,
+};
+const network = { kind: "allowlist" as const, hosts: ["api.example.com"] };
+describe("operation rules", () => {
+  it("carries the effective allowlist and no owner authority on an instance", () => {
+    const hosts = [...network.hosts];
+    const rules = operationRulesFor(cloud, { ...network, hosts }, ["/work"], ["db.internal:443"]);
+    hosts.push("other.example.com");
+    expect(rules).toEqual({
+      writeRoots: "instance",
+      privateHosts: [],
+      publicNetwork: { allowlist: network.hosts },
     });
-    writeRoots.push("/secret");
-    expect(scope.filesystem).toEqual({
-      kind: "scoped",
-      projectRoot: "/work",
-      writeRoots: ["/work"],
+  });
+  it("refuses unsupported allowlists even when the list is empty", () => {
+    for (const hosts of [network.hosts, []])
+      expect(() =>
+        operationRulesFor({ ...cloud, egressAllowlist: false }, { ...network, hosts }, [], []),
+      ).toThrow(expect.objectContaining({ code: "device.provider_no_allowlist" }));
+  });
+  it("keeps a closed network closed", () => {
+    expect(operationRulesFor(cloud, { ...network, hosts: [] }, [], []).publicNetwork).toEqual({
+      allowlist: [],
     });
-    expect(scope.network).toEqual({ kind: "none" });
-    expect(Object.isFrozen(scope)).toBe(true);
   });
 });
 
@@ -79,40 +55,13 @@ import {
 const ESCALATION_CEILING_WHY = escalationCeilingWhy({ layer: "provider", boundary: "operation" });
 
 describe("per-call sandbox escalation", () => {
-  const base = {
-    deviceId: "device",
-    rootConversationId: "root",
-    profileRevision: 1,
-    ceilingRevision: "epoch",
-    operationId: "operation",
-    admitBeforeMs: 1000,
-    actor: { accountId: "owner", conversationId: "root" },
-    tag: "operation",
-    workingRoot: "/work",
-    projectRoot: "/work",
-    writeRoots: ["/work"],
-    allowedHosts: [],
-    network: "none" as const,
-    boundary: "operation" as const,
-    outsideSandboxCeiling: true,
-  };
-  it("an escalated operation runs outside the sandbox and keeps its profile", () => {
-    for (const profile of ["request-approval", "approve-for-me", "full-access"] as const)
-      expect(intersectPermissionScope({ ...base, profile, escalated: true })).toMatchObject({
-        profile,
-        filesystem: { kind: "device" },
-        network: { kind: "environment" },
-      });
-  });
-  it("an escalation is refused without the outside-sandbox setting", () => {
-    expect(() =>
-      intersectPermissionScope({
-        ...base,
-        profile: "approve-for-me",
-        escalated: true,
-        outsideSandboxCeiling: false,
-      }),
-    ).toThrow(/ceiling/);
+  it("requires both owner and outside-sandbox declarations for an approved call", () => {
+    const owner = { ...cloud, owner: true, outsideSandbox: true };
+    expect(operationRulesFor(owner, network, ["/work"], [], true).outsideSandbox).toBe(true);
+    for (const declarations of [cloud, { ...owner, outsideSandbox: false }])
+      expect(() => operationRulesFor(declarations, network, ["/work"], [], true)).toThrow(
+        /outside the sandbox/,
+      );
   });
   it("the profile chooses the approver: person, review model or none", () => {
     expect(approverForProfile("request-approval")).toBe("person");

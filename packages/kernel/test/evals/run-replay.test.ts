@@ -28,6 +28,7 @@ import { takeSnapshot } from "../../src/evals/snapshot.js";
 import type { TrajectoryDetail, TrajectoryListItem } from "../../src/evals/trajectory.service.js";
 import { EVAL_REPLAY_HOOKS } from "../../src/evals/worker.js";
 import { currentScope } from "../../src/infra/database/org-scope.js";
+import { UNCERTAIN_COMMAND_TEXT } from "../../src/runtime/context/pairing.js";
 import { permissionContextHistory } from "../../src/runtime/context/permission-profile.js";
 import type { PermissionContextPort } from "../../src/runtime/model-call.js";
 import { PermissionContextRecorder } from "../../src/runtime/permission-context.service.js";
@@ -36,7 +37,6 @@ import { SandboxOperationAuthority } from "../../src/sandbox/operation-authority
 import { SandboxOperationIntents } from "../../src/sandbox/operation-intents.js";
 import { PermissionCallGrants } from "../../src/sandbox/permission-call-grants.js";
 import { PermissionFacts } from "../../src/sandbox/permission-facts.js";
-import { PermissionRuntimeReports } from "../../src/sandbox/permission-runtime-reports.js";
 import { CommandReviewService } from "../../src/sandbox/review/review.service.js";
 import { SandboxService } from "../../src/sandbox/sandbox.service.js";
 import { ApprovalsService } from "../../src/tools/approvals.service.js";
@@ -311,6 +311,7 @@ async function seedRun(
     name: string;
     input: unknown;
     content: string;
+    recovery?: "uncertain";
     /** The result's images from Read (`tool_result.media`). */
     media?: NonNullable<EventPayload<"tool_result">["media"]>;
   }[],
@@ -448,7 +449,8 @@ async function seedRun(
           callId: `rec-${runId}-${i}`,
           toolKey: r.name,
           content: r.content,
-          isError: false,
+          isError: r.recovery === "uncertain",
+          ...(r.recovery && { recovery: r.recovery }),
           ...(r.media !== undefined && { media: r.media }),
         },
       },
@@ -922,6 +924,32 @@ describe("整轮回放", () => {
     }
   });
 
+  it.each([
+    { content: UNCERTAIN_COMMAND_TEXT, drift: [] },
+    { content: "Interrupted.", drift: ["tool_recovery_changed"] },
+  ])(
+    "replays uncertain commands verbatim and checks drift for $content",
+    async ({ content, drift }) => {
+      const setId = await createSet();
+      const conv = await createConv(admin, orgId, agentId);
+      const input = { command: "echo hi", description: "Say hi" };
+      const id = randomUUID();
+      await seedRun(conv, id, `tool:Bash:${JSON.stringify(input)}`, [
+        { name: "Bash", input, content, recovery: "uncertain" },
+      ]);
+      await addCase(setId, conv, id);
+      const before = (await readFakeSandboxOps(root)).length;
+      const run = await startRun(setId, {});
+      expect((await finished(run.id)).status).toBe("completed");
+      const [r] = await results(run.id);
+      if (!r) throw new Error("missing replay result");
+      expect(r.drift).toEqual(drift);
+      const result = (await evalEvents(r)).find((e) => e.type === "tool_result");
+      expect(result?.payload).toMatchObject({ recovery: "uncertain", content, isError: true });
+      expect((await readFakeSandboxOps(root)).length).toBe(before);
+    },
+  );
+
   it("Bash matching ignores description: old recordings match new calls and the reverse", async () => {
     const setId = await createSet();
     // recorded before UI refresh B (no description); the model now passes one
@@ -1354,7 +1382,10 @@ describe("整轮回放", () => {
         k.app.get(SandboxOperationAuthority),
         ["previewCall", "resolve", "resolveInvocation", "resolveBrowse", "subjectFor"],
       ],
-      [k.app.get(SandboxOperationIntents), ["admit", "admitBrowse", "claimDispatch"]],
+      [
+        k.app.get(SandboxOperationIntents),
+        ["begin", "browse", "preparation", "kernelRead", "readRules"],
+      ],
       [k.app.get(CommandReviewService), ["review"]],
       [
         k.app.get(PermissionFacts),
@@ -1371,6 +1402,7 @@ describe("整轮回放", () => {
       [
         k.app.get(SandboxService),
         [
+          "ensureRunning",
           "withOperations",
           "withPreparation",
           "withBrowse",
@@ -1387,9 +1419,8 @@ describe("整轮回放", () => {
       [k.app.get(PermissionProfileStore), ["readRoot", "readOwnedRoot", "own"]],
       [
         k.app.get(PermissionCallGrants),
-        ["issueLocked", "findForAdmission", "forExecution", "assertCurrent"],
+        ["issueLocked", "findForAdmission", "grantDirectoriesLocked", "assertCurrent"],
       ],
-      [k.app.get(PermissionRuntimeReports), ["recordSupport"]],
       [
         k.app.get(ApprovalsService),
         ["request", "requestNetwork", "requestGit", "requestCommand", "decide"],

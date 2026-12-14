@@ -48,21 +48,17 @@ function spied(impl: DeviceProvider): DeviceProvider {
     calls.push("create");
     return impl.create(args);
   };
-  w.resume = (h, s) => {
+  w.resume = (h, args, s) => {
     calls.push("resume");
-    return impl.resume(h, s);
+    return impl.resume(h, args, s);
   };
-  w.exec = (h, args) => {
+  w.exec = (h, args, s) => {
     execs.push(args.command);
-    return impl.exec(h, args);
+    return impl.exec(h, args, s);
   };
-  w.killAll = (h, s) => {
-    calls.push("killAll");
-    return impl.killAll(h, s);
-  };
-  w.killTagged = (h, t, s) => {
-    calls.push("killTagged");
-    return impl.killTagged(h, t, s);
+  w.kill = (h, args, s) => {
+    calls.push("kill");
+    return impl.kill(h, args, s);
   };
   return w;
 }
@@ -209,7 +205,7 @@ describe("ifRunning", () => {
     expect(ran).toBe(false);
   });
 
-  it("on the running instance runs fn under a shared lease (tagged execs) and refreshes last_used_at", async () => {
+  it("on the running instance runs fn under a shared lease for supervision and refreshes last_used_at", async () => {
     const s = service();
     const h = await use(s);
     const instance = await s.currentInstance(env());
@@ -225,21 +221,13 @@ describe("ifRunning", () => {
       expect(handle).toEqual(h);
       // an exclusive lease (a suspension, a resume) cannot get in while fn runs
       expect(await leases.tryExclusive(env())).toBeNull();
-      const out = await p.exec(handle, {
-        command: "echo ok",
-        timeoutMs: 5000,
-        maxOutputBytes: 100,
-        signal: sig,
-        actor: actor(),
-      });
-      return out.stdout;
+      sig.throwIfAborted();
+      expect(p.backgroundStatus).toBeTypeOf("function");
+      return handle.id;
     });
-    expect(r).toEqual({ kind: "ran", value: "ok\n" });
+    expect(r).toEqual({ kind: "ran", value: h.id });
     expect(calls).toEqual([]);
-    const tags = (await readFakeSandboxOps(root))
-      .filter((o) => o[0] === "exec" && o[1] === h.id)
-      .map((o) => o[2]);
-    expect(tags.at(-1)).not.toBe("-");
+    expect(execs).toEqual([]);
     expect((await row())?.last_used_at.getTime()).toBeGreaterThan(old.getTime());
     // the lease is released afterwards
     const ex = await leases.tryExclusive(env());

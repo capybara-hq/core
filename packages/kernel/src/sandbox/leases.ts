@@ -20,7 +20,7 @@ import type { KernelLogger } from "../log.js";
  * protocol that lets several holders (every conversation bound to the device, and their
  * sub-agents) use one device's running instance concurrently (shared leases: commands, file
  * reads and writes) while lifecycle changes (create, resume, rebuild, suspend, destroy, reset) stay
- * alone (exclusive leases). Every `device-provider@1` provider runs commands concurrently and kills by tag,
+ * alone (exclusive leases). Every `device-provider@2` provider runs commands concurrently and kills by tag,
  * so there is no single-holder mode. Keys, env = the device id:
  *
  * - `capk:sandbox:<env>`: the lock key: an exclusive holder's token, or `shared` while shared
@@ -166,6 +166,10 @@ for i = 1, #f, 2 do
   end
 end
 return out`);
+
+const HOLDER_LIVE =
+  sharedLeaseReadScript(`if cur == ARGV[1] or redis.call('ZSCORE', KEYS[2], ARGV[1]) then return 1 end
+return 0`);
 
 const abortReason = (signal: AbortSignal): unknown =>
   signal.reason ?? new DOMException("This operation was aborted", "AbortError");
@@ -434,6 +438,12 @@ export class SandboxLeases {
   async deadHolders(env: string): Promise<string[]> {
     const { lock, users } = this.keys(env);
     return (await this.redis.eval(DEAD, 3, lock, users, `${HOLDERS_PREFIX}${env}`)) as string[];
+  }
+
+  /** Keep recovery from racing the dispatcher's own result while its lease is live. */
+  async holderLive(env: string, token: string) {
+    const { lock, users } = this.keys(env);
+    return (await this.redis.eval(HOLDER_LIVE, 2, lock, users, token)) === 1;
   }
 
   /** Removes crashed holders' records whose revocation is owed durably ({@link deadHolders}). */

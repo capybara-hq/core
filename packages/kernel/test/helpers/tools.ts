@@ -115,7 +115,7 @@ export function approvalsFor(
         cpu: 1,
         memoryMb: 512,
         diskMb: 1024,
-        mode: "auto" as const,
+        maxCommandSeconds: 60,
         network: { kind: "open-public" as const, hosts: [] },
       }),
     },
@@ -129,7 +129,8 @@ export function approvalsFor(
     },
     // no network ask is added to a device's list here
     {
-      needsSigning: async () => false,
+      needsOwnerDecision: async () => false,
+      supportsOwnerOperation: async () => false,
       lockNetworkAddSubject: async () => {
         throw new Error("no device list in a hand-built approvals service");
       },

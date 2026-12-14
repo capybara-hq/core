@@ -152,6 +152,11 @@ async function heldDevice(opts: { maxFrameBytes?: number } = {}) {
     ...(opts.maxFrameBytes !== undefined && { maxFrameBytes: opts.maxFrameBytes }),
   });
   open.push(machine);
+  // The first stream publishes the instance network policy through a rules-bearing stat.
+  machine.onRequest((body) => {
+    if ((body as { op?: string }).op === "stat") return { size: 0, isDir: true };
+    throw new Error("Unexpected viewer operation");
+  });
   const opens: unknown[] = [];
   /** Every stream message the machine got, per stream, as text. */
   const streams: string[][] = [];
@@ -243,7 +248,12 @@ function viewer(url: string) {
     const answer = new Promise<string>((resolve) => waiting.push(resolve));
     await opened;
     ws.send(Buffer.from(text, "utf8"));
-    return answer;
+    return Promise.race([
+      answer,
+      closed.then(({ code }) => {
+        throw new Error(`Viewer closed before reply (${code})`);
+      }),
+    ]);
   };
   return { ws, context, closed, roundTrip, opened };
 }

@@ -43,17 +43,13 @@ import { createDb } from "../../src/db/pool.js";
 import { personOf } from "../../src/device-access/person-handles.js";
 import { ConversationDevices } from "../../src/devices/conversation-devices.js";
 import { ExtensionPointDefaults } from "../../src/extensions/point-defaults.js";
-import { ExtensionRegistry } from "../../src/extensions/registry.js";
 import { KernelConfigService } from "../../src/infra/config/kernel-config.service.js";
 import { asPlatform, withOrgScope } from "../../src/infra/database/org-scope.js";
 import { TransactionHost } from "../../src/infra/database/transaction-host.js";
 import { LockService } from "../../src/infra/lock/lock.service.js";
 import { OUTBOX_DISPATCH_FAILS } from "../../src/infra/outbox/outbox.dispatcher.js";
-import { REDIS } from "../../src/infra/tokens.js";
-import { SigningRequests } from "../../src/signing/signing-requests.service.js";
-import { pinTestDeviceKey } from "../helpers/device-signing.js";
 import { asUser, cookieJar } from "../helpers/http.js";
-import { accountsFor } from "../helpers/identity.js";
+import { accountsFor, apiTokensFor } from "../helpers/identity.js";
 import { testMembers } from "../helpers/members.js";
 import { drainOutbox } from "../helpers/outbox.js";
 import {
@@ -309,11 +305,11 @@ describe("targets and the first message", () => {
     });
   });
 
-  it("lists modes with valid signing metadata and rejects malformed metadata", async () => {
+  it("lists modes with valid launch metadata and rejects malformed metadata", async () => {
     const mode = {
       id: "plan",
       label: { zh: "计划", en: "Plan" },
-      signing: { scope: { roots: ["$project"] }, text: "allow_plan" },
+      launch: { agent: "claude", mode: "plan" } as const,
     };
     const options = { ...onDevice(device), modes: [mode] };
     setFakeTargetDevices([options]);
@@ -322,11 +318,11 @@ describe("targets and the first message", () => {
     expect(valid.statusCode, valid.body).toBe(200);
     expect(valid.json().targets[0].target.devices[0].modes).toEqual([mode]);
 
-    for (const signing of [
+    for (const launch of [
       { scope: { roots: [1.5] }, text: "allow_plan" },
       { scope: { roots: ["/"] }, text: "Allow plan" },
     ]) {
-      setFakeTargetDevices([{ ...options, modes: [{ ...mode, signing }] }]);
+      setFakeTargetDevices([{ ...options, modes: [{ ...mode, launch: launch as never }] }]);
       const invalid = await owner({ method: "GET", url });
       expect(invalid.statusCode, invalid.body).toBe(200);
       expect(invalid.json().targets).toEqual([]);
@@ -543,7 +539,12 @@ describe("targets and the first message", () => {
     await waitFor(async () => (await deliveredSeq(id)) === "1", 30_000, "the start settled");
     const start = seen.find((s) => s.method === "start" && s.conversationId === id);
     // The start handle belongs to the owner and is bound to the conversation's device.
-    expect(start?.live).toEqual({ orgId, accountId: ownerId, deviceId: device });
+    expect(start?.live).toEqual({
+      orgId,
+      accountId: ownerId,
+      deviceId: device,
+      invocation: { conversationId: id, call: "start", messageId: expect.any(String) },
+    });
     expect(personOf(start?.person)).toBeNull();
     // Deliver a device-bound call after resetting the probe, before the targets call is recorded.
     hold = true;
@@ -553,8 +554,14 @@ describe("targets and the first message", () => {
     await release();
     await waitFor(async () => (await deliveredSeq(id)) === "2");
     const sent = seen.find((s) => s.method === "send" && s.conversationId === id);
-    expect(sent?.live).toEqual({ orgId, accountId: ownerId, deviceId: device });
+    expect(sent?.live).toEqual({
+      orgId,
+      accountId: ownerId,
+      deviceId: device,
+      invocation: { conversationId: id, call: "send", messageId: expect.any(String) },
+    });
 
+    expect(personOf(sent?.person)).toBeNull();
     const listed = await owner({
       method: "GET",
       url: `/api/v1/orgs/${orgId}/conversation-targets`,
@@ -627,161 +634,6 @@ describe("later calls", () => {
     expect(callsOf(id, "send").map((c) => c.args.text)).toEqual(["x", "y"]);
   });
 
-  it("signs target modes and answers against the exact reserved conversation and reviewed option", async () => {
-    const deviceId = await seedDevice(raw, orgId, ownerId);
-    const signer = await withOrgScope(orgId, async () => {
-      await db
-        .insertInto("device_machines")
-        .values({
-          org_id: orgId,
-          device_id: deviceId,
-          account_id: ownerId,
-          name: "Machine",
-          credential_hash: randomUUID(),
-          os: "linux",
-          arch: "x64",
-        })
-        .execute();
-      return pinTestDeviceKey(db, {
-        orgId,
-        deviceId,
-        accountId: ownerId,
-        origin: "https://cap.example",
-      });
-    });
-    const registry = k.app.get(ExtensionRegistry);
-    const current = registry.current.bind(registry);
-    const inst = current(EXT);
-    if (!inst) throw Error("No target");
-    const deviceAccess = {
-      services: ["echo", "other"],
-      hostServices: ["echo", "other"],
-      signingTexts: { ask: { zh: "允许 {mode}", en: "Allow {mode}" } },
-    };
-    const spy = vi.spyOn(registry, "current").mockImplementation((name) =>
-      name === EXT
-        ? new Proxy(inst, {
-            get: (target, key) =>
-              key === "manifest"
-                ? {
-                    ...target.manifest,
-                    permissions: { ...target.manifest.permissions, deviceAccess },
-                  }
-                : Reflect.get(target, key),
-          })
-        : current(name),
-    );
-    try {
-      const option = {
-        id: "ask",
-        label: { en: "Ask", zh: "询问" },
-        signing: { text: "ask", scope: { mode: "ask", id: "$conversationId" } },
-      };
-      setFakeTargetDevices([{ ...onDevice(deviceId), modes: [option], defaults: { mode: "ask" } }]);
-      const start = {
-        deviceId,
-        message: { text: "hello", clientMessageId: randomUUID(), locale: "en" },
-      };
-      const bad = await firstMessage("", start);
-      expect(bad.body).toContain(
-        "signed options need a single host service until a selector exists",
-      );
-      deviceAccess.hostServices = ["echo"];
-      const offered = await firstMessage("", start);
-      expect(offered.statusCode, offered.body).toBe(409);
-      const { signingRequest, conversationId } = offered.json().error.details[0];
-      expect(signingRequest.statement.text.en).toBe(`Allow ask\nid: ${conversationId}`);
-      const sign = async (r: typeof signingRequest) => {
-        const approval = await signer.sign(r.statement);
-        const res = await owner({
-          method: "POST",
-          url: `/api/v1/orgs/${orgId}/signing-requests/${r.id}/assertion`,
-          payload: approval,
-        });
-        expect(res.statusCode, res.body).toBe(204);
-        return approval;
-      };
-      const approval = await sign(signingRequest);
-      const retry = { ...start, conversationId, signingRequestId: signingRequest.id };
-      expect((await firstMessage("", { ...retry, conversationId: randomUUID() })).statusCode).toBe(
-        422,
-      );
-      const cross = await other({
-        method: "POST",
-        url: `/api/v1/orgs/${orgId}/conversations/first-message`,
-        payload: { target: { extension: EXT, targetKey: "echo" }, ...retry },
-      });
-      expect(cross.statusCode).toBeGreaterThanOrEqual(400);
-      expect(cross.statusCode).toBeLessThan(500);
-      const redis = k.app.get(REDIS);
-      const reservation = JSON.parse(
-        await redis.get(`signing:request:${orgId}:${ownerId}:${signingRequest.id}`),
-      );
-      expect(
-        await withOrgScope(orgId, () =>
-          k.app
-            .get(SigningRequests)
-            .externalResult(orgId, otherId, signingRequest.id, reservation.external.binding),
-        ),
-      ).toBeNull();
-      const second = { ...start, message: { ...start.message, clientMessageId: randomUUID() } };
-      const expired = (await firstMessage("", second)).json().error.details[0];
-      await sign(expired.signingRequest);
-      const key = `signing:request:${orgId}:${ownerId}:${expired.signingRequest.id}`;
-      const ttl = await redis.pttl(key);
-      expect(ttl).toBeGreaterThan(0);
-      expect(ttl).toBeLessThanOrEqual(600_000);
-      expect(await redis.pexpireat(key, Date.now() - 1)).toBe(1);
-      expect(
-        (
-          await firstMessage("", {
-            ...second,
-            conversationId: expired.conversationId,
-            signingRequestId: expired.signingRequest.id,
-          })
-        ).statusCode,
-      ).toBe(422);
-      const created = await firstMessage("", retry);
-      expect(created.statusCode, created.body).toBe(201);
-      await waitFor(async () => callsOf(conversationId, "start")[0]);
-      expect(callsOf(conversationId, "start")[0]?.args).toMatchObject({ approval, mode: "ask" });
-      const duplicate = await firstMessage("", retry);
-      expect(duplicate.statusCode, duplicate.body).toBe(200);
-      expect(duplicate.json().conversation.id).toBe(conversationId);
-      expect((await firstMessage("", { ...retry, message: second.message })).statusCode).toBe(422);
-      expect(callsOf(conversationId, "start")).toHaveLength(1);
-      await withOrgScope(orgId, () =>
-        fakeTargetConversations().appendExternal({
-          orgId,
-          conversationId,
-          events: [
-            {
-              type: "external_request",
-              payload: { requestId: "r", title: "Run?", options: [option] },
-            },
-          ],
-        }),
-      );
-      const answer = (signingRequestId?: string) =>
-        owner({
-          method: "POST",
-          url: `/api/v1/orgs/${orgId}/conversations/${conversationId}/external-requests/r`,
-          payload: { optionId: "ask", signingRequestId },
-        });
-      const challenge = await answer();
-      expect(challenge.statusCode, challenge.body).toBe(409);
-      expect((await answer(signingRequest.id)).statusCode).toBe(422);
-      const ask = challenge.json().error.details[0].signingRequest;
-      const signed = await sign(ask);
-      const done = await answer(ask.id);
-      expect(done.statusCode, done.body).toBe(202);
-      await waitFor(async () => callsOf(conversationId, "answer")[0]);
-      expect(callsOf(conversationId, "answer")[0]?.args.approval).toEqual(signed);
-      expect(errCode(await answer())).toBe("conversation.request_answered");
-    } finally {
-      spy.mockRestore();
-    }
-  });
   it("answer is accepted once and reaches the target", async () => {
     const id = await startConversation("ask me");
     await withOrgScope(orgId, () =>
@@ -792,6 +644,8 @@ describe("later calls", () => {
           {
             type: "external_request",
             payload: {
+              treeId: "tree",
+              turnId: "turn",
               requestId: "req-1",
               title: "Run the tests?",
               options: [
@@ -805,6 +659,64 @@ describe("later calls", () => {
     );
     const url = (requestId: string) =>
       `/api/v1/orgs/${orgId}/conversations/${id}/external-requests/${encodeURIComponent(requestId)}`;
+    const { token } = await apiTokensFor(db).createPersonal(ownerId, { name: "external-test" });
+    const payload = { optionId: "yes" };
+    const denied = await k.http.inject({
+      method: "POST",
+      url: url("req-1"),
+      headers: { authorization: `Bearer ${token}` },
+      payload,
+    });
+    expect(denied.statusCode, denied.body).toBe(403);
+    expect((await other({ method: "POST", url: url("req-1"), payload })).statusCode).toBe(404);
+    expect(
+      (
+        await owner({
+          method: "POST",
+          url: url("req-1"),
+          payload: { ...payload, decision: "allow" },
+        })
+      ).statusCode,
+    ).toBe(400);
+    expect(callsOf(id, "answer")).toHaveLength(0);
+    const pat = await apiTokensFor(db).createPersonal(ownerId, { name: "cli" });
+    const mode = {
+      deviceId: device,
+      agent: "claude",
+      mode: "auto",
+      root: "/work",
+      expectedRevision: 0,
+    };
+    for (const [path, payload] of [
+      [url("req-1"), { optionId: "yes" }],
+      [url("req-1"), { optionId: "no" }],
+      [`/api/v1/orgs/${orgId}/conversations/${id}/local-mode`, mode],
+    ] as const) {
+      const result = await k.http.inject({
+        method: "POST",
+        url: path,
+        payload,
+        headers: { authorization: `Bearer ${pat.token}`, "x-capybara-csrf": "1" },
+      });
+      expect(result.statusCode, result.body).toBe(403);
+      expect(errCode(result)).toBe("auth.session_required");
+    }
+    const service = k.app.get(ExternalConversationsService);
+    await withOrgScope(orgId, async () => {
+      await expect(
+        service.answer(orgId, id, ownerId as never, "req-1", "yes"),
+      ).rejects.toMatchObject({ code: "auth.session_required" });
+      await expect(
+        service.changeLocalMode(orgId, id, ownerId as never, mode),
+      ).rejects.toMatchObject({ code: "auth.session_required" });
+      await expect(service.denyFromCard(orgId, id, otherId, "req-1", "no")).rejects.toMatchObject({
+        code: "conversation.not_found",
+      });
+      // This target has no kernel-verified local denial. A negative label conveys no authority.
+      await expect(service.denyFromCard(orgId, id, ownerId, "req-1", "no")).rejects.toMatchObject({
+        code: "conversation.request_closed",
+      });
+    });
     const unknown = await owner({
       method: "POST",
       url: url("req-2"),
@@ -847,6 +759,8 @@ describe("later calls", () => {
     const request = (requestId: string): ExternalEvent => ({
       type: "external_request",
       payload: {
+        treeId: "tree",
+        turnId: "turn",
         requestId,
         title: "Run the tests?",
         options: [{ id: "yes", label: { zh: "是", en: "Yes" } }],
@@ -1418,6 +1332,8 @@ describe("the mirror", () => {
       {
         type: "external_request",
         payload: {
+          treeId: "tree",
+          turnId: "turn",
           requestId: "pending",
           title: "Continue?",
           options: [{ id: "yes", label: { en: "Yes", zh: "是" } }],
@@ -1482,6 +1398,8 @@ describe("the mirror", () => {
     const request = (requestId: string, options: number, optionId = "o") => ({
       type: "external_request",
       payload: {
+        treeId: "tree",
+        turnId: "turn",
         requestId,
         title: "Pick",
         options: Array.from({ length: options }, (_, i) => ({

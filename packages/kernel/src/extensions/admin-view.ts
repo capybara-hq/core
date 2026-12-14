@@ -22,6 +22,7 @@ import {
   servingKeysOf,
 } from "./approved-permissions.js";
 import { ExtensionBlobs } from "./blobs.js";
+import { bootstrapRefusals } from "./bootstrap-refusals.js";
 import { readExtensionDbLoginStates } from "./db-login-state.js";
 import { ExtensionDbLogins } from "./db-logins.js";
 import { ExtensionDeploymentConfigService } from "./deployment-config.js";
@@ -161,6 +162,10 @@ export class ExtensionAdmin {
 
   private get db(): KernelSchemaDb {
     return this.kdb.db;
+  }
+
+  bootstrapRefusals() {
+    return bootstrapRefusals(this.db);
   }
 
   /**

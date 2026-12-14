@@ -45,6 +45,7 @@ import { JUDGE_PROVIDER_UNAVAILABLE, judge } from "./judge.js";
 import { userRequestOf } from "./plan.js";
 import {
   type DriftReason,
+  recordedRunRecoveryChanged,
   type SubagentTemplateRef,
   subagentCaseChanged,
   subagentStartedOf,
@@ -967,13 +968,14 @@ export class EvalWorker {
     // context the snapshot cannot reproduce), device_sandbox_changed (another rebuilt device
     // sandbox block than the recorded one), device_rules_changed (other owner device rules),
     // model_switched (the candidate replaced the person's
-    // switch), then tool_unmatched
+    // switch), tool_recovery_changed, then tool_unmatched
     const drift: DriftReason[] = [
       ...(subagentCaseChanged(s, resolved) ? (["subagent_changed"] as const) : []),
       ...(out.permissionContextDrift ? (["permission_profile_changed"] as const) : []),
       ...(out.deviceSandboxDrift ? (["device_sandbox_changed"] as const) : []),
       ...(out.deviceRulesDrift ? (["device_rules_changed"] as const) : []),
       ...(resolved.overridesSwitch ? (["model_switched"] as const) : []),
+      ...(recordedRunRecoveryChanged(s) ? (["tool_recovery_changed"] as const) : []),
       ...(out.unmatched > 0 ? (["tool_unmatched"] as const) : []),
     ];
     const baseText = replyParts(baseline.finalContent).text;

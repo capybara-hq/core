@@ -2,6 +2,7 @@ import { DeviceAccessError } from "@capybara-hq/plugin-sdk";
 import { describe, expect, it } from "vitest";
 import {
   consentDetailsOf,
+  HOST_CONSENT_DISABLED_TEXT,
   HOST_CONSENT_GENERIC_TEXT,
   hostConsentText,
   isProviderRefusal,
@@ -49,60 +50,32 @@ describe("consentDetailsOf", () => {
       details,
     });
 
-  it("reads a known reason and a prompt id of the machine's shape, duck-typed", () => {
-    expect(consentDetailsOf(foreign({ reason: "timeout" }))).toEqual({ reason: "timeout" });
-    expect(consentDetailsOf(foreign({ reason: "not-now", prompt: "0a1b2c3d" }))).toEqual({
-      reason: "not-now",
-      prompt: "0a1b2c3d",
-    });
+  it.each(["disabled", "unreadable"] as const)("keeps only the machine reason %s", (reason) => {
+    expect(consentDetailsOf(foreign({ reason, prompt: "deadbeef" }))).toEqual({ reason });
     expect(
       consentDetailsOf(
-        new DeviceAccessError("host_consent_missing", "x", { details: { reason: "full" } }),
+        new DeviceAccessError("host_consent_missing", "untrusted", { details: { reason } }),
       ),
-    ).toEqual({ reason: "full" });
+    ).toEqual({ reason });
   });
 
-  it("drops what it cannot trust", () => {
-    // a prompt of another shape is never repeated
-    for (const prompt of ["0A1B2C3D", "0a1b2c3", "x; rm -rf ~", 12345678])
-      expect(consentDetailsOf(foreign({ reason: "not-now", prompt }))).toEqual({
-        reason: "not-now",
-      });
-    // an unknown or missing reason is no details at all
-    for (const details of [{ reason: "bogus" }, { prompt: "0a1b2c3d" }, "never", null, undefined])
+  it("drops unknown and retired consent details", () => {
+    for (const details of [
+      { reason: "not-now" },
+      { reason: "timeout" },
+      { prompt: "deadbeef" },
+      "never",
+      null,
+      undefined,
+    ]) {
       expect(consentDetailsOf(foreign(details))).toBeUndefined();
+    }
     expect(consentDetailsOf(new Error("x"))).toBeUndefined();
   });
 });
 
-describe("hostConsentText", () => {
-  it("never repeats the provider's message and names a valid prompt", () => {
-    expect(hostConsentText(undefined, "x.y")).toBe(HOST_CONSENT_GENERIC_TEXT);
-    const queued = hostConsentText({ reason: "declined", prompt: "deadbeef" }, "x.y");
-    expect(queued).toContain("capybara-device prompts allow deadbeef, on the computer or over ssh");
-    expect(queued).toContain("Do not retry it in a loop");
-    expect(hostConsentText({ reason: "timeout", prompt: "deadbeef" }, "x.y")).toContain(
-      "It waits there as prompt deadbeef",
-    );
-  });
-
-  // each reason says what happened, what the owner can do, and what the model does next
-  it.each([
-    ["never", /chose never.*capybara-device services enable.*Do not try again/],
-    [
-      "timeout",
-      /If a question was queued.*capybara-device prompts list.*capybara-device prompts allow <id>/,
-    ],
-    ["not-now", /chose Not now for x\.y.*wait about five minutes before asking again/],
-    ["pending", /consent question is still open.*start x\.y ran out of time waiting/],
-    ["declined", /question to allow x\.y was declined or went unanswered.*Ask the user first/],
-    ["changed", /files changed.*asks the owner on the computer/],
-    ["revoked", /withdrew the permission.*asks them on the computer again/],
-    ["full", /as many host services as it can.*capybara-device services revoke/],
-    ["rate_limited", /not showing consent dialogs.*capybara-device prompts list/],
-  ] as const)("says what to do for %s", (reason, re) => {
-    const text = hostConsentText({ reason }, "x.y");
-    expect(text).toMatch(re);
-    expect(text).not.toMatch(/check the path/);
-  });
+it("uses server guidance without echoing service details", () => {
+  expect(hostConsentText(undefined, "x.y")).toBe(HOST_CONSENT_GENERIC_TEXT);
+  expect(hostConsentText({ reason: "unreadable" }, "x.y")).toBe(HOST_CONSENT_GENERIC_TEXT);
+  expect(hostConsentText({ reason: "disabled" }, "x.y")).toBe(HOST_CONSENT_DISABLED_TEXT);
 });

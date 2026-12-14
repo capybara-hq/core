@@ -1,4 +1,3 @@
-import type { PermissionProfile, SandboxPermissionSupport } from "@capybara-hq/plugin-sdk";
 import { describe, expect, it } from "vitest";
 import {
   type ConsentReach,
@@ -13,17 +12,12 @@ import {
   hostGrantCeiling,
   hostGrantRefusal,
   orgHostsOf,
+  ownerDeviceSandbox,
   providerLayerOf,
   reachWithin,
 } from "../../src/sandbox/device-sandbox.js";
 import { loopbackRefusal } from "../../src/sandbox/loopback-grant-records.js";
-import {
-  intersectPermissionScope,
-  type PermissionScopeFacts,
-  sandboxNetworkOf,
-} from "../../src/sandbox/operation-authority.js";
 import { ownNetwork } from "../../src/sandbox/permission-facts.js";
-import { fileScopeOf, networkScopeOf } from "../helpers/scopes.js";
 
 const HOSTS = ["example.com", "registry.npmjs.org"];
 
@@ -215,139 +209,15 @@ describe("effectiveDeviceSandbox", () => {
     expect([box.networkMode, box.layer.network]).toEqual(["allowlist", "provider"]);
   });
 
-  it("the provider layer is its support; with none known, the same layer for every provider", () => {
+  it("the instance provider layer keeps policy intact and grants no crossings", () => {
     // no crossing: the networks open to the device's choice, no per-call host, nothing outside
-    expect(providerLayerOf(null)).toEqual({
+    expect(providerLayerOf()).toEqual({
       boundary: "instance",
       network: { openPublic: true, allowlist: true, perOperationHosts: false },
       outsideSandbox: false,
     });
-    expect(
-      providerLayerOf({
-        version: 2,
-        boundary: "instance",
-        restricted: null,
-        network: { openPublic: false, allowlist: true, perOperationHosts: false },
-        outsideSandbox: false,
-        background: true,
-      }),
-    ).toEqual({
-      boundary: "instance",
-      network: { openPublic: false, allowlist: true, perOperationHosts: false },
-      outsideSandbox: false,
-    });
   });
 });
-
-const facts = (over: Partial<PermissionScopeFacts>): PermissionScopeFacts => ({
-  operationId: "00000000-0000-4000-8000-000000000001",
-  admitBeforeMs: Date.now() + 30000,
-  deviceId: "00000000-0000-4000-8000-000000000002",
-  rootConversationId: "00000000-0000-4000-8000-000000000003",
-  profileRevision: 1,
-  ceilingRevision: "rev",
-  profile: "request-approval",
-  actor: {
-    accountId: "00000000-0000-4000-8000-000000000004",
-    conversationId: "00000000-0000-4000-8000-000000000003",
-  },
-  tag: "t",
-  workingRoot: "/work",
-  projectRoot: "/work",
-  writeRoots: ["/work"],
-  allowedHosts: [],
-  network: "none",
-  boundary: "operation",
-  outsideSandboxCeiling: true,
-  ...over,
-});
-
-const PROFILES: PermissionProfile[] = ["request-approval", "approve-for-me", "full-access"];
-
-describe("admission: the sandbox is the same under every profile", () => {
-  // profile × boundary × network mode → scope; the Full access rows are scoped too
-  const rows = PROFILES.flatMap((profile) =>
-    (["operation", "instance"] as const).flatMap((boundary) =>
-      (["open", "allowlist", "none"] as const).map(
-        (mode) =>
-          [profile, boundary, mode] as [PermissionProfile, "operation" | "instance", typeof mode],
-      ),
-    ),
-  );
-  it.each(rows)(
-    "%s on an %s-boundary device with a %s network is scoped",
-    (profile, boundary, mode) => {
-      const box = effectiveDeviceSandbox(
-        platform({ egress: mode === "none" ? "none" : "allowlist" }),
-        NO_ORG,
-        device({ networkMode: mode === "allowlist" ? "allowlist" : "open" }),
-        boundary === "operation" ? operation : instance,
-      );
-      const network = sandboxNetworkOf(box, null);
-      const scope = intersectPermissionScope(
-        facts({
-          profile,
-          boundary: box.boundary,
-          network,
-          allowedHosts: network === "allowlist" ? box.hosts : [],
-          outsideSandboxCeiling: box.outsideSandbox,
-        }),
-      );
-      expect(fileScopeOf(scope).kind).toBe("scoped");
-      expect(networkScopeOf(scope).kind).toBe(
-        mode === "open" ? "open-public" : mode === "allowlist" ? "allowlist" : "none",
-      );
-      if (boundary === "instance") {
-        // the instance is the sandbox: its whole filesystem, never outside
-        expect(scope.filesystem).toEqual({
-          kind: "scoped",
-          projectRoot: "/work",
-          writeRoots: ["/", "/work"],
-        });
-        expect(box.outsideSandbox).toBe(false);
-      } else
-        expect(scope.filesystem).toEqual({
-          kind: "scoped",
-          projectRoot: "/work",
-          writeRoots: ["/work"],
-        });
-    },
-  );
-
-  it("only an escalated call within the outside-sandbox ceiling gets the device pair", () => {
-    for (const profile of PROFILES) {
-      const scope = intersectPermissionScope(facts({ profile, escalated: true }));
-      expect([fileScopeOf(scope).kind, networkScopeOf(scope).kind]).toEqual([
-        "device",
-        "environment",
-      ]);
-      expect(() =>
-        intersectPermissionScope(facts({ profile, escalated: true, outsideSandboxCeiling: false })),
-      ).toThrow(/outside the sandbox/);
-      expect(() =>
-        intersectPermissionScope(facts({ profile, escalated: true, boundary: "instance" })),
-      ).toThrow(/outside the sandbox/);
-    }
-  });
-
-  it("an instance-boundary device keeps its base allowlist", () => {
-    const scope = intersectPermissionScope(
-      facts({ boundary: "instance", network: "allowlist", allowedHosts: ["example.com"] }),
-    );
-    expect(scope.network).toEqual({ kind: "allowlist", hosts: ["example.com"] });
-  });
-});
-
-describe("sandboxNetworkOf", () => {
-  it("an open network stays within a cloud instance's applied outer boundary", () => {
-    const box = effectiveDeviceSandbox(platform(), NO_ORG, device(), instance);
-    expect(sandboxNetworkOf(box, { kind: "open-public" })).toBe("open-public");
-    expect(sandboxNetworkOf(box, { kind: "allowlist", hosts: ["example.com"] })).toBe("allowlist");
-    expect(sandboxNetworkOf(box, { kind: "none" })).toBe("none");
-    expect(sandboxNetworkOf(box, { kind: "host-environment" })).toBe("open-public");
-  });
-});
-
 describe("a device's own allowlist", () => {
   it("is the same for every provider: an empty one follows the org's hosts", () => {
     for (const provider of [operation, instance]) {
@@ -656,56 +526,24 @@ describe("the Full access consent reach", () => {
   });
 });
 
-describe("loopback port grants", () => {
-  const supporting: DeviceSandboxProviderLayer = {
-    ...operation,
-    network: { ...operation.network, loopbackPorts: true },
+it("a provider declaration cannot authorize loopback grants", () => {
+  const box = effectiveDeviceSandbox(
+    platform(),
+    {},
+    { networkMode: null, networkHosts: [] },
+    providerLayerOf(),
+  );
+  expect(loopbackRefusal(box, null)).toContain("cannot open");
+});
+it("requires both outside-sandbox capability and enrollment consent for loopback", () => {
+  const owner = {
+    owner: true,
+    outsideSandbox: true,
+    privateHosts: true,
+    egressAllowlist: false,
+    hostServices: true,
   };
-  const support = (over: { loopbackPorts?: boolean } = {}): SandboxPermissionSupport =>
-    ({
-      version: 2,
-      boundary: "operation",
-      restricted: { filesystem: true, network: true, native: true, concurrentScopes: true },
-      network: {
-        openPublic: true,
-        allowlist: true,
-        perOperationHosts: true,
-        ...(over.loopbackPorts !== undefined && { loopbackPorts: over.loopbackPorts }),
-      },
-      outsideSandbox: true,
-      background: true,
-    }) as SandboxPermissionSupport;
-
-  it("opens loopback ports only with outside-sandbox and provider support", () => {
-    expect(effectiveDeviceSandbox(platform(), NO_ORG, device(), supporting).loopbackPorts).toBe(
-      true,
-    );
-    expect(
-      effectiveDeviceSandbox(platform({ outsideSandbox: "off" }), NO_ORG, device(), supporting)
-        .loopbackPorts,
-    ).toBe(false);
-    expect(
-      effectiveDeviceSandbox(platform(), { outsideSandbox: "off" }, device(), supporting)
-        .loopbackPorts,
-    ).toBe(false);
-    expect(effectiveDeviceSandbox(platform(), NO_ORG, device(), operation).loopbackPorts).toBe(
-      false,
-    );
-    // the provider layer carries the support's flag
-    expect(providerLayerOf(support({ loopbackPorts: true })).network.loopbackPorts).toBe(true);
-  });
-
-  it("words each loopback refusal", () => {
-    const open = effectiveDeviceSandbox(platform(), NO_ORG, device(), supporting);
-    expect(loopbackRefusal(open, support({ loopbackPorts: true }), "the org keeps it off")).toBe(
-      "running outside the sandbox is not possible here (the org keeps it off)",
-    );
-    expect(loopbackRefusal(open, support(), null)).toBe(
-      "this device's provider cannot open a local port to a device service",
-    );
-    expect(loopbackRefusal(open, null, undefined)).toBe(
-      "this device's provider cannot open a local port to a device service",
-    );
-    expect(loopbackRefusal(open, support({ loopbackPorts: true }), null)).toBeNull();
-  });
+  expect(ownerDeviceSandbox(owner, false).loopbackPorts).toBe(false);
+  expect(ownerDeviceSandbox({ ...owner, outsideSandbox: false }, true).loopbackPorts).toBe(false);
+  expect(ownerDeviceSandbox(owner, true).loopbackPorts).toBe(true);
 });

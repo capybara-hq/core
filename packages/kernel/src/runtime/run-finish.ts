@@ -1,5 +1,6 @@
 import { Inject, Injectable } from "@nestjs/common";
 import { sql } from "kysely";
+import { z } from "zod";
 import { AutomationRunTracker } from "../automations/run-tracker.js";
 import { agentIdOf } from "../conversations/conversation-agent.js";
 import { type AppendEvent, EventLog } from "../conversations/event-log.js";
@@ -13,9 +14,12 @@ import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { recordRun } from "../infra/metrics/kernel-metrics.js";
 import { OutboxService } from "../infra/outbox/outbox.service.js";
+import { ServiceNetworks } from "../sandbox/service-networks.js";
 import { ApprovalsService } from "../tools/approvals.service.js";
+import { ToolPipeline } from "../tools/pipeline.js";
 import { QuestionsService } from "../tools/questions.service.js";
 import { oweIdleCompaction } from "./idle-compaction-jobs.js";
+import { assistantIdemKey } from "./model-call.js";
 import {
   ACTIVE_RUN_STATUSES,
   lockWaitRowsIn,
@@ -26,6 +30,16 @@ import {
 import { isLive } from "./run-liveness.js";
 import { pairStoppedForks } from "./subagents/skill-fork.js";
 import { oweDeliverToParent, oweStopChildren } from "./subagents/tree-jobs.js";
+
+// Only display fields are needed to format a recorded result. A missing or malformed
+// assistant input must never prevent a run from ending.
+const commandInput = z
+  .object({
+    command: z.string().catch(""),
+    description: z.string().optional().catch(undefined),
+    timeout: z.number().optional().catch(undefined),
+  })
+  .catch({ command: "" });
 
 export interface FinishRunArgs {
   conversationId: string;
@@ -73,12 +87,14 @@ export class RunFinish {
     private readonly taskRuns: Pick<AutomationRunTracker, "onRunFinished">,
     /** The run's git tickets are revoked after the commit (its fetch summaries are owed). */
     @Inject(GitRunEnd) private readonly gitRunEnd: Pick<GitRunEnd, "revokeTickets" | "hasFetches">,
+    @Inject(ServiceNetworks) private readonly grantNetworks: Pick<ServiceNetworks, "invalidate">,
     /** The run's end owes the conversation's ensure-run backstop (transactional outbox spec §6). */
     @Inject(OutboxService) private readonly outbox: Pick<OutboxService, "add">,
     /** A finished run's pending approvals are cancelled in its terminal transaction. */
     @Inject(ApprovalsService) private readonly approvals: Pick<ApprovalsService, "cancelPendingIn">,
     /** ... and its pending input requests. */
     @Inject(QuestionsService) private readonly questions: Pick<QuestionsService, "cancelPendingIn">,
+    @Inject(ToolPipeline) private readonly pipeline: Pick<ToolPipeline, "recoverBashIn">,
   ) {}
 
   /**
@@ -119,6 +135,7 @@ export class RunFinish {
       .select((eb) => [
         "kind",
         "org_id",
+        "device_id",
         "deleted_at",
         "agent_id",
         "subject",
@@ -145,6 +162,7 @@ export class RunFinish {
     if (!run || TERMINAL_STATUSES.has(run.status)) return null;
     if (pending.approvals) await this.approvals.cancelPendingIn(a.runId);
     if (pending.questions) await this.questions.cancelPendingIn(a.runId);
+    if (conv) await this.recoverCommands(a, conv.org_id, run.trigger_account_id);
     await pairStoppedForks(t, this.eventLog, a.runId);
     const [ev] = await this.eventLog.appendIn(a.conversationId, [
       { ...a.event, runId: a.runId, idemKey: `${a.event.type}:${a.runId}` },
@@ -169,6 +187,8 @@ export class RunFinish {
       .set({ status: a.status, finished_at: sql`now()`, execution_id: null })
       .where("id", "=", a.runId)
       .execute();
+    if (conv?.device_id)
+      await this.grantNetworks.invalidate(conv.org_id, conv.device_id, a.conversationId);
     await this.taskRuns.onRunFinished(a.runId, a.status, failureMessage(a.event));
     // the subject's plugin hears of the end in this transaction (observe-only, delivered later);
     // a compact run was never announced, so it has no end to tell
@@ -248,6 +268,57 @@ export class RunFinish {
     }
     if (conv?.org_live) await this.oweTreeWork(a, conv.kind, conv.org_id);
     return seq;
+  }
+
+  /** Under both terminal locks, pair each started Bash call once, including repeated attempts. */
+  private async recoverCommands(
+    { conversationId, runId }: FinishRunArgs,
+    orgId: string,
+    accountId: string,
+  ) {
+    const starts = await this.kdb.db
+      .selectFrom("conversation_events as start")
+      .select("start.payload")
+      .where("start.org_id", "=", orgId)
+      .where("start.conversation_id", "=", conversationId)
+      .where("start.run_id", "=", runId)
+      .where("start.type", "=", "tool_call_started")
+      .where(sql<boolean>`start.payload->>'toolKey' = 'Bash'`)
+      .where((eb) =>
+        eb.not(
+          eb.exists(
+            eb
+              .selectFrom("conversation_events as result")
+              .select("result.seq")
+              .whereRef("result.org_id", "=", "start.org_id")
+              .whereRef("result.conversation_id", "=", "start.conversation_id")
+              .whereRef("result.run_id", "=", "start.run_id")
+              .where("result.type", "=", "tool_result")
+              .where(sql<boolean>`result.payload->>'callId' = start.payload->>'callId'`),
+          ),
+        ),
+      )
+      .orderBy("start.seq")
+      .execute();
+    const seen = new Set<string>();
+    for (const row of starts) {
+      const { step, callId } = row.payload as { step: number; callId: string };
+      if (typeof callId !== "string" || !Number.isSafeInteger(step) || step < 0 || seen.has(callId))
+        continue;
+      seen.add(callId);
+      const msg = await this.eventLog.findByIdem(conversationId, assistantIdemKey(runId, step));
+      const call =
+        msg?.type === "assistant_message" && Array.isArray(msg.payload?.content)
+          ? msg.payload.content.find((b) => b?.type === "tool_call" && b.id === callId)
+          : undefined;
+      await this.pipeline.recoverBashIn(
+        { orgId, accountId, conversationId, runId, step },
+        {
+          id: callId,
+          input: commandInput.parse(call?.type === "tool_call" ? call.input : undefined),
+        },
+      );
+    }
   }
 
   /** {@link finishIn}'s owed stops and delivery of a run's sub-agent tree. */

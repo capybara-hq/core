@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 import type { ModelRequest } from "@capybara-hq/plugin-sdk";
 import { startTestPostgres, startTestRedis, type TestContainer } from "@capybara-hq/testing";
 import { Redis } from "ioredis";
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { KernelConfig } from "../../src/config/schema.js";
 import { conversationTopic, EventLog } from "../../src/conversations/event-log.js";
 import type { ConversationEvent } from "../../src/conversations/events.js";
@@ -25,6 +25,8 @@ import { REDIS } from "../../src/infra/tokens.js";
 import { ProviderRegistry } from "../../src/runtime/providers.js";
 import { RunDrafts } from "../../src/runtime/run-drafts.js";
 import { ConversationStreams } from "../../src/runtime/stream.js";
+import { SandboxOperationIntents } from "../../src/sandbox/operation-intents.js";
+import { SandboxService } from "../../src/sandbox/sandbox.service.js";
 import { truncateTables } from "../helpers/db.js";
 import { onlyBuiltins } from "../helpers/disabled-tools.js";
 import { asUser, type CookieJar, cookieJar } from "../helpers/http.js";
@@ -1371,16 +1373,22 @@ describe("streaming tool input, end to end (spec 2026-11-26)", () => {
     return conv;
   }
 
-  /** The write_base kernel read rows of a conversation's runs (a run row with no tool call). */
-  const kernelReadRows = (conv: string) =>
-    db
-      .selectFrom("sandbox_operation_intents")
-      .select(["operation_id", "method", "state", "run_id", "call_id", "created_at", "updated_at"])
-      .where("conversation_id", "=", conv)
-      .where("call_id", "is", null)
-      .where("run_id", "is not", null)
-      .orderBy("created_at")
-      .execute();
+  /** Read-only operations have no intent. Observe the full read, including the provider callback. */
+  function observeBaseReads() {
+    const reads = vi.spyOn(k.app.get(SandboxService), "withKernelRead");
+    onTestFinished(() => {
+      reads.mockRestore();
+    });
+    return (conv: string, runId?: string) =>
+      reads.mock.calls.flatMap(([, read], index) =>
+        read.purpose === "write_base" &&
+        read.claim.conversationId === conv &&
+        (runId === undefined || read.claim.runId === runId)
+          ? [reads.mock.settledResults[index]?.type]
+          : [],
+      );
+  }
+
   const toolRows = (conv: string) =>
     db
       .selectFrom("sandbox_operation_intents")
@@ -1509,6 +1517,7 @@ describe("streaming tool input, end to end (spec 2026-11-26)", () => {
     });
 
     it("gives no base for an unread file or a new file; the Write runs as before", async () => {
+      const baseReads = observeBaseReads();
       const existing = await onDevice("unread.py", "keep me\n");
       // positive control, same app: a conversation that read a file gets its base while held
       const readPath = await onDevice("control.py", "control\n");
@@ -1518,13 +1527,13 @@ describe("streaming tool input, end to end (spec 2026-11-26)", () => {
       expect(toolDeltas(withBase.sse.messages).filter((d) => d.delta === "tool_base")).toHaveLength(
         1,
       );
-      expect((await kernelReadRows(control)).length).toBeGreaterThan(0);
+      expect(baseReads(control).length).toBeGreaterThan(0);
 
       // an existing file the conversation never read: the held stream completes, no read was made
       const conv = await createConv(owner, orgId, agentId);
       const first = await runStreamed(conv, writeInput(existing), heldAtEnd(writeInput(existing)));
       first.sse.close();
-      expect(await kernelReadRows(conv)).toEqual([]);
+      expect(baseReads(conv)).toEqual([]);
       expect(toolDeltas(first.sse.messages).some((d) => d.delta === "tool_base")).toBe(false);
       expect(toolDeltas(first.sse.messages).some((d) => d.delta === "tool_start")).toBe(true);
       const refused = ofType(first.events, "tool_result").at(-1);
@@ -1536,7 +1545,7 @@ describe("streaming tool input, end to end (spec 2026-11-26)", () => {
       const fresh_in = writeInput("/workspace/brand-new.py");
       const second = await runStreamed(fresh, fresh_in, heldAtEnd(fresh_in));
       second.sse.close();
-      expect(await kernelReadRows(fresh)).toEqual([]);
+      expect(baseReads(fresh)).toEqual([]);
       expect(toolDeltas(second.sse.messages).some((d) => d.delta === "tool_base")).toBe(false);
       expect(ofType(second.events, "tool_result").at(-1)?.payload, "new file result").toMatchObject(
         {
@@ -1607,23 +1616,33 @@ describe("streaming tool input, end to end (spec 2026-11-26)", () => {
       expect((last.offset as number) + (last.text as string).length).toBe(finalJson.length);
     });
 
-    it("settles every base read before the step ends: all read intents are terminal, the Write's own comes after", async () => {
+    it("settles every base read before the Write begins its durable operation", async () => {
       const path = await onDevice("order.py", "order = 1\n");
       const conv = await conversationThatRead(path);
+      const baseReads = observeBaseReads();
+      const intents = k.app.get(SandboxOperationIntents);
+      const begin = intents.begin.bind(intents);
+      const atWrite: ReturnType<typeof baseReads>[] = [];
+      const spy = vi.spyOn(intents, "begin").mockImplementation((...args) => {
+        const [ctx, invocation, , operation] = args;
+        if (ctx.holderConversationId === conv && operation === "writeFile")
+          atWrite.push(baseReads(conv, invocation.claim.runId));
+        return begin(...args);
+      });
+      onTestFinished(() => {
+        spy.mockRestore();
+      });
       const { sse, events } = await runStreamed(conv, writeInput(path), heldForBase);
       sse.close();
       const runId = ofType(events, "assistant_message").at(-1)?.runId as string;
-      const reads = (await kernelReadRows(conv)).filter((r) => r.run_id === runId);
-      // no read outlives its step: every base read exists and is terminal once the run finished
+      const reads = baseReads(conv, runId);
       expect(reads.length).toBeGreaterThan(0);
-      for (const r of reads) expect(r.state).toBe("completed");
-      // the Write's own operation (the tool's intent) was created after the last read ended
+      for (const state of reads) expect(state).toBe("fulfilled");
+      // Compare with the snapshot at dispatch to catch late starts as well as pending reads.
+      expect(atWrite).toEqual([reads]);
       const writes = (await toolRows(conv)).filter((r) => r.method === "writeFile");
       expect(writes).toHaveLength(1);
-      const lastReadEnd = Math.max(...reads.map((r) => r.updated_at.getTime()));
-      expect((writes[0] as { created_at: Date }).created_at.getTime()).toBeGreaterThanOrEqual(
-        lastReadEnd,
-      );
+      expect(writes[0]?.state).toBe("completed");
     });
   });
 

@@ -1,0 +1,283 @@
+import { createHash } from "node:crypto";
+import { lstatSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { join } from "node:path";
+import {
+  DEVICE_SERVICE_ID_RE,
+  LOCAL_AGENT_PLACEMENT_TREE_LIMIT,
+  parseServicePlacement,
+  type ServicePlacement,
+  type TreeStop,
+} from "@capybara-hq/plugin-sdk";
+import { currentBootId } from "../boot-id.js";
+import { writePrivate } from "../state.js";
+
+const hash = (id: string) => createHash("sha256").update(id).digest("hex");
+interface Bucket extends ServicePlacement {
+  machineId?: string;
+  bootId?: string;
+  retiredBootId?: string;
+  retiredMachineId?: string;
+  digest: string;
+  entry: string;
+  retired?: string;
+  retiredCurrent?: true;
+  /** Only an explicit terminal outcome permits replacement. A token is still owed. */
+  launch?: "never" | "exited" | { token: string };
+  pending: string[];
+  unsent?: string[];
+  stopping: string[];
+  stopped: string[];
+}
+
+/** Only the supervisor installs placements. The daemon owns the individual terminal fences. */
+export class Placements {
+  constructor(private dir: string) {}
+  private file(name: string) {
+    return join(this.dir, "placements", `${name}.json`);
+  }
+  names() {
+    let files: string[];
+    try {
+      files = readdirSync(join(this.dir, "placements"));
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+      throw error;
+    }
+    return files
+      .filter((f) => f.endsWith(".json"))
+      .map((f) => {
+        const name = f.slice(0, -5);
+        if (!DEVICE_SERVICE_ID_RE.test(name)) throw Error("Invalid placement file");
+        return name;
+      });
+  }
+  private receipts(name: string, id: string) {
+    let dir = this.dir;
+    for (const part of ["svc-host", name, ".cap-tree-stops", hash(id)]) {
+      dir = join(dir, part);
+      let st: ReturnType<typeof lstatSync>;
+      try {
+        st = lstatSync(dir);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
+        throw error;
+      }
+      if (
+        !st.isDirectory() ||
+        st.uid !== process.getuid?.() ||
+        st.mode & 0o022 ||
+        ((part === ".cap-tree-stops" || part === hash(id)) && (st.mode & 0o777) !== 0o700)
+      )
+        throw Error("Unsafe receipt directory");
+    }
+    return dir;
+  }
+  recover(tree: TreeStop) {
+    const { service, placementId, treeId } = tree;
+    const dir = this.receipts(service, placementId);
+    if (!dir) return false;
+    const file = join(dir, hash(treeId));
+    try {
+      const st = lstatSync(file);
+      const expected = JSON.stringify({ service, placementId, treeId });
+      if (
+        !st.isFile() ||
+        st.uid !== process.getuid?.() ||
+        st.nlink !== 1 ||
+        (st.mode & 0o777) !== 0o600 ||
+        st.size !== Buffer.byteLength(expected) ||
+        readFileSync(file, "utf8") !== expected
+      )
+        return false;
+      this.settled(tree);
+      return true;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+      throw error;
+    }
+  }
+  read(name: string): Bucket | undefined {
+    let text: string;
+    try {
+      text = readFileSync(this.file(name), "utf8");
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+      throw error;
+    }
+    const b = JSON.parse(text) as Bucket;
+    parseServicePlacement({ generation: b.generation, placementId: b.placementId }, { host: true });
+    if (
+      [b.pending, b.stopping, b.stopped, b.unsent ?? []].some(
+        (ids) => !Array.isArray(ids) || ids.some((id) => typeof id !== "string"),
+      ) ||
+      b.unsent?.some((id) => !b.pending.includes(id) || b.stopping.includes(id)) ||
+      b.stopping.some((id) => !b.pending.includes(id)) ||
+      new Set([...b.pending, ...b.stopped]).size !== b.pending.length + b.stopped.length ||
+      b.pending.length + b.stopped.length > LOCAL_AGENT_PLACEMENT_TREE_LIMIT ||
+      (b.retiredCurrent !== undefined &&
+        (b.retiredCurrent !== true || (b.launch !== "never" && b.launch !== "exited"))) ||
+      (b.launch !== undefined &&
+        b.launch !== "never" &&
+        b.launch !== "exited" &&
+        !/^[0-9a-f]{32}$/.test(b.launch?.token ?? "")) ||
+      typeof b.digest !== "string" ||
+      typeof b.entry !== "string"
+    )
+      throw Error("Invalid placement fence");
+    return b;
+  }
+  check(name: string, p: ServicePlacement, digest: string, entry: string) {
+    const old = this.read(name);
+    if (!old) return;
+    if (
+      !old.retiredCurrent &&
+      old.bootId === currentBootId()?.toLowerCase() &&
+      old.generation === p.generation &&
+      old.placementId === p.placementId &&
+      old.digest === digest &&
+      old.entry === entry
+    )
+      return old;
+    if (
+      p.generation <= old.generation ||
+      old.placementId === p.placementId ||
+      old.retired === p.placementId ||
+      old.pending.length
+    )
+      throw Error("Stale or unsettled service placement");
+  }
+  install(name: string, p: ServicePlacement, digest: string, entry: string, machineId?: string) {
+    if (this.check(name, p, digest, entry)) return;
+    const previous = this.read(name);
+    const retired = previous?.placementId;
+    if (retired) this.requireExit(name);
+    // Called only after the previous daemon exited and every reserved tree settled.
+    if (retired) {
+      const dir = this.receipts(name, retired);
+      if (dir) rmSync(dir, { recursive: true });
+    }
+    writePrivate(
+      this.file(name),
+      JSON.stringify({
+        ...p,
+        machineId,
+        bootId: currentBootId()?.toLowerCase(),
+        retiredMachineId: previous?.machineId,
+        retiredBootId: previous?.bootId,
+        digest,
+        entry,
+        retired,
+        launch: "never",
+        pending: [],
+        stopping: [],
+        stopped: [],
+      }),
+    );
+  }
+  requireExit(name: string) {
+    const b = this.read(name);
+    if (b?.launch !== "never" && b?.launch !== "exited")
+      throw Error(
+        "Host exit unverified. Restore the launch record or retire the unavailable enrollment before retrying.",
+      );
+    return b;
+  }
+  begin(name: string, placementId: string, token: string) {
+    const b = this.requireExit(name);
+    if (b.retiredCurrent || b.placementId !== placementId || !/^[0-9a-f]{32}$/.test(token))
+      throw Error("Host launch does not match active placement");
+    b.launch = { token };
+    writePrivate(this.file(name), JSON.stringify(b));
+  }
+  confirmExit(name: string, token: string) {
+    const b = this.read(name);
+    if (!b || typeof b.launch !== "object") return;
+    if (b.launch.token !== token) throw Error("Host launch record does not match pending cleanup");
+    b.launch = "exited";
+    writePrivate(this.file(name), JSON.stringify(b));
+  }
+  retire(name: string, placementId: string) {
+    const b = this.requireExit(name);
+    if (b.placementId !== placementId || b.pending.length) throw Error("Host retirement pending");
+    b.retiredCurrent = true;
+    writePrivate(this.file(name), JSON.stringify(b));
+  }
+  reserve(tree: TreeStop, beforeDial = false) {
+    const b = this.read(tree.service);
+    if (!b || b.placementId !== tree.placementId) throw Error("Wrong service placement");
+    if (
+      b.retiredCurrent ||
+      b.unsent?.includes(tree.treeId) ||
+      b.stopped.includes(tree.treeId) ||
+      b.stopping.includes(tree.treeId)
+    )
+      throw Error("Tree is terminal");
+    if (!b.pending.includes(tree.treeId)) {
+      if (b.pending.length + b.stopped.length >= LOCAL_AGENT_PLACEMENT_TREE_LIMIT)
+        throw Error("Placement full");
+      b.pending.push(tree.treeId);
+      if (beforeDial) {
+        b.unsent ??= [];
+        b.unsent.push(tree.treeId);
+      }
+      writePrivate(this.file(tree.service), JSON.stringify(b));
+    }
+  }
+  // Commit possible delivery before the first socket write. Prior versions' pending
+  // reservations and all retries already owe an exact daemon stop.
+  dispatch(tree: TreeStop) {
+    const b = this.read(tree.service);
+    if (
+      !b ||
+      b.placementId !== tree.placementId ||
+      !b.pending.includes(tree.treeId) ||
+      b.stopping.includes(tree.treeId)
+    )
+      throw Error("Missing active reservation");
+    if (!b.unsent?.includes(tree.treeId)) return;
+    b.unsent = b.unsent.filter((id) => id !== tree.treeId);
+    writePrivate(this.file(tree.service), JSON.stringify(b));
+    // The serialized caller may use this only until its first write attempt.
+    return () => {
+      b.pending = b.pending.filter((id) => id !== tree.treeId);
+      b.stopped.push(tree.treeId);
+      writePrivate(this.file(tree.service), JSON.stringify(b));
+    };
+  }
+  abandonUnsent(tree: TreeStop) {
+    const b = this.read(tree.service);
+    if (b?.placementId !== tree.placementId || !b.unsent?.includes(tree.treeId)) return false;
+    b.unsent = b.unsent.filter((id) => id !== tree.treeId);
+    b.pending = b.pending.filter((id) => id !== tree.treeId);
+    b.stopped.push(tree.treeId);
+    writePrivate(this.file(tree.service), JSON.stringify(b));
+    return true;
+  }
+  // A stop persists before socket delivery. An absent id behind a full bucket cannot launch.
+  fence(tree: TreeStop) {
+    const b = this.read(tree.service);
+    if (!b || b.placementId !== tree.placementId) throw Error("Wrong service placement");
+    if (
+      b.stopped.includes(tree.treeId) ||
+      (b.unsent?.includes(tree.treeId) && this.abandonUnsent(tree))
+    )
+      return true;
+    if (b.stopping.includes(tree.treeId)) return false;
+    if (!b.pending.includes(tree.treeId)) {
+      if (b.pending.length + b.stopped.length >= LOCAL_AGENT_PLACEMENT_TREE_LIMIT) return true;
+      b.pending.push(tree.treeId);
+    }
+    b.stopping.push(tree.treeId);
+    writePrivate(this.file(tree.service), JSON.stringify(b));
+    return false;
+  }
+  settled(tree: TreeStop) {
+    const b = this.read(tree.service);
+    if (!b || b.placementId !== tree.placementId) throw Error("Wrong service placement");
+    if (!b.stopping.includes(tree.treeId)) throw Error("Missing stop fence");
+    b.stopping = b.stopping.filter((id) => id !== tree.treeId);
+    b.stopped.push(tree.treeId);
+    b.pending = b.pending.filter((id) => id !== tree.treeId);
+    writePrivate(this.file(tree.service), JSON.stringify(b));
+  }
+}

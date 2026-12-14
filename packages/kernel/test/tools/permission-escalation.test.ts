@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import type { SandboxPermissionSupport } from "@capybara-hq/plugin-sdk";
+import type { DeviceProviderDeclarations } from "@capybara-hq/plugin-sdk";
 import { startTestPostgres, startTestRedis, type TestContainer } from "@capybara-hq/testing";
 import { sql } from "kysely";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -7,6 +7,8 @@ import { KernelConfigSchema } from "../../src/config/schema.js";
 import { EventLog } from "../../src/conversations/event-log.js";
 import { PermissionProfilesService } from "../../src/conversations/permission-profiles.service.js";
 import { createDb } from "../../src/db/pool.js";
+import { readEnrollment } from "../../src/devices/owner-consent.js";
+import { OwnerDecisions } from "../../src/devices/owner-decisions.service.js";
 import { SettingsService } from "../../src/identity/settings.js";
 import { asPlatform, withOrgScope } from "../../src/infra/database/org-scope.js";
 import {
@@ -30,11 +32,11 @@ import { ESCALATION_GRANT_MISSING_TEXT } from "../../src/tools/builtins/sandbox/
 import { ToolPipeline } from "../../src/tools/pipeline.js";
 import { ToolRegistry } from "../../src/tools/registry.js";
 import { truncateTables } from "../helpers/db.js";
+import { sessionPrincipal } from "../helpers/http.js";
 import { accountsFor, orgKernelTransaction } from "../helpers/identity.js";
-import { SUPPORTS_BOTH, seedInstalledEvidence } from "../helpers/installed-evidence.js";
 import { MODEL_PLUGINS_CONFIG } from "../helpers/model-plugins.js";
 import { permissionFixture } from "../helpers/permission-policy.js";
-import { startKernel, type TestKernel } from "../helpers/runs.js";
+import { gate, startKernel, type TestKernel } from "../helpers/runs.js";
 
 // Per-call sandbox escalation (approval profiles design, "Per-call sandbox escalation"): a Bash
 // call with sandbox: "escalated" crosses the sandbox for that call only, decided by the profile's
@@ -80,18 +82,19 @@ const ESCALATED = { command: "npm run dev", sandbox: "escalated", justification:
 async function escalated(
   profile: "request-approval" | "approve-for-me" | "full-access",
   input: Record<string, unknown> = ESCALATED,
-  support: Partial<SandboxPermissionSupport> = {},
+  support: Partial<DeviceProviderDeclarations> = {},
 ) {
   const f = await permissionFixture(k, raw, "Bash", input, true, support);
-  if (profile === "full-access") {
+  if (profile !== "request-approval") {
+    await f.delegate({ outsideSandbox: true });
     const view = await withOrgScope(f.orgId, () =>
       k.app.get(PermissionProfilesService).get(f.orgId, f.conversationId, f.accountId),
     );
     await withOrgScope(f.orgId, () =>
       k.app.get(PermissionProfilesService).set(f.orgId, f.conversationId, f.accountId, {
-        profile: "full-access",
+        profile,
         expectedRevision: 0,
-        consentScopeRevision: view.scopeRevision ?? undefined,
+        ...(profile === "full-access" && { consentScopeRevision: view.scopeRevision ?? undefined }),
       }),
     );
   } else
@@ -159,7 +162,7 @@ it("Request approval asks the person with the command, cwd and justification; th
   expect(ask?.scopes).toEqual(["once"]);
   expect(ask?.command).toMatchObject({
     command: "npm run dev",
-    workingRoot: "/work",
+    workingRoot: f.workspace,
     escalation: { justification: JUSTIFICATION },
   });
   expect(ask?.command?.reason).toMatch(/outside the sandbox for this call only/);
@@ -171,20 +174,17 @@ it("Request approval asks the person with the command, cwd and justification; th
     .executeTakeFirstOrThrow();
   expect((requested.payload as { command?: unknown }).command).toMatchObject({
     escalation: { justification: JUSTIFICATION },
-    workingRoot: "/work",
+    workingRoot: f.workspace,
   });
   await withOrgScope(f.orgId, () =>
-    k.app
-      .get(ApprovalsService)
-      .decide(f.orgId, ask!.id, f.accountId, { decision: "approve", scope: "once" }),
+    k.app.get(ApprovalsService).decide(f.orgId, ask!.id, sessionPrincipal(f.accountId), {
+      decision: "approve",
+      scope: "once",
+    }),
   );
   await f.step();
   expect(f.effects()).toBe(1);
-  expect(f.scopes[0]).toMatchObject({
-    profile: "request-approval",
-    filesystem: { kind: "device" },
-    network: { kind: "environment" },
-  });
+  expect(f.scopes[0]?.outsideSandbox).toBe(true);
   const [grant] = await f.db.selectFrom("permission_call_grants").selectAll().execute();
   expect(grant).toMatchObject({
     scope_kind: "sandbox-escalation",
@@ -193,7 +193,8 @@ it("Request approval asks the person with the command, cwd and justification; th
     escalation: { justification: JUSTIFICATION },
   });
   const [intent] = await f.db.selectFrom("sandbox_operation_intents").selectAll().execute();
-  expect(intent?.permission_grant_id).toBe(grant?.id);
+  expect(intent?.call_id).toBe(grant?.call_id);
+  expect(intent?.rules).toEqual(f.scopes[0]);
   expect((await f.results())[0]?.review).toMatchObject({
     decision: "allow",
     by: "person",
@@ -204,8 +205,8 @@ it("Request approval asks the person with the command, cwd and justification; th
   review.mockClear();
   await f.nextCall({ command: "npm test" });
   expect(f.effects()).toBe(2);
-  expect(f.scopes.at(-1)?.filesystem).toMatchObject({ kind: "scoped" });
-  expect(f.scopes.at(-1)?.network?.kind).not.toBe("environment");
+  expect(f.scopes.at(-1)?.writeRoots).toContain(f.workspace);
+  expect(f.scopes.at(-1)?.outsideSandbox).toBeUndefined();
 });
 
 it("an approved escalation is bound to its call: a changed input never matches the grant", async () => {
@@ -213,9 +214,10 @@ it("an approved escalation is bound to its call: a changed input never matches t
   await f.step();
   const ask = (await commandForCall(f.orgId, f))!;
   await withOrgScope(f.orgId, () =>
-    k.app
-      .get(ApprovalsService)
-      .decide(f.orgId, ask.id, f.accountId, { decision: "approve", scope: "once" }),
+    k.app.get(ApprovalsService).decide(f.orgId, ask.id, sessionPrincipal(f.accountId), {
+      decision: "approve",
+      scope: "once",
+    }),
   );
   const candidate = ask.command!.permissionCandidate!;
   const changed = { ...candidate.binding, callInputHash: "0".repeat(64) };
@@ -262,7 +264,7 @@ it("Approve for me sends it to the review model; its allow runs this call outsid
   });
   await f.step();
   expect(f.effects()).toBe(1);
-  expect(f.scopes[0]).toMatchObject({ filesystem: { kind: "device" } });
+  expect(f.scopes[0]).toMatchObject({ outsideSandbox: true });
   const reviewed = await f.db
     .selectFrom("conversation_events")
     .select("payload")
@@ -323,7 +325,7 @@ it("Full access auto-grants the escalation: one grant, its event and audit row, 
   const review = vi.spyOn(k.app.get(CommandReviewService), "review");
   await f.step();
   expect(f.effects()).toBe(1);
-  expect(f.scopes[0]).toMatchObject({ filesystem: { kind: "device" } });
+  expect(f.scopes[0]).toMatchObject({ outsideSandbox: true });
   expect(await commandForCall(f.orgId, f)).toBeNull();
   // the fixed denies were evaluated first, with the profile
   for (const [input] of review.mock.calls) expect(input.permissionProfile).toBe("full-access");
@@ -450,23 +452,28 @@ it("Full access: a sub-agent's escalation the review model allows is its grant",
 });
 
 it.each(["request-approval", "approve-for-me"] as const)(
-  "%s: an org that turned running outside the sandbox off refuses the escalation, naming the org admin",
+  "%s: the org outside-sandbox setting leaves the owner's approval path intact",
   async (profile) => {
     const f = await escalated(profile);
     await withOrgScope(f.orgId, () =>
       k.app.get(OrgSettingsService).update(f.orgId, { outsideSandbox: "off" }, f.accountId),
     );
-    const review = vi.spyOn(k.app.get(CommandReviewService), "review");
-    await f.step();
-    expect(f.effects()).toBe(0);
-    expect(review).not.toHaveBeenCalled();
-    expect(await commandForCall(f.orgId, f)).toBeNull();
-    const [result] = await f.results();
-    expect(result?.isError).toBe(true);
-    expect(JSON.stringify(result?.content)).toMatch(
-      /off in this organization; an organization admin can allow.*Call Bash without sandbox/,
-    );
-    expect(JSON.stringify(result?.content)).not.toMatch(/Full access/);
+    if (profile === "request-approval") {
+      expect((await f.step()).kind).toBe("suspended");
+      expect(f.effects()).toBe(0);
+      expect(await commandForCall(f.orgId, f)).toMatchObject({
+        status: "pending",
+        requestedFor: f.accountId,
+        scopes: ["once"],
+      });
+    } else {
+      const review = reviewAllows();
+      await f.step();
+      expect(review).toHaveBeenCalled();
+      expect(f.effects()).toBe(1);
+      expect(f.scopes[0]?.outsideSandbox).toBe(true);
+      expect(await commandForCall(f.orgId, f)).toBeNull();
+    }
   },
 );
 
@@ -577,9 +584,10 @@ it("a second escalated call with the same command but another callId asks again"
   await f.step();
   const first = (await commandForCall(f.orgId, f))!;
   await withOrgScope(f.orgId, () =>
-    k.app
-      .get(ApprovalsService)
-      .decide(f.orgId, first.id, f.accountId, { decision: "approve", scope: "once" }),
+    k.app.get(ApprovalsService).decide(f.orgId, first.id, sessionPrincipal(f.accountId), {
+      decision: "approve",
+      scope: "once",
+    }),
   );
   await f.step();
   expect(f.effects()).toBe(1);
@@ -621,9 +629,10 @@ it.each(["approve-for-me", "request-approval"] as const)(
       await f.step();
       const ask = (await commandForCall(f.orgId, f))!;
       await withOrgScope(f.orgId, () =>
-        k.app
-          .get(ApprovalsService)
-          .decide(f.orgId, ask.id, f.accountId, { decision: "approve", scope: "once" }),
+        k.app.get(ApprovalsService).decide(f.orgId, ask.id, sessionPrincipal(f.accountId), {
+          decision: "approve",
+          scope: "once",
+        }),
       );
     }
     // a device-level authority change between the review and admission (an owner ceiling or
@@ -646,20 +655,14 @@ it.each(["approve-for-me", "request-approval"] as const)(
   },
 );
 
-// device-provider spec §6.7: whether a call may run outside the sandbox is the provider's support,
-// read from its runtime report, the same for every provider; its device report says why not
 describe.each([true, false])(
-  "outside-sandbox escalation follows the provider's support, whatever the provider (outsideSandbox %s)",
+  "outside-sandbox escalation follows the provider's declaration (outsideSandbox %s)",
   (outsideSandbox) => {
     it("the escalation is proposed to the person, or refused with the provider's description", async () => {
       const f = await escalated("request-approval", ESCALATED, { outsideSandbox });
       // the provider's description of the device, in the report it stored (same revision)
       await sql`UPDATE capybara.devices SET report = report || ${JSON.stringify({
         description: { en: "Runs commands on a test machine." },
-        changeHint: {
-          en: "The test machine's operator changes this.",
-          zh: "由测试机的操作员更改。",
-        },
       })}::jsonb WHERE id = ${f.deviceId}`.execute(raw);
       const review = vi.spyOn(k.app.get(CommandReviewService), "review");
       const step = await f.step();
@@ -674,243 +677,30 @@ describe.each([true, false])(
       expect(review).not.toHaveBeenCalled();
       const text = JSON.stringify((await f.results())[0]?.content);
       expect(text).toContain(
-        `but ${escalationDeviceOffWhy("Runs commands on a test machine.", "The test machine's operator changes this.")}, so it did not run`,
-      );
-      // the provider's change hint, in English, is part of the refusal
-      expect(text).toContain(
-        "as the device's provider says: The test machine's operator changes this)",
+        `but ${escalationDeviceOffWhy("Runs commands on a test machine.", null)}, so it did not run`,
       );
       expect(text).not.toMatch(/capybara-device/);
     });
   },
 );
 
-// Full access never auto-approves past its consent: the consent reach and the crossing ceilings
-// read one provider layer (the current runtime support, else the stored one), so a support that
-// turns a crossing on after the consent outgrows it, whether or not the stored support followed
-describe.each([true, false])(
-  "a support that allows a crossing after the Full consent outgrows it (stored support updated: %s)",
-  (storedFollows) => {
-    /** Records the provider's new runtime support; `storedFollows` false puts the old one back. */
-    async function supportBecomes(
-      f: Awaited<ReturnType<typeof escalated>>,
-      next: SandboxPermissionSupport,
-      old: SandboxPermissionSupport,
-    ) {
-      await seedInstalledEvidence(k, raw, {
-        orgId: f.orgId,
-        deviceId: f.deviceId,
-        provider: "@permission-policy-test",
-        version: "test-1",
-        report: next,
-      });
-      if (!storedFollows)
-        await sql`UPDATE capybara.devices
-          SET report = report || jsonb_build_object('support', ${JSON.stringify(old)}::jsonb)
-          WHERE id = ${f.deviceId}`.execute(raw);
-    }
-    const profileOf = async (f: Awaited<ReturnType<typeof escalated>>) =>
-      (
-        await withOrgScope(f.orgId, () =>
-          k.app.get(PermissionProfilesService).get(f.orgId, f.conversationId, f.accountId),
-        )
-      ).profile;
-
-    it("an outside call is asked, never auto-granted", async () => {
-      const closed = { ...SUPPORTS_BOTH, outsideSandbox: false };
-      const f = await escalated("full-access", ESCALATED, { outsideSandbox: false });
-      expect(await profileOf(f)).toBe("full-access");
-      await supportBecomes(f, SUPPORTS_BOTH, closed);
-      // the consent covered no outside: Full access no longer holds, the profile asks again
-      expect(await profileOf(f)).toBe("approve-for-me");
-      vi.spyOn(k.app.get(CommandReviewService), "review").mockResolvedValue({
-        decision: "ask",
-        by: "classifier",
-        reason: "Unsure about running outside the sandbox.",
-        rule: null,
-      });
-      expect((await f.step()).kind).toBe("suspended");
-      expect(f.effects()).toBe(0);
-      expect(
-        await f.db
-          .selectFrom("permission_call_grants")
-          .select("id")
-          .where("source", "=", "full-access")
-          .execute(),
-      ).toEqual([]);
-      expect(await commandForCall(f.orgId, f)).toMatchObject({
-        status: "pending",
-      });
-    });
-
-    it("per-call hosts turned on outgrow the consent too", async () => {
-      // an instance boundary takes no host per call; an operation boundary does
-      const instance: SandboxPermissionSupport = {
-        version: 2,
-        boundary: "instance",
-        restricted: null,
-        network: { openPublic: false, allowlist: true, perOperationHosts: false },
-        outsideSandbox: false,
-        background: false,
-      };
-      const f = await escalated(
-        "full-access",
-        { command: "curl https://api.example.com/x", description: "Fetch" },
-        instance,
-      );
-      expect(await profileOf(f)).toBe("full-access");
-      await supportBecomes(f, { ...SUPPORTS_BOTH, outsideSandbox: false }, instance);
-      expect(await profileOf(f)).toBe("approve-for-me");
-    });
-  },
-);
-
-// A Full consent given while no support is known covers no crossing (the ceilings' layer): the
-// first support that allows one outgrows it, so the person confirms again with it shown
-describe("Full chosen before any support is known", () => {
-  /** The device as before its first start: no runtime evidence and no stored support. */
-  async function withoutSupport(input: Record<string, unknown>) {
-    const f = await escalated("request-approval", input);
-    await f.db
-      .updateTable("device_instances")
-      .set({ permission_runtime_identity: null })
-      .where("device_id", "=", f.deviceId)
-      .execute();
-    await sql`UPDATE capybara.devices SET report = report - 'support' WHERE id = ${f.deviceId}`.execute(
-      raw,
-    );
-    const profiles = k.app.get(PermissionProfilesService);
-    const view = await withOrgScope(f.orgId, () =>
-      profiles.get(f.orgId, f.conversationId, f.accountId),
-    );
-    expect(view.outsideSandboxCeiling).toBe(false);
-    await withOrgScope(f.orgId, () =>
-      profiles.set(f.orgId, f.conversationId, f.accountId, {
-        profile: "full-access",
-        expectedRevision: view.revision,
-        consentScopeRevision: view.scopeRevision ?? undefined,
-      }),
-    );
-    expect(
-      (await withOrgScope(f.orgId, () => profiles.get(f.orgId, f.conversationId, f.accountId)))
-        .profile,
-    ).toBe("full-access");
-    return f;
-  }
-  const profileOf = async (f: Awaited<ReturnType<typeof escalated>>) =>
-    (
-      await withOrgScope(f.orgId, () =>
-        k.app.get(PermissionProfilesService).get(f.orgId, f.conversationId, f.accountId),
-      )
-    ).profile;
-  const supportArrives = (
-    f: Awaited<ReturnType<typeof escalated>>,
-    report: SandboxPermissionSupport,
-  ) =>
-    seedInstalledEvidence(k, raw, {
-      orgId: f.orgId,
-      deviceId: f.deviceId,
-      provider: "@permission-policy-test",
-      version: "test-1",
-      report,
-    });
-
-  it("an outside-capable support arriving makes an escalated Bash ask", async () => {
-    const f = await withoutSupport(ESCALATED);
-    await supportArrives(f, SUPPORTS_BOTH);
-    expect(await profileOf(f)).toBe("approve-for-me");
-    vi.spyOn(k.app.get(CommandReviewService), "review").mockResolvedValue({
-      decision: "ask",
-      by: "classifier",
-      reason: "Unsure about running outside the sandbox.",
-      rule: null,
-    });
-    expect((await f.step()).kind).toBe("suspended");
-    expect(f.effects()).toBe(0);
-    expect(
-      await f.db
-        .selectFrom("permission_call_grants")
-        .select("id")
-        .where("source", "=", "full-access")
-        .execute(),
-    ).toEqual([]);
-    expect(await commandForCall(f.orgId, f)).toMatchObject({
-      status: "pending",
-    });
-  });
-
-  it("a support with per-call hosts arriving outgrows the consent too", async () => {
-    const f = await withoutSupport({
-      command: "curl https://api.example.com/x",
-      description: "Fetch",
-    });
-    await supportArrives(f, { ...SUPPORTS_BOTH, outsideSandbox: false });
-    expect(await profileOf(f)).toBe("approve-for-me");
-  });
-});
-
-// The Auto confirmation names exactly what the consent records (web keys its clause on the
-// preview's `consentReach`): with the runtime not reported (a recreated instance, a provider
-// version change, a machine's new hello) the stored support still sets the reach, so the preview
-// shows running outside, the consent records it and admission auto-approves within it
-it("stored support, unprobed runtime: the preview's consent reach is what Full records and admission applies", async () => {
-  const f = await escalated("request-approval");
-  await f.db
-    .updateTable("device_instances")
-    .set({ permission_runtime_identity: null })
-    .where("device_id", "=", f.deviceId)
-    .execute();
-  const profiles = k.app.get(PermissionProfilesService);
-  const preview = await withOrgScope(f.orgId, () =>
-    profiles.preview(f.orgId, f.accountId, f.deviceId),
+it("a stored report cannot widen the provider declaration", async () => {
+  const f = await escalated("request-approval", ESCALATED, { outsideSandbox: false });
+  await sql`UPDATE capybara.devices SET report=report||'{"support":{"outsideSandbox":true}}'::jsonb WHERE id=${f.deviceId}`.execute(
+    raw,
   );
-  expect(preview.availability.state).not.toBe("supported");
-  expect(preview.consentReach.outsideSandbox).toBe(true);
-  expect(preview.outsideSandboxCeiling).toBe(true);
-  const view = await withOrgScope(f.orgId, () =>
-    profiles.get(f.orgId, f.conversationId, f.accountId),
+  const facts = await withOrgScope(f.orgId, () =>
+    k.app.get(PermissionFacts).readDevice(f.orgId, f.deviceId),
   );
-  expect(view.consentReach).toEqual(preview.consentReach);
-  expect(view.scopeRevision).toBe(preview.scopeRevision);
-  await withOrgScope(f.orgId, () =>
-    profiles.set(f.orgId, f.conversationId, f.accountId, {
-      profile: "full-access",
-      expectedRevision: view.revision,
-      consentScopeRevision: preview.scopeRevision,
-    }),
-  );
-  const row = await f.db
-    .selectFrom("conversations")
-    .select("permission_consent")
-    .where("id", "=", f.conversationId)
-    .executeTakeFirstOrThrow();
-  expect((row.permission_consent as { reach?: unknown }).reach).toEqual(preview.consentReach);
-  // the runtime reports the same support again: the consent still holds, and admission
-  // auto-approves the escalation the confirmation named
-  await seedInstalledEvidence(k, raw, {
-    orgId: f.orgId,
-    deviceId: f.deviceId,
-    provider: "@permission-policy-test",
-    version: "test-1",
-    report: SUPPORTS_BOTH,
-  });
-  expect(
-    (await withOrgScope(f.orgId, () => profiles.get(f.orgId, f.conversationId, f.accountId)))
-      .profile,
-  ).toBe("full-access");
+  expect(facts.sandbox.outsideSandbox).toBe(false);
   await f.step();
-  expect(f.effects()).toBe(1);
-  expect(
-    await f.db.selectFrom("permission_call_grants").select(["scope_kind", "source"]).execute(),
-  ).toEqual([{ scope_kind: "sandbox-escalation", source: "full-access" }]);
+  expect(f.effects()).toBe(0);
 });
-
-// spec §6.3: `perOperationHosts` is the gate for per-call host grants, not the boundary alone
-it("an operation boundary without perOperationHosts grants no host per call, and its consent covers none", async () => {
+it("owner devices have open public internet and no per-call host grants", async () => {
   const f = await escalated(
     "request-approval",
     { command: "curl https://api.example.com/x", description: "Fetch" },
-    { network: { openPublic: false, allowlist: true, perOperationHosts: false } },
+    {},
   );
   const device = await withOrgScope(f.orgId, () =>
     k.app.get(PermissionFacts).readDevice(f.orgId, f.deviceId),
@@ -918,7 +708,7 @@ it("an operation boundary without perOperationHosts grants no host per call, and
   expect(device.sandbox).toMatchObject({ boundary: "operation", perCallHosts: false });
   expect(device.hostCeiling).toEqual({ kind: "hosts", hosts: [] });
   expect(device.hostRefusal("api.example.com")).toBe(
-    "a host cannot be granted per call on this device; add api.example.com to the device's network list",
+    "api.example.com needs no grant on this device: its internet is open, and a private address is asked for when a command reaches it",
   );
   const preview = await withOrgScope(f.orgId, () =>
     k.app.get(PermissionProfilesService).preview(f.orgId, f.accountId, f.deviceId),
@@ -926,43 +716,67 @@ it("an operation boundary without perOperationHosts grants no host per call, and
   expect(preview.consentReach.hostCeiling).toEqual({ kind: "hosts", hosts: [] });
 });
 
-it("a platform outside-sandbox setting off refuses the escalation, naming the super admin", async () => {
+it("the platform outside-sandbox setting leaves owner approval with the person", async () => {
   const f = await escalated("request-approval");
   await platformFull("off");
   try {
-    const review = vi.spyOn(k.app.get(CommandReviewService), "review");
-    await f.step();
+    expect((await f.step()).kind).toBe("suspended");
     expect(f.effects()).toBe(0);
-    expect(review).not.toHaveBeenCalled();
-    expect(JSON.stringify((await f.results())[0]?.content)).toMatch(
-      /off on this platform; a super admin can allow/,
-    );
+    expect(await commandForCall(f.orgId, f)).toMatchObject({
+      status: "pending",
+      requestedFor: f.accountId,
+      scopes: ["once"],
+    });
   } finally {
     await platformFull("allowed");
   }
 });
 
-it.each(["org", "platform"] as const)(
-  "a running escalated command is revoked when the %s Full switch turns off",
+it.each(["owner consent", "machine ceiling"] as const)(
+  "withdrawing %s revokes the running escalated command",
   async (writer) => {
     const f = await escalated("approve-for-me");
     reviewAllows();
-    let revokedWhileRunning: unknown;
+    const who = { orgId: f.orgId, accountId: f.accountId, deviceId: f.deviceId };
+    const enrollment = await withOrgScope(f.orgId, () => readEnrollment(f.db, who));
+    if (!enrollment) throw new Error("Missing enrollment");
+    const evidence = {
+      machineId: enrollment.machineId,
+      epoch: enrollment.ceiling.epoch,
+      ceilingRevision: enrollment.ceiling.revision,
+    };
+    const decisions = k.app.get(OwnerDecisions);
+    // Keep the provider busy while a separate owner request withdraws authority.
+    // The request must not inherit the run's transaction fence.
+    const dispatched = gate();
+    const finish = gate();
     f.setEffectHook(async (scope, method) => {
-      if (method !== "exec" || scope.filesystem?.kind !== "device") return;
-      if (writer === "org")
-        await withOrgScope(f.orgId, () =>
-          k.app.get(OrgSettingsService).update(f.orgId, { outsideSandbox: "off" }, f.accountId),
-        );
-      else await platformFull("off");
-      revokedWhileRunning = (await intentsOf(f)).map((i) => i.state);
+      if (method !== "exec" || !scope.outsideSandbox) return;
+      dispatched.open();
+      await finish.promise;
     });
+    const running = f.step();
     try {
-      await f.step();
+      await Promise.race([
+        dispatched.promise,
+        running.then(() => {
+          throw new Error("The escalated command did not reach the provider");
+        }),
+      ]);
+      await withOrgScope(f.orgId, async () => {
+        if (writer === "owner consent")
+          await decisions.change(
+            who,
+            { ...evidence, expectedRevision: 1, kind: "outsideSandbox" },
+            false,
+          );
+        else await decisions.lower(who, { ...evidence, outsideSandbox: false });
+      });
+      expect((await intentsOf(f)).map((i) => i.state)).toEqual(["revoked"]);
     } finally {
-      if (writer === "platform") await platformFull("allowed");
+      finish.open();
+      await running;
     }
-    expect(revokedWhileRunning).toEqual(["revoked"]);
     const owed = await f.db
       .selectFrom("outbox")
       .select("job_id")

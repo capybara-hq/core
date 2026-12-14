@@ -20,7 +20,8 @@ export interface TargetDeviceOptions {
   ready: boolean | null;
   models: TargetOption[];
   efforts: string[];
-  modes: TargetOption[];
+  restarting?: boolean;
+  modes: (TargetOption & { launch?: { agent: string; mode: string } })[];
   defaults: { model?: string; effort?: string; mode?: string };
 }
 

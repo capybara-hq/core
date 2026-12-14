@@ -1,6 +1,7 @@
 [
   "background-output.test.ts",
   "file-ops.test.ts",
+  "host-exit.test.ts",
   "mac-abort-escape.test.ts",
   "mac-open-network.test.ts",
   "mac-orphans.test.ts",
@@ -15,6 +16,5 @@
   "runtime-backend-linux.test.ts",
   "runtime-backend-mac.test.ts",
   "runtime-manifest-pack.test.ts",
-  "runtime-manifest.test.ts",
-  "signed-outside-sandbox.test.ts"
+  "runtime-manifest.test.ts"
 ]

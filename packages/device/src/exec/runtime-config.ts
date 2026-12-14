@@ -35,6 +35,7 @@ import {
 } from "@capybara-hq/plugin-sdk";
 import { coveredBy, type FixedRules, resolveMachinePath } from "../rules/fixed.js";
 import { effectiveWriteRoots } from "../rules/write-roots.js";
+import { isDeviceAddress } from "./local-address.js";
 
 /** A device id used as one path component: never empty, `.`, `..` or containing a separator. */
 function checkedDeviceId(deviceId: string): string {
@@ -586,20 +587,23 @@ export function privateHostSpec(privateHosts: readonly string[]): PrivateHostSpe
 
 /**
  * The private-host predicate as JavaScript source, for the worker (which cannot import this
- * module): an expression evaluating to `(spec, net, record) => (hostname, address, port) =>
- * boolean`, given a {@link PrivateHostSpec}, `node:net` and `record(list, "host:port")`.
+ * module): an expression evaluating to `(spec, net, record, interfaces) => (hostname, address, port) =>
+ * boolean`, given a {@link PrivateHostSpec}, `node:net`, `record(list, "host:port")` and a
+ * function that returns the device interface addresses at decision time.
  *
  * In order: an unparsable or metadata address is refused and never recorded; loopback is admitted
  * (open, like a direct connection); an address outside the private ranges is refused (the guard
  * refused it for another reason: this host's public address, multicast, …); a private address is
- * admitted when an entry matches it (the name the client asked for, or the address for an IP
- * entry, and the port when the entry names one) and recorded as `privateAccess`, otherwise refused
+ * never admitted or reported when assigned to this device. Other private addresses are admitted
+ * when an entry matches the requested name or IP and the specified port, if any. They are
+ * recorded as `privateAccess` on success. Otherwise the request is refused
  * and recorded as `asks`. Only a `host:port` that could be a private host entry is recorded (a
  * lowercase host name of valid labels, none spelling hexadecimal, not a metadata name, or an IP
  * literal; a port from 1 to 65535), so names a command makes up cannot fill the bounded lists
  * before a real access is recorded. The device checks each entry again (`networkReport`).
  */
-export const PRIVATE_HOST_GUARD_SOURCE = `((spec,net,record)=>{
+export const PRIVATE_HOST_GUARD_SOURCE = `((spec,net,record,interfaces)=>{
+const isDeviceAddress=${isDeviceAddress.toString()};
 const fam=a=>net.isIP(a)===6?'ipv6':'ipv4';
 const set=list=>{const b=new net.BlockList();for(const c of list){const i=c.lastIndexOf('/');if(i<0)b.addAddress(c,fam(c));else b.addSubnet(c.slice(0,i),Number(c.slice(i+1)),fam(c.slice(0,i)));}return b;};
 const has=(b,a)=>{try{return b.check(a,fam(a));}catch{return false;}};
@@ -610,7 +614,7 @@ const reportable=(n,p)=>{if(!Number.isInteger(p)||p<1||p>65535)return false;if(n
 return (hostname,address,port)=>{
 if(typeof address!=='string'||!net.isIP(address)||has(metadata,address))return false;
 if(has(loop,address))return true;
-if(!has(priv,address))return false;
+if(!has(priv,address)||isDeviceAddress(net,address,interfaces()))return false;
 const n=String(hostname).toLowerCase().replace(/^\\[(.*)\\]$/,'$1').replace(/\\.$/,'');const p=Number(port);
 const ok=hosts.some(h=>(h.port===undefined||h.port===p)&&(h.name!==undefined?h.name===n:has(h.ips,address)));
 if(reportable(n,p))record(ok?'privateAccess':'asks',(n.includes(':')?'['+n+']':n)+':'+p);

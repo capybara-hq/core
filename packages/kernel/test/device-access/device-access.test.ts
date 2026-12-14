@@ -24,9 +24,9 @@ import {
   DeviceAccessService,
 } from "../../src/device-access/device-access.service.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
-import { OrgSettingsService } from "../../src/orgs/settings.service.js";
 import { DeviceServices } from "../../src/sandbox/device-services.js";
 import { PermissionFacts } from "../../src/sandbox/permission-facts.js";
+import { DeviceProviders } from "../../src/sandbox/providers.js";
 import { CommandReviewService } from "../../src/sandbox/review/review.service.js";
 import { SandboxService } from "../../src/sandbox/sandbox.service.js";
 import { SandboxProviderUnreachableError } from "../../src/sandbox/unreachable.js";
@@ -36,16 +36,16 @@ import { attachCallScope, callScopeOf } from "../../src/tools/call-scope.js";
 import { viewerBinding } from "../../src/ui/viewer-binding.js";
 import { echoServiceSpec } from "../fixtures/extensions/fake-device-access/index.js";
 import {
-  FAKE_PERMISSION_SUPPORT,
   fakeServiceStarts,
-  readFakeSandboxLimits,
   readFakeSandboxOps,
-  readFakeServiceLoopbackPorts,
+  readFakeServiceRules,
   setFakeServiceMode,
 } from "../fixtures/plugins/device-fake/index.js";
 import { legacyDbFor } from "../helpers/conversations.js";
 import { builtinsOff } from "../helpers/disabled-tools.js";
 import { accountsFor } from "../helpers/identity.js";
+import { seedOutsideConsent } from "../helpers/installed-evidence.js";
+import { LOOPBACK_PROVIDER, registerLoopbackProvider } from "../helpers/loopback-provider.js";
 import { testMembers } from "../helpers/members.js";
 import { MODEL_FAKE } from "../helpers/model-plugins.js";
 import {
@@ -123,11 +123,12 @@ beforeAll(async () => {
           fileURLToPath(new URL("../fixtures/plugins/device-fake/index.ts", import.meta.url)),
           FAKE_DEVICE_ACCESS,
         ],
-        extensionConfig: { "device-fake": { root: sandboxRoot, updateMode: "updated" } },
+        extensionConfig: { "device-fake": { root: sandboxRoot } },
         http: { port: 0, publicUrl: "https://capybara.example.com" },
       },
     ),
   );
+  registerLoopbackProvider(k.app.get(DeviceProviders), sandboxRoot);
   access = k.app.get(DeviceAccessService);
   ownerId = (await accountsFor(db).createLocal({ login: "owner", password: PW, displayName: "O" }))
     .id;
@@ -210,7 +211,6 @@ beforeEach(async () => {
       provider: "device-fake",
       network_mode: "allowlist",
       network_hosts: JSON.stringify(["a.dev"]),
-      report: JSON.stringify({ support: FAKE_PERMISSION_SUPPORT }),
     })
     .execute();
   const agentId = await createAgent(req, orgId);
@@ -1076,21 +1076,18 @@ describe("ctx.deviceAccess", () => {
     const starts = await fakeServiceStarts(sandboxRoot);
     await addNetworkHostsInOrg(CALLER, { ...scope, hosts: ["example.org"] });
     const after = await ifRunning();
-    // one ifRunning ensure finds it running, one more after the limits were applied
-    expect(after.length).toBe(before + 2);
+    // A read-only status probe precedes the single ensure with the updated rules.
+    expect(after.length).toBe(before + 1);
     expect(after.at(-1)?.[3]).toBe("running");
     expect(await fakeServiceStarts(sandboxRoot)).toBe(starts);
-    // the running instance got the new allowlist at once (the provider's update), not at the
-    // next tool call
-    const applied = (await readFakeSandboxLimits(sandboxRoot)).at(-1);
-    expect(applied?.op).toBe("update");
-    expect(applied?.limits.network.hosts).toContain("example.org");
-    // stopped (the instance runs): the ifRunning ensure finds it stopped and starts nothing
+    expect((await readFakeServiceRules(sandboxRoot)).at(-1)?.publicNetwork).toEqual({
+      allowlist: expect.arrayContaining(["example.org"]),
+    });
+    // A stopped service defers widening without a rules-bearing ensure.
     await stopService(ID);
     await addNetworkHostsInOrg(CALLER, { ...scope, hosts: ["cdn.example.org"] });
     const last = await ifRunning();
-    expect(last.length).toBe(before + 3);
-    expect(last.at(-1)?.[3]).toBe("stopped");
+    expect(last).toEqual(after);
     expect(await fakeServiceStarts(sandboxRoot)).toBe(starts);
     expect((await status())?.state).toBe("stopped");
   });
@@ -1563,6 +1560,14 @@ describe("ctx.deviceAccess.answerHandoff across a conversation tree", () => {
 });
 
 describe("ctx.deviceAccess loopback port grants", () => {
+  beforeEach(async () => {
+    await db
+      .updateTable("devices")
+      .set({ provider: LOOPBACK_PROVIDER })
+      .where("id", "=", s.deviceId)
+      .execute();
+    await seedOutsideConsent(db, { orgId, deviceId: s.deviceId, accountId: s.accountId });
+  });
   const LOOPBACK: DeviceAccessCaller = { ...CALLER, loopbackPorts: true };
   const scopeOf = (over: { accountId?: string; conversationId?: string } = {}) => ({
     orgId,
@@ -1577,10 +1582,9 @@ describe("ctx.deviceAccess loopback port grants", () => {
       .where("target", "=", s.deviceId)
       .where("action", "=", action)
       .execute();
-  /** The loopback sets the fake provider's ensures got after the first `from`. */
-  const sentSince = async (from: number) =>
-    (await readFakeServiceLoopbackPorts(sandboxRoot)).slice(from);
-  const sentCount = async () => (await readFakeServiceLoopbackPorts(sandboxRoot)).length;
+  /** Baselines carried on service refreshes after the grant change. */
+  const sentSince = async (from: number) => (await readFakeServiceRules(sandboxRoot)).slice(from);
+  const sentCount = async () => (await readFakeServiceRules(sandboxRoot)).length;
 
   it("keeps port and class only for an extension declaring loopbackPorts", () => {
     const loopback = {
@@ -1662,8 +1666,9 @@ describe("ctx.deviceAccess loopback port grants", () => {
       serviceId: ID,
       conversationId: s.conversationId,
     });
-    // the running service got the live set at once
-    expect(await sentSince(from)).toContainEqual([3999]);
+    expect(await loopbackPortsInOrg(LOOPBACK, scopeOf())).toEqual([view]);
+    // Ordinary service refreshes carry the baseline without private host grants.
+    expect((await sentSince(from)).at(-1)?.privateHosts).toEqual([]);
     // granting it again answers the live grant
     const again = await grantLoopbackPortInOrg(LOOPBACK, { ...scopeOf(), port: 3999 });
     expect(again).toEqual(view);
@@ -1695,28 +1700,15 @@ describe("ctx.deviceAccess loopback port grants", () => {
     expect((await loopbackPortsInOrg(LOOPBACK, scopeOf())).map((g) => g.port)).toEqual([3999]);
   });
 
-  it("refuses when outside-sandbox is off, naming the layer", async () => {
-    const before = await db
-      .selectFrom("orgs")
-      .select("settings")
-      .where("id", "=", orgId)
-      .executeTakeFirstOrThrow();
-    await withOrgScope(orgId, () =>
-      k.app.get(OrgSettingsService).update(orgId, { outsideSandbox: "off" }, ownerId),
-    );
-    try {
-      const r = await refusal(grantLoopbackPortInOrg(LOOPBACK, { ...scopeOf(), port: 3999 }));
-      expect(r.code).toBe("loopback_unavailable");
-      expect(r.message).toContain("running outside the sandbox is not possible here");
-      // the org's setting is named: the org admin can change it
-      expect(r.message).toMatch(/organization/);
-    } finally {
-      await db
-        .updateTable("orgs")
-        .set({ settings: JSON.stringify(before.settings) })
-        .where("id", "=", orgId)
-        .execute();
-    }
+  it("refuses after the owner withdraws outside-sandbox consent", async () => {
+    await db
+      .deleteFrom("device_owner_consents")
+      .where("device_id", "=", s.deviceId)
+      .where("kind", "=", "outsideSandbox")
+      .execute();
+    const r = await refusal(grantLoopbackPortInOrg(LOOPBACK, { ...scopeOf(), port: 3999 }));
+    expect(r.code).toBe("loopback_unavailable");
+    expect(r.message).toContain("cannot open a local port");
     expect(await auditsOf("device.loopback_granted")).toHaveLength(0);
   });
 
@@ -1801,10 +1793,7 @@ describe("ctx.deviceAccess loopback port grants", () => {
     await revokeLoopbackPortInOrg(LOOPBACK, { ...scopeOf(), port: 3999 });
     expect(direct.mock.calls.map((c) => c[1])).toEqual([ID]);
     expect(await loopbackPortsInOrg(LOOPBACK, scopeOf())).toEqual([]);
-    // the revoke's own send went last (a send of the older set in flight, the grant's owed
-    // refresh, lands before it: the per-service lock orders them)
-    const sent = await sentSince(from);
-    expect(sent.at(-1)).toEqual([]);
+    expect((await sentSince(from)).at(-1)?.privateHosts).toEqual([]);
     const audits = await auditsOf("device.loopback_revoked");
     expect(audits).toHaveLength(1);
     expect(audits[0]?.actor_account_id).toBe(s.accountId);

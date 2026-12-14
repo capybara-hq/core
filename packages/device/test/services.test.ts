@@ -32,8 +32,6 @@ import { macServiceLauncher } from "../src/services/mac-launcher.js";
 import { parseServiceOpBody, serveServiceOp } from "../src/services/ops.js";
 import {
   MAX_SERVICE_SOCKET_PATH_BYTES,
-  networkKey,
-  ServiceSpecError,
   ServiceSupervisor,
   servicePaths,
 } from "../src/services/supervisor.js";
@@ -72,15 +70,15 @@ const spec = (files: Record<string, string> = { "main.js": "// service" }) => ({
   env: { FOO: "bar" },
 });
 
-/** The public hosts a service launch's rules allow (none for the open network). */
-const hostsOf = (r: MacWorkerRequest | undefined): string[] =>
-  !r || r.rules.publicNetwork === "open" ? [] : r.rules.publicNetwork.allowlist;
-
 it("ensure writes files and starts the service under the sandbox launcher", async () => {
   const { deviceDir, workspace, supervisor, echo } = await fixture();
   const res = await serveServiceOp(
     supervisor,
-    { op: "service.ensure", spec: spec({ "main.js": "// main", "lib/x.js": "// x" }) },
+    {
+      op: "service.ensure",
+      rules: { writeRoots: [], privateHosts: [], publicNetwork: "open" },
+      spec: spec({ "main.js": "// main", "lib/x.js": "// x" }),
+    },
     signal(),
   );
   const stateDir = join(deviceDir, "svc", "browser.browser");
@@ -113,10 +111,26 @@ it("ensure writes files and starts the service under the sandbox launcher", asyn
 
 it("second ensure with the same files is a no-op while running", async () => {
   const { deviceDir, supervisor, echo } = await fixture();
-  const first = await serveServiceOp(supervisor, { op: "service.ensure", spec: spec() }, signal());
+  const first = await serveServiceOp(
+    supervisor,
+    {
+      op: "service.ensure",
+      rules: { writeRoots: [], privateHosts: [], publicNetwork: "open" },
+      spec: spec(),
+    },
+    signal(),
+  );
   const entry = join(deviceDir, "svc-files", "browser.browser", "main.js");
   await writeFile(entry, "// changed locally");
-  const second = await serveServiceOp(supervisor, { op: "service.ensure", spec: spec() }, signal());
+  const second = await serveServiceOp(
+    supervisor,
+    {
+      op: "service.ensure",
+      rules: { writeRoots: [], privateHosts: [], publicNetwork: "open" },
+      spec: spec(),
+    },
+    signal(),
+  );
   expect(second).toEqual(first);
   expect(echo.calls).toHaveLength(1);
   // files are written only on start
@@ -126,7 +140,15 @@ it("second ensure with the same files is a no-op while running", async () => {
 it("an ensure with other files (an upgraded extension) restarts the running service on them", async () => {
   const { deviceDir, supervisor, echo } = await fixture();
   const ensure = (body: Record<string, unknown>) =>
-    serveServiceOp(supervisor, { op: "service.ensure", ...body }, signal());
+    serveServiceOp(
+      supervisor,
+      {
+        op: "service.ensure",
+        rules: { writeRoots: [], privateHosts: [], publicNetwork: "open" },
+        ...body,
+      },
+      signal(),
+    );
   const { files: _files, ...noFiles } = spec();
   const first = await ensure({ spec: spec({ "main.js": "// v1" }), filesDigest: "sha256:v1" });
   // a running service names the files it runs (an ifRunning ensure answers it too)
@@ -165,7 +187,15 @@ it("an ensure with other files (an upgraded extension) restarts the running serv
 
 it("service.request round-trips via the socket", async () => {
   const { supervisor } = await fixture();
-  await serveServiceOp(supervisor, { op: "service.ensure", spec: spec() }, signal());
+  await serveServiceOp(
+    supervisor,
+    {
+      op: "service.ensure",
+      rules: { writeRoots: [], privateHosts: [], publicNetwork: "open" },
+      spec: spec(),
+    },
+    signal(),
+  );
   const res = await serveServiceOp(
     supervisor,
     { op: "service.request", name: "browser.browser", body: b64("hello"), timeoutMs: 5000 },
@@ -188,7 +218,15 @@ it("service.status and service.stop report and end the service", async () => {
       codeDir: join(deviceDir, "svc-files", "browser.browser"),
     },
   });
-  await serveServiceOp(supervisor, { op: "service.ensure", spec: spec() }, signal());
+  await serveServiceOp(
+    supervisor,
+    {
+      op: "service.ensure",
+      rules: { writeRoots: [], privateHosts: [], publicNetwork: "open" },
+      spec: spec(),
+    },
+    signal(),
+  );
   expect(
     await serveServiceOp(supervisor, { op: "service.stop", name: "browser.browser" }, signal()),
   ).toEqual({
@@ -206,7 +244,15 @@ it("service.status and service.stop report and end the service", async () => {
     ok: false,
     error: { message: expect.stringMatching(/not running/) },
   });
-  await serveServiceOp(supervisor, { op: "service.ensure", spec: spec() }, signal());
+  await serveServiceOp(
+    supervisor,
+    {
+      op: "service.ensure",
+      rules: { writeRoots: [], privateHosts: [], publicNetwork: "open" },
+      spec: spec(),
+    },
+    signal(),
+  );
   expect(echo.calls).toHaveLength(2);
 });
 
@@ -234,7 +280,15 @@ const request = (supervisor: ServiceSupervisor, body: string) =>
 
 it("a request in the window after a service removed its socket waits for its exit and starts it", async () => {
   const { supervisor, echo } = await fixture();
-  await serveServiceOp(supervisor, { op: "service.ensure", spec: spec() }, signal());
+  await serveServiceOp(
+    supervisor,
+    {
+      op: "service.ensure",
+      rules: { writeRoots: [], privateHosts: [], publicNetwork: "open" },
+      spec: spec(),
+    },
+    signal(),
+  );
   // the service removes its socket and exits a moment later (an idle stop)
   expect(await request(supervisor, "retire")).toEqual({
     ok: true,
@@ -253,10 +307,26 @@ it("a request in the window after a service removed its socket waits for its exi
 
 it("an ensure in the window after a service removed its socket starts a fresh one", async () => {
   const { supervisor, echo } = await fixture();
-  await serveServiceOp(supervisor, { op: "service.ensure", spec: spec() }, signal());
+  await serveServiceOp(
+    supervisor,
+    {
+      op: "service.ensure",
+      rules: { writeRoots: [], privateHosts: [], publicNetwork: "open" },
+      spec: spec(),
+    },
+    signal(),
+  );
   await request(supervisor, "retire");
   expect(
-    await serveServiceOp(supervisor, { op: "service.ensure", spec: spec() }, signal()),
+    await serveServiceOp(
+      supervisor,
+      {
+        op: "service.ensure",
+        rules: { writeRoots: [], privateHosts: [], publicNetwork: "open" },
+        spec: spec(),
+      },
+      signal(),
+    ),
   ).toMatchObject({ ok: true, result: { state: "running" } });
   expect(echo.stopped).toBe(0);
   expect(echo.calls).toHaveLength(2);
@@ -280,7 +350,15 @@ it("a service that removed its socket but does not exit is stopped after the gra
     exitingGraceMs: 1,
   });
   cleanups.push(() => supervisor.stopAll({ includeHost: true, signal: signal() }));
-  await serveServiceOp(supervisor, { op: "service.ensure", spec: spec() }, signal());
+  await serveServiceOp(
+    supervisor,
+    {
+      op: "service.ensure",
+      rules: { writeRoots: [], privateHosts: [], publicNetwork: "open" },
+      spec: spec(),
+    },
+    signal(),
+  );
   await request(supervisor, "retire-hold");
   expect(await request(supervisor, "hello")).toEqual({
     ok: true,
@@ -292,7 +370,15 @@ it("a service that removed its socket but does not exit is stopped after the gra
 
 it("a request whose restart fails answers why the service did not start", async () => {
   const { supervisor, echo } = await fixture();
-  await serveServiceOp(supervisor, { op: "service.ensure", spec: spec() }, signal());
+  await serveServiceOp(
+    supervisor,
+    {
+      op: "service.ensure",
+      rules: { writeRoots: [], privateHosts: [], publicNetwork: "open" },
+      spec: spec(),
+    },
+    signal(),
+  );
   const launch = echo.launcher.launch.bind(echo.launcher);
   echo.launcher.launch = async () => {
     throw new Error("the sandbox refused the launch");
@@ -310,7 +396,15 @@ it("a request whose restart fails answers why the service did not start", async 
 
 it("a service stopped by the device is not started again by a request", async () => {
   const { supervisor, echo } = await fixture();
-  await serveServiceOp(supervisor, { op: "service.ensure", spec: spec() }, signal());
+  await serveServiceOp(
+    supervisor,
+    {
+      op: "service.ensure",
+      rules: { writeRoots: [], privateHosts: [], publicNetwork: "open" },
+      spec: spec(),
+    },
+    signal(),
+  );
   await serveServiceOp(supervisor, { op: "service.stop", name: "browser.browser" }, signal());
   expect(await request(supervisor, "hello")).toMatchObject({
     ok: false,
@@ -322,12 +416,36 @@ it("a service stopped by the device is not started again by a request", async ()
 it("refuses malformed service bodies with a typed answer", async () => {
   const { supervisor } = await fixture();
   for (const body of [
-    { op: "service.ensure", spec: { ...spec(), name: "Bad Name" } },
-    { op: "service.ensure", spec: { ...spec(), name: "browser" } },
-    { op: "service.ensure", spec: { ...spec(), entry: "../escape.js" } },
-    { op: "service.ensure", spec: { ...spec(), files: { "/abs.js": b64("x") }, entry: "/abs.js" } },
-    { op: "service.ensure", spec: { ...spec(), entry: "missing.js" } },
-    { op: "service.ensure", spec: { ...spec(), env: { [DEVICE_SERVICE_SOCKET_ENV]: "/x" } } },
+    {
+      op: "service.ensure",
+      rules: { writeRoots: [], privateHosts: [], publicNetwork: "open" },
+      spec: { ...spec(), name: "Bad Name" },
+    },
+    {
+      op: "service.ensure",
+      rules: { writeRoots: [], privateHosts: [], publicNetwork: "open" },
+      spec: { ...spec(), name: "browser" },
+    },
+    {
+      op: "service.ensure",
+      rules: { writeRoots: [], privateHosts: [], publicNetwork: "open" },
+      spec: { ...spec(), entry: "../escape.js" },
+    },
+    {
+      op: "service.ensure",
+      rules: { writeRoots: [], privateHosts: [], publicNetwork: "open" },
+      spec: { ...spec(), files: { "/abs.js": b64("x") }, entry: "/abs.js" },
+    },
+    {
+      op: "service.ensure",
+      rules: { writeRoots: [], privateHosts: [], publicNetwork: "open" },
+      spec: { ...spec(), entry: "missing.js" },
+    },
+    {
+      op: "service.ensure",
+      rules: { writeRoots: [], privateHosts: [], publicNetwork: "open" },
+      spec: { ...spec(), env: { [DEVICE_SERVICE_SOCKET_ENV]: "/x" } },
+    },
     { op: "service.request", name: "browser.browser", body: "not base64!", timeoutMs: 10 },
     { op: "service.unknown", name: "browser.browser" },
   ])
@@ -347,7 +465,15 @@ it("without a launcher (an unsupported host) service.ensure answers unsupported"
     socketAliasRoot: join(root, "a"),
   });
   expect(
-    await serveServiceOp(supervisor, { op: "service.ensure", spec: spec() }, signal()),
+    await serveServiceOp(
+      supervisor,
+      {
+        op: "service.ensure",
+        rules: { writeRoots: [], privateHosts: [], publicNetwork: "open" },
+        spec: spec(),
+      },
+      signal(),
+    ),
   ).toMatchObject({
     ok: false,
     error: { kind: "unsupported" },
@@ -442,7 +568,11 @@ it("a link planted as a code file is replaced, never followed", async () => {
   await link(join(f.outside, "secret"), join(f.codeDir, "other.js"));
   const res = await serveServiceOp(
     f.supervisor,
-    { op: "service.ensure", spec: spec({ "main.js": "// main", "other.js": "// other" }) },
+    {
+      op: "service.ensure",
+      rules: { writeRoots: [], privateHosts: [], publicNetwork: "open" },
+      spec: spec({ "main.js": "// main", "other.js": "// other" }),
+    },
     signal(),
   );
   expect(res).toMatchObject({ ok: true });
@@ -458,7 +588,11 @@ it("a code directory that is a link is refused", async () => {
   await symlink(f.outside, f.codeDir);
   const res = await serveServiceOp(
     f.supervisor,
-    { op: "service.ensure", spec: spec({ "main.js": "//", "lib/x.js": "// x" }) },
+    {
+      op: "service.ensure",
+      rules: { writeRoots: [], privateHosts: [], publicNetwork: "open" },
+      spec: spec({ "main.js": "//", "lib/x.js": "// x" }),
+    },
     signal(),
   );
   expect(res).toMatchObject({
@@ -475,7 +609,15 @@ it("a state directory or downloads that is a link is refused", async () => {
   await mkdir(elsewhere);
   await symlink(elsewhere, join(f.workspace, "downloads"));
   expect(
-    await serveServiceOp(f.supervisor, { op: "service.ensure", spec: spec() }, signal()),
+    await serveServiceOp(
+      f.supervisor,
+      {
+        op: "service.ensure",
+        rules: { writeRoots: [], privateHosts: [], publicNetwork: "open" },
+        spec: spec(),
+      },
+      signal(),
+    ),
   ).toMatchObject({
     ok: false,
     error: { kind: "denied" },
@@ -485,7 +627,15 @@ it("a state directory or downloads that is a link is refused", async () => {
   await rm(join(f.deviceDir, "svc", "browser.browser"), { recursive: true });
   await symlink(elsewhere, join(f.deviceDir, "svc", "browser.browser"));
   expect(
-    await serveServiceOp(f.supervisor, { op: "service.ensure", spec: spec() }, signal()),
+    await serveServiceOp(
+      f.supervisor,
+      {
+        op: "service.ensure",
+        rules: { writeRoots: [], privateHosts: [], publicNetwork: "open" },
+        spec: spec(),
+      },
+      signal(),
+    ),
   ).toMatchObject({
     ok: false,
     error: { kind: "denied" },
@@ -499,7 +649,11 @@ it("spec files may use any name but the digest's", async () => {
   expect(
     await serveServiceOp(
       supervisor,
-      { op: "service.ensure", spec: spec({ "main.js": "//", s: "x", "tmp/x": "x" }) },
+      {
+        op: "service.ensure",
+        rules: { writeRoots: [], privateHosts: [], publicNetwork: "open" },
+        spec: spec({ "main.js": "//", s: "x", "tmp/x": "x" }),
+      },
       signal(),
     ),
   ).toMatchObject({ ok: true });
@@ -507,7 +661,11 @@ it("spec files may use any name but the digest's", async () => {
   expect(
     await serveServiceOp(
       supervisor,
-      { op: "service.ensure", spec: spec({ "main.js": "//", ".files-digest": "x" }) },
+      {
+        op: "service.ensure",
+        rules: { writeRoots: [], privateHosts: [], publicNetwork: "open" },
+        spec: spec({ "main.js": "//", ".files-digest": "x" }),
+      },
       signal(),
     ),
   ).toMatchObject({ ok: false, error: { kind: "invalid" } });
@@ -518,7 +676,12 @@ it("ifRunning starts nothing for a stopped service", async () => {
   expect(
     await serveServiceOp(
       supervisor,
-      { op: "service.ensure", spec: spec(), ifRunning: true },
+      {
+        op: "service.ensure",
+        rules: { writeRoots: [], privateHosts: [], publicNetwork: "open" },
+        spec: spec(),
+        ifRunning: true,
+      },
       signal(),
     ),
   ).toEqual({
@@ -532,11 +695,24 @@ it("ifRunning starts nothing for a stopped service", async () => {
     },
   });
   expect(echo.calls).toHaveLength(0);
-  await serveServiceOp(supervisor, { op: "service.ensure", spec: spec() }, signal());
+  await serveServiceOp(
+    supervisor,
+    {
+      op: "service.ensure",
+      rules: { writeRoots: [], privateHosts: [], publicNetwork: "open" },
+      spec: spec(),
+    },
+    signal(),
+  );
   expect(
     await serveServiceOp(
       supervisor,
-      { op: "service.ensure", spec: spec(), ifRunning: true },
+      {
+        op: "service.ensure",
+        rules: { writeRoots: [], privateHosts: [], publicNetwork: "open" },
+        spec: spec(),
+        ifRunning: true,
+      },
       signal(),
     ),
   ).toMatchObject({ ok: true, result: { state: "running" } });
@@ -547,6 +723,7 @@ it("parses service files of several megabytes (a browser daemon bundle)", () => 
   const big = Buffer.alloc(6 * 1024 * 1024, 7).toString("base64");
   const parsed = parseServiceOpBody({
     op: "service.ensure",
+    rules: { writeRoots: [], privateHosts: [], publicNetwork: "open" },
     spec: { name: "browser.browser", entry: "main.js", args: [], files: { "main.js": big } },
   });
   expect(parsed.op === "service.ensure" && parsed.spec.files?.["main.js"]?.length).toBe(
@@ -556,6 +733,7 @@ it("parses service files of several megabytes (a browser daemon bundle)", () => 
     expect(() =>
       parseServiceOpBody({
         op: "service.ensure",
+        rules: { writeRoots: [], privateHosts: [], publicNetwork: "open" },
         spec: { name: "browser.browser", entry: "main.js", args: [], files: { "main.js": bad } },
       }),
     ).toThrow(/standard padded base64/);
@@ -563,12 +741,25 @@ it("parses service files of several megabytes (a browser daemon bundle)", () => 
 
 it("ifRunning accepts the name-only spec device-local sends", async () => {
   const { supervisor, echo } = await fixture();
-  const nameOnly = { op: "service.ensure", spec: { name: "browser.browser" }, ifRunning: true };
+  const nameOnly = {
+    op: "service.ensure",
+    rules: { writeRoots: [], privateHosts: [], publicNetwork: "open" },
+    spec: { name: "browser.browser" },
+    ifRunning: true,
+  };
   expect(await serveServiceOp(supervisor, nameOnly, signal())).toMatchObject({
     ok: true,
     result: { name: "browser.browser", state: "stopped" },
   });
-  await serveServiceOp(supervisor, { op: "service.ensure", spec: spec() }, signal());
+  await serveServiceOp(
+    supervisor,
+    {
+      op: "service.ensure",
+      rules: { writeRoots: [], privateHosts: [], publicNetwork: "open" },
+      spec: spec(),
+    },
+    signal(),
+  );
   expect(await serveServiceOp(supervisor, nameOnly, signal())).toMatchObject({
     ok: true,
     result: { state: "running" },
@@ -578,7 +769,11 @@ it("ifRunning accepts the name-only spec device-local sends", async () => {
   expect(
     await serveServiceOp(
       supervisor,
-      { op: "service.ensure", spec: { name: "browser.browser" } },
+      {
+        op: "service.ensure",
+        rules: { writeRoots: [], privateHosts: [], publicNetwork: "open" },
+        spec: { name: "browser.browser" },
+      },
       signal(),
     ),
   ).toMatchObject({ ok: false, error: { kind: "invalid" } });
@@ -605,7 +800,15 @@ it("a cancelled ensure never fails a concurrent one", async () => {
 
 it("service.request waits no longer than the envelope deadline and answers", async () => {
   const { supervisor } = await fixture();
-  await serveServiceOp(supervisor, { op: "service.ensure", spec: spec() }, signal());
+  await serveServiceOp(
+    supervisor,
+    {
+      op: "service.ensure",
+      rules: { writeRoots: [], privateHosts: [], publicNetwork: "open" },
+      spec: spec(),
+    },
+    signal(),
+  );
   const res = await serveServiceOp(
     supervisor,
     { op: "service.request", name: "browser.browser", body: b64("hang"), timeoutMs: 600_000 },
@@ -654,42 +857,21 @@ async function macFixture() {
   return { ...f, supervisor, requests };
 }
 
-it("ensure with a widened host list restarts the running service with the new grant", async () => {
+it("a service receives its own roots and no private hosts", async () => {
   const f = await macFixture();
-  const ensure = (hosts: string[]) =>
-    serveServiceOp(
-      f.supervisor,
-      { op: "service.ensure", spec: spec(), network: { kind: "allowlist", hosts } },
-      signal(),
-    );
-  expect(await ensure(["a.example.com"])).toMatchObject({ ok: true, result: { state: "running" } });
-  const first = f.requests[0];
-  expect(first?.rules).toEqual({
-    writeRoots: [],
-    privateHosts: [],
-    publicNetwork: { allowlist: ["a.example.com"] },
-  });
-  expect(first?.service?.writeRoots).toEqual([
+  const rules = { writeRoots: ["/more"], privateHosts: [], publicNetwork: "open" };
+  expect(
+    await serveServiceOp(f.supervisor, { op: "service.ensure", spec: spec(), rules }, signal()),
+  ).toMatchObject({ ok: true });
+  expect(f.requests[0]?.rules).toEqual({ ...rules, writeRoots: [] });
+  expect(f.requests[0]?.service?.writeRoots).toEqual([
     join(f.deviceDir, "svc", "browser.browser"),
     join(f.workspace, "downloads"),
     join(f.deviceDir, "svc-install", "browser.browser"),
   ]);
-  expect(first?.service?.unixSockets).toEqual([join(f.deviceDir, "svc", "browser.browser")]);
-  // the same network again: kept as is
-  await ensure(["a.example.com"]);
-  expect(f.requests).toHaveLength(1);
-  // a host approved later: the grant cannot change in place, so the service restarts with it
-  expect(await ensure(["a.example.com", "b.example.com"])).toMatchObject({
-    ok: true,
-    result: { state: "running" },
-  });
-  expect(f.requests).toHaveLength(2);
-  expect([...hostsOf(f.requests[1])].sort()).toEqual(["a.example.com", "b.example.com"]);
-  const reply = await f.supervisor.request("browser.browser", bytes("x"), {
-    timeoutMs: 5000,
-    signal: signal(),
-  });
-  expect(text(reply)).toBe("echo:x");
+  expect(f.requests[0]?.service?.unixSockets).toEqual([
+    join(f.deviceDir, "svc", "browser.browser"),
+  ]);
 });
 
 it("a downloads directory swapped for a link right before the launch is refused", async () => {
@@ -709,7 +891,15 @@ it("a downloads directory swapped for a link right before the launch is refused"
   });
   cleanups.push(() => supervisor.stopAll({ includeHost: true, signal: signal() }));
   expect(
-    await serveServiceOp(supervisor, { op: "service.ensure", spec: spec() }, signal()),
+    await serveServiceOp(
+      supervisor,
+      {
+        op: "service.ensure",
+        rules: { writeRoots: [], privateHosts: [], publicNetwork: "open" },
+        spec: spec(),
+      },
+      signal(),
+    ),
   ).toMatchObject({
     ok: false,
     error: { kind: "denied", message: expect.stringMatching(/resolves outside/) },
@@ -729,11 +919,23 @@ it("every service gets the device's resolved workspace root, which a spec cannot
     socketAliasRoot: join(f.root, "a"),
   });
   cleanups.push(() => supervisor.stopAll({ includeHost: true, signal: signal() }));
-  await serveServiceOp(supervisor, { op: "service.ensure", spec: spec() }, signal());
+  await serveServiceOp(
+    supervisor,
+    {
+      op: "service.ensure",
+      rules: { writeRoots: [], privateHosts: [], publicNetwork: "open" },
+      spec: spec(),
+    },
+    signal(),
+  );
   expect(f.echo.calls[0]?.env[DEVICE_SERVICE_WORKSPACE_ENV]).toBe(f.workspace);
   const refused = await serveServiceOp(
     supervisor,
-    { op: "service.ensure", spec: { ...spec(), env: { [DEVICE_SERVICE_WORKSPACE_ENV]: "/" } } },
+    {
+      op: "service.ensure",
+      rules: { writeRoots: [], privateHosts: [], publicNetwork: "open" },
+      spec: { ...spec(), env: { [DEVICE_SERVICE_WORKSPACE_ENV]: "/" } },
+    },
     signal(),
   );
   expect(refused).toMatchObject({ ok: false, error: { kind: "invalid" } });
@@ -742,7 +944,15 @@ it("every service gets the device's resolved workspace root, which a spec cannot
 it("digest-first files: a start reuses stored files only under the same digest", async () => {
   const { deviceDir, supervisor, echo } = await fixture();
   const ensure = (body: Record<string, unknown>) =>
-    serveServiceOp(supervisor, { op: "service.ensure", ...body }, signal());
+    serveServiceOp(
+      supervisor,
+      {
+        op: "service.ensure",
+        rules: { writeRoots: [], privateHosts: [], publicNetwork: "open" },
+        ...body,
+      },
+      signal(),
+    );
   const { files: _files, ...noFiles } = spec();
   // with files and a digest: written, and the digest stored with them
   expect(
@@ -804,7 +1014,12 @@ it("a stored digest that is a link counts as none", async () => {
   const { root, deviceDir, supervisor } = await fixture();
   await serveServiceOp(
     supervisor,
-    { op: "service.ensure", spec: spec(), filesDigest: "d1" },
+    {
+      op: "service.ensure",
+      rules: { writeRoots: [], privateHosts: [], publicNetwork: "open" },
+      spec: spec(),
+      filesDigest: "d1",
+    },
     signal(),
   );
   await supervisor.stop("browser.browser", signal());
@@ -816,7 +1031,12 @@ it("a stored digest that is a link counts as none", async () => {
   expect(
     await serveServiceOp(
       supervisor,
-      { op: "service.ensure", spec: noFiles, filesDigest: "d1" },
+      {
+        op: "service.ensure",
+        rules: { writeRoots: [], privateHosts: [], publicNetwork: "open" },
+        spec: noFiles,
+        filesDigest: "d1",
+      },
       signal(),
     ),
   ).toMatchObject({ ok: false, error: { kind: "files_needed" } });
@@ -828,7 +1048,12 @@ it("a service rewriting its state directory cannot change the code a digest star
   const codeDir = join(deviceDir, "svc-files", "browser.browser");
   await serveServiceOp(
     supervisor,
-    { op: "service.ensure", spec: spec({ "main.js": "// reviewed" }), filesDigest: "d1" },
+    {
+      op: "service.ensure",
+      rules: { writeRoots: [], privateHosts: [], publicNetwork: "open" },
+      spec: spec({ "main.js": "// reviewed" }),
+      filesDigest: "d1",
+    },
     signal(),
   );
   // the grant: the code directory is read, never written
@@ -849,7 +1074,12 @@ it("a service rewriting its state directory cannot change the code a digest star
   expect(
     await serveServiceOp(
       supervisor,
-      { op: "service.ensure", spec: noFiles, filesDigest: "d1" },
+      {
+        op: "service.ensure",
+        rules: { writeRoots: [], privateHosts: [], publicNetwork: "open" },
+        spec: noFiles,
+        filesDigest: "d1",
+      },
       signal(),
     ),
   ).toMatchObject({ ok: true, result: { state: "running" } });
@@ -861,13 +1091,22 @@ it("new files replace the whole code directory", async () => {
   const { deviceDir, supervisor } = await fixture();
   await serveServiceOp(
     supervisor,
-    { op: "service.ensure", spec: spec({ "main.js": "//", "old.js": "//" }), filesDigest: "d1" },
+    {
+      op: "service.ensure",
+      rules: { writeRoots: [], privateHosts: [], publicNetwork: "open" },
+      spec: spec({ "main.js": "//", "old.js": "//" }),
+      filesDigest: "d1",
+    },
     signal(),
   );
   await supervisor.stop("browser.browser", signal());
   await serveServiceOp(
     supervisor,
-    { op: "service.ensure", spec: spec({ "main.js": "//" }) },
+    {
+      op: "service.ensure",
+      rules: { writeRoots: [], privateHosts: [], publicNetwork: "open" },
+      spec: spec({ "main.js": "//" }),
+    },
     signal(),
   );
   const codeDir = join(deviceDir, "svc-files", "browser.browser");
@@ -884,7 +1123,12 @@ it("an ifRunning ensure with the name-only spec answers stopped, then keeps a ru
   expect(
     await serveServiceOp(
       supervisor,
-      { op: "service.ensure", spec: nameOnly, ifRunning: true },
+      {
+        op: "service.ensure",
+        rules: { writeRoots: [], privateHosts: [], publicNetwork: "open" },
+        spec: nameOnly,
+        ifRunning: true,
+      },
       signal(),
     ),
   ).toMatchObject({
@@ -893,13 +1137,22 @@ it("an ifRunning ensure with the name-only spec answers stopped, then keeps a ru
   });
   const started = await serveServiceOp(
     supervisor,
-    { op: "service.ensure", spec: spec({ "main.js": "// reviewed" }) },
+    {
+      op: "service.ensure",
+      rules: { writeRoots: [], privateHosts: [], publicNetwork: "open" },
+      spec: spec({ "main.js": "// reviewed" }),
+    },
     signal(),
   );
   expect(
     await serveServiceOp(
       supervisor,
-      { op: "service.ensure", spec: nameOnly, ifRunning: true },
+      {
+        op: "service.ensure",
+        rules: { writeRoots: [], privateHosts: [], publicNetwork: "open" },
+        spec: nameOnly,
+        ifRunning: true,
+      },
       signal(),
     ),
   ).toEqual(started);
@@ -910,43 +1163,18 @@ it("an ifRunning ensure with the name-only spec answers stopped, then keeps a ru
   );
 });
 
-it("a network change under a name-only ifRunning ensure restarts the launched spec on its stored code", async () => {
-  const f = await macFixture();
-  const codeDir = join(f.deviceDir, "svc-files", "browser.browser");
-  const first = await serveServiceOp(
-    f.supervisor,
-    {
-      op: "service.ensure",
-      spec: spec({ "main.js": "// reviewed" }),
-      network: { kind: "allowlist", hosts: ["a.example.com"] },
-    },
-    signal(),
-  );
-  expect(first).toMatchObject({ ok: true, result: { state: "running" } });
-  const restarted = await serveServiceOp(
-    f.supervisor,
-    {
-      op: "service.ensure",
-      spec: nameOnly,
-      ifRunning: true,
-      network: { kind: "allowlist", hosts: ["a.example.com", "b.example.com"] },
-    },
-    signal(),
-  );
-  expect(restarted).toMatchObject({ ok: true, result: { state: "running" } });
-  expect(f.requests).toHaveLength(2);
-  // the same command (entry, args, env) as the reviewed launch, never the request's empty spec
-  const exec = (r: MacWorkerRequest | undefined) => (r?.kind === "exec" ? r.args : undefined);
-  expect(exec(f.requests[1])?.command).toBe(exec(f.requests[0])?.command);
-  expect(exec(f.requests[1])?.env?.FOO).toBe("bar");
-  expect([...hostsOf(f.requests[1])].sort()).toEqual(["a.example.com", "b.example.com"]);
-  expect(await readFile(join(codeDir, "main.js"), "utf8")).toBe("// reviewed");
-});
-
 it("the macOS launcher tells the service the full Chromium build can start", async () => {
   const f = await macFixture();
   expect(
-    await serveServiceOp(f.supervisor, { op: "service.ensure", spec: spec() }, signal()),
+    await serveServiceOp(
+      f.supervisor,
+      {
+        op: "service.ensure",
+        rules: { writeRoots: [], privateHosts: [], publicNetwork: "open" },
+        spec: spec(),
+      },
+      signal(),
+    ),
   ).toMatchObject({ ok: true });
   const request = f.requests[0];
   expect(request?.kind === "exec" ? request.args.env : undefined).toMatchObject({
@@ -960,7 +1188,15 @@ it("the install directory is read only once sealed and emptied when the service'
   const installDir = join(deviceDir, "svc-install", "browser.browser");
   const { files: _f, ...noFiles } = spec();
   const ensure = (body: Record<string, unknown>) =>
-    serveServiceOp(supervisor, { op: "service.ensure", ...body }, signal());
+    serveServiceOp(
+      supervisor,
+      {
+        op: "service.ensure",
+        rules: { writeRoots: [], privateHosts: [], publicNetwork: "open" },
+        ...body,
+      },
+      signal(),
+    );
   expect(await ensure({ spec: spec(), filesDigest: "d1" })).toMatchObject({ ok: true });
   // unsealed: writable, not a read root
   expect(echo.calls[0]?.writeRoots).toContain(installDir);
@@ -975,12 +1211,12 @@ it("the install directory is read only once sealed and emptied when the service'
   expect(echo.calls[1]?.readRoots).toContain(installDir);
   expect(echo.calls[1]?.env[DEVICE_SERVICE_INSTALL_ENV]).toBe(installDir);
   expect(await readFile(join(installDir, "browser"), "utf8")).toBe("chromium");
-  // a restart for a changed network runs on the stored code: the seal holds
+  // a restart runs on the stored code: the seal holds
+  await supervisor.stop("browser.browser", signal());
   expect(
     await ensure({
-      spec: { name: "browser.browser" },
-      ifRunning: true,
-      network: { kind: "allowlist", hosts: ["a.example.com"] },
+      spec: noFiles,
+      filesDigest: "d1",
     }),
   ).toMatchObject({ ok: true, result: { state: "running" } });
   expect(echo.calls).toHaveLength(3);
@@ -1019,7 +1255,15 @@ it("a service naming its install key gets the machine-wide cache, shared across 
   await mkdir(join(deviceDir, "svc-install", "browser.browser"), { recursive: true });
   await writeFile(join(deviceDir, "svc-install", "browser.browser", "old"), "380 MB");
   const ensure = (s: ServiceSupervisor, body: Record<string, unknown>) =>
-    serveServiceOp(s, { op: "service.ensure", ...body }, signal());
+    serveServiceOp(
+      s,
+      {
+        op: "service.ensure",
+        rules: { writeRoots: [], privateHosts: [], publicNetwork: "open" },
+        ...body,
+      },
+      signal(),
+    );
   expect(await ensure(supervisor, { spec: keyed("// v1"), filesDigest: "d1" })).toMatchObject({
     ok: true,
   });
@@ -1071,7 +1315,12 @@ it("a cache this start cannot use falls back to the device's own install directo
   expect(
     await serveServiceOp(
       supervisor,
-      { op: "service.ensure", spec: files, filesDigest: "d1" },
+      {
+        op: "service.ensure",
+        rules: { writeRoots: [], privateHosts: [], publicNetwork: "open" },
+        spec: files,
+        filesDigest: "d1",
+      },
       signal(),
     ),
   ).toMatchObject({ ok: true });
@@ -1105,7 +1354,15 @@ it("a device copy made for the running files is kept beside the cache for a late
   const keyed = (main: string) =>
     spec({ "main.js": main, [DEVICE_SERVICE_INSTALL_KEY_FILE]: "chromium-1255\n" });
   const ensure = (body: Record<string, unknown>) =>
-    serveServiceOp(supervisor, { op: "service.ensure", ...body }, signal());
+    serveServiceOp(
+      supervisor,
+      {
+        op: "service.ensure",
+        rules: { writeRoots: [], privateHosts: [], publicNetwork: "open" },
+        ...body,
+      },
+      signal(),
+    );
   // the cache works again, same files: the device copy stays (no download if it flips back)
   expect(await ensure({ spec: keyed("// v1"), filesDigest: "d1" })).toMatchObject({ ok: true });
   expect(await readFile(join(own, "chrome"), "utf8")).toBe("chromium");
@@ -1121,7 +1378,12 @@ it("only a regular seal file seals the install directory", async () => {
   const { files: _f, ...noFiles } = spec();
   await serveServiceOp(
     supervisor,
-    { op: "service.ensure", spec: spec(), filesDigest: "d1" },
+    {
+      op: "service.ensure",
+      rules: { writeRoots: [], privateHosts: [], publicNetwork: "open" },
+      spec: spec(),
+      filesDigest: "d1",
+    },
     signal(),
   );
   await writeFile(join(root, "elsewhere"), "");
@@ -1129,7 +1391,12 @@ it("only a regular seal file seals the install directory", async () => {
   await supervisor.stop("browser.browser", signal());
   await serveServiceOp(
     supervisor,
-    { op: "service.ensure", spec: noFiles, filesDigest: "d1" },
+    {
+      op: "service.ensure",
+      rules: { writeRoots: [], privateHosts: [], publicNetwork: "open" },
+      spec: noFiles,
+      filesDigest: "d1",
+    },
     signal(),
   );
   expect(echo.calls[1]?.writeRoots).toContain(installDir);
@@ -1141,7 +1408,15 @@ it("an unsealed install directory is emptied at every start, whatever wrote it (
   const installDir = join(deviceDir, "svc-install", "browser.browser");
   const { files: _f, ...noFiles } = spec();
   const ensure = (body: Record<string, unknown>) =>
-    serveServiceOp(supervisor, { op: "service.ensure", ...body }, signal());
+    serveServiceOp(
+      supervisor,
+      {
+        op: "service.ensure",
+        rules: { writeRoots: [], privateHosts: [], publicNetwork: "open" },
+        ...body,
+      },
+      signal(),
+    );
   expect(await ensure({ spec: spec(), filesDigest: "d1" })).toMatchObject({ ok: true });
   // a process that never sealed (an older service, a compromised one) left an "install" behind
   await mkdir(join(installDir, "chromium-1"), { recursive: true });
@@ -1168,7 +1443,15 @@ it("removes what services kept under bare names before ids, keeping every servic
     await mkdir(join(deviceDir, dir), { recursive: true });
   await writeFile(join(deviceDir, "svc/browser/profile/Cookies"), "old session");
   expect(
-    await serveServiceOp(supervisor, { op: "service.ensure", spec: spec() }, signal()),
+    await serveServiceOp(
+      supervisor,
+      {
+        op: "service.ensure",
+        rules: { writeRoots: [], privateHosts: [], publicNetwork: "open" },
+        spec: spec(),
+      },
+      signal(),
+    ),
   ).toMatchObject({ ok: true });
   await expect(lstat(join(deviceDir, "svc/browser"))).rejects.toThrow(/ENOENT/);
   await expect(lstat(join(deviceDir, "svc-files/browser"))).rejects.toThrow(/ENOENT/);
@@ -1179,7 +1462,15 @@ it("removes what services kept under bare names before ids, keeping every servic
   await supervisor.stop("browser.browser", signal());
   await mkdir(join(deviceDir, "svc/Later_Name"), { recursive: true });
   expect(
-    await serveServiceOp(supervisor, { op: "service.ensure", spec: spec() }, signal()),
+    await serveServiceOp(
+      supervisor,
+      {
+        op: "service.ensure",
+        rules: { writeRoots: [], privateHosts: [], publicNetwork: "open" },
+        spec: spec(),
+      },
+      signal(),
+    ),
   ).toMatchObject({ ok: true });
   expect((await lstat(join(deviceDir, "svc/Later_Name"))).isDirectory()).toBe(true);
 });
@@ -1191,7 +1482,11 @@ it("a running service reports the SDK's digest of the files it was sent (the pin
   );
   const res = await serveServiceOp(
     supervisor,
-    { op: "service.ensure", spec: { ...spec(), files } },
+    {
+      op: "service.ensure",
+      rules: { writeRoots: [], privateHosts: [], publicNetwork: "open" },
+      spec: { ...spec(), files },
+    },
     signal(),
   );
   expect(res).toMatchObject({
@@ -1200,78 +1495,17 @@ it("a running service reports the SDK's digest of the files it was sent (the pin
   });
 });
 
-it("parses network.loopbackPorts and refuses a bad one", () => {
-  const body = (loopbackPorts: unknown) => ({
-    op: "service.ensure",
-    spec: spec(),
-    network: { kind: "allowlist", hosts: [], loopbackPorts },
-  });
-  expect(parseServiceOpBody(body([3999, 80]))).toMatchObject({
-    network: { kind: "allowlist", hosts: [], loopbackPorts: [80, 3999] },
-  });
-  // an empty set is kept as sent (it closes every port)
-  expect(parseServiceOpBody(body([]))).toMatchObject({ network: { loopbackPorts: [] } });
-  // absent: no key at all
-  const { network } = parseServiceOpBody({
-    op: "service.ensure",
-    spec: spec(),
-    network: { kind: "allowlist", hosts: [] },
-  }) as { network: object };
-  expect(network).not.toHaveProperty("loopbackPorts");
-  for (const bad of [
-    [70000],
-    [0],
-    [1.5],
-    ["80"],
-    [80, 80],
-    80,
-    Array.from({ length: 33 }, (_, i) => i + 1),
+it("refuses legacy service network fields and per-call grants", () => {
+  const rules = { writeRoots: [], privateHosts: [], publicNetwork: "open" };
+  const body = { op: "service.ensure", spec: spec(), rules };
+  for (const value of [
+    { ...body, network: { loopbackPorts: [80] } },
+    { ...body, rules: undefined },
+    { ...body, rules: { ...rules, privateHosts: ["db.lan:123"] } },
+    { ...body, rules: { ...rules, approvals: [] } },
+    { ...body, host: true, approvals: [] },
+    { op: "service.request", name: "test.echo", body: "QQ==", timeoutMs: 100, approvals: [] },
+    { ...body, rules: { ...rules, outsideSandbox: true } },
   ])
-    expect(() => parseServiceOpBody(body(bad))).toThrow(ServiceSpecError);
-  expect(() =>
-    parseServiceOpBody({
-      op: "service.ensure",
-      spec: spec(),
-      network: { kind: "allowlist", hosts: [], other: 1 },
-    }),
-  ).toThrow(ServiceSpecError);
-});
-
-it("networkKey adds the sorted loopback ports, and is unchanged without any", () => {
-  expect(networkKey({ kind: "allowlist", hosts: ["B.example.com"] })).toBe(
-    "allowlist:b.example.com",
-  );
-  expect(networkKey({ kind: "allowlist", hosts: ["b.example.com"], loopbackPorts: [] })).toBe(
-    "allowlist:b.example.com",
-  );
-  expect(networkKey({ kind: "open-public", hosts: [], loopbackPorts: [3999, 80] })).toBe(
-    "open-public:;loopback:80,3999",
-  );
-  expect(networkKey(undefined)).toBe("none");
-});
-
-it("restarts a running service when its loopback ports change, and keeps it when they do not", async () => {
-  const { supervisor, echo } = await fixture();
-  const ensure = (loopbackPorts: number[]) =>
-    serveServiceOp(
-      supervisor,
-      {
-        op: "service.ensure",
-        spec: spec(),
-        network: { kind: "allowlist", hosts: ["a.example.com"], loopbackPorts },
-      },
-      signal(),
-    );
-  expect(await ensure([])).toMatchObject({ ok: true, result: { state: "running" } });
-  await ensure([]);
-  expect(echo.calls).toHaveLength(1);
-  expect(await ensure([3999])).toMatchObject({ ok: true, result: { state: "running" } });
-  expect(echo.calls).toHaveLength(2);
-  expect(echo.calls[1]?.network).toEqual({
-    kind: "allowlist",
-    hosts: ["a.example.com"],
-    loopbackPorts: [3999],
-  });
-  await ensure([3999]);
-  expect(echo.calls).toHaveLength(2);
+    expect(() => parseServiceOpBody(value)).toThrow();
 });

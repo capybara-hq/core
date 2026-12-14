@@ -275,12 +275,17 @@ function pluginsRoutes(items: View[] = []) {
  * Plugins list reads (`items`: its catalog items; by default one plugin without an extension of
  * its own, since an empty catalog draws the list's empty state).
  */
-function listRoutes(extensions: View[], items: View[] = [catalogItem()]) {
+function listRoutes(
+  extensions: View[],
+  items: View[] = [catalogItem()],
+  bootstrapRefusals: View[] = [],
+) {
   return stubApi({
     ...pluginsRoutes(items),
     "GET /api/v1/admin/extension-permissions": () =>
       json(200, { entries: [], missingRequired: [] }),
-    "GET /api/v1/admin/extensions": () => json(200, { extensions, drainSeconds: 30 }),
+    "GET /api/v1/admin/extensions": () =>
+      json(200, { extensions, drainSeconds: 30, bootstrapRefusals }),
     ...Object.fromEntries(
       extensions.map((v) => [
         `GET /api/v1/admin/extension-permissions/${String(v.name)}/kills`,
@@ -323,6 +328,34 @@ const deploymentTable = (locale: "zh" | "en" = "en"): HTMLElement => {
 };
 
 describe("/admin/plugins: deployment extensions, the attention states and the capability filter", () => {
+  it.each(LOCALES)(
+    "shows refused bootstrap pins even with no catalog or install rows (%s)",
+    async (locale) => {
+      const reason = {
+        code: "incompatible_extension_point",
+        offered: "device-provider@1",
+        accepted: "device-provider@2",
+        message: "Revision refused.",
+      };
+      listRoutes(
+        [],
+        [],
+        [{ name: "device-local", version: "0.1.0-rc.30", action: "refused", leftDisabled: reason }],
+      );
+      await renderRouteWithCache("/admin/plugins", lastStubRoutes(), { locale });
+      expect(
+        await screen.findByText(
+          fill(msgs[locale].admin.extensions.bootstrapRefused, {
+            name: "device-local",
+            version: "v0.1.0-rc.30",
+            offered: reason.offered,
+            accepted: reason.accepted,
+          }),
+        ),
+      ).toBeTruthy();
+    },
+  );
+
   it.each(LOCALES)(
     "what needs attention is the Status column only, sorted first; locked rows say why (%s)",
     async (locale) => {

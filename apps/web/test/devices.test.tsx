@@ -2,16 +2,17 @@ import { act, cleanup, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import en from "../messages/en.json";
+import zh from "../messages/zh.json";
 import { WAIT_POLL_MS } from "../src/components/DeviceCreateDialog";
 import { RESET_POLL_MS } from "../src/lib/devices";
 import { bodyOf, json, lastStubRoutes, stubApi } from "./support/api";
 import { resetNavigation, router } from "./support/navigation";
+import { ownerRoutes } from "./support/owner";
 import { renderRouteEmptyCache, renderRouteWithCache } from "./support/query";
 import { ME } from "./support/render";
 import { fieldOptionLabels, pickOption } from "./support/select";
 import { expectNoFirstPaintFetch } from "./support/server";
 import { NOT_READY } from "./support/shell";
-import { signingRoutes } from "./support/signing";
 import { stubWindowWidth } from "./support/width";
 
 vi.mock("../src/i18n/navigation", () => import("./support/navigation"));
@@ -33,7 +34,7 @@ const BASE = "/api/v1/orgs/o1/devices";
 const NO_PROJECTS = {
   [`GET ${BASE}/e1/projects`]: () =>
     json(200, { projects: [], base: "/workspace", supported: true }),
-  ...signingRoutes(`${BASE}/e1`),
+  ...ownerRoutes(`${BASE}/e1`),
   [`GET ${BASE}/e1/private-hosts`]: () => json(200, { items: [] }),
 };
 const T = "2026-11-07T08:00:00.000Z";
@@ -43,7 +44,6 @@ const LIMITS = {
   cpu: 2,
   memoryMb: 2048,
   diskMb: 10240,
-  network: { kind: "open-public", hosts: [] },
 };
 /** A device's sandbox (kernel `DeviceSandboxView`): a cloud device following its org's open network. */
 const SANDBOX = {
@@ -72,8 +72,7 @@ const env = (id: string, name: string | null, over: Record<string, unknown> = {}
   isDefault: name === null,
   ownerKind: "personal",
   dialIn: false,
-  provider: "sandbox-docker",
-  providerDisplayName: null,
+  provider: { id: "sandbox-docker", displayName: null, declarations: { owner: false } },
   available: true,
   online: null,
   machine: null,
@@ -83,7 +82,6 @@ const env = (id: string, name: string | null, over: Record<string, unknown> = {}
   report: REPORT,
   sandbox: SANDBOX,
   keepAwake: over.dialIn === true ? "while-busy" : null,
-  hostServices: over.dialIn === true ? { state: null, services: [] } : null,
   createdAt: T,
   ...over,
 });
@@ -268,16 +266,44 @@ describe("devices list", () => {
     expect(screen.queryByRole("button", { name: E.new })).toBeNull();
   });
 
+  it.each(["en", "zh"] as const)(
+    "explains an incompatible plugin on the device card (%s)",
+    async (locale) => {
+      const t = locale === "en" ? E : zh.devices;
+      const device = env("e1", "Laptop", {
+        available: false,
+        unavailableReason: "incompatible_extension_point",
+      });
+      stubApi({
+        [`GET ${BASE}`]: () => json(200, list([device], { providers: [], defaultProvider: null })),
+      });
+      await renderList({ locale });
+      const card = await screen.findByRole("listitem");
+      expect(screen.getByText(t.pluginIncompatible)).toBeTruthy();
+      expect(within(card).getByText(t.incompatiblePluginLabel)).toBeTruthy();
+      expect(within(card).getByText(t.state.unavailable, { exact: false })).toBeTruthy();
+      expect(screen.queryByText(t.noProviders.notice)).toBeNull();
+    },
+  );
+
   it("without a provider the existing devices are still listed as 不可用, with a notice", async () => {
     stubApi({
       [`GET ${BASE}`]: () =>
         json(
           200,
-          list([env("e1", "Old box", { available: false, provider: "sandbox-gone" })], {
-            providers: [],
-            defaultProvider: null,
-            defaultId: null,
-          }),
+          list(
+            [
+              env("e1", "Old box", {
+                available: false,
+                provider: { id: "sandbox-gone", displayName: null, declarations: null },
+              }),
+            ],
+            {
+              providers: [],
+              defaultProvider: null,
+              defaultId: null,
+            },
+          ),
         ),
     });
     await renderList();
@@ -403,11 +429,31 @@ describe("device detail", () => {
     expect(browser).toEqual([]);
   });
 
+  it.each(["en", "zh"] as const)(
+    "explains an incompatible plugin on the device page (%s)",
+    async (locale) => {
+      const t = locale === "en" ? E : zh.devices;
+      const device = env("e1", "Laptop", {
+        available: false,
+        unavailableReason: "incompatible_extension_point",
+      });
+      stubApi({ ...NO_PROJECTS, [`GET ${BASE}/e1`]: () => json(200, { device }) });
+      await renderDetail({ locale });
+      expect(await screen.findByText(t.pluginIncompatible)).toBeTruthy();
+      expect(screen.getByText(t.state.unavailable)).toBeTruthy();
+    },
+  );
+
   it("an unavailable device says its provider is off in this organization", async () => {
     stubApi({
       ...NO_PROJECTS,
       [`GET ${BASE}/e1`]: () =>
-        json(200, { device: env("e1", "Old box", { available: false, provider: "sandbox-gone" }) }),
+        json(200, {
+          device: env("e1", "Old box", {
+            available: false,
+            provider: { id: "sandbox-gone", displayName: null, declarations: null },
+          }),
+        }),
     });
     await renderDetail({ locale: "zh" });
     expect(
@@ -662,8 +708,11 @@ describe("local devices (environments spec §6, §9)", () => {
   const device = (id: string, name: string, over: Record<string, unknown> = {}) =>
     env(id, name, {
       dialIn: true,
-      provider: "device-local",
-      providerDisplayName: LOCAL.displayName,
+      provider: {
+        id: "device-local",
+        displayName: LOCAL.displayName,
+        declarations: { owner: true },
+      },
       online: true,
       machine: MACHINE,
       ...over,
@@ -692,8 +741,11 @@ describe("local devices (environments spec §6, §9)", () => {
           200,
           list([
             env("e1", "Cloud box", {
-              provider: "device-e2b",
-              providerDisplayName: { zh: "E2B 云端", en: "E2B" },
+              provider: {
+                id: "device-e2b",
+                displayName: { zh: "E2B 云端", en: "E2B" },
+                declarations: { owner: false },
+              },
             }),
           ]),
         ),

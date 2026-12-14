@@ -31,7 +31,7 @@ import { controlSocketPath } from "../src/control/protocol.js";
 import { pidPath } from "../src/pid.js";
 import { type Credential, credentialPath, writeCredential } from "../src/state.js";
 
-const consentPath = (dir: string) => join(dir, "consent.json");
+const consentPath = (dir: string) => join(dir, "ceiling.json");
 
 let m: string;
 beforeEach(() => {
@@ -46,7 +46,7 @@ const credOf = (deviceId: string, host: string, extra: Partial<Credential> = {})
   orgId: `org-${deviceId}`,
   deviceId,
   dir: `/w/${deviceId}`,
-  protocol: 8,
+  protocol: 9,
   reconnectGraceSeconds: 120,
   maxFrameBytes: 1_000_000,
   ...extra,
@@ -318,7 +318,7 @@ describe("connections: paths", () => {
 
   it("each connection's pid and consent live in its own directory, its control socket under run/", () => {
     const d = connectionDir(m, "dev-a");
-    expect([pidPath(d), consentPath(d)]).toEqual([join(d, "pid"), join(d, "consent.json")]);
+    expect([pidPath(d), consentPath(d)]).toEqual([join(d, "pid"), join(d, "ceiling.json")]);
     const sock = join(m, "run", `${sha16("dev-a")}.sock`);
     expect(controlSocketPath(d)).toBe(sock);
     expect(controlSocketPathFor(m, "dev-a")).toBe(sock);

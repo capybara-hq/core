@@ -1,0 +1,341 @@
+import { randomUUID } from "node:crypto";
+import {
+  LOCAL_AGENT_PLACEMENT_TREE_LIMIT,
+  type Refresh,
+  type TreeStop,
+} from "@capybara-hq/plugin-sdk";
+import { sql } from "kysely";
+import { expect, it, onTestFinished, vi } from "vitest";
+import {
+  changeAuthority,
+  confirmTree,
+  installedTreeDeadline,
+  reserveTree,
+  sealPlacement,
+  stopTreeBinding,
+} from "../../src/devices/grant-lifecycle.js";
+import { GrantRepair } from "../../src/devices/grant-repair.js";
+import { GrantWorker } from "../../src/devices/grant-worker.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
+import { killTag } from "../../src/sandbox/operation-revoke.js";
+import { ceilingWritesOver } from "../helpers/identity.js";
+import { fixture, id, machineId, owner, placementId, tree } from "./grant-fixture.js";
+
+const replica = fixture();
+it("rejects partial, unrelated, duplicate, too-old and lost stop receipts", async () => {
+  const tag = "01890fea-1234-7890-8123-456789abcdef";
+  const signal = new AbortController().signal;
+  const handle = { id: "instance" } as Parameters<typeof killTag>[1];
+  for (const reply of [
+    { killed: [tag], stopped: [] },
+    { killed: ["other"], stopped: [tag] },
+    { killed: [], stopped: ["other"] },
+    { killed: [], stopped: [tag, tag] },
+    { state: "too_old" },
+    null,
+  ]) {
+    await expect(
+      killTag(
+        {
+          kill: async () => {
+            if (!reply) throw Error("lost");
+            return reply as never;
+          },
+        },
+        handle,
+        tag,
+        signal,
+      ),
+    ).rejects.toThrow();
+  }
+  await killTag({ kill: async () => ({ killed: [], stopped: [tag] }) }, handle, tag, signal);
+});
+
+it("delivers one reminder, ignores stale deadlines and waits for the exact last tree receipt before rotation", () =>
+  withOrgScope("o", async () => {
+    const a = replica(),
+      b = replica();
+    const post = vi.fn(),
+      retire = vi.fn(async ({ placementId: oldId }: { placementId: string }) => {
+        await a.db
+          .updateTable("device_service_placements")
+          .set({ status: "retired" })
+          .where("org_id", "=", "o")
+          .where("placement_id", "=", oldId)
+          .executeTakeFirstOrThrow();
+        return true;
+      }),
+      replace = vi.fn(async () => true),
+      invalidate = vi.fn();
+    let wrong = true;
+    const stopTree = vi.fn(async (_h: unknown, work: TreeStop) => {
+      expect(b.tx.current()).toBeUndefined();
+      return wrong ? { ...work, placementId: randomUUID() } : work;
+    });
+    const refreshDeadline = vi.fn(async (_h: unknown, { deadline, work }: Refresh) => ({
+      work,
+      revision: deadline.revision,
+      lineageId: deadline.lineageId,
+    }));
+    const worker = new GrantWorker(
+      b.db,
+      b.tx,
+      b.outbox,
+      { lock: async () => {}, publishLocked: async () => {} } as never,
+      {
+        forDevice: () => ({ impl: { declarations: { owner: true }, stopTree, refreshDeadline } }),
+      } as never,
+      { retire, replace } as never,
+      { invalidate } as never,
+      { post } as never,
+    );
+    const grant = await a.grant(),
+      key = tree("one");
+    const job = { ...owner, id, revision: 1, expiresAt: grant.expiresAt.getTime() };
+    await worker.process({ ...job, kind: "expiry" });
+    await worker.process({ ...job, kind: "reminder" });
+    await worker.process({ ...job, kind: "reminder" });
+    expect(post).toHaveBeenCalledTimes(1);
+    const person = { ...tree("other"), initiator: "person" as const };
+    const pending = await a.tx.run(() => reserveTree(a.db.db, a.outbox, person));
+    const abandoned = { ...owner, id: pending.bindingId, revision: 1, kind: "abandoned" as const };
+    await worker.process(abandoned);
+    const status = async () =>
+      (
+        await a.db
+          .selectFrom("device_work_bindings")
+          .select("status")
+          .where("org_id", "=", "o")
+          .where("id", "=", pending.bindingId)
+          .executeTakeFirstOrThrow()
+      ).status;
+    expect(await status()).toBe("dispatching");
+    await a.db
+      .updateTable("device_work_bindings")
+      .set({ created_at: sql`now()-interval '6 minutes'` })
+      .where("org_id", "=", "o")
+      .where("id", "=", pending.bindingId)
+      .execute();
+    await worker.process(abandoned);
+    expect(await status()).toBe("stopping");
+    expect(await a.tx.run(() => confirmTree(a.db.db, person, 1))).toBe(false);
+    wrong = false;
+    await worker.process({ ...abandoned, kind: "stop" });
+    expect(await status()).toBe("stopped");
+    const active = { ...tree("other"), initiator: "person" as const };
+    const live = await a.tx.run(async () => {
+      const reserved = await reserveTree(a.db.db, a.outbox, active);
+      await confirmTree(a.db.db, active, 1);
+      return reserved;
+    });
+    const repair = new GrantRepair(
+      {} as never,
+      {} as never,
+      {} as never,
+      a.db,
+      a.tx,
+      a.outbox,
+      ceilingWritesOver({ db: a.db, txHost: a.tx }),
+    );
+    const check = { ...abandoned, id: live.bindingId };
+    const state = () =>
+      a.db
+        .selectFrom("device_work_bindings")
+        .select(["status", "stop_reason"])
+        .where("org_id", "=", "o")
+        .where("id", "=", live.bindingId)
+        .executeTakeFirstOrThrow();
+    await sql`UPDATE capybara.device_work_bindings SET updated_at=now()-interval '2 minutes' WHERE org_id='o' AND id=${live.bindingId}`.execute(
+      a.db.db,
+    );
+    await sql`INSERT INTO capybara.device_host_services(org_id,device_id,extension,service,placement_id,stop_owed_at)
+      VALUES ('o','d','local-agents','agents','obsolete',now())`.execute(a.db.db);
+    await repair.repair("o");
+    const owed = () =>
+      a.db
+        .selectFrom("outbox")
+        .select("job_id")
+        .where("org_id", "=", "o")
+        .where("job_id", "=", `device-grant-abandoned-${live.bindingId}-1`)
+        .execute();
+    expect(await owed()).toHaveLength(0);
+    await sql`UPDATE capybara.device_host_services SET placement_id=${placementId} WHERE org_id='o' AND device_id='d'`.execute(
+      a.db.db,
+    );
+    await repair.repair("o");
+    expect(await owed()).toHaveLength(1);
+    await worker.process(check);
+    expect(await state()).toMatchObject({ status: "stopping", stop_reason: "service_withdrawn" });
+    await worker.process({ ...check, kind: "stop" });
+    expect((await state()).status).toBe("stopped");
+    await sql`DELETE FROM capybara.device_host_services WHERE org_id='o' AND device_id='d'`.execute(
+      a.db.db,
+    );
+    stopTree.mockClear();
+    wrong = true;
+    await a.db
+      .updateTable("device_service_placements")
+      .set({ reservations: LOCAL_AGENT_PLACEMENT_TREE_LIMIT - 1 })
+      .where("org_id", "=", "o")
+      .execute();
+    const launch = await a.tx.run(async () => {
+      const v = await reserveTree(a.db.db, a.outbox, { ...key, grant });
+      await confirmTree(a.db.db, key, 1);
+      return v;
+    });
+    await expect(
+      b.tx.run(() => reserveTree(b.db.db, b.outbox, { ...tree("two"), grant })),
+    ).rejects.toMatchObject({ code: "host_service_restarting" });
+    const rotation = {
+      ...owner,
+      placementId,
+      kind: "rotate" as const,
+      extension: "local-agents",
+      service: "agents",
+    };
+    await worker.process(rotation);
+    expect(retire).not.toHaveBeenCalled();
+    const next = { ...grant, revision: 2, expiresAt: new Date(job.expiresAt + 60000) };
+    await a.tx.run(async () => {
+      await a.db
+        .updateTable("device_delegations")
+        .set({ revision: 2, expires_at: next.expiresAt })
+        .where("org_id", "=", "o")
+        .where("id", "=", id)
+        .execute();
+      await changeAuthority(a.db.db, a.outbox, "o", "delegation", id, "renew", next);
+    });
+    const binding = { ...owner, id: launch.bindingId, revision: 2 };
+    await worker.process({ ...job, kind: "expiry" });
+    await worker.process({ ...binding, kind: "refresh" });
+    expect((await a.tx.run(() => installedTreeDeadline(a.db.db, key)))?.revision).toBe(2);
+    expect(stopTree).not.toHaveBeenCalled();
+    const expired = new Date(Date.now() - 1000);
+    await a.db
+      .updateTable("device_delegations")
+      .set({ starts_at: sql`now()-interval '1 hour'`, expires_at: expired })
+      .where("org_id", "=", "o")
+      .where("id", "=", id)
+      .execute();
+    await worker.process({ ...job, kind: "expiry", revision: 2, expiresAt: expired.getTime() });
+    expect(invalidate).toHaveBeenCalledOnce();
+    await worker.process({ ...binding, kind: "refresh" });
+    expect(refreshDeadline).toHaveBeenCalledOnce();
+    await worker.process({ ...binding, kind: "stop", deviceId: "wrong" });
+    expect(stopTree).not.toHaveBeenCalled();
+    await expect(worker.process({ ...binding, kind: "stop" })).rejects.toThrow();
+    await worker.process(rotation);
+    wrong = false;
+    await worker.process({ ...binding, kind: "stop" });
+    await worker.process({ ...binding, kind: "stop" });
+    await a.tx.run(() => stopTreeBinding(a.db.db, a.outbox, key, "duplicate"));
+    expect(stopTree).toHaveBeenCalledTimes(2);
+    await worker.process(rotation);
+    expect(retire).toHaveBeenCalledOnce();
+    expect(replace).toHaveBeenCalledOnce();
+    const superseded = randomUUID();
+    await a.db
+      .updateTable("device_service_placements")
+      .set({
+        status: "installing",
+        placement_id: superseded,
+        rotation_from: placementId,
+        reservations: 0,
+      })
+      .where("org_id", "=", "o")
+      .execute();
+    const current = { ...rotation, placementId: superseded };
+    await a.tx.run(() => sealPlacement(a.db.db, a.outbox, current, "digest_changed"));
+    await worker.process(rotation);
+    expect(retire).toHaveBeenCalledOnce();
+    await worker.process(current);
+    expect(retire).toHaveBeenLastCalledWith(current);
+    expect(replace).toHaveBeenCalledTimes(2);
+    await a.db
+      .updateTable("device_service_placements")
+      .set({ next_spec: JSON.stringify({ digest: "withdrawn" }) })
+      .where("org_id", "=", "o")
+      .execute();
+    await worker.process(current);
+    expect(replace).toHaveBeenCalledTimes(2);
+  }));
+
+it("delivers ceiling reductions in order and keeps debt on stale enrollment or a mismatched receipt", () =>
+  withOrgScope("o", async () => {
+    const a = replica();
+    const prior = await a.db
+      .selectFrom("device_machines")
+      .select(["consent", "consent_revision", "pending_ceiling_reductions"])
+      .where("org_id", "=", "o")
+      .where("id", "=", machineId)
+      .executeTakeFirstOrThrow();
+    onTestFinished(() =>
+      withOrgScope("o", async () => {
+        await a.db
+          .updateTable("device_machines")
+          .set({
+            consent: JSON.stringify(prior.consent),
+            consent_revision: prior.consent_revision,
+            pending_ceiling_reductions: JSON.stringify(prior.pending_ceiling_reductions),
+          })
+          .where("org_id", "=", "o")
+          .where("id", "=", machineId)
+          .execute();
+      }),
+    );
+    const first = { epoch: "test", revision: 2, outsideSandbox: false, hostServices: true };
+    const second = { ...first, revision: 3, hostServices: false };
+    const pending = [
+      { lower: { epoch: "test", revision: 2, outsideSandbox: false }, expected: first },
+      { lower: { epoch: "test", revision: 3, hostServices: false }, expected: second },
+    ];
+    await a.db
+      .updateTable("device_machines")
+      .set({
+        consent_revision: 3,
+        consent: JSON.stringify(second),
+        pending_ceiling_reductions: JSON.stringify(pending),
+      })
+      .where("org_id", "=", "o")
+      .where("id", "=", machineId)
+      .execute();
+    const head = async () =>
+      (
+        await a.db
+          .selectFrom("device_machines")
+          .select("pending_ceiling_reductions")
+          .where("org_id", "=", "o")
+          .where("id", "=", machineId)
+          .executeTakeFirstOrThrow()
+      ).pending_ceiling_reductions;
+    const lowerCeiling = vi
+      .fn()
+      .mockResolvedValueOnce(second)
+      .mockResolvedValueOnce({ ...first, hostServices: false })
+      .mockResolvedValueOnce(first)
+      .mockResolvedValueOnce(second);
+    const worker = new GrantWorker(
+      a.db,
+      a.tx,
+      a.outbox,
+      { lock: async () => {} } as never,
+      { forDevice: () => ({ impl: { declarations: { owner: true }, lowerCeiling } }) } as never,
+      {} as never,
+      {} as never,
+      {} as never,
+    );
+    const job = { orgId: "o", deviceId: "d", machineId, epoch: "test", revision: 2 };
+    await worker.lower({ ...job, epoch: "old" });
+    await expect(worker.lower({ ...job, revision: 3 })).rejects.toThrow();
+    expect(lowerCeiling).not.toHaveBeenCalled();
+    await expect(worker.lower(job)).rejects.toThrow();
+    expect(await head()).toEqual(pending);
+    await expect(worker.lower(job)).rejects.toThrow();
+    expect(await head()).toEqual(pending);
+    await worker.lower(job);
+    await worker.lower(job);
+    expect(await head()).toEqual(pending.slice(1));
+    await worker.lower({ ...job, revision: 3 });
+    expect(await head()).toEqual([]);
+    expect(lowerCeiling).toHaveBeenCalledTimes(4);
+  }));

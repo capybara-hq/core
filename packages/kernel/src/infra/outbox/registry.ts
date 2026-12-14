@@ -596,49 +596,67 @@ export const OUTBOX_JOBS = {
       removeOnFail: true,
     },
   },
-  "device-host-consent-retry": {
+  "device-host-intent": {
     queue: "cap-kernel-maintenance",
-    idempotent: "Claims the acknowledged row once before running the gated host start",
     processedIn: "packages/kernel/src/runtime/maintenance.ts",
+    idempotent:
+      "The host intent is claimed once before ensure. A claimed dispatch is never replayed.",
+    opts: { attempts: 5, backoff: { type: "exponential", delay: 2000 }, removeOnComplete: true },
+  },
+  "device-grant": {
+    queue: "cap-kernel-maintenance",
+    processedIn: "packages/kernel/src/runtime/maintenance.ts",
+    idempotent:
+      "Recheck the exact revision, placement or binding under lock. Only an exact receipt clears debt.",
     opts: {
-      attempts: 3,
-      backoff: { type: "exponential", delay: 2_000 },
+      attempts: 5,
+      backoff: { type: "exponential", delay: 2000 },
       removeOnComplete: true,
       removeOnFail: true,
     },
   },
-  "device-project-epoch-renewal": {
+  "device-lower-ceiling": {
     queue: "cap-kernel-maintenance",
     idempotent:
-      "Only the current enrollment offers unsigned paths. Requests deduplicate by epoch and project.",
+      "Consume only the matching enrollment and revision at the head of the reduction queue after an exact receipt.",
+    processedIn: "packages/kernel/src/runtime/maintenance.ts",
+    opts: {
+      attempts: 5,
+      backoff: { type: "exponential", delay: 2000 },
+      removeOnComplete: true,
+      removeOnFail: true,
+    },
+  },
+  "service-access-minute": {
+    queue: "cap-kernel-maintenance",
+    idempotent: "Only one transaction closes a minute and writes its immutable access counts.",
     processedIn: "packages/kernel/src/runtime/maintenance.ts",
     opts: {
       attempts: 10,
-      backoff: { type: "exponential", delay: 2_000 },
+      backoff: { type: "exponential", delay: 5000 },
       removeOnComplete: true,
       removeOnFail: true,
     },
   },
-  "device-project-signature-reoffer": {
+  "service-network-prune": {
+    queue: "cap-kernel-maintenance",
+    idempotent: "Deletes only expired evidence and already published minutes under a device lock.",
+    processedIn: "packages/kernel/src/runtime/maintenance.ts",
+    opts: {
+      attempts: 10,
+      backoff: { type: "exponential", delay: 5000 },
+      removeOnComplete: true,
+      removeOnFail: true,
+    },
+  },
+  "service-network": {
     queue: "cap-kernel-maintenance",
     idempotent:
-      "Checks that the failed record is still the project's signature. The request and conversation event deduplicate by the failed statement.",
+      "Only the current generation can publish or acknowledge a service network replacement.",
     processedIn: "packages/kernel/src/runtime/maintenance.ts",
     opts: {
       attempts: 3,
-      backoff: { type: "exponential", delay: 2_000 },
-      removeOnComplete: true,
-      removeOnFail: true,
-    },
-  },
-  "device-signed-ops": {
-    queue: "cap-kernel-maintenance",
-    idempotent:
-      "The device lock orders deliveries by seq; acknowledged and definitively refused rows are skipped, and the machine deduplicates a retried statement",
-    processedIn: "packages/kernel/src/runtime/maintenance.ts",
-    opts: {
-      attempts: 15,
-      backoff: { type: "exponential", delay: 2_000 },
+      backoff: { type: "exponential", delay: 1000 },
       removeOnComplete: true,
       removeOnFail: true,
     },

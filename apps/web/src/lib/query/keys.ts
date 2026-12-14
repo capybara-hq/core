@@ -64,8 +64,7 @@ export const keys = {
       devices: (): readonly unknown[] => [...all, "devices"],
       /** One of the person's devices. */
       device: (id: string): readonly unknown[] => [...all, "device", id],
-      signingKeys: (): readonly unknown[] => [...all, "signing-keys"],
-      deviceSigning: (id: string, part: string): readonly unknown[] => [...all, "device", id, part],
+      deviceOwner: (id: string, part: string): readonly unknown[] => [...all, "device", id, part],
       /** All permission previews for one device (including every selected project). */
       permissionPreviewAll: (id: string): readonly unknown[] => [
         ...all,

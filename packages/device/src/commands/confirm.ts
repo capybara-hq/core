@@ -1,6 +1,5 @@
 /**
- * The confirmation of a consent the person gives on the machine's terminal (`outside-sandbox on`,
- * `prompts allow`): the question with `[y/N]` (default No) when standard input is a terminal;
+ * The confirmation of a consent the person gives on the machine's terminal, the question with `[y/N]` (default No) when standard input is a terminal;
  * without one only `--yes` confirms. True when confirmed; otherwise it says why nothing changed.
  */
 export async function confirmOnTerminal(o: {
@@ -12,14 +11,10 @@ export async function confirmOnTerminal(o: {
   question: string;
   out: (line: string) => void;
   err: (line: string) => void;
-  /** Said when nothing changed for want of a terminal: on a machine with pinned keys, that the
-   * person can also allow it from Capybara with their key. */
-  hint?: string;
 }): Promise<boolean> {
   if (o.yes === true) return true;
   if (o.ask === undefined) {
     o.err("Not changed: confirm on a terminal, or pass --yes to confirm without a question.");
-    if (o.hint !== undefined) o.err(o.hint);
     return false;
   }
   const answer = (await o.ask(`${o.question} `)).trim().toLowerCase();

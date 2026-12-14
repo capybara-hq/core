@@ -397,7 +397,7 @@ export class CommandReviewService implements CommandReview {
         : (h.outcome === "ask" && !SCOPE_ASK_RULES.has(h.id)) || h.outcome === "unsure",
     );
     const candidate = input.permissionCandidate;
-    // A task signature settles the crossing only. Never consult session consents.
+    // A task delegation settles the crossing only. Never consult session consents.
     const taskCrossing = input.taskApproval && candidate && input.delegated && !input.attended;
     if (taskCrossing) {
       const hit = consentHits.find((h) => h.outcome === "ask");
@@ -405,7 +405,7 @@ export class CommandReviewService implements CommandReview {
         return { decision: "ask", by: "rule", rule: hit.id, reason: hit.reason, approver: "task" };
       if (!consentHits.length)
         return {
-          ...allow("The signed task delegation covers this crossing.", null),
+          ...allow("The task delegation covers this crossing.", null),
           approver: "task",
           crossing: crossingOfCandidate(candidate),
         };
@@ -501,7 +501,7 @@ export class CommandReviewService implements CommandReview {
       decision: "ask",
       by: "rule",
       rule,
-      reason: needsDelegation ? `${reason} A signature is required without a delegation.` : reason,
+      reason: needsDelegation ? `${reason} The device owner must approve this action.` : reason,
       approver,
       ...(needsDelegation && { approvalReason: "delegation_required" }),
     };

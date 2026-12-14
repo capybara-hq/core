@@ -1,16 +1,115 @@
 import type { DevicePersonHandle } from "./ctx.js";
-import { type SignedApproval, scopeIssue } from "./device-signed-approval.js";
-import { SIGNING_TEXT_ID_RE } from "./device-signing-text.js";
+import { strictRecord } from "./device-control-fields.js";
+import { parseTreeStop, type TreeStop } from "./device-controls.js";
 import type { LocalizedName } from "./plugin-package.js";
-import { sortedJson } from "./sorted-json.js";
-import type { JsonValue } from "./ui.js";
+
+export type LocalAgentKind = "claude" | "codex" | "agy";
+export type LocalAgentMode =
+  | "manual"
+  | "acceptEdits"
+  | "auto"
+  | "plan"
+  | "bypassPermissions"
+  | "default"
+  | "untrusted"
+  | "read-only"
+  | "full-access"
+  | "accept-edits"
+  | "yolo";
+
+const MODES = {
+  claude: {
+    person: "manual",
+    elevated: "bypassPermissions",
+    others: ["acceptEdits", "auto", "plan"],
+  },
+  codex: { person: "read-only", elevated: "full-access", others: ["default", "untrusted"] },
+  agy: { person: "default", elevated: "yolo", others: ["accept-edits", "auto", "plan"] },
+} as const satisfies Record<
+  LocalAgentKind,
+  {
+    person: LocalAgentMode;
+    elevated: LocalAgentMode;
+    others: readonly LocalAgentMode[];
+  }
+>;
+
+/** A proposed launch or mode change. Only the kernel can authorize it. */
+export interface TargetLaunch {
+  agent: LocalAgentKind;
+  mode: LocalAgentMode;
+}
+
+export interface LocalAgentModePolicy extends TargetLaunch {
+  elevated: boolean;
+  requiresGrant: boolean;
+  requiresOwnerReview: boolean;
+}
+
+/**
+ * Shared mode policy for kernel and daemon. Only a direct human action is person-initiated.
+ * Both auto modes are non-elevated for people. Every agent launch and turn needs a covering
+ * delegation on this tree. A person decision cannot authorize an agent.
+ */
+export function localAgentModePolicy(
+  agent: string,
+  initiator: "person" | "agent",
+  mode?: string,
+): LocalAgentModePolicy {
+  if (typeof agent !== "string" || !Object.hasOwn(MODES, agent))
+    throw new TypeError("Unknown local agent");
+  if (initiator !== "person" && initiator !== "agent") throw new TypeError("Unknown initiator");
+  const kind = agent as LocalAgentKind;
+  const row = MODES[kind];
+  const selected = mode === undefined ? (initiator === "agent" ? row.elevated : row.person) : mode;
+  const supported: readonly string[] = [row.person, row.elevated, ...row.others];
+  if (!supported.includes(selected)) throw new TypeError("Unsupported mode for this agent");
+  const elevated = selected === row.elevated;
+  return Object.freeze({
+    agent: kind,
+    mode: selected as LocalAgentMode,
+    elevated,
+    requiresGrant: initiator === "agent",
+    requiresOwnerReview: initiator === "person" && elevated,
+  });
+}
+
+/** Validate a concrete proposal. The caller resolves defaults before requesting admission. */
+export function parseTargetLaunch(value: unknown): TargetLaunch {
+  const o = strictRecord(value, ["agent", "mode"], "launch");
+  if (typeof o.agent !== "string" || typeof o.mode !== "string")
+    throw new TypeError("launch needs agent and mode");
+  const { agent, mode } = localAgentModePolicy(o.agent, "person", o.mode);
+  return Object.freeze({ agent, mode });
+}
+
+export type AnswerDecision = "allow" | "allow-session" | "deny" | "cancel" | "choice";
+const ANSWER_DECISIONS: readonly AnswerDecision[] = [
+  "allow",
+  "allow-session",
+  "deny",
+  "cancel",
+  "choice",
+];
+
+/** A mirrored choice describes a pending request. Only a fresh owner decision can authorize it. */
+export interface PendingAnswer {
+  decision: AnswerDecision;
+}
+
+export function parsePendingAnswer(value: unknown): PendingAnswer {
+  const o = strictRecord(value, ["decision"], "answer");
+  return Object.freeze({ decision: oneOf(o, "decision", "answer", ANSWER_DECISIONS) });
+}
 
 /** One choice a target offers or a request asks the person to pick: a model, a mode, an answer. */
 export interface TargetOption {
   id: string;
   label: LocalizedName;
-  /** Claims to sign when this option is picked, with a reviewed signing text template id. */
-  signing?: { scope: JsonValue; text: string };
+  /** For a mode option. Check the actual target and selected mode again at admission. */
+  launch?: TargetLaunch;
+  /** For a pending request option. Match the server's offered option id exactly. */
+  answer?: PendingAnswer;
 }
 
 /** What a target offers on one of the person's devices. */
@@ -50,6 +149,26 @@ export interface ConversationTargetCall {
   signal: AbortSignal;
 }
 
+/**
+ * `send` and `answer` return void on acceptance. Return `tree_gone` only for a definite
+ * rejection before acceptance. An exception, timeout or uncertain delivery cannot establish
+ * this outcome. Never replay an accepted or uncertain turn.
+ */
+// biome-ignore lint/suspicious/noConfusingVoidType: successful handlers return Promise<void>
+export type ConversationTargetResult = void | { code: "tree_gone" };
+
+/**
+ * Check the value returned across the extension boundary. Throw on any other shape.
+ * Never infer a definite refusal from an error message or a malformed reply.
+ */
+export function parseConversationTargetResult(value: unknown): ConversationTargetResult {
+  if (value === undefined) return;
+  const result = strictRecord(value, ["code"], "conversation target result");
+  if (!Object.hasOwn(result, "code") || result.code !== "tree_gone")
+    throw new TypeError("Invalid conversation target result");
+  return Object.freeze({ code: "tree_gone" });
+}
+
 /** What a `conversation-target@1` provider implements. */
 export interface ConversationTarget {
   /** The targets the person can start a conversation with, with options per personal device. */
@@ -66,10 +185,13 @@ export interface ConversationTarget {
       mode?: string;
       text: string;
       messageId: string;
-      approval?: SignedApproval;
     },
   ): Promise<void>;
-  /** Sends a later message; idempotent by `messageId`. `interrupt` asks to stop the current turn. */
+  /**
+   * Send a later message idempotently by `messageId`. `interrupt` asks to stop the current turn.
+   * On `tree_gone` the kernel fences and reconciles the old tree before it may evaluate fresh
+   * admission once for the same message and a new tree. A daemon never relaunches on its own.
+   */
   send(
     a: ConversationTargetCall & {
       conversationId: string;
@@ -78,17 +200,16 @@ export interface ConversationTarget {
       messageId: string;
       interrupt: boolean;
     },
-  ): Promise<void>;
-  /** The person's answer to an `external_request`; idempotent by `requestId`. */
+  ): Promise<ConversationTargetResult>;
+  /** Answer a request idempotently by `requestId`. On `tree_gone` close it as stale. Never relaunch. */
   answer(
     a: ConversationTargetCall & {
       conversationId: string;
       deviceId: string | null;
       requestId: string;
       optionId: string;
-      approval?: SignedApproval;
     },
-  ): Promise<void>;
+  ): Promise<ConversationTargetResult>;
   /** Stops the current turn. */
   stop(
     a: ConversationTargetCall & { conversationId: string; deviceId: string | null },
@@ -116,7 +237,15 @@ export type ExternalEvent =
     }
   | {
       type: "external_request";
-      payload: { requestId: string; title: string; detail?: string; options: TargetOption[] };
+      /** The immutable admitted tree and turn message id, verified by the kernel before use. */
+      payload: {
+        treeId: string;
+        turnId: string;
+        requestId: string;
+        title: string;
+        detail?: string;
+        options: TargetOption[];
+      };
     }
   | {
       /**
@@ -127,7 +256,30 @@ export type ExternalEvent =
       type: "external_request_closed";
       payload: { requestId: string; reason: ExternalRequestCloseReason };
     }
-  | { type: "external_turn"; payload: { state: "ended" | "failed"; error?: string } };
+  | {
+      /**
+       * One durable terminal notice per tree, never for idle or a normal turn boundary.
+       * Persist the tombstone, cancel queued turns, close requests and verify descendant exit
+       * before publishing. The kernel still needs an exact `stopTree` acknowledgement.
+       */
+      type: "tree_ended";
+      payload: TreeStop & {
+        reason: "exited" | "expired" | "interrupted" | "failed";
+        /** Short, user-safe diagnostic only. Omit credentials, prompts and process output. */
+        error?: string;
+      };
+    }
+  | {
+      type: "external_turn";
+      payload: {
+        state: "ended" | "failed";
+        /** Local agents supply both IDs. Unattributed events are display only. */
+        treeId?: string;
+        /** The admitted message ID. */
+        turnId?: string;
+        error?: string;
+      };
+    };
 
 /** Why a target closed an `external_request` without an answer. */
 export type ExternalRequestCloseReason = "cancelled" | "expired" | "superseded";
@@ -141,6 +293,8 @@ export const EXTERNAL_EVENT_LIMITS = {
   events: 50,
   /** UTF-8 bytes of a message `text`, of an activity or request `detail` and of a turn `error`. */
   textBytes: 64 * 1024,
+  /** UTF-8 bytes of a terminal tree diagnostic before sanitizing it for plain-text display. */
+  treeErrorBytes: 1024,
   /** Characters of a title and of each language of an option label. */
   titleChars: 200,
   /** Characters of a `messageId`, `activityId` or `requestId` ({@link EXTERNAL_EVENT_ID_RE}). */
@@ -166,6 +320,8 @@ const bytes = (s: string) => TEXT.encode(s).length;
 function obj(x: unknown, at: string): Record<string, unknown> {
   if (typeof x !== "object" || x === null || Array.isArray(x))
     throw new TypeError(`${at} must be an object`);
+  for (const field of ["initiator", "admission", "deadline", "approval", "approvals", "signing"])
+    if (field in x) throw new TypeError(`${at} cannot supply ${field}`);
   return x as Record<string, unknown>;
 }
 
@@ -221,7 +377,36 @@ function oneOf<T extends string>(
   return o[k] as T;
 }
 
-/** One event checked and rebuilt from its known fields only (unknown keys are dropped). */
+function treeError(value: unknown, at: string): string | undefined {
+  if (value === undefined) return;
+  if (
+    typeof value !== "string" ||
+    value.length > EXTERNAL_EVENT_LIMITS.treeErrorBytes ||
+    bytes(value) > EXTERNAL_EVENT_LIMITS.treeErrorBytes
+  )
+    throw new TypeError(
+      `${at}.error must be text of at most ${EXTERNAL_EVENT_LIMITS.treeErrorBytes} bytes`,
+    );
+  // Remove control, directional and separator characters, including unpaired surrogates.
+  return value.replace(/[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]+/gu, " ").trim() || undefined;
+}
+
+// Snapshot bounded own data entries before mapping. Array methods supplied by a caller
+// can bypass validation, and even an ordinary map skips holes preserved by structuredClone.
+function denseEntries(value: unknown, at: string, max: number): unknown[] {
+  if (!Array.isArray(value)) throw new TypeError(`${at} must be an array`);
+  const length: number = value.length;
+  if (length > max) throw new TypeError(`${at} has more than ${max} items`);
+  const entries: unknown[] = [];
+  for (let i = 0; i < length; i++) {
+    const entry = Object.getOwnPropertyDescriptor(value, i);
+    if (!entry || !("value" in entry)) throw new TypeError(`${at}[${i}] must be an array entry`);
+    entries.push(entry.value);
+  }
+  return entries;
+}
+
+/** Rebuild one event from its known fields. Terminal reports require an exact shape. */
 function parseOne(raw: unknown, at: string): ExternalEvent {
   const e = obj(raw, at);
   const p = obj(e.payload, `${at}.payload`);
@@ -248,27 +433,43 @@ function parseOne(raw: unknown, at: string): ExternalEvent {
       };
     }
     case "external_request": {
+      const treeId = id(p, "treeId", pa, EXTERNAL_EVENT_ID_RE, idChars);
+      const turnId = id(p, "turnId", pa, EXTERNAL_EVENT_ID_RE, idChars);
       const requestId = id(p, "requestId", pa, EXTERNAL_EVENT_ID_RE, idChars);
       const t = title(p, pa);
       const detail = optionalBounded(p, "detail", pa);
-      if (!Array.isArray(p.options) || p.options.length === 0)
-        throw new TypeError(`${pa}.options must be a non-empty array`);
-      if (p.options.length > EXTERNAL_EVENT_LIMITS.options)
-        throw new TypeError(`${pa}.options has more than ${EXTERNAL_EVENT_LIMITS.options} items`);
-      const options = p.options.map((opt, j) => {
+      const entries = denseEntries(p.options, `${pa}.options`, EXTERNAL_EVENT_LIMITS.options);
+      if (!entries.length) throw new TypeError(`${pa}.options must be a non-empty array`);
+      const offered = new Set<string>();
+      const options = entries.map((opt, j) => {
         const oa = `${pa}.options[${j}]`;
         const o = obj(opt, oa);
+        const optionId = id(
+          o,
+          "id",
+          oa,
+          EXTERNAL_OPTION_ID_RE,
+          EXTERNAL_EVENT_LIMITS.optionIdChars,
+        );
+        if (offered.has(optionId)) throw new TypeError(`${oa} repeats an option id`);
+        offered.add(optionId);
+        if ("launch" in o) throw new TypeError(`${oa} cannot supply launch`);
         return {
-          id: id(o, "id", oa, EXTERNAL_OPTION_ID_RE, EXTERNAL_EVENT_LIMITS.optionIdChars),
+          id: optionId,
           label: localizedName(o.label, `${oa}.label`),
-          ...(o.signing !== undefined && {
-            signing: parseSigningOption(o.signing, `${oa}.signing`),
-          }),
+          ...(o.answer !== undefined && { answer: parsePendingAnswer(o.answer) }),
         };
       });
       return {
         type: "external_request",
-        payload: { requestId, title: t, ...(detail !== undefined && { detail }), options },
+        payload: {
+          treeId,
+          turnId,
+          requestId,
+          title: t,
+          ...(detail !== undefined && { detail }),
+          options,
+        },
       };
     }
     case "external_request_closed":
@@ -279,37 +480,55 @@ function parseOne(raw: unknown, at: string): ExternalEvent {
           reason: oneOf(p, "reason", pa, ["cancelled", "expired", "superseded"] as const),
         },
       };
+    case "tree_ended": {
+      strictRecord(e, ["type", "payload"], at);
+      const payload = strictRecord(p, ["service", "placementId", "treeId", "reason", "error"], pa);
+      const { service, placementId, treeId } = payload;
+      const tree = parseTreeStop({ service, placementId, treeId });
+      const reason = oneOf(payload, "reason", pa, [
+        "exited",
+        "expired",
+        "interrupted",
+        "failed",
+      ] as const);
+      const error = treeError(payload.error, pa);
+      return {
+        type: "tree_ended",
+        payload: { ...tree, reason, ...(error !== undefined && { error }) },
+      };
+    }
     case "external_turn": {
       const state = oneOf(p, "state", pa, ["ended", "failed"] as const);
       const error = optionalBounded(p, "error", pa);
-      return { type: "external_turn", payload: { state, ...(error !== undefined && { error }) } };
+      return {
+        type: "external_turn",
+        payload: {
+          state,
+          ...(p.treeId !== undefined && {
+            treeId: id(p, "treeId", pa, EXTERNAL_EVENT_ID_RE, idChars),
+          }),
+          ...(p.turnId !== undefined && {
+            turnId: id(p, "turnId", pa, EXTERNAL_EVENT_ID_RE, idChars),
+          }),
+          ...(error !== undefined && { error }),
+        },
+      };
     }
     default:
       throw new TypeError(`${at}.type is not an external event type`);
   }
 }
 
-function parseSigningOption(value: unknown, at: string): NonNullable<TargetOption["signing"]> {
-  const option = obj(value, at);
-  const scope = option.scope as JsonValue;
-  const issue = scopeIssue(scope);
-  if (issue) throw new TypeError(`${at}.${issue}`);
-  const text = bounded(option, "text", at);
-  if (!SIGNING_TEXT_ID_RE.test(text))
-    throw new TypeError(`${at}.text must be a signing text template id`);
-  return { scope: JSON.parse(sortedJson(scope)) as JsonValue, text };
-}
-
 /**
  * Checks the events a target appends and returns them rebuilt from their known fields only
- * (unknown keys are dropped); throws `TypeError` naming the field and the limit it breaks.
+ * (unknown keys are refused on `tree_ended` and otherwise dropped). Reject caller-supplied
+ * authority and obsolete proof fields.
+ * Throws `TypeError` naming the field and the limit it breaks.
  */
 export function parseExternalEvents(x: unknown): ExternalEvent[] {
-  if (!Array.isArray(x)) throw new TypeError("events must be an array");
-  if (x.length > EXTERNAL_EVENT_LIMITS.events)
-    throw new TypeError(`events has more than ${EXTERNAL_EVENT_LIMITS.events} items`);
+  const events = denseEntries(x, "events", EXTERNAL_EVENT_LIMITS.events);
   let total = 1;
-  const out = x.map((raw, i) => {
+  const out = events.map((raw, i) => {
     const e = parseOne(raw, `events[${i}]`);
     const size = bytes(JSON.stringify(e));
     if (size > EXTERNAL_EVENT_LIMITS.eventBytes)

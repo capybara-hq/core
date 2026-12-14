@@ -19,8 +19,10 @@ import { useState } from "react";
 import {
   type Device,
   type DeviceKeepAwake,
+  type DeviceMachine,
   type DeviceNetworkMode,
   type DeviceNetworkSetting,
+  type DeviceProviderDeclarations,
   type DeviceSettingChange,
   deviceHasOwner,
   deviceText,
@@ -30,30 +32,24 @@ import { labelLocale } from "../lib/extension-label";
 import { keys } from "../lib/query/keys";
 import { useAppMutation } from "../lib/query/mutation";
 import { useErrorMessage } from "../lib/use-error-message";
-import { DeviceApprovalsSection, DeviceSigningSections } from "./DeviceApprovalsSection";
+import { DeviceApprovalsSection } from "./DeviceApprovalsSection";
 import { DeviceNetworkSection } from "./DeviceNetworkSection";
 import { FormError } from "./form-error";
+import { OwnerSections } from "./OwnerSections";
 import { Person } from "./Person";
 
-/**
- * Overview (device provider design §6.6), the same page for every provider: what the provider last
- * reported (its description line in the page language, its limits as read-only rows and, when it
- * gives one, its words on who changes them and how), then the recent network changes and the files
- * note. A device with an owner (device model simplification §6.8) adds what it may do in the §5.2
- * words, and shows its approvals and keep awake where a device without an owner has its network
- * setting. The sibling `FormSection` elements let the template pick the layout by count (spec
- * §5.3). The page puts the danger zone after them.
- */
+/** Provider declarations remain available independently of runtime reports. */
 export function DeviceOverviewSection({ orgId, device: e }: { orgId: string; device: Device }) {
   const t = useTranslations("devices");
   const lang = labelLocale(useLocale());
   const report = e.report;
+  const declarations = e.provider?.declarations;
   const owner = deviceHasOwner(e);
   const awaitingFirstUse = !e.dialIn && e.instance === null && !e.filesLost;
   return (
     <>
-      {owner && <DeviceSigningSections orgId={orgId} device={e} />}
-      {(report !== null || e.available || owner) && (
+      <OwnerSections orgId={orgId} device={e} />
+      {(report !== null || e.available || declarations) && (
         <FormSection id="about" title={t("overview.about")}>
           <Stack gap={8}>
             <Text variant="prose" {...(report === null ? { tone: "muted" as const } : {})}>
@@ -70,12 +66,13 @@ export function DeviceOverviewSection({ orgId, device: e }: { orgId: string; dev
                 }))}
               />
             )}
-            {report?.changeHint !== undefined && (
-              <Text variant="prose" tone="muted">
-                {deviceText(report.changeHint, lang)}
-              </Text>
+            {declarations && (
+              <Capabilities
+                deviceId={e.id}
+                declarations={declarations}
+                containment={e.machine?.containment}
+              />
             )}
-            {owner && <OwnerRules deviceId={e.id} services={e.hostServices?.state ?? null} />}
           </Stack>
         </FormSection>
       )}
@@ -106,49 +103,71 @@ const OWNER_RULES = {
   groupPrograms: ["outside", "services"],
 } as const;
 
-/** The host-services line for the computer's answer. */
-const SERVICES = {
-  on: "servicesOn",
-  off: "servicesOff",
-  never: "servicesNever",
-  unknown: "servicesUnknown",
-} as const;
-
-/**
- * What a device with an owner may do (device model simplification §5.2, the owner column): one row
- * per subject with a line per rule (lines wrap, so a phone reads them whole), and who agreed to
- * them; the host-services line follows the computer's answer. Free mode writes the device
- * workspace `~/.capybara/workspace/<deviceId>`, which the machine creates.
- */
-function OwnerRules({
+function Capabilities({
   deviceId,
-  services,
+  declarations,
+  containment,
 }: {
   deviceId: string;
-  /** The computer's host-services answer (null: none reported yet). */
-  services: "on" | "off" | "never" | null;
+  declarations: DeviceProviderDeclarations;
+  containment: DeviceMachine["containment"];
 }) {
+  const labels = useTranslations("devices");
   const t = useTranslations("devices.overview.rules");
   const dir = `~/.capybara/workspace/${deviceId}`;
+  const isolation =
+    containment === "cgroup"
+      ? t("cgroup")
+      : containment === "process-group"
+        ? t("processGroup")
+        : null;
   const value = (r: string) =>
     r === "writeFree"
       ? t("writeFreeValue", { dir })
       : r === "services"
-        ? t(SERVICES[services ?? "unknown"])
+        ? t("servicesValue")
         : t(`${r}Value` as "readValue");
   return (
-    <Subsection title={t("title")} description={t("consent")}>
-      <ItemList label={t("title")}>
-        {Object.entries(OWNER_RULES).map(([group, rules]) => (
-          <ItemListItem
-            key={group}
-            title={t(group as "groupFiles")}
-            meta={rules.map((r) => (
-              <span key={r}>{t("line", { rule: t(r), value: value(r) })}</span>
+    <Subsection title={t("title")} {...(declarations.owner && { description: t("consent") })}>
+      <Stack gap={8}>
+        {declarations.owner && (
+          <ItemList label={t("title")}>
+            {Object.entries(OWNER_RULES).map(([group, rules]) => (
+              <ItemListItem
+                key={group}
+                title={t(group as "groupFiles")}
+                meta={
+                  <>
+                    {rules.map((r) => (
+                      <span key={r}>{t("line", { rule: t(r), value: value(r) })}</span>
+                    ))}
+                    {group === "groupPrograms" && isolation && (
+                      <span>{t("line", { rule: t("containment"), value: isolation })}</span>
+                    )}
+                  </>
+                }
+              >
+                {group === "groupPrograms" && containment === "process-group" && (
+                  <Text variant="prose" tone="warn">
+                    {t("processGroupLimit")}
+                  </Text>
+                )}
+              </ItemListItem>
             ))}
-          />
-        ))}
-      </ItemList>
+          </ItemList>
+        )}
+        <KeyValue
+          keyWidth="26ch"
+          rows={(
+            ["owner", "outsideSandbox", "privateHosts", "hostServices", "egressAllowlist"] as const
+          )
+            .filter((key) => !declarations.owner || key !== "egressAllowlist")
+            .map((key) => ({
+              k: labels(`declarations.${key}`),
+              v: labels(declarations[key] ? "declarations.yes" : "declarations.no"),
+            }))}
+        />
+      </Stack>
     </Subsection>
   );
 }

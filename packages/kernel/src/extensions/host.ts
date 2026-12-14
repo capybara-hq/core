@@ -155,6 +155,7 @@ import { EffectiveConfigs } from "./effective-config.js";
 import type { HostIsolation } from "./execution-realm.js";
 import { GrantEpoch, grantEpochReader, grantEpochReadTimeoutMs } from "./grant-epoch.js";
 import { HookRegistry } from "./hooks.js";
+import { incompatibleExtensionPoint } from "./incompatible-extension-point.js";
 import { ExtensionDrainingError, type InflightTracker } from "./inflight.js";
 import { type DesiredExtension, ExtensionInstalls } from "./installs.js";
 import {
@@ -2516,6 +2517,13 @@ export class ExtensionHost {
     for (const d of electAmong) {
       if (declared.has(d.name)) continue;
       try {
+        // The stored manifest can outlive a change to the supported majors with no pin change.
+        const refusal = incompatibleExtensionPoint(extensionPointRefs(d.section.manifest.provides));
+        if (refusal) {
+          rejected.set(d.name, refusal.message);
+          rejectedActions.set(d.name, `Install a revision that provides ${refusal.accepted}.`);
+          continue;
+        }
         const tier = await this.tierOf(loader, d, false);
         if (tier === "refused") {
           if (publisherProofMissing(d)) {

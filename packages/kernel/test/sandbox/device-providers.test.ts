@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { startTestPostgres, startTestRedis, type TestContainer } from "@capybara-hq/testing";
 import { sql } from "kysely";
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import { DeviceAccess } from "../../src/devices/access.js";
@@ -13,8 +13,15 @@ import { ConversationDevices, NO_DEVICE } from "../../src/devices/conversation-d
 import { DEVICES_DEFAULT_PROVIDER_SETTING } from "../../src/devices/default-provider-setting.js";
 import { DeviceProviderSelection } from "../../src/devices/device-provider-selection.js";
 import { ApiError } from "../../src/errors.js";
+import { resolveExtensions } from "../../src/extensions/resolve.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { OrgSettingsService } from "../../src/orgs/settings.service.js";
+import {
+  baselineRules,
+  OperationRulesService,
+  ownerOperationRules,
+} from "../../src/sandbox/operation-rules.js";
+import { PermissionFacts } from "../../src/sandbox/permission-facts.js";
 import { DeviceProviders } from "../../src/sandbox/providers.js";
 import { SandboxService } from "../../src/sandbox/sandbox.service.js";
 import {
@@ -104,6 +111,12 @@ beforeEach(async () => {
   orgB = await createOrg(req, "Beta");
 });
 
+const loadedFake = () => {
+  const fake = providers.forDevice("device-fake");
+  if (!fake) throw new Error("device-fake did not load");
+  return fake.impl;
+};
+
 const setEnabled = (orgId: string, plugin: string, enabled: boolean) =>
   sql`INSERT INTO capybara.component_org_switches (kind, component_id, org_id, enabled)
     VALUES ('extension', ${plugin}, ${orgId}, ${enabled})
@@ -121,8 +134,115 @@ const setOrgDefault = (orgId: string, provider: string | null) =>
   withOrgScope(orgId, () => settings.update(orgId, { deviceDefaultProvider: provider }, ownerId));
 
 describe("DeviceProviders and DeviceProviderSelection", () => {
+  it("refuses a device-provider@1 plugin with a message naming @2", () => {
+    expect(() =>
+      resolveExtensions(
+        [{ name: "old", sdk: "*", version: "1.0.0", provides: ["device-provider@1"], setup() {} }],
+        "0.1.0",
+      ),
+    ).toThrow(
+      "device-provider@1 is no longer supported; this plugin must implement device-provider@2",
+    );
+  });
+
+  it("refuses hostServices without owner at load", () => {
+    const impl = loadedFake();
+    expect(() =>
+      providers.register({
+        plugin: "@invalid",
+        version: "test",
+        impl: { ...impl, declarations: { ...impl.declarations, hostServices: true } },
+      }),
+    ).toThrow("hostServices requires owner");
+    expect(providers.registered("@invalid")).toBe(false);
+  });
+
+  it("uses the registered capabilities for lifecycle, service and owner rules", () => {
+    const d = providers.declarations("device-fake-b");
+    expect(d.egressAllowlist).toBe(false);
+    expect(() => providers.declarations("missing")).toThrow(
+      expect.objectContaining({ code: "device.unavailable" }),
+    );
+    const owner = { ...d, owner: true, privateHosts: false };
+    expect(baselineRules(owner, { kind: "allowlist", hosts: [] })).toEqual({
+      writeRoots: [],
+      privateHosts: [],
+      publicNetwork: "open",
+    });
+    const workspace = "/home/p/.capybara/workspace/d";
+    expect(
+      ownerOperationRules({
+        deviceId: "d",
+        place: {
+          workspace,
+          workingRoot: workspace,
+          projectRoot: null,
+          home: "/home/p",
+          declarations: owner,
+        },
+        remembered: ["10.0.0.2"],
+        runGrants: ["corp.local"],
+        directories: [],
+        now: new Date(),
+      }),
+    ).toEqual({ writeRoots: [workspace], privateHosts: [], publicNetwork: "open" });
+  });
+
+  it("checks workspace identity at admission before free or project roots become writable", async () => {
+    const service = k.app.get(OperationRulesService);
+    const facts = k.app.get(PermissionFacts);
+    const deviceId = randomUUID();
+    const home = "/home/owner";
+    const valid = `${home}/.capybara/workspace/${deviceId}`;
+    const declarations = { ...providers.declarations("device-fake"), owner: true };
+    const read = vi.spyOn(facts, "readWorkingFacts");
+    const input = {
+      orgId: orgA,
+      deviceId,
+      root: { id: "root", project_path: null, project_name: null },
+      holderConversationId: "root",
+    } as Parameters<typeof service.workingPlace>[0];
+    try {
+      for (const workspace of [
+        "/tmp",
+        `${valid}-other`,
+        `${valid}/`,
+        `${valid}/sub`,
+        valid.slice(1),
+        valid.replace("/owner/", "/other/"),
+        valid.replace("/owner/", "/owner/./"),
+        valid.replace("/owner/", "/owner//"),
+        valid.replace("/owner/", "/owner/../"),
+      ]) {
+        read.mockResolvedValue({ home, workspace, project: null, declarations });
+        await expect(service.workingPlace(input)).rejects.toMatchObject({
+          code: "device.unavailable",
+        });
+      }
+      read.mockResolvedValue({ home, workspace: valid, project: null, declarations });
+      expect((await service.workingPlace(input)).workingRoot).toBe(valid);
+      const path = `${home}/app`;
+      read.mockResolvedValue({
+        home,
+        workspace: valid,
+        project: { root: path, unavailable: false },
+        declarations,
+      });
+      expect(
+        (await service.workingPlace({ ...input, root: { ...input.root, project_path: path } }))
+          .workingRoot,
+      ).toBe(path);
+    } finally {
+      read.mockRestore();
+    }
+  });
+
   it("onInOrg lists the providers enabled in the org, in name order, never an in-process one", async () => {
-    providers.register({ plugin: IN_PROCESS, version: "in-process-test", impl: {} as never });
+    providers.register({
+      plugin: IN_PROCESS,
+      version: "in-process-test",
+      impl: loadedFake(),
+    });
     expect(await names(orgA)).toEqual([]);
     await enableExtensions(raw, orgA, "device-fake-b", "device-fake");
     expect(await names(orgA)).toEqual(["device-fake", "device-fake-b"]);
@@ -142,7 +262,11 @@ describe("DeviceProviders and DeviceProviderSelection", () => {
   });
 
   it("forDevice finds an in-process provider as registered and an extension by plugin name; unknown → undefined", () => {
-    providers.register({ plugin: IN_PROCESS, version: "in-process-test", impl: {} as never });
+    providers.register({
+      plugin: IN_PROCESS,
+      version: "in-process-test",
+      impl: loadedFake(),
+    });
     expect(providers.forDevice(IN_PROCESS)?.plugin).toBe(IN_PROCESS);
     const b = providers.forDevice("device-fake-b");
     expect(b?.plugin).toBe("device-fake-b");
@@ -214,6 +338,28 @@ describe("a device's use follows its own provider's org switch", () => {
         ...(conversationId === undefined ? {} : { conversationId }),
       });
     });
+
+  it("allowlist org refuses a provider without egressAllowlist before Bash starts", async () => {
+    await enableExtensions(raw, orgA, "device-fake-b");
+    const deviceId = await deviceOn(orgA, "device-fake-b");
+    await withOrgScope(orgA, () =>
+      settings.update(orgA, { deviceNetwork: { ceiling: "allowlist" } }, ownerId),
+    );
+    const conversationId = randomUUID();
+    await expect(
+      withOrgScope(orgA, () =>
+        k.app.get(SandboxService).ensureRunning(
+          {
+            orgId: orgA,
+            deviceId,
+            holderConversationId: conversationId,
+            actor: { accountId: ownerId, conversationId },
+          },
+          AbortSignal.timeout(5000),
+        ),
+      ),
+    ).rejects.toMatchObject({ code: "device.provider_no_allowlist" });
+  });
 
   it("provider switched on in one org only: org B's device unavailable, org A's works; a toggle flips it at once", async () => {
     await enableExtensions(raw, orgA, "device-fake-b");
@@ -290,7 +436,11 @@ describe("a device's use follows its own provider's org switch", () => {
   });
 
   it("isOnInOrg: an in-process provider is on in every org while registered (no catalog item, no org switch)", async () => {
-    providers.register({ plugin: IN_PROCESS, version: "in-process-test", impl: {} as never });
+    providers.register({
+      plugin: IN_PROCESS,
+      version: "in-process-test",
+      impl: loadedFake(),
+    });
     expect(await names(orgA)).toEqual([]);
     expect(await isOnInOrg(orgA, IN_PROCESS)).toBe(true);
     expect(await isOnInOrg(orgB, IN_PROCESS)).toBe(true);

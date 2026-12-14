@@ -28,8 +28,8 @@ import { mkdir, readdir, readFile, readlink, rm } from "node:fs/promises";
 import { createConnection, createServer, type Server, type Socket } from "node:net";
 import { dirname, join } from "node:path";
 import { promisify } from "node:util";
-import { SandboxPermissionUnsupportedError } from "@capybara-hq/plugin-sdk";
 import { linuxBinaries } from "./linux-binaries.js";
+import { SandboxRuntimeError } from "./operation-types.js";
 
 const run = promisify(execFile);
 
@@ -190,7 +190,7 @@ function firstLine(child: ChildProcess, what: string): Promise<string> {
     };
     const fail = (text: string) => {
       done();
-      reject(new SandboxPermissionUnsupportedError(text));
+      reject(new SandboxRuntimeError(text));
     };
     const onOut = (b: Buffer) => {
       out += b.toString();
@@ -237,7 +237,7 @@ export class ConnectionNetns {
   get pid(): number {
     const pid = this.holder?.pid;
     if (!pid || this.failure || this.stopped || !this.holder || exited(this.holder))
-      throw new SandboxPermissionUnsupportedError(
+      throw new SandboxRuntimeError(
         this.failure?.message ?? "The connection's network namespace is not running",
       );
     return pid;
@@ -251,7 +251,7 @@ export class ConnectionNetns {
   start(): Promise<void> {
     if (this.stopped)
       return Promise.reject(
-        new SandboxPermissionUnsupportedError("The connection's network namespace was stopped"),
+        new SandboxRuntimeError("The connection's network namespace was stopped"),
       );
     if (this.failure) return Promise.reject(this.failure);
     this.starting ??= this.startOnce().catch(async (e: Error) => {
@@ -284,7 +284,7 @@ export class ConnectionNetns {
 
   private async startOnce(): Promise<void> {
     if (process.platform !== "linux")
-      throw new SandboxPermissionUnsupportedError("A connection network namespace is Linux only");
+      throw new SandboxRuntimeError("A connection network namespace is Linux only");
     const holder = spawn(
       this.o.unshare ?? linuxBinaries().unshare ?? "unshare",
       ["--user", "--net", "--map-current-user", "--keep-caps", "sh", "-c", HOLDER_SCRIPT],
@@ -295,7 +295,7 @@ export class ConnectionNetns {
     try {
       await firstLine(holder, "The connection's network namespace (unshare)");
     } catch (e) {
-      throw new SandboxPermissionUnsupportedError(
+      throw new SandboxRuntimeError(
         `${(e as Error).message}. Unprivileged user namespaces must be allowed; on Ubuntu 24.04 ` +
           "run: sudo sysctl kernel.apparmor_restrict_unprivileged_userns=0",
       );
@@ -321,7 +321,7 @@ export class ConnectionNetns {
       this.pastaPid = Number((await readFile(pidFile, "utf8")).trim());
     } catch (e) {
       const err = e as { stderr?: string; message: string };
-      throw new SandboxPermissionUnsupportedError(
+      throw new SandboxRuntimeError(
         `pasta could not attach to the connection's network namespace: ${(err.stderr || err.message).trim()}`,
       );
     } finally {
@@ -345,7 +345,7 @@ export class ConnectionNetns {
       fibTrie: await read("fib_trie"),
     });
     if (violation)
-      throw new SandboxPermissionUnsupportedError(
+      throw new SandboxRuntimeError(
         `The connection's network namespace has ${violation}: sandboxed commands would bypass the proxy, so none run`,
       );
   }
@@ -371,7 +371,7 @@ export class ConnectionNetns {
   }
 
   private fail(text: string) {
-    this.failure ??= new SandboxPermissionUnsupportedError(text);
+    this.failure ??= new SandboxRuntimeError(text);
     this.o.onDiagnostic?.(text);
     void this.teardown();
   }
@@ -464,6 +464,17 @@ export class ConnectionNetns {
     });
   }
 
+  /** A private bridge into the namespace, also used to probe a pasta mirror before use. */
+  dialLoopback(port: number, family: 4 | 6 = 4): Socket {
+    if (!this.socket || this.stopped || this.failure) throw new Error("no bridge");
+    const upstream = createConnection(this.socket);
+    const head = Buffer.alloc(3);
+    head[0] = family;
+    head.writeUInt16BE(port, 1);
+    upstream.write(head);
+    return upstream;
+  }
+
   private async bridgeConnection(port: number, client: Socket): Promise<void> {
     client.on("error", () => {});
     try {
@@ -471,14 +482,9 @@ export class ConnectionNetns {
       // forward, which would loop the connection back to the host)
       const listener = (await this.listeners()).get(port);
       if (!listener || listener.inode !== this.forwards.get(port)?.inode) throw new Error("gone");
-      if (!this.socket) throw new Error("no bridge");
-      const upstream = createConnection(this.socket);
+      const upstream = this.dialLoopback(port, listener.family);
       upstream.on("error", () => client.destroy());
       client.on("close", () => upstream.destroy());
-      const head = Buffer.alloc(3);
-      head[0] = listener.family;
-      head.writeUInt16BE(port, 1);
-      upstream.write(head);
       client.pipe(upstream);
       upstream.pipe(client);
     } catch {

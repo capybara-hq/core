@@ -1,4 +1,9 @@
-import type { DeviceProvider, DeviceServiceStatus, SandboxHandle } from "@capybara-hq/plugin-sdk";
+import type {
+  DeviceProvider,
+  DeviceServiceStatus,
+  OperationRules,
+  SandboxHandle,
+} from "@capybara-hq/plugin-sdk";
 import { describe, expect, it } from "vitest";
 import {
   DEVICE_SERVICE_ARGV_PROBE,
@@ -39,8 +44,8 @@ function memoryProvider(flaw?: Flaw): Services {
     };
   };
   return {
-    async ensureService(_h, spec, _signal, opts) {
-      if (opts?.ifRunning !== true || flaw === "starts-if-running") {
+    async ensureService(_h, spec, opts) {
+      if (opts.ifRunning !== true || flaw === "starts-if-running") {
         if (flaw === "refuses-name-only" && spec.entry === "") throw new Error("invalid entry");
         if (!running.has(spec.name)) {
           running.set(spec.name, new Date().toISOString());
@@ -65,10 +70,11 @@ function memoryProvider(flaw?: Flaw): Services {
   };
 }
 
-const run = (provider: Services) => {
+const run = (provider: Services, rules?: OperationRules) => {
   let disposed = false;
   const result = runDeviceServiceConformance({
     provider,
+    ...(rules && { rules }),
     handle: { id: "h1" } as SandboxHandle,
     dispose: async () => {
       disposed = true;
@@ -78,6 +84,37 @@ const run = (provider: Services) => {
 };
 
 describe("runDeviceServiceConformance", () => {
+  it("sends only the supplied baseline to every service ensure", async () => {
+    const provider = memoryProvider();
+    const rules: OperationRules = {
+      writeRoots: ["/workspace"],
+      privateHosts: [],
+      publicNetwork: "open",
+    };
+    await run(
+      {
+        ...provider,
+        async ensureService(h, spec, opts, signal) {
+          expect(h.networkFence).toEqual({ token: 1 });
+          expect(opts).toEqual(opts.ifRunning ? { rules, ifRunning: true } : { rules });
+          return provider.ensureService(h, spec, opts, signal);
+        },
+      },
+      rules,
+    ).result;
+  });
+
+  it("refuses an outside-sandbox service baseline and disposes the fixture", async () => {
+    const r = run(memoryProvider(), {
+      writeRoots: ["/workspace"],
+      privateHosts: [],
+      publicNetwork: "open",
+      outsideSandbox: true,
+    });
+    await expect(r.result).rejects.toThrow(/service baseline/);
+    expect(r.disposed()).toBe(true);
+  });
+
   it("passes a provider that honours ifRunning", async () => {
     const r = run(memoryProvider());
     await r.result;

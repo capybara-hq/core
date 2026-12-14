@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { DeviceProvider } from "@capybara-hq/plugin-sdk";
+import { deviceExecTag } from "@capybara-hq/plugin-sdk";
 import { startTestPostgres, startTestRedis, type TestContainer } from "@capybara-hq/testing";
 import pg from "pg";
 import { afterAll, beforeAll, beforeEach, expect, it, vi } from "vitest";
@@ -8,7 +9,6 @@ import { resolveConfig } from "../../src/config/load.js";
 import { KernelConfigSchema } from "../../src/config/schema.js";
 import { PermissionProfileStore } from "../../src/conversations/permission-profile-store.js";
 import { DeviceAccess } from "../../src/devices/access.js";
-import { DialInRelay } from "../../src/dial-in/relay.js";
 import { KernelConfigService } from "../../src/infra/config/kernel-config.service.js";
 import { KernelDb } from "../../src/infra/database/kernel-db.js";
 import { asPlatform, withOrgScope } from "../../src/infra/database/org-scope.js";
@@ -164,14 +164,12 @@ function readers(cfg = config(), env: NodeJS.ProcessEnv = {}) {
       k.app.get(PermissionAuthorityLock),
       facts,
       k.app.get(PermissionProfileStore),
-      k.app.get(DialInRelay),
-      service,
       k.app.get(NetworkGrants),
     ),
   );
   return { service, facts, publication, authority };
 }
-async function consentFixture() {
+async function consentFixture(network: "open" | "allowlist" = "open") {
   const accountId = randomUUID(),
     orgId = randomUUID(),
     agentId = randomUUID(),
@@ -208,6 +206,8 @@ async function consentFixture() {
         owner_kind: "personal",
         owner_account_id: accountId,
         provider: "@activation-test",
+        network_mode: network === "allowlist" ? network : null,
+        network_hosts: JSON.stringify(network === "allowlist" ? ["a.example"] : []),
       })
       .execute();
     await db
@@ -227,33 +227,36 @@ async function consentFixture() {
     plugin: "@activation-test",
     version: "test",
     impl: {
-      operation() {
+      declarations: {
+        owner: false,
+        privateHosts: false,
+        outsideSandbox: false,
+        egressAllowlist: true,
+        hostServices: false,
+      },
+      exec() {
         throw new Error("provider IO forbidden");
       },
-      permissionSupport() {
+      stat() {
         throw new Error("provider IO forbidden");
       },
-      revokeOperation() {
+      readFile() {
         throw new Error("provider IO forbidden");
       },
     } as unknown as DeviceProvider,
   });
-  // a provisioned instance (created under the open default) with its cloud evidence (B-15)
+  // Provision the instance with the same network as its device.
   await seedCloudInstance(k, {
     orgId,
     deviceId,
     provider: "@activation-test",
     version: "test",
-    applied: { mode: "auto", network: { kind: "open-public", hosts: [] } },
-    // a cloud instance is its own sandbox: an instance boundary, nothing outside it; it enforces
-    // an allowlist only, so its sandbox network names the hosts a removal takes
-    report: {
-      version: 2,
-      boundary: "instance",
-      restricted: null,
-      network: { openPublic: false, allowlist: true, perOperationHosts: false },
-      outsideSandbox: false,
-      background: true,
+    applied: {
+      mode: "auto",
+      network:
+        network === "allowlist"
+          ? { kind: "allowlist", hosts: ["a.example"] }
+          : { kind: "open-public", hosts: [] },
     },
   });
   const a = readers();
@@ -501,15 +504,16 @@ async function intent(
         run_id: null,
         call_id: null,
         ordinal: 0,
-        method,
+        method: method === "backgroundStart" ? "background" : method,
         input_hash: "a".repeat(64),
-        admission_hash: "b".repeat(64),
+        tag: deviceExecTag(Date.now(), randomUUID()),
         input: "{}",
-        scope: JSON.stringify(scope),
+        rules: JSON.stringify(scope.rules),
         epochs: JSON.stringify({ platform: 0, org: 0, device: 0, root: 0 }),
         provider: "@activation-test",
         provider_version: "test",
-        instance_generation: "test",
+        instance_id: f.deviceId,
+        instance_created_at: new Date(),
         deadline: new Date(Date.now() + 30_000),
         retain_until: new Date(Date.now() + 60_000),
         state: "admitted",
@@ -522,10 +526,29 @@ async function intent(
 it.each(["exec", "backgroundStart"] as const)(
   "a host removal revokes the affected %s intents under every profile with one epoch and durable outbox",
   async (method) => {
-    const full = await consentFixture(),
-      restricted = await consentFixture();
+    const full = await consentFixture("allowlist"),
+      restricted = await consentFixture("allowlist"),
+      open = await consentFixture();
     const fullId = await intent(full, false, method),
-      restrictedId = await intent(restricted, true, method);
+      restrictedId = await intent(restricted, true, method),
+      openId = await intent(open, false, method);
+    const operation = (orgId: string, id: string) =>
+      withOrgScope(orgId, () =>
+        db
+          .selectFrom("sandbox_operation_intents")
+          .select(["state", "rules", "revoke_acknowledged", "outcome_unknown"])
+          .where("operation_id", "=", id)
+          .executeTakeFirstOrThrow(),
+      );
+    const affected = [
+      [full.orgId, fullId],
+      [restricted.orgId, restrictedId],
+    ] as const;
+    for (const [orgId, id] of affected)
+      expect((await operation(orgId, id)).rules.publicNetwork).toEqual({
+        allowlist: ["a.example"],
+      });
+    expect((await operation(open.orgId, openId)).rules.publicNetwork).toBe("open");
     const epoch = await db
       .selectFrom("permission_authority_epochs")
       .selectAll()
@@ -541,38 +564,29 @@ it.each(["exec", "backgroundStart"] as const)(
       .executeTakeFirstOrThrow();
     expect(after.revision).toBe(epoch.revision + 1);
     expect(after.full_revision).toBe(epoch.full_revision);
-    expect(
-      (
-        await withOrgScope(full.orgId, () =>
-          db
-            .selectFrom("sandbox_operation_intents")
-            .select("state")
-            .where("operation_id", "=", fullId)
-            .executeTakeFirstOrThrow(),
+    // Revocation owes an exact stop. No provider has acknowledged it here.
+    for (const [orgId, id] of affected) {
+      expect(await operation(orgId, id)).toMatchObject({
+        state: "revoked",
+        revoke_acknowledged: false,
+        outcome_unknown: false,
+      });
+    }
+    expect((await operation(open.orgId, openId)).state).toBe("admitted");
+    const jobs = await asPlatform("Read the deployment-wide operation revocation fixture", () =>
+      db
+        .selectFrom("outbox")
+        .select("job_id")
+        .where(
+          "job_id",
+          "in",
+          [fullId, restrictedId, openId].map((id) => `sandbox-operation-revoke-${id}`),
         )
-      ).state,
-      // the sandbox is the same under every profile: Full access work used the removed host too
-    ).toBe("revoked");
-    expect(
-      (
-        await withOrgScope(restricted.orgId, () =>
-          db
-            .selectFrom("sandbox_operation_intents")
-            .select("state")
-            .where("operation_id", "=", restrictedId)
-            .executeTakeFirstOrThrow(),
-        )
-      ).state,
-    ).toBe("revoked");
-    expect(
-      await asPlatform("Read the deployment-wide operation revocation fixture", () =>
-        db
-          .selectFrom("outbox")
-          .select("job_id")
-          .where("job_id", "=", `sandbox-operation-revoke-${restrictedId}`)
-          .execute(),
-      ),
-    ).toHaveLength(1);
+        .execute(),
+    );
+    expect(jobs.map((job) => job.job_id).sort()).toEqual(
+      affected.map(([, id]) => `sandbox-operation-revoke-${id}`).sort(),
+    );
   },
 );
 it.each(["before-outbox", "before-commit"])(

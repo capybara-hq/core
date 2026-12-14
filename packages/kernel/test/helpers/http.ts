@@ -1,5 +1,24 @@
 import type { InjectOptions, LightMyRequestResponse } from "fastify";
 import type { KernelHttp } from "../../src/http/app.js";
+import type { UserPrincipal } from "../../src/identity/principal.js";
+
+/** Authenticated user for service tests that bypass the HTTP guard. */
+export function sessionPrincipal(id: string): Extract<UserPrincipal, { via: "session" }> {
+  return {
+    kind: "user",
+    via: "session",
+    sessionId: "test-session",
+    account: {
+      id,
+      displayName: "Test user",
+      email: null,
+      status: "active",
+      isSuperAdmin: false,
+      mustChangePassword: false,
+      createdAt: new Date(0),
+    },
+  };
+}
 
 /** 极简 Cookie 罐：从响应的 `set-cookie` 收集，生成请求的 `cookie` 头（不区分 Path，测试够用）。 */
 export interface CookieJar {

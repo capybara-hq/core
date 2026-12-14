@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { DeviceProvider } from "@capybara-hq/plugin-sdk";
+import { DEFAULT_SANDBOX_ROOTS, deviceExecTag } from "@capybara-hq/plugin-sdk";
 import { startTestPostgres, startTestRedis, type TestContainer } from "@capybara-hq/testing";
 import pg from "pg";
 import { afterAll, beforeAll, beforeEach, expect, it, vi } from "vitest";
@@ -161,7 +162,9 @@ it("B holds authority before duplicate B and competing C enter: one CAS transiti
   }
 });
 
-async function consent() {
+async function consent(kind: "instance" | "owner" = "instance") {
+  const owner = kind === "owner";
+  const provider = owner ? "@activation-owner" : "@activation-dual";
   const accountId = randomUUID(),
     orgId = randomUUID(),
     agentId = randomUUID(),
@@ -197,7 +200,9 @@ async function consent() {
         org_id: orgId,
         owner_kind: "personal",
         owner_account_id: accountId,
-        provider: "@activation-dual",
+        provider,
+        network_mode: owner ? null : "allowlist",
+        network_hosts: JSON.stringify(owner ? [] : ["a.example"]),
       })
       .execute();
     await db
@@ -214,28 +219,47 @@ async function consent() {
       .execute();
     for (const replica of [a, b])
       replica.app.get(DeviceProviders).register({
-        plugin: "@activation-dual",
+        plugin: provider,
         version: "test",
         impl: {
-          operation() {
+          declarations: {
+            owner,
+            privateHosts: false,
+            outsideSandbox: false,
+            egressAllowlist: !owner,
+            hostServices: false,
+          },
+          exec() {
             throw new Error("no provider IO");
           },
-          permissionSupport() {
+          stat() {
             throw new Error("no provider IO");
           },
-          revokeOperation() {
+          readFile() {
             throw new Error("no provider IO");
           },
         } as unknown as DeviceProvider,
       });
-    // a provisioned instance (created under the open default) with its cloud evidence (B-15)
-    await seedCloudInstance(a, {
-      orgId,
-      deviceId,
-      provider: "@activation-dual",
-      version: "test",
-      applied: { mode: "auto", network: { kind: "open-public", hosts: [] } },
-    });
+    // Apply the actual network before admission. Owner instances publish their device-specific workspace.
+    const applyDesired = async (replica: TestKernel) => {
+      await seedCloudInstance(replica, { orgId, deviceId, provider, version: "test" });
+      if (owner) {
+        const roots = {
+          ...DEFAULT_SANDBOX_ROOTS,
+          workspace: `/home/owner/.capybara/workspace/${deviceId}`,
+        };
+        await db
+          .updateTable("device_instances")
+          .set({
+            handle: JSON.stringify({ id: deviceId, roots }),
+            permission_roots: JSON.stringify(roots),
+          })
+          .where("org_id", "=", orgId)
+          .where("device_id", "=", deviceId)
+          .execute();
+      }
+    };
+    await applyDesired(a);
     const preview = await a.app.get(PermissionFacts).preview(orgId, accountId, deviceId);
     await db
       .updateTable("conversations")
@@ -244,6 +268,7 @@ async function consent() {
         // what the profile service stores: the scope confirmed, the identity and the reach covered
         permission_consent: JSON.stringify({
           deviceId,
+          ...(preview.owner && { owner: true }),
           scopeRevision: preview.scopeRevision,
           identity: preview.consentIdentity,
           reach: preview.consentReach,
@@ -269,15 +294,6 @@ async function consent() {
       holderConversationId: conversationId,
       actor: { accountId, conversationId },
     };
-    // a real use's lifecycle lease applies the replica's current desired limits (and records the
-    // cloud evidence) before it admits anything (B-15)
-    const applyDesired = (replica: TestKernel) =>
-      seedCloudInstance(replica, {
-        orgId,
-        deviceId,
-        provider: "@activation-dual",
-        version: "test",
-      });
     const admit = (replica: TestKernel) =>
       withOrgScope(orgId, async () => {
         await applyDesired(replica);
@@ -290,6 +306,8 @@ async function consent() {
       view,
       admit,
       applyDesired,
+      provider,
+      owner,
       ctx,
       accountId,
       orgId,
@@ -331,7 +349,8 @@ async function mixedIntents(full: Awaited<ReturnType<typeof consent>>) {
     rootConversationId: full.conversationId,
     full: await admittedIntent(full),
     network: await admittedIntent(await consent(), true),
-    read: await admittedIntent(await consent(), true, "readFile"),
+    write: await admittedIntent(await consent(), true, "writeFile"),
+    owner: await admittedIntent(await consent("owner")),
   };
 }
 
@@ -359,8 +378,14 @@ function assertMixedEffects(
   );
   // Every profile is sandboxed: H0 allowed -> H1 off revokes only escalated work, and the Full
   // access exec here is a sandboxed a.example scope like the restricted one. N0 -> N1 removes both
-  // a.example exec scopes; the restricted readFile remains valid.
-  const revoked = changesNetwork ? [intents.full, intents.network] : [];
+  // a.example exec scopes; the restricted writeFile remains valid.
+  // The owner's open network and Full consent survive both changes (§5.2).
+  const owner = before.intents.find((op) => op.operation_id === intents.owner);
+  expect(before.roots.find((row) => row.id === owner?.root_conversation_id)).toMatchObject({
+    permission_profile: "full-access",
+    permission_consent: { owner: true },
+  });
+  const revoked: string[] = changesNetwork ? [intents.full, intents.network] : [];
   for (const row of after.intents) {
     const previous = before.intents.find((entry) => entry.operation_id === row.operation_id);
     expect(previous).toBeDefined();
@@ -395,13 +420,17 @@ function assertMixedEffects(
     ),
   );
   const expectedJobs = [
-    ...revoked.map((operationId) => ({
-      job_id: `sandbox-operation-revoke-${operationId}`,
-      queue: "cap-kernel-maintenance",
-      job_name: "sandbox-operation-revoke",
-      data: { operationId },
-      org_id: null,
-    })),
+    ...revoked.map((operationId) => {
+      const orgId = before.intents.find((i) => i.operation_id === operationId)?.org_id;
+      if (!orgId) throw new Error("Missing intent organization");
+      return {
+        job_id: `sandbox-operation-revoke-${operationId}`,
+        queue: "cap-kernel-maintenance",
+        job_name: "sandbox-operation-revoke",
+        data: { operationId, orgId },
+        org_id: orgId,
+      };
+    }),
     ...(changesNetwork
       ? [
           {
@@ -539,7 +568,7 @@ it.each(["watch", "activation"])(
 async function admittedIntent(
   f: Awaited<ReturnType<typeof consent>>,
   restricted = false,
-  method: "exec" | "readFile" = "exec",
+  method: "exec" | "writeFile" = "exec",
 ) {
   return withOrgScope(f.orgId, async () => {
     if (restricted)
@@ -552,6 +581,7 @@ async function admittedIntent(
     const scope = await a.app
       .get(SandboxOperationAuthority)
       .resolve(f.ctx, method, new AbortController().signal);
+    expect(scope.rules.publicNetwork).toEqual(f.owner ? "open" : { allowlist: ["a.example"] });
     await db
       .insertInto("sandbox_operation_intents")
       .values({
@@ -566,13 +596,14 @@ async function admittedIntent(
         ordinal: 0,
         method,
         input_hash: "a".repeat(64),
-        admission_hash: "b".repeat(64),
+        tag: deviceExecTag(Date.now(), randomUUID()),
         input: "{}",
-        scope: JSON.stringify(scope),
-        epochs: JSON.stringify({ platform: 0, org: 0, device: 0, root: 0 }),
-        provider: "@activation-dual",
+        rules: JSON.stringify(scope.rules),
+        epochs: JSON.stringify({ platform: 0, org: f.owner ? null : 0, device: 0, root: 0 }),
+        provider: f.provider,
         provider_version: "test",
-        instance_generation: "test",
+        instance_id: f.deviceId,
+        instance_created_at: new Date(),
         deadline: new Date(Date.now() + 30_000),
         retain_until: new Date(Date.now() + 60_000),
         state: "admitted",

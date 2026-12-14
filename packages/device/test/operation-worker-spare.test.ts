@@ -2,7 +2,6 @@ import { EventEmitter } from "node:events";
 import { mkdir, mkdtemp, readdir, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { SandboxOperationScope } from "@capybara-hq/plugin-sdk";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { execTimingsOf } from "../src/exec/exec-timing.js";
 import type { MacWorkerRequest } from "../src/exec/operation-worker.js";
@@ -15,6 +14,8 @@ import { fixedRules } from "../src/rules/fixed.js";
 /** How the next forked worker behaves. */
 type Behaviour =
   | "normal"
+  | "gate-timeout"
+  | "exit-after-cancel"
   | "exit-on-init"
   | "hang-on-load"
   // ends as soon as a command takes it, before that command sends its init
@@ -76,8 +77,19 @@ class FakeWorker extends EventEmitter {
       if (this.behaviour === "exit-on-init") this.end();
       else this.reply({ event: "ready", t: {}, proxyUrl: "http://srt:x@127.0.0.1:1" });
     } else if (m.type === "wrap") this.reply({ event: "wrapped", script: m.script });
-    else if (m.type === "execute") {
+    else if (m.type === "prepare") {
       this.reply({ event: "launched", pid: this.pid + 1000, token: "t", launchedAtMs: Date.now() });
+    } else if (m.type === "cancel" && this.behaviour === "exit-after-cancel") {
+      this.reply({ event: "cancelled", ok: true });
+      setImmediate(() => this.end());
+    } else if (m.type === "execute") {
+      if (this.behaviour === "gate-timeout") {
+        this.reply({ event: "process-exit", code: null, timedOut: true });
+        this.reply({ event: "completed", code: null, timedOut: true });
+        return true;
+      }
+      this.reply({ event: "started", token: m.token });
+      if (this.behaviour === "exit-after-cancel") return true;
       this.reply({ event: "process-exit", code: 0 });
       this.reply({ event: "completed", code: 0, network: { asks: [], privateAccess: [] } });
     } else if (m.type === "release") this.reply({ event: "released" });
@@ -135,11 +147,9 @@ afterEach(async () => {
 
 const request = (over: Partial<MacWorkerRequest> = {}): MacWorkerRequest => ({
   kind: "exec",
-  scope: {
-    operationId: `op-${++ops}`,
-    tag: "t",
-    deviceId: "d",
-  } as unknown as SandboxOperationScope,
+  tag: `op-${++ops}`,
+  deviceId: "d",
+  admitBeforeMs: Date.now() + 60000,
   rules: { writeRoots: [], privateHosts: [], publicNetwork: "open" },
   fixed: fixedRules({
     home,
@@ -168,6 +178,34 @@ const spareForked = () =>
   });
 
 describe("the spare operation worker (Linux)", () => {
+  it("a timeout before the gate reads execute cannot report a successful start", async () => {
+    behaviours.push("gate-timeout");
+    const worker = await startMacOperationWorker(request(), new AbortController().signal);
+    await expect(worker.ready).rejects.toThrow(/not confirmed/);
+    await expect(worker.completion).rejects.toThrow(/not confirmed/);
+  });
+  it("a worker lost after accepting cancel supplies no completion evidence", async () => {
+    behaviours.push("exit-after-cancel");
+    const handle = await startMacOperationWorker(request(), new AbortController().signal);
+    await handle.ready;
+    await expect(handle.cancel("Stop")).rejects.toThrow(/cancellation remains pending/);
+    await expect(handle.completion).rejects.toThrow(/exited/);
+    await expect(handle.cancel("Retry")).rejects.toThrow(/cancellation remains pending/);
+  });
+
+  it("cannot dispatch execute before the launch identity commits", async () => {
+    await expect(
+      run({
+        onLaunch: async () => {
+          expect(forks[0]?.received.map((m) => m.type)).toContain("prepare");
+          expect(forks[0]?.received.map((m) => m.type)).not.toContain("execute");
+          throw Error("journal unavailable");
+        },
+      }),
+    ).rejects.toThrow("journal unavailable");
+    expect(forks[0]?.received.map((m) => m.type)).not.toContain("execute");
+  });
+
   it("the next sandboxed command takes the spare that loaded the runtime", async () => {
     const first = await run();
     expect(first.exitCode).toBe(0);

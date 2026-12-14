@@ -1,11 +1,17 @@
-import { DEVICE_PROVIDER_EXTENSION_POINT, type DeviceProvider } from "@capybara-hq/plugin-sdk";
+import {
+  DEVICE_PROVIDER_EXTENSION_POINT,
+  type DeviceProvider,
+  type DeviceProviderDeclarations,
+} from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable } from "@nestjs/common";
+import { declaredProvider } from "../ctx/device-provider-check.js";
+import { ApiError } from "../errors.js";
 import { ExtensionRegistry } from "../extensions/registry.js";
 import { guardProviderConnection } from "./unreachable.js";
 
 /**
  * An in-process provider name: it starts with `@`, which no extension name can
- * (`EXTENSION_NAME_RE`), so it never collides with a loaded `device-provider@1` plugin.
+ * (`EXTENSION_NAME_RE`), so it never collides with a loaded `device-provider@2` plugin.
  */
 export const isInProcessName = (name: string): boolean => name.startsWith("@");
 
@@ -31,12 +37,12 @@ export interface DeviceProviderEntry {
 
 /**
  * The device providers of this process (a registry: which of them serve an org is
- * `DeviceProviderSelection`). A provider is a loaded `device-provider@1` extension, read from the
+ * `DeviceProviderSelection`). A provider is a loaded `device-provider@2` extension, read from the
  * {@link ExtensionRegistry} at every call (providers are ready only after the extension load, and
  * change with installs). An in-process provider (an `@…` name, {@link register}) is code
  * registered in every replica, never shared state; the kernel ships none (tests register stubs).
  *
- * Every `device-provider@1` extension is handed out guarded: a network-level failure to reach it is
+ * Every `device-provider@2` extension is handed out guarded: a network-level failure to reach it is
  * rethrown as `SandboxProviderUnreachableError` (`./unreachable.ts`), so the tools can tell it
  * apart. In-process providers are not.
  */
@@ -53,7 +59,13 @@ export class DeviceProviders {
     if (!isInProcessName(entry.plugin)) {
       throw new Error(`an in-process device provider name starts with @: ${entry.plugin}`);
     }
-    this.inProcess.set(entry.plugin, entry);
+    this.inProcess.set(entry.plugin, { ...entry, impl: declaredProvider(entry.impl) });
+  }
+
+  declarations(providerId: string): DeviceProviderDeclarations {
+    const entry = this.forDevice(providerId);
+    if (!entry) throw new ApiError("device.unavailable", "The device provider is unavailable");
+    return entry.impl.declarations;
   }
 
   /**
@@ -66,7 +78,7 @@ export class DeviceProviders {
 
   /**
    * The provider of a device, from its `devices.provider` (fixed at creation): a registered
-   * in-process one, else the loaded `device-provider@1` extension of that plugin name,
+   * in-process one, else the loaded `device-provider@2` extension of that plugin name,
    * on in no org in particular (whether it serves the device's org is
    * `DeviceProviderSelection.isOnInOrg`). Undefined when neither exists, or for a device without
    * a provider (`null`). Never another provider in its place.
@@ -81,7 +93,7 @@ export class DeviceProviders {
     return e ? this.guarded(e) : undefined;
   }
 
-  /** Every loaded `device-provider@1` extension (no in-process ones), in registry order. */
+  /** Every loaded `device-provider@2` extension (no in-process ones), in registry order. */
   loaded(): DeviceProviderEntry[] {
     return this.registry
       .list("device-provider")
@@ -90,7 +102,7 @@ export class DeviceProviders {
   }
 
   /**
-   * Every provider of this process: the loaded `device-provider@1` extensions in registry order,
+   * Every provider of this process: the loaded `device-provider@2` extensions in registry order,
    * then the registered in-process ones (the sweeps go over each provider's own rows).
    */
   all(): DeviceProviderEntry[] {

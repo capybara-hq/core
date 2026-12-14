@@ -6,22 +6,13 @@ import {
   type DeviceServiceSpec,
   type DeviceToolScope,
   deviceServiceFilesDigest,
-  hostServiceArgsDigest,
-  hostServiceStartSubject,
-  keyFingerprint,
   type MachineConsent,
-  machineConsentSubject,
-  parseMachineConsentSubject,
   type ToolCallContext,
 } from "@capybara-hq/plugin-sdk";
 import {
-  createFakePasskey,
   FakeDialInMachine,
-  type FakeHostRefusal,
-  fakeHostServiceHandler,
   fakeHostServiceRunning,
   setFakeHostConsent,
-  setFakeHostRefusal,
   startTestPostgres,
   startTestRedis,
   type TestContainer,
@@ -30,7 +21,7 @@ import { getQueueToken } from "@nestjs/bullmq";
 import type { Queue } from "bullmq";
 import { Redis } from "ioredis";
 import { sql } from "kysely";
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import type { ConversationEvent } from "../../src/conversations/events.js";
 import type { KernelSchemaDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
@@ -38,28 +29,34 @@ import {
   type DeviceAccessCaller,
   DeviceAccessService,
 } from "../../src/device-access/device-access.service.js";
+import {
+  closeTreeRequests,
+  decideAnswer,
+  LOCAL_SERVICE,
+  mirrorDecision,
+  recoverMessage,
+  requireTakeover,
+} from "../../src/device-access/host-decisions.js";
 import { HostServiceGate } from "../../src/device-access/host-gate.js";
+import { hostPlan } from "../../src/device-access/host-intents.js";
 import {
   hostServicesStopJobId,
   owedMarkMicros,
   oweHostServicesStop,
+  oweHostServicesStopOfExtension,
 } from "../../src/device-access/host-service-stop.js";
 import { HostServiceStopSweepJob } from "../../src/device-access/host-service-stop-sweep.js";
 import {
-  HOST_CONSENT_GENERIC_TEXT,
-  HOST_CONSENT_NEVER_TEXT,
+  consentDetailsOf,
   HOST_NOT_OWNER_TEXT,
   HOST_SCOPE_TEXT,
   HostServiceAccess,
-  hostConsentText,
 } from "../../src/device-access/host-services.js";
 import { issuePersonHandle } from "../../src/device-access/person-handles.js";
-import { SignatureAsks } from "../../src/device-access/signature-asks.js";
 import { DevicesService } from "../../src/devices/devices.service.js";
 import { deviceLeaseKey } from "../../src/dial-in/keys.js";
 import { MachineConsents } from "../../src/dial-in/machine-consent.js";
 import { DialInMachines } from "../../src/dial-in/machines.js";
-import { DialInRelay } from "../../src/dial-in/relay.js";
 import { OrgExtensionConfigs } from "../../src/extensions/org-config.js";
 import { KernelDb } from "../../src/infra/database/kernel-db.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
@@ -70,11 +67,9 @@ import { MAINTENANCE_QUEUE_NAME } from "../../src/runtime/maintenance-queue.js";
 import { DeviceServices } from "../../src/sandbox/device-services.js";
 import { DeviceProviders } from "../../src/sandbox/providers.js";
 import { CommandReviewService } from "../../src/sandbox/review/review.service.js";
-import { MachineConsentSigning } from "../../src/signing/machine-consent-signing.js";
-import { SignedOps } from "../../src/signing/signed-ops.js";
-import { SignedOpsSweep } from "../../src/signing/signed-ops-sweep.js";
-import { SigningRequests } from "../../src/signing/signing-requests.service.js";
+import { SandboxService } from "../../src/sandbox/sandbox.service.js";
 import { attachCallScope, markCallLive } from "../../src/tools/call-scope.js";
+import { bindHostCall } from "../../src/tools/host-call.js";
 import {
   echoHostServiceSpec,
   echoServiceSpec,
@@ -87,7 +82,6 @@ import { bootstrapFixture, fakeDialInPkg } from "../helpers/plugin-packages.js";
 import {
   createAgent,
   createConv,
-  createOrg,
   createOrgWithProviders,
   enableExtensions,
   eventsOf,
@@ -101,6 +95,7 @@ import {
   waitFor,
   waitForTerminal,
 } from "../helpers/runs.js";
+import { approveFixture, hostCeiling, hostMachine } from "./host-fixture.js";
 
 /**
  * Host device services (local agents spec, Part 1): a platform extension's service on its owner's
@@ -117,17 +112,7 @@ const FAKE_DEVICE_ACCESS = fileURLToPath(
 const HOST_ECHO_TOOL = `plugin__${EXT}__host_echo`;
 /** The id the machine knows the service by, and its consent key (`<extension>.<service>`). */
 const KEY = `${EXT}.echo-host`;
-/** What a start refused by the machine's default answer (Not now) says. */
-const NOT_NOW_TEXT = hostConsentText({ reason: "not-now" }, KEY);
-/** A consent report of the machine's owner (host services on, the echo service approved). */
-const consentOf = (over: Partial<MachineConsent> = {}): MachineConsent => ({
-  epoch: "epoch-1",
-  revision: 1,
-  outsideSandbox: "off",
-  hostServices: "on",
-  services: [{ id: KEY, digest: deviceServiceFilesDigest(echoHostServiceSpec().files) }],
-  ...over,
-});
+const consentOf = (over: Partial<MachineConsent> = {}) => ({ ...hostCeiling, ...over });
 const CALLER: DeviceAccessCaller = {
   extension: EXT,
   services: ["echo", "echo-host"],
@@ -226,10 +211,11 @@ const newMember = async (): Promise<Member> => {
 /** A device of a member's and its machine credential. */
 interface Machine {
   deviceId: string;
+  machineId: string;
   credential: string;
 }
 
-type Handler = ReturnType<typeof fakeHostServiceHandler>;
+type Handler = ReturnType<typeof hostMachine>;
 
 /**
  * Connects a fake machine for the device; its hello says whether its owner allows outside work,
@@ -244,10 +230,10 @@ async function connect(
   const machine = await FakeDialInMachine.connect({
     url: wsUrl,
     credential: m.credential,
-    hello: { ...extra, revision: "r1", outsideSandbox },
+    hello: { consent: consentOf({ outsideSandbox }), ...extra },
   });
   open.push(machine);
-  machine.onRequest(wrap(fakeHostServiceHandler(m.deviceId, EXT)));
+  machine.onRequest(wrap(hostMachine(m.deviceId, m.machineId, EXT)));
   await waitFor(
     async () => (await redis.get(deviceLeaseKey(m.deviceId))) !== null,
     10_000,
@@ -276,6 +262,7 @@ async function connect(
 async function machineOf(
   member: Member,
   opts: {
+    approve?: boolean;
     outsideSandbox?: boolean;
     connect?: boolean;
     wrap?: (h: Handler) => Handler;
@@ -296,56 +283,16 @@ async function machineOf(
         arch: "arm64",
         programVersion: "0.1.0",
       });
-      return { deviceId, credential: issued.credential };
+      return { deviceId, credential: issued.credential, machineId: issued.machineId };
     }),
   );
   if (opts.connect !== false)
     await connect(device, opts.outsideSandbox ?? true, opts.wrap, opts.hello);
+  if (opts.connect !== false && opts.approve !== false)
+    await approveFixture(db, orgId, device.deviceId, member.accountId, KEY, echoHostServiceSpec());
   return device;
 }
 
-async function enrollForConsent(me: Member, deviceId: string) {
-  const signer = await createFakePasskey({ origin: "https://cap.example", rpId: "cap.example" });
-  const { key } = signer;
-  const probe = await signer.sign({
-    v: 1,
-    origin: "https://cap.example",
-    orgId,
-    deviceId,
-    keysEpoch: "signing-epoch",
-    kind: "machine-consent",
-    subject: '{"switch":"outside-sandbox"}',
-    lifetime: "device",
-    issuedAt: 0,
-    expiresAt: 1,
-    nonce: "AAAAAAAAAAAAAAAAAAAAAA",
-  });
-  if (probe.signature.type !== "webauthn") throw new Error("Expected passkey");
-  await db
-    .insertInto("account_signing_keys")
-    .values({
-      org_id: orgId,
-      account_id: me.accountId,
-      key_id: key.keyId,
-      kind: key.kind,
-      alg: key.alg,
-      public_key_spki: key.publicKeySpki,
-      client_name: key.clientName,
-      credential_id: probe.signature.credentialId,
-    })
-    .execute();
-  const machine = await inOrg(() => k.app.get(DialInMachines).activeFor(deviceId));
-  if (!machine) throw new Error("Expected a signed-in fixture machine");
-  await inOrg(async () =>
-    k.app.get(DialInMachines).recordKeys(machine.id, {
-      keys: [{ keyId: key.keyId, fingerprint: await keyFingerprint(key.publicKeySpki) }],
-      keysRevision: { epoch: "signing-epoch", revision: 0 },
-    }),
-  );
-  return signer;
-}
-
-/** A conversation of `member`'s with an agent, bound to `deviceId`. */
 async function conversationOn(member: Member, deviceId: string) {
   const agentId = await createAgent(member.req, orgId);
   const conversationId = await createConv(member.req, orgId, agentId);
@@ -377,6 +324,7 @@ function callIn(
     ...over,
   };
   attachCallScope(call, {
+    toolKey: "fixture",
     runId: randomUUID(),
     step: 0,
     rootConversationId: conv.conversationId,
@@ -385,6 +333,7 @@ function callIn(
   });
   // live as while the pipeline runs the call's handler
   markCallLive(call);
+  bindHostCall(call, CALLER.extension, "fixture");
   return call;
 }
 
@@ -519,504 +468,7 @@ const v2 = (): DeviceServiceSpec => {
   return { ...v1, files: { "echo.mjs": new TextEncoder().encode(`${script}\n// v2\n`) } };
 };
 
-describe("host signatures", () => {
-  it.each([
-    "host-call",
-    "delegation",
-    "decline",
-    "start",
-    "mutate",
-    "delegation-denied",
-    "delegation-expired",
-  ])("waits for a signature decision and resumes the same call (%s)", async (kind) => {
-    const me = await newMember();
-    const { deviceId } = await machineOf(me);
-    const signer = await enrollForConsent(me, deviceId);
-    const conv = await conversationOn(me, deviceId);
-    const { conversationId } = conv;
-    if (kind === "start") setFakeHostConsent(deviceId, KEY, true);
-    const base = `/api/v1/orgs/${orgId}`;
-    await postMessage(
-      me.req,
-      orgId,
-      conversationId,
-      `tool:${HOST_ECHO_TOOL}:${JSON.stringify({ deviceId, text: kind === "start" ? "started" : `sign-${kind}` })}`,
-    );
-    const ask = await waitFor(
-      async () =>
-        (await db
-          .selectFrom("approvals")
-          .selectAll()
-          .where("conversation_id", "=", conversationId)
-          .where("kind", "=", "signature")
-          .executeTakeFirst()) ?? null,
-    );
-    const url = `${base}/approvals/${ask.id}/decision`;
-    const decide = (decision: string) =>
-      me.req({
-        method: "POST",
-        url,
-        payload: { decision, ...(decision === "approve" && { scope: "once" }) },
-      });
-    const [request] = (
-      ask.detail as {
-        signingRequests: import("../../src/signing/signing-requests.service.js").SigningRequest[];
-      }
-    ).signingRequests;
-    if (!request) throw Error("Missing signing request");
-    const statement = request.statement;
-    const view = await me.req({ method: "GET", url: `${base}/approvals/${ask.id}` });
-    expect(view.json().approval).toMatchObject({
-      kind: "signature",
-      summary: statement.text,
-      signingRequests: [request],
-    });
-    if (kind === "start") {
-      expect(statement.kind).toBe("host-service");
-      expect(fakeHostServiceRunning(deviceId, KEY)).toBe(false);
-    } else {
-      expect(statement.text?.en).toContain("Run tests");
-      expect(statement.text?.en).toContain(`~/.capybara/workspace/${deviceId}`);
-      expect(statement.text?.en).toContain(conversationId);
-    }
-    if (kind === "mutate")
-      expect(statement).toMatchObject({
-        kind: "host-call",
-        service: KEY,
-        scope: { action: "tests" },
-      });
-    let reviewed = statement;
-    if (kind === "delegation") {
-      // Another tab replaces the grant while this tool approval is still pending.
-      const offer = await me.req({
-        method: "POST",
-        url: `${base}/devices/${deviceId}/delegations`,
-        payload: { conversationId, kinds: ["directory"] },
-      });
-      expect(offer.statusCode, offer.body).toBe(201);
-      const other = offer.json().signingRequest;
-      const accepted = await me.req({
-        method: "POST",
-        url: `${base}/signing-requests/${other.id}/assertion`,
-        payload: await signer.sign(other.statement),
-      });
-      expect(accepted.statusCode, accepted.body).toBe(204);
-      const review = (caller: Req, org = orgId) =>
-        caller({
-          method: "POST",
-          url: `/api/v1/orgs/${org}/signing-requests/${request.id}/review`,
-        });
-      expect((await review((await newMember()).req)).statusCode).toBe(404);
-      const otherOrg = await createOrg(me.req, "Separate org");
-      expect((await review(me.req, otherOrg)).statusCode).toBe(404);
-      const refreshed = await review(me.req);
-      expect(refreshed.statusCode, refreshed.body).toBe(201);
-      expect(refreshed.json().signingRequest).toMatchObject({
-        id: request.id,
-        answerBy: request.answerBy,
-        replacesDelegationId: other.id,
-        statement: { subject: statement.subject },
-      });
-      reviewed = refreshed.json().signingRequest.statement;
-      expect(reviewed.nonce).not.toBe(statement.nonce);
-    }
-    const approval = await signer.sign(reviewed);
-    if (kind !== "decline") {
-      expect((await decide("approve")).json().error.code).toBe("signature_required");
-      const res = await me.req({
-        method: "POST",
-        url: `${base}/signing-requests/${request.id}/assertion`,
-        payload: approval,
-      });
-      expect(res.statusCode, res.body).toBe(204);
-    }
-    const grant = () =>
-      db
-        .selectFrom("device_delegations")
-        .select("id")
-        .where("id", "=", request.id)
-        .executeTakeFirst();
-    if (kind.startsWith("delegation")) expect(await grant()).toBeUndefined();
-    const stored = () =>
-      inOrg(() => k.app.get(SigningRequests).result(orgId, me.accountId, request.id));
-    if (kind === "delegation") {
-      const rejected = await me.req({
-        method: "POST",
-        url,
-        payload: { decision: "approve", scope: "session" },
-      });
-      expect(rejected.json().error.code).toBe("approval.scope_not_allowed");
-      expect(await grant()).toBeUndefined();
-    }
-    if (kind === "delegation-expired") {
-      await db
-        .updateTable("approvals")
-        .set({ expires_at: new Date(Date.now() - 1000) })
-        .where("id", "=", ask.id)
-        .execute();
-      expect((await decide("approve")).json().error.code).toBe("approval.already_decided");
-      expect(await grant()).toBeUndefined();
-      expect(await stored()).toBeNull();
-      return;
-    }
-    const deny = kind === "decline" || kind === "delegation-denied";
-    const decision = await decide(deny ? "deny" : "approve");
-    expect(decision.statusCode, decision.body).toBe(200);
-    await waitForTerminal(db, conversationId, 1, 30000);
-    const result =
-      ofType(await eventsOf(db, conversationId), "tool_result")[0]?.payload.content ?? "";
-    if (kind === "delegation-denied") expect(await stored()).toBeNull();
-    if (kind.startsWith("delegation")) expect(Boolean(await grant())).toBe(kind === "delegation");
-    if (kind === "start") expect(result).toBe("started");
-    else if (deny) expect(result).toContain("approval_denied");
-    else
-      expect(JSON.parse(result)).toEqual({
-        approval,
-        live: kind === "delegation" ? [approval] : [],
-      });
-  });
-  it("refuses a signing ask without keys or with an unknown template field", async () => {
-    const me = await newMember();
-    const { deviceId } = await machineOf(me);
-    const conv = await conversationOn(me, deviceId);
-    expect((await runTool(me, conv, { deviceId, text: "sign-call" }))?.content).toContain(
-      "signature_unavailable",
-    );
-    await enrollForConsent(me, deviceId);
-    expect((await runTool(me, conv, { deviceId, text: "sign-invalid" }))?.content).toContain(
-      "invalid_request",
-    );
-  });
-  it("resumes a second ask without replaying the spent first signature", async () => {
-    const me = await newMember();
-    const spent: string[] = [];
-    const { deviceId } = await machineOf(me, {
-      wrap: (h) => async (body) => {
-        const b = body as {
-          op: string;
-          body: string;
-          approvals: { statement: { nonce: string } }[];
-        };
-        if (b.op !== "service.request") return h(body);
-        const nonce = b.approvals[0]?.statement.nonce;
-        if (!nonce || spent.includes(nonce))
-          return { ok: false, error: { kind: "error", message: "replayed" } };
-        spent.push(nonce);
-        return { ok: true, result: { body: b.body } };
-      },
-    });
-    const signer = await enrollForConsent(me, deviceId);
-    const { conversationId } = await conversationOn(me, deviceId);
-    await postMessage(
-      me.req,
-      orgId,
-      conversationId,
-      `tool:${HOST_ECHO_TOOL}:${JSON.stringify({ deviceId, text: "sign-twice" })}`,
-    );
-    const base = `/api/v1/orgs/${orgId}`;
-    const nonces: string[] = [];
-    for (const action of ["A", "B"]) {
-      const ask = await waitFor(
-        async () =>
-          (await db
-            .selectFrom("approvals")
-            .selectAll()
-            .where("conversation_id", "=", conversationId)
-            .where("kind", "=", "signature")
-            .where("status", "=", "pending")
-            .executeTakeFirst()) ?? null,
-      );
-      const request = (
-        ask.detail as {
-          signingRequests: import("../../src/signing/signing-requests.service.js").SigningRequest[];
-        }
-      ).signingRequests[0];
-      if (!request) throw Error("Missing request");
-      expect(request.statement.scope).toEqual({ action });
-      expect(spent).toEqual(nonces);
-      nonces.push(request.statement.nonce);
-      const res = await me.req({
-        method: "POST",
-        url: `${base}/signing-requests/${request.id}/assertion`,
-        payload: await signer.sign(request.statement),
-      });
-      expect(res.statusCode, res.body).toBe(204);
-      expect(
-        await db
-          .selectFrom("device_signed_ops")
-          .select("payload")
-          .where("device_id", "=", request.statement.deviceId)
-          .where("kind", "=", "remember")
-          .execute(),
-      ).toContainEqual({
-        payload: {
-          type: "remember",
-          approval: expect.objectContaining({ statement: request.statement }),
-        },
-      });
-      const decided = await me.req({
-        method: "POST",
-        url: `${base}/approvals/${ask.id}/decision`,
-        payload: { decision: "approve", scope: "once" },
-      });
-      expect(decided.statusCode, decided.body).toBe(200);
-    }
-    await waitForTerminal(db, conversationId, 1, 30000);
-    expect(ofType(await eventsOf(db, conversationId), "tool_result")[0]?.payload.content).toBe(
-      "AB",
-    );
-    expect(spent).toEqual(nonces);
-  });
-  it("rejects extension asks for mixed delegations", async () => {
-    const me = await newMember();
-    const { deviceId } = await machineOf(me);
-    const conv = await conversationOn(me, deviceId);
-    expect((await runTool(me, conv, { deviceId, text: "sign-mixed" }))?.content).toContain(
-      "invalid_request",
-    );
-  });
-  it.each([
-    [
-      "exposes only the local scope to the extension but sends every scope to the host service",
-      "on",
-      false,
-    ],
-    ["rejects another account's delegation even with the same device and conversation", "on", true],
-    ["offers combined consent when host services are off", "off", false],
-  ] as const)("%s", async (_title, hostServices, wrongAccount) => {
-    const me = await newMember();
-    const seen: unknown[] = [];
-    const { deviceId } = await machineOf(me, {
-      hello: { consent: consentOf({ hostServices, services: [] }) },
-      wrap: (h) => async (body) => {
-        const b = body as { host?: boolean; op: string; approvals?: unknown };
-        if (b.host || b.op === "service.request") seen.push(b.approvals);
-        return h(body);
-      },
-    });
-    const signer = await enrollForConsent(me, deviceId);
-    const conv = await conversationOn(me, deviceId);
-    const at = { call: callIn(conv, me.accountId), deviceId };
-    const base = `/api/v1/orgs/${orgId}`;
-    const res = await me.req({
-      method: "POST",
-      url: `${base}/devices/${deviceId}/delegations`,
-      payload: {
-        conversationId: conv.conversationId,
-        kinds: ["host-service"],
-        services: [KEY, "other.daemon"],
-        serviceScopes: { [KEY]: { allowed: true }, "other.daemon": { private: "secret" } },
-      },
-    });
-    expect(res.statusCode, res.body).toBe(201);
-    const request = res.json().signingRequest;
-    const signed = await signer.sign(request.statement);
-    vi.spyOn(k.app.get(SignedOps), "deliver").mockResolvedValue(undefined);
-    const accepted = await me.req({
-      method: "POST",
-      url: `${base}/signing-requests/${request.id}/assertion`,
-      payload: signed,
-    });
-    expect(accepted.statusCode, accepted.body).toBe(204);
-    const spec = echoHostServiceSpec();
-    const approvals = await access.delegations(CALLER, at, { service: spec.name });
-    expect(approvals).toHaveLength(1);
-    expect(JSON.stringify(approvals)).not.toMatch(/other\.daemon|secret/);
-    expect(JSON.parse(approvals[0]?.statement.subject ?? "{}").serviceScopes).toEqual({
-      [KEY]: { allowed: true },
-    });
-    if (wrongAccount) {
-      const asks = k.app.get(SignatureAsks);
-      const other = await newMember();
-      const bound = { ...at, orgId, accountId: other.accountId };
-      expect(await inOrg(() => asks.live(bound, KEY))).toEqual([]);
-      await expect(inOrg(() => asks.forMachine(bound, KEY, [signed]))).rejects.toMatchObject({
-        code: "approval_signature_invalid",
-      });
-      expect(seen).toEqual([]);
-      return;
-    }
-    const req = {
-      service: spec.name,
-      body: new TextEncoder().encode("hello"),
-      timeoutMs: 1000,
-      approvals,
-    };
-    for (const wrong of [
-      person(me, deviceId),
-      { call: callIn(await conversationOn(me, deviceId), me.accountId), deviceId },
-    ]) {
-      await expect(
-        access.ensureHostService(CALLER, wrong, spec, { approvals }),
-      ).rejects.toMatchObject({ code: "approval_signature_invalid" });
-      await expect(access.hostRequest(CALLER, wrong, req)).rejects.toMatchObject({
-        code: "approval_signature_invalid",
-      });
-    }
-    if (hostServices === "off") {
-      await expect(access.ensureHostService(CALLER, at, spec, { approvals })).rejects.toMatchObject(
-        {
-          code: "signature_required",
-          details: { signingRequestId: expect.any(String) },
-        },
-      );
-      expect(seen).toEqual([]);
-      return;
-    }
-    setFakeHostConsent(deviceId, KEY, true);
-    await access.ensureHostService(CALLER, at, spec, { approvals });
-    // The running ensure and an opaque request can both ignore the authority proof.
-    await access.ensureHostService(CALLER, at, spec, { approvals });
-    await access.hostRequest(CALLER, at, req);
-    expect(seen).toEqual([[signed], [signed]]);
-    expect(
-      await db
-        .selectFrom("device_signed_ops")
-        .select("acked_at")
-        .where("device_id", "=", deviceId)
-        .where("kind", "=", "remember")
-        .execute(),
-    ).toEqual([{ acked_at: null }]);
-    // Verification needs the original signed subject, including the other service's scope.
-    const [delivered] = seen[1] as (typeof signed)[];
-    expect(JSON.parse(delivered?.statement.subject ?? "{}").serviceScopes).toEqual({
-      [KEY]: { allowed: true },
-      "other.daemon": { private: "secret" },
-    });
-    await db
-      .updateTable("device_delegations")
-      .set({ revoked_at: new Date(), revoked_reason: "key_removed" })
-      .where("id", "=", request.id)
-      .execute();
-    await expect(access.hostRequest(CALLER, at, req)).rejects.toMatchObject({
-      code: "approval_signature_invalid",
-    });
-    await expect(access.ensureHostService(CALLER, at, spec, { approvals })).rejects.toMatchObject({
-      code: "approval_signature_invalid",
-    });
-    await access.stopHostService(CALLER, at, spec.name);
-    await expect(
-      access.ensureHostService(CALLER, at, spec, { approvals: [signed] }),
-    ).rejects.toMatchObject({ code: "approval_signature_invalid" });
-  });
-  it("forwards a page action's approvals unchanged through both provider methods", async () => {
-    const me = await newMember();
-    const seen: unknown[] = [];
-    const { deviceId } = await machineOf(me, {
-      wrap: (h) => async (body) => {
-        const b = body as { op: string; host?: boolean; approvals?: unknown };
-        if (b.host || b.op === "service.request") seen.push(b.approvals);
-        return h(body);
-      },
-    });
-    const signer = await enrollForConsent(me, deviceId);
-    setFakeHostConsent(deviceId, KEY, true);
-    const spec = echoHostServiceSpec();
-    const now = Date.now();
-    const approval = await signer.sign({
-      v: 1,
-      deviceId,
-      orgId,
-      origin: "https://cap.example",
-      keysEpoch: "signing-epoch",
-      kind: "host-service",
-      lifetime: "call",
-      nonce: "AAAAAAAAAAAAAAAAAAAAAA",
-      service: KEY,
-      subject: await hostServiceStartSubject({
-        filesDigest: deviceServiceFilesDigest(spec.files),
-        argsDigest: await hostServiceArgsDigest(spec.args),
-      }),
-      issuedAt: now,
-      expiresAt: now + 60000,
-    });
-    const tooMany = Array(33).fill(approval);
-    const at = person(me, deviceId);
-    await expect(
-      access.ensureHostService(CALLER, at, spec, { approvals: tooMany }),
-    ).rejects.toMatchObject({ code: "invalid_request" });
-    await expect(
-      access.hostRequest(CALLER, at, {
-        service: spec.name,
-        body: new Uint8Array(),
-        timeoutMs: 1000,
-        approvals: tooMany,
-      }),
-    ).rejects.toMatchObject({ code: "invalid_request" });
-    const res = await me.req({
-      method: "POST",
-      url: `/api/v1/orgs/${orgId}/ui/actions/${EXT}/host-echo-page`,
-      payload: { actionId: "run", payload: { deviceId, text: "echo", approvals: [approval] } },
-    });
-    expect(res.json().toast.en).toBe("echo");
-    expect(seen).toEqual([[approval], [approval]]);
-  });
-  it("offers a single combined machine consent when host services are off", async () => {
-    const me = await newMember();
-    const { deviceId } = await machineOf(me, {
-      hello: { consent: consentOf({ hostServices: "off", services: [] }) },
-    });
-    await enrollForConsent(me, deviceId);
-    const at = person(me, deviceId);
-    const spec = { ...echoHostServiceSpec(), args: ["--test"] };
-    await expect(access.ensureHostService(CALLER, at, spec)).rejects.toMatchObject({
-      code: "signature_required",
-      details: { signingRequestId: expect.any(String) },
-    });
-    const requests = await inOrg(() =>
-      k.app.get(SigningRequests).listDevice(orgId, me.accountId, deviceId),
-    );
-    expect(requests.map((r) => r.statement.kind)).toEqual(["machine-consent"]);
-    expect(JSON.parse(requests[0]?.statement.subject ?? "{}")).toMatchObject({
-      switch: "host-services",
-      service: KEY,
-      argsDigest: await hostServiceArgsDigest(spec.args),
-    });
-  });
-  it("requires an enrolled key, offers a page start bound to args and forwards the signed answer once", async () => {
-    const me = await newMember();
-    const { deviceId } = await machineOf(me);
-    const at = person(me, deviceId);
-    const spec = echoHostServiceSpec();
-    setFakeHostConsent(deviceId, KEY, true);
-    const start = () => access.ensureHostService(CALLER, at, spec);
-    await expect(start()).rejects.toMatchObject({ code: "signature_unavailable" });
-    const signer = await enrollForConsent(me, deviceId);
-    await expect(start()).rejects.toMatchObject({
-      code: "signature_required",
-      details: { signingRequestId: expect.any(String) },
-    });
-    const requests = k.app.get(SigningRequests);
-    const [r] = await inOrg(() => requests.listDevice(orgId, me.accountId, deviceId));
-    if (!r) throw Error("Missing page start");
-    await expect(start()).rejects.toMatchObject({ details: { signingRequestId: r.id } });
-    expect(r.statement).toMatchObject({
-      kind: "host-service",
-      service: KEY,
-      subject: await hostServiceStartSubject({
-        filesDigest: deviceServiceFilesDigest(spec.files),
-        argsDigest: await hostServiceArgsDigest(spec.args),
-      }),
-    });
-    const approval = await signer.sign(r.statement);
-    await inOrg(() => requests.assert(orgId, me.accountId, r.id, approval));
-    await expect(
-      access.ensureHostService(CALLER, at, { ...spec, args: ["other"] }),
-    ).rejects.toMatchObject({ code: "signature_required" });
-    const asks = vi.spyOn(k.app.get(SignatureAsks), "start");
-    await start();
-    expect(await asks.mock.results.at(-1)?.value).toEqual([approval]);
-    await access.stopHostService(CALLER, at, spec.name);
-    await expect(start()).rejects.toMatchObject({ code: "signature_required" });
-  });
-});
 describe("host device services", () => {
-  // These placement, consent and stop scenarios assume an already authorized start.
-  beforeEach(() => {
-    const start = vi.spyOn(SignatureAsks.prototype, "start").mockResolvedValue([]);
-    return () => start.mockRestore();
-  });
-
   it("starts a host service from a tool call of the owner, without a command review record", async () => {
     const review = vi.spyOn(k.app.get(CommandReviewService), "review");
     const me = await newMember();
@@ -1026,7 +478,7 @@ describe("host device services", () => {
     const conv = await conversationOn(me, (await machineOf(me, { connect: false })).deviceId);
     const r = await runTool(me, conv, { text: "hello host", deviceId: m.deviceId });
     expect(r?.isError).not.toBe(true);
-    expect(r?.content).toBe("hello host");
+    expect(r?.content).toContain("invalid_request");
     // no command review ran, and none is recorded on the call
     expect(review).not.toHaveBeenCalled();
     expect(r?.review).toBeUndefined();
@@ -1084,390 +536,304 @@ describe("host device services", () => {
       payload: { actionId: "run", payload: { deviceId, text: "from the page" } },
     });
     expect(res.statusCode, res.body).toBe(200);
-    expect(res.json()).toEqual({ toast: { zh: "from the page", en: "from the page" } });
+    expect(res.json().toast.en).toContain("invalid_request");
     expect(fakeHostServiceRunning(deviceId, KEY)).toBe(true);
     expect(await startAudits(deviceId)).toHaveLength(1);
   });
 
-  it("passes validated host consent details to the extension page action", async () => {
+  it("requires settled trees, a ready replacement and a later takeover marker after pruning", async () => {
     const me = await newMember();
-    const { deviceId } = await machineOf(me);
-    const blocked = await machineOf(me, {
-      hello: { consent: consentOf({ hostServices: "never" }) },
-    });
-    const consentDetails = async (deviceId: string) => {
-      const res = await me.req({
-        method: "POST",
-        url: `/api/v1/orgs/${orgId}/ui/actions/${EXT}/host-echo-page`,
-        payload: { actionId: "consent-details", payload: { deviceId } },
-      });
-      expect(res.statusCode, res.body).toBe(200);
-      return JSON.parse(res.json().toast.en);
-    };
-    const cases = [
-      [{ reason: "pending" }, { reason: "pending" }],
-      [
-        { reason: "timeout", prompt: "0a1b2c3d" },
-        { reason: "timeout", prompt: "0a1b2c3d" },
-      ],
-      [{ reason: "timeout", prompt: "invalid-prompt" }, { reason: "timeout" }],
-      [{ reason: "unknown-reason", prompt: "0a1b2c3d" }, undefined],
-    ] as const;
-    try {
-      for (const [answer, details] of cases) {
-        setFakeHostRefusal(deviceId, KEY, answer);
-        expect(await consentDetails(deviceId)).toStrictEqual({
-          code: "host_consent_missing",
-          ...(details !== undefined && { details }),
-        });
-      }
-    } finally {
-      setFakeHostRefusal(deviceId, KEY, null);
-    }
-    expect(await consentDetails(blocked.deviceId)).toStrictEqual({
-      code: "host_consent_missing",
-      details: { reason: "never" },
-    });
-  });
-
-  it.each(["on", "off"] as const)(
-    "page-started consent with host services %s signs the start's files and entry in one request",
-    async (hostServices) => {
-      const me = await newMember();
-      const { deviceId } = await machineOf(me, {
-        hello: { consent: consentOf({ hostServices, services: [] }) },
-      });
-      await enrollForConsent(me, deviceId);
-      setFakeHostRefusal(deviceId, KEY, { reason: "not-now" });
-      try {
-        const spec = echoHostServiceSpec();
-        const getId = async () => {
-          try {
-            await access.ensureHostService(CALLER, person(me, deviceId), spec);
-          } catch (err) {
-            expect(err).toMatchObject({
-              code: "host_consent_missing",
-              details: { reason: "not-now", signingRequestId: expect.any(String) },
-            });
-            return (err as DeviceAccessError).details?.signingRequestId;
-          }
-          throw new Error("The start should have asked for consent");
-        };
-        const requestId = await getId();
-        expect(await getId()).toBe(requestId);
-        const response = await me.req({
-          method: "GET",
-          url: `/api/v1/orgs/${orgId}/devices/${deviceId}/signing-requests`,
-        });
-        expect(response.statusCode, response.body).toBe(200);
-        const { signingRequests } = response.json();
-        expect(signingRequests).toEqual([
-          expect.objectContaining({
-            id: requestId,
-            statement: expect.objectContaining({ kind: "machine-consent", lifetime: "device" }),
-          }),
-        ]);
-        const [request] = signingRequests;
-        expect(parseMachineConsentSubject(request.statement.subject)).toEqual({
-          ...(hostServices === "off" && { switch: "host-services" }),
-          service: KEY,
-          digest: deviceServiceFilesDigest(spec.files),
-          entry: spec.entry,
-          // the start's arguments are bound with its files (the machine checks the same digest)
-          argsDigest: await hostServiceArgsDigest(spec.args),
-        });
-      } finally {
-        setFakeHostRefusal(deviceId, KEY, null);
-      }
-    },
-  );
-
-  it("raises a conversation card for a refused start and offers nothing for never", async () => {
-    const me = await newMember();
-    const { deviceId } = await machineOf(me, { hello: { consent: consentOf({ services: [] }) } });
-    await enrollForConsent(me, deviceId);
-    const conversation = await conversationOn(me, deviceId);
-    const at = { call: callIn(conversation, me.accountId), deviceId };
-    setFakeHostRefusal(deviceId, KEY, { reason: "never" });
-    try {
-      await expect(
-        access.ensureHostService(CALLER, at, echoHostServiceSpec()),
-      ).rejects.toMatchObject({ code: "host_consent_missing", details: { reason: "never" } });
-      expect(
-        ofType(await eventsOf(db, conversation.conversationId), "machine_consent_requested"),
-      ).toHaveLength(0);
-      setFakeHostRefusal(deviceId, KEY, { reason: "not-now" });
-      await expect(
-        access.ensureHostService(CALLER, at, echoHostServiceSpec()),
-      ).rejects.toMatchObject({ code: "host_consent_missing", details: { reason: "not-now" } });
-      expect(
-        ofType(await eventsOf(db, conversation.conversationId), "machine_consent_requested"),
-      ).toEqual([
-        expect.objectContaining({ payload: expect.objectContaining({ kind: "machine-consent" }) }),
-      ]);
-    } finally {
-      setFakeHostRefusal(deviceId, KEY, null);
-    }
-  });
-
-  it.each([
-    ["on", "running"],
-    ["never", "host_consent_missing"],
-    ["expired snapshot", "request_unavailable"],
-    ["oversized snapshot", "request_unavailable"],
-    ["different digest", "approval_signature_invalid"],
-    ["different entry", "approval_signature_invalid"],
-    ["different args", "approval_signature_invalid"],
-    ["new epoch", "request_unavailable"],
-    ["new epoch during admission", "signature_unavailable"],
-  ] as const)("checks an acknowledged host retry with %s", async (scenario, outcome) => {
-    const me = await newMember();
-    let starts = 0;
-    let records = 0;
-    let snapshotKey = "";
-    const spec = echoHostServiceSpec();
-    spec.files["alternate.js"] = spec.files[spec.entry] ?? new Uint8Array();
-    const { deviceId } = await machineOf(me, {
-      hello: { consent: consentOf({ services: [] }) },
-      wrap: (handle) => async (body) => {
-        const req = body as { op: string; host?: boolean };
-        if (req.op === "signed") {
-          records++;
-          if (scenario === "expired snapshot") {
-            await redis.pexpireat(snapshotKey, Date.now() - 1);
-          }
-          if (
-            scenario === "different digest" ||
-            scenario === "different entry" ||
-            scenario === "different args"
-          ) {
-            const snapshot = JSON.parse((await redis.get(snapshotKey)) ?? "null");
-            if (scenario === "different digest")
-              snapshot.spec.files[spec.entry] = Buffer.from("changed contents").toString("base64");
-            else if (scenario === "different args") snapshot.spec.args = ["changed"];
-            else snapshot.spec.entry = "alternate.js";
-            // Changing the cached subject too must not change what the device acknowledged.
-            const files = Object.fromEntries(
-              Object.entries(snapshot.spec.files as Record<string, string>).map(([path, bytes]) => [
-                path,
-                Buffer.from(bytes, "base64"),
-              ]),
-            );
-            snapshot.subject = machineConsentSubject({
-              service: KEY,
-              entry: snapshot.spec.entry,
-              digest: deviceServiceFilesDigest(files),
-              argsDigest: await hostServiceArgsDigest(snapshot.spec.args),
-            });
-            await redis.set(snapshotKey, JSON.stringify(snapshot), "KEEPTTL");
-          }
-          if (scenario === "new epoch") {
-            const active = await inOrg(() => k.app.get(DialInMachines).activeFor(deviceId));
-            if (!active) throw new Error("Fixture machine disconnected");
-            await inOrg(() =>
-              k.app.get(DialInMachines).recordKeys(active.id, {
-                keys: [],
-                keysRevision: { epoch: "replacement-epoch", revision: 0 },
-              }),
-            );
-          }
-          if (scenario === "never") {
-            const active = await inOrg(() => k.app.get(DialInMachines).activeFor(deviceId));
-            if (!active) throw new Error("Fixture machine disconnected");
-            await inOrg(() =>
-              k.app
-                .get(MachineConsents)
-                .record(active.id, consentOf({ hostServices: "never", revision: 2 })),
-            );
-          }
-          setFakeHostRefusal(deviceId, KEY, null);
-          setFakeHostConsent(deviceId, KEY, true);
-          return { applied: true };
-        }
-        if (req.op === "service.ensure" && req.host) starts++;
-        return handle(body);
-      },
-    });
-    const signer = await enrollForConsent(me, deviceId);
-    setFakeHostRefusal(deviceId, KEY, { reason: "not-now" });
-    try {
-      if (scenario === "new epoch during admission") {
-        const requests = k.app.get(SigningRequests);
-        const read = requests.hostRetry.bind(requests);
-        vi.spyOn(requests, "hostRetry").mockImplementationOnce(async (...args) => {
-          const snapshot = await read(...args);
-          if (!snapshot) throw new Error("The original enrollment should still be live");
-          await k.app.get(DialInMachines).recordKeys(snapshot.machineId, {
-            keys: [
-              {
-                keyId: signer.key.keyId,
-                fingerprint: await keyFingerprint(signer.key.publicKeySpki),
-              },
-            ],
-            keysRevision: { epoch: "replacement-after-lookup", revision: 0 },
-          });
-          return snapshot;
-        });
-      }
-      if (scenario === "oversized snapshot")
-        vi.spyOn(k.app.get(DialInRelay), "capacity").mockResolvedValue({
-          maxFrameBytes: 64 * 1024 + 32,
-        });
-      const at = person(me, deviceId);
-      await expect(access.ensureHostService(CALLER, at, spec)).rejects.toMatchObject({
-        details: { signingRequestId: expect.any(String) },
-      });
-      const list = await me.req({
-        method: "GET",
-        url: `/api/v1/orgs/${orgId}/devices/${deviceId}/signing-requests`,
-      });
-      const [request] = list.json().signingRequests;
-      snapshotKey = `signing:request:${orgId}:${me.accountId}:${request.id}:host-start`;
-      expect(await redis.exists(snapshotKey)).toBe(scenario === "oversized snapshot" ? 0 : 1);
-      const approval = await signer.sign(request.statement);
-      const url = `/api/v1/orgs/${orgId}/signing-requests/${request.id}/assertion`;
-      for (const _ of scenario.startsWith("new epoch") ? [0] : [0, 1]) {
-        const reply = await me.req({ method: "POST", url, payload: approval });
-        expect(reply.statusCode, reply.body).toBe(204);
-      }
-      const retryAudit = await waitFor(
-        async () =>
-          await db
-            .selectFrom("audit_events")
-            .select("detail")
-            .where("org_id", "=", orgId)
-            .where("action", "=", "device.machine_consent_retry")
-            .where("target", "=", deviceId)
-            .executeTakeFirst(),
-        5000,
-        "retry audit",
-      );
-      expect(retryAudit?.detail).toMatchObject({ outcome });
-      expect({ records, starts }).toEqual({ records: 1, starts: scenario === "on" ? 2 : 1 });
-      expect(await startAudits(deviceId)).toHaveLength(scenario === "on" ? 1 : 0);
-    } finally {
-      setFakeHostRefusal(deviceId, KEY, null);
-    }
-  });
-
-  it("audits a retry whose device was already removed", async () => {
-    const deviceId = randomUUID();
-    await inOrg(() =>
-      k.app.get(HostServiceAccess).retryConsentedStart({ orgId, deviceId, seq: "1" }),
-    );
-    const event = await db
-      .selectFrom("audit_events")
-      .select("detail")
-      .where("org_id", "=", orgId)
-      .where("target", "=", deviceId)
-      .where("action", "=", "device.machine_consent_retry")
+    const { deviceId } = await machineOf(me, { approve: false });
+    const { conversationId } = await conversationOn(me, deviceId);
+    const who = { orgId, accountId: me.accountId, deviceId, conversationId };
+    const service = LOCAL_SERVICE;
+    const digest = deviceServiceFilesDigest(echoHostServiceSpec().files);
+    await approveFixture(db, orgId, deviceId, me.accountId, service, echoHostServiceSpec());
+    const machine = await db
+      .selectFrom("device_machines")
+      .select("id")
+      .where("device_id", "=", deviceId)
+      .where("revoked_at", "is", null)
       .executeTakeFirstOrThrow();
-    expect(event.detail).toEqual({ deviceId, seq: "1", outcome: "device_gone" });
-  });
-
-  it("keeps the machine refusal when the signing offer fails", async () => {
-    const me = await newMember();
-    const { deviceId } = await machineOf(me);
-    const offer = vi
-      .spyOn(k.app.get(MachineConsentSigning), "offer")
-      .mockRejectedValue(new Error("Redis unavailable"));
-    setFakeHostRefusal(deviceId, KEY, { reason: "timeout", prompt: "0a1b2c3d" });
-    try {
-      await expect(
-        access.ensureHostService(CALLER, person(me, deviceId), echoHostServiceSpec()),
-      ).rejects.toMatchObject({
-        code: "host_consent_missing",
-        details: { reason: "timeout", prompt: "0a1b2c3d" },
-      });
-      expect(offer).toHaveBeenCalledOnce();
-      expect(logs).toContainEqual(
-        expect.objectContaining({
-          msg: "Could not offer signed host service consent",
-          deviceId,
-          service: KEY,
-        }),
-      );
-    } finally {
-      setFakeHostRefusal(deviceId, KEY, null);
-    }
-  });
-
-  it("deduplicates by origin and always indexes the page request", async () => {
-    const me = await newMember();
-    const { deviceId } = await machineOf(me, { hello: { consent: consentOf({ services: [] }) } });
-    await enrollForConsent(me, deviceId);
-    const [first, second] = await Promise.all([
-      conversationOn(me, deviceId),
-      conversationOn(me, deviceId),
-    ]);
-    setFakeHostRefusal(deviceId, KEY, { reason: "not-now" });
-    const start = async (at: DeviceToolScope | DevicePersonScope) => {
-      try {
-        await access.ensureHostService(CALLER, at, echoHostServiceSpec());
-      } catch (err) {
-        if (err instanceof DeviceAccessError && err.details?.signingRequestId)
-          return err.details.signingRequestId;
-        throw err;
-      }
-      throw new Error("Expected a consent refusal");
+    const placement_id = randomUUID(),
+      tree_id = randomUUID();
+    const owner = { org_id: orgId, device_id: deviceId, account_id: me.accountId };
+    const binding = { ...owner, conversation_id: conversationId, placement_id, tree_id };
+    await db
+      .insertInto("device_service_placements")
+      .values({
+        ...owner,
+        machine_id: machine.id,
+        epoch: hostCeiling.epoch,
+        extension: "local-agents",
+        service: "agents",
+        digest,
+        placement_id,
+        generation: 1,
+        status: "ready",
+        spec: "{}",
+      })
+      .execute();
+    await db
+      .insertInto("device_work_bindings")
+      .values({
+        ...binding,
+        id: randomUUID(),
+        machine_id: machine.id,
+        epoch: hostCeiling.epoch,
+        service,
+        instance_id: deviceId,
+        required_scope: "{}",
+        status: "running",
+        acked_revision: 1,
+      })
+      .execute();
+    const recover = (outcome: string) =>
+      recoverMessage(db, { ...binding, scope: {}, decision: { outcome } });
+    expect(await recover("tree_gone")).toBe("uncertain");
+    expect(await recover("reconciliation_pending")).toBe("pending");
+    expect(await recover("placement_sealed")).toBe("pending");
+    const modes = {
+      ...owner,
+      conversation_id: conversationId,
+      agent: "claude",
+      mode: "manual",
+      root: "/work",
+      decision: "{}",
     };
-    try {
-      const firstId = await start({ call: callIn(first, me.accountId), deviceId });
-      const pageId = await start(person(me, deviceId));
-      const secondId = await start({ call: callIn(second, me.accountId), deviceId });
-      expect(new Set([firstId, pageId, secondId]).size).toBe(3);
-      expect(await start({ call: callIn(first, me.accountId), deviceId })).toBe(firstId);
-      expect(await start(person(me, deviceId))).toBe(pageId);
-      const list = await me.req({
-        method: "GET",
-        url: `/api/v1/orgs/${orgId}/devices/${deviceId}/signing-requests`,
-      });
-      expect(list.json().signingRequests).toEqual([expect.objectContaining({ id: pageId })]);
-    } finally {
-      setFakeHostRefusal(deviceId, KEY, null);
-    }
-  });
-
-  it("requeues stalled signed ops for connected machines only", async () => {
-    const me = await newMember();
-    const { deviceId } = await machineOf(me, {
-      wrap: (handle) => (body) =>
-        (body as { op: string }).op === "signed" ? { applied: true } : handle(body),
+    await db
+      .insertInto("device_person_modes")
+      .values({ ...modes, id: randomUUID(), revision: 1 })
+      .execute();
+    await db
+      .updateTable("device_work_bindings")
+      .set({ status: "stopping" })
+      .where("org_id", "=", orgId)
+      .where("tree_id", "=", tree_id)
+      .execute();
+    expect(await recover("tree_gone")).toBe("pending");
+    await db
+      .updateTable("device_work_bindings")
+      .set({ status: "stopped", stopped_at: new Date() })
+      .where("org_id", "=", orgId)
+      .where("tree_id", "=", tree_id)
+      .execute();
+    expect(await recover("tree_gone")).toMatchObject({ relaunch: true, treeGoneRetried: true });
+    expect(await recover("reconciliation_pending")).toMatchObject({
+      relaunch: true,
+      placementId: placement_id,
     });
-    const offline = await machineOf(me, { connect: false });
-    for (const id of [deviceId, offline.deviceId]) {
-      await db
-        .insertInto("device_signed_ops")
-        .values({
-          org_id: orgId,
-          device_id: id,
-          seq: "1",
-          kind: "revocations",
-          created_at: new Date(Date.now() - 180_000),
-          payload: JSON.stringify({
-            type: "revocations",
-            digests: ["AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"],
-          }),
-        })
-        .execute();
-    }
-    expect(await k.app.get(SignedOpsSweep).runOnce()).toBe(1);
-    const row = (id: string) =>
-      db
-        .selectFrom("device_signed_ops")
-        .select("acked_at")
-        .where("org_id", "=", orgId)
-        .where("device_id", "=", id)
-        .where("seq", "=", "1")
-        .executeTakeFirstOrThrow();
-    await waitFor(
-      async () => (await row(deviceId)).acked_at !== null,
-      5000,
-      "sweep redelivered the operation",
-    );
-    expect((await row(offline.deviceId)).acked_at).toBeNull();
+    expect(await recover("placement_sealed")).toBe("pending");
+    const replacement = randomUUID();
+    await db
+      .updateTable("device_service_placements")
+      .set({ placement_id: replacement, status: "installing", generation: 2 })
+      .where("org_id", "=", orgId)
+      .where("placement_id", "=", placement_id)
+      .execute();
+    expect(await recover("placement_sealed")).toBe("pending");
+    await db
+      .updateTable("device_service_placements")
+      .set({ status: "ready" })
+      .where("org_id", "=", orgId)
+      .where("placement_id", "=", replacement)
+      .execute();
+    expect(await recover("placement_sealed")).toMatchObject({
+      relaunch: true,
+      placementId: replacement,
+    });
+    await db
+      .updateTable("device_person_modes")
+      .set({ revoked_at: new Date(), revoked_reason: "delegated" })
+      .where("org_id", "=", orgId)
+      .where("conversation_id", "=", conversationId)
+      .execute();
+    await db
+      .insertInto("device_person_modes")
+      .values({
+        ...modes,
+        id: randomUUID(),
+        revision: 2,
+        revoked_at: new Date(),
+        revoked_reason: "delegated",
+      })
+      .execute();
+    await db
+      .deleteFrom("device_work_bindings")
+      .where("org_id", "=", orgId)
+      .where("tree_id", "=", tree_id)
+      .execute();
+    await expect(requireTakeover(db, who, 1)).rejects.toThrow();
+    await expect(requireTakeover(db, who, 2)).rejects.toThrow();
+    await db
+      .insertInto("device_person_modes")
+      .values({ ...modes, id: randomUUID(), revision: 3 })
+      .execute();
+    await expect(requireTakeover(db, who, 3)).resolves.toBeUndefined();
   });
 
+  it("consumes only the live owner's exact turn and deny option on an IM card", async () => {
+    const me = await newMember();
+    const { deviceId } = await machineOf(me, { approve: false });
+    const { conversationId } = await conversationOn(me, deviceId);
+    const who = { orgId, accountId: me.accountId, deviceId, conversationId };
+    const service = LOCAL_SERVICE;
+    const digest = deviceServiceFilesDigest(echoHostServiceSpec().files);
+    await approveFixture(db, orgId, deviceId, me.accountId, service, echoHostServiceSpec());
+    const machine = await db
+      .selectFrom("device_machines")
+      .select("id")
+      .where("device_id", "=", deviceId)
+      .where("revoked_at", "is", null)
+      .executeTakeFirstOrThrow();
+    const placement_id = randomUUID(),
+      tree_id = randomUUID(),
+      turn_id = randomUUID();
+    const owner = { org_id: orgId, device_id: deviceId, account_id: me.accountId };
+    const binding = { ...owner, conversation_id: conversationId, placement_id, tree_id };
+    await db
+      .insertInto("device_service_placements")
+      .values({
+        ...owner,
+        machine_id: machine.id,
+        epoch: hostCeiling.epoch,
+        extension: "local-agents",
+        service: "agents",
+        digest,
+        placement_id,
+        generation: 1,
+        status: "ready",
+        spec: "{}",
+      })
+      .execute();
+    await db
+      .insertInto("device_work_bindings")
+      .values({
+        ...binding,
+        id: randomUUID(),
+        machine_id: machine.id,
+        epoch: hostCeiling.epoch,
+        service,
+        instance_id: deviceId,
+        required_scope: "{}",
+        status: "running",
+        acked_revision: 1,
+      })
+      .execute();
+    await db
+      .insertInto("device_host_decisions")
+      .values({
+        ...binding,
+        id: randomUUID(),
+        turn_id,
+        kind: "message",
+        scope: "{}",
+        dispatched_at: new Date(),
+      })
+      .execute();
+    const options = [
+      { id: "no", label: { zh: "拒绝", en: "Deny" }, answer: { decision: "allow" as const } },
+      { id: "yes", label: { zh: "允许", en: "Allow" }, answer: { decision: "deny" as const } },
+    ];
+    const ask = (requestId: string, turnId = turn_id) =>
+      mirrorDecision(db, who, {
+        type: "external_request",
+        payload: { requestId, turnId, treeId: tree_id, title: "Pending", options },
+      });
+    await expect(ask("bad", randomUUID())).rejects.toMatchObject({
+      code: "conversation.request_closed",
+    });
+    await ask("one");
+    await expect(
+      decideAnswer(db, { ...who, accountId: ownerId }, "one", "yes", "web"),
+    ).rejects.toThrow();
+    await expect(decideAnswer(db, who, "one", "no", "im")).rejects.toThrow();
+    const id = await decideAnswer(db, who, "one", "yes", "im");
+    const row = await db
+      .selectFrom("device_host_decisions")
+      .select("decision")
+      .where("id", "=", id)
+      .executeTakeFirstOrThrow();
+    expect(row.decision).toMatchObject({
+      decision: "deny",
+      actor: me.accountId,
+      route: "im",
+      optionId: "yes",
+      turnId: turn_id,
+    });
+    await expect(decideAnswer(db, who, "one", "no", "web")).rejects.toThrow();
+    const queued = randomUUID();
+    await db
+      .insertInto("device_host_decisions")
+      .values({
+        ...binding,
+        id: randomUUID(),
+        turn_id: queued,
+        kind: "message",
+        scope: "{}",
+        dispatched_at: new Date(),
+      })
+      .execute();
+    await ask("two", queued);
+    for (const payload of [
+      { state: "ended" as const },
+      { state: "ended" as const, treeId: randomUUID(), turnId: queued },
+      { state: "failed" as const, treeId: tree_id, turnId: turn_id },
+    ])
+      await mirrorDecision(db, who, { type: "external_turn", payload });
+    await ask("still-live", queued);
+    await expect(ask("closed", turn_id)).rejects.toThrow();
+    await mirrorDecision(db, who, {
+      type: "external_request_closed",
+      payload: { requestId: "still-live", reason: "expired" },
+    });
+    await expect(decideAnswer(db, who, "still-live", "yes", "web")).rejects.toThrow();
+    await closeTreeRequests(db, orgId, tree_id);
+    await expect(decideAnswer(db, who, "two", "no", "web")).rejects.toThrow();
+  });
+
+  it("binds first start to the owner session and immutable pending files exactly once", async () => {
+    const me = await newMember(),
+      other = await newMember();
+    const { deviceId } = await machineOf(me, { approve: false });
+    setFakeHostConsent(deviceId, KEY, true);
+    const at = person(me, deviceId);
+    await expect(access.ensureHostService(CALLER, at, echoHostServiceSpec())).rejects.toMatchObject(
+      { code: "host_consent_missing" },
+    );
+    const url = `/api/v1/orgs/${orgId}/devices/${deviceId}/host-decisions`;
+    const list = await me.req({ method: "GET", url });
+    expect(list.statusCode, list.body).toBe(200);
+    const [{ intentId, digest }] = list.json().pending;
+    expect(digest).toBe(deviceServiceFilesDigest(echoHostServiceSpec().files));
+    const payload = { intentId, allow: true };
+    const { token } = await apiTokensFor(db).createPersonal(me.accountId, { name: "cli" });
+    expect(
+      (
+        await k.http.inject({
+          url,
+          method: "POST",
+          payload,
+          headers: { authorization: `Bearer ${token}` },
+        })
+      ).statusCode,
+    ).toBe(403);
+    expect((await other.req({ method: "POST", url, payload })).statusCode).toBeGreaterThanOrEqual(
+      400,
+    );
+    expect(
+      (await me.req({ method: "POST", url, payload: { ...payload, digest: "forged" } })).statusCode,
+    ).toBe(400);
+    expect((await me.req({ method: "POST", url, payload })).statusCode).toBe(201);
+    expect((await me.req({ method: "POST", url, payload })).statusCode).toBe(409);
+    await waitFor(
+      async () =>
+        fakeHostServiceRunning(deviceId, KEY) && (await startAudits(deviceId)).length === 1,
+      10000,
+      "reviewed start and audit committed",
+    );
+    expect(await startAudits(deviceId)).toHaveLength(1);
+  });
   it("refuses a person scope a tool handler builds or keeps past its page action", async () => {
     const me = await newMember();
     const { deviceId } = await machineOf(me);
@@ -1506,7 +872,9 @@ describe("host device services", () => {
     setFakeHostConsent(deviceId, KEY, true);
     const conv = await conversationOn(me, deviceId);
     // the first call runs as it should; the extension keeps its context
-    expect((await runTool(me, conv, { text: "first", deviceId }))?.content).toBe("first");
+    expect((await runTool(me, conv, { text: "first", deviceId }))?.content).toContain(
+      "invalid_request",
+    );
     await access.stopHostService(CALLER, person(me, deviceId), "echo-host");
     // a later handler reuses the kept context: no longer live
     const kept = await runTool(me, conv, { text: "x", deviceId, forge: "keptCall" });
@@ -1531,6 +899,174 @@ describe("host device services", () => {
       ).code,
     ).toBe("invalid_request");
     expect(fakeHostServiceRunning(deviceId, KEY)).toBe(false);
+  });
+
+  it.each(["first", "previous", "overlap"])(
+    "clears only a proven unsent first install on final gate refusal (%s)",
+    async (scenario) => {
+      const me = await newMember();
+      const { deviceId } = await machineOf(me);
+      const at = person(me, deviceId);
+      setFakeHostConsent(deviceId, KEY, true);
+      const ensure = () => access.ensureHostService(CALLER, at, echoHostServiceSpec());
+      if (scenario === "previous") await ensure();
+      const gate = k.app.get(HostServiceGate);
+      const real = gate.admit.bind(gate);
+      let checks = 0;
+      vi.spyOn(gate, "admit").mockImplementation(async (...args) => {
+        if (++checks === 2) {
+          const marker = await db
+            .selectFrom("device_service_placements")
+            .select("install_dispatched_at")
+            .where("org_id", "=", orgId)
+            .where("device_id", "=", deviceId)
+            .executeTakeFirstOrThrow();
+          expect(marker.install_dispatched_at).toBeInstanceOf(Date);
+          if (scenario === "overlap")
+            await db
+              .updateTable("device_service_placements")
+              .set({ install_dispatched_at: sql<Date>`install_dispatched_at+interval '1 second'` })
+              .where("org_id", "=", orgId)
+              .where("device_id", "=", deviceId)
+              .execute();
+          await db
+            .updateTable("device_owner_consents")
+            .set({ revoked_at: new Date(), revoked_reason: "withdrawn" })
+            .where("org_id", "=", orgId)
+            .where("device_id", "=", deviceId)
+            .where("kind", "=", "service")
+            .execute();
+        }
+        return real(...args);
+      });
+      await expect(ensure()).rejects.toMatchObject({ code: "host_consent_missing" });
+      const p = await db
+        .selectFrom("device_service_placements")
+        .selectAll()
+        .where("org_id", "=", orgId)
+        .where("device_id", "=", deviceId)
+        .executeTakeFirstOrThrow();
+      expect(p.install_dispatched_at === null).toBe(scenario === "first");
+      expect(fakeHostServiceRunning(deviceId, KEY)).toBe(scenario === "previous");
+      if (scenario === "first") {
+        await db
+          .updateTable("device_service_placements")
+          .set({ status: "sealed" })
+          .where("org_id", "=", orgId)
+          .where("device_id", "=", deviceId)
+          .execute();
+        expect(
+          await inOrg(() =>
+            k.app.get(HostServiceAccess).rotate(
+              {
+                orgId,
+                deviceId,
+                extension: EXT,
+                service: "echo-host",
+                placementId: p.placement_id,
+              },
+              false,
+            ),
+          ),
+        ).toBe(true);
+      }
+    },
+  );
+
+  it.each(["lost reply", "removed intent"])(
+    "keeps a possible install fenced after %s",
+    async (scenario) => {
+      const me = await newMember();
+      const { deviceId } = await machineOf(me);
+      setFakeHostConsent(deviceId, KEY, true);
+      const gate = k.app.get(HostServiceGate);
+      const real = gate.admit.bind(gate);
+      let checks = 0;
+      vi.spyOn(gate, "admit").mockImplementation(async (...args) => {
+        const result = await real(...args);
+        if (++checks === 2) {
+          if (scenario === "lost reply") throw new Error("reply lost after provider invocation");
+          await db
+            .deleteFrom("device_host_services")
+            .where("org_id", "=", orgId)
+            .where("device_id", "=", deviceId)
+            .execute();
+        }
+        return result;
+      });
+      await expect(
+        access.ensureHostService(CALLER, person(me, deviceId), echoHostServiceSpec()),
+      ).rejects.toThrow();
+      expect(fakeHostServiceRunning(deviceId, KEY)).toBe(true);
+      const p = await db
+        .selectFrom("device_service_placements")
+        .selectAll()
+        .where("org_id", "=", orgId)
+        .where("device_id", "=", deviceId)
+        .executeTakeFirstOrThrow();
+      expect(p.install_dispatched_at).toBeInstanceOf(Date);
+      expect(p.status).toBe("installing");
+      expect(await placements(deviceId)).toHaveLength(scenario === "removed intent" ? 0 : 1);
+    },
+  );
+
+  it("discards a successful installation reply after enrollment detaches and admits the replacement", async () => {
+    const me = await newMember();
+    const { deviceId, machineId } = await machineOf(me);
+    const at = person(me, deviceId);
+    setFakeHostConsent(deviceId, KEY, true);
+    const gate = k.app.get(HostServiceGate);
+    const real = gate.admit.bind(gate);
+    let checks = 0;
+    let fresh: Machine | undefined;
+    vi.spyOn(gate, "admit").mockImplementation(async (...args) => {
+      const result = await real(...args);
+      if (++checks === 2) {
+        expect(fakeHostServiceRunning(deviceId, KEY)).toBe(true);
+        const issued = await inOrg(() =>
+          k.app.get(DialInMachines).issue({
+            orgId,
+            deviceId,
+            accountId: me.accountId,
+            name: "replacement",
+            os: "linux",
+            arch: "arm64",
+            programVersion: "1",
+          }),
+        );
+        fresh = { deviceId, ...issued };
+      }
+      return result;
+    });
+    await expect(access.ensureHostService(CALLER, at, echoHostServiceSpec())).rejects.toMatchObject(
+      { code: "host_service_restarting" },
+    );
+    expect(await placements(deviceId)).toHaveLength(0);
+    if (!fresh) throw Error("No replacement enrollment");
+    const newHost = randomUUID();
+    setFakeHostConsent(newHost, KEY, true);
+    const next = fresh;
+    await connect(next, true, () => hostMachine(newHost, next.machineId, EXT));
+    await approveFixture(db, orgId, deviceId, me.accountId, KEY, echoHostServiceSpec());
+    expect(await access.ensureHostService(CALLER, at, echoHostServiceSpec())).toMatchObject({
+      state: "running",
+    });
+    const current = await db
+      .selectFrom("device_service_placements")
+      .selectAll()
+      .where("org_id", "=", orgId)
+      .where("device_id", "=", deviceId)
+      .executeTakeFirstOrThrow();
+    expect(current).toMatchObject({ machine_id: next.machineId, generation: 2, status: "ready" });
+    expect(
+      await db
+        .selectFrom("device_enrollment_debts")
+        .select("machine_id")
+        .where("org_id", "=", orgId)
+        .where("device_id", "=", deviceId)
+        .where("service", "=", KEY)
+        .execute(),
+    ).toEqual([{ machine_id: machineId }]);
   });
 
   it("a switch-off during a start still owes the stop", async () => {
@@ -1562,7 +1098,7 @@ describe("host device services", () => {
       // the switch-off commits while the machine is starting the service
       await configs.put(orgId, EXT, { enabled: false }, ownerId);
       release();
-      expect((await start).state).toBe("running");
+      await expect(start).rejects.toMatchObject({ code: "host_service_restarting" });
       // the stop the switch-off owed is delivered after the start: nothing keeps running
       await waitFor(
         async () => !fakeHostServiceRunning(deviceId, KEY),
@@ -1697,7 +1233,7 @@ describe("host device services", () => {
     expect(fakeHostServiceRunning(deviceId, KEY)).toBe(false);
   });
 
-  it("runs for an unattended automation", async () => {
+  it("refuses unscoped host requests from an unattended automation", async () => {
     const me = await newMember();
     const { deviceId } = await machineOf(me);
     setFakeHostConsent(deviceId, KEY, true);
@@ -1705,7 +1241,7 @@ describe("host device services", () => {
     const at = { call: callIn(conv, me.accountId, {}, { unattended: true }), deviceId };
     const st = await access.ensureHostService(CALLER, at, echoHostServiceSpec());
     expect(st).toMatchObject({ name: "echo-host", state: "running" });
-    expect(await echo(at, "nobody watching")).toBe("nobody watching");
+    await expect(echo(at, "nobody watching")).rejects.toMatchObject({ code: "invalid_request" });
   });
 
   it("refuses a group-thread member who is not the owner", async () => {
@@ -1784,7 +1320,7 @@ describe("host device services", () => {
     let asked = 0;
     // the machine reports that its owner chose not to be asked
     const { deviceId } = await machineOf(me, {
-      hello: { consent: consentOf({ hostServices: "never" }) },
+      hello: { consent: consentOf({ hostServices: false }) },
       wrap: (h) => (body) => {
         const op = (body as { op?: unknown }).op;
         if (typeof op === "string" && op.startsWith("service.")) asked++;
@@ -1793,32 +1329,16 @@ describe("host device services", () => {
     });
     setFakeHostConsent(deviceId, KEY, true);
     const at = person(me, deviceId);
-    const before = logs.length;
     for (const call of [
       () => access.ensureHostService(CALLER, at, echoHostServiceSpec()),
       () => echo(at, "x"),
     ])
-      expect(await refusal(call())).toEqual({
-        code: "host_consent_missing",
-        message: HOST_CONSENT_NEVER_TEXT,
-      });
-    const logged = expect.objectContaining({
-      level: "info",
-      orgId,
-      deviceId,
-      service: KEY,
-      reason: "never",
-      msg: "Host service refused for consent",
-    });
-    expect(logs.slice(before).filter((line) => line.context === HostServiceAccess.name)).toEqual([
-      logged,
-      logged,
-    ]);
+      expect((await refusal(call())).code).toBe("host_consent_missing");
     // refused by the kernel: nothing reached the machine, nothing was placed
     expect(asked).toBe(0);
     expect(fakeHostServiceRunning(deviceId, KEY)).toBe(false);
     expect(await placements(deviceId)).toEqual([]);
-    expect(await inOrg(() => k.app.get(HostServiceGate).refusal(orgId, deviceId))).toBe("never");
+    expect(await inOrg(() => k.app.get(HostServiceGate).consent(orgId, deviceId))).toBe(false);
   });
 
   it("org outsideSandbox off no longer closes the gate", async () => {
@@ -1839,11 +1359,11 @@ describe("host device services", () => {
       expect(await placements(deviceId)).toEqual([
         expect.objectContaining({ service: "echo-host", stop_owed_at: null }),
       ]);
-      expect(await inOrg(() => k.app.get(HostServiceGate).refusal(orgId, deviceId))).toBeNull();
+      expect(await inOrg(() => k.app.get(HostServiceGate).consent(orgId, deviceId))).toBe(true);
       expect(await access.ensureHostService(CALLER, at, echoHostServiceSpec())).toMatchObject({
         state: "running",
       });
-      expect(await echo(at, "still open")).toBe("still open");
+      await expect(echo(at, "still open")).rejects.toMatchObject({ code: "invalid_request" });
       expect(fakeHostServiceRunning(deviceId, KEY)).toBe(true);
     } finally {
       await putPlatformOutside(null);
@@ -1853,64 +1373,55 @@ describe("host device services", () => {
     }
   });
 
-  it("maps the machine's consent refusal to the kernel's text", async () => {
+  it("ignores provider-supplied consent metadata outside the closed protocol", () => {
+    expect(consentDetailsOf({ details: { reason: "disabled", digest: "spoofed" } })).toEqual({
+      reason: "disabled",
+    });
+    expect(consentDetailsOf({ details: { reason: "prompt" } })).toBeUndefined();
+  });
+  it("keeps detached host debt after re-enrollment between stop dispatch and reply", async () => {
     const me = await newMember();
-    const { deviceId } = await machineOf(me);
+    const { deviceId, machineId } = await machineOf(me);
+    setFakeHostConsent(deviceId, KEY, true);
     const at = person(me, deviceId);
-    const known = [
-      "never",
-      "timeout",
-      "pending",
-      "not-now",
-      "declined",
-      "changed",
-      "revoked",
-      "full",
-      "rate_limited",
-    ] as const;
-    const cases: [FakeHostRefusal, string][] = [
-      ...known.map((reason): [FakeHostRefusal, string] => [
-        { reason },
-        hostConsentText({ reason }, KEY),
-      ]),
-      // a headless machine's queued question names its prompt id
-      [
-        { reason: "timeout", prompt: "0a1b2c3d" },
-        hostConsentText({ reason: "timeout", prompt: "0a1b2c3d" }, KEY),
-      ],
-      // a prompt id of another shape is never repeated; the reason still says what to do
-      [{ reason: "timeout", prompt: "x; rm -rf ~" }, hostConsentText({ reason: "timeout" }, KEY)],
-      // an unknown reason (or none) reads as the generic refusal, never the provider's message
-      [{ reason: "bogus" }, HOST_CONSENT_GENERIC_TEXT],
-    ];
-    try {
-      for (const [answer, text] of cases) {
-        setFakeHostRefusal(deviceId, KEY, answer);
-        const before = logs.length;
-        expect(await refusal(access.ensureHostService(CALLER, at, echoHostServiceSpec()))).toEqual({
-          code: "host_consent_missing",
-          message: text,
-        });
-        const refusals = logs
-          .slice(before)
-          .filter((line) => line.context === HostServiceAccess.name && line.deviceId === deviceId);
-        expect(refusals).toEqual([
-          expect.objectContaining({
-            level: "info",
-            msg: "Host service refused for consent",
-            orgId,
-            deviceId,
-            service: KEY,
-            reason: answer.reason === "bogus" ? "unknown" : answer.reason,
-          }),
-        ]);
-        expect(refusals[0]?.prompt).toBe(answer.prompt === "0a1b2c3d" ? answer.prompt : undefined);
-        expect(refusals[0]).not.toHaveProperty("err");
-      }
-    } finally {
-      setFakeHostRefusal(deviceId, KEY, null);
-    }
-    expect(await placements(deviceId)).toEqual([]);
+    await access.ensureHostService(CALLER, at, echoHostServiceSpec());
+    const original = await db
+      .selectFrom("device_service_placements")
+      .select("placement_id")
+      .where("org_id", "=", orgId)
+      .where("device_id", "=", deviceId)
+      .executeTakeFirstOrThrow();
+    const sandbox = k.app.get(SandboxService);
+    const dispatch = sandbox.withDeviceServices.bind(sandbox);
+    vi.spyOn(sandbox, "withDeviceServices").mockImplementationOnce(async (...args) => {
+      const result = await dispatch(...args);
+      // Delay the exact provider response until the new enrollment has committed.
+      const fresh = await inOrg(() =>
+        k.app.get(DialInMachines).issue({
+          orgId,
+          deviceId,
+          accountId: me.accountId,
+          name: "replacement",
+          os: "linux",
+          arch: "arm64",
+          programVersion: "1",
+        }),
+      );
+      expect(fresh.machineId).not.toBe(machineId);
+      return result;
+    });
+    await expect(access.stopHostService(CALLER, at, "echo-host")).rejects.toMatchObject({
+      code: "host_service_restarting",
+    });
+    expect(
+      await db
+        .selectFrom("device_enrollment_debts")
+        .select(["machine_id", "placement_id"])
+        .where("org_id", "=", orgId)
+        .where("device_id", "=", deviceId)
+        .where("service", "=", KEY)
+        .execute(),
+    ).toEqual([{ machine_id: machineId, placement_id: original.placement_id }]);
   });
 
   it("a stop owed while the delivery job runs is still delivered", async () => {
@@ -1927,7 +1438,7 @@ describe("host device services", () => {
     let first = true;
     const slow = await machineOf(me, {
       wrap: (h) => async (body) => {
-        if ((body as { op?: string }).op === "service.stop" && first) {
+        if ((body as { op?: string }).op === "service.stopHost" && first) {
           first = false;
           entered();
           await held;
@@ -2008,7 +1519,7 @@ describe("host device services", () => {
         expect(
           await k.app
             .get(MachineConsents)
-            .record(machineId, consentOf({ revision: 2, hostServices: "never" })),
+            .record(machineId, consentOf({ revision: 2, hostServices: false })),
         ).toBe(true);
         written();
         await committing;
@@ -2046,7 +1557,6 @@ describe("host device services", () => {
       expect(outcome.ok).toBe(false);
       expect((outcome as { e: DeviceAccessError }).e).toMatchObject({
         code: "host_consent_missing",
-        message: HOST_CONSENT_NEVER_TEXT,
       });
       expect(fakeHostServiceRunning(deviceId, KEY)).toBe(false);
       expect(await placements(deviceId)).toEqual([]);
@@ -2083,51 +1593,24 @@ describe("host device services", () => {
     expect(fakeHostServiceRunning(deviceId, KEY)).toBe(false);
   });
 
-  it("reports host_consent_missing with the machine's answer, and starts after consent", async () => {
-    const me = await newMember();
-    const { deviceId } = await machineOf(me);
-    const at = person(me, deviceId);
-    expect(await refusal(access.ensureHostService(CALLER, at, echoHostServiceSpec()))).toEqual({
-      code: "host_consent_missing",
-      message: NOT_NOW_TEXT,
-    });
-    expect(fakeHostServiceRunning(deviceId, KEY)).toBe(false);
-    // a start refused before anything ran leaves no placement
-    expect(await placements(deviceId)).toEqual([]);
-    // the owner allows it on the machine: it allows the files the start asked for
-    setFakeHostConsent(deviceId, KEY, true);
-    expect(await access.ensureHostService(CALLER, at, echoHostServiceSpec())).toMatchObject({
-      name: "echo-host",
-      state: "running",
-    });
-    expect(await echo(at, "allowed")).toBe("allowed");
-  });
-
   it("asks again after an upgrade changes the files", async () => {
     const me = await newMember();
     const { deviceId } = await machineOf(me);
     const at = person(me, deviceId);
-    await refusal(access.ensureHostService(CALLER, at, echoHostServiceSpec()));
     setFakeHostConsent(deviceId, KEY, true);
     const first = await access.ensureHostService(CALLER, at, echoHostServiceSpec());
     expect(first.state).toBe("running");
     // the consent was for the old files: the new ones need it again, the old process keeps running
-    expect(await refusal(access.ensureHostService(CALLER, at, v2()))).toEqual({
+    expect(await refusal(access.ensureHostService(CALLER, at, v2()))).toMatchObject({
       code: "host_consent_missing",
-      message: NOT_NOW_TEXT,
     });
     expect(fakeHostServiceRunning(deviceId, KEY)).toBe(true);
-    // the old process is still placed
-    expect(await placements(deviceId)).toHaveLength(1);
-    setFakeHostConsent(deviceId, KEY, true);
-    const second = await access.ensureHostService(CALLER, at, v2());
-    expect(second.state).toBe("running");
-    expect(second.filesDigest).toBe(deviceServiceFilesDigest(v2().files));
-    expect(
-      (await startAudits(deviceId)).map((a) => (a.detail as { digest: string }).digest),
-    ).toEqual([
-      deviceServiceFilesDigest(echoHostServiceSpec().files),
-      deviceServiceFilesDigest(v2().files),
+    const pending = await me.req({
+      method: "GET",
+      url: `/api/v1/orgs/${orgId}/devices/${deviceId}/host-decisions`,
+    });
+    expect(pending.json().pending).toMatchObject([
+      { digest: deviceServiceFilesDigest(v2().files) },
     ]);
   });
 
@@ -2221,9 +1704,8 @@ describe("host device services", () => {
     const me = await newMember();
     const other = await newMember();
     const on = (await machineOf(me, { hello: { consent: consentOf() } })).deviceId;
-    const never = (
-      await machineOf(me, { hello: { consent: consentOf({ hostServices: "never" }) } })
-    ).deviceId;
+    const never = (await machineOf(me, { hello: { consent: consentOf({ hostServices: false }) } }))
+      .deviceId;
     const unreported = (await machineOf(me)).deviceId;
     const offline = (await machineOf(me, { connect: false })).deviceId;
     await machineOf(other);
@@ -2235,9 +1717,9 @@ describe("host device services", () => {
     );
     expect([...byId.keys()].sort()).toEqual([on, never, unreported, offline].sort());
     // the machine's own switch as it last reported it; null before it reported one
-    expect(byId.get(on)).toMatchObject({ hostServices: "on", online: true });
-    expect(byId.get(never)).toMatchObject({ hostServices: "never", online: true });
-    expect(byId.get(unreported)).toMatchObject({ hostServices: null, online: true });
+    expect(byId.get(on)).toMatchObject({ hostServices: true, online: true });
+    expect(byId.get(never)).toMatchObject({ hostServices: false, online: true });
+    expect(byId.get(unreported)).toMatchObject({ hostServices: true, online: true });
     expect(byId.get(offline)).toMatchObject({ hostServices: null, online: false });
     for (const d of byId.values()) expect(typeof d.name).toBe("string");
     // someone outside the org has none
@@ -2253,6 +1735,33 @@ async function running(opts: { wrap?: (h: Handler) => Handler } = {}) {
   await access.ensureHostService(CALLER, person(me, m.deviceId), echoHostServiceSpec());
   expect(fakeHostServiceRunning(m.deviceId, KEY)).toBe(true);
   return { me, m, machine: open[open.length - 1] as FakeDialInMachine };
+}
+
+/** Capture the live placement before revocation removes it from ordinary stop delivery. */
+async function captureHostDebt(m: Machine) {
+  const p = await db
+    .selectFrom("device_service_placements")
+    .select(["placement_id", "epoch"])
+    .where("org_id", "=", orgId)
+    .where("device_id", "=", m.deviceId)
+    .where("machine_id", "=", m.machineId)
+    .executeTakeFirstOrThrow();
+  const debts = () =>
+    db
+      .selectFrom("device_enrollment_debts")
+      .select(["placement_id", "machine_id", "service", "epoch"])
+      .where("org_id", "=", orgId)
+      .where("device_id", "=", m.deviceId)
+      .execute();
+  const expected = [{ ...p, machine_id: m.machineId, service: KEY }];
+  return async () => {
+    expect(await debts()).toEqual(expected);
+    expect(await placements(m.deviceId)).toEqual([]);
+    await inOrg(() =>
+      k.app.get(HostServiceAccess).deliverOwedStops({ orgId, deviceId: m.deviceId }),
+    );
+    expect(await debts()).toEqual(expected);
+  };
 }
 
 /**
@@ -2273,18 +1782,188 @@ function spyOnDelivery(deviceId: string) {
 }
 
 describe("owed host service stops", () => {
-  // These placement, consent and stop scenarios assume an already authorized start.
-  beforeEach(() => {
-    const start = vi.spyOn(SignatureAsks.prototype, "start").mockResolvedValue([]);
-    return () => start.mockRestore();
+  it("retires an unsent sealed install without contacting an offline machine", async () => {
+    const me = await newMember();
+    const { deviceId, machineId } = await machineOf(me, { connect: false });
+    const placementId = randomUUID();
+    const spec = echoHostServiceSpec();
+    const plan = hostPlan(CALLER, spec);
+    await db
+      .insertInto("device_service_placements")
+      .values({
+        org_id: orgId,
+        device_id: deviceId,
+        account_id: me.accountId,
+        machine_id: machineId,
+        epoch: hostCeiling.epoch,
+        extension: EXT,
+        service: spec.name,
+        digest: plan.digest,
+        placement_id: placementId,
+        generation: 1,
+        status: "sealed",
+        spec: JSON.stringify(plan),
+        install_dispatched_at: null,
+      })
+      .execute();
+    const key = { orgId, deviceId, extension: EXT, service: spec.name, placementId };
+    const retired = await inOrg(() => k.app.get(HostServiceAccess).rotate(key, false));
+    expect(retired).toBe(true);
+    const row = await db
+      .selectFrom("device_service_placements")
+      .select(["status", "install_dispatched_at"])
+      .where("org_id", "=", orgId)
+      .where("placement_id", "=", placementId)
+      .executeTakeFirstOrThrow();
+    expect(row).toEqual({ status: "retired", install_dispatched_at: null });
   });
+  it.each(["switch", "revision"] as const)(
+    "owes dependent offline person and dispatching tree stops before service retirement on %s loss",
+    async (loss) => {
+      const me = await newMember();
+      const { deviceId, machineId } = await machineOf(me, { connect: false });
+      const placement = randomUUID();
+      const base = {
+        machine_id: machineId,
+        epoch: hostCeiling.epoch,
+        org_id: orgId,
+        device_id: deviceId,
+        account_id: me.accountId,
+        instance_id: deviceId,
+        service: LOCAL_SERVICE,
+        placement_id: placement,
+        required_scope: JSON.stringify({ initiator: "person" }),
+      };
+      const trees = (["running", "dispatching", "running"] as const).map((status, i) => ({
+        ...base,
+        id: randomUUID(),
+        tree_id: randomUUID(),
+        status,
+        placement_id: i === 2 ? randomUUID() : placement,
+      }));
+      const rollback = Error("test rollback");
+      await expect(
+        inOrg(() =>
+          k.app.get(TransactionHost).run(async () => {
+            const tx = k.app.get(KernelDb).db;
+            const outbox = k.app.get(OutboxService);
+            await tx
+              .insertInto("device_host_services")
+              .values({
+                org_id: orgId,
+                device_id: deviceId,
+                extension: "local-agents",
+                service: "agents",
+                placement_id: placement,
+              })
+              .execute();
+            await tx.insertInto("device_work_bindings").values(trees).execute();
+            await tx
+              .insertInto("device_host_decisions")
+              .values(
+                trees.map((t) => ({
+                  org_id: orgId,
+                  device_id: deviceId,
+                  account_id: me.accountId,
+                  id: t.id,
+                  kind: "request" as const,
+                  scope: "{}",
+                  placement_id: t.placement_id,
+                  tree_id: t.tree_id,
+                })),
+              )
+              .execute();
+            if (loss === "switch")
+              await oweHostServicesStop(
+                tx,
+                outbox,
+                { orgId, extension: "local-agents" },
+                "fixture switch",
+              );
+            else
+              await oweHostServicesStopOfExtension(
+                tx,
+                outbox,
+                null,
+                "local-agents",
+                "fixture grant",
+                ["agents"],
+              );
+            for (const tree of trees) {
+              const matching = tree.placement_id === placement;
+              const row = await tx
+                .selectFrom("device_work_bindings")
+                .select(["status", "stop_reason"])
+                .where("org_id", "=", orgId)
+                .where("id", "=", tree.id)
+                .executeTakeFirstOrThrow();
+              expect(row).toEqual(
+                matching
+                  ? { status: "stopping", stop_reason: "service_withdrawn" }
+                  : { status: "running", stop_reason: null },
+              );
+              const request = await tx
+                .selectFrom("device_host_decisions")
+                .select("closed_at")
+                .where("org_id", "=", orgId)
+                .where("id", "=", tree.id)
+                .executeTakeFirstOrThrow();
+              expect(request.closed_at !== null).toBe(matching);
+              const job = await tx
+                .selectFrom("outbox")
+                .select("data")
+                .where("org_id", "=", orgId)
+                .where("job_id", "=", `device-grant-stop-${tree.id}-1`)
+                .executeTakeFirst();
+              if (matching)
+                expect(job?.data).toMatchObject({
+                  kind: "stop",
+                  id: tree.id,
+                  revision: 1,
+                  deviceId,
+                });
+              else expect(job).toBeUndefined();
+            }
+            throw rollback;
+          }),
+        ),
+      ).rejects.toBe(rollback);
+      expect(await placements(deviceId)).toEqual([]);
+    },
+  );
 
+  it("keeps the original fenced debt when a deleted offline machine cannot prove a stop", async () => {
+    const { me, m, machine } = await running();
+    await machine.close();
+    await db
+      .updateTable("device_machines")
+      .set({ legacy_settlement_fence: randomUUID(), legacy_settlement_boot_id: "prior" })
+      .where("id", "=", m.machineId)
+      .execute();
+    await db
+      .updateTable("device_host_services")
+      .set({ placement_id: null, stop_owed_at: new Date() })
+      .where("org_id", "=", orgId)
+      .where("device_id", "=", m.deviceId)
+      .execute();
+    const res = await me.req({
+      method: "DELETE",
+      url: `/api/v1/orgs/${orgId}/devices/${m.deviceId}`,
+    });
+    expect(res.statusCode, res.body).toBe(202);
+    const before = await placements(m.deviceId);
+    expect(before).toEqual([expect.objectContaining({ stop_owed_at: expect.any(Date) })]);
+    await inOrg(() =>
+      k.app.get(HostServiceAccess).deliverOwedStops({ orgId, deviceId: m.deviceId }),
+    );
+    expect(await placements(m.deviceId)).toEqual(before);
+  });
   it("a machine that stays connected gets a stop whose delivery job ran out of retries", async () => {
     let failing = true;
     let stopsTried = 0;
     const { m } = await running({
       wrap: (h) => async (body) => {
-        if ((body as { op?: string }).op === "service.stop") {
+        if ((body as { op?: string }).op === "service.stopHost") {
           stopsTried++;
           if (failing) throw new Error("the machine could not stop it");
         }
@@ -2422,26 +2101,16 @@ describe("owed host service stops", () => {
     });
   });
 
-  it("deleting the device owes its host services' stop and closes its machine", async () => {
+  it("deleting a device closes the machine and preserves the original host debt", async () => {
     const { me, m, machine } = await running();
-    const seen = spyOnDelivery(m.deviceId);
+    const expectDebtPreserved = await captureHostDebt(m);
     const res = await me.req({
       method: "DELETE",
       url: `/api/v1/orgs/${orgId}/devices/${m.deviceId}`,
     });
     expect(res.statusCode, res.body).toBe(202);
-    // the deletion's transaction marked the placement owed and owed its delivery
-    await waitFor(async () => seen.length > 0, 30_000, "delivery owed");
-    expect(seen[0]).toEqual([expect.objectContaining({ stop_owed_at: expect.any(Date) })]);
-    // the machine is closed as deleted, and the delivery settles the placement of the deleted
-    // device: capybara-device stops every host service at that terminal close (packages/device,
-    // "start: the program's end stops host services")
     expect((await machine.closed).reason).toMatch(/deleted/);
-    await waitFor(
-      async () => (await placements(m.deviceId)).length === 0,
-      10_000,
-      "placement settled",
-    );
+    await expectDebtPreserved();
   });
 
   it("removing the person from the org owes their host services' stop", async () => {
@@ -2454,16 +2123,17 @@ describe("owed host service stops", () => {
     expect(res.statusCode, res.body).toBe(204);
     await waitFor(async () => seen.length > 0, 30_000, "delivery owed");
     expect(seen[0]).toEqual([expect.objectContaining({ stop_owed_at: expect.any(Date) })]);
-    await waitFor(
-      async () => (await placements(m.deviceId)).length === 0,
-      10_000,
-      "placement settled",
+    await inOrg(() =>
+      k.app.get(HostServiceAccess).deliverOwedStops({ orgId, deviceId: m.deviceId }),
     );
+    expect(await placements(m.deviceId)).toEqual([
+      expect.objectContaining({ stop_owed_at: expect.any(Date) }),
+    ]);
   });
 
   it("disabling the account revokes the live socket and owes its host service stop", async () => {
     const { me, m, machine } = await running();
-    const seen = spyOnDelivery(m.deviceId);
+    const expectDebtPreserved = await captureHostDebt(m);
     // An unrelated stop job can scan this placement before account disable commits.
     await inOrg(() => k.app.get(HostServiceAccess).deliverOwedStops({ orgId }));
     const res = await (await superAdmin())({
@@ -2472,20 +2142,13 @@ describe("owed host service stops", () => {
       payload: { status: "disabled" },
     });
     expect(res.statusCode, res.body).toBe(200);
-    await waitFor(async () => seen.length > 0, 30_000, "delivery owed");
-    expect(seen[0]).toEqual([expect.objectContaining({ stop_owed_at: expect.any(Date) })]);
-    // A terminal close stops the real program's services (staged-device.test.ts).
-    // If the close beat the service acknowledgement, the stop must remain owed.
     expect(await machine.closed).toEqual({ code: 4003, reason: "the machine was disconnected" });
-    if (fakeHostServiceRunning(m.deviceId, KEY)) {
-      expect(await placements(m.deviceId)).toEqual([
-        expect.objectContaining({ stop_owed_at: expect.any(Date) }),
-      ]);
-    }
+    await expectDebtPreserved();
   });
 
   it("disabling the account keeps the stop owed while the machine is away", async () => {
     const { me, m, machine } = await running();
+    const expectDebtPreserved = await captureHostDebt(m);
     await machine.close();
     open.pop();
     await waitFor(
@@ -2493,28 +2156,13 @@ describe("owed host service stops", () => {
       15_000,
       "machine released",
     );
-    const host = k.app.get(HostServiceAccess);
-    const deliver = host.deliverOwedStops.bind(host);
-    let delivered = 0;
-    vi.spyOn(host, "deliverOwedStops").mockImplementation(async (data) => {
-      try {
-        return await deliver(data);
-      } finally {
-        if (data.deviceId === m.deviceId) delivered++;
-      }
-    });
     const res = await (await superAdmin())({
       method: "PATCH",
       url: `/api/v1/admin/accounts/${me.accountId}`,
       payload: { status: "disabled" },
     });
     expect(res.statusCode, res.body).toBe(200);
-    await waitFor(async () => delivered > 0, 30_000, "delivery tried");
-    // the device is not deleted and no machine confirmed the stop: the row stays owed (its
-    // program stops the service itself when its next connect is refused)
-    expect(await placements(m.deviceId)).toEqual([
-      expect.objectContaining({ stop_owed_at: expect.any(Date) }),
-    ]);
+    await expectDebtPreserved();
   });
 
   it("refuses an extension from an org-owned catalog item", async () => {

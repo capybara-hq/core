@@ -46,7 +46,6 @@ import type { ApprovalDecision, ApprovalItem } from "../lib/timeline";
 import { lang, PLATFORM_PREFIX, toolLabel, toolLabelOfKey, toolLabelText } from "../lib/tool-label";
 import { useErrorMessage } from "../lib/use-error-message";
 import { Person } from "./Person";
-import { SigningCard } from "./SigningCard";
 import { SiteApprovalBody } from "./SiteApprovalBody";
 import { useSession } from "./shell/session";
 
@@ -242,14 +241,12 @@ export function useDecide(orgId: string) {
  * checked hosts in the decision. The scopes are the view's own; "always" adds the hosts to the
  * device's list and `appliesAt` says when that takes effect. Decided, it still reads the approval:
  * the granted hosts are only there. A private address of a device with an owner (device model
- * simplification §5.2) draws the private variant: "Allow on this device" (remembered on the
- * device) or "Deny". A directory crossing there lasts for the conversation, and the card says so.
+ * simplification §5.2) offers run-only access first, with explicit remember. A directory crossing there lasts for the conversation, and the card says so.
  */
 export function ApprovalCard({
   orgId,
   item,
   info,
-  conversationId,
   fromRead = false,
 }: {
   orgId: string;
@@ -264,11 +261,6 @@ export function ApprovalCard({
   const { me } = useSession();
   const [local, setLocal] = useState<(Outcome & { at: string }) | null>(null);
   const { decide, pending } = useDecide(orgId);
-  const [signed, setSigned] = useState<string[]>([]);
-  const [selection, setSelection] = useState<{
-    scope: ApprovalScope;
-    hosts?: string[] | undefined;
-  }>();
   // What the person types lives only here: sent once with the submit, cleared after, never cached.
   const [values, setValues] = useState<Record<string, string>>({});
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
@@ -367,7 +359,6 @@ export function ApprovalCard({
           }
         : undefined,
     );
-    if (!r && view?.kind === "signature") setSigned([]);
     if (r) {
       setValues({});
       setFieldErrors({});
@@ -415,12 +406,7 @@ export function ApprovalCard({
             title: t("network.serviceTitle", { host: netAsk.hosts.join(", ") }),
             body: t("network.serviceNote"),
           }
-        : netAsk?.replacingHosts?.length
-          ? {
-              ...netAsk,
-              body: t("network.replacePrivate", { hosts: netAsk.replacingHosts.join(", ") }),
-            }
-          : netAsk;
+        : netAsk;
   const asked = commandAskOf(item, view);
   const lead = asked === undefined ? undefined : commandLeadOf(item, view);
   // the card words the ask in the UI's language; the kernel's reason stays model-facing text
@@ -613,64 +599,31 @@ export function ApprovalCard({
   } else {
     state = { kind: "pending", busy: pending !== undefined || view === undefined };
   }
-  const requests = view?.signingRequests ?? [];
-  const selected = requests.filter(
-    (r) =>
-      !selection?.hosts || selection.hosts.some((h) => h.toLowerCase() === r.statement.subject),
-  );
-  const next = selected.find((r) => !signed.includes(r.id));
+  const outside = view?.command?.outsideExec;
+  const privateHost = netAsk?.variant === "private";
   const approve = (choice: ApprovalScope, hosts?: string[]) => {
-    if (
-      requests.some(
-        (r) =>
-          !signed.includes(r.id) &&
-          (!hosts || hosts.some((h) => h.toLowerCase() === r.statement.subject)),
-      )
-    ) {
-      setSelection({ scope: choice, hosts });
-      return;
-    }
     void onDecide("approve", choice, undefined, hosts);
   };
-  if (
-    state.kind === "pending" &&
-    view &&
-    (view.kind === "signature" || item.signatureRequired) &&
-    !requests.length
-  )
-    return <Text tone="fail">{t("otherApprover", { tool, key: item.toolKey })}</Text>;
-  if (state.kind === "pending" && next && (selection || (!network && requests.length === 1))) {
-    return (
-      <div data-role="approval" data-approval-id={item.approvalId}>
-        <SigningCard
-          key={next.id}
-          request={next}
-          orgId={orgId}
-          conversationId={
-            next.statement.kind === "delegation" && view?.parentConversationId
-              ? view.rootConversationId
-              : (conversationId ?? view?.conversationId)
-          }
-          exec={view?.command?.outsideExec}
-          onDecline={() => void onDecide("deny", "once")}
-          onSigned={() => {
-            setSigned([...signed, next.id]);
-            if (selected.every((r) => r.id === next.id || signed.includes(r.id))) {
-              setSelection(undefined);
-              void onDecide(
-                "approve",
-                selection?.scope ?? scopes[0] ?? "once",
-                undefined,
-                selection?.hosts,
-              );
-            }
-          }}
-        />
-      </div>
-    );
-  }
   return (
     <div data-role="approval" data-approval-id={item.approvalId}>
+      {outside && view?.command && state.kind === "pending" && (
+        <Stack gap={4}>
+          <Text variant="prose">
+            {t("command.exact", {
+              device: view.command.deviceName,
+              id: view.command.deviceId,
+              cwd: outside.cwd ?? view.command.workingRoot ?? "—",
+              timeout: outside.timeoutMs,
+            })}
+          </Text>
+          <Text>{outside.command}</Text>
+          {view.command.enableOutsideSandbox && (
+            <Text tone="warn" variant="prose">
+              {t("command.enable")}
+            </Text>
+          )}
+        </Stack>
+      )}
       <ApprovalBlock
         tool={tool}
         toolKey={platformKey ?? item.toolKey}
@@ -678,11 +631,28 @@ export function ApprovalCard({
         input={input}
         keyArgs={info?.keyArgs ?? []}
         {...(site !== undefined ? { decidedNote: site.origin } : {})}
-        scopes={[...scopes]}
+        scopes={privateHost && netAsk.hosts.length !== 1 ? [] : [...scopes]}
         {...(item.policy !== undefined && network === undefined && command === undefined
           ? { policy: t(`policy.${item.policy}`) }
           : {})}
-        {...(network !== undefined ? { network } : {})}
+        {...(privateHost && state.kind === "pending"
+          ? {
+              network: {
+                hosts: netAsk.hosts,
+                command: netAsk.command,
+                title: t("network.privateAsk", { host: netAsk.hosts.join(", ") }),
+                body: [
+                  view?.kind === "network" ? view.detail?.deviceId : null,
+                  t("network.privateHint"),
+                ]
+                  .filter(Boolean)
+                  .join(" · "),
+              },
+              scopeLabels: { always: t("network.remember") },
+            }
+          : network !== undefined
+            ? { network }
+            : {})}
         {...(loopback !== undefined
           ? {
               scopeLabels: { session: t("network.loopbackAllow") },
@@ -817,7 +787,7 @@ export function commandLeadOf(
 export function networkAskOf(
   item: Pick<ApprovalItem, "network" | "input" | "toolKey">,
   view: Approval | null | undefined,
-): (NetworkAsk & { service?: true; replacingHosts?: string[] }) | undefined {
+): (NetworkAsk & { service?: true }) | undefined {
   const detail = view?.kind === "network" ? view.detail : undefined;
   // Loopback and site approvals have their own cards.
   if (detail?.kind === "loopback" || detail?.kind === "site") return undefined;
@@ -826,7 +796,9 @@ export function networkAskOf(
       hosts: [...detail.hosts],
       command: detail.url ?? "",
       ...(detail.appliesAt ? { appliesAt: detail.appliesAt } : {}),
-      service: true,
+      ...(detail.class === "private"
+        ? { variant: "private" as const }
+        : { service: true as const }),
     };
   }
   if (detail) {
@@ -835,13 +807,12 @@ export function networkAskOf(
       command: detail.command,
       ...(detail.description ? { description: detail.description } : {}),
       ...(detail.appliesAt ? { appliesAt: detail.appliesAt } : {}),
-      ...(detail.class === "private"
-        ? { variant: "private" as const, replacingHosts: detail.replacingHosts }
-        : {}),
+      ...(detail.class === "private" ? { variant: "private" as const } : {}),
     };
   }
   if (item.network === undefined) return undefined;
-  if (item.toolKey !== "Bash") return { hosts: item.network.hosts, command: "", service: true };
+  if (item.toolKey !== "Bash" && item.network.class !== "private")
+    return { hosts: item.network.hosts, command: "", service: true };
   const description = stringField(item.input, "description");
   return {
     hosts: item.network.hosts,

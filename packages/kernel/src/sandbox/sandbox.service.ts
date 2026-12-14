@@ -2,48 +2,27 @@ import { posix } from "node:path";
 import {
   DeviceAccessError,
   isDeviceOfflineError,
-  isSandboxPermissionUnsupportedError,
+  isDeviceReplacementRequired,
   isSandboxScopeDeniedError,
-  operationRulesApprovalsFit,
-  outsideSandboxConsentOf,
-  parseSandboxBrowseScope,
-  parseSandboxExecutionRef,
-  parseSandboxOperationScope,
-  parseSandboxPreparationScope,
-  type SandboxBrowse,
-  type SandboxExecutionRef,
+  type OperationRules,
+  parseOperationRules,
   SandboxOperationOutcomeUnknownError,
-  type SandboxOperationScope,
-  SandboxPermissionUnsupportedError,
-  type SandboxPreparation,
-  type SandboxPreparationScope,
   SandboxScopeDeniedError,
-  signedApprovalRefusalOf,
   ToolError,
 } from "@capybara-hq/plugin-sdk";
-import { OutsideExecSubjectMismatch } from "../background/launch.js";
 import { asPlatform } from "../infra/database/org-scope.js";
 import { runOutsideTransaction } from "../infra/database/transaction-host.js";
-import { MachineConsentSigning } from "../signing/machine-consent-signing.js";
-import { ProjectWriteRefusal } from "../signing/project-signature-state.js";
-import { SignedOps } from "../signing/signed-ops.js";
-import { SigningRequests } from "../signing/signing-requests.service.js";
-import {
-  createHeldOperations,
-  type HeldProvider,
-  type ManagedStartArgs,
-  withKernelGeneration,
-} from "./held-operations.js";
+import type { PreparationPurpose, SandboxPreparation } from "./held-operations.js";
+import { createHeldOperations, type HeldProvider, type SandboxBrowse } from "./held-operations.js";
 import { SandboxOperationAuthority } from "./operation-authority.js";
 import {
-  type BackgroundDispatchBinding,
   type OperationFailureKind,
   type OperationInvocation,
-  PermissionAdmissionStale,
   type RevokedIncarnation,
   SandboxOperationIntents,
 } from "./operation-intents.js";
-import { PermissionInstanceWrites, type SupportReport } from "./permission-instance-writes.js";
+import { killTag } from "./operation-revoke.js";
+import { PermissionInstanceWrites } from "./permission-instance-writes.js";
 
 export type { HeldProvider } from "./held-operations.js";
 
@@ -59,24 +38,6 @@ const failureKindOf = (error: Error): OperationFailureKind =>
       ? "denied"
       : "unsupported";
 
-/** Native methods without effects: rerunning one is harmless, so its answer never stays unknown. */
-const READ_ONLY_METHODS: ReadonlySet<string> = new Set(["readFile", "stat", "list", "scan"]);
-
-/**
- * The provider's own typed answer that the operation finished and failed (#903): a `ToolError`.
- * A read's answer is definite whatever its kind. An effectful operation's is definite only when
- * the remote answered (`error`, not `unavailable`: a transport loss or timeout proves nothing)
- * and only on a fresh dispatch: an answer to a reconciliation may describe the earlier dispatch's
- * effect (a file it already wrote), so the recorded operation stays unknown.
- */
-const definiteFailureAnswer = (
-  error: unknown,
-  method: string,
-  reconciling: boolean,
-): error is ToolError =>
-  error instanceof ToolError &&
-  (READ_ONLY_METHODS.has(method) || (error.kind !== "unavailable" && !reconciling));
-
 /**
  * A provider found the instance gone before it sent the request (#643): a
  * `DeviceRequestNotSentError` whose `cause` is a `SandboxGoneError`. Nothing ran, so the operation
@@ -84,18 +45,6 @@ const definiteFailureAnswer = (
  */
 const goneBeforeSent = (error: unknown): boolean =>
   isDeviceRequestNotSent(error) && isSandboxGoneError((error as { cause?: unknown }).cause);
-
-/** The reservation fields a managed start's dispatch must match (its stable input). */
-const backgroundBinding = (
-  args: ManagedStartArgs,
-  instanceId: string,
-): BackgroundDispatchBinding => ({
-  taskId: args.taskId,
-  workingRoot: args.cwd,
-  outputPath: args.outputPath,
-  retainUntilMs: args.retainUntilMs,
-  instanceId,
-});
 
 import { randomUUID } from "node:crypto";
 import {
@@ -109,8 +58,6 @@ import {
   isSandboxOperationOutcomeUnknownError,
   isStaleFenceError,
   rootsOf,
-  SANDBOX_TAG_RE,
-  type SandboxActor,
   type SandboxHandle,
   type SandboxLimits,
   type SandboxRoots,
@@ -125,7 +72,7 @@ import {
   sql,
   type UpdateObject,
 } from "kysely";
-import { MANAGED_STOP_GRACE_MS } from "../background/managed.js";
+
 import type { KernelConfig } from "../config/schema.js";
 import type { DeviceInstancesTable, KernelDatabase } from "../db/kernel-schema.js";
 import { deviceInstanceForeign, deviceUnavailable } from "../devices/access.js";
@@ -167,18 +114,19 @@ import {
   appliedOf,
   appliedWider,
   type DeviceLimits,
+  type DeviceNetwork,
   type EffectiveDevicePolicy,
-  installedWider,
   instanceLimitsJson,
+  networkGeneration,
   orgEffectiveHosts,
   providerLimits,
   readInstanceLimits,
   sameApplied,
   sameAppliedExact,
 } from "./modes.js";
+import { baselineRules } from "./operation-rules.js";
 import type { HeldDeviceContextEvidence } from "./permission-context-types.js";
 import { PermissionFacts } from "./permission-facts.js";
-import { reportOwed, supportOf } from "./permission-runtime-reports.js";
 import {
   type DeviceProviderEntry,
   DeviceProviders,
@@ -204,10 +152,6 @@ const HOLDER_TTL_MARGIN_MS = 10 * 60_000;
 const PATH_LEASE_WAIT_MS = 30_000;
 /** Time limit of one provider call in maintenance (suspend, destroy). */
 const SWEEP_OP_TIMEOUT_MS = 120_000;
-/** The bound on one cloud `permissionSupport` read under a lifecycle lease (B-15). */
-const PERMISSION_SUPPORT_TIMEOUT_MS = 30_000;
-/** The bound on one `appliedNetwork` read under a lifecycle lease (issue #766). */
-const APPLIED_NETWORK_TIMEOUT_MS = 30_000;
 /** How long the suspension sweep holds the intent on a sandbox past `maxRunningMinutes` (ms). */
 const SWEEP_INTENT_WAIT_MS = 1000;
 /** Rows one sweep handles at most, and the provider calls it runs at once. */
@@ -318,7 +262,50 @@ type UseRoute<T> =
 
 type Row = Selectable<DeviceInstancesTable>;
 type Patch = UpdateObject<KernelDatabase, "device_instances">;
-type ExecArgs = Parameters<DeviceProvider["exec"]>[1];
+/** Tokens are assigned only by the kernel. They are never part of durable instance identity. */
+function bareHandle({ networkFence: _ignored, ...handle }: SandboxHandle): SandboxHandle {
+  return handle;
+}
+
+function forDispatch(handle: SandboxHandle, generation: number): SandboxHandle {
+  return { ...handle, networkFence: { token: generation } };
+}
+
+function unsupportedNetwork(p: DeviceProviderEntry, want: DeviceLimits): boolean {
+  const { owner, egressAllowlist } = p.impl.declarations;
+  return !owner && !egressAllowlist && want.network.kind === "allowlist";
+}
+
+function publishedLimits(want: DeviceLimits, fence: Fence) {
+  // The fenced write that records success commits this generation.
+  return instanceLimitsJson(appliedOf(want), undefined, undefined, fence.gen + 1);
+}
+
+function uncertainResume(
+  row: Row | undefined,
+  p: DeviceProviderEntry,
+): row is Row & { handle: SandboxHandle; status: "suspended" } {
+  return (
+    row?.status === "suspended" &&
+    row.provider === p.plugin &&
+    row.handle !== null &&
+    readInstanceLimits(row.instance_limits).pending !== null
+  );
+}
+
+/** A pending wider request may already have landed. Unknown prior policy is unsafe too. */
+function narrowing(row: Row, want: DeviceLimits): boolean {
+  const rec = readInstanceLimits(row.instance_limits);
+  const target = appliedOf(want);
+  return (
+    target.network.kind === "allowlist" &&
+    (rec.pending !== null ||
+      networkGeneration(row) === undefined ||
+      rec.applied === null ||
+      appliedWider(rec.applied, target))
+  );
+}
+
 /** The fence read under the lease (incremented by every fenced write). */
 interface Fence {
   gen: number;
@@ -341,24 +328,28 @@ interface Instance {
   createdAt: number;
 }
 
-/**
- * The provider {@link SandboxService.ifRunning} passes to its callback: every `exec` carries the
- * holder's tag; the caller names the actor.
- */
-export type TaggedProvider = Omit<DeviceProvider, "exec"> & {
-  exec(h: SandboxHandle, args: Omit<ExecArgs, "tag">): Promise<ExecResult>;
-};
+/** Existing-instance supervision never launches commands. */
+export type TaggedProvider = Omit<DeviceProvider, "exec" | "startBackground">;
 
 /** The device service methods of a provider ({@link SandboxService.withDeviceServices}), bound. */
 export type DeviceServiceMethods = Pick<
   DeviceProvider,
-  "ensureService" | "stopService" | "serviceRequest" | "openStream"
+  | "declarations"
+  | "ensureService"
+  | "stopService"
+  | "stopHostService"
+  | "serviceRequest"
+  | "openStream"
+  | "syncServiceNetwork"
 >;
 
 function serviceMethodsOf(impl: DeviceProvider): DeviceServiceMethods {
   return {
+    declarations: impl.declarations,
     ...(impl.ensureService && { ensureService: impl.ensureService.bind(impl) }),
+    ...(impl.stopHostService && { stopHostService: impl.stopHostService.bind(impl) }),
     ...(impl.stopService && { stopService: impl.stopService.bind(impl) }),
+    ...(impl.syncServiceNetwork && { syncServiceNetwork: impl.syncServiceNetwork.bind(impl) }),
     ...(impl.serviceRequest && { serviceRequest: impl.serviceRequest.bind(impl) }),
     ...(impl.openStream && { openStream: impl.openStream.bind(impl) }),
   };
@@ -368,7 +359,8 @@ function serviceMethodsOf(impl: DeviceProvider): DeviceServiceMethods {
 export interface StreamHold {
   h: SandboxHandle;
   /** The bound stream method and the service's reach check when supported. */
-  p: Required<Pick<DeviceProvider, "openStream">> & Pick<DeviceProvider, "ensureService">;
+  p: Required<Pick<DeviceProvider, "openStream">> &
+    Pick<DeviceProvider, "declarations" | "ensureService">;
   /**
    * Aborts when the caller's signal aborts or the hold ends (a lifecycle change of the device);
    * the hold is then released.
@@ -472,9 +464,10 @@ export function providerRefusal(
   log: Pick<KernelLogger, "warn">,
   err: unknown,
   facts: { deviceId: string; provider: string; op: "createFileSystem" | "create" | "update" },
-  limits: SandboxLimits,
+  limits: { network: DeviceNetwork },
   signal: AbortSignal,
 ): unknown {
+  if (!signal.aborted && facts.op === "create" && isDeviceRequestNotSent(err)) throw sandboxBusy();
   if (
     signal.aborted ||
     isDeviceOfflineError(err) ||
@@ -513,29 +506,8 @@ export const isInstance = (
 ): boolean =>
   gone !== null &&
   row.handle !== null &&
-  canonicalJson(row.handle) === canonicalJson(gone.handle) &&
+  canonicalJson(bareHandle(row.handle)) === canonicalJson(bareHandle(gone.handle)) &&
   row.created_at.getTime() === gone.createdAt;
-
-/**
- * `impl` with every `exec` labelled with the holder's tag (and `actor` when given); `before` runs
- * first (it refreshes the holder's record, so a callback that runs several long commands in a row
- * stays recorded).
- */
-function tagged<P>(
-  impl: DeviceProvider,
-  tag: string,
-  actor: SandboxActor | undefined,
-  before: () => Promise<void>,
-): P {
-  const wrapped = Object.create(impl) as DeviceProvider;
-  Object.defineProperty(wrapped, "exec", {
-    value: async (h: SandboxHandle, args: ExecArgs) => {
-      await before();
-      return impl.exec(h, { ...args, tag, ...(actor !== undefined && { actor }) });
-    },
-  });
-  return wrapped as unknown as P;
-}
 
 /**
  * Sandbox config problems to tell operators at startup (English log lines):
@@ -643,7 +615,7 @@ async function inPool<T>(items: T[], limit: number, fn: (x: T) => Promise<void>)
 }
 
 /**
- * The kernel's sandbox service over the `device-provider@1` provider, keyed by **device** (spec
+ * The kernel's sandbox service over the `device-provider@2` provider, keyed by **device** (spec
  * 2026-11-07-environments-design §4.2, §5.1): one file system kept until the device is
  * deleted, plus one instance attached to it that comes and goes; all conversations bound to the
  * device (and their sub-agents) share both.
@@ -706,7 +678,7 @@ async function inPool<T>(items: T[], limit: number, fn: (x: T) => Promise<void>)
 /** Available only to kernel staging callbacks, never to a held user-operation callback. */
 export interface SandboxStaging {
   prepare<T>(
-    purpose: SandboxPreparationScope["purpose"],
+    purpose: PreparationPurpose,
     roots: readonly string[],
     fn: (p: SandboxPreparation, signal: AbortSignal) => Promise<T>,
   ): Promise<T>;
@@ -771,13 +743,6 @@ export class SandboxService {
     @Optional()
     @Inject(DialInRelay)
     private readonly relay?: Pick<DialInRelay, "connection">,
-    @Optional()
-    @Inject(MachineConsentSigning)
-    private readonly machineConsentSigning?: MachineConsentSigning,
-    @Optional()
-    @Inject(SigningRequests)
-    private readonly signingRequests?: SigningRequests,
-    @Optional() @Inject(SignedOps) private readonly signedOps?: SignedOps,
   ) {}
 
   /** Poll interval while waiting for a lease (the leases' own). */
@@ -899,6 +864,7 @@ export class SandboxService {
         cpu: cfg.limits.cpu,
         memoryMb: cfg.limits.memoryMb,
         diskMb: cfg.limits.diskMb,
+        maxCommandSeconds: cfg.limits.maxCommandSeconds,
         mode: policy.mode,
         network: { kind: policy.network.kind, hosts: [...policy.network.hosts] },
       },
@@ -913,7 +879,7 @@ export class SandboxService {
    * cannot carry with its exclusions), the org's effective hosts: a standing grant never reaches
    * past what the org lists. A device's own layers narrow it further at each exec.
    */
-  async ceilingLimits(orgId: string): Promise<SandboxLimits> {
+  async ceilingLimits(orgId: string): Promise<SandboxLimits & { network: DeviceNetwork }> {
     const [ceiling, override, { deviceNetwork: org }] = await Promise.all([
       this.facts.orgHostGrantCeiling(orgId),
       readSandboxLimitOverride(this.db.db, orgId),
@@ -925,8 +891,9 @@ export class SandboxService {
         cpu: cfg.limits.cpu,
         memoryMb: cfg.limits.memoryMb,
         diskMb: cfg.limits.diskMb,
+        maxCommandSeconds: cfg.limits.maxCommandSeconds,
         network: {
-          kind: "allowlist",
+          kind: "allowlist" as const,
           hosts: ceiling.kind === "any" ? orgEffectiveHosts(cfg.limits, org) : [...ceiling.hosts],
         },
       },
@@ -1000,7 +967,7 @@ export class SandboxService {
       (!sameApplied(rec.applied, effective) ||
         appliedWider(rec.applied, effective) ||
         appliedLacksHost(rec.applied, effective));
-    const fsBound = differs && row.fs_status === "ready" && this.fsBound(p, rec, effective);
+
     const hasInstance =
       row.handle !== null && (row.status === "running" || row.status === "suspended");
     // an update the kernel never heard back from is applied again at the next use (§7.2)
@@ -1008,106 +975,75 @@ export class SandboxService {
     return {
       applied: rec.applied,
       effective,
-      pendingNextUse: ((differs && !fsBound) || inFlight) && hasInstance,
-      pendingFilesReset: fsBound,
+      pendingNextUse: (differs || inFlight) && hasInstance,
+      pendingFilesReset: false,
     };
   }
 
-  /**
-   * Whether a provider whose limits are fixed at its file system cannot apply `effective`
-   * without a file reset: it has no `update`, or its `update` already answered `recreate` for it.
-   */
-  private fsBound(
-    p: DeviceProviderEntry,
-    rec: ReturnType<typeof readInstanceLimits>,
-    effective: AppliedLimits,
-  ): boolean {
-    if (p.impl.limitsApplyAt !== "fileSystem") return false;
-    return p.impl.update === undefined || sameApplied(rec.unapplied, effective);
-  }
-
-  /**
-   * Whether the running instance of `row` must get `want` before use (auto mode spec §4.2): a
-   * cloud instance whose recorded network kind differs (never the mode alone), whose recorded
-   * limits are more permissive than `want` in any dimension (a host-only narrowing too, spec
-   * §124), or whose recorded allowlist lacks a host `want` allows (a host added to the device's or
-   * the org's list, device-provider spec §6.3; applied once, then recorded), unless only a file
-   * reset could apply it ({@link fsBound}). A provider bound to its file system still goes through
-   * the exclusive lease once for a narrowing, so `applyLimits` records it as `unapplied` (the
-   * device is then unprobed until the reset, never silently supported); an added host there only
-   * waits for the reset (`pendingFilesReset`).
-   *
-   * A recorded `pending` (an `update` sent and never answered, device update fencing design §7.2)
-   * always applies again, even when `applied` already matches `want`: the instance may enforce
-   * the in-flight target, and only a newer call with this holder's higher token settles it.
-   */
-  private mustApply(row: Row, p: DeviceProviderEntry, want: DeviceLimits): boolean {
+  private mustApply(row: Row, want: DeviceLimits): boolean {
     const rec = readInstanceLimits(row.instance_limits);
-    if (rec.pending !== null) return true;
-    const target = appliedOf(want);
-    const wider = appliedWider(rec.applied, target);
-    if (sameApplied(rec.applied, target) && !wider && !appliedLacksHost(rec.applied, target))
-      return false;
-    if (!this.fsBound(p, rec, target)) return true;
-    return wider && !sameAppliedExact(rec.unapplied, target);
+    return (
+      networkGeneration(row) === undefined ||
+      rec.pending !== null ||
+      !sameAppliedExact(rec.applied, appliedOf(want))
+    );
   }
 
-  /**
-   * Under the exclusive lease, at a lifecycle step on the instance `handle` of `row` (issue #766):
-   * whether the network the provider reports it enforces (`appliedNetwork`) may allow more than
-   * the recorded limits ({@link installedWider}), so the desired limits must be applied again even
-   * though the record matches them. It closes the residual of a provider whose `update` cannot
-   * honor the fence: a stale holder's late `update` that landed after the newer holder's. Only a
-   * provider with both `update` and `appliedNetwork` is asked. An unknown answer, a failed read or
-   * an abort counts as wider (fail closed: applying the desired limits never widens anything).
-   * Never throws.
-   */
-  private async installedNetworkWider(
-    id: string,
-    p: DeviceProviderEntry,
-    row: Row,
-    handle: SandboxHandle,
-    signal: AbortSignal,
-    want: DeviceLimits,
-  ): Promise<boolean> {
-    const read = p.impl.appliedNetwork?.bind(p.impl);
-    if (!read || !p.impl.update) return false;
-    const recorded = readInstanceLimits(row.instance_limits).applied;
-    let installed: unknown;
-    try {
-      // abort-any(rare): once per exclusive sandbox lifecycle step
-      const sig = AbortSignal.any([signal, AbortSignal.timeout(APPLIED_NETWORK_TIMEOUT_MS)]);
-      installed = await read(handle, sig);
-    } catch (err) {
-      if (!signal.aborted)
-        this.log.warn(
-          "cannot read the instance's installed network; applying the desired limits again",
-          { deviceId: id, provider: p.plugin, err },
-        );
-      return true;
-    }
-    try {
-      const wider = installedWider(installed, recorded, appliedOf(want));
-      if (wider) {
-        const kind =
-          typeof installed === "object" && installed !== null
-            ? (installed as { kind?: unknown }).kind
-            : null;
-        this.log.warn(
-          "the instance's installed network allows more than its record; applying again",
-          {
-            deviceId: id,
-            provider: p.plugin,
-            recorded: recorded?.network.kind ?? null,
-            installed: typeof kind === "string" ? kind : typeof kind,
-          },
-        );
+  /** Run inside final admission, under the authority lock. An old holder may never
+   * publish a freshly read policy under the token of a different publication. */
+  async verifiedNetwork(orgId: string, deviceId: string, h: SandboxHandle): Promise<DeviceNetwork> {
+    const subject = { orgId, deviceId };
+    const row = await this.db
+      .selectFrom("device_instances as i")
+      .innerJoin("devices as d", "d.id", "i.device_id")
+      .selectAll("i")
+      .where("i.device_id", "=", deviceId)
+      .where("i.org_id", "=", orgId)
+      .where("d.org_id", "=", orgId)
+      .whereRef("i.provider", "=", "d.provider")
+      .where("d.deleted_at", "is", null)
+      .executeTakeFirst();
+    const token = h.networkFence?.token;
+    if (
+      row?.status === "running" &&
+      row.handle &&
+      row.fs_status !== "lost" &&
+      token !== undefined &&
+      token === networkGeneration(row) &&
+      canonicalJson(bareHandle(row.handle)) === canonicalJson(bareHandle(h))
+    ) {
+      const rec = readInstanceLimits(row.instance_limits);
+      const policy = await this.devicePolicy(subject);
+      if (rec.applied && !rec.pending && sameAppliedExact(rec.applied, policy)) {
+        const provider = this.providers.forDevice(row.provider);
+        if (provider) {
+          baselineRules(provider.impl.declarations, rec.applied.network);
+          return rec.applied.network;
+        }
       }
-      return wider;
-    } catch {
-      // a malformed answer the comparison cannot read (a sparse host list, say): fail closed
-      return true;
     }
+    throw new DeviceAccessError(
+      "not_running",
+      "Device network authority changed. Retry with the current settings.",
+    );
+  }
+
+  /** The held handle identifies the publication. Resolve it again inside admission,
+   * before recording the intent. Native reads carry the same baseline as commands. */
+  private verifyPublication(
+    ctx: { orgId: string; deviceId: string },
+    h: SandboxHandle,
+    provider: Pick<DeviceProvider, "declarations">,
+  ) {
+    return async (rules: OperationRules): Promise<OperationRules> => {
+      const network = await this.verifiedNetwork(ctx.orgId, ctx.deviceId, h);
+      const baseline = baselineRules(provider.declarations, network);
+      if ((baseline.writeRoots === "instance") !== (rules.writeRoots === "instance"))
+        throw new SandboxScopeDeniedError(
+          "Device provider changed. Retry with the current settings.",
+        );
+      return provider.declarations.owner ? rules : baseline;
+    };
   }
 
   /**
@@ -1160,10 +1096,13 @@ export class SandboxService {
    * (`sandbox.busy`); `signal` (optional) ends the wait with its abort reason. The signal passed
    * to `fn` aborts with `signal` or when the lease is lost. Errors of `fn` (`SandboxGoneError`
    * too) are thrown as they are.
+   *
+   * Only rules-free stop, status and cleanup callers opt into maintenance. They must
+   * remain usable with a disabled provider and cannot publish rules or wake a machine.
    */
   async ifRunning<T>(
     deviceId: string,
-    instance: { createdAt: Date },
+    instance: { createdAt: Date; maintenance?: true },
     fn: (p: TaggedProvider, h: SandboxHandle, signal: AbortSignal) => Promise<T>,
     signal: AbortSignal = new AbortController().signal,
   ): Promise<IfRunningResult<T>> {
@@ -1172,7 +1111,7 @@ export class SandboxService {
 
   private async ifRunningAs<T>(
     deviceId: string,
-    instance: { createdAt: Date },
+    instance: { createdAt: Date; maintenance?: true },
     fn: (
       p: TaggedProvider,
       h: SandboxHandle,
@@ -1186,8 +1125,12 @@ export class SandboxService {
     const env = deviceId;
     const deadline = Date.now() + this.config.get().sandbox.lockWaitSeconds * 1000;
     const token = randomUUID();
-    for (;;) {
+    const maintenance = instance.maintenance === true;
+    const published = (row: Row) =>
+      networkGeneration(row) !== undefined && !readInstanceLimits(row.instance_limits).pending;
+    for (let retry = false; ; retry = true) {
       if (signal.aborted) throw abortReason(signal);
+      if (retry && Date.now() >= deadline) throw sandboxBusy();
       // org-filter: deviceId comes from an org-scoped background task row or a kernel-written
       // operation intent, never caller input; the instance row is keyed by its device
       const row = await this.db
@@ -1200,6 +1143,13 @@ export class SandboxService {
         return { kind: "other_instance" };
       }
       if (!this.usable(row, p, null)) return { kind: "not_running", status: row.status };
+      if (await this.mustRetire(row, p)) return { kind: "not_running", status: "gone" };
+      // A stat can wake a remotely paused device. Never send one for cleanup.
+      if (!maintenance && !published(row)) {
+        const result = await this.applyLimitsIfRunning({ deviceId, orgId: row.org_id }, signal);
+        if (result === "not_running") return { kind: "not_running", status: "gone" };
+        continue;
+      }
       // the instance this check saw: its handle plus `created_at` (never `generation`, which
       // every lease bumps)
       const want: Instance = { handle: row.handle, createdAt: row.created_at.getTime() };
@@ -1210,18 +1160,17 @@ export class SandboxService {
           p,
           lease,
           (r): r is Row & { handle: SandboxHandle } =>
-            this.usable(r, p, null) && isInstance(r, want),
+            this.usable(r, p, null) && isInstance(r, want) && (maintenance || published(r)),
           signal,
         );
         if (e) {
           try {
-            const impl = tagged<TaggedProvider>(p.impl, lease.token, undefined, () =>
-              this.register(env, lease.token),
-            );
+            const impl = p.impl;
             // abort-any(short): roots are the caller's signal and a per-hold lease signal
             const sig = AbortSignal.any([signal, lease.signal]);
             try {
-              return { kind: "ran", value: await fn(impl, e.handle, sig, e) };
+              const handle = maintenance ? bareHandle(e.handle) : e.handle;
+              return { kind: "ran", value: await fn(impl, handle, sig, e) };
             } catch (err) {
               if (isFileSystemGoneError(err)) throw await this.filesGone(env, p, e);
               throw err;
@@ -1273,6 +1222,14 @@ export class SandboxService {
         "capability_missing",
         "This device's provider cannot open streams to device services; choose a device on a provider that supports them.",
       );
+    try {
+      if ((await this.applyLimitsIfRunning({ orgId, deviceId }, signal)) === "not_running")
+        throw streamUnavailable();
+    } catch (err) {
+      if (err instanceof ApiError && err.code === "device.provider_no_allowlist")
+        throw streamUnavailable(err.message);
+      throw err;
+    }
     const row = () =>
       this.db
         .selectFrom("device_instances")
@@ -1293,8 +1250,11 @@ export class SandboxService {
       await lease.release();
       throw err;
     }
+    const publication = after && networkGeneration(after);
     if (
       !after ||
+      publication === undefined ||
+      readInstanceLimits(after.instance_limits).pending !== null ||
       !this.usable(after, p, null) ||
       after.created_at.getTime() !== before.created_at.getTime()
     ) {
@@ -1333,9 +1293,10 @@ export class SandboxService {
       throw abortReason(sig);
     }
     return {
-      h: after.handle as SandboxHandle,
+      h: forDispatch(after.handle, publication),
       p: {
         openStream: impl.openStream.bind(impl),
+        declarations: impl.declarations,
         ...(impl.ensureService && { ensureService: impl.ensureService.bind(impl) }),
       },
       signal: sig,
@@ -1371,7 +1332,7 @@ export class SandboxService {
   /** Trusted staging only. The callback receives no exec, browsing or lifecycle methods. */
   async withPreparation<T>(
     ctx: SandboxUseContext,
-    purpose: SandboxPreparationScope["purpose"],
+    purpose: PreparationPurpose,
     roots: readonly string[],
     fn: (p: SandboxPreparation, signal: AbortSignal) => Promise<T>,
     signal: AbortSignal,
@@ -1391,18 +1352,15 @@ export class SandboxService {
     h: SandboxHandle,
     provider: DeviceProvider,
     info: SandboxUseInfo,
-    purpose: SandboxPreparationScope["purpose"],
+    purpose: PreparationPurpose,
     roots: readonly string[],
     fn: (p: SandboxPreparation, signal: AbortSignal) => Promise<T>,
     sig: AbortSignal,
   ): Promise<T> {
-    if (!provider.prepare)
-      throw new SandboxPermissionUnsupportedError(
-        "Trusted preparation is unavailable on this provider",
+    const operation = async (path: string, signal: AbortSignal) => {
+      const authority = await runOutsideTransaction(() =>
+        this.operationIntents.preparation(ctx, signal, this.verifyPublication(ctx, h, provider)),
       );
-    const prepare = provider.prepare.bind(provider);
-    const operation = async () => {
-      const authority = await runOutsideTransaction(() => this.authority.resolve(ctx, "stat", sig));
       // attachments: exactly the one directory FetchAttachment writes for the call's root
       // conversation, derived by the same helper, nothing else under the attachments root
       const base =
@@ -1410,6 +1368,9 @@ export class SandboxService {
           ? info.roots.skills
           : attachmentsDir(info.roots, authority.rootConversationId);
       if (
+        !posix.isAbsolute(path) ||
+        posix.normalize(path) !== path ||
+        !roots.some((root) => path === root || path.startsWith(root + "/")) ||
         roots.length === 0 ||
         roots.some(
           (root) =>
@@ -1419,31 +1380,38 @@ export class SandboxService {
         throw new SandboxScopeDeniedError(
           "Preparation roots must stay inside the trusted purpose directory",
         );
-      const operationId = randomUUID();
-      return prepare(
-        h,
-        parseSandboxPreparationScope({
-          operationId,
-          deviceId: ctx.deviceId,
-          purpose,
-          writeRoots: [...roots],
-          tag: operationId,
-        }),
-        sig,
-      );
+      const { rules } = authority;
+      return parseOperationRules({
+        publicNetwork: rules.publicNetwork,
+        privateHosts: [],
+        writeRoots: rules.writeRoots === "instance" ? "instance" : [...roots],
+      });
     };
-    // abort-any(short): roots are the caller's signal and a per-hold lease signal
     return fn(
       {
-        readFile: async (path, opts) =>
-          (await operation()).readFile(path, {
-            ...opts,
-            signal: AbortSignal.any([sig, opts.signal]),
-          }),
-        writeFile: async (path, data, signal) =>
-          (await operation()).writeFile(path, data, AbortSignal.any([sig, signal])),
-        stat: async (path, signal) =>
-          (await operation()).stat(path, AbortSignal.any([sig, signal])),
+        readFile: async (path, opts) => {
+          // abort-any(short): one file under a preparation lease
+          const signal = AbortSignal.any([sig, opts.signal]);
+          return provider.readFile(
+            h,
+            { path, maxBytes: opts.maxBytes, rules: await operation(path, signal) },
+            signal,
+          );
+        },
+        writeFile: async (path, bytes, request) => {
+          // abort-any(short): one file under a preparation lease
+          const signal = AbortSignal.any([sig, request]);
+          return provider.writeFile(
+            h,
+            { path, bytes, rules: await operation(path, signal) },
+            signal,
+          );
+        },
+        stat: async (path, request) => {
+          // abort-any(short): one file under a preparation lease
+          const signal = AbortSignal.any([sig, request]);
+          return provider.stat(h, { path, rules: await operation(path, signal) }, signal);
+        },
       },
       sig,
     );
@@ -1462,61 +1430,48 @@ export class SandboxService {
     await this.authority.resolveBrowse(ctx, signal, narrow);
     const row = await this.readRow(ctx);
     if (!row) throw deviceNotRunning();
-    const entry = await this.require(ctx.deviceId, ctx.orgId);
+    await this.require(ctx.deviceId, ctx.orgId);
     const result = await this.ifRunningAs(
       ctx.deviceId,
       { createdAt: row.created_at },
       async (provider, h, sig) => {
-        if (!provider.browse)
-          throw new SandboxPermissionUnsupportedError(
-            "Owner browsing is unavailable on this provider",
+        const { list, scan } = provider;
+        if (!list || !scan)
+          throw new SandboxScopeDeniedError("Owner browsing is unavailable on this provider");
+        const check = async (path: string, signal: AbortSignal) => {
+          // abort-any(short): one browse request under this hold
+          const combined = AbortSignal.any([sig, signal]);
+          const { rules, readRoots } = await runOutsideTransaction(() =>
+            this.operationIntents.browse(
+              ctx,
+              combined,
+              this.verifyPublication(ctx, h, provider),
+              narrow,
+            ),
           );
-        const browse = provider.browse.bind(provider);
-        const call = async <R>(
-          method: "stat" | "list" | "scan",
-          input: unknown,
-          s: AbortSignal,
-          invoke: (p: SandboxBrowse, s: AbortSignal) => Promise<R>,
-        ): Promise<R> => {
-          // abort-any(short): roots are the caller's signal and a per-hold lease signal
-          const combined = AbortSignal.any([sig, s]);
-          const intent = await this.operationIntents.admitBrowse(
-            ctx,
-            {
-              provider: entry.plugin,
-              providerVersion: entry.version,
-              generation: String(row.created_at.getTime()),
-            },
-            method,
-            input,
-            combined,
-            narrow,
-          );
-          const admitted = await this.operationIntents.claimBrowse(ctx, intent.operation_id);
+          if (
+            posix.normalize(path) !== path ||
+            !readRoots.some(
+              (root) => path === root || path.startsWith(root === "/" ? root : `${root}/`),
+            )
+          )
+            throw new SandboxScopeDeniedError("The path is outside the authorized browse roots");
           combined.throwIfAborted();
-          try {
-            const operation = await browse(h, parseSandboxBrowseScope(admitted.scope), combined);
-            const value = await invoke(operation, combined);
-            await runOutsideTransaction(() =>
-              this.operationIntents.complete(admitted.operation_id, admitted.execution_id, value),
-            );
-            return value;
-          } catch (error) {
-            await runOutsideTransaction(() =>
-              this.operationIntents.unknown(admitted.operation_id, admitted.execution_id),
-            );
-            throw error;
-          }
+          return { rules, combined };
         };
         return fn(
           {
-            stat: (path, s) => call("stat", { path }, s, (p, signal) => p.stat(path, signal)),
-            list: (path, opts) =>
-              call("list", { path, limit: opts.limit }, opts.signal, (p, signal) =>
-                p.list(path, { limit: opts.limit, signal }),
-              ),
-            scan: (base, opts) =>
-              call("scan", { base }, opts.signal, (p, signal) => p.scan(base, { signal })),
+            stat: async (path, signal) => {
+              const { rules, combined } = await check(path, signal);
+              return provider.stat(h, { path, rules }, combined);
+            },
+            list: async (path, opts) =>
+              list.call(provider, h, path, {
+                limit: opts.limit,
+                signal: (await check(path, opts.signal)).combined,
+              }),
+            scan: async (base, opts) =>
+              scan.call(provider, h, base, { signal: (await check(base, opts.signal)).combined }),
           },
           sig,
         );
@@ -1525,6 +1480,10 @@ export class SandboxService {
     );
     if (result.kind !== "ran") throw deviceNotRunning();
     return result.value;
+  }
+
+  recoverCommand(key: Parameters<SandboxOperationIntents["recoverCommand"]>[0]) {
+    return this.operationIntents.recoverCommand(key);
   }
 
   /**
@@ -1573,35 +1532,30 @@ export class SandboxService {
   }
 
   /**
-   * Applies the device's current limits to its running instance now, as the exclusive step of a
-   * use does ({@link ensure}: the fence moves, then {@link applyLimits}, the provider's `update`
-   * or a recreate on the kept files), without waiting for the next use: a device allowlist written
-   * outside a tool call (the panel's allow, browser use spec §7) reaches the running services. It
-   * never creates, resumes or rebuilds an instance: without a running one (none, suspended, being
-   * created or destroyed, files lost) there is nothing to apply and the next use's resume applies
-   * the limits. Nothing is done when the limits already apply (no lease is taken, so open viewers
-   * stay).
+   * Refresh the running instance under an exclusive lease. A service or viewer may never
+   * create, wake or replace it. A suspended row with pending rules could still be running
+   * after a lost resume reply, so re-establish suspension before reporting not_running.
+   * A narrowing-only probe may defer a widening until it knows the service is running.
    *
-   * The exclusive lease is taken with intent. Only the wait is bounded by `signal` and by
-   * `sandbox.lockWaitSeconds` (`sandbox.busy` after that: a tool call holding the device keeps
-   * it, and the next use applies the limits); an abort there reaches no provider. The apply under
-   * the lease has its own budget (the lifecycle steps' {@link SWEEP_OP_TIMEOUT_MS} and the lease's
-   * signal), never what is left of the caller's, so a long wait does not cut an `update` or a
-   * recreate short. Taking the lease ends the device's stream holds (ruling R7), so viewers
-   * reconnect to the service as it runs afterwards. A device deleted meanwhile is left alone.
-   * `applied` with the instance now recorded (a new one after a recreate), `unchanged` when
-   * nothing had to be applied, `not_running` without a running instance.
+   * The caller's budget bounds the lease wait. After acquisition, use the lifecycle budget
+   * so time spent waiting cannot interrupt the publication. Taking the exclusive lease ends
+   * stream holds. A matching committed publication leaves viewers undisturbed.
    */
   async applyLimitsIfRunning(
-    use: SandboxUseContext,
+    use: Pick<SandboxUseContext, "deviceId" | "orgId">,
     signal: AbortSignal,
+    narrowingOnly = false,
   ): Promise<"applied" | "unchanged" | "not_running"> {
     const p = await this.require(use.deviceId, use.orgId);
     const env = use.deviceId;
     // a first look without a lease: nothing to apply leaves the device and its viewers alone
     const before = await this.readRow(use);
-    if (!this.usable(before, p, null)) return "not_running";
-    if (!this.mustApply(before, p, await this.wantedLimits(use))) return "unchanged";
+    if (!this.usable(before, p, null) && !uncertainResume(before, p)) return "not_running";
+    const needsApply = (row: Row, want: DeviceLimits) =>
+      unsupportedNetwork(p, want) ||
+      (this.mustApply(row, want) && (!narrowingOnly || narrowing(row, want)));
+    if (!uncertainResume(before, p) && !needsApply(before, await this.deviceLimits(use)))
+      return "unchanged";
     const lease = await this.leases.acquireExclusive(
       env,
       signal,
@@ -1609,8 +1563,6 @@ export class SandboxService {
       { intent: true },
     );
     try {
-      // the apply's own budget: the caller's signal bounded only the wait (an abort mid-update
-      // would quarantine the instance, one mid-recreate would leave it `creating`)
       // abort-any(rare): once per sandbox limits change
       const sig = AbortSignal.any([AbortSignal.timeout(SWEEP_OP_TIMEOUT_MS), lease.signal]);
       // under the lease, as `ensure` checks: a device deleted while this waited gets nothing
@@ -1625,36 +1577,19 @@ export class SandboxService {
       if (!live) return "not_running";
       // read again under the lease: another holder may have applied, suspended or replaced it
       const row = await this.readRow(use);
-      if (!this.usable(row, p, null)) return "not_running";
+      if (!this.usable(row, p, null) && !uncertainResume(row, p)) return "not_running";
       const fence = { gen: row.generation };
       // every acquisition first does a fenced increment, so a holder whose lease ended unnoticed
       // fails its next write; the provider calls below carry this holder's token
       await this.fenced(lease, env, fence, {});
-      const want = await this.wantedLimits(use);
-      const must = this.mustApply(row, p, want);
-      const installed =
-        !must && (await this.installedNetworkWider(env, p, row, row.handle, sig, want));
-      if (installed && sig.aborted) throw abortReason(sig);
-      if (!must && !installed) return "unchanged";
-      const created = await this.applyLimits(
-        use,
-        p,
-        lease,
-        row,
-        row.handle,
-        fence,
-        sig,
-        want,
-        installed,
-      );
-      // B-15: evidence recorded for the old limits or the old instance is read again
-      await this.refreshCloudSupport(
-        use,
-        p,
-        created ?? { handle: row.handle, createdAt: row.created_at.getTime() },
-        sig,
-        false,
-      );
+      const want = await this.deviceLimits(use);
+      if (uncertainResume(row, p)) {
+        await this.quarantine(row, p, lease, fence, row.handle);
+        baselineRules(p.impl.declarations, want.network);
+        return "not_running";
+      }
+      if (!needsApply(row, want)) return "unchanged";
+      await this.applyLimits(null, p, lease, row, row.handle, fence, sig, want);
       return "applied";
     } finally {
       await lease.release();
@@ -2018,34 +1953,6 @@ export class SandboxService {
     return e;
   }
 
-  private async invokeSigned<T>(
-    orgId: string,
-    scope: SandboxOperationScope,
-    signal: AbortSignal,
-    invoke: (scope: SandboxOperationScope, signal: AbortSignal) => Promise<T>,
-  ): Promise<T> {
-    const { rules, deviceId } = scope;
-    const own = rules?.approvals;
-    const ops = this.signedOps;
-    if (!rules || !own?.length) return invoke(scope, signal);
-    if (!ops) throw new SandboxScopeDeniedError("Device signature delivery unavailable.");
-    return runOutsideTransaction(() =>
-      ops.withPending(orgId, deviceId, own, async (approvals) => {
-        const combined = { ...rules, approvals };
-        if (approvals !== rules.approvals) {
-          const cap =
-            (await this.relay?.connection(deviceId))?.maxFrameBytes ??
-            this.config.get().devices.dialIn.maxFrameBytes;
-          if (!operationRulesApprovalsFit(combined, cap))
-            throw new SandboxScopeDeniedError(
-              "Pending verifications exceed the signature frame limit. Retry after delivery.",
-            );
-        }
-        return invoke(parseSandboxOperationScope({ ...scope, rules: combined }), signal);
-      }),
-    );
-  }
-
   /** Runs the route as the holder `e`, under its lease's signal. */
   private async runAs<T>(
     e: Entered,
@@ -2069,256 +1976,106 @@ export class SandboxService {
       );
     const { invocation, fn } = route;
     let ordinal = 0;
-    // a provider's background starts are told the held instance's kernel generation
-    const held = withKernelGeneration(p.impl, String(e.createdAt));
+
     const impl = createHeldOperations(
-      held,
+      p.impl,
       e.handle,
       sig,
-      async (method, input, invoke, preflight) => {
-        const identity = { ...invocation, ordinal: ordinal++ };
+      async (method, input, invoke, sig, present) => {
+        // Only durable effects consume a replay slot. Read branches can vary on a retry.
+        const identity = { ...invocation, ordinal };
+        if (method === "exec" || method === "backgroundStart" || method === "writeFile") ordinal++;
         sig.throwIfAborted();
         await this.register(env, e.lease.token);
-        const refreshPending = () =>
-          runOutsideTransaction(() =>
-            this.operationIntents.pending(
+        if (method !== "exec" && method !== "backgroundStart" && method !== "writeFile") {
+          const rules = await runOutsideTransaction(() =>
+            this.operationIntents.readRules(
               ctx,
               identity,
-              {
-                provider: p.plugin,
-                providerVersion: p.version,
-                generation: String(e.createdAt),
-              },
               method,
-              input,
-              e.lease.token,
               sig,
+              this.verifyPublication(ctx, e.handle, p.impl),
             ),
           );
-        const recordRefusal = async (error: unknown) => {
-          if (error instanceof ProjectWriteRefusal && this.signingRequests) {
-            const signing = this.signingRequests;
-            await runOutsideTransaction(() =>
-              signing.offerProjectWrite(
-                ctx.orgId,
-                ctx.actor.accountId,
-                ctx.deviceId,
-                error.project,
-                ctx.holderConversationId,
-              ),
-            );
-          }
-          if (error instanceof OutsideExecSubjectMismatch)
-            this.log.warn("Kernel bug: outside-sandbox dispatch differed from its signed plan", {
-              deviceId: ctx.deviceId,
-              callId: identity.callId,
-            });
-          if (signedApprovalRefusalOf(error))
-            await runOutsideTransaction(() =>
-              this.operationIntents.auditSignatureRefusal(ctx, identity, error),
-            );
-          throw error;
-        };
-        const pending = await refreshPending().catch(recordRefusal);
-        // An acknowledged start returns its recorded exact ref; it never dispatches again.
-        if (pending.state === "background-running" && pending.execution_ref)
-          return parseSandboxExecutionRef(pending.execution_ref) as Awaited<
-            ReturnType<typeof invoke>
-          >;
-        if (pending.state === "completed")
-          return (await this.operationIntents.result(pending)) as Awaited<
-            ReturnType<typeof invoke>
-          >;
-        let current: typeof pending;
-        try {
-          current = await runOutsideTransaction(() => this.operationIntents.admit(ctx, identity));
-        } catch (error) {
-          if (!(error instanceof PermissionAdmissionStale)) return recordRefusal(error);
-          await refreshPending().catch(recordRefusal);
-          current = await runOutsideTransaction(() =>
-            this.operationIntents.admit(ctx, identity),
-          ).catch(recordRefusal);
+          return invoke({ actor: ctx.actor, rules, tag: "" }, sig);
         }
-        // Kernel checks on the admitted scope come before any dispatch state is written.
-        if (preflight && current.state !== "completed" && current.state !== "background-running") {
-          try {
-            await preflight(parseSandboxOperationScope(current.scope), sig);
-          } catch (error) {
-            if (
-              current.state === "admitted" &&
-              (isSandboxScopeDeniedError(error) || isSandboxPermissionUnsupportedError(error))
-            ) {
-              const kind = failureKindOf(error);
-              await runOutsideTransaction(() =>
-                this.operationIntents.refusePreDispatch(ctx, identity, {
-                  kind,
-                  message: error.message,
-                }),
-              );
-            }
-            throw error;
-          }
+        if (this.relay && servesDialIn(p)) await this.relay.connection(env);
+        const { row, fresh, workDeadline } = await runOutsideTransaction(() =>
+          this.operationIntents.begin(
+            ctx,
+            identity,
+            {
+              provider: p.plugin,
+              providerVersion: p.version,
+              verifyPublication: this.verifyPublication(ctx, e.handle, p.impl),
+              generation: String(e.createdAt),
+              handle: e.handle,
+            },
+            method,
+            input,
+            e.lease.token,
+            sig,
+          ),
+        );
+        if (!fresh) {
+          if (row.state === "background-running" && row.execution_ref)
+            return row.execution_ref as Awaited<ReturnType<typeof invoke>>;
+          return (await this.operationIntents.result(row)) as Awaited<ReturnType<typeof invoke>>;
         }
-        const reconciling = ["dispatching", "started-or-unknown"].includes(pending.state);
-        // a dial-in device's machine must be connected before a new dispatch is recorded: its
-        // typed answer (offline, machine revoked, device deleted) proves nothing was sent
-        if (!reconciling && current.state === "admitted" && this.relay && servesDialIn(p))
-          await this.relay.connection(env);
-        const admitted = reconciling
-          ? await runOutsideTransaction(() =>
-              this.operationIntents.claimReconciliation(
-                ctx,
-                identity,
-                {
-                  provider: p.plugin,
-                  providerVersion: p.version,
-                  generation: String(e.createdAt),
-                },
-                method,
-                input,
-                e.lease.token,
-              ),
-            )
-          : await runOutsideTransaction(() =>
-              this.operationIntents.claimDispatch(
-                ctx,
-                identity,
-                e.lease.token,
-                method === "backgroundStart"
-                  ? backgroundBinding(input as ManagedStartArgs, e.handle.id)
-                  : undefined,
-              ),
-            );
-        if (admitted.state === "revoked")
-          throw admitted.outcome_unknown
-            ? new SandboxOperationOutcomeUnknownError(
-                "The background task was stopped before its start was confirmed; it is not started again and its cancellation is owed",
-              )
-            : new SandboxScopeDeniedError(
-                "The background task was stopped or settled before it launched; nothing was started",
-              );
-        if (admitted.state === "background-running" && admitted.execution_ref)
-          return parseSandboxExecutionRef(admitted.execution_ref) as Awaited<
-            ReturnType<typeof invoke>
-          >;
-        if (admitted.state === "completed")
-          return (await this.operationIntents.result(admitted)) as Awaited<
-            ReturnType<typeof invoke>
-          >;
-        sig.throwIfAborted();
         let result: Awaited<ReturnType<typeof invoke>>;
         try {
-          result = await this.invokeSigned(
-            ctx.orgId,
-            parseSandboxOperationScope(admitted.scope),
-            sig,
-            invoke,
-          );
-        } catch (error) {
-          if (isSandboxScopeDeniedError(error) || isSandboxPermissionUnsupportedError(error)) {
-            if (["dispatching", "started-or-unknown"].includes(pending.state)) {
-              await runOutsideTransaction(() =>
-                this.operationIntents.unknown(admitted.operation_id, admitted.execution_id),
-              );
-              throw new SandboxOperationOutcomeUnknownError(
-                "The recorded operation remains unknown; changed runtime authority cannot prove it had no effect",
-                { cause: error },
-              );
-            }
-            const kind = failureKindOf(error);
-            const consent = outsideSandboxConsentOf(error);
-            let consentOffered = false;
-            const signing = this.machineConsentSigning;
-            if (consent && signing) {
-              try {
-                consentOffered =
-                  (await runOutsideTransaction(() =>
-                    signing.offer({
-                      orgId: ctx.orgId,
-                      deviceId: ctx.deviceId,
-                      conversationId: ctx.holderConversationId,
-                      subject: { switch: "outside-sandbox" },
-                      reason: consent.reason,
-                      ...(consent.prompt !== undefined && { prompt: consent.prompt }),
-                    }),
-                  )) !== null;
-              } catch (error) {
-                this.log.warn("Outside-sandbox consent signing could not be offered", {
-                  err: error,
-                });
-              }
-            }
-            await runOutsideTransaction(() =>
-              this.operationIntents.complete(admitted.operation_id, identity.claim.executionId, {
-                $failure: {
-                  kind,
-                  message: error.message,
-                  ...(consentOffered && { consentOffered }),
-                },
-              }),
+          if (Date.now() >= row.deadline.getTime())
+            throw new SandboxScopeDeniedError(
+              "The operation admission deadline elapsed before dispatch",
             );
-            if (consentOffered)
-              throw Object.assign(new SandboxScopeDeniedError(error.message), {
-                outsideConsentOffered: true,
-              });
-            throw error;
-          }
-          if (definiteFailureAnswer(error, method, reconciling)) {
+          result = await invoke(
+            {
+              actor: ctx.actor,
+              rules: row.rules,
+              tag: row.tag,
+              ...(workDeadline && { deadline: workDeadline }),
+            },
+            sig,
+          );
+          sig.throwIfAborted();
+        } catch (error) {
+          if (
+            isSandboxScopeDeniedError(error) ||
+            (error instanceof ToolError && error.kind !== "unavailable")
+          ) {
+            const failure = isSandboxScopeDeniedError(error)
+              ? { kind: failureKindOf(error), message: error.message }
+              : { kind: "failed", message: error.message, toolKind: error.kind };
             await runOutsideTransaction(() =>
-              this.operationIntents.complete(admitted.operation_id, identity.claim.executionId, {
-                $failure: { kind: "failed", message: error.message, toolKind: error.kind },
-              }),
+              this.operationIntents.settle(row, { $failure: failure }),
             );
             throw error;
           }
           await runOutsideTransaction(() =>
-            this.operationIntents.unknown(admitted.operation_id, admitted.execution_id),
+            sig.aborted ? this.operationIntents.abandon(row) : this.operationIntents.unknown(row),
           );
-          // The machine's files are gone (R24): the operation stays unknown, and the caller still
-          // records the files lost so later calls fail without reaching the machine.
           if (isFileSystemGoneError(error)) throw error;
-          // A transport/gone error after durable dispatch cannot justify a new identity retry.
           throw new SandboxOperationOutcomeUnknownError(
-            "The operation outcome must be reconciled with its recorded identity",
+            "The device operation's outcome is unknown. Do not repeat it.",
             { cause: error },
           );
         }
-        // The provider has returned: storage/serialization errors cannot establish denial.
-        if (method === "backgroundStart") {
-          try {
+        try {
+          if (method === "backgroundStart") {
+            const start = result as { startedAt: string };
             await runOutsideTransaction(() =>
-              this.operationIntents.acknowledgeBackground(
-                admitted.operation_id,
-                admitted.execution_id,
-                result as SandboxExecutionRef,
-                e.handle.id,
-              ),
+              this.operationIntents.acknowledgeBackground(row, start.startedAt),
             );
-          } catch (error) {
+          } else {
+            const presentation = present ? await present(result as ExecResult) : undefined;
             await runOutsideTransaction(() =>
-              this.operationIntents.unknown(admitted.operation_id, admitted.execution_id),
-            );
-            throw new SandboxOperationOutcomeUnknownError(
-              "The start returned but could not be acknowledged; reconcile the same identity",
-              { cause: error },
+              this.operationIntents.settle(row, result, presentation),
             );
           }
-          return result;
-        }
-        try {
-          await runOutsideTransaction(() =>
-            this.operationIntents.complete(
-              admitted.operation_id,
-              identity.claim.executionId,
-              result,
-            ),
-          );
         } catch (error) {
-          await runOutsideTransaction(() =>
-            this.operationIntents.unknown(admitted.operation_id, admitted.execution_id),
-          );
+          await runOutsideTransaction(() => this.operationIntents.unknown(row));
           throw new SandboxOperationOutcomeUnknownError(
-            "The operation returned but its result could not be retained; reconcile the same identity",
+            "The operation returned but its result could not be recorded.",
             { cause: error },
           );
         }
@@ -2365,54 +2122,23 @@ export class SandboxService {
       const given = input as { path: string };
       sig.throwIfAborted();
       await this.register(env, e.lease.token);
-      let admitted: Awaited<ReturnType<SandboxOperationIntents["claimKernelRead"]>>;
+      let rules: OperationRules;
       try {
-        const intent = await runOutsideTransaction(() =>
-          this.operationIntents.admitKernelRead(
+        rules = await runOutsideTransaction(() =>
+          this.operationIntents.kernelRead(
             ctx,
             read,
-            {
-              provider: p.plugin,
-              providerVersion: p.version,
-              generation: String(e.createdAt),
-            },
             method,
-            given,
-            e.lease.token,
+            given.path,
             sig,
+            this.verifyPublication(ctx, e.handle, p.impl),
           ),
         );
-        admitted = await runOutsideTransaction(() =>
-          this.operationIntents.claimKernelRead(ctx, read, intent.operation_id, method, given),
-        );
       } catch (error) {
-        // a refusal before dispatch: nothing reached the device
         if (sig.aborted || error instanceof KernelReadUnsupported) throw error;
         throw new KernelReadNotAdmitted(error);
       }
-      sig.throwIfAborted();
-      try {
-        const value = await this.invokeSigned(
-          ctx.orgId,
-          parseSandboxOperationScope(admitted.scope),
-          sig,
-          invoke,
-        );
-        await runOutsideTransaction(() =>
-          this.operationIntents.complete(
-            admitted.operation_id,
-            admitted.execution_id,
-            value,
-            read.purpose,
-          ),
-        );
-        return value;
-      } catch (error) {
-        await runOutsideTransaction(() =>
-          this.operationIntents.unknown(admitted.operation_id, admitted.execution_id),
-        );
-        throw error;
-      }
+      return invoke({ actor: ctx.actor, rules, tag: "" }, sig);
     });
   }
 
@@ -2510,33 +2236,21 @@ export class SandboxService {
         const row = await this.readRow(ctx);
         // an instance whose mode or network must change goes through the exclusive lease
         const ready = (r: Row | undefined): r is Row & { handle: SandboxHandle } =>
-          this.usable(r, p, gone) && !this.mustApply(r, p, want);
-        if (ready(row)) {
+          this.usable(r, p, gone) && !unsupportedNetwork(p, want) && !this.mustApply(r, want);
+        if (ready(row) && !(await this.mustRetire(row, p))) {
           const lease = await this.leases.tryShared(env, this.cap, token);
           if (lease) {
             if (intent) await this.clearIntent(env, token);
             intent = false;
-            // after a wait, the limits again under the lease: a mode narrowed just before the
-            // holder we waited for let go is applied now (asShared checks `ready` with them)
-            if (waited) {
-              try {
-                want = await wantNow();
-              } catch (err) {
-                await lease.release();
-                throw err;
-              }
+            // Read again under the lease. Even a successful first attempt can race a narrowing.
+            try {
+              want = await wantNow();
+            } catch (err) {
+              await lease.release();
+              throw err;
             }
             const e = await this.asShared(ctx, p, lease, ready, signal);
             if (e) {
-              // B-15: cloud evidence gone stale while the instance ran (a provider upgrade)
-              // abort-any(short): roots are the caller's signal and a per-hold lease signal
-              await this.refreshCloudSupport(
-                ctx,
-                p,
-                e,
-                AbortSignal.any([signal, e.lease.signal]),
-                false,
-              );
               return e;
             }
           }
@@ -2566,113 +2280,6 @@ export class SandboxService {
     } catch (err) {
       if (intent) await this.clearIntent(env, token);
       throw err;
-    }
-  }
-
-  /**
-   * Whether the lifecycle records this provider's instances' evidence (B-15): a provider (with a
-   * known version) that reads its own permission support, the same for every device.
-   */
-  private recordsSupport(p: DeviceProviderEntry): boolean {
-    return p.version !== undefined && typeof p.impl.permissionSupport === "function";
-  }
-
-  /**
-   * The provider's permission support of the held instance `handle`, read under the caller's
-   * lifecycle lease within {@link PERMISSION_SUPPORT_TIMEOUT_MS}; undefined when it cannot be
-   * read in time or is not a version 1 report. Never throws: missing evidence keeps the device
-   * unprobed, it never fails the lifecycle step. A failure is logged once per instance generation
-   * (`warnOnce`: a Redis marker shared by the replicas; without it, every failure is logged).
-   */
-  private async cloudSupport(
-    deviceId: string,
-    p: DeviceProviderEntry,
-    handle: SandboxHandle,
-    signal: AbortSignal,
-    warnOnce?: string,
-  ): Promise<SupportReport | undefined> {
-    const read = p.impl.permissionSupport?.bind(p.impl);
-    if (!read || p.version === undefined) return undefined;
-    let failure: { message: string; err?: unknown };
-    try {
-      // abort-any(rare): once per cloud support check
-      const sig = AbortSignal.any([signal, AbortSignal.timeout(PERMISSION_SUPPORT_TIMEOUT_MS)]);
-      const report = supportOf(await read(handle, sig));
-      if (report) return { provider: p.plugin, version: p.version, report };
-      failure = { message: "cloud provider returned an invalid permission support report" };
-    } catch (err) {
-      if (signal.aborted) return undefined;
-      failure = {
-        message: "cannot read the cloud provider's permission support; device unprobed",
-        err,
-      };
-    }
-    // a log marker, not a lock: the previous value says whether this generation was logged (two
-    // replicas racing may both log, which is harmless)
-    const first =
-      warnOnce === undefined ||
-      (await this.redis
-        .set(`capk:cloud-support-warned:${deviceId}:${warnOnce}`, "1", "EX", 86_400, "GET")
-        .then((prev) => prev === null)
-        .catch(() => true));
-    if (first)
-      this.log.warn(failure.message, {
-        deviceId,
-        provider: p.plugin,
-        ...(failure.err !== undefined && { err: failure.err }),
-      });
-    return undefined;
-  }
-
-  /**
-   * Under a lifecycle lease on the running instance `e`: records its cloud evidence again when
-   * `force` (a resume) or when the recorded one is stale (another provider version, handle,
-   * generation or applied limits; `cloudReportOwed`). The record is written only while the row
-   * still holds the probed instance with the limits read before the probe, so a holder whose
-   * lease was lost never overwrites newer evidence. A forced read that fails clears the recorded
-   * identity (a resumed instance is unprobed until a read succeeds); any other failure leaves the
-   * evidence as it was. Never throws.
-   */
-  private async refreshCloudSupport(
-    ctx: { orgId: string; deviceId: string },
-    p: DeviceProviderEntry,
-    e: { handle: SandboxHandle; createdAt: number },
-    signal: AbortSignal,
-    force: boolean,
-  ): Promise<void> {
-    try {
-      if (!this.recordsSupport(p)) return;
-      if (!force && !(await reportOwed(this.db.db, ctx.deviceId, p.plugin, p.version))) return;
-      const row = await this.db
-        .selectFrom("device_instances")
-        .select("instance_limits")
-        .where("device_id", "=", ctx.deviceId)
-        .where("org_id", "=", ctx.orgId)
-        .executeTakeFirst();
-      if (!row) return;
-      const held = { ...e, limits: row.instance_limits };
-      const support = await this.cloudSupport(
-        ctx.deviceId,
-        p,
-        e.handle,
-        signal,
-        String(e.createdAt),
-      );
-      if (support)
-        await runOutsideTransaction(() =>
-          this.instanceWrites.recordSupport(ctx.orgId, ctx.deviceId, held, support, signal),
-        );
-      else if (force && !signal.aborted)
-        await runOutsideTransaction(() =>
-          this.instanceWrites.clearSupport(ctx.orgId, ctx.deviceId, held, p.plugin),
-        );
-    } catch (err) {
-      if (!signal.aborted)
-        this.log.warn("cannot record the cloud instance's permission evidence", {
-          deviceId: ctx.deviceId,
-          provider: p.plugin,
-          err,
-        });
     }
   }
 
@@ -2734,26 +2341,40 @@ export class SandboxService {
     const env = ctx.deviceId;
     try {
       const row = await this.readRow(ctx);
-      if (!accept(row)) {
+      if (!accept(row) || (await this.mustRetire(row, p))) {
         await lease.release();
         return null;
       }
       // Bump the fence as every acquisition did before phase C: an exclusive holder whose lease
       // expired unnoticed (a stalled sweep) then fails its next write instead of suspending or
-      // destroying the instance under this holder. Shared holders never compare it.
-      await this.db
-        .updateTable("device_instances")
-        .set((eb) => ({ generation: eb("generation", "+", 1) }))
-        .where("device_id", "=", env)
-        .where("org_id", "=", ctx.orgId)
-        .execute();
+      // destroying the instance under this holder. Retry on a race instead of attaching
+      // the winning generation to an old snapshot.
+      const committed = await runOutsideTransaction(() =>
+        this.db
+          .updateTable("device_instances")
+          .set((eb) => ({ generation: eb("generation", "+", 1) }))
+          .where("device_id", "=", env)
+          .where("org_id", "=", ctx.orgId)
+          .where("generation", "=", row.generation)
+          .returning("generation")
+          .executeTakeFirst(),
+      );
+      if (!committed) {
+        await lease.release();
+        return null;
+      }
+      const publication = networkGeneration(row);
+      const handle =
+        publication !== undefined && !readInstanceLimits(row.instance_limits).pending
+          ? forDispatch(row.handle, publication)
+          : bareHandle(row.handle);
       await this.register(env, lease.token);
       // other holders (any conversation of the device) may be running: only the dead holders'
       // own operations are revoked, exactly
-      await this.takeOver(env, this.incarnationOf(row), row.handle, p, signal, lease);
+      await this.takeOver(env, this.incarnationOf(row), handle, p, signal, lease);
       return {
         lease,
-        handle: row.handle,
+        handle,
         createdAt: row.created_at.getTime(),
         fsResets: row.fs_resets,
         info: { fresh: false, restarted: false },
@@ -2784,6 +2405,7 @@ export class SandboxService {
     const sig = AbortSignal.any([signal, lease.signal]);
     try {
       const s = await this.ensure(ctx, p, lease, sig, gone);
+      s.handle = forDispatch(s.handle, s.publication ?? s.fence.gen);
       // the dead holders' records are forgotten only after their revocation is owed (on a fresh
       // instance too: their intents still name them); a resume delivers what `ensure` revoked
       await this.takeOver(
@@ -2802,10 +2424,6 @@ export class SandboxService {
         await runOutsideTransaction(() =>
           this.reports.refresh(p, { deviceId: env, orgId: ctx.orgId, handle: s.handle }, sig),
         );
-      // B-15: a resumed instance reads its permission support again; any other instance whose
-      // recorded evidence is stale (a limits change, a provider version change, a new report
-      // revision) too
-      await this.refreshCloudSupport(ctx, p, s, sig, s.resumed === true);
       const shared = await lease.downgrade();
       await this.register(env, shared.token);
       return {
@@ -2957,15 +2575,7 @@ export class SandboxService {
     await this.deliverRevocations(env, instance, handle, p, signal);
   }
 
-  /**
-   * Delivers the owed operation revokes of one instance generation inline, by operation id
-   * (`revokeOperation`), acknowledging each: what the revoke jobs would deliver, sent before this
-   * holder runs anything. Best effort, as the broad `killAll` it replaces was: at most
-   * {@link INLINE_REVOKE_LIMIT} per call, nothing for a provider without `revokeOperation`, and any
-   * failure only warned. Durability does not depend on it: every revocation wrote its
-   * `sandbox-operation-revoke-<operationId>` outbox job in the same transaction, and those jobs
-   * deliver until acknowledged. Gone and abort are thrown (the use rebuilds / ends).
-   */
+  /** Inline delivery only accelerates durable jobs. The worker settles background tasks. */
   private async deliverRevocations(
     env: string,
     instance: RevokedIncarnation,
@@ -2973,34 +2583,26 @@ export class SandboxService {
     p: DeviceProviderEntry,
     signal: AbortSignal,
   ): Promise<void> {
-    const revoke = p.impl.revokeOperation?.bind(p.impl);
-    if (!revoke) return;
-    let owed: Awaited<ReturnType<SandboxOperationIntents["owedRevocations"]>>;
-    try {
-      owed = await this.operationIntents.owedRevocations(env, instance, INLINE_REVOKE_LIMIT);
-    } catch (err) {
-      if (signal.aborted) throw err;
-      this.log.warn("cannot read the sandbox instance's owed revocations", { deviceId: env, err });
-      return;
-    }
-    for (const o of owed) {
+    const owed = await this.operationIntents.owedRevocations(env, instance, INLINE_REVOKE_LIMIT);
+    for (const row of owed) {
       try {
-        // abort-any(rare): once per sandbox destroy
-        await revoke(
-          handle,
-          { operationId: o.operationId, admitBeforeMs: o.deadline.getTime() },
+        if (row.legacy || row.instance_id !== handle.id || p.plugin !== row.provider) continue;
+        const original = await this.operationIntents.originalHandle(row);
+        // abort-any(rare): once per owed command stop
+        await killTag(
+          p.impl,
+          original,
+          row.tag,
           AbortSignal.any([signal, AbortSignal.timeout(MAINTENANCE_CALL_TIMEOUT_MS)]),
         );
-        // The worker settles a background task and its cancellation before acknowledging.
-        if (o.method !== "backgroundStart")
-          await runOutsideTransaction(() =>
-            this.operationIntents.acknowledgeRevocation(o.operationId),
-          );
+        await this.operationIntents.verifyReply(row);
+        if (row.method === "exec")
+          await runOutsideTransaction(() => this.operationIntents.acknowledgeRevocation(row));
       } catch (err) {
         if (signal.aborted || isSandboxGoneError(err)) throw err;
-        this.log.warn("cannot deliver an owed operation revoke now; its job retries", {
+        this.log.warn("The command stop remains owed", {
           deviceId: env,
-          operationId: o.operationId,
+          operationId: row.operation_id,
           err,
         });
       }
@@ -3012,43 +2614,40 @@ export class SandboxService {
     return { provider: row.provider ?? "", generation: String(row.created_at.getTime()) };
   }
 
-  /**
-   * Kills the device's commands tagged with `tags` (their exec tags, the operation ids) through its
-   * provider's `killTagged` (a revoked private host, `DevicePrivateHosts.revoke`). Lifecycle work:
-   * the provider only needs to be loaded. A device or instance that is gone has nothing left to
-   * kill; any other failure (the machine offline) throws, so the owed job is retried.
-   */
+  /** Private-host revocation requires every issued tag to be durably stopped. */
   async killTags(
     orgId: string,
     deviceId: string,
     tags: readonly string[],
     signal: AbortSignal,
   ): Promise<void> {
-    const valid = tags.filter((t) => SANDBOX_TAG_RE.test(t));
-    if (valid.length === 0) return;
-    let p: DeviceProviderEntry;
-    try {
-      p = await this.loadedFor(deviceId);
-    } catch (error) {
-      if (error instanceof ApiError && error.code === "device.not_found") return;
-      throw error;
+    let incomplete = false;
+    for (const tag of new Set(tags)) {
+      signal.throwIfAborted();
+      try {
+        const row = await this.operationIntents.byTag(orgId, deviceId, tag);
+        if (row.revoke_acknowledged || row.owner_acknowledged_uncertain) continue;
+        const entry = this.providers.forDevice(row.provider);
+        if (!entry || entry.plugin !== row.provider || row.legacy)
+          throw new Error("The original provider is unavailable");
+        await killTag(entry.impl, await this.operationIntents.originalHandle(row), row.tag, signal);
+        await this.operationIntents.verifyReply(row);
+        if (row.method === "exec")
+          await runOutsideTransaction(() => this.operationIntents.acknowledgeRevocation(row));
+      } catch {
+        incomplete = true;
+      }
     }
-    const row = await this.readRow({ orgId, deviceId });
-    if (row?.handle == null) return;
-    try {
-      await p.impl.killTagged(row.handle as SandboxHandle, [...valid], signal);
-    } catch (error) {
-      if (isSandboxGoneError(error)) return;
-      throw error;
-    }
+    if (incomplete)
+      throw new SandboxOperationOutcomeUnknownError("One or more command stops remain unconfirmed");
   }
 
   /**
    * The owed revocation job of one crashed holder (`sandbox-holder-revoke`): revokes its intents
    * still admitted, dispatching or started-or-unknown and owes each its exact revoke job.
    */
-  async revokeDeadHolder(deviceId: string, token: string): Promise<void> {
-    await this.operationIntents.revokeHolders(deviceId, [token]);
+  async revokeDeadHolder(deviceId: string, token: string, orgId: string): Promise<void> {
+    await this.operationIntents.revokeHolders(deviceId, [token], orgId);
   }
 
   /**
@@ -3484,6 +3083,7 @@ export class SandboxService {
     fsResets: number;
     info: EnteredInfo;
     fence: Fence;
+    publication?: number;
     resumed?: boolean;
   }> {
     const id = ctx.deviceId;
@@ -3540,36 +3140,40 @@ export class SandboxService {
     // read under the lease, after the fence moved: a value read before the wait may be stale
     // (another replica may have changed the mode meanwhile)
     const want = await this.wantedLimits(ctx);
-    const handle = row.handle;
+    let handle = row.handle;
+    if (uncertainResume(row, p)) {
+      // A crashed holder may have started work remotely without recording running.
+      if ((await this.quarantine(row, p, held, fence, row.handle)) === "destroyed") handle = null;
+    }
+    if (handle && row.status === "running" && unsupportedNetwork(p, want)) {
+      await this.markPending(row, held, fence, want);
+      await this.quarantine(row, p, held, fence, handle);
+    }
+    const rules = baselineRules(p.impl.declarations, want.network);
     const createdAt = row.created_at.getTime();
     const fsResets = row.fs_resets;
-    if (handle && isInstance(row, gone) && row.status === "running") {
+    if (
+      handle &&
+      ((isInstance(row, gone) && row.status === "running") || (await this.mustRetire(row, p)))
+    ) {
       await this.destroyForReplacement(id, p, held, row, handle, fence, signal);
       const created = await this.createSettled(ctx, p, held, row, fence, signal, want);
       return { ...created, fsResets, info: { fresh: true, restarted: true }, fence };
     }
     if (handle && row.status === "running") {
-      const must = this.mustApply(row, p, want);
-      const installed =
-        !must && (await this.installedNetworkWider(id, p, row, handle, signal, want));
-      // aborted while reading: the instance runs as it was (no quarantine of a healthy instance
-      // for a cancel); the next exclusive step reads again
-      if (installed && signal.aborted) throw abortReason(signal);
-      if (must || installed) {
-        const created = await this.applyLimits(
-          ctx,
-          p,
-          held,
-          row,
-          handle,
-          fence,
-          signal,
-          want,
-          installed,
-        );
+      const refresh = this.mustApply(row, want);
+      if (refresh) {
+        const created = await this.applyLimits(ctx, p, held, row, handle, fence, signal, want);
         if (created) return { ...created, fsResets, info: { fresh: true, restarted: true }, fence };
       }
-      return { handle, createdAt, fsResets, info: { fresh: false, restarted: false }, fence };
+      return {
+        handle,
+        createdAt,
+        fsResets,
+        info: { fresh: false, restarted: false },
+        fence,
+        publication: refresh ? fence.gen : (networkGeneration(row) ?? fence.gen),
+      };
     }
     if (handle && row.status === "suspended") {
       const r = await this.lifecycleStep("resume", id, p, signal, async () => {
@@ -3582,75 +3186,36 @@ export class SandboxService {
           if (isSandboxGoneError(error)) return "gone" as const;
           throw error;
         }
-        return p.impl.resume(handle, signal);
+        await this.markPending(row, held, fence, want);
+        try {
+          const result = await p.impl.resume(forDispatch(handle, fence.gen), { rules }, signal);
+          signal.throwIfAborted();
+          return result;
+        } catch (error) {
+          if (!isSandboxGoneError(error)) await this.quarantine(row, p, held, fence, handle);
+          throw error;
+        }
       });
       if (r === "resumed") {
         const incarnation = { provider: p.plugin, generation: String(createdAt) };
-        // the new limits first: the row says running only once the instance runs with them
-        // (and again when the instance's installed network allows more than the record: #766)
-        const must = this.mustApply(row, p, want);
-        const installed =
-          !must && (await this.installedNetworkWider(id, p, row, handle, signal, want));
-        if (must || installed) {
-          let created: Instance | null;
-          try {
-            created = await this.applyLimits(
-              ctx,
-              p,
-              held,
-              row,
-              handle,
-              fence,
-              signal,
-              want,
-              installed,
-            );
-          } catch (err) {
-            // refused as stale: the provider changed nothing, and the instance (the same
-            // incarnation after an in-place update) may already run a newer holder's work
-            if (err instanceof SandboxLockLostError && err.reason === "generation") throw err;
-            // the work a pause brought back is revoked exactly, never killed broadly; the row
-            // still says suspended, so the next use resumes and revokes again
-            await this.revokeIncarnation(
-              id,
-              incarnation,
-              handle,
-              p,
-              AbortSignal.timeout(MAINTENANCE_CALL_TIMEOUT_MS),
-              false,
-            ).catch((e: unknown) =>
-              this.log.warn("cannot revoke the operations left after a failed limits change", {
-                deviceId: id,
-                err: e,
-              }),
-            );
-            throw err;
-          }
-          if (created) {
-            return { ...created, fsResets, info: { fresh: true, restarted: true }, fence };
-          }
-        }
-        // the work a pause brought back (every admitted, dispatching and started-or-unknown
-        // operation of this generation) is revoked before the row says running; the revokes are
-        // delivered before the downgrade. A failure fails the use closed: the instance is
-        // suspended again (best effort, its failure only warned), the row still says
-        // suspended, and the next use resumes and revokes again
+        // The remote instance is live until the running commit succeeds or an
+        // independently budgeted stop confirms that the pause has been restored.
         try {
           await runOutsideTransaction(() =>
             this.operationIntents.revokeIncarnation(id, incarnation),
           );
+          signal.throwIfAborted();
+          await this.fenced(held, id, fence, {
+            status: "running",
+            instance_limits: publishedLimits(want, fence),
+            running_since: sql<Date>`now()`,
+            suspended_at: null,
+            sweep_failed_at: null,
+          });
         } catch (err) {
-          await this.bestEffort(id, "suspend the instance again after a failed revocation", (s) =>
-            p.impl.suspend(handle, s),
-          );
+          await this.quarantine(row, p, held, fence, handle);
           throw err;
         }
-        await this.fenced(held, id, fence, {
-          status: "running",
-          running_since: sql<Date>`now()`,
-          suspended_at: null,
-          sweep_failed_at: null,
-        });
         return {
           handle,
           createdAt,
@@ -3684,96 +3249,42 @@ export class SandboxService {
     p: DeviceProviderEntry,
     signal: AbortSignal,
   ): Promise<"resume" | "replace"> {
-    const instance = {
-      deviceId: row.device_id,
-      provider: p.plugin,
-      instanceGeneration: String(row.created_at.getTime()),
-    };
-    const owed = await this.db
-      .selectFrom("sandbox_operation_intents as intent")
-      .select(["intent.operation_id", "intent.execution_ref", "intent.deadline"])
-      .where("intent.org_id", "=", row.org_id)
-      .where("intent.device_id", "=", instance.deviceId)
-      .where("intent.provider", "=", instance.provider)
-      .where("intent.instance_generation", "=", instance.instanceGeneration)
-      .where("intent.method", "=", "backgroundStart")
-      .where((eb) =>
-        eb.or([
-          eb.and([
-            eb("intent.state", "=", "revoked"),
-            eb("intent.revoke_acknowledged", "=", false),
-            eb.or([
-              eb("intent.execution_ref", "is not", null),
-              eb("intent.outcome_unknown", "=", true),
-            ]),
-          ]),
-          eb.and([
-            eb("intent.state", "=", "background-running"),
-            eb.exists(
-              eb
-                .selectFrom("background_tasks as task")
-                .select("task.id")
-                .whereRef("task.operation_id", "=", "intent.operation_id")
-                .whereRef("task.org_id", "=", "intent.org_id")
-                .whereRef("task.device_id", "=", "intent.device_id")
-                .whereRef("task.instance_generation", "=", "intent.instance_generation")
-                .where("task.status", "=", "running")
-                .where("task.launch_state", "=", "cancel-pending"),
-            ),
-          ]),
-        ]),
-      )
-      .execute();
+    const instance = this.incarnationOf(row);
+    await this.operationIntents.revokeIncarnation(row.device_id, instance);
+    const owed = await this.operationIntents.owedRevocations(row.device_id, instance);
     for (const intent of owed) {
-      // abort-any(rare): once per sandbox maintenance step
-      const attempt = AbortSignal.any([signal, AbortSignal.timeout(MAINTENANCE_CALL_TIMEOUT_MS)]);
-      if (intent.execution_ref === null) {
-        if (!p.impl.revokeOperation)
-          throw new SandboxOperationOutcomeUnknownError(
-            "Cannot revoke an unconfirmed background launch before resume",
-          );
-        await p.impl.revokeOperation(
-          handle,
-          { operationId: intent.operation_id, admitBeforeMs: intent.deadline.getTime() },
-          attempt,
-        );
-        await this.operationIntents.recordResumeProof(row.org_id, intent.operation_id, {
-          ...instance,
-          ref: null,
-          result: { outcome: "tombstone" },
-        });
-        continue;
-      }
-      const ref = parseSandboxExecutionRef(intent.execution_ref);
       if (
-        !p.impl.background ||
-        ref.instanceId !== handle.id ||
-        ref.operationId !== intent.operation_id
+        intent.org_id !== row.org_id ||
+        intent.instance_id !== handle.id ||
+        intent.provider !== p.plugin ||
+        intent.legacy
       )
         throw new SandboxOperationOutcomeUnknownError(
-          "Cannot cancel a background execution on its recorded instance before resume",
+          "Cannot verify the original instance before resume",
         );
-      // A pending stop is persisted by the provider before suspended work runs again.
-      const stopped = await p.impl.background.stop(handle, ref, {
-        graceMs: MANAGED_STOP_GRACE_MS,
-        signal: attempt,
-      });
-      if (stopped.outcome === "cancel-pending") continue;
-      if (stopped.outcome === "lost" && row.provider === p.plugin && !servesDialIn(p))
-        return "replace";
-      if (stopped.outcome !== "stopped" && stopped.outcome !== "already-exited")
-        throw new SandboxOperationOutcomeUnknownError(
-          "The device could not confirm cancellation of a background execution before resume",
-        );
-      // The final failed worker attempt may race this resume. Persist the proof while the
-      // incarnation is still locked so the worker can settle the task even after retries end.
-      await this.operationIntents.recordResumeProof(row.org_id, intent.operation_id, {
-        ...instance,
-        ref,
-        result: stopped,
-      });
+      const original = await this.operationIntents.originalHandle(intent);
+      // abort-any(rare): once per pre-resume command stop
+      const attempt = AbortSignal.any([signal, AbortSignal.timeout(MAINTENANCE_CALL_TIMEOUT_MS)]);
+      try {
+        await killTag(p.impl, original, intent.tag, attempt);
+        await this.operationIntents.verifyReply(intent);
+      } catch (error) {
+        if (!servesDialIn(p) && !p.impl.declarations.owner && isDeviceReplacementRequired(error))
+          return "replace";
+        throw error;
+      }
+      if (intent.method === "exec") await this.operationIntents.acknowledgeRevocation(intent);
     }
     return "resume";
+  }
+
+  /** A retained filesystem can be attached to a new instance. Its retired processes cannot. */
+  private async mustRetire(row: Row, p: DeviceProviderEntry) {
+    return (
+      !servesDialIn(p) &&
+      !p.impl.declarations.owner &&
+      (await this.operationIntents.needsReplacement(row.org_id, row.device_id, row.created_at))
+    );
   }
 
   /** Destroy the exact instance with the current fence before replacing it on the same files. */
@@ -3792,6 +3303,21 @@ export class SandboxService {
     try {
       await p.impl.destroy(handle, signal, { token: fence.gen });
     } catch (err) {
+      // A legacy paused snapshot is still owed every stop. Only this exclusive lease may
+      // proceed to cold creation, on the same recorded file system and provider.
+      if (
+        isDeviceReplacementRequired(err) &&
+        !servesDialIn(p) &&
+        !p.impl.declarations.owner &&
+        row.provider === p.plugin &&
+        row.fs_status === "ready" &&
+        row.fs_handle
+      ) {
+        signal.throwIfAborted();
+        if (!(await held.renew())) throw new SandboxLockLostError(id);
+        await this.fenced(held, id, fence, {});
+        return;
+      }
       if (isStaleFenceError(err))
         throw await this.staleHolder(held, id, p.plugin, fence, "destroy", err);
       if (!signal.aborted)
@@ -3808,13 +3334,6 @@ export class SandboxService {
     await this.recordDestruction(row, p);
   }
 
-  /**
-   * {@link create} from {@link ensure}, then, for a provider whose limits are fixed at its file
-   * system (the new instance keeps the network its file system enforces, E2B), the installed
-   * network check of {@link installedNetworkWider} on the new instance (issue #766): wider than
-   * the record applies the desired limits again before the use. Any other provider's new instance
-   * got the desired limits at `create`.
-   */
   private async createSettled(
     ctx: SandboxUseContext,
     p: DeviceProviderEntry,
@@ -3824,31 +3343,13 @@ export class SandboxService {
     signal: AbortSignal,
     want: DeviceLimits,
   ): Promise<Instance> {
-    const created = await this.lifecycleStep(
+    return this.lifecycleStep(
       row.had_instance ? "recreate" : "create",
       ctx.deviceId,
       p,
       signal,
       () => this.create(ctx, p, held, row, fence, signal, want),
     );
-    if (p.impl.limitsApplyAt !== "fileSystem") return created;
-    // the row as the create committed it (its new instance generation and record)
-    const fresh = await this.readRow(ctx);
-    if (!fresh) return created;
-    if (!(await this.installedNetworkWider(ctx.deviceId, p, fresh, created.handle, signal, want)))
-      return created;
-    const again = await this.applyLimits(
-      ctx,
-      p,
-      held,
-      fresh,
-      created.handle,
-      fence,
-      signal,
-      want,
-      true,
-    );
-    return again ?? created;
   }
 
   /**
@@ -3888,12 +3389,9 @@ export class SandboxService {
     // the device's effective limits apply at creation (a changed network kind or host list is
     // applied on use, see applyLimits; resources reach only instances created afterwards)
     const wanted = want;
-    // the record says what is in force: a provider whose limits are fixed at its file system
-    // records them with the file system, any other with the instance (spec §7.1)
-    const record = instanceLimitsJson(appliedOf(wanted));
     // the provider gets resources and the outer network only
     const limits = providerLimits(wanted);
-    const atFileSystem = p.impl.limitsApplyAt === "fileSystem";
+    const rules = baselineRules(p.impl.declarations, wanted.network);
     const cfg = this.config.get().sandbox;
     let fs: FileSystemHandle | null =
       row.fs_status === "ready" && (row.provider === null || row.provider === p.plugin)
@@ -3907,7 +3405,7 @@ export class SandboxService {
           this.log,
           err,
           { deviceId: id, provider: p.plugin, op: "createFileSystem" },
-          limits,
+          wanted,
           signal,
         );
       }
@@ -3917,20 +3415,22 @@ export class SandboxService {
         provider: p.plugin,
         fs_handle: JSON.stringify(fs),
         fs_status: "ready",
-        ...(atFileSystem && { instance_limits: record }),
       });
       this.log.info("device file system created", { deviceId: id, provider: p.plugin });
     }
     let handle: SandboxHandle;
     try {
-      handle = await p.impl.create({
-        name,
-        ...(cfg.image !== undefined && { image: cfg.image }),
-        limits,
-        fileSystem: fs,
-        signal,
-        fence: { token: fence.gen },
-      });
+      handle = bareHandle(
+        await p.impl.create({
+          name,
+          ...(cfg.image !== undefined && { image: cfg.image }),
+          limits,
+          rules,
+          fileSystem: fs,
+          signal,
+          fence: { token: fence.gen },
+        }),
+      );
     } catch (err) {
       if (isStaleFenceError(err))
         throw await this.staleHolder(held, id, p.plugin, fence, "create", err);
@@ -3939,7 +3439,7 @@ export class SandboxService {
           this.log,
           err,
           { deviceId: id, provider: p.plugin, op: "create" },
-          limits,
+          wanted,
           signal,
         );
       }
@@ -3956,14 +3456,12 @@ export class SandboxService {
       // transaction: its revision is part of the identity the support below is recorded with (a
       // failure keeps the stored report and never fails the create)
       await runOutsideTransaction(() =>
-        this.reports.refresh(p, { deviceId: id, orgId: ctx.orgId, handle }, signal),
+        this.reports.refresh(
+          p,
+          { deviceId: id, orgId: ctx.orgId, handle: forDispatch(handle, fence.gen) },
+          signal,
+        ),
       );
-      // B-15: the instance's permission support, read from it under the lease and recorded with
-      // the handle commit (an unread report never fails the create: the instance stays unprobed
-      // until a later use records it)
-      const support = this.recordsSupport(p)
-        ? await this.cloudSupport(id, p, handle, signal)
-        : undefined;
       createdAt = await runOutsideTransaction(() =>
         this.instanceWrites.commitHandle(
           ctx.orgId,
@@ -3977,10 +3475,9 @@ export class SandboxService {
             // created_at is the generation commitHandle allocates (never a reused millisecond)
             running_since: sql<Date>`now()`,
             last_used_at: sql<Date>`now()`,
-            ...(!atFileSystem && { instance_limits: record }),
+            instance_limits: publishedLimits(wanted, fence),
           },
           held.signal,
-          support,
         ),
       );
       fence.gen++;
@@ -4004,27 +3501,80 @@ export class SandboxService {
     return { handle, createdAt: createdAt.getTime() };
   }
 
-  /**
-   * Under the exclusive lease, on the running instance `handle` of `row` whose mode or network
-   * kind differs from `want` (auto mode spec §4.2): the provider's `update` when it has
-   * one; `updated` records `want`. Otherwise (`recreate`, no `update`, or the instance found gone
-   * by `update`) the instance is destroyed and created again on the kept files, which records
-   * `want` and is returned (the caller reports a restart). A provider whose limits are fixed at
-   * its file system is not recreated (that would not apply them): `want` is recorded as
-   * `unapplied` and the instance keeps running as is until a file reset.
-   *
-   * An `update` that fails otherwise never records `want`: a provider whose limits apply at
-   * instance create is recreated (warned); after an abort, or for a provider bound to its file
-   * system, the instance is suspended ({@link quarantine}) and the error thrown, so the next use
-   * resumes it and tries again.
-   *
-   * `installedWider`: the call narrows an instance whose installed network allows more than its
-   * record (issue #766). A provider bound to its file system that cannot apply `want` then is
-   * quarantined too, with the intent kept, instead of being recorded `unapplied` and used: the
-   * instance would run wider than the record claims.
-   */
+  /** Commit the target and its generation before a resume or rules refresh can publish it. */
+  private async markPending(row: Row, lease: SandboxLease, fence: Fence, want: DeviceLimits) {
+    const rec = readInstanceLimits(row.instance_limits);
+    await this.fenced(lease, row.device_id, fence, {
+      instance_limits: instanceLimitsJson(
+        rec.applied,
+        rec.unapplied ?? undefined,
+        appliedOf(want),
+        networkGeneration(row),
+      ),
+    });
+  }
+
+  /** A failed narrowing leaves the target pending and every stop obligation intact. */
+  private async quarantine(
+    row: Row,
+    p: DeviceProviderEntry,
+    held: SandboxLease,
+    fence: Fence,
+    handle: SandboxHandle,
+  ) {
+    const id = row.device_id;
+    // A caller abort must not abort the stop. After lease loss reacquire and check the
+    // committed generation before touching anything: a successor may have replaced it.
+    const lease =
+      held.signal.aborted || !(await held.renew())
+        ? await this.leases.acquireExclusive(
+            id,
+            AbortSignal.timeout(SWEEP_OP_TIMEOUT_MS),
+            undefined,
+            { intent: true },
+          )
+        : held;
+    try {
+      if (lease !== held) {
+        const current = await this.readRow({ deviceId: id, orgId: row.org_id });
+        if (!current || current.generation !== fence.gen)
+          throw new SandboxLockLostError(id, "generation");
+      }
+      await this.fenced(lease, id, fence, {});
+      try {
+        await p.impl.suspend(forDispatch(handle, fence.gen), opSignal(lease));
+      } catch (error) {
+        if (
+          p.impl.declarations.owner ||
+          servesDialIn(p) ||
+          !row.fs_handle ||
+          row.fs_status !== "ready"
+        )
+          throw error;
+        // Only a confirmed destroy allows cold creation. A replacement request alone
+        // proves nothing about running work and must not clear the old handle.
+        await this.fenced(lease, id, fence, {});
+        await p.impl.destroy(handle, opSignal(lease), { token: fence.gen });
+        await this.fenced(lease, id, fence, {
+          status: "destroyed",
+          destroyed_at: sql<Date>`now()`,
+          running_since: null,
+        });
+        return "destroyed" as const;
+      }
+      await this.fenced(lease, id, fence, {
+        status: "suspended",
+        suspended_at: sql<Date>`now()`,
+        running_since: null,
+      });
+    } finally {
+      if (lease !== held) await lease.release();
+    }
+  }
+
+  /** Publish the target under the exclusive lease. Only gone permits a rebuild on retained files. */
   private async applyLimits(
-    ctx: SandboxUseContext,
+    ctx: SandboxUseContext | null,
     p: DeviceProviderEntry,
     held: SandboxLease,
     row: Row,
@@ -4032,85 +3582,29 @@ export class SandboxService {
     fence: Fence,
     signal: AbortSignal,
     want: DeviceLimits,
-    installedWider = false,
   ): Promise<Instance | null> {
-    const id = ctx.deviceId;
-    const target = appliedOf(want);
-    const rec = readInstanceLimits(row.instance_limits);
-    const was = rec.applied;
-    const facts = { deviceId: id, provider: p.plugin, from: was, to: target };
-    let gone = false;
-    if (p.impl.update) {
-      // the intent first (device update fencing design §7.2): should this holder stop hearing
-      // from the provider (a lost lease, a crash), the next exclusive holder applies the desired
-      // limits again with its higher token, even when the record of what succeeded matches them
-      await this.fenced(held, id, fence, {
-        instance_limits: instanceLimitsJson(was, rec.unapplied ?? undefined, target),
-      });
-      let answer: "updated" | "recreate" | undefined;
-      try {
-        answer = await p.impl.update(handle, providerLimits(want), signal, { token: fence.gen });
-      } catch (err) {
-        // a newer holder already changed the instance: this one is stale and must neither record
-        // nor recreate (a recreate by a stale holder is what the fence exists to stop)
-        if (isStaleFenceError(err))
-          throw await this.staleHolder(held, id, p.plugin, fence, "update", err);
-        if (isSandboxGoneError(err)) {
-          gone = true;
-        } else if (signal.aborted || p.impl.limitsApplyAt === "fileSystem") {
-          // the instance may run with half-applied limits and cannot be recreated here: stop it,
-          // so the next use resumes it and applies them again (also after a lost lease: stopping
-          // a possibly half-widened instance fails closed, at worst it pauses a newer holder's
-          // work, which auto-starts on its next call; the intent makes it apply again)
-          await this.quarantine(held, id, handle, p, fence, {
-            provider: p.plugin,
-            generation: String(row.created_at.getTime()),
-          });
-          // a provider bound to its file system that refuses the new network (E2B)
-          throw providerRefusal(
-            this.log,
-            err,
-            { deviceId: id, provider: p.plugin, op: "update" },
-            want,
-            signal,
-          );
-        } else {
-          // a new instance gets the limits at create: recreate rather than trust a failed update
-          this.log.warn("sandbox limits update failed; recreating the instance", {
-            ...facts,
-            err,
-          });
-        }
+    const id = row.device_id;
+    await this.markPending(row, held, fence, want);
+    try {
+      const rules = baselineRules(p.impl.declarations, want.network);
+      await p.impl.stat(
+        forDispatch(handle, fence.gen),
+        { path: rootsOf(handle).workspace, rules },
+        signal,
+      );
+      signal.throwIfAborted();
+    } catch (error) {
+      if (!isSandboxGoneError(error)) {
+        if (unsupportedNetwork(p, want) || narrowing(row, want))
+          await this.quarantine(row, p, held, fence, handle);
+        throw error;
       }
-      // outside the try: a failed record write is a lost lease, never a reason to recreate (a
-      // holder whose fence moved must not destroy the instance a newer holder is using)
-      if (answer === "updated") {
-        await this.fenced(held, id, fence, { instance_limits: instanceLimitsJson(target) });
-        this.log.info("sandbox instance limits updated", facts);
-        return null;
-      }
+      if (!ctx) throw error;
+      await this.destroyForReplacement(id, p, held, row, handle, fence, signal);
+      return this.createSettled(ctx, p, held, row, fence, signal, want);
     }
-    if (p.impl.limitsApplyAt === "fileSystem" && !gone) {
-      if (installedWider) {
-        // the instance enforces more than the record and the provider could not narrow it: stop
-        // it, keep the intent (the next use resumes it and tries again); a file reset applies it
-        await this.quarantine(held, id, handle, p, fence, {
-          provider: p.plugin,
-          generation: String(row.created_at.getTime()),
-        });
-        throw new Error(
-          "The device's sandbox enforces a wider network than its recorded limits and the provider could not narrow it; the sandbox is stopped and the next use tries again (resetting the device's files also applies the limits)",
-        );
-      }
-      await this.fenced(held, id, fence, { instance_limits: instanceLimitsJson(was, target) });
-      this.log.info("sandbox limits changed; they apply when the device's files are reset", facts);
-      return null;
-    }
-    this.log.info("sandbox limits changed; recreating the instance on the kept files", facts);
-    await this.destroyForReplacement(id, p, held, row, handle, fence, signal);
-    return await this.lifecycleStep("recreate", id, p, signal, () =>
-      this.create(ctx, p, held, row, fence, signal, want),
-    );
+    await this.fenced(held, id, fence, { instance_limits: publishedLimits(want, fence) });
+    return null;
   }
 
   /**
@@ -4143,43 +3637,6 @@ export class SandboxService {
         signal.aborted ? {} : { error: err instanceof Error ? err.name : typeof err },
       );
       throw err;
-    }
-  }
-
-  /**
-   * After a failed `update` that cannot be repaired by a recreate: best effort, with fresh short
-   * signals (the use's own may be aborted), suspends the instance (or revokes its operations) and
-   * records it suspended (fenced: a lost lease leaves the record to the new holder).
-   */
-  private async quarantine(
-    held: SandboxLease,
-    id: string,
-    handle: SandboxHandle,
-    p: DeviceProviderEntry,
-    fence: Fence,
-    incarnation: RevokedIncarnation,
-  ): Promise<void> {
-    const suspended = await this.bestEffort(id, "suspend after a failed limits update", (s) =>
-      p.impl.suspend(handle, s),
-    );
-    if (!suspended) {
-      // still running with half-applied limits: its leftover operations are revoked exactly (the
-      // row is recorded suspended, so the next resume revokes again)
-      await this.bestEffort(id, "revoke the operations after a failed limits update", (s) =>
-        this.revokeIncarnation(id, incarnation, handle, p, s, false),
-      );
-    }
-    try {
-      await this.fenced(held, id, fence, {
-        status: "suspended",
-        suspended_at: sql<Date>`now()`,
-        running_since: null,
-      });
-    } catch (err) {
-      this.log.warn("cannot record the sandbox suspended after a failed limits update", {
-        deviceId: id,
-        err,
-      });
     }
   }
 
@@ -4227,21 +3684,6 @@ export class SandboxService {
       facts,
     );
     return new SandboxLockLostError(id, "generation");
-  }
-
-  /** Runs `call` with its own short signal; a failure is warned and returns false. */
-  private async bestEffort(
-    deviceId: string,
-    what: string,
-    call: (signal: AbortSignal) => Promise<void>,
-  ): Promise<boolean> {
-    try {
-      await call(AbortSignal.timeout(MAINTENANCE_CALL_TIMEOUT_MS));
-      return true;
-    } catch (err) {
-      this.log.warn(`cannot ${what}`, { deviceId, err });
-      return false;
-    }
   }
 
   /**
@@ -4310,7 +3752,7 @@ export class SandboxService {
 
   /** A dial-in destroy can return while the machine is offline or already on another generation. */
   private async recordDestruction(row: Row, p: DeviceProviderEntry): Promise<void> {
-    if (row.provider !== p.plugin || servesDialIn(p)) return;
+    if (row.provider !== p.plugin || servesDialIn(p) || p.impl.declarations.owner) return;
     await runOutsideTransaction(() =>
       this.operationIntents.recordDestruction(row.org_id, row.device_id, {
         provider: p.plugin,

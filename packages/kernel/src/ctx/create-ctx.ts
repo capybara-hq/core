@@ -102,7 +102,7 @@ import { pluginSchemaName } from "../db/extension-db.js";
 import { kernelDb } from "../db/kernel-schema.js";
 import type { DeviceAccessService } from "../device-access/device-access.service.js";
 import type { ServiceEventHandler, ServiceEventsBackend } from "../device-access/service-events.js";
-import type { DialInAccess } from "../dial-in/access.js";
+import { type DialInAccess, expectedConnection } from "../dial-in/access.js";
 import { ApiError } from "../errors.js";
 import { enabledExtensionsQuery } from "../extensions/enabled.js";
 import { checkHookRegistration, type RegisteredHook } from "../extensions/hooks.js";
@@ -154,7 +154,7 @@ import {
   type UiRender,
 } from "../ui/registry.js";
 import { type BusSubscriber, createBus } from "./bus.js";
-import { checkDeviceProvider } from "./device-provider-check.js";
+import { checkDeviceProvider, LEGACY_DEVICE_PROVIDER_ERROR } from "./device-provider-check.js";
 import {
   assertEffectKey,
   type ExtensionEffect,
@@ -301,8 +301,6 @@ export type DeviceAccessBackend = Pick<
   | "grantLoopbackPort"
   | "revokeLoopbackPort"
   | "loopbackPorts"
-  | "requestSignature"
-  | "delegations"
   | "ensureHostService"
   | "hostRequest"
   | "stopHostService"
@@ -335,7 +333,7 @@ function reachesCallable(v: unknown, depth = 0, seen = new Set<unknown>()): bool
  * when they are class instances (plain nested objects are wrapped anyway).
  */
 const PROVIDER_OBJECT_MEMBERS: Readonly<Record<string, readonly PropertyKey[]>> = {
-  [DEVICE_PROVIDER_EXTENSION_POINT]: ["dialIn", "background"],
+  [DEVICE_PROVIDER_EXTENSION_POINT]: ["dialIn"],
   [CHANNEL_EXTENSION_POINT]: ["webhook"],
   // an array: each previewer (render gets the file's bytes)
   [FILE_PREVIEW_EXTENSION_POINT]: ["previewers"],
@@ -761,7 +759,7 @@ type GatedKey =
  *   `image_generation` ones, through `deps.models`); `dialIn` only with `permissions.dialIn`, each
  *   call only for a device whose provider is this extension and that it serves in the device's org
  *   (through `deps.dialIn`; another device throws `ExtensionPermissionError`); `devices` only for
- *   an extension that provides `device-provider@1`, `reportChanged` only for a live device bound to
+ *   an extension that provides `device-provider@2`, `reportChanged` only for a live device bound to
  *   this extension (through `deps.devices`; another device throws `ExtensionPermissionError`);
  *   `triggers` only with `permissions.triggers`, each emit only of a declared event type, stored
  *   in the event's org scope, and `causeOf` handles bound to this extension (through
@@ -1342,8 +1340,9 @@ export function createExtensionContext(
             inServedOrg(deviceId, async (dialIn) => {
               const call = leaseLink(dialInKey, opts?.signal);
               try {
-                // Only the options an extension may pass, excluding the kernel's connection fences.
+                const expectedConnectionId = expectedConnection(opts?.expectedConnectionId);
                 return await dialIn.request(deviceId, frame, {
+                  ...(expectedConnectionId !== undefined && { expectedConnectionId }),
                   timeoutMs: Number(opts?.timeoutMs),
                   signal: call?.signal ?? lifecycle.signal,
                 });
@@ -1371,7 +1370,12 @@ export function createExtensionContext(
               const link = linkSignals([held, opts.signal]);
               let stream: Awaited<ReturnType<typeof dialIn.openStream>>;
               try {
-                stream = await dialIn.openStream(deviceId, body, link.signal);
+                stream = await dialIn.openStream(
+                  deviceId,
+                  body,
+                  link.signal,
+                  expectedConnection(opts.expectedConnectionId),
+                );
               } catch (error) {
                 link.dispose();
                 throw error;
@@ -1464,7 +1468,6 @@ export function createExtensionContext(
           siteAccess: perms.deviceAccess?.siteAccess === true,
           // read from the approved manifest: only these may run outside the device sandbox
           hostServices: [...(perms.deviceAccess?.hostServices ?? [])],
-          signingTexts: structuredClone(perms.deviceAccess?.signingTexts ?? {}),
         };
         const backend = (): DeviceAccessBackend => {
           const b = deps.deviceAccess?.();
@@ -1528,24 +1531,14 @@ export function createExtensionContext(
           },
           revokeSiteGrant: async (scope) => backend().revokeSiteGrant(caller, scope),
           // host services: the approved manifest's hostServices, on the person's own machine
-          ensureHostService: async (at, spec, options) => {
+          ensureHostService: async (at, spec) => {
             await host(nameOf(spec));
-            return backend().ensureHostService(caller, at, spec, options);
+            return backend().ensureHostService(caller, at, spec);
           },
           hostRequest: async (at, req) => {
             req = { ...req };
             await host(serviceOf(req));
             return backend().hostRequest(caller, at, req);
-          },
-          requestSignature: async (at, req) => {
-            req = structuredClone(req);
-            await host(serviceOf(req));
-            return backend().requestSignature(caller, at, req);
-          },
-          delegations: async (at, req) => {
-            req = { service: req.service };
-            await host(serviceOf(req));
-            return backend().delegations(caller, at, req);
           },
           // stopping stays possible after the permission is revoked
           stopHostService: async (at, service) => backend().stopHostService(caller, at, service),
@@ -2685,6 +2678,7 @@ export function createExtensionContext(
       verifyEmbedToken,
     },
     provide(extensionPoint, impl) {
+      if (extensionPoint === "device-provider@1") throw new Error(LEGACY_DEVICE_PROVIDER_ERROR);
       if (!manifest.provides.includes(extensionPoint)) {
         throw new Error(
           `plugin ${name}: provided extension point ${extensionPoint} not declared in provides`,

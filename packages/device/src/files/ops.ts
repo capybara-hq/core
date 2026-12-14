@@ -194,7 +194,8 @@ export class MachineFiles {
     for (const root of roots) {
       try {
         const resolved = resolveMachinePath(root);
-        if (writeRootRefusal(resolved, f, this.ownRoots()) === null) kept.push(resolved);
+        if (resolved === root && writeRootRefusal(resolved, f, this.ownRoots()) === null)
+          kept.push(resolved);
       } catch {
         // an invalid or unresolvable root is no root
       }
@@ -205,7 +206,7 @@ export class MachineFiles {
   private ownRoots(): string[] {
     return (this.options.ownRoots ?? []).flatMap((r) => {
       try {
-        return [resolveMachinePath(r)];
+        return resolveMachinePath(r) === r ? [r] : [];
       } catch {
         return [];
       }

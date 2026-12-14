@@ -1,9 +1,4 @@
-import {
-  isSandboxGoneError,
-  isSandboxPermissionUnsupportedError,
-  isSandboxScopeDeniedError,
-  ToolError,
-} from "@capybara-hq/plugin-sdk";
+import { isSandboxGoneError, isSandboxScopeDeniedError, ToolError } from "@capybara-hq/plugin-sdk";
 import { DeviceProtocolError } from "@capybara-hq/plugin-sdk/device-protocol";
 import { Inject, Injectable } from "@nestjs/common";
 import { ConversationAccess } from "../conversations/access.js";
@@ -393,7 +388,6 @@ export class BackgroundTasks {
         e instanceof ManagedRefError ||
         e instanceof ManagedInstanceMismatchError ||
         e instanceof ManagedOutputCapacityError ||
-        isSandboxPermissionUnsupportedError(e) ||
         e instanceof DeviceProtocolError ||
         e instanceof ToolError ||
         (e instanceof Error && (e.name === "TimeoutError" || e.name === "AbortError"))

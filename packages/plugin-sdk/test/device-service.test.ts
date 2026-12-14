@@ -3,20 +3,27 @@ import {
   DEVICE_SERVICE_EVENT_SOCKET_ENV,
   DEVICE_SERVICE_FILES_DIGEST_VECTOR,
   DEVICE_SERVICE_MAX_MESSAGE,
+  DEVICE_SERVICE_PLACEMENT_ENV,
   DEVICE_SERVICE_RESTORE_MAX_AGE_MS,
   DEVICE_SERVICE_ROLL_CHECK,
   DEVICE_SERVICE_SOCKET_ENV,
   DEVICE_SERVICE_STATE_ENV,
   deviceServiceFilesDigest,
   encodeConversationDeleted,
+  encodeServiceControlEnvelope,
   encodeServiceEventFrame,
   encodeServiceMessage,
+  encodeServiceRequestEnvelope,
   encodeViewerContext,
   isRollCheck,
+  LOCAL_AGENT_PLACEMENT_TREE_LIMIT,
   parseConversationDeleted,
-  parseLoopbackPorts,
   parseRollCheck,
+  parseServiceAdmission,
+  parseServiceControlEnvelope,
   parseServiceFrameFromService,
+  parseServicePlacement,
+  parseServiceRequestEnvelope,
   parseViewerContext,
   SERVICE_CONNECTION_KINDS,
   ServiceMessageDecoder,
@@ -35,12 +42,92 @@ function concat(parts: Uint8Array[]): Uint8Array {
   return out;
 }
 
+describe("service.ensure placement", () => {
+  const placement = { placementId: "placement_1-a", generation: 1 };
+  const host = { host: true } as const;
+
+  it("requires the kernel placement on every host start and copies it", () => {
+    const parsed = parseServicePlacement(placement, host);
+    expect(parsed).toEqual(placement);
+    expect(parsed).not.toBe(placement);
+    expect(Object.isFrozen(parsed)).toBe(true);
+    const largest = { placementId: "x".repeat(128), generation: Number.MAX_SAFE_INTEGER };
+    expect(parseServicePlacement(largest, { host: true, ifRunning: false })).toEqual(largest);
+    expect(() => parseServicePlacement(undefined, host)).toThrow(TypeError);
+  });
+
+  it("forbids placement on sandbox starts and every status-only check", () => {
+    for (const flags of [
+      {},
+      { ifRunning: false },
+      { ifRunning: true },
+      { host: true, ifRunning: true },
+    ] as const) {
+      expect(parseServicePlacement(undefined, flags)).toBeUndefined();
+      expect(() => parseServicePlacement(placement, flags)).toThrow(TypeError);
+      expect(() => parseServicePlacement(null, flags)).toThrow(TypeError);
+    }
+  });
+
+  it("rejects malformed placement and flags before dispatch", () => {
+    for (const generation of [undefined, 0, -1, 1.1, Infinity, NaN, 2 ** 53, "1", true])
+      expect(() => parseServicePlacement({ ...placement, generation }, host)).toThrow(TypeError);
+    for (const placementId of [undefined, 1, "", "a.b", "a/b", "x".repeat(129)])
+      expect(() => parseServicePlacement({ ...placement, placementId }, host)).toThrow(TypeError);
+    for (const bad of [
+      null,
+      [],
+      { ...placement, service: "agents" },
+      { ...placement, ifRunning: undefined },
+      Object.create(placement),
+      {
+        ...placement,
+        get generation() {
+          return 1;
+        },
+      },
+    ])
+      expect(() => parseServicePlacement(bad, host)).toThrow(TypeError);
+    for (const flags of [
+      { host: false },
+      { host: 1 },
+      { ifRunning: 1 },
+      { host: true, ifRunning: "false" },
+    ])
+      expect(() => parseServicePlacement(undefined, flags as never)).toThrow(TypeError);
+  });
+});
+
 describe("device service framing", () => {
   it("exposes the protocol constants", () => {
     expect(DEVICE_SERVICE_SOCKET_ENV).toBe("CAPYBARA_SERVICE_SOCKET");
     expect(DEVICE_SERVICE_STATE_ENV).toBe("CAPYBARA_SERVICE_STATE");
+    expect(DEVICE_SERVICE_PLACEMENT_ENV).toBe("CAPYBARA_SERVICE_PLACEMENT");
+    expect(LOCAL_AGENT_PLACEMENT_TREE_LIMIT).toBe(4096);
     expect(DEVICE_SERVICE_MAX_MESSAGE).toBe(8 * 1024 * 1024);
-    expect(SERVICE_CONNECTION_KINDS).toEqual(["request", "stream"]);
+    expect(SERVICE_CONNECTION_KINDS).toEqual([
+      "request",
+      "stream",
+      "refreshDeadline",
+      "stopTree",
+      "network",
+    ]);
+  });
+
+  it("accepts an ordinary request and refuses obsolete proof fields", () => {
+    const plain = { kind: "request" } as const;
+    expect(parseServiceRequestEnvelope(encodeServiceRequestEnvelope(plain))).toEqual(plain);
+    expect(parseServiceRequestEnvelope(bytes("{"))).toBeNull();
+    for (const envelope of [
+      { kind: "stream" },
+      { ...plain, extra: 1 },
+      { ...plain, placementId: "chosen-by-client" },
+      { ...plain, approvals: [] },
+      { ...plain, approvals: [{}] },
+    ])
+      expect(parseServiceRequestEnvelope(bytes(JSON.stringify(envelope)))).toBeNull();
+    const obsolete = { ...plain, approvals: [] };
+    expect(() => encodeServiceRequestEnvelope(obsolete)).toThrow(TypeError);
   });
 
   it("encodes a 4-byte big-endian length before the body", () => {
@@ -91,6 +178,129 @@ describe("device service framing", () => {
   });
 });
 
+describe("trusted service controls", () => {
+  const tree = {
+    service: "local-agents.agents",
+    placementId: "placement",
+    treeId: "tree",
+  } as const;
+  const deadline = { lineageId: "lineage", revision: 2, expiresAt: 50000, remainingMs: 1000 };
+  const admission = {
+    ...tree,
+    initiator: "person",
+    agent: "claude",
+    mode: "auto",
+    orgId: "org",
+    accountId: "owner",
+    deviceId: "device",
+    conversationId: "conversation",
+    root: "~/project",
+    cwd: "~/project/work",
+    action: { kind: "launch", messageId: "m" },
+  } as const;
+  const json = (value: unknown) => bytes(JSON.stringify(value));
+
+  it("admits only the kernel envelope and keeps plugin bodies separate", () => {
+    const envelope = { kind: "request", admission } as const;
+    const route = {
+      conversationId: "conversation",
+      scopeId: "44ff9411-743e-4e40-b648-493cad44a26b",
+    };
+    expect(parseServiceRequestEnvelope(json({ ...envelope, route }))).toBeNull();
+    expect(parseServiceRequestEnvelope(encodeServiceRequestEnvelope(envelope))).toEqual(envelope);
+    expect(parseServiceRequestEnvelope(json({ ...envelope, initiator: "person" }))).toBeNull();
+    expect(parseServiceRequestEnvelope(json({ ...envelope, body: {} }))).toBeNull();
+    for (const bad of [
+      { service: "other.agents" },
+      { placementId: "" },
+      { treeId: "../id" },
+      { initiator: "peer" },
+      { accountId: "" },
+      { agent: "codex" },
+      { mode: "unknown" },
+      { deviceId: "d".repeat(129) },
+      { root: "relative" },
+      { cwd: "/x/../y" },
+      { deadline: { ...deadline, revision: 0 } },
+      { action: { kind: "launch", messageId: "m", initiator: "person" } },
+      { action: { kind: "turn", messageId: "m", decision: "allow" } },
+      { approval: {} },
+      { taskId: "task" },
+      { initiator: "agent" },
+      { initiator: "agent", mode: "manual" },
+      { action: { kind: "set-mode", messageId: "m" } },
+      { initiator: "agent", deadline, action: { kind: "set-mode", messageId: "m" } },
+    ])
+      expect(
+        parseServiceRequestEnvelope(json({ ...envelope, admission: { ...admission, ...bad } })),
+      ).toBeNull();
+  });
+
+  it("allows delegated agent launches and turns and preserves the binding on person turns", () => {
+    const turn = { kind: "turn", messageId: "m" };
+    for (const extra of [
+      { initiator: "agent", taskId: "task", deadline },
+      { initiator: "agent", deadline, action: turn },
+      { deadline, action: turn },
+    ]) {
+      const context = { ...admission, ...extra };
+      expect(parseServiceAdmission(context)).toEqual(context);
+    }
+  });
+
+  it("limits IM to owner denial and refuses agent answers, even on a delegated tree", () => {
+    const answer = {
+      kind: "answer",
+      requestId: "r",
+      optionId: "o",
+      turnId: "m",
+      route: "web",
+      decision: "deny",
+    };
+    const parse = (action: unknown) => parseServiceAdmission({ ...admission, action });
+    for (const decision of ["allow", "allow-session", "deny", "cancel", "choice"]) {
+      const action = { ...answer, decision };
+      expect(parse(action).action).toEqual(action);
+      const im = { ...action, route: "im" };
+      if (decision === "deny") expect(parse(im).action).toEqual(im);
+      else expect(() => parse(im)).toThrow(TypeError);
+      expect(() =>
+        parseServiceAdmission({ ...admission, action, initiator: "agent", deadline }),
+      ).toThrow(TypeError);
+    }
+    for (const bad of [
+      { requestId: "" },
+      { turnId: undefined },
+      { optionId: "x".repeat(65) },
+      { decision: "accept" },
+      { sessionId: "old" },
+      { route: "plugin" },
+    ])
+      expect(() => parse({ ...answer, ...bad })).toThrow(TypeError);
+  });
+
+  it("round-trips only whole tree controls in a separate first message", () => {
+    const refresh = { kind: "refreshDeadline", work: tree, deadline } as const;
+    const stop = { kind: "stopTree", ...tree } as const;
+    for (const control of [refresh, stop]) {
+      const encoded = encodeServiceControlEnvelope(control);
+      expect(parseServiceControlEnvelope(encoded)).toEqual(control);
+      expect(parseServiceRequestEnvelope(encoded)).toBeNull();
+    }
+    expect(parseServiceControlEnvelope(bytes("{"))).toBeNull();
+    for (const bad of [
+      { kind: "request", admission },
+      { ...refresh, admission },
+      { ...refresh, work: { tag: "019abcde-3456-7c2e-9f00-1234567890ab" } },
+      { ...refresh, deadline: { ...deadline, remainingMs: 0 } },
+      { ...stop, deadline },
+      { ...stop, body: {} },
+      { ...stop, placementId: "" },
+    ])
+      expect(parseServiceControlEnvelope(json(bad))).toBeNull();
+  });
+});
+
 describe("viewer context", () => {
   const ctx = { kind: "viewer", conversationId: "c-child", rootConversationId: "c-root" } as const;
 
@@ -101,7 +311,49 @@ describe("viewer context", () => {
     expect(parseViewerContext(text(body))).toEqual(ctx);
   });
 
-  it("keeps only the three known fields", () => {
+  it("distinguishes unrelated services, shared Browser and exact private Browser viewers", () => {
+    expect(
+      Object.hasOwn(parseViewerContext(encodeViewerContext(ctx)) ?? {}, "browserScopeId"),
+    ).toBe(false);
+    for (const browserScopeId of [
+      null,
+      "44ff9411-743e-4e40-b648-493cad44a26b",
+      "44ff9411-743e-7e40-b648-493cad44a26b",
+    ]) {
+      const bound = { ...ctx, browserScopeId };
+      const body = encodeViewerContext(bound);
+      expect(parseViewerContext(body)).toStrictEqual(bound);
+      expect(parseViewerContext(text(body))).toStrictEqual(bound);
+    }
+  });
+
+  it("rejects malformed or ambiguous Browser viewer bindings", () => {
+    for (const browserScopeId of [
+      undefined,
+      "",
+      0,
+      false,
+      {},
+      "shared",
+      "44ff9411-743e-1e40-b648-493cad44a26b",
+    ]) {
+      const bad = { ...ctx, browserScopeId };
+      expect(() => encodeViewerContext(bad as typeof ctx)).toThrow(TypeError);
+      if (browserScopeId !== undefined) expect(parseViewerContext(JSON.stringify(bad))).toBeNull();
+    }
+    const duplicate = `${JSON.stringify(ctx).slice(0, -1)},"browserScopeId":"bad","browserScope\\u0049d":null}`;
+    expect(parseViewerContext(duplicate)).toBeNull();
+    const accessor = Object.defineProperty({ ...ctx }, "browserScopeId", {
+      get() {
+        throw Error("called");
+      },
+    });
+    expect(() => encodeViewerContext(accessor)).toThrow(TypeError);
+    const inherited = Object.assign(Object.create({ browserScopeId: null }), ctx);
+    expect(parseViewerContext(encodeViewerContext(inherited))).toStrictEqual(ctx);
+  });
+
+  it("ignores unrelated viewer metadata", () => {
     const extra = JSON.stringify({ ...ctx, tabId: "t1", owner: "me" });
     expect(parseViewerContext(extra)).toEqual(ctx);
   });
@@ -198,31 +450,6 @@ describe("conversation-deleted notice", () => {
   });
 });
 
-describe("parseLoopbackPorts", () => {
-  it("parses loopback ports strictly", () => {
-    expect(parseLoopbackPorts([3999, 3000], "p")).toEqual([3000, 3999]);
-    expect(parseLoopbackPorts([], "p")).toEqual([]);
-    expect(parseLoopbackPorts([1, 65535], "p")).toEqual([1, 65535]);
-    for (const bad of [
-      [0],
-      [65536],
-      [3.5],
-      ["3000"],
-      [3000, 3000],
-      Array.from({ length: 33 }, (_, i) => i + 1),
-      "x",
-      null,
-    ])
-      expect(() => parseLoopbackPorts(bad, "p")).toThrow(TypeError);
-    expect(
-      parseLoopbackPorts(
-        Array.from({ length: 32 }, (_, i) => 32 - i),
-        "p",
-      ),
-    ).toHaveLength(32);
-  });
-});
-
 describe("service event frames", () => {
   const encodeRaw = (v: unknown) =>
     encodeServiceMessage(new TextEncoder().encode(JSON.stringify(v)));
@@ -233,6 +460,14 @@ describe("service event frames", () => {
   it("round-trips a service event frame", () => {
     const f = encodeServiceEventFrame({ seq: 7, body: new Uint8Array([1, 2]) });
     expect(parseServiceFrameFromService(f)).toEqual({ seq: 7, body: new Uint8Array([1, 2]) });
+  });
+  it("rejects verification and mixed event frames", () => {
+    for (const frame of [
+      { op: "verify", id: "a", approval: {} },
+      { op: "verified", id: "a", result: { valid: false, reason: "bad_signature" } },
+      { seq: 1, body: "", op: "verify" },
+    ])
+      expect(parseServiceFrameFromService(encodeRaw(frame))).toBeNull();
   });
   it("refuses a frame with a negative seq", () => {
     expect(parseServiceFrameFromService(encodeRaw({ seq: -1, body: "" }))).toBeNull();

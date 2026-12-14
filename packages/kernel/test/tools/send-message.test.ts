@@ -35,7 +35,7 @@ import {
 import type { ToolStepContext } from "../../src/tools/pipeline.js";
 import { ToolRegistry } from "../../src/tools/registry.js";
 import type { ScriptRule } from "../fixtures/plugins/model-script/index.js";
-import { seedAcknowledgedTask } from "../helpers/background-reservation.js";
+import { seedAcknowledgedTaskWithIntent } from "../helpers/background-reservation.js";
 import { legacyDbFor } from "../helpers/conversations.js";
 import { onlyBuiltins } from "../helpers/disabled-tools.js";
 import { accountsFor } from "../helpers/identity.js";
@@ -819,7 +819,7 @@ describe("SendMessage to a sub-agent", () => {
     const store = k.app.get(BackgroundTaskStore);
     const task = async (runId: string) => {
       const id = newTaskId();
-      await seedAcknowledgedTask(raw, {
+      await seedAcknowledgedTaskWithIntent(raw, {
         id,
         orgId,
         conversationId: childId,
@@ -833,7 +833,12 @@ describe("SendMessage to a sub-agent", () => {
     const ofStopped = await task(childRunId);
     await withOrgScope(orgId, () => k.app.get(Waits).childFinished(childRunId));
     expect((await withOrgScope(orgId, () => store.get(ofNew)))?.status).toBe("running");
-    expect((await withOrgScope(orgId, () => store.get(ofStopped)))?.status).not.toBe("running");
+    // The instance is missing, so the late finish cannot claim a confirmed stop.
+    expect(await withOrgScope(orgId, () => store.get(ofStopped))).toMatchObject({
+      status: "lost",
+      lostReason: "sandbox_gone",
+      launchState: "cancel-pending",
+    });
     release("after-stop");
     await settled(childId, 2);
   });
