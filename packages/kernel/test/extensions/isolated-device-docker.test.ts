@@ -460,15 +460,24 @@ it("uses one ten second attempt even when inspection or kill hangs", async () =>
   vi.useFakeTimers();
   try {
     const { route, endpoint } = harness(["lookup", "inspect", "stop", "inspect", "kill"]);
+    let releaseLookup!: () => void;
+    const lookup = new Promise<void>((resolve) => {
+      releaseLookup = resolve;
+    });
     const send = route.send;
     route.send = async (wire, signal) => {
       const result = await send(wire, signal);
-      if (endpoint.requests.length === 1) await new Promise((resolve) => setTimeout(resolve, 6000));
+      if (endpoint.requests.length === 1) await lookup;
       if (endpoint.requests.length === 5) return new Promise(() => {});
       return result;
     };
     const failure = expect(stop(route)).rejects.toThrow("interrupted");
-    await vi.advanceTimersByTimeAsync(10000);
+    await vi.advanceTimersByTimeAsync(6000);
+    expect(endpoint.requests).toHaveLength(1);
+    releaseLookup();
+    await vi.advanceTimersByTimeAsync(3999);
+    expect(endpoint.requests).toHaveLength(5);
+    await vi.advanceTimersByTimeAsync(1);
     await failure;
     endpoint.done();
   } finally {
