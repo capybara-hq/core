@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { migrate } from "../../src/db/migrator.js";
 import { KERNEL_MIGRATIONS_DIR } from "../../src/kernel.js";
 
-export async function migrateThrough(url: string, version: "0264" | "0268") {
+export async function migrateThrough(url: string, version: "0264" | "0268" | "0269") {
   const dir = await mkdtemp(join(tmpdir(), `cap-${version}-`));
   try {
     for (const file of await readdir(KERNEL_MIGRATIONS_DIR)) {
