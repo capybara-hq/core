@@ -526,7 +526,7 @@ export class HostServiceAccess {
     if (pending) return false;
     const row = await this.db
       .updateTable("device_service_placements")
-      .set({ status, updated_at: new Date() })
+      .set({ status, updated_at: sql<Date>`clock_timestamp()` })
       .where("org_id", "=", k.orgId)
       .where("placement_id", "=", k.placementId)
       .where("status", "in", status === "retired" ? ["retiring"] : ["sealed", "retiring"])
@@ -746,7 +746,7 @@ export class HostServiceAccess {
       // Ordinary stops do not authorize automatic replacement. Keep the generation fence.
       await this.db
         .updateTable("device_service_placements")
-        .set({ status: "stopped", rotation_from: null, updated_at: new Date() })
+        .set({ status: "stopped", rotation_from: null, updated_at: sql<Date>`clock_timestamp()` })
         .where("org_id", "=", k.orgId)
         .where("placement_id", "=", k.placementId)
         .execute();
@@ -867,6 +867,9 @@ export class HostServiceAccess {
         "h.org_id",
         "h.placement_id",
         owedMarkMicros.as("mark"),
+        sql<boolean>`h.stop_owed_at > clock_timestamp() - ${HOST_STOP_REOWE_AFTER_MS} * interval '1 millisecond'`.as(
+          "recent",
+        ),
         "h.device_id",
         "h.extension",
         "h.service",
@@ -920,6 +923,7 @@ export class HostServiceAccess {
       service: string;
       placement_id: string | null;
       mark: string;
+      recent: boolean;
     },
     use: SandboxUseContext,
   ): Promise<unknown> {
@@ -963,8 +967,7 @@ export class HostServiceAccess {
           service: r.service,
         };
         const msg = "host service stop stays owed: the device's provider cannot stop it";
-        if (Date.now() - Number(r.mark) / 1000 < HOST_STOP_REOWE_AFTER_MS)
-          this.log.warn(msg, fields);
+        if (r.recent) this.log.warn(msg, fields);
         else this.log.debug(msg, fields);
         return null;
       }
@@ -1069,7 +1072,7 @@ export class HostServiceAccess {
     if (p.status === "installing")
       await this.db
         .updateTable("device_service_placements")
-        .set({ status: "ready", rotation_from: null, updated_at: new Date() })
+        .set({ status: "ready", rotation_from: null, updated_at: sql<Date>`clock_timestamp()` })
         .where("org_id", "=", a.orgId)
         .where("placement_id", "=", placementId)
         .where("status", "=", "installing")

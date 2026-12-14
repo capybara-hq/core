@@ -195,7 +195,7 @@ export class HostIntents {
       const id = randomUUID();
       await this.db
         .updateTable("device_host_decisions")
-        .set({ closed_at: new Date() })
+        .set({ closed_at: sql<Date>`clock_timestamp()` })
         .where("org_id", "=", w.orgId)
         .where("device_id", "=", w.deviceId)
         .where("kind", "=", "start")
@@ -323,7 +323,7 @@ export class HostIntents {
       install_dispatched_at: null,
       status: "installing" as const,
       reservations: 0,
-      updated_at: new Date(),
+      updated_at: sql<Date>`clock_timestamp()`,
     };
     if (old)
       await this.db
@@ -372,7 +372,10 @@ export class HostIntents {
     await this.owners.lock(w);
     const r = await this.db
       .updateTable("device_host_decisions")
-      .set({ closed_at: new Date(), decision: JSON.stringify({ actor: w.accountId, allow }) })
+      .set({
+        closed_at: sql<Date>`clock_timestamp()`,
+        decision: JSON.stringify({ actor: w.accountId, allow }),
+      })
       .where("org_id", "=", w.orgId)
       .where("device_id", "=", w.deviceId)
       .where("account_id", "=", w.accountId)
@@ -398,7 +401,7 @@ export class HostIntents {
           if (index === 0) continue;
           await this.db
             .updateTable("device_owner_consents")
-            .set({ revoked_at: new Date(), revoked_reason: "replaced" })
+            .set({ revoked_at: sql<Date>`clock_timestamp()`, revoked_reason: "replaced" })
             .where("org_id", "=", w.orgId)
             .where("id", "=", prev.id)
             .execute();
@@ -492,7 +495,7 @@ export class HostIntents {
   async claim(orgId: string, id: string) {
     const row = await this.db
       .updateTable("device_host_decisions")
-      .set({ dispatched_at: new Date() })
+      .set({ dispatched_at: sql<Date>`clock_timestamp()` })
       .where("org_id", "=", orgId)
       .where("id", "=", id)
       .where("kind", "=", "start")

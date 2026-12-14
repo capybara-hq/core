@@ -578,6 +578,8 @@ describe("host device services", () => {
       .values({
         ...binding,
         id: randomUUID(),
+        machine_id: machine.id,
+        epoch: hostCeiling.epoch,
         service,
         instance_id: deviceId,
         required_scope: "{}",
@@ -708,6 +710,8 @@ describe("host device services", () => {
       .values({
         ...binding,
         id: randomUUID(),
+        machine_id: machine.id,
+        epoch: hostCeiling.epoch,
         service,
         instance_id: deviceId,
         required_scope: "{}",
@@ -1809,9 +1813,11 @@ describe("owed host service stops", () => {
     "owes dependent offline person and dispatching tree stops before service retirement on %s loss",
     async (loss) => {
       const me = await newMember();
-      const { deviceId } = await machineOf(me, { connect: false });
+      const { deviceId, machineId } = await machineOf(me, { connect: false });
       const placement = randomUUID();
       const base = {
+        machine_id: machineId,
+        epoch: hostCeiling.epoch,
         org_id: orgId,
         device_id: deviceId,
         account_id: me.accountId,

@@ -204,7 +204,7 @@ export async function archiveLocalAgent(db: KernelSchemaDb, outbox: Owed, who: L
   if (last) {
     await db
       .updateTable("device_person_modes")
-      .set({ revoked_at: new Date(), revoked_reason: "archived" })
+      .set({ revoked_at: sql<Date>`clock_timestamp()`, revoked_reason: "archived" })
       .where("org_id", "=", orgId)
       .where("conversation_id", "=", conversationId)
       .where("revoked_at", "is", null)
@@ -222,7 +222,7 @@ export async function archiveLocalAgent(db: KernelSchemaDb, outbox: Owed, who: L
         mode: last.mode,
         revision: last.revision + 1,
         decision: JSON.stringify({ archived: true }),
-        revoked_at: new Date(),
+        revoked_at: sql<Date>`clock_timestamp()`,
         revoked_reason: "archived",
       })
       .execute();
@@ -713,7 +713,7 @@ export class LocalAdmissions {
     if (a.action.kind !== "answer" && outcome !== "uncertain") {
       await this.db
         .updateTable("device_host_decisions")
-        .set({ closed_at: new Date() })
+        .set({ closed_at: sql<Date>`clock_timestamp()` })
         .where("org_id", "=", orgId)
         .where("id", "=", p.id)
         .execute();

@@ -79,7 +79,7 @@ export function offeredDecision(
 export async function closeTreeRequests(db: KernelSchemaDb, orgId: string, treeId: string) {
   await db
     .updateTable("device_host_decisions")
-    .set({ closed_at: new Date() })
+    .set({ closed_at: sql<Date>`clock_timestamp()` })
     .where("org_id", "=", orgId)
     .where("tree_id", "=", treeId)
     .where("closed_at", "is", null)
@@ -167,7 +167,7 @@ export async function mirrorDecision(db: KernelSchemaDb, who: LocalOwner, event:
   } else if (event.type === "external_turn" || event.type === "external_request_closed") {
     let q = db
       .updateTable("device_host_decisions")
-      .set({ closed_at: new Date() })
+      .set({ closed_at: sql<Date>`clock_timestamp()` })
       .where("org_id", "=", who.orgId)
       .where("device_id", "=", who.deviceId)
       .where("account_id", "=", who.accountId)
