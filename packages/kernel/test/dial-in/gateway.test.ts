@@ -7,6 +7,8 @@ import {
   startTestRedis,
   type TestContainer,
 } from "@capybara-hq/testing";
+import { getQueueToken } from "@nestjs/bullmq";
+import type { Queue } from "bullmq";
 import { Redis } from "ioredis";
 import { sql } from "kysely";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
@@ -35,6 +37,7 @@ import { currentScope, withOrgScope } from "../../src/infra/database/org-scope.j
 import { TransactionHost } from "../../src/infra/database/transaction-host.js";
 import { credentialRedisKey } from "../../src/infra/throttler/credential-throttler.js";
 import { NAMED_THROTTLERS } from "../../src/infra/throttler/named-throttlers.js";
+import { MAINTENANCE_QUEUE_NAME } from "../../src/runtime/maintenance-queue.js";
 import { DeviceProviders } from "../../src/sandbox/providers.js";
 import { DeviceProgramRestartedError } from "../../src/sandbox/request-not-sent.js";
 import { legacyDbFor } from "../helpers/conversations.js";
@@ -840,6 +843,12 @@ describe("protocol 9 admission", () => {
   });
   it("keeps pending reductions closed through stale reports while admitting exact cleanup controls", async () => {
     const f = await fixture();
+    const queue = k.app.get<Queue>(getQueueToken(MAINTENANCE_QUEUE_NAME));
+    const sleeping = await queue.add(
+      "device-lower-ceiling",
+      { orgId, deviceId: f.deviceId, machineId: f.machineId, epoch: consent.epoch, revision: 2 },
+      { jobId: `device-lower-ceiling-${f.machineId}-2`, delay: 3600000 },
+    );
     try {
       const lower = { epoch: consent.epoch, revision: 2, outsideSandbox: false as const };
       const expected = { ...consent, ...lower };
@@ -861,6 +870,12 @@ describe("protocol 9 admission", () => {
       const c = await f.dial();
       const ready = await c.frame();
       expect(ready.type).toBe("ready");
+      // The original retry is still an hour away. A new delivery must reach this socket.
+      const frames: Record<string, unknown>[] = [];
+      c.ws.on("message", (data) => frames.push(JSON.parse(data.toString())));
+      const req = await waitFor(async () => frames.shift(), 10000, "reconnect reduction");
+      expect(req.body).toEqual({ op: "lowerCeiling", args: lower });
+      expect(await sleeping.getState()).toBe("delayed");
       const opts = { timeoutMs: 9000, expectedConnectionId: String(ready.connectionId) };
       const target = { machineId: f.machineId, service: "ext.agent", placementId: "original" };
       const hostStop = { op: "service.stopHost", ...target };
@@ -888,20 +903,6 @@ describe("protocol 9 admission", () => {
         relay.request(f.deviceId, { op: "exec", args: {} }, { timeoutMs: 9000 }),
       ).rejects.toMatchObject({ notSent: true });
       await expect(f.gw.openStream(f.deviceId, {}, new AbortController().signal)).rejects.toThrow();
-      const control = relay.request(
-        f.deviceId,
-        { op: "lowerCeiling", args: lower },
-        { timeoutMs: 9000 },
-      );
-      const req = await Promise.race([
-        c.frame(),
-        control.then(() => {
-          throw new Error("Unexpected response");
-        }),
-      ]);
-      expect(req.body).toEqual({ op: "lowerCeiling", args: lower });
-      c.ws.send(JSON.stringify({ type: "res", id: req.id, body: expected }));
-      await control;
       expect(
         await db
           .selectFrom("device_machines")
@@ -909,7 +910,27 @@ describe("protocol 9 admission", () => {
           .where("id", "=", f.machineId)
           .executeTakeFirst(),
       ).toEqual({ consent: expected, pending_ceiling_reductions: pending });
+      c.ws.send(JSON.stringify({ type: "res", id: req.id, body: expected }));
+      await waitFor(
+        async () =>
+          (
+            await db
+              .selectFrom("device_machines")
+              .select("pending_ceiling_reductions")
+              .where("id", "=", f.machineId)
+              .executeTakeFirstOrThrow()
+          ).pending_ceiling_reductions.length === 0,
+        10000,
+        "exact reduction receipt committed",
+      );
+      expect(await sleeping.getState()).toBe("delayed");
+      expect(
+        await withOrgScope(orgId, () =>
+          machines.dispatchGeneration({ ...f, orgId }, f.credential, false),
+        ),
+      ).toBeDefined();
     } finally {
+      await sleeping.remove();
       f.cleanup();
     }
   });

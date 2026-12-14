@@ -382,6 +382,46 @@ export class DialInMachines {
     return complete;
   }
 
+  /**
+   * A retry for an offline machine can still be delayed in BullMQ. Give each
+   * outstanding revision one immediate delivery per accepted socket. The worker
+   * rechecks the enrollment and consumes only the head after an exact receipt.
+   */
+  @Transactional()
+  async oweConnectedReductions(
+    { orgId, deviceId, machineId, accountId }: MachineIdentity,
+    epoch: string,
+    connectionId: string,
+  ): Promise<void> {
+    const row = await this.db
+      .selectFrom("device_machines")
+      .select(["consent", "pending_ceiling_reductions"])
+      .where("org_id", "=", orgId)
+      .where("device_id", "=", deviceId)
+      .where("id", "=", machineId)
+      .where("account_id", "=", accountId)
+      .where("revoked_at", "is", null)
+      .where("legacy_settlement_fence", "is", null)
+      .where(sql<boolean>`jsonb_array_length(pending_ceiling_reductions)>0`)
+      .forUpdate()
+      .executeTakeFirst();
+    if (!row) return;
+    if (parseMachineConsent(row.consent).epoch !== epoch)
+      throw new Error("Enrollment changed before reduction delivery");
+    for (const { lower, expected } of row.pending_ceiling_reductions) {
+      const { revision } = parseMachineConsent(expected);
+      if (expected.epoch !== epoch || lower.epoch !== epoch || lower.revision !== revision)
+        throw new Error("Invalid pending reduction");
+      await this.outbox.add({
+        orgId,
+        queue: "cap-kernel-maintenance",
+        name: "device-lower-ceiling",
+        jobId: `device-lower-ceiling-${machineId}-${revision}-${connectionId}`,
+        data: { orgId, deviceId, machineId, epoch, revision },
+      });
+    }
+  }
+
   /** Read live at dispatch. Even a missed revocation hint cannot route to a replacement. */
   async dispatchGeneration(
     identity: MachineIdentity,

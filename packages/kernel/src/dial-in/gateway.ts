@@ -821,6 +821,12 @@ class DeviceConnection {
     this.accepted = serving;
     try {
       await this.sendReady();
+      // Only now can a worker reach the provider and this socket. Pending
+      // reductions continue to fence work in dispatchGeneration until acknowledged.
+      if (consent && this.serving)
+        await this.whileHolding(() =>
+          this.gw.machines.oweConnectedReductions(this.identity, consent.epoch, this.connectionId),
+        );
       // the device's settings follow the ready (best effort: a machine that misses them gets them
       // with its next hello)
       void this.inOrg(() =>
