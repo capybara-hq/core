@@ -19,6 +19,7 @@ import {
 } from "../../../packages/kernel/src/extensions/db-login-reconcile.ts";
 import { AccountsService } from "../../../packages/kernel/src/identity/accounts.ts";
 import { ApiTokenService } from "../../../packages/kernel/src/identity/api-tokens.ts";
+import { ACCESS_COOKIE } from "../../../packages/kernel/src/identity/cookies.ts";
 import { LockedIntervalScheduler } from "../../../packages/kernel/src/infra/schedule/locked-interval.ts";
 import { KERNEL_MIGRATIONS_DIR, migrateAll } from "../../../packages/kernel/src/kernel.ts";
 import { createLogger } from "../../../packages/kernel/src/log.ts";
@@ -176,18 +177,29 @@ const app = await startKernelApp(
 try {
   app.get(LockedIntervalScheduler).stop("run-orphan-check");
   const base = `http://127.0.0.1:${kernelAppPort(app)}`;
+  const credentials = { login: "rls-bench", password: "correct horse battery" };
   const { id: account } = await app.get(AccountsService).createLocal({
-    login: "rls-bench",
-    password: "correct horse battery",
+    ...credentials,
     displayName: "RLS benchmark",
   });
-  const { token } = await app
-    .get(ApiTokenService)
-    .createPersonal(account, { name: "RLS benchmark" });
+  // Org creation requires a web session. Keep the measured workload on its personal token.
+  const headers = { "content-type": "application/json", "x-capybara-csrf": "1" };
+  const login = await fetch(`${base}/api/v1/auth/login`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify(credentials),
+  });
+  if (!login.ok) throw new Error(`Benchmark login failed: ${login.status}`);
+  await login.body?.cancel();
+  const cookie = login.headers
+    .getSetCookie()
+    .find((value) => value.startsWith(`${ACCESS_COOKIE}=`))
+    ?.split(";", 1)[0];
+  if (!cookie) throw new Error("Benchmark login did not issue a session cookie");
   const req = async <Result>(path: string, payload?: unknown): Promise<Result> => {
     const response = await fetch(`${base}/api/v1${path}`, {
       method: payload === undefined ? "GET" : "POST",
-      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+      headers: { ...headers, cookie },
       ...(payload === undefined ? {} : { body: JSON.stringify(payload) }),
     });
     if (!response.ok) throw new Error(`${path} ${response.status}: ${await response.text()}`);
@@ -248,6 +260,9 @@ try {
   const turnMessage =
     "tools:" +
     JSON.stringify([1, 2, 3].map((n) => ({ name: "plugin__tools-count__count", input: { n } })));
+  const { token } = await app
+    .get(ApiTokenService)
+    .createPersonal(account, { name: "RLS benchmark" });
   const before = toolsCountState().count;
   const child = spawn(
     "pnpm",
