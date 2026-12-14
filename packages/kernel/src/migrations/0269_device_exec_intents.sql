@@ -77,7 +77,7 @@ ALTER TABLE sandbox_operation_intents
     (execution_ref IS NULL OR (method='background' AND jsonb_typeof(execution_ref)='object'))
     AND (state <> 'background-running' OR (method='background' AND execution_ref IS NOT NULL))
     AND (NOT owner_acknowledged_uncertain OR
-         (legacy AND state='revoked' AND outcome_unknown AND NOT revoke_acknowledged))
+         (state='revoked' AND outcome_unknown AND NOT revoke_acknowledged))
   );
 CREATE UNIQUE INDEX IF NOT EXISTS sandbox_operation_device_tag_uidx
   ON sandbox_operation_intents(device_id,tag);
