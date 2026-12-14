@@ -70,7 +70,21 @@ export class GrantRepair {
     // Preserve person-mode markers and the command journal. Neither is an
     // attribute of a disposable, conclusively stopped binding.
     await sql`WITH page AS (
-      SELECT id FROM capybara.device_work_bindings WHERE org_id=${orgId} AND ${prunable}
+      SELECT w.id FROM capybara.device_work_bindings w WHERE w.org_id=${orgId} AND ${prunable}
+      AND NOT EXISTS (
+        -- recoverMessage needs positive stop evidence even after a decision closes.
+        SELECT 1 FROM capybara.device_host_decisions d
+        JOIN capybara.conversations c ON c.org_id=d.org_id AND c.id=d.conversation_id
+          AND c.account_id=d.account_id AND c.device_id=d.device_id
+        JOIN capybara.conversation_events e ON e.org_id=c.org_id AND e.conversation_id=c.id
+          AND e.type='external_user_message' AND e.payload->>'messageId'=d.turn_id
+        WHERE w.service='local-agents.agents' AND d.org_id=w.org_id AND d.device_id=w.device_id
+          AND d.account_id=w.account_id AND d.conversation_id=w.conversation_id
+          AND d.tree_id=w.tree_id AND d.placement_id=w.placement_id AND d.kind='message'
+          AND d.decision->>'outcome' IN ('tree_gone','placement_sealed','reconciliation_pending','unsent')
+          AND c.kind='external' AND c.deleted_at IS NULL AND c.external_delivered_seq>=0
+          AND (e.payload->>'deliverySeq')::bigint>c.external_delivered_seq
+      )
       ORDER BY stopped_at,id LIMIT 500 FOR UPDATE SKIP LOCKED
     ) DELETE FROM capybara.device_work_bindings b USING page
       WHERE b.org_id=${orgId} AND b.id=page.id`.execute(this.db.db);

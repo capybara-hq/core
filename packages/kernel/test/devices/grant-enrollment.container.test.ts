@@ -259,3 +259,54 @@ it("settles only the original service and placement named by an authenticated ex
       expect(await settleHostDebt(db.db, separate)).toBe(true);
     });
   }));
+
+it("retains exact stopped trees only while a refused message awaits external delivery", () =>
+  withOrgScope("o", async () => {
+    const { db, tx, outbox } = replica();
+    const repair = new GrantRepair({} as never, {} as never, {} as never, db, tx, outbox);
+    const outcomes = [
+      "tree_gone",
+      "placement_sealed",
+      "reconciliation_pending",
+      "unsent",
+      "uncertain",
+      "unsent",
+      "tree_gone",
+    ];
+    for (const [i, outcome] of outcomes.entries()) {
+      const key = `retry-${i}`;
+      await sql`INSERT INTO capybara.conversations(id,org_id,device_id,account_id,kind,external) VALUES (${key},'o','d','a','external','{"extension":"local-agents"}')`.execute(
+        db.db,
+      );
+      await sql`INSERT INTO capybara.conversation_events(org_id,conversation_id,seq,type,payload) VALUES ('o',${key},1,'external_user_message',${JSON.stringify({ messageId: i === 6 ? "different" : key, deliverySeq: 1 })}::jsonb)`.execute(
+        db.db,
+      );
+      await sql`INSERT INTO capybara.device_work_bindings(org_id,device_id,account_id,id,instance_id,conversation_id,service,placement_id,tree_id,required_scope,status,stopped_at)
+ VALUES ('o','d','a',${key},'i',${key},${service},${placementId},${key},'{}','stopped',now()-interval '1 hour')`.execute(
+        db.db,
+      );
+      await sql`INSERT INTO capybara.device_host_decisions(id,org_id,device_id,account_id,kind,conversation_id,placement_id,tree_id,turn_id,scope,decision,closed_at)
+ VALUES (${key},'o','d','a','message',${key},${i === 5 ? "another" : placementId},${key},${key},'{}',${JSON.stringify({ outcome, launch: true })}::jsonb,now())`.execute(
+        db.db,
+      );
+    }
+    const retained = async () =>
+      (
+        await db
+          .selectFrom("device_work_bindings")
+          .select("id")
+          .where("org_id", "=", "o")
+          .where("id", "like", "retry-%")
+          .orderBy("id")
+          .execute()
+      ).map((row) => row.id);
+    await repair.repair("o");
+    expect(await retained()).toEqual(["retry-0", "retry-1", "retry-2", "retry-3"]);
+    await sql`UPDATE capybara.conversations SET external_delivered_seq=1 WHERE org_id='o' AND id IN ('retry-0','retry-1');
+ UPDATE capybara.conversations SET external_delivered_seq=-1 WHERE org_id='o' AND id='retry-2';
+ UPDATE capybara.conversations SET deleted_at=now() WHERE org_id='o' AND id='retry-3'`.execute(
+      db.db,
+    );
+    await repair.repair("o");
+    expect(await retained()).toEqual([]);
+  }));
