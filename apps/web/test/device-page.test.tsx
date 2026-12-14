@@ -278,6 +278,24 @@ describe("one device page for every provider", () => {
     expect(plate().textContent).toContain(Z.state.unavailable);
   });
 
+  it.each(["zh", "en"] as const)("shows the automatic cleanup warning in %s", async (locale) => {
+    await renderDevice(
+      dev({ provider: "device-local", machine: { ...MACHINE, debtKeyUnavailable: true } }),
+      { locale },
+    );
+    const copy = locale === "zh" ? Z : E;
+    expect(await screen.findByText(copy.detail.debtKeyUnavailable)).toBeTruthy();
+  });
+
+  it.each([false, undefined])("omits the automatic cleanup warning for %s", async (flag) => {
+    await renderDevice(
+      dev({ provider: "device-local", machine: { ...MACHINE, debtKeyUnavailable: flag } }),
+      { locale: "en" },
+    );
+    await screen.findByRole("tab", { name: E.detail.tabOverview });
+    expect(screen.queryByText(E.detail.debtKeyUnavailable)).toBeNull();
+  });
+
   // #1556 e4: a logged-out machine is not an offline one, and the device can still be deleted
   it("a device whose computer logged out says so, distinct from offline, and keeps delete", async () => {
     await renderDevice(
