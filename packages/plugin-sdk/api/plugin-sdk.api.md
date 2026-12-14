@@ -2491,6 +2491,7 @@ export interface ExecStatus extends ExecWriteMerge {
     exitCode?: number | null;
     network?: ExecNetworkReport;
     state: "running" | "exited" | "unknown" | "too_old";
+    timedOut?: true;
 }
 
 // @public
