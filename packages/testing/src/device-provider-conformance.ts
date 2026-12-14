@@ -926,6 +926,13 @@ const networkFenceCase: Case = {
   },
 };
 
+const foregroundOutput = "printf 'foreground-out\\nlast'; printf 'foreground-err\\nend' >&2";
+function assertForegroundOutput(r: ExecResult) {
+  assert.equal(r.stdout, "foreground-out\nlast", "foreground stdout must be complete");
+  assert.equal(r.stderr, "foreground-err\nend", "foreground stderr must be complete");
+  assert.equal(r.truncated, false, "small foreground streams must not be truncated");
+}
+
 const cases: Case[] = [
   e2bMetadata,
   {
@@ -1127,6 +1134,67 @@ const cases: Case[] = [
         null,
         "a refused program write writes nothing",
       );
+    },
+  },
+  {
+    name: "foreground nonzero exit preserves both streams",
+    async run(env) {
+      const r = await env.exec(`${foregroundOutput}; exit 3`);
+      assert.equal(r.exitCode, 3);
+      assert.equal(r.timedOut, false);
+      assertForegroundOutput(r);
+    },
+  },
+  {
+    name: "foreground timeout preserves both streams without an exit code",
+    async run(env) {
+      const req = env.request(`${foregroundOutput}; exec sleep 60`);
+      req.timeoutMs = 1000;
+      const deadline = performance.now() + req.timeoutMs;
+      const r = parseExecResult(await env.provider.exec(env.h, req, signal()));
+      assert.equal(r.exitCode, null, "a timed out command cannot report a normal exit");
+      assert.equal(r.timedOut, true);
+      assert(performance.now() >= deadline, "premature foreground timeout");
+      assertForegroundOutput(r);
+    },
+  },
+  {
+    name: "foreground kill preserves both streams and fences replay",
+    async run(env) {
+      const { provider, h, scratch } = env;
+      const marker = `${scratch}/started`;
+      // Publish readiness after writing both streams. A duplicate invocation records
+      // its effect even if the provider subsequently returns a cached result or refuses.
+      const req = env.request(
+        `mkdir -p '${scratch}'; if test -f '${marker}'; then printf x >> '${marker}'; exit 1; fi; ${foregroundOutput}; printf x > '${marker}'; exec sleep 60`,
+      );
+      const running = provider.exec(h, req, signal());
+      running.catch(() => {});
+      await until("foreground output before kill", async () =>
+        (await readText(env, marker)) === "x" ? true : undefined,
+      );
+      const reply = await provider.kill(h, { tags: [req.tag] }, signal());
+      assertKill(parseOpResult("kill", reply), [req.tag], [req.tag], "foreground kill");
+      const r = parseExecResult(await running);
+      assert.equal(r.exitCode, null);
+      assert.equal(r.timedOut, false, "a killed command did not time out");
+      assertForegroundOutput(r);
+      const status = await readExecStatus(provider, h, req.tag);
+      assert.equal(status.state, "exited");
+      assert.equal(status.exitCode, null);
+      // A retained result or a definitive refusal is safe. Neither can run the command again.
+      await provider.exec(h, req, signal()).then(
+        (replay) =>
+          assert.deepEqual(
+            parseExecResult(replay),
+            r,
+            "a replay must preserve the terminal result",
+          ),
+        (error) => {
+          if (!isRefusal(error)) throw error;
+        },
+      );
+      assert.equal(await readText(env, marker), "x", "a killed command must never run again");
     },
   },
   {
