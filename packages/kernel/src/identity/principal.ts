@@ -75,3 +75,11 @@ export function requireUser(p: Principal | undefined): UserPrincipal {
 export function patTokenId(p: UserPrincipal): string | undefined {
   return p.via === "pat" ? p.tokenId : undefined;
 }
+
+/** Derive the decision actor from AuthGuard's principal. An account binding alone (PAT or
+ * channel identity) cannot stand in for an interactive session. */
+export function decisionSessionAccountId(p: Principal): string {
+  if (p?.kind !== "user" || p.via !== "session" || !p.sessionId)
+    throw new ApiError("auth.session_required", "Review this request in your signed-in session.");
+  return p.account.id;
+}

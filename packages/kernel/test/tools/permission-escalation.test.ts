@@ -30,6 +30,7 @@ import { ESCALATION_GRANT_MISSING_TEXT } from "../../src/tools/builtins/sandbox/
 import { ToolPipeline } from "../../src/tools/pipeline.js";
 import { ToolRegistry } from "../../src/tools/registry.js";
 import { truncateTables } from "../helpers/db.js";
+import { sessionPrincipal } from "../helpers/http.js";
 import { accountsFor, orgKernelTransaction } from "../helpers/identity.js";
 import { MODEL_PLUGINS_CONFIG } from "../helpers/model-plugins.js";
 import { permissionFixture } from "../helpers/permission-policy.js";
@@ -175,7 +176,10 @@ it("Request approval asks the person with the command, cwd and justification; th
   await withOrgScope(f.orgId, () =>
     k.app
       .get(ApprovalsService)
-      .decide(f.orgId, ask!.id, f.accountId, { decision: "approve", scope: "once" }),
+      .decide(f.orgId, ask!.id, sessionPrincipal(f.accountId), {
+        decision: "approve",
+        scope: "once",
+      }),
   );
   await f.step();
   expect(f.effects()).toBe(1);
@@ -210,7 +214,10 @@ it("an approved escalation is bound to its call: a changed input never matches t
   await withOrgScope(f.orgId, () =>
     k.app
       .get(ApprovalsService)
-      .decide(f.orgId, ask.id, f.accountId, { decision: "approve", scope: "once" }),
+      .decide(f.orgId, ask.id, sessionPrincipal(f.accountId), {
+        decision: "approve",
+        scope: "once",
+      }),
   );
   const candidate = ask.command!.permissionCandidate!;
   const changed = { ...candidate.binding, callInputHash: "0".repeat(64) };
@@ -574,7 +581,10 @@ it("a second escalated call with the same command but another callId asks again"
   await withOrgScope(f.orgId, () =>
     k.app
       .get(ApprovalsService)
-      .decide(f.orgId, first.id, f.accountId, { decision: "approve", scope: "once" }),
+      .decide(f.orgId, first.id, sessionPrincipal(f.accountId), {
+        decision: "approve",
+        scope: "once",
+      }),
   );
   await f.step();
   expect(f.effects()).toBe(1);
@@ -618,7 +628,10 @@ it.each(["approve-for-me", "request-approval"] as const)(
       await withOrgScope(f.orgId, () =>
         k.app
           .get(ApprovalsService)
-          .decide(f.orgId, ask.id, f.accountId, { decision: "approve", scope: "once" }),
+          .decide(f.orgId, ask.id, sessionPrincipal(f.accountId), {
+            decision: "approve",
+            scope: "once",
+          }),
       );
     }
     // a device-level authority change between the review and admission (an owner ceiling or

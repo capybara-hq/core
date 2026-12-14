@@ -22,7 +22,7 @@ import type { ApprovalRecord, ApprovalRequestInput } from "../../src/tools/appro
 import { ApprovalsService } from "../../src/tools/approvals.service.js";
 import { eventLogFor, legacyDbFor } from "../helpers/conversations.js";
 import { truncateTables } from "../helpers/db.js";
-import { asUser, cookieJar } from "../helpers/http.js";
+import { asUser, cookieJar, sessionPrincipal } from "../helpers/http.js";
 import { accountsFor, apiTokensFor } from "../helpers/identity.js";
 import { testMembers } from "../helpers/members.js";
 import { eventsOf, startKernel, type TestKernel, waitFor } from "../helpers/runs.js";
@@ -746,6 +746,31 @@ describe("Review Focus 1：两个副本并发处理同一审批", () => {
     }
   });
 
+  it("refuses bare account IDs and tokens for every tool approval scope", async () => {
+    const ask = await request();
+    const pat = await tokens.createPersonal(initiator.account.id, { name: "cli" });
+    for (const scope of ["once", "session", "always"] as const) {
+      const body = { decision: "approve", scope } as const;
+      const response = await ka.http.inject({
+        method: "POST",
+        url: `${base()}/${ask.id}/decision`,
+        headers: { authorization: `Bearer ${pat.token}`, "x-capybara-csrf": "1" },
+        payload: body,
+      });
+      expect(response.statusCode).toBe(403);
+      expect(errCode(response)).toBe("auth.session_required");
+      await expect(
+        withOrgScope(orgId, () =>
+          // A channel callback can supply a bound account ID but has no session principal.
+          svc().decide(orgId, ask.id, initiator.account.id as never, body),
+        ),
+      ).rejects.toMatchObject({ code: "auth.session_required" });
+    }
+    expect(
+      await withOrgScope(orgId, () => svc().get(orgId, ask.id, initiator.account.id)),
+    ).toMatchObject({ status: "pending" });
+  });
+
   it("approval.decided 在提交后恰好发布一次（两个服务实例并发决定）", async () => {
     const calls: KernelEventMap["approval.decided"][] = [];
     const events = new KernelEvents(createLogger("error", { write: () => {} }));
@@ -763,8 +788,11 @@ describe("Review Focus 1：两个副本并发处理同一审批", () => {
     const a = await request();
     const results = await withOrgScope(orgId, () =>
       Promise.allSettled([
-        s1.decide(orgId, a.id, initiator.account.id, { decision: "approve" }),
-        s2.decide(orgId, a.id, initiator.account.id, { decision: "approve", scope: "session" }),
+        s1.decide(orgId, a.id, sessionPrincipal(initiator.account.id), { decision: "approve" }),
+        s2.decide(orgId, a.id, sessionPrincipal(initiator.account.id), {
+          decision: "approve",
+          scope: "session",
+        }),
       ]),
     );
     expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(1);

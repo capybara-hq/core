@@ -18,6 +18,7 @@ import { SCOPE_DENIED_TOOL_TEXT } from "../../src/tools/builtins/sandbox/common.
 import { permissionCheckFailedText, ToolPipeline } from "../../src/tools/pipeline.js";
 import { ToolRegistry } from "../../src/tools/registry.js";
 import { truncateTables } from "../helpers/db.js";
+import { sessionPrincipal } from "../helpers/http.js";
 import { MODEL_PLUGINS_CONFIG } from "../helpers/model-plugins.js";
 import { permissionFixture } from "../helpers/permission-policy.js";
 import { startKernel, type TestKernel } from "../helpers/runs.js";
@@ -188,7 +189,10 @@ it.each(["Write", "Edit"])(
     await withOrgScope(f.orgId, () =>
       k.app
         .get(ApprovalsService)
-        .decide(f.orgId, approval.id, f.accountId, { decision: "approve", scope: "once" }),
+        .decide(f.orgId, approval.id, sessionPrincipal(f.accountId), {
+          decision: "approve",
+          scope: "once",
+        }),
     );
     await withOrgScope(f.orgId, () =>
       k.app.get(RunExecution).withClaim(
@@ -317,7 +321,10 @@ it("root change atomically supersedes pending discretionary cards and owes reche
     withOrgScope(f.orgId, () =>
       k.app
         .get(ApprovalsService)
-        .decide(f.orgId, approval.id, f.accountId, { decision: "approve", scope: "once" }),
+        .decide(f.orgId, approval.id, sessionPrincipal(f.accountId), {
+          decision: "approve",
+          scope: "once",
+        }),
     ),
   ).rejects.toMatchObject({ code: "approval.already_decided" });
   expect(await f.db.selectFrom("permission_call_grants").selectAll().execute()).toEqual([]);
@@ -453,7 +460,10 @@ it.each(["allow", "ask", "deny"] as const)(
         await withOrgScope(f.orgId, () =>
           k.app
             .get(ApprovalsService)
-            .decide(f.orgId, ask.id, f.accountId, { decision: "approve", scope: "once" }),
+            .decide(f.orgId, ask.id, sessionPrincipal(f.accountId), {
+              decision: "approve",
+              scope: "once",
+            }),
         );
         await withOrgScope(f.orgId, () =>
           k.app.get(RunExecution).withClaim(
@@ -570,7 +580,7 @@ it("owner refuses a directory proposal for file-only intent without lending pare
     { directoryScope: "call" },
   ]);
   await withOrgScope(f.orgId, () =>
-    k.app.get(ApprovalsService).decide(f.orgId, ask.id, f.accountId, {
+    k.app.get(ApprovalsService).decide(f.orgId, ask.id, sessionPrincipal(f.accountId), {
       decision: "deny",
       reason: "Only the target file was intended; I do not approve its directory.",
     }),

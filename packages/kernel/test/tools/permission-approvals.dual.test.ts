@@ -35,6 +35,7 @@ import { PermissionApprovalJobs } from "../../src/tools/permission-approval-jobs
 import { ToolPipeline } from "../../src/tools/pipeline.js";
 import { ToolRegistry } from "../../src/tools/registry.js";
 import { truncateTables } from "../helpers/db.js";
+import { sessionPrincipal } from "../helpers/http.js";
 import { MODEL_PLUGINS_CONFIG } from "../helpers/model-plugins.js";
 import { permissionFixture } from "../helpers/permission-policy.js";
 import { startKernel, type TestKernel, waitFor } from "../helpers/runs.js";
@@ -200,7 +201,10 @@ it("human decision survives loss immediately after commit without profile change
   await withOrgScope(f.orgId, () =>
     a.app
       .get(ApprovalsService)
-      .decide(f.orgId, f.ask.id, f.accountId, { decision: "approve", scope: "once" }),
+      .decide(f.orgId, f.ask.id, sessionPrincipal(f.accountId), {
+        decision: "approve",
+        scope: "once",
+      }),
   );
   expect(
     (await f.db.selectFrom("runs").select("status").where("id", "=", f.runId).executeTakeFirst())
@@ -237,7 +241,10 @@ it("profile writer wins before late click", async () => {
   const click = withOrgScope(f.orgId, () =>
     a.app
       .get(ApprovalsService)
-      .decide(f.orgId, f.ask.id, f.accountId, { decision: "approve", scope: "once" }),
+      .decide(f.orgId, f.ask.id, sessionPrincipal(f.accountId), {
+        decision: "approve",
+        scope: "once",
+      }),
   );
   const outcome = click.catch((e) => e);
   await entered.promise;
@@ -258,7 +265,10 @@ it("click wins but resume sees newer profile", async () => {
   await withOrgScope(f.orgId, () =>
     a.app
       .get(ApprovalsService)
-      .decide(f.orgId, f.ask.id, f.accountId, { decision: "approve", scope: "once" }),
+      .decide(f.orgId, f.ask.id, sessionPrincipal(f.accountId), {
+        decision: "approve",
+        scope: "once",
+      }),
   );
   await withOrgScope(f.orgId, () =>
     b.app.get(PermissionProfilesService).set(f.orgId, f.conversationId, f.accountId, {
@@ -497,7 +507,7 @@ it("duplicate reordered recheck and lost response converge while a mandatory wai
     )?.status,
   ).toBe("pending");
   await withOrgScope(f.orgId, () =>
-    a.app.get(ApprovalsService).decide(f.orgId, "mandatory", f.accountId, {
+    a.app.get(ApprovalsService).decide(f.orgId, "mandatory", sessionPrincipal(f.accountId), {
       decision: "deny",
       reason: "Mandatory control settled",
     }),
@@ -511,7 +521,10 @@ it("duplicate reordered recheck and lost response converge while a mandatory wai
   await withOrgScope(f.orgId, () =>
     b.app
       .get(ApprovalsService)
-      .decide(f.orgId, current.id, f.accountId, { decision: "approve", scope: "once" }),
+      .decide(f.orgId, current.id, sessionPrincipal(f.accountId), {
+        decision: "approve",
+        scope: "once",
+      }),
   );
   await runOwed(f);
   await withOrgScope(f.orgId, () =>
@@ -810,7 +823,10 @@ it("system reset reaches scheduled child without lending interactive call author
   await withOrgScope(f.orgId, () =>
     a.app
       .get(ApprovalsService)
-      .decide(f.orgId, f.ask.id, f.accountId, { decision: "approve", scope: "once" }),
+      .decide(f.orgId, f.ask.id, sessionPrincipal(f.accountId), {
+        decision: "approve",
+        scope: "once",
+      }),
   );
   const childId = randomUUID(),
     childRunId = randomUUID(),
@@ -991,7 +1007,7 @@ it.each(["request-approval", "approve-for-me", "full-access"] as const)(
   async (profile) => {
     const f = await pending();
     await withOrgScope(f.orgId, () =>
-      a.app.get(ApprovalsService).decide(f.orgId, f.ask.id, f.accountId, {
+      a.app.get(ApprovalsService).decide(f.orgId, f.ask.id, sessionPrincipal(f.accountId), {
         decision: "deny",
         reason: "Do not grant this directory.",
       }),

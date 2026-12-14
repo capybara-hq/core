@@ -27,6 +27,7 @@ import {
 import { eventLogFor, legacyDbFor } from "../helpers/conversations.js";
 import { truncateTables } from "../helpers/db.js";
 import { builtinsOff } from "../helpers/disabled-tools.js";
+import { sessionPrincipal } from "../helpers/http.js";
 import { eventsOf } from "../helpers/runs.js";
 import { webCaller } from "../helpers/step-context.js";
 import { seedConversation } from "../helpers/tool-fixtures.js";
@@ -341,7 +342,7 @@ describe("per-call policy keys", () => {
   it("an approved call whose policy denies on resume returns the reason and never runs (precheck)", async () => {
     expect((await runStep([call("c1", "x.flip")])).kind).toBe("suspended");
     const row = await approvalOf("c1");
-    await approvals.decide(seed.orgId, row?.id ?? "", seed.accountId, {
+    await approvals.decide(seed.orgId, row?.id ?? "", sessionPrincipal(seed.accountId), {
       decision: "approve",
       scope: "once",
     });
@@ -383,7 +384,7 @@ describe("per-call policy keys", () => {
       summary: { zh: "做 x.personal", en: "Do x.personal" },
       scopes: ["once", "session", "always"],
     });
-    await approvals.decide(seed.orgId, row?.id ?? "", seed.accountId, {
+    await approvals.decide(seed.orgId, row?.id ?? "", sessionPrincipal(seed.accountId), {
       decision: "approve",
       scope: "always",
     });
@@ -412,7 +413,10 @@ describe("per-call policy keys", () => {
     for (const scope of ["always", "session"] as const) {
       expect(
         await codeOf(
-          approvals.decide(seed.orgId, id, seed.accountId, { decision: "approve", scope }),
+          approvals.decide(seed.orgId, id, sessionPrincipal(seed.accountId), {
+            decision: "approve",
+            scope,
+          }),
         ),
       ).toBe("approval.scope_not_allowed");
     }
@@ -423,7 +427,10 @@ describe("per-call policy keys", () => {
       .where("conversation_id", "=", seed.conversationId)
       .execute();
     expect(grants).toEqual([]);
-    await approvals.decide(seed.orgId, id, seed.accountId, { decision: "approve", scope: "once" });
+    await approvals.decide(seed.orgId, id, sessionPrincipal(seed.accountId), {
+      decision: "approve",
+      scope: "once",
+    });
     expect(await pipeline().runStep(stepCtx())).toEqual({ kind: "done" });
     expect(calls).toEqual([{ op: "x.org" }]);
   });

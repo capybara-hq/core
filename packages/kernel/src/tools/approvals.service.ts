@@ -57,6 +57,7 @@ import { ExtensionRegistry } from "../extensions/registry.js";
 import { loadPeople, type PersonRef } from "../identity/account-avatar.js";
 import { audit } from "../identity/audit.js";
 import { sha256Hex } from "../identity/hash.js";
+import { decisionSessionAccountId, type Principal } from "../identity/principal.js";
 import { KernelConfigService } from "../infra/config/kernel-config.service.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import {
@@ -1743,21 +1744,15 @@ export class ApprovalsService {
     return view;
   }
 
-  /**
-   * 处理审批：事务内 `SELECT … FOR UPDATE` 审批行并实时重读处理人角色（R5）；不能处理 → `approval.not_found`，
-   * 非 pending 或已过期 → `approval.already_decided`。同一事务写状态、授权（`session` → 会话授权，
-   * `always` → 发起人 × agent × 工具）、`approval_decided` 事件（幂等键 `approval_decided:<id>`）与审计；
-   * 提交后发布事件并调用 `onDecided`。
-   */
+  /** Human decisions only. Panel grant settlement and automated review have separate entry points
+   * and cannot produce session evidence. Recheck the decider's authority under the approval lock. */
   async decide(
     orgId: string,
     id: string,
-    accountId: string,
+    principal: Principal,
     body: DecisionInput,
-    actorTokenId?: string,
-    via: DecisionVia = "web",
-    sessionAccountId?: string,
   ): Promise<ApprovalRecord> {
+    const accountId = decisionSessionAccountId(principal);
     const kind = await this.db
       .selectFrom("approvals")
       .select("kind")
@@ -1766,16 +1761,7 @@ export class ApprovalsService {
       .executeTakeFirst();
     if (!kind) throw notFound();
     if (kind.kind === "network") {
-      return this.decideNetwork(
-        orgId,
-        id,
-        accountId,
-        body,
-        actorTokenId,
-        via,
-        {},
-        sessionAccountId,
-      );
+      return this.decideNetwork(orgId, id, accountId, body, undefined, "web", {}, accountId);
     }
     if (body.hosts !== undefined) {
       throw new ApiError("validation_failed", "hosts are only for network asks", [
@@ -1783,20 +1769,12 @@ export class ApprovalsService {
       ]);
     }
     if (kind.kind === "git") {
-      return this.decideGit(orgId, id, accountId, body, actorTokenId, via);
+      return this.decideGit(orgId, id, accountId, body, undefined, "web");
     }
     if (kind.kind === "command") {
-      return this.decideCommand(orgId, id, accountId, body, actorTokenId, via, sessionAccountId);
+      return this.decideCommand(orgId, id, accountId, body, undefined, "web", accountId);
     }
-    const outcome = await this.decideToolIn(
-      orgId,
-      id,
-      accountId,
-      body,
-      actorTokenId,
-      via,
-      sessionAccountId,
-    );
+    const outcome = await this.decideToolIn(orgId, id, accountId, body);
     // a leak refusal committed only the leaked paths (the approval stays pending), then refuses
     if ("leaked" in outcome) {
       throw new ApiError(
@@ -2720,22 +2698,19 @@ export class ApprovalsService {
   private decideToolIn(
     orgId: string,
     id: string,
-    accountId: string,
+    sessionAccountId: string,
     body: DecisionInput,
-    actorTokenId: string | undefined,
-    via: DecisionVia,
-    sessionAccountId?: string,
   ): Promise<DecideOutcome> {
     return this.decideTx(
       orgId,
       id,
-      accountId,
+      sessionAccountId,
       body,
-      actorTokenId,
       undefined,
       undefined,
       undefined,
-      via,
+      undefined,
+      "web",
       sessionAccountId,
     );
   }
@@ -2915,19 +2890,18 @@ export class ApprovalsService {
       (before.detail && "class" in before.detail && before.detail.class === "private"
         ? before.detail
         : undefined);
+    const confirmedByOwner =
+      via === "web" &&
+      actorTokenId === undefined &&
+      sessionAccountId === accountId &&
+      before.requestedFor === accountId;
     const ownerDecision =
       approved &&
       deviceAsk &&
       (Boolean(deviceAsk.machineId) ||
         (await this.devices.needsOwnerDecision(orgId, deviceAsk.deviceId)));
     if (ownerDecision && deviceAsk) {
-      if (
-        actorTokenId !== undefined ||
-        (before.command && scope !== "once") ||
-        via !== "web" ||
-        sessionAccountId !== accountId ||
-        before.requestedFor !== accountId
-      )
+      if (!confirmedByOwner || (before.command && scope !== "once"))
         throw new ApiError(
           "auth.session_required",
           "Review this device operation in your signed-in session.",
@@ -2999,10 +2973,7 @@ export class ApprovalsService {
         scope,
         ...(approved &&
           before.kind === "tool" &&
-          via === "web" &&
-          actorTokenId === undefined &&
-          sessionAccountId === accountId &&
-          before.requestedFor === accountId &&
+          confirmedByOwner &&
           scope === "once" && {
             detail: JSON.stringify({ ...(locked.detail as object | null), sessionConfirmed: true }),
           }),

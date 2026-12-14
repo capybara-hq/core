@@ -565,20 +565,19 @@ describe("what an ask offers (device-provider spec §6.3)", () => {
     const a = await blockedAsk(dialInDevice, ["b.dev"]);
     expect(a.scopes).toEqual(["always"]);
     expect((a.detail as { appliesAt?: string } | null)?.appliesAt).toBe("next-command");
-    // decided from IM: the device's change says so
-    await withOrgScope(orgId, () =>
-      approvals().decide(
-        orgId,
-        a.id,
-        s.accountId,
-        { decision: "approve", scope: "always" },
-        undefined,
-        "im",
+    await expect(
+      withOrgScope(orgId, () =>
+        approvals().decide(orgId, a.id, s.accountId as never, {
+          decision: "approve",
+          scope: "always",
+        }),
       ),
-    );
+    ).rejects.toMatchObject({ code: "auth.session_required" });
+    const accepted = await decide(a.id, { decision: "approve", scope: "always" });
+    expect(accepted.statusCode, accepted.body).toBe(200);
     const d = await deviceView(dialInDevice);
     expect(d.sandbox.allowedDomains).toEqual(["a.dev", "b.dev"]);
-    expect(d.sandbox.recent[0]).toMatchObject({ via: "im" });
+    expect(d.sandbox.recent[0]).toMatchObject({ via: "web" });
     expect(await runGrantsOf(a.runId, dialInDevice)).toEqual([]);
     expect(await keptResultOf(a)).toMatch(/it applies from the next command\./);
   });

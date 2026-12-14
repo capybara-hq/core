@@ -38,6 +38,7 @@ import { type BuiltinHandler, type ResolvedTool, specHash } from "../../src/tool
 import { eventLogFor, legacyDbFor } from "../helpers/conversations.js";
 import { truncateTables } from "../helpers/db.js";
 import { builtinsOff } from "../helpers/disabled-tools.js";
+import { sessionPrincipal } from "../helpers/http.js";
 import { enableExtensions, eventsOf } from "../helpers/runs.js";
 import { webCaller } from "../helpers/step-context.js";
 import { seedConnector, seedConversation } from "../helpers/tool-fixtures.js";
@@ -824,7 +825,7 @@ describe("trial runs (spec §7)", () => {
     const { outcome } = await runCalls([{ id: "c1", name: tool.key, input: {} }]);
     expect(outcome).toMatchObject({ kind: "suspended", waitingFor: { kind: "approval" } });
     const [row] = await approvalRows();
-    await approvals.decide(seed.orgId, (row as { id: string }).id, decider, {
+    await approvals.decide(seed.orgId, (row as { id: string }).id, sessionPrincipal(decider), {
       decision: "approve",
       scope,
     });

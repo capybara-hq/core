@@ -11,6 +11,7 @@ import { browserPrivateHosts } from "../../src/sandbox/private-hosts.js";
 import { DeviceProviders } from "../../src/sandbox/providers.js";
 import { ApprovalsService } from "../../src/tools/approvals.service.js";
 import { legacyDbFor } from "../helpers/conversations.js";
+import { sessionPrincipal } from "../helpers/http.js";
 import { accountsFor, apiTokensFor } from "../helpers/identity.js";
 import {
   createOrg,
@@ -304,17 +305,15 @@ it("only an interactive owner can approve the Browser's private host for this ex
     payload,
   });
   expect(denied.json().error.code).toBe("auth.session_required");
-  for (const via of ["im", "web"] as const)
+  const actorSession = sessionPrincipal(accountId);
+  for (const actor of [
+    { ...actorSession, sessionId: "" },
+    { ...actorSession, via: "pat" as const, tokenId: randomUUID() },
+  ]) {
     await expect(
-      withOrgScope(orgId, () =>
-        approvals.decide(orgId, req.id, accountId, payload, undefined, via),
-      ),
+      withOrgScope(orgId, () => approvals.decide(orgId, req.id, actor, payload)),
     ).rejects.toMatchObject({ code: "auth.session_required" });
-  await expect(
-    withOrgScope(orgId, () =>
-      approvals.decide(orgId, req.id, accountId, payload, randomUUID(), "web", accountId),
-    ),
-  ).rejects.toMatchObject({ code: "auth.session_required" });
+  }
   const who = { orgId, deviceId, accountId, conversationId };
   expect(await browserPrivateHosts(db, who)).toEqual([]);
   const accepted = await owner({ method: "POST", url: route, payload });
