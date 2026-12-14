@@ -12,10 +12,19 @@ import {
   type ExtensionDbLoginRow,
   extensionDbIdentity,
   parseExtensionDbLoginChanged,
+  pluginSchemaName,
   publishExtensionDbLoginChanged,
 } from "../../src/db/extension-db.js";
 import { isAuthenticationFailure } from "../../src/db/extension-db-pool.js";
 import { extensionLoginName } from "../../src/db/extension-login-name.js";
+import { pluginSchemaName as workerSchemaName } from "../../src/db/plugin-schema-name.js";
+import { handoffTable } from "../../src/infra/database/extension-handoff.js";
+
+it("uses the same schema for worker queries, host provisioning and durable handoff", () => {
+  expect(pluginSchemaName).toBe(workerSchemaName);
+  expect(workerSchemaName("test-db-left")).toBe("plugin_test_db_left");
+  expect(handoffTable("test-db-left")).toBe("plugin_test_db_left._capybara_effect_handoff");
+});
 
 const keyring = createKeyring(randomBytes(32), []);
 const url =

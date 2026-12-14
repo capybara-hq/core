@@ -22,12 +22,11 @@ import type {
   ExtensionEffectEnvelope,
 } from "../../ctx/durable-effects.service.js";
 import { guardDb } from "../../ctx/guard-db.js";
-import { pluginSchemaName } from "../../db/extension-db.js";
+import { pluginSchemaName } from "../../db/plugin-schema-name.js";
 import { pinSigningKey } from "../../infra/database/extension-effect-key-lock.js";
 import { appendEffect } from "../../infra/database/extension-handoff.js";
 import { withOrgScope } from "../../infra/database/org-scope.js";
 import { linkSignals } from "../../linked-signal.js";
-import { MODEL_FIXTURE_PLUGINS } from "../isolation-test-seam.js";
 import { ChildConnectorSessions } from "./child-connector.js";
 import { childDb, type DbInvocation } from "./child-db.js";
 import {
@@ -58,6 +57,7 @@ import { readPreview } from "./codecs/file-preview.js";
 import { MODEL_TRANSFERS } from "./codecs/model-transfer.js";
 import { storageNamingConfig } from "./codecs/object-store.js";
 import { ChildTarget } from "./codecs/target-wire.js";
+import { MODEL_FIXTURE_PLUGINS } from "./model-fixture-names.js";
 import {
   PG_ACQUIRE_MAX_SECONDS,
   PG_ACQUIRE_METRIC,

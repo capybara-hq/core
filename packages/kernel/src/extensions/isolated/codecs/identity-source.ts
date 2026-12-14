@@ -17,6 +17,7 @@ import { type ConfigField, configFields, getPath } from "../../../config/fields.
 import type { KernelExtensionContext } from "../../../ctx/create-ctx.js";
 import { platformField } from "../../org-levels.js";
 import { IsolatedRpcError } from "../rpc-frame.js";
+import { identityCallbackReply, oauthId, reference, url } from "./identity-wire.js";
 import { type CodecInvocation, codecValue, type ExtensionCodec } from "./index.js";
 
 export const identitySourceCodec = {
@@ -27,39 +28,11 @@ export const identitySourceCodec = {
 /** Only the host adapter sets this marker. The child never sees it or supplies a revision. */
 export const isolatedIdentityRevision = Symbol("isolatedIdentityRevision");
 const IDENTITY_LIMIT = 64 * 1024;
-const url = z.string().max(8192);
 const token = z.string().min(1).max(8192);
-const oauthId = z.string().min(1).max(512);
-const publicConfig = z.record(z.string(), z.unknown());
-const reference = z.string().regex(/^[0-9a-f]{32}$/);
-const authorize = z.strictObject({
-  config: publicConfig,
-  redirectUri: url,
-  state: oauthId,
-  nonce: oauthId,
-  codeChallenge: oauthId.optional(),
-  codeChallengeMethod: z.literal("S256").optional(),
-});
-const callback = z.strictObject({
-  config: publicConfig,
-  exchange: reference,
-  redirectUri: url,
-  nonce: oauthId,
-});
-/**
- * The isolated callback's reply: the evidence of the kernel's exchange, or the one closed refusal
- * a plugin may report (an `IdentitySourceRefused` in the child). No message text crosses.
- */
-const proof = z.union([
-  z.strictObject({ evidence: reference }),
-  z.strictObject({ refused: z.literal("account_not_allowed") }),
-]);
-/** The closed refusal an isolated child sends for an `IdentitySourceRefused` (no message text). */
-export const IDENTITY_REFUSED_REPLY = Object.freeze({ refused: "account_not_allowed" as const });
 
 /**
  * Host-only: an isolated sign-in refused by policy, by the kernel's allowed-tenants check or by
- * the plugin's closed refusal ({@link IDENTITY_REFUSED_REPLY}). Built only by kernel code, never
+ * the plugin's closed refusal (see identity-wire.ts). Built only by kernel code, never
  * from a child's data; the SSO flow answers it with `sso.account_not_allowed`.
  */
 export class IsolatedIdentityRefused extends Error {
@@ -76,10 +49,6 @@ const accessTokenResponse = z.object({ access_token: token, token_type: z.string
 const refuse = (): never => {
   throw new IsolatedRpcError("refused");
 };
-
-export const identityAuthorizeRequest = (value: unknown) => codecValue(authorize, value);
-export const identityCallbackRequest = (value: unknown) => codecValue(callback, value);
-export const identityCallbackReply = (value: unknown) => codecValue(proof, value);
 
 /** Longest public list field, and so allowed-tenant list, the broker reads (Google allows 50). */
 const MAX_PUBLIC_LIST = 64;

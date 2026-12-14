@@ -10,7 +10,10 @@ import { KERNEL_LOGGER, KERNEL_POOL, KEYRING } from "../infra/tokens.js";
 import { type ExtensionDbCredentials, RotatingExtensionPool } from "./extension-db-pool.js";
 import { extensionLoginName } from "./extension-login-name.js";
 import { type ExtensionDbLoginsTable, kernelDb } from "./kernel-schema.js";
+import { pluginSchemaName } from "./plugin-schema-name.js";
 import { createDbOnPool } from "./pool.js";
+
+export { pluginSchemaName };
 
 export type ExtensionDbConnection = {
   login: string;
@@ -296,10 +299,6 @@ export function parseExtensionDbLoginChanged(
   if (typeof revision !== "number" || !Number.isSafeInteger(revision) || revision < 1)
     return undefined;
   return { name, revision };
-}
-
-export function pluginSchemaName(name: string): string {
-  return `plugin_${name.replaceAll("-", "_")}`;
 }
 
 const extensionLoginCheck = `

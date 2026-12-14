@@ -7,11 +7,7 @@ import {
   type KernelIsolationTestSeams,
 } from "../lifecycle/tokens.js";
 import type { IsolatedSectionGrant } from "./isolated/admission.js";
-
-export const MODEL_FIXTURE_PLUGINS = Object.freeze({
-  fake: "model-fake",
-  load: "isolation-load-model",
-} as const);
+import { MODEL_FIXTURE_PLUGINS } from "./isolated/model-fixture-names.js";
 
 type Revision = { plugin: string; version: string; sha512: string | null };
 

@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { type Kysely, sql } from "kysely";
 import type { ExtensionEffectEnvelope } from "../../ctx/durable-effects.service.js";
 import { ExtensionEffectFailure } from "../../ctx/durable-failure.js";
-import { pluginSchemaName } from "../../db/extension-db.js";
+import { pluginSchemaName } from "../../db/plugin-schema-name.js";
 
 export const isExtensionTransaction = (db: Kysely<unknown>): boolean => db.isTransaction;
 
