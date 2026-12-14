@@ -859,7 +859,25 @@ describe("protocol 9 admission", () => {
         }),
       );
       const c = await f.dial();
-      expect((await c.frame()).type).toBe("ready");
+      const ready = await c.frame();
+      expect(ready.type).toBe("ready");
+      const opts = { timeoutMs: 9000, expectedConnectionId: String(ready.connectionId) };
+      const target = { machineId: f.machineId, service: "ext.agent", placementId: "original" };
+      const hostStop = { op: "service.stopHost", ...target };
+      await expect(
+        relay.request(f.deviceId, { ...hostStop, machineId: randomUUID() }, opts),
+      ).rejects.toMatchObject({ notSent: true });
+      const stopping = relay.request(f.deviceId, hostStop, opts);
+      const sent = await Promise.race([
+        c.frame(),
+        stopping.then(() => {
+          throw new Error("Unexpected stop response");
+        }),
+      ]);
+      expect(sent.body).toEqual(hostStop);
+      const receipt = { ok: true, result: target };
+      c.ws.send(JSON.stringify({ type: "res", id: sent.id, body: receipt }));
+      await expect(stopping).resolves.toEqual(receipt);
       c.ws.send(
         JSON.stringify({
           type: "event",

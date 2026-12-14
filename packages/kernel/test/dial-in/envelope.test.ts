@@ -1,9 +1,11 @@
 import { parseDialInMachineFrame } from "@capybara-hq/plugin-sdk";
 import { describe, expect, it, vi } from "vitest";
 import {
+  cleanupBody,
   GATEWAY_NOT_SENT,
   readStoredResult,
   storedResult,
+  timedBody,
   wireFrameOf,
 } from "../../src/dial-in/envelope.js";
 
@@ -63,6 +65,26 @@ describe("the dial-in envelope between the relay and the gateway", () => {
     expect(wireFrameOf(queued, { ...machine, maxFrameBytes: 8192 })).toMatchObject({ id: "q-1" });
   });
 
+  it("dispatches a host stop only to its authenticated enrollment on its pinned socket", () => {
+    const machineId = "80000000-0000-4000-8000-000000000001";
+    const body = { op: "service.stopHost", service: "ext.agent", machineId, placementId: "p1" };
+    const queued = (fields: unknown) =>
+      JSON.stringify({ ...conn, type: "req", id: "q", deadlineMs: 500, body: fields });
+    const target = { ...conn, machineId };
+    expect(cleanupBody(body)).toBe(true);
+    expect(timedBody(body)).toBe(false);
+    expect(wireFrameOf(queued(body), target)).toMatchObject({ send: { body } });
+    expect(wireFrameOf(queued(body), machine)).toHaveProperty("refuse");
+    expect(wireFrameOf(queued(body), { ...target, connectionId: "new" })).toHaveProperty("refuse");
+    for (const bad of [
+      { name: body.service },
+      { placementId: undefined },
+      { machineId: undefined },
+    ]) {
+      expect(wireFrameOf(queued({ ...body, ...bad }), target)).toHaveProperty("refuse");
+    }
+  });
+
   it("a cancel always goes out; a stop only to the machine it names", () => {
     expect(wireFrameOf(JSON.stringify({ type: "cancel", id: "q-1" }), machine)).toMatchObject({
       send: { type: "cancel", id: "q-1" },
@@ -99,7 +121,7 @@ describe("the dial-in envelope between the relay and the gateway", () => {
   });
 });
 
-import { timedBody, timedFrame, transitClock } from "../../src/dial-in/envelope.js";
+import { timedFrame, transitClock } from "../../src/dial-in/envelope.js";
 
 describe("protocol 9 deadline budgets", () => {
   it("charges ten seconds of transit despite an eight second replica offset", async () => {

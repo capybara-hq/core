@@ -2,6 +2,7 @@ import {
   type DialInKernelFrame,
   deadlineBudgetMs,
   parseDeadline,
+  parseHostServiceStop,
   SERVICE_NETWORK_MAX_LEASE_MS,
 } from "@capybara-hq/plugin-sdk";
 
@@ -72,6 +73,13 @@ export type WireDecision =
 const isRecord = (v: unknown): v is Record<string, unknown> =>
   typeof v === "object" && v !== null && !Array.isArray(v);
 
+/** Snapshot the exact target before waiting for a connection. Reparse at final dispatch. */
+export function hostStopOf(body: unknown) {
+  if (!isRecord(body) || body.op !== "service.stopHost") return;
+  const { op: _, ...fields } = body;
+  return parseHostServiceStop(fields);
+}
+
 /**
  * What the holder sends for one queued item (`raw`, as popped from the list) on its connection:
  * the kernel frame without the kernel-internal fields, or why it does not send it. A request goes
@@ -98,6 +106,13 @@ export function wireFrameOf(
         refuse: "The machine's connection changed before the request was sent; retry it",
         id,
       };
+    try {
+      const stop = hostStopOf(body);
+      if (stop && stop.machineId !== conn.machineId)
+        return { refuse: "Host stop belongs to another enrollment", id };
+    } catch {
+      return { refuse: "Invalid host stop target", id };
+    }
     const send: DialInKernelFrame = { type: "req", id, deadlineMs, body };
     return {
       send,
@@ -224,6 +239,7 @@ export function cleanupBody(body: unknown): boolean {
     (body.op === "lowerCeiling" ||
       body.op === "kill" ||
       body.op === "stopTree" ||
+      body.op === "service.stopHost" ||
       body.op === "service.stop")
   );
 }

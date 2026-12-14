@@ -3,7 +3,9 @@ import {
   DeviceOfflineError,
   DialInAnswerTimeoutError,
   type ExtensionContext,
+  parseHostServiceStop,
 } from "@capybara-hq/plugin-sdk";
+import { parseDeviceFrame } from "@capybara-hq/plugin-sdk/device-protocol";
 import { Inject, Injectable } from "@nestjs/common";
 import type { Redis } from "ioredis";
 import { deviceNotFound, machineRevoked } from "../devices/errors.js";
@@ -19,6 +21,7 @@ import {
 } from "../sandbox/request-not-sent.js";
 import {
   type DialInConnectionFence,
+  hostStopOf,
   type QueuedCancel,
   type QueuedRequest,
   type QueuedStop,
@@ -260,6 +263,7 @@ export class DialInRelay {
    */
   async notify(deviceId: string, body: unknown, deadlineMs = 30_000): Promise<boolean> {
     try {
+      if (hostStopOf(body)) return false;
       const queuedAt = await this.transitStart(body);
       if (!(await this.online(deviceId))) return false;
       const current = await this.targets.current(deviceId);
@@ -312,6 +316,12 @@ export class DialInRelay {
   async request(deviceId: string, body: unknown, opts: DialInRequestOptions): Promise<unknown> {
     const signal = opts.signal ?? new AbortController().signal;
     signal.throwIfAborted();
+    const stop = hostStopOf(body);
+    if (stop) {
+      if (!opts.expectedConnectionId)
+        throw new DeviceRequestNotSentError("Host stop requires a pinned connection");
+      body = { op: "service.stopHost", ...stop };
+    }
     const queuedAt = await this.transitStart(body);
     let current: DeviceConnectionInfo;
     try {
@@ -473,6 +483,19 @@ export class DialInRelay {
         await this.quietly("delete the result", deviceId, () => this.redis.del(deviceResKey(id)));
         // only the gateway's marker says a request never reached the machine
         if (r.res.notSent !== undefined) throw new DeviceRequestNotSentError(r.res.notSent);
+        if (stop) {
+          const response = r.res.body;
+          if (
+            typeof response === "object" &&
+            response !== null &&
+            "ok" in response &&
+            response.ok === false
+          )
+            return response;
+          const ack = parseDeviceFrame(response, "res");
+          if (!ack.ok) throw new Error("Missing host stop receipt");
+          parseHostServiceStop(ack.result, stop);
+        }
         return r.res.body;
       }
       if (r.error instanceof Error) {
