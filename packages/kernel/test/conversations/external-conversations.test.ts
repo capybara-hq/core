@@ -535,7 +535,12 @@ describe("targets and the first message", () => {
     await waitFor(async () => (await deliveredSeq(id)) === "1", 30_000, "the start settled");
     const start = seen.find((s) => s.method === "start" && s.conversationId === id);
     // The start handle belongs to the owner and is bound to the conversation's device.
-    expect(start?.live).toEqual({ orgId, accountId: ownerId, deviceId: device });
+    expect(start?.live).toEqual({
+      orgId,
+      accountId: ownerId,
+      deviceId: device,
+      invocation: { conversationId: id, call: "start", messageId: expect.any(String) },
+    });
     expect(personOf(start?.person)).toBeNull();
     // Deliver a device-bound call after resetting the probe, before the targets call is recorded.
     hold = true;
@@ -545,8 +550,14 @@ describe("targets and the first message", () => {
     await release();
     await waitFor(async () => (await deliveredSeq(id)) === "2");
     const sent = seen.find((s) => s.method === "send" && s.conversationId === id);
-    expect(sent?.live).toEqual({ orgId, accountId: ownerId, deviceId: device });
+    expect(sent?.live).toEqual({
+      orgId,
+      accountId: ownerId,
+      deviceId: device,
+      invocation: { conversationId: id, call: "send", messageId: expect.any(String) },
+    });
 
+    expect(personOf(sent?.person)).toBeNull();
     const listed = await owner({
       method: "GET",
       url: `/api/v1/orgs/${orgId}/conversation-targets`,
