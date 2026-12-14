@@ -10,6 +10,8 @@ import { KERNEL_MIGRATIONS_DIR } from "../../src/kernel.js";
 import { reserveDeviceAllocation } from "../../src/sandbox/provider-allocation.js";
 import { currentAllocation, hostInspectionRoute } from "../../src/sandbox/provider-inspection.js";
 
+import { handlesFor } from "../helpers/identity.js";
+
 let pg: Awaited<ReturnType<typeof startTestPostgres>>, raw: ReturnType<typeof createDb>;
 beforeAll(async () => {
   pg = await startTestPostgres();
@@ -26,6 +28,7 @@ afterAll(async () => {
 const origin = { engineId: "host-engine", deploymentId: "host-deployment" };
 it("refuses missing, reserved, mismatched, retired and ambiguous instances on fresh ledger reads", async () => {
   const db = kernelDb(raw);
+  const h = handlesFor(raw);
   const load = currentAllocation(db, origin);
   const lookup = () => load("one", "d");
   await withOrgScope("two", async () => {
@@ -35,23 +38,21 @@ it("refuses missing, reserved, mismatched, retired and ambiguous instances on fr
     await expect(lookup()).rejects.toThrow();
     async function reserve() {
       return (
-        await db
-          .transaction()
-          .execute((tx) =>
-            reserveDeviceAllocation(tx, {
-              org_id: "one",
-              device_id: "d",
-              provider: "device-e2b",
-              deployment_id: origin.deploymentId,
-              engine_id: origin.engineId,
-              profile_digest: "a".repeat(64),
-              resource_role: "instance",
-              instance_generation: randomUUID(),
-              fence: 1,
-              cleanup_credential_ref: randomUUID(),
-              parent_fs_allocation_id: null,
-            }),
-          )
+        await h.txHost.run(() =>
+          reserveDeviceAllocation(h.db, {
+            org_id: "one",
+            device_id: "d",
+            provider: "device-e2b",
+            deployment_id: origin.deploymentId,
+            engine_id: origin.engineId,
+            profile_digest: "a".repeat(64),
+            resource_role: "instance",
+            instance_generation: randomUUID(),
+            fence: 1,
+            cleanup_credential_ref: randomUUID(),
+            parent_fs_allocation_id: null,
+          }),
+        )
       ).row;
     }
     async function bind(id: string, resource: string) {
