@@ -118,5 +118,5 @@ process.once("message", (input: Input) => {
       () => process.send?.({ stage: "done" }),
       (error) => process.send?.({ stage: "error", error: String(error) }),
     )
-    .finally(() => process.disconnect());
+    .finally(() => process.disconnect?.());
 });
