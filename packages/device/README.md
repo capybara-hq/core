@@ -345,8 +345,12 @@ A confirmed settlement removes the old key. A missing reply leaves the outcome u
 The program keeps at most eight previous keys, preferring pending confirmations and their
 replacement keys, then newer records. If a key was evicted, lost or unreadable, check that
 the old work has stopped and use owner retirement on the device page. A failed current key
-does not prevent sign-in. Automatic settlement stays off until the key is restored and the
-program restarted, or you enroll again.
+does not prevent sign-in. If you restore the original key before reconnecting, restart the
+program to use it. Once the device page says automatic cleanup is unavailable, restoring
+the key alone cannot clear that warning. Sign in again to create a new enrollment. To clear
+the old work automatically, the device must prove a reboot with the original key on the new
+enrollment. If that proof is unavailable, verify that the old work has stopped before
+retiring it on the device page.
 
 The program verifies the sealed
 runtime at startup. On macOS, sandboxed execution also requires a successful self-check. If
