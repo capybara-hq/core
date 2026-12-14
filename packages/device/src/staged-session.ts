@@ -10,6 +10,7 @@ import {
 import {
   DEVICE_DIAL_IN_PROTOCOL,
   type DeviceConsentChanged,
+  type DeviceContainmentChanged,
   type DeviceHello,
   type DeviceResponse,
   type DeviceResponseBody,
@@ -192,7 +193,7 @@ const REFUSED_WHILE_DRAINING = new Set([
 const CONTROLS = new Set(["create", "resume", "suspend", "destroy", "settings"]);
 
 /** The events a session sends. */
-export type StagedEvent = DeviceConsentChanged | ServiceEventMessage;
+export type StagedEvent = DeviceConsentChanged | ServiceEventMessage | DeviceContainmentChanged;
 
 /** The instance lifecycle. The envelope's stop and drain apply to the entire connection. */
 export interface StagedMachineControl {
@@ -213,7 +214,7 @@ export interface StagedSession {
    * Sends an event body on this connection once it is ready. False when it is not ready or the
    * frame does not fit the connection's capacity (nothing is sent).
    */
-  event(body: DeviceConsentChanged | ServiceEventMessage): boolean;
+  event(body: StagedEvent): boolean;
 }
 
 /** The program facts a hello's envelope carries (`DialInMachineFrame`'s `program`). */
@@ -386,9 +387,7 @@ export function serveStagedSession(
   } satisfies DialInMachineFrame;
   let ready: { connectionId: string; maxFrameBytes: number; binary: boolean } | undefined;
   /** Sends an event body once the connection is ready; false when it is not or does not fit. */
-  const sendEvent = (
-    body: DeviceConsentChanged | ServiceEventMessage | ServiceNetworkAccess,
-  ): boolean => {
+  const sendEvent = (body: StagedEvent | ServiceNetworkAccess): boolean => {
     if (ready === undefined || socket.readyState !== socket.OPEN) return false;
     const raw = JSON.stringify({ type: "event", body });
     if (Buffer.byteLength(raw) > limit()) return false;

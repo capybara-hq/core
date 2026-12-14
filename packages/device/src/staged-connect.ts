@@ -257,6 +257,7 @@ export function connectStaged(device: StagedDevice, opts: StagedConnectOptions =
       ws = sock;
       let liveness: ReturnType<typeof setTimeout> | undefined;
       let stable: ReturnType<typeof setTimeout> | undefined;
+      let unwatchContainment: (() => void) | undefined;
       let consentWatch: { close(): void } | undefined;
       let served: ReturnType<typeof serveStagedSession> | undefined;
       let opened = false;
@@ -311,6 +312,10 @@ export function connectStaged(device: StagedDevice, opts: StagedConnectOptions =
             sock.close(4400, "Device report unavailable; reconnect");
             return;
           }
+          unwatchContainment = device.containment?.watch(() => {
+            if (!served?.event({ type: "containment", containment: "process-group" }))
+              sock.close(1011, "Refresh containment report");
+          });
           // the owner changed the consent on the machine (the CLI, a removed
           // file): the new consent goes to the deployment as an event, compared against what was
           // sent last, so a change made while the hello was built is still announced
@@ -358,6 +363,7 @@ export function connectStaged(device: StagedDevice, opts: StagedConnectOptions =
       sock.on("close", (code, reason) => {
         clearTimeout(liveness);
         clearTimeout(stable);
+        unwatchContainment?.();
         consentWatch?.close();
         if (ws === sock) ws = undefined;
         if (!stopping && !exitAfterStop) {

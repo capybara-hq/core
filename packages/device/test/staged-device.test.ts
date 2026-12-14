@@ -41,6 +41,7 @@ import type { MacSelfCheckInput } from "../src/exec/mac-self-check.js";
 import { SandboxRuntimeError } from "../src/exec/operation-types.js";
 import type { MacWorkerRequest } from "../src/exec/operation-worker.js";
 import type { EnvironmentInputs } from "../src/exec/runtime-manifest.js";
+import { HostContainment } from "../src/services/host-containment.js";
 import { serveServiceOp } from "../src/services/ops.js";
 import {
   CREDENTIAL_CHANGED_MESSAGE,
@@ -180,6 +181,7 @@ function staged(
     /** Linux seams: the sandbox check, the connection's network namespace and the log. */
     sandboxCheck?: () => { ok: true } | { ok: false; reason: string };
     netns?: ConnectionNetns;
+    containment?: HostContainment;
     log?: (line: string) => void;
   } = {},
 ) {
@@ -208,6 +210,7 @@ function staged(
     },
     sandboxCheck: o.sandboxCheck ?? (() => ({ ok: true })),
     ...(o.netns && { netns: o.netns }),
+    ...(o.containment && { containment: o.containment }),
     ...(o.log && { log: o.log }),
     platform: o.platform ?? "darwin",
     startWorker: w.startWorker,
@@ -857,6 +860,7 @@ describe("staged connection (W3-M)", () => {
       programRunId: PROGRAM_RUN_ID,
       program: {
         version: "9.9.9",
+        containment: "process-group",
         // the staged device's platform (the fixture defaults to darwin), not the test host's
         os: "darwin",
         arch: process.arch,
@@ -922,6 +926,37 @@ describe("staged connection (W3-M)", () => {
       result: { roots: { workspace } },
     });
   });
+
+  it.runIf(process.platform === "linux")(
+    "reports a live containment downgrade only once",
+    async () => {
+      const k = await kernel();
+      const containment = new HostContainment("linux", {
+        attach: (kind) => ({ kind, path: "probe", inode: "1", device: "1" }),
+        empty: () => true,
+        release: () => {},
+      });
+      const s = staged({ platform: "linux", containment, cred: credential({ connectUrl: k.url }) });
+      const conn = connectStaged(s.device, { err: () => {}, bootId: null, consentPollMs: 10 });
+      cleanups.push(() => {
+        conn.stop();
+        return conn.done;
+      });
+      const hello = await k.waitFor("hello", () => k.of("hello")[0]);
+      expect(hello.program.containment).toBe("cgroup");
+      ready(k, 0);
+      s.device.consent.set("hostServices", true);
+      await k.waitFor("consent", () => k.of("event")[0]);
+      containment.downgrade();
+      containment.downgrade();
+      const event = await k.waitFor("containment", () => k.of("event")[1]);
+      expect(parseDeviceFrame(event.body, "event")).toEqual({
+        type: "containment",
+        containment: "process-group",
+      });
+      expect((await s.device.report()).envelope.program.containment).toBe("process-group");
+    },
+  );
 
   it("the owner changing the consent on the machine is reported as an event", async () => {
     const k = await kernel();

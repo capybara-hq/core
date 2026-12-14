@@ -9,9 +9,11 @@ import { afterEach, expect, it, vi } from "vitest";
 import { currentBootId } from "../src/boot-id.js";
 import { ConsentStore } from "../src/consent/consent-store.js";
 import { HostConsent } from "../src/services/host-consent.js";
+import { type GroupDriver, HostContainment } from "../src/services/host-containment.js";
 import {
   guardFrozenLeader,
   hostServiceLauncher,
+  hostSessions,
   parseLinuxHostRow,
   readProcessTable,
   recordHostProcess,
@@ -48,7 +50,11 @@ function hostEnsure(source: string, placement = { generation: 1, placementId: "p
   };
 }
 
-async function fixture(onSpawn?: (c: ChildProcess) => void, failure?: string) {
+async function fixture(
+  onSpawn?: (c: ChildProcess) => void,
+  failure?: string,
+  containment = new HostContainment(),
+) {
   const root = await realpath(await mkdtemp(join(tmpdir(), "cap-exit-")));
   cleanups.push(() => rm(root, { recursive: true, force: true }));
   const records = join(root, "records"),
@@ -70,6 +76,24 @@ async function fixture(onSpawn?: (c: ChildProcess) => void, failure?: string) {
       hostLauncher: () =>
         hostServiceLauncher({
           recordDir: records,
+          ...(failure === "reparent" && {
+            observeSessions: () => {
+              const [parent, helper] = JSON.parse(readFileSync(join(root, "family"), "utf8")) as [
+                number,
+                number,
+              ];
+              process.kill(parent, "SIGKILL");
+              for (let i = 0; i < 32; i++) {
+                const row = readProcessTable(helper)[0];
+                if (row && row.ppid !== parent) {
+                  lostObservation(row.pid);
+                  return hostSessions();
+                }
+              }
+              throw Error("Intermediate did not exit");
+            },
+          }),
+          containment,
           ...(failure === "scan" && {
             observeSessions: () => {
               lostObservation();
@@ -98,6 +122,7 @@ async function fixture(onSpawn?: (c: ChildProcess) => void, failure?: string) {
         }),
       verifyHostExit: (service) =>
         sweepHostLeftovers(records, {
+          containment,
           ...(service && { service }),
           confirmExit: (name, token) => ledger.confirmExit(name, token),
         })?.length === 0,
@@ -160,7 +185,7 @@ it.each(["group", "session", "scan", "write", "shutdown"])(
       failed ? mode : undefined,
     );
     const marker = join(root, "helper");
-    const helper = `import os,signal; os.${mode === "group" ? "setpgrp" : "setsid"}(); signal.alarm(120); print(os.getpid(),flush=True); signal.pause()`;
+    const helper = `import os,signal; os.${mode === "group" || mode === "shutdown" ? "setpgrp" : "setsid"}(); signal.alarm(120); print(os.getpid(),flush=True); signal.pause()`;
     const source = `
 ${mode === "shutdown" ? 'require("node:child_process").spawn("/bin/sleep",["120"]);process.on("SIGTERM",()=>{' : ""}
 const child = require("node:child_process").spawn("/usr/bin/python3",["-I","-S","-c",${JSON.stringify(helper)}],{env:{},stdio:["ignore","pipe","ignore"]});
@@ -189,8 +214,8 @@ require("node:net").createServer().listen(process.env.${DEVICE_SERVICE_SOCKET_EN
         } else expect(lostObservation).toHaveBeenCalledOnce();
         if (mode === "write")
           expect(lostObservation).toHaveBeenCalledWith(expect.arrayContaining([pid]));
-        expect(record.observation).toBe("pending");
-        if (mode !== "write") expect(record.tracked ?? []).not.toContain(pid);
+        expect(record.observation).toBe(mode === "shutdown" ? "session" : "pending");
+        if (mode === "scan") expect(record.tracked ?? []).not.toContain(pid);
         expect(readProcessTable(pid)[0]?.ppid).not.toBe(record.pid);
         await expect(supervisor.stopAll({ includeHost: true })).rejects.toThrow(/unverified/);
       } else expect(record.tracked).toContain(pid);
@@ -212,6 +237,11 @@ require("node:net").createServer().listen(process.env.${DEVICE_SERVICE_SOCKET_EN
       process.kill(pid, "SIGKILL");
       await vi.waitFor(() => expect(() => process.kill(pid as number, 0)).toThrow());
       pid = undefined;
+      if (mode === "group" || mode === "shutdown") {
+        expect(record.starts[record.tracked[0]]).toBeTruthy();
+        expect(await serveServiceOp(restart, stopHost, signal())).toMatchObject({ ok: true });
+        return;
+      }
       expect(await serveServiceOp(restart, stopHost, signal())).toMatchObject({ ok: false });
       expect(JSON.parse(readFileSync(file, "utf8")).observation).toBe("pending");
       expect(ledger.read(KEY)).toMatchObject({ placementId: "p", launch: { token: record.token } });
@@ -349,4 +379,100 @@ it("cleans up a frozen leader when the supervisor pipe closes without disarming"
     if (!child.signalCode) child.kill("SIGKILL");
     await exit;
   }
+});
+
+it.runIf(process.platform === "linux").each(["scope", "subtree"] as const)(
+  "requires the selected %s to be readable and recursively empty on restart",
+  async (kind) => {
+    let state = "busy";
+    const attempts: string[] = [];
+    const driver: GroupDriver = {
+      attach(which, _pid, token) {
+        attempts.push(which);
+        if (which !== kind) throw Error("scope unavailable");
+        return { kind, path: "/sys/fs/cgroup/capybara-" + token, inode: "42", device: "1" };
+      },
+      empty: vi.fn(() => {
+        if (state === "lost") throw Error("unreadable cgroup");
+        return state === "empty";
+      }),
+      release: vi.fn(),
+    };
+    const containment = new HostContainment("linux", driver);
+    const { records, supervisor, open } = await fixture(undefined, undefined, containment);
+    const source = `require("node:net").createServer().listen(process.env.${DEVICE_SERVICE_SOCKET_ENV})`;
+    expect(await serveServiceOp(supervisor, hostEnsure(source), signal())).toMatchObject({
+      ok: true,
+    });
+    expect(attempts).toEqual(kind === "scope" ? ["scope"] : ["scope", "subtree"]);
+    expect(JSON.parse(readFileSync(join(records, KEY + ".json"), "utf8"))).toMatchObject({
+      containment: "cgroup",
+      group: { kind },
+    });
+    expect(await serveServiceOp(supervisor, stopHost, signal())).toMatchObject({ ok: false });
+    state = "lost";
+    const restart = open();
+    await expect(restart.stopAll({ includeHost: true })).rejects.toThrow(/unverified/);
+    expect(driver.release).not.toHaveBeenCalled();
+    state = "empty";
+    expect(await serveServiceOp(restart, stopHost, signal())).toEqual({
+      ok: true,
+      result: hostStop,
+    });
+    expect(driver.release).toHaveBeenCalledOnce();
+  },
+);
+it.runIf(process.platform === "linux")(
+  "reports the process fallback on a read-only Docker cgroup mount",
+  async () => {
+    const mount = readFileSync("/proc/mounts", "utf8");
+    const containment = new HostContainment("linux");
+    const mode = await containment.mode();
+    if (mount.includes("/sys/fs/cgroup cgroup2 ro,")) expect(mode).toBe("process-group");
+    const { records, supervisor } = await fixture(undefined, undefined, containment);
+    const source = `require("node:net").createServer().listen(process.env.${DEVICE_SERVICE_SOCKET_ENV})`;
+    expect(await serveServiceOp(supervisor, hostEnsure(source), signal())).toMatchObject({
+      ok: true,
+    });
+    expect(JSON.parse(readFileSync(join(records, KEY + ".json"), "utf8")).containment).toBe(
+      await containment.mode(),
+    );
+    await supervisor.stopAll({ includeHost: true });
+  },
+);
+
+it("retains a tokenless grandchild reparented between suspension and family discovery", async () => {
+  const { root, supervisor, open, lostObservation } = await fixture(
+    undefined,
+    "reparent",
+    new HostContainment("darwin"),
+  );
+  const file = join(root, "family");
+  const helper = `import os,signal
+if os.fork()==0:
+ os.setpgrp()
+ signal.alarm(120)
+ print(os.getpid(),flush=True)
+signal.pause()`;
+  const source = `const parent=require("node:child_process").spawn("/usr/bin/python3",["-I","-S","-c",${JSON.stringify(helper)}],{env:{},stdio:["ignore","pipe","ignore"]});
+parent.stdout.once("data",pid=>{
+require("node:fs").writeFileSync(${JSON.stringify(file)},JSON.stringify([parent.pid,Number(pid)]));
+require("node:net").createServer().listen(process.env.${DEVICE_SERVICE_SOCKET_ENV});
+});`;
+  expect(await serveServiceOp(supervisor, hostEnsure(source), signal())).toMatchObject({
+    ok: true,
+  });
+  const [, pid] = JSON.parse(readFileSync(file, "utf8")) as [number, number];
+  const restart = open();
+  try {
+    expect(await serveServiceOp(supervisor, stopHost, signal())).toMatchObject({ ok: false });
+    expect(lostObservation).toHaveBeenCalledWith(pid);
+    await expect(supervisor.stopAll({ includeHost: true })).rejects.toThrow(/unverified/);
+    expect(await serveServiceOp(restart, stopHost, signal())).toMatchObject({ ok: false });
+    expect(readProcessTable(pid)[0]?.pgid).toBe(pid);
+  } finally {
+    process.kill(pid, "SIGKILL");
+  }
+  await vi.waitFor(() => expect(() => process.kill(pid, 0)).toThrow());
+  expect(await serveServiceOp(restart, stopHost, signal())).toMatchObject({ ok: true });
 });

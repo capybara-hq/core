@@ -12,6 +12,7 @@ import {
   parseProcessTable,
 } from "../exec/mac-orphans.js";
 import { writePrivate } from "../state.js";
+import { HostContainment, type HostGroup } from "./host-containment.js";
 import type { ServiceLaunch, ServiceLauncher, ServiceProcess } from "./supervisor.js";
 
 /** The service output kept for a failed start's error message. */
@@ -105,6 +106,7 @@ export interface HostServiceLauncherOptions {
    * ({@link sweepHostLeftovers}).
    */
   recordDir?: string;
+  containment?: HostContainment;
   /** The group grace of an exit on its own ({@link HOST_GROUP_GRACE_MS}). */
   groupGraceMs?: number;
   /** The group grace of the lifeline guard (default: `groupGraceMs`); a test seam. */
@@ -121,8 +123,11 @@ export interface HostProcessRecord {
   pid: number;
   /** Observed descendants are vetoes only, never authority to signal a reused PID. */
   tracked?: number[];
+  starts?: Record<number, string>;
+  group?: HostGroup;
+  containment?: "cgroup" | "process-group";
   /** A clean scan after reparenting cannot reconstruct lost parent links. */
-  observation?: "pending" | "quiesced" | "neverReleased";
+  observation?: "pending" | "session" | "quiesced" | "neverReleased";
   bootId?: string;
   /** Its process group (it leads its own: equal to `pid`). */
   pgid: number;
@@ -222,7 +227,10 @@ function processRow(pid: number): ProcessRow | undefined {
   }
 }
 
-type HostRow = Pick<ProcessRow, "pid" | "ppid" | "pgid" | "sid">;
+type HostRow = Pick<ProcessRow, "pid" | "ppid" | "pgid" | "sid"> & {
+  startMs?: number;
+  ticks?: string;
+};
 
 const bootUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const PF_KTHREAD = 0x00200000;
@@ -258,7 +266,8 @@ export function parseLinuxHostRow(pid: number, stat: string): HostRow | undefine
   )
     throw Error("Invalid Linux process session");
   if (state === "Z" || state === "X" || state === "x") return;
-  return { pid, ppid, pgid, sid };
+  const ticks = fields[19];
+  return { pid, ppid, pgid, sid, ...(ticks && { ticks }) };
 }
 
 // A suspended service cannot handle EOF on its own lifeline. Arm an
@@ -350,7 +359,7 @@ function stoppedLeader(rec: HostProcessRecord): boolean {
   return process.platform === "darwin";
 }
 
-function hostSessions(): HostRow[] {
+export function hostSessions(): HostRow[] {
   if (process.platform === "darwin") {
     const ps = spawnSync("/usr/bin/python3", ["-I", "-S", "-c", DARWIN_SNAPSHOT], {
       env: { LC_ALL: "C", TZ: "UTC0" },
@@ -367,7 +376,10 @@ function hostSessions(): HostRow[] {
     if (!/^\d+$/.test(name)) continue;
     const stat = readFileSync(join("/proc", name, "stat"), "utf8");
     const row = parseLinuxHostRow(Number(name), stat);
-    if (row) rows.push(row);
+    if (row) {
+      if (!row.ticks || !/^\d+$/.test(row.ticks)) throw Error("Missing Linux start time");
+      rows.push(row);
+    }
   }
   if (!rows.length) throw Error("Missing Linux process table");
   return rows;
@@ -386,6 +398,18 @@ function track(rec: HostProcessRecord, rows: HostRow[], processes: SweepProcess[
   }
   family.delete(rec.pid);
   rec.tracked = [...family];
+  for (const row of rows)
+    if (family.has(row.pid)) {
+      const start = row.ticks ?? row.startMs?.toString();
+      if (!start && rec.containment) throw Error("Missing descendant identity");
+      if (start) {
+        rec.starts ??= {};
+        const starts = rec.starts;
+        if (starts[row.pid] && starts[row.pid] !== start)
+          throw Error("Ambiguous descendant identity");
+        starts[row.pid] = start;
+      }
+    }
 }
 function remains(rec: HostProcessRecord, rows: HostRow[]) {
   return rows.some(
@@ -410,6 +434,7 @@ export function sweepHostLeftovers(
   o: {
     service?: string;
     sessions?: () => HostRow[];
+    containment?: HostContainment;
     confirmExit?: (name: string, token: string) => void;
     processes?: () => SweepProcess[];
 
@@ -428,6 +453,8 @@ export function sweepHostLeftovers(
     .filter((e) => e.endsWith(".json") && DEVICE_SERVICE_ID_RE.test(e.slice(0, -5)))
     .map((e) => join(dir, e));
   if (files.length === 0) return [];
+  const containment = o.containment ?? new HostContainment();
+  const rebooted = new Set<string>();
   const tokens: string[] = [];
   const records = new Map<string, HostProcessRecord>();
   for (const file of files) {
@@ -459,6 +486,7 @@ export function sweepHostLeftovers(
       rec.pgid !== rec.pid ||
       (rec.observation !== undefined &&
         rec.observation !== "pending" &&
+        rec.observation !== "session" &&
         rec.observation !== "quiesced" &&
         rec.observation !== "neverReleased")
     )
@@ -469,7 +497,27 @@ export function sweepHostLeftovers(
         rec.tracked.some((pid) => !Number.isSafeInteger(pid) || pid <= 1))
     )
       return null;
+    if (
+      rec.observation === "session" &&
+      !rec.tracked?.every(
+        (pid) => typeof rec.starts?.[pid] === "string" && /^\d+$/.test(rec.starts[pid] ?? ""),
+      )
+    )
+      return null;
     records.set(file, rec as HostProcessRecord);
+    const boot = currentBootId();
+    if (
+      boot &&
+      bootUuid.test(boot) &&
+      typeof rec.bootId === "string" &&
+      bootUuid.test(rec.bootId) &&
+      boot.toLowerCase() !== rec.bootId.toLowerCase()
+    ) {
+      rebooted.add(file);
+      continue;
+    }
+    if (rec.containment === "cgroup" ? !rec.group : rec.group !== undefined) return null;
+    if (!rec.group) containment.downgrade();
     tokens.push(rec.token as string);
   }
   let processes: SweepProcess[];
@@ -490,20 +538,12 @@ export function sweepHostLeftovers(
     const rows = sessions();
     if (rows.some((row) => !Number.isSafeInteger(row.sid) || !row.sid)) return null;
     for (const [file, rec] of records) {
+      if (rebooted.has(file)) continue;
+      if (rec.group && !containment.groups.empty(rec.group, rec.token, true)) pending = true;
       const count = rec.tracked?.length ?? 0;
       track(rec, rows, processes);
       if (rec.tracked?.length !== count) writePrivate(file, JSON.stringify(rec));
-      if (rec.observation === "pending") {
-        const boot = currentBootId();
-        if (
-          !boot ||
-          !bootUuid.test(boot) ||
-          typeof rec.bootId !== "string" ||
-          !bootUuid.test(rec.bootId) ||
-          boot.toLowerCase() === rec.bootId.toLowerCase()
-        )
-          pending = true;
-      }
+      if (rec.observation === "pending" && !rec.group) pending = true;
       if (remains(rec, rows)) pending = true;
     }
   } catch {
@@ -531,6 +571,7 @@ export function sweepHostLeftovers(
       // A legacy record can be cleaned up but cannot satisfy a placement token.
       if (rec.observation !== undefined) o.confirmExit?.(name, rec.token);
       rmSync(file, { force: true });
+      if (rec.group && !rebooted.has(file)) containment.groups.release(rec.group, rec.token);
     } catch (error) {
       o.warn?.("Cannot confirm host service exit for " + name + ": " + (error as Error).message);
       return null;
@@ -592,6 +633,7 @@ export function sweptHostLauncher(
  */
 export function hostServiceLauncher(o: HostServiceLauncherOptions): ServiceLauncher {
   const groupGraceMs = o.groupGraceMs ?? HOST_GROUP_GRACE_MS;
+  const containment = o.containment ?? new HostContainment();
   return {
     async networkKey() {
       return HOST_NETWORK_KEY;
@@ -672,6 +714,7 @@ export function hostServiceLauncher(o: HostServiceLauncherOptions): ServiceLaunc
           const deadline = Date.now() + graceMs;
           if (
             registered &&
+            !registered.group &&
             o.recordDir &&
             released &&
             child.exitCode === null &&
@@ -703,10 +746,18 @@ export function hostServiceLauncher(o: HostServiceLauncherOptions): ServiceLaunc
                 )
               )
                 throw Error("Host leader unavailable before stop");
-              // This write remains pending even if the supervisor crashes immediately
-              // afterwards. A descendant can itself launch more work until its exit.
+              // Reviewed services keep every launcher in this session. A session
+              // record permits another exit check, never confirmation on its own.
               track(registered, rows, readSweepProcesses());
-              (o.saveObservation ?? recordHostProcess)(o.recordDir, req.name, registered);
+              const observed = registered.tracked?.every(
+                (pid) =>
+                  rows.some((row) => row.pid === pid && row.sid === leader.pid) &&
+                  registered?.starts?.[pid],
+              )
+                ? { ...registered, observation: "session" as const }
+                : registered;
+              (o.saveObservation ?? recordHostProcess)(o.recordDir, req.name, observed);
+              registered = observed;
               if (!registered.tracked?.length && stoppedLeader(registered))
                 quiesced = child.kill("SIGKILL");
             } catch {
@@ -731,6 +782,8 @@ export function hostServiceLauncher(o: HostServiceLauncherOptions): ServiceLaunc
             if (signalGroup(0)) signalGroup("SIGKILL");
           }
           await exited;
+          if (registered?.group && !containment.groups.empty(registered.group, token, true))
+            throw Error("Host cgroup exit pending");
           while (signalGroup(0))
             await new Promise((resolve) => setTimeout(resolve, GROUP_CHECK_MS));
         })();
@@ -747,15 +800,24 @@ export function hostServiceLauncher(o: HostServiceLauncherOptions): ServiceLaunc
             if (o.recordDir) recordHostProcess(o.recordDir, req.name, registered);
             throw Error("Host session exit pending");
           }
-          if (releaseAttempted && (!quiesced || child.signalCode !== "SIGKILL"))
+          if (registered.group && !containment.groups.empty(registered.group, token, false))
+            throw Error("Host cgroup exit pending");
+          if (
+            !registered.group &&
+            registered.observation !== "session" &&
+            releaseAttempted &&
+            (!quiesced || child.signalCode !== "SIGKILL")
+          )
             throw Error("Host pre-stop observation unavailable");
           if (o.recordDir) {
             const persisted = JSON.parse(
               readFileSync(join(o.recordDir, req.name + ".json"), "utf8"),
             ) as HostProcessRecord;
             if (
-              persisted.observation !== "pending" ||
+              persisted.observation !== registered.observation ||
               persisted.token !== token ||
+              persisted.containment !== registered.containment ||
+              JSON.stringify(persisted.group) !== JSON.stringify(registered.group) ||
               persisted.pid !== registered.pid ||
               persisted.startMs !== registered.startMs
             )
@@ -769,6 +831,7 @@ export function hostServiceLauncher(o: HostServiceLauncherOptions): ServiceLaunc
           }
           req.hostLifecycle?.confirmExit(req.name, token);
           if (o.recordDir) rmSync(join(o.recordDir, req.name + ".json"), { force: true });
+          if (registered.group) containment.groups.release(registered.group, token);
         }
         return result;
       });
@@ -780,7 +843,9 @@ export function hostServiceLauncher(o: HostServiceLauncherOptions): ServiceLaunc
         // Persist uncertainty before release, so even a failed observation write or
         // a crash during stop leaves an explicit veto on same-boot recovery.
         const bootId = currentBootId();
+        const group = o.recordDir ? containment.select(row.pid, token) : undefined;
         const rec: HostProcessRecord = {
+          ...(group ? { group, containment: "cgroup" } : { containment: "process-group" }),
           pid: row.pid,
           pgid: row.pgid,
           startMs: row.startMs,
@@ -789,7 +854,12 @@ export function hostServiceLauncher(o: HostServiceLauncherOptions): ServiceLaunc
           observation: "pending",
           ...(bootId && { bootId }),
         };
-        if (o.recordDir) recordHostProcess(o.recordDir, req.name, rec);
+        try {
+          if (o.recordDir) recordHostProcess(o.recordDir, req.name, rec);
+        } catch (error) {
+          if (group) containment.groups.release(group, token);
+          throw error;
+        }
         registered = rec;
         signal.throwIfAborted();
         req.verifyBeforeSpawn?.();

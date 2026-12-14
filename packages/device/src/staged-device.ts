@@ -32,6 +32,7 @@ import {
 } from "./rules/fixed.js";
 import type { StagedOwner } from "./server-ops.js";
 import { HostConsent } from "./services/host-consent.js";
+import { HostContainment } from "./services/host-containment.js";
 import {
   hostServiceLauncher,
   loginEnvironment,
@@ -111,6 +112,7 @@ export interface StagedDeviceOptions {
    */
   sandboxCheck?: () => { ok: true } | { ok: false; reason: string };
   netns?: ConnectionNetns;
+  containment?: HostContainment;
 }
 
 /** What `start` serves a staged connection with: one per process and machine credential. */
@@ -124,6 +126,7 @@ export interface StagedDevice {
   readonly owner: StagedOwner;
   /** The device's named services (browser use spec §5); stopped with the instance. */
   readonly services: ServiceSupervisor;
+  readonly containment?: HostContainment;
   /** The owner's consent on this machine for this connection (`ceiling.json`). */
   readonly consent: ConsentStore;
   /** The machine's fixed rules now (the deny list includes the other connections' directories). */
@@ -432,12 +435,14 @@ export function createStagedDevice(o: StagedDeviceOptions): StagedDevice {
   // what a previous run of this program left running (it died without stopping them) is killed
   // now, before anything starts; the sweep reads macOS's process table. While it cannot, host
   // services stay off: the next launch tries the sweep again first
+  const containment = o.containment ?? new HostContainment(platform);
   const hostPlacements = new Placements(deviceDir);
   const sweep = (service?: string): boolean => {
     if (!hostServices) return false;
     const log = o.log ?? ((line: string) => console.error(line));
     const killed = (o.sweepHostLeftovers ?? sweepHostLeftovers)(hostRecordDir, {
       warn: log,
+      containment,
       confirmExit: (name, token) => hostPlacements.confirmExit(name, token),
       ...(service && { service }),
     });
@@ -450,6 +455,7 @@ export function createStagedDevice(o: StagedDeviceOptions): StagedDevice {
     hostServiceLauncher({
       loginEnv: o.hostLoginEnv ?? loginEnvironment(),
       recordDir: hostRecordDir,
+      containment,
     }),
     () => sweptAtStart || sweep(),
   );
@@ -593,6 +599,7 @@ export function createStagedDevice(o: StagedDeviceOptions): StagedDevice {
     initialize,
     owner,
     services,
+    containment,
     consent,
 
     fixed,
@@ -614,6 +621,7 @@ export function createStagedDevice(o: StagedDeviceOptions): StagedDevice {
             version: r.programVersion ?? PROGRAM_VERSION,
             os: platform === "darwin" ? "darwin" : "linux",
             arch: process.arch,
+            ...(hostServices && { containment: await containment.mode() }),
             ...(r.bootId !== undefined && { bootId: r.bootId }),
           },
         },
