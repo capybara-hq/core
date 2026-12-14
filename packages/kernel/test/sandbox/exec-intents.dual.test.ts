@@ -323,6 +323,15 @@ it("only a current, recorded run claim may dispatch", async () => {
     begin(a(), start, { ...invocation(), claim: { ...invocation().claim, executionId: "stale" } }),
   ).rejects.toThrow("no longer current");
 });
+it("rejects a changed command on a consumed execution identity across replicas", async () => {
+  const first = await begin(a());
+  expect(first.fresh).toBe(true);
+  await expect(begin(b(), { ...start, command: "false" })).rejects.toThrow("different input");
+  expect(await begin(b())).toMatchObject({
+    fresh: false,
+    row: { tag: first.row.tag, rules: first.row.rules },
+  });
+});
 it("concurrent callers commit one dispatch and reuse large bounded results", async () => {
   const rows = await Promise.all([begin(a()), begin(b())]);
   expect(rows.filter((r) => r.fresh)).toHaveLength(1);

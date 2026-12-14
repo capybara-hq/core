@@ -70,11 +70,11 @@ describe("the sandbox denial signal", () => {
     ).toBe(false);
   });
 
-  it("a host the device refused (network.blocked) is a sandbox signal", () => {
+  it("a private host the device refused is a sandbox signal", () => {
     expect(
       sandboxDenied(
         failed("curl: (6) Could not resolve host", {
-          network: { blocked: [{ host: "example.com", port: 443, layer: "device" }] },
+          network: { asks: ["10.0.0.8"], privateAccess: [] },
         } as Partial<ExecResult>),
       ),
     ).toBe(true);

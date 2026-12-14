@@ -351,7 +351,7 @@ export function inTransaction<T>(db: Kysely<any>, fn: () => Promise<T>): Promise
 export function orgSettingsFor(
   db: Kysely<any>,
   config: () => unknown,
-  /** The `device-provider@1` extensions on in every org (what `deviceDefaultProvider` accepts). */
+  /** The `device-provider@2` extensions on in every org (what `deviceDefaultProvider` accepts). */
   deviceProviders: string[] = [],
 ): OrgSettingsService {
   const h = handlesFor(db);

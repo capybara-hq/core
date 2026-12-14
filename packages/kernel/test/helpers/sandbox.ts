@@ -74,7 +74,7 @@ export interface SandboxServiceDeps {
   db: KernelSchemaDb;
   redis: Redis;
   /**
-   * The loaded `device-provider@1` extensions, read at every call (a device resolves to the one
+   * The loaded `device-provider@2` extensions, read at every call (a device resolves to the one
    * named like its `devices.provider`; the sweeps go over each); none when omitted.
    */
   providers?: () => readonly DeviceProviderEntry[];
