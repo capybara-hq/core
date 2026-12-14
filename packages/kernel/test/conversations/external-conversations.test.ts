@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
+  CONVERSATION_TARGET_EXTENSION_POINT,
   EXTERNAL_EVENT_LIMITS,
   ExtensionPermissionError,
   type ExternalEvent,
@@ -120,6 +121,32 @@ const onDevice = (deviceId: string, ready: boolean | null = true) => ({
   defaults: {},
 });
 
+// The epoch poll starts lease revalidation in the background. Join the target's
+// check before a direct mirror call captures a signal that a settle deadline can fence.
+async function confirmTargetGrant() {
+  expect(
+    await k.app
+      .get(ExtensionHost)
+      .checkRevisionKey(EXT, `provides:${CONVERSATION_TARGET_EXTENSION_POINT}`),
+  ).toBe(true);
+}
+
+async function setTargetEnabled(enabled: boolean) {
+  await setFixtureExtensionEnabled(k, raw, orgId, EXT, enabled);
+  // The switch helper refreshes on enable. A disabled call also checks the
+  // revision grant before reporting that the target is off in this org.
+  if (!enabled) await observeFixtureGrants(k);
+  await confirmTargetGrant();
+}
+
+async function seedTargetDevice(accountId: string) {
+  const id = await seedDevice(raw, orgId, accountId);
+  // seedDevice also enables the device provider, which can advance the shared grant epoch.
+  await observeFixtureGrants(k);
+  await confirmTargetGrant();
+  return id;
+}
+
 beforeAll(async () => {
   [pgc, rd] = await Promise.all([startTestPostgres(), startTestRedis()]);
   raw = createDb(pgc.url, 3);
@@ -170,6 +197,7 @@ beforeAll(async () => {
   // Serving can precede the replica observing the fixture grants. If the epoch changes
   // during the first mirror write, its fence rejects the write and the worker retries start.
   await observeFixtureGrants(k);
+  await confirmTargetGrant();
   const points = k.app.get(ExtensionPointDefaults);
   await waitFor(
     () => withOrgScope(orgId, () => points.serves(orgId, TARGET_POINT, EXT)),
@@ -183,7 +211,7 @@ afterEach(async () => {
   setFakeTargetOnCall(undefined);
   setFakeTargetDevices([onDevice(device)]);
   setFakeTargetFail(undefined);
-  await setFixtureExtensionEnabled(k, raw, orgId, EXT, true);
+  await setTargetEnabled(true);
 });
 
 afterAll(async () => {
@@ -413,7 +441,7 @@ describe("targets and the first message", () => {
   });
 
   it("start options must be ones the target offers on the conversation's device", async () => {
-    const second = await seedDevice(raw, orgId, ownerId);
+    const second = await seedTargetDevice(ownerId);
     setFakeTargetDevices([
       {
         ...onDevice(device),
@@ -860,7 +888,7 @@ describe("later calls", () => {
   it("a disabled target refuses sends with conversation.target_unavailable and owes nothing", async () => {
     const id = await startConversation("soon off");
     const before = (await eventsOf(id)).length;
-    await setFixtureExtensionEnabled(k, raw, orgId, EXT, false);
+    await setTargetEnabled(false);
     const r = await send(id, { text: "anyone?" });
     expect(r.statusCode).toBe(409);
     expect(errCode(r)).toBe("conversation.target_unavailable");
@@ -955,8 +983,8 @@ describe("delivery reliability", () => {
   it("a target's own ended during the start is not a dropped start", async () => {
     const id = await queueAfterEarlyEnd();
     // Settle the restored fixture grant before either job can enter the target.
-    await setFixtureExtensionEnabled(k, raw, orgId, EXT, false);
-    await setFixtureExtensionEnabled(k, raw, orgId, EXT, true);
+    await setTargetEnabled(false);
+    await setTargetEnabled(true);
     await release();
     await waitFor(async () => (await deliveredSeq(id)) === "2", 30_000, "both delivered");
     expect(await echoes(id)).toEqual(["echo: ends early", "echo: still there?"]);
@@ -1090,7 +1118,7 @@ describe("delivery reliability", () => {
   });
 
   it("the device is one the target lists", async () => {
-    const second = await seedDevice(raw, orgId, ownerId);
+    const second = await seedTargetDevice(ownerId);
     const deviceOf = async (r: { json(): unknown }) =>
       (r.json() as { conversation: { deviceId: string | null } }).conversation.deviceId;
     // the default device is not listed: the first ready listed one is taken
@@ -1143,7 +1171,7 @@ describe("delivery reliability", () => {
     expect(errCode(none)).toBe("conversation.target_device");
     expect(await defaults()).toEqual([]);
     // the target lists one of their devices: that one is bound, still no default made
-    const theirs = await seedDevice(raw, orgId, otherId);
+    const theirs = await seedTargetDevice(otherId);
     setFakeTargetDevices([onDevice(theirs)]);
     const r = await firstOf("on theirs");
     expect(r.statusCode, r.body).toBe(201);
@@ -1273,11 +1301,11 @@ describe("the mirror", () => {
       ),
     ).rejects.toMatchObject({ name: "CtxReadError", code: "invalid_args" });
     // an org where it is off
-    await setFixtureExtensionEnabled(k, raw, orgId, EXT, false);
+    await setTargetEnabled(false);
     await expect(
       withOrgScope(orgId, () => ctx.appendExternal({ orgId, conversationId: id, events: [event] })),
     ).rejects.toMatchObject({ name: "CtxReadError", code: "org_disabled" });
-    await setFixtureExtensionEnabled(k, raw, orgId, EXT, true);
+    await setTargetEnabled(true);
     // A previous epoch's settle deadline can fire after the call captures its
     // authority signal but before the restored lease finishes confirming.
     const malformed = withOrgScope(orgId, () =>
