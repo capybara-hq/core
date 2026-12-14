@@ -254,6 +254,51 @@ export async function sealPlacement(
     .execute();
   await owe(outbox, { ...k, kind: "rotate" });
 }
+/** The conversation row serializes this marker with owner mode decisions, including
+ * the first one. A pre-delegation expectedRevision must never authorize takeover. */
+async function supersedePersonMode(
+  db: Db,
+  outbox: Owed,
+  k: TreeKey & { agent: string; mode: string; root: string },
+) {
+  const { orgId, conversationId, accountId, deviceId, agent, mode, root, placementId, treeId } = k;
+  const prior = await db
+    .selectFrom("device_person_modes")
+    .select("revision")
+    .where("org_id", "=", orgId)
+    .where("conversation_id", "=", conversationId)
+    .orderBy("revision", "desc")
+    .limit(1)
+    .forUpdate()
+    .executeTakeFirst();
+  const revoked = await db
+    .updateTable("device_person_modes")
+    .set({ revoked_at: sql`clock_timestamp()`, revoked_reason: "delegated" })
+    .where("org_id", "=", orgId)
+    .where("conversation_id", "=", conversationId)
+    .where("revoked_at", "is", null)
+    .returning("id")
+    .execute();
+  for (const row of revoked)
+    await changeAuthority(db, outbox, orgId, "person-mode", row.id, "delegated");
+  await db
+    .insertInto("device_person_modes")
+    .values({
+      id: randomUUID(),
+      org_id: orgId,
+      device_id: deviceId,
+      account_id: accountId,
+      conversation_id: conversationId,
+      agent,
+      mode,
+      root,
+      revision: (prior?.revision ?? 0) + 1,
+      decision: JSON.stringify({ delegated: true, placementId, treeId }),
+      revoked_at: sql`clock_timestamp()`,
+      revoked_reason: "delegated",
+    })
+    .execute();
+}
 export async function reserveTree(
   db: Db,
   outbox: Owed,
@@ -270,9 +315,24 @@ export async function reserveTree(
 ) {
   const { orgId, deviceId, extension, placementId, agent, mode, root, initiator, grant } = k;
   const service = k.service.slice(extension.length + 1);
-  if (k.service !== `${extension}.${service}` || !service || (!grant && initiator === "agent"))
+  if (
+    k.service !== `${extension}.${service}` ||
+    !service ||
+    (initiator === "agent" ? !grant || k.personModeId !== undefined : !!grant)
+  )
     throw new Error("Invalid service authority");
   await assertDeviceSettled(db, orgId, deviceId);
+  await db
+    .selectFrom("conversations")
+    .select("id")
+    .where("org_id", "=", orgId)
+    .where("device_id", "=", deviceId)
+    .where("account_id", "=", k.accountId)
+    .where("id", "=", k.conversationId)
+    .where("deleted_at", "is", null)
+    .where("archived_at", "is", null)
+    .forUpdate()
+    .executeTakeFirstOrThrow();
   const pk = { orgId, deviceId, extension, placementId, service };
   const p = await placement(db, pk).executeTakeFirstOrThrow();
   if (
@@ -325,6 +385,7 @@ export async function reserveTree(
     grant,
     extra,
   );
+  if (initiator === "agent") await supersedePersonMode(db, outbox, k);
   await db
     .updateTable("device_service_placements")
     .set({ reservations: p.reservations + 1 })

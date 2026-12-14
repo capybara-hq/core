@@ -26,6 +26,11 @@ it("serializes admission with renewal, narrows only uncovered work and retains d
     const entered = Promise.withResolvers<void>(),
       release = Promise.withResolvers<void>();
     const admission = a.tx.run(async () => {
+      await sql`INSERT INTO capybara.device_person_modes
+        (id,org_id,device_id,account_id,conversation_id,agent,mode,root,revision,decision)
+        VALUES ('prior','o','d','a','one','codex','full-access','/one',7,'{"takeover":true}')`.execute(
+        a.db.db,
+      );
       for (const k of [one, two]) {
         const result = await reserveTree(a.db.db, a.outbox, { ...k, grant });
         expect(result.deadline?.lineageId).toBe(result.bindingId);
@@ -102,6 +107,36 @@ it("serializes admission with renewal, narrows only uncovered work and retains d
     await Promise.race([started.promise, renewal]);
     release.resolve();
     await Promise.all([admission, renewal]);
+    const modes = await b.db
+      .selectFrom("device_person_modes")
+      .select(["conversation_id", "revision", "revoked_at", "revoked_reason", "decision"])
+      .where("org_id", "=", "o")
+      .orderBy("conversation_id")
+      .orderBy("revision")
+      .execute();
+    expect(modes).toMatchObject([
+      { conversation_id: "one", revision: 7, revoked_reason: "delegated" },
+      {
+        conversation_id: "one",
+        revision: 8,
+        decision: { delegated: true, treeId: one.treeId, placementId: one.placementId },
+      },
+      {
+        conversation_id: "two",
+        revision: 1,
+        decision: { delegated: true, treeId: two.treeId, placementId: two.placementId },
+      },
+    ]);
+    expect(modes.every((row) => row.revoked_at !== null)).toBe(true);
+    await expect(
+      a.tx.run(() =>
+        reserveTree(a.db.db, a.outbox, {
+          ...tree("one"),
+          initiator: "person",
+          personModeId: "prior",
+        }),
+      ),
+    ).rejects.toThrow();
     const bindings = () =>
       b.db.selectFrom("device_work_bindings").selectAll().where("org_id", "=", "o").execute();
     expect((await bindings()).filter((r) => r.revision === 2)).toHaveLength(4);
