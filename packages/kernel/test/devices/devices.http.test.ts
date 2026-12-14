@@ -586,7 +586,7 @@ describe("devices API", () => {
       VALUES (${orgId}, ${id}, ${me.id}, ${randomUUID()}, 'mbp', 'darwin', 'arm64')`.execute(raw);
     const list = await me.req({ method: "GET", url: base() });
     expect((list.json() as DeviceList).items.find((d) => d.id === id)).toMatchObject({
-      provider: "@local",
+      provider: { id: "@local", declarations: null },
       available: false,
     });
     const del = await me.req({ method: "DELETE", url: `${base()}/${id}` });
