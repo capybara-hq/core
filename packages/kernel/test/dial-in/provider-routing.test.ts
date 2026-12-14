@@ -692,7 +692,11 @@ describe("ctx.devices.reportChanged and the device authority epoch", () => {
     await sql`INSERT INTO capybara.conversation_events (conversation_id, org_id, run_id, seq, type, payload)
       VALUES (${conversationId}, ${orgId}, ${runId}, 1, 'tool_call_started',
         ${JSON.stringify({ callId, toolKey: "Read" })}::jsonb)`.execute(raw);
-    const roots = { workspace: "/work", skills: "/skills", tmp: "/tmp" };
+    const roots = {
+      workspace: provider === "fake-dial-in" ? `/home/me/.capybara/workspace/${deviceId}` : "/work",
+      skills: "/skills",
+      tmp: "/tmp",
+    };
     await sql`INSERT INTO capybara.device_instances
         (device_id, org_id, provider, status, handle, created_at, fs_status, had_instance,
          instance_limits)

@@ -3,7 +3,6 @@ import { fileURLToPath } from "node:url";
 import { DEVICE_CLOSE_PROVIDER_OFF } from "@capybara-hq/plugin-sdk";
 import {
   FakeDialInMachine,
-  fakeHostServiceHandler,
   fakeHostServiceRunning,
   setFakeHostConsent,
   startTestPostgres,
@@ -57,7 +56,7 @@ import {
   type TestKernel,
   waitFor,
 } from "../helpers/runs.js";
-import { approveFixture, hostCeiling } from "./host-fixture.js";
+import { approveFixture, hostCeiling, hostMachine } from "./host-fixture.js";
 
 /**
  * A device provider switched off (device model simplification design §5.2: the org's one control
@@ -154,7 +153,7 @@ async function connect(device: Device): Promise<FakeDialInMachine> {
     hello: { consent: hostCeiling },
   });
   open.push(machine);
-  machine.onRequest(fakeHostServiceHandler(device.deviceId, EXT, undefined, device.machineId));
+  machine.onRequest(hostMachine(device.deviceId, device.machineId, EXT));
   await waitFor(
     async () => (await redis.get(deviceLeaseKey(device.deviceId))) !== null,
     10_000,
