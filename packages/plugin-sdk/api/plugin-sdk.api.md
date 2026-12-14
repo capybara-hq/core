@@ -6389,6 +6389,7 @@ export interface ServiceNetworkAck {
 
 // @public
 export interface ServiceNetworkBinding extends ServiceNetworkRoute {
+    idleExpiresAt: number;
     proxy: ServiceNetworkProxy;
 }
 
@@ -6421,6 +6422,7 @@ export interface ServiceNetworkRoute {
 // @public
 export interface ServiceNetworkScope extends ServiceNetworkRoute {
     hosts: string[];
+    idleExpiresAt: number;
     loopbackPorts?: ServiceNetworkLoopbackPort[];
 }
 

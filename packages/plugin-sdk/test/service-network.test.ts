@@ -21,12 +21,36 @@ import {
 
 const ack = { service: "browser.browser", epoch: "login", revision: 42 };
 const route = { conversationId: "conv", scopeId: "44ff9411-743e-4e40-b648-493cad44a26b" };
-const scope = { ...route, hosts: ["10.0.0.1:9080", "nas:80", "[fd00::1]:443"] };
+const scope = {
+  ...route,
+  idleExpiresAt: 1900001800000,
+  hosts: ["10.0.0.1:9080", "nas:80", "[fd00::1]:443"],
+};
 const snapshot = { ...ack, expiresAt: 1900000000000, scopes: [scope] };
 const proxy = { server: "http://127.0.0.1:3000", username: "user", password: "a".repeat(32) };
-const binding = { ...route, proxy };
+const binding = { ...route, idleExpiresAt: scope.idleExpiresAt, proxy };
 const envelope: ServiceNetworkEnvelope = { ...snapshot, kind: "network", scopes: [binding] };
 const json = (o: unknown) => new TextEncoder().encode(JSON.stringify(o));
+
+it("requires independent idle deadlines without checking the relay clock", () => {
+  for (const idleExpiresAt of [1, Number.MAX_SAFE_INTEGER]) {
+    const updated = { ...snapshot, scopes: [{ ...scope, idleExpiresAt }] };
+    const socket = { ...envelope, scopes: [{ ...binding, idleExpiresAt }] };
+    expect(parseServiceNetworkSnapshot(updated)).toEqual(updated);
+    expect(parseServiceNetworkEnvelope(json(socket))).toEqual(socket);
+  }
+  for (const idleExpiresAt of [undefined, null, 0, -1, 1.5, 2 ** 53, "1"]) {
+    expect(() =>
+      parseServiceNetworkSnapshot({ ...snapshot, scopes: [{ ...scope, idleExpiresAt }] }),
+    ).toThrow(TypeError);
+    expect(
+      parseServiceNetworkEnvelope(json({ ...envelope, scopes: [{ ...binding, idleExpiresAt }] })),
+    ).toBeNull();
+  }
+  expect(
+    parseServiceRequestEnvelope(json({ kind: "request", route: { ...route, idleExpiresAt: 1 } })),
+  ).toBeNull();
+});
 
 it("keeps the full replacement separate from socket secrets and the route from plugin data", () => {
   const parsed = parseServiceNetworkSnapshot(snapshot);

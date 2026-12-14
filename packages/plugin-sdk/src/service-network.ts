@@ -42,6 +42,12 @@ export interface ServiceNetworkLoopbackPort {
 /** Exact owner-approved destinations, each including a port. Check every resolved address
  * before dialing it. Preserve public policy and all fixed denials, including loopback. */
 export interface ServiceNetworkScope extends ServiceNetworkRoute {
+  /**
+   * Kernel-issued cutoff in positive safe Unix milliseconds, 30 minutes after the last
+   * verified activity. Enforce independently of the service lease. Relays validate the
+   * value without consulting their clock. Renewal preserves scope and credential identity.
+   */
+  idleExpiresAt: number;
   hosts: string[];
   /**
    * Omission grants no ports. Port-only changes preserve the context and proxy credentials.
@@ -75,6 +81,9 @@ export interface ServiceNetworkProxy {
 }
 
 export interface ServiceNetworkBinding extends ServiceNetworkRoute {
+  /** Copy the kernel's {@link ServiceNetworkScope.idleExpiresAt} unchanged. Close the
+   * context at expiry. Updating this deadline alone preserves the context and proxy. */
+  idleExpiresAt: number;
   proxy: ServiceNetworkProxy;
 }
 
@@ -185,7 +194,7 @@ function loopbackPorts(value: unknown): ServiceNetworkLoopbackPort[] {
 function scope(value: unknown): ServiceNetworkScope {
   const o = strictRecord(
     value,
-    [...routeFields, "hosts", "loopbackPorts"],
+    [...routeFields, "idleExpiresAt", "hosts", "loopbackPorts"],
     "service network scope",
   );
   const hosts = boundedArray(o.hosts, SERVICE_NETWORK_MAX_HOSTS, "hosts").map(destination);
@@ -194,13 +203,18 @@ function scope(value: unknown): ServiceNetworkScope {
   Object.freeze(hosts);
   return Object.freeze({
     ...route(o),
+    idleExpiresAt: positive(o.idleExpiresAt),
     hosts,
     ...(o.loopbackPorts !== undefined && { loopbackPorts: loopbackPorts(o.loopbackPorts) }),
   });
 }
 
 function binding(value: unknown): ServiceNetworkBinding {
-  const o = strictRecord(value, [...routeFields, "proxy"], "service network binding");
+  const o = strictRecord(
+    value,
+    [...routeFields, "idleExpiresAt", "proxy"],
+    "service network binding",
+  );
   const { server, username, password } = strictRecord(
     o.proxy,
     ["server", "username", "password"],
@@ -217,7 +231,11 @@ function binding(value: unknown): ServiceNetworkBinding {
     !/^[A-Za-z0-9_-]{22,128}$/.test(password)
   )
     throw new TypeError("Invalid local proxy");
-  return Object.freeze({ ...route(o), proxy: Object.freeze({ server, username, password }) });
+  return Object.freeze({
+    ...route(o),
+    idleExpiresAt: positive(o.idleExpiresAt),
+    proxy: Object.freeze({ server, username, password }),
+  });
 }
 
 function replacement<T extends ServiceNetworkRoute>(
