@@ -596,6 +596,25 @@ export const OUTBOX_JOBS = {
       removeOnFail: true,
     },
   },
+  "device-host-intent": {
+    queue: "cap-kernel-maintenance",
+    processedIn: "packages/kernel/src/runtime/maintenance.ts",
+    idempotent:
+      "The host intent is claimed once before ensure. A claimed dispatch is never replayed.",
+    opts: { attempts: 5, backoff: { type: "exponential", delay: 2000 }, removeOnComplete: true },
+  },
+  "device-grant": {
+    queue: "cap-kernel-maintenance",
+    processedIn: "packages/kernel/src/runtime/maintenance.ts",
+    idempotent:
+      "Recheck the exact revision, placement or binding under lock. Only an exact receipt clears debt.",
+    opts: {
+      attempts: 5,
+      backoff: { type: "exponential", delay: 2000 },
+      removeOnComplete: true,
+      removeOnFail: true,
+    },
+  },
   "device-lower-ceiling": {
     queue: "cap-kernel-maintenance",
     idempotent:
