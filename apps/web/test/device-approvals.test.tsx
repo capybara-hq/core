@@ -129,6 +129,7 @@ describe("the approvals of a device with an owner", () => {
     // what the device may do, in the rule table's words
     const about = document.getElementById("about") as HTMLElement;
     expect(within(about).getByText(E.overview.rules.title)).toBeTruthy();
+    expect(within(about).queryByText(E.declarations.egressAllowlist)).toBeNull();
     expect(about.textContent).toContain(E.overview.rules.metadataValue);
     expect(about.textContent).toContain("~/.capybara/workspace/e1");
     // running outside the sandbox is off until the owner turns it on, on the computer
@@ -143,7 +144,8 @@ describe("the approvals of a device with an owner", () => {
     await screen.findByRole("tab", { name: E.detail.tabOverview });
     expect(document.getElementById("network")).not.toBeNull();
     expect(document.getElementById("approvals")).toBeNull();
-    expect(document.getElementById("about")?.textContent).not.toContain(E.overview.rules.title);
+    expect(document.getElementById("about")?.textContent).not.toContain(E.overview.rules.consent);
+    expect(screen.getByText(E.declarations.egressAllowlist)).toBeTruthy();
     expect(of("GET", HOSTS)).toHaveLength(0);
   });
 
@@ -273,7 +275,7 @@ describe("keep awake", () => {
 });
 
 it.each(["zh", "en"] as const)(
-  "retirement reviews the old enrollment and immutable snapshot in %s",
+  "retirement hides internal IDs and submits the exact old snapshot in %s",
   async (locale) => {
     const copy = locale === "zh" ? zh.owner : en.owner;
     const retirement = { machineId: "old", fence: "old-fence" };
@@ -297,7 +299,9 @@ it.each(["zh", "en"] as const)(
     await user.click(screen.getByRole("button", { name: copy.retire }));
     const dialog = await screen.findByRole("dialog");
     expect(dialog.textContent).toContain(copy.retireWarning.replace("{product}", "Capybara"));
-    expect(dialog.textContent).toContain("old-fence");
+    expect(dialog.textContent).toContain(copy.retireSignIn);
+    expect(document.body.textContent).not.toContain("old-fence");
+    expect(dialog.textContent).not.toContain("e1");
     expect(calls.some((c) => c.method === "POST")).toBe(false);
     await user.click(within(dialog).getByRole("button", { name: copy.retire }));
     await waitFor(() =>

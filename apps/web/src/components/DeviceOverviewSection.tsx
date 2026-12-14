@@ -21,6 +21,7 @@ import {
   type DeviceKeepAwake,
   type DeviceNetworkMode,
   type DeviceNetworkSetting,
+  type DeviceProviderDeclarations,
   type DeviceSettingChange,
   deviceHasOwner,
   deviceText,
@@ -64,24 +65,7 @@ export function DeviceOverviewSection({ orgId, device: e }: { orgId: string; dev
                 }))}
               />
             )}
-            {declarations && (
-              <KeyValue
-                keyWidth="26ch"
-                rows={(
-                  [
-                    "owner",
-                    "outsideSandbox",
-                    "privateHosts",
-                    "hostServices",
-                    "egressAllowlist",
-                  ] as const
-                ).map((key) => ({
-                  k: t(`declarations.${key}`),
-                  v: t(declarations[key] ? "declarations.yes" : "declarations.no"),
-                }))}
-              />
-            )}
-            {owner && <OwnerRules deviceId={e.id} />}
+            {declarations && <Capabilities deviceId={e.id} declarations={declarations} />}
           </Stack>
         </FormSection>
       )}
@@ -112,7 +96,14 @@ const OWNER_RULES = {
   groupPrograms: ["outside", "services"],
 } as const;
 
-function OwnerRules({ deviceId }: { deviceId: string }) {
+function Capabilities({
+  deviceId,
+  declarations,
+}: {
+  deviceId: string;
+  declarations: DeviceProviderDeclarations;
+}) {
+  const labels = useTranslations("devices");
   const t = useTranslations("devices.overview.rules");
   const dir = `~/.capybara/workspace/${deviceId}`;
   const value = (r: string) =>
@@ -122,18 +113,33 @@ function OwnerRules({ deviceId }: { deviceId: string }) {
         ? t("servicesValue")
         : t(`${r}Value` as "readValue");
   return (
-    <Subsection title={t("title")} description={t("consent")}>
-      <ItemList label={t("title")}>
-        {Object.entries(OWNER_RULES).map(([group, rules]) => (
-          <ItemListItem
-            key={group}
-            title={t(group as "groupFiles")}
-            meta={rules.map((r) => (
-              <span key={r}>{t("line", { rule: t(r), value: value(r) })}</span>
+    <Subsection title={t("title")} {...(declarations.owner && { description: t("consent") })}>
+      <Stack gap={8}>
+        {declarations.owner && (
+          <ItemList label={t("title")}>
+            {Object.entries(OWNER_RULES).map(([group, rules]) => (
+              <ItemListItem
+                key={group}
+                title={t(group as "groupFiles")}
+                meta={rules.map((r) => (
+                  <span key={r}>{t("line", { rule: t(r), value: value(r) })}</span>
+                ))}
+              />
             ))}
-          />
-        ))}
-      </ItemList>
+          </ItemList>
+        )}
+        <KeyValue
+          keyWidth="26ch"
+          rows={(
+            ["owner", "outsideSandbox", "privateHosts", "hostServices", "egressAllowlist"] as const
+          )
+            .filter((key) => !declarations.owner || key !== "egressAllowlist")
+            .map((key) => ({
+              k: labels(`declarations.${key}`),
+              v: labels(declarations[key] ? "declarations.yes" : "declarations.no"),
+            }))}
+        />
+      </Stack>
     </Subsection>
   );
 }

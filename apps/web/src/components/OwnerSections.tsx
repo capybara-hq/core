@@ -35,6 +35,7 @@ import { Expiry, GrantSummary } from "./Grant";
 type Decision = { title: string; detail: string; run: () => Promise<unknown> };
 export function OwnerSections({ orgId, device }: { orgId: string; device: Device }) {
   const t = useTranslations("owner");
+  const personal = useTranslations("devices")("personal");
   const toast = useToast();
   const errorMessage = useErrorMessage();
   const qc = useQueryClient();
@@ -69,7 +70,7 @@ export function OwnerSections({ orgId, device }: { orgId: string; device: Device
   const failure = machine.error ?? (owner ? (grants.error ?? hosts.error) : null);
   if (failure && (failure.status === 403 || failure.status === 404) && !m) return null;
   const debt = m?.retirement;
-  const identity = t("identity", { device: device.name ?? id, id });
+  const identity = t("yourDevice", { device: device.name ?? personal });
   const ask = (title: string, detail: string, run: Decision["run"]) => (
     <Button density="dense" onClick={() => setDecision({ title, detail, run })}>
       {title}
@@ -101,19 +102,23 @@ export function OwnerSections({ orgId, device }: { orgId: string; device: Device
                 <Text variant="prose">{t("restart")}</Text>
               </>
             )}
-            <Text variant="small">
-              {t("snapshot", { machine: debt.machineId ?? id, fence: debt.fence })}
-            </Text>
-            {!machine.isError &&
-              !machine.isFetching &&
-              ask(
-                t("retire"),
-                [
-                  t("retireWarning"),
-                  t("snapshot", { machine: debt.machineId ?? id, fence: debt.fence }),
-                ].join(" "),
-                () => retire(orgId, id, debt),
-              )}
+            {!machine.isError && (
+              <Button
+                density="dense"
+                disabled={machine.isFetching || write.isPending}
+                onClick={() =>
+                  setDecision({
+                    title: t("retire"),
+                    detail: debt.machineId
+                      ? [t("retireWarning"), t("retireSignIn")].join(" ")
+                      : t("retireWarning"),
+                    run: () => retire(orgId, id, debt),
+                  })
+                }
+              >
+                {t("retire")}
+              </Button>
+            )}
           </Stack>
         </FormSection>
       )}
@@ -188,42 +193,46 @@ export function OwnerSections({ orgId, device }: { orgId: string; device: Device
       )}
       {owner && grants.data && (
         <FormSection id="delegations" title={t("grants")}>
-          <ItemList label={t("grants")} empty={t("empty")}>
-            {live.map((g) => (
-              <ItemListItem
-                key={g.id}
-                title={t(g.taskId ? "task" : "conversation", {
-                  id: g.taskId ?? g.conversationId ?? "",
-                })}
-                actions={
-                  <Button
-                    density="dense"
-                    disabled={write.isPending}
-                    onClick={() =>
-                      write.mutate({
-                        title: t("revoke"),
-                        detail: g.id,
-                        run: () => revokeGrant(orgId, id, g),
-                      })
-                    }
-                  >
-                    {t("revoke")}
-                  </Button>
-                }
-              >
-                <GrantSummary grant={g} />
-                <TextLink
-                  href={
-                    g.taskId
-                      ? `/automations/${encodeURIComponent(g.taskId)}`
-                      : `/chat/${encodeURIComponent(g.conversationId ?? "")}`
+          {live.length === 0 ? (
+            <Text tone="muted">{t("empty")}</Text>
+          ) : (
+            <ItemList label={t("grants")}>
+              {live.map((g) => (
+                <ItemListItem
+                  key={g.id}
+                  title={t(g.taskId ? "task" : "conversation", {
+                    id: g.taskId ?? g.conversationId ?? "",
+                  })}
+                  actions={
+                    <Button
+                      density="dense"
+                      disabled={write.isPending}
+                      onClick={() =>
+                        write.mutate({
+                          title: t("revoke"),
+                          detail: g.id,
+                          run: () => revokeGrant(orgId, id, g),
+                        })
+                      }
+                    >
+                      {t("revoke")}
+                    </Button>
                   }
                 >
-                  {t("renew")}
-                </TextLink>
-              </ItemListItem>
-            ))}
-          </ItemList>
+                  <GrantSummary grant={g} />
+                  <TextLink
+                    href={
+                      g.taskId
+                        ? `/automations/${encodeURIComponent(g.taskId)}`
+                        : `/chat/${encodeURIComponent(g.conversationId ?? "")}`
+                    }
+                  >
+                    {t("renew")}
+                  </TextLink>
+                </ItemListItem>
+              ))}
+            </ItemList>
+          )}
         </FormSection>
       )}
       {decision && (

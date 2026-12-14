@@ -71,24 +71,27 @@ export function DeviceApprovalsSection({ orgId, device }: { orgId: string; devic
         </Stack>
       ) : items === undefined ? null : (
         <Subsection title={t("label")}>
-          <ItemList
-            label={t("label")}
-            rows={items.map((h) => ({
-              id: h.id,
-              title: h.host,
-              meta: t("approvedAt", { at: formatDateTime(h.createdAt, "full", zone) }),
-              actions: (
-                <Button
-                  density="dense"
-                  aria-label={t("revokeLabel", { host: h.host })}
-                  onClick={() => setRevoking(h)}
-                >
-                  {t("revoke")}
-                </Button>
-              ),
-            }))}
-            empty={t("empty")}
-          />
+          {items.length === 0 ? (
+            <Text tone="muted">{t("empty")}</Text>
+          ) : (
+            <ItemList
+              label={t("label")}
+              rows={items.map((h) => ({
+                id: h.id,
+                title: h.host,
+                meta: t("approvedAt", { at: formatDateTime(h.createdAt, "full", zone) }),
+                actions: (
+                  <Button
+                    density="dense"
+                    aria-label={t("revokeLabel", { host: h.host })}
+                    onClick={() => setRevoking(h)}
+                  >
+                    {t("revoke")}
+                  </Button>
+                ),
+              }))}
+            />
+          )}
         </Subsection>
       )}
       <DangerConfirm
