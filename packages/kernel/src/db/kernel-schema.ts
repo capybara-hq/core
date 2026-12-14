@@ -114,6 +114,7 @@ export interface SandboxOperationIntentsTable {
   provider_version: string;
   instance_id: string | null;
   instance_created_at: Date | null;
+  instance_machine_id: NullableText;
   instance_handle: ColumnType<SandboxHandle | null, string | null | undefined, string | null>;
   deadline: Date;
   retain_until: Date;

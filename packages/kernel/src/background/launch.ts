@@ -1,13 +1,13 @@
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import {
   type LocalizedName,
-  outsideSandboxSubject,
-  type SandboxOperationScope,
+  type OperationRules,
   SandboxScopeDeniedError,
   ToolError,
 } from "@capybara-hq/plugin-sdk";
 import type { DeviceExecArgs } from "@capybara-hq/plugin-sdk/device-protocol";
 import type { KernelConfig } from "../config/schema.js";
+import { canonicalJson } from "../tools/canonical-json.js";
 
 /**
  * Launching a background Bash task (spec 2026-11-05-background-bash-design §4.2, permission
@@ -37,8 +37,15 @@ export type OutsideSandboxExec = Pick<DeviceExecArgs, "command" | "cwd" | "env" 
 };
 
 /** The same subject is built from the frozen approval plan and the actual dispatch arguments. */
-export function outsideExecSubject(exec: OutsideSandboxExec): Promise<string> {
-  return outsideSandboxSubject(exec);
+export async function outsideExecSubject(exec: OutsideSandboxExec): Promise<string> {
+  const subject = {
+    command: exec.command,
+    ...(exec.cwd !== undefined && { cwd: exec.cwd }),
+    ...(exec.env !== undefined && { env: exec.env }),
+    timeoutMs: exec.timeoutMs,
+    ...(exec.background && { background: exec.background }),
+  };
+  return `sha256:${createHash("sha256").update(canonicalJson(subject)).digest("hex")}`;
 }
 
 export const OUTSIDE_EXEC_MISMATCH_TEXT =
@@ -52,7 +59,7 @@ export class OutsideExecSubjectMismatch extends SandboxScopeDeniedError {
   }
 }
 
-export function outsideExecSigningText(exec: OutsideSandboxExec): LocalizedName {
+export function outsideExecReviewText(exec: OutsideSandboxExec): LocalizedName {
   const env =
     Object.entries(exec.env ?? {})
       .sort(([a], [b]) => a.localeCompare(b))
@@ -126,7 +133,7 @@ const within = (path: string, root: string): boolean =>
  * no fallback location, no added root or grant.
  */
 export function assertManagedArtifactAdmitted(
-  scope: Pick<SandboxOperationScope, "filesystem" | "rules">,
+  rules: OperationRules,
   args: { cwd: string; taskId: string; outputPath: string; retainUntilMs: number },
 ): void {
   const deny = (why: string): never => {
@@ -143,17 +150,7 @@ export function assertManagedArtifactAdmitted(
   // case-insensitive: a case-insensitive file system resolves `.GIT` to `.git`
   if (args.outputPath.split("/").some((c) => c.toLowerCase() === ".git"))
     deny("the working root is inside protected Git metadata");
-  // the admitted write roots: a device with an owner's rules (all of them while it runs outside
-  // the sandbox, or `instance`), else its scoped filesystem (a device filesystem has no limit)
-  const fs = scope.filesystem;
-  const roots: readonly string[] | null =
-    scope.rules !== undefined
-      ? scope.rules.outsideSandbox === true || scope.rules.writeRoots === "instance"
-        ? null
-        : scope.rules.writeRoots
-      : fs?.kind === "scoped"
-        ? fs.writeRoots
-        : null;
+  const roots = rules.outsideSandbox || rules.writeRoots === "instance" ? null : rules.writeRoots;
   if (roots !== null && !roots.some((root) => within(args.outputPath, root)))
     deny(`${args.outputPath} is outside the admitted write roots`);
 }

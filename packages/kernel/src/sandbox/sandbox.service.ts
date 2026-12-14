@@ -4,44 +4,24 @@ import {
   isDeviceOfflineError,
   isDeviceReplacementRequired,
   isSandboxScopeDeniedError,
-  operationRulesApprovalsFit,
-  outsideSandboxConsentOf,
-  parseSandboxBrowseScope,
-  parseSandboxExecutionRef,
-  parseSandboxOperationScope,
-  parseSandboxPreparationScope,
-  type SandboxBrowse,
-  type SandboxExecutionRef,
+  type OperationRules,
   SandboxOperationOutcomeUnknownError,
-  type SandboxOperationScope,
   type SandboxPreparation,
   type SandboxPreparationScope,
   SandboxScopeDeniedError,
-  signedApprovalRefusalOf,
   ToolError,
 } from "@capybara-hq/plugin-sdk";
-import { OutsideExecSubjectMismatch } from "../background/launch.js";
 import { asPlatform } from "../infra/database/org-scope.js";
 import { runOutsideTransaction } from "../infra/database/transaction-host.js";
-import { MachineConsentSigning } from "../signing/machine-consent-signing.js";
-import { ProjectWriteRefusal } from "../signing/project-signature-state.js";
-import { SignedOps } from "../signing/signed-ops.js";
-import { SigningRequests } from "../signing/signing-requests.service.js";
-import {
-  createHeldOperations,
-  type HeldProvider,
-  type ManagedStartArgs,
-  withKernelGeneration,
-} from "./held-operations.js";
+import { createHeldOperations, type HeldProvider, type SandboxBrowse } from "./held-operations.js";
 import { SandboxOperationAuthority } from "./operation-authority.js";
 import {
-  type BackgroundDispatchBinding,
   type OperationFailureKind,
   type OperationInvocation,
-  PermissionAdmissionStale,
   type RevokedIncarnation,
   SandboxOperationIntents,
 } from "./operation-intents.js";
+import { killTag } from "./operation-revoke.js";
 import { PermissionInstanceWrites } from "./permission-instance-writes.js";
 
 export type { HeldProvider } from "./held-operations.js";
@@ -58,24 +38,6 @@ const failureKindOf = (error: Error): OperationFailureKind =>
       ? "denied"
       : "unsupported";
 
-/** Native methods without effects: rerunning one is harmless, so its answer never stays unknown. */
-const READ_ONLY_METHODS: ReadonlySet<string> = new Set(["readFile", "stat", "list", "scan"]);
-
-/**
- * The provider's own typed answer that the operation finished and failed (#903): a `ToolError`.
- * A read's answer is definite whatever its kind. An effectful operation's is definite only when
- * the remote answered (`error`, not `unavailable`: a transport loss or timeout proves nothing)
- * and only on a fresh dispatch: an answer to a reconciliation may describe the earlier dispatch's
- * effect (a file it already wrote), so the recorded operation stays unknown.
- */
-const definiteFailureAnswer = (
-  error: unknown,
-  method: string,
-  reconciling: boolean,
-): error is ToolError =>
-  error instanceof ToolError &&
-  (READ_ONLY_METHODS.has(method) || (error.kind !== "unavailable" && !reconciling));
-
 /**
  * A provider found the instance gone before it sent the request (#643): a
  * `DeviceRequestNotSentError` whose `cause` is a `SandboxGoneError`. Nothing ran, so the operation
@@ -84,23 +46,10 @@ const definiteFailureAnswer = (
 const goneBeforeSent = (error: unknown): boolean =>
   isDeviceRequestNotSent(error) && isSandboxGoneError((error as { cause?: unknown }).cause);
 
-/** The reservation fields a managed start's dispatch must match (its stable input). */
-const backgroundBinding = (
-  args: ManagedStartArgs,
-  instanceId: string,
-): BackgroundDispatchBinding => ({
-  taskId: args.taskId,
-  workingRoot: args.cwd,
-  outputPath: args.outputPath,
-  retainUntilMs: args.retainUntilMs,
-  instanceId,
-});
-
 import { randomUUID } from "node:crypto";
 import {
   type DeviceFence,
   type DeviceProvider,
-  type ExecResult,
   type FileSystemHandle,
   isDialInAnswerTimeoutError,
   isFileSystemGoneError,
@@ -108,8 +57,6 @@ import {
   isSandboxOperationOutcomeUnknownError,
   isStaleFenceError,
   rootsOf,
-  SANDBOX_TAG_RE,
-  type SandboxActor,
   type SandboxHandle,
   type SandboxLimits,
   type SandboxRoots,
@@ -124,7 +71,7 @@ import {
   sql,
   type UpdateObject,
 } from "kysely";
-import { MANAGED_STOP_GRACE_MS } from "../background/managed.js";
+
 import type { KernelConfig } from "../config/schema.js";
 import type { DeviceInstancesTable, KernelDatabase } from "../db/kernel-schema.js";
 import { deviceInstanceForeign, deviceUnavailable } from "../devices/access.js";
@@ -312,7 +259,6 @@ type UseRoute<T> =
 
 type Row = Selectable<DeviceInstancesTable>;
 type Patch = UpdateObject<KernelDatabase, "device_instances">;
-type ExecArgs = Parameters<DeviceProvider["exec"]>[1];
 /** Tokens are assigned only by the kernel. They are never part of durable instance identity. */
 function bareHandle({ networkFence: _ignored, ...handle }: SandboxHandle): SandboxHandle {
   return handle;
@@ -359,13 +305,8 @@ interface Instance {
   createdAt: number;
 }
 
-/**
- * The provider {@link SandboxService.ifRunning} passes to its callback: every `exec` carries the
- * holder's tag; the caller names the actor.
- */
-export type TaggedProvider = Omit<DeviceProvider, "exec"> & {
-  exec(h: SandboxHandle, args: Omit<ExecArgs, "tag">): Promise<ExecResult>;
-};
+/** Existing-instance supervision never launches commands. */
+export type TaggedProvider = Omit<DeviceProvider, "exec" | "startBackground">;
 
 /** The device service methods of a provider ({@link SandboxService.withDeviceServices}), bound. */
 export type DeviceServiceMethods = Pick<
@@ -536,27 +477,6 @@ export const isInstance = (
   row.handle !== null &&
   canonicalJson(bareHandle(row.handle)) === canonicalJson(bareHandle(gone.handle)) &&
   row.created_at.getTime() === gone.createdAt;
-
-/**
- * `impl` with every `exec` labelled with the holder's tag (and `actor` when given); `before` runs
- * first (it refreshes the holder's record, so a callback that runs several long commands in a row
- * stays recorded).
- */
-function tagged<P>(
-  impl: DeviceProvider,
-  tag: string,
-  actor: SandboxActor | undefined,
-  before: () => Promise<void>,
-): P {
-  const wrapped = Object.create(impl) as DeviceProvider;
-  Object.defineProperty(wrapped, "exec", {
-    value: async (h: SandboxHandle, args: ExecArgs) => {
-      await before();
-      return impl.exec(h, { ...args, tag, ...(actor !== undefined && { actor }) });
-    },
-  });
-  return wrapped as unknown as P;
-}
 
 /**
  * Sandbox config problems to tell operators at startup (English log lines):
@@ -792,13 +712,6 @@ export class SandboxService {
     @Optional()
     @Inject(DialInRelay)
     private readonly relay?: Pick<DialInRelay, "connection">,
-    @Optional()
-    @Inject(MachineConsentSigning)
-    private readonly machineConsentSigning?: MachineConsentSigning,
-    @Optional()
-    @Inject(SigningRequests)
-    private readonly signingRequests?: SigningRequests,
-    @Optional() @Inject(SignedOps) private readonly signedOps?: SignedOps,
   ) {}
 
   /** Poll interval while waiting for a lease (the leases' own). */
@@ -1152,9 +1065,7 @@ export class SandboxService {
         );
         if (e) {
           try {
-            const impl = tagged<TaggedProvider>(p.impl, lease.token, undefined, () =>
-              this.register(env, lease.token),
-            );
+            const impl = p.impl;
             // abort-any(short): roots are the caller's signal and a per-hold lease signal
             const sig = AbortSignal.any([signal, lease.signal]);
             try {
@@ -1398,59 +1309,43 @@ export class SandboxService {
     await this.authority.resolveBrowse(ctx, signal, narrow);
     const row = await this.readRow(ctx);
     if (!row) throw deviceNotRunning();
-    const entry = await this.require(ctx.deviceId, ctx.orgId);
+    await this.require(ctx.deviceId, ctx.orgId);
     const result = await this.ifRunningAs(
       ctx.deviceId,
       { createdAt: row.created_at },
       async (provider, h, sig) => {
-        if (!provider.browse)
+        const { list, scan } = provider;
+        if (!list || !scan)
           throw new SandboxScopeDeniedError("Owner browsing is unavailable on this provider");
-        const browse = provider.browse.bind(provider);
-        const call = async <R>(
-          method: "stat" | "list" | "scan",
-          input: unknown,
-          s: AbortSignal,
-          invoke: (p: SandboxBrowse, s: AbortSignal) => Promise<R>,
-        ): Promise<R> => {
-          // abort-any(short): roots are the caller's signal and a per-hold lease signal
-          const combined = AbortSignal.any([sig, s]);
-          const intent = await this.operationIntents.admitBrowse(
-            ctx,
-            {
-              provider: entry.plugin,
-              providerVersion: entry.version,
-              generation: String(row.created_at.getTime()),
-            },
-            method,
-            input,
-            combined,
-            narrow,
+        const check = async (path: string, signal: AbortSignal) => {
+          // abort-any(short): one browse request under this hold
+          const combined = AbortSignal.any([sig, signal]);
+          const { rules, readRoots } = await runOutsideTransaction(() =>
+            this.operationIntents.browse(ctx, combined, narrow),
           );
-          const admitted = await this.operationIntents.claimBrowse(ctx, intent.operation_id);
+          if (
+            posix.normalize(path) !== path ||
+            !readRoots.some(
+              (root) => path === root || path.startsWith(root === "/" ? root : `${root}/`),
+            )
+          )
+            throw new SandboxScopeDeniedError("The path is outside the authorized browse roots");
           combined.throwIfAborted();
-          try {
-            const operation = await browse(h, parseSandboxBrowseScope(admitted.scope), combined);
-            const value = await invoke(operation, combined);
-            await runOutsideTransaction(() =>
-              this.operationIntents.complete(admitted.operation_id, admitted.execution_id, value),
-            );
-            return value;
-          } catch (error) {
-            await runOutsideTransaction(() =>
-              this.operationIntents.unknown(admitted.operation_id, admitted.execution_id),
-            );
-            throw error;
-          }
+          return { rules, combined };
         };
         return fn(
           {
-            stat: (path, s) => call("stat", { path }, s, (p, signal) => p.stat(path, signal)),
-            list: (path, opts) =>
-              call("list", { path, limit: opts.limit }, opts.signal, (p, signal) =>
-                p.list(path, { limit: opts.limit, signal }),
-              ),
-            scan: (base, opts) =>
-              call("scan", { base }, opts.signal, (p, signal) => p.scan(base, { signal })),
+            stat: async (path, signal) => {
+              const { rules, combined } = await check(path, signal);
+              return provider.stat(h, { path, rules }, combined);
+            },
+            list: async (path, opts) =>
+              list.call(provider, h, path, {
+                limit: opts.limit,
+                signal: (await check(path, opts.signal)).combined,
+              }),
+            scan: async (base, opts) =>
+              scan.call(provider, h, base, { signal: (await check(base, opts.signal)).combined }),
           },
           sig,
         );
@@ -1934,34 +1829,6 @@ export class SandboxService {
     return e;
   }
 
-  private async invokeSigned<T>(
-    orgId: string,
-    scope: SandboxOperationScope,
-    signal: AbortSignal,
-    invoke: (scope: SandboxOperationScope, signal: AbortSignal) => Promise<T>,
-  ): Promise<T> {
-    const { rules, deviceId } = scope;
-    const own = rules?.approvals;
-    const ops = this.signedOps;
-    if (!rules || !own?.length) return invoke(scope, signal);
-    if (!ops) throw new SandboxScopeDeniedError("Device signature delivery unavailable.");
-    return runOutsideTransaction(() =>
-      ops.withPending(orgId, deviceId, own, async (approvals) => {
-        const combined = { ...rules, approvals };
-        if (approvals !== rules.approvals) {
-          const cap =
-            (await this.relay?.connection(deviceId))?.maxFrameBytes ??
-            this.config.get().devices.dialIn.maxFrameBytes;
-          if (!operationRulesApprovalsFit(combined, cap))
-            throw new SandboxScopeDeniedError(
-              "Pending verifications exceed the signature frame limit. Retry after delivery.",
-            );
-        }
-        return invoke(parseSandboxOperationScope({ ...scope, rules: combined }), signal);
-      }),
-    );
-  }
-
   /** Runs the route as the holder `e`, under its lease's signal. */
   private async runAs<T>(
     e: Entered,
@@ -1985,259 +1852,85 @@ export class SandboxService {
       );
     const { invocation, fn } = route;
     let ordinal = 0;
-    // a provider's background starts are told the held instance's kernel generation
-    const held = withKernelGeneration(p.impl, String(e.createdAt));
-    const impl = createHeldOperations(
-      held,
-      e.handle,
-      sig,
-      async (method, input, invoke, preflight) => {
-        const identity = { ...invocation, ordinal: ordinal++ };
-        sig.throwIfAborted();
-        await this.register(env, e.lease.token);
-        const refreshPending = () =>
-          runOutsideTransaction(() =>
-            this.operationIntents.pending(
-              ctx,
-              identity,
-              {
-                provider: p.plugin,
-                providerVersion: p.version,
-                generation: String(e.createdAt),
-              },
-              method,
-              input,
-              e.lease.token,
-              sig,
-            ),
+
+    const impl = createHeldOperations(p.impl, e.handle, sig, async (method, input, invoke, sig) => {
+      const identity = { ...invocation, ordinal: ordinal++ };
+      sig.throwIfAborted();
+      await this.register(env, e.lease.token);
+      if (method !== "exec" && method !== "backgroundStart" && method !== "writeFile") {
+        const rules = await runOutsideTransaction(() =>
+          this.operationIntents.readRules(ctx, identity, method, sig),
+        );
+        return invoke({ actor: ctx.actor, rules, tag: "" }, sig);
+      }
+      if (this.relay && servesDialIn(p)) await this.relay.connection(env);
+      const { row, fresh } = await runOutsideTransaction(() =>
+        this.operationIntents.begin(
+          ctx,
+          identity,
+          {
+            provider: p.plugin,
+            providerVersion: p.version,
+            generation: String(e.createdAt),
+            handle: e.handle,
+          },
+          method,
+          input,
+          e.lease.token,
+          sig,
+        ),
+      );
+      if (!fresh) {
+        if (row.state === "background-running" && row.execution_ref)
+          return row.execution_ref as Awaited<ReturnType<typeof invoke>>;
+        return (await this.operationIntents.result(row)) as Awaited<ReturnType<typeof invoke>>;
+      }
+      let result: Awaited<ReturnType<typeof invoke>>;
+      try {
+        if (Date.now() >= row.deadline.getTime())
+          throw new SandboxScopeDeniedError(
+            "The operation admission deadline elapsed before dispatch",
           );
-        const recordRefusal = async (error: unknown) => {
-          if (error instanceof ProjectWriteRefusal && this.signingRequests) {
-            const signing = this.signingRequests;
-            await runOutsideTransaction(() =>
-              signing.offerProjectWrite(
-                ctx.orgId,
-                ctx.actor.accountId,
-                ctx.deviceId,
-                error.project,
-                ctx.holderConversationId,
-              ),
-            );
-          }
-          if (error instanceof OutsideExecSubjectMismatch)
-            this.log.warn("Kernel bug: outside-sandbox dispatch differed from its signed plan", {
-              deviceId: ctx.deviceId,
-              callId: identity.callId,
-            });
-          if (signedApprovalRefusalOf(error))
-            await runOutsideTransaction(() =>
-              this.operationIntents.auditSignatureRefusal(ctx, identity, error),
-            );
+        result = await invoke({ actor: ctx.actor, rules: row.rules, tag: row.tag }, sig);
+        sig.throwIfAborted();
+      } catch (error) {
+        if (
+          isSandboxScopeDeniedError(error) ||
+          (error instanceof ToolError && error.kind !== "unavailable")
+        ) {
+          const failure = isSandboxScopeDeniedError(error)
+            ? { kind: failureKindOf(error), message: error.message }
+            : { kind: "failed", message: error.message, toolKind: error.kind };
+          await runOutsideTransaction(() =>
+            this.operationIntents.settle(row, { $failure: failure }),
+          );
           throw error;
-        };
-        const pending = await refreshPending().catch(recordRefusal);
-        // An acknowledged start returns its recorded exact ref; it never dispatches again.
-        if (pending.state === "background-running" && pending.execution_ref)
-          return parseSandboxExecutionRef(pending.execution_ref) as Awaited<
-            ReturnType<typeof invoke>
-          >;
-        if (pending.state === "completed")
-          return (await this.operationIntents.result(pending)) as Awaited<
-            ReturnType<typeof invoke>
-          >;
-        let current: typeof pending;
-        try {
-          current = await runOutsideTransaction(() => this.operationIntents.admit(ctx, identity));
-        } catch (error) {
-          if (!(error instanceof PermissionAdmissionStale)) return recordRefusal(error);
-          await refreshPending().catch(recordRefusal);
-          current = await runOutsideTransaction(() =>
-            this.operationIntents.admit(ctx, identity),
-          ).catch(recordRefusal);
         }
-        // Kernel checks on the admitted scope come before any dispatch state is written.
-        if (preflight && current.state !== "completed" && current.state !== "background-running") {
-          try {
-            await preflight(parseSandboxOperationScope(current.scope), sig);
-          } catch (error) {
-            if (current.state === "admitted" && isSandboxScopeDeniedError(error)) {
-              const kind = failureKindOf(error);
-              await runOutsideTransaction(() =>
-                this.operationIntents.refusePreDispatch(ctx, identity, {
-                  kind,
-                  message: error.message,
-                }),
-              );
-            }
-            throw error;
-          }
-        }
-        const reconciling = ["dispatching", "started-or-unknown"].includes(pending.state);
-        // a dial-in device's machine must be connected before a new dispatch is recorded: its
-        // typed answer (offline, machine revoked, device deleted) proves nothing was sent
-        if (!reconciling && current.state === "admitted" && this.relay && servesDialIn(p))
-          await this.relay.connection(env);
-        const admitted = reconciling
-          ? await runOutsideTransaction(() =>
-              this.operationIntents.claimReconciliation(
-                ctx,
-                identity,
-                {
-                  provider: p.plugin,
-                  providerVersion: p.version,
-                  generation: String(e.createdAt),
-                },
-                method,
-                input,
-                e.lease.token,
-              ),
-            )
-          : await runOutsideTransaction(() =>
-              this.operationIntents.claimDispatch(
-                ctx,
-                identity,
-                e.lease.token,
-                method === "backgroundStart"
-                  ? backgroundBinding(input as ManagedStartArgs, e.handle.id)
-                  : undefined,
-              ),
-            );
-        if (admitted.state === "revoked")
-          throw admitted.outcome_unknown
-            ? new SandboxOperationOutcomeUnknownError(
-                "The background task was stopped before its start was confirmed; it is not started again and its cancellation is owed",
-              )
-            : new SandboxScopeDeniedError(
-                "The background task was stopped or settled before it launched; nothing was started",
-              );
-        if (admitted.state === "background-running" && admitted.execution_ref)
-          return parseSandboxExecutionRef(admitted.execution_ref) as Awaited<
-            ReturnType<typeof invoke>
-          >;
-        if (admitted.state === "completed")
-          return (await this.operationIntents.result(admitted)) as Awaited<
-            ReturnType<typeof invoke>
-          >;
-        sig.throwIfAborted();
-        let result: Awaited<ReturnType<typeof invoke>>;
-        try {
-          result = await this.invokeSigned(
-            ctx.orgId,
-            parseSandboxOperationScope(admitted.scope),
-            sig,
-            invoke,
-          );
-        } catch (error) {
-          if (isSandboxScopeDeniedError(error)) {
-            if (["dispatching", "started-or-unknown"].includes(pending.state)) {
-              await runOutsideTransaction(() =>
-                this.operationIntents.unknown(admitted.operation_id, admitted.execution_id),
-              );
-              throw new SandboxOperationOutcomeUnknownError(
-                "The recorded operation remains unknown; changed runtime authority cannot prove it had no effect",
-                { cause: error },
-              );
-            }
-            const kind = failureKindOf(error);
-            const consent = outsideSandboxConsentOf(error);
-            let consentOffered = false;
-            const signing = this.machineConsentSigning;
-            if (consent && signing) {
-              try {
-                consentOffered =
-                  (await runOutsideTransaction(() =>
-                    signing.offer({
-                      orgId: ctx.orgId,
-                      deviceId: ctx.deviceId,
-                      conversationId: ctx.holderConversationId,
-                      subject: { switch: "outside-sandbox" },
-                      reason: consent.reason,
-                      ...(consent.prompt !== undefined && { prompt: consent.prompt }),
-                    }),
-                  )) !== null;
-              } catch (error) {
-                this.log.warn("Outside-sandbox consent signing could not be offered", {
-                  err: error,
-                });
-              }
-            }
-            await runOutsideTransaction(() =>
-              this.operationIntents.complete(admitted.operation_id, identity.claim.executionId, {
-                $failure: {
-                  kind,
-                  message: error.message,
-                  ...(consentOffered && { consentOffered }),
-                },
-              }),
-            );
-            if (consentOffered)
-              throw Object.assign(new SandboxScopeDeniedError(error.message), {
-                outsideConsentOffered: true,
-              });
-            throw error;
-          }
-          if (definiteFailureAnswer(error, method, reconciling)) {
-            await runOutsideTransaction(() =>
-              this.operationIntents.complete(admitted.operation_id, identity.claim.executionId, {
-                $failure: { kind: "failed", message: error.message, toolKind: error.kind },
-              }),
-            );
-            throw error;
-          }
-          await runOutsideTransaction(() =>
-            this.operationIntents.unknown(admitted.operation_id, admitted.execution_id),
-          );
-          // The machine's files are gone (R24): the operation stays unknown, and the caller still
-          // records the files lost so later calls fail without reaching the machine.
-          if (isFileSystemGoneError(error)) throw error;
-          // A transport/gone error after durable dispatch cannot justify a new identity retry.
-          throw new SandboxOperationOutcomeUnknownError(
-            "The operation outcome must be reconciled with its recorded identity",
-            { cause: error },
-          );
-        }
-        // The provider has returned: storage/serialization errors cannot establish denial.
+        await runOutsideTransaction(() =>
+          sig.aborted ? this.operationIntents.abandon(row) : this.operationIntents.unknown(row),
+        );
+        if (isFileSystemGoneError(error)) throw error;
+        throw new SandboxOperationOutcomeUnknownError(
+          "The device operation's outcome is unknown. Do not repeat it.",
+          { cause: error },
+        );
+      }
+      try {
         if (method === "backgroundStart") {
-          try {
-            await runOutsideTransaction(() =>
-              this.operationIntents.acknowledgeBackground(
-                admitted.operation_id,
-                admitted.execution_id,
-                result as SandboxExecutionRef,
-                e.handle.id,
-              ),
-            );
-          } catch (error) {
-            await runOutsideTransaction(() =>
-              this.operationIntents.unknown(admitted.operation_id, admitted.execution_id),
-            );
-            throw new SandboxOperationOutcomeUnknownError(
-              "The start returned but could not be acknowledged; reconcile the same identity",
-              { cause: error },
-            );
-          }
-          return result;
-        }
-        try {
+          const start = result as { startedAt: string };
           await runOutsideTransaction(() =>
-            this.operationIntents.complete(
-              admitted.operation_id,
-              identity.claim.executionId,
-              result,
-            ),
+            this.operationIntents.acknowledgeBackground(row, start.startedAt),
           );
-        } catch (error) {
-          await runOutsideTransaction(() =>
-            this.operationIntents.unknown(admitted.operation_id, admitted.execution_id),
-          );
-          throw new SandboxOperationOutcomeUnknownError(
-            "The operation returned but its result could not be retained; reconcile the same identity",
-            { cause: error },
-          );
-        }
-        return result;
-      },
-    );
+        } else await runOutsideTransaction(() => this.operationIntents.settle(row, result));
+      } catch (error) {
+        await runOutsideTransaction(() => this.operationIntents.unknown(row));
+        throw new SandboxOperationOutcomeUnknownError(
+          "The operation returned but its result could not be recorded.",
+          { cause: error },
+        );
+      }
+      return result;
+    });
     const contextEvidence = invocation.contextEvidence
       ? await this.heldContextEvidence(ctx, p, e)
       : undefined;
@@ -2278,54 +1971,16 @@ export class SandboxService {
       const given = input as { path: string };
       sig.throwIfAborted();
       await this.register(env, e.lease.token);
-      let admitted: Awaited<ReturnType<SandboxOperationIntents["claimKernelRead"]>>;
+      let rules: OperationRules;
       try {
-        const intent = await runOutsideTransaction(() =>
-          this.operationIntents.admitKernelRead(
-            ctx,
-            read,
-            {
-              provider: p.plugin,
-              providerVersion: p.version,
-              generation: String(e.createdAt),
-            },
-            method,
-            given,
-            e.lease.token,
-            sig,
-          ),
-        );
-        admitted = await runOutsideTransaction(() =>
-          this.operationIntents.claimKernelRead(ctx, read, intent.operation_id, method, given),
+        rules = await runOutsideTransaction(() =>
+          this.operationIntents.kernelRead(ctx, read, method, given.path, sig),
         );
       } catch (error) {
-        // a refusal before dispatch: nothing reached the device
         if (sig.aborted || error instanceof KernelReadUnsupported) throw error;
         throw new KernelReadNotAdmitted(error);
       }
-      sig.throwIfAborted();
-      try {
-        const value = await this.invokeSigned(
-          ctx.orgId,
-          parseSandboxOperationScope(admitted.scope),
-          sig,
-          invoke,
-        );
-        await runOutsideTransaction(() =>
-          this.operationIntents.complete(
-            admitted.operation_id,
-            admitted.execution_id,
-            value,
-            read.purpose,
-          ),
-        );
-        return value;
-      } catch (error) {
-        await runOutsideTransaction(() =>
-          this.operationIntents.unknown(admitted.operation_id, admitted.execution_id),
-        );
-        throw error;
-      }
+      return invoke({ actor: ctx.actor, rules, tag: "" }, sig);
     });
   }
 
@@ -2758,15 +2413,7 @@ export class SandboxService {
     await this.deliverRevocations(env, instance, handle, p, signal);
   }
 
-  /**
-   * Delivers the owed operation revokes of one instance generation inline, by operation id
-   * (`revokeOperation`), acknowledging each: what the revoke jobs would deliver, sent before this
-   * holder runs anything. Best effort, as the broad `killAll` it replaces was: at most
-   * {@link INLINE_REVOKE_LIMIT} per call, nothing for a provider without `revokeOperation`, and any
-   * failure only warned. Durability does not depend on it: every revocation wrote its
-   * `sandbox-operation-revoke-<operationId>` outbox job in the same transaction, and those jobs
-   * deliver until acknowledged. Gone and abort are thrown (the use rebuilds / ends).
-   */
+  /** Inline delivery only accelerates durable jobs. The worker settles background tasks. */
   private async deliverRevocations(
     env: string,
     instance: RevokedIncarnation,
@@ -2774,34 +2421,25 @@ export class SandboxService {
     p: DeviceProviderEntry,
     signal: AbortSignal,
   ): Promise<void> {
-    const revoke = p.impl.revokeOperation?.bind(p.impl);
-    if (!revoke) return;
-    let owed: Awaited<ReturnType<SandboxOperationIntents["owedRevocations"]>>;
-    try {
-      owed = await this.operationIntents.owedRevocations(env, instance, INLINE_REVOKE_LIMIT);
-    } catch (err) {
-      if (signal.aborted) throw err;
-      this.log.warn("cannot read the sandbox instance's owed revocations", { deviceId: env, err });
-      return;
-    }
-    for (const o of owed) {
+    const owed = await this.operationIntents.owedRevocations(env, instance, INLINE_REVOKE_LIMIT);
+    for (const row of owed) {
       try {
-        // abort-any(rare): once per sandbox destroy
-        await revoke(
-          handle,
-          { operationId: o.operationId, admitBeforeMs: o.deadline.getTime() },
+        if (row.instance_id !== handle.id || p.version !== row.provider_version) continue;
+        const original = await this.operationIntents.originalHandle(row);
+        // abort-any(rare): once per owed command stop
+        await killTag(
+          p.impl,
+          original,
+          row.tag,
           AbortSignal.any([signal, AbortSignal.timeout(MAINTENANCE_CALL_TIMEOUT_MS)]),
         );
-        // The worker settles a background task and its cancellation before acknowledging.
-        if (o.method !== "backgroundStart")
-          await runOutsideTransaction(() =>
-            this.operationIntents.acknowledgeRevocation(o.operationId),
-          );
+        if (row.method === "exec")
+          await runOutsideTransaction(() => this.operationIntents.acknowledgeRevocation(row));
       } catch (err) {
         if (signal.aborted || isSandboxGoneError(err)) throw err;
-        this.log.warn("cannot deliver an owed operation revoke now; its job retries", {
+        this.log.warn("The command stop remains owed", {
           deviceId: env,
-          operationId: o.operationId,
+          operationId: row.operation_id,
           err,
         });
       }
@@ -2813,35 +2451,31 @@ export class SandboxService {
     return { provider: row.provider ?? "", generation: String(row.created_at.getTime()) };
   }
 
-  /**
-   * Kills the device's commands tagged with `tags` (their exec tags, the operation ids) through its
-   * provider's `killTagged` (a revoked private host, `DevicePrivateHosts.revoke`). Lifecycle work:
-   * the provider only needs to be loaded. A device or instance that is gone has nothing left to
-   * kill; any other failure (the machine offline) throws, so the owed job is retried.
-   */
+  /** Private-host revocation requires every issued tag to be durably stopped. */
   async killTags(
     orgId: string,
     deviceId: string,
     tags: readonly string[],
     signal: AbortSignal,
   ): Promise<void> {
-    const valid = tags.filter((t) => SANDBOX_TAG_RE.test(t));
-    if (valid.length === 0) return;
-    let p: DeviceProviderEntry;
-    try {
-      p = await this.loadedFor(deviceId);
-    } catch (error) {
-      if (error instanceof ApiError && error.code === "device.not_found") return;
-      throw error;
+    let incomplete = false;
+    for (const tag of new Set(tags)) {
+      signal.throwIfAborted();
+      try {
+        const row = await this.operationIntents.byTag(orgId, deviceId, tag);
+        if (row.revoke_acknowledged) continue;
+        const entry = this.providers.forDevice(row.provider);
+        if (!entry || entry.plugin !== row.provider || entry.version !== row.provider_version)
+          throw new Error("The original provider is unavailable");
+        await killTag(entry.impl, await this.operationIntents.originalHandle(row), row.tag, signal);
+        if (row.method === "exec")
+          await runOutsideTransaction(() => this.operationIntents.acknowledgeRevocation(row));
+      } catch {
+        incomplete = true;
+      }
     }
-    const row = await this.readRow({ orgId, deviceId });
-    if (row?.handle == null) return;
-    try {
-      await p.impl.killTagged(row.handle as SandboxHandle, [...valid], signal);
-    } catch (error) {
-      if (isSandboxGoneError(error)) return;
-      throw error;
-    }
+    if (incomplete)
+      throw new SandboxOperationOutcomeUnknownError("One or more command stops remain unconfirmed");
   }
 
   /**
@@ -3440,94 +3074,30 @@ export class SandboxService {
     p: DeviceProviderEntry,
     signal: AbortSignal,
   ): Promise<"resume" | "replace"> {
-    const instance = {
-      deviceId: row.device_id,
-      provider: p.plugin,
-      instanceGeneration: String(row.created_at.getTime()),
-    };
-    const owed = await this.db
-      .selectFrom("sandbox_operation_intents as intent")
-      .select(["intent.operation_id", "intent.execution_ref", "intent.deadline"])
-      .where("intent.org_id", "=", row.org_id)
-      .where("intent.device_id", "=", instance.deviceId)
-      .where("intent.provider", "=", instance.provider)
-      .where("intent.instance_generation", "=", instance.instanceGeneration)
-      .where("intent.method", "=", "backgroundStart")
-      .where((eb) =>
-        eb.or([
-          eb.and([
-            eb("intent.state", "=", "revoked"),
-            eb("intent.revoke_acknowledged", "=", false),
-            eb.or([
-              eb("intent.execution_ref", "is not", null),
-              eb("intent.outcome_unknown", "=", true),
-            ]),
-          ]),
-          eb.and([
-            eb("intent.state", "=", "background-running"),
-            eb.exists(
-              eb
-                .selectFrom("background_tasks as task")
-                .select("task.id")
-                .whereRef("task.operation_id", "=", "intent.operation_id")
-                .whereRef("task.org_id", "=", "intent.org_id")
-                .whereRef("task.device_id", "=", "intent.device_id")
-                .whereRef("task.instance_generation", "=", "intent.instance_generation")
-                .where("task.status", "=", "running")
-                .where("task.launch_state", "=", "cancel-pending"),
-            ),
-          ]),
-        ]),
-      )
-      .execute();
+    const instance = this.incarnationOf(row);
+    await this.operationIntents.revokeIncarnation(row.device_id, instance);
+    const owed = await this.operationIntents.owedRevocations(row.device_id, instance);
     for (const intent of owed) {
-      // abort-any(rare): once per sandbox maintenance step
-      const attempt = AbortSignal.any([signal, AbortSignal.timeout(MAINTENANCE_CALL_TIMEOUT_MS)]);
-      if (intent.execution_ref === null) {
-        if (!p.impl.revokeOperation)
-          throw new SandboxOperationOutcomeUnknownError(
-            "Cannot revoke an unconfirmed background launch before resume",
-          );
-        await p.impl.revokeOperation(
-          handle,
-          { operationId: intent.operation_id, admitBeforeMs: intent.deadline.getTime() },
-          attempt,
-        );
-        await this.operationIntents.recordResumeProof(row.org_id, intent.operation_id, {
-          ...instance,
-          ref: null,
-          result: { outcome: "tombstone" },
-        });
-        continue;
-      }
-      const ref = parseSandboxExecutionRef(intent.execution_ref);
       if (
-        !p.impl.background ||
-        ref.instanceId !== handle.id ||
-        ref.operationId !== intent.operation_id
+        intent.org_id !== row.org_id ||
+        intent.instance_id !== handle.id ||
+        intent.provider !== p.plugin ||
+        (intent.provider_version !== p.version && !intent.legacy)
       )
         throw new SandboxOperationOutcomeUnknownError(
-          "Cannot cancel a background execution on its recorded instance before resume",
+          "Cannot verify the original instance before resume",
         );
-      // A pending stop is persisted by the provider before suspended work runs again.
-      const stopped = await p.impl.background.stop(handle, ref, {
-        graceMs: MANAGED_STOP_GRACE_MS,
-        signal: attempt,
-      });
-      if (stopped.outcome === "cancel-pending") continue;
-      if (stopped.outcome === "lost" && row.provider === p.plugin && !servesDialIn(p))
-        return "replace";
-      if (stopped.outcome !== "stopped" && stopped.outcome !== "already-exited")
-        throw new SandboxOperationOutcomeUnknownError(
-          "The device could not confirm cancellation of a background execution before resume",
-        );
-      // The final failed worker attempt may race this resume. Persist the proof while the
-      // incarnation is still locked so the worker can settle the task even after retries end.
-      await this.operationIntents.recordResumeProof(row.org_id, intent.operation_id, {
-        ...instance,
-        ref,
-        result: stopped,
-      });
+      const original = await this.operationIntents.originalHandle(intent);
+      // abort-any(rare): once per pre-resume command stop
+      const attempt = AbortSignal.any([signal, AbortSignal.timeout(MAINTENANCE_CALL_TIMEOUT_MS)]);
+      try {
+        await killTag(p.impl, original, intent.tag, attempt);
+      } catch (error) {
+        if (!servesDialIn(p) && !p.impl.declarations.owner && isDeviceReplacementRequired(error))
+          return "replace";
+        throw error;
+      }
+      if (intent.method === "exec") await this.operationIntents.acknowledgeRevocation(intent);
     }
     return "resume";
   }

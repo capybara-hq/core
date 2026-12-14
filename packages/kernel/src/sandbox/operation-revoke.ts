@@ -1,19 +1,36 @@
-import type { SandboxExecutionRef, SandboxStopResult } from "@capybara-hq/plugin-sdk";
+import {
+  type DeviceProvider,
+  SANDBOX_TAG_RE,
+  type SandboxHandle,
+  SandboxOperationOutcomeUnknownError,
+} from "@capybara-hq/plugin-sdk";
+import { parseOpResult } from "@capybara-hq/plugin-sdk/device-protocol";
 
 export const OPERATION_REVOKE = "sandbox-operation-revoke";
 
-/** After eight unconfirmed managed stop deliveries, only a manual replay or new proof settles it. */
-export const MANAGED_REVOKE_ATTEMPTS = 8;
-
-/** Provider evidence from the fenced cancellation of a suspended instance, before it resumes. */
-export type ResumeStopProof = {
-  deviceId: string;
-  provider: string;
-  instanceGeneration: string;
-} & (
-  | { ref: null; result: { outcome: "tombstone" } }
-  | {
-      ref: SandboxExecutionRef;
-      result: Extract<SandboxStopResult, { outcome: "stopped" | "already-exited" }>;
-    }
-);
+/**
+ * One tag per cancellation keeps retries independent, even with the smallest relay frame.
+ * Only the server-selected tag may be acknowledged. Never trust a returned tag as a key.
+ */
+export async function killTag(
+  provider: Pick<DeviceProvider, "kill">,
+  handle: SandboxHandle,
+  tag: string,
+  signal: AbortSignal,
+): Promise<void> {
+  if (!SANDBOX_TAG_RE.test(tag)) throw new Error("Malformed stored command tag");
+  const { killed, stopped } = parseOpResult(
+    "kill",
+    await provider.kill(handle, { tags: [tag] }, signal),
+  );
+  if (
+    killed.length > 1 ||
+    killed.some((value) => value !== tag) ||
+    stopped.length !== 1 ||
+    stopped[0] !== tag
+  ) {
+    throw new SandboxOperationOutcomeUnknownError(
+      "The device did not confirm the exact command stop",
+    );
+  }
+}
