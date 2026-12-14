@@ -587,6 +587,59 @@ async function withReadImages(
   return ids;
 }
 
+const uncertainText =
+  "This command may have run. Its outcome is unknown. Do not repeat it without checking.";
+
+describe("reconstructRequest: recovered commands", () => {
+  it.each([
+    { kind: "recorded", content: "saved output\n[exit code: 0]", isError: false },
+    { kind: "uncertain", content: uncertainText, isError: true },
+  ])("rebuilds a $kind result byte for byte", async ({ kind, content, isError }) => {
+    reset();
+    const agentId = await createAgent(
+      { provider: "model-fake", model: "fake-1" },
+      { tools: [{ kind: "builtin", name: "Bash" }] },
+    );
+    const conv = await createConv(owner, orgId, agentId);
+    // Supply the recovery writer's result before validation and capture the real next request.
+    const log = k.app.get(EventLog);
+    const append = log.appendInReport.bind(log);
+    const spy = vi.spyOn(log, "appendInReport").mockImplementation((id, events) => {
+      for (const event of events) {
+        if (id !== conv || event.type !== "tool_result") continue;
+        const { step, callId, toolKey } = event.payload as EventPayload<"tool_result">;
+        event.payload = {
+          step,
+          callId,
+          toolKey,
+          content,
+          isError,
+          ...(kind === "uncertain" && { recovery: "uncertain" }),
+        };
+      }
+      return append(id, events);
+    });
+    try {
+      await postMessage(owner, orgId, conv, readCommand("recovery"));
+      await waitForTerminal(db, conv, 1, 30_000);
+    } finally {
+      spy.mockRestore();
+    }
+    const s = await snapshotOf(conv);
+    const result = toEvents(s).find((e) => e.type === "tool_result");
+    expect(result?.payload.recovery).toBe(kind === "uncertain" ? "uncertain" : undefined);
+    expect(
+      sent[1]?.messages.flatMap((m) => (typeof m.content === "string" ? [] : m.content)),
+    ).toContainEqual({
+      type: "tool_result",
+      callId: result?.payload.callId,
+      content,
+      isError,
+    });
+    await expectZeroDrift(conv, s);
+  });
+});
+
 describe("reconstructRequest：基线零漂移", () => {
   it("多步工具、ToolSearch 加载、审批续跑、技能目录快照与变更、提醒、跨运行插话、工具不可用", async () => {
     reset();
@@ -4102,6 +4155,21 @@ describe("reconstructRequest：漂移原因", () => {
   });
 
   const clone = () => structuredClone(snap);
+
+  it("tool_recovery_changed only affects calls that saw the altered uncertain result", () => {
+    const s = clone();
+    const result = toEvents(s).find((e) => e.type === "tool_result");
+    if (!result) throw new Error("missing recorded result");
+    Object.assign(result.payload, { recovery: "uncertain", content: uncertainText, isError: true });
+    expect(reconstructRequest(s, seq, { model: info }).drift).toEqual([]);
+    result.payload.content = "Interrupted.";
+    const first = modelCalls(toEvents(s))[0] as ModelCallEvent;
+    expect(reconstructRequest(s, first.seq, { model: info }).drift).toEqual([]);
+    expect(reconstructRequest(s, seq, { model: info }).drift).toEqual(["tool_recovery_changed"]);
+    result.payload.content = uncertainText;
+    result.payload.isError = false;
+    expect(reconstructRequest(s, seq, { model: info }).drift).toEqual(["tool_recovery_changed"]);
+  });
 
   it("permission_profile_changed reports altered recorded permission bytes, not ordinary transitions", () => {
     const s = clone();

@@ -35,7 +35,7 @@ see `.agents/skills/writing-web-ui`). Design basis: overall design §6 principle
   Also add a matching reason to `DriftReason` (`reconstruct.ts`, and add it to `DRIFT_ORDER` in order) when it can differ between the recording
   and a reconstruction (a candidate changes it, or it can't be fetched at reconstruction), and add a case to the "drift reasons" group in `reconstruct.test.ts`. Existing reasons: `system_hash`,
   `tools_changed` (baseline check only), `tool_spec_missing`, `definition_missing`,
-  `subagent_changed` (child cases, see "Sub-agents"), `permission_profile_changed`, `device_sandbox_changed` and `device_rules_changed` (see "Recorded permission context" below), `params_changed`, `model_switched` (see below), `media_missing`, `media_changed` (baseline check only), `context_fit` (context compaction spec §4.9), `run_outcome_note` (see "Run outcome notes" below), `tool_unmatched` (full-run replay).
+  `subagent_changed` (child cases, see "Sub-agents"), `permission_profile_changed`, `device_sandbox_changed` and `device_rules_changed` (see "Recorded permission context" below), `params_changed`, `model_switched` (see below), `media_missing`, `media_changed` (baseline check only), `context_fit` (context compaction spec §4.9), `run_outcome_note` (see "Run outcome notes" below), `tool_recovery_changed` (see below), `tool_unmatched` (full-run replay).
 - The runtime (request building, the loop, waits) lives in `packages/kernel/src/runtime`. An agent's `instructions` is derived from its
   `instructionFiles` on save.
 - The history sent to the model is append-only; model-visible text that appears in replay (such as `REPLAY_NO_RECORDING`) is always English.
@@ -44,6 +44,16 @@ see `.agents/skills/writing-web-ui`). Design basis: overall design §6 principle
   and `review` (the command review's decision, below) never reach a request, are not in compaction records and need no
   `DriftReason`. A tool's input schema change (such as `Bash`'s required `description`) needs none either: definitions
   are fetched from the snapshot by the recorded specHash.
+- **Command recovery** (#1556): when a resumed call has a durable result, the runtime logs it as an
+  ordinary `tool_result`. Its content and error flag replay unchanged, so it needs no separate reason.
+  When the outcome is unknown after dispatch, the runtime records `recovery: "uncertain"`, `isError: true`
+  and `UNCERTAIN_COMMAND_TEXT` from `runtime/context/pairing.ts` in the result payload. The model sees
+  the recorded content and error flag. The marker lets replay detect a changed warning or error flag.
+  Both faithful cases have zero drift. A mismatch on a marked result reports `tool_recovery_changed`
+  before `tool_unmatched`. Check only the request's bounded history after the latest summary's covered
+  range. Full-run replay checks the source run's requests and copies the marker and result verbatim on
+  a match. Neither replay path looks up a live command or retries it. See `reconstruct.test.ts` and
+  `run-replay.test.ts`.
 - **The command review's record** (auto mode spec §5.4): `tool_result.review` says who decided a `Bash` / `Write` /
   `Edit` call (the rule table, the classifier, or the person through a `command` approval) and the rule and reason.
   Display only: request building reads only `callId` / `content` / `isError`, and a replay renders the recorded result,

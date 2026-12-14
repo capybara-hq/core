@@ -40,6 +40,7 @@ import {
   planSqueezedFit,
   sentOutputCap,
 } from "../runtime/context/fit.js";
+import { UNCERTAIN_COMMAND_TEXT } from "../runtime/context/pairing.js";
 import {
   assertRecordedPermissionEvents,
   permissionContextHistory,
@@ -157,6 +158,8 @@ export type DriftReason =
    * Judged for every reconstruction: the block comes from the log alone.
    */
   | "automation_event_block"
+  /** A marked uncertain command has different text or lost its error flag. */
+  | "tool_recovery_changed"
   /** 整轮回放（T5）：有工具调用没有匹配到记录（模型收到 REPLAY_NO_RECORDING）。 */
   | "tool_unmatched";
 
@@ -176,6 +179,7 @@ const DRIFT_ORDER: readonly DriftReason[] = [
   "context_fit",
   "run_outcome_note",
   "automation_event_block",
+  "tool_recovery_changed",
   "tool_unmatched",
 ];
 
@@ -245,6 +249,31 @@ function findCall(events: readonly ConversationEvent[], seq: number): ModelCallE
 function inputEvents(events: readonly ConversationEvent[], call: ModelCallEvent) {
   const upTo = Math.min(call.payload.request.toSeq, call.seq - 1);
   return events.filter((e) => e.seq <= upTo);
+}
+
+function alteredRecovery(e: ConversationEvent): boolean {
+  return (
+    e.type === "tool_result" &&
+    e.payload.recovery === "uncertain" &&
+    (e.payload.content !== UNCERTAIN_COMMAND_TEXT || e.payload.isError !== true)
+  );
+}
+
+function recoveryChanged(events: ConversationEvent[]): boolean {
+  const last = events.findLast(alteredRecovery);
+  return last !== undefined && last.seq > (latestSummary(events)?.payload.coversUpToSeq ?? 0);
+}
+
+/** Check the source requests of the replayed run, including history seeded from earlier runs. */
+export function recordedRunRecoveryChanged(s: CaseSnapshot): boolean {
+  const events = toEvents(s);
+  return (
+    events.some(alteredRecovery) &&
+    events.some(
+      (e) =>
+        e.type === "model_call" && e.runId === s.runId && recoveryChanged(inputEvents(events, e)),
+    )
+  );
 }
 
 /**
@@ -468,6 +497,7 @@ export function reconstructInputs(
     // the baseline replays the recorded trim (no reserve needed); a candidate below recomputes it
     ...(baseline && rec.fit !== undefined ? { fit: rec.fit } : {}),
   };
+  if (recoveryChanged(input.events)) drift.add("tool_recovery_changed");
   return { input, drift, baseline, call, events: all };
 }
 

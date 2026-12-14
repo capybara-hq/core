@@ -1,5 +1,6 @@
 import type { AppendEvent, EventLog } from "../conversations/event-log.js";
 import {
+  type EventPayload,
   ManagedDevicePathsV1Schema,
   type ReviewRecord,
   ReviewRecordSchema,
@@ -33,6 +34,7 @@ export interface RecordedCall {
   inputKey: string;
   content: string;
   isError: boolean;
+  recovery?: EventPayload<"tool_result">["recovery"];
   /** 原结果里的 `ToolSearch` 已加载工具（照抄：之后请求的已加载集合由日志还原）。 */
   loadedTools?: string[];
   contentTypes?: string[];
@@ -90,6 +92,7 @@ export function recordedCalls(s: CaseSnapshot): RecordedCall[] {
     Payload<{
       content: string;
       isError: boolean;
+      recovery?: RecordedCall["recovery"];
       loadedTools?: string[];
       contentTypes?: string[];
       review?: unknown;
@@ -145,6 +148,7 @@ export function recordedCalls(s: CaseSnapshot): RecordedCall[] {
         inputKey: matchKey(call.name, call.input),
         content: r.content,
         isError: r.isError,
+        ...(r.recovery !== undefined && { recovery: r.recovery }),
         ...(r.loadedTools !== undefined && { loadedTools: r.loadedTools }),
         ...(r.contentTypes !== undefined && { contentTypes: r.contentTypes }),
         specHash: started.get(call.id) ?? "",
@@ -259,6 +263,7 @@ export class RecordedToolPipeline implements Pick<ToolPipeline, "runStep"> {
             ? {
                 content: rec.content,
                 isError: rec.isError,
+                ...(rec.recovery !== undefined && { recovery: rec.recovery }),
                 ...(rec.loadedTools !== undefined && { loadedTools: rec.loadedTools }),
                 ...(rec.contentTypes !== undefined && { contentTypes: rec.contentTypes }),
                 // the recorded decision, verbatim: nothing is reviewed or admitted again
