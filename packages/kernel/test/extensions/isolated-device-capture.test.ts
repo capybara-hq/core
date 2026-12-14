@@ -367,3 +367,29 @@ it("rejects E2B environment and stdin substitutions independently", () => {
   );
   assertRedacted([exec.requests, input.requests]);
 });
+
+it("binds E2B discovery to the allocation UUID, even when the device name is reused", () => {
+  const marker = "cap-alloc-01941f29-7c00-7000-8000-000000000007";
+  const lookup = (value: string) =>
+    JSON.stringify({
+      origin: "https://api.example.invalid",
+      method: "GET",
+      path: "/v2/sandboxes",
+      headers: { "X-API-Key": "test-key" },
+      query: {
+        metadata: `capybara-sandbox-name=${value}`,
+        state: "running,paused",
+        limit: "2",
+      },
+    });
+  for (const wrong of ["cap-device-d7-g7", "cap-alloc-01941f29-7c00-7000-8000-000000000008"]) {
+    expect(() => capture("e2b", ["lookup"], keys).receiveJson(lookup(wrong))).toThrow(
+      "Request mismatch",
+    );
+  }
+  const endpoint = capture("e2b", ["lookup"], keys);
+  expect(endpoint.receiveJson(lookup(marker))).toStrictEqual([
+    { sandboxID: "sb7", metadata: { "capybara-sandbox-name": marker } },
+  ]);
+  endpoint.done();
+});
