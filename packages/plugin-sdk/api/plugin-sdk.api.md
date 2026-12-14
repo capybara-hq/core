@@ -1842,6 +1842,7 @@ export interface DeviceServiceStatus {
 
 // @public
 export interface DeviceServiceViewerContext {
+    browserScopeId?: string | null;
     conversationId: string;
     kind: "viewer";
     rootConversationId: string;

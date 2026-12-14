@@ -311,7 +311,49 @@ describe("viewer context", () => {
     expect(parseViewerContext(text(body))).toEqual(ctx);
   });
 
-  it("keeps only the three known fields", () => {
+  it("distinguishes unrelated services, shared Browser and exact private Browser viewers", () => {
+    expect(
+      Object.hasOwn(parseViewerContext(encodeViewerContext(ctx)) ?? {}, "browserScopeId"),
+    ).toBe(false);
+    for (const browserScopeId of [
+      null,
+      "44ff9411-743e-4e40-b648-493cad44a26b",
+      "44ff9411-743e-7e40-b648-493cad44a26b",
+    ]) {
+      const bound = { ...ctx, browserScopeId };
+      const body = encodeViewerContext(bound);
+      expect(parseViewerContext(body)).toStrictEqual(bound);
+      expect(parseViewerContext(text(body))).toStrictEqual(bound);
+    }
+  });
+
+  it("rejects malformed or ambiguous Browser viewer bindings", () => {
+    for (const browserScopeId of [
+      undefined,
+      "",
+      0,
+      false,
+      {},
+      "shared",
+      "44ff9411-743e-1e40-b648-493cad44a26b",
+    ]) {
+      const bad = { ...ctx, browserScopeId };
+      expect(() => encodeViewerContext(bad as typeof ctx)).toThrow(TypeError);
+      if (browserScopeId !== undefined) expect(parseViewerContext(JSON.stringify(bad))).toBeNull();
+    }
+    const duplicate = `${JSON.stringify(ctx).slice(0, -1)},"browserScopeId":"bad","browserScope\\u0049d":null}`;
+    expect(parseViewerContext(duplicate)).toBeNull();
+    const accessor = Object.defineProperty({ ...ctx }, "browserScopeId", {
+      get() {
+        throw Error("called");
+      },
+    });
+    expect(() => encodeViewerContext(accessor)).toThrow(TypeError);
+    const inherited = Object.assign(Object.create({ browserScopeId: null }), ctx);
+    expect(parseViewerContext(encodeViewerContext(inherited))).toStrictEqual(ctx);
+  });
+
+  it("ignores unrelated viewer metadata", () => {
     const extra = JSON.stringify({ ...ctx, tabId: "t1", owner: "me" });
     expect(parseViewerContext(extra)).toEqual(ctx);
   });

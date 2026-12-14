@@ -29,7 +29,7 @@
  * ({@link parseViewerContext}); a later message of the same shape comes from the panel and is
  * never context. Providers and the device program pass the viewer context through like any
  * stream message. Select a private context only by this exact conversation, never its root.
- * Close its viewer connections when the scope is retired.
+ * Browser also requires the kernel-written browserScopeId. Close viewer connections on retirement.
  *
  * **Service events.** A host service may also emit events: it connects to the unix socket named
  * by {@link DEVICE_SERVICE_EVENT_SOCKET_ENV} and writes frames ({@link encodeServiceEventFrame}),
@@ -340,39 +340,62 @@ export interface DeviceServiceViewerContext {
   kind: "viewer";
   conversationId: string;
   rootConversationId: string;
+  /**
+   * Required own field for browser.browser only. The kernel rechecks after openStream
+   * and sends this before either pump starts. Null explicitly selects shared browsing.
+   * A private viewer requires the exact live scope UUID for this conversation.
+   * Browser must refuse missing or mismatched bindings before forwarding any frames,
+   * pin the target for the whole stream and close on retirement. Omit for other services.
+   */
+  browserScopeId?: string | null;
+}
+
+function viewerBinding(
+  value: object,
+  conversationId: string,
+): Pick<DeviceServiceViewerContext, "browserScopeId"> {
+  const field = Object.getOwnPropertyDescriptor(value, "browserScopeId");
+  if (!field) return {};
+  if (!("value" in field)) throw new TypeError("Expected a Browser binding data property");
+  if (field.value === null) return { browserScopeId: null };
+  const route = parseServiceNetworkRoute({ conversationId, scopeId: field.value });
+  return { browserScopeId: route.scopeId };
 }
 
 /** The body of the viewer context stream message (UTF-8 JSON; the provider frames it). */
 export function encodeViewerContext(ctx: DeviceServiceViewerContext): Uint8Array {
+  const { conversationId, rootConversationId } = ctx;
   return new TextEncoder().encode(
     JSON.stringify({
       kind: "viewer",
-      conversationId: ctx.conversationId,
-      rootConversationId: ctx.rootConversationId,
+      conversationId,
+      rootConversationId,
+      ...viewerBinding(ctx, conversationId),
     }),
   );
 }
 
 /**
- * Reads a stream message body as the viewer context: `kind` is `"viewer"` and both ids are
- * non-empty strings; only those three fields are returned. Null for anything else (not UTF-8,
- * not JSON, another shape).
+ * Decode the kernel's first viewer message. Missing browserScopeId stays absent.
+ * The receiver knows the service and must enforce whether the field is required.
+ * Malformed bindings invalidate the whole message.
  */
 export function parseViewerContext(body: Uint8Array | string): DeviceServiceViewerContext | null {
-  let msg: unknown;
   try {
     const text =
       typeof body === "string" ? body : new TextDecoder("utf-8", { fatal: true }).decode(body);
-    msg = JSON.parse(text);
+    const msg: unknown = JSON.parse(text);
+    if (typeof msg !== "object" || msg === null || Array.isArray(msg)) return null;
+    const { kind, conversationId, rootConversationId } = msg as Record<string, unknown>;
+    if (kind !== "viewer") return null;
+    if (typeof conversationId !== "string" || conversationId === "") return null;
+    if (typeof rootConversationId !== "string" || rootConversationId === "") return null;
+    // A bound viewer message has exactly four scalar fields. Reject overwritten keys.
+    if (Object.hasOwn(msg, "browserScopeId") && memberCount(text) !== 4) return null;
+    return { kind, conversationId, rootConversationId, ...viewerBinding(msg, conversationId) };
   } catch {
     return null;
   }
-  if (typeof msg !== "object" || msg === null || Array.isArray(msg)) return null;
-  const { kind, conversationId, rootConversationId } = msg as Record<string, unknown>;
-  if (kind !== "viewer") return null;
-  if (typeof conversationId !== "string" || conversationId === "") return null;
-  if (typeof rootConversationId !== "string" || rootConversationId === "") return null;
-  return { kind: "viewer", conversationId, rootConversationId };
 }
 
 /** The environment variable naming the unix socket for host service events. */
