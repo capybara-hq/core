@@ -165,8 +165,11 @@ async function localDevice(orgId: string, name = "Laptop") {
       "suspend",
       "destroy",
       "destroyByName",
-      "killAll",
-      "killTagged",
+      "report",
+      "kill",
+      "startBackground",
+      "backgroundStatus",
+      "backgroundTail",
       "exec",
       "readFile",
       "writeFile",
@@ -409,6 +412,13 @@ describe("permission reader behavior", () => {
         .where("id", "=", f.deviceId)
         .execute();
     expect(await f.read()).toEqual({
+      declarations: {
+        owner: false,
+        privateHosts: false,
+        egressAllowlist: true,
+        outsideSandbox: false,
+        hostServices: false,
+      },
       workspace: DEFAULT_SANDBOX_ROOTS.workspace,
       home: homeOf(DEFAULT_SANDBOX_ROOTS.workspace),
       project: null,
@@ -804,7 +814,9 @@ it("replacing a device report invalidates authority without a runtime probe", as
   revision = "r2";
   expect(await reports.changed("@permission-test", f.deviceId)).toBe("bumped");
   expect((await resolve()).ceilingRevision).not.toBe(first.ceilingRevision);
-  expect(await reports.read(f.orgId, f.deviceId)).not.toHaveProperty("support");
+  const stored = await withOrgScope(f.orgId, () => reports.read(f.orgId, f.deviceId));
+  expect(stored?.revision).toBe(revision);
+  expect(stored).not.toHaveProperty("support");
 });
 
 it.each(["error", "unavailable"] as const)("a write answered %s cannot run twice", async (kind) => {
