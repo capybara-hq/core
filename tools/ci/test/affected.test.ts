@@ -357,6 +357,9 @@ describe("planFromFiles: by diff", () => {
       "packages/plugin-sdk/src/device-protocol.ts",
       "packages/plugin-sdk/src/dial-in.ts",
       "packages/plugin-sdk/src/network-classes.ts",
+      "packages/plugin-sdk/src/canonical-host.ts",
+      "packages/plugin-sdk/src/service-network.ts",
+      "packages/plugin-sdk/src/service-network-access.ts",
       "packages/plugin-sdk/src/sandbox-write-denies.ts",
       "packages/plugin-sdk/src/device-provider.ts",
     ]) {

@@ -231,14 +231,17 @@ const isBootstrapNetworkInput = (f: string) => BOOTSTRAP_NETWORK_INPUTS.some((m)
 /**
  * Inputs of the device's real OS sandbox jobs: the device package itself (but its Markdown), and the plugin SDK's
  * device files it builds its rules and protocol from (`device-*.ts`, `dial-in.ts`,
- * `network-classes.ts`, `sandbox-*.ts`). The sandbox runtime's patch
+ * `network-classes.ts`, `canonical-host.ts`, `service-network.ts`, `service-network-access.ts`,
+ * `sandbox-*.ts`). The sandbox runtime's patch
  * (`patches/@anthropic-ai__sandbox-runtime*`) and the CI files belong to no package, so they
  * already run everything (planAll), these jobs included, and need no entry here.
  */
 const DEVICE_OS_INPUTS: ((f: string) => boolean)[] = [
   (f) => f.startsWith("packages/device/") && !f.endsWith(".md"),
   (f) =>
-    /^packages\/plugin-sdk\/src\/(device-[^/]*|dial-in|network-classes|sandbox-[^/]*)\.ts$/.test(f),
+    /^packages\/plugin-sdk\/src\/(device-[^/]*|dial-in|network-classes|canonical-host|service-network(-access)?|sandbox-[^/]*)\.ts$/.test(
+      f,
+    ),
 ];
 const isDeviceOsInput = (f: string) => DEVICE_OS_INPUTS.some((m) => m(f.trim()));
 
