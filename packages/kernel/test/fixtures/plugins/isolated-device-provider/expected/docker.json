@@ -1,0 +1,542 @@
+{
+  "secretExec": {
+    "request": {
+      "origin": "http://engine.invalid",
+      "method": "POST",
+      "path": "/v1.45/containers/c7/exec",
+      "headers": { "Content-Type": "application/json" },
+      "query": {},
+      "body": {
+        "Cmd": [
+          "/opt/cap/supervisor",
+          "exec",
+          "01d1a949-e568-7000-8000-000000000007",
+          "5000",
+          "printf ok"
+        ],
+        "WorkingDir": "/workspace",
+        "User": "1000:1000",
+        "Env": ["LANG=C.UTF-8", { "$secret": "secretEnv", "prefix": "DEMO_KEY=" }],
+        "AttachStdin": true,
+        "AttachStdout": true,
+        "AttachStderr": true,
+        "Tty": false,
+        "Privileged": false
+      }
+    },
+    "response": { "Id": "exec7" }
+  },
+  "fileHelper": {
+    "request": {
+      "origin": "http://engine.invalid",
+      "method": "POST",
+      "path": "/v1.45/containers/c7/exec",
+      "headers": { "Content-Type": "application/json" },
+      "query": {},
+      "body": {
+        "Cmd": ["/opt/cap/supervisor", "readFile", "/workspace/a.txt", "3"],
+        "WorkingDir": "/workspace",
+        "User": "1000:1000",
+        "Env": ["LANG=C.UTF-8"],
+        "AttachStdin": false,
+        "AttachStdout": true,
+        "AttachStderr": true,
+        "Tty": false,
+        "Privileged": false
+      }
+    },
+    "response": { "Id": "file7" }
+  },
+  "metadataHelper": {
+    "request": {
+      "origin": "http://engine.invalid",
+      "method": "POST",
+      "path": "/v1.45/containers/c7/exec",
+      "headers": { "Content-Type": "application/json" },
+      "query": {},
+      "body": {
+        "Cmd": ["/opt/cap/supervisor", "stat", "/workspace/a.txt"],
+        "WorkingDir": "/workspace",
+        "User": "1000:1000",
+        "Env": ["LANG=C.UTF-8"],
+        "AttachStdin": false,
+        "AttachStdout": true,
+        "AttachStderr": true,
+        "Tty": false,
+        "Privileged": false
+      }
+    },
+    "response": { "Id": "stat7" }
+  },
+  "serviceHelper": {
+    "request": {
+      "origin": "http://engine.invalid",
+      "method": "POST",
+      "path": "/v1.45/containers/c7/exec",
+      "headers": { "Content-Type": "application/json" },
+      "query": {},
+      "body": {
+        "Cmd": ["/opt/cap/supervisor", "service.status", "demo.echo"],
+        "WorkingDir": "/workspace",
+        "User": "1000:1000",
+        "Env": ["LANG=C.UTF-8"],
+        "AttachStdin": false,
+        "AttachStdout": true,
+        "AttachStderr": true,
+        "Tty": false,
+        "Privileged": false
+      }
+    },
+    "response": { "Id": "service7" }
+  },
+  "egressHelper": {
+    "request": {
+      "origin": "http://engine.invalid",
+      "method": "POST",
+      "path": "/v1.45/containers/c7/exec",
+      "headers": { "Content-Type": "application/json" },
+      "query": {},
+      "body": {
+        "Cmd": [
+          "/opt/cap/supervisor",
+          "service.network",
+          "demo.echo",
+          "e7",
+          "2",
+          "2000000000000",
+          "[]"
+        ],
+        "WorkingDir": "/workspace",
+        "User": "1000:1000",
+        "Env": ["LANG=C.UTF-8"],
+        "AttachStdin": false,
+        "AttachStdout": true,
+        "AttachStderr": true,
+        "Tty": false,
+        "Privileged": false
+      }
+    },
+    "response": { "Id": "network7" }
+  },
+  "retired": {
+    "request": {
+      "origin": "http://engine.invalid",
+      "method": "GET",
+      "path": "/v1.45/containers/c7/json",
+      "headers": {},
+      "query": {}
+    },
+    "response": { "status": 404 }
+  },
+  "pull": {
+    "request": {
+      "origin": "http://engine.invalid",
+      "method": "POST",
+      "path": "/v1.45/images/create",
+      "headers": { "X-Registry-Auth": { "$secret": "registryAuth" } },
+      "query": {
+        "fromImage": "registry.invalid/sandbox@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      }
+    },
+    "response": { "status": "Downloaded" }
+  },
+  "image": {
+    "request": {
+      "origin": "http://engine.invalid",
+      "method": "GET",
+      "path": "/v1.45/images/registry.invalid/sandbox@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/json",
+      "headers": {},
+      "query": {}
+    },
+    "response": {
+      "RepoDigests": [
+        "registry.invalid/sandbox@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      ],
+      "Config": { "Entrypoint": null, "Volumes": null }
+    }
+  },
+  "volumeCreate": {
+    "request": {
+      "origin": "http://engine.invalid",
+      "method": "POST",
+      "path": "/v1.45/volumes/create",
+      "headers": { "Content-Type": "application/json" },
+      "query": {},
+      "body": {
+        "Name": "fs7",
+        "Labels": {
+          "owner": "kernel",
+          "device": "cap-device-d7",
+          "binding": "b7",
+          "role": "workspace",
+          "generation": "7",
+          "fence": "9"
+        },
+        "Driver": "local",
+        "DriverOpts": { "size": "1024m" }
+      }
+    },
+    "response": {
+      "Name": "fs7",
+      "Driver": "local",
+      "Options": { "size": "1024m" },
+      "Labels": {
+        "owner": "kernel",
+        "device": "cap-device-d7",
+        "binding": "b7",
+        "role": "workspace",
+        "generation": "7",
+        "fence": "9"
+      }
+    }
+  },
+  "volume": {
+    "request": {
+      "origin": "http://engine.invalid",
+      "method": "GET",
+      "path": "/v1.45/volumes/fs7",
+      "headers": {},
+      "query": {}
+    },
+    "response": {
+      "Name": "fs7",
+      "Driver": "local",
+      "Options": { "size": "1024m" },
+      "Labels": {
+        "owner": "kernel",
+        "device": "cap-device-d7",
+        "binding": "b7",
+        "role": "workspace",
+        "generation": "7",
+        "fence": "9"
+      }
+    }
+  },
+  "networkCreate": {
+    "request": {
+      "origin": "http://engine.invalid",
+      "method": "POST",
+      "path": "/v1.45/networks/create",
+      "headers": { "Content-Type": "application/json" },
+      "query": {},
+      "body": {
+        "Name": "private7",
+        "Driver": "bridge",
+        "Internal": true,
+        "Labels": {
+          "owner": "kernel",
+          "device": "cap-device-d7",
+          "binding": "b7",
+          "role": "network",
+          "generation": "7",
+          "fence": "9"
+        }
+      }
+    },
+    "response": { "Id": "net7" }
+  },
+  "network": {
+    "request": {
+      "origin": "http://engine.invalid",
+      "method": "GET",
+      "path": "/v1.45/networks/net7",
+      "headers": {},
+      "query": {}
+    },
+    "response": {
+      "Id": "net7",
+      "Name": "private7",
+      "Internal": true,
+      "Driver": "bridge",
+      "Labels": {
+        "owner": "kernel",
+        "device": "cap-device-d7",
+        "binding": "b7",
+        "role": "network",
+        "generation": "7",
+        "fence": "9"
+      }
+    }
+  },
+  "create": {
+    "request": {
+      "origin": "http://engine.invalid",
+      "method": "POST",
+      "path": "/v1.45/containers/create",
+      "headers": { "Content-Type": "application/json" },
+      "query": { "name": "cap-device-d7-g7" },
+      "body": {
+        "Image": "registry.invalid/sandbox@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "User": "1000:1000",
+        "WorkingDir": "/workspace",
+        "Cmd": ["/opt/cap/init"],
+        "Env": ["LANG=C.UTF-8"],
+        "Labels": {
+          "owner": "kernel",
+          "device": "cap-device-d7",
+          "binding": "b7",
+          "role": "instance",
+          "generation": "7",
+          "fence": "9"
+        },
+        "HostConfig": {
+          "Privileged": false,
+          "CapAdd": [],
+          "CapDrop": ["ALL"],
+          "Devices": [],
+          "NetworkMode": "net7",
+          "PidMode": "",
+          "IpcMode": "private",
+          "UTSMode": "",
+          "UsernsMode": "",
+          "SecurityOpt": ["no-new-privileges", "seccomp=builtin", "apparmor=docker-default"],
+          "Binds": [],
+          "Mounts": [
+            { "Type": "volume", "Source": "fs7", "Target": "/workspace", "ReadOnly": false },
+            { "Type": "volume", "Source": "skills7", "Target": "/opt/skills", "ReadOnly": true },
+            { "Type": "volume", "Source": "services7", "Target": "/var/lib/cap", "ReadOnly": false }
+          ],
+          "PortBindings": {},
+          "ReadonlyRootfs": true,
+          "Tmpfs": {
+            "/tmp": "size=64m,uid=1000,mode=0700,nosuid,nodev",
+            "/run/cap": "size=8m,uid=1000,mode=0700,nosuid,nodev"
+          },
+          "Runtime": "runc",
+          "Init": true,
+          "NanoCpus": 1000000000,
+          "Memory": 536870912,
+          "MemorySwap": 536870912,
+          "PidsLimit": 128,
+          "ShmSize": 67108864
+        }
+      }
+    },
+    "response": { "Id": "c7" }
+  },
+  "lookup": {
+    "request": {
+      "origin": "http://engine.invalid",
+      "method": "GET",
+      "path": "/v1.45/containers/json",
+      "headers": {},
+      "query": {
+        "all": "1",
+        "filters": {
+          "label": [
+            "owner=kernel",
+            "device=cap-device-d7",
+            "binding=b7",
+            "role=instance",
+            "generation=7",
+            "fence=9"
+          ]
+        }
+      }
+    },
+    "response": [
+      {
+        "Id": "c7",
+        "Labels": {
+          "owner": "kernel",
+          "device": "cap-device-d7",
+          "binding": "b7",
+          "role": "instance",
+          "generation": "7",
+          "fence": "9"
+        }
+      }
+    ]
+  },
+  "inspect": {
+    "request": {
+      "origin": "http://engine.invalid",
+      "method": "GET",
+      "path": "/v1.45/containers/c7/json",
+      "headers": {},
+      "query": {}
+    },
+    "response": {
+      "Id": "c7",
+      "Config": {
+        "Labels": {
+          "owner": "kernel",
+          "device": "cap-device-d7",
+          "binding": "b7",
+          "role": "instance",
+          "generation": "7",
+          "fence": "9"
+        }
+      },
+      "State": { "Running": true }
+    }
+  },
+  "start": {
+    "request": {
+      "origin": "http://engine.invalid",
+      "method": "POST",
+      "path": "/v1.45/containers/c7/start",
+      "headers": {},
+      "query": {}
+    },
+    "response": null
+  },
+  "pause": {
+    "request": {
+      "origin": "http://engine.invalid",
+      "method": "POST",
+      "path": "/v1.45/containers/c7/pause",
+      "headers": {},
+      "query": {}
+    },
+    "response": null
+  },
+  "resume": {
+    "request": {
+      "origin": "http://engine.invalid",
+      "method": "POST",
+      "path": "/v1.45/containers/c7/unpause",
+      "headers": {},
+      "query": {}
+    },
+    "response": null
+  },
+  "exec": {
+    "request": {
+      "origin": "http://engine.invalid",
+      "method": "POST",
+      "path": "/v1.45/containers/c7/exec",
+      "headers": { "Content-Type": "application/json" },
+      "query": {},
+      "body": {
+        "Cmd": [
+          "/opt/cap/supervisor",
+          "exec",
+          "01d1a949-e568-7000-8000-000000000007",
+          "5000",
+          "printf ok"
+        ],
+        "WorkingDir": "/workspace",
+        "User": "1000:1000",
+        "Env": ["LANG=C.UTF-8"],
+        "AttachStdin": true,
+        "AttachStdout": true,
+        "AttachStderr": true,
+        "Tty": false,
+        "Privileged": false
+      }
+    },
+    "response": { "Id": "exec7" }
+  },
+  "execInspect": {
+    "request": {
+      "origin": "http://engine.invalid",
+      "method": "GET",
+      "path": "/v1.45/exec/exec7/json",
+      "headers": {},
+      "query": {}
+    },
+    "response": { "ID": "exec7", "ContainerID": "c7", "Running": false }
+  },
+  "execStart": {
+    "request": {
+      "origin": "http://engine.invalid",
+      "method": "POST",
+      "path": "/v1.45/exec/exec7/start",
+      "headers": { "Content-Type": "application/json" },
+      "query": {},
+      "body": { "Detach": false, "Tty": false }
+    },
+    "response": null
+  },
+  "stdin": {
+    "request": {
+      "destination": "exec7/stdin",
+      "bytes": 8,
+      "data": { "$secret": "secureInput", "bytes": 8 }
+    },
+    "response": { "bytes": 8 }
+  },
+  "tagStop": {
+    "request": {
+      "origin": "http://engine.invalid",
+      "method": "POST",
+      "path": "/v1.45/containers/c7/exec",
+      "headers": { "Content-Type": "application/json" },
+      "query": {},
+      "body": {
+        "Cmd": ["/opt/cap/supervisor", "kill", "01d1a949-e568-7000-8000-000000000007"],
+        "WorkingDir": "/workspace",
+        "User": "1000:1000",
+        "Env": ["LANG=C.UTF-8"],
+        "AttachStdin": false,
+        "AttachStdout": true,
+        "AttachStderr": true,
+        "Tty": false,
+        "Privileged": false
+      }
+    },
+    "response": { "Id": "stop7" }
+  },
+  "stopStart": {
+    "request": {
+      "origin": "http://engine.invalid",
+      "method": "POST",
+      "path": "/v1.45/exec/stop7/start",
+      "headers": { "Content-Type": "application/json" },
+      "query": {},
+      "body": { "Detach": false, "Tty": false }
+    },
+    "response": { "stopped": ["01d1a949-e568-7000-8000-000000000007"] }
+  },
+  "stop": {
+    "request": {
+      "origin": "http://engine.invalid",
+      "method": "POST",
+      "path": "/v1.45/containers/c7/stop",
+      "headers": {},
+      "query": { "t": "3" }
+    },
+    "response": null
+  },
+  "kill": {
+    "request": {
+      "origin": "http://engine.invalid",
+      "method": "POST",
+      "path": "/v1.45/containers/c7/kill",
+      "headers": {},
+      "query": {}
+    },
+    "response": null
+  },
+  "remove": {
+    "request": {
+      "origin": "http://engine.invalid",
+      "method": "DELETE",
+      "path": "/v1.45/containers/c7",
+      "headers": {},
+      "query": { "v": "0" }
+    },
+    "response": null
+  },
+  "removeNetwork": {
+    "request": {
+      "origin": "http://engine.invalid",
+      "method": "DELETE",
+      "path": "/v1.45/networks/net7",
+      "headers": {},
+      "query": {}
+    },
+    "response": null
+  },
+  "deleteVolume": {
+    "request": {
+      "origin": "http://engine.invalid",
+      "method": "DELETE",
+      "path": "/v1.45/volumes/fs7",
+      "headers": {},
+      "query": {}
+    },
+    "response": null
+  }
+}
