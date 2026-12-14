@@ -10,6 +10,7 @@ import {
 } from "../../src/extensions/isolated/codecs/device-provider.js";
 import {
   decodeDeviceError,
+  encodeDeviceBrokerError,
   encodeDeviceError,
 } from "../../src/extensions/isolated/codecs/device-provider-errors.js";
 import { IsolatedRpcError } from "../../src/extensions/isolated/rpc-frame.js";
@@ -136,9 +137,23 @@ const cases = {
   "dialIn.onClose": [{ ...callback, reason: "replaced" }, null],
 } satisfies Record<DeviceMethod, [object, unknown]>;
 const methods = Object.keys(cases) as DeviceMethod[];
+const descriptor = parseDeviceDescriptor(
+  "test",
+  {
+    declarations: {
+      owner: true,
+      hostServices: true,
+      privateHosts: true,
+      outsideSandbox: true,
+      egressAllowlist: false,
+    },
+    methods,
+  },
+  { protocol: "test/1" },
+);
 const context = { deviceId: "device", timeoutMs: 5000 };
 function call(method: DeviceMethod, args: unknown = cases[method][0]) {
-  return parseDeviceCall({ method, args }, { maxWriteBytes: 2, maxFrameBytes: 1000 });
+  return parseDeviceCall({ method, args }, { descriptor, maxWriteBytes: 2, maxFrameBytes: 1000 });
 }
 function reply(method: DeviceMethod, value: unknown, args?: unknown) {
   const original = call(method, args);
@@ -264,7 +279,7 @@ describe("device-provider@2", () => {
     ] as const)
       expect(() => call(method, { ...cases[method][0], ...bad }), method).toThrow(IsolatedRpcError);
     for (const method of ["killAll", "exec.leased", "constructor", "dialIn.unknown"])
-      expect(() => parseDeviceCall({ method, args: {} })).toThrow();
+      expect(() => parseDeviceCall({ method, args: {} }, { descriptor })).toThrow();
   });
   it("checks receipts and value bounds independently of matching broker evidence", () => {
     for (const [method, value] of [
@@ -576,3 +591,85 @@ describe("admission and wire boundaries", () => {
     }
   });
 });
+
+it("requires a locally validated provider descriptor before accepting the same list call", () => {
+  const request = { method: "list", args: cases.list[0] };
+  const absent = parseDeviceDescriptor(
+    "test",
+    { ...descriptor, methods: methods.filter((m) => m !== "list") },
+    { protocol: "test/1" },
+  );
+  expect(parseDeviceCall(request, { descriptor })).toEqual(request);
+  expect(() => parseDeviceCall(request, { descriptor: absent })).toThrow(IsolatedRpcError);
+  for (const bounds of [undefined, {}, { descriptor: structuredClone(descriptor) }]) {
+    expect(() => Reflect.apply(parseDeviceCall, null, [request, bounds])).toThrow(IsolatedRpcError);
+  }
+});
+
+it("projects broker errors to public copy without exposing host diagnostics", () => {
+  const diagnostic = "Internal transport dial attempt on worker number 17";
+  const consent = new sdk.DeviceAccessError("host_consent_missing", diagnostic, {
+    details: { reason: "disabled" },
+  });
+  const cases = [
+    [new Error(diagnostic), "ordinary"],
+    [new sdk.ProjectPathRefusedError({ en: diagnostic, zh: diagnostic }), "project"],
+    [consent, "access"],
+    [new sdk.StaleFenceError(diagnostic, { current: 17 }), "stale"],
+    [
+      new sdk.DeviceRequestNotSentError(diagnostic, {
+        cause: new sdk.SandboxGoneError(diagnostic),
+      }),
+      "notSentGone",
+    ],
+    [
+      new sdk.SandboxScopeDeniedError(
+        sdk.outsideSandboxConsentMessage({ reason: "disabled" }, diagnostic),
+      ),
+      "scope",
+    ],
+    [new sdk.SandboxWorkUnsettledError(diagnostic), "unsettled"],
+    [new sdk.SandboxOperationOutcomeUnknownError(diagnostic), "unknown"],
+    [new sdk.DeviceReplacementRequiredError(diagnostic), "replacement"],
+    [new sdk.SandboxGoneError(diagnostic), "gone"],
+    [new sdk.FileSystemGoneError(diagnostic), "fileSystemGone"],
+  ] as const;
+  for (const [error, kind] of cases) {
+    const wire = encodeDeviceBrokerError(error);
+    expect(wire.kind).toBe(kind);
+    expect(JSON.stringify(wire)).not.toContain(diagnostic);
+    const decoded = decodeDeviceError(wire, context);
+    expect(decoded).toBeInstanceOf(error.constructor);
+    if (kind === "stale") expect(decoded).toMatchObject({ current: 17 });
+    if (kind === "scope")
+      expect(sdk.outsideSandboxConsentOf(decoded)).toEqual({ reason: "disabled" });
+  }
+  expect(encodeDeviceBrokerError(123)).toEqual(encodeDeviceBrokerError(new Error(diagnostic)));
+  expect(encodeDeviceBrokerError(consent)).toMatchObject({
+    code: "host_consent_missing",
+    details: { reason: "disabled" },
+  });
+  expect(encodeDeviceError(consent)).toMatchObject({ message: diagnostic });
+});
+
+for (const method of ["exec", "backgroundStatus"] as const)
+  it(`checks merge diagnostics before SDK parsing for ${method}`, () => {
+    const value =
+      method === "exec"
+        ? { ...result, stdout: "x\ny", stderr: "\t" }
+        : { state: "exited", exitCode: 1 };
+    const mergeError = "x".repeat(sdk.EXEC_MERGE_ERROR_MAX);
+    expect(reply(method, { ...value, mergeError })).toMatchObject({
+      value: { ...value, mergeError },
+    });
+    for (const message of [
+      `${mergeError}x`,
+      "a\nb",
+      "a\u2060b",
+      "Bearer private",
+      "socket hang up",
+      `cap_dev_${"a".repeat(43)}`,
+    ]) {
+      expect(() => reply(method, { ...value, mergeError: message })).toThrow(IsolatedRpcError);
+    }
+  });

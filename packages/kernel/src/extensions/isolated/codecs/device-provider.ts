@@ -8,6 +8,7 @@ import { deviceJson } from "./device-controls.js";
 import {
   checkDeviceFailure,
   type DeviceFailure,
+  deviceDiagnostic,
   deviceErrorText,
   parseDeviceError,
 } from "./device-provider-errors.js";
@@ -86,6 +87,9 @@ function checked<T>(fn: () => T): T {
   }
 }
 
+// Local validation is lost on serialization. Each receiver checks the descriptor against
+// its own manifest before using it for dispatch.
+const validated = Symbol("validated device provider");
 const descriptor = z.strictObject({
   declarations: z.unknown(),
   methods: z.array(method).max(methodNames.length),
@@ -107,10 +111,13 @@ export function parseDeviceDescriptor(
   }
   if (Object.keys(callbacks).length) impl.dialIn = callbacks;
   checkDeviceProvider(plugin, impl, dialIn);
-  return Object.freeze({
+  const snapshot = {
+    [validated]: true as const,
     declarations,
     methods: Object.freeze(methodNames.filter((key) => supported.has(key))),
-  });
+  };
+  Object.defineProperty(snapshot, validated, { enumerable: false });
+  return Object.freeze(snapshot);
 }
 
 export function describeDeviceProvider(
@@ -293,7 +300,7 @@ const request = object({ method, args: z.unknown() });
 type Bounds = {
   maxWriteBytes?: number;
   maxFrameBytes?: number;
-  descriptor?: ReturnType<typeof parseDeviceDescriptor>;
+  descriptor: ReturnType<typeof parseDeviceDescriptor>;
 };
 
 // After reassembly, binary leaves are the only exception to the plain JSON data contract.
@@ -343,13 +350,14 @@ function checkDeclaredCall(call: DeviceCall, descriptor: ReturnType<typeof parse
 }
 
 // Logical, reassembled values only. The exchange owns credit, allocation and framing.
-export function parseDeviceCall(value: unknown, bounds: Bounds = {}): DeviceCall {
+export function parseDeviceCall(value: unknown, bounds: Bounds): DeviceCall {
   return checked(() => {
+    if (!bounds?.descriptor?.[validated]) invalid();
     checkData(value);
     const envelope = codecValue(request, value);
     const schema: z.ZodType = args[envelope.method];
     const call = { method: envelope.method, args: codecValue(schema, envelope.args) } as DeviceCall;
-    if (bounds.descriptor) checkDeclaredCall(call, bounds.descriptor);
+    checkDeclaredCall(call, bounds.descriptor);
     switch (call.method) {
       case "writeFile":
         if (call.args.bytes.byteLength > codecValue(size, bounds.maxWriteBytes)) invalid();
@@ -430,10 +438,11 @@ const merge = z.looseObject({
   droppedCount: count.optional(),
   conflicts: paths.optional(),
   conflictCount: count.optional(),
-  mergeError: z.string().min(1).max(sdk.EXEC_MERGE_ERROR_MAX).optional(),
+  mergeError: deviceDiagnostic.max(sdk.EXEC_MERGE_ERROR_MAX).optional(),
 });
-function checkMerge(value: unknown, exited: boolean) {
+function checkMerge(value: unknown, method: "exec" | "backgroundStatus") {
   const v = codecValue(merge, value);
+  const exited = method === "exec" || v.state === "exited";
   for (const [list, total] of [
     [v.dropped, v.droppedCount],
     [v.conflicts, v.conflictCount],
@@ -458,6 +467,8 @@ function checkOutput(result: { stdout: string; stderr: string }, limit: number) 
 function resultFor(call: DeviceCall, value: unknown, ceiling?: sdk.MachineConsent) {
   switch (call.method) {
     case "report":
+      // Reports are display data under SDK shape and field limits. Only diagnostics
+      // use the error text policy. Command output and binary payloads have byte budgets.
       return sdk.parseDeviceReport(value);
     case "lowerCeiling": {
       const lower = call.args.lower;
@@ -497,7 +508,7 @@ function resultFor(call: DeviceCall, value: unknown, ceiling?: sdk.MachineConsen
       if (value !== null) invalid();
       return null;
     case "exec": {
-      checkMerge(value, true);
+      checkMerge(value, call.method);
       const result = sdk.parseExecResult(value);
       if (result.timedOut && result.exitCode !== null) invalid();
       checkOutput(result, call.args.req.maxOutputBytes);
@@ -506,8 +517,8 @@ function resultFor(call: DeviceCall, value: unknown, ceiling?: sdk.MachineConsen
     case "startBackground":
       return codecValue(object({ startedAt: iso }), value);
     case "backgroundStatus": {
+      checkMerge(value, call.method);
       const result = parseOpResult("backgroundStatus", value);
-      checkMerge(value, result.state === "exited");
       if (result.state === "exited" && result.exitCode === undefined) invalid();
       return result;
     }

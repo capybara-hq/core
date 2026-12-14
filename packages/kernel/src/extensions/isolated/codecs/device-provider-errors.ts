@@ -29,15 +29,25 @@ const codes = {
   not_personal_device: true,
 } satisfies Record<sdk.DeviceAccessErrorCode, true>;
 
-export const deviceErrorText = z.string().refine((text) => {
-  // The provider connection guard also recognizes a dropped connection by message.
-  if (
-    sanitizeChildErrorDetail(text) !== text ||
-    /socket hang up|\bbearer\s+|authorization\s*:|-----BEGIN .*PRIVATE KEY-----/i.test(text)
-  )
-    return false;
-  return Buffer.from(text).toString() === text;
-});
+// Content checks are independent of the field limit. The SDK permits longer merge
+// diagnostics than the single-line messages accepted on error frames.
+export const deviceDiagnostic = z
+  .string()
+  .min(1)
+  .refine((text) => {
+    // The provider connection guard also recognizes a dropped connection by message.
+    if (
+      text.trim() !== text ||
+      /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(text) ||
+      /socket hang up|\bbearer\s+|authorization\s*:|-----BEGIN .*PRIVATE KEY-----/i.test(text)
+    )
+      return false;
+    deviceJson(text, 6 * sdk.EXEC_MERGE_ERROR_MAX + 2);
+    return Buffer.from(text).toString() === text;
+  });
+export const deviceErrorText = deviceDiagnostic.refine(
+  (text) => sanitizeChildErrorDetail(text) === text,
+);
 const message = deviceErrorText;
 const access = z
   .strictObject({
@@ -90,21 +100,46 @@ export function parseDeviceError(value: unknown): DeviceFailure {
   }
 }
 
-/** Only the finite classification crosses. In particular no status code, stack or cause chain. */
+/** Provider to kernel. Preserve explicitly public SDK messages after content validation. */
 export function encodeDeviceError(error: unknown): DeviceFailure {
+  return projectFailure(error, "provider");
+}
+
+/** Broker to child. Host diagnostics are private regardless of their content or length. */
+export function encodeDeviceBrokerError(error: unknown): DeviceFailure {
+  return projectFailure(error, "broker");
+}
+
+const publicMessages = {
+  ordinary: "Device provider failed",
+  notSent: "Device request was not sent",
+  notSentGone: "Device instance disappeared before dispatch",
+  gone: "Device instance is gone",
+  fileSystemGone: "Device file system is gone",
+  scope: "Device operation was refused",
+  unsettled: "Previous device work has not settled",
+  unknown: "Device operation outcome is unknown",
+  replacement: "Device instance replacement is required",
+};
+
+function projectFailure(error: unknown, source: "provider" | "broker"): DeviceFailure {
+  const broker = source === "broker";
   if (error instanceof sdk.DeviceAccessError)
     return parseDeviceError({
       kind: "access",
-      message: error.message,
+      message: broker ? "Device access was refused" : error.message,
       code: error.code,
       ...(error.details !== undefined && { details: error.details }),
     });
   if (sdk.isProjectPathRefusedError(error))
-    return parseDeviceError({ kind: "project", reason: error.reason });
+    return parseDeviceError({
+      kind: "project",
+      reason: broker ? { en: "Project path was refused" } : error.reason,
+    });
   if (sdk.isStaleFenceError(error))
     return parseDeviceError({
       kind: "stale",
-      message: error.message,
+      message: broker ? "Device fence is stale" : error.message,
       ...(error.current !== undefined && { current: error.current }),
     });
   if (error instanceof SandboxProviderUnreachableError)
@@ -112,7 +147,7 @@ export function encodeDeviceError(error: unknown): DeviceFailure {
   if (sdk.isDeviceOfflineError(error)) return { kind: "offline" };
   if (error instanceof sdk.DialInStreamElsewhereError) return { kind: "elsewhere" };
   if (sdk.isDialInAnswerTimeoutError(error)) return { kind: "answerTimeout" };
-  const message = error instanceof Error ? error.message : "Device provider failed";
+
   let kind: DeviceFailure["kind"] = "ordinary";
   if (sdk.isDeviceRequestNotSent(error))
     kind =
@@ -123,7 +158,13 @@ export function encodeDeviceError(error: unknown): DeviceFailure {
   else if (sdk.isSandboxGoneError(error)) kind = "gone";
   else if (sdk.isFileSystemGoneError(error)) kind = "fileSystemGone";
   else if (sdk.isDeviceReplacementRequired(error)) kind = "replacement";
-  return parseDeviceError({ kind, message });
+  if (!broker && error instanceof Error) return parseDeviceError({ kind, message: error.message });
+  const refusal = kind === "scope" ? sdk.outsideSandboxConsentOf(error) : undefined;
+  const message = publicMessages[kind];
+  return parseDeviceError({
+    kind,
+    message: refusal ? sdk.outsideSandboxConsentMessage(refusal, message) : message,
+  });
 }
 
 const work: ReadonlySet<DeviceMethod> = new Set([
