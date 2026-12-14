@@ -85,6 +85,7 @@ export interface ArmReport {
   window: { start: string; end: string };
   samples: { total: number; ok: number; failed: number; cold: number; fenced: number };
   workloads: Record<Workload, WorkloadReport>;
+  channel: { callbacks: number; sends: number; updates: number };
   /** Calls that failed as the harness saw them, by error code (`overloaded`, `refused`, ...). */
   rejections: {
     total: number;
@@ -174,6 +175,7 @@ export interface IsolationLoadReport {
     warmupMs: number;
     offered: OfferedLoad & { heavyConcurrency: number };
     model: { tokensPerSecond: number; streamLength: number };
+    channel?: { updatesPerInbound: number };
     cold: { bursts: number; burstSize: number };
     seed: number;
   };
@@ -299,6 +301,9 @@ export function armReport(
       failures: own.filter((s) => !s.ok).length,
     };
   }
+  const deliveries = members.filter(
+    (s) => s.workload === "channel" && s.ok && s.channelUpdates !== undefined,
+  );
   const failed = measured.filter((s) => !s.ok);
   const byReason: Record<string, number> = {};
   const byWorkload: Record<string, number> = {};
@@ -353,6 +358,11 @@ export function armReport(
       fenced: measured.filter((s) => s.kind === "fenced").length,
     },
     workloads,
+    channel: {
+      callbacks: deliveries.length,
+      sends: deliveries.length,
+      updates: deliveries.reduce((sum, s) => sum + (s.channelUpdates ?? 0), 0),
+    },
     rejections: { total: failed.length, byReason, byWorkload },
     model: modelSummary(streams),
     ...(profile === "ci" &&
@@ -830,6 +840,20 @@ export function brokenReason(report: IsolationLoadReport): string | undefined {
       }
     }
   }
+  if (report.load?.channel && report.load.offered.inboundEventsPerSecond > 0) {
+    for (const arm of [control, isolated]) {
+      if (!arm) continue;
+      const { calls, failures } = arm.workloads.channel;
+      const { callbacks, sends, updates } = arm.channel;
+      if (
+        callbacks !== calls - failures ||
+        sends !== callbacks ||
+        updates !== callbacks * report.load.channel.updatesPerInbound
+      )
+        return `channel delivery evidence missing in the ${arm.kind} arm`;
+      if (failures) return `the ${arm.kind} arm failed ${failures} of ${calls} channel deliveries`;
+    }
+  }
   if (report.isolation.available && (!isolated || isolated.samples.ok === 0)) {
     return `the isolated arm produced no successful calls${
       isolated
@@ -1096,6 +1120,18 @@ export function renderMarkdown(report: IsolationLoadReport): string {
         `Heavy phase (diagnostic only): added p95 ${ms(diagnostic.addedP95Ms)}, throughput loss ${ratio(diagnostic.throughputLoss)}.${diagnostic.saturated ? " Invalid due to control saturation." : ""}`,
       );
   }
+  lines.push("", "## Channel delivery (channel@1)", "");
+  for (const arm of [report.arms.control, report.arms.isolated]) {
+    if (arm)
+      lines.push(
+        `- ${arm.kind} completed deliveries included ${arm.channel.callbacks} inbound callbacks, ${arm.channel.sends} sends and ${arm.channel.updates} updates.`,
+      );
+  }
+  const streams = report.arms.isolated?.host?.channelStreams;
+  if (streams)
+    lines.push(
+      `- Isolated channel broker streams carried ${streams.frames} byte frames with ${streams.peakOpen} open at peak. Credit wait is unavailable for pull-based reads.`,
+    );
   lines.push("", "## Latency by workload", "");
   lines.push(
     "| Workload | Arm | Calls | Failed | Warm p50 | Warm p95 | Warm p99 | Dispatch p95 |",
@@ -1123,7 +1159,7 @@ export function renderMarkdown(report: IsolationLoadReport): string {
       `| Dispatch (issue to handler start), connector | ${ms(o.queue.p50)} | ${ms(o.queue.p95)} | ${ms(o.queue.p99)} |`,
       `| Model stream, warm | ${ms(o.byWorkload.model.warm.p50)} | ${ms(o.byWorkload.model.warm.p95)} | ${ms(o.byWorkload.model.warm.p99)} |`,
       `| Model time to first delta${control?.modelWindows ? " (pre-heavy)" : ""} | ${ms(o.modelFirstDelta.p50)} | ${ms(o.modelFirstDelta.p95)} | ${ms(o.modelFirstDelta.p99)} |`,
-      `| Channel relay, warm | ${ms(o.byWorkload.channel.warm.p50)} | ${ms(o.byWorkload.channel.warm.p95)} | ${ms(o.byWorkload.channel.warm.p99)} |`,
+      `| Channel event through last edit, warm | ${ms(o.byWorkload.channel.warm.p50)} | ${ms(o.byWorkload.channel.warm.p95)} | ${ms(o.byWorkload.channel.warm.p99)} |`,
       "",
       `Model stream throughput loss${control?.modelWindows ? " (pre-heavy)" : ""}: ${ratio(o.modelThroughputLoss)}.`,
     );

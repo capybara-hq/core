@@ -142,6 +142,7 @@ export interface HostMetricsReport {
     }
   >;
   streamFrames: number;
+  channelStreams: { frames: number; peakOpen: number };
 }
 
 function matches(point: MetricPoint, name: string, match: Record<string, string> = {}): boolean {
@@ -363,5 +364,14 @@ export function hostMetricsReport(
     },
     saturation,
     streamFrames: delta("capybara.isolation.stream_frames"),
+    channelStreams: {
+      frames: delta("capybara.isolation.stream_frames", { plugin: "isolation-load-channel" }),
+      peakOpen: Math.max(
+        0,
+        ...inside.map((s) =>
+          sumOf(s.points, "capybara.isolation.streams", { plugin: "isolation-load-channel" }),
+        ),
+      ),
+    },
   };
 }

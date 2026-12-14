@@ -49,6 +49,7 @@ export interface Sample {
   diagnosticId?: string;
   residuals?: CallResiduals;
   handlerMs?: number;
+  channelUpdates?: number;
   mcp?: { requests: number; completed: number; serverMs?: number; roles: string[] };
   connectorTiming?: FixtureObservation["connectorTiming"];
   ok: boolean;
@@ -346,6 +347,7 @@ export async function drive(opts: {
               ),
             }),
             ok: true,
+            ...(answer.channelUpdates !== undefined && { channelUpdates: answer.channelUpdates }),
             handlerMs: answer.finishedAt - answer.startedAt,
             ...(answer.connectorTiming && { connectorTiming: answer.connectorTiming }),
             dispatchMs: answer.startedAt - result.acceptedAt,

@@ -44,7 +44,7 @@ import { installHostMetrics } from "../src/isolation-load/host-metrics.js";
 import {
   FIXTURE_NAMES,
   type Infra,
-  modelFixtureSeam,
+  loadFixtureSeam,
   startInfra,
   upstreamUrls,
   WORKLOADS,
@@ -162,7 +162,7 @@ async function startCutoverFixture(
     config,
     {
       env: {},
-      ...modelFixtureSeam(isolation.modelSha512),
+      ...loadFixtureSeam(isolation.modelSha512),
       logger: createLogger("warn", {
         write: (line) => {
           warnings.push(line);
@@ -351,6 +351,13 @@ function expectShape(report: IsolationLoadReport, replicas = 2) {
   expect(control?.samples.ok).toBeGreaterThan(0);
   for (const workload of ["model", "channel", "connector"] as const) {
     expect(control?.workloads[workload].warm.count).toBeGreaterThan(0);
+  }
+  for (const arm of [control, report.arms.isolated]) {
+    if (!arm) continue;
+    const events = arm.workloads.channel.calls;
+    expect(events).toBeGreaterThan(0);
+    expect(arm.channel).toMatchObject({ callbacks: events, sends: events, updates: 2 * events });
+    expect(arm.workloads.channel.failures).toBe(0);
   }
   expect(control?.workloads.connector.cold.count).toBeGreaterThan(0);
   expect(control?.heavy.calls).toBeGreaterThan(0);

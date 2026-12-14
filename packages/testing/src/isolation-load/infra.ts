@@ -17,17 +17,18 @@ import { LoadProcessGroup, type LoadWorker } from "./process-group.js";
 /** The fixture plugins of the three workloads (`fixtures/extensions/isolation-load-*`). */
 export const WORKLOADS = {
   model: { plugin: "isolation-load-model", model: "paced" },
-  channel: { plugin: "isolation-load-channel", tool: "relay" },
+  channel: { plugin: "isolation-load-channel", point: "channel@1" },
   connector: { plugin: "isolation-load-connector", tool: "lookup" },
 } as const;
 
 export type Workload = keyof typeof WORKLOADS;
 export const FIXTURE_NAMES = Object.values(WORKLOADS).map((w) => w.plugin);
 
-export function modelFixtureSeam(sha512: string | undefined) {
+export function loadFixtureSeam(sha512: string | undefined) {
   if (!sha512) throw new Error("Missing model digest");
   return {
     [KERNEL_ISOLATION_TEST_SEAMS]: {
+      admission: { [WORKLOADS.channel.plugin]: { channelFixture: true as const } },
       modelProviderFixture: {
         plugin: WORKLOADS.model.plugin,
         version: "0.1.0",
@@ -78,7 +79,7 @@ export interface ArmUpstreams {
 
 /**
  * The fakes' URLs for an arm: the isolated arm's on the host address an isolated extension
- * reaches (never loopback: throws when there are none), the control shares the model endpoint when available.
+ * reaches (never loopback: throws when there are none), the control shares the model and channel endpoints when available.
  */
 export function upstreamUrls(infra: Infra, kind: "control" | "isolated"): ArmUpstreams {
   const heavy = infra.heavyUpstream?.ready;
@@ -96,7 +97,7 @@ export function upstreamUrls(infra: Infra, kind: "control" | "isolated"): ArmUps
   return {
     // With both arms present use the very same endpoint, origin and request bytes.
     model: infra.upstream.ready.isolated?.model ?? infra.model.url,
-    channel: infra.channel.url,
+    channel: infra.upstream.ready.isolated?.channel ?? infra.channel.url,
     mcp: infra.mcp.url,
     ...(heavy && { heavyMcp: heavy.mcp }),
   };

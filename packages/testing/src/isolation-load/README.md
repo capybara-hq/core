@@ -43,7 +43,7 @@ driver, upstream and replica PIDs and the warmup, baseline and heavy phase measu
 Kernel resource totals cover the replicas.
 
 The sample's member latency starts after receipt in the replica and ends when its handler settles,
-using the replica's monotonic clock. Dispatch uses replica acceptance and the fixture's entry stamp.
+using the replica's monotonic clock. Dispatch ends at handler entry for the tool and model, and at the replica's inbound callback for channel events.
 First delta uses two replica timestamps, acceptance and consumer delivery. The driver records separate send and receive
 timestamps and a round trip for traffic classification. The process table reports the p95 of
 round trip minus replica latency for successful warm member connector calls, per replica and
@@ -147,14 +147,25 @@ on 127.0.0.1. It runs from a core checkout only.
   comparison only measures the provider mechanism under the stated limits.
 - **Fixtures** (`fixtures/extensions/isolation-load-*`). The model fixture registers a chat-only
   `model-provider@2`. It reads the paced SSE response through `ctx.net` and emits a text delta per
-  event. The channel tool relays a card and updates, and the connector tool exercises `ctx.kv`,
+  event. Each replica opens a gateway connection on its first channel event. The driver
+  registers the inbound key before the fake platform pushes the event over NDJSON. The
+  channel waits for each `onEvent` result before consuming another. The harness correlates
+  the accepted message by key and calls `channel@1` send and repeated update with the
+  returned message ID. It measures the codec boundary, excluding durable job processing.
+  Both arms replay the same idempotency keys. The fake records each send independently so
+  one arm cannot reuse the other arm's message ID.
+  Channel latency starts when the replica accepts the key and ends after the last edit.
+  Dispatch includes fake injection and transport up to callback entry. The report counts
+  completed deliveries and samples channel stream frames and occupancy. Pull-based net
+  reads have no separate credit-wait metric. The connector tool exercises `ctx.kv`,
   `ctx.db` and one MCP `tools/call` through `ctx.net`.
 - **Arms.** Each arm has `replicas` kernel applications in separate processes and one org with
-  fixtures enabled through the org admin route. Both model arms use the same fake server URL
+  fixtures enabled through the org admin route. Both arms use the same model and channel URLs
   and org network allowance when isolation is present. A control-only run uses loopback.
   The control loads fixture sources in process. Isolation uses packed archives, a dedicated
   Engine and a test-only pin for the model archive's exact name, version, point and SHA-512.
-  The replica checks the actual provider placement before accepting samples.
+  Only the channel fixture receives the test-only channel admission flag.
+  The replica checks the actual provider placements before accepting samples.
 - **Load** (§1 rules, `load-model.ts`): one closed-loop model stream per steady run (2% of
   members). Comparisons pin at most seven streams per replica to stay below the original
   eight-connection HTTP/1.1 pool. Capacity steps keep their full steady and burst loads.
@@ -180,7 +191,7 @@ summary). Added overhead is the isolated percentile minus the in-process percent
 | --- | --- |
 | Added warm p50/p95/p99 | Successful warm member connector calls, by arm (`overhead.warm`). Model and channel too, under `overhead.byWorkload` |
 | Added cold-grant p50/p95/p99 | The cold probe bursts (`overhead.cold`) |
-| Dispatch | Replica acceptance to the fixture handler's first line, in both arms. The sandbox shares the host's wall clock, so this covers grant check, admission wait, lane start and transport; the report subtracts the arms |
+| Dispatch | Replica acceptance to the fixture handler's first line (channel events use callback entry), in both arms. The sandbox shares the host's wall clock, so this covers grant check, admission wait, lane start and transport; the report subtracts the arms |
 | Queue time | `capybara.isolation.queue_seconds`: admission wait for a serving lane, plus `call_overhead_seconds` (kernel-side time before the frame reaches the lane, warm and cold) |
 | Saturation | `capybara.isolation.lanes` (by state) and `lane_utilization` per plugin, sampled every second |
 | Cold-wait ratio | `capybara.isolation.cold_wait` over calls admitted to a serving lane |

@@ -2,8 +2,10 @@ import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { resolveCapacity } from "@capybara-hq/kernel";
-import type { ModelStreamEvent } from "@capybara-hq/plugin-sdk";
+import type { Channel, ModelStreamEvent } from "@capybara-hq/plugin-sdk";
 import { describe, expect, it, vi } from "vitest";
+import loadChannel from "../fixtures/extensions/isolation-load-channel/src/index.js";
+import { fakeGroupMessage, startFakeChannelServer } from "../src/fake-channel.js";
 import {
   ENGINE_PROXY_CONFIG,
   freeLoopbackPort,
@@ -14,6 +16,7 @@ import {
   summarizeAdmission,
 } from "../src/isolation-load/admission-diagnostics.js";
 import type { Arm } from "../src/isolation-load/arm.js";
+import { openChannel } from "../src/isolation-load/channel-session.js";
 import { parseCli } from "../src/isolation-load/cli.js";
 import { monitorRunnerCpu } from "../src/isolation-load/cpu-diagnostics.js";
 import {
@@ -57,6 +60,90 @@ import { checkSiblingRevocation } from "../src/isolation-load/revocation.js";
 import { runRollingLoad } from "../src/isolation-load/rolling.js";
 import { assertRunnable, runIsolationLoad } from "../src/isolation-load/run.js";
 import { added, percentile, summarize } from "../src/isolation-load/stats.js";
+import { waitFor } from "../src/kernel-helpers.js";
+
+describe("load channel gateway", () => {
+  it("uses one stream, carries keys through repeated edits and fails closed on an edit error", async () => {
+    const server = await startFakeChannelServer();
+    let channel!: Channel;
+    const input = {
+      url: server.url,
+      appId: "isolation-load",
+      chatId: "chat-3",
+      text: "Inbound event",
+      updates: 2,
+      key: "inbound-1",
+    };
+    await loadChannel.setup({
+      net: { fetch: globalThis.fetch },
+      provide(point: string, impl: Channel) {
+        expect(point).toBe("channel@1");
+        channel = impl;
+      },
+    } as unknown as Parameters<typeof loadChannel.setup>[0]);
+    const session = openChannel(channel, "org", input);
+    const id = session.prepare("org", input);
+    try {
+      await waitFor(async () => server.active(id).length === 1);
+      const push = (key: string) =>
+        server.push(
+          id,
+          fakeGroupMessage(key, "member", input.text, {
+            chatId: input.chatId,
+            tenantId: input.appId,
+          }),
+        );
+      expect(() => session.prepare("other", input)).toThrow("Wrong channel");
+      expect(() => session.prepare("org", input)).toThrow("Invalid channel");
+      expect(push(input.key)).toBe(1);
+      const result = await session.result("org", input);
+      expect(result).toMatchObject({ ok: true, answer: { channelUpdates: 2 } });
+      if (!result.ok) throw new Error("Delivery failed");
+      expect(result.answer.startedAt).toBeGreaterThanOrEqual(result.acceptedAt);
+      expect(result.completedAt).toBeGreaterThanOrEqual(result.answer.finishedAt);
+      const [sent] = server.sent;
+      expect(sent).toMatchObject({
+        appId: input.appId,
+        idempotencyKey: input.key,
+        target: { chatId: input.chatId, chatType: "group" },
+        message: { text: "Inbound event (0/2)" },
+      });
+      expect(server.updated.map((row) => [row.messageId, row.message.text])).toEqual([
+        [sent?.messageId, "Inbound event (1/2)"],
+        [sent?.messageId, "Inbound event (2/2)"],
+      ]);
+      server.failNext("/update", 500);
+      const next = { ...input, key: "inbound-2" };
+      expect(session.prepare("org", next)).toBe(id);
+      expect(push(next.key)).toBe(1);
+      expect(await session.result("org", next)).toMatchObject({ ok: false });
+      expect(server.updated).toHaveLength(2);
+      expect(server.maxConcurrent(id)).toBe(1);
+      const pending = { ...input, key: "inbound-3" };
+      session.prepare("org", pending);
+      const outstanding = session.result("org", pending);
+      await session.close();
+      expect(await outstanding).toMatchObject({ ok: false });
+      await waitFor(async () => !server.active(id).length);
+    } finally {
+      await session.close();
+      await server.stop();
+    }
+  });
+
+  it("attributes broker frames and open stream peaks only to the channel fixture", () => {
+    const points = (n: number) =>
+      ["isolation-load-channel", "isolation-load-model"].flatMap((plugin) => [
+        { name: "capybara.isolation.stream_frames", attributes: { plugin }, value: n * 5 },
+        { name: "capybara.isolation.streams", attributes: { plugin }, value: n },
+      ]);
+    const samples = [1, 3, 2].map((n, i) => ({ at: i, points: points(n) }));
+    expect(hostMetricsReport(samples, { start: 0, end: 2 })?.channelStreams).toEqual({
+      frames: 5,
+      peakOpen: 3,
+    });
+  });
+});
 
 describe("isolation load child processes", () => {
   it("reports an upstream process and propagates its unexpected exit", async () => {
@@ -557,7 +644,9 @@ function arm(kind: "control" | "isolated", extra: number, failures = 0) {
       }),
     );
     samples.push(sample({ arm: kind, kind: "cold", latencyMs: 12 + extra * 2 }));
-    samples.push(sample({ arm: kind, workload: "channel", latencyMs: 8 + extra }));
+    samples.push(
+      sample({ arm: kind, workload: "channel", channelUpdates: 2, latencyMs: 8 + extra }),
+    );
   }
   for (let i = 0; i < failures; i++) {
     samples.push(sample({ arm: kind, ok: false, reason: "overloaded", phase: "steady-b" }));
@@ -1231,6 +1320,28 @@ describe("report", () => {
       notes: ["Measured by the harness."],
     };
     const markdown = renderMarkdown(report);
+    expect(markdown).toContain("## Channel delivery (channel@1)");
+    const load = {
+      org: "test",
+      members: 1000,
+      heavyPrincipals: 1,
+      replicas: 2,
+      durationMs: ciProfile.durationMs,
+      warmupMs: ciProfile.warmupMs,
+      seed: 1,
+      offered: { ...steadyLoad(1000), heavyConcurrency: 12 },
+      model: ciProfile.load.model,
+      cold: ciProfile.load.cold,
+      channel: ciProfile.load.channel,
+    };
+    const ramp = { ...report, profile: "capacity", load };
+    expect(brokenReason(ramp)).toBeUndefined();
+    expect(
+      brokenReason({
+        ...ramp,
+        arms: { control, isolated: { ...isolated, channel: { ...isolated.channel, updates: 0 } } },
+      }),
+    ).toContain("channel delivery evidence missing");
     expect(markdown).toContain("## Budgets (D3, advisory)");
     expect(markdown).toMatch(
       /\| Added warm p95 \(connector call, cached grant\) \| <= 5 ms \| 2\.00 ms \| PASS \|/,

@@ -5,6 +5,7 @@ import type {
   IsolatedServingDiagnostic,
   KernelConfig,
 } from "@capybara-hq/kernel";
+import type { ChannelInput } from "./channel-session.js";
 import type { MetricPoint } from "./host-metrics.js";
 import type { Workload } from "./infra.js";
 import type { Phase, ProcessPhase } from "./process-metrics.js";
@@ -16,6 +17,7 @@ export interface FixtureObservation {
   serving?: Omit<IsolatedServingDiagnostic, "callId">;
   firstDeltaAt?: number;
   deltas?: number;
+  channelUpdates?: number;
   connectorTiming?: { kvMs: number; sqlMs: number; upstreamMs: number };
   kernelTrace?: KernelTrace;
 }
@@ -83,6 +85,8 @@ export interface UpstreamObservations {
 }
 
 interface Methods {
+  prepareChannel: [{ orgId: string; input: ChannelInput }, string];
+  pushChannel: [{ connectionId: string; input: ChannelInput; accountId: string }, boolean];
   upstreamObservations: [undefined, UpstreamObservations];
   serviceProbes: [undefined, ServiceProbe[]];
   phase: [{ phase: Phase | null }, ProcessPhase | null];

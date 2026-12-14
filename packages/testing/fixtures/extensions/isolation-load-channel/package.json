@@ -2,7 +2,7 @@
   "name": "@capybara-hq/test-plugin-isolation-load-channel",
   "version": "0.1.0",
   "private": true,
-  "description": "Test fake for the isolation-load harness: a tool that sends and updates a card through ctx.net (the I/O shape of a channel)",
+  "description": "Test fake for the isolation-load harness: a channel@1 provider receiving events and sending and updating cards",
   "license": "Apache-2.0",
   "type": "module",
   "dependencies": {

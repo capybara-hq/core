@@ -1,8 +1,8 @@
-import { startFakeChannelServer } from "../fake-channel.js";
+import { fakeGroupMessage, startFakeChannelServer } from "../fake-channel.js";
 import { startFakeMcpServer } from "../fake-mcp-server.js";
 import { startFakeModelServer } from "../fake-model-server.js";
 
-import type { UpstreamObservations } from "./process-protocol.js";
+import type { Argument, UpstreamObservations } from "./process-protocol.js";
 
 /**
  * A fake's URL on `host` (loopback when undefined). Without isolation the fakes listen on
@@ -43,7 +43,8 @@ export async function startUpstreams(diagnostics = false, host?: string) {
       };
     }, listen);
     stops.push(() => model.stop());
-    const channel = await startFakeChannelServer(listen);
+    // Both arms replay the same keys. Do not return a control-arm message ID to isolation.
+    const channel = await startFakeChannelServer({ ...listen, dedupeSends: false });
     stops.push(() => channel.stop());
     const mcp = await startMcpUpstream(diagnostics, host);
     stops.push(mcp.stop);
@@ -65,6 +66,16 @@ export async function startUpstreams(diagnostics = false, host?: string) {
       urls: { ...urls(undefined), ...(host !== undefined && { isolated: urls(host) }) },
       stop,
       takeObservations: mcp.takeObservations,
+      pushChannel({ connectionId, input, accountId }: Argument<"pushChannel">) {
+        if (!channel.active(connectionId).length) return false;
+        const event = fakeGroupMessage(input.key, accountId, input.text, {
+          chatId: input.chatId,
+          tenantId: input.appId,
+        });
+        if (channel.push(connectionId, event) !== 1)
+          throw new Error("Expected exactly one load gateway");
+        return true;
+      },
     };
   } catch (error) {
     await stop();
