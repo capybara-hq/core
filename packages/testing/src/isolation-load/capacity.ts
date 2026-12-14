@@ -397,7 +397,7 @@ export async function runCapacity(options: CapacityOptions): Promise<CapacityRep
         : overloaded
           ? [`overloaded: ${overloaded}`]
           : report.windows
-            ? stepMisses(report.windows)
+            ? stepMisses(report.windows, report.load)
             : ["no data"];
       const verdict: StepVerdict<CapacityStep> = {
         members,

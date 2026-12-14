@@ -377,7 +377,10 @@ pnpm --filter @capybara-hq/testing isolation-load --profile capacity --mixes ref
   - no `overloaded` rejection.
 
   Each window needs finite results for its offered workloads and host metrics before the ramp
-  can bisect. With model traffic, both arms must supply warm first-delta and rate measurements
+  can bisect. A zero offer exempts that workload from both validation and the step verdict.
+  The steady and burst windows share one cumulative snapshot at the transition. Lane start
+  counts and latency histogram counts must increase by the same amount in each window.
+  The separate whole-arm cold summary includes warm-up starts. With model traffic, both arms must supply warm first-delta and rate measurements
   in that window. Successful fenced calls cannot supply them. A window with zero lane starts
   passes the lane-start budgets. A cold sample count below the p99 floor still counts as a
   cold-p99 miss when the cold p95 is measurable.

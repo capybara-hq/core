@@ -17,7 +17,7 @@ import {
   referenceHostProblem,
 } from "./environment.js";
 import { describeServices } from "./host.js";
-import { observedServingClasses } from "./host-metrics.js";
+import { type MetricPoint, observedServingClasses } from "./host-metrics.js";
 import { type Infra, startInfra, upstreamUrls } from "./infra.js";
 import { joinMcpTraffic, type McpTraffic } from "./member-stages.js";
 import { startMonitor } from "./monitor.js";
@@ -64,15 +64,27 @@ export const COLD_P99_MIN_SAMPLES = 100;
  * - a p99 of a few dozen samples says little: below `minimum` cold samples the cold-p99 budget is
  *   no data, judged a miss (2.7a review L3);
  * - lanes start when the load first needs them, mostly before the window: a window in which no
- *   lane started has nothing to exceed the lane-start budgets, so they pass. Only a window with
- *   lane starts and no latency figure stays a miss.
+ *   lane started passes only when both deltas are zero. A count mismatch invalidates the window.
  */
 export function judgeWindow(
   budgets: BudgetResult[],
-  window: { cold: number; minimum: number; laneStarts: number | undefined },
+  window: {
+    cold: number;
+    minimum: number;
+    laneStarts: number | undefined;
+    laneObservations: number | undefined;
+  },
 ): BudgetResult[] {
   return budgets.map((budget) => {
     if (budget.status === "SKIPPED") return budget;
+    if (budget.id.startsWith("lane-start-") && window.laneStarts !== window.laneObservations) {
+      return {
+        ...budget,
+        value: null,
+        status: "invalid: lane start count mismatch" as const,
+        note: `${window.laneStarts} starts, ${window.laneObservations} latency observations`,
+      };
+    }
     if (budget.id === "cold-p99" && window.cold < window.minimum) {
       return {
         ...budget,
@@ -382,6 +394,9 @@ export async function runIsolationLoad(options: RunOptions): Promise<RunResult> 
           phases: [],
         }));
         let transition: Promise<void> | undefined;
+        // One cumulative read at each transition. The middle read closes steady
+        // and opens burst, so even a start between periodic ticks is counted once.
+        const boundaries: MetricPoint[][] = [];
         const onPhase = async (phase: Phase | null) => {
           if (phase === "steady-a" && options.scale) {
             await options.scale.sync(`steady-${kind}`);
@@ -391,6 +406,9 @@ export async function runIsolationLoad(options: RunOptions): Promise<RunResult> 
             }
           }
           if (phase === "steady-b" && transition) await transition;
+          if (kind === "isolated" && options.step?.schedule.burst && phase !== "warmup") {
+            boundaries.push(await arm.metrics());
+          }
           const local = meter.transition(phase);
           if (local) driver.phases.push(local);
           const [fake, children, heavyFake] = await Promise.all([
@@ -514,6 +532,9 @@ export async function runIsolationLoad(options: RunOptions): Promise<RunResult> 
           // Each window's own time bounds, so its host metrics (rejections, cold waits, lane
           // starts) are that window's, not the whole step's (2.7a review L1).
           const burstAt = driven.heavyStartedAt ?? driven.window.end;
+          const [start, shared, end] = boundaries;
+          if (kind === "isolated" && (!start || !shared || !end))
+            throw new Error("Missing ramp metric boundary");
           windowArms[kind] = {
             steady: armReport(
               kind,
@@ -521,6 +542,8 @@ export async function runIsolationLoad(options: RunOptions): Promise<RunResult> 
               { ...driven, window: { start: driven.window.start, end: burstAt } },
               samples.filter((sample) => sample.phase === "steady-a"),
               measured,
+              undefined,
+              start && shared ? { start, end: shared } : undefined,
             ),
             burst: armReport(
               kind,
@@ -528,6 +551,8 @@ export async function runIsolationLoad(options: RunOptions): Promise<RunResult> 
               { ...driven, window: { start: burstAt, end: driven.window.end } },
               samples.filter((sample) => sample.phase === "steady-b"),
               measured,
+              undefined,
+              shared && end ? { start: shared, end } : undefined,
             ),
           };
         }
@@ -609,6 +634,7 @@ export async function runIsolationLoad(options: RunOptions): Promise<RunResult> 
         cold: isolatedWindow?.workloads.connector.cold.count ?? 0,
         minimum: options.step?.minColdSamples ?? COLD_P99_MIN_SAMPLES,
         laneStarts: isolatedWindow?.host?.laneStarts.total,
+        laneObservations: isolatedWindow?.host?.laneStarts.seconds.count,
       });
     };
     const windows =

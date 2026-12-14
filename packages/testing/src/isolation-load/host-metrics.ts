@@ -27,6 +27,11 @@ export interface MetricPoint {
   value: number | HistogramValue;
 }
 
+export interface WindowBoundaries {
+  start: MetricPoint[];
+  end: MetricPoint[];
+}
+
 export interface HostSnapshot {
   at: number;
   points: MetricPoint[];
@@ -120,7 +125,7 @@ export interface HostMetricsReport {
   overhead: { warm: BucketSummary; cold: BucketSummary };
   /**
    * Lane starts (`lane_starts`) by reason and their admission-to-initialize time, from the arm's
-   * first snapshot (warm-up included: lanes start on the first calls) to the window's end.
+   * first snapshot for cold summaries, or between explicit boundaries for ramp windows.
    */
   laneStarts: { total: number; byReason: Record<string, number>; seconds: BucketSummary };
   /** Lane exits (`lane_exits`) and failed starts (`lane_start_failures`) by reason, whole arm. */
@@ -249,8 +254,15 @@ export function principalDeferrals(
 export function hostMetricsReport(
   snapshots: readonly HostSnapshot[],
   window: { start: number; end: number },
+  boundaries?: WindowBoundaries,
 ): HostMetricsReport | undefined {
-  const inside = snapshots.filter((s) => s.at >= window.start && s.at <= window.end);
+  const inside = boundaries
+    ? [
+        { at: window.start, points: boundaries.start },
+        ...snapshots.filter((s) => s.at > window.start && s.at < window.end),
+        { at: window.end, points: boundaries.end },
+      ]
+    : snapshots.filter((s) => s.at >= window.start && s.at <= window.end);
   const first = inside[0];
   const last = inside.at(-1);
   if (!first || !last || first === last) return undefined;
@@ -265,8 +277,8 @@ export function hostMetricsReport(
   const observed = inside
     .map((s) => channelSeries(s, "capybara.isolation.streams"))
     .filter((v) => v !== null);
-  // Lanes start on the first calls, during warm-up: count them from the arm's first snapshot.
-  const armStart = snapshots[0] ?? first;
+  // Only the whole-arm summary includes starts during warm-up.
+  const armStart = boundaries ? first : (snapshots[0] ?? first);
   const delta = (name: string, match?: Record<string, string>) =>
     sumOf(last.points, name, match) - sumOf(first.points, name, match);
   const deltaBy = (name: string, by: string) => {

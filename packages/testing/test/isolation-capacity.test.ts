@@ -463,6 +463,7 @@ describe("cold p99 sample floor (2.7a review L3)", () => {
       cold: count,
       minimum: 100,
       laneStarts,
+      laneObservations: laneStarts,
     });
     expect(judgeWindow([cold], window(40))).toEqual([
       {
@@ -488,7 +489,12 @@ describe("cold p99 sample floor (2.7a review L3)", () => {
       status: "MISS",
       note: "no data",
     } as const;
-    const window = (laneStarts: number | undefined) => ({ cold: 100, minimum: 100, laneStarts });
+    const window = (laneStarts: number | undefined) => ({
+      cold: 100,
+      minimum: 100,
+      laneStarts,
+      laneObservations: laneStarts,
+    });
     expect(judgeWindow([laneStart], window(0))).toEqual([
       {
         ...laneStart,

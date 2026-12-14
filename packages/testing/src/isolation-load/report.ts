@@ -15,6 +15,7 @@ import {
   type HostMetricsReport,
   hostMetricsReport,
   principalDeferrals,
+  type WindowBoundaries,
 } from "./host-metrics.js";
 import type { Workload } from "./infra.js";
 import { renderPreflight, summarizePreflight } from "./kernel-trace.js";
@@ -46,7 +47,8 @@ export type BudgetStatus =
   | "MISS"
   | "SKIPPED"
   | "invalid: host/harness saturated"
-  | "invalid: boundary sensitive";
+  | "invalid: boundary sensitive"
+  | "invalid: lane start count mismatch";
 const FAIRNESS_RISE_LIMIT = 0.2;
 // Keep at least 50 observations in the slowest five percent per comparison arm.
 const MIN_PRE_HEAVY = 1000;
@@ -227,11 +229,23 @@ const STEP_BUDGETS = new Set([
   "model-throughput",
 ]);
 
+function appliesToStep(id: string, phase: "steady" | "burst", load: IsolationLoadReport["load"]) {
+  if (!STEP_BUDGETS.has(id)) return false;
+  const offered = phase === "burst" ? (load?.burstOffered ?? load?.offered) : load?.offered;
+  if (id.startsWith("model-")) return offered?.modelStreams !== 0;
+  if (id.startsWith("warm-")) return offered?.toolInvocationsPerSecond !== 0;
+  if (id === "cold-p95" || id === "cold-p99") return load?.cold?.bursts !== 0;
+  return true;
+}
+
 /** The step budgets that missed in either window, as `id (window)`. */
-export function stepMisses(windows: NonNullable<IsolationLoadReport["windows"]>): string[] {
+export function stepMisses(
+  windows: NonNullable<IsolationLoadReport["windows"]>,
+  load: IsolationLoadReport["load"],
+): string[] {
   return (["steady", "burst"] as const).flatMap((window) =>
     windows[window]
-      .filter((budget) => STEP_BUDGETS.has(budget.id) && budget.status === "MISS")
+      .filter((budget) => appliesToStep(budget.id, window, load) && budget.status === "MISS")
       .map((budget) => `${budget.id} (${window})`),
   );
 }
@@ -295,6 +309,7 @@ export function armReport(
   samples: Sample[],
   monitor: MonitorResult,
   profile?: string,
+  boundaries?: WindowBoundaries,
 ): ArmReport {
   const plans =
     driven.channelPlans?.filter(
@@ -351,7 +366,8 @@ export function armReport(
       rise: withoutHeavyP95 && withHeavyP95 !== null ? withHeavyP95 / withoutHeavyP95 - 1 : null,
     };
   };
-  const host = kind === "isolated" ? hostMetricsReport(monitor.host, driven.window) : undefined;
+  const host =
+    kind === "isolated" ? hostMetricsReport(monitor.host, driven.window, boundaries) : undefined;
   const deferrals =
     kind === "isolated" && driven.heavyStartedAt !== undefined
       ? principalDeferrals(
@@ -840,16 +856,13 @@ function unusableWindow({ load, windows, isolation }: IsolationLoadReport): stri
   if (!windows)
     return load?.burstOffered && isolation.available ? "ramp windows missing" : undefined;
   for (const phase of ["steady", "burst"] as const) {
-    const offered = phase === "burst" ? (load?.burstOffered ?? load?.offered) : load?.offered;
     for (const id of STEP_BUDGETS) {
+      if (!appliesToStep(id, phase, load)) continue;
       const rows = windows[phase]?.filter((b) => b.id === id);
       const row = rows?.[0];
       const reason = `${phase} comparison unusable for ${id}`;
       if (row && row.status !== "PASS" && row.status !== "MISS")
         return `${reason} (${row.status})${row.note ? `: ${row.note}` : ""}`;
-      if (id.startsWith("model-") && offered?.modelStreams === 0) continue;
-      if (id.startsWith("warm-") && offered?.toolInvocationsPerSecond === 0) continue;
-      if ((id === "cold-p95" || id === "cold-p99") && load?.cold?.bursts === 0) continue;
       if (!row || rows?.length !== 1) return `${reason} (expected one result)`;
       if (Number.isFinite(row.value)) continue;
       if (

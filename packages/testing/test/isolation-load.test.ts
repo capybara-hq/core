@@ -938,7 +938,7 @@ describe("channel window evidence", () => {
     ).toMatch(/driver-saturated/);
   });
   type WindowIssue = "saturated" | "control" | "isolated";
-  function rampWindow(issue?: WindowIssue) {
+  function rampWindow(issue?: WindowIssue, metrics?: ReturnType<typeof hostMetricsReport>) {
     const measure = (kind: "control" | "isolated") => {
       const samples = [
         sample({ arm: kind }),
@@ -967,7 +967,8 @@ describe("channel window evidence", () => {
     };
     const control = measure("control");
     const isolated = measure("isolated");
-    const host = hostMetricsReport([snapshot(0, 0, 1), snapshot(1, 1, 1)], { start: 0, end: 1 });
+    const host =
+      metrics ?? hostMetricsReport([snapshot(0, 0, 1), snapshot(1, 1, 1)], { start: 0, end: 1 });
     if (!host) throw new Error("Missing host metrics");
     host.coldWait.ratio = 0;
     host.rejections.total = 0;
@@ -1052,18 +1053,122 @@ describe("channel window evidence", () => {
       }
     },
   );
+  it.each([
+    [2, 1],
+    [1, 2],
+    [3, 2],
+    [2, 2],
+    [1, 1],
+  ] as const)(
+    "uses only burst lane starts (%i cumulative starts, %i observations)",
+    (starts, observations) => {
+      const start = snapshot(0, 0, 1);
+      const shared = snapshot(100, 1, 1);
+      const end = snapshot(200, 2, 1);
+      for (const point of end.points) if (point.name.endsWith(".lane_starts")) point.value = starts;
+      for (const point of [shared, end]) {
+        const slow = point === shared ? 0 : observations - 1;
+        point.points = point.points.filter((p) => !p.name.endsWith(".lane_start_seconds"));
+        point.points.push(
+          histogramPoint(
+            "capybara.isolation.lane_start_seconds",
+            [1, 0, slow, 0],
+            0.001 + 0.09 * slow,
+          ),
+        );
+      }
+      // No periodic tick lands on the transition. Both windows need the explicit read.
+      const history = [start, snapshot(90, 0, 1), snapshot(110, 1, 1), end];
+      const steady = hostMetricsReport(
+        history,
+        { start: 0, end: 100 },
+        { start: start.points, end: shared.points },
+      );
+      const burst = hostMetricsReport(
+        history,
+        { start: 100, end: 200 },
+        { start: shared.points, end: end.points },
+      );
+      if (!steady || !burst) throw new Error("Missing host");
+      const judge = (host: typeof burst) =>
+        judgeWindow(rampWindow(undefined, host), {
+          cold: 100,
+          minimum: 100,
+          laneStarts: host.laneStarts.total,
+          laneObservations: host.laneStarts.seconds.count,
+        });
+      const report = evidence("growing");
+      report.windows = { steady: judge(steady), burst: judge(burst) };
+      if (starts !== observations)
+        expect(brokenReason(report)).toMatch(/burst.*lane-start-p95.*mismatch/);
+      else {
+        expect(brokenReason(report)).toMatch(/^channel backlog persists in the isolated arm/);
+        expect(report.windows.burst.find((b) => b.id === "lane-start-p95")).toMatchObject({
+          status: "PASS",
+          value: starts === 1 ? null : 100,
+        });
+      }
+      expect(steady.laneStarts.seconds.p95).toBe(1);
+      expect(burst.laneStarts.total).toBe(starts - 1);
+      expect(burst.laneStarts.seconds.count).toBe(observations - 1);
+      expect(hostMetricsReport(history, { start: 100, end: 200 })?.laneStarts.total).toBe(starts);
+    },
+  );
+  it("passes a reference ramp at 20 members with warm and model traffic only in burst", async () => {
+    const outDir = await mkdtemp(join(tmpdir(), "channel-small-"));
+    try {
+      const result = await runCapacity({
+        profile: capacityProfile,
+        outDir,
+        mixes: ["reference"],
+        skipFairness: true,
+        ramp: { startMembers: 20, growth: 2, maxSteps: 1, bisect: false },
+        runner: async ({ step }) => {
+          if (!step?.schedule.burst) throw new Error("Missing burst");
+          const report = evidence("healthy");
+          if (!report.load) throw new Error("Missing load");
+          Object.assign(report.load.offered, step.schedule.offered);
+          report.load.burstOffered = step.schedule.burst.offered;
+          expect(report.load.offered).toMatchObject({
+            modelStreams: 0,
+            toolInvocationsPerSecond: 0,
+          });
+          expect(report.load.burstOffered.modelStreams).toBe(1);
+          for (const side of Object.values(report.arms)) {
+            if (!side) throw new Error("Missing arm");
+            const model = arm(side.kind, 0);
+            side.model = model.model;
+            side.workloads.model = model.workloads.model;
+          }
+          report.windows = {
+            steady: rampWindow().map((b) =>
+              /^(warm|model)-/.test(b.id) ? { ...b, value: null, status: "MISS" as const } : b,
+            ),
+            burst: rampWindow(),
+          };
+          const broken = brokenReason(report);
+          return { report, ...(broken && { broken }) };
+        },
+      });
+      expect(result.mixes[0]?.steps[0]).toMatchObject({ members: 20, pass: true, misses: [] });
+    } finally {
+      await rm(outDir, { recursive: true, force: true });
+    }
+  });
   it("distinguishes invalid step budgets from intentionally skipped non-step checks", () => {
     const report = evidence("growing");
     const budgets = judgeWindow(
       rampWindow().map((b) =>
         b.id.startsWith("lane-start-") ? { ...b, value: null, status: "MISS" as const } : b,
       ),
-      { cold: 1, minimum: 100, laneStarts: 0 },
+      { cold: 1, minimum: 100, laneStarts: 0, laneObservations: 0 },
     );
     report.windows = { steady: budgets, burst: rampWindow() };
     expect(brokenReason(report)).toMatch(/^channel backlog persists in the isolated arm/);
     const throughput = budgets.find((b) => b.id === "model-throughput");
     if (!throughput) throw new Error("Missing throughput");
+    if (!report.load) throw new Error("Missing load");
+    report.load.offered.modelStreams = 1;
     throughput.status = "invalid: boundary sensitive";
     expect(brokenReason(report)).toMatch(/steady.*model-throughput.*invalid: boundary sensitive/);
   });
