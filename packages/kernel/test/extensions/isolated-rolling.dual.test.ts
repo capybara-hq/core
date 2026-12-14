@@ -358,6 +358,7 @@ it("serves warm policy requests through real child processes across an install b
     expect(lanes(first).warmTargets()).toHaveLength(1);
     const warm = IsolatedLanes.prototype.prewarm;
     let preparing = 0;
+    const warmed: boolean[] = [];
     vi.spyOn(IsolatedLanes.prototype, "prewarm").mockImplementation(async function (
       this: IsolatedLanes,
       targets,
@@ -365,8 +366,11 @@ it("serves warm policy requests through real child processes across an install b
       reason,
     ) {
       const result = warm.call(this, targets, signal, reason);
-      if (reason === "cutover" && ++preparing === 2) paused.open();
-      return result;
+      if (reason !== "cutover") return result;
+      if (++preparing === 2) paused.open();
+      const ready = await result;
+      warmed.push(ready);
+      return ready;
     });
     const publish = store.publish.bind(store);
     const publisher = vi.spyOn(store, "publish");
@@ -388,6 +392,8 @@ it("serves warm policy requests through real child processes across an install b
     expect(await current()).toBe(a);
     expect(await request(first, "serving")).toMatchObject({ pid: source.pid });
     expect(await request(second, "waiting")).toMatchObject({ pid: firstSibling.pid });
+    // Start the time-limited hook only once both replacement children are warm.
+    expect(warmed).toEqual([true, true]);
     // Hold a real A policy group between the first reply and the second dispatch.
     const aFirst = first.get(ExtensionRegistry).current(name)?.hooks[0];
     if (!aFirst) throw new Error("Missing first policy");
