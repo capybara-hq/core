@@ -27,6 +27,11 @@ export interface MetricPoint {
   value: number | HistogramValue;
 }
 
+export interface WindowBoundaries {
+  start: MetricPoint[];
+  end: MetricPoint[];
+}
+
 export interface HostSnapshot {
   at: number;
   points: MetricPoint[];
@@ -120,7 +125,7 @@ export interface HostMetricsReport {
   overhead: { warm: BucketSummary; cold: BucketSummary };
   /**
    * Lane starts (`lane_starts`) by reason and their admission-to-initialize time, from the arm's
-   * first snapshot (warm-up included: lanes start on the first calls) to the window's end.
+   * first snapshot for cold summaries, or between explicit boundaries for ramp windows.
    */
   laneStarts: { total: number; byReason: Record<string, number>; seconds: BucketSummary };
   /** Lane exits (`lane_exits`) and failed starts (`lane_start_failures`) by reason, whole arm. */
@@ -142,6 +147,7 @@ export interface HostMetricsReport {
     }
   >;
   streamFrames: number;
+  channelStreams: { frames: number | null; peakOpen: number | null };
 }
 
 function matches(point: MetricPoint, name: string, match: Record<string, string> = {}): boolean {
@@ -248,13 +254,31 @@ export function principalDeferrals(
 export function hostMetricsReport(
   snapshots: readonly HostSnapshot[],
   window: { start: number; end: number },
+  boundaries?: WindowBoundaries,
 ): HostMetricsReport | undefined {
-  const inside = snapshots.filter((s) => s.at >= window.start && s.at <= window.end);
+  const inside = boundaries
+    ? [
+        { at: window.start, points: boundaries.start },
+        ...snapshots.filter((s) => s.at > window.start && s.at < window.end),
+        { at: window.end, points: boundaries.end },
+      ]
+    : snapshots.filter((s) => s.at >= window.start && s.at <= window.end);
   const first = inside[0];
   const last = inside.at(-1);
   if (!first || !last || first === last) return undefined;
-  // Lanes start on the first calls, during warm-up: count them from the arm's first snapshot.
-  const armStart = snapshots[0] ?? first;
+  const channelSeries = (snapshot: HostSnapshot, name: string) => {
+    const match = { plugin: "isolation-load-channel" };
+    return snapshot.points.some((p) => matches(p, name, match) && typeof p.value === "number")
+      ? sumOf(snapshot.points, name, match)
+      : null;
+  };
+  const beforeFrames = channelSeries(first, "capybara.isolation.stream_frames");
+  const afterFrames = channelSeries(last, "capybara.isolation.stream_frames");
+  const observed = inside
+    .map((s) => channelSeries(s, "capybara.isolation.streams"))
+    .filter((v) => v !== null);
+  // Only the whole-arm summary includes starts during warm-up.
+  const armStart = boundaries ? first : (snapshots[0] ?? first);
   const delta = (name: string, match?: Record<string, string>) =>
     sumOf(last.points, name, match) - sumOf(first.points, name, match);
   const deltaBy = (name: string, by: string) => {
@@ -363,5 +387,12 @@ export function hostMetricsReport(
     },
     saturation,
     streamFrames: delta("capybara.isolation.stream_frames"),
+    channelStreams: {
+      frames:
+        beforeFrames === null || afterFrames === null || afterFrames < beforeFrames
+          ? null
+          : afterFrames - beforeFrames,
+      peakOpen: observed.length ? Math.max(...observed) : null,
+    },
   };
 }

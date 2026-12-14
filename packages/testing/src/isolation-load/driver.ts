@@ -3,6 +3,12 @@ import { setTimeout as delay } from "node:timers/promises";
 import type { IsolatedPgAcquireDiagnostic } from "@capybara-hq/kernel";
 import { type InvocationTiming, invocationTiming } from "./admission-diagnostics.js";
 import type { Arm, ArmKind } from "./arm.js";
+import {
+  type ChannelPlan,
+  type ChannelProbe,
+  channelSchedule,
+  replayChannel,
+} from "./channel-windows.js";
 import { now } from "./clock.js";
 import { monitorRunnerCpu, type RunnerCpu } from "./cpu-diagnostics.js";
 import type { Infra, Workload } from "./infra.js";
@@ -49,6 +55,8 @@ export interface Sample {
   diagnosticId?: string;
   residuals?: CallResiduals;
   handlerMs?: number;
+  channelDueAt?: number;
+  channelUpdates?: number;
   mcp?: { requests: number; completed: number; serverMs?: number; roles: string[] };
   connectorTiming?: FixtureObservation["connectorTiming"];
   ok: boolean;
@@ -105,6 +113,8 @@ export interface FenceWindow {
 export interface DriverResult {
   samples: Sample[];
   fences: FenceWindow[];
+  channelPlans?: ChannelPlan[];
+  channelProbes?: ChannelProbe[];
   /** Wall-clock bounds of the measured (steady) window. */
   window: { start: number; end: number };
   offered: OfferedLoad & { heavyConcurrency: number; heavyRate?: HeavyRateStats };
@@ -247,24 +257,34 @@ export async function drive(opts: {
   let running = true;
   let heavyOn = false;
   let rotation = 0;
-  let sequence = 0;
+  const prepareChannel = channelSchedule(
+    opts.seed,
+    opts.members,
+    profile.load.zipfExponent,
+    replicas,
+  );
+  const schedule = opts.schedule;
+  const half = schedule ? schedule.steadyMs : profile.durationMs / 2;
+  const second = schedule ? (schedule.burst?.durationMs ?? 0) : profile.durationMs - half;
+  const channelPlans: ChannelPlan[] = [];
+  const warmup = prepareChannel(offered.inboundEventsPerSecond, profile.warmupMs);
+  const first = prepareChannel(offered.inboundEventsPerSecond, half);
+  const last = prepareChannel(
+    schedule?.burst?.offered.inboundEventsPerSecond ?? offered.inboundEventsPerSecond,
+    second,
+  );
   let connectorSequence = 0;
   const outstanding = new Set<Promise<unknown>>();
   const nextReplica = () => rotation++ % replicas;
 
-  const inputs: Record<Workload, (heavy: boolean, diagnosticId?: string) => unknown> = {
+  const inputs: Record<
+    Exclude<Workload, "channel">,
+    (heavy: boolean, diagnosticId?: string) => unknown
+  > = {
     model: () => ({
       url: `${urls.model}/stream`,
       deltas: profile.load.model.streamLength,
       intervalMs,
-    }),
-    channel: () => ({
-      url: urls.channel,
-      appId: "isolation-load",
-      chatId: `chat-${zipf()}`,
-      text: "Inbound event",
-      updates: profile.load.channel.updatesPerInbound,
-      key: `inbound-${++sequence}`,
     }),
     connector: (heavy, diagnosticId) => ({
       url: (heavy ? urls.heavyMcp : undefined) ?? urls.mcp,
@@ -279,6 +299,7 @@ export async function drive(opts: {
     member: number,
     replica: number,
     kind: SampleKind,
+    channel?: { chatId: string; key: string; dueAt: number },
   ): Promise<Sample> => {
     const account =
       principal === "heavy" ? (heavyAccounts[member] as string) : (accounts[member] as string);
@@ -299,6 +320,7 @@ export async function drive(opts: {
         replica,
         kind,
         issuedAt,
+        ...(channel && { channelDueAt: channel.dueAt }),
         endedAt: now(),
         latencyMs: 0,
         driverRoundTripMs: performance.now() - started,
@@ -309,11 +331,21 @@ export async function drive(opts: {
       samples.push(sample);
       return sample;
     };
+    if (workload === "channel" && !channel) throw new Error("Channel offer missing");
     const call = arm
       .call(
         replica,
         workload,
-        inputs[workload](principal === "heavy", diagnosticId),
+        workload === "channel"
+          ? {
+              url: urls.channel,
+              appId: "isolation-load",
+              chatId: channel?.chatId,
+              key: channel?.key,
+              text: "Inbound event",
+              updates: profile.load.channel.updatesPerInbound,
+            }
+          : inputs[workload](principal === "heavy", diagnosticId),
         account,
         principal === "heavy" && member > 0,
       )
@@ -346,6 +378,7 @@ export async function drive(opts: {
               ),
             }),
             ok: true,
+            ...(answer.channelUpdates !== undefined && { channelUpdates: answer.channelUpdates }),
             handlerMs: answer.finishedAt - answer.startedAt,
             ...(answer.connectorTiming && { connectorTiming: answer.connectorTiming }),
             dispatchMs: answer.startedAt - result.acceptedAt,
@@ -377,11 +410,34 @@ export async function drive(opts: {
     }
   };
 
-  const arrivals = (perSecond: number, workload: Workload) =>
+  const replay = (batch: ReturnType<typeof prepareChannel>, start: number, duration: number) => {
+    const expected = phase;
+    const end = start + duration;
+    const plan: ChannelPlan = {
+      phase,
+      start,
+      end,
+      scheduled: batch.offers.length,
+      digest: batch.digest,
+      rate: batch.rate,
+    };
+    channelPlans.push(plan);
+    return replayChannel(
+      batch,
+      plan,
+      now,
+      () => running && !signal.aborted && phase === expected,
+      (offer, dueAt) => {
+        void issue("channel", "member", offer.member, offer.replica, "warm", { ...offer, dueAt });
+      },
+    );
+  };
+
+  const arrivals = (perSecond: number) =>
     scheduleArrivals(
       perSecond,
       random,
-      () => void issue(workload, "member", zipf(), nextReplica(), "warm"),
+      () => void issue("connector", "member", zipf(), nextReplica(), "warm"),
       () => running && !signal.aborted,
     );
 
@@ -435,8 +491,8 @@ export async function drive(opts: {
   await opts.onPhase("warmup");
   const streamers = Array.from({ length: offered.modelStreams }, (_, i) => streamer(targets?.[i]));
   const stops = [
-    arrivals(offered.toolInvocationsPerSecond, "connector"),
-    arrivals(offered.inboundEventsPerSecond, "channel"),
+    arrivals(offered.toolInvocationsPerSecond),
+    replay(warmup, now(), profile.warmupMs),
   ];
   const heavy: Promise<void>[] = [];
   let probeTimer: NodeJS.Timeout | undefined;
@@ -446,9 +502,7 @@ export async function drive(opts: {
     await opts.onPhase("steady-a");
     phase = "steady-a";
     const start = now();
-    const schedule = opts.schedule;
-    const half = schedule ? schedule.steadyMs : profile.durationMs / 2;
-    const second = schedule ? (schedule.burst?.durationMs ?? 0) : profile.durationMs - half;
+    stops.push(replay(first, start, half));
     const probeEvery = (half + second) / (profile.load.cold.bursts + 1);
     // A timer clamps a non-finite or sub-millisecond period to 1 ms: never probe in a tight loop.
     if (!Number.isFinite(probeEvery) || probeEvery < 1) {
@@ -467,6 +521,7 @@ export async function drive(opts: {
     await opts.onPhase("steady-b");
     phase = "steady-b";
     const heavyStartedAt = now();
+    if (second > 0) stops.push(replay(last, heavyStartedAt, second));
     stopRunnerCpu = monitorRunnerCpu();
     heavyOn = true;
     // The burst adds the difference to the steady load: more streams and faster arrivals.
@@ -475,10 +530,7 @@ export async function drive(opts: {
       for (let index = offered.modelStreams; index < burst.modelStreams; index++) {
         streamers.push(streamer());
       }
-      stops.push(
-        arrivals(burst.toolInvocationsPerSecond - offered.toolInvocationsPerSecond, "connector"),
-        arrivals(burst.inboundEventsPerSecond - offered.inboundEventsPerSecond, "channel"),
-      );
+      stops.push(arrivals(burst.toolInvocationsPerSecond - offered.toolInvocationsPerSecond));
     }
     if (heavyStats) heavy.push(heavyStream(heavyStats, second));
     for (let index = 0; !heavyStats && index < opts.heavyPrincipals; index++) {
@@ -498,6 +550,7 @@ export async function drive(opts: {
     await opts.onPhase(null);
     return {
       samples,
+      channelPlans,
       fences,
       window: { start, end },
       heavyStartedAt,

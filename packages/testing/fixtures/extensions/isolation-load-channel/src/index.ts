@@ -1,101 +1,117 @@
-import { defineExtension, ToolError, type ToolSpec } from "@capybara-hq/plugin-sdk";
+import {
+  type Channel,
+  type ChannelSendArgs,
+  ChannelSendError,
+  defineExtension,
+  type InboundEvent,
+} from "@capybara-hq/plugin-sdk";
 import { z } from "zod";
 
-/**
- * Load fixture for the isolation-load harness: the I/O shape of a channel answering an inbound
- * event with a streaming card. Tool `relay` takes the inbound event's text, sends a card to a
- * `startFakeChannelServer` (`POST /send`) and then updates it `updates` times (`POST /update`),
- * all through `ctx.net`, and returns the timings as JSON text: `startedAt`, `finishedAt`
- * (wall-clock milliseconds) and `requests`. Today a channel cannot run isolated (its contract has
- * no codec yet), so the harness drives this shape through a tool; both arms run this same code.
- */
-
-const Input = z.object({
-  url: z.string().min(1).max(512),
-  appId: z.string().min(1).max(128),
-  chatId: z.string().min(1).max(128),
-  text: z.string().max(4_000),
-  updates: z.number().int().min(0).max(100),
-  key: z.string().min(1).max(128),
+const connectionSchema = z.object({
+  url: z.string().min(1),
+  appId: z.string().min(1),
+  orgId: z.string().min(1),
 });
-
-const RELAY: ToolSpec = {
-  name: "relay",
-  description:
-    "Answer an inbound chat event with a card and stream updates to it on a fake chat platform. Test fixture only.",
-  inputSchema: {
-    type: "object",
-    properties: {
-      url: { type: "string", maxLength: 512, description: "The fake platform base URL." },
-      appId: { type: "string", maxLength: 128, description: "The bot application id." },
-      chatId: { type: "string", maxLength: 128, description: "The chat to answer in." },
-      text: { type: "string", maxLength: 4_000, description: "The inbound event text." },
-      updates: { type: "integer", minimum: 0, maximum: 100, description: "Card updates." },
-      key: { type: "string", maxLength: 128, description: "Idempotency key of the send." },
-    },
-    required: ["url", "appId", "chatId", "text", "updates", "key"],
-    additionalProperties: false,
-  },
-};
-
-const now = () => performance.timeOrigin + performance.now();
 
 export default defineExtension({
   name: "isolation-load-channel",
   version: "0.1.0",
   sdk: "^0.1.0-rc.0",
-  provides: [],
-  permissions: {
-    tools: [
-      {
-        value: "relay",
-        purpose: {
-          en: "Send and update a card on the fake chat platform to measure channel load.",
-          zh: "在模拟聊天平台发送和更新卡片，以测量渠道负载。",
-        },
+  provides: [
+    {
+      value: "channel@1",
+      purpose: {
+        en: "Receive test events and send and edit cards on the fake platform.",
+        zh: "从模拟平台接收测试事件并发送和更新卡片。",
       },
-    ],
-  },
+    },
+  ],
+  channelConnectionSchema: connectionSchema,
   setup(ctx) {
-    ctx.tools.register(RELAY, async (input, call) => {
-      const startedAt = now();
-      const parsed = Input.safeParse(input);
-      if (!parsed.success) throw new ToolError("Pass { url, appId, chatId, text, updates, key }.");
-      const { url, appId, chatId, text, updates, key } = parsed.data;
-      const target = { chatId, chatType: "group" };
-      const post = async (path: string, body: unknown) => {
-        const response = await ctx.net.fetch(`${url}${path}`, {
+    const post = async (
+      { config, target, message, signal, idempotencyKey }: ChannelSendArgs,
+      messageId?: string,
+    ) => {
+      const { url, appId, orgId } = connectionSchema.parse(config);
+      const card = message.cards?.[0];
+      if (card?.kind !== "progress") throw new Error("Expected a progress card");
+      const response = await ctx.net.fetch(
+        url + (messageId ? "/update" : "/send"),
+        {
           method: "POST",
           headers: { "content-type": "application/json" },
-          body: JSON.stringify(body),
-          signal: call.signal,
-        });
-        if (!response.ok) {
-          throw new ToolError(
-            `The fake platform answered HTTP ${response.status} on ${path}; check its URL and retry.`,
-          );
-        }
-        return (await response.json()) as { messageId?: string };
-      };
-      const card = (step: number) => ({
-        text: `${text} (${step}/${updates})`,
-        cards: [{ elements: [{ type: "markdown", content: `Step ${step} of ${updates}` }] }],
-      });
-      const sent = await post("/send", { appId, target, message: card(0), idempotencyKey: key });
-      if (!sent.messageId)
-        throw new ToolError("The fake platform returned no message id; check its URL and retry.");
-      for (let step = 1; step <= updates; step++) {
-        await post("/update", { appId, target, messageId: sent.messageId, message: card(step) });
+          body: JSON.stringify({
+            appId,
+            target,
+            ...(messageId && { messageId }),
+            message: {
+              text: message.text,
+              cards: [{ elements: [{ type: "markdown", content: card.title }] }],
+            },
+            ...(!messageId && { idempotencyKey }),
+          }),
+          signal,
+        },
+        { orgId },
+      );
+      if (!response.ok) {
+        await response.body?.cancel();
+        throw new ChannelSendError(`Fake platform HTTP ${response.status}`, { retryable: false });
       }
-      const finishedAt = now();
-      return {
-        content: [
-          {
-            type: "text",
-            text: JSON.stringify({ startedAt, finishedAt, requests: updates + 1 }),
-          },
-        ],
-      };
-    });
+      return (await response.json()) as { messageId?: string };
+    };
+    const channel: Channel = {
+      connectionSchema,
+      features: { cards: true, progress: true, edit: true, threads: false },
+      async verify({ config }) {
+        const { appId } = connectionSchema.parse(config);
+        return { botUserId: appId, botName: "Load", tenantId: appId };
+      },
+      async connect({ connectionId, config, signal, onEvent }) {
+        const { url, appId, orgId } = connectionSchema.parse(config);
+        try {
+          const response = await ctx.net.fetch(
+            `${url}/connect?connection=${encodeURIComponent(connectionId)}`,
+            { headers: { "x-app-id": appId }, signal },
+            { orgId },
+          );
+          if (!response.ok || !response.body) {
+            await response.body?.cancel();
+            throw new Error("Missing channel stream");
+          }
+          const reader = response.body.getReader();
+          const decoder = new TextDecoder();
+          let buffer = "";
+          try {
+            while (!signal.aborted) {
+              const part = await reader.read();
+              if (part.done) throw new Error("Interrupted channel stream");
+              buffer += decoder.decode(part.value, { stream: true });
+              const lines = buffer.split("\n");
+              buffer = lines.pop() ?? "";
+              if (buffer.length > 65536) throw new Error("Oversized channel event");
+              for (const line of lines) {
+                if (!line) continue;
+                signal.throwIfAborted();
+                await onEvent(JSON.parse(line) as InboundEvent);
+              }
+            }
+          } finally {
+            await reader.cancel().catch(() => {});
+          }
+        } catch (error) {
+          if (!signal.aborted) throw error;
+        }
+      },
+      async send(args) {
+        const { messageId } = await post(args);
+        if (!messageId) throw new ChannelSendError("Missing sent message ID", { retryable: false });
+        return { messageId };
+      },
+      async update(args) {
+        await post(args, args.messageId);
+      },
+    };
+    ctx.provide("channel@1", channel);
   },
 });

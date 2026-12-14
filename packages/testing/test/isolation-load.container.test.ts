@@ -1,9 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { channel } from "node:diagnostics_channel";
 import { EventEmitter } from "node:events";
-import { access, cp, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { access, cp, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   AccountsService,
@@ -44,14 +44,14 @@ import { installHostMetrics } from "../src/isolation-load/host-metrics.js";
 import {
   FIXTURE_NAMES,
   type Infra,
-  modelFixtureSeam,
+  loadFixtureSeam,
   startInfra,
   upstreamUrls,
   WORKLOADS,
 } from "../src/isolation-load/infra.js";
 import { capacityProfile, ciProfile } from "../src/isolation-load/profiles/index.js";
 import type { IsolationLoadReport } from "../src/isolation-load/report.js";
-import { runIsolationLoad } from "../src/isolation-load/run.js";
+import { type RunOptions, runIsolationLoad } from "../src/isolation-load/run.js";
 import {
   createOrg,
   enableOrgExtension,
@@ -162,7 +162,7 @@ async function startCutoverFixture(
     config,
     {
       env: {},
-      ...modelFixtureSeam(isolation.modelSha512),
+      ...loadFixtureSeam(isolation.modelSha512),
       logger: createLogger("warn", {
         write: (line) => {
           warnings.push(line);
@@ -303,6 +303,86 @@ async function startCutoverFixture(
   }
 }
 
+// The short smoke warmup can end before the first gateway connects. Observe
+// the real cold paths on both arms, outside the scheduled sample cohorts.
+async function runSmoke(options: RunOptions) {
+  const result = await runIsolationLoad({
+    ...options,
+    async beforeDrive(arm, infra) {
+      const { model, channel } = upstreamUrls(infra, arm.kind);
+      if (options.profile.name === "capacity") {
+        const ready = await arm.call(
+          0,
+          "model",
+          { url: `${model}/stream`, deltas: 8, intervalMs: 50 },
+          randomUUID(),
+        );
+        if (!ready.ok)
+          throw new Error(
+            `${arm.kind} model startup failed (${ready.error.code ?? ready.error.name})`,
+          );
+        expect(ready.answer.deltas).toBe(8);
+      }
+      const updates = options.profile.load.channel.updatesPerInbound;
+      return Promise.all(
+        arm.replicas.map(async ({ index }) => {
+          const reply = await arm.call(
+            index,
+            "channel",
+            {
+              url: channel,
+              appId: "isolation-load",
+              key: `channel-smoke-${index}`,
+              chatId: "chat-0",
+              text: "Inbound event",
+              updates,
+            },
+            randomUUID(),
+          );
+          if (!reply.ok)
+            throw new Error(
+              `${arm.kind} replica ${index} channel startup failed (${reply.error.code ?? reply.error.name})`,
+            );
+          expect(reply.answer.channelUpdates).toBe(updates);
+          return {
+            replica: index,
+            dispatchMs: reply.answer.startedAt - reply.acceptedAt,
+            deliveryMs: reply.latencyMs,
+          };
+        }),
+      );
+    },
+  });
+  const arms = Object.values(result.report.arms);
+  // Temporary smoke directories are removed after the suite. Retain only timings
+  // and window counts in the workflow artifact, including on a broken run.
+  if (
+    required &&
+    process.env.GITHUB_ACTIONS === "true" &&
+    process.env.OUT &&
+    !options.controlOnly
+  ) {
+    const dir = join(process.env.OUT, "channel-smoke");
+    await mkdir(dir, { recursive: true });
+    const label = options.profile.name === "capacity" ? basename(options.outDir) : "ci";
+    const evidence = arms.map((a) => ({
+      arm: a.kind,
+      starts: a.channelColdStarts,
+      windows: a.channel.windows,
+    }));
+    await writeFile(join(dir, `${label}.json`), JSON.stringify(evidence, null, 2));
+  }
+  for (const arm of arms) {
+    expect(arm.channelColdStarts).toHaveLength(arm.replicas);
+    for (const start of arm.channelColdStarts) {
+      expect(start.source).toBe("beforeDrive");
+      expect(start.dispatchMs).toBeGreaterThan(0);
+      expect(start.deliveryMs).toBeGreaterThanOrEqual(start.dispatchMs ?? 0);
+    }
+  }
+  return result;
+}
+
 function expectShape(report: IsolationLoadReport, replicas = 2) {
   expect(report).toMatchObject({ harness: "isolation-load", version: 1, profile: "ci" });
   expect(report.status).toBe("completed");
@@ -351,6 +431,20 @@ function expectShape(report: IsolationLoadReport, replicas = 2) {
   expect(control?.samples.ok).toBeGreaterThan(0);
   for (const workload of ["model", "channel", "connector"] as const) {
     expect(control?.workloads[workload].warm.count).toBeGreaterThan(0);
+  }
+  for (const arm of [control, report.arms.isolated]) {
+    if (!arm) continue;
+    const events = arm.channel.windows.reduce((n, w) => n + w.completed, 0);
+    expect(arm.channel.windows.map((w) => w.phase)).toEqual(["steady-a", "steady-b"]);
+    expect(arm.channel.windows.every((w) => w.completed > 0 && w.issued === w.scheduled)).toBe(
+      true,
+    );
+    expect(arm.channel.windows.reduce((n, w) => n + w.eventual, 0)).toBe(
+      arm.workloads.channel.calls,
+    );
+    expect(events).toBeGreaterThan(0);
+    expect(arm.channel).toMatchObject({ callbacks: events, sends: events, updates: 2 * events });
+    expect(arm.workloads.channel.failures).toBe(0);
   }
   expect(control?.workloads.connector.cold.count).toBeGreaterThan(0);
   expect(control?.heavy.calls).toBeGreaterThan(0);
@@ -1024,7 +1118,7 @@ describe.skipIf(isolationSkip !== null)(
 
     it("measures both arms and compares every budget", async () => {
       const dir = await outDir();
-      const { report, broken } = await runIsolationLoad({
+      const { report, broken } = await runSmoke({
         profile: ciProfile,
         outDir: dir,
         splitHeavyUpstream: true,
@@ -1042,6 +1136,8 @@ describe.skipIf(isolationSkip !== null)(
       expect(report.isolation.available).toBe(true);
       const isolated = report.arms.isolated;
       expect(isolated?.samples.total).toBeGreaterThan(0);
+      expect(isolated?.host?.channelStreams.frames).toBeGreaterThan(0);
+      expect(isolated?.host?.channelStreams.peakOpen).toBeGreaterThan(0);
       expect(isolated?.workloads.connector.warm.count).toBeGreaterThan(0);
       await expectDiagnostics(report, dir, "control");
       await expectDiagnostics(report, dir, "isolated");
@@ -1064,7 +1160,7 @@ describe.skipIf(isolationSkip !== null)(
     it("ramps the capacity profile, stops at its step cap and records the observations", async () => {
       const dir = await outDir();
       const report = await runCapacity({
-        // The full profile would fence the single replica 40 times in six seconds.
+        // The full profile would fence the single replica 40 times during this smoke.
         // Leave room for several complete, unfenced streams even in the short burst.
         profile: {
           ...capacityProfile,
@@ -1076,26 +1172,9 @@ describe.skipIf(isolationSkip !== null)(
         },
         outDir: dir,
         mixes: ["reference"],
-        // A cold model lane can outlast the entire first window. Require one verified
-        // provider completion before collecting samples in each arm, including fairness.
-        runner: (options) =>
-          runIsolationLoad({
-            ...options,
-            async beforeDrive(arm, infra) {
-              const { model } = upstreamUrls(infra, arm.kind);
-              const ready = await arm.call(
-                0,
-                "model",
-                { url: `${model}/stream`, deltas: 8, intervalMs: 50 },
-                randomUUID(),
-              );
-              if (!ready.ok)
-                throw new Error(
-                  `${arm.kind} model startup failed (${ready.error.code ?? ready.error.name})`,
-                );
-              expect(ready.answer.deltas).toBe(8);
-            },
-          }),
+        // Keep the channel schedule reproducible across both arms.
+        seed: 5,
+        runner: runSmoke,
         ramp: {
           startMembers: 200,
           growth: 2,
@@ -1104,17 +1183,22 @@ describe.skipIf(isolationSkip !== null)(
           // by the capacity unit tests with a fake runner.
           maxSteps: 1,
           bisect: false,
-          steadyMs: 4_000,
-          burstMs: 2_000,
+          // Allow about twelve warm connector arrivals per window at 0.8/s and 1.2/s.
+          // A short Poisson window can otherwise have no usable warm percentiles.
+          steadyMs: 15_000,
+          burstMs: 10_000,
         },
         warmupMs: 1_500,
         fairnessMs: 4_000,
-        // A 2 s burst holds few cold samples: the smoke checks the plumbing, not the p99.
+        // A short burst holds few cold samples: the smoke checks the plumbing, not the p99.
         minColdSamples: 1,
-        // The smoke checks the ramp's plumbing, not capacity: a CI runner in 4 s windows misses
+        // The smoke checks the ramp's plumbing, not capacity: a CI runner in short windows misses
         // §1's budgets at any size. The step is made to pass, so it is the sustainable load (a
         // lower bound at the step cap); the measured budgets stay in the step.
-        adjustStep: (verdict) => ({ ...verdict, pass: true, misses: [] }),
+        adjustStep: (verdict) =>
+          verdict.misses.some((m) => m.startsWith("overloaded:"))
+            ? verdict
+            : { ...verdict, pass: true, misses: [] },
       });
       expect(report.status).toBe("completed");
       const [mix] = report.mixes;
@@ -1127,6 +1211,7 @@ describe.skipIf(isolationSkip !== null)(
       });
       // Each step judged both windows on both arms: the burst raised the offered load.
       const step = mix?.steps[0];
+      expect(step?.channelColdStarts?.map((s) => s.arm)).toEqual(["control", "isolated"]);
       expect(step?.budgets?.steady.map((b) => b.id)).toEqual(expect.arrayContaining(["warm-p95"]));
       expect(step?.budgets?.burst.map((b) => b.id)).toEqual(expect.arrayContaining(["warm-p95"]));
       expect(step?.offered.burst.modelStreams).toBeGreaterThan(
@@ -1166,7 +1251,7 @@ describe.skipIf(docker !== null)(
       "drives the control arm with %i separate replica processes",
       async (replicas) => {
         const dir = await outDir();
-        const { report, broken } = await runIsolationLoad({
+        const { report, broken } = await runSmoke({
           profile: { ...ciProfile, replicas: [replicas] },
           outDir: dir,
           controlOnly: true,

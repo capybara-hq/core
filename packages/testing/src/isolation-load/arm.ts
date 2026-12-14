@@ -10,8 +10,9 @@ import {
 import pg from "pg";
 import { createFreshDatabase } from "../containers.js";
 import { fakeExtensionEntry } from "../fixtures.js";
-import { createLocalAccount, testKernelConfig } from "../kernel-helpers.js";
+import { createLocalAccount, testKernelConfig, waitFor } from "../kernel-helpers.js";
 import { prepareRlsTestDb, registerTestExtensionNames } from "../rls-test-db.js";
+import type { ChannelInput } from "./channel-session.js";
 import type { MetricPoint } from "./host-metrics.js";
 import { FIXTURE_NAMES, type Infra, upstreamUrls, WORKLOADS, type Workload } from "./infra.js";
 import type { LoadWorker } from "./process-group.js";
@@ -131,7 +132,7 @@ export async function startArm(opts: {
         { pg: prepared.url, redis: infra.redisUrl },
         {
           extensions,
-          roles: ["api", "worker"],
+          roles: ["api", "worker", "gateway"],
           db: prepared,
           extensionHost: {
             dir: join(opts.workDir, `cache-${kind}-${index}`),
@@ -226,12 +227,28 @@ export async function startArm(opts: {
       database: admin.pathname.slice(1),
       replicas: workers.map((worker, index) => ({ index, pid: worker.pid })),
       call: (index, workload, input, accountId, otherOrg) => {
-        const call = workerFor(index).request("call", {
-          orgId: otherOrg ? (orgs[1] ?? orgId) : orgId,
-          workload,
-          input,
-          accountId,
-        });
+        const worker = workerFor(index);
+        const id = otherOrg ? (orgs[1] ?? orgId) : orgId;
+        const dispatch = async () => {
+          const request = { orgId: id, workload, input, accountId };
+          if (workload !== "channel") return worker.request("call", request);
+          const message = input as ChannelInput;
+          const connectionId = await worker.request("prepareChannel", {
+            orgId: id,
+            input: message,
+          });
+          const [result] = await Promise.all([
+            worker.request("call", request),
+            waitFor(
+              () =>
+                infra.upstream.request("pushChannel", { connectionId, input: message, accountId }),
+              30000,
+              "channel gateway connection",
+            ),
+          ]);
+          return result;
+        };
+        const call = dispatch();
         if (!installed) return call;
         active.add(call);
         return call.finally(() => active.delete(call));

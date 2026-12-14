@@ -24,7 +24,7 @@ import {
   startKernelApp,
   withOrgScope,
 } from "@capybara-hq/kernel";
-import type { ToolCallContext, ToolResult } from "@capybara-hq/plugin-sdk";
+import type { Channel, ToolCallContext, ToolResult } from "@capybara-hq/plugin-sdk";
 import {
   createOrg,
   enableOrgExtension,
@@ -32,9 +32,10 @@ import {
   login,
   waitFor,
 } from "../kernel-helpers.js";
+import { type ChannelInput, openChannel } from "./channel-session.js";
 import { now } from "./clock.js";
 import { installHostMetrics } from "./host-metrics.js";
-import { FIXTURE_NAMES, modelFixtureSeam, WORKLOADS, type Workload } from "./infra.js";
+import { FIXTURE_NAMES, loadFixtureSeam, WORKLOADS } from "./infra.js";
 import type { Phase } from "./process-metrics.js";
 import {
   type Argument,
@@ -65,14 +66,23 @@ export async function startReplica(config: Extract<WorkerStart, { role: "replica
       logger: createLogger("warn"),
       ...(config.kind === "control"
         ? { [KERNEL_FIXTURE_TRUST]: true as const }
-        : modelFixtureSeam(config.modelSha512)),
+        : loadFixtureSeam(config.modelSha512)),
     },
     { signals: new EventEmitter() },
   );
   const host = app.get(ExtensionHost);
   const registry = app.get(ExtensionRegistry);
   const providers = app.get(ProviderRegistry);
-  function handler(workload: Exclude<Workload, "model">) {
+  let gateway: ReturnType<typeof openChannel> | undefined;
+  function provider() {
+    return registry
+      .list("channel")
+      .find(
+        (entry) =>
+          entry.plugin === WORKLOADS.channel.plugin && entry.capability === WORKLOADS.channel.point,
+      )?.impl as Channel | undefined;
+  }
+  function handler(workload: "connector") {
     const { plugin, tool } = WORKLOADS[workload];
     return registry.current(plugin)?.tools.find((entry) => entry.spec.name === tool)?.handler;
   }
@@ -87,14 +97,13 @@ export async function startReplica(config: Extract<WorkerStart, { role: "replica
           );
         if (model && isIsolatedPoint(model.impl) !== (config.kind === "isolated"))
           throw new Error("Unexpected model provider placement");
-        return !!(
-          model &&
-          handler("channel") &&
-          (config.installedConnector || handler("connector"))
-        );
+        const channelProvider = provider();
+        if (channelProvider && isIsolatedPoint(channelProvider) !== (config.kind === "isolated"))
+          throw new Error("Unexpected channel placement");
+        return !!(model && channelProvider && (config.installedConnector || handler("connector")));
       },
       110_000,
-      "the replica model provider and fixture tools",
+      "the replica model, channel and connector",
       100,
     );
   } catch (error) {
@@ -139,6 +148,7 @@ export async function startReplica(config: Extract<WorkerStart, { role: "replica
   const loginOwner = (owner: string) => login({ http: kernelAppHttp(app) }, owner);
   return {
     async stop() {
+      await gateway?.close();
       await probes?.stop();
       if (config.kind === "isolated") {
         servingChannel.unsubscribe(observeServing);
@@ -182,6 +192,14 @@ export async function startReplica(config: Extract<WorkerStart, { role: "replica
       for (const name of FIXTURE_NAMES) await enableOrgExtension(req, orgId, name);
       return orgId;
     },
+    prepareChannel({ orgId, input }: Argument<"prepareChannel">) {
+      return withOrgScope(orgId, async () => {
+        const active = provider();
+        if (!active) throw new Error("Missing channel provider");
+        gateway ??= openChannel(active, orgId, input);
+        return gateway.prepare(orgId, input);
+      });
+    },
     async call({ orgId, workload, input, accountId }: Argument<"call">): Promise<CallResult> {
       const acceptedAt = now();
       const begun = performance.now();
@@ -199,6 +217,10 @@ export async function startReplica(config: Extract<WorkerStart, { role: "replica
         } catch (error) {
           return { ok: false, error: remoteError(error), ...timing() };
         }
+      }
+      if (workload === "channel") {
+        if (!gateway) throw new Error("Missing channel gateway");
+        return gateway.result(orgId, input as ChannelInput);
       }
       const run = handler(workload);
       if (!run) {

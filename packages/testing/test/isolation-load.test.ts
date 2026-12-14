@@ -2,8 +2,10 @@ import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { resolveCapacity } from "@capybara-hq/kernel";
-import type { ModelStreamEvent } from "@capybara-hq/plugin-sdk";
+import type { Channel, ModelStreamEvent } from "@capybara-hq/plugin-sdk";
 import { describe, expect, it, vi } from "vitest";
+import loadChannel from "../fixtures/extensions/isolation-load-channel/src/index.js";
+import { fakeGroupMessage, startFakeChannelServer } from "../src/fake-channel.js";
 import {
   ENGINE_PROXY_CONFIG,
   freeLoopbackPort,
@@ -14,11 +16,15 @@ import {
   summarizeAdmission,
 } from "../src/isolation-load/admission-diagnostics.js";
 import type { Arm } from "../src/isolation-load/arm.js";
+import { runCapacity } from "../src/isolation-load/capacity.js";
+import { openChannel } from "../src/isolation-load/channel-session.js";
+import { type ChannelPlan, replayChannel } from "../src/isolation-load/channel-windows.js";
 import { parseCli } from "../src/isolation-load/cli.js";
 import { monitorRunnerCpu } from "../src/isolation-load/cpu-diagnostics.js";
 import {
   classify,
   type DriverResult,
+  drive,
   type Sample,
   scheduleArrivals,
 } from "../src/isolation-load/driver.js";
@@ -55,8 +61,92 @@ import {
 } from "../src/isolation-load/report.js";
 import { checkSiblingRevocation } from "../src/isolation-load/revocation.js";
 import { runRollingLoad } from "../src/isolation-load/rolling.js";
-import { assertRunnable, runIsolationLoad } from "../src/isolation-load/run.js";
+import { assertRunnable, judgeWindow, runIsolationLoad } from "../src/isolation-load/run.js";
 import { added, percentile, summarize } from "../src/isolation-load/stats.js";
+import { waitFor } from "../src/kernel-helpers.js";
+
+describe("load channel gateway", () => {
+  it("uses one stream, carries keys through repeated edits and fails closed on an edit error", async () => {
+    const server = await startFakeChannelServer();
+    let channel!: Channel;
+    const input = {
+      url: server.url,
+      appId: "isolation-load",
+      chatId: "chat-3",
+      text: "Inbound event",
+      updates: 2,
+      key: "inbound-1",
+    };
+    await loadChannel.setup({
+      net: { fetch: globalThis.fetch },
+      provide(point: string, impl: Channel) {
+        expect(point).toBe("channel@1");
+        channel = impl;
+      },
+    } as unknown as Parameters<typeof loadChannel.setup>[0]);
+    const session = openChannel(channel, "org", input);
+    const id = session.prepare("org", input);
+    try {
+      await waitFor(async () => server.active(id).length === 1);
+      const push = (key: string) =>
+        server.push(
+          id,
+          fakeGroupMessage(key, "member", input.text, {
+            chatId: input.chatId,
+            tenantId: input.appId,
+          }),
+        );
+      expect(() => session.prepare("other", input)).toThrow("Wrong channel");
+      expect(() => session.prepare("org", input)).toThrow("Invalid channel");
+      expect(push(input.key)).toBe(1);
+      const result = await session.result("org", input);
+      expect(result).toMatchObject({ ok: true, answer: { channelUpdates: 2 } });
+      if (!result.ok) throw new Error("Delivery failed");
+      expect(result.answer.startedAt).toBeGreaterThanOrEqual(result.acceptedAt);
+      expect(result.completedAt).toBeGreaterThanOrEqual(result.answer.finishedAt);
+      const [sent] = server.sent;
+      expect(sent).toMatchObject({
+        appId: input.appId,
+        idempotencyKey: input.key,
+        target: { chatId: input.chatId, chatType: "group" },
+        message: { text: "Inbound event (0/2)" },
+      });
+      expect(server.updated.map((row) => [row.messageId, row.message.text])).toEqual([
+        [sent?.messageId, "Inbound event (1/2)"],
+        [sent?.messageId, "Inbound event (2/2)"],
+      ]);
+      server.failNext("/update", 500);
+      const next = { ...input, key: "inbound-2" };
+      expect(session.prepare("org", next)).toBe(id);
+      expect(push(next.key)).toBe(1);
+      expect(await session.result("org", next)).toMatchObject({ ok: false });
+      expect(server.updated).toHaveLength(2);
+      expect(server.maxConcurrent(id)).toBe(1);
+      const pending = { ...input, key: "inbound-3" };
+      session.prepare("org", pending);
+      const outstanding = session.result("org", pending);
+      await session.close();
+      expect(await outstanding).toMatchObject({ ok: false });
+      await waitFor(async () => !server.active(id).length);
+    } finally {
+      await session.close();
+      await server.stop();
+    }
+  });
+
+  it("attributes broker frames and open stream peaks only to the channel fixture", () => {
+    const points = (n: number, i: number) =>
+      ["isolation-load-channel", "isolation-load-model"].flatMap((plugin) => [
+        { name: "capybara.isolation.stream_frames", attributes: { plugin }, value: i * 5 },
+        { name: "capybara.isolation.streams", attributes: { plugin }, value: n },
+      ]);
+    const samples = [1, 3, 2].map((n, i) => ({ at: i, points: points(n, i) }));
+    expect(hostMetricsReport(samples, { start: 0, end: 2 })?.channelStreams).toEqual({
+      frames: 10,
+      peakOpen: 3,
+    });
+  });
+});
 
 describe("isolation load child processes", () => {
   it("reports an upstream process and propagates its unexpected exit", async () => {
@@ -557,7 +647,19 @@ function arm(kind: "control" | "isolated", extra: number, failures = 0) {
       }),
     );
     samples.push(sample({ arm: kind, kind: "cold", latencyMs: 12 + extra * 2 }));
-    samples.push(sample({ arm: kind, workload: "channel", latencyMs: 8 + extra }));
+    samples.push(
+      sample({
+        arm: kind,
+        phase,
+        workload: "channel",
+        channelUpdates: 2,
+        channelDueAt: phase === "steady-a" ? 1000 : 6000,
+        issuedAt: phase === "steady-a" ? 1000 : 6000,
+        replicaAcceptedAt: phase === "steady-a" ? 1000 : 6000,
+        replicaCompletedAt: phase === "steady-a" ? 1010 : 6010,
+        latencyMs: 8 + extra,
+      }),
+    );
   }
   for (let i = 0; i < failures; i++) {
     samples.push(sample({ arm: kind, ok: false, reason: "overloaded", phase: "steady-b" }));
@@ -567,6 +669,10 @@ function arm(kind: "control" | "isolated", extra: number, failures = 0) {
     samples,
     fences: [],
     window: { start: 0, end: 10_000 },
+    channelPlans: [
+      { phase: "steady-a", start: 0, end: 5000, rate: 10, scheduled: 50, digest: "a" },
+      { phase: "steady-b", start: 5000, end: 10000, rate: 10, scheduled: 50, digest: "b" },
+    ],
     offered: {
       modelStreams: 20,
       toolInvocationsPerSecond: 4,
@@ -576,6 +682,744 @@ function arm(kind: "control" | "isolated", extra: number, failures = 0) {
   };
   return armReport(kind, 2, driven, samples, MONITOR);
 }
+
+// Route the driver's promise timers through the same virtual clock as its arrival timers.
+vi.mock(import("node:timers/promises"), async (original) => {
+  const timers = await original();
+  return {
+    ...timers,
+    setTimeout: ((ms, value, options) =>
+      vi.isFakeTimers()
+        ? new Promise<unknown>((resolve) => setTimeout(() => resolve(value), ms))
+        : timers.setTimeout(ms, value, options)) as typeof timers.setTimeout,
+  };
+});
+
+describe("channel window evidence", () => {
+  function evidence(mode: "healthy" | "empty" | "growing" | "drain" | "crossing" | "across") {
+    const measure = (kind: "control" | "isolated") => {
+      const samples: Sample[] = [];
+      for (const phase of ["steady-a", "steady-b"] as const) {
+        const start = phase === "steady-a" ? 0 : 5000;
+        for (const offset of [100, 1000, 3000, 4000]) {
+          const issuedAt = start + offset;
+          const burst = phase === "steady-b" && kind === "isolated";
+          if (burst && mode === "empty") continue;
+          const delayed =
+            (kind === "isolated" && mode === "across" && offset === 4000) ||
+            (burst &&
+              (mode === "drain" ||
+                (mode === "growing" && [1000, 4000].includes(offset)) ||
+                (mode === "crossing" && offset === 4000)));
+          const endedAt = delayed ? 11000 : issuedAt + 10;
+          samples.push(
+            sample({
+              arm: kind,
+              phase,
+              workload: "channel",
+              channelUpdates: 2,
+              channelDueAt: issuedAt,
+              issuedAt,
+              endedAt,
+              replicaAcceptedAt: issuedAt,
+              replicaCompletedAt: endedAt,
+            }),
+          );
+        }
+      }
+      const driven: DriverResult = {
+        samples,
+        fences: [],
+        window: { start: 0, end: 10000 },
+        heavyStartedAt: 5000,
+        channelPlans: [
+          { phase: "steady-a", start: 0, end: 5000, rate: 0.8, scheduled: 4, digest: "a" },
+          { phase: "steady-b", start: 5000, end: 10000, rate: 0.8, scheduled: 4, digest: "b" },
+        ],
+        offered: { ...steadyLoad(100), heavyConcurrency: 0 },
+      };
+      return armReport(kind, 2, driven, samples, MONITOR);
+    };
+    return {
+      profile: "capacity",
+      status: "completed",
+      isolation: { available: true },
+      load: { channel: ciProfile.load.channel, offered: { ...steadyLoad(100), modelStreams: 0 } },
+      arms: { control: measure("control"), isolated: measure("isolated") },
+    } as IsolationLoadReport;
+  }
+  function trace(
+    steady: number[],
+    burst: number[],
+    delay: (at: number) => number,
+    lag: (at: number) => number = () => 0,
+    affected: "control" | "isolated" = "isolated",
+  ) {
+    const report = evidence("healthy");
+    for (const kind of ["control", "isolated"] as const) {
+      const samples = [...steady, ...burst.map((at) => at + 5000)].map((due) => {
+        const at = due + (kind === affected ? lag(due) : 0);
+        const end = at + (kind === affected ? delay(due) : 10);
+        return sample({
+          arm: kind,
+          workload: "channel",
+          channelUpdates: 2,
+          phase: due < 5000 ? "steady-a" : "steady-b",
+          channelDueAt: due,
+          issuedAt: at,
+          endedAt: end,
+          replicaAcceptedAt: at,
+          replicaCompletedAt: end,
+        });
+      });
+      report.arms[kind] = armReport(
+        kind,
+        2,
+        {
+          samples,
+          fences: [],
+          window: { start: 0, end: 10000 },
+          offered: { ...steadyLoad(100), heavyConcurrency: 0 },
+          channelPlans: [
+            {
+              phase: "steady-a",
+              start: 0,
+              end: 5000,
+              rate: steady.length / 5,
+              scheduled: steady.length,
+              digest: "a",
+            },
+            {
+              phase: "steady-b",
+              start: 5000,
+              end: 10000,
+              rate: burst.length / 5,
+              scheduled: burst.length,
+              digest: "b",
+            },
+          ],
+        },
+        samples,
+        MONITOR,
+      );
+    }
+    return report;
+  }
+  it("does not mistake independent 10 ms boundary calls for persistent backlog", () => {
+    expect(brokenReason(trace([100, 2495, 4995, 4997], [100], () => 10))).toBeUndefined();
+  });
+  it("allows a higher burst rate at unchanged service time", () => {
+    expect(brokenReason(trace([100, 4995], [100, 200, 4995, 4997], () => 10))).toBeUndefined();
+  });
+  it.each(["control", "isolated"] as const)("rejects 0/0/100 late drain on %s", (kind) => {
+    const report = trace(
+      [100],
+      [100, ...Array.from({ length: 100 }, (_, i) => 2510 + 24 * i)],
+      (at) => (at > 7500 ? 11000 - at : 10),
+      () => 0,
+      kind,
+    );
+    const pressure = report.arms[kind]?.channel.windows[1]?.pressure;
+    expect(pressure?.drainMs).toBe(1000);
+    expect(pressure?.checkpoints.at(-1)).toMatchObject({
+      offered: 101,
+      completed: 1,
+      deficit: 100,
+      oldestMs: 2490,
+    });
+    expect(report.arms[kind]?.channel.windows[1]?.backlog).toEqual([0, 0, 100]);
+    expect(brokenReason(report)).toMatch(/backlog/);
+  });
+  it("catches a queue formed after the last interior checkpoint", () => {
+    const report = trace([100], [100, 4990, 4995], (at) => (at > 9900 ? 2000 : 10));
+    expect(report.arms.isolated?.channel.windows[1]?.pressure.slowCrossings).toBe(2);
+    expect(brokenReason(report)).toMatch(/backlog/);
+  });
+  it("rejects incomplete due-time coverage", () => {
+    const report = trace(
+      [100, 200],
+      [300],
+      () => 10,
+      () => -1,
+    );
+    expect(brokenReason(report)).toMatch(/driver-saturated/);
+  });
+  it("rejects all-issued catch-up even when the gateway finishes each delivery quickly", () => {
+    const report = trace(
+      [100, 200, 300],
+      [100],
+      () => 10,
+      (at) => Math.max(0, 400 - at),
+    );
+    expect(brokenReason(report)).toMatch(/driver-saturated.*isolated/);
+  });
+  it("rejects a single long driver stall below the p99 rank", () => {
+    const report = trace(
+      [100, ...Array.from({ length: 101 }, (_, i) => 500 + 30 * i)],
+      [100],
+      () => 10,
+      (at) => (at === 100 ? 150 : 0),
+    );
+    expect(brokenReason(report)).toMatch(/driver-saturated/);
+  });
+  it.each([400, 1100])(
+    "stops the replay on a late wake at %i ms without flushing the queue",
+    (at) => {
+      vi.useFakeTimers();
+      try {
+        let clock = 0;
+        const send = vi.fn();
+        const plan: ChannelPlan = {
+          phase: "steady-a",
+          start: 0,
+          end: 1000,
+          scheduled: 3,
+          digest: "a",
+          rate: 3,
+        };
+        const offers = [100, 200, 300].map((offset) => ({
+          offset,
+          member: 0,
+          replica: 0,
+          key: String(offset),
+          chatId: "chat",
+        }));
+        const stop = replayChannel(
+          { rate: 3, digest: "a", offers },
+          plan,
+          () => clock,
+          () => true,
+          send,
+        );
+        clock = at;
+        vi.advanceTimersByTime(1100);
+        expect(send).not.toHaveBeenCalled();
+        expect(plan).toMatchObject({ largestDueBatch: 3, stoppedLagMs: at - 100 });
+        stop();
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+  it("rejects repeat driver delays below the single-stall cutoff", () => {
+    expect(
+      brokenReason(
+        trace(
+          [100, 200],
+          [300],
+          () => 10,
+          () => 60,
+        ),
+      ),
+    ).toMatch(/driver-saturated/);
+  });
+  it("accepts ordinary timer jitter", () => {
+    expect(
+      brokenReason(
+        trace(
+          [100, 200],
+          [300],
+          () => 10,
+          () => 2,
+        ),
+      ),
+    ).toBeUndefined();
+  });
+  it("rejects an offer delayed across the deadline", () => {
+    expect(
+      brokenReason(
+        trace(
+          [100, 4950],
+          [300],
+          () => 10,
+          (at) => (at === 4950 ? 150 : 0),
+        ),
+      ),
+    ).toMatch(/driver-saturated/);
+  });
+  type WindowIssue = "saturated" | "control" | "isolated";
+  function rampWindow(issue?: WindowIssue, metrics?: ReturnType<typeof hostMetricsReport>) {
+    const measure = (kind: "control" | "isolated") => {
+      const samples = [
+        sample({ arm: kind }),
+        sample({ arm: kind, kind: "cold" }),
+        sample({
+          arm: kind,
+          workload: "model",
+          kind: issue === kind ? "fenced" : "warm",
+          firstDeltaMs: issue === "saturated" && kind === "control" ? 250 : 50,
+          latencyMs: 2000,
+          deltas: 40,
+        }),
+      ];
+      return armReport(
+        kind,
+        1,
+        {
+          samples,
+          fences: [],
+          window: { start: 0, end: 5000 },
+          offered: { ...steadyLoad(100), heavyConcurrency: 0 },
+        },
+        samples,
+        MONITOR,
+      );
+    };
+    const control = measure("control");
+    const isolated = measure("isolated");
+    const host =
+      metrics ?? hostMetricsReport([snapshot(0, 0, 1), snapshot(1, 1, 1)], { start: 0, end: 1 });
+    if (!host) throw new Error("Missing host metrics");
+    host.coldWait.ratio = 0;
+    host.rejections.total = 0;
+    isolated.host = host;
+    return evaluateBudgets({
+      profile: "capacity",
+      budgets: capacityProfile.budgets,
+      tokensPerSecond: 20,
+      control,
+      isolated,
+      overhead: overheadOf(isolated, control),
+      revocation: { status: "skipped", reason: "ramp" },
+    });
+  }
+  it.each([
+    ["burst", "saturated"],
+    ["steady", "saturated"],
+    ["burst", "control"],
+    ["steady", "control"],
+    ["burst", "isolated"],
+    ["steady", "isolated"],
+  ] as const)(
+    "stops before bisection with unusable %s model evidence (%s), zero failures and isolated backlog",
+    async (phase, issue) => {
+      const outDir = await mkdtemp(join(tmpdir(), "channel-control-"));
+      const visited: number[] = [];
+      try {
+        const result = runCapacity({
+          profile: capacityProfile,
+          outDir,
+          mixes: ["channel-heavy"],
+          skipFairness: true,
+          ramp: { startMembers: 100, growth: 2, maxSteps: 5, bisect: true },
+          runner: async ({ step }) => {
+            if (!step) throw new Error("Expected ramp");
+            visited.push(step.members);
+            const knee = step.members === 200;
+            const report = evidence(knee ? "growing" : "healthy");
+            const { control, isolated } = report.arms;
+            if (!control || !isolated || !report.load) throw new Error("Missing arms");
+            report.load.offered.modelStreams = step.schedule.offered.modelStreams;
+            for (const side of [control, isolated]) {
+              const model = arm(side.kind, 0);
+              side.workloads.model = model.workloads.model;
+              side.model = model.model;
+              expect(side.samples.failed).toBe(0);
+            }
+            report.budgets = rampWindow();
+            report.windows = {
+              steady: rampWindow(knee && phase === "steady" ? issue : undefined),
+              burst: rampWindow(knee && phase === "burst" ? issue : undefined),
+            };
+            if (knee) {
+              const models = report.windows[phase].filter((b) => b.id.startsWith("model-"));
+              expect(
+                report.budgets.filter((b) => b.id.startsWith("model-")).map((b) => b.status),
+              ).toEqual(["PASS", "PASS"]);
+              if (issue === "saturated")
+                expect(models[0]).toMatchObject({
+                  status: "invalid: host/harness saturated",
+                  note: expect.stringMatching(/250.00 ms.*200.00 ms/),
+                });
+              else
+                expect(models.map((b) => [b.status, b.value])).toEqual([
+                  ["MISS", null],
+                  ["MISS", null],
+                ]);
+              expect(isolated.channel.windows[1]?.pressure.persistent).toBe(true);
+            }
+            const broken = brokenReason(report);
+            return { report, ...(broken && { broken }) };
+          },
+        });
+        await expect(result).rejects.toThrow(
+          new RegExp(
+            `no usable data: .*${phase}.*${issue === "saturated" ? "invalid: host/harness saturated" : "model-first-delta"}`,
+          ),
+        );
+        expect(visited).toEqual([100, 200]);
+      } finally {
+        await rm(outDir, { recursive: true, force: true });
+      }
+    },
+  );
+  it.each([
+    [2, 1],
+    [1, 2],
+    [3, 2],
+    [2, 2],
+    [1, 1],
+  ] as const)(
+    "uses only burst lane starts (%i cumulative starts, %i observations)",
+    (starts, observations) => {
+      const start = snapshot(0, 0, 1);
+      const shared = snapshot(100, 1, 1);
+      const end = snapshot(200, 2, 1);
+      for (const point of end.points) if (point.name.endsWith(".lane_starts")) point.value = starts;
+      for (const point of [shared, end]) {
+        const slow = point === shared ? 0 : observations - 1;
+        point.points = point.points.filter((p) => !p.name.endsWith(".lane_start_seconds"));
+        point.points.push(
+          histogramPoint(
+            "capybara.isolation.lane_start_seconds",
+            [1, 0, slow, 0],
+            0.001 + 0.09 * slow,
+          ),
+        );
+      }
+      // No periodic tick lands on the transition. Both windows need the explicit read.
+      const history = [start, snapshot(90, 0, 1), snapshot(110, 1, 1), end];
+      const steady = hostMetricsReport(
+        history,
+        { start: 0, end: 100 },
+        { start: start.points, end: shared.points },
+      );
+      const burst = hostMetricsReport(
+        history,
+        { start: 100, end: 200 },
+        { start: shared.points, end: end.points },
+      );
+      if (!steady || !burst) throw new Error("Missing host");
+      const judge = (host: typeof burst) =>
+        judgeWindow(rampWindow(undefined, host), {
+          cold: 100,
+          minimum: 100,
+          laneStarts: host.laneStarts.total,
+          laneObservations: host.laneStarts.seconds.count,
+        });
+      const report = evidence("growing");
+      report.windows = { steady: judge(steady), burst: judge(burst) };
+      if (starts !== observations)
+        expect(brokenReason(report)).toMatch(/burst.*lane-start-p95.*mismatch/);
+      else {
+        expect(brokenReason(report)).toMatch(/^channel backlog persists in the isolated arm/);
+        expect(report.windows.burst.find((b) => b.id === "lane-start-p95")).toMatchObject({
+          status: "PASS",
+          value: starts === 1 ? null : 100,
+        });
+      }
+      expect(steady.laneStarts.seconds.p95).toBe(1);
+      expect(burst.laneStarts.total).toBe(starts - 1);
+      expect(burst.laneStarts.seconds.count).toBe(observations - 1);
+      expect(hostMetricsReport(history, { start: 100, end: 200 })?.laneStarts.total).toBe(starts);
+    },
+  );
+  it("passes a reference ramp at 20 members with warm and model traffic only in burst", async () => {
+    const outDir = await mkdtemp(join(tmpdir(), "channel-small-"));
+    try {
+      const result = await runCapacity({
+        profile: capacityProfile,
+        outDir,
+        mixes: ["reference"],
+        skipFairness: true,
+        ramp: { startMembers: 20, growth: 2, maxSteps: 1, bisect: false },
+        runner: async ({ step }) => {
+          if (!step?.schedule.burst) throw new Error("Missing burst");
+          const report = evidence("healthy");
+          if (!report.load) throw new Error("Missing load");
+          Object.assign(report.load.offered, step.schedule.offered);
+          report.load.burstOffered = step.schedule.burst.offered;
+          expect(report.load.offered).toMatchObject({
+            modelStreams: 0,
+            toolInvocationsPerSecond: 0,
+          });
+          expect(report.load.burstOffered.modelStreams).toBe(1);
+          for (const side of Object.values(report.arms)) {
+            if (!side) throw new Error("Missing arm");
+            const model = arm(side.kind, 0);
+            side.model = model.model;
+            side.workloads.model = model.workloads.model;
+          }
+          report.windows = {
+            steady: rampWindow().map((b) =>
+              /^(warm|model)-/.test(b.id) ? { ...b, value: null, status: "MISS" as const } : b,
+            ),
+            burst: rampWindow(),
+          };
+          const broken = brokenReason(report);
+          return { report, ...(broken && { broken }) };
+        },
+      });
+      expect(result.mixes[0]?.steps[0]).toMatchObject({ members: 20, pass: true, misses: [] });
+    } finally {
+      await rm(outDir, { recursive: true, force: true });
+    }
+  });
+  it("distinguishes invalid step budgets from intentionally skipped non-step checks", () => {
+    const report = evidence("growing");
+    const budgets = judgeWindow(
+      rampWindow().map((b) =>
+        b.id.startsWith("lane-start-") ? { ...b, value: null, status: "MISS" as const } : b,
+      ),
+      { cold: 1, minimum: 100, laneStarts: 0, laneObservations: 0 },
+    );
+    report.windows = { steady: budgets, burst: rampWindow() };
+    expect(brokenReason(report)).toMatch(/^channel backlog persists in the isolated arm/);
+    const throughput = budgets.find((b) => b.id === "model-throughput");
+    if (!throughput) throw new Error("Missing throughput");
+    if (!report.load) throw new Error("Missing load");
+    report.load.offered.modelStreams = 1;
+    throughput.status = "invalid: boundary sensitive";
+    expect(brokenReason(report)).toMatch(/steady.*model-throughput.*invalid: boundary sensitive/);
+  });
+  it.each([
+    "warm-p95",
+    "warm-p99",
+    "cold-p95",
+    "cold-p99",
+    "rejections",
+    "cold-wait",
+    "lane-start-p95",
+    "lane-start-p99",
+    "model-first-delta",
+    "model-throughput",
+  ])("rejects missing or nonfinite %s before isolated overload", (id) => {
+    const report = evidence("growing");
+    if (!report.load) throw new Error("Missing load");
+    report.load.offered.modelStreams = 2;
+    report.load.cold = capacityProfile.load.cold;
+    const budgets = rampWindow();
+    const row = budgets.find((b) => b.id === id);
+    if (!row) throw new Error("Missing fixture row");
+    report.windows = { steady: rampWindow(), burst: budgets.filter((b) => b !== row) };
+    const reason = new RegExp(`burst.*${id}`);
+    expect(brokenReason(report)).toMatch(reason);
+    report.windows.burst = budgets;
+    row.status = "MISS";
+    for (const value of [null, Number.NaN, Number.POSITIVE_INFINITY]) {
+      row.value = value;
+      expect(brokenReason(report)).toMatch(reason);
+    }
+  });
+  it("checks a positive burst even when steady offers no streams", () => {
+    const report = evidence("growing");
+    if (!report.load) throw new Error("Missing load");
+    report.load.burstOffered = { ...report.load.offered, modelStreams: 1 };
+    report.windows = { steady: rampWindow("control"), burst: rampWindow("control") };
+    expect(brokenReason(report)).toMatch(/burst.*model-first-delta/);
+  });
+  it("checks the other window and control failures before reporting isolated backlog", () => {
+    const report = evidence("healthy");
+    const { control, isolated } = report.arms;
+    if (!control || !isolated) throw new Error("Missing arm");
+    const [steady, burst] = isolated.channel.windows;
+    if (!steady || !burst) throw new Error("Missing window");
+    steady.pressure.persistent = true;
+    burst.completed = 0;
+    expect(brokenReason(report)).toMatch(/delivery evidence missing.*steady-b/);
+    burst.completed = 4;
+    const first = control.channel.windows[0];
+    if (!first) throw new Error("Missing control window");
+    first.completed--;
+    first.eventual--;
+    first.failed++;
+    first.updates -= 2;
+    control.workloads.channel.failures++;
+    control.channel.callbacks--;
+    control.channel.sends--;
+    control.channel.updates -= 2;
+    expect(brokenReason(report)).toMatch(/control arm failed/);
+  });
+  it("preserves first channel dispatch per replica separately from kernel lane start", () => {
+    const samples = [
+      sample({ workload: "channel", phase: "warmup", issuedAt: 200, replica: 0, dispatchMs: 22 }),
+      sample({
+        workload: "channel",
+        phase: "warmup",
+        issuedAt: 100,
+        replica: 0,
+        dispatchMs: 2650,
+        latencyMs: 2840,
+      }),
+    ];
+    const driven: DriverResult = {
+      samples,
+      window: { start: 4000, end: 9000 },
+      fences: [],
+      offered: { ...steadyLoad(100), heavyConcurrency: 0 },
+    };
+    const points = ["isolation-load-channel", "isolation-load-model", "isolation-load-channel"].map(
+      (plugin, index) => ({
+        name: "capybara.isolation.lane_start_seconds",
+        attributes: {
+          plugin,
+          "harness.replica": "0",
+          reason: index === 2 ? "registration" : "demand",
+        },
+        value: { count: 1, sum: index ? 10 : 2.1, boundaries: [], counts: [1] },
+      }),
+    );
+    const isolated = armReport("isolated", 2, driven, samples, {
+      ...MONITOR,
+      host: [{ at: 3000, points }],
+    });
+    expect(isolated.channelColdStarts).toMatchObject([
+      { replica: 0, source: "warmup", dispatchMs: 2650, deliveryMs: 2840, laneStartMs: 2100 },
+      { replica: 1, dispatchMs: null, laneStartMs: null },
+    ]);
+    driven.channelProbes = [{ replica: 0, dispatchMs: 89, deliveryMs: 94 }];
+    expect(armReport("control", 1, driven, samples, MONITOR).channelColdStarts).toMatchObject([
+      { replica: 0, source: "beforeDrive", dispatchMs: 89, deliveryMs: 94, laneStartMs: null },
+    ]);
+  });
+  it("rejects an empty channel burst despite a healthy steady phase", () => {
+    expect(brokenReason(evidence("empty"))).toMatch(/channel.*steady-b/);
+  });
+  it("refuses positive channel load without the delivery contract", () => {
+    const report = evidence("healthy");
+    if (!report.load) throw new Error("Expected a load description");
+    delete report.load.channel;
+    expect(brokenReason(report)).toBe("channel configuration missing");
+  });
+  it("fails before classifying overload if an arm has no channel evidence", () => {
+    const report = evidence("healthy");
+    const isolated = report.arms.isolated;
+    if (!isolated) throw new Error("Expected the isolated arm");
+    isolated.workloads.channel.calls = 0;
+    isolated.channel = { windows: [], callbacks: 0, sends: 0, updates: 0 };
+    expect(brokenReason(report)).toMatch(/^channel delivery evidence missing/);
+  });
+  it("refuses a mismatched channel schedule even with identical counts", () => {
+    const report = evidence("healthy");
+    const burst = report.arms.isolated?.channel.windows[1];
+    if (!burst) throw new Error("Expected the burst");
+    burst.digest = "different";
+    expect(brokenReason(report)).toMatch(/channel schedule mismatch/);
+  });
+  it("rejects growing channel backlog even when drain eventually succeeds", () => {
+    expect(brokenReason(evidence("growing"))).toMatch(/backlog/);
+  });
+  it("includes old carry-in without crediting it as a burst completion", () => {
+    const report = evidence("across");
+    expect(report.arms.isolated?.channel.windows[1]?.pressure).toMatchObject({
+      carryIn: 1,
+      persistent: true,
+    });
+    expect(brokenReason(report)).toMatch(/backlog.*steady-b/);
+  });
+  it("does not credit a channel burst completed only in drain", () => {
+    expect(brokenReason(evidence("drain"))).toMatch(/channel.*steady-b/);
+  });
+  it("allows ordinary boundary work but separates its eventual outcome", () => {
+    const report = evidence("crossing");
+    expect(brokenReason(report)).toBeUndefined();
+    expect(report.arms.isolated?.channel).toMatchObject({
+      callbacks: 7,
+      sends: 7,
+      updates: 14,
+      windows: [{}, { issued: 4, completed: 3, eventual: 4, backlog: [0, 0, 1] }],
+    });
+  });
+  it("replays identical channel offers despite different model completion rates", async () => {
+    vi.useFakeTimers();
+    try {
+      const run = async (duration: number) => {
+        const offers: unknown[] = [];
+        let models = 0;
+        const arm = {
+          kind: "control",
+          replicas: [{}, {}],
+          async call(replica: number, workload: string, input: unknown) {
+            if (workload === "model") {
+              models++;
+              await new Promise((resolve) => setTimeout(resolve, duration));
+            } else if (workload === "channel") offers.push({ replica, input });
+            return { ok: true, answer: {}, latencyMs: duration };
+          },
+        } as unknown as Arm;
+        const fake = { url: "fake" };
+        const infra = {
+          processes: new AbortController(),
+          upstream: { ready: {} },
+          mcp: fake,
+          channel: fake,
+          model: fake,
+        } as unknown as Parameters<typeof drive>[0]["infra"];
+        const offered = {
+          modelStreams: 1,
+          toolInvocationsPerSecond: 0,
+          inboundEventsPerSecond: 20,
+        };
+        const result = drive({
+          arm,
+          infra,
+          members: 100,
+          heavyPrincipals: 0,
+          seed: 1,
+          profile: {
+            ...ciProfile,
+            warmupMs: 100,
+            load: { ...ciProfile.load, cold: { bursts: 0, burstSize: 1 } },
+          },
+          schedule: { offered, steadyMs: 1000, burst: { offered, durationMs: 1000 } },
+          onPhase: async () => {},
+        });
+        await vi.advanceTimersByTimeAsync(2500);
+        const { samples, channelPlans } = await result;
+        return {
+          models,
+          offsets: samples
+            .filter((s) => s.workload === "channel")
+            .map((s) =>
+              Math.round(
+                (s.channelDueAt ?? 0) -
+                  (channelPlans?.find((p) => p.phase === s.phase)?.start ?? 0),
+              ),
+            ),
+          offers,
+          members: samples.filter((s) => s.workload === "channel").map((s) => [s.phase, s.member]),
+        };
+      };
+      const fast = await run(10);
+      const slow = await run(100);
+      expect(fast.models).toBeGreaterThan(slow.models);
+      expect(fast.offers.length).toBeGreaterThan(10);
+      expect(fast.offers).toEqual(slow.offers);
+      expect(fast.offsets).toEqual(slow.offsets);
+      expect(fast.members).toEqual(slow.members);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+  it("keeps missing channel telemetry distinct from recorded zero", () => {
+    const snapshots = [0, 1].map((at) => ({
+      at,
+      points: [
+        {
+          name: "capybara.isolation.streams",
+          attributes: { plugin: "isolation-load-model" },
+          value: 1,
+        },
+      ],
+    }));
+    expect(hostMetricsReport(snapshots, { start: 0, end: 1 })?.channelStreams).toEqual({
+      frames: null,
+      peakOpen: null,
+    });
+    const recorded = [0, 1].map((at) => ({
+      at,
+      points: ["streams", "stream_frames"].map((name) => ({
+        name: `capybara.isolation.${name}`,
+        attributes: { plugin: "isolation-load-channel" },
+        value: 0,
+      })),
+    }));
+    expect(hostMetricsReport(recorded, { start: 0, end: 1 })?.channelStreams).toEqual({
+      frames: 0,
+      peakOpen: 0,
+    });
+  });
+});
 
 describe("admission diagnostics", () => {
   it("samples runner load at both ends of the heavy phase", () => {
@@ -1174,7 +2018,13 @@ describe("report", () => {
           seed: 1,
           durationMs: ciProfile.durationMs,
           warmupMs: ciProfile.warmupMs,
-          offered: { ...steadyLoad(1000), modelStreams, heavyConcurrency: 12 },
+          // This partial report exercises model and connector diagnostics without channel traffic.
+          offered: {
+            ...steadyLoad(1000),
+            modelStreams,
+            inboundEventsPerSecond: 0,
+            heavyConcurrency: 12,
+          },
           model: ciProfile.load.model,
           cold: ciProfile.load.cold,
         },
@@ -1231,6 +2081,32 @@ describe("report", () => {
       notes: ["Measured by the harness."],
     };
     const markdown = renderMarkdown(report);
+    expect(markdown).toContain("## Channel cold start by replica");
+    expect(markdown).toContain("raw demand lane admission to initialize");
+    expect(markdown).toContain("## Channel delivery (channel@1)");
+    expect(markdown).toContain("isolated steady-b scheduled 50");
+    expect(markdown).toContain("Peak open streams observed at sample times unavailable");
+    const load = {
+      org: "test",
+      members: 1000,
+      heavyPrincipals: 1,
+      replicas: 2,
+      durationMs: ciProfile.durationMs,
+      warmupMs: ciProfile.warmupMs,
+      seed: 1,
+      offered: { ...steadyLoad(1000), heavyConcurrency: 12 },
+      model: ciProfile.load.model,
+      cold: ciProfile.load.cold,
+      channel: ciProfile.load.channel,
+    };
+    const ramp = { ...report, profile: "capacity", load };
+    expect(brokenReason(ramp)).toBeUndefined();
+    expect(
+      brokenReason({
+        ...ramp,
+        arms: { control, isolated: { ...isolated, channel: { ...isolated.channel, updates: 0 } } },
+      }),
+    ).toContain("channel delivery evidence missing");
     expect(markdown).toContain("## Budgets (D3, advisory)");
     expect(markdown).toMatch(
       /\| Added warm p95 \(connector call, cached grant\) \| <= 5 ms \| 2\.00 ms \| PASS \|/,

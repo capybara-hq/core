@@ -43,7 +43,7 @@ driver, upstream and replica PIDs and the warmup, baseline and heavy phase measu
 Kernel resource totals cover the replicas.
 
 The sample's member latency starts after receipt in the replica and ends when its handler settles,
-using the replica's monotonic clock. Dispatch uses replica acceptance and the fixture's entry stamp.
+using the replica's monotonic clock. Dispatch ends at handler entry for the tool and model, and at the replica's inbound callback for channel events.
 First delta uses two replica timestamps, acceptance and consumer delivery. The driver records separate send and receive
 timestamps and a round trip for traffic classification. The process table reports the p95 of
 round trip minus replica latency for successful warm member connector calls, per replica and
@@ -147,14 +147,33 @@ on 127.0.0.1. It runs from a core checkout only.
   comparison only measures the provider mechanism under the stated limits.
 - **Fixtures** (`fixtures/extensions/isolation-load-*`). The model fixture registers a chat-only
   `model-provider@2`. It reads the paced SSE response through `ctx.net` and emits a text delta per
-  event. The channel tool relays a card and updates, and the connector tool exercises `ctx.kv`,
+  event. Each replica opens a gateway connection on its first channel event. The driver
+  registers the inbound key before the fake platform pushes the event over NDJSON. The
+  channel waits for each `onEvent` result before consuming another. The harness correlates
+  the accepted message by key and calls `channel@1` send and repeated update with the
+  returned message ID. It measures the codec boundary, excluding durable job processing.
+  The driver generates phase-relative Poisson offsets, member and chat ranks, replica
+  rotation and idempotency keys from a separate seeded stream before driving either workload.
+  Each arm replays the offsets against its phase clock. A schedule digest mismatch, missed
+  offer or empty measurement window invalidates the run. The fake records each send independently so
+  one arm cannot reuse the other arm's message ID.
+  Channel latency starts when the replica accepts the key and ends after the last edit.
+  Dispatch includes fake injection and transport up to callback entry. The report counts
+  only deliveries whose last edit completed inside their own issue window. Each phase
+  retains eventual outcomes separately. The outstanding count includes earlier work still
+  pending at each boundary. See [Channel validity](#channel-validity) for the persistence
+  and driver pacing checks.
+  Broker frame counts are counter deltas. Open streams show the peak observed at sample
+  times. Missing series are unavailable. Pull-based net
+  reads have no separate credit-wait metric. The connector tool exercises `ctx.kv`,
   `ctx.db` and one MCP `tools/call` through `ctx.net`.
 - **Arms.** Each arm has `replicas` kernel applications in separate processes and one org with
-  fixtures enabled through the org admin route. Both model arms use the same fake server URL
+  fixtures enabled through the org admin route. Both arms use the same model and channel URLs
   and org network allowance when isolation is present. A control-only run uses loopback.
   The control loads fixture sources in process. Isolation uses packed archives, a dedicated
   Engine and a test-only pin for the model archive's exact name, version, point and SHA-512.
-  The replica checks the actual provider placement before accepting samples.
+  Only the channel fixture receives the test-only channel admission flag.
+  The replica checks the actual provider placements before accepting samples.
 - **Load** (§1 rules, `load-model.ts`): one closed-loop model stream per steady run (2% of
   members). Comparisons pin at most seven streams per replica to stay below the original
   eight-connection HTTP/1.1 pool. Capacity steps keep their full steady and burst loads.
@@ -180,7 +199,7 @@ summary). Added overhead is the isolated percentile minus the in-process percent
 | --- | --- |
 | Added warm p50/p95/p99 | Successful warm member connector calls, by arm (`overhead.warm`). Model and channel too, under `overhead.byWorkload` |
 | Added cold-grant p50/p95/p99 | The cold probe bursts (`overhead.cold`) |
-| Dispatch | Replica acceptance to the fixture handler's first line, in both arms. The sandbox shares the host's wall clock, so this covers grant check, admission wait, lane start and transport; the report subtracts the arms |
+| Dispatch | Replica acceptance to the fixture handler's first line (channel events use callback entry), in both arms. The sandbox shares the host's wall clock, so this covers grant check, admission wait, lane start and transport; the report subtracts the arms |
 | Queue time | `capybara.isolation.queue_seconds`: admission wait for a serving lane, plus `call_overhead_seconds` (kernel-side time before the frame reaches the lane, warm and cold) |
 | Saturation | `capybara.isolation.lanes` (by state) and `lane_utilization` per plugin, sampled every second |
 | Cold-wait ratio | `capybara.isolation.cold_wait` over calls admitted to a serving lane |
@@ -222,6 +241,59 @@ its 20 percentage point limit. Each arm's rise is shown overall and per replica,
 the count of heavy calls on each replica.
 Also reported are the cold-wait ratio (≤ 0.1%), lane start p95 (≤ 1.5 s) and p99 (≤ 3 s),
 added model time to first delta (≤ 10 ms) and throughput loss (≤ 5%).
+
+### Channel cold start
+
+The two short Linux smokes first await a real inbound event, send and both edits on
+each replica of both arms. Their 1.5 s warmup can otherwise carry cold gateway work
+into the first measured window. Read the probe timings and windows in the workflow
+artifact under `channel-smoke/`. Ordinary CI and capacity profiles keep their original
+warmup and use the first issued channel event per replica, including warmup traffic.
+The probe is outside their offered schedules.
+
+Per-arm reports and capacity step summaries show first dispatch and time through
+the last edit. Dispatch includes gateway connection, injection and callback delivery.
+Separately, the first isolated demand start comes from the per-replica channel
+`lane_start_seconds` histogram. Report it only when the first nonempty snapshot
+identifies one demand start. Exclude registration and pressure starts. Control has
+no isolated lane time. For §1 compare admission-to-initialize above a plain container
+start on the same Engine to 1.5 s p95 and 3 s p99. First dispatch alone cannot
+establish that budget.
+
+### Channel validity
+
+Each measured phase has its own constant arrival rate. The three occupancy snapshots
+are diagnostics only. A rate change can increase occupancy with unchanged service time.
+For each arm we split each phase into equal intervals, at least ten and at most one
+second long. At each interval end the JSON records cumulative arrivals, successful
+departures (including carry-in), pending count, oldest pending age and completion
+deficit (carry-in + arrivals − successful departures). The deficit uses actual issued
+offers because a missed offer independently invalidates the run.
+
+A positive deficit with an oldest pending age over 1 s at two consecutive checks
+invalidates the measurement. One second is a generous allowance for a local fake
+callback, send and two edits (100 times a 10 ms delivery), yet short compared with
+the 60 s burst. Requiring persistence avoids judging unrelated boundary jitter.
+To catch buildup after the last interior check, follow the outstanding cohort through
+drain. Two or more crossings each taking over 1 s also invalidate the phase. This
+allows a single slow crossing. Report the time from phase end to the last outstanding
+settlement separately. No late success earns in-window credit.
+
+The driver sends at most one offer per timer turn. At R events/s the p99 issue-lag
+limit is a quarter of the mean gap, clamped to 5–50 ms. The single-wake maximum is
+twice that limit. The floor allows several 1 ms timer ticks (a local Node 24.15.0
+check of 250 consecutive 1 ms timers measured 1.73 ms p99). The ceiling keeps even
+sparse schedules within one 50 ms model pacing interval at p99. A wake beyond the
+maximum or past the deadline stops that phase's replay without flushing overdue
+work. Missing offers, incomplete due-time coverage or either lag limit exceeded mark
+the arm and phase `driver-saturated` before capacity overload classification. The
+report includes the largest batch due on a wake, fraction of issued offers above
+the p99 limit, lag percentiles and maximum including the stopping wake. These limits
+judge workload fidelity independently of provider latency and the §1 budgets.
+
+Only a capacity ramp step with complete evidence can treat persistent isolated
+channel backlog as overload and bisect. Missing samples, control failures and
+driver saturation remain hard failures. CI and fairness runs have no overload path.
 
 ### Sibling-replica revocation
 
@@ -304,8 +376,14 @@ pnpm --filter @capybara-hq/testing isolation-load --profile capacity --mixes ref
   - cold-wait ratio;
   - no `overloaded` rejection.
 
-  Each window is judged on its own samples and host metrics. Lanes mostly start before the
-  window, so a window in which no lane started passes the lane-start budgets.
+  Each window needs finite results for its offered workloads and host metrics before the ramp
+  can bisect. A zero offer exempts that workload from both validation and the step verdict.
+  The steady and burst windows share one cumulative snapshot at the transition. Lane start
+  counts and latency histogram counts must increase by the same amount in each window.
+  The separate whole-arm cold summary includes warm-up starts. With model traffic, both arms must supply warm first-delta and rate measurements
+  in that window. Successful fenced calls cannot supply them. A window with zero lane starts
+  passes the lane-start budgets. A cold sample count below the p99 floor still counts as a
+  cold-p99 miss when the cold p95 is measurable.
 
   An isolated model failure with complete warm measurements counts as overload at a ramp
   step, so the ramp can bisect. Missing measurements and control failures still end the run.

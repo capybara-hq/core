@@ -40,11 +40,12 @@ describe("startFakeChannelServer", () => {
     expect(im.duplicateSends).toHaveLength(1);
   });
 
-  it("dedupeSends: false → 每次发送都记下", async () => {
+  it("returns distinct message IDs for repeated sends when dedupeSends is false", async () => {
     im = await startFakeChannelServer({ dedupeSends: false });
     await post(`${im.url}/send`, msg("k1"));
     await post(`${im.url}/send`, msg("k1"));
     expect(im.sent).toHaveLength(2);
+    expect(im.sent[0]?.messageId).not.toBe(im.sent[1]?.messageId);
     expect(im.duplicateSends).toEqual([]);
   });
 

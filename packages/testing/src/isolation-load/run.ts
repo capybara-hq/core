@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { type CapacityConfig, resolveCapacity } from "@capybara-hq/kernel";
 import { withRedis } from "../containers.js";
 import { type Arm, type ArmKind, startArm } from "./arm.js";
+import type { ChannelProbe } from "./channel-windows.js";
 import { classify, drive, type StepSchedule } from "./driver.js";
 import {
   dockerUnavailable,
@@ -16,7 +17,7 @@ import {
   referenceHostProblem,
 } from "./environment.js";
 import { describeServices } from "./host.js";
-import { observedServingClasses } from "./host-metrics.js";
+import { type MetricPoint, observedServingClasses } from "./host-metrics.js";
 import { type Infra, startInfra, upstreamUrls } from "./infra.js";
 import { joinMcpTraffic, type McpTraffic } from "./member-stages.js";
 import { startMonitor } from "./monitor.js";
@@ -63,20 +64,33 @@ export const COLD_P99_MIN_SAMPLES = 100;
  * - a p99 of a few dozen samples says little: below `minimum` cold samples the cold-p99 budget is
  *   no data, judged a miss (2.7a review L3);
  * - lanes start when the load first needs them, mostly before the window: a window in which no
- *   lane started has nothing to exceed the lane-start budgets, so they pass. Only a window with
- *   lane starts and no latency figure stays a miss.
+ *   lane started passes only when both deltas are zero. A count mismatch invalidates the window.
  */
 export function judgeWindow(
   budgets: BudgetResult[],
-  window: { cold: number; minimum: number; laneStarts: number | undefined },
+  window: {
+    cold: number;
+    minimum: number;
+    laneStarts: number | undefined;
+    laneObservations: number | undefined;
+  },
 ): BudgetResult[] {
   return budgets.map((budget) => {
     if (budget.status === "SKIPPED") return budget;
+    if (budget.id.startsWith("lane-start-") && window.laneStarts !== window.laneObservations) {
+      return {
+        ...budget,
+        value: null,
+        status: "invalid: lane start count mismatch" as const,
+        note: `${window.laneStarts} starts, ${window.laneObservations} latency observations`,
+      };
+    }
     if (budget.id === "cold-p99" && window.cold < window.minimum) {
       return {
         ...budget,
         value: null,
         status: "MISS" as const,
+        nullPolicy: "cold-sample-floor" as const,
         note: `no data: ${window.cold} cold samples, fewer than ${window.minimum}`,
       };
     }
@@ -85,7 +99,12 @@ export function judgeWindow(
       budget.value === null &&
       window.laneStarts === 0
     ) {
-      return { ...budget, status: "PASS" as const, note: "no lane started in this window" };
+      return {
+        ...budget,
+        status: "PASS" as const,
+        nullPolicy: "no-lane-start" as const,
+        note: "no lane started in this window",
+      };
     }
     return budget;
   });
@@ -134,7 +153,7 @@ export interface RunOptions {
   env?: NodeJS.ProcessEnv;
   platform?: NodeJS.Platform;
   /** Test seam for short smokes that must complete cold startup before their timed windows. */
-  beforeDrive?: (arm: Arm, infra: Infra) => Promise<void>;
+  beforeDrive?: (arm: Arm, infra: Infra) => Promise<ChannelProbe[]>;
   /** Progress lines. */
   log?: (line: string) => void;
 }
@@ -173,7 +192,7 @@ const NOTES = [
   "Inbound queue + IPC takes the p95 of driver round trip minus replica latency for paired successful warm member connector calls. It includes queues outside the replica handler and IPC in both directions.",
   "Both arms use the reported capacity. The harness selects standard lanes explicitly unless overridden to keep the original standard-lane comparison reproducible.",
   "Isolation is forced through test config only: the isolated arm declares the packed fixture archives in `extensions` without fixture trust and with `extensionHost.isolation` set; the control arm loads the same fixture sources in process. The capability catalog is untouched.",
-  "Both model arms resolve isolation-load-model through ProviderRegistry and prepareModelStream. The replica checks placement and counts logical deltas through verified EOF. The channel and connector fixtures use tools.",
+  "Both model arms resolve isolation-load-model through ProviderRegistry and prepareModelStream. The replica checks placement and counts logical deltas through verified EOF. Both channel arms use channel@1 connect/onEvent, send and update. Channel dispatch includes fake-platform injection through callback entry. Delivery ends after the last edit. Only the connector uses a tool.",
   "Both model arms read the same paced SSE endpoint through ctx.net. The isolated model archive is pinned to its exact SHA-512 through the kernel test seam.",
   "Cold-grant probes are bursts of concurrent connector calls right after fencing the replica's cached grants for the org (the catalog-hint path), spread over the steady window. Background calls on that replica during a fence are kept out of the warm figures.",
   "Each Node process measures its own CPU and event-loop delay at its local phase boundaries. Kernel resources summarize the replica processes. Driver, shared fake upstream, guard, and isolated sandboxes are outside that kernel total. Replica RSS peak is the sum of individual peaks.",
@@ -341,7 +360,7 @@ export async function runIsolationLoad(options: RunOptions): Promise<RunResult> 
         ...(options.stall && { stallDirectory: join(options.outDir, "stall") }),
       });
       try {
-        await options.beforeDrive?.(arm, infra);
+        const channelProbes = await options.beforeDrive?.(arm, infra);
         const diagnosticPids = infra.diagnostics
           ? {
               driver: process.pid,
@@ -375,6 +394,9 @@ export async function runIsolationLoad(options: RunOptions): Promise<RunResult> 
           phases: [],
         }));
         let transition: Promise<void> | undefined;
+        // One cumulative read at each transition. The middle read closes steady
+        // and opens burst, so even a start between periodic ticks is counted once.
+        const boundaries: MetricPoint[][] = [];
         const onPhase = async (phase: Phase | null) => {
           if (phase === "steady-a" && options.scale) {
             await options.scale.sync(`steady-${kind}`);
@@ -384,6 +406,9 @@ export async function runIsolationLoad(options: RunOptions): Promise<RunResult> 
             }
           }
           if (phase === "steady-b" && transition) await transition;
+          if (kind === "isolated" && options.step?.schedule.burst && phase !== "warmup") {
+            boundaries.push(await arm.metrics());
+          }
           const local = meter.transition(phase);
           if (local) driver.phases.push(local);
           const [fake, children, heavyFake] = await Promise.all([
@@ -434,6 +459,7 @@ export async function runIsolationLoad(options: RunOptions): Promise<RunResult> 
           measured = await monitor.stop(collectKernel());
         }
         infra.processes.signal.throwIfAborted();
+        if (channelProbes) driven.channelProbes = channelProbes;
         driven.pgAcquires = await arm.pgAcquires();
         const samples = classify(driven);
         let upstreamDropped: number | undefined;
@@ -506,6 +532,9 @@ export async function runIsolationLoad(options: RunOptions): Promise<RunResult> 
           // Each window's own time bounds, so its host metrics (rejections, cold waits, lane
           // starts) are that window's, not the whole step's (2.7a review L1).
           const burstAt = driven.heavyStartedAt ?? driven.window.end;
+          const [start, shared, end] = boundaries;
+          if (kind === "isolated" && (!start || !shared || !end))
+            throw new Error("Missing ramp metric boundary");
           windowArms[kind] = {
             steady: armReport(
               kind,
@@ -513,6 +542,8 @@ export async function runIsolationLoad(options: RunOptions): Promise<RunResult> 
               { ...driven, window: { start: driven.window.start, end: burstAt } },
               samples.filter((sample) => sample.phase === "steady-a"),
               measured,
+              undefined,
+              start && shared ? { start, end: shared } : undefined,
             ),
             burst: armReport(
               kind,
@@ -520,6 +551,8 @@ export async function runIsolationLoad(options: RunOptions): Promise<RunResult> 
               { ...driven, window: { start: burstAt, end: driven.window.end } },
               samples.filter((sample) => sample.phase === "steady-b"),
               measured,
+              undefined,
+              shared && end ? { start: shared, end } : undefined,
             ),
           };
         }
@@ -601,6 +634,7 @@ export async function runIsolationLoad(options: RunOptions): Promise<RunResult> 
         cold: isolatedWindow?.workloads.connector.cold.count ?? 0,
         minimum: options.step?.minColdSamples ?? COLD_P99_MIN_SAMPLES,
         laneStarts: isolatedWindow?.host?.laneStarts.total,
+        laneObservations: isolatedWindow?.host?.laneStarts.seconds.count,
       });
     };
     const windows =
@@ -630,7 +664,9 @@ export async function runIsolationLoad(options: RunOptions): Promise<RunResult> 
         durationMs: profile.durationMs,
         warmupMs: profile.warmupMs,
         offered,
+        ...(options.step?.schedule.burst && { burstOffered: options.step.schedule.burst.offered }),
         model: profile.load.model,
+        channel: profile.load.channel,
         cold: profile.load.cold,
         seed,
       },

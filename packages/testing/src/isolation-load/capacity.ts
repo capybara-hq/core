@@ -2,6 +2,7 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { CAP_DECREASE, CAP_FLOOR, CAP_INCREASE, type CapacityConfig } from "@capybara-hq/kernel";
 import { writeCapacityReport } from "./capacity-report.js";
+import type { ChannelColdStart } from "./channel-windows.js";
 import type { Sample } from "./driver.js";
 import { describeHost, type ServiceDescription } from "./host.js";
 import type { summarizePreflight } from "./kernel-trace.js";
@@ -16,7 +17,12 @@ import {
 import { callbacksPerCall, type HeavyInFlight, heavyCalls, heavyInFlight } from "./observations.js";
 import { defineProfile, type IsolationLoadProfile } from "./profile.js";
 import { type RampConfig, runRamp, type StepVerdict } from "./ramp.js";
-import { ISOLATED_MODEL_FAILURE, type IsolationLoadReport, stepMisses } from "./report.js";
+import {
+  ISOLATED_CHANNEL_BACKLOG,
+  ISOLATED_MODEL_FAILURE,
+  type IsolationLoadReport,
+  stepMisses,
+} from "./report.js";
 import { COLD_P99_MIN_SAMPLES, type RunOptions, type RunResult, runIsolationLoad } from "./run.js";
 
 /** Planned resident memory per lane (capacity spec §4): `standard` and `stream` lanes. */
@@ -60,6 +66,7 @@ export interface CapacityStep {
   dir: string;
   durationMs: number;
   offered: { steady: OfferedLoad; burst: OfferedLoad };
+  channelColdStarts?: (ChannelColdStart & { arm: string })[];
   /** Each window's budgets as the step report judged them. */
   budgets: NonNullable<IsolationLoadReport["windows"]> | undefined;
 }
@@ -340,7 +347,9 @@ export async function runCapacity(options: CapacityOptions): Promise<CapacityRep
     if (
       broken &&
       overload &&
-      (broken.startsWith("the isolated arm") || broken.startsWith(ISOLATED_MODEL_FAILURE))
+      (broken.startsWith("the isolated arm") ||
+        broken.startsWith(ISOLATED_MODEL_FAILURE) ||
+        broken.startsWith(ISOLATED_CHANNEL_BACKLOG))
     )
       overload(broken);
     else if (broken) throw new Error(`The harness produced no usable data: ${broken}`);
@@ -388,7 +397,7 @@ export async function runCapacity(options: CapacityOptions): Promise<CapacityRep
         : overloaded
           ? [`overloaded: ${overloaded}`]
           : report.windows
-            ? stepMisses(report.windows)
+            ? stepMisses(report.windows, report.load)
             : ["no data"];
       const verdict: StepVerdict<CapacityStep> = {
         members,
@@ -400,6 +409,9 @@ export async function runCapacity(options: CapacityOptions): Promise<CapacityRep
           durationMs: Date.now() - began,
           offered,
           budgets: report.windows,
+          channelColdStarts: Object.values(report.arms).flatMap(
+            (arm) => arm?.channelColdStarts?.map((c) => ({ ...c, arm: arm.kind })) ?? [],
+          ),
         },
       };
       return options.adjustStep ? options.adjustStep(verdict) : verdict;

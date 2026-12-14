@@ -16,6 +16,7 @@ async function start(config: WorkerStart) {
     return {
       replica: null,
       ready: upstream.urls,
+      pushChannel: upstream.pushChannel,
       stop: upstream.stop,
       observations: upstream.takeObservations,
     };
@@ -86,9 +87,16 @@ async function call(request: Request): Promise<unknown> {
     if (!worker?.observations) throw new Error("The command needs an upstream worker");
     return worker.observations();
   }
+  if (request.method === "pushChannel") {
+    if (!worker || !("pushChannel" in worker) || !worker.pushChannel)
+      throw new Error("Missing channel platform");
+    return worker.pushChannel(request.argument);
+  }
   const replica = worker?.replica;
   if (!replica) throw new Error("The command needs a started replica");
   switch (request.method) {
+    case "prepareChannel":
+      return replica.prepareChannel(request.argument);
     case "call":
       return replica.call(request.argument);
     case "createOrg":

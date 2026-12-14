@@ -384,7 +384,7 @@ export async function startFakeChannelServer(
     const b = JSON.parse(body) as Omit<FakeChannelSent, "messageId" | "pid" | "at"> & {
       messageId?: string;
     };
-    const key = b.idempotencyKey ? `${b.appId}\u0000${b.idempotencyKey}` : undefined;
+    const key = dedupe && b.idempotencyKey ? `${b.appId}\u0000${b.idempotencyKey}` : undefined;
     const seen = path === "/send" && key !== undefined ? byKey.get(key) : undefined;
     const messageId = b.messageId ?? seen ?? `om_${++seq}`;
     const hasCards = (b.message?.cards?.length ?? 0) > 0;
@@ -397,7 +397,7 @@ export async function startFakeChannelServer(
     }
     const rec: FakeChannelSent = { ...b, messageId, pid: pidOf(req), at: Date.now() };
     if (path === "/update") updated.push(rec);
-    else if (seen !== undefined && dedupe) duplicateSends.push(rec);
+    else if (seen !== undefined) duplicateSends.push(rec);
     else {
       sent.push(rec);
       if (key !== undefined && seen === undefined) byKey.set(key, messageId);
