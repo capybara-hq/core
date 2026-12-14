@@ -247,7 +247,7 @@ describe("protocol 9 admission", () => {
       autoPong = true,
       bootId: string | null = prior,
       containment?: "cgroup" | "process-group",
-      debt?: { debtCommitment: string; debtOrigins?: string[] },
+      debt?: { debtCommitment?: string; debtOrigins?: string[] },
       credential = m.credential,
     ) {
       const ws = new WebSocket(url, {
@@ -594,31 +594,47 @@ describe("protocol 9 admission", () => {
       f.cleanup();
     }
   });
-  it("pins the first v9 key and refuses replacement on that credential", async () => {
-    const f = await fixture();
-    try {
-      const first = settlementKeys();
-      const c = await f.dial(body, true, prior, undefined, {
-        debtCommitment: first.debtCommitment,
-      });
-      expect(await c.frame()).toMatchObject({ type: "ready", machineId: f.machineId });
-      c.ws.close();
-      await c.closed;
-      const other = await f.dial(body, true, randomUUID(), undefined, {
-        debtCommitment: settlementKeys().debtCommitment,
-      });
-      expect(await other.closed).toBe(1011);
-      expect(
-        await db
-          .selectFrom("device_machines")
-          .select(["debt_commitment", "boot_id"])
-          .where("id", "=", f.machineId)
-          .executeTakeFirstOrThrow(),
-      ).toEqual({ debt_commitment: first.debtCommitment, boot_id: prior });
-    } finally {
-      f.cleanup();
-    }
-  });
+  it.each(["missing", "different"])(
+    "keeps the original pin and serves work without settlement on a %s key",
+    async (kind) => {
+      const f = await fixture();
+      try {
+        const r = await replacement(f);
+        const c = await r.dial(prior, []);
+        expect(await c.frame()).toMatchObject({ type: "ready", machineId: r.issued.machineId });
+        c.ws.close();
+        await c.closed;
+        const boot = randomUUID();
+        const other = await f.dial(
+          body,
+          true,
+          boot,
+          undefined,
+          {
+            ...(kind === "different" && { debtCommitment: settlementKeys().debtCommitment }),
+            debtOrigins: [f.machineId],
+          },
+          r.issued.credential,
+        );
+        // No challenge despite an eligible origin, and the connection is ready for new work.
+        expect(await other.frame()).toMatchObject({ type: "ready", machineId: r.issued.machineId });
+        expect(await r.rows()).toHaveLength(2);
+        expect(
+          await db
+            .selectFrom("device_machines")
+            .select(["debt_commitment", "debt_key_unavailable", "boot_id"])
+            .where("id", "=", r.issued.machineId)
+            .executeTakeFirstOrThrow(),
+        ).toEqual({
+          debt_commitment: r.next.debtCommitment,
+          debt_key_unavailable: true,
+          boot_id: boot,
+        });
+      } finally {
+        f.cleanup();
+      }
+    },
+  );
 
   it("settles only signed ordered exits and confirms deletion only after the last committed proof", async () => {
     const f = await fixture();

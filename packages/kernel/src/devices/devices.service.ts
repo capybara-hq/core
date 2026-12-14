@@ -207,6 +207,7 @@ export interface DeviceMachineView {
   os: string;
   programVersion: string | null;
   containment?: "cgroup" | "process-group" | null;
+  debtKeyUnavailable?: boolean;
   lastSeenAt: string | null;
 }
 
@@ -1516,6 +1517,7 @@ export class DevicesService {
         "m.os as machine_os",
         "m.program_version as machine_program_version",
         "m.host_containment as machine_containment",
+        "m.debt_key_unavailable as machine_debt_key_unavailable",
         "m.last_seen_at as machine_last_seen_at",
 
         "i.provider as instance_provider",
@@ -1604,6 +1606,7 @@ export class DevicesService {
                 name: r.machine_name,
                 os: r.machine_os,
                 programVersion: r.machine_program_version,
+                ...(r.machine_debt_key_unavailable && { debtKeyUnavailable: true }),
                 ...(r.machine_containment && { containment: r.machine_containment }),
                 lastSeenAt: r.machine_last_seen_at?.toISOString() ?? null,
               }

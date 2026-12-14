@@ -602,7 +602,7 @@ export class DialInMachines {
       containment?: "cgroup" | "process-group";
     },
     consent?: MachineConsent,
-  ): Promise<void> {
+  ): Promise<boolean> {
     const identity = await this.lockDeviceOf(machineId);
     if (identity === undefined) throw new Error("Inactive enrollment");
     await this.ceilings.lock({ orgId: identity.org_id, deviceId: identity.id }, "device");
@@ -635,6 +635,12 @@ export class DialInMachines {
         debt_commitment: sql<string | null>`CASE
           WHEN debt_commitment IS NULL AND program_run_id IS NULL
           THEN ${program.debtCommitment ?? null}::text ELSE debt_commitment END`,
+        // A lost continuity key never invalidates the login credential. Once lost, require
+        // a new enrollment for automatic settlement and keep the original verifier intact.
+        debt_key_unavailable: sql<boolean>`debt_key_unavailable OR
+          ${program.debtCommitment ?? null}::text IS NULL OR
+          ((program_run_id IS NOT NULL OR debt_commitment IS NOT NULL)
+           AND debt_commitment IS DISTINCT FROM ${program.debtCommitment ?? null}::text)`,
         program_version: program.version,
         host_containment: program.containment ?? null,
         os: program.os,
@@ -645,13 +651,7 @@ export class DialInMachines {
       })
       .where("id", "=", machineId)
       .where("revoked_at", "is", null)
-      .where((eb) =>
-        eb.or([
-          eb("debt_commitment", "is", null),
-          eb("debt_commitment", "=", program.debtCommitment ?? ""),
-        ]),
-      )
-      .returning(["org_id", "device_id"])
+      .returning(["org_id", "device_id", "debt_key_unavailable"])
       .executeTakeFirst();
     if (machine === undefined) throw new Error("Inactive enrollment");
     await this.networks.invalidate(machine.org_id, machine.device_id);
@@ -679,6 +679,7 @@ export class DialInMachines {
         { orgId: machine.org_id, deviceId: machine.device_id },
         mark,
       );
+    return !machine.debt_key_unavailable;
   }
 
   /**

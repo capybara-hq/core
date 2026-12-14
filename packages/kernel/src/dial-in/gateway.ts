@@ -890,18 +890,19 @@ class DeviceConnection {
     consent: MachineConsent | undefined,
   ): Promise<void> {
     if (!(await this.claim())) return;
+    let canSettleDebt = false;
     try {
       if (!(await this.settle(hello.program.bootId))) {
         await this.close(DEVICE_CLOSE.internal, "Legacy settlement unconfirmed; reconnect");
         return;
       }
-      await this.whileHolding(() =>
-        this.gw.machines.recordConnect(
+      await this.whileHolding(async () => {
+        canSettleDebt = await this.gw.machines.recordConnect(
           this.identity.machineId,
           { ...hello.program, runId: hello.programRunId },
           consent,
-        ),
-      );
+        );
+      });
     } catch (e) {
       this.gw.log.warn("could not record a device connection", {
         deviceId: this.deviceId,
@@ -947,7 +948,7 @@ class DeviceConnection {
     }
     this.accepted = serving;
     try {
-      await this.reconcileDebt(hello.program);
+      if (canSettleDebt) await this.reconcileDebt(hello.program);
       if (this.state !== "holding") return;
       await this.sendReady();
       // Only now can a worker reach the provider and this socket. Pending
