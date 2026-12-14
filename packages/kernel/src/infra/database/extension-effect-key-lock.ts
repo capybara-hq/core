@@ -1,6 +1,7 @@
 import { EXTENSION_NAME_RE } from "@capybara-hq/plugin-sdk";
 import { type Kysely, type QueryExecutorProvider, sql } from "kysely";
-import { type ExtensionDbIdentity, pluginSchemaName } from "../../db/extension-db.js";
+import type { ExtensionDbIdentity } from "../../db/extension-db.js";
+import { pluginSchemaName } from "../../db/plugin-schema-name.js";
 import { EXTENSION_EFFECT_HANDOFF } from "./extension-handoff.js";
 
 const signingKeyLock = (keyId: string) =>

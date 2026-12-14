@@ -51,7 +51,7 @@ import {
   identityAuthorizeRequest,
   identityCallbackReply,
   identityCallbackRequest,
-} from "./codecs/identity-source.js";
+} from "./codecs/identity-wire.js";
 import {
   refuseStore,
   storageHandle,

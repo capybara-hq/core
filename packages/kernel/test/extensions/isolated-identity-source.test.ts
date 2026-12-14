@@ -28,10 +28,10 @@ import {
   IdentityExchange,
   IdentityJwks,
   IsolatedIdentityRefused,
-  identityCallbackReply,
   identityConfig,
   identityExchange,
 } from "../../src/extensions/isolated/codecs/identity-source.js";
+import { identityCallbackReply } from "../../src/extensions/isolated/codecs/identity-wire.js";
 import { CodecInvocation } from "../../src/extensions/isolated/codecs/index.js";
 import { permissionSetOfSection } from "../../src/extensions/package.js";
 import { permissionKeys as kernelPermissionKeys } from "../../src/extensions/permission-set.js";

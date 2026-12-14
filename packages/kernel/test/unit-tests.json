@@ -94,6 +94,7 @@
   "extensions/isolated-authorization.test.ts",
   "extensions/isolated-broker.test.ts",
   "extensions/isolated-callback-scheduler.test.ts",
+  "extensions/isolated-child-imports.test.ts",
   "extensions/isolated-child.test.ts",
   "extensions/isolated-codecs.test.ts",
   "extensions/isolated-device-callbacks.test.ts",

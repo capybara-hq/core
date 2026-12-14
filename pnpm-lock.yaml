@@ -433,6 +433,9 @@ importers:
       '@types/yauzl':
         specifier: 3.4.0
         version: 3.4.0
+      esbuild:
+        specifier: 0.28.2
+        version: 0.28.2
       pg-cursor:
         specifier: ^2.22.1
         version: 2.22.1(pg@8.23.1)
