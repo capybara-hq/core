@@ -19,6 +19,12 @@ import {
   type Replacement,
   unavailable,
 } from "./service-network-snapshot.js";
+import {
+  NETWORK_DISPATCH_MIN_MS,
+  NETWORK_JOB_MS,
+  NETWORK_PREPARE_MS,
+  NETWORK_SYNC_MS,
+} from "./service-network-timing.js";
 import { BROWSER_SERVICE, type ServiceNetworkJob } from "./service-networks.js";
 
 function stored(row: NetworkRow): Replacement {
@@ -51,7 +57,7 @@ function identity(grant: string | undefined, status: DeviceServiceStatus | undef
     : "";
 }
 
-type Work = { job: ServiceNetworkJob } | { call: BrowserCall };
+type Work = { job: ServiceNetworkJob; dispatchBy: number } | { call: BrowserCall };
 
 @Injectable()
 export class ServiceNetworkDelivery {
@@ -84,7 +90,8 @@ export class ServiceNetworkDelivery {
   /** Never resume or create an instance to deliver a renewal or a retirement. */
   async deliver(job: ServiceNetworkJob) {
     if (!(await this.current(job))) return;
-    const signal = AbortSignal.timeout(12000);
+    const dispatchBy = performance.now() + NETWORK_PREPARE_MS;
+    const signal = AbortSignal.timeout(NETWORK_JOB_MS);
     try {
       const current = await this.sandbox.currentInstance(job.deviceId);
       if (!current) return;
@@ -99,7 +106,7 @@ export class ServiceNetworkDelivery {
               // abort-any(short): run only while both instance and service leases stand.
               const active = AbortSignal.any([sig, held.lost]);
               const status = await p.serviceStatus?.(h, BROWSER_SERVICE, active);
-              await this.replace({ job }, status, p, h, active);
+              await this.replace({ job, dispatchBy }, status, p, h, active);
             },
           );
         },
@@ -208,23 +215,35 @@ export class ServiceNetworkDelivery {
   ) {
     const target = "job" in work ? work.job : work.call;
     const call = "call" in work ? work.call : undefined;
+    signal.throwIfAborted();
+    if ("job" in work && performance.now() > work.dispatchBy) throw unavailable();
     const intent = await this.prepare(work, status);
     if (!intent) return;
     const sync = p.syncServiceNetwork?.bind(p);
     if (!sync || !p.declarations.owner || (!p.declarations.privateHosts && intent.scopes.length))
       throw unavailable();
-    const { pending } = await this.txHost.run(
+    const { pending, active } = await this.txHost.run(
       async () => {
         const row = await this.checked(target, intent, status, call);
         const { snapshot } = stored(row);
         signal.throwIfAborted();
-        const pending = runOutsideTransaction(() => sync(h, snapshot, signal));
+        // A mid-sync abort can stop every Browser context. Refuse before sending
+        // if lease acquisition or validation consumed the device's time budget.
+        if (
+          snapshot.expiresAt - Date.now() < NETWORK_DISPATCH_MIN_MS ||
+          ("job" in work && performance.now() > work.dispatchBy)
+        )
+          throw unavailable();
+        // abort-any(short): a single control, also fenced by caller and lock loss.
+        const active = AbortSignal.any([signal, AbortSignal.timeout(NETWORK_SYNC_MS)]);
+        const pending = runOutsideTransaction(() => sync(h, snapshot, active));
         void pending.catch(() => {});
-        return { pending };
+        return { pending, active };
       },
       { propagation: "requires_new" },
     );
     const receipt = await pending;
+    active.throwIfAborted();
     await this.txHost.run(
       async () => {
         const current = await this.checked(target, intent, status, call);

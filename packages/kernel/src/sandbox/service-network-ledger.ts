@@ -6,6 +6,7 @@ import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { OutboxService } from "../infra/outbox/outbox.service.js";
 import { type NetworkRow, type Replacement, unavailable } from "./service-network-snapshot.js";
+import { NETWORK_JOB_MS, NETWORK_RENEW_AHEAD_MS } from "./service-network-timing.js";
 import { BROWSER_SERVICE, networkJob, type ServiceNetworkJob } from "./service-networks.js";
 
 export type Target = { orgId: string; deviceId: string };
@@ -66,7 +67,7 @@ export class NetworkLedger {
       .returningAll()
       .executeTakeFirstOrThrow();
     await this.outbox.add(
-      networkJob({ orgId, deviceId, generation }, new Date(Date.now() + 15000)),
+      networkJob({ orgId, deviceId, generation }, new Date(Date.now() + NETWORK_JOB_MS)),
     );
     return row;
   }
@@ -98,7 +99,7 @@ export class NetworkLedger {
       await this.outbox.add(
         networkJob(
           { orgId: row.org_id, deviceId: row.device_id, generation },
-          new Date(row.expires_at.getTime() - 30000),
+          new Date(row.expires_at.getTime() - NETWORK_RENEW_AHEAD_MS),
         ),
       );
   }

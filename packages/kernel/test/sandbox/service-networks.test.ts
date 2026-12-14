@@ -171,6 +171,16 @@ describe("durable replacements", () => {
         .where("job_name", "=", "service-network")
         .execute();
       expect(jobs).toHaveLength(4);
+      const renewal = jobs.find((j) => j.job_id === `service-network-${live?.generation}`);
+      const recovery = jobs.find((j) => j.job_id === `service-network-${next.generation}`);
+      // Leave 10 s for admission, 25 s for the control, 5 s for transport and the
+      // device's 5 s guard. The crash backstop must not fence that live operation.
+      expect(
+        (live?.expires_at.getTime() ?? 0) - (renewal?.run_at?.getTime() ?? 0),
+      ).toBeGreaterThanOrEqual(45000);
+      expect((recovery?.run_at?.getTime() ?? 0) - next.expires_at.getTime()).toBeGreaterThanOrEqual(
+        -15000,
+      );
       expect(jobs.filter((j) => j.job_id === `service-network-${live?.generation}`)).toHaveLength(
         1,
       );

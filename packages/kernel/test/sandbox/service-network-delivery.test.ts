@@ -95,7 +95,11 @@ it("binds the authenticated owner to live approvals, retries a lost receipt and 
         egressAllowlist: false,
       },
       serviceStatus: async () => status,
-      syncServiceNetwork: async (_h: unknown, snapshot: ServiceNetworkSnapshot) => {
+      syncServiceNetwork: async (
+        _h: unknown,
+        snapshot: ServiceNetworkSnapshot,
+        _active: AbortSignal,
+      ) => {
         expect(tx.current()).toBeUndefined();
         sent.push(snapshot);
         if (lose) throw Error("lost");
@@ -109,7 +113,8 @@ it("binds the authenticated owner to live approvals, retries a lost receipt and 
         _d: string,
         _c: unknown,
         run: (p: typeof provider, h: { id: string }, s: AbortSignal) => Promise<void>,
-      ) => run(provider, { id: "h" }, signal),
+        workerSignal: AbortSignal,
+      ) => run(provider, { id: "h" }, workerSignal),
     } as unknown as SandboxService;
     const locks = {
       run: async (_k: string, _o: unknown, run: (held: { lost: AbortSignal }) => Promise<void>) =>
@@ -134,7 +139,38 @@ it("binds the authenticated owner to live approvals, retries a lost receipt and 
     await expect(tx.run(() => delivery.route(call))).rejects.toThrow();
     lose = false;
     const retry = await job();
-    await delivery.deliver(retry);
+    // Model slow admission and a slow device without real sleeps or changing PG timers.
+    const timers: { deadline: number; controller: AbortController }[] = [];
+    let elapsed = 0;
+    const elapse = (ms: number) => {
+      elapsed += ms;
+      for (const timer of timers) if (timer.deadline <= elapsed) timer.controller.abort();
+    };
+    const timeout = vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) => {
+      const controller = new AbortController();
+      timers.push({ deadline: elapsed + ms, controller });
+      return controller.signal;
+    });
+    const statusRead = vi.spyOn(provider, "serviceStatus").mockImplementationOnce(async () => {
+      elapse(8000);
+      return status;
+    });
+    const sync = provider.syncServiceNetwork;
+    const control = vi
+      .spyOn(provider, "syncServiceNetwork")
+      .mockImplementationOnce(async (h, snapshot, active) => {
+        // Transport, sealed runtime, readiness and publish can exceed the old 12 s job budget.
+        elapse(27000);
+        active.throwIfAborted();
+        return sync(h, snapshot, active);
+      });
+    try {
+      await delivery.deliver(retry);
+    } finally {
+      timeout.mockRestore();
+      statusRead.mockRestore();
+      control.mockRestore();
+    }
     await delivery.deliver(retry);
     expect(sent.map((s) => s.revision)).toEqual([1, 2]);
     const route = await tx.run(() => delivery.route(call));
@@ -157,6 +193,21 @@ it("binds the authenticated owner to live approvals, retries a lost receipt and 
     ).rejects.toThrow();
     await ensure("two");
     expect(sent.at(-1)?.scopes.map((s) => s.conversationId)).toEqual(["one", "two"]);
+    const slowJob = await job();
+    const start = performance.now();
+    const clock = vi.spyOn(performance, "now").mockReturnValue(start);
+    const slow = vi.spyOn(provider, "serviceStatus").mockImplementationOnce(async () => {
+      clock.mockReturnValue(start + 11_000);
+      return status;
+    });
+    const beforeSlow = sent.length;
+    try {
+      await expect(delivery.deliver(slowJob)).rejects.toThrow("Browser network authority changed");
+    } finally {
+      slow.mockRestore();
+      clock.mockRestore();
+    }
+    expect(sent).toHaveLength(beforeSlow);
     await delivery.deliver(await job());
     expect(await tx.run(() => delivery.route(call))).toEqual(route);
     await tx.run(async () => {

@@ -3,12 +3,12 @@ import { isDeepStrictEqual } from "node:util";
 import {
   DeviceAccessError,
   parseServiceNetworkSnapshot,
-  SERVICE_NETWORK_MAX_LEASE_MS,
   type ServiceNetworkRoute,
   type ServiceNetworkSnapshot,
 } from "@capybara-hq/plugin-sdk";
 import type { Selectable } from "kysely";
 import type { DeviceServiceNetworksTable } from "../db/kernel-schema.js";
+import { NETWORK_LEASE_MS } from "./service-network-timing.js";
 import { BROWSER_SERVICE } from "./service-networks.js";
 
 export type NetworkRow = Selectable<DeviceServiceNetworksTable>;
@@ -120,7 +120,7 @@ export function buildReplacement(
     service: BROWSER_SERVICE,
     epoch: binding.epoch,
     revision: (prior?.snapshot.revision ?? 0) + 1,
-    expiresAt: now + SERVICE_NETWORK_MAX_LEASE_MS - 10000,
+    expiresAt: now + NETWORK_LEASE_MS,
     scopes: scopes.map(({ conversationId, scopeId, hosts }) => ({
       conversationId,
       scopeId,
