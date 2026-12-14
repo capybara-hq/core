@@ -59,6 +59,13 @@ const fixture = (
   staged = false,
 ) => permissionFixture(k, raw, toolKey, input, staged);
 
+// Only automatic decisions use delegated authority. Human approvals exercise the owner path.
+async function delegatedFixture(...args: Parameters<typeof fixture>) {
+  const f = await fixture(...args);
+  await f.delegate(args[0] === "Write" ? { directories: ["/outside/reports"] } : {});
+  return f;
+}
+
 const commandForCall = ({
   orgId,
   runId,
@@ -70,7 +77,7 @@ const commandForCall = ({
 }) => withOrgScope(orgId, () => k.app.get(ApprovalsService).commandForCall(runId, callId));
 
 it("actual pipeline started event admits staged native operation", async () => {
-  const f = await fixture();
+  const f = await fixture("Read", { file_path: "/work/a" }, true);
   await withOrgScope(f.orgId, () =>
     k.app.get(RunExecution).withClaim(
       f.claim,
@@ -98,13 +105,9 @@ it("actual pipeline started event admits staged native operation", async () => {
     .selectAll()
     .where("run_id", "=", f.runId)
     .execute();
-  expect(rows).toHaveLength(1);
-  expect(rows[0]).toMatchObject({
-    call_id: f.callId,
-    ordinal: 0,
-    method: "stat",
-    state: "completed",
-  });
+  // A stat checks current authority but has no effect to journal.
+  expect(rows).toEqual([]);
+  expect(f.scopes[0]?.writeRoots).toEqual([f.workspace]);
   expect(f.effects()).toBe(1);
 });
 
@@ -196,12 +199,30 @@ it.each(["Write", "Edit"])(
       ),
     );
     expect(f.effects()).toBe(1);
-    expect(f.scopes[0]?.writeRoots).toEqual([f.workspace, "/outside/reports"].sort());
-    const [grant] = await f.db.selectFrom("permission_call_grants").selectAll().execute();
-    const [intent] = await f.db.selectFrom("sandbox_operation_intents").selectAll().execute();
-    expect(grant?.expansion).toEqual(approval.command?.permissionScope);
-    expect(intent?.call_id).toBe(grant?.call_id);
-    expect(intent?.rules).toEqual(f.scopes[0]);
+    // The kernel probes the Git root before the tool runs. That stat gets no write authority.
+    expect(f.scopes.map((scope) => scope.writeRoots)).toEqual([
+      [],
+      [f.workspace, "/outside/reports"].sort(),
+    ]);
+    const grants = await f.db
+      .selectFrom("conversation_device_directories")
+      .select(["path", "approval_id", "granted_by"])
+      .where("org_id", "=", f.orgId)
+      .where("device_id", "=", f.deviceId)
+      .where("root_conversation_id", "=", f.conversationId)
+      .where("revoked_at", "is", null)
+      .execute();
+    const [intent] = await f.db
+      .selectFrom("sandbox_operation_intents")
+      .selectAll()
+      .where("run_id", "=", f.runId)
+      .execute();
+    expect(grants).toEqual([
+      { path: "/outside/reports", approval_id: approval.id, granted_by: f.accountId },
+    ]);
+    expect(approval.command?.permissionScope?.writeDirectories).toEqual(grants.map((g) => g.path));
+    expect(intent?.call_id).toBe(f.callId);
+    expect(intent?.rules).toEqual(f.scopes.at(-1));
     expect(intent?.granted_hosts).toEqual([]);
   },
 );
@@ -280,7 +301,7 @@ import { PermissionProfilesService } from "../../src/conversations/permission-pr
 import { OUTBOX_DISPATCH_FAILS } from "../../src/infra/outbox/outbox.dispatcher.js";
 
 it("root change atomically supersedes pending discretionary cards and owes recheck", async () => {
-  const f = await fixture("Write", { file_path: "/outside/reports/report.txt" }, true);
+  const f = await delegatedFixture("Write", { file_path: "/outside/reports/report.txt" }, true);
   await f.db
     .updateTable("conversations")
     .set({ permission_profile: "request-approval" })
@@ -343,7 +364,13 @@ it.each([true, false])(
     );
     expect(calls).toHaveBeenCalledTimes(1);
     expect(f.effects()).toBe(expired ? 0 : 1);
-    expect(await f.db.selectFrom("sandbox_operation_intents").selectAll().execute()).toEqual([]);
+    expect(
+      await f.db
+        .selectFrom("sandbox_operation_intents")
+        .selectAll()
+        .where("run_id", "=", f.runId)
+        .execute(),
+    ).toEqual([]);
     if (expired) {
       expect(f.failures.map((e) => (e as Error).message)).toEqual([SCOPE_DENIED_TOOL_TEXT]);
       expect(f.warned.map(String).join(" ")).toContain("deadline elapsed");
@@ -351,7 +378,7 @@ it.each([true, false])(
   },
 );
 it("legacy production route cannot skip review", async () => {
-  const f = await fixture("Bash", { command: "python -c 'print(123)'" });
+  const f = await delegatedFixture("Bash", { command: "python -c 'print(123)'" });
   const preview = await withOrgScope(f.orgId, () =>
     k.app.get(PermissionProfilesService).get(f.orgId, f.conversationId, f.accountId),
   );
@@ -378,7 +405,7 @@ import { CommandReviewService } from "../../src/sandbox/review/review.service.js
 it.each(["allow", "ask", "deny"] as const)(
   "independent reviewer %s cannot replace the actual candidate authority",
   async (decision) => {
-    const f = await fixture("Write", { file_path: "/outside/reports/report.txt" }, true);
+    const f = await delegatedFixture("Write", { file_path: "/outside/reports/report.txt" }, true);
     let candidate: unknown;
     vi.spyOn(k.app.get(CommandReviewService), "review").mockImplementation(async (input) => {
       candidate = input.permissionCandidate;
@@ -483,7 +510,7 @@ it.each([
 ] as const)(
   "a reviewed candidate's %s by %s records decision source %s",
   async (decision, by, source) => {
-    const f = await fixture("Write", { file_path: "/outside/reports/report.txt" }, true);
+    const f = await delegatedFixture("Write", { file_path: "/outside/reports/report.txt" }, true);
     vi.spyOn(k.app.get(CommandReviewService), "review").mockResolvedValue({
       decision,
       by,
@@ -526,9 +553,8 @@ it("owner refuses a directory proposal for file-only intent without lending pare
   await run();
   const ask = (await commandForCall(f))!;
   expect(ask.command?.permissionScope?.writeDirectories).toEqual(["/outside/reports"]);
-  // a device without an owner: the directory is approved for this one call, in the stored ask and
-  // in its approval_requested event
-  expect(ask.command?.directoryScope).toBe("call");
+  // An enrolled owner sees the same conversation-wide directory scope on both surfaces.
+  expect(ask.command?.directoryScope).toBe("conversation");
   const requested = await f.db
     .selectFrom("conversation_events")
     .select("payload")
@@ -536,7 +562,7 @@ it("owner refuses a directory proposal for file-only intent without lending pare
     .where("type", "=", "approval_requested")
     .execute();
   expect(requested.map((e) => (e.payload as { command?: unknown }).command)).toMatchObject([
-    { directoryScope: "call" },
+    { directoryScope: "conversation" },
   ]);
   await withOrgScope(f.orgId, () =>
     k.app.get(ApprovalsService).decide(f.orgId, ask.id, sessionPrincipal(f.accountId), {
@@ -547,6 +573,13 @@ it("owner refuses a directory proposal for file-only intent without lending pare
   await run();
   expect(f.effects()).toBe(0);
   expect(await f.db.selectFrom("permission_call_grants").selectAll().execute()).toEqual([]);
+  expect(
+    await f.db
+      .selectFrom("conversation_device_directories")
+      .select("id")
+      .where("root_conversation_id", "=", f.conversationId)
+      .execute(),
+  ).toEqual([]);
 });
 it("an owner exec publishes open public rules without granting private hosts", async () => {
   const f = await fixture("Bash", { command: "curl https://api.example.org/data" }, true);
@@ -584,7 +617,7 @@ it("an owner exec publishes open public rules without granting private hosts", a
 it.each([false, true])(
   "stat read write use only their current call grant; change after first effect=%s",
   async (change) => {
-    const f = await fixture("Write", { file_path: "/outside/reports/report.txt" }, true);
+    const f = await delegatedFixture("Write", { file_path: "/outside/reports/report.txt" }, true);
     f.setNativeMethods(["stat", "readFile", "writeFile"]);
     vi.spyOn(k.app.get(CommandReviewService), "review").mockResolvedValue({
       decision: "allow",
@@ -608,6 +641,9 @@ it.each([false, true])(
       ),
     );
     expect(f.effects()).toBe(change ? 1 : 3);
+    const [gitProbe, ...methods] = f.scopes;
+    expect(gitProbe?.writeRoots).toEqual([]);
+    expect(methods).toHaveLength(change ? 2 : 3);
     const ledger = await f.db
       .selectFrom("sandbox_operation_intents")
       .selectAll()
@@ -617,19 +653,19 @@ it.each([false, true])(
     if (change) {
       expect(ledger).toEqual([]);
       expect(f.failures).toHaveLength(1);
-      expect(f.scopes[0]?.writeRoots).toContain("/outside/reports");
-      expect(f.scopes[1]?.writeRoots).not.toContain("/outside/reports");
+      expect(methods[0]?.writeRoots).toContain("/outside/reports");
+      expect(methods[1]?.writeRoots).not.toContain("/outside/reports");
     } else {
       expect(ledger.map((row) => row.method)).toEqual(["writeFile"]);
       expect(ledger[0]?.call_id).toBe(f.callId);
       expect(ledger[0]?.rules).toEqual(f.scopes.at(-1));
-      expect(f.scopes.every((s) => s.writeRoots.includes("/outside/reports"))).toBe(true);
+      expect(methods.every((s) => s.writeRoots.includes("/outside/reports"))).toBe(true);
     }
   },
 );
 
 it("transition rollback preserves revision, pending decision, audit and outbox", async () => {
-  const f = await fixture("Write", { file_path: "/outside/reports/report.txt" }, true);
+  const f = await delegatedFixture("Write", { file_path: "/outside/reports/report.txt" }, true);
   await f.db
     .updateTable("conversations")
     .set({ permission_profile: "request-approval" })
@@ -702,7 +738,7 @@ it.each([
   "launchctl load /work/agent.plist",
   "rm -rf /",
 ])("Full retains fixed denial while skipping discretionary review: %s", async (command) => {
-  const f = await fixture("Bash", { command }, true);
+  const f = await delegatedFixture("Bash", { command }, true);
   const view = await withOrgScope(f.orgId, () =>
     k.app.get(PermissionProfilesService).get(f.orgId, f.conversationId, f.accountId),
   );
@@ -724,7 +760,7 @@ it.each([
   expect(await commandForCall(f)).toBeNull();
 });
 it("Full retains mandatory tool ask ahead of the staged discretionary branch", async () => {
-  const f = await fixture("Bash", { command: "python generated.py" }, true);
+  const f = await delegatedFixture("Bash", { command: "python generated.py" }, true);
   const registry = k.app.get(ToolRegistry),
     resolved = await withOrgScope(f.orgId, () =>
       registry.forAgent(f.orgId, { ...f.ctx.agent, source: "web" }),
@@ -813,7 +849,7 @@ it.each([
 ] as const)(
   "$writer transition hints respect commit (rollback=$rollback) and a mandatory child wait",
   async ({ writer, rollback }) => {
-    const f = await fixture("Write", { file_path: "/outside/reports/report.txt" }, true);
+    const f = await delegatedFixture("Write", { file_path: "/outside/reports/report.txt" }, true);
     await f.db
       .updateTable("conversations")
       .set({ permission_profile: "request-approval" })
@@ -903,6 +939,11 @@ it.each([
         .set({ permission_profile: "full-access" })
         .where("id", "=", f.conversationId)
         .execute();
+    const instance = await f.db
+      .selectFrom("device_instances")
+      .select("generation")
+      .where("device_id", "=", f.deviceId)
+      .executeTakeFirstOrThrow();
     const before = await f.db
       .selectFrom("conversations")
       .select(["id", "last_seq", "permission_revision"])
@@ -971,7 +1012,7 @@ it.each([
               .commitHandle(
                 f.orgId,
                 f.deviceId,
-                0,
+                instance.generation,
                 { ...DEFAULT_SANDBOX_ROOTS, workspace: "/changed" },
                 {},
                 new AbortController().signal,
@@ -1065,7 +1106,7 @@ it.each([
 // crossing by itself, recorded exactly once (the grant, its permission_reviewed event and the audit
 // row), and admission takes the grant as the call's evidence
 it("Full access: an outside directory is auto-granted once, recorded, audited and admitted", async () => {
-  const f = await fixture("Write", { file_path: "/outside/reports/report.txt" }, true);
+  const f = await delegatedFixture("Write", { file_path: "/outside/reports/report.txt" }, true);
   const view = await withOrgScope(f.orgId, () =>
     k.app.get(PermissionProfilesService).get(f.orgId, f.conversationId, f.accountId),
   );
