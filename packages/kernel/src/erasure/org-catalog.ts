@@ -63,6 +63,7 @@ import type { KernelSchemaDb } from "../db/kernel-schema.js";
 // 0271 private Browser network snapshots belong to the org and device owner.
 // 0272 drops the obsolete instance identity without changing ownership.
 // 0273 host decisions and placements belong to the device, its owner and org.
+// The optional placement_id on a host service follows the existing service ownership.
 // 0275 network history and access counters are erased with the device and org.
 // The fingerprint includes relation/column identities and ordered PK, UNIQUE and inbound/outbound FK
 // columns and actions, including FKs from outside the kernel schema.
@@ -95,5 +96,5 @@ WITH catalog AS (
 SELECT md5(string_agg(entry, chr(10) ORDER BY entry COLLATE "C")) AS fingerprint FROM catalog
 `.execute(db);
 
-  return rows[0]?.fingerprint === "0a8094b734df0ad9b9a76f69693cb80a" ? undefined : "schema-drift";
+  return rows[0]?.fingerprint === "cbea9598b8886c0f73786b21e297a7c4" ? undefined : "schema-drift";
 }
