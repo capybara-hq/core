@@ -298,6 +298,7 @@ it("counts both sides of each tunnel against the scope share without starving an
   const scopes = ["one", "two"].map((conversationId) => ({
     conversationId,
     scopeId: randomUUID(),
+    idleExpiresAt: Date.now() + 1800000,
     hosts: ["nas:443"],
   }));
   const open = vi.fn().mockResolvedValueOnce(proxy).mockResolvedValueOnce(other);

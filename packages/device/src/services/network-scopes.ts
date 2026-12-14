@@ -19,7 +19,42 @@ export interface NetworkTiming {
   wallAt: number;
   transportBoundMs: number;
 }
+const MAX_IDLE_MS = 30 * 60_000;
+// Per service and enrollment. Never evict a retired ID to make room.
+const MAX_IDS = 16384;
+interface Idle {
+  issued: number;
+  wall: number;
+  until: number;
+}
+interface Fence extends ServiceNetworkAck {
+  digest: string;
+  // Only absolute cutoffs survive restart. A zero wall cutoff permanently retires an ID.
+  history: Record<string, [number, number]>;
+}
+function remaining(d: Idle) {
+  return Math.min(d.wall - Date.now(), d.until - performance.now());
+}
+function deadline(
+  issued: number,
+  timing: NetworkTiming,
+  prior?: [number, number],
+  old?: Idle,
+): Idle {
+  const { receivedAt, wallAt } = timing;
+  const wall = Math.min(
+    issued,
+    wallAt + MAX_IDLE_MS,
+    prior && issued <= prior[0] ? prior[1] : Infinity,
+  );
+  const until = Math.min(
+    receivedAt + (wall - wallAt),
+    old && issued <= old.issued ? old.until : Infinity,
+  );
+  return { issued, wall, until };
+}
 interface Scope {
+  idle: Idle;
   id: string;
   publication?: { ack: ServiceNetworkAck; hosts: string[] };
   hosts: string;
@@ -44,6 +79,7 @@ export class NetworkScopes {
   private lease?: Lease;
   private timer: NodeJS.Timeout | undefined;
   private pending = false;
+  private confirmedRevision = 0;
   constructor(
     deviceDir: string,
     private readonly service: string,
@@ -79,29 +115,69 @@ export class NetworkScopes {
     this.reset();
     return false;
   }
+  private pruneIdle() {
+    const expired: string[] = [];
+    for (const [conversation, scope] of this.scopes) {
+      if (remaining(scope.idle) > 0) continue;
+      scope.listener.close();
+      this.scopes.delete(conversation);
+      expired.push(scope.id);
+    }
+    if (!expired.length) return;
+    try {
+      const fence = this.floor(this.epoch());
+      if (!fence || fence.revision !== this.lease?.ack.revision) invalid();
+      for (const id of expired) fence.history[id] = [0, 0];
+      writePrivate(this.file, JSON.stringify(fence));
+    } catch {
+      this.reset();
+    }
+  }
+  private active(conversation: string, id: string) {
+    this.pruneIdle();
+    return this.scopes.get(conversation)?.id === id && this.live();
+  }
   allows(route: ServiceNetworkRoute) {
     const scope = this.scopes.get(route.conversationId);
-    return !!scope?.publication && scope.id === route.scopeId && this.live();
+    return !!scope?.publication && this.active(route.conversationId, route.scopeId);
   }
   private watch() {
     clearTimeout(this.timer);
+    this.pruneIdle();
     if (!this.lease || (!this.pending && !this.scopes.size) || !this.live()) return;
     this.timer = setTimeout(
       () => this.watch(),
       Math.max(
         1,
-        Math.min(500, this.lease.until - performance.now(), this.lease.expiresAt - Date.now()),
+        Math.min(
+          500,
+          ...[...this.scopes.values()].map((s) => remaining(s.idle)),
+          this.lease.until - performance.now(),
+          this.lease.expiresAt - Date.now(),
+        ),
       ),
     ).unref();
   }
-  private floor(epoch: string) {
+  private floor(epoch: string): Fence | undefined {
     try {
-      const f = JSON.parse(readFileSync(this.file, "utf8"));
+      const f = JSON.parse(readFileSync(this.file, "utf8")) as Fence;
       if (
         !Number.isSafeInteger(f.revision) ||
         f.revision < 1 ||
         typeof f.epoch !== "string" ||
         typeof f.digest !== "string" ||
+        f.service !== this.service ||
+        !f.history ||
+        typeof f.history !== "object" ||
+        Array.isArray(f.history) ||
+        Object.keys(f.history).length > MAX_IDS ||
+        Object.entries(f.history).some(
+          ([id, d]) =>
+            !/^[0-9a-f-]{36}$/.test(id) ||
+            !Array.isArray(d) ||
+            d.length !== 2 ||
+            !d.every((v) => Number.isSafeInteger(v) && v >= 0),
+        ) ||
         !/^[a-f0-9]{64}$/.test(f.digest)
       )
         invalid();
@@ -131,6 +207,8 @@ export class NetworkScopes {
       epoch !== this.epoch()
     )
       invalid();
+    this.pruneIdle();
+    if (this.controller.signal.aborted) invalid();
     const digest = createHash("sha256").update(JSON.stringify(state)).digest("hex");
     const floor = this.floor(epoch);
     // Stale or conflicting input cannot alter a confirmed lease or its original expiry.
@@ -138,27 +216,57 @@ export class NetworkScopes {
       if (
         revision !== floor.revision ||
         floor.digest !== digest ||
+        revision !== this.confirmedRevision ||
+        scopes.length !== this.scopes.size ||
         this.lease?.ack.revision !== revision ||
         !(this.scopes.size ? this.live() : this.valid(this.lease))
       )
         invalid();
       return this.lease.ack;
     }
+    const { receivedAt, wallAt, transportBoundMs } = timing;
+    const budget = expiresAt - wallAt;
+    if (
+      !Number.isFinite(receivedAt) ||
+      receivedAt < 0 ||
+      receivedAt > performance.now() ||
+      !Number.isSafeInteger(wallAt) ||
+      wallAt <= 0 ||
+      transportBoundMs !== 5000 ||
+      budget > SERVICE_NETWORK_MAX_LEASE_MS
+    )
+      invalid();
     const ack = { epoch, service, revision };
+    const history = floor?.history ?? {};
+    const currentIds = new Set(scopes.map((s) => s.scopeId));
+    for (const id of Object.keys(history)) if (!currentIds.has(id)) history[id] = [0, 0];
+    const deadlines = new Map<string, Idle>();
+    const continuing = new Set<string>();
+    let refused = false;
+    for (const { conversationId, scopeId, idleExpiresAt } of scopes) {
+      const prior = history[scopeId];
+      const current = this.scopes.get(conversationId);
+      const old = current?.id === scopeId ? current.idle : undefined;
+      const d = deadline(idleExpiresAt, timing, prior, old);
+      if (old) continuing.add(scopeId);
+      if ((prior && prior[1] <= Date.now()) || remaining(d) <= 0) {
+        // Apply withdrawals even when another binding prevents publication.
+        history[scopeId] = [0, 0];
+        refused = true;
+        continue;
+      }
+      deadlines.set(scopeId, d);
+      // Do not persist an extension before exact daemon confirmation.
+      history[scopeId] = prior && prior[1] < d.wall ? prior : [d.issued, d.wall];
+    }
+    if (Object.keys(history).length > MAX_IDS) {
+      this.reset();
+      invalid();
+    }
+    const fence = { ...ack, digest, history };
     this.pending = true;
     try {
-      writePrivate(this.file, JSON.stringify({ ...ack, digest }));
-      const { receivedAt, wallAt, transportBoundMs } = timing;
-      const budget = expiresAt - wallAt;
-      if (
-        !Number.isFinite(receivedAt) ||
-        receivedAt < 0 ||
-        receivedAt > performance.now() ||
-        !Number.isSafeInteger(wallAt) ||
-        transportBoundMs !== 5000 ||
-        budget > SERVICE_NETWORK_MAX_LEASE_MS
-      )
-        invalid();
+      writePrivate(this.file, JSON.stringify(fence));
       const lease = {
         ack,
         expiresAt,
@@ -182,6 +290,17 @@ export class NetworkScopes {
         const replacement = next.get(conversationId);
         if (replacement?.scopeId === current.id) {
           if (current.hosts !== JSON.stringify([...replacement.hosts].sort())) invalid();
+          const d = deadlines.get(current.id);
+          if (!d) {
+            current.listener.close();
+            this.scopes.delete(conversationId);
+            continue;
+          }
+          current.idle = {
+            issued: current.idle.issued,
+            wall: Math.min(d.wall, current.idle.wall),
+            until: Math.min(d.until, current.idle.until),
+          };
           current.listener.updatePorts(replacement.loopbackPorts ?? [], timing, false);
           continue;
         }
@@ -189,35 +308,57 @@ export class NetworkScopes {
         current.listener.close();
         this.scopes.delete(conversationId);
       }
+      if (refused) {
+        // No daemon publication was attempted. Retained listeners may use only
+        // their previous, possibly narrowed authority until the next replacement.
+        this.pending = false;
+        this.watch();
+        invalid();
+      }
       const frame: ServiceNetworkEnvelope = { ...ack, kind: "network", expiresAt, scopes: [] };
-      for (const { conversationId, scopeId, hosts } of scopes) {
+      for (const { conversationId, scopeId, hosts, idleExpiresAt } of scopes) {
+        // A new daemon may be confirming an extension of an existing ID.
+        // Its persisted earlier cutoff still applies throughout this handshake.
+        const prior = history[scopeId];
+        if (!prior) invalid();
+        const idle = deadline(prior[0], timing, prior);
         let current = this.scopes.get(conversationId);
         if (!current) {
+          // A timer or an earlier await may have retired this very binding.
+          if (continuing.has(scopeId)) invalid();
           const listener = await open(
             hosts,
-            () => this.live(),
+            () =>
+              current ? this.active(conversationId, scopeId) : remaining(idle) > 0 && this.live(),
             (authority) => {
               const scope = this.scopes.get(conversationId);
-              if (!scope?.publication || scope.id !== scopeId || !this.live()) invalid();
+              if (!scope?.publication || !this.active(conversationId, scopeId)) invalid();
               const hostIndex = scope.publication.hosts.indexOf(authority);
               if (hostIndex < 0) invalid();
               return { ...scope.publication.ack, scopeId, hostIndex };
             },
           );
-          if (!this.live()) {
+          if (!this.live() || remaining(idle) <= 0) {
             listener.close();
             invalid();
           }
           current = {
             listener,
+            idle,
             id: scopeId,
             hosts: JSON.stringify([...hosts].sort()),
           };
           this.scopes.set(conversationId, current);
         }
-        frame.scopes.push({ conversationId, scopeId, proxy: current.listener.proxy });
+        frame.scopes.push({
+          conversationId,
+          scopeId,
+          idleExpiresAt,
+          proxy: current.listener.proxy,
+        });
       }
-      if (!this.live()) invalid();
+      this.watch();
+      if (!this.live() || this.scopes.size !== scopes.length) invalid();
       if (dialLoopback && scopes.length) {
         const signal = AbortSignal.any([this.controller.signal, AbortSignal.timeout(5000)]);
         await Promise.all(
@@ -225,18 +366,36 @@ export class NetworkScopes {
         );
         if (!this.live()) invalid();
       }
+      this.pruneIdle();
+      if (this.scopes.size !== scopes.length) invalid();
       const receipt = parseServiceNetworkAck(await publish(frame, this.controller.signal), ack);
-      if (!this.live() || !this.valid(lease)) invalid();
+      this.pruneIdle();
+      if (!this.live() || !this.valid(lease) || this.scopes.size !== scopes.length) invalid();
+      let extended = false;
+      for (const [id, d] of deadlines) {
+        if (history[id]?.[0] !== d.issued || history[id]?.[1] !== d.wall) {
+          history[id] = [d.issued, d.wall];
+          extended = true;
+        }
+      }
+      if (extended) writePrivate(this.file, JSON.stringify(fence));
+      this.pruneIdle();
+      if (!this.live() || this.scopes.size !== scopes.length) invalid();
       this.lease = lease;
       for (const [conversation, scope] of this.scopes) {
+        const idle = deadlines.get(scope.id);
+        if (!idle || remaining(idle) <= 0) invalid();
+        scope.idle = idle;
         scope.listener.updatePorts(next.get(conversation)?.loopbackPorts ?? [], timing, true);
         scope.publication = { ack, hosts: next.get(conversation)?.hosts ?? [] };
       }
       this.pending = false;
       this.watch();
+      if (!this.live() || this.scopes.size !== scopes.length) invalid();
+      this.confirmedRevision = revision;
       return receipt;
     } catch (error) {
-      this.reset();
+      if (this.pending) this.reset();
       throw error;
     }
   }

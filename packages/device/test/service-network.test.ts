@@ -31,7 +31,7 @@ const snapshot = () => ({
   op: "service.network",
   ...ack,
   expiresAt: Date.now() + 30000,
-  scopes: [{ ...route, hosts: ["nas:443"] }],
+  scopes: [{ ...route, idleExpiresAt: Date.now() + 1800000, hosts: ["nas:443"] }],
 });
 const request = { op: "service.request", name: service, timeoutMs: 1000, body: "e30=", route };
 const signal = () => new AbortController().signal;
@@ -243,4 +243,35 @@ it("serves confirmed routes while the daemon is acknowledging an unchanged renew
     release();
   }
   expect(await renewal).toMatchObject({ ok: true });
+});
+
+it("closes the proxy and refuses an expired ID without an operation receipt", async () => {
+  const { send, frames } = await fixture();
+  const state = snapshot();
+  const idleExpiresAt = Date.now() + 12000;
+  const original = { ...state, scopes: state.scopes.map((s) => ({ ...s, idleExpiresAt })) };
+  expect(await send(original)).toMatchObject({ ok: true });
+  const first = frames[0]?.scopes[0];
+  if (!first) throw Error();
+  expect(first.idleExpiresAt).toBe(idleExpiresAt);
+  const socket = connect(Number(new URL(first.proxy.server).port), "127.0.0.1");
+  await once(socket, "connect");
+  socket.resume();
+  const closed = once(socket, "close");
+  const clock = vi.spyOn(Date, "now").mockReturnValue(idleExpiresAt);
+  expect(await send(request)).toMatchObject({ ok: false });
+  await closed;
+  clock.mockRestore();
+  expect(await send({ ...state, revision: 2 })).toMatchObject({
+    ok: false,
+    error: { kind: "error" },
+  });
+  expect(frames).toHaveLength(1);
+  const fresh = { ...route, scopeId: "4eff9411-743e-4e40-b648-493cad44a26c" };
+  expect(
+    await send({ ...state, revision: 3, scopes: state.scopes.map((s) => ({ ...s, ...fresh })) }),
+  ).toMatchObject({ ok: true });
+  expect(frames[1]?.scopes[0]?.proxy.password).not.toEqual(first.proxy.password);
+  expect(await send(request)).toMatchObject({ ok: false });
+  expect(await send({ ...request, route: fresh })).toMatchObject({ ok: true });
 });

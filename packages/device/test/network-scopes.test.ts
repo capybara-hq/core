@@ -33,7 +33,7 @@ function fixture() {
     service,
     revision: 1,
     expiresAt: Date.now() + 30000,
-    scopes: [{ ...route, hosts: ["nas:443"] }],
+    scopes: [{ ...route, idleExpiresAt: Date.now() + 1800000, hosts: ["nas:443"] }],
   };
   const publish = vi.fn(async ({ service, epoch, revision }: ServiceNetworkEnvelope) => ({
     service,
@@ -121,7 +121,11 @@ it("blocks same-ID authority changes", async () => {
   const { state, sync, route, stop, closed } = fixture();
   await sync();
   await expect(
-    sync({ ...state, revision: 2, scopes: [{ ...route, hosts: ["new:80"] }] }),
+    sync({
+      ...state,
+      revision: 2,
+      scopes: [{ ...route, idleExpiresAt: Date.now() + 1800000, hosts: ["new:80"] }],
+    }),
   ).rejects.toThrow();
   expect(closed).toHaveBeenCalledOnce();
   expect(stop).toHaveBeenCalledOnce();
@@ -161,9 +165,16 @@ it("cannot resurrect a proxy whose startup overlapped disconnect", async () => {
 });
 it("rotates credentials and denies the old route on narrowing", async () => {
   const { manager, state, route, open, sync, closed } = fixture();
-  await sync({ ...state, scopes: [{ ...route, hosts: ["nas:443", "other:443"] }] });
+  await sync({
+    ...state,
+    scopes: [{ ...route, idleExpiresAt: Date.now() + 1800000, hosts: ["nas:443", "other:443"] }],
+  });
   const replacement = { ...route, scopeId: randomUUID() };
-  await sync({ ...state, revision: 2, scopes: [{ ...replacement, hosts: ["nas:443"] }] });
+  await sync({
+    ...state,
+    revision: 2,
+    scopes: [{ ...replacement, idleExpiresAt: Date.now() + 1800000, hosts: ["nas:443"] }],
+  });
   expect(manager.allows(route)).toBe(false);
   expect(manager.allows(replacement)).toBe(true);
   expect(open).toHaveBeenCalledTimes(2);
@@ -206,7 +217,7 @@ it("binds observations to the committed revision and its original host order", a
   let identity!: Parameters<Parameters<NetworkScopes["sync"]>[2]>[2];
   const sync = (revision: number, hosts: string[]) =>
     manager.sync(
-      { ...state, revision, scopes: [{ ...route, hosts }] },
+      { ...state, revision, scopes: [{ ...route, idleExpiresAt: Date.now() + 1800000, hosts }] },
       { receivedAt: performance.now(), wallAt: Date.now(), transportBoundMs: 5000 },
       async (_hosts, _live, get) => {
         identity = get;
@@ -235,4 +246,116 @@ it("binds observations to the committed revision and its original host order", a
   expect(() => identity("nas:80")).toThrow();
   manager.reset();
   expect(() => identity("nas:443")).toThrow();
+});
+
+it("retires only the idle binding and rejects its retries, extensions and reuse after restart", async () => {
+  const { manager, state, route, sync, open, closed, stop, make, publish } = fixture();
+  const idleExpiresAt = Date.now() + 10000;
+  const other = {
+    conversationId: "two",
+    scopeId: randomUUID(),
+    hosts: ["other:443"],
+    idleExpiresAt: Date.now() + 60000,
+  };
+  const first = { ...route, hosts: ["nas:443"], idleExpiresAt };
+  const original = { ...state, scopes: [first, other] };
+  await sync(original);
+  expect(publish.mock.calls[0]?.[0].scopes[0]?.idleExpiresAt).toBe(idleExpiresAt);
+  vi.advanceTimersByTime(9999);
+  expect(manager.allows(route)).toBe(true);
+  vi.advanceTimersByTime(1);
+  expect(manager.allows(route)).toBe(false);
+  expect(manager.allows(other)).toBe(true);
+  expect(closed).toHaveBeenCalledOnce();
+  expect(stop).not.toHaveBeenCalled();
+  await expect(sync(original)).rejects.toThrow();
+  const stale = {
+    ...original,
+    revision: 2,
+    scopes: [{ ...first, idleExpiresAt: Date.now() + 30000 }, other],
+  };
+  await expect(sync(stale)).rejects.toThrow();
+  expect(manager.allows(other)).toBe(true);
+  const fresh = { ...first, scopeId: randomUUID(), idleExpiresAt: Date.now() + 30000 };
+  await sync({ ...state, revision: 3, scopes: [fresh, other] });
+  expect(manager.allows(fresh)).toBe(true);
+  expect(open).toHaveBeenCalledTimes(3);
+  expect(publish.mock.calls[1]?.[0].scopes[0]?.proxy).not.toEqual(
+    publish.mock.calls[0]?.[0].scopes[0]?.proxy,
+  );
+  manager.reset(true);
+  await expect(sync({ ...stale, revision: 4 }, make())).rejects.toThrow();
+});
+
+it("retains credentials on a confirmed timely extension but never extends from unchanged renewals", async () => {
+  const { manager, route, state, sync, closed, open } = fixture();
+  const original = { ...route, hosts: ["nas:443"], idleExpiresAt: Date.now() + 10000 };
+  await sync({ ...state, scopes: [original] });
+  vi.advanceTimersByTime(8000);
+  const renewed = { ...original, idleExpiresAt: Date.now() + 10000 };
+  await sync({ ...state, revision: 2, scopes: [renewed] });
+  vi.advanceTimersByTime(3000);
+  expect(manager.allows(route)).toBe(true);
+  vi.setSystemTime(Date.now() - 20);
+  await sync({ ...state, revision: 3, scopes: [renewed] });
+  vi.advanceTimersByTime(7000);
+  expect(manager.allows(route)).toBe(false);
+  expect(open).toHaveBeenCalledOnce();
+  expect(closed).toHaveBeenCalledOnce();
+});
+
+it("rejects an extension confirmed at the previous cutoff even before timer delivery", async () => {
+  const { route, state, sync, publish, closed, make } = fixture();
+  const first = { ...route, hosts: ["nas:443"], idleExpiresAt: Date.now() + 10 };
+  await sync({ ...state, scopes: [first] });
+  publish.mockImplementationOnce(async (e) => {
+    vi.setSystemTime(first.idleExpiresAt);
+    return { service: e.service, epoch: e.epoch, revision: e.revision };
+  });
+  const renewed = {
+    ...state,
+    revision: 2,
+    scopes: [{ ...first, idleExpiresAt: Date.now() + 30000 }],
+  };
+  await expect(sync(renewed)).rejects.toThrow();
+  expect(closed).toHaveBeenCalledOnce();
+  await expect(sync({ ...renewed, revision: 3 }, make())).rejects.toThrow();
+});
+
+it("caps an excessively distant idle cutoff across service lease renewals", async () => {
+  const { manager, state, route, sync, open } = fixture();
+  const scopes = [{ ...route, hosts: ["nas:443"], idleExpiresAt: Number.MAX_SAFE_INTEGER }];
+  for (let revision = 1; revision <= 36; revision++) {
+    await sync({ ...state, revision, expiresAt: Date.now() + 60000, scopes });
+    vi.advanceTimersByTime(50000);
+  }
+  expect(open).toHaveBeenCalledOnce();
+  expect(manager.allows(route)).toBe(false);
+});
+
+it("fences a narrowing whose new deadline is already past and never accepts that ID again", async () => {
+  const { manager, state, sync, route, make, closed } = fixture();
+  await sync();
+  const expired = {
+    ...state,
+    revision: 2,
+    scopes: state.scopes.map((s) => ({ ...s, idleExpiresAt: Date.now() })),
+  };
+  await expect(sync(expired)).rejects.toThrow();
+  expect(manager.allows(route)).toBe(false);
+  expect(closed).toHaveBeenCalledOnce();
+  await expect(sync({ ...state, revision: 3 }, make())).rejects.toThrow();
+});
+
+it("keeps the last confirmed idle deadline while a restarted daemon confirms an extension", async () => {
+  const { route, state, manager, make, publish, sync } = fixture();
+  const first = { ...route, hosts: ["nas:443"], idleExpiresAt: Date.now() + 10 };
+  await sync({ ...state, scopes: [first] });
+  manager.reset(true);
+  publish.mockImplementationOnce(async (e) => {
+    vi.setSystemTime(first.idleExpiresAt);
+    return { service: e.service, epoch: e.epoch, revision: e.revision };
+  });
+  await expect(sync({ ...state, revision: 2 }, make())).rejects.toThrow();
+  await expect(sync({ ...state, revision: 3 }, make())).rejects.toThrow();
 });
