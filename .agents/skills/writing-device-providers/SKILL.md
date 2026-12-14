@@ -22,6 +22,64 @@ the device's files and instance through `SandboxService`. Read
   restrictions, terminate descendants on abort and never publish the Docker socket proxy
   on a host address. Keep secrets and other orgs' identifiers out of logs and errors.
 
+### Site access and viewer authorization
+
+- Remote site actions require the owner's own device and a declared
+  `permissions.deviceAccess.siteAccess` capability. Use `requestSiteAccess` only for site
+  actions. Bind one-time approval to the exact action, canonical origin and tool call.
+  Explicit web approval can remember one action at that origin for that root conversation
+  for up to 24 hours. Unattended runs cannot use site approvals or remembered site grants,
+  even with a task grant.
+- Review the sandboxed service launch command and fail closed. Issue single-use viewer
+  tickets and refuse deleted conversations. Start the stream with the kernel's viewer
+  context from the ticket's conversation and root. Never accept that context from the panel.
+  Keep stream frames out of Redis and PG.
+- Owe the kernel's conversation-deleted notice in the deletion transaction. Deliver only
+  to that device's running sandboxed services on its current instance. Never start or resume
+  for delivery and never notify host services. Track acknowledgements per service. End delivery
+  when all acknowledge, the device is gone, or the restore window has elapsed and the machine
+  answered. Retry unreachable machines with backoff up to `NOTICE_MAX_AGE_MS`.
+
+### Private Browser sessions
+
+Follow the [Browser amendment in §6.6](../../../docs/superpowers/specs/2026-12-06-device-model-simplification-design.md).
+Only the approved platform Browser revision can receive private scopes. Keep it sandboxed.
+Treat `reportBlockedHosts` as untrusted observations. Validate the destination and ask the
+verified owner separately for each eligible private host. Neither reports nor site decisions
+grant network access.
+
+Use a separate Chromium context and authenticated proxy per authorized conversation.
+Retain the public network restrictions and allow only that scope's exact approved destinations.
+Keep private destinations closed on the shared proxy. Never share login cookies across
+contexts. Route tool calls and follow-ups by their trusted conversation and scope ID.
+Use the verified viewer's exact conversation for the panel. Reject stale tabs, mismatches
+and attempts by payloads, parents or sibling conversations to select another context.
+
+For both sandbox and Browser, bind approvals to canonical hostname and port. Resolve once
+and dial the checked numeric address. Check literals too. Before private matching, deny
+metadata, link-local, loopback and all current device interface addresses including IPv6
+and IPv4-mapped forms. Refresh interface addresses as they change. Fail closed on uncertainty.
+Direct sandbox loopback remains open. Browser access to a local service requires a separate
+live kernel grant for the exact conversation and port on `localhost`, `127.0.0.1` or `[::1]`.
+No aliases. Expire each port independently. For loopback-only changes keep the scope,
+credentials and context, close removed sockets before acknowledgement and publish new
+ports only at commit.
+
+Deliver all scopes in a single snapshot per service and enrollment. Renew with a new revision.
+Duplicates never extend the lease. Enforce the 60-second maximum and individual port expiries
+against wall and monotonic clocks. Deliver credentials only on a separate local control frame.
+On narrowing, withdrawal, run or conversation end, enrollment change, disconnect or expiry,
+close affected tunnels and detach contexts before acknowledging. Empty snapshots retire all
+scopes. Preserve unaffected scopes and public traffic. Retry missing receipts. After 30 minutes
+without tool or viewer activity retire even a remembered host's context. The next authorized
+use starts fresh and may require login.
+
+Reserve durable audit capacity before dialing. Record each successful private socket before
+forwarding, including panel traffic. Retry the same event UUID for up to 24 hours. Validate the
+authenticated enrollment, conversation, issued scope and exact host and port against 25 hours of
+issued history. Acknowledge only committed events or exact duplicates. Aggregate unique events
+per scope, host, port and server minute. Omit URL paths, credentials, content and inferred tool IDs.
+
 ## Provider declarations and rules
 
 Validate the five static booleans with `assertDeviceProviderDeclarations`. An owner is
