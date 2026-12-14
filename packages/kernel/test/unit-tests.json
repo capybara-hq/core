@@ -102,6 +102,7 @@
   "extensions/isolated-device-callbacks.test.ts",
   "extensions/isolated-device-capture.test.ts",
   "extensions/isolated-device-controls.test.ts",
+  "extensions/isolated-device-docker.test.ts",
   "extensions/isolated-device-wire.test.ts",
   "extensions/isolated-connector-child.test.ts",
   "extensions/isolated-connector-destinations.test.ts",
