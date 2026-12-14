@@ -15,6 +15,8 @@
  *   answers with exactly one message and closes the connection.
  * - A {@link ServiceControlEnvelope} from the kernel. Reply with one JSON acknowledgement
  *   and close. Never interpret plugin request bytes as a control.
+ * - A `ServiceNetworkEnvelope` from the supervisor. Close retired contexts before
+ *   replying with the matching receipt. Keep proxy credentials on this socket only.
  * - `{"kind":"stream"}`: both sides keep exchanging messages until either side closes.
  *
  * **Viewer streams.** On a stream the kernel opens for a viewer (a person's panel, through a
@@ -26,7 +28,8 @@
  * follow, unchanged and in order. A service reads only that first message as context
  * ({@link parseViewerContext}); a later message of the same shape comes from the panel and is
  * never context. Providers and the device program pass the viewer context through like any
- * stream message.
+ * stream message. Select a private context only by this exact conversation, never its root.
+ * Close its viewer connections when the scope is retired.
  *
  * **Service events.** A host service may also emit events: it connects to the unix socket named
  * by {@link DEVICE_SERVICE_EVENT_SOCKET_ENV} and writes frames ({@link encodeServiceEventFrame}),
@@ -55,9 +58,10 @@ import {
   parseTargetLaunch,
   type TargetLaunch,
 } from "./conversation-target.js";
-import { controlId, strictRecord } from "./device-control-fields.js";
+import { controlId, memberCount, strictRecord } from "./device-control-fields.js";
 import { type Deadline, parseDeadline, parseTreeStop, type TreeStop } from "./device-controls.js";
 import { validateSandboxPathShape } from "./device-provider.js";
+import { parseServiceNetworkRoute, type ServiceNetworkRoute } from "./service-network.js";
 
 /**
  * The request body the kernel sends a running service before restarting it on new files (an
@@ -243,6 +247,7 @@ export const SERVICE_CONNECTION_KINDS = [
   "stream",
   "refreshDeadline",
   "stopTree",
+  "network",
 ] as const;
 
 /** A service connection kind ({@link SERVICE_CONNECTION_KINDS}). */
@@ -504,6 +509,8 @@ export type ServiceControlEnvelope =
 export interface ServiceRequestEnvelope {
   kind: "request";
   admission?: ServiceAdmission;
+  /** Only a matching live sandbox scope can serve this route. No fallback to shared state. */
+  route?: ServiceNetworkRoute;
 }
 
 /** A service event, with its service-local sequence and decoded body. */
@@ -527,10 +534,12 @@ function onlyFields(value: Record<string, unknown>, fields: readonly string[]): 
 }
 
 function parseRequestEnvelope(value: unknown): ServiceRequestEnvelope {
-  const o = strictRecord(value, ["kind", "admission"], "service request envelope");
-  if (o.kind !== "request") throw new TypeError("Invalid service request envelope");
+  const o = strictRecord(value, ["kind", "admission", "route"], "service request envelope");
+  if (o.kind !== "request" || (o.route !== undefined && o.admission !== undefined))
+    throw new TypeError("Invalid service request envelope");
   return {
     kind: "request",
+    ...(o.route !== undefined && { route: parseServiceNetworkRoute(o.route) }),
     ...(o.admission !== undefined && { admission: parseServiceAdmission(o.admission) }),
   };
 }
@@ -571,7 +580,11 @@ export function encodeServiceRequestEnvelope(envelope: ServiceRequestEnvelope): 
 export function parseServiceRequestEnvelope(body: Uint8Array): ServiceRequestEnvelope | null {
   if (body.byteLength > DEVICE_SERVICE_MAX_MESSAGE) return null;
   try {
-    return parseRequestEnvelope(readServiceJson(body));
+    const text = SERVICE_JSON.decode(body);
+    const envelope = parseRequestEnvelope(JSON.parse(text));
+    // A routed request has exactly kind, route, conversationId and scopeId.
+    if (envelope.route && memberCount(text) !== 4) return null;
+    return envelope;
   } catch {
     return null;
   }

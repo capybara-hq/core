@@ -33,6 +33,11 @@ import {
 import type { ServiceAdmission } from "./device-service.js";
 import type { DialInHandler } from "./dial-in.js";
 import type { AddressClass } from "./network-classes.js";
+import type {
+  ServiceNetworkAck,
+  ServiceNetworkRoute,
+  ServiceNetworkSnapshot,
+} from "./service-network.js";
 
 /** Device provider extension point ref. */
 export const DEVICE_PROVIDER_EXTENSION_POINT = "device-provider@2";
@@ -1562,6 +1567,17 @@ export interface DeviceProvider {
     opts: { rules: OperationRules; ifRunning?: boolean; placement?: ServicePlacement },
     signal: AbortSignal,
   ): Promise<DeviceServiceStatus>;
+  /**
+   * Owner providers only. Relay the kernel's full replacement as flat
+   * `{ op: "service.network", ...snapshot }` on the authenticated enrollment.
+   * Never widen the service baseline. Require a matching receipt after enforcement
+   * and teardown. A missing method or uncertain receipt cannot authorize routing.
+   */
+  syncServiceNetwork?(
+    h: SandboxHandle,
+    snapshot: ServiceNetworkSnapshot,
+    signal: AbortSignal,
+  ): Promise<ServiceNetworkAck>;
   /** Stops the named service; succeeds when it is not running. */
   stopService?(h: SandboxHandle, name: string, signal: AbortSignal): Promise<void>;
   /**
@@ -1583,6 +1599,8 @@ export interface DeviceProvider {
       signal: AbortSignal;
       /** Kernel-only first-message context, separate from the plugin request body. */
       admission?: ServiceAdmission;
+      /** Kernel-only sandbox route. Never combine with host admission or take from body. */
+      route?: ServiceNetworkRoute;
     },
   ): Promise<Uint8Array>;
   /**
