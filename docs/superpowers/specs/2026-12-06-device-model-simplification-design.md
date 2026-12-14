@@ -834,7 +834,10 @@ port through `reportBlockedHosts`. The kernel validates the report and asks the 
 each eligible private destination separately. Only a verified owner session can approve or
 remember a destination. A refusal report grants nothing. Site decisions still use
 `requestSiteAccess`. The existing viewer authorization and per-conversation loopback port
-grant remain separate. A local service uses the loopback grant.
+grant remain separate. A scoped tab can use both at once. A local service requires the
+conversation's live loopback port grant. Admit only the exact granted port on `localhost`,
+`127.0.0.1` or `[::1]`. A loopback-only update keeps the context and closes connections on
+withdrawn ports before acknowledgement. Each port expires independently.
 
 **Name and address checks.** Both the sandbox and the Browser proxy bind a name approval
 to a canonical hostname and port. For each connection, resolve once, validate the selected
@@ -860,8 +863,21 @@ A duplicate cannot extend the lease. The machine enforces at most 60 seconds usi
 and monotonic time. It delivers proxy credentials only on a separate local control frame.
 Close affected tunnels and contexts when approval ends or narrows, a run or conversation
 ends, enrollment changes, the connection is lost or the lease expires. An empty snapshot
-retires every scope. Acknowledge only after enforcement and teardown. A missing receipt
+retires every scope. Close affected tunnels and detach the retired contexts before
+acknowledging. Chromium can finish closing asynchronously after the contexts are inaccessible.
+Keep unchanged scopes and public requests available during replacement. A missing receipt
 leaves delivery owed. Never widen the shared proxy or leave the sandbox to recover access.
+
+Close idle private contexts after 30 minutes without tool or viewer activity. Retire the idle
+scope even when the owner remembered the host. On the next authorized use create a fresh
+context. The owner may need to log in again.
+
+**Access audit (§6.9).** Each successful private outbound socket connection counts as one
+operation, including traffic from the live panel. Generate one UUID and reuse it on delivery
+retries. The kernel validates the event against the authenticated enrollment and the exact
+issued scope and host entry. Record each unique event once and aggregate the audit count
+per scope and host:port per minute. Store no URL paths, credentials, content or inferred tool
+IDs. An access report is an observation and never grants permission.
 
 ### 6.7 Local agents (plugins: `local-agents`)
 
