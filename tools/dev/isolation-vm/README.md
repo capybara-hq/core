@@ -98,7 +98,7 @@ Run as the same regular user that prepared the VM.
 source "$HOME/.local/state/capybara-isolation-vm/test.env"
 umask 022
 pnpm exec vitest run packages/testing/test/isolation-load.container.test.ts
-pnpm --filter @capybara-hq/testing isolation-load --profile ci --duration 60s --out /tmp/capybara-isolation-smoke
+pnpm --filter @capybara-hq/testing isolation-load --profile ci --control-only --duration 60s --out /tmp/capybara-isolation-smoke
 pnpm --filter @capybara-hq/testing isolation-load --profile ci --out /tmp/capybara-isolation-ci
 ```
 

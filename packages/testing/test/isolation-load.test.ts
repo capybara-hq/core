@@ -716,33 +716,127 @@ describe("report", () => {
       modelThroughputLoss: null,
     });
   });
-  it("invalidates both model comparisons only above the control saturation threshold", () => {
-    const control = arm("control", 0);
-    const isolated = arm("isolated", 0);
-    for (const rise of [0.2, 0.201]) {
-      control.fairness.rise = rise;
-      const results = evaluateBudgets({
+  function comparison(
+    count = 1000,
+    connector = 12,
+    first = 50,
+    baseline = 10,
+  ): IsolationLoadReport {
+    function measured(kind: "control" | "isolated") {
+      const control = kind === "control";
+      const stream = sample({
+        arm: kind,
+        workload: "model",
+        firstDeltaMs: control ? first : 52,
+        deltas: 40,
+        latencyMs: 2000,
+        endedAt: 3000,
+      });
+      const samples = [
+        sample({ phase: "warmup", latencyMs: baseline, issuedAt: 0, endedAt: 100 }),
+        sample({ latencyMs: connector }),
+        sample({ phase: "steady-b", latencyMs: 100 }),
+        sample({ phase: "steady-b", principal: "heavy" }),
+        ...Array.from({ length: control ? 1000 : count }, () => stream),
+        { ...stream, endedAt: 5001, firstDeltaMs: 500 },
+        ...Array.from({ length: 200 }, () => ({
+          ...stream,
+          phase: "steady-b" as const,
+          issuedAt: 5100,
+          endedAt: 9000,
+          firstDeltaMs: control ? 300 : 900,
+          latencyMs: control ? 2500 : 4000,
+        })),
+      ];
+      return armReport(
+        kind,
+        2,
+        {
+          samples,
+          fences: [],
+          window: { start: 500, end: 10000 },
+          heavyStartedAt: 5000,
+          offered: { ...steadyLoad(1000), heavyConcurrency: 12 },
+        },
+        samples,
+        MONITOR,
+        "ci",
+      );
+    }
+    const control = measured("control");
+    const isolated = measured("isolated");
+    const overhead = overheadOf(isolated, control);
+    const revocation = { status: "skipped", reason: "test" } as const;
+    return {
+      harness: "isolation-load",
+      version: 1,
+      profile: "ci",
+      status: "completed",
+      startedAt: control.window.start,
+      finishedAt: isolated.window.end,
+      host: { platform: "linux", arch: "x64", node: "v24", cpus: 4, memoryBytes: 1 },
+      isolation: { available: true, image: "fixture" },
+      arms: { control, isolated },
+      overhead,
+      revocation,
+      budgets: evaluateBudgets({
         tokensPerSecond: 20,
         budgets: D3_BUDGETS,
         control,
         isolated,
-        overhead: overheadOf(isolated, control),
-        revocation: { status: "skipped", reason: "test" },
-      });
-      for (const id of ["model-first-delta", "model-throughput"]) {
-        const result = results.find((b) => b.id === id);
-        expect(result).toMatchObject(
-          rise === 0.2
-            ? { status: "PASS", value: 0 }
-            : {
-                status: "invalid: host/harness saturated",
-                value: 0,
-                note: expect.stringContaining("Control rose"),
-              },
-        );
-      }
-    }
+        overhead,
+        revocation,
+      }),
+      notes: [],
+    };
+  }
+
+  it("keeps the pre-heavy budget independent of heavy saturation and crossing streams", () => {
+    const report = comparison();
+    expect(brokenReason(report)).toBeUndefined();
+    expect(report.overhead?.modelFirstDelta.p95).toBe(2);
+    expect(report.overhead?.modelThroughputLoss).toBe(0);
+    expect(report.arms.control?.modelWindows?.preHeavy.firstDelta.count).toBe(1000);
+    expect(report.arms.control?.modelWindows?.heavy.firstDelta.count).toBe(200);
+    expect(report.overhead?.heavyModel).toMatchObject({
+      addedP95Ms: 600,
+      throughputLoss: 0.375,
+      saturated: true,
+    });
+    expect(report.budgets.find((b) => b.id === "heavy-principal")?.status).toBe(
+      "invalid: host/harness saturated",
+    );
+    expect(report.budgets.filter((b) => b.id.startsWith("model-")).map((b) => b.status)).toEqual([
+      "PASS",
+      "PASS",
+    ]);
+    expect(renderMarkdown(report)).toContain("Heavy phase (diagnostic only)");
   });
+
+  it.each([
+    [12.01, 50, 10],
+    [10, 201, 10],
+    [10, 50, 0],
+  ])(
+    "rejects a saturated or uncalibrated pre-heavy window (%s, %s, %s)",
+    (connector, first, baseline) => {
+      const report = comparison(1000, connector, first, baseline);
+      for (const b of report.budgets.filter((b) => b.id.startsWith("model-"))) {
+        expect(b.status).toBe("invalid: host/harness saturated");
+        expect(b.note).toMatch(/pre-heavy/i);
+      }
+    },
+  );
+
+  it("fails a short pre-heavy sample even with abundant heavy deliveries", () => {
+    const report = comparison(999);
+    expect(brokenReason(report)).toMatch(/pre-heavy.*isolated.*999.*1000/);
+    expect(report.budgets.filter((b) => b.id.startsWith("model-")).map((b) => b.status)).toEqual([
+      "SKIPPED",
+      "SKIPPED",
+    ]);
+  });
+
   it("uses four paced intervals for model saturation with or without a heavy phase", () => {
     const control = arm("control", 0);
     const isolated = arm("isolated", 0);
@@ -1065,7 +1159,8 @@ describe("report", () => {
       "Sibling-replica revocation: 1250.00 ms (refused), grant epoch 4 -> 5.",
     );
     expect(markdown).toContain("- Measured by the harness.");
-    expect(brokenReason(report)).toBeUndefined();
+    expect(brokenReason(report)).toMatch(/Missing pre-heavy model window/);
+    expect(brokenReason({ ...report, profile: "capacity" })).toBeUndefined();
     for (const arm of [control, isolated]) {
       const empty = {
         ...arm,
@@ -1099,6 +1194,7 @@ describe("report", () => {
     expect(
       brokenReason({
         ...report,
+        profile: "capacity",
         arms: { control, isolated: { ...isolated, samples: { ...isolated.samples, ok: 0 } } },
       }),
     ).toMatch(/isolated arm produced no successful calls \(overloaded: 1\)/);

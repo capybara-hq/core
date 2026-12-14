@@ -309,7 +309,7 @@ function expectShape(report: IsolationLoadReport, replicas = 2) {
   expect(report.budgets.map((b) => b.id)).toEqual(BUDGET_IDS);
   for (const budget of report.budgets) {
     if (
-      ["heavy-principal", "model-first-delta", "model-throughput"].includes(budget.id) &&
+      budget.id === "heavy-principal" &&
       report.arms.isolated &&
       (report.arms.control?.fairness.rise ?? 0) > 0.2
     ) {
@@ -1031,7 +1031,12 @@ describe.skipIf(isolationSkip !== null)(
         diagnostics: true,
         ...SMOKE,
       });
-      expect(broken).toBeUndefined();
+      // This six-second smoke run exercises the real sample floor, including both arms.
+      expect(broken).toMatch(/Too few pre-heavy model samples in the control arm/);
+      expect(report.budgets.filter((b) => b.id.startsWith("model-")).map((b) => b.status)).toEqual([
+        "SKIPPED",
+        "SKIPPED",
+      ]);
       expect(report).toMatchObject({ upstreamMode: "split", diagnosticsEnabled: true });
       expectShape(report);
       expect(report.isolation.available).toBe(true);

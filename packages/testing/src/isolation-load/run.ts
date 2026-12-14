@@ -495,7 +495,7 @@ export async function runIsolationLoad(options: RunOptions): Promise<RunResult> 
           };
         }
         arms[kind] = {
-          ...armReport(kind, replicas, driven, samples, measured),
+          ...armReport(kind, replicas, driven, samples, measured, profile.name),
           ...(upstreamDropped !== undefined && { upstreamDropped }),
           ...(driven.offered.heavyRate && { heavyRate: driven.offered.heavyRate }),
           ...diagnostics,
