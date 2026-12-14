@@ -3,7 +3,7 @@ import { channel } from "node:diagnostics_channel";
 import { EventEmitter } from "node:events";
 import { access, cp, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { basename, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   AccountsService,
@@ -1114,6 +1114,11 @@ describe.skipIf(isolationSkip !== null)(
       } finally {
         await infra.stop();
       }
+      if (!infra.isolation) throw new Error("No isolation profile");
+      const guardRoot = dirname(infra.isolation.socketDir);
+      expect(guardRoot).not.toBe(probe.profile.stateDirectory);
+      await expect(access(guardRoot)).rejects.toMatchObject({ code: "ENOENT" });
+      await access(probe.profile.stateDirectory);
     });
 
     it("measures both arms and compares every budget", async () => {
