@@ -1,8 +1,8 @@
 import { randomUUID } from "node:crypto";
 import {
-  OPERATION_RULES_MAX_APPROVALS,
-  type SignedApproval,
-  statementDigestId,
+  DEFAULT_SANDBOX_ROOTS,
+  OPERATION_RULES_MAX_PRIVATE_HOSTS,
+  type OperationRules,
 } from "@capybara-hq/plugin-sdk";
 import { startTestPostgres, startTestRedis, type TestContainer } from "@capybara-hq/testing";
 import { Redis } from "ioredis";
@@ -30,6 +30,7 @@ import { NETWORK_ASK_CANCELLED_NOTE } from "../../src/tools/approvals.service.js
 import {
   deniedNote,
   expiredNote,
+  privateHostsFullNote,
   privateRememberedNote,
   skippedNote,
   tooManyNote,
@@ -38,14 +39,9 @@ import {
 import { ToolPipeline, type ToolStepContext } from "../../src/tools/pipeline.js";
 import { ToolAskReview } from "../../src/tools/tool-review.js";
 import { legacyDbFor } from "../helpers/conversations.js";
-import {
-  approvalSigningRequests,
-  pinTestDeviceKey,
-  signNarrowDelegation,
-} from "../helpers/device-signing.js";
 import { EnvelopeMachine as FakeMachine, type KernelReq } from "../helpers/dial-in-machine.js";
 import { onlyBuiltins } from "../helpers/disabled-tools.js";
-import { accountsFor } from "../helpers/identity.js";
+import { accountsFor, apiTokensFor } from "../helpers/identity.js";
 import { testMembers } from "../helpers/members.js";
 import { bootstrapFixture, fakeDialInPkg } from "../helpers/plugin-packages.js";
 import {
@@ -68,12 +64,12 @@ import { webCaller } from "../helpers/step-context.js";
 /**
  * The private-host ask on a device with an owner (device model simplification design §5.2, §5.3,
  * §6.2, §6.9; core#1556 phase 1 Task 11): a foreground `Bash` whose exec report names a private
- * address it was refused (`network.asks`). The run waits for the device's owner, who allows it on
- * the device by signing (remembered until revoked) or denies it. Without a delegation even the
- * automatic profiles ask the person to sign. The public internet never asks,
+ * address it was refused (`network.asks`). The owner can allow it for the run, explicitly
+ * remember it on the device or deny it. Without a covering delegation even the
+ * automatic profiles ask the owner. The public internet never asks,
  * metadata never asks, and every private host reached is audited once per (operation, host).
  * Model-fake drives the runs; a `fake-dial-in` machine answers each exec from the rules its
- * operation carries (`scope.rules.privateHosts`).
+ * operation carries (`rules.privateHosts`).
  */
 const origin = "https://cap.example";
 const CURL_ERR = "curl: (7) Failed to connect: the private address is not allowed";
@@ -134,10 +130,11 @@ interface Device {
   private: Set<string>;
   /** A misbehaving machine that reports metadata as askable (the kernel never asks it). */
   reportMetadata?: boolean;
+  blocked?: string;
 
-  /** The machine refuses every `killTagged` while set. */
+  /** The machine refuses every `kill` while set. */
   killFails?: boolean;
-  /** The tags of every `killTagged` the machine got, in order. */
+  /** The tags of every `kill` the machine got, in order. */
   kills?: string[][];
 }
 
@@ -151,41 +148,44 @@ interface Setup {
   conversationId: string;
   dev: Device;
   machine: FakeMachine;
-  signing: Awaited<ReturnType<typeof pinTestDeviceKey>>;
+  epoch: string;
 }
 
 let s: Setup;
 
 /** An exec request body as the `fake-dial-in` provider relays it: its input and admitted scope. */
-const invalidSignature = "A".repeat(96);
 interface ExecBody {
   command: string;
-  scope?: { rules?: { privateHosts?: string[]; approvals?: SignedApproval[] } };
+  rules: OperationRules;
 }
 
-/** The private hosts the exec's operation rules let it reach. */
-const allowedHosts = (args: ExecBody): string[] => [...(args.scope?.rules?.privateHosts ?? [])];
+const allowedHosts = (args: ExecBody) => args.rules.privateHosts;
 
 /** `curl <host>…`: a private host the rules do not carry is refused and reported as an ask. */
 function answer(dev: Device) {
+  const running = new Set<string>();
   return (req: KernelReq) => {
     switch (req.op) {
+      case "create":
+        return { roots: DEFAULT_SANDBOX_ROOTS };
       case "resume":
-        return "resumed";
-      case "signed":
-        return { applied: true };
-      case "killTagged": {
-        dev.kills?.push([...((req.args as { tags?: string[] }).tags ?? [])]);
-        return dev.killFails === true
+        return { state: "resumed" };
+      case "backgroundStart":
+        running.add((req.args as { tag: string }).tag);
+        return { startedAt: new Date().toISOString() };
+      case "backgroundStatus":
+        return { state: running.has((req.args as { tag: string }).tag) ? "running" : "unknown" };
+      case "kill": {
+        const { tags } = req.args as { tags: string[] };
+        dev.kills?.push([...tags]);
+        return dev.killFails
           ? { error: { kind: "error", message: "the machine could not kill now" } }
-          : {};
+          : { killed: tags.filter((tag) => running.delete(tag)), stopped: tags };
       }
       case "exec": {
         const args = req.args as ExecBody;
         const allowed = new Set(allowedHosts(args));
-        for (const proof of args.scope?.rules?.approvals ?? [])
-          if (proof.signature.signature === invalidSignature)
-            allowed.delete(proof.statement.subject);
+        if (dev.blocked) allowed.delete(dev.blocked);
         const hosts = args.command.startsWith("curl ") ? args.command.split(" ").slice(1) : [];
         const priv = hosts.filter((h) => dev.private.has(h));
         const asks = priv.filter((h) => !allowed.has(h));
@@ -211,7 +211,8 @@ async function connect(deviceId: string, credential: string, dev: Device) {
   const machine = new FakeMachine(wsUrl, credential, answer(dev), { hello: false });
   open.push(machine);
   await machine.opened;
-  machine.hello({ outsideSandbox: false, openPublic: true });
+  const epoch = randomUUID();
+  machine.hello({ consent: { epoch, revision: 1, outsideSandbox: false, hostServices: false } });
   await machine.ready;
   await waitFor(
     async () => (await redis.get(deviceLeaseKey(deviceId))) !== null,
@@ -231,14 +232,10 @@ async function connect(deviceId: string, credential: string, dev: Device) {
     10_000,
     "report stored",
   );
-  return machine;
+  return { machine, epoch };
 }
 
-async function setup(
-  over: Partial<Device> = {},
-  tools = ["Bash"],
-  profile = "request-approval",
-): Promise<Setup> {
+async function setup(over: Partial<Device> = {}, tools = ["Bash"]): Promise<Setup> {
   const login = `m-${randomUUID().slice(0, 8)}`;
   const accountId = (
     await accountsFor(db).createLocal({ login, password: PW, displayName: `Dev ${login}` })
@@ -263,13 +260,7 @@ async function setup(
     }),
   );
   const dev: Device = { private: new Set([DB, "10.0.0.7"]), ...over };
-  const machine = await connect(device.deviceId, device.credential, dev);
-  const signing = await pinTestDeviceKey(db, {
-    orgId,
-    accountId,
-    deviceId: device.deviceId,
-    origin,
-  });
+  const { machine, epoch } = await connect(device.deviceId, device.credential, dev);
   const res = await req({
     method: "POST",
     url: `/api/v1/orgs/${orgId}/agents`,
@@ -287,9 +278,9 @@ async function setup(
   const agentId = (res.json() as { agent: { id: string } }).agent.id;
   const conversationId = await createConv(req, orgId, agentId);
   await sql`UPDATE capybara.conversations
-    SET device_id = ${device.deviceId}, permission_profile = ${profile}
+    SET device_id = ${device.deviceId}, permission_profile = 'request-approval'
     WHERE id = ${conversationId}`.execute(raw);
-  return { accountId, req, ...device, agentId, conversationId, dev, machine, signing };
+  return { accountId, req, ...device, agentId, conversationId, dev, machine, epoch };
 }
 
 const curl = (hosts: string[], extra: Record<string, unknown> = {}) => ({
@@ -331,24 +322,7 @@ const asks = (conversationId = s.conversationId) =>
 const nextAsk = (conversationId = s.conversationId) =>
   waitFor(async () => (await pendingAsks(conversationId))[0], 15_000, "a pending network ask");
 
-async function signAsk(id: string) {
-  const row = await db
-    .selectFrom("approvals")
-    .select("detail")
-    .where("id", "=", id)
-    .executeTakeFirstOrThrow();
-  for (const signingRequest of approvalSigningRequests(row.detail)) {
-    const response = await s.req({
-      method: "POST",
-      url: `/api/v1/orgs/${orgId}/signing-requests/${signingRequest.id}/assertion`,
-      payload: await s.signing.sign(signingRequest.statement),
-    });
-    expect(response.statusCode, response.body).toBe(204);
-  }
-}
-
 const decide = async (id: string, payload: Record<string, unknown>) => {
-  if (payload.decision === "approve" && payload.scope === "always") await signAsk(id);
   return s.req({ method: "POST", url: `/api/v1/orgs/${orgId}/approvals/${id}/decision`, payload });
 };
 
@@ -386,6 +360,36 @@ const auditsOf = (action: string) =>
     .where("target", "=", s.deviceId)
     .execute();
 
+async function rememberHost() {
+  return withOrgScope(orgId, () =>
+    k.app.get(TransactionHost).run(async () => {
+      await k.app
+        .get(PermissionAuthorityLock)
+        .acquire({ orgId, deviceId: s.deviceId }, { kind: "write", level: "device" });
+      return k.app.get(DevicePrivateHosts).rememberLocked({
+        orgId,
+        deviceId: s.deviceId,
+        host: DB,
+        approvalId: null,
+        grantedBy: s.accountId,
+      });
+    }),
+  );
+}
+
+async function revoke(hostId: string) {
+  expect(
+    await withOrgScope(orgId, () =>
+      k.app.get(DevicePrivateHosts).revoke({
+        orgId,
+        deviceId: s.deviceId,
+        hostId,
+        actorAccountId: s.accountId,
+      }),
+    ),
+  ).toBe(true);
+}
+
 describe("the private-host ask and its outcomes", () => {
   beforeEach(async () => {
     s = await setup();
@@ -394,9 +398,12 @@ describe("the private-host ask and its outcomes", () => {
   it("asks on first private access", async () => {
     await post([curl([DB])]);
     const ask = await nextAsk();
-    expect(ask).toMatchObject({ requested_for: s.accountId, scopes: ["always"] });
+    expect(ask).toMatchObject({ requested_for: s.accountId, scopes: ["once", "always"] });
     expect(ask.detail).toMatchObject({
       class: "private",
+      machineId: s.machineId,
+      epoch: s.epoch,
+      ceilingRevision: 1,
       deviceId: s.deviceId,
       hosts: [{ host: DB, port: 5432 }],
       command: `curl ${DB}`,
@@ -421,85 +428,109 @@ describe("the private-host ask and its outcomes", () => {
       },
     });
     expect(ofType(evs, "tool_result")).toEqual([]);
-    // "Allow on this device" or "Deny": no run grant option
-    const once = await decide(ask.id, { decision: "approve", scope: "once" });
-    expect(once.statusCode).toBe(409);
-    // the public internet is open: a public host never asks
+    const invalid = await decide(ask.id, { decision: "approve", scope: "session" });
+    expect(invalid.statusCode).toBe(409);
     expect(curlExecs()).toHaveLength(1);
   });
 
-  async function storeRejectedProof() {
-    const proof = await s.signing.privateHost(DB);
-    await db
-      .insertInto("device_private_hosts")
-      .values({
-        id: randomUUID(),
-        org_id: orgId,
-        device_id: s.deviceId,
-        granted_by: s.accountId,
-        host: DB,
-        signature: JSON.stringify({
-          ...proof,
-          signature: { ...proof.signature, signature: invalidSignature },
-        }),
-      })
-      .execute();
-    return statementDigestId(proof.statement);
-  }
-
-  const submitRecovery = (id: string) =>
-    s.req({
-      method: "POST",
-      url: `/api/v1/orgs/${orgId}/approvals/${id}/decision`,
-      payload: { decision: "approve", scope: "always" },
-    });
-
-  it("a signed recovery cannot restore a revoked host", async () => {
-    await storeRejectedProof();
+  it("the owner's personal token cannot grant either scope", async () => {
     await post([curl([DB])]);
     const ask = await nextAsk();
-    await signAsk(ask.id);
-    const { id: hostId } = await db
-      .selectFrom("device_private_hosts")
-      .select("id")
-      .where("device_id", "=", s.deviceId)
-      .where("host", "=", DB)
-      .executeTakeFirstOrThrow();
-    expect(
-      await withOrgScope(orgId, () =>
-        k.app.get(DevicePrivateHosts).revoke({
-          orgId,
-          deviceId: s.deviceId,
-          hostId,
-          actorAccountId: s.accountId,
-        }),
-      ),
-    ).toBe(true);
-    const response = await submitRecovery(ask.id);
+    const { token } = await apiTokensFor(db).createPersonal(s.accountId, { name: "cli" });
+    for (const scope of ["once", "always"]) {
+      const response = await k.http.inject({
+        method: "POST",
+        url: `/api/v1/orgs/${orgId}/approvals/${ask.id}/decision`,
+        headers: { authorization: `Bearer ${token}`, "x-capybara-csrf": "1" },
+        payload: { decision: "approve", scope },
+      });
+      expect(response.statusCode, response.body).toBe(403);
+      expect(response.body).toContain("auth.session_required");
+    }
+    expect(await pendingAsks()).toMatchObject([{ id: ask.id }]);
+    expect(await remembered()).toEqual([]);
+  });
+
+  it("the owner can allow just this run without remembering the host", async () => {
+    await post([curl([DB]), curl([DB])]);
+    const ask = await nextAsk();
+    const response = await decide(ask.id, { decision: "approve", scope: "once" });
+    expect(response.statusCode, response.body).toBe(200);
+    await waitForTerminal(db, s.conversationId, 1, 20_000);
+    expect((await asks())[0]).toMatchObject({
+      decided_by: s.accountId,
+      scope: "once",
+      detail: { sessionConfirmed: true, grantedHosts: [DB] },
+    });
+    expect(await remembered()).toEqual([]);
+    expect((await results())[1]?.content).toContain("fetched");
+    await post([curl([DB])]);
+    const next = await nextAsk();
+    expect(next.id).not.toBe(ask.id);
+    expect(allowedHosts(curlExecs()[2]?.args as ExecBody)).not.toContain(DB);
+  });
+
+  async function blockedHost() {
+    const host = await rememberHost();
+    s.dev.blocked = DB;
+    await post([curl([DB])]);
+    const ask = await nextAsk();
+    expect(allowedHosts(curlExecs()[0]?.args as ExecBody)).toContain(DB);
+    return { host, ask };
+  }
+
+  const allow = (id: string) => decide(id, { decision: "approve", scope: "always" });
+
+  it("a changed machine ceiling invalidates the pending decision and rolls back the grant", async () => {
+    await post([curl([DB])]);
+    const ask = await nextAsk();
+    s.machine.event({
+      type: "consent",
+      consent: { epoch: s.epoch, revision: 2, outsideSandbox: true, hostServices: false },
+    });
+    await waitFor(
+      async () =>
+        (
+          await db
+            .selectFrom("device_machines")
+            .select("consent_revision")
+            .where("id", "=", s.machineId)
+            .executeTakeFirst()
+        )?.consent_revision === 2,
+      10_000,
+      "new machine ceiling",
+    );
+    const response = await allow(ask.id);
     expect(response.statusCode, response.body).toBe(409);
-    expect(response.body).toContain("changed. Approve again");
+    expect(await remembered()).toEqual([]);
+    expect(await auditsOf("device.private_host_granted")).toEqual([]);
+  });
+
+  it("an old owner decision cannot restore a revoked host", async () => {
+    const { host, ask } = await blockedHost();
+    await revoke(host.id);
+    const response = await allow(ask.id);
+    expect(response.statusCode, response.body).toBe(409);
     expect((await remembered()).filter((row) => !row.revoked_at)).toEqual([]);
   });
 
-  it("a signed recovery cannot replace a different row holding the same proof", async () => {
-    await storeRejectedProof();
-    await post([curl([DB])]);
-    const ask = await nextAsk();
-    await signAsk(ask.id);
-    const replacementId = randomUUID();
-    await db
-      .updateTable("device_private_hosts")
-      .set({ id: replacementId })
-      .where("device_id", "=", s.deviceId)
-      .where("host", "=", DB)
-      .executeTakeFirstOrThrow();
-    const response = await submitRecovery(ask.id);
+  it("a pending decision cannot replace a new grant for the same host", async () => {
+    const { host, ask } = await blockedHost();
+    await revoke(host.id);
+    const replacement = await rememberHost();
+    expect(replacement.id).not.toBe(host.id);
+    const response = await allow(ask.id);
     expect(response.statusCode, response.body).toBe(409);
-    expect(await remembered()).toMatchObject([{ approval_id: null, revoked_at: null }]);
+    const live = await db
+      .selectFrom("device_private_hosts")
+      .select(["id", "approval_id"])
+      .where("device_id", "=", s.deviceId)
+      .where("revoked_at", "is", null)
+      .execute();
+    expect(live).toEqual([{ id: replacement.id, approval_id: null }]);
   });
 
-  it("only one of two concurrent recoveries can replace the same proof", async () => {
-    await storeRejectedProof();
+  it("concurrent owner decisions create just one live grant and one grant audit", async () => {
     const other = await createConv(s.req, orgId, s.agentId);
     await sql`UPDATE capybara.conversations
       SET device_id = ${s.deviceId}, permission_profile = 'request-approval'
@@ -508,52 +539,43 @@ describe("the private-host ask and its outcomes", () => {
     const first = await nextAsk();
     await post([curl([DB])], other);
     const second = await nextAsk(other);
-    await signAsk(first.id);
-    await signAsk(second.id);
     const ids = [first.id, second.id];
-    const decisions = await Promise.all(ids.map(submitRecovery));
+    const decisions = await Promise.all(ids.map(allow));
     expect(decisions.map((r) => r.statusCode).sort()).toEqual([200, 409]);
-    expect(decisions.find((r) => r.statusCode === 409)?.body).toContain("changed. Approve again");
     const winner = ids[decisions.findIndex((r) => r.statusCode === 200)];
     expect(await remembered()).toMatchObject([{ approval_id: winner, revoked_at: null }]);
     expect(await auditsOf("device.private_host_granted")).toHaveLength(1);
   });
 
-  it("replaces a rejected proof so the next command reaches the host", async () => {
-    const digest = await storeRejectedProof();
+  it("the owner can revoke a blocked grant and explicitly approve a fresh one", async () => {
+    const { host, ask } = await blockedHost();
+    expect((await decide(ask.id, { decision: "deny" })).statusCode).toBe(200);
+    await waitForTerminal(db, s.conversationId, 1, 20_000);
+    await revoke(host.id);
+    delete s.dev.blocked;
     await post([curl([DB]), curl([DB])]);
-    const ask = await nextAsk();
-    const api = await s.req({ method: "GET", url: `/api/v1/orgs/${orgId}/approvals/${ask.id}` });
-    expect(api.json().approval.detail).toMatchObject({ replacingHosts: [DB] });
-    expect(api.json().approval.detail).not.toHaveProperty("predecessors");
-    expect(approvalSigningRequests(ask.detail)[0]?.statement.text?.en).toContain(
-      "Replace the invalid remembered approval",
+    const fresh = await nextAsk();
+    expect((await allow(fresh.id)).statusCode).toBe(200);
+    await waitForTerminal(db, s.conversationId, 2, 20_000);
+    expect(curlExecs().map((f) => allowedHosts(f.args as ExecBody).includes(DB))).toEqual([
+      true,
+      false,
+      true,
+    ]);
+    expect(await remembered()).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ approval_id: null, revoked_at: expect.any(Date) }),
+        expect.objectContaining({ approval_id: fresh.id, revoked_at: null }),
+      ]),
     );
-    expect((await decide(ask.id, { decision: "approve", scope: "always" })).statusCode).toBe(200);
-    await waitForTerminal(db, s.conversationId, 1, 20000);
-    const proofs = curlExecs().map((f) =>
-      (f.args as ExecBody).scope?.rules?.approvals?.find((a) => a.statement.subject === DB),
-    );
-    const ops = await db
-      .selectFrom("device_signed_ops")
-      .select("payload")
-      .where("device_id", "=", s.deviceId)
-      .execute();
-    expect(ops.map((o) => o.payload)).toContainEqual({ type: "revocations", digests: [digest] });
-    expect(proofs[0]?.signature.signature).toBe(invalidSignature);
-    expect(proofs[1]?.signature.signature).toBeTruthy();
-    expect(proofs[1]?.signature.signature).not.toBe(invalidSignature);
-    expect((await results())[1]?.content).toContain("fetched");
+    expect((await results()).at(-1)?.content).toContain("fetched");
   });
 
   it("asks again and names a remembered host the machine blocked", async () => {
-    await storeRejectedProof();
-    await post([curl([DB])]);
-    const ask = await nextAsk();
-    expect(allowedHosts(curlExecs()[0]?.args as ExecBody)).toContain(DB);
+    const { ask } = await blockedHost();
     expect(ask.detail).toMatchObject({ class: "private", hosts: [{ host: DB, port: 5432 }] });
     expect((await decide(ask.id, { decision: "deny" })).statusCode).toBe(200);
-    await waitForTerminal(db, s.conversationId, 1, 20000);
+    await waitForTerminal(db, s.conversationId, 1, 20_000);
     const text = (await results())[0]?.content;
     expect(text).toContain(DB);
     expect(text).toContain("remove and re-approve it on the device page");
@@ -642,10 +664,30 @@ describe("the private-host ask and its outcomes", () => {
   });
 });
 
-/** Selects Full access for the conversation through the route, with the device's consent. */
-async function fullAccess(conv: string): Promise<void> {
-  await signNarrowDelegation(s.req, orgId, s.deviceId, conv, s.signing);
-  const url = `/api/v1/orgs/${orgId}/conversations/${conv}/permissions`;
+/** Give automatic profiles and unattended runs authority for a different private host. */
+async function delegate(
+  target: { conversationId: string } | { taskId: string; taskUpdatedAt: string },
+) {
+  const response = await s.req({
+    method: "POST",
+    url: `/api/v1/orgs/${orgId}/devices/${s.deviceId}/delegations`,
+    payload: {
+      ...target,
+      machineId: s.machineId,
+      epoch: s.epoch,
+      ceilingRevision: 1,
+      expectedRevision: 0,
+      expiresAt: Date.now() + 3_600_000,
+      kinds: ["private-host"],
+      hosts: ["10.0.0.7"],
+    },
+  });
+  expect(response.statusCode, response.body).toBe(201);
+}
+
+async function setProfile(profile: "approve-for-me" | "full-access") {
+  await delegate({ conversationId: s.conversationId });
+  const url = `/api/v1/orgs/${orgId}/conversations/${s.conversationId}/permissions`;
   const view = (await s.req({ method: "GET", url })).json() as {
     revision: number;
     scopeRevision: string | null;
@@ -654,22 +696,29 @@ async function fullAccess(conv: string): Promise<void> {
     method: "PATCH",
     url,
     payload: {
-      profile: "full-access",
+      profile,
       expectedRevision: view.revision,
-      ...(view.scopeRevision !== null && { consentScopeRevision: view.scopeRevision }),
+      ...(profile === "full-access" &&
+        view.scopeRevision !== null && { consentScopeRevision: view.scopeRevision }),
     },
   });
   expect(res.statusCode, res.body).toBe(200);
 }
 
 describe("private addresses without a covering delegation", () => {
-  it("Approve for me asks the person to sign", async () => {
-    s = await setup({}, ["Bash"], "approve-for-me");
+  it("Approve for me asks the owner beyond the delegated host", async () => {
+    s = await setup();
+    await setProfile("approve-for-me");
     const review = vi.spyOn(k.app.get(ToolAskReview), "review");
     try {
       await post([curl([DB])]);
       const ask = await nextAsk();
-      expect(approvalSigningRequests(ask.detail)).toHaveLength(1);
+      expect(ask.detail).toMatchObject({
+        machineId: s.machineId,
+        epoch: s.epoch,
+        hosts: [{ host: DB }],
+      });
+      expect(allowedHosts(curlExecs().at(-1)?.args as ExecBody)).toEqual(["10.0.0.7"]);
       expect(review).not.toHaveBeenCalled();
       expect(await remembered()).toEqual([]);
       expect((await decide(ask.id, { decision: "deny" })).statusCode).toBe(200);
@@ -678,14 +727,19 @@ describe("private addresses without a covering delegation", () => {
     }
   });
 
-  it("Full access asks the person to sign", async () => {
+  it("Full access asks the owner beyond the delegated host", async () => {
     s = await setup();
     await post([curl(["example.com"])]);
     await waitForTerminal(db, s.conversationId, 1, 20_000);
-    await fullAccess(s.conversationId);
+    await setProfile("full-access");
     await post([curl([DB])]);
     const ask = await nextAsk();
-    expect(approvalSigningRequests(ask.detail)).toHaveLength(1);
+    expect(ask.detail).toMatchObject({
+      machineId: s.machineId,
+      epoch: s.epoch,
+      hosts: [{ host: DB }],
+    });
+    expect(allowedHosts(curlExecs().at(-1)?.args as ExecBody)).toEqual(["10.0.0.7"]);
     expect(await remembered()).toEqual([]);
     expect((await decide(ask.id, { decision: "deny" })).statusCode).toBe(200);
   });
@@ -693,12 +747,13 @@ describe("private addresses without a covering delegation", () => {
 
 describe("not asked", () => {
   it("metadata never asks", async () => {
-    // a machine that reports a metadata address as askable: the kernel never asks about it
+    // Protocol 9 rejects the entire invalid report before it can create an ask.
     s = await setup({ reportMetadata: true });
     await post([curl([METADATA, "example.com"])]);
     await waitForTerminal(db, s.conversationId, 1, 20_000);
     expect(await asks()).toEqual([]);
     expect(ofType(await eventsOf(db, s.conversationId), "network_blocked")).toEqual([]);
+    expect((await results())[0]?.isError).toBe(true);
     // a public host alone never asks either: the internet is open
     await post([curl(["example.com"])]);
     await waitForTerminal(db, s.conversationId, 2, 20_000);
@@ -721,7 +776,6 @@ describe("not asked", () => {
             host,
             approvalId: null,
             grantedBy: s.accountId,
-            signature: await s.signing.privateHost(host),
           });
       }),
     );
@@ -773,25 +827,19 @@ describe("not asked", () => {
 
   it("a device whose remembered private addresses fill the rules is not asked: revoke some", async () => {
     s = await setup();
-    const rows = await Promise.all(
-      Array.from({ length: OPERATION_RULES_MAX_APPROVALS + 1 }, async (_, i) => {
-        const host = `10.1.0.${i + 1}`;
-        return {
-          id: randomUUID(),
-          org_id: orgId,
-          device_id: s.deviceId,
-          host,
-          granted_by: s.accountId,
-          signature: JSON.stringify(await s.signing.privateHost(host)),
-        };
-      }),
-    );
+    const rows = Array.from({ length: OPERATION_RULES_MAX_PRIVATE_HOSTS }, (_, i) => ({
+      id: randomUUID(),
+      org_id: orgId,
+      device_id: s.deviceId,
+      host: `10.1.${Math.floor(i / 254)}.${(i % 254) + 1}`,
+      granted_by: s.accountId,
+    }));
     await db.insertInto("device_private_hosts").values(rows).execute();
     await post([curl([DB])]);
     await waitForTerminal(db, s.conversationId, 1, 20_000);
     expect(await asks()).toEqual([]);
     const content = (await results()).at(-1)?.content ?? "";
-    expect(content).toContain("This computer has no space for another remembered approval.");
+    expect(content).toContain(privateHostsFullNote([DB]));
   });
 
   it("at most 5 asks per run; then the too-many note", async () => {
@@ -814,47 +862,39 @@ describe("the owed kill of a revoked host", () => {
   it("a failing kill stays owed: retried, owed again by the sweep, cleared by a late acknowledgement", async () => {
     const kills: string[][] = [];
     s = await setup({ kills });
-    // a first command starts the device: its instance is what a kill is sent to
+    // Start the device before testing revocation with nothing running.
     await post([curl(["example.com"])]);
     await waitForTerminal(db, s.conversationId, 1, 20_000);
-    const hostId = await withOrgScope(orgId, () =>
-      k.app.get(TransactionHost).run(async () => {
-        await k.app
-          .get(PermissionAuthorityLock)
-          .acquire({ orgId, deviceId: s.deviceId }, { kind: "write", level: "device" });
-        return (
-          await k.app.get(DevicePrivateHosts).rememberLocked({
-            orgId,
-            deviceId: s.deviceId,
-            host: DB,
-            approvalId: null,
-            grantedBy: s.accountId,
-          })
-        ).id;
-      }),
-    );
-    const owed = async () =>
-      (
-        await db
-          .selectFrom("device_private_hosts")
-          .select(["revoked_at", "kill_tags", "kill_acked_at"])
-          .where("id", "=", hostId)
-          .executeTakeFirstOrThrow()
-      ).kill_acked_at === null;
-    // revoked with nothing running: the owed job acknowledges at once
-    expect(
-      await withOrgScope(orgId, () =>
-        k.app
-          .get(DevicePrivateHosts)
-          .revoke({ orgId, deviceId: s.deviceId, hostId, actorAccountId: s.accountId }),
-      ),
-    ).toBe(true);
-    await waitFor(async () => !(await owed()), 15_000, "the empty kill acknowledged");
+    const killState = (hostId: string) =>
+      db
+        .selectFrom("device_private_hosts")
+        .select(["kill_tags", "kill_acked_at"])
+        .where("id", "=", hostId)
+        .executeTakeFirstOrThrow();
 
-    // a kill the machine keeps refusing, owed long enough ago that its job ran out
+    const empty = await rememberHost();
+    await revoke(empty.id);
+    await waitFor(
+      async () => (await killState(empty.id)).kill_acked_at !== null,
+      15_000,
+      "the empty kill acknowledged",
+    );
+
+    // A retry must resolve a real operation tag to its original instance and enrollment.
+    const { id: hostId } = await rememberHost();
+    await post([curl([DB], { run_in_background: true })]);
+    await waitForTerminal(db, s.conversationId, 2, 20_000);
+    const background = s.machine.frames.find(
+      (f): f is KernelReq => f.type === "req" && f.op === "backgroundStart",
+    );
+    if (!background) throw new Error("Expected a background command on the machine");
+    expect(background.args).toMatchObject({ rules: { privateHosts: [DB] } });
+    const { tag } = background.args as { tag: string };
     s.dev.killFails = true;
+    await revoke(hostId);
+    expect(await killState(hostId)).toEqual({ kill_tags: [tag], kill_acked_at: null });
     await sql`UPDATE capybara.device_private_hosts
-      SET kill_tags = '{op-held-1}', kill_acked_at = NULL, revoked_at = now() - interval '11 minutes'
+      SET revoked_at = now() - interval '11 minutes'
       WHERE id = ${hostId}`.execute(raw);
     const sweep = k.app.get(PrivateHostKills);
     expect(await sweep.runOnce()).toBe(1);
@@ -866,14 +906,18 @@ describe("the owed kill of a revoked host", () => {
     expect(reowed).toHaveLength(1);
     // the job is retried while the machine refuses; the row stays owed
     await waitFor(
-      async () => kills.filter((t) => t.includes("op-held-1")).length >= 2,
+      async () => kills.filter((t) => t.includes(tag)).length >= 2,
       30_000,
       "the kill retried",
     );
-    expect(await owed()).toBe(true);
+    expect((await killState(hostId)).kill_acked_at).toBeNull();
     // a late acknowledgement clears it; the sweep owes it no more
     s.dev.killFails = false;
-    await waitFor(async () => !(await owed()), 30_000, "the kill acknowledged");
+    await waitFor(
+      async () => (await killState(hostId)).kill_acked_at !== null,
+      30_000,
+      "the kill acknowledged",
+    );
     expect(await sweep.runOnce()).toBe(0);
   });
 });
@@ -936,6 +980,12 @@ describe("sub-agents and unattended runs", () => {
       jitterSeconds: 0,
       expiresAt: null,
     });
+    const task = await db
+      .selectFrom("automations")
+      .select("updated_at")
+      .where("id", "=", taskId)
+      .executeTakeFirstOrThrow();
+    await delegate({ taskId, taskUpdatedAt: task.updated_at.toISOString() });
     await store.insertRun(db, {
       id: taskRunId,
       taskId,
@@ -995,6 +1045,7 @@ describe("sub-agents and unattended runs", () => {
       ),
     );
     expect(out).toEqual({ kind: "done" });
+    expect(allowedHosts(curlExecs()[0]?.args as ExecBody)).toEqual(["10.0.0.7"]);
     const [r] = await results();
     expect(r?.content.endsWith(`\n\n${unattendedNetworkNote([DB])}`)).toBe(true);
     expect(await asks()).toEqual([]);

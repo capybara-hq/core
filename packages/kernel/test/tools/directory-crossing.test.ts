@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { DEFAULT_SANDBOX_ROOTS } from "@capybara-hq/plugin-sdk";
 import { startTestPostgres, startTestRedis, type TestContainer } from "@capybara-hq/testing";
 import { Redis } from "ioredis";
 import { sql } from "kysely";
@@ -13,7 +14,6 @@ import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { TransactionHost } from "../../src/infra/database/transaction-host.js";
 import { DeviceProviders } from "../../src/sandbox/providers.js";
 import { legacyDbFor } from "../helpers/conversations.js";
-import { approvalSigningRequests, pinTestDeviceKey } from "../helpers/device-signing.js";
 import { EnvelopeMachine as FakeMachine, type KernelReq } from "../helpers/dial-in-machine.js";
 import { onlyBuiltins } from "../helpers/disabled-tools.js";
 import { accountsFor } from "../helpers/identity.js";
@@ -98,17 +98,19 @@ afterAll(async () => {
 });
 
 /** The machine: a repository at {@link REPO}; files are new; writes succeed. */
-function answer(req: KernelReq) {
+function answer(deviceId: string, req: KernelReq) {
   const args = req.args as { path?: string };
   switch (req.op) {
+    case "create":
+      return {
+        roots: { ...DEFAULT_SANDBOX_ROOTS, workspace: `${HOME}/.capybara/workspace/${deviceId}` },
+      };
     case "resume":
-      return "resumed";
+      return { state: "resumed" };
     case "stat":
-    case "prepareStat":
       return args.path === `${REPO}/.git` ? { size: 0, isDir: true } : null;
     case "writeFile":
-    case "prepareWriteFile":
-      return { ok: true };
+      return null;
     case "exec":
       return { exitCode: 0, stdout: "made\n", stderr: "", truncated: false, timedOut: false };
     default:
@@ -123,7 +125,8 @@ interface Setup {
   agentId: string;
   conversationId: string;
   machine: FakeMachine;
-  signing: Awaited<ReturnType<typeof pinTestDeviceKey>>;
+  machineId: string;
+  epoch: string;
 }
 let s: Setup;
 
@@ -151,10 +154,19 @@ async function setup(): Promise<Setup> {
       return { deviceId, ...issued };
     }),
   );
-  const machine = new FakeMachine(wsUrl, device.credential, answer, { hello: false });
+  const machine = new FakeMachine(
+    wsUrl,
+    device.credential,
+    (frame) => answer(device.deviceId, frame),
+    { hello: false },
+  );
   open.push(machine);
   await machine.opened;
-  machine.hello({ home: HOME });
+  const epoch = randomUUID();
+  machine.hello({
+    home: HOME,
+    consent: { epoch, revision: 1, outsideSandbox: false, hostServices: false },
+  });
   await machine.ready;
   await waitFor(
     async () => (await redis.get(deviceLeaseKey(device.deviceId))) !== null,
@@ -192,13 +204,16 @@ async function setup(): Promise<Setup> {
   expect(res.statusCode, res.body).toBe(201);
   const agentId = (res.json() as { agent: { id: string } }).agent.id;
   const conversationId = await conversation(req, agentId, device.deviceId);
-  const signing = await pinTestDeviceKey(db, {
-    orgId,
+  return {
     accountId,
+    req,
     deviceId: device.deviceId,
-    origin,
-  });
-  return { accountId, req, deviceId: device.deviceId, agentId, conversationId, machine, signing };
+    agentId,
+    conversationId,
+    machine,
+    machineId: device.machineId,
+    epoch,
+  };
 }
 
 /** A conversation of the agent on the device, whose person approves every crossing. */
@@ -238,30 +253,12 @@ const nextAsk = (conversationId = s.conversationId) =>
   );
 
 const decide = async (id: string, payload: Record<string, unknown>) => {
-  if (payload.decision === "approve") {
-    const { detail } = await db
-      .selectFrom("approvals")
-      .select("detail")
-      .where("id", "=", id)
-      .executeTakeFirstOrThrow();
-    for (const request of approvalSigningRequests(detail)) {
-      const asserted = await s.req({
-        method: "POST",
-        url: `/api/v1/orgs/${orgId}/signing-requests/${request.id}/assertion`,
-        payload: await s.signing.sign(request.statement),
-      });
-      expect(asserted.statusCode, asserted.body).toBe(204);
-    }
-  }
   return s.req({ method: "POST", url: `/api/v1/orgs/${orgId}/approvals/${id}/decision`, payload });
 };
 
 const written = (path: string) =>
   s.machine.frames.filter(
-    (f) =>
-      f.type === "req" &&
-      (f.op === "writeFile" || f.op === "prepareWriteFile") &&
-      (f.args as { path?: string }).path === path,
+    (f) => f.type === "req" && f.op === "writeFile" && (f.args as { path?: string }).path === path,
   );
 
 const directories = () =>
@@ -277,6 +274,11 @@ async function approveRepo(): Promise<string> {
   const ask = await nextAsk();
   expect((await decide(ask.id, { decision: "approve", scope: "once" })).statusCode).toBe(200);
   await waitForTerminal(db, s.conversationId, 1, 20_000);
+  expect((await commandAsks())[0]?.detail).toMatchObject({
+    sessionConfirmed: true,
+    machineId: s.machineId,
+    epoch: s.epoch,
+  });
   return ask.id;
 }
 
@@ -289,6 +291,9 @@ describe("directory crossing at conversation scope", () => {
     await write(`${REPO}/src/a.txt`);
     const ask = await nextAsk();
     expect(ask.detail).toMatchObject({
+      machineId: s.machineId,
+      epoch: s.epoch,
+      ceilingRevision: 1,
       permissionScope: { writeDirectories: [REPO], hosts: [] },
       directoryScope: "conversation",
       targetPath: `${REPO}/src/a.txt`,
@@ -375,7 +380,7 @@ describe("directory crossing at conversation scope", () => {
     );
     expect(exec).toBeDefined();
     expect((exec as KernelReq).args).toMatchObject({
-      scope: { rules: { writeRoots: expect.arrayContaining([REPO]) } },
+      rules: { writeRoots: expect.arrayContaining([REPO]) },
     });
   });
 

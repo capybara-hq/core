@@ -1,6 +1,8 @@
+import { randomUUID } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DEFAULT_SANDBOX_ROOTS, type OperationRules } from "@capybara-hq/plugin-sdk";
 import {
   createDualReplicaHarness,
   FAKE_DIAL_IN_PROTOCOL,
@@ -12,7 +14,6 @@ import type { ConversationEvent } from "../../src/conversations/events.js";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import { privateRememberedNote } from "../../src/tools/network-asks.js";
-import { approvalSigningRequests, pinTestDeviceKey } from "../helpers/device-signing.js";
 import { onlyBuiltins } from "../helpers/disabled-tools.js";
 import { accountsFor } from "../helpers/identity.js";
 import { MODEL_FAKE } from "../helpers/model-plugins.js";
@@ -54,9 +55,10 @@ interface Scene {
     status: number;
     json: Json;
   }>;
-  signing: Awaited<ReturnType<typeof pinTestDeviceKey>>;
+  accountId: string;
+  epoch: string;
   /** The exec bodies the machine got, with the private hosts their rules carried. */
-  execs: { command: string; scope?: { rules?: { privateHosts?: string[] } } }[];
+  execs: { command: string; rules: OperationRules }[];
   machine: FakeDialInMachine;
 }
 
@@ -134,25 +136,24 @@ async function scene(): Promise<Scene> {
   const { credential, deviceId } = t.json as { credential: string; deviceId: string };
 
   // the machine refuses DB unless the operation's rules carry it, and reports it either way
+  const epoch = randomUUID();
   const machine = await FakeDialInMachine.connect({
     url: `ws://127.0.0.1:${harness.replicas[0].port}/device/connect`,
     credential,
-    hello: { revision: "r1", outsideSandbox: false, openPublic: true },
+    hello: {
+      revision: "r1",
+      consent: { epoch, revision: 1, outsideSandbox: false, hostServices: false },
+    },
   });
   cleanups.push(() => machine.close());
-  const signing = await pinTestDeviceKey(db, {
-    orgId,
-    deviceId,
-    accountId: account.id,
-    origin: "https://cap.example",
-  });
-
   const execs: Scene["execs"] = [];
   machine.onRequest((body) => {
     const { op, args } = body as { op: string; args: Scene["execs"][number] };
-    if (op !== "exec") return op === "resume" ? "resumed" : null;
+    if (op === "create") return { roots: DEFAULT_SANDBOX_ROOTS };
+    if (op === "resume") return { state: "resumed" };
+    if (op !== "exec") return null;
     execs.push(args);
-    const allowed = (args.scope?.rules?.privateHosts ?? []).includes(DB);
+    const allowed = args.rules.privateHosts.includes(DB);
     return {
       exitCode: allowed ? 0 : 7,
       stdout: allowed ? "fetched\n" : "",
@@ -181,7 +182,17 @@ async function scene(): Promise<Scene> {
     .set({ device_id: deviceId, permission_profile: "request-approval" })
     .where("id", "=", conversationId)
     .execute();
-  return { db, orgId, deviceId, conversationId, call, execs, machine, signing };
+  return {
+    db,
+    orgId,
+    deviceId,
+    conversationId,
+    call,
+    execs,
+    machine,
+    accountId: account.id,
+    epoch,
+  };
 }
 
 const curl = { name: "Bash", input: { command: `curl ${DB}`, description: "Fetch" } };
@@ -226,23 +237,6 @@ async function finished(s: Scene): Promise<ConversationEvent[]> {
   );
 }
 
-async function signAsk(s: Scene, id: string) {
-  const detail = await s.db
-    .selectFrom("approvals")
-    .select("detail")
-    .where("id", "=", id)
-    .executeTakeFirstOrThrow();
-  for (const request of approvalSigningRequests(detail.detail)) {
-    const asserted = await s.call(
-      0,
-      "POST",
-      `/api/v1/orgs/${s.orgId}/signing-requests/${request.id}/assertion`,
-      await s.signing.sign(request.statement),
-    );
-    expect(asserted.status, JSON.stringify(asserted.json)).toBe(204);
-  }
-}
-
 describe("private-host ask (dual replica)", () => {
   it("asked on one replica, allowed on both at once: one decision, one remembered host, one resume, one exec", async () => {
     const s = await scene();
@@ -254,7 +248,6 @@ describe("private-host ask (dual replica)", () => {
     );
     expect(posted.status).toBe(202);
     const ask = await pendingAsk(s);
-    await signAsk(s, ask.id);
     const decision = { decision: "approve", scope: "always" };
     const url = `/api/v1/orgs/${s.orgId}/approvals/${ask.id}/decision`;
     const both = await Promise.all([
@@ -274,10 +267,21 @@ describe("private-host ask (dual replica)", () => {
     );
     const rows = await s.db
       .selectFrom("device_private_hosts")
-      .select(["host", "revoked_at"])
+      .select(["host", "revoked_at", "approval_id", "granted_by"])
       .where("device_id", "=", s.deviceId)
       .execute();
-    expect(rows).toEqual([{ host: DB, revoked_at: null }]);
+    expect(rows).toEqual([
+      { host: DB, revoked_at: null, approval_id: ask.id, granted_by: s.accountId },
+    ]);
+    const approval = await s.db
+      .selectFrom("approvals")
+      .select(["detail", "decided_by"])
+      .where("id", "=", ask.id)
+      .executeTakeFirstOrThrow();
+    expect(approval).toMatchObject({
+      decided_by: s.accountId,
+      detail: { epoch: s.epoch, ceilingRevision: 1, sessionConfirmed: true },
+    });
     const audits = await s.db
       .selectFrom("audit_events")
       .select("action")
@@ -302,7 +306,6 @@ describe("private-host ask (dual replica)", () => {
     );
     expect(posted.status).toBe(202);
     const ask = await pendingAsk(s);
-    await signAsk(s, ask.id);
     const decided = await s.call(
       1,
       "POST",
@@ -319,7 +322,7 @@ describe("private-host ask (dual replica)", () => {
     expect(results[1]).toContain("fetched");
     const curls = s.execs.filter((x) => x.command.startsWith("curl"));
     expect(curls).toHaveLength(2);
-    expect(curls[1]?.scope?.rules?.privateHosts).toContain(DB);
+    expect(curls[1]?.rules.privateHosts).toContain(DB);
     // the reached host is audited once for that command's operation
     const accessed = await s.db
       .selectFrom("audit_events")
