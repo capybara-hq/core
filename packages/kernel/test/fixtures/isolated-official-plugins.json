@@ -4,20 +4,20 @@
     {
       "name": "collab",
       "npm": "@capybara-hq/plugin-collab",
-      "version": "0.1.0-rc.18",
-      "integrity": "sha512-LK3cW5OfxQNypKTd9LbDbupPsnOBX/iK1GG2hroNHxt1Ygm9HZY5TKv2vQztWmkMcSdR/jM98MBM7ZTzBpPdWA=="
+      "version": "0.1.0-rc.19",
+      "integrity": "sha512-Zo9HE5GRDIplbPWomhVKYRu/ZCdPvFCI+XeMNoM1kwOhusWm5dDKC4UgN5FRijZqn8tCFQPSTgMV2MPxF2LhCA=="
     },
     {
       "name": "theme-cyberpunk",
       "npm": "@capybara-hq/plugin-theme-cyberpunk",
-      "version": "0.1.0-rc.23",
-      "integrity": "sha512-nFXsl/T+/uHI7r4j7T/6v4x+b8b5whunO/ASKz3CwG7/FiwT1c3cXYcdagDjLVkeqISf5vytaQMZWlPNl006RA=="
+      "version": "0.1.0-rc.24",
+      "integrity": "sha512-I4oOKIZwLZkRLukuWPgmtYozcaHT+1Nk4j5M4Y1J3CQ5CjGcQSPlxGWn5afbnFx+lrqAhl1vklPlsIE4C5Zokw=="
     },
     {
       "name": "todo",
       "npm": "@capybara-hq/plugin-todo",
-      "version": "0.1.0-rc.23",
-      "integrity": "sha512-Yy2/wRg3YVIFFadA/jmU91Bi0WdikkyZA8xlxp9NsJQv6KlhWO9IWp3PRyqsxPJzIa6Hgy3dBeWtP10SpNKJ2A=="
+      "version": "0.1.0-rc.24",
+      "integrity": "sha512-DK8LsrpTgIzvq8Nls9vNKp4Fh+gKNwjQ4jbomZ6H7DIdjL+o8OZ39dJPkIn0+noys2dUYuYyS0IOIUgFSLj0fA=="
     }
   ]
 }
