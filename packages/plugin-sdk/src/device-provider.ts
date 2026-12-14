@@ -1085,6 +1085,10 @@ export interface DeviceServiceSpec {
    * service the extension lists in `permissions.deviceAccess.hostServices`; the kernel refuses it
    * otherwise (`host_not_declared`) and when the machine's owner refused host services on it
    * (`host_consent_missing`).
+   *
+   * Only a reviewed platform plugin may run a host service. It must keep every descendant
+   * inside the assigned containment. Never escape through a detached session, double fork
+   * or reparenting. The reported containment mode grants no permission.
    */
   host?: true;
 }
@@ -1322,8 +1326,9 @@ export interface DeviceProvider {
   refreshDeadline?(h: SandboxHandle, refresh: Refresh, signal: AbortSignal): Promise<RefreshAck>;
   /**
    * Required for host services. Fence this placement and tree durably against late starts,
-   * even when unseen. Cancel queued work and confirm all descendants have exited before
-   * echoing the tree, including on retries. A `tree_ended` notice cannot discharge this stop.
+   * even when unseen. Track each tree individually. Require receipts for that exact placement
+   * and tree proving queued work is cancelled and every descendant has exited before echoing
+   * the tree, including on retries. A `tree_ended` notice cannot discharge this stop.
    * Persist exact tombstones across restarts without time or count eviction, even after
    * expiry, idle or deletion. At the placement limit seal against new launches and keep
    * processing stops. Compact only after verified retirement and installation of a new

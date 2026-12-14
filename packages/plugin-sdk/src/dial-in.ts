@@ -51,7 +51,19 @@ export type DialInMachineFrame =
       protocol: string;
       /** Random per run of the machine's program, the same on each of its connections. */
       programRunId: string;
-      program: { version: string; os: string; arch: string; bootId?: string };
+      program: {
+        version: string;
+        os: string;
+        arch: string;
+        bootId?: string;
+        /**
+         * Display only. Absence means unknown. This report never authorizes a start or
+         * proves an exit. Linux tries a systemd user scope, then a writable, owned cgroup
+         * v2 subtree. Otherwise it tracks the process group, session, PID and start time
+         * as on macOS. A live fallback reports a containment event.
+         */
+        containment?: "cgroup" | "process-group";
+      };
       /**
        * The largest frame, in UTF-8 bytes, the machine accepts; `binaryStreamData`: the machine
        * sends and accepts binary `stream-data` ({@link encodeDialInStreamData}) once the kernel's
@@ -190,6 +202,7 @@ const machineFrame = z.discriminatedUnion("type", [
       os: label,
       arch: label,
       bootId: id.optional(),
+      containment: z.enum(["cgroup", "process-group"]).optional(),
     }),
     transport: z.strictObject({
       maxFrameBytes: z.number().int().min(1024).max(Number.MAX_SAFE_INTEGER),

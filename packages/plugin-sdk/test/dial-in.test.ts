@@ -37,6 +37,22 @@ describe("parseDialInMachineFrame", () => {
     expect(parse(noBoot)).toEqual(noBoot);
   });
 
+  it("accepts only known optional containment labels in the program facts", () => {
+    const program = { ...hello().program, os: "linux" };
+    for (const containment of ["cgroup", "process-group"]) {
+      const frame = hello({ program: { ...program, containment } });
+      expect(parse(frame)).toEqual(frame);
+    }
+    for (const containment of ["systemd", "Cgroup", "", false, null, {}]) {
+      expect(() => parse(hello({ program: { ...program, containment } }))).toThrow(
+        DialInProtocolError,
+      );
+    }
+    expect(() =>
+      parse(hello({ program: { ...program, containment: "cgroup", extra: true } })),
+    ).toThrow(DialInProtocolError);
+  });
+
   it("parses res and event envelopes with any JSON body", () => {
     expect(parse({ type: "res", id: "r-1", body: null })).toEqual({
       type: "res",

@@ -771,6 +771,14 @@ export interface DeviceConsentChanged {
   type: "consent";
   consent: MachineConsent;
 }
+/**
+ * Display-only downgrade during a live connection. A new hello can report cgroup
+ * containment again. This event grants no authority and cannot acknowledge a stop.
+ */
+export interface DeviceContainmentChanged {
+  type: "containment";
+  containment: "process-group";
+}
 /** When the machine keeps itself awake: never, while operations run, or while connected. */
 export type DeviceKeepAwake = "off" | "while-busy" | "connected";
 /** The {@link DeviceKeepAwake} values. */
@@ -856,7 +864,7 @@ export interface DeviceBodies {
   hello: DeviceHello;
   req: DeviceRequestBody;
   res: DeviceResponseBody;
-  event: DeviceConsentChanged | ServiceNetworkAccess;
+  event: DeviceConsentChanged | DeviceContainmentChanged | ServiceNetworkAccess;
 }
 
 function requestBody(value: unknown): DeviceRequestBody {
@@ -936,6 +944,12 @@ function responseBody(value: unknown): DeviceResponseBody {
 function eventBody(value: unknown): DeviceBodies["event"] {
   const o = obj(value, "event body");
   if (o.type === "service.network.access") return wire(() => parseServiceNetworkAccess(o));
+  if (o.type === "containment") {
+    keys(o, ["type", "containment"]);
+    if (o.containment !== "process-group")
+      throw new DeviceProtocolError("Invalid containment downgrade");
+    return freeze({ type: "containment", containment: "process-group" });
+  }
   if (o.type !== "consent") throw new DeviceProtocolError("Unknown event type");
   keys(o, ["type", "consent"]);
   return freeze({ type: "consent", consent: consent(o.consent) });

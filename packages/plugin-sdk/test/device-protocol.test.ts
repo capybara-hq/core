@@ -239,6 +239,23 @@ describe("device protocol value guards", () => {
       expect(parseHello({ ...hello, features: "networkReport" }).features).toBeUndefined();
     });
 
+    it("accepts only a process-group downgrade as a live containment event", () => {
+      const body = { type: "containment", containment: "process-group" };
+      const event = parseDeviceFrame(body, "event");
+      expect(event).toEqual(body);
+      expect(Object.isFrozen(event)).toBe(true);
+      for (const bad of [
+        { type: "containment" },
+        { ...body, containment: "cgroup" },
+        { ...body, containment: "other" },
+        { ...body, containment: null },
+        { ...body, consent },
+        { ...body, extra: true },
+      ]) {
+        expect(() => parseDeviceFrame(bad, "event")).toThrow(DeviceProtocolError);
+      }
+    });
+
     it("a consent event carries the consent; the policy event is gone", () => {
       const event = parseDeviceFrame({ type: "consent", consent }, "event");
       expect(event).toEqual({ type: "consent", consent });
