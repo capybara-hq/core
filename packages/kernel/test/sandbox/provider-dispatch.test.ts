@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { getEventListeners } from "node:events";
 import { deviceExecTag } from "@capybara-hq/plugin-sdk";
 import { startTestPostgres, startTestRedis, type TestContainer } from "@capybara-hq/testing";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
@@ -614,4 +615,32 @@ it("rechecks the stopping binding after waiting for authenticated process eviden
       readCommandStop(db, intents, row.operation_id, { ...proof, current }),
     ).rejects.toThrow();
   });
+});
+
+it("releases both abort listeners on refusal, completion and cancellation", async () => {
+  const { authority, request, orgId, lease } = await held();
+  try {
+    await withOrgScope(orgId, async () => {
+      const abort = new AbortController();
+      const counts = () =>
+        [abort.signal, lease.signal].map((signal) => getEventListeners(signal, "abort").length);
+      const baseline = counts();
+      const bind = () => bindDeviceCall(authority, { ...request, signal: abort.signal });
+      authority.grantLive.mockReturnValueOnce(false);
+      await expect(bind()).rejects.toThrow();
+      expect(counts()).toEqual(baseline);
+      const first = await bind();
+      expect(counts()).toEqual(baseline.map((count) => count + 1));
+      first.dispose();
+      first.dispose();
+      expect(counts()).toEqual(baseline);
+      await expect(first.check()).rejects.toThrow();
+      const next = await bind();
+      abort.abort();
+      expect(next.signal.aborted).toBe(true);
+      expect(counts()).toEqual(baseline);
+    });
+  } finally {
+    await lease.release();
+  }
 });

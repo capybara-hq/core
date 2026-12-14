@@ -8,6 +8,7 @@ import type { DeviceProviderSelection } from "../devices/device-provider-selecti
 import type { DeviceBinding } from "../extensions/isolated/codecs/device-controls.js";
 import type { KernelDb } from "../infra/database/kernel-db.js";
 import { currentScope } from "../infra/database/org-scope.js";
+import { linkSignals } from "../linked-signal.js";
 import type { SandboxLease, SandboxLeases } from "./leases.js";
 import type { SandboxOperationIntents } from "./operation-intents.js";
 import type {
@@ -41,6 +42,8 @@ export interface BoundDeviceCall<Method extends DeviceMethod = DeviceMethod> {
   /** Absolute, on the same monotonic clock as CodecInvocation. */
   readonly parentDeadline: number;
   readonly signal: AbortSignal;
+  /** The host releases the binding in finally, after the last stream or callback. */
+  readonly dispose: () => void;
   readonly check: () => Promise<void>;
 }
 
@@ -120,7 +123,6 @@ export async function bindDeviceCall<M extends HeldMethod | AllocationMethod>(
   const principal = Object.freeze({ ...request.principal });
   const connection = gateway && Object.freeze({ ...gateway.connection });
   const current = gateway?.current;
-  const signal = AbortSignal.any([request.signal, lease.signal]);
   const point = DEVICE_PROVIDER_EXTENSION_POINT;
   if (!heldMethods.some((allowed) => allowed === method)) {
     // A creating row and cap-device-<id> cannot identify an allocation after a crash.
@@ -142,6 +144,8 @@ export async function bindDeviceCall<M extends HeldMethod | AllocationMethod>(
   )
     refused();
 
+  const linked = linkSignals([request.signal, lease.signal]);
+  const { signal } = linked;
   function active() {
     if (
       scopedOrg() !== orgId ||
@@ -217,7 +221,12 @@ export async function bindDeviceCall<M extends HeldMethod | AllocationMethod>(
       refused();
     active();
   }
-  await check();
+  try {
+    await check();
+  } catch (error) {
+    linked.dispose();
+    throw error;
+  }
   return Object.freeze({
     revision,
     point,
@@ -232,6 +241,7 @@ export async function bindDeviceCall<M extends HeldMethod | AllocationMethod>(
     method,
     parentDeadline,
     signal,
+    dispose: () => linked.abort(),
     check,
   });
 }
