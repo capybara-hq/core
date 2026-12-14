@@ -26,7 +26,6 @@ import {
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import { ConversationDevices } from "../../src/devices/conversation-devices.js";
-import { ExtensionHost } from "../../src/extensions/host.js";
 import { ExtensionPointDefaults } from "../../src/extensions/point-defaults.js";
 import { InboxItemsService } from "../../src/inbox/inbox-items.service.js";
 import { asPlatform, withOrgScope } from "../../src/infra/database/org-scope.js";
@@ -42,10 +41,12 @@ import {
   createConv,
   createOrgWithProviders,
   enableExtensions,
+  observeFixtureGrants,
   PW,
   type Req,
   runConfig,
   session,
+  setFixtureExtensionEnabled,
   startKernel,
   type TestKernel,
   waitFor,
@@ -121,7 +122,7 @@ beforeAll(async () => {
     { deviceId: device, ready: true, models: [], efforts: [], modes: [], defaults: {} },
   ]);
   // The target can serve before this replica observes the fixture's committed grants.
-  await observeFixtureGrants();
+  await observeFixtureGrants(k);
   const points = k.app.get(ExtensionPointDefaults);
   await waitFor(
     () => withOrgScope(orgId, () => points.serves(orgId, TARGET_POINT, EXT)),
@@ -131,7 +132,7 @@ beforeAll(async () => {
 });
 
 afterEach(async () => {
-  await setTargetEnabled(true);
+  await setFixtureExtensionEnabled(k, raw, orgId, EXT, true);
 });
 
 afterAll(async () => {
@@ -142,21 +143,6 @@ afterAll(async () => {
 });
 
 const errCode = (r: { json(): unknown }) => (r.json() as { error?: { code?: string } }).error?.code;
-
-async function observeFixtureGrants() {
-  // biome-ignore lint/complexity/useLiteralKeys: drive the replica's real grant poll.
-  expect(await k.app.get(ExtensionHost)["grantEpoch"].refreshAfterCommit()).toBeDefined();
-}
-
-/** Switches the target's extension on or off in the org. */
-async function setTargetEnabled(enabled: boolean) {
-  await withOrgScope(orgId, () =>
-    sql`UPDATE capybara.component_org_switches SET enabled = ${enabled}
-      WHERE kind = 'extension' AND component_id = ${EXT} AND org_id = ${orgId}`.execute(raw),
-  );
-  // Restoring the switch also advances the epoch. Settle it before the next mirror call.
-  if (enabled) await observeFixtureGrants();
-}
 
 interface ConversationOut {
   id: string;
@@ -329,7 +315,7 @@ describe("lists, reads and search", () => {
 
   it("hides them while the target is disabled and shows them again after", async () => {
     const ext = await external("Rotate the keys");
-    await setTargetEnabled(false);
+    await setFixtureExtensionEnabled(k, raw, orgId, EXT, false);
     expect((await list(owner)).map((r) => r.id)).not.toContain(ext);
     expect((await list(owner, "?q=Rotate")).map((r) => r.id)).toEqual([]);
     expect((await groups(owner)).groups.some((g) => g.target !== null)).toBe(false);
@@ -348,7 +334,7 @@ describe("lists, reads and search", () => {
     expect(stream.status).toBe(404);
     stream.close();
 
-    await setTargetEnabled(true);
+    await setFixtureExtensionEnabled(k, raw, orgId, EXT, true);
     expect((await list(owner)).map((r) => r.id)).toContain(ext);
     expect((await groups(owner)).groups.some((g) => g.target !== null)).toBe(true);
     const again = await owner({
@@ -478,7 +464,7 @@ describe("references, archive and the Platform tool", () => {
   it("an external conversation whose target is off cannot be referenced", async () => {
     const ext = await external("Not now");
     const conv = await chat("Elsewhere");
-    await setTargetEnabled(false);
+    await setFixtureExtensionEnabled(k, raw, orgId, EXT, false);
     const r = await owner({
       method: "POST",
       url: `/api/v1/orgs/${orgId}/conversations/${conv}/messages`,
@@ -626,13 +612,13 @@ describe("the inbox", () => {
     };
     // Reproduce a previous test switching the target off and back on. Deliver the
     // next grant poll after the inbox write, just before the mirror's final fence.
-    await setTargetEnabled(false);
-    await setTargetEnabled(true);
+    await setFixtureExtensionEnabled(k, raw, orgId, EXT, false);
+    await setFixtureExtensionEnabled(k, raw, orgId, EXT, true);
     const inbox = k.app.get(InboxItemsService);
     const post = inbox.post.bind(inbox);
     const poll = vi.spyOn(inbox, "post").mockImplementationOnce(async (...args) => {
       const item = await post(...args);
-      await observeFixtureGrants();
+      await observeFixtureGrants(k);
       return item;
     });
     try {
