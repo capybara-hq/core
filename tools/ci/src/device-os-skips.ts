@@ -77,6 +77,7 @@ export const expectedSkips = {
   ],
   darwin: [
     ...shared,
+    "host-exit.test.ts > filters only flagged kernel threads and retains live user helpers",
     "operation-supervisor.test.ts > recovers Linux process-group handoff only after the last descendant exits (new session false)",
     "operation-supervisor.test.ts > recovers Linux process-group handoff only after the last descendant exits (new session true)",
     "runtime-backend-linux.test.ts > Linux login probe runs a real sandboxed command: its write reaches the machine; nothing is left",
