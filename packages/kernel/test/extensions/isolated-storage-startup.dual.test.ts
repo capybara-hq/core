@@ -62,7 +62,7 @@ it("starts three required stores when a sibling publishes during both other prob
   );
   const config = { ...base, db: await prepareRlsTestDb({ ...base.db, rls: "enforce" }) };
 
-  const admitting = new AsyncLocalStorage<true>();
+  const admitting = new AsyncLocalStorage<boolean>();
   // Only the sandbox adapter is substituted. Run both the private probe and the
   // final readiness check through the host's real deployment grant cache.
   vi.mocked(isolatedRevision).mockImplementation(async (options) => ({
@@ -77,10 +77,12 @@ it("starts three required stores when a sibling publishes during both other prob
         revokeOrg: vi.fn(),
         beginDrain: async () => {},
       } as never);
+      let initial = true;
       options.storageGate?.bind(
         async (signal) => {
-          const call = await admitting.run(true, () => options.authorize(undefined, { signal }));
+          const call = await admitting.run(initial, () => options.authorize(undefined, { signal }));
           if (!call) throw new Error("Storage probe refused");
+          initial = false;
           call.release();
         },
         () => ctx.config,
@@ -110,6 +112,7 @@ it("starts three required stores when a sibling publishes during both other prob
       }),
     );
     const joining = new AsyncLocalStorage<(typeof replicas)[number]>();
+    cleanups.push(async () => joining.disable());
     vi.spyOn(authorization, "readIsolatedGrant").mockImplementation(async (db, scope) => {
       const replica = joining.getStore();
       if (!replica || !admitting.getStore()) return read(db, scope);
@@ -144,6 +147,7 @@ it("starts three required stores when a sibling publishes during both other prob
     await Promise.all(starts);
     for (const replica of replicas) expect(replica.host.current(name)?.storageReady?.()).toBe(true);
     for (const { reads } of peers) {
+      expect(reads).toHaveLength(2);
       expect(reads[0]).toBeDefined();
       expect(reads[1]).toBeDefined();
       expect(reads[1]).not.toBe(reads[0]);
