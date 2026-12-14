@@ -1495,6 +1495,11 @@ export interface DeviceInstancesTable {
  * what the kernel's former local provider kept here (a provider keeps its own machine facts).
  */
 export interface DeviceMachinesTable {
+  debt_commitment: NullableText;
+  debt_attempt: NullableText;
+  debt_attempt_at: TsNullable;
+  debt_snapshot: NullableText;
+  debt_cursor: NullableText;
   pending_ceiling_reductions: ColumnType<
     {
       lower: import("@capybara-hq/plugin-sdk").LowerCeiling;
@@ -1609,6 +1614,7 @@ export interface DeviceWorkBindingsTable {
 }
 
 export interface DeviceEnrollmentDebtsTable {
+  boot_id: NullableText;
   org_id: string;
   device_id: string;
   account_id: string;

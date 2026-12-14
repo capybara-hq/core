@@ -5,20 +5,37 @@ ALTER TABLE device_work_bindings ADD COLUMN IF NOT EXISTS machine_id uuid,
 UPDATE device_work_bindings b SET machine_id=p.machine_id, epoch=p.epoch
 FROM device_service_placements p WHERE b.machine_id IS NULL AND b.org_id=p.org_id
   AND b.device_id=p.device_id AND b.account_id=p.account_id AND b.placement_id=p.placement_id;
-UPDATE device_work_bindings b SET machine_id=m.id, epoch=m.consent->>'epoch'
+UPDATE device_work_bindings b SET machine_id=m.id, epoch=coalesce(nullif(m.consent->>'epoch',''),'unknown-at-cutover')
 FROM sandbox_operation_intents i JOIN device_machines m ON m.id=i.instance_machine_id
   AND m.org_id=i.org_id AND m.device_id=i.device_id
 WHERE b.machine_id IS NULL AND b.org_id=i.org_id AND b.device_id=i.device_id
   AND b.account_id=m.account_id AND b.instance_id=i.instance_id AND b.tag=i.tag;
 
+-- A cleared command consent has no recoverable epoch. Preserve its exact machine
+-- and journal tag, but never infer a usable epoch from a different enrollment.
+ALTER TABLE device_work_bindings DROP CONSTRAINT IF EXISTS device_work_origin;
+ALTER TABLE device_work_bindings ADD CONSTRAINT device_work_origin CHECK (
+  status='stopped' OR (machine_id IS NOT NULL AND epoch IS NOT NULL AND epoch<>'')
+);
+-- Only the settlement verifier is retained. Attempts are single use across replicas.
+ALTER TABLE device_machines
+  ADD COLUMN IF NOT EXISTS debt_commitment text CHECK (debt_commitment ~ '^[0-9a-f]{64}$'),
+  ADD COLUMN IF NOT EXISTS debt_attempt uuid,
+  ADD COLUMN IF NOT EXISTS debt_attempt_at timestamptz,
+  ADD COLUMN IF NOT EXISTS debt_snapshot text,
+  ADD COLUMN IF NOT EXISTS debt_cursor text;
+
 -- Detached obligations have no live delivery target. Keep exact identities until proof,
 -- explicit owner retirement or final device erasure, independent of the placement slot.
 CREATE TABLE IF NOT EXISTS device_enrollment_debts (
   org_id text NOT NULL, device_id text NOT NULL, account_id text NOT NULL,
-  machine_id uuid NOT NULL, epoch text NOT NULL, id text NOT NULL,
+  machine_id uuid NOT NULL, epoch text NOT NULL CHECK (epoch<>''), id text NOT NULL,
+  boot_id text,
   placement_id text, service text, tree_id text, tag text, instance_id text,
   created_at timestamptz NOT NULL DEFAULT now(),
   PRIMARY KEY (org_id, machine_id, id),
+  FOREIGN KEY (org_id) REFERENCES orgs(id) ON DELETE CASCADE,
+  -- Terminal device erasure must audit and discard debt before deleting the device.
   FOREIGN KEY (org_id, device_id, account_id) REFERENCES devices(org_id, id, owner_account_id) ON DELETE RESTRICT,
   CHECK ((tag IS NOT NULL AND instance_id IS NOT NULL AND placement_id IS NULL AND service IS NULL AND tree_id IS NULL)
     OR (tag IS NULL AND placement_id IS NOT NULL AND service IS NOT NULL))
