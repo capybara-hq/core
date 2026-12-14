@@ -324,10 +324,12 @@ export function instanceLimitsJson(
   applied: AppliedLimits | null,
   unapplied?: AppliedLimits,
   pending?: AppliedLimits,
+  networkGeneration?: number,
 ): string | null {
   if (applied === null && unapplied === undefined && pending === undefined) return null;
   return JSON.stringify({
     ...(applied !== null && appliedOf(applied)),
+    ...(networkGeneration !== undefined && { networkGeneration }),
     ...(unapplied !== undefined && { unapplied: appliedOf(unapplied) }),
     ...(pending !== undefined && { pending: appliedOf(pending) }),
   });

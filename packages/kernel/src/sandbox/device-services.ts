@@ -114,6 +114,7 @@ export class DeviceServices {
     orgId: string,
     deviceId: string,
     name: string,
+    h: SandboxHandle,
     p: Pick<DeviceServiceMethods, "declarations">,
     signal: AbortSignal,
     send: (rules: OperationRules, signal: AbortSignal) => Promise<T>,
@@ -125,7 +126,7 @@ export class DeviceServices {
         // abort-any(short): caller and the service lock, released at the end of this send
         const combined = AbortSignal.any([signal, held.lost]);
         const { pending } = await this.atServiceAdmission(orgId, deviceId, async () => {
-          const { network } = await this.sandbox.devicePolicy({ orgId, deviceId });
+          const network = await this.sandbox.verifiedNetwork(orgId, deviceId, h);
           const rules = baselineRules(p.declarations, network);
           return this.dispatch(combined, () => send(rules, combined));
         });
@@ -159,21 +160,29 @@ export class DeviceServices {
       requireServices,
       (h, p, sig) => {
         const ensure = p.ensureService as NonNullable<typeof p.ensureService>;
-        return this.withBaseline(use.orgId, use.deviceId, spec.name, p, sig, async (rules, s) => {
-          const status = await (opts.ifRunning === true
-            ? ensure(h, nameOnlySpec(spec.name), { ifRunning: true, rules }, s)
-            : ensure(h, spec, { rules }, s));
-          if (spec.name === BROWSER_SERVICE && opts.browser)
-            await this.browserNetwork.ensured(
-              opts.browser,
-              status,
-              deviceServiceFilesDigest(spec.files),
-              p,
-              h,
-              s,
-            );
-          return status;
-        });
+        return this.withBaseline(
+          use.orgId,
+          use.deviceId,
+          spec.name,
+          h,
+          p,
+          sig,
+          async (rules, s) => {
+            const status = await (opts.ifRunning === true
+              ? ensure(h, nameOnlySpec(spec.name), { ifRunning: true, rules }, s)
+              : ensure(h, spec, { rules }, s));
+            if (spec.name === BROWSER_SERVICE && opts.browser)
+              await this.browserNetwork.ensured(
+                opts.browser,
+                status,
+                deviceServiceFilesDigest(spec.files),
+                p,
+                h,
+                s,
+              );
+            return status;
+          },
+        );
       },
       signal,
     );
@@ -197,7 +206,9 @@ export class DeviceServices {
     if (!applied) {
       const found = await this.status(use, name, signal);
       if (found?.state === "stopped") return found;
-      applied = (await this.sandbox.applyLimitsIfRunning(use, signal)) === "applied";
+      const result = await this.sandbox.applyLimitsIfRunning(use, signal);
+      if (result === "not_running") return null;
+      applied = result === "applied";
     }
     // The post-apply ensure has its own budget even when the wait spent the caller's.
     return this.ifRunningEnsure(
@@ -216,6 +227,8 @@ export class DeviceServices {
     signal: AbortSignal,
   ): Promise<DeviceServiceStatus | null> {
     assertServiceName(name);
+    if ((await this.sandbox.applyLimitsIfRunning({ orgId, deviceId }, signal)) === "not_running")
+      return null;
     return this.ifRunningEnsure(orgId, deviceId, name, signal);
   }
 
@@ -237,7 +250,7 @@ export class DeviceServices {
       async (p, h, sig) => {
         requireServices(p);
         const ensure = p.ensureService as NonNullable<typeof p.ensureService>;
-        return this.withBaseline(orgId, deviceId, name, p, sig, (rules, s) =>
+        return this.withBaseline(orgId, deviceId, name, h, p, sig, (rules, s) =>
           ensure(h, nameOnlySpec(name), { ifRunning: true, rules }, s),
         );
       },
@@ -282,7 +295,7 @@ export class DeviceServices {
           "The provider cannot verify the running service's project reach.",
         );
       const ensure = p.ensureService.bind(p);
-      const status = await this.withBaseline(orgId, deviceId, name, p, signal, (rules, s) =>
+      const status = await this.withBaseline(orgId, deviceId, name, h, p, signal, (rules, s) =>
         ensure(h, nameOnlySpec(name), { ifRunning: true, rules }, s),
       );
       if (status.state !== "running") throw notRunning();
@@ -297,6 +310,7 @@ export class DeviceServices {
             "not_running",
             "Device service authority changed. Retry with its current settings.",
           );
+        await this.sandbox.verifiedNetwork(orgId, deviceId, h);
         return this.dispatch(signal, () => send(route));
       },
       name === BROWSER_SERVICE ? browser : undefined,
@@ -354,6 +368,8 @@ export class DeviceServices {
     signal: AbortSignal,
     browser?: BrowserCall,
   ): Promise<Uint8Array> {
+    if ((await this.sandbox.applyLimitsIfRunning(use, signal)) === "not_running")
+      throw notRunning();
     const current = await this.sandbox.currentInstance(use.deviceId);
     if (!current) throw notRunning();
     const r = await this.sandbox.ifRunning(

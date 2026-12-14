@@ -120,6 +120,7 @@ import {
   providerLimits,
   readInstanceLimits,
   sameApplied,
+  sameAppliedExact,
 } from "./modes.js";
 import { baselineRules } from "./operation-rules.js";
 import type { HeldDeviceContextEvidence } from "./permission-context-types.js";
@@ -273,13 +274,46 @@ function unsupportedNetwork(p: DeviceProviderEntry, want: DeviceLimits): boolean
   return !owner && !egressAllowlist && want.network.kind === "allowlist";
 }
 
+/** Row generations also advance for bookkeeping. Equivalent readers must keep the same
+ * network token until a new baseline is committed, regardless of their arrival order. */
+function networkGeneration(row: Row): number | undefined {
+  const generation = (row.instance_limits as { networkGeneration?: unknown } | null)
+    ?.networkGeneration;
+  return typeof generation === "number" &&
+    Number.isSafeInteger(generation) &&
+    generation >= 0 &&
+    generation <= row.generation
+    ? generation
+    : undefined;
+}
+
+function publishedLimits(want: DeviceLimits, fence: Fence) {
+  // The fenced write that records success commits this generation.
+  return instanceLimitsJson(appliedOf(want), undefined, undefined, fence.gen + 1);
+}
+
+function uncertainResume(
+  row: Row | undefined,
+  p: DeviceProviderEntry,
+): row is Row & { handle: SandboxHandle; status: "suspended" } {
+  return (
+    row?.status === "suspended" &&
+    row.provider === p.plugin &&
+    row.handle !== null &&
+    readInstanceLimits(row.instance_limits).pending !== null
+  );
+}
+
 /** A pending wider request may already have landed. Unknown prior policy is unsafe too. */
 function narrowing(row: Row, want: DeviceLimits): boolean {
   const rec = readInstanceLimits(row.instance_limits);
   const target = appliedOf(want);
   return (
     target.network.kind === "allowlist" &&
-    (rec.applied === null || appliedWider(rec.applied, target) || appliedWider(rec.pending, target))
+    (rec.pending !== null ||
+      networkGeneration(row) === undefined ||
+      rec.applied === null ||
+      appliedWider(rec.applied, target))
   );
 }
 
@@ -957,12 +991,49 @@ export class SandboxService {
 
   private mustApply(row: Row, want: DeviceLimits): boolean {
     const rec = readInstanceLimits(row.instance_limits);
-    const target = appliedOf(want);
     return (
+      networkGeneration(row) === undefined ||
       rec.pending !== null ||
-      !sameApplied(rec.applied, target) ||
-      appliedWider(rec.applied, target) ||
-      appliedLacksHost(rec.applied, target)
+      !sameAppliedExact(rec.applied, appliedOf(want))
+    );
+  }
+
+  /** Run inside final admission, under the authority lock. An old holder may never
+   * publish a freshly read policy under the token of a different publication. */
+  async verifiedNetwork(orgId: string, deviceId: string, h: SandboxHandle): Promise<DeviceNetwork> {
+    const subject = { orgId, deviceId };
+    const row = await this.db
+      .selectFrom("device_instances as i")
+      .innerJoin("devices as d", "d.id", "i.device_id")
+      .selectAll("i")
+      .where("i.device_id", "=", deviceId)
+      .where("i.org_id", "=", orgId)
+      .where("d.org_id", "=", orgId)
+      .whereRef("i.provider", "=", "d.provider")
+      .where("d.deleted_at", "is", null)
+      .executeTakeFirst();
+    const token = h.networkFence?.token;
+    if (
+      row?.status === "running" &&
+      row.handle &&
+      row.fs_status !== "lost" &&
+      token !== undefined &&
+      token === networkGeneration(row) &&
+      canonicalJson(bareHandle(row.handle)) === canonicalJson(bareHandle(h))
+    ) {
+      const rec = readInstanceLimits(row.instance_limits);
+      const policy = await this.devicePolicy(subject);
+      if (rec.applied && !rec.pending && sameAppliedExact(rec.applied, policy)) {
+        const provider = this.providers.forDevice(row.provider);
+        if (provider) {
+          baselineRules(provider.impl.declarations, rec.applied.network);
+          return rec.applied.network;
+        }
+      }
+    }
+    throw new DeviceAccessError(
+      "not_running",
+      "Device network authority changed. Retry with the current settings.",
     );
   }
 
@@ -1056,6 +1127,15 @@ export class SandboxService {
         return { kind: "other_instance" };
       }
       if (!this.usable(row, p, null)) return { kind: "not_running", status: row.status };
+      // Legacy ready rows must publish under the exclusive lease before shared access.
+      // Pending rows may still be needed for stop/status, but confer no rules token.
+      if (
+        networkGeneration(row) === undefined &&
+        !readInstanceLimits(row.instance_limits).pending
+      ) {
+        await this.applyLimitsIfRunning({ deviceId, orgId: row.org_id }, signal);
+        continue;
+      }
       // the instance this check saw: its handle plus `created_at` (never `generation`, which
       // every lease bumps)
       const want: Instance = { handle: row.handle, createdAt: row.created_at.getTime() };
@@ -1127,6 +1207,14 @@ export class SandboxService {
         "capability_missing",
         "This device's provider cannot open streams to device services; choose a device on a provider that supports them.",
       );
+    try {
+      if ((await this.applyLimitsIfRunning({ orgId, deviceId }, signal)) === "not_running")
+        throw streamUnavailable();
+    } catch (err) {
+      if (err instanceof ApiError && err.code === "device.provider_no_allowlist")
+        throw streamUnavailable(err.message);
+      throw err;
+    }
     const row = () =>
       this.db
         .selectFrom("device_instances")
@@ -1147,8 +1235,11 @@ export class SandboxService {
       await lease.release();
       throw err;
     }
+    const publication = after && networkGeneration(after);
     if (
       !after ||
+      publication === undefined ||
+      readInstanceLimits(after.instance_limits).pending !== null ||
       !this.usable(after, p, null) ||
       after.created_at.getTime() !== before.created_at.getTime()
     ) {
@@ -1187,7 +1278,7 @@ export class SandboxService {
       throw abortReason(sig);
     }
     return {
-      h: forDispatch(after.handle, after.generation),
+      h: forDispatch(after.handle, publication),
       p: {
         openStream: impl.openStream.bind(impl),
         declarations: impl.declarations,
@@ -1408,27 +1499,17 @@ export class SandboxService {
   }
 
   /**
-   * Applies the device's current limits to its running instance now, as the exclusive step of a
-   * use does ({@link ensure}: the fence moves, then {@link applyLimits}, the provider's `update`
-   * or a recreate on the kept files), without waiting for the next use: a device allowlist written
-   * outside a tool call (the panel's allow, browser use spec §7) reaches the running services. It
-   * never creates, resumes or rebuilds an instance: without a running one (none, suspended, being
-   * created or destroyed, files lost) there is nothing to apply and the next use's resume applies
-   * the limits. Nothing is done when the limits already apply (no lease is taken, so open viewers
-   * stay).
+   * Refresh the running instance under an exclusive lease. A service or viewer may never
+   * create, wake or replace it. A suspended row with pending rules could still be running
+   * after a lost resume reply, so re-establish suspension before reporting not_running.
+   * A narrowing-only probe may defer a widening until it knows the service is running.
    *
-   * The exclusive lease is taken with intent. Only the wait is bounded by `signal` and by
-   * `sandbox.lockWaitSeconds` (`sandbox.busy` after that: a tool call holding the device keeps
-   * it, and the next use applies the limits); an abort there reaches no provider. The apply under
-   * the lease has its own budget (the lifecycle steps' {@link SWEEP_OP_TIMEOUT_MS} and the lease's
-   * signal), never what is left of the caller's, so a long wait does not cut an `update` or a
-   * recreate short. Taking the lease ends the device's stream holds (ruling R7), so viewers
-   * reconnect to the service as it runs afterwards. A device deleted meanwhile is left alone.
-   * `applied` with the instance now recorded (a new one after a recreate), `unchanged` when
-   * nothing had to be applied, `not_running` without a running instance.
+   * The caller's budget bounds the lease wait. After acquisition, use the lifecycle budget
+   * so time spent waiting cannot interrupt the publication. Taking the exclusive lease ends
+   * stream holds. A matching committed publication leaves viewers undisturbed.
    */
   async applyLimitsIfRunning(
-    use: SandboxUseContext,
+    use: Pick<SandboxUseContext, "deviceId" | "orgId">,
     signal: AbortSignal,
     narrowingOnly = false,
   ): Promise<"applied" | "unchanged" | "not_running"> {
@@ -1436,11 +1517,12 @@ export class SandboxService {
     const env = use.deviceId;
     // a first look without a lease: nothing to apply leaves the device and its viewers alone
     const before = await this.readRow(use);
-    if (!this.usable(before, p, null)) return "not_running";
+    if (!this.usable(before, p, null) && !uncertainResume(before, p)) return "not_running";
     const needsApply = (row: Row, want: DeviceLimits) =>
       unsupportedNetwork(p, want) ||
       (this.mustApply(row, want) && (!narrowingOnly || narrowing(row, want)));
-    if (!needsApply(before, await this.wantedLimits(use))) return "unchanged";
+    if (!uncertainResume(before, p) && !needsApply(before, await this.deviceLimits(use)))
+      return "unchanged";
     const lease = await this.leases.acquireExclusive(
       env,
       signal,
@@ -1448,8 +1530,6 @@ export class SandboxService {
       { intent: true },
     );
     try {
-      // the apply's own budget: the caller's signal bounded only the wait (an abort mid-update
-      // would quarantine the instance, one mid-recreate would leave it `creating`)
       // abort-any(rare): once per sandbox limits change
       const sig = AbortSignal.any([AbortSignal.timeout(SWEEP_OP_TIMEOUT_MS), lease.signal]);
       // under the lease, as `ensure` checks: a device deleted while this waited gets nothing
@@ -1464,14 +1544,19 @@ export class SandboxService {
       if (!live) return "not_running";
       // read again under the lease: another holder may have applied, suspended or replaced it
       const row = await this.readRow(use);
-      if (!this.usable(row, p, null)) return "not_running";
+      if (!this.usable(row, p, null) && !uncertainResume(row, p)) return "not_running";
       const fence = { gen: row.generation };
       // every acquisition first does a fenced increment, so a holder whose lease ended unnoticed
       // fails its next write; the provider calls below carry this holder's token
       await this.fenced(lease, env, fence, {});
-      const want = await this.wantedLimits(use);
+      const want = await this.deviceLimits(use);
+      if (uncertainResume(row, p)) {
+        await this.quarantine(row, p, lease, fence, row.handle);
+        baselineRules(p.impl.declarations, want.network);
+        return "not_running";
+      }
       if (!needsApply(row, want)) return "unchanged";
-      await this.applyLimits(use, p, lease, row, row.handle, fence, sig, want);
+      await this.applyLimits(null, p, lease, row, row.handle, fence, sig, want);
       return "applied";
     } finally {
       await lease.release();
@@ -2211,7 +2296,11 @@ export class SandboxService {
         await lease.release();
         return null;
       }
-      const handle = forDispatch(row.handle, committed.generation);
+      const publication = networkGeneration(row);
+      const handle =
+        publication !== undefined && !readInstanceLimits(row.instance_limits).pending
+          ? forDispatch(row.handle, publication)
+          : bareHandle(row.handle);
       await this.register(env, lease.token);
       // other holders (any conversation of the device) may be running: only the dead holders'
       // own operations are revoked, exactly
@@ -2249,7 +2338,7 @@ export class SandboxService {
     const sig = AbortSignal.any([signal, lease.signal]);
     try {
       const s = await this.ensure(ctx, p, lease, sig, gone);
-      s.handle = forDispatch(s.handle, s.fence.gen);
+      s.handle = forDispatch(s.handle, s.publication ?? s.fence.gen);
       // the dead holders' records are forgotten only after their revocation is owed (on a fresh
       // instance too: their intents still name them); a resume delivers what `ensure` revoked
       await this.takeOver(
@@ -2925,6 +3014,7 @@ export class SandboxService {
     fsResets: number;
     info: EnteredInfo;
     fence: Fence;
+    publication?: number;
     resumed?: boolean;
   }> {
     const id = ctx.deviceId;
@@ -2981,7 +3071,11 @@ export class SandboxService {
     // read under the lease, after the fence moved: a value read before the wait may be stale
     // (another replica may have changed the mode meanwhile)
     const want = await this.wantedLimits(ctx);
-    const handle = row.handle;
+    let handle = row.handle;
+    if (uncertainResume(row, p)) {
+      // A crashed holder may have started work remotely without recording running.
+      if ((await this.quarantine(row, p, held, fence, row.handle)) === "destroyed") handle = null;
+    }
     if (handle && row.status === "running" && unsupportedNetwork(p, want)) {
       await this.markPending(row, held, fence, want);
       await this.quarantine(row, p, held, fence, handle);
@@ -2995,11 +3089,19 @@ export class SandboxService {
       return { ...created, fsResets, info: { fresh: true, restarted: true }, fence };
     }
     if (handle && row.status === "running") {
-      if (this.mustApply(row, want)) {
+      const refresh = this.mustApply(row, want);
+      if (refresh) {
         const created = await this.applyLimits(ctx, p, held, row, handle, fence, signal, want);
         if (created) return { ...created, fsResets, info: { fresh: true, restarted: true }, fence };
       }
-      return { handle, createdAt, fsResets, info: { fresh: false, restarted: false }, fence };
+      return {
+        handle,
+        createdAt,
+        fsResets,
+        info: { fresh: false, restarted: false },
+        fence,
+        publication: refresh ? fence.gen : (networkGeneration(row) ?? fence.gen),
+      };
     }
     if (handle && row.status === "suspended") {
       const r = await this.lifecycleStep("resume", id, p, signal, async () => {
@@ -3018,35 +3120,30 @@ export class SandboxService {
           signal.throwIfAborted();
           return result;
         } catch (error) {
-          if (!isSandboxGoneError(error) && narrowing(row, want))
-            await this.quarantine(row, p, held, fence, handle);
+          if (!isSandboxGoneError(error)) await this.quarantine(row, p, held, fence, handle);
           throw error;
         }
       });
       if (r === "resumed") {
         const incarnation = { provider: p.plugin, generation: String(createdAt) };
-        // the work a pause brought back (every admitted, dispatching and started-or-unknown
-        // operation of this generation) is revoked before the row says running; the revokes are
-        // delivered before the downgrade. A failure fails the use closed: the instance is
-        // suspended again (best effort, its failure only warned), the row still says
-        // suspended, and the next use resumes and revokes again
+        // The remote instance is live until the running commit succeeds or an
+        // independently budgeted stop confirms that the pause has been restored.
         try {
           await runOutsideTransaction(() =>
             this.operationIntents.revokeIncarnation(id, incarnation),
           );
+          signal.throwIfAborted();
+          await this.fenced(held, id, fence, {
+            status: "running",
+            instance_limits: publishedLimits(want, fence),
+            running_since: sql<Date>`now()`,
+            suspended_at: null,
+            sweep_failed_at: null,
+          });
         } catch (err) {
-          await this.bestEffort(id, "suspend the instance again after a failed revocation", (s) =>
-            p.impl.suspend(handle, s),
-          );
+          await this.quarantine(row, p, held, fence, handle);
           throw err;
         }
-        await this.fenced(held, id, fence, {
-          status: "running",
-          instance_limits: instanceLimitsJson(appliedOf(want)),
-          running_since: sql<Date>`now()`,
-          suspended_at: null,
-          sweep_failed_at: null,
-        });
         return {
           handle,
           createdAt,
@@ -3210,9 +3307,6 @@ export class SandboxService {
     // the device's effective limits apply at creation (a changed network kind or host list is
     // applied on use, see applyLimits; resources reach only instances created afterwards)
     const wanted = want;
-    // the record says what is in force: a provider whose limits are fixed at its file system
-    // records them with the file system, any other with the instance (spec §7.1)
-    const record = instanceLimitsJson(appliedOf(wanted));
     // the provider gets resources and the outer network only
     const limits = providerLimits(wanted);
     const rules = baselineRules(p.impl.declarations, wanted.network);
@@ -3299,7 +3393,7 @@ export class SandboxService {
             // created_at is the generation commitHandle allocates (never a reused millisecond)
             running_since: sql<Date>`now()`,
             last_used_at: sql<Date>`now()`,
-            instance_limits: record,
+            instance_limits: publishedLimits(wanted, fence),
           },
           held.signal,
         ),
@@ -3329,7 +3423,12 @@ export class SandboxService {
   private async markPending(row: Row, lease: SandboxLease, fence: Fence, want: DeviceLimits) {
     const rec = readInstanceLimits(row.instance_limits);
     await this.fenced(lease, row.device_id, fence, {
-      instance_limits: instanceLimitsJson(rec.applied, rec.unapplied ?? undefined, appliedOf(want)),
+      instance_limits: instanceLimitsJson(
+        rec.applied,
+        rec.unapplied ?? undefined,
+        appliedOf(want),
+        networkGeneration(row),
+      ),
     });
   }
 
@@ -3356,7 +3455,8 @@ export class SandboxService {
     try {
       if (lease !== held) {
         const current = await this.readRow({ deviceId: id, orgId: row.org_id });
-        if (!current || current.generation !== fence.gen) return;
+        if (!current || current.generation !== fence.gen)
+          throw new SandboxLockLostError(id, "generation");
       }
       await this.fenced(lease, id, fence, {});
       try {
@@ -3378,7 +3478,7 @@ export class SandboxService {
           destroyed_at: sql<Date>`now()`,
           running_since: null,
         });
-        return;
+        return "destroyed" as const;
       }
       await this.fenced(lease, id, fence, {
         status: "suspended",
@@ -3392,7 +3492,7 @@ export class SandboxService {
 
   /** Publish the target under the exclusive lease. Only gone permits a rebuild on retained files. */
   private async applyLimits(
-    ctx: SandboxUseContext,
+    ctx: SandboxUseContext | null,
     p: DeviceProviderEntry,
     held: SandboxLease,
     row: Row,
@@ -3401,7 +3501,7 @@ export class SandboxService {
     signal: AbortSignal,
     want: DeviceLimits,
   ): Promise<Instance | null> {
-    const id = ctx.deviceId;
+    const id = row.device_id;
     await this.markPending(row, held, fence, want);
     try {
       const rules = baselineRules(p.impl.declarations, want.network);
@@ -3417,10 +3517,11 @@ export class SandboxService {
           await this.quarantine(row, p, held, fence, handle);
         throw error;
       }
+      if (!ctx) throw error;
       await this.destroyForReplacement(id, p, held, row, handle, fence, signal);
       return this.createSettled(ctx, p, held, row, fence, signal, want);
     }
-    await this.fenced(held, id, fence, { instance_limits: instanceLimitsJson(appliedOf(want)) });
+    await this.fenced(held, id, fence, { instance_limits: publishedLimits(want, fence) });
     return null;
   }
 
@@ -3501,21 +3602,6 @@ export class SandboxService {
       facts,
     );
     return new SandboxLockLostError(id, "generation");
-  }
-
-  /** Runs `call` with its own short signal; a failure is warned and returns false. */
-  private async bestEffort(
-    deviceId: string,
-    what: string,
-    call: (signal: AbortSignal) => Promise<void>,
-  ): Promise<boolean> {
-    try {
-      await call(AbortSignal.timeout(MAINTENANCE_CALL_TIMEOUT_MS));
-      return true;
-    } catch (err) {
-      this.log.warn(`cannot ${what}`, { deviceId, err });
-      return false;
-    }
   }
 
   /**
