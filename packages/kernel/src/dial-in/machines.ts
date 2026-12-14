@@ -29,6 +29,7 @@ import type { KernelLogger } from "../log.js";
 import { settleLegacyOperations, snapshotLegacyOperations } from "../sandbox/legacy-settlement.js";
 import { PermissionCeilingWrites } from "../sandbox/permission-ceiling-writes.js";
 import { ServiceNetworks } from "../sandbox/service-networks.js";
+import { revokeEnrollmentPermissions } from "./enrollment-permissions.js";
 import { deviceRevokedTopic } from "./keys.js";
 import { MachineConsents } from "./machine-consent.js";
 import { DialInRelay } from "./relay.js";
@@ -603,6 +604,7 @@ export class DialInMachines {
       .executeTakeFirstOrThrow();
     await this.ceilings.lock({ orgId: device.org_id, deviceId }, "device");
     if (reason === "replaced") await assertDeviceSettled(this.db.db, device.org_id, deviceId);
+    await revokeEnrollmentPermissions(this.db.db, this.outbox, device.org_id, deviceId);
     await this.ceilings.publishLocked({ orgId: device.org_id, deviceId }, "device", true, true);
     if (reason === "deleted") await this.revokeDelegations(device.org_id, deviceId, "deleted");
     if (reason === "replaced") await this.revokeDelegations(device.org_id, deviceId, "re-enrolled");
@@ -633,13 +635,14 @@ export class DialInMachines {
       .where("id", "=", machineId)
       .executeTakeFirst();
     if (!machine) return false;
+    await this.db
+      .selectFrom("devices")
+      .select("id")
+      .where("org_id", "=", machine.org_id)
+      .where("id", "=", machine.device_id)
+      .forNoKeyUpdate()
+      .executeTakeFirstOrThrow();
     await this.ceilings.lock({ orgId: machine.org_id, deviceId: machine.device_id }, "device");
-    await this.ceilings.publishLocked(
-      { orgId: machine.org_id, deviceId: machine.device_id },
-      "device",
-      true,
-      true,
-    );
     const row = await this.db
       .updateTable("device_machines")
       .set({ revoked_at: sql<Date>`now()` })
@@ -649,6 +652,13 @@ export class DialInMachines {
       .executeTakeFirst();
     if (!row) return false;
     const deviceId = row.device_id;
+    await revokeEnrollmentPermissions(this.db.db, this.outbox, machine.org_id, deviceId);
+    await this.ceilings.publishLocked(
+      { orgId: machine.org_id, deviceId: machine.device_id },
+      "device",
+      true,
+      true,
+    );
     await this.networks.invalidate(machine.org_id, deviceId);
     afterCommit(() => this.disconnect(deviceId, machineId, "revoked", { stop: false }));
     return true;
@@ -696,7 +706,6 @@ export class DialInMachines {
     const { orgId, deviceId, machineId } = machine;
     if (!(await this.lockDeviceOf(machineId))) return false;
     await this.ceilings.lock({ orgId, deviceId }, "device");
-    await this.ceilings.publishLocked({ orgId, deviceId }, "device", true, true);
     const row = await this.db
       .updateTable("device_machines")
       .set({ revoked_at: sql<Date>`now()` })
@@ -706,6 +715,8 @@ export class DialInMachines {
       .returning("id")
       .executeTakeFirst();
     if (!row) return false;
+    await revokeEnrollmentPermissions(this.db.db, this.outbox, orgId, deviceId);
+    await this.ceilings.publishLocked({ orgId, deviceId }, "device", true, true);
     await this.db
       .updateTable("devices")
       .set({ logged_out_at: sql<Date>`now()` })

@@ -112,6 +112,100 @@ describe("DialInMachines", () => {
     expect(await authenticate("")).toBeNull();
   });
 
+  it.each(["logout", "replace", "abandon"])(
+    "revokes shell permissions on %s without losing earlier kill debt",
+    async (mode) => {
+      const accountId = await member();
+      const { machineId, deviceId } = await connected(accountId);
+      const root = randomUUID(),
+        host = randomUUID(),
+        prior = randomUUID(),
+        tag = "018ee730-5286-7000-981b-9a655730d987";
+      await sql`INSERT INTO capybara.conversations(id,org_id,account_id,kind,external)
+      VALUES (${root},${orgId},${accountId},'external','{}')`.execute(raw);
+      await db
+        .insertInto("conversation_device_directories")
+        .values({
+          org_id: orgId,
+          device_id: deviceId,
+          root_conversation_id: root,
+          id: randomUUID(),
+          path: "/previous",
+          expires_at: new Date(Date.now() + 60000),
+          granted_by: accountId,
+        })
+        .execute();
+      await db
+        .insertInto("device_private_hosts")
+        .values([
+          {
+            org_id: orgId,
+            device_id: deviceId,
+            id: host,
+            host: "private.test",
+            granted_by: accountId,
+          },
+          {
+            org_id: orgId,
+            device_id: deviceId,
+            id: prior,
+            host: "prior.test",
+            granted_by: accountId,
+            revoked_at: new Date(),
+            kill_tags: ["earlier"],
+          },
+        ])
+        .execute();
+      await sql`INSERT INTO capybara.sandbox_operation_intents
+      (operation_id,org_id,account_id,device_id,ordinal,method,input_hash,epochs,provider,provider_version,
+       deadline,retain_until,state,execution_id,revoke_acknowledged,outcome_unknown,instance_created_at,instance_id,tag,rules)
+      VALUES (${randomUUID()},${orgId},${accountId},${deviceId},0,'exec','input','{}','fake-dial-in','1',
+       now(),now()+interval '1 day','revoked','execution',false,true,now(),'instance',${tag},'{"privateHosts":["private.test"]}')`.execute(
+        raw,
+      );
+      await withOrgScope(orgId, async () => {
+        if (mode === "logout") await machines.logOut({ orgId, deviceId, accountId, machineId });
+        else if (mode === "abandon") await machines.revokeMachine(machineId);
+        else
+          await machines.issue({
+            orgId,
+            deviceId,
+            accountId,
+            name: "box",
+            os: "linux",
+            arch: "x64",
+            programVersion: "0.1.0",
+          });
+      });
+      expect(
+        await db
+          .selectFrom("conversation_device_directories")
+          .select("revoked_at")
+          .where("device_id", "=", deviceId)
+          .executeTakeFirstOrThrow(),
+      ).toEqual({ revoked_at: expect.any(Date) });
+      expect(
+        await db
+          .selectFrom("device_private_hosts")
+          .select(["id", "kill_tags", "kill_acked_at", "revoked_at"])
+          .where("device_id", "=", deviceId)
+          .execute(),
+      ).toEqual(
+        expect.arrayContaining([
+          { id: host, kill_tags: [tag], kill_acked_at: null, revoked_at: expect.any(Date) },
+          { id: prior, kill_tags: ["earlier"], kill_acked_at: null, revoked_at: expect.any(Date) },
+        ]),
+      );
+      expect(
+        await db
+          .selectFrom("outbox")
+          .select("job_name")
+          .where("job_id", "=", `device-private-host-revoke-${host}`)
+          .executeTakeFirst(),
+      ).toEqual({ job_name: "device-private-host-revoke" });
+    },
+  );
+
   it("issuing again revokes the device's active machine", async () => {
     const a = await member();
     const m = await connected(a);
