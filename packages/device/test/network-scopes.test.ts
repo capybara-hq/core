@@ -22,6 +22,7 @@ function fixture() {
   const open = vi.fn(async () => ({
     proxy: { server: "http://127.0.0.1:1234", username: "user", password: randomUUID() },
     ready: async () => {},
+    updatePorts: vi.fn(),
     close: closed,
   }));
   const make = () => new NetworkScopes(dir, service, () => epoch, stop);
@@ -177,4 +178,25 @@ it("rejects an expired empty retry without disabling the next revision", async (
   await expect(sync(empty)).rejects.toThrow();
   await sync({ ...state, revision: 2, expiresAt: Date.now() + 30000 });
   expect(manager.allows(route)).toBe(true);
+});
+
+it("narrows ports before publishing and commits new ports only after confirmation", async () => {
+  const { sync, state, open, publish } = fixture();
+  await sync();
+  const listener = await open.mock.results[0]?.value;
+  const ports = [{ port: 8000, expiresAt: Date.now() + 20000 }];
+  listener.updatePorts.mockClear();
+  publish.mockImplementationOnce(async (e) => {
+    expect(listener.updatePorts.mock.calls.map((c: unknown[]) => c[2])).toEqual([false]);
+    expect(e.scopes[0]?.proxy).toEqual(listener.proxy);
+    expect(JSON.stringify(e)).not.toContain("loopbackPorts");
+    return { service: e.service, epoch: e.epoch, revision: e.revision };
+  });
+  await sync({
+    ...state,
+    revision: 2,
+    scopes: state.scopes.map((s) => ({ ...s, loopbackPorts: ports })),
+  });
+  expect(listener.updatePorts).toHaveBeenLastCalledWith(ports, expect.anything(), true);
+  expect(open).toHaveBeenCalledOnce();
 });

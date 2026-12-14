@@ -63,10 +63,10 @@ async function get(p: NetworkProxy, host: string, credentials = p) {
     ...(response.statusCode === 407 && { challenge: response.headers["proxy-authenticate"] }),
   };
 }
-async function tunnel(p: NetworkProxy, credentials = p) {
+async function tunnel(p: NetworkProxy, credentials = p, path = "nas:443") {
   const req = request(p.proxy.server, {
     method: "CONNECT",
-    path: "nas:443",
+    path,
     headers: { "Proxy-Authorization": auth(credentials) },
   });
   req.end();
@@ -335,3 +335,76 @@ it.each(["up", "down", "delayed HTTP"])(
     expect(received).toEqual([]);
   },
 );
+
+it("authorizes only canonical loopback ports and closes each at its own deadline", async () => {
+  const { proxy, seen } = await fixture(["nas:443", "localhost:80"]);
+  const other = (await fixture(["nas:443"])).proxy;
+  const wallAt = Date.now();
+  const timing = { wallAt, receivedAt: performance.now(), transportBoundMs: 5000 };
+  const ports = [
+    { port: 80, expiresAt: wallAt + 10000 },
+    { port: 81, expiresAt: wallAt + 20000 },
+  ];
+  proxy.updatePorts(ports, timing, false);
+  expect((await get(proxy, "localhost")).status).toBe(403);
+  proxy.updatePorts(ports, timing, true);
+  for (const h of [
+    "127.1",
+    "localhost.",
+    "127.0.0.2",
+    "2130706433",
+    "[::ffff:7f00:1]",
+    "localhost:82",
+    "[0:0::1]",
+  ])
+    expect((await get(proxy, h)).status).toBe(403);
+  expect((await get(other, "localhost")).status).toBe(403);
+  for (const h of ["localhost", "127.0.0.1", "[::1]"])
+    expect((await get(proxy, h)).status).toBe(200);
+  expect(seen).toEqual(["127.0.0.1:80", "127.0.0.1:80", "::1:80"]);
+  const intranet = await tunnel(proxy);
+  const first = await tunnel(proxy, proxy, "localhost:80");
+  const second = await tunnel(proxy, proxy, "[::1]:81");
+  for (const t of [first, second, intranet]) {
+    expect(t.status).toBe(200);
+    t.socket.resume();
+    cleanup.push(() => t.socket.destroy());
+  }
+  const closed = once(first.socket, "close");
+  const now = vi.spyOn(performance, "now").mockReturnValue(timing.receivedAt + 5001);
+  cleanup.push(() => now.mockRestore());
+  expect((await get(proxy, "localhost")).status).toBe(403);
+  await closed;
+  expect((await get(proxy, "localhost:81")).status).toBe(200);
+  const revoked = once(second.socket, "close");
+  proxy.updatePorts([], timing, false);
+  await revoked;
+  expect(intranet.socket.destroyed).toBe(false);
+  expect((await get(proxy, "localhost:81")).status).toBe(403);
+});
+
+it("closes idle local tunnels at their own deadlines and gates wall jumps", async () => {
+  const { proxy } = await fixture(["nas:443"]);
+  const wallAt = Date.now();
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date", "performance"] });
+  try {
+    proxy.updatePorts(
+      [
+        { port: 80, expiresAt: wallAt + 6000 },
+        { port: 81, expiresAt: wallAt + 20000 },
+      ],
+      { receivedAt: performance.now(), wallAt, transportBoundMs: 5000 },
+      true,
+    );
+    const { socket } = await tunnel(proxy, proxy, "localhost:80");
+    socket.resume();
+    const closed = once(socket, "close");
+    vi.advanceTimersByTime(1001);
+    await closed;
+    expect((await get(proxy, "localhost:81")).status).toBe(200);
+    vi.setSystemTime(wallAt + 20001);
+    expect((await get(proxy, "localhost:81")).status).toBe(403);
+  } finally {
+    vi.useRealTimers();
+  }
+});

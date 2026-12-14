@@ -177,6 +177,7 @@ export class NetworkScopes {
         const replacement = next.get(conversationId);
         if (replacement?.scopeId === current.id) {
           if (current.hosts !== JSON.stringify([...replacement.hosts].sort())) invalid();
+          current.listener.updatePorts(replacement.loopbackPorts ?? [], timing, false);
           continue;
         }
         if (scopes.some((s) => s.scopeId === current.id)) invalid();
@@ -213,7 +214,10 @@ export class NetworkScopes {
       const receipt = parseServiceNetworkAck(await publish(frame, this.controller.signal), ack);
       if (!this.live() || !this.valid(lease)) invalid();
       this.lease = lease;
-      for (const scope of this.scopes.values()) scope.confirmed = true;
+      for (const [conversation, scope] of this.scopes) {
+        scope.listener.updatePorts(next.get(conversation)?.loopbackPorts ?? [], timing, true);
+        scope.confirmed = true;
+      }
       this.pending = false;
       this.watch();
       return receipt;

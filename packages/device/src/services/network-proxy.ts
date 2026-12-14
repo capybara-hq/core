@@ -11,11 +11,14 @@ import {
   OPEN_PUBLIC_DENIED_CIDRS,
   type OperationRules,
   SANDBOX_FAKE_IP_DNS,
+  type ServiceNetworkLoopbackPort,
   type ServiceNetworkProxy,
   validatePrivateHost,
 } from "@capybara-hq/plugin-sdk";
 import { isDeviceAddress } from "../exec/local-address.js";
 import { privateHostSpec } from "../exec/runtime-config.js";
+
+import type { NetworkTiming } from "./network-scopes.js";
 
 interface Guard {
   literalDenial(address: string, port: number): string | undefined;
@@ -52,6 +55,7 @@ export async function loadNetworkGuard(
 export interface NetworkProxy {
   proxy: ServiceNetworkProxy;
   ready(dialLoopback: (port: number) => Socket, signal: AbortSignal): Promise<void>;
+  updatePorts(grants: ServiceNetworkLoopbackPort[], timing: NetworkTiming, commit: boolean): void;
   close(): void;
 }
 const token = () => randomBytes(32).toString("base64url");
@@ -111,6 +115,27 @@ export async function createNetworkProxy(
   const guard = factory((host, ip, port) => privateIP(ip) && allowed.has(key(host, port)));
   const sockets = new Set<Socket>();
   let closed = false;
+  const localSockets = new Map<Socket, number>();
+  const ports = new Map<number, { until: number; expiresAt: number }>();
+  let expiry: NodeJS.Timeout | undefined;
+  function prune() {
+    clearTimeout(expiry);
+    let remaining = Infinity;
+    for (const [port, d] of ports) {
+      const ms = Math.min(d.until - performance.now(), d.expiresAt - Date.now());
+      if (ms <= 0) ports.delete(port);
+      else remaining = Math.min(ms, remaining);
+    }
+    for (const [socket, port] of localSockets) if (!ports.has(port)) socket.destroy();
+    if (ports.size) expiry = setTimeout(prune, Math.max(1, Math.min(60000, remaining))).unref();
+  }
+  function granted(port: number) {
+    const d = ports.get(port);
+    if (!d) return false;
+    if (performance.now() < d.until && Date.now() < d.expiresAt) return true;
+    prune();
+    return false;
+  }
   // Charge both ends of a tunnel. When another listener starts, let existing
   // connections drain and apply the smaller share to new admissions.
   function atCapacity() {
@@ -134,11 +159,18 @@ export async function createNetworkProxy(
   }
   async function establish(client: Socket, target: Awaited<ReturnType<typeof destination>>) {
     const { ip, port } = target;
-    if (closed || !live() || client.destroyed || atCapacity()) throw Error();
+    const authorized = () => live() && (!target.local || granted(port));
+    if (closed || !authorized() || client.destroyed || atCapacity()) throw Error();
     const remote = track(dial(ip, port));
+    if (target.local) {
+      for (const socket of [client, remote]) {
+        localSockets.set(socket, port);
+        socket.once("close", () => localSockets.delete(socket));
+      }
+    }
     client.once("close", () => remote.destroy());
     const check = () => {
-      if (!closed && !client.destroyed && !remote.destroyed && live()) return true;
+      if (!closed && !client.destroyed && !remote.destroyed && authorized()) return true;
       client.destroy();
       remote.destroy();
       return false;
@@ -189,6 +221,17 @@ export async function createNetworkProxy(
         (host.length > 253 || !host.split(".").every((label) => /^[a-z0-9_-]{1,63}$/.test(label))))
     )
       throw Error();
+    if (host === "localhost" || host === "127.0.0.1" || host === "::1") {
+      // URL canonicalization accepts short, decimal and hexadecimal aliases.
+      const original = tunnel ? raw : /^http:\/\/([^/?#]+)/i.exec(raw)?.[1];
+      if (
+        !original ||
+        !/^(?:localhost|127\.0\.0\.1|\[::1\])(?::[1-9][0-9]{0,4})?$/.test(original) ||
+        !granted(port)
+      )
+        throw Error();
+      return { ip: host === "::1" ? "::1" : "127.0.0.1", port, url, local: true };
+    }
     const publicAllowed =
       network === "open" ||
       network.allowlist.some((h) => (h.startsWith("*.") ? host.endsWith(h.slice(1)) : h === host));
@@ -207,7 +250,7 @@ export async function createNetworkProxy(
         : privateIP(ip) && !validatePrivateHost(authority).length && allowed.has(authority))
     )
       throw Error();
-    return { ip, port, url };
+    return { ip, port, url, local: false };
   }
   const server = createServer({ headersTimeout: 10000 }, async (req, res) => {
     res.setHeader("Connection", "close");
@@ -349,9 +392,26 @@ export async function createNetworkProxy(
         probing = false;
       }
     },
+    updatePorts(grants, { receivedAt, wallAt, transportBoundMs }, commit) {
+      if (closed) return;
+      // Restrict immediately. Only the confirmed publication can add or extend.
+      for (const port of ports.keys()) if (!grants.some((g) => g.port === port)) ports.delete(port);
+      for (const { port, expiresAt } of grants) {
+        const old = ports.get(port);
+        if (!commit && !old) continue;
+        const until = receivedAt + (expiresAt - wallAt) - transportBoundMs;
+        const cap = old && (!commit || expiresAt <= old.expiresAt);
+        ports.set(port, {
+          expiresAt: cap ? Math.min(old.expiresAt, expiresAt) : expiresAt,
+          until: cap ? Math.min(old.until, until) : until,
+        });
+      }
+      prune();
+    },
     close() {
       if (closed) return;
       closed = true;
+      clearTimeout(expiry);
       listeners--;
       server.close();
       overflow?.destroy();
