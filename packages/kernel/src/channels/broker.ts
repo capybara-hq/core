@@ -451,11 +451,12 @@ export function channelAuthority(env: Environment) {
     }
     return response;
   };
+  const slackOrigin = fixture?.origin ?? slack.discoveryOrigin;
+  const matchesSlackRoot = () => apiRoot("slack") === `${slackOrigin}/api`;
   const discovery = async (signal: AbortSignal) => {
-    const origin = fixture?.origin ?? slack.discoveryOrigin;
-    if (apiRoot("slack") !== `${origin}/api`) return deny();
+    if (!matchesSlackRoot()) return deny();
     const response = await fetch(
-      new URL(slack.discoveryPath, origin),
+      new URL(slack.discoveryPath, slackOrigin),
       signal,
       slack.method,
       undefined,
@@ -474,8 +475,7 @@ export function channelAuthority(env: Environment) {
       (env.operation === "channel.connect" || env.operation === "channel.webhook") &&
       (api.method === "chat.postMessage" || api.method === "conversations.open");
     if (inboundCommand) {
-      if (Object.keys(api).length !== 2 || apiRoot("slack") !== `${slack.discoveryOrigin}/api`)
-        return deny();
+      if (Object.keys(api).length !== 2 || !matchesSlackRoot()) return deny();
       body = commands.take(api.method, body);
       if (!body) return deny();
     } else if (

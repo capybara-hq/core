@@ -654,6 +654,7 @@ describe("Slack inbound slash commands", () => {
   function harness(
     operation: "channel.webhook" | "channel.connect" = "channel.webhook",
     apiUrl = origin,
+    fixture?: ReturnType<typeof channelFixtureFor>,
   ) {
     const signal = new AbortController().signal;
     const calls: { url: string; init: RequestInit | undefined }[] = [];
@@ -669,7 +670,8 @@ describe("Slack inbound slash commands", () => {
     } as unknown as import("@capybara-hq/plugin-sdk").ExtensionWebSocket;
     const a = channelAuthority({
       config,
-      network: ["slack.com"],
+      fixture,
+      network: ["slack.com", "127.0.0.1"],
       declarations: [...declarations, { scheme: "slack-bot", operation, purpose }],
       deployment: { apiUrl },
       net: {
@@ -707,6 +709,47 @@ describe("Slack inbound slash commands", () => {
     };
     return { a, verify, calls, frames, request: a.broker.request };
   }
+  it("only allows a local command echo at the pinned Slack API root", async () => {
+    const origin = "http://127.0.0.1:35123";
+    const entryUrl = "file:///fixtures/slack.ts";
+    const source = { name: "slack", version: "1.0.0", setup: () => {} };
+    const fixture = channelFixtureFor(
+      {
+        [KERNEL_FIXTURE_TRUST]: true,
+        [KERNEL_CHANNEL_FIXTURE]: {
+          plugin: "slack",
+          version: source.version,
+          entryUrl,
+          setup: source.setup,
+          point: "channel@1",
+          origin,
+        },
+      },
+      source,
+      entryUrl,
+    );
+    expect(fixture).toBeDefined();
+    for (const [url, pin, allowed] of [
+      [origin + "/api/", undefined, false],
+      [origin + "/other/", fixture, false],
+      ["http://127.0.0.1:35124/api/", fixture, false],
+      [origin + "/api/", fixture, true],
+    ] as const) {
+      const { request, verify, calls, a } = harness("channel.webhook", url, pin);
+      try {
+        await verify(cmd);
+        if (allowed) {
+          await request(echo, ref);
+          expect(calls).toMatchObject([{ url: origin + "/api/chat.postMessage" }]);
+        } else {
+          await expect(request(echo, ref)).rejects.toThrow();
+          expect(calls).toHaveLength(0);
+        }
+      } finally {
+        a.close();
+      }
+    }
+  });
   it("only echoes the verified command once, with the host deriving the exact channel and text", async () => {
     const { request, verify, calls, a } = harness();
     try {
