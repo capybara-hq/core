@@ -634,7 +634,7 @@ export class SandboxOperationIntents {
       .where("legacy", "=", false)
       .executeTakeFirst();
     if (!updated.numUpdatedRows) return;
-    await trackExec(this.db.db, row, fenceUnseen ? "stopping" : "stopped");
+    await trackExec(this.db.db, row, "stopped");
     if (row.method === "background") {
       if (!result || typeof result !== "object" || !("$failure" in result))
         throw new Error("A background launch must be acknowledged");
