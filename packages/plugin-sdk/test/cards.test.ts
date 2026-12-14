@@ -750,7 +750,12 @@ describe("question choices and body", () => {
   });
 });
 
-it("only accepts review as an explicit bind link purpose", () => {
-  expect(validateChannelCard({ ...bind, purpose: "review" })).toEqual([]);
-  expect(validateChannelCard({ ...bind, purpose: "other" })).toEqual(["purpose must be review"]);
+it("distinguishes account linking, review, input and general web links", () => {
+  expect(validateChannelCard(bind)).toEqual([]);
+  for (const purpose of ["review", "input", "open"]) {
+    expect(validateChannelCard({ ...bind, purpose })).toEqual([]);
+  }
+  expect(validateChannelCard({ ...bind, purpose: "other" })).toEqual([
+    "purpose must be review, input or open",
+  ]);
 });

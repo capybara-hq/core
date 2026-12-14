@@ -3,4 +3,4 @@
 "@capybara-hq/kernel": patch
 ---
 
-Mark approval links with the optional review purpose so channels can label them separately from account linking.
+Distinguish approval, input and general web links from account linking on channel cards.

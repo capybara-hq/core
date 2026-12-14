@@ -21,7 +21,7 @@ describe("personFieldsCard", () => {
   it("two person fields: a bind card with the count and the conversation url (zh and en)", async () => {
     expect(await personFieldsCard(deps(view(fields)), "a1", "https://cap.example", "zh")).toEqual({
       kind: "bind",
-      purpose: "review",
+      purpose: "input",
       text: "需要在网页填写 2 项",
       url: "https://cap.example/chat/c1",
     });
@@ -53,7 +53,7 @@ describe("personFieldsCard", () => {
     const v = { ...view([{ key: "apiKey" }]), kind: "secure_input" };
     expect(await personFieldsCard(deps(v), "a1", "https://cap.example", "zh")).toEqual({
       kind: "bind",
-      purpose: "review",
+      purpose: "input",
       text: "需要在网页填写 1 项",
       url: "https://cap.example/chat/c1",
     });

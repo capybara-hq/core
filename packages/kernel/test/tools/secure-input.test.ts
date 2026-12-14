@@ -462,7 +462,7 @@ describe("secure input in IM", () => {
     }
   });
 
-  it("the IM card is the web-only bind card", async () => {
+  it("the IM card prompts for input on the web without requesting approval", async () => {
     const a = await requestSecureInput();
     const d = { db, approvals: svc() } as never;
     const card = await withOrgScope(orgId, () =>
@@ -470,6 +470,7 @@ describe("secure input in IM", () => {
     );
     expect(card).toEqual({
       kind: "bind",
+      purpose: "input",
       text: "需要在网页填写 1 项",
       url: `https://cap.example/chat/${conversationId}`,
     });

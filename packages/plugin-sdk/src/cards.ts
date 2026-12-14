@@ -64,8 +64,9 @@ export type ChannelCard =
       kind: "bind";
       url: string;
       text: string;
-      /** Show a review action for an approval request. Omit for account linking. */
-      purpose?: "review";
+      /** Omit for account linking. Use review for approval decisions, input for
+       * fields to fill in and open for general web handoffs. */
+      purpose?: "review" | "input" | "open";
     }
   | {
       /**
@@ -287,7 +288,13 @@ export function validateChannelCard(card: unknown): string[] {
       url("url");
       return out;
     case "bind":
-      if (c.purpose !== undefined && c.purpose !== "review") out.push("purpose must be review");
+      if (
+        c.purpose !== undefined &&
+        c.purpose !== "review" &&
+        c.purpose !== "input" &&
+        c.purpose !== "open"
+      )
+        out.push("purpose must be review, input or open");
       url("url");
       nonEmpty("text");
       return out;

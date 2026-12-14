@@ -462,7 +462,7 @@ export async function personFieldsCard(
   if (!v || n === 0) return undefined;
   return {
     kind: "bind",
-    purpose: "review",
+    purpose: "input",
     text:
       n === 1
         ? phrase("personFieldOnWeb", locale)

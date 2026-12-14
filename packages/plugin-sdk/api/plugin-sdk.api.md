@@ -486,7 +486,7 @@ export type ChannelCard = {
     kind: "bind";
     url: string;
     text: string;
-    purpose?: "review";
+    purpose?: "review" | "input" | "open";
 } | {
     kind: "progress";
     state: "running" | "waiting" | "finished" | "stopped" | "failed";

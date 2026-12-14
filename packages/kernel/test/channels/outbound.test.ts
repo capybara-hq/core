@@ -688,6 +688,7 @@ describe("出站投递：卡片与卡片操作", () => {
     const bind = await waitFor(async () => im.sent.slice(n2)[0], 10_000, "bind prompt");
     expect(bind.target).toEqual(target);
     expect(cardOf(bind)?.kind).toBe("bind");
+    expect(cardOf(bind)).not.toHaveProperty("purpose");
 
     // 私聊卡片的 id 在群里被点（转发 / 重放）：不解析发言人、不发绑定链接，只回「不能处理」（按群处理）
     // ——插件给的会话类型只是参考，声称是私聊也一样

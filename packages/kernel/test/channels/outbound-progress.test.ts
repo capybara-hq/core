@@ -548,8 +548,18 @@ describe("channel progress card (process blocks spec §6.2)", () => {
     const merged = msgs[2] as FakeChannelSent;
     expect(merged.message.text).toBe("Needs your action (2)");
     expect(merged.message.cards).toEqual([
-      { kind: "bind", text: "Review A", url: "https://cap.example/admin/review?a=1" },
-      { kind: "bind", text: "Review B", url: "https://cap.example/admin/review?b=1" },
+      {
+        kind: "bind",
+        purpose: "open",
+        text: "Review A",
+        url: "https://cap.example/admin/review?a=1",
+      },
+      {
+        kind: "bind",
+        purpose: "open",
+        text: "Review B",
+        url: "https://cap.example/admin/review?b=1",
+      },
     ]);
     // the card listed them while running and keeps them when finished
     const done = await finished(msgs[0] as FakeChannelSent);

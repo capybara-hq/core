@@ -771,7 +771,7 @@ type ProgressKind = "card" | "plain" | "off";
 function handoffsMessage(links: ProgressState["pending"], locale: ChannelLocale): OutboundMessage {
   const cards: ChannelCard[] = links.map((p) => {
     const text = p.titles?.[locale] ?? p.text;
-    return { kind: "bind", text, url: p.url };
+    return { kind: "bind", purpose: "open", text, url: p.url };
   });
   return { text: phrase("handoffs", locale).replace("{n}", String(cards.length)), cards };
 }
@@ -1329,6 +1329,7 @@ class Delivery {
             ? { text: phrase("handleOnWeb", this.locale, this.product()) }
             : cardMessage(v.title[this.locale], {
                 kind: "bind",
+                purpose: "open",
                 text: v.title[this.locale],
                 url:
                   v.target.type === "link"
