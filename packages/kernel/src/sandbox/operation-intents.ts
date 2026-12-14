@@ -19,8 +19,8 @@ import {
   outsideExecSubject,
 } from "../background/launch.js";
 import { STOP_CLAIM_TTL_MS } from "../background/store.js";
-
 import type { KernelDatabase, SandboxOperationIntentsTable } from "../db/kernel-schema.js";
+import { PROJECT_CONFIRMATION_REQUIRED } from "../devices/project-confirmation.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
@@ -366,9 +366,7 @@ export class SandboxOperationIntents {
         withinDirectory(path, project.path) &&
         !rules.writeRoots.some((root) => withinDirectory(path, root))
       )
-        denied(
-          "The project directory is no longer writable. Check the project permissions before retrying.",
-        );
+        denied(PROJECT_CONFIRMATION_REQUIRED);
     }
     const start = input as ManagedStartArgs;
     if (method === "background") assertManagedArtifactAdmitted(rules, start);
