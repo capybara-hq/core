@@ -255,6 +255,8 @@ it.each(["timeout", "read_failed", "shortfall"])(
 );
 
 it("runs ordinary stop alongside leased requests and leaves two seconds for infra", async () => {
+  // Hold any cold lifecycle import for the entire test, independently of machine load.
+  vi.doMock("../../src/lifecycle/kernel-lifecycle.js", () => new Promise<never>(() => {}));
   const { KernelLifecycle } = await import("../../src/lifecycle/kernel-lifecycle.js");
   const { GracefulShutdown } = await import(
     "../../src/infra/lifecycle/graceful-shutdown.service.js"
