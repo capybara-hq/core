@@ -206,9 +206,11 @@ export class MaintenanceProcessor extends WorkerHost<Worker> {
     @Inject(GitRunEnd) private readonly gitRunEnd: Pick<GitRunEnd, "writeFetchSummaries">,
     @Inject(ClientKillJob) private readonly clientKill: Pick<ClientKillJob, "run">,
     @Inject(PrivateHostKills) private readonly privateHostKills: Pick<PrivateHostKills, "deliver">,
-    @Inject(ServiceNetworkDelivery) private readonly networkDelivery: ServiceNetworkDelivery,
-    @Inject(ServiceNetworks) private readonly networks: ServiceNetworks,
-    @Inject(GrantWorker) private readonly grants: GrantWorker,
+    @Inject(ServiceNetworkDelivery)
+    private readonly networkDelivery: Pick<ServiceNetworkDelivery, "deliver">,
+    @Inject(ServiceNetworks)
+    private readonly networks: Pick<ServiceNetworks, "flushAccessMinute" | "pruneHistory">,
+    @Inject(GrantWorker) private readonly grants: Pick<GrantWorker, "process" | "lower">,
   ) {
     super();
   }

@@ -61,6 +61,7 @@ export function ownedConversation(db: KernelSchemaDb, who: DeviceOwner, id: stri
     .where("device_id", "=", who.deviceId)
     .where("id", "=", id)
     .where("deleted_at", "is", null)
+    .where("archived_at", "is", null)
     .where("parent_conversation_id", "is", null)
     .where("automation_id", "is", null)
     .where("kind", "=", "chat");

@@ -74,8 +74,8 @@ export class RunFinish {
     private readonly taskRuns: Pick<AutomationRunTracker, "onRunFinished">,
     /** The run's git tickets are revoked after the commit (its fetch summaries are owed). */
     @Inject(GitRunEnd) private readonly gitRunEnd: Pick<GitRunEnd, "revokeTickets" | "hasFetches">,
+    @Inject(ServiceNetworks) private readonly grantNetworks: Pick<ServiceNetworks, "invalidate">,
     /** The run's end owes the conversation's ensure-run backstop (transactional outbox spec §6). */
-    @Inject(ServiceNetworks) private readonly grantNetworks: ServiceNetworks,
     @Inject(OutboxService) private readonly outbox: Pick<OutboxService, "add">,
     /** A finished run's pending approvals are cancelled in its terminal transaction. */
     @Inject(ApprovalsService) private readonly approvals: Pick<ApprovalsService, "cancelPendingIn">,

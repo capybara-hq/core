@@ -11,6 +11,7 @@ import { coversLocalAgent } from "../device-access/host-scope.js";
 import { assertDeviceSettled } from "../dial-in/settlement.js";
 import { audit } from "../identity/audit.js";
 import type { OutboxService } from "../infra/outbox/outbox.service.js";
+import { OPERATION_REVOKE } from "../sandbox/operation-revoke.js";
 import { type LiveDelegation, liveDelegation } from "./live-delegation.js";
 
 type Db = KernelSchemaDb;
@@ -40,12 +41,15 @@ type Required =
   | { outside: boolean; hosts: string[]; directories: string[] };
 export type GrantJob = { orgId: string; deviceId: string } & (
   | { kind: "expiry" | "reminder"; id: string; revision: number; expiresAt: number }
+  | { kind: "abandoned"; id: string; revision: number }
   | { kind: "stop" | "refresh"; id: string; revision: number }
   | ({ kind: "rotate" } & PlacementKey)
 );
+// A renewal updates updated_at, but cannot extend the original launch attempt.
+export const abandonedLaunch = sql<boolean>`(tree_id IS NOT NULL AND status='dispatching' AND created_at<=now()-interval '5 minutes')`;
 export const GRANT_JOB = "device-grant";
 export async function owe(outbox: Owed, data: GrantJob, runAt?: Date, attempt = "") {
-  const key = data.kind === "rotate" ? data.placementId : data.id + "-" + data.revision;
+  const key = data.kind === "rotate" ? data.placementId : `${data.id}-${data.revision}`;
   await outbox.add({
     queue: "cap-kernel-maintenance",
     name: GRANT_JOB,
@@ -80,7 +84,7 @@ export function deadlineFor(b: Binding, now: Date): Deadline | undefined {
 function covers(g: LiveDelegation, r: Required) {
   const s = g.scope;
   if ("agent" in r) {
-    const name = r.extension + "." + r.service;
+    const name = `${r.extension}.${r.service}`;
     return (
       s.kinds.includes("host-service") &&
       s.services.includes(name) &&
@@ -89,6 +93,8 @@ function covers(g: LiveDelegation, r: Required) {
   }
   return (
     (!r.outside || s.kinds.includes("outside-sandbox")) &&
+    (!r.hosts.length || s.kinds.includes("private-host")) &&
+    (!r.directories.length || s.kinds.includes("directory")) &&
     r.hosts.every((h) => s.hosts.includes(h)) &&
     r.directories.every((d) => s.directories.includes(d))
   );
@@ -204,7 +210,14 @@ export async function sealPlacement(
 ) {
   await assertDeviceSettled(db, k.orgId, k.deviceId);
   const p = await placement(db, k).executeTakeFirst();
-  if (!p || !["ready", "sealed"].includes(p.status)) return;
+  if (!p) return;
+  if (p.status === "retiring" || p.status === "retired") {
+    await owe(outbox, { ...k, kind: "rotate" });
+    return;
+  }
+  // A superseded install might already have reached the host. Retire its exact
+  // placement before installing next_spec, even if ready was never confirmed.
+  if (p.status === "installing" && !reason) return;
   if (reason) {
     const work = await db
       .selectFrom("device_work_bindings")
@@ -222,6 +235,7 @@ export async function sealPlacement(
     .updateTable("device_service_placements")
     .set({
       status: "sealed",
+      rotation_from: null,
       reservations: LOCAL_AGENT_PLACEMENT_TREE_LIMIT,
       updated_at: new Date(),
     })
@@ -247,7 +261,7 @@ export async function reserveTree(
 ) {
   const { orgId, deviceId, extension, placementId, agent, mode, root, initiator, grant } = k;
   const service = k.service.slice(extension.length + 1);
-  if (k.service !== extension + "." + service || !service || (!grant && initiator === "agent"))
+  if (k.service !== `${extension}.${service}` || !service || (!grant && initiator === "agent"))
     throw new Error("Invalid service authority");
   await assertDeviceSettled(db, orgId, deviceId);
   const pk = { orgId, deviceId, extension, placementId, service };
@@ -327,7 +341,7 @@ function tree(db: Db, k: TreeKey) {
 }
 export async function confirmTree(db: Db, k: TreeKey, revision: number) {
   const b = await tree(db, k).executeTakeFirst();
-  if (!b || b.status !== "dispatching" || revision !== 1) return false;
+  if (b?.status !== "dispatching" || revision !== 1) return false;
   await db
     .updateTable("device_work_bindings")
     .set({ status: "running", acked_revision: revision, updated_at: new Date() })
@@ -355,9 +369,11 @@ export async function stopBinding(db: Db, outbox: Owed, b: Binding, reason: stri
     .where("org_id", "=", orgId)
     .where("id", "=", id)
     .execute();
-  if (b.tag) await fenceCommand(db, b);
-  if (b.tree_id) await closeTreeRequests(db, orgId, b.tree_id);
-  await owe(outbox, { kind: "stop", orgId, deviceId, id, revision });
+  if (b.tag) await fenceCommand(db, outbox, b, reason);
+  else if (b.tree_id) {
+    await closeTreeRequests(db, orgId, b.tree_id);
+    await owe(outbox, { kind: "stop", orgId, deviceId, id, revision });
+  }
   await audit(db, {
     orgId,
     actorAccountId: b.account_id,
@@ -457,7 +473,7 @@ export async function changeAuthority(
 }
 
 /** Fence the journal in the same commit. Delivery still uses Task 4's original handle and exact kill receipt. */
-async function fenceCommand(db: Db, b: Binding) {
+async function fenceCommand(db: Db, outbox: Owed, b: Binding, reason: string) {
   const changed = await db
     .updateTable("sandbox_operation_intents")
     .set({ state: "revoked", outcome_unknown: true, updated_at: new Date() })
@@ -469,7 +485,16 @@ async function fenceCommand(db: Db, b: Binding) {
     .where("state", "in", ["admitted", "dispatching", "started-or-unknown", "background-running"])
     .returning(["operation_id", "method"])
     .executeTakeFirst();
-  if (changed?.method === "background")
+  // Task 4 owns all retry attempts. A prior revoker already owes the initial job.
+  if (!changed) return;
+  await outbox.add({
+    queue: "cap-kernel-maintenance",
+    name: OPERATION_REVOKE,
+    orgId: b.org_id,
+    jobId: `${OPERATION_REVOKE}-${changed.operation_id}`,
+    data: { orgId: b.org_id, operationId: changed.operation_id, reason },
+  });
+  if (changed.method === "background")
     await db
       .updateTable("background_tasks")
       .set({

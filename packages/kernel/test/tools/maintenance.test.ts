@@ -279,6 +279,7 @@ describe("MaintenanceProcessor (the one consumer)", () => {
       {
         deliverOwedStops: async (d) => void calls.push(["host-services-stop", d]),
         announceProviderOff: async (d) => void calls.push(["device-provider-off", d]),
+        retryHostIntent: async (d) => void calls.push(["device-host-intent", d, currentScope()]),
       },
       { run: async (workId, jobId) => void calls.push(["retention", workId, jobId]) },
       { run: async (requestId, jobId) => void calls.push(["data-erasure", requestId, jobId]) },
@@ -289,6 +290,16 @@ describe("MaintenanceProcessor (the one consumer)", () => {
       { run: async (data) => void calls.push(["client-kill", data]) },
       {
         deliver: async (d) => void calls.push(["private-host-revoke", d, currentScope()]),
+      },
+      { deliver: async (d) => void calls.push(["service-network", d, currentScope()]) },
+      {
+        flushAccessMinute: async (d) =>
+          void calls.push(["service-access-minute", d, currentScope()]),
+        pruneHistory: async (d) => void calls.push(["service-network-prune", d, currentScope()]),
+      },
+      {
+        process: async (d) => void calls.push(["device-grant", d, currentScope()]),
+        lower: async (d) => void calls.push(["device-lower-ceiling", d, currentScope()]),
       },
     );
     const job = (name: string, data: unknown) => ({ name, data, id: `${name}-1` }) as never;
@@ -345,6 +356,16 @@ describe("MaintenanceProcessor (the one consumer)", () => {
     await processor.process(
       job("sandbox-operation-revoke", { operationId: "command", attempt: 8, orgId: seed.orgId }),
     );
+    const target = { orgId: seed.orgId, deviceId: "d1" };
+    const scopedJobs = [
+      ["device-host-intent", { orgId: seed.orgId, intentId: "i1" }],
+      ["service-network", { ...target, generation: "g1" }],
+      ["service-access-minute", { ...target, minute: 60000 }],
+      ["service-network-prune", target],
+      ["device-grant", { ...target, kind: "stop", bindingId: "b1" }],
+      ["device-lower-ceiling", target],
+    ] as const;
+    for (const [name, data] of scopedJobs) await processor.process(job(name, data));
     await processor.process(job("sandbox-suspend-idle", {}));
     // an unknown name fails (BullMQ retries it, a newer replica knows it), never completes unrun
     for (const name of ["no-such-job", "share-object-delete", "file-library-backfill"]) {
@@ -390,6 +411,7 @@ describe("MaintenanceProcessor (the one consumer)", () => {
       ["private-host-revoke", hostRevoke, { kind: "org", orgId: seed.orgId }],
       ["reconcile", "command"],
       ["revoke", "command", 8, seed.orgId],
+      ...scopedJobs.map(([name, data]) => [name, data, { kind: "org", orgId: seed.orgId }]),
       ["periodic", "sandbox-suspend-idle"],
     ]);
     expect(warned).toEqual([]);

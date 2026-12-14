@@ -15,11 +15,11 @@ import { KernelDb } from "../infra/database/kernel-db.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { OutboxService } from "../infra/outbox/outbox.service.js";
-import { SandboxOperationReconcileJob } from "../sandbox/operation-reconcile.job.js";
 import { PermissionCeilingWrites } from "../sandbox/permission-ceiling-writes.js";
 import { DeviceProviders } from "../sandbox/providers.js";
 import { ServiceNetworks } from "../sandbox/service-networks.js";
 import {
+  abandonedLaunch,
   changeAuthority,
   databaseNow,
   deadlineFor,
@@ -31,6 +31,7 @@ import {
   stopBinding,
 } from "./grant-lifecycle.js";
 import { liveDelegation } from "./live-delegation.js";
+import { serverAllows } from "./owner-consent.js";
 
 type Device = { orgId: string; deviceId: string };
 type Reduction = Device & { machineId: string; epoch: string; revision: number };
@@ -45,7 +46,6 @@ export class GrantWorker {
     @Inject(DeviceProviders) private readonly providers: DeviceProviders,
     @Inject(HostPlacements) private readonly placements: HostPlacements,
     @Inject(ServiceNetworks) private readonly networks: ServiceNetworks,
-    @Inject(SandboxOperationReconcileJob) private readonly operations: SandboxOperationReconcileJob,
     @Inject(InboxItemsService) private readonly inbox: InboxItemsService,
   ) {}
   private async lock({ orgId, deviceId }: Device) {
@@ -74,23 +74,24 @@ export class GrantWorker {
   }
   async process(job: GrantJob, jobId?: string) {
     switch (job.kind) {
+      case "abandoned":
+        return this.abandoned(job);
       case "expiry":
       case "reminder":
         return this.timed(job, jobId);
       case "rotate": {
         const status = await this.rotation(job);
         if (!status) return;
-        if (status !== "retired" && !(await this.placements.retire(job))) throw deferred();
+        if (status !== "retired") {
+          if (!(await this.placements.retire(job))) throw deferred();
+          if ((await this.rotation(job)) !== "retired") return;
+        }
         if (!(await this.placements.replace(job))) throw deferred();
         return;
       }
       default: {
         const result = await this.prepare(job);
         if (!result) return;
-        if ("operationId" in result) {
-          await this.operations.revoke(result.operationId, undefined, job.orgId);
-          return;
-        }
         const { b, handle, provider, deadline } = result;
         const impl = this.providers.forDevice(provider)?.impl;
         if (!impl?.declarations.owner) throw deferred();
@@ -113,9 +114,26 @@ export class GrantWorker {
           if (!impl.stopTree || work.treeId === undefined) throw deferred();
           parseTreeStop(await impl.stopTree(handle, { ...work }, signal), work);
         }
-        await this.receipt(job, handle.id);
+        await this.receipt(job, b.instance_id, result.machineId);
       }
     }
+  }
+  @Transactional()
+  private async abandoned(job: Extract<GrantJob, { kind: "abandoned" }>) {
+    const device = await this.lock(job);
+    if (!device?.owner_account_id) return;
+    const binding = await this.db
+      .selectFrom("device_work_bindings")
+      .selectAll()
+      .where("org_id", "=", job.orgId)
+      .where("device_id", "=", job.deviceId)
+      .where("account_id", "=", device.owner_account_id)
+      .where("id", "=", job.id)
+      .where("revision", "=", job.revision)
+      .where(abandonedLaunch)
+      .forUpdate()
+      .executeTakeFirst();
+    if (binding) await stopBinding(this.db.db, this.outbox, binding, "launch_unconfirmed");
   }
   @Transactional()
   private async timed(job: Extract<GrantJob, { kind: "expiry" | "reminder" }>, jobId?: string) {
@@ -171,13 +189,13 @@ export class GrantWorker {
         orgId,
         accountId,
         kind: "device_grant_expiring",
-        dedupeKey: "device-grant-" + id + "-" + revision,
+        dedupeKey: `device-grant-${id}-${revision}`,
         title: { en: "Device access expires soon", zh: "设备授权即将到期" },
         body: {
           en: "Review and renew access to keep dependent work running.",
           zh: "请查看并续期，以便正在使用此授权的任务继续运行。",
         },
-        link: "/devices/" + encodeURIComponent(deviceId),
+        link: `/devices/${encodeURIComponent(deviceId)}`,
       },
     );
     await this.db
@@ -189,12 +207,13 @@ export class GrantWorker {
   }
   @Transactional()
   private async rotation(k: PlacementKey) {
-    if (!(await this.lock(k))) return;
-    const p = await placement(this.db.db, k).executeTakeFirst();
-    if (!p) {
-      const pending = await this.db
+    const device = await this.lock(k);
+    if (!device?.owner_account_id) return;
+    const p =
+      (await placement(this.db.db, k).executeTakeFirst()) ??
+      (await this.db
         .selectFrom("device_service_placements")
-        .select("placement_id")
+        .selectAll()
         .where("org_id", "=", k.orgId)
         .where("device_id", "=", k.deviceId)
         .where("extension", "=", k.extension)
@@ -202,10 +221,10 @@ export class GrantWorker {
         .where("rotation_from", "=", k.placementId)
         .where("status", "=", "installing")
         .forUpdate()
-        .executeTakeFirst();
-      return pending ? "retired" : undefined;
-    }
-    if (!["sealed", "retiring", "retired"].includes(p.status)) return;
+        .executeTakeFirst());
+    if (!p || p.account_id !== device.owner_account_id) return;
+    const resuming = p.status === "installing" && p.rotation_from === k.placementId;
+    if (!resuming && !["sealed", "retiring", "retired"].includes(p.status)) return;
     const debt = await this.db
       .selectFrom("device_work_bindings")
       .select("id")
@@ -215,7 +234,18 @@ export class GrantWorker {
       .where("status", "!=", "stopped")
       .executeTakeFirst();
     if (debt) throw deferred();
-    return p.status;
+    if (!resuming && p.status !== "retired") return p.status;
+    // Explicit retirement archives uncertainty. It never authorizes replacement.
+    // Check current consent for the desired digest, then R6 revalidates at ensure.
+    const next = p.next_spec as { digest?: unknown } | null;
+    const digest = next === null ? p.digest : next.digest;
+    const who = { orgId: k.orgId, deviceId: k.deviceId, accountId: p.account_id };
+    if (
+      typeof digest !== "string" ||
+      !(await serverAllows(this.db.db, who, "service", `${k.extension}.${k.service}`, digest))
+    )
+      return;
+    return "retired";
   }
   private binding(job: Extract<GrantJob, { kind: "refresh" | "stop" }>) {
     return this.db
@@ -232,7 +262,39 @@ export class GrantWorker {
   private async prepare(job: Extract<GrantJob, { kind: "refresh" | "stop" }>) {
     const { orgId, deviceId } = job;
     const device = await this.lock(job);
-    const b = device && (await this.binding(job));
+    if (!device) return;
+    // A task edit takes its grant first, command settlement takes its journal row first.
+    // Use the same order before the binding lock to avoid a lock inversion on expiry.
+    if (job.kind === "refresh") {
+      await this.db
+        .selectFrom("device_delegations as g")
+        .innerJoin("device_work_dependencies as d", (j) =>
+          j.onRef("d.org_id", "=", "g.org_id").onRef("d.authority_id", "=", "g.id"),
+        )
+        .select("g.id")
+        .where("g.org_id", "=", orgId)
+        .where("g.device_id", "=", deviceId)
+        .where("d.binding_id", "=", job.id)
+        .where("d.authority_kind", "=", "delegation")
+        .forShare("g")
+        .execute();
+      await this.db
+        .selectFrom("sandbox_operation_intents as i")
+        .innerJoin("device_work_bindings as b", (j) =>
+          j
+            .onRef("b.org_id", "=", "i.org_id")
+            .onRef("b.device_id", "=", "i.device_id")
+            .onRef("b.tag", "=", "i.tag")
+            .onRef("b.instance_id", "=", "i.instance_id"),
+        )
+        .select("i.operation_id")
+        .where("i.org_id", "=", orgId)
+        .where("i.device_id", "=", deviceId)
+        .where("b.id", "=", job.id)
+        .forUpdate("i")
+        .execute();
+    }
+    const b = await this.binding(job);
     if (
       !b ||
       b.account_id !== device.owner_account_id ||
@@ -261,7 +323,7 @@ export class GrantWorker {
           .where("legacy", "=", false)
           .executeTakeFirstOrThrow()
       : undefined;
-    if (command && job.kind === "stop") return { operationId: command.operation_id };
+    if (command && job.kind === "stop") return;
     if (job.kind === "refresh") {
       const dep = await this.db
         .selectFrom("device_work_dependencies")
@@ -306,12 +368,21 @@ export class GrantWorker {
       .where("revoked_at", "is", null)
       .where("legacy_settlement_fence", "is", null)
       .executeTakeFirstOrThrow();
+    if (job.kind === "refresh" && m.pending_ceiling_reductions.length) throw deferred();
+    const who = { orgId, deviceId, accountId: b.account_id };
     if (command) {
       if (
         command.instance_machine_id !== m.id ||
         !["dispatching", "started-or-unknown", "background-running"].includes(command.state)
       )
         return;
+      if (
+        command.rules.outsideSandbox &&
+        !(await serverAllows(this.db.db, who, "outsideSandbox"))
+      ) {
+        await stopBinding(this.db.db, this.outbox, b, "outside_withdrawn");
+        return;
+      }
     } else {
       const p = await this.db
         .selectFrom("device_service_placements")
@@ -323,14 +394,20 @@ export class GrantWorker {
         .where("account_id", "=", b.account_id)
         .executeTakeFirstOrThrow();
       if (
-        p.extension + "." + p.service !== b.service ||
+        `${p.extension}.${p.service}` !== b.service ||
         p.epoch !== parseMachineConsent(m.consent).epoch ||
         p.status === "installing"
       )
         throw deferred();
-      if (job.kind === "refresh" && p.status !== "ready" && p.status !== "sealed") return;
+      if (
+        job.kind === "refresh" &&
+        ((p.status !== "ready" && p.status !== "sealed") ||
+          !(await serverAllows(this.db.db, who, "service", b.service ?? "", p.digest)))
+      ) {
+        await stopBinding(this.db.db, this.outbox, b, "service_withdrawn");
+        return;
+      }
     }
-    if (job.kind === "refresh" && m.pending_ceiling_reductions.length) throw deferred();
     const h = await this.db
       .selectFrom("device_instances")
       .select(["handle", "provider", "created_at"])
@@ -347,13 +424,30 @@ export class GrantWorker {
     return {
       b,
       handle: h.handle,
+      machineId: m.id,
       provider: h.provider,
       deadline: job.kind === "refresh" ? deadlineFor(b, await databaseNow(this.db.db)) : undefined,
     };
   }
   @Transactional()
-  private async receipt(job: Extract<GrantJob, { kind: "refresh" | "stop" }>, instance: string) {
+  private async receipt(
+    job: Extract<GrantJob, { kind: "refresh" | "stop" }>,
+    instance: string,
+    machineId: string,
+  ) {
     if (!(await this.lock(job))) return;
+    const current = await this.db
+      .selectFrom("device_machines as m")
+      .innerJoin("device_instances as i", (j) =>
+        j.onRef("i.org_id", "=", "m.org_id").onRef("i.device_id", "=", "m.device_id"),
+      )
+      .select("i.handle")
+      .where("m.id", "=", machineId)
+      .where("m.org_id", "=", job.orgId)
+      .where("m.device_id", "=", job.deviceId)
+      .where("m.revoked_at", "is", null)
+      .executeTakeFirst();
+    if (current?.handle?.id !== instance) return;
     const b = await this.binding(job);
     if (
       !b ||

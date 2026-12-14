@@ -10,7 +10,6 @@ import {
 import { afterEach, expect } from "vitest";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
-import { pinTestDeviceKey } from "../helpers/device-signing.js";
 import { onlyBuiltins } from "../helpers/disabled-tools.js";
 import { accountsFor } from "../helpers/identity.js";
 import { MODEL_FAKE } from "../helpers/model-plugins.js";
@@ -19,7 +18,6 @@ import { enableExtensions, PW } from "../helpers/runs.js";
 
 const DB = "db.corp:5432";
 /** The tags the machine was asked to kill, and the hung commands by tag. */
-export const revoked: string[] = [];
 const killed: string[] = [];
 const hung = new Map<string, () => void>();
 
@@ -48,9 +46,8 @@ interface Scene {
     status: number;
     json: Json;
   }>;
-  signing: Awaited<ReturnType<typeof pinTestDeviceKey>>;
   /** The exec bodies the machine got, with the private hosts their rules carried. */
-  execs: { command: string; scope?: { tag?: string; rules?: { privateHosts?: string[] } } }[];
+  execs: { command: string; tag: string; rules: { privateHosts: string[] } }[];
   machine: FakeDialInMachine;
 }
 
@@ -98,7 +95,7 @@ async function scene(): Promise<Scene> {
     }
     return { status: res.status, json: (text === "" ? {} : JSON.parse(text)) as Json };
   };
-  const account = await accountsFor(db).createLocal({
+  await accountsFor(db).createLocal({
     login: "owner",
     password: PW,
     displayName: "O",
@@ -131,31 +128,34 @@ async function scene(): Promise<Scene> {
   const machine = await FakeDialInMachine.connect({
     url: `ws://127.0.0.1:${harness.replicas[0].port}/device/connect`,
     credential,
-    hello: { revision: "r1", outsideSandbox: true, openPublic: true },
+    hello: {
+      revision: "r1",
+      home: "/home/test",
+      consent: { epoch: "test", revision: 1, outsideSandbox: false, hostServices: false },
+    },
   });
   cleanups.push(() => machine.close());
-  const signing = await pinTestDeviceKey(db, {
-    orgId,
-    deviceId,
-    accountId: account.id,
-    origin: "https://cap.example",
-  });
-
   const execs: Scene["execs"] = [];
   machine.onRequest((body) => {
     const { op, args } = body as { op: string; args: Scene["execs"][number] & { tags?: string[] } };
-    if (op === "resume") return "resumed";
-    if (op === "revokeOperation") {
-      const tag = (args as unknown as { ref: { operationId: string } }).ref.operationId;
-      revoked.push(tag);
-      hung.get(tag)?.();
-      return {};
-    }
-    if (op === "signed") return { applied: true };
-    if (op === "killTagged") {
-      killed.push(...(args.tags ?? []));
-      for (const tag of args.tags ?? []) hung.get(tag)?.();
-      return {};
+    if (op === "create")
+      return {
+        roots: {
+          workspace: `/home/test/.capybara/workspace/${deviceId}`,
+          skills: "/skills",
+          tmp: "/tmp",
+        },
+      };
+    if (op === "resume") return { state: "resumed" };
+    if (op === "kill") {
+      const tags = args.tags ?? [];
+      killed.push(...tags);
+      const running = tags.filter((tag) => hung.has(tag));
+      for (const tag of running) {
+        hung.get(tag)?.();
+        hung.delete(tag);
+      }
+      return { killed: running, stopped: tags };
     }
     if (op !== "exec") return null;
     execs.push(args);
@@ -163,7 +163,7 @@ async function scene(): Promise<Scene> {
       return { exitCode: 0, stdout: "", stderr: "", truncated: false, timedOut: false };
     if (args.command.startsWith("sleep")) {
       // a long command: it ends only when the kernel kills its tag
-      const tag = args.scope?.tag ?? "";
+      const tag = args.tag ?? "";
       return new Promise((resolve) =>
         hung.set(tag, () =>
           resolve({
@@ -176,7 +176,7 @@ async function scene(): Promise<Scene> {
         ),
       );
     }
-    const allowed = (args.scope?.rules?.privateHosts ?? []).includes(DB);
+    const allowed = (args.rules?.privateHosts ?? []).includes(DB);
     return {
       exitCode: allowed ? 0 : 7,
       stdout: allowed ? "fetched\n" : "",
@@ -205,7 +205,7 @@ async function scene(): Promise<Scene> {
     .set({ device_id: deviceId, permission_profile: "request-approval" })
     .where("id", "=", conversationId)
     .execute();
-  return { db, orgId, deviceId, conversationId, call, execs, machine, signing };
+  return { db, orgId, deviceId, conversationId, call, execs, machine };
 }
 
 const post = (s: Scene, conv: string, input: Record<string, unknown>, replica = 0) =>

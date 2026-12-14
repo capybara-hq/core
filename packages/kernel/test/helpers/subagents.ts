@@ -30,6 +30,7 @@ export function finishRun(
     { onRunFinished: async () => {} },
     // no git tickets or fetches here: revoking and summarising them is not under test
     { revokeTickets: async () => {}, hasFetches: async () => false },
+    { invalidate: async () => {} },
     // no outbox here: the ensure-run backstop is not under test
     { add: async () => true },
     // runs finished by hand ask for nothing: no waits to cancel

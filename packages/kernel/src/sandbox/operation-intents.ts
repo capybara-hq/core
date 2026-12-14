@@ -813,6 +813,7 @@ export class SandboxOperationIntents {
       )
       .executeTakeFirst();
     if (!changed.numUpdatedRows) return;
+    await trackExec(this.db.db, row, "stopping");
     if (row.method === "background") {
       await this.db
         .updateTable("background_tasks")

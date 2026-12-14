@@ -2,6 +2,7 @@ import type { OperationRules, PermissionProfile } from "@capybara-hq/plugin-sdk"
 import { Inject, Injectable, Optional } from "@nestjs/common";
 import { type Selectable, sql } from "kysely";
 import type { KernelSchemaDb, SandboxOperationIntentsTable } from "../db/kernel-schema.js";
+import { trackExec } from "../devices/grant-exec.js";
 import { KernelConfigService } from "../infra/config/kernel-config.service.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import { asPlatform } from "../infra/database/org-scope.js";
@@ -233,6 +234,7 @@ export class PermissionCeilingWrites {
       .where("operation_id", "=", row.operation_id)
       .where("org_id", "=", row.org_id)
       .execute();
+    await trackExec(this.db.db, row, "stopping");
     if (row.method === "background")
       await this.db
         .updateTable("background_tasks")

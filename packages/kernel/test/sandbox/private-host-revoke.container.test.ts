@@ -1,5 +1,4 @@
 import { describe, expect, it } from "vitest";
-import { approvalSigningRequests } from "../helpers/device-signing.js";
 import { DB, killed, post, type Scene, scene } from "../helpers/revocation-scene.js";
 import { eventsOf, waitFor } from "../helpers/runs.js";
 
@@ -43,20 +42,6 @@ describe("private host revoke (dual replica)", () => {
     // the owner allows DB on the device from a conversation
     expect((await post(s, conv, { command: `curl ${DB}`, description: "Fetch" })).status).toBe(202);
     const ask = await pendingAsk(s, conv);
-    const detail = await s.db
-      .selectFrom("approvals")
-      .select("detail")
-      .where("id", "=", ask.id)
-      .executeTakeFirstOrThrow();
-    for (const request of approvalSigningRequests(detail.detail)) {
-      const asserted = await s.call(
-        0,
-        "POST",
-        `/api/v1/orgs/${s.orgId}/signing-requests/${request.id}/assertion`,
-        await s.signing.sign(request.statement),
-      );
-      expect(asserted.status, JSON.stringify(asserted.json)).toBe(204);
-    }
     const decided = await s.call(
       1,
       "POST",
@@ -83,7 +68,7 @@ describe("private host revoke (dual replica)", () => {
       30_000,
       "the long command on the machine",
     );
-    const tag = sleeping.scope?.tag;
+    const tag = sleeping.tag;
     expect(tag).toBeTruthy();
 
     // revoked through replica A: the row, the audit, the command's intent revoked at once
@@ -102,7 +87,9 @@ describe("private host revoke (dual replica)", () => {
     const intent = await s.db
       .selectFrom("sandbox_operation_intents")
       .select("state")
-      .where("operation_id", "=", tag as string)
+      .where("org_id", "=", s.orgId)
+      .where("device_id", "=", s.deviceId)
+      .where("tag", "=", tag as string)
       .executeTakeFirstOrThrow();
     expect(intent.state).toBe("revoked");
     const audits = await s.db
@@ -137,6 +124,6 @@ describe("private host revoke (dual replica)", () => {
     );
     await pendingAsk(s, conv);
     const last = s.execs.filter((x) => x.command.startsWith("curl")).at(-1);
-    expect(last?.scope?.rules?.privateHosts ?? []).not.toContain(DB);
+    expect(last?.rules?.privateHosts ?? []).not.toContain(DB);
   });
 });

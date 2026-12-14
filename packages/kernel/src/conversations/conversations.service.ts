@@ -20,6 +20,7 @@ import type {
   TitleSource,
 } from "../db/kernel-schema.js";
 import { oweConversationDeletedNotice } from "../device-access/conversation-notices.js";
+import { archiveLocalAgent } from "../device-access/local-admissions.js";
 import { revokeSiteGrantsOfConversation } from "../device-access/site-grants.js";
 import {
   ConversationDevices,
@@ -30,6 +31,7 @@ import { DeviceProjectsService } from "../devices/device-projects.service.js";
 import { changeAuthority, stopBinding } from "../devices/grant-lifecycle.js";
 import { projectFilePath } from "../devices/project-paths.js";
 import { clipped } from "../devices/project-rules.js";
+import { assertDeviceSettled } from "../dial-in/settlement.js";
 import { ApiError } from "../errors.js";
 import { ExtensionPointDefaults } from "../extensions/point-defaults.js";
 import { LibraryFilesService } from "../files/library-files.service.js";
@@ -846,8 +848,8 @@ export class ConversationsService {
     @Inject(KernelEvents) private readonly events: Pick<KernelEvents, "emit">,
     @Inject(TransactionHost) readonly txHost: TransactionHost,
     @Inject(PermissionCeilingWrites) private readonly ceilings: PermissionCeilingWrites,
+    @Inject(ServiceNetworks) private readonly grantNetworks: Pick<ServiceNetworks, "invalidate">,
     /** Owes the snapshot deletions of the shares a deletion revokes (file sharing spec §9). */
-    @Inject(ServiceNetworks) private readonly grantNetworks: ServiceNetworks,
     @Inject(OutboxService) private readonly outbox: Pick<OutboxService, "add">,
     /** The agent's tools for a message naming connectors or resources (inline tokens §3.4). */
     @Inject(MentionableConnectorsService)
@@ -1223,15 +1225,77 @@ export class ConversationsService {
     accountId: string,
     archived: boolean,
   ): Promise<ConversationView> {
-    await this.owned(orgId, conversationId, accountId);
+    const { deviceId } = await this.owned(orgId, conversationId, accountId);
+    const view = await this.writeArchive(orgId, conversationId, accountId, archived, deviceId);
+    await this.eventLog.publishChanged(conversationId, "archived");
+    return view;
+  }
+
+  @Transactional()
+  private async writeArchive(
+    orgId: string,
+    conversationId: string,
+    accountId: string,
+    archived: boolean,
+    deviceId: string | null,
+  ): Promise<ConversationView> {
+    if (archived && deviceId) {
+      await this.db
+        .selectFrom("devices")
+        .select("id")
+        .where("org_id", "=", orgId)
+        .where("id", "=", deviceId)
+        .forNoKeyUpdate()
+        .executeTakeFirstOrThrow();
+      await this.ceilings.lock({ orgId, deviceId }, "device");
+      await this.db
+        .selectFrom("device_machines")
+        .select("id")
+        .where("org_id", "=", orgId)
+        .where("device_id", "=", deviceId)
+        .orderBy("id")
+        .forUpdate()
+        .execute();
+      await assertDeviceSettled(this.db.db, orgId, deviceId);
+    }
     const row = await this.db
       .updateTable("conversations")
       .set({ archived_at: archived ? sql<Date>`now()` : null })
       .where("id", "=", conversationId)
       .where("org_id", "=", orgId)
+      .where("account_id", "=", accountId)
+      .where("deleted_at", "is", null)
       .returning(viewColumns())
       .executeTakeFirstOrThrow();
-    await this.eventLog.publishChanged(conversationId, "archived");
+    if (row.device_id !== deviceId)
+      throw new ApiError(
+        "conflict",
+        "The conversation's device changed. Retry the archive operation.",
+      );
+    if (archived && deviceId) {
+      if (row.external?.extension === "local-agents") {
+        await archiveLocalAgent(this.db.db, this.outbox, {
+          orgId,
+          deviceId,
+          accountId,
+          conversationId,
+        });
+      }
+      const grants = await this.db
+        .updateTable("device_delegations")
+        .set({ revoked_at: sql`clock_timestamp()`, revoked_reason: "archived" })
+        .where("org_id", "=", orgId)
+        .where("device_id", "=", deviceId)
+        .where("account_id", "=", accountId)
+        .where("conversation_id", "=", conversationId)
+        .where("revoked_at", "is", null)
+        .returning("id")
+        .execute();
+      for (const grant of grants)
+        await changeAuthority(this.db.db, this.outbox, orgId, "delegation", grant.id, "archived");
+      if (grants.length) await this.ceilings.publishLocked({ orgId, deviceId }, "device", false);
+      await this.grantNetworks.invalidate(orgId, deviceId, conversationId);
+    }
     return toView(row);
   }
 
