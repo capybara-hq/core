@@ -130,12 +130,14 @@ except BrokenPipeError:
 def send(pid, sig):
     try:
         os.kill(pid, sig)
+        return True
     except ProcessLookupError:
-        pass
+        return False
 
 # Keep the leader reserved until the last group signal. Worker loss cancels
 # this launch through the private pipe, without rediscovering a PID.
 controls = [reader, 5]
+deadline_kill = False
 while not os.waitid(os.P_PID, leader, os.WEXITED | os.WNOWAIT | os.WNOHANG):
     ready = select.select(controls, [], [])[0]
     if reader in ready:
@@ -145,9 +147,13 @@ while not os.waitid(os.P_PID, leader, os.WEXITED | os.WNOWAIT | os.WNOHANG):
         if not control:
             controls.remove(5)
         sig = signal.SIGTERM if control == b"T" else signal.SIGKILL
-        send(-leader, sig)
+        if os.waitid(os.P_PID, leader, os.WEXITED | os.WNOWAIT | os.WNOHANG):
+            break
+        group_sent = send(-leader, sig)
         if sig == signal.SIGKILL:
-            send(leader, sig)
+            leader_sent = send(leader, sig)
+            if control == b"D" and (leader_sent or group_sent):
+                deadline_kill = True
 # Stop the command clock now. Only the final marker below proves tree cleanup.
 try:
     os.write(6, b"E")
@@ -178,7 +184,8 @@ if os.write(receipt, secret) != len(secret):
 os.fsync(receipt)
 os.close(receipt)
 try:
-    os.write(6, b"!" if os.WIFEXITED(status) else b"S")
+    timed_out = deadline_kill and os.WIFSIGNALED(status) and os.WTERMSIG(status) == signal.SIGKILL
+    os.write(6, b"!" if os.WIFEXITED(status) else b"T" if timed_out else b"S")
 except BrokenPipeError:
     pass
 os._exit(os.WEXITSTATUS(status) if os.WIFEXITED(status) else 128 + os.WTERMSIG(status))

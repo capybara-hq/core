@@ -2452,3 +2452,53 @@ it.each(["grant", "command"])("classifies the first deadline to expire (%s)", as
     await worker.completion.catch(() => {});
   }
 });
+
+it("preserves exit 124 when its observer cannot notify the worker until after timeout", async () => {
+  const f = await fixture();
+  const gate = join(f.stateDir, "may-exit");
+  const marker = join(f.stateDir, "exiting");
+  let observer = 0;
+  let launch = 0;
+  const timeoutMs = 1000;
+  const worker = await startMacOperationWorker(
+    {
+      ...request(f.stateDir),
+      linuxReceiptPrefix: linuxReceiptPrefix(f.stateDir, "d"),
+      args: {
+        command: `while ! test -f ${shellQuote(gate)}; do :; done; touch ${shellQuote(marker)}; exit 124`,
+        timeoutMs,
+        maxOutputBytes: 1000,
+      },
+      onRuntimeReady: async ({ pid }) => {
+        observer = pid;
+      },
+      onLaunch: async (identity) => {
+        if (identity.session) observer = identity.pid;
+        launch = identity.launchedAtMs ?? Date.now();
+      },
+    },
+    signal,
+  );
+  try {
+    await worker.ready;
+    // Suspend only our private observer (the guardian on Linux). The command
+    // exits normally, but its exit cannot be reported before the deadline.
+    if (!Number.isSafeInteger(observer) || observer <= 1 || observer === process.pid)
+      throw Error("Missing the owned worker or guardian PID");
+    process.kill(observer, "SIGSTOP");
+    try {
+      await writeFile(gate, "");
+      await vi.waitFor(async () => expect(await readdir(f.stateDir)).toContain("exiting"));
+      expect(Date.now()).toBeLessThan(launch + timeoutMs);
+      await vi.waitFor(() => expect(Date.now()).toBeGreaterThan(launch + timeoutMs), {
+        timeout: 2 * timeoutMs,
+      });
+    } finally {
+      process.kill(observer, "SIGCONT");
+    }
+    await expect(worker.completion).resolves.toMatchObject({ exitCode: 124, timedOut: false });
+  } finally {
+    await worker.cancel("test cleanup").catch(() => {});
+    await worker.completion.catch(() => {});
+  }
+});
