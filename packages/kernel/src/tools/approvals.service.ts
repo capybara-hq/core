@@ -2553,19 +2553,32 @@ export class ApprovalsService {
       body.decision === "approve" &&
       ask.command.permissionCandidate?.scopeKind === "directories-and-hosts" &&
       (scope?.writeDirectories.length ?? 0) > 0;
+    if (ask.command.machineId && !permissionLocks) throw staleDecision();
     const decided = permissionLocks
-      ? await withTransactionFencePrelude(
-          () =>
-            permissionLocks.acquire(
-              subject,
-              ask.command?.enableOutsideSandbox
-                ? { kind: "write", level: "device" }
-                : directory
-                  ? { kind: "write", level: "root" }
-                  : { kind: "admit" },
-            ),
-          decide,
-        )
+      ? await withTransactionFencePrelude(async () => {
+          if (ask.command?.machineId) {
+            if (!this.orgLock) throw staleDecision();
+            await this.orgLock.lockAndAuthorize(orgId, accountId, "approvals.decide");
+            const row = await this.db
+              .selectFrom("devices")
+              .select("id")
+              .where("org_id", "=", orgId)
+              .where("id", "=", ask.command.deviceId)
+              .where("owner_account_id", "=", accountId)
+              .where("deleted_at", "is", null)
+              .forNoKeyUpdate()
+              .executeTakeFirst();
+            if (!row) throw staleDecision();
+          }
+          await permissionLocks.acquire(
+            subject,
+            ask.command?.enableOutsideSandbox
+              ? { kind: "write", level: "device" }
+              : directory
+                ? { kind: "write", level: "root" }
+                : { kind: "admit" },
+          );
+        }, decide)
       : await decide();
     await this.announceDecided(decided.record, decided.toSeq);
     return decided.record;

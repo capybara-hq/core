@@ -349,5 +349,43 @@ it.each(["exec", "background", "legacy"] as const)(
         .where("org_id", "=", target.orgId)
         .execute(),
     ).toEqual([{ operation_id: "retained" }]);
+    // The host worker still needs the settled intent to verify each tag before recording its receipt.
+    await db
+      .insertInto("devices")
+      .values({
+        id: "device",
+        org_id: target.orgId,
+        owner_kind: "personal",
+        owner_account_id: "owner",
+        name: "Device",
+        provider: "test",
+      })
+      .execute();
+    await db
+      .insertInto("device_private_hosts")
+      .values({
+        id: "host",
+        org_id: target.orgId,
+        device_id: "device",
+        host: "db.test:5432",
+        granted_by: "owner",
+        revoked_at: new Date(),
+        kill_tags: [kind === "legacy" ? "retained" : "11111111-2222-7333-8444-555555555555"],
+      })
+      .execute();
+    await db
+      .updateTable("sandbox_operation_intents")
+      .set({ revoke_acknowledged: true })
+      .where("org_id", "=", target.orgId)
+      .where("operation_id", "=", "retained")
+      .execute();
+    expect(await batch()).toBe("blocked");
+    await db
+      .updateTable("device_private_hosts")
+      .set({ kill_acked_at: new Date() })
+      .where("org_id", "=", target.orgId)
+      .where("id", "=", "host")
+      .execute();
+    expect(await batch()).toBe("more");
   },
 );
