@@ -479,7 +479,10 @@ describe("background tasks (HTTP output and stop)", () => {
       ApiError,
     );
     expect(sb.ifRunning).toHaveBeenCalledTimes(1);
-    expect(sb.ifRunning.mock.calls[0]?.[1]).toEqual({ createdAt: new Date(1000) });
+    expect(sb.ifRunning.mock.calls[0]?.[1]).toEqual({
+      createdAt: new Date(1000),
+      maintenance: true,
+    });
     await tasks(managed)
       .stop(ORG, CONV, ACC, managed.id)
       .catch(() => undefined);
