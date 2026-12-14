@@ -21,10 +21,8 @@ import { signIn } from "./support/sign-in";
  * Conversation permission profiles (spec 2026-11-16-conversation-approval-profiles-design, "UI
  * outline"; API in the permission operation contract, "Root state, API, decisions and replay"),
  * through the composer against the real kernel on the `device-fake` cloud provider: the picker's
- * three rows and its default, a change on an existing conversation (persisted, read back through
- * `GET …/permissions`), Auto only through its confirmation for a real device, a Request
- * approval write outside the workspace asking with its directory proposal, and a device whose
- * runtime cannot restrict execution: the mode menu says so once and nothing falls back to Auto.
+ * three rows, persistent selection, explicit Auto confirmation, cloud write scope,
+ * one-time command approval and refusal without switching the selected profile.
  */
 
 const p = zh.chat.permission;
@@ -36,7 +34,7 @@ type Permissions = {
   deviceId: string | null;
   consentScope: { deviceId: string; scopeRevision: string } | null;
   availability:
-    | { state: "supported"; report: { restricted: unknown; outsideSandbox: boolean } }
+    | { state: "supported"; declarations: { owner: boolean } }
     | { state: "unsupported"; reason: string; cause: { kind: string } }
     | { state: "unprobed"; reason: string };
   outsideSandboxCeiling: boolean;
@@ -71,17 +69,6 @@ async function deleteDevice(page: Page, orgId: string, id: string): Promise<void
  */
 const sandboxRoot = (): string =>
   join(dirname(process.env.CAPYBARA_E2E_GREETER_TGZ as string), "sandboxes");
-
-/**
- * Overrides what the fake answers to `permissionSupport` (null restores its default), exactly as
- * the fixture's `setFakeSandboxPermissionSupport` does: `root/permission-support.json`, read at
- * each call. A cloud device records the report when its instance starts.
- */
-async function setPermissionSupport(report: Record<string, unknown> | null): Promise<void> {
-  const file = join(sandboxRoot(), "permission-support.json");
-  if (report === null) await rm(file, { force: true });
-  else await writeFile(file, JSON.stringify(report));
-}
 
 /** The new conversation with `agentId` picked, ready to send. */
 async function newChat(page: Page, agentId: string): Promise<void> {
@@ -234,7 +221,7 @@ test.describe("permission profiles", () => {
     await page.keyboard.press("Escape");
   });
 
-  test("请求批准: a write outside the workspace asks with its directory proposal; approved once, it runs", async ({
+  test("请求批准 allows instance writes and waits for approval before a protected command", async ({
     page,
   }) => {
     await signIn(page);
@@ -249,61 +236,53 @@ test.describe("permission profiles", () => {
     await row(page, PROFILE.requestApproval).click();
     await expect(permissionButton(page, PROFILE.requestApproval)).toBeVisible();
 
-    const target = "/etc/capybara-e2e/note.txt";
+    const target = "/tmp/capybara-e2e-note.txt";
     await send(page, `tool:Write:${JSON.stringify({ file_path: target, content: "x" })}`);
     const convId = conversationIdOf(page);
     expect((await permissionsOf(page, orgId, convId)).profile).toBe("request-approval");
 
-    // The command ask: the file (its path is the card's), and inside the card the exact
-    // directory it would grant (once) with the short hint under Allow once.
+    // A cloud device grants writes across its instance, including its temporary directory.
+    await expectToolStatus(page, "Write", "done");
+    await expect(replies(page).last()).toContainText(`Created ${target} (1 bytes).`);
     const approval = page.locator('[data-role="approval"]');
-    await expect(approval).toHaveCount(1);
-    const card = approval.getByRole("group", { name: designZh("hitl.command.titleWrite") });
-    await expect(card).toBeVisible();
-    await expect(card.getByText(target).first()).toBeVisible();
-    const granted = card.locator('[data-part="fact"]', {
-      has: page.getByText(zh.approval.permissionScope.write, { exact: true }),
-    });
-    await expect(granted.locator('[data-part="fact-value"]')).toContainText("/etc/capybara-e2e");
-    await expect(card.getByText(zh.approval.permissionScope.hint)).toBeVisible();
-    await expectToolStatus(page, "Write", "pending");
+    await expect(approval).toHaveCount(0);
 
+    // Target the local directory only. A protected branch requires an explicit decision.
+    const command = "git push --dry-run . main || echo local-check-complete";
+    await send(
+      page,
+      `tool:Bash:${JSON.stringify({ command, description: "Check a protected branch" })}`,
+    );
+    await expect(approval).toHaveCount(1);
+    const card = approval.getByRole("group", { name: designZh("hitl.command.title") });
+    await expect(card).toBeVisible();
+    await expect(card.getByText(command).first()).toBeVisible();
+    await expectToolStatus(page, "Bash", "pending");
     await card
       .getByRole("button", { name: designZh("hitl.command.allowOnce"), exact: true })
       .click();
-    await expectToolStatus(page, "Write", "done");
-    // (the first use of the device prepends its start notice)
-    await expect(replies(page).last()).toHaveText(
-      new RegExp(`^Tool result: .*Created ${target} \\(1 bytes\\)\\.$`),
-    );
+    await expectToolStatus(page, "Bash", "done");
+    await expect(replies(page).last()).toContainText("local-check-complete");
     // the decided card is a rail step of the (finished, closed) process block
     await openProcessBlocks(page);
     await expect(approval.getByText(designZh("hitl.command.allowedOnce"))).toBeVisible();
   });
 
-  test("a device that cannot restrict execution: the mode menu says why once, nothing falls back to 自动模式", async ({
+  test("a cloud provider refusing the configured network never falls back to 自动模式", async ({
     page,
   }) => {
     await signIn(page);
     const orgId = await currentOrg(page);
     const agentId = await createAgent(page, orgId, "Unrestricted agent");
     const deviceName = "Unrestricted device";
+    // device-fake reads this control at create, before it can start any command.
+    const refusal = join(sandboxRoot(), "refuse-open-egress");
+    await writeFile(refusal, "");
     try {
-      // The provider reports Auto and background ownership but no restricted runtime; a
-      // new device records it when its instance first starts.
-      await setPermissionSupport({
-        version: 2,
-        boundary: "operation",
-        restricted: null,
-        network: { openPublic: false, allowlist: false, perOperationHosts: false },
-        outsideSandbox: true,
-        background: true,
-        unavailableReason: "This e2e runtime cannot confine execution",
-      });
       const deviceId = await createDevice(page, orgId, deviceName);
       devices.push({ orgId, id: deviceId });
 
-      // Not started yet: unprobed, so every profile is offered and the menu carries no notice.
+      // Profiles are available from declarations, without a runtime probe.
       await newChat(page, agentId);
       await pickDevice(page, deviceName);
       await permissionButton(page, PROFILE.approveForMe).click();
@@ -313,42 +292,28 @@ test.describe("permission profiles", () => {
       await row(page, PROFILE.requestApproval).click();
       await expect(permissionButton(page, PROFILE.requestApproval)).toBeVisible();
 
-      // The first device operation starts the instance; the runtime cannot enforce the
-      // restricted profile, so nothing runs (never under Auto instead).
       await send(
         page,
         `tool:Bash:${JSON.stringify({ command: "echo ran", description: "Try the device" })}`,
       );
       const convId = conversationIdOf(page);
-      // The kernel refuses at admission with the typed unsupported refusal: the model gets the
-      // actionable text that says nothing ran.
       await expectToolStatus(page, "Bash", "failed");
-      await expect(replies(page).last()).toHaveText(/^Tool result: /);
       await expect(replies(page).last()).toContainText(
-        "This device's runtime cannot enforce its sandbox, so nothing ran.",
+        "The cloud sandbox provider refused to give this device the open public network",
       );
-      // `echo ran` printed nothing: the output would end the reply
       await expect(replies(page).last()).not.toHaveText(/\bran\s*$/);
-
-      // The people-facing view applies admission's rule: the recorded report cannot enforce the
-      // sandbox, so device work reads unsupported with the runtime cause (no report).
       const view = await permissionsOf(page, orgId, convId);
       expect(view.profile).toBe("request-approval");
       expect(view.availability).toMatchObject({
-        state: "unsupported",
-        reason: expect.any(String),
-        cause: { kind: "runtime" },
+        state: "supported",
+        declarations: { owner: false },
       });
       expect(view.availability).not.toHaveProperty("report");
 
-      // The existing conversation's mode menu: the runtime notice once at the top, every profile
-      // still selectable (a profile chooses who approves; only the device's own tools refuse),
-      // Request approval still the selected profile, Auto never chosen.
       await page.reload();
       await expect(page.locator('[data-template="ConversationPage"]')).toBeVisible();
       await permissionButton(page, PROFILE.requestApproval).click();
-      await expect(page.getByText(p.notice.runtime)).toHaveCount(1);
-      await expect(page.getByText(p.notice.runtime)).toBeVisible();
+      await expect(page.getByText(p.notice.runtime)).toHaveCount(0);
       for (const profile of [PROFILE.requestApproval, PROFILE.approveForMe, PROFILE.fullAccess]) {
         await expect(row(page, profile)).toBeEnabled();
       }
@@ -357,12 +322,12 @@ test.describe("permission profiles", () => {
       await page.keyboard.press("Escape");
       await expect(permissionButton(page, PROFILE.requestApproval)).toBeVisible();
 
-      // A new conversation on that device shows the same notice and keeps every profile
+      // A new conversation on that device keeps every profile
       // selectable; the default stays Approve for me (selected), never switched to Auto.
       await newChat(page, agentId);
       await pickDevice(page, deviceName);
       await permissionButton(page, PROFILE.approveForMe).click();
-      await expect(page.getByText(p.notice.runtime)).toHaveCount(1);
+      await expect(page.getByText(p.notice.runtime)).toHaveCount(0);
       for (const profile of [PROFILE.requestApproval, PROFILE.approveForMe, PROFILE.fullAccess]) {
         await expect(row(page, profile)).toBeEnabled();
       }
@@ -371,7 +336,7 @@ test.describe("permission profiles", () => {
       await page.keyboard.press("Escape");
       await expect(permissionButton(page, PROFILE.approveForMe)).toBeVisible();
     } finally {
-      await setPermissionSupport(null);
+      await rm(refusal, { force: true });
     }
   });
 });
