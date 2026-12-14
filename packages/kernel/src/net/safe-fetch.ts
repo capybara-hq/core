@@ -1,6 +1,12 @@
 import type { LookupAddress } from "node:dns";
 import { isIP, type Socket } from "node:net";
-import { Agent, buildConnector, type Dispatcher, fetch as undiciFetch } from "undici";
+import {
+  Agent,
+  buildConnector,
+  type Dispatcher,
+  FormData as UndiciFormData,
+  fetch as undiciFetch,
+} from "undici";
 import { bypassesProxy, proxyAgent } from "./proxy.js";
 import {
   hostEntryExempts,
@@ -247,6 +253,8 @@ export function testResolutionOf(
 export type CheckedFetchRoute = { ips: string[]; proxyUrl?: string; port?: number };
 
 export type SafeFetchOptions = {
+  /** Host-only accounting for encoded multipart bytes written by this request. */
+  onMultipartChunk?: (bytes: number) => void;
   /** Host-only dispatcher owner. The caller releases it after consuming the body. */
   acquireDispatcher?: (route: CheckedFetchRoute) => Dispatcher;
   lookup?: LookupFn;
@@ -480,10 +488,34 @@ async function safeFetchOnce(
         : (opts.dispatcherFor ?? pinnedAgent)(ips));
   let res: Awaited<ReturnType<typeof undiciFetch>>;
   try {
+    // Node and npm undici have different FormData brands. Preserve ordered entries
+    // and native File objects without reading the file contents into another buffer.
+    let dispatcher: Dispatcher = agent;
+    let form: UndiciFormData | undefined;
+    if (init.body instanceof FormData) {
+      form = new UndiciFormData();
+      for (const [key, value] of init.body) form.append(key, value);
+      const record = opts.onMultipartChunk;
+      if (record) {
+        // Observe the encoder's actual output including boundaries and part headers.
+        // A composed dispatcher wraps one request without modifying the pooled agent.
+        dispatcher = agent.compose(
+          (dispatch) => (options, handler) =>
+            dispatch(options, {
+              ...handler,
+              onBodySent(chunk) {
+                record(chunk.byteLength);
+                handler.onBodySent?.call(this, chunk);
+              },
+            }),
+        );
+      }
+    }
     res = await undiciFetch(target, {
       ...(init as object),
       redirect: "manual",
-      dispatcher: agent,
+      ...(form && { body: form }),
+      dispatcher,
     } as Parameters<typeof undiciFetch>[1]);
   } catch (e) {
     if (owned) await agent.destroy().catch(() => {});

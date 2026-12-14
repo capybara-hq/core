@@ -280,6 +280,13 @@ describe("model vendor uploads", () => {
       await expect(
         ordinary.fetch(url, { method: "POST", body: new Uint8Array(chunk + 1) }),
       ).rejects.toThrow("64 KiB");
+      // The file alone fits, but its multipart framing crosses the inline limit.
+      const form = new FormData();
+      form.append("file", new Blob([]), "limit.bin");
+      const framing = (await new Response(form).arrayBuffer()).byteLength;
+      form.set("file", new Blob([new Uint8Array(chunk - framing + 1)]), "limit.bin");
+      expect((await new Response(form).arrayBuffer()).byteLength).toBe(chunk + 1);
+      await expect(ordinary.fetch(url, { method: "POST", body: form })).rejects.toThrow("64 KiB");
       delete scope.credentialConfig;
       await expect(call("upload", [])).rejects.toThrow();
       expect(sent).toHaveBeenCalledOnce();

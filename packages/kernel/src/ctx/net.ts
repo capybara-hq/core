@@ -605,27 +605,19 @@ export function createExtensionNet(
     // An isolated instance's bytes are metered by its broker; an in-process one's here.
     const metered = deps.isolated !== true;
     const owner = orgs[0] ?? orgs[1];
-    // counted once the request was admitted and answered (a refusal sends nothing)
-    const served = (response: Response) => {
-      if (!metered || credential !== undefined) return response;
-      meter(owner, "out", requestBytes(init?.body));
-      return meteredResponse(response, owner);
-    };
-    if (!pool) {
-      const response = await fetch(
-        url,
-        init,
-        opts,
-        authorizeWithoutAlias,
-        credential,
-        authoritySignal,
-        orgs,
-        bound,
-      );
-      return served(response);
-    }
-    const guard = new AbortController();
-    pending.set(guard, orgs);
+    // The multipart boundary is chosen by the transport. Keep counts per request,
+    // including when a plugin sends the same form concurrently.
+    let encoded = 0;
+    let settled = false;
+    const onMultipartChunk =
+      metered && credential === undefined && init?.body instanceof FormData
+        ? (bytes: number) => {
+            if (settled) meter(owner, "out", bytes);
+            else encoded += bytes;
+          }
+        : undefined;
+    const guard = pool ? new AbortController() : undefined;
+    if (guard) pending.set(guard, orgs);
     try {
       const response = await fetch(
         url,
@@ -636,11 +628,18 @@ export function createExtensionNet(
         authoritySignal,
         orgs,
         bound,
-        guard.signal,
+        onMultipartChunk,
+        guard?.signal,
       );
-      return served(response);
+      if (!metered || credential !== undefined) return response;
+      if (!onMultipartChunk) meter(owner, "out", requestBytes(init?.body));
+      return meteredResponse(response, owner);
     } finally {
-      pending.delete(guard);
+      if (guard) pending.delete(guard);
+      // A disconnect or a refused redirect can follow a partial or complete upload.
+      // A pre-dispatch refusal has no sent chunks. Late chunks are counted directly.
+      settled = true;
+      if (encoded > 0) meter(owner, "out", encoded);
     }
   }
   const route = platformRoute(deps.plugin);
@@ -726,6 +725,7 @@ export function createExtensionNet(
     authoritySignal: AbortSignal | undefined,
     orgs: readonly [string | undefined, string | undefined],
     bound: BoundDestination | undefined,
+    onMultipartChunk: SafeFetchOptions["onMultipartChunk"],
     preflight?: AbortSignal,
   ): Promise<Response> {
     const link = pool
@@ -743,6 +743,7 @@ export function createExtensionNet(
         preflight,
         link,
         bound,
+        onMultipartChunk,
       );
     } catch (e) {
       link?.dispose();
@@ -761,6 +762,7 @@ export function createExtensionNet(
     preflight: AbortSignal | undefined,
     link: LinkedSignal | undefined,
     bound: BoundDestination | undefined,
+    onMultipartChunk: SafeFetchOptions["onMultipartChunk"],
   ): Promise<Response> {
     const [orgId, tenant] = orgs;
     let credential = supplied;
@@ -837,7 +839,11 @@ export function createExtensionNet(
       fingerprint?: string,
       target: string = url,
     ) => {
-      const options = { ...deps.seams, ...(redirects !== undefined && { redirects }) };
+      const options = {
+        ...deps.seams,
+        ...(onMultipartChunk && { onMultipartChunk }),
+        ...(redirects !== undefined && { redirects }),
+      };
       const requestWithSignal = { ...request, signal };
       return pool
         ? pool.fetchResponse(

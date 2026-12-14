@@ -31,6 +31,7 @@ import { isolatedRevision } from "../../src/extensions/isolated/revision.js";
 import { startExtensionSandbox } from "../../src/extensions/isolated/sandbox.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { createLogger } from "../../src/log.js";
+import { receiveMultipart } from "../channels/multipart-receiver.js";
 import { recordChannelMeasurement } from "../helpers/channel-measurement.js";
 
 vi.mock("pg", async (importOriginal) => {
@@ -295,6 +296,8 @@ it("reopens a failed gateway term and streams a bound multipart file over real c
  if(config.botToken) throw new Error("Unexpected credential");
  if(file.data.length!==300001||file.data.some((v,i)=>v!==i%251))throw new Error("Child file mismatch");
  const form=new FormData();
+ form.append("caption","first");
+ form.append("caption","second");
  form.append("document",new Blob([file.data]),file.name);
  const reply=await broker.request({platform:"telegram",method:"sendDocument"},form);
  if(!(await reply.json()).ok)throw new Error("Unexpected response");
@@ -398,7 +401,9 @@ it("reopens a failed gateway term and streams a bound multipart file over real c
         net: {
           fetch: async (_url, options) => {
             if (!(options?.body instanceof FormData)) throw new Error("Missing multipart body");
-            uploaded.push(options.body.get("document") as File);
+            const received = await receiveMultipart(options);
+            expect(received.getAll("caption")).toEqual(["first", "second"]);
+            uploaded.push(received.get("document") as File);
             return Response.json({ ok: true });
           },
         },
@@ -611,6 +616,7 @@ it("reopens a failed gateway term and streams a bound multipart file over real c
       expect(versions).toEqual(["connection", "connection", "connection"]);
       expect(uploaded).toHaveLength(1);
       expect(uploaded[0]?.name).toBe("fixture.txt");
+      expect(uploaded[0]?.type).toBe("text/plain");
       if (!uploaded[0]) throw new Error("Missing file");
       expect(Buffer.from(await uploaded[0].arrayBuffer()).equals(expected)).toBe(true);
       if (evidence) {
