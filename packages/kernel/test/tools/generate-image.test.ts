@@ -58,7 +58,6 @@ import {
   session,
   startKernel,
   type TestKernel,
-  waitFor,
   waitForTerminal,
 } from "../helpers/runs.js";
 
@@ -373,31 +372,6 @@ async function readThrough(conv: string, filePath: string, n: number) {
   const r = ofType(await eventsOf(db, conv), "tool_result").at(-1) as ToolResultEvent;
   expect(r.payload.toolKey).toBe("Read");
   expect(r.payload.isError, r.payload.content).toBe(false);
-}
-
-/** The pending `command` ask of `conv` (the permission review's ask once activated). */
-const pendingAsk = (conv: string) =>
-  waitFor(
-    async () =>
-      db
-        .selectFrom("approvals")
-        .select(["id", "detail", "scopes", "tool_key"])
-        .where("conversation_id", "=", conv)
-        .where("kind", "=", "command")
-        .where("status", "=", "pending")
-        .executeTakeFirst(),
-    30_000,
-    "the command ask",
-  );
-
-/** Approves the ask `id` once, as the owner. */
-async function approve(id: string): Promise<void> {
-  const decided = await owner({
-    method: "POST",
-    url: `/api/v1/orgs/${orgId}/approvals/${id}/decision`,
-    payload: { decision: "approve", scope: "once" },
-  });
-  expect(decided.statusCode, decided.body).toBe(200);
 }
 
 /** The call grants of `conv`. */
@@ -913,44 +887,25 @@ describe("GenerateImage file_path", () => {
     expect(ofType(await eventsOf(db, conv), "artifact_created")).toHaveLength(1);
   });
 
-  it("Request approval: an outside file_path asks with the directory proposal; approved, the grant lets it copy", async () => {
+  it("Request approval allows a cloud copy outside the workspace under instance rules", async () => {
     const conv = await createConv(owner, orgId, agentId);
     const dir = `/tmp/capybara-img-${randomUUID().slice(0, 6)}`;
     const seen = providerCalls();
-    await postMessage(
-      owner,
-      orgId,
-      conv,
-      `tool:GenerateImage:${JSON.stringify({ prompt: "a fox", file_path: `${dir}/fox.png` })}`,
-    );
-    const ask = await pendingAsk(conv);
-    // the permission review's ask: the proposed directory, for this one call only
-    expect(ask.scopes).toEqual(["once"]);
-    expect(ask.detail as Record<string, unknown>).toMatchObject({
-      kind: "write",
-      command: "GenerateImage",
-      targetPath: `${dir}/fox.png`,
-      path: `${dir}/fox.png`,
-      permissionScope: { writeDirectories: [dir], hosts: [] },
-    });
-    // the call waits: no image was generated yet
-    expect(seen).toEqual([]);
-    expect((await eventsOf(db, conv)).some((e) => e.type === "tool_call_started")).toBe(false);
-    await approve(ask.id);
-    await waitForTerminal(db, conv, 1, 30_000);
-    const r = ofType(await eventsOf(db, conv), "tool_result").at(-1) as ToolResultEvent;
+    const r = await call(conv, { prompt: "a fox", file_path: `${dir}/fox.png` });
     expect(r.payload.isError, r.payload.content).toBe(false);
     const [made] = ofType(await eventsOf(db, conv), "artifact_created");
     expect(r.payload.content.split("\n").at(-1)).toBe(
       `Also written to the device (same bytes as artifact ${made?.payload.artifactId}): ${dir}/fox.png`,
     );
-    expect(r.payload.review).toMatchObject({ decision: "allow", by: "person" });
     expect(seen).toHaveLength(1);
-    // the person's approval issued this call's grant, and the device write was admitted under it
-    const [grant] = await grantsOf(conv);
-    expect(grant).toMatchObject({ source: "human", tool_key: "GenerateImage" });
-    const write = (await intentsOf(conv)).find((i) => i.method === "writeFile");
-    expect(write?.call_id).toBe(grant?.call_id);
+    expect(await grantsOf(conv)).toEqual([]);
+    expect(
+      await db.selectFrom("approvals").select("id").where("conversation_id", "=", conv).execute(),
+    ).toEqual([]);
+    const writes = (await intentsOf(conv)).filter((i) => i.method === "writeFile");
+    expect(writes).toMatchObject([
+      { call_id: r.payload.callId, rules: { writeRoots: "instance" } },
+    ]);
   });
 });
 
@@ -1031,25 +986,16 @@ describe("GenerateImage file_path: several paths", () => {
     expect(await deviceFiles(`${name}.jpg`)).toEqual([PNG]);
   });
 
-  it("n=2 outside the workspace: the proposal and the approved target name both suffixed paths", async () => {
+  it("copies both suffixed image paths inside a cloud instance without a directory grant", async () => {
     const conv = await createConv(owner, orgId, agentId);
     const dir = `/tmp/capybara-img-${randomUUID().slice(0, 6)}`;
-    await postMessage(
-      owner,
-      orgId,
-      conv,
-      `tool:GenerateImage:${JSON.stringify({ prompt: "two foxes", n: 2, file_path: `${dir}/fox.png` })}`,
-    );
-    const ask = await pendingAsk(conv);
-    expect(ask.detail as Record<string, unknown>).toMatchObject({
-      kind: "write",
-      targetPath: `${dir}/fox-1.png, ${dir}/fox-2.png`,
-      path: `${dir}/fox-1.png, ${dir}/fox-2.png`,
-      permissionScope: { writeDirectories: [dir] },
-    });
-    await approve(ask.id);
-    await waitForTerminal(db, conv, 1, 30_000);
-    const r = ofType(await eventsOf(db, conv), "tool_result").at(-1) as ToolResultEvent;
+    const r = await call(conv, { prompt: "two foxes", n: 2, file_path: `${dir}/fox.png` });
+    expect(r.payload.isError, r.payload.content).toBe(false);
+    expect(await grantsOf(conv)).toEqual([]);
+    const writes = (await intentsOf(conv)).filter((i) => i.method === "writeFile");
+    expect(writes).toHaveLength(2);
+    for (const write of writes)
+      expect(write).toMatchObject({ call_id: r.payload.callId, rules: { writeRoots: "instance" } });
     const [a1, a2] = ofType(await eventsOf(db, conv), "artifact_created");
     expect(r.payload.content.split("\n").at(-1)).toBe(
       `Also written to the device: ${dir}/fox-1.png (same bytes as artifact ${a1?.payload.artifactId}), ${dir}/fox-2.png (same bytes as artifact ${a2?.payload.artifactId})`,
@@ -1083,7 +1029,7 @@ describe("GenerateImage on the activated permission review", () => {
       });
     });
 
-  it("Full access copies an outside file_path with no ask, under its recorded auto-grant", async () => {
+  it("Full access copies within the instance without generating an auto-grant", async () => {
     const conv = await createConv(owner, orgId, agentId);
     // the first copy binds the device the profile is set for
     await outDir(conv);
@@ -1100,8 +1046,7 @@ describe("GenerateImage on the activated permission review", () => {
     expect(
       await db.selectFrom("approvals").select("id").where("conversation_id", "=", conv).execute(),
     ).toEqual([]);
-    // approval-only profiles: Full access grants the directory crossing itself, recorded
-    expect(await grantsOf(conv)).toMatchObject([{ source: "full-access" }]);
+    expect(await grantsOf(conv)).toEqual([]);
   });
 
   it("another member's run is refused before any image is generated; without file_path it generates", async () => {
