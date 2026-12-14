@@ -66,8 +66,8 @@ import type { KernelSchemaDb } from "../db/kernel-schema.js";
 // The optional placement_id on a host service follows the existing service ownership.
 // 0275 network history and access counters are erased with the device and org.
 // 0276 records dispatch on the existing device service placement without changing ownership.
-// 0277 pins work to its original enrollment. Terminal erasure audits and discards detached
-// debt before the device, without interpreting that disposition as a confirmed stop.
+// 0277 pins live work and settlement challenges to the original enrollment. Terminal erasure
+// audits and discards outstanding work before the device without claiming a confirmed stop.
 // 0278 adds display-only host containment to device_machines without changing ownership.
 // The fingerprint includes relation/column identities and ordered PK, UNIQUE and inbound/outbound FK
 // columns and actions, including FKs from outside the kernel schema.
@@ -100,5 +100,5 @@ WITH catalog AS (
 SELECT md5(string_agg(entry, chr(10) ORDER BY entry COLLATE "C")) AS fingerprint FROM catalog
 `.execute(db);
 
-  return rows[0]?.fingerprint === "40d1014ddb6c06df527276df63a874cb" ? undefined : "schema-drift";
+  return rows[0]?.fingerprint === "acba1c6e6940c61ae921eef13f8be6c3" ? undefined : "schema-drift";
 }
