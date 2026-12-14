@@ -936,6 +936,24 @@ describe("HTTP output of managed tasks", () => {
     expect((await f.req({ method: "GET", url: url(otherOrg) })).statusCode).toBe(404);
   });
 
+  it("returns HTTP 409 when the provider expired output before a finish event", async () => {
+    const f = await fixture();
+    f.provider.write("expired\n");
+    f.provider.exit(0);
+    f.provider.only().retained = "expired";
+    const res = await f.req({
+      method: "GET",
+      url: `/api/v1/orgs/${f.orgId}/conversations/${f.conversationId}/background-tasks/${f.taskId}/output`,
+    });
+    expect(res.statusCode).toBe(409);
+    expect(res.json()).toMatchObject({
+      error: {
+        code: "background_task.output_unavailable",
+        details: [{ reason: "output_missing", provider: "@managed-consumer-test" }],
+      },
+    });
+  });
+
   it("a finished task whose output is lost falls back to its labelled finish summary", async () => {
     const f = await fixture();
     f.provider.write("x\nlast words\n");

@@ -136,7 +136,7 @@ export async function lastLinesByRef(
   signal: AbortSignal,
 ): Promise<string | null> {
   try {
-    return lastLinesOf(await snapshot(bg, h, ref, signal));
+    return lastLinesOf((await snapshot(bg, h, ref, signal)).bytes);
   } catch {
     // the end the caller already established stands; only its last lines are missing
     signal.throwIfAborted();
@@ -159,6 +159,7 @@ async function snapshot(
 ) {
   const chunks: Buffer[] = [];
   let fromByte = 0;
+  let truncated = false;
   while (fromByte < MANAGED_READ_MAX_BYTES) {
     signal.throwIfAborted();
     const maxBytes = Math.max(4, MANAGED_READ_MAX_BYTES - fromByte);
@@ -166,6 +167,7 @@ async function snapshot(
       "backgroundTail",
       await bg.backgroundTail(h, { tag: ref.tag, fromByte, maxBytes }, signal),
     );
+    truncated ||= r.truncated;
     const bytes = Buffer.from(r.stdout + r.stderr);
     if (r.nextByte !== fromByte + bytes.length || r.nextByte > MANAGED_READ_MAX_BYTES)
       throw new ManagedOutputUnavailableError(
@@ -184,7 +186,7 @@ async function snapshot(
         "The device no longer retains this task",
       );
   }
-  return Buffer.concat(chunks);
+  return { bytes: Buffer.concat(chunks), truncated };
 }
 
 export function readerOf(
@@ -193,10 +195,11 @@ export function readerOf(
   ref: BackgroundExecution,
   signal: AbortSignal,
 ): OutputReader {
-  let bytes: Buffer | undefined;
+  let retained: Awaited<ReturnType<typeof snapshot>> | undefined;
   return async (offset, maxBytes) => {
-    bytes ??= await snapshot(bg, h, ref, signal);
+    retained ??= await snapshot(bg, h, ref, signal);
+    const { bytes, truncated } = retained;
     const data = bytes.subarray(offset, offset + maxBytes);
-    return { data, offset, nextOffset: offset + data.length, totalBytes: bytes.length };
+    return { data, offset, nextOffset: offset + data.length, totalBytes: bytes.length, truncated };
   };
 }

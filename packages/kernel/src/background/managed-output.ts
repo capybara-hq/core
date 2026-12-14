@@ -17,6 +17,8 @@ export interface OutputSlice {
   offset: number;
   nextOffset: number;
   totalBytes: number;
+  /** The provider retained only part of the command output. */
+  truncated?: boolean;
 }
 
 /** Reads `maxBytes` retained bytes at `offset` by the task's exact ref (no path, no exec). */
@@ -77,14 +79,18 @@ function unavailable(reason: "lost" | "expired"): ManagedOutputUnavailableError 
  * The committed total of the retained output (a zero-budget metadata probe). Throws
  * {@link ManagedOutputUnavailableError} when the record is lost or expired.
  */
-export async function probeOutput(read: OutputReader, signal?: AbortSignal): Promise<number> {
+async function probeMetadata(read: OutputReader, signal?: AbortSignal): Promise<OutputSlice> {
   signal?.throwIfAborted();
   const r = await read(0, 0);
   if (!isSlice(r)) throw unavailable(r.unavailable);
   if (r.offset !== 0 || r.nextOffset !== 0 || r.data.length !== 0 || !safeCount(r.totalBytes)) {
     throw new Error("The output metadata probe returned an inconsistent answer");
   }
-  return r.totalBytes;
+  return r;
+}
+
+export async function probeOutput(read: OutputReader, signal?: AbortSignal): Promise<number> {
+  return (await probeMetadata(read, signal)).totalBytes;
 }
 
 const safeCount = (n: number) => Number.isSafeInteger(n) && n >= 0;
@@ -266,19 +272,18 @@ export async function assembleOutputSuffix(
   tailBytes: number,
   signal?: AbortSignal,
 ): Promise<{ text: string; truncated: boolean; end: number }> {
-  const n = await probeOutput(read, signal);
+  const { totalBytes: n, truncated } = await probeMetadata(read, signal);
   const start = Math.max(
     0,
     n - Math.min(MANAGED_READ_MAX_BYTES, Math.max(0, Math.floor(tailBytes))),
   );
   let bytes = await readOutputRange(read, start, n, n, signal);
-  const truncated = start > 0;
-  if (truncated) {
+  if (start > 0) {
     let i = 0;
     while (i < bytes.length && i < 3 && ((bytes[i] as number) & 0xc0) === 0x80) i++;
     bytes = bytes.subarray(i);
   }
-  return { text: decode(bytes), truncated, end: n };
+  return { text: decode(bytes), truncated: start > 0 || truncated === true, end: n };
 }
 
 /**
