@@ -18,14 +18,14 @@ export async function revokeEnrollmentPermissions(
   outbox: Pick<OutboxService, "add">,
   orgId: string,
   deviceId: string,
-): Promise<void> {
+) {
   const directories = await db
     .updateTable("conversation_device_directories")
     .set({ revoked_at: sql<Date>`clock_timestamp()` })
     .where("org_id", "=", orgId)
     .where("device_id", "=", deviceId)
     .where("revoked_at", "is", null)
-    .returning(["id", "root_conversation_id"])
+    .returning(["id", "root_conversation_id", "path"])
     .execute();
   for (const directory of directories)
     await audit(db, {
@@ -47,7 +47,8 @@ export async function revokeEnrollmentPermissions(
     .orderBy("id")
     .forUpdate()
     .execute();
-  if (!hosts.length) return;
+  const hostTags = new Set<string>();
+  if (!hosts.length) return { directories, hostTags };
   const commands = await db
     .selectFrom("sandbox_operation_intents")
     .select(["tag", "rules"])
@@ -72,6 +73,7 @@ export async function revokeEnrollmentPermissions(
       if (command.tag && (!Array.isArray(allowed) || allowed.includes(row.host)))
         tags.add(command.tag);
     }
+    for (const tag of tags) hostTags.add(tag);
     await db
       .updateTable("device_private_hosts")
       .set({
@@ -105,4 +107,5 @@ export async function revokeEnrollmentPermissions(
       data: { orgId, deviceId, hostId: row.id } satisfies PrivateHostRevokeData,
     });
   }
+  return { directories, hostTags };
 }

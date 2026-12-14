@@ -367,6 +367,7 @@ export class OwnerDecisions {
           extension: h.extension,
           service: h.service,
           digest: h.digest,
+          placementId: h.placement_id,
           stopOwedAt: h.stop_owed_at,
         })),
       },
@@ -374,31 +375,47 @@ export class OwnerDecisions {
     await retireOwedOperations(db, orgId, deviceId, accountId, operationIds);
     await retireBindings(db, this.outbox, who, snapshot);
     await finishLegacyHostDebt(db, orgId, deviceId, hosts, "retire");
-    if (!replacement) {
-      await revokeEnrollmentPermissions(db, this.outbox, orgId, deviceId);
-      if (requiresSignIn) {
-        for (const table of [
-          "device_delegations",
-          "device_owner_consents",
-          "device_person_modes",
-        ] as const) {
-          await db
-            .updateTable(table)
-            .set({ revoked_at: sql`clock_timestamp()`, revoked_reason: "retired" })
-            .where("org_id", "=", orgId)
-            .where("device_id", "=", deviceId)
-            .where("revoked_at", "is", null)
-            .execute();
-        }
+    const withdrawn = replacement
+      ? undefined
+      : await revokeEnrollmentPermissions(db, this.outbox, orgId, deviceId);
+    if (requiresSignIn) {
+      for (const table of [
+        "device_delegations",
+        "device_owner_consents",
+        "device_person_modes",
+      ] as const) {
         await db
-          .updateTable("device_projects")
-          .set({ confirmed_at: null })
+          .updateTable(table)
+          .set({ revoked_at: sql`clock_timestamp()`, revoked_reason: "retired" })
+          .where("org_id", "=", orgId)
           .where("device_id", "=", deviceId)
+          .where("revoked_at", "is", null)
           .execute();
       }
+      await db
+        .updateTable("device_projects")
+        .set({ confirmed_at: null })
+        .where("device_id", "=", deviceId)
+        .execute();
     }
     await this.networks.invalidate(orgId, deviceId);
-    await this.ceilings.publishLocked({ orgId, deviceId }, "device", !replacement);
+    // Preserve commands on a retained enrollment unless they use a permission
+    // withdrawn by this decision. A replacement has its own independent scope.
+    await this.ceilings.publishLocked(
+      { orgId, deviceId },
+      "device",
+      requiresSignIn ||
+        (withdrawn
+          ? (rules, intent) =>
+              withdrawn.hostTags.has(intent.tag) ||
+              withdrawn.directories.some(
+                (d) =>
+                  (!intent.root_conversation_id ||
+                    intent.root_conversation_id === d.root_conversation_id) &&
+                  (!Array.isArray(rules?.writeRoots) || rules.writeRoots.includes(d.path)),
+              )
+          : false),
+    );
     return { outcome: detail.outcome };
   }
 }

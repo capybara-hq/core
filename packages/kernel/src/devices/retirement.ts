@@ -44,7 +44,13 @@ export async function retirementSnapshot(
     .orderBy("operation_id")
     .forUpdate()
     .execute();
-  const placements = hosts.services.length
+  // Only cutover debt may predate placement IDs. Keep it in the owner snapshot,
+  // but never look up a newer placement by the same service name or file digest.
+  const placementIds = hosts.services.flatMap((s) =>
+    s.placement_id === null ? [] : [s.placement_id],
+  );
+  if (!legacy && placementIds.length !== hosts.services.length) return;
+  const placements = placementIds.length
     ? await db
         .selectFrom("device_service_placements")
         .select([
@@ -60,22 +66,18 @@ export async function retirementSnapshot(
         ])
         .where("org_id", "=", orgId)
         .where("device_id", "=", deviceId)
-        .where((eb) =>
-          eb.or(
-            hosts.services.map((s) =>
-              eb.and([eb("extension", "=", s.extension), eb("service", "=", s.service)]),
-            ),
-          ),
-        )
+        .where("placement_id", "=", sql<string>`ANY(${placementIds}::text[])`)
         .orderBy("placement_id")
         .forUpdate()
         .execute()
     : [];
+  if (placements.length !== placementIds.length) return;
   const origins = new Set<string>();
   if (legacy) origins.add(legacy.id);
   for (const p of placements) {
     const service = hosts.services.find(
-      (h) => h.extension === p.extension && h.service === p.service,
+      (h) =>
+        h.placement_id === p.placement_id && h.extension === p.extension && h.service === p.service,
     );
     if (
       p.account_id !== accountId ||
@@ -92,14 +94,8 @@ export async function retirementSnapshot(
     if (op.instance_machine_id) origins.add(op.instance_machine_id);
     else if (machines.length && (!legacy || !op.legacy)) return;
   }
-  // Cutover may leave pruned tags or services with no placement. Only the original
-  // migration fence (or truly orphaned, unenrolled work) may account for them.
-  if (
-    machines.length &&
-    !legacy &&
-    (tags.some((tag) => !known.has(tag)) || hosts.services.length !== placements.length)
-  )
-    return;
+  // Cutover may also leave pruned tags on legacy or orphaned devices.
+  if (machines.length && !legacy && tags.some((tag) => !known.has(tag))) return;
   if (origins.size > 1) return;
   const machineId = origins.values().next().value ?? null;
   if (!machineId && machines.length) return;
