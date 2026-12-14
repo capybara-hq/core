@@ -8,6 +8,7 @@ import { untilAborted } from "../../until-aborted.js";
 import { modelFixtureFor } from "../isolation-test-seam.js";
 import {
   type CallbackAdmission,
+  CallbackRefusal,
   CallbackScheduler,
   type CallbackSchedulerOptions,
 } from "./callback-scheduler.js";
@@ -35,12 +36,15 @@ import {
 } from "./demand.js";
 import {
   callbackDispatched,
+  callbackPressure,
   type IsolatedPgAcquireDiagnostic,
   type IsolatedServingDiagnostic,
   type IsolatedServingReservation,
   isolationPgAcquireDiagnostics,
   isolationServingDiagnostics,
+  type LaneStartSample,
   publishCallback,
+  startDiagnostics,
   traceCallback,
 } from "./diagnostics.js";
 import type { LaunchPriority } from "./engine-admission.js";
@@ -2837,11 +2841,13 @@ export class IsolatedLanes {
         }),
         budget: lease.budget,
         requestBudget: lease.requestBudget,
-        onOverloaded: (cause) =>
+        onOverloaded: (cause, method) => {
+          callbackPressure(this.options.manifest.name, method, cause);
           this.options.observer?.rejected(
             labels,
             cause === "budget" ? "callback_budget" : "callback_limit",
-          ),
+          );
+        },
         onClose: (_error, cause) => {
           if (cause === "transport" || (!initialized && cause === "protocol")) unexpectedExit();
           else tearDown();
@@ -2906,6 +2912,7 @@ export class IsolatedLanes {
               );
               const admitted = pending instanceof Promise ? await pending : pending;
               releaseService = admitted.release;
+              callbackPressure(this.options.manifest.name, method, "admitted");
               if (admitted.waitedMs > 0) {
                 this.options.observer?.callbackQueued(
                   { ...labels, role: scope.role ?? "none" },
@@ -2924,6 +2931,15 @@ export class IsolatedLanes {
           } catch (error) {
             // A callback cancelled while it waited is not a refusal.
             if (!(error instanceof IsolatedRpcError && error.code === "cancelled")) {
+              callbackPressure(
+                this.options.manifest.name,
+                method,
+                error instanceof CallbackRefusal
+                  ? error.source
+                  : kind === "serving"
+                    ? "other_refusal"
+                    : "control",
+              );
               this.options.observer?.rejected(
                 { ...labels, role: scope.role ?? "none" },
                 "callback_limit",
@@ -3072,11 +3088,15 @@ export class IsolatedLanes {
         throw new IsolatedRpcError("refused");
       }
       initialized = true;
-      this.options.observer?.laneStarted(
-        labels,
-        measure.reason,
-        (performance.now() - startedAt) / 1000,
-      );
+      const milliseconds = performance.now() - startedAt;
+      this.options.observer?.laneStarted(labels, measure.reason, milliseconds / 1000);
+      if (startDiagnostics.hasSubscribers)
+        startDiagnostics.publish({
+          plugin: this.options.manifest.name,
+          kind,
+          reason: measure.reason,
+          milliseconds,
+        } satisfies LaneStartSample);
       let updating: Promise<void> | undefined;
       const prepareIngress = (limits: IsolatedCapacity): Promise<void> | undefined => {
         const requested = childIngressLimits(limits, ingressClass);

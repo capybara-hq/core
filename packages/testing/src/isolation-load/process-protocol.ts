@@ -18,12 +18,23 @@ export interface FixtureObservation {
   firstDeltaAt?: number;
   deltas?: number;
   channelUpdates?: number;
-  connectorTiming?: { kvMs: number; sqlMs: number; upstreamMs: number };
+  connectorTiming?: {
+    cacheHit?: boolean;
+    acquireMs?: number;
+    firstSqlMs?: number;
+    upsertMs?: number;
+    getMs?: number;
+    setMs?: number;
+    kvMs: number;
+    sqlMs: number;
+    upstreamMs: number;
+  };
   kernelTrace?: KernelTrace;
 }
 
 /** The kernel's own view of an isolated call: its brokered callbacks and its preflight. */
 export interface KernelTrace {
+  policyMs?: number;
   callbacks: Omit<IsolatedCallbackDiagnostic, "callId">[];
   preflight?: Omit<IsolatedPreflightDiagnostic, "callId">;
 }
@@ -54,6 +65,7 @@ export type WorkerStart =
       modelSha512?: string;
       installedConnector?: boolean;
       diagnostics?: true;
+      spans?: true;
       /** Record the heavy phase's stalls into this directory (plan 2.7a-3). */
       stallDirectory?: string;
     };

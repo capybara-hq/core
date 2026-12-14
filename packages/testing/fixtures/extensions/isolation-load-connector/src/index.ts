@@ -13,6 +13,7 @@ import { z } from "zod";
 const Input = z.object({
   url: z.string().min(1).max(512),
   key: z.string().min(1).max(128),
+  spans: z.boolean().optional(),
   diagnosticId: z.string().max(80).optional(),
 });
 
@@ -80,12 +81,22 @@ export default defineExtension({
       const getAt = mark();
       const cached = await ctx.kv.get(`lookup:${key}`);
       const sqlAt = mark();
-      const row = (await ctx.db
-        .selectFrom("lookups")
-        .select("hits")
-        .where("org_id", "=", call.orgId)
-        .where("key", "=", key)
-        .executeTakeFirst()) as { hits: number } | undefined;
+      let connectedAt = sqlAt;
+      const select = (db: typeof ctx.db) =>
+        db
+          .selectFrom("lookups")
+          .select("hits")
+          .where("org_id", "=", call.orgId)
+          .where("key", "=", key)
+          .executeTakeFirst();
+      // Borrow only for the same first query. The upsert still acquires separately.
+      const row = (await (parsed.data.spans && diagnosticId
+        ? ctx.db.connection().execute((db) => {
+            connectedAt = mark();
+            return select(db);
+          })
+        : select(ctx.db))) as { hits: number } | undefined;
+      const selectedAt = parsed.data.spans ? mark() : 0;
       const hits = (row?.hits ?? 0) + 1;
       await ctx.db
         .insertInto("lookups")
@@ -135,6 +146,14 @@ export default defineExtension({
               cached: cached !== null,
               ...(diagnosticId && {
                 connectorTiming: {
+                  ...(parsed.data.spans && {
+                    cacheHit: cached !== null,
+                    acquireMs: connectedAt - sqlAt,
+                    firstSqlMs: selectedAt - connectedAt,
+                    upsertMs: upstreamAt - selectedAt,
+                    getMs: sqlAt - getAt,
+                    setMs: setEndedAt - setAt,
+                  }),
                   kvMs: sqlAt - getAt + setEndedAt - setAt,
                   sqlMs: upstreamAt - sqlAt,
                   upstreamMs: upstreamEndedAt - upstreamAt,

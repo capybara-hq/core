@@ -154,6 +154,7 @@ export async function startArm(opts: {
         kind,
         config,
         ...(isolation && { modelSha512: isolation.modelSha512 }),
+        ...(infra.spans && { spans: true as const }),
         ...(infra.diagnostics && { diagnostics: infra.diagnostics }),
         ...(kind === "isolated" &&
           index === 0 &&

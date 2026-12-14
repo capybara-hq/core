@@ -1344,6 +1344,11 @@ export function renderMarkdown(report: IsolationLoadReport): string {
       lines.push(
         "",
         `Rejections (\`capybara.isolation.rejections\`): ${host.rejections.total}${host.rejections.total ? ` (${reasons(host.rejections.byReason)})` : ""}. Lane starts: ${host.laneStarts.total}${host.laneStarts.total ? ` (${reasons(host.laneStarts.byReason)})` : ""}. Cold-wait: ${host.coldWait.calls} of ${host.coldWait.total} admitted calls. Stream frames: ${host.streamFrames}.`,
+        ...(host.callbackPressure
+          ? [
+              `Callback admissions and refusals by plugin/method/source — ${reasons(host.callbackPressure) || "none"}.`,
+            ]
+          : []),
         `Lane exits: ${reasons(host.laneExits) || "none"}. Failed lane starts: ${reasons(host.laneStartFailures) || "none"}.`,
       );
     }

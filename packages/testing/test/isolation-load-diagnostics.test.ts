@@ -338,6 +338,17 @@ describe("isolation load kernel trace (plan 2.2h step 0)", () => {
     ...fields,
   });
 
+  it("retains bounded policy timing and callback methods for spans", () => {
+    const callbacks = [
+      { method: "broker.net.read", arrivedAt: 1, dispatchedAt: 2, settledAt: 4, ok: true },
+    ];
+    expect(kernelTiming({ callbacks, policyMs: 0 })).toMatchObject({
+      policyMs: 0,
+      methods: callbacks,
+    });
+    expect(kernelTiming({ callbacks })).not.toHaveProperty("methods");
+  });
+
   it("splits the brokered spans into kernel admission, kernel handling and the rest", () => {
     const kernel = kernelTiming({
       callbacks: [

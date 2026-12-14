@@ -201,7 +201,7 @@ export interface IsolatedRpcOptions {
    * An incoming request was answered `overloaded` without dispatch: too many in flight, or the
    * request ingress budget was spent (for the rejection metrics).
    */
-  onOverloaded?: (cause: "in_flight" | "budget") => void;
+  onOverloaded?: (cause: "in_flight" | "budget", method: string) => void;
   /**
    * Incoming requests that may wait long without work (an HTTP route invocation's write credit and
    * socket messages, plan task 3.2b): counted on their own, at most `inFlight` of them, never
@@ -619,12 +619,12 @@ export class IsolatedRpcPeer {
             : this.incoming.size - this.waiting.size >= this.limits.inFlight
         ) {
           this.writeOrClose({ v: VERSION, t: "error", id: frame.id, code: "overloaded" });
-          this.options.onOverloaded?.("in_flight");
+          this.options.onOverloaded?.("in_flight", frame.method);
           return;
         }
         if (this.options.requestBudget?.take(bytes) === false) {
           this.writeOrClose({ v: VERSION, t: "error", id: frame.id, code: "overloaded" });
-          this.options.onOverloaded?.("budget");
+          this.options.onOverloaded?.("budget", frame.method);
           return;
         }
         void this.dispatch(frame);

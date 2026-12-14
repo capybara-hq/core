@@ -10,6 +10,15 @@ on:
     branches: [main]
   workflow_dispatch:
     inputs:
+      profile:
+        description: Short diagnostic mixes require stall_mode=diagnose. The ci profile keeps the regular workload.
+        type: choice
+        default: ci
+        options: [ci, reference, channel-heavy]
+      spans:
+        description: Collect connector subspans in the probed half of diagnose
+        type: boolean
+        default: false
       channel_evidence:
         description: Measure isolated channel leases, file and webhook streams, cancellation and replica takeover
         type: boolean
@@ -119,6 +128,13 @@ jobs:
       OUT: /tmp/isolation-load
       CACHE_TO: ${{ github.event_name == 'push' && 'type=gha,mode=max' || '' }}
     steps:
+      - name: Validate paired diagnostic inputs
+        id: validate
+        if: github.event_name == 'workflow_dispatch' && (inputs.profile != 'ci' || inputs.spans)
+        env:
+          VALID: ${{ inputs.stall_mode == 'diagnose' && inputs.comparison_order == 'single' && !inputs.channel_evidence && inputs.stream_base == '' }}
+        run: |
+          [ "$VALID" = true ] || { echo "::error::Short profiles and spans require a single diagnose comparison"; exit 1; }
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
@@ -273,10 +289,12 @@ jobs:
       # Exit 0 on a completed run whatever the budgets say, 1 when the harness produced no data.
       - name: Run the isolation-load ci profile
         id: harness
-        if: (success() || failure()) && (github.event_name != 'workflow_dispatch' || (!inputs.channel_evidence && inputs.stream_base == ''))
+        if: steps.validate.outcome != 'failure' && (success() || failure()) && (github.event_name != 'workflow_dispatch' || (!inputs.channel_evidence && inputs.stream_base == ''))
         env:
           COMPARISON_ORDER: ${{ inputs.comparison_order || 'single' }}
           LANE_CLASS: ${{ inputs.lane_class }}
+          PROFILE: ${{ inputs.profile || 'ci' }}
+          SPANS: ${{ inputs.spans && 'true' || 'false' }}
           DIAGNOSTICS: ${{ inputs.diagnostics && 'true' || 'false' }}
           STALL_MODE: ${{ inputs.stall_mode || 'none' }}
           HEAVY_RATE: ${{ inputs.heavy_rate || '180' }}
@@ -297,8 +315,17 @@ jobs:
                 "${capacity[@]}" --heavy-rate "$HEAVY_RATE" --out "$2" "${@:3}")
             }
             if [ "$STALL_MODE" = diagnose ]; then
+              if [ "$PROFILE" != ci ]; then
+                for mode in unprobed probed; do
+                  pnpm --filter @capybara-hq/testing exec tsx --tsconfig ../../tsconfig.base.json \
+                    --conditions=@capybara-hq/source src/isolation-load/diagnose.ts "$mode" "$PROFILE"
+                done
+                exit 0
+              fi
+              extra=()
+              [ "$SPANS" != true ] || extra+=(--spans)
               stall_run "$PWD" "$OUT/unprobed"
-              stall_run "$PWD" "$OUT/probed" --stall
+              stall_run "$PWD" "$OUT/probed" --stall "${extra[@]}"
               exit 0
             fi
             [[ "$STALL_BASE" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::stall_base must be a full commit SHA"; exit 1; }
@@ -337,6 +364,8 @@ jobs:
         env:
           COMPARISON_ORDER: ${{ inputs.comparison_order || 'single' }}
           STALL_MODE: ${{ inputs.stall_mode || 'none' }}
+          PROFILE: ${{ inputs.profile || 'ci' }}
+          SPANS: ${{ inputs.spans && 'true' || 'false' }}
         shell: bash
         run: |
           reports=("$OUT/report.json")
@@ -381,7 +410,14 @@ jobs:
                 }
               }
             }
-            if (r.revocation?.status === "skipped") fail(`Revocation skipped: ${r.revocation.reason}`);
+            if (process.env.SPANS === "true" && process.argv[1].endsWith("/probed/report.json")) {
+              const samples = require("fs").readFileSync(require("path").join(require("path").dirname(process.argv[1]), "samples-isolated.jsonl"), "utf8").trim().split("\n").map(line => JSON.parse(line));
+              const cold = samples.filter(s => s.workload === "connector" && s.phase === "steady-b" && s.kind === "cold" && s.ok);
+              if (!cold.length || !cold.every(s => Number.isFinite(s.connectorTiming?.acquireMs) && Number.isFinite(s.kernel?.policyMs) && s.kernel?.methods.length > 0)) fail("Missing connector attribution");
+            }
+            if (process.env.PROFILE !== "ci") {
+              if (r.profile !== "capacity" || !r.windows || r.load.cold.burstSize !== 8 || r.load.cold.bursts !== 28) fail("Missing short diagnostic windows or changed fence");
+            } else if (r.revocation?.status === "skipped") fail(`Revocation skipped: ${r.revocation.reason}`);
             ' "$report"
           done
 

@@ -134,6 +134,7 @@ export interface HostMetricsReport {
   /** Calls that waited on a lane start over calls admitted to a serving lane. */
   coldWait: { calls: number; total: number; ratio: number | null };
   /** `overloaded` refusals before a lane, by reason. */
+  callbackPressure?: Record<string, number>;
   rejections: { total: number; byReason: Record<string, number> };
   /** Per plugin: lanes by state and utilization over the window's gauge samples. */
   saturation: Record<
@@ -381,6 +382,7 @@ export function hostMetricsReport(
       total: queue.count,
       ratio: queue.count === 0 ? null : round(coldCalls / queue.count),
     },
+    callbackPressure: deltaBy("harness.callback_pressure", "key"),
     rejections: {
       total: delta("capybara.isolation.rejections"),
       byReason: deltaBy("capybara.isolation.rejections", "reason"),

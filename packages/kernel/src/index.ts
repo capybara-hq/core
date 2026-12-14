@@ -273,14 +273,18 @@ export {
 export { isIsolatedPoint } from "./extensions/isolated/cold-start.js";
 // Isolation load harness only. These diagnostics have no API stability guarantee.
 export {
+  type CallbackPressure,
   ISOLATED_CALLBACK_DIAGNOSTICS,
   ISOLATED_PG_ACQUIRE_DIAGNOSTICS,
   ISOLATED_PREFLIGHT_DIAGNOSTICS,
+  ISOLATED_PRESSURE_DIAGNOSTICS,
   ISOLATED_SERVING_DIAGNOSTICS,
+  ISOLATED_START_DIAGNOSTICS,
   type IsolatedCallbackDiagnostic,
   type IsolatedPgAcquireDiagnostic,
   type IsolatedPreflightDiagnostic,
   type IsolatedServingDiagnostic,
+  type LaneStartSample,
 } from "./extensions/isolated/diagnostics.js";
 // Isolation load harness only: the adaptive cap's provisional constants, reported by 2.7a.
 export { CAP_DECREASE, CAP_FLOOR, CAP_INCREASE } from "./extensions/isolated/principal-cap.js";

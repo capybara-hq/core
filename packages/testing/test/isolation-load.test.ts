@@ -135,6 +135,25 @@ describe("load channel gateway", () => {
     }
   });
 
+  it("splits callback refusals by fixture, method and source inside the window", () => {
+    const counts = (n: number) =>
+      [
+        "isolation-load-model/net.read/hard_limit",
+        "isolation-load-model/net.fetch/in_flight",
+        "isolation-load-channel/other/budget",
+      ].map((key, i) => ({
+        name: "harness.callback_pressure",
+        attributes: { key },
+        value: n * (i + 1),
+      }));
+    const samples = [2, 3, 5].map((n, at) => ({ at, points: counts(n) }));
+    expect(hostMetricsReport(samples, { start: 0, end: 2 })?.callbackPressure).toEqual({
+      "isolation-load-model/net.read/hard_limit": 3,
+      "isolation-load-model/net.fetch/in_flight": 6,
+      "isolation-load-channel/other/budget": 9,
+    });
+  });
+
   it("attributes broker frames and open stream peaks only to the channel fixture", () => {
     const points = (n: number, i: number) =>
       ["isolation-load-channel", "isolation-load-model"].flatMap((plugin) => [
@@ -507,6 +526,12 @@ describe("profiles", () => {
   it("refuses a malformed profile", () => {
     expect(() => defineProfile({ ...ciProfile, replicas: [] })).toThrow();
     expect(() => defineProfile({ ...ciProfile, durationMs: 10 })).toThrow();
+  });
+
+  it("enables spans only by request", () => {
+    expect(parseCli(["--diagnostics"])).not.toHaveProperty("spans");
+    expect(parseCli(["--spans"])).toMatchObject({ spans: true, diagnostics: true });
+    expect(() => parseCli(["--profile", "capacity", "--spans"])).toThrow(/needs the ci profile/);
   });
 
   it("parses durations and the command line", () => {

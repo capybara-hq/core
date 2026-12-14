@@ -82,6 +82,7 @@ export interface Infra {
   upstream: LoadWorker<{ role: "upstream" }>;
   heavyUpstream?: LoadWorker<{ role: "heavy-upstream" }>;
   diagnostics?: true;
+  spans?: true;
   isolation?: IsolationStack;
   stop(): Promise<void>;
 }
@@ -199,6 +200,7 @@ export async function startInfra(opts: {
   isolation?: IsolationProfile | undefined;
   splitHeavyUpstream?: boolean | undefined;
   diagnostics?: boolean | undefined;
+  spans?: boolean | undefined;
 }): Promise<Infra> {
   const processes = new LoadProcessGroup(opts.shared !== undefined);
   const stops: (() => Promise<unknown>)[] = [];
@@ -265,6 +267,7 @@ export async function startInfra(opts: {
       mcp: { url: mcp },
       upstream,
       ...diagnosticOptions,
+      ...(opts.spans && { spans: true as const }),
       ...(heavyUpstream && { heavyUpstream }),
       processes,
       ...(isolation && { isolation }),

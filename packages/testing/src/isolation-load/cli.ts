@@ -24,6 +24,7 @@ const USAGE = `Usage: pnpm --filter @capybara-hq/testing isolation-load [options
   --seed <n>          schedule seed (default 1)
   --control-only      run only the in-process arm (hosts without the isolation profile)
   --split-heavy-upstream  route heavy connector calls to a separate fake MCP process
+  --spans             add connector subspans to diagnostics (ci only)
   --diagnostics       collect per-call and shared resource diagnostics
   --heavy-rate <n>    offer heavy connector calls at n per second (open loop, evenly spaced; the
                       profile's heavy concurrency becomes the in-flight cap) instead of the closed loop
@@ -71,6 +72,7 @@ interface CliOptions {
   controlOnly: boolean;
   splitHeavyUpstream: boolean;
   diagnostics?: boolean;
+  spans?: boolean;
   heavyRate?: number;
   stall?: boolean;
   capacity?: CapacityConfig;
@@ -100,6 +102,7 @@ export function parseCli(argv: string[]): CliOptions | undefined {
       seed: { type: "string" },
       "control-only": { type: "boolean", default: false },
       "split-heavy-upstream": { type: "boolean", default: false },
+      spans: { type: "boolean", default: false },
       diagnostics: { type: "boolean", default: false },
       "heavy-rate": { type: "string" },
       stall: { type: "boolean", default: false },
@@ -127,6 +130,7 @@ export function parseCli(argv: string[]): CliOptions | undefined {
   }
   const seed = values.seed === undefined ? undefined : Number(values.seed);
   if (seed !== undefined && !Number.isInteger(seed)) throw new Error("--seed must be an integer");
+  if (values.spans && values.profile !== "ci") throw new Error("--spans needs the ci profile");
   const heavyRate = values["heavy-rate"] === undefined ? undefined : Number(values["heavy-rate"]);
   if (heavyRate !== undefined && !(Number.isFinite(heavyRate) && heavyRate > 0)) {
     throw new Error("--heavy-rate must be a positive number");
@@ -208,7 +212,8 @@ export function parseCli(argv: string[]): CliOptions | undefined {
     ...(ramp && { ramp }),
     controlOnly: values["control-only"],
     splitHeavyUpstream: values["split-heavy-upstream"],
-    ...(values.diagnostics && { diagnostics: true }),
+    ...(values.spans && { spans: true }),
+    ...((values.diagnostics || values.spans) && { diagnostics: true }),
     ...(values.stall && { stall: true }),
     ...(heavyRate !== undefined && { heavyRate }),
     ...(values.out !== undefined && { out: values.out }),
