@@ -8,6 +8,8 @@ import {
   SupersededBeforeAdmission,
 } from "../../src/extensions/isolated/rpc-frame.js";
 import { ExtensionRegistry } from "../../src/extensions/registry.js";
+import { GracefulShutdown } from "../../src/infra/lifecycle/graceful-shutdown.service.js";
+import { KernelLifecycle } from "../../src/lifecycle/kernel-lifecycle.js";
 import { ToolRegistry } from "../../src/tools/registry.js";
 import { noRowsDb } from "../helpers/disabled-tools.js";
 
@@ -255,10 +257,6 @@ it.each(["timeout", "read_failed", "shortfall"])(
 );
 
 it("runs ordinary stop alongside leased requests and leaves two seconds for infra", async () => {
-  const { KernelLifecycle } = await import("../../src/lifecycle/kernel-lifecycle.js");
-  const { GracefulShutdown } = await import(
-    "../../src/infra/lifecycle/graceful-shutdown.service.js"
-  );
   vi.useFakeTimers();
   try {
     const log = { warn: vi.fn(), error: vi.fn() };
