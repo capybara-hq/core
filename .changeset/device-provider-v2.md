@@ -60,7 +60,9 @@ deny tables, consent and refusal helpers.
 Update dial-in machines and providers together to `capybara-device/9`. Use `parseDeviceFrame`
 for request bodies and `parseOpResult` for typed results. Before `ready`, affected machines
 must handle the kernel's `settle` challenge and return a `settled` receipt. Report success
-only after verifying all pre-upgrade work and host services have stopped.
+only after verifying all pre-upgrade work and host services have stopped. Both settlement
+frames reject repeated fields, including escaped names. Supply dense arrays for external
+events and request options. The parser rejects missing entries and indexed accessors.
 
 The wire uses operation rules and tagged commands. It retains consent, keep-awake settings
 and write-merge reports. Remove signed operations, keys, key revisions, signature refusals,

@@ -120,6 +120,35 @@ describe("protocol 9 pre-ready settlement", () => {
     expect(() => parse(settle)).toThrow(DialInProtocolError);
   });
 
+  it.each([
+    '"ok":false,"ok":true',
+    '"ok":true,"ok":false',
+    '"ok":false,"\\u006fk":true',
+    '"ok":{"nested":"\\":}, "},"ok":true',
+  ])("rejects repeated receipt outcomes on the wire (%s)", (fields) => {
+    const wire = JSON.stringify(settled).replace('"ok":true', fields);
+    expect(() => parseDialInMachineFrame(wire, 4096)).toThrow(DialInProtocolError);
+  });
+
+  it.each([
+    '"type":"event"',
+    `"fence":"${challenge}"`,
+    `"challenge":"${fence}"`,
+    `"challe\\u006ege":"${challenge}"`,
+  ])("rejects a repeated settlement member in both directions (%s)", (first) => {
+    const wire = (frame: unknown) => `{${first},${JSON.stringify(frame).slice(1)}`;
+    expect(() => parseDialInKernelFrame(wire(settle), 4096)).toThrow(DialInProtocolError);
+    expect(() => parseDialInMachineFrame(wire(settled), 4096)).toThrow(DialInProtocolError);
+  });
+
+  it("allows unique escaped keys and leaves opaque provider bodies alone", () => {
+    const wire = JSON.stringify(settled).replace('"ok"', '"\\u006fk"');
+    expect(parseDialInMachineFrame(wire, 4096)).toEqual(settled);
+    expect(parseDialInMachineFrame('{"type":"event","body":{"ok":false,"ok":true}}', 4096)).toEqual(
+      { type: "event", body: { ok: true } },
+    );
+  });
+
   it("requires both canonical UUIDs on each side", () => {
     for (const key of ["fence", "challenge"]) {
       for (const value of [

@@ -174,6 +174,36 @@ describe("parseExternalEvents", () => {
     );
   });
 
+  it.each([0, 1])("rejects cloned arrays with a hole after %i entries", (length) => {
+    const events = [message].slice(0, length);
+    const options = request.payload.options.slice(0, length);
+    events.length++;
+    options.length++;
+    expect(() => parseExternalEvents(structuredClone(events))).toThrow(/events\[/);
+    const batch = [{ ...request, payload: { ...request.payload, options } }];
+    expect(() => parseExternalEvents(structuredClone(batch))).toThrow(/options\[/);
+  });
+
+  it("refuses indexed accessors without invoking them", () => {
+    const getter = () => {
+      throw new Error("getter ran");
+    };
+    const values = Object.defineProperty([], 0, { get: getter });
+    expect(() => parseExternalEvents(values)).toThrow(TypeError);
+    const batch = [{ ...request, payload: { ...request.payload, options: values } }];
+    expect(() => parseExternalEvents(batch)).toThrow(TypeError);
+  });
+
+  it("does not delegate event or option validation to an input map method", () => {
+    const map = () => [];
+    const options = Object.assign([...request.payload.options], { map });
+    const events = Object.assign([message], { map });
+    expect(parseExternalEvents(events)).toEqual([message]);
+    expect(parseExternalEvents([{ ...request, payload: { ...request.payload, options } }])).toEqual(
+      [request],
+    );
+  });
+
   it("bounds a request at 8 options", () => {
     const req = (n: number) => [
       {
