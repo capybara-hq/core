@@ -1208,7 +1208,7 @@ describe("ctx 按权限清单构造", () => {
     const dialInManifest = (over: Partial<ExtensionManifest> = {}) =>
       mf({
         name: "perm-dial-in",
-        provides: ["device-provider@1"],
+        provides: ["device-provider@2"],
         permissions: { dialIn: { protocol: "perm-dial-in/1" } },
         ...over,
       });
@@ -1262,7 +1262,7 @@ describe("ctx 按权限清单构造", () => {
     it("ctx.dialIn without permissions.dialIn throws ExtensionPermissionError", async () => {
       const ctx = createExtensionContext(
         { ...deps, dialIn: access("d-1").api },
-        mf({ provides: ["device-provider@1"] }),
+        mf({ provides: ["device-provider@2"] }),
         {},
       );
       expect(() => ctx.dialIn).toThrow(ExtensionPermissionError);
@@ -1291,7 +1291,7 @@ describe("ctx 按权限清单构造", () => {
       expect(Object.keys(ctx)).not.toContain("devices");
       await ctx.close();
       expect((await denials())[0]?.detail).toMatchObject({
-        item: "provides device-provider@1",
+        item: "provides device-provider@2",
       });
     });
 

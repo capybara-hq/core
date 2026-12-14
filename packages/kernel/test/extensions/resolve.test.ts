@@ -87,9 +87,9 @@ describe("resolveExtensions", () => {
     expect(parseProviderConflict(null)).toBe(null);
   });
 
-  it("two device-provider@1 extensions resolve side by side", () => {
-    const a = mk("dev-a", { provides: ["device-provider@1"] });
-    const b = mk("dev-b", { provides: ["device-provider@1"] });
+  it("two device-provider@2 extensions resolve side by side", () => {
+    const a = mk("dev-a", { provides: ["device-provider@2"] });
+    const b = mk("dev-b", { provides: ["device-provider@2"] });
     expect(
       resolveExtensions([a, b], "0.1.0")
         .map((e) => e.name)
@@ -143,11 +143,11 @@ describe("resolveExtensions", () => {
       expect.objectContaining({
         code: "extension.unsupported_extension_point",
         message:
-          "Plugin old-sandbox provides device-provider@0, which this kernel no longer supports; upgrade it to a version that provides device-provider@1.",
+          "Plugin old-sandbox provides device-provider@0, which this kernel no longer supports; upgrade it to a version that provides device-provider@2.",
       }),
     );
     expect(
-      resolveExtensions([mk("new-sandbox", { provides: ["device-provider@1"] })], "0.1.0"),
+      resolveExtensions([mk("new-sandbox", { provides: ["device-provider@2"] })], "0.1.0"),
     ).toHaveLength(1);
   });
 });

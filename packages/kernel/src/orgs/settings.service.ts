@@ -449,7 +449,7 @@ export function effectiveSandboxLimits<L extends SandboxLimits>(
 ): L {
   return {
     ...deployment,
-    network: { ...deployment.network, hosts: [...deployment.network.hosts] },
+
     ...(override?.cpu !== undefined && { cpu: override.cpu }),
     ...(override?.memoryMb !== undefined && { memoryMb: override.memoryMb }),
   };

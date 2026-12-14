@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import {
   DEFAULT_SANDBOX_ROOTS,
+  type DeviceProviderDeclarations,
   machineWriteRootRefusal,
   type PermissionProfile,
   rootsOf,
@@ -84,6 +85,7 @@ export interface WorkingFacts {
   home: string | null;
   /** The root conversation's latest project snapshot; null: free, or none recorded yet. */
   project: WorkingProject | null;
+  declarations?: DeviceProviderDeclarations;
 }
 
 export const permissionScopeHash = (value: unknown): string =>
@@ -191,7 +193,7 @@ export class PermissionFacts {
     const support =
       layer === "lifecycle"
         ? null
-        : current.state === "supported"
+        : current.state === "supported" && "report" in current
           ? current.report
           : storedSupport(row?.report);
     const platform = {
@@ -259,7 +261,7 @@ export class PermissionFacts {
     const support =
       layer === "lifecycle"
         ? null
-        : current.state === "supported"
+        : current.state === "supported" && "report" in current
           ? current.report
           : storedSupport(row?.report);
     const box = ownerDeviceSandbox(support);
@@ -423,21 +425,31 @@ export class PermissionFacts {
     holderConversationId: string;
     deviceId: string;
   }): Promise<WorkingFacts> {
-    const [applied, recorded, recordedRoot, reported, project] = await Promise.all([
+    const [applied, recorded, recordedRoot, reported, project, device] = await Promise.all([
       this.readAppliedEnvironment({ orgId, deviceId }),
       this.recordedWorkspace(conversationId),
       conversationId === rootConversationId ? null : this.recordedWorkspace(rootConversationId),
       this.reportedHome(orgId, deviceId),
       this.workingProject(orgId, rootConversationId),
+      this.db
+        .selectFrom("devices")
+        .select("provider")
+        .where("org_id", "=", orgId)
+        .where("id", "=", deviceId)
+        .executeTakeFirst(),
     ]);
     // the held instance's committed roots first: a recorded `device_paths` may be stale (an
     // earlier instance's), and the managed writer records the device paths from these roots; the
     // records only stand in while no instance is committed
     const workspace =
       applied?.roots.workspace ?? recorded ?? recordedRoot ?? DEFAULT_SANDBOX_ROOTS.workspace;
-    // never from a project root: the provider's reported home, else the workspace's home prefix
-    const home = reported?.startsWith("/") ? reported : homeOf(workspace);
-    return { workspace, home, project };
+    const declarations = device && this.providers.forDevice(device.provider)?.impl.declarations;
+    const home = declarations?.owner
+      ? reported
+      : reported?.startsWith("/")
+        ? reported
+        : homeOf(workspace);
+    return { workspace, home, project, ...(declarations && { declarations }) };
   }
 
   /**

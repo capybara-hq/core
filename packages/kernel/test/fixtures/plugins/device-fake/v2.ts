@@ -36,6 +36,7 @@ import {
   SANDBOX_TAG_RE,
   SandboxGoneError,
   type SandboxHandle,
+  type SandboxLimits,
   SandboxScopeDeniedError,
   StaleFenceError,
   validatePrivateHost,
@@ -173,6 +174,8 @@ const OPEN_PUBLIC = new Map<string, Set<{ host: string; cut(): void }>>();
 const ALWAYS_WRITABLE = new Set(["/dev/null", "/dev/stdout", "/dev/stderr", "/dev/tty"]);
 
 interface InstanceMeta {
+  image: string | null;
+  limits: SandboxLimits;
   name: string;
   fileSystem: string;
   fence: number;
@@ -893,7 +896,10 @@ export function createDeviceFakeV2(options: DeviceFakeV2Options): DeviceProvider
       signal.throwIfAborted();
       const existing = await fsIdByName(name);
       if (existing !== null) return { id: existing };
-      const id = `fs-${randomUUID().slice(0, 8)}`;
+      const id =
+        existsSync(join(root, "fs-ids-by-name")) && /^[a-zA-Z0-9_-]+$/.test(name)
+          ? `fs-${name}`
+          : `fs-${randomUUID()}`;
       for (const r of ["workspace", "skills"]) await mkdir(join(fsDir(id), r), { recursive: true });
       await writeAtomic(join(fsDir(id), "meta.json"), JSON.stringify({ name }));
       return { id };
@@ -910,7 +916,7 @@ export function createDeviceFakeV2(options: DeviceFakeV2Options): DeviceProvider
       if (id !== null) await rm(fsDir(id), { recursive: true, force: true });
     },
 
-    async create({ name, rules, fileSystem, signal, fence }) {
+    async create({ name, image, limits, rules, fileSystem, signal, fence }) {
       signal.throwIfAborted();
       const parsed = parseOperationRules(rules);
       if (!(await stat(fsDir(fileSystem.id)).catch(() => null)))
@@ -918,7 +924,13 @@ export function createDeviceFakeV2(options: DeviceFakeV2Options): DeviceProvider
       const id = `fake-${randomUUID().slice(0, 8)}`;
       await mkdir(join(instDir(id), "tmp"), { recursive: true });
       await mkdir(tagsDir(id), { recursive: true });
-      const meta: InstanceMeta = { name, fileSystem: fileSystem.id, fence: fence.token };
+      const meta: InstanceMeta = {
+        name,
+        image: image ?? null,
+        limits,
+        fileSystem: fileSystem.id,
+        fence: fence.token,
+      };
       await writeAtomic(join(instDir(id), "meta.json"), JSON.stringify(meta));
       await writeFile(join(instDir(id), "state"), "running");
       await applyRules(id, parsed);

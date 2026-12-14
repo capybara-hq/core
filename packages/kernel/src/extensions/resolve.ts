@@ -9,6 +9,7 @@ import {
   parseExtensionPoint,
 } from "@capybara-hq/plugin-sdk";
 import semver from "semver";
+import { LEGACY_DEVICE_PROVIDER_ERROR } from "../ctx/device-provider-check.js";
 
 /**
  * Code of the {@link ExtensionResolveError} for a single-provider extension point that more than
@@ -125,6 +126,11 @@ export function resolveExtensions(
     if (seen.has(m.name))
       throw new ExtensionResolveError(`plugin ${m.name}: loaded more than once`);
     seen.add(m.name);
+    if (m.provides.includes("device-provider@1"))
+      throw new ExtensionResolveError(
+        LEGACY_DEVICE_PROVIDER_ERROR,
+        "extension.unsupported_extension_point",
+      );
     if (!semver.satisfies(sdkVersion, m.sdk)) {
       throw new ExtensionResolveError(
         `plugin ${m.name}: sdk range "${m.sdk}" is not satisfied by SDK_VERSION ${sdkVersion}`,

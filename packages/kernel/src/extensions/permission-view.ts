@@ -228,7 +228,7 @@ const ROUTE_CATEGORIES: ReadonlySet<string> = new Set(["http", "publicRoutes", "
 type EmailVerifiedRule = NonNullable<IdentityPolicy["mapping"]["emailVerifiedRequireAny"]>;
 
 /**
- * Sensitive capabilities (D10 + planned extensions, F-AI): `device-provider@1` runs arbitrary commands in
+ * Sensitive capabilities (D10 + planned extensions, F-AI): `device-provider@2` runs arbitrary commands in
  * the deployment, `object-store@1` holds every attachment and plugin package (D10); `channel@1`
  * receives the org's IM conversations (Ruling A33), `directory@1` can add people to orgs (creating
  * their accounts and identities), `identity-source@1` decides who can sign in as which account;
@@ -245,7 +245,7 @@ export const SENSITIVE_EXTENSION_POINTS: readonly string[] = [
   "channel@1",
   "directory@1",
   "identity-source@1",
-  "device-provider@1",
+  "device-provider@2",
   "object-store@1",
   "context@1",
   "push-provider@1",

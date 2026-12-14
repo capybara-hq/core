@@ -401,11 +401,11 @@ describe("插件生命周期（单副本，不重启）", () => {
     await waitFor(async () => (await view("dep")).status === "enabled", 10_000, "dep enabled");
   });
 
-  it("two device-provider@1 extensions load and are enabled side by side", async () => {
+  it("two device-provider@2 extensions load and are enabled side by side", async () => {
     for (const name of ["dev-a", "dev-b"]) {
       await install(
         name,
-        await lifePkg({ name, version: "1.0.0", provides: ["device-provider@1"] }),
+        await lifePkg({ name, version: "1.0.0", provides: ["device-provider@2"] }),
       );
       await approve(name);
       await setState(name, "enable");

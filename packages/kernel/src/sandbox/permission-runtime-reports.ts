@@ -1,9 +1,5 @@
 import { createHash } from "node:crypto";
-import {
-  instanceSupported,
-  type SandboxHandle,
-  type SandboxPermissionSupport,
-} from "@capybara-hq/plugin-sdk";
+import type { SandboxHandle, SandboxPermissionSupport } from "@capybara-hq/plugin-sdk";
 import { parseSandboxPermissionSupport } from "@capybara-hq/plugin-sdk/device-protocol";
 import { Inject, Injectable } from "@nestjs/common";
 import { sql } from "kysely";
@@ -264,7 +260,11 @@ export async function readCurrentReport(
   };
   // an instance-boundary provider is a supported device whose scope is the whole instance,
   // unless its report names why it is unavailable (a stale image, a digest mismatch)
-  if (!report.restricted && !instanceSupported(report) && !report.outsideSandbox)
+  if (
+    !report.restricted &&
+    !(report.boundary === "instance" && !report.unavailableReason) &&
+    !report.outsideSandbox
+  )
     return {
       availability: {
         state: "unsupported",

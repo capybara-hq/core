@@ -29,6 +29,7 @@ const WORKSPACE = "/Users/me/.capybara/workspace/device-1";
 const NOW = new Date("2026-12-11T12:00:00Z");
 
 const free = (over: Partial<OwnerWriteFacts> = {}): OwnerWriteFacts => ({
+  deviceId: "device-1",
   place: { workingRoot: WORKSPACE, projectRoot: null, workspace: WORKSPACE, home: HOME },
   directories: [],
   now: NOW,
@@ -36,6 +37,7 @@ const free = (over: Partial<OwnerWriteFacts> = {}): OwnerWriteFacts => ({
 });
 
 const project = (path: string, over: Partial<OwnerWriteFacts> = {}): OwnerWriteFacts => ({
+  deviceId: "device-1",
   place: { workingRoot: path, projectRoot: path, workspace: WORKSPACE, home: HOME },
   directories: [],
   now: NOW,
@@ -52,6 +54,21 @@ const support: SandboxPermissionSupport = {
 };
 
 describe("owner operation rules", () => {
+  it.each([
+    "/tmp",
+    "/Users/me/.capybara/workspace/device-2",
+    `${WORKSPACE}/`,
+    `${WORKSPACE}/child`,
+    WORKSPACE.replace("/me/", "/other/"),
+    WORKSPACE.slice(1),
+    WORKSPACE.replace("/me/", "/me/./"),
+    WORKSPACE.replace("/me/", "/me//"),
+    WORKSPACE.replace("/me/", "/me/../"),
+  ])("never admits an invalid workspace %s", (workspace) => {
+    const place = { ...free().place, workingRoot: workspace, workspace };
+    expect(ownerWriteRoots(free({ place }))).toEqual([]);
+  });
+
   it("free mode writes only the reported workspace, not the home", () => {
     expect(ownerWriteRoots(free())).toEqual([WORKSPACE]);
     expect(ownerOperationRules({ ...free(), remembered: [], runGrants: [] })).toEqual({
@@ -245,7 +262,7 @@ describe("owner operation rules", () => {
       place: { workingRoot: "/work", projectRoot: null, workspace: "/work", home: "/" },
     });
     expect(ownerRootRefusal("/", "/", null)).toBe("root");
-    expect(ownerWriteRoots(rootHome)).toEqual(["/work"]);
+    expect(ownerWriteRoots(rootHome)).toEqual([]);
   });
 
   it("private hosts: remembered plus run grants, single private hosts only", () => {
