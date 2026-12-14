@@ -293,12 +293,20 @@ describe("multipart Web API fields", () => {
     form.set("text", "edited");
     expect(await post(form, "chat.update")).toMatchObject({ ok: true });
     expect(slack?.updates).toMatchObject([{ channel: "C1", text: "edited", blocks }]);
+    form.set("blocks", "{}");
+    expect(await post(form, "chat.update")).toMatchObject({
+      ok: false,
+      error: "invalid_blocks_format",
+    });
+    expect(slack?.updates).toHaveLength(1);
   });
   it.each([
     ["bad-name", "x", "invalid_arg_name"],
-    ["user", "U1", "invalid_arguments"],
+    ["user", "U1", "invalid_arg_name"],
     ["text", new Blob(["not text"]), "invalid_arguments"],
     ["blocks", "bad json", "invalid_blocks_format"],
+    ["metadata", "[]", "invalid_metadata_format"],
+    ["attachments", "{}", "invalid_arguments"],
   ] as const)("rejects invalid %s parts before posting", async (name, value, error) => {
     const form = new FormData();
     form.set("channel", "C1");

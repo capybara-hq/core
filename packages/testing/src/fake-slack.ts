@@ -281,21 +281,29 @@ async function parseBody(
     if (multipart) {
       if (!/^[a-zA-Z0-9_]+$/.test(k)) return { error: "invalid_arg_name" };
       if (
-        Object.hasOwn(out, k) ||
         !Object.hasOwn(multipartFields, method) ||
         (k !== "token" && !multipartFields[method]?.includes(k))
       )
-        return { error: "invalid_arguments" };
+        return { error: "invalid_arg_name" };
+      if (Object.hasOwn(out, k)) return { error: "invalid_arguments" };
     }
+    out[k] = v;
     if (JSON_FIELDS.has(k)) {
       try {
         out[k] = JSON.parse(v);
-        continue;
       } catch {
-        // 原样保留，交给方法自己报 invalid_blocks
+        // Keep the original string for the existing URL-encoded method handlers.
+      }
+      if (multipart) {
+        const value = out[k];
+        if (k === "metadata") {
+          if (!value || typeof value !== "object" || Array.isArray(value))
+            return { error: "invalid_metadata_format" };
+        } else if (!Array.isArray(value)) {
+          return { error: k === "blocks" ? "invalid_blocks_format" : "invalid_arguments" };
+        }
       }
     }
-    out[k] = v;
   }
   if (multipart && !Object.keys(out).length) return { error: "invalid_form_data" };
   return { body: out };
