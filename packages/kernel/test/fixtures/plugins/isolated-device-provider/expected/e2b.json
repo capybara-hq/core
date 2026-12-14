@@ -1,0 +1,315 @@
+{
+  "lookupNext": {
+    "request": {
+      "origin": "https://api.example.invalid",
+      "method": "GET",
+      "path": "/v2/sandboxes",
+      "headers": { "X-API-Key": { "$secret": "apiKey" } },
+      "query": {
+        "metadata": "capybara-sandbox-name=cap-device-d7-g7",
+        "state": "running,paused",
+        "limit": "2",
+        "nextToken": "page7"
+      }
+    },
+    "response": []
+  },
+  "fileHelper": {
+    "request": {
+      "origin": "https://49983-sb7.example.invalid",
+      "method": "POST",
+      "path": "/process.Process/Start",
+      "headers": {
+        "X-Access-Token": { "$secret": "envdToken" },
+        "Authorization": { "$secret": "userAuth" },
+        "Content-Type": "application/connect+json"
+      },
+      "query": {},
+      "body": {
+        "process": {
+          "cmd": "/opt/cap/supervisor",
+          "args": ["readFile", "/workspace/a.txt", "3"],
+          "envs": { "LANG": "C.UTF-8" },
+          "cwd": "/workspace"
+        },
+        "stdin": false
+      }
+    },
+    "response": { "event": { "start": { "pid": 79 } } }
+  },
+  "serviceHelper": {
+    "request": {
+      "origin": "https://49983-sb7.example.invalid",
+      "method": "POST",
+      "path": "/process.Process/Start",
+      "headers": {
+        "X-Access-Token": { "$secret": "envdToken" },
+        "Authorization": { "$secret": "userAuth" },
+        "Content-Type": "application/connect+json"
+      },
+      "query": {},
+      "body": {
+        "process": {
+          "cmd": "/opt/cap/supervisor",
+          "args": ["service.status", "demo.echo"],
+          "envs": { "LANG": "C.UTF-8" },
+          "cwd": "/workspace"
+        },
+        "stdin": false
+      }
+    },
+    "response": { "event": { "start": { "pid": 80 } } }
+  },
+  "tagStop": {
+    "request": {
+      "origin": "https://49983-sb7.example.invalid",
+      "method": "POST",
+      "path": "/process.Process/Start",
+      "headers": {
+        "X-Access-Token": { "$secret": "envdToken" },
+        "Authorization": { "$secret": "userAuth" },
+        "Content-Type": "application/connect+json"
+      },
+      "query": {},
+      "body": {
+        "process": {
+          "cmd": "/opt/cap/supervisor",
+          "args": ["kill", "01d1a949-e568-7000-8000-000000000007"],
+          "envs": { "LANG": "C.UTF-8" },
+          "cwd": "/workspace"
+        },
+        "stdin": false
+      }
+    },
+    "response": { "event": { "start": { "pid": 81 } } }
+  },
+  "template": {
+    "request": {
+      "origin": "https://api.example.invalid",
+      "method": "GET",
+      "path": "/templates/aliases/demo",
+      "headers": { "X-API-Key": { "$secret": "apiKey" } },
+      "query": {}
+    },
+    "response": {
+      "templateID": "tpl7",
+      "status": "ready",
+      "cpuCount": 1,
+      "memoryMB": 512,
+      "diskSizeMB": 1024
+    }
+  },
+  "create": {
+    "request": {
+      "origin": "https://api.example.invalid",
+      "method": "POST",
+      "path": "/v2/sandboxes",
+      "headers": { "X-API-Key": { "$secret": "apiKey" }, "Content-Type": "application/json" },
+      "query": {},
+      "body": {
+        "templateID": "tpl7",
+        "metadata": { "capybara-sandbox-name": "cap-device-d7-g7" },
+        "timeout": 300,
+        "autoPause": true,
+        "autoPauseMemory": false,
+        "secure": true,
+        "allow_internet_access": false,
+        "network": { "allowOut": [], "denyOut": ["0.0.0.0/0"] }
+      }
+    },
+    "response": {
+      "sandboxID": "sb7",
+      "templateID": "tpl7",
+      "domain": "example.invalid",
+      "envdAccessToken": { "$secret": "envdToken" }
+    }
+  },
+  "lookup": {
+    "request": {
+      "origin": "https://api.example.invalid",
+      "method": "GET",
+      "path": "/v2/sandboxes",
+      "headers": { "X-API-Key": { "$secret": "apiKey" } },
+      "query": {
+        "metadata": "capybara-sandbox-name=cap-device-d7-g7",
+        "state": "running,paused",
+        "limit": "2"
+      }
+    },
+    "response": [
+      { "sandboxID": "sb7", "metadata": { "capybara-sandbox-name": "cap-device-d7-g7" } }
+    ]
+  },
+  "inspect": {
+    "request": {
+      "origin": "https://api.example.invalid",
+      "method": "GET",
+      "path": "/sandboxes/sb7",
+      "headers": { "X-API-Key": { "$secret": "apiKey" } },
+      "query": {}
+    },
+    "response": {
+      "sandboxID": "sb7",
+      "metadata": { "capybara-sandbox-name": "cap-device-d7-g7" },
+      "templateID": "tpl7",
+      "domain": "example.invalid",
+      "state": "running",
+      "envdAccessToken": { "$secret": "envdToken" }
+    }
+  },
+  "paused": {
+    "request": {
+      "origin": "https://api.example.invalid",
+      "method": "GET",
+      "path": "/sandboxes/sb7",
+      "headers": { "X-API-Key": { "$secret": "apiKey" } },
+      "query": {}
+    },
+    "response": {
+      "sandboxID": "sb7",
+      "metadata": { "capybara-sandbox-name": "cap-device-d7-g7" },
+      "templateID": "tpl7",
+      "domain": "example.invalid",
+      "state": "paused"
+    }
+  },
+  "connect": {
+    "request": {
+      "origin": "https://api.example.invalid",
+      "method": "POST",
+      "path": "/v2/sandboxes/sb7/connect",
+      "headers": { "X-API-Key": { "$secret": "apiKey" }, "Content-Type": "application/json" },
+      "query": {},
+      "body": { "timeout": 300, "memory": false }
+    },
+    "response": { "sandboxID": "sb7", "state": "running" }
+  },
+  "warmConnect": {
+    "request": {
+      "origin": "https://api.example.invalid",
+      "method": "POST",
+      "path": "/v2/sandboxes/sb7/connect",
+      "headers": { "X-API-Key": { "$secret": "apiKey" }, "Content-Type": "application/json" },
+      "query": {},
+      "body": { "timeout": 300 }
+    },
+    "response": { "sandboxID": "sb7", "state": "running" }
+  },
+  "network": {
+    "request": {
+      "origin": "https://api.example.invalid",
+      "method": "PUT",
+      "path": "/sandboxes/sb7/network",
+      "headers": { "X-API-Key": { "$secret": "apiKey" }, "Content-Type": "application/json" },
+      "query": {},
+      "body": { "allow_internet_access": false, "allowOut": [], "denyOut": ["0.0.0.0/0"] }
+    },
+    "response": null
+  },
+  "pause": {
+    "request": {
+      "origin": "https://api.example.invalid",
+      "method": "POST",
+      "path": "/sandboxes/sb7/pause",
+      "headers": { "X-API-Key": { "$secret": "apiKey" }, "Content-Type": "application/json" },
+      "query": {},
+      "body": { "memory": false }
+    },
+    "response": null
+  },
+  "delete": {
+    "request": {
+      "origin": "https://api.example.invalid",
+      "method": "DELETE",
+      "path": "/sandboxes/sb7",
+      "headers": { "X-API-Key": { "$secret": "apiKey" } },
+      "query": {}
+    },
+    "response": null
+  },
+  "exec": {
+    "request": {
+      "origin": "https://49983-sb7.example.invalid",
+      "method": "POST",
+      "path": "/process.Process/Start",
+      "headers": {
+        "X-Access-Token": { "$secret": "envdToken" },
+        "Authorization": { "$secret": "userAuth" },
+        "Content-Type": "application/connect+json"
+      },
+      "query": {},
+      "body": {
+        "process": {
+          "cmd": "/opt/cap/supervisor",
+          "args": ["exec", "01d1a949-e568-7000-8000-000000000007", "5000", "printf ok"],
+          "envs": { "LANG": "C.UTF-8" },
+          "cwd": "/workspace"
+        },
+        "stdin": true
+      }
+    },
+    "response": { "event": { "start": { "pid": 78 } } }
+  },
+  "stdin": {
+    "request": {
+      "origin": "https://49983-sb7.example.invalid",
+      "method": "POST",
+      "path": "/process.Process/SendInput",
+      "headers": {
+        "X-Access-Token": { "$secret": "envdToken" },
+        "Authorization": { "$secret": "userAuth" },
+        "Content-Type": "application/json"
+      },
+      "query": {},
+      "body": {
+        "process": { "pid": 78 },
+        "input": { "stdin": { "$secret": "secureInput", "bytes": 8 } }
+      }
+    },
+    "response": {}
+  },
+  "close": {
+    "request": {
+      "origin": "https://49983-sb7.example.invalid",
+      "method": "POST",
+      "path": "/process.Process/CloseStdin",
+      "headers": {
+        "X-Access-Token": { "$secret": "envdToken" },
+        "Authorization": { "$secret": "userAuth" },
+        "Content-Type": "application/json"
+      },
+      "query": {},
+      "body": { "process": { "pid": 78 } }
+    },
+    "response": {}
+  },
+  "signal": {
+    "request": {
+      "origin": "https://49983-sb7.example.invalid",
+      "method": "POST",
+      "path": "/process.Process/SendSignal",
+      "headers": {
+        "X-Access-Token": { "$secret": "envdToken" },
+        "Authorization": { "$secret": "userAuth" },
+        "Content-Type": "application/json"
+      },
+      "query": {},
+      "body": { "process": { "pid": 78 }, "signal": "SIGNAL_SIGKILL" }
+    },
+    "response": {}
+  },
+  "upload": {
+    "request": {
+      "origin": "https://49983-sb7.example.invalid",
+      "method": "POST",
+      "path": "/files",
+      "headers": {
+        "X-Access-Token": { "$secret": "envdToken" },
+        "Content-Type": "multipart/form-data"
+      },
+      "query": { "path": "/workspace/a.txt", "username": "user" },
+      "body": [{ "name": "file", "filename": "a.txt", "bytes": 3, "data": "ok\n" }]
+    },
+    "response": [{ "path": "/workspace/a.txt" }]
+  }
+}

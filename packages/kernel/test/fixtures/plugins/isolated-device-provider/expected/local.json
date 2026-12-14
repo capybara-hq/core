@@ -1,0 +1,748 @@
+{
+  "online": { "request": { "target": "online", "deviceId": "d7" }, "response": true },
+  "capacity": {
+    "request": { "target": "capacity", "deviceId": "d7" },
+    "response": { "maxFrameBytes": 65536 }
+  },
+  "create": {
+    "request": {
+      "deviceId": "d7",
+      "expectedConnectionId": "conn7",
+      "maxFrameBytes": 65536,
+      "frame": {
+        "type": "req",
+        "id": "r1",
+        "deadlineMs": 10000,
+        "body": {
+          "op": "create",
+          "args": {
+            "limits": { "cpu": 1, "memoryMb": 512, "diskMb": 1024, "maxCommandSeconds": 30 },
+            "rules": { "writeRoots": ["/workspace"], "privateHosts": [], "publicNetwork": "open" }
+          }
+        }
+      }
+    },
+    "response": {
+      "type": "res",
+      "id": "r1",
+      "body": {
+        "ok": true,
+        "result": { "roots": { "workspace": "/workspace", "skills": "/skills", "tmp": "/tmp" } }
+      }
+    }
+  },
+  "resume": {
+    "request": {
+      "deviceId": "d7",
+      "expectedConnectionId": "conn7",
+      "maxFrameBytes": 65536,
+      "frame": {
+        "type": "req",
+        "id": "r2",
+        "deadlineMs": 10000,
+        "body": {
+          "op": "resume",
+          "args": {
+            "rules": { "writeRoots": ["/workspace"], "privateHosts": [], "publicNetwork": "open" }
+          }
+        }
+      }
+    },
+    "response": {
+      "type": "res",
+      "id": "r2",
+      "body": { "ok": true, "result": { "state": "resumed" } }
+    }
+  },
+  "suspend": {
+    "request": {
+      "deviceId": "d7",
+      "expectedConnectionId": "conn7",
+      "maxFrameBytes": 65536,
+      "frame": {
+        "type": "req",
+        "id": "r3",
+        "deadlineMs": 10000,
+        "body": { "op": "suspend", "args": {} }
+      }
+    },
+    "response": { "type": "res", "id": "r3", "body": { "ok": true, "result": null } }
+  },
+  "destroy": {
+    "request": {
+      "deviceId": "d7",
+      "expectedConnectionId": "conn7",
+      "maxFrameBytes": 65536,
+      "frame": {
+        "type": "req",
+        "id": "r4",
+        "deadlineMs": 10000,
+        "body": { "op": "destroy", "args": {} }
+      }
+    },
+    "response": { "type": "res", "id": "r4", "body": { "ok": true, "result": null } }
+  },
+  "exec": {
+    "request": {
+      "deviceId": "d7",
+      "expectedConnectionId": "conn7",
+      "maxFrameBytes": 65536,
+      "frame": {
+        "type": "req",
+        "id": "r5",
+        "deadlineMs": 10000,
+        "transportBoundMs": 50,
+        "body": {
+          "op": "exec",
+          "args": {
+            "command": "printf ok",
+            "cwd": "/workspace",
+            "env": { "LANG": "C.UTF-8" },
+            "timeoutMs": 5000,
+            "maxOutputBytes": 4096,
+            "tag": "01d1a949-e568-7000-8000-000000000007",
+            "actor": { "accountId": "a7", "conversationId": "conv7", "runId": "run7" },
+            "rules": { "writeRoots": ["/workspace"], "privateHosts": [], "publicNetwork": "open" },
+            "deadline": {
+              "lineageId": "l7",
+              "revision": 1,
+              "expiresAt": 2000000000000,
+              "remainingMs": 15000
+            }
+          }
+        }
+      }
+    },
+    "response": {
+      "type": "res",
+      "id": "r5",
+      "body": {
+        "ok": true,
+        "result": {
+          "exitCode": 0,
+          "timedOut": false,
+          "stdout": "ok",
+          "stderr": "",
+          "truncated": false
+        }
+      }
+    }
+  },
+  "backgroundStart": {
+    "request": {
+      "deviceId": "d7",
+      "expectedConnectionId": "conn7",
+      "maxFrameBytes": 65536,
+      "frame": {
+        "type": "req",
+        "id": "r6",
+        "deadlineMs": 10000,
+        "transportBoundMs": 50,
+        "body": {
+          "op": "backgroundStart",
+          "args": {
+            "command": "printf ok",
+            "cwd": "/workspace",
+            "env": { "LANG": "C.UTF-8" },
+            "timeoutMs": 5000,
+            "maxOutputBytes": 4096,
+            "tag": "01d1a949-e568-7000-8000-000000000008",
+            "actor": { "accountId": "a7", "conversationId": "conv7", "runId": "run7" },
+            "rules": { "writeRoots": ["/workspace"], "privateHosts": [], "publicNetwork": "open" },
+            "deadline": {
+              "lineageId": "l7",
+              "revision": 1,
+              "expiresAt": 2000000000000,
+              "remainingMs": 15000
+            },
+            "background": {
+              "outputPath": "/workspace/output",
+              "retainUntilMs": 2000000300000,
+              "taskId": "bt_abcdef"
+            }
+          }
+        }
+      }
+    },
+    "response": {
+      "type": "res",
+      "id": "r6",
+      "body": { "ok": true, "result": { "startedAt": "2033-05-18T03:33:05.000Z" } }
+    }
+  },
+  "backgroundStatus": {
+    "request": {
+      "deviceId": "d7",
+      "expectedConnectionId": "conn7",
+      "maxFrameBytes": 65536,
+      "frame": {
+        "type": "req",
+        "id": "r7",
+        "deadlineMs": 10000,
+        "body": {
+          "op": "backgroundStatus",
+          "args": { "tag": "01d1a949-e568-7000-8000-000000000008" }
+        }
+      }
+    },
+    "response": {
+      "type": "res",
+      "id": "r7",
+      "body": { "ok": true, "result": { "state": "running" } }
+    }
+  },
+  "backgroundTail": {
+    "request": {
+      "deviceId": "d7",
+      "expectedConnectionId": "conn7",
+      "maxFrameBytes": 65536,
+      "frame": {
+        "type": "req",
+        "id": "r8",
+        "deadlineMs": 10000,
+        "body": {
+          "op": "backgroundTail",
+          "args": { "tag": "01d1a949-e568-7000-8000-000000000008", "fromByte": 0, "maxBytes": 4096 }
+        }
+      }
+    },
+    "response": {
+      "type": "res",
+      "id": "r8",
+      "body": {
+        "ok": true,
+        "result": { "stdout": "ok", "stderr": "", "nextByte": 2, "truncated": false }
+      }
+    }
+  },
+  "kill": {
+    "request": {
+      "deviceId": "d7",
+      "expectedConnectionId": "conn7",
+      "maxFrameBytes": 65536,
+      "frame": {
+        "type": "req",
+        "id": "r9",
+        "deadlineMs": 10000,
+        "body": { "op": "kill", "args": { "tags": ["01d1a949-e568-7000-8000-000000000008"] } }
+      }
+    },
+    "response": {
+      "type": "res",
+      "id": "r9",
+      "body": {
+        "ok": true,
+        "result": {
+          "killed": ["01d1a949-e568-7000-8000-000000000008"],
+          "stopped": ["01d1a949-e568-7000-8000-000000000008"]
+        }
+      }
+    }
+  },
+  "readFile": {
+    "request": {
+      "deviceId": "d7",
+      "expectedConnectionId": "conn7",
+      "maxFrameBytes": 65536,
+      "frame": {
+        "type": "req",
+        "id": "r10",
+        "deadlineMs": 10000,
+        "body": {
+          "op": "readFile",
+          "args": {
+            "path": "/workspace/a.txt",
+            "maxBytes": 3,
+            "rules": { "writeRoots": ["/workspace"], "privateHosts": [], "publicNetwork": "open" }
+          }
+        }
+      }
+    },
+    "response": {
+      "type": "res",
+      "id": "r10",
+      "body": { "ok": true, "result": { "dataB64": "b2sK", "truncated": false } }
+    }
+  },
+  "writeFile": {
+    "request": {
+      "deviceId": "d7",
+      "expectedConnectionId": "conn7",
+      "maxFrameBytes": 65536,
+      "frame": {
+        "type": "req",
+        "id": "r11",
+        "deadlineMs": 10000,
+        "body": {
+          "op": "writeFile",
+          "args": {
+            "path": "/workspace/a.txt",
+            "dataB64": "b2sK",
+            "rules": { "writeRoots": ["/workspace"], "privateHosts": [], "publicNetwork": "open" }
+          }
+        }
+      }
+    },
+    "response": { "type": "res", "id": "r11", "body": { "ok": true, "result": null } }
+  },
+  "stat": {
+    "request": {
+      "deviceId": "d7",
+      "expectedConnectionId": "conn7",
+      "maxFrameBytes": 65536,
+      "frame": {
+        "type": "req",
+        "id": "r12",
+        "deadlineMs": 10000,
+        "body": {
+          "op": "stat",
+          "args": {
+            "path": "/workspace/a.txt",
+            "rules": { "writeRoots": ["/workspace"], "privateHosts": [], "publicNetwork": "open" }
+          }
+        }
+      }
+    },
+    "response": {
+      "type": "res",
+      "id": "r12",
+      "body": { "ok": true, "result": { "size": 3, "isDir": false } }
+    }
+  },
+  "list": {
+    "request": {
+      "deviceId": "d7",
+      "expectedConnectionId": "conn7",
+      "maxFrameBytes": 65536,
+      "frame": {
+        "type": "req",
+        "id": "r13",
+        "deadlineMs": 10000,
+        "body": { "op": "list", "args": { "path": "/workspace", "limit": 8 } }
+      }
+    },
+    "response": {
+      "type": "res",
+      "id": "r13",
+      "body": { "ok": true, "result": { "entries": [], "truncated": false } }
+    }
+  },
+  "scan": {
+    "request": {
+      "deviceId": "d7",
+      "expectedConnectionId": "conn7",
+      "maxFrameBytes": 65536,
+      "frame": {
+        "type": "req",
+        "id": "r14",
+        "deadlineMs": 10000,
+        "body": { "op": "scan", "args": { "base": "/workspace" } }
+      }
+    },
+    "response": { "type": "res", "id": "r14", "body": { "ok": true, "result": [] } }
+  },
+  "lowerCeiling": {
+    "request": {
+      "deviceId": "d7",
+      "expectedConnectionId": "conn7",
+      "maxFrameBytes": 65536,
+      "frame": {
+        "type": "req",
+        "id": "r15",
+        "deadlineMs": 10000,
+        "body": {
+          "op": "lowerCeiling",
+          "args": { "epoch": "e7", "revision": 2, "outsideSandbox": false, "hostServices": false }
+        }
+      }
+    },
+    "response": {
+      "type": "res",
+      "id": "r15",
+      "body": {
+        "ok": true,
+        "result": { "epoch": "e7", "revision": 2, "outsideSandbox": false, "hostServices": false }
+      }
+    }
+  },
+  "stopTree": {
+    "request": {
+      "deviceId": "d7",
+      "expectedConnectionId": "conn7",
+      "maxFrameBytes": 65536,
+      "frame": {
+        "type": "req",
+        "id": "r16",
+        "deadlineMs": 10000,
+        "body": {
+          "op": "stopTree",
+          "args": { "service": "local-agents.agents", "placementId": "p7", "treeId": "t7" }
+        }
+      }
+    },
+    "response": {
+      "type": "res",
+      "id": "r16",
+      "body": {
+        "ok": true,
+        "result": { "service": "local-agents.agents", "placementId": "p7", "treeId": "t7" }
+      }
+    }
+  },
+  "refreshDeadline": {
+    "request": {
+      "deviceId": "d7",
+      "expectedConnectionId": "conn7",
+      "maxFrameBytes": 65536,
+      "frame": {
+        "type": "req",
+        "id": "r17",
+        "deadlineMs": 10000,
+        "transportBoundMs": 50,
+        "body": {
+          "op": "refreshDeadline",
+          "args": {
+            "work": { "tag": "01d1a949-e568-7000-8000-000000000008" },
+            "deadline": {
+              "lineageId": "l7",
+              "revision": 2,
+              "expiresAt": 2000000005000,
+              "remainingMs": 20000
+            }
+          }
+        }
+      }
+    },
+    "response": {
+      "type": "res",
+      "id": "r17",
+      "body": {
+        "ok": true,
+        "result": {
+          "work": { "tag": "01d1a949-e568-7000-8000-000000000008" },
+          "lineageId": "l7",
+          "revision": 2
+        }
+      }
+    }
+  },
+  "ensure": {
+    "request": {
+      "deviceId": "d7",
+      "expectedConnectionId": "conn7",
+      "maxFrameBytes": 65536,
+      "frame": {
+        "type": "req",
+        "id": "r18",
+        "deadlineMs": 10000,
+        "body": {
+          "op": "service.ensure",
+          "rules": { "writeRoots": ["/workspace"], "privateHosts": [], "publicNetwork": "open" },
+          "spec": {
+            "name": "demo.echo",
+            "entry": "main.js",
+            "args": [],
+            "files": { "main.js": "b2sK" },
+            "env": { "LANG": "C.UTF-8" }
+          },
+          "filesDigest": "files7"
+        }
+      }
+    },
+    "response": {
+      "type": "res",
+      "id": "r18",
+      "body": {
+        "ok": true,
+        "result": {
+          "name": "demo.echo",
+          "state": "running",
+          "startedAt": "2033-05-18T03:33:05.000Z",
+          "stateDir": "/state",
+          "codeDir": "/code",
+          "filesDigest": "files7"
+        }
+      }
+    }
+  },
+  "ensureHost": {
+    "request": {
+      "deviceId": "d7",
+      "expectedConnectionId": "conn7",
+      "maxFrameBytes": 65536,
+      "frame": {
+        "type": "req",
+        "id": "r19",
+        "deadlineMs": 10000,
+        "body": {
+          "op": "service.ensure",
+          "rules": { "writeRoots": ["/workspace"], "privateHosts": [], "publicNetwork": "open" },
+          "spec": { "name": "local-agents.agents", "entry": "main.js", "args": [] },
+          "filesDigest": "files8",
+          "host": true,
+          "placement": { "placementId": "p7", "generation": 7 }
+        }
+      }
+    },
+    "response": {
+      "type": "res",
+      "id": "r19",
+      "body": {
+        "ok": true,
+        "result": {
+          "name": "local-agents.agents",
+          "state": "running",
+          "startedAt": "2033-05-18T03:33:05.000Z",
+          "stateDir": "/state8",
+          "codeDir": "/code8",
+          "filesDigest": "files8"
+        }
+      }
+    }
+  },
+  "probe": {
+    "request": {
+      "deviceId": "d7",
+      "expectedConnectionId": "conn7",
+      "maxFrameBytes": 65536,
+      "frame": {
+        "type": "req",
+        "id": "r20",
+        "deadlineMs": 10000,
+        "body": {
+          "op": "service.ensure",
+          "rules": { "writeRoots": ["/workspace"], "privateHosts": [], "publicNetwork": "open" },
+          "spec": { "name": "demo.echo" },
+          "ifRunning": true
+        }
+      }
+    },
+    "response": {
+      "type": "res",
+      "id": "r20",
+      "body": {
+        "ok": true,
+        "result": {
+          "name": "demo.echo",
+          "state": "running",
+          "startedAt": "2033-05-18T03:33:05.000Z",
+          "stateDir": "/state",
+          "codeDir": "/code",
+          "filesDigest": "files7"
+        }
+      }
+    }
+  },
+  "stopService": {
+    "request": {
+      "deviceId": "d7",
+      "expectedConnectionId": "conn7",
+      "maxFrameBytes": 65536,
+      "frame": {
+        "type": "req",
+        "id": "r21",
+        "deadlineMs": 10000,
+        "body": { "op": "service.stop", "name": "demo.echo" }
+      }
+    },
+    "response": { "type": "res", "id": "r21", "body": { "ok": true, "result": null } }
+  },
+  "status": {
+    "request": {
+      "deviceId": "d7",
+      "expectedConnectionId": "conn7",
+      "maxFrameBytes": 65536,
+      "frame": {
+        "type": "req",
+        "id": "r22",
+        "deadlineMs": 10000,
+        "body": { "op": "service.status", "name": "demo.echo" }
+      }
+    },
+    "response": {
+      "type": "res",
+      "id": "r22",
+      "body": {
+        "ok": true,
+        "result": {
+          "name": "demo.echo",
+          "state": "stopped",
+          "startedAt": null,
+          "stateDir": "/state",
+          "codeDir": "/code"
+        }
+      }
+    }
+  },
+  "stopHost": {
+    "request": {
+      "deviceId": "d7",
+      "expectedConnectionId": "conn7",
+      "maxFrameBytes": 65536,
+      "frame": {
+        "type": "req",
+        "id": "r23",
+        "deadlineMs": 10000,
+        "body": {
+          "op": "service.stopHost",
+          "service": "local-agents.agents",
+          "placementId": "p7",
+          "machineId": "00000000-0000-4000-8000-000000000007"
+        }
+      }
+    },
+    "response": {
+      "type": "res",
+      "id": "r23",
+      "body": {
+        "ok": true,
+        "result": {
+          "service": "local-agents.agents",
+          "placementId": "p7",
+          "machineId": "00000000-0000-4000-8000-000000000007"
+        }
+      }
+    }
+  },
+  "network": {
+    "request": {
+      "deviceId": "d7",
+      "expectedConnectionId": "conn7",
+      "maxFrameBytes": 65536,
+      "frame": {
+        "type": "req",
+        "id": "r24",
+        "deadlineMs": 10000,
+        "transportBoundMs": 50,
+        "body": {
+          "op": "service.network",
+          "service": "demo.echo",
+          "epoch": "e7",
+          "revision": 2,
+          "expiresAt": 2000000000000,
+          "scopes": []
+        }
+      }
+    },
+    "response": {
+      "type": "res",
+      "id": "r24",
+      "body": { "ok": true, "result": { "service": "demo.echo", "epoch": "e7", "revision": 2 } }
+    }
+  },
+  "route": {
+    "request": {
+      "deviceId": "d7",
+      "expectedConnectionId": "conn7",
+      "maxFrameBytes": 65536,
+      "frame": {
+        "type": "req",
+        "id": "r25",
+        "deadlineMs": 10000,
+        "body": {
+          "op": "service.request",
+          "name": "demo.echo",
+          "body": "b2sK",
+          "timeoutMs": 5000,
+          "route": { "conversationId": "conv7", "scopeId": "00000000-0000-4000-8000-000000000007" }
+        }
+      }
+    },
+    "response": { "type": "res", "id": "r25", "body": { "ok": true, "result": { "body": "b2sK" } } }
+  },
+  "admission": {
+    "request": {
+      "deviceId": "d7",
+      "expectedConnectionId": "conn7",
+      "maxFrameBytes": 65536,
+      "frame": {
+        "type": "req",
+        "id": "r26",
+        "deadlineMs": 10000,
+        "transportBoundMs": 50,
+        "body": {
+          "op": "service.request",
+          "name": "local-agents.agents",
+          "body": "b2sK",
+          "timeoutMs": 5000,
+          "admission": {
+            "service": "local-agents.agents",
+            "placementId": "p7",
+            "treeId": "t7",
+            "orgId": "o7",
+            "accountId": "a7",
+            "deviceId": "d7",
+            "conversationId": "conv7",
+            "initiator": "agent",
+            "root": "/workspace",
+            "cwd": "/workspace",
+            "agent": "codex",
+            "mode": "read-only",
+            "action": { "kind": "launch", "messageId": "m7" },
+            "deadline": {
+              "lineageId": "l7",
+              "revision": 1,
+              "expiresAt": 2000000000000,
+              "remainingMs": 15000
+            }
+          }
+        }
+      }
+    },
+    "response": { "type": "res", "id": "r26", "body": { "ok": true, "result": { "body": "b2sK" } } }
+  },
+  "streamOpen": {
+    "request": {
+      "deviceId": "d7",
+      "expectedConnectionId": "conn7",
+      "maxFrameBytes": 65536,
+      "frame": { "type": "stream-open", "streamId": "s7", "body": { "service": "demo.echo" } }
+    },
+    "response": { "type": "stream-opened", "streamId": "s7", "ok": true }
+  },
+  "streamData": {
+    "request": {
+      "deviceId": "d7",
+      "expectedConnectionId": "conn7",
+      "maxFrameBytes": 65536,
+      "frame": { "type": "stream-data", "streamId": "s7", "data": "b2sK" }
+    },
+    "response": { "type": "stream-credit", "streamId": "s7", "messages": 1 }
+  },
+  "streamCredit": {
+    "request": {
+      "deviceId": "d7",
+      "expectedConnectionId": "conn7",
+      "maxFrameBytes": 65536,
+      "frame": { "type": "stream-credit", "streamId": "s7", "messages": 1 }
+    },
+    "response": null
+  },
+  "streamClose": {
+    "request": {
+      "deviceId": "d7",
+      "expectedConnectionId": "conn7",
+      "maxFrameBytes": 65536,
+      "frame": { "type": "stream-close", "streamId": "s7", "reason": "done" }
+    },
+    "response": null
+  },
+  "drain": {
+    "request": {
+      "deviceId": "d7",
+      "expectedConnectionId": "conn7",
+      "maxFrameBytes": 65536,
+      "frame": { "type": "stop", "reason": "drain" }
+    },
+    "response": null
+  },
+  "stop": {
+    "request": {
+      "deviceId": "d7",
+      "expectedConnectionId": "conn7",
+      "maxFrameBytes": 65536,
+      "frame": { "type": "stop", "reason": "stop" }
+    },
+    "response": null
+  }
+}
