@@ -1,12 +1,12 @@
 import { Module } from "@nestjs/common";
-import { SignedOpsModule } from "../signing/signed-ops.js";
 import { PermissionAuthorityModule } from "./permission-authority.module.js";
 import { DevicePrivateHosts } from "./private-hosts.js";
 import { DEVICE_PRIVATE_HOSTS } from "./private-hosts.token.js";
+import { ServiceNetworksModule } from "./service-networks.js";
 
 /** A device's remembered private hosts ({@link DevicePrivateHosts}). */
 @Module({
-  imports: [SignedOpsModule, PermissionAuthorityModule],
+  imports: [ServiceNetworksModule, PermissionAuthorityModule],
   providers: [
     DevicePrivateHosts,
     { provide: DEVICE_PRIVATE_HOSTS, useExisting: DevicePrivateHosts },

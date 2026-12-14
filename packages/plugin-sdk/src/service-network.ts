@@ -15,7 +15,10 @@ export interface ServiceNetworkAck {
   revision: number;
 }
 
-/** Issued only by the kernel. Use a fresh UUID v4 or v7 on every authority change. */
+/**
+ * Only the kernel selects the route for a sandbox service request. Never accept a
+ * plugin-chosen route. Use a fresh UUID v4 or v7 on every authority change.
+ */
 export interface ServiceNetworkRoute {
   conversationId: string;
   scopeId: string;
@@ -28,7 +31,8 @@ export interface ServiceNetworkScope extends ServiceNetworkRoute {
 }
 
 /**
- * Full replacement for one sandbox service. Empty scopes retire all. Persist the high-water
+ * The kernel batches renewal of all live scopes into one full replacement per service
+ * and authenticated enrollment. Empty scopes retire all. Persist the high-water
  * revision and content digest per enrollment and service. Reject stale or conflicting retries.
  * Never restore authority from disk. Require fresh authenticated sync after any disconnect,
  * restart or daemon loss. Invalidate on those events, enrollment change and lease expiry.
@@ -53,7 +57,15 @@ export interface ServiceNetworkBinding extends ServiceNetworkRoute {
   proxy: ServiceNetworkProxy;
 }
 
-/** Supervisor to sandbox service only, on a dedicated first frame. No plugin request follows. */
+/**
+ * The supervisor sends this dedicated first frame to the reviewed platform Browser daemon.
+ * No plugin request follows. Browser runs in the sandbox and gains no host service access.
+ *
+ * The daemon sees the proxy credentials for every scope in the replacement. Conversation
+ * isolation depends on this trusted platform code selecting a private context only for
+ * the exact kernel-supplied {@link ServiceNetworkRoute}. Never accept a plugin-chosen
+ * route or fall back to a shared context when a scoped request fails to match.
+ */
 export interface ServiceNetworkEnvelope extends ServiceNetworkAck {
   kind: "network";
   expiresAt: number;

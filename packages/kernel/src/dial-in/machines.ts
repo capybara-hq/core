@@ -1,14 +1,6 @@
 import { randomBytes } from "node:crypto";
-import {
-  type ExtensionContext,
-  keyFingerprint,
-  type MachineConsent,
-} from "@capybara-hq/plugin-sdk";
-import {
-  type DeviceKeysChanged,
-  type DeviceSignatureRefused,
-  isDeviceBootId,
-} from "@capybara-hq/plugin-sdk/device-protocol";
+import type { ExtensionContext, MachineConsent } from "@capybara-hq/plugin-sdk";
+import { isDeviceBootId } from "@capybara-hq/plugin-sdk/device-protocol";
 import { Inject, Injectable } from "@nestjs/common";
 import { sql } from "kysely";
 import {
@@ -27,14 +19,11 @@ import { Transactional } from "../infra/database/transactional.decorator.js";
 import { OutboxService } from "../infra/outbox/outbox.service.js";
 import { KERNEL_BUS, KERNEL_LOGGER } from "../infra/tokens.js";
 import type { KernelLogger } from "../log.js";
-import { MAINTENANCE_QUEUE_NAME } from "../runtime/maintenance-queue.js";
 import { PermissionCeilingWrites } from "../sandbox/permission-ceiling-writes.js";
-import { SignedOps } from "../signing/signed-ops.js";
-import { liveSigningKeys } from "../signing/signing-keys.service.js";
-import { PROJECT_EPOCH_RENEWAL_JOB } from "../signing/signing-requests.service.js";
 import { deviceRevokedTopic } from "./keys.js";
 import { MachineConsents } from "./machine-consent.js";
 import { DialInRelay } from "./relay.js";
+import { assertDeviceSettled } from "./settlement.js";
 
 /** The machine credential's prefix (`cap_dev_` plus 32 random bytes, base64url). */
 export const MACHINE_CREDENTIAL_PREFIX = "cap_dev_";
@@ -100,7 +89,6 @@ export class DialInMachines {
     @Inject(OutboxService) private readonly outbox: Pick<OutboxService, "add">,
     /** The consent a hello reports ({@link recordConnect}). */
     @Inject(MachineConsents) private readonly consents: Pick<MachineConsents, "record">,
-    @Inject(SignedOps) private readonly signedOps: SignedOps,
   ) {}
 
   /**
@@ -204,6 +192,8 @@ export class DialInMachines {
       .where("m.credential_hash", "=", sha256Hex(credential))
       .where("m.revoked_at", "is", null)
       .whereRef("e.org_id", "=", "m.org_id")
+      .where("e.owner_kind", "=", "personal")
+      .whereRef("e.owner_account_id", "=", "m.account_id")
       .where("e.deleted_at", "is", null)
       .where("o.deleted_at", "is", null)
       .where("a.status", "=", "active")
@@ -255,13 +245,7 @@ export class DialInMachines {
    * in the same transaction ({@link MachineConsents.record}: a revision no higher than the stored
    * one changes nothing). A device with host service stops still owed (its extension was switched
    * off while the machine was away, or the consent withdrew them) owes their delivery now:
-   * requests to the machine wait for its `ready`, so the stop reaches it once this connection is
-   * up. A hello naming another program run (`runId`, the envelope's `programRunId`) than the
-   * machine's last one means the program ended in between, and capybara-device stops every host
-   * service it runs when it ends (SIGTERM, `stop`, a terminal close): the device's placements no
-   * stop is owed for are deleted then (#1556 e5), so nothing takes a service of the old run for
-   * running, and the next start asks the machine afresh. An owed stop stays owed and is delivered
-   * as before. A start in flight meanwhile writes its placement again when the machine confirms it.
+   * requests wait for ready. A new program identity is never evidence of a stop.
    */
   // org-filter: machineId is the connection's authenticated machine credential, not caller input
   @Transactional()
@@ -269,22 +253,14 @@ export class DialInMachines {
     machineId: string,
     program: { version: string; os: string; arch: string; bootId?: string; runId?: string },
     consent?: MachineConsent,
-    keys?: Pick<DeviceKeysChanged, "keys" | "keysRevision">,
   ): Promise<void> {
     const identity = await this.lockDeviceOf(machineId);
-    if (identity === undefined) return;
+    if (identity === undefined) throw new Error("Inactive enrollment");
+    await this.ceilings.lock({ orgId: identity.org_id, deviceId: identity.id }, "device");
+    await assertDeviceSettled(this.db.db, identity.org_id, identity.id);
     // the consent first: it takes the device's authority lock, which comes before the machine's
     // row lock (revokeActive and the sign-out take them in that order)
     if (consent !== undefined) await this.consents.record(machineId, consent);
-    if (keys !== undefined) await this.recordKeys(machineId, keys);
-    // the run the machine's last hello named, read under the row lock the update below keeps
-    const before = await this.db
-      .selectFrom("device_machines")
-      .select("program_run_id")
-      .where("id", "=", machineId)
-      .where("revoked_at", "is", null)
-      .forUpdate()
-      .executeTakeFirst();
     const machine = await this.db
       .updateTable("device_machines")
       .set({
@@ -300,8 +276,7 @@ export class DialInMachines {
       .where("revoked_at", "is", null)
       .returning(["org_id", "device_id"])
       .executeTakeFirst();
-    if (machine === undefined) return;
-    await this.signedOps.requeuePending(machine.org_id, machine.device_id);
+    if (machine === undefined) throw new Error("Inactive enrollment");
     // a machine connected with its credential ends the device's logged-out state (a sign-in
     // confirmed on the web whose credential never reached a program leaves it)
     await this.db
@@ -311,18 +286,6 @@ export class DialInMachines {
       .where("org_id", "=", machine.org_id)
       .where("logged_out_at", "is not", null)
       .execute();
-    if (
-      program.runId !== undefined &&
-      before?.program_run_id != null &&
-      before.program_run_id !== program.runId
-    )
-      // the old run stopped its host services as it ended: forget what no stop is owed for
-      await this.db
-        .deleteFrom("device_host_services")
-        .where("org_id", "=", machine.org_id)
-        .where("device_id", "=", machine.device_id)
-        .where("stop_owed_at", "is", null)
-        .execute();
     const owed = await this.db
       .selectFrom("device_host_services")
       .select(owedMarkMicros.as("mark"))
@@ -341,8 +304,7 @@ export class DialInMachines {
   }
 
   /**
-   * The device row precedes its authority lock and the machine row. Keeping it locked across
-   * report writes also prevents verification against keys replaced by this transaction.
+   * The device row precedes its authority lock and the machine row.
    */
   // org-filter: machineId is the connection's authenticated machine credential, not caller input
   private lockDeviceOf(machineId: string) {
@@ -353,124 +315,10 @@ export class DialInMachines {
       .where("device_machines.id", "=", machineId)
       .where("device_machines.revoked_at", "is", null)
       .where("devices.deleted_at", "is", null)
+      .whereRef("devices.owner_account_id", "=", "device_machines.account_id")
+      .whereRef("devices.org_id", "=", "device_machines.org_id")
       .forNoKeyUpdate("devices")
       .executeTakeFirst();
-  }
-
-  @Transactional()
-  async recordKeys(
-    machineId: string,
-    report: Pick<DeviceKeysChanged, "keys" | "keysRevision">,
-  ): Promise<void> {
-    const device = await this.lockDeviceOf(machineId);
-    if (!device) return;
-    const { org_id: orgId, id: deviceId, account_id: accountId } = device;
-    const subject = { orgId, deviceId };
-    await this.ceilings.lock(subject, "device");
-    const row = await this.db
-      .selectFrom("device_machines")
-      .select(["keys_revision", "pinned_keys"])
-      .where("org_id", "=", orgId)
-      .where("id", "=", machineId)
-      .where("revoked_at", "is", null)
-      .forUpdate()
-      .executeTakeFirst();
-    if (!row) return;
-    const enrolled = row.keys_revision?.epoch !== report.keysRevision.epoch;
-    if (!enrolled && (row.keys_revision?.revision ?? -1) >= report.keysRevision.revision) return;
-    const registered =
-      report.keys.length === 0
-        ? []
-        : await liveSigningKeys(this.db.db, orgId, accountId)
-            .where(
-              "key_id",
-              "in",
-              report.keys.map((key) => key.keyId),
-            )
-            .execute();
-    const names = new Map(registered.map((key) => [key.key_id, key]));
-    const pinned = await Promise.all(
-      report.keys.map(async (key) => {
-        const known = names.get(key.keyId);
-        return {
-          ...key,
-          clientName:
-            known && key.fingerprint === (await keyFingerprint(known.public_key_spki))
-              ? known.client_name
-              : null,
-        };
-      }),
-    );
-    await this.db
-      .updateTable("device_machines")
-      .set({
-        pinned_keys: JSON.stringify(pinned),
-        keys_revision: JSON.stringify({
-          ...report.keysRevision,
-          enrolledAt: enrolled ? Date.now() : row.keys_revision?.enrolledAt,
-        }),
-      })
-      .where("org_id", "=", orgId)
-      .where("id", "=", machineId)
-      .execute();
-
-    if (enrolled) {
-      await this.revokeDelegations(orgId, deviceId, "re-enrolled");
-      await this.db
-        .updateTable("device_private_hosts")
-        .set({ signature: null })
-        .where("org_id", "=", orgId)
-        .where("device_id", "=", deviceId)
-        .where("signature", "is not", null)
-        .execute();
-      const cleared = await this.db
-        .updateTable("device_projects")
-        .set({ signature: null })
-        .where("device_id", "=", deviceId)
-        .executeTakeFirst();
-      if (cleared.numUpdatedRows > 0n) {
-        const epoch = report.keysRevision.epoch;
-        await this.outbox.add({
-          orgId,
-          queue: MAINTENANCE_QUEUE_NAME,
-          name: PROJECT_EPOCH_RENEWAL_JOB,
-          jobId: `${PROJECT_EPOCH_RENEWAL_JOB}-${machineId}-${sha256Hex(epoch)}`,
-          data: { orgId, accountId, deviceId, epoch },
-        });
-      }
-    }
-    const current = new Map(pinned.map((key) => [key.keyId, key.fingerprint]));
-    const removed = (row.pinned_keys ?? []).filter(
-      (key) => current.get(key.keyId) !== key.fingerprint,
-    );
-    for (const key of removed) {
-      if (!enrolled)
-        await this.signedOps.revokeKeyDelegations(orgId, accountId, key.keyId, deviceId);
-      await audit(this.db.db, {
-        orgId,
-        actorAccountId: accountId,
-        action: "device.key_removed",
-        target: deviceId,
-        detail: { deviceId, ...key },
-      });
-    }
-    await this.ceilings.publishLocked(subject, "device", enrolled || removed.length > 0, true);
-  }
-
-  @Transactional()
-  async recordSignatureRefusal(
-    machine: MachineIdentity,
-    event: DeviceSignatureRefused,
-  ): Promise<void> {
-    const { orgId, deviceId, accountId } = machine;
-    const { kind, reason, digest } = event;
-    await audit(this.db.db, {
-      orgId,
-      actorAccountId: accountId,
-      action: "device.signature_refused",
-      target: deviceId,
-      detail: { deviceId, kind, reason, ...(digest !== undefined && { digest }) },
-    });
   }
 
   private async revokeDelegations(
@@ -529,14 +377,13 @@ export class DialInMachines {
       .forNoKeyUpdate()
       .executeTakeFirstOrThrow();
     await this.ceilings.lock({ orgId: device.org_id, deviceId }, "device");
+    if (reason === "replaced") await assertDeviceSettled(this.db.db, device.org_id, deviceId);
     await this.ceilings.publishLocked({ orgId: device.org_id, deviceId }, "device", true, true);
-    if (reason === "deleted" || reason === "replaced")
-      await this.signedOps.cancelPending(device.org_id, deviceId);
     if (reason === "deleted") await this.revokeDelegations(device.org_id, deviceId, "deleted");
     if (reason === "replaced") await this.revokeDelegations(device.org_id, deviceId, "re-enrolled");
     const row = await this.db
       .updateTable("device_machines")
-      .set({ revoked_at: sql<Date>`now()`, pinned_keys: null, keys_revision: null })
+      .set({ revoked_at: sql<Date>`now()` })
       .where("device_id", "=", deviceId)
       .where("revoked_at", "is", null)
       .returning("id")
@@ -625,7 +472,7 @@ export class DialInMachines {
     await this.ceilings.publishLocked({ orgId, deviceId }, "device", true, true);
     const row = await this.db
       .updateTable("device_machines")
-      .set({ revoked_at: sql<Date>`now()`, pinned_keys: null, keys_revision: null })
+      .set({ revoked_at: sql<Date>`now()` })
       .where("id", "=", machineId)
       .where("org_id", "=", orgId)
       .where("revoked_at", "is", null)
@@ -639,7 +486,6 @@ export class DialInMachines {
       .where("org_id", "=", orgId)
       .execute();
     await this.revokeDelegations(orgId, deviceId, "logout");
-    await this.signedOps.cancelPending(orgId, deviceId);
     await oweHostServicesStopOnDevices(this.db.db, this.outbox, { orgId, deviceIds: [deviceId] });
     await audit(this.db.db, {
       actorAccountId: revokedBy ?? machine.accountId,

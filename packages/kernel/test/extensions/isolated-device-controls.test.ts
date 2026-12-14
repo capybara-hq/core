@@ -34,7 +34,11 @@ afterEach(() => {
   for (const invocation of invocations.splice(0)) invocation.close();
 });
 
-function fixture(role: CodecScope["role"] = "gateway") {
+const connectionId = "787ab4d8-7e88-4411-ba72-4581311fe927";
+function fixture(
+  role: CodecScope["role"] = "gateway",
+  connection: { connectionId: string } | null = { connectionId },
+) {
   let now = 0;
   const invocation = new CodecInvocation<unknown, unknown>(
     { ...scope, role },
@@ -49,7 +53,13 @@ function fixture(role: CodecScope["role"] = "gateway") {
   const check = vi.fn(async () => true);
   const budget = new CodecSinkBudget();
   const controls = new DeviceControls(invocation, {
-    connection: { machineId: "machine", connectionId: "connection", leaseGeneration: "lease" },
+    ...(connection && {
+      connection: {
+        machineId: "machine",
+        connectionId: connection.connectionId,
+        leaseGeneration: "lease",
+      },
+    }),
     deviceId: "device",
     provider: "local",
     generation: "generation",
@@ -113,6 +123,7 @@ it("never accepts raw dial-in requests or a different verb", async () => {
     { kind: "request", body: frame() },
     { ...ticket, kind: "stop" },
     { ...ticket, approvals: [] },
+    { ...ticket, expectedConnectionId: "8b5ba645-21fa-4528-9456-f2377cbe0349" },
   ])
     await expect(controls.dispatch(scope, raw)).rejects.toBeDefined();
   expect(send).not.toHaveBeenCalled();
@@ -128,7 +139,11 @@ it("spends the private operation before the first await and ignores later source
   await first;
   await expect(controls.dispatch(scope, ticket)).rejects.toBeDefined();
   expect(send).toHaveBeenCalledTimes(1);
-  expect(send).toHaveBeenCalledWith("device", frame(), expect.objectContaining({ timeoutMs: 900 }));
+  expect(send).toHaveBeenCalledWith(
+    "device",
+    frame(),
+    expect.objectContaining({ timeoutMs: 900, expectedConnectionId: connectionId }),
+  );
 });
 
 it.each(["role", "lane", "orgId", "revision", "invocation"] as const)(
@@ -271,11 +286,18 @@ it("pins stream opens to the gateway, bounds each credit and closes on cancellat
     })(),
   }));
   const ref = controls.openStream({ service: "svc" }, open);
+  await expect(
+    controls.dispatch(scope, { ...ref, expectedConnectionId: connectionId }),
+  ).rejects.toBeDefined();
+  expect(open).not.toHaveBeenCalled();
   const stream = (await controls.dispatch(scope, ref)) as { send: object; read: object };
   expect(open).toHaveBeenCalledWith(
     "device",
     { service: "svc" },
-    expect.objectContaining({ signal: expect.any(AbortSignal) }),
+    expect.objectContaining({
+      signal: expect.any(AbortSignal),
+      expectedConnectionId: connectionId,
+    }),
   );
   await expect(
     controls.dispatch(
@@ -353,4 +375,18 @@ it("records a later site report even if the previous report failed", async () =>
     { status: "fulfilled", value: { recorded: true } },
   ]);
   expect(record.mock.calls.map(([ask]) => ask.detail)).toEqual(["first", "second"]);
+});
+
+it.each(["", "connection", null, undefined, 42, `${connectionId} `])(
+  "refuses malformed bound connection ID %#",
+  (id) => {
+    expect(() => fixture("gateway", { connectionId: id as string })).toThrow();
+  },
+);
+
+it("keeps unbound requests unpinned and refuses unbound streams", async () => {
+  const { controls, send, ticket } = fixture("gateway", null);
+  await controls.dispatch(scope, ticket);
+  expect(send.mock.calls[0]?.[2]).not.toHaveProperty("expectedConnectionId");
+  expect(() => controls.openStream({}, vi.fn())).toThrowError(/refused/);
 });
