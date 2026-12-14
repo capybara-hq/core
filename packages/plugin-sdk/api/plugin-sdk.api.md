@@ -1987,10 +1987,12 @@ export interface DialInChannel {
     online(deviceId: string): Promise<boolean>;
     openStream(deviceId: string, body: unknown, opts: {
         signal: AbortSignal;
+        expectedConnectionId?: string;
     }): Promise<DeviceStream>;
     request(deviceId: string, frame: unknown, opts: {
         timeoutMs: number;
         signal?: AbortSignal;
+        expectedConnectionId?: string;
     }): Promise<unknown>;
     stop(deviceId: string, reason: "drain" | "stop"): Promise<void>;
 }
