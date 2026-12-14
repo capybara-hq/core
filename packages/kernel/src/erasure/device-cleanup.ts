@@ -2,6 +2,7 @@ import { Inject, Injectable } from "@nestjs/common";
 import { sql } from "kysely";
 import type { KernelSchemaDb } from "../db/kernel-schema.js";
 import { DevicesService } from "../devices/devices.service.js";
+import { audit } from "../identity/audit.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import { asPlatform, currentScope } from "../infra/database/org-scope.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
@@ -17,6 +18,7 @@ const dependents = [
   ["device_defaults", "account_id"],
   ["device_delegations", "id"],
   ["device_host_decisions", "id"],
+  ["device_enrollment_debts", "machine_id, id"],
   ["device_service_placements", "extension, service"],
   ["device_owner_consents", "id"],
   ["device_person_modes", "id"],
@@ -56,6 +58,7 @@ const scopedDeviceReferences = [
   "device_service_event_cursors",
   "device_service_events",
   "device_host_decisions",
+  "device_enrollment_debts",
   "device_service_placements",
   "device_owner_consents",
   "device_person_modes",
@@ -68,6 +71,22 @@ const scopedDeviceReferences = [
   "permission_call_grants",
   "sandbox_operation_intents",
 ] as const;
+
+/** Terminal erasure discards detached evidence without attesting that a command or host stopped.
+ * Keep identifiers out of the audit because the subject is being erased. */
+export async function auditDebtDiscard(
+  db: KernelSchemaDb,
+  orgId: string,
+  scope: "account" | "org",
+  count: number,
+) {
+  if (count > 0)
+    await audit(db, {
+      orgId,
+      action: "device.enrollment_debt_discarded",
+      detail: { reason: "terminal_erasure", scope, count },
+    });
+}
 
 async function foreignDeviceReference(db: KernelSchemaDb, orgId: string) {
   // org-filter: deployment-wide read checks device ownership against each dependent's org.
@@ -162,6 +181,8 @@ export class AccountDeviceCleanup {
       UNION ALL SELECT FROM capybara.device_host_services WHERE device_id=${device.id} AND org_id<>${orgId}
       UNION ALL SELECT FROM capybara.device_service_events WHERE device_id=${device.id} AND org_id<>${orgId}
       UNION ALL SELECT FROM capybara.device_service_event_cursors WHERE device_id=${device.id} AND org_id<>${orgId}
+      UNION ALL SELECT FROM capybara.device_enrollment_debts WHERE device_id=${device.id}
+        AND (org_id<>${orgId} OR account_id<>${accountId})
       UNION ALL SELECT FROM capybara.device_host_decisions WHERE device_id=${device.id}
         AND (org_id<>${orgId} OR account_id<>${accountId})
       UNION ALL SELECT FROM capybara.device_service_placements WHERE device_id=${device.id}
@@ -218,7 +239,10 @@ export class AccountDeviceCleanup {
         SELECT ctid FROM ${relation} WHERE ${predicate} ORDER BY ${sql.raw(order)}
         LIMIT ${PURGE_BATCH_SIZE} FOR UPDATE
       ) DELETE FROM ${relation} USING page WHERE ${relation}.ctid=page.ctid`.execute(this.db.db);
-      if (Number(result.numAffectedRows)) return { done: false };
+      const removed = Number(result.numAffectedRows);
+      if (table === "device_enrollment_debts")
+        await auditDebtDiscard(this.db.db, orgId, "account", removed);
+      if (removed) return { done: false };
     }
     await this.db
       .deleteFrom("devices")

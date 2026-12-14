@@ -3,7 +3,7 @@ import type { KernelSchemaDb } from "../db/kernel-schema.js";
 import { asPlatform, currentScope } from "../infra/database/org-scope.js";
 import { PURGE_BATCH_SIZE } from "../retention/purge-batch.js";
 import { browserKillOrgReference, redactBrowserKillOrg } from "./browser-kill-reports.js";
-import { orgDeviceBlocker } from "./device-cleanup.js";
+import { auditDebtDiscard, orgDeviceBlocker } from "./device-cleanup.js";
 import { orgCatalogDrift } from "./org-catalog.js";
 import {
   anonymousAccountRule,
@@ -140,7 +140,9 @@ async function mutate(db: KernelSchemaDb, orgId: string, rule: OrgRule): Promise
     WITH subject AS (SELECT ${orgId}::text AS id)
     ${change} WHERE ctid = ANY(${addresses}::tid[]) AND (${sql.raw(rule.predicate)})
   `.execute(db);
-  return { removed: Number(result.numAffectedRows) };
+  const removed = Number(result.numAffectedRows);
+  if (rule.table === "device_enrollment_debts") await auditDebtDiscard(db, orgId, "org", removed);
+  return { removed };
 }
 
 /** Run in the worker's fenced transaction, only after it verifies required asset dispositions. */

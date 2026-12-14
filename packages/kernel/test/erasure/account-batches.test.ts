@@ -10,9 +10,11 @@ import {
   accountRootBatch,
   accountRootBlocker,
 } from "../../src/erasure/account-batches.js";
+import { AccountDeviceCleanup } from "../../src/erasure/device-cleanup.js";
 import { orgCatalogDrift } from "../../src/erasure/org-catalog.js";
 import { asPlatform, withOrgScope } from "../../src/infra/database/org-scope.js";
 import { KERNEL_MIGRATIONS_DIR } from "../../src/kernel.js";
+import { handlesFor } from "../helpers/identity.js";
 import { seedConversation } from "../helpers/tool-fixtures.js";
 
 let server: Awaited<ReturnType<typeof startTestPostgres>>;
@@ -630,4 +632,57 @@ it("drops a subject-directed inbox action while keeping another action, the link
     actions: [action("personx1")],
     dedupe_key: null,
   });
+});
+
+it("audits detached debt in bounded account erasure batches only after active work stops", async () => {
+  const orgId = "debt-org";
+  const accountId = "debt-owner";
+  const db = kernelDb(pool);
+  await sql`
+    INSERT INTO capybara.orgs(id,slug,name) VALUES ('debt-org','debt-org','Debt');
+    INSERT INTO capybara.accounts(id,display_name,status,erasure_requested)
+      VALUES ('debt-owner','Owner','disabled',true);
+    INSERT INTO capybara.devices(id,org_id,owner_kind,owner_account_id,deleted_at,files_destroyed_at)
+      VALUES ('debt-device','debt-org','personal','debt-owner',now(),now());
+    INSERT INTO capybara.device_work_bindings(id,org_id,device_id,account_id,instance_id,tag,required_scope,status)
+      VALUES ('active-debt','debt-org','debt-device','debt-owner','instance','tag','{}','stopping');
+    INSERT INTO capybara.device_enrollment_debts(org_id,device_id,account_id,machine_id,epoch,id,instance_id,tag)
+      SELECT 'debt-org','debt-device','debt-owner',gen_random_uuid(),'epoch','same-id','instance',n::text
+      FROM generate_series(1,129) n;
+  `.execute(db);
+  const h = handlesFor(pool);
+  const cleanup = new AccountDeviceCleanup(h.db, h.txHost, {
+    retireForErasure: async () => {},
+    oweErasureVerification: async () => undefined,
+    eraseHistoricalMachine: async () => false,
+    revokeOrgMachine: async () => false,
+  });
+  const batch = () =>
+    withOrgScope(orgId, () => h.txHost.run(() => cleanup.batch(orgId, accountId)));
+  const remaining = () =>
+    db.selectFrom("device_enrollment_debts").select("id").where("org_id", "=", orgId).execute();
+  expect(await asPlatform("Check debt ownership", () => accountResidual(db, accountId))).toBe(
+    "account-reference-device_enrollment_debts",
+  );
+  expect(await batch()).toEqual({ done: false, blocked: "device-stop-unverified" });
+  expect(await remaining()).toHaveLength(129);
+  await sql`UPDATE capybara.device_work_bindings SET status='stopped', stopped_at=now() WHERE id='active-debt'`.execute(
+    db,
+  );
+  expect(await batch()).toEqual({ done: false });
+  expect(await remaining()).toHaveLength(1);
+  expect(await batch()).toEqual({ done: false });
+  expect(await remaining()).toHaveLength(0);
+  expect(
+    await db
+      .selectFrom("audit_events")
+      .select("detail")
+      .where("org_id", "=", orgId)
+      .where("action", "=", "device.enrollment_debt_discarded")
+      .orderBy("id")
+      .execute(),
+  ).toEqual([
+    { detail: { reason: "terminal_erasure", scope: "account", count: 128 } },
+    { detail: { reason: "terminal_erasure", scope: "account", count: 1 } },
+  ]);
 });

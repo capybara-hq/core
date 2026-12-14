@@ -420,6 +420,10 @@ it("erases the deleted org's device decisions before it deletes the device", asy
       (id, org_id, device_id, account_id, task_id, scope, decision, expires_at)
     VALUES ('owner-delegation-a', 'owner-target', 'owner-dev-a', 'owner-admin', 'owner-task-a', '{}', '{}', now() + interval '1 day'),
       ('owner-delegation-b', 'owner-survivor', 'owner-dev-b', 'owner-admin', 'owner-task-b', '{}', '{}', now() + interval '1 day');
+INSERT INTO capybara.device_enrollment_debts
+  (org_id,device_id,account_id,machine_id,epoch,id,placement_id,service)
+VALUES ('owner-target','owner-dev-a','owner-admin',gen_random_uuid(),'epoch','debt','old','service'),
+  ('owner-survivor','owner-dev-b','owner-admin',gen_random_uuid(),'epoch','debt','old','service');
 INSERT INTO capybara.device_work_bindings(id,org_id,device_id,account_id,instance_id,tag,required_scope,status,stopped_at)
 VALUES ('binding-a','owner-target','owner-dev-a','owner-admin','i','tag','{}','stopped',now()),('binding-b','owner-survivor','owner-dev-b','owner-admin','i','tag','{}','stopped',now());
 INSERT INTO capybara.device_work_dependencies(org_id,binding_id,authority_kind,authority_id,revision,required_scope)
@@ -429,6 +433,7 @@ VALUES ('owner-target','binding-a','delegation','owner-delegation-a',1,'{}'),('o
   await withOrgScope(orgId, async () => {
     for (const table of [
       "device_delegations",
+      "device_enrollment_debts",
       "device_work_dependencies",
       "device_work_bindings",
     ] as const) {
@@ -449,6 +454,14 @@ VALUES ('owner-target','binding-a','delegation','owner-delegation-a',1,'{}'),('o
           .execute(),
       ).toEqual([{ org_id: "owner-survivor" }]);
     }
+    expect(
+      await db
+        .selectFrom("audit_events")
+        .select("detail")
+        .where("org_id", "=", orgId)
+        .where("action", "=", "device.enrollment_debt_discarded")
+        .execute(),
+    ).toEqual([{ detail: { reason: "terminal_erasure", scope: "org", count: 1 } }]);
     expect(
       await db.selectFrom("devices").select("id").where("id", "=", "owner-dev-a").execute(),
     ).toEqual([{ id: "owner-dev-a" }]);
