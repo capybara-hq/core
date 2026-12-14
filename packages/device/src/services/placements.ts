@@ -15,6 +15,9 @@ interface Bucket extends ServicePlacement {
   digest: string;
   entry: string;
   retired?: string;
+  retiredCurrent?: true;
+  /** Only an explicit terminal outcome permits replacement. A token is still owed. */
+  launch?: "never" | "exited" | { token: string };
   pending: string[];
   unsent?: string[];
   stopping: string[];
@@ -106,6 +109,12 @@ export class Placements {
       b.stopping.some((id) => !b.pending.includes(id)) ||
       new Set([...b.pending, ...b.stopped]).size !== b.pending.length + b.stopped.length ||
       b.pending.length + b.stopped.length > LOCAL_AGENT_PLACEMENT_TREE_LIMIT ||
+      (b.retiredCurrent !== undefined &&
+        (b.retiredCurrent !== true || (b.launch !== "never" && b.launch !== "exited"))) ||
+      (b.launch !== undefined &&
+        b.launch !== "never" &&
+        b.launch !== "exited" &&
+        !/^[0-9a-f]{32}$/.test(b.launch?.token ?? "")) ||
       typeof b.digest !== "string" ||
       typeof b.entry !== "string"
     )
@@ -116,6 +125,7 @@ export class Placements {
     const old = this.read(name);
     if (!old) return;
     if (
+      !old.retiredCurrent &&
       old.generation === p.generation &&
       old.placementId === p.placementId &&
       old.digest === digest &&
@@ -133,6 +143,7 @@ export class Placements {
   install(name: string, p: ServicePlacement, digest: string, entry: string) {
     if (this.check(name, p, digest, entry)) return;
     const retired = this.read(name)?.placementId;
+    if (retired) this.requireExit(name);
     // Called only after the previous daemon exited and every reserved tree settled.
     if (retired) {
       const dir = this.receipts(name, retired);
@@ -140,13 +151,51 @@ export class Placements {
     }
     writePrivate(
       this.file(name),
-      JSON.stringify({ ...p, digest, entry, retired, pending: [], stopping: [], stopped: [] }),
+      JSON.stringify({
+        ...p,
+        digest,
+        entry,
+        retired,
+        launch: "never",
+        pending: [],
+        stopping: [],
+        stopped: [],
+      }),
     );
+  }
+  requireExit(name: string) {
+    const b = this.read(name);
+    if (b?.launch !== "never" && b?.launch !== "exited")
+      throw Error(
+        "Host exit unverified. Restore the launch record or retire the unavailable enrollment before retrying.",
+      );
+    return b;
+  }
+  begin(name: string, placementId: string, token: string) {
+    const b = this.requireExit(name);
+    if (b.retiredCurrent || b.placementId !== placementId || !/^[0-9a-f]{32}$/.test(token))
+      throw Error("Host launch does not match active placement");
+    b.launch = { token };
+    writePrivate(this.file(name), JSON.stringify(b));
+  }
+  confirmExit(name: string, token: string) {
+    const b = this.read(name);
+    if (!b || typeof b.launch !== "object") return;
+    if (b.launch.token !== token) throw Error("Host launch record does not match pending cleanup");
+    b.launch = "exited";
+    writePrivate(this.file(name), JSON.stringify(b));
+  }
+  retire(name: string, placementId: string) {
+    const b = this.requireExit(name);
+    if (b.placementId !== placementId || b.pending.length) throw Error("Host retirement pending");
+    b.retiredCurrent = true;
+    writePrivate(this.file(name), JSON.stringify(b));
   }
   reserve(tree: TreeStop, beforeDial = false) {
     const b = this.read(tree.service);
     if (!b || b.placementId !== tree.placementId) throw Error("Wrong service placement");
     if (
+      b.retiredCurrent ||
       b.unsent?.includes(tree.treeId) ||
       b.stopped.includes(tree.treeId) ||
       b.stopping.includes(tree.treeId)

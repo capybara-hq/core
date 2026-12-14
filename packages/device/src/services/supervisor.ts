@@ -201,6 +201,7 @@ export interface LocalServiceSpec {
  */
 export interface ServiceLaunch {
   verifyBeforeSpawn?: () => void;
+  hostLifecycle?: { begin(token: string): void; confirmExit(name: string, token: string): void };
   name: string;
   /** `process.execPath`, the script, then the spec's arguments. */
   argv: string[];
@@ -624,13 +625,14 @@ export class ServiceSupervisor {
     let launchCommitted = false;
     const startDeadline = hostRequest && new AbortController();
     const run = this.serialize(name, async () => {
-      // a process that removed its socket is on its way out: it is not running for this ensure
-      await this.settleExiting(name);
-      const current = this.running.get(name);
-      // an ifRunning ensure reads only the name: a running host service stays one
-      const host = opts.ifRunning ? current?.spec.host === true : spec.host === true;
-      // the effective network now (the device's network may have changed since the start)
-      const key = await this.keyOf(host, network);
+      // Both kinds share the code directory. A sandbox ensure has no authority
+      // to reap an exiting host, replace its files or choose a host placement.
+      if (opts.ifRunning && this.running.get(name)?.spec.host) return this.status(name);
+      if (!hostRequest && !opts.ifRunning) {
+        const installed = this.placements.read(name);
+        if (this.running.get(name)?.spec.host || (installed && !installed.retiredCurrent))
+          throw Error("Host placement requires qualified retirement");
+      }
       // a host start runs only files the owner allowed: refused before anything is stopped or
       // written, and checked again on the files themselves right before the launch
       const hostDigest = hostRequest?.service.digest;
@@ -648,6 +650,13 @@ export class ServiceSupervisor {
         this.placements.check(name, placement, hostRequest.service.digest, spec.entry);
         signal.throwIfAborted();
       }
+      // a process that removed its socket is on its way out: it is not running for this ensure
+      await this.settleExiting(name);
+      const current = this.running.get(name);
+      // an ifRunning ensure reads only the name: a running host service stays one
+      const host = opts.ifRunning ? current?.spec.host === true : spec.host === true;
+      // the effective network now (the device's network may have changed since the start)
+      const key = await this.keyOf(host, network);
       // the code the ensure names (an ifRunning ensure names none: it keeps the launched code)
       const wanted = opts.ifRunning
         ? undefined
@@ -689,7 +698,7 @@ export class ServiceSupervisor {
         const previous = this.placements.read(name);
         if (
           previous &&
-          previous.placementId !== placement.placementId &&
+          (previous.placementId !== placement.placementId || typeof previous.launch === "object") &&
           this.o.verifyHostExit &&
           !this.o.verifyHostExit(name)
         )
@@ -885,7 +894,11 @@ export class ServiceSupervisor {
     return this.serialize(name, async () => {
       signal.throwIfAborted();
       const bucket = this.placements.read(name);
-      if (bucket?.retired === placementId) return stop;
+      if (
+        bucket?.retired === placementId ||
+        (bucket?.retiredCurrent && bucket.placementId === placementId)
+      )
+        return stop;
       if (!bucket || bucket.placementId !== placementId) throw Error("Unverified host placement");
       const r = this.running.get(name);
       if (r?.spec.host) await this.withdraw(name, r, signal);
@@ -894,6 +907,7 @@ export class ServiceSupervisor {
       if (this.o.verifyHostExit && !this.o.verifyHostExit(name))
         throw Error("Host placement exit pending");
       this.recoverStops(name);
+      this.placements.retire(name, placementId);
       return stop;
     });
   }
@@ -1034,8 +1048,7 @@ export class ServiceSupervisor {
     if (results.some((r) => r.status === "rejected")) throw Error("Host cleanup pending");
   }
   private recoverStops(name: string) {
-    const b = this.placements.read(name);
-    if (!b) throw Error("Missing host placement");
+    const b = this.placements.requireExit(name);
     for (const treeId of b.pending) {
       const tree = { service: name, placementId: b.placementId, treeId };
       if (!this.placements.fence(tree) && !this.placements.recover(tree))
@@ -1493,6 +1506,8 @@ export class ServiceSupervisor {
   ): Promise<DeviceServiceStatus> {
     const filesDigest = o.filesDigest;
     const host = spec.host === true;
+    if (host && this.placements.requireExit(spec.name).retiredCurrent)
+      throw Error("Host placement retired");
     const launcher = this.launcherOf(host);
     if (!launcher)
       throw new SandboxRuntimeError(
@@ -1689,6 +1704,16 @@ export class ServiceSupervisor {
         {
           name: spec.name,
           ...(spec.host && {
+            hostLifecycle: {
+              begin: (token: string) =>
+                this.placements.begin(
+                  spec.name,
+                  env[DEVICE_SERVICE_PLACEMENT_ENV] as string,
+                  token,
+                ),
+              confirmExit: (name: string, token: string) =>
+                this.placements.confirmExit(name, token),
+            },
             verifyBeforeSpawn: () => {
               if (!o.hostBinding || o.hostBinding !== this.o.hostConsent?.binding())
                 throw Error("Host authority withdrawn");

@@ -1,6 +1,7 @@
 [
   "background-output.test.ts",
   "file-ops.test.ts",
+  "host-exit.test.ts",
   "mac-abort-escape.test.ts",
   "mac-open-network.test.ts",
   "mac-orphans.test.ts",

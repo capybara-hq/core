@@ -164,6 +164,67 @@ it("persists unseen stops, refuses stale placements and keeps the daemon alive",
   }
   await expect(restarted.control(stop, signal())).rejects.toThrow();
 });
+it("durably retires a qualified placement before delayed ensures and restart", async () => {
+  const f = await fixture({ watch: false });
+  allow(f.consent);
+  const send = (s: typeof f.supervisor, body: unknown) => serveServiceOp(s, body, signal());
+  expect(await send(f.supervisor, hostEnsure())).toMatchObject({ ok: true });
+  const retiring = send(f.supervisor, stopHost);
+  const delayed = send(f.supervisor, hostEnsure());
+  expect(await retiring).toEqual({ ok: true, result: hostStop });
+  expect(await delayed).toMatchObject({ ok: false });
+  const restart = await fixture({ root: f.root, watch: false });
+  expect(await send(restart.supervisor, stopHost)).toEqual({ ok: true, result: hostStop });
+  expect(await send(restart.supervisor, hostEnsure())).toMatchObject({ ok: false });
+  expect(restart.host.calls).toHaveLength(0);
+  expect(
+    await send(
+      restart.supervisor,
+      hostEnsure(files(), { placement: { generation: 2, placementId: "next" } }),
+    ),
+  ).toMatchObject({ ok: true });
+  expect(await send(restart.supervisor, stopHost)).toEqual({ ok: true, result: hostStop });
+  expect(restart.host.stopped).toBe(0);
+});
+it("rejects a sandbox ensure with files before it can stop a host or rewrite code", async () => {
+  const f = await fixture({ watch: false });
+  allow(f.consent);
+  const start = await serveServiceOp(f.supervisor, hostEnsure(), signal());
+  if (!start.ok) throw Error(start.error.message);
+  const file = join((start.result as { codeDir: string }).codeDir, "main.js");
+  const { host: _, placement: __, ...sandbox } = hostEnsure(files("// replacement"));
+  expect(await serveServiceOp(f.supervisor, sandbox, signal())).toMatchObject({ ok: false });
+  expect(f.host.stopped).toBe(0);
+  expect(f.sandboxed.calls).toHaveLength(0);
+  expect(readFileSync(file, "utf8")).toBe("// agents v1");
+  expect(await serveServiceOp(f.supervisor, stopHost, signal())).toMatchObject({ ok: true });
+  expect(await serveServiceOp(f.supervisor, sandbox, signal())).toMatchObject({ ok: true });
+});
+it("cannot discharge a pending launch with a stale token or missing process record", async () => {
+  const f = await fixture({ watch: false, verifyHostExit: () => true });
+  allow(f.consent);
+  const store = new Placements(f.deviceDir);
+  store.install(KEY, { placementId: "p", generation: 1 }, digestOf(files()), "main.js");
+  store.begin(KEY, "p", TOKEN_A);
+  const dir = await recordsOf(TOKEN_B);
+  expect(
+    sweepHostLeftovers(dir, {
+      processes: () => [],
+      sessions: () => [],
+      confirmExit: (name, token) => store.confirmExit(name, token),
+    }),
+  ).toBeNull();
+  expect(readdirSync(dir)).toEqual([KEY + ".json"]);
+  expect(await serveServiceOp(f.supervisor, stopHost, signal())).toMatchObject({ ok: false });
+  expect(() => store.install(KEY, { placementId: "next", generation: 2 }, "d", "main.js")).toThrow(
+    /unverified/,
+  );
+  store.confirmExit(KEY, TOKEN_A);
+  expect(await serveServiceOp(f.supervisor, stopHost, signal())).toEqual({
+    ok: true,
+    result: hostStop,
+  });
+});
 it("starts a host spec only after consent", async () => {
   const { deviceDir, supervisor, sandboxed, host, consent } = await fixture();
   const digest = digestOf(files());
@@ -585,6 +646,7 @@ it("host launch gets the login PATH and the real HOME", async () => {
   cleanups.push(() => rm(home, { recursive: true, force: true }));
   const loginPath = `/opt/login/bin:${process.env.PATH ?? "/usr/bin:/bin"}`;
   const launcher = hostServiceLauncher({
+    recordDir: join(home, "records"),
     loginEnv: async () => ({ PATH: loginPath, HOME: home, LANG: "en_US.UTF-8" }),
   });
   const { deviceDir, supervisor, consent } = await fixture({ hostLauncher: launcher });
@@ -1001,10 +1063,41 @@ const recordingKill = (sent: number[]) =>
     return true;
   }) as unknown as typeof process.kill;
 
+it("withholds exit on uncertain scans and on a tracked helper after a session change", async () => {
+  const dir = await recordsOf(TOKEN_A);
+  const rec = join(dir, KEY + ".json");
+  let rows = [{ pid: 701, ppid: 1, pgid: 701, sid: 500 }];
+  let confirmed = false;
+  const run = () =>
+    sweepHostLeftovers(dir, {
+      sessions: () => rows,
+      processes: () => [],
+      confirmExit: () => {
+        confirmed = true;
+      },
+    });
+  expect(run()).toBeNull();
+  expect(JSON.parse(readFileSync(rec, "utf8")).tracked).toContain(701);
+  rows = [{ pid: 701, ppid: 1, pgid: 701, sid: 701 }];
+  expect(run()).toBeNull();
+  expect(
+    sweepHostLeftovers(dir, {
+      sessions: () => {
+        throw Error("incomplete");
+      },
+      processes: () => [],
+    }),
+  ).toBeNull();
+  expect(confirmed).toBe(false);
+  rows = [];
+  expect(run()).toEqual([]);
+  expect(confirmed).toBe(true);
+});
 it("the sweep leaves a reused pgid without the token alone", async () => {
   const dir = await recordsOf(TOKEN_A);
   const sent: number[] = [];
   const killed = sweepHostLeftovers(dir, {
+    sessions: () => [],
     processes: () => [
       // the recorded pid and group id, now another process: no token, never touched
       { pid: 500, text: "/usr/bin/other --serve" },
@@ -1020,13 +1113,15 @@ it("the sweep leaves a reused pgid without the token alone", async () => {
   expect(killed).toEqual([503, 504]);
   expect(sent).toEqual([503, 504]);
   expect(readdirSync(dir)).toHaveLength(1);
-  expect(sweepHostLeftovers(dir, { processes: () => [] })).toEqual([]);
+  expect(sweepHostLeftovers(dir, { processes: () => [], sessions: () => [] })).toEqual([]);
   expect(readdirSync(dir)).toEqual([]);
 });
 it("a signal alone never erases an unverified record", async () => {
   const dir = await recordsOf(TOKEN_A, 1000000);
   const processes = () => [{ pid: 503, text: `node //${TOKEN_A}` }];
-  expect(sweepHostLeftovers(dir, { processes, kill: recordingKill([]) })).toEqual([503]);
+  expect(
+    sweepHostLeftovers(dir, { processes, sessions: () => [], kill: recordingKill([]) }),
+  ).toEqual([503]);
   expect(readdirSync(dir)).toHaveLength(1);
 });
 
@@ -1181,7 +1276,11 @@ it("relays frames and resends unacknowledged ones after reconnect", async () => 
     ok: true,
     result: hostStop,
   });
-  await serveServiceOp(supervisor, hostEnsure(), signal());
+  await serveServiceOp(
+    supervisor,
+    hostEnsure(files(), { placement: { placementId: "next", generation: 2 } }),
+    signal(),
+  );
   const again = createConnection(host.calls.at(-1)?.env[DEVICE_SERVICE_EVENT_SOCKET_ENV] as string);
   cleanups.push(async () => again.destroy());
   await new Promise<void>((resolve) => again.once("connect", () => resolve()));

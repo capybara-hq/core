@@ -44,6 +44,7 @@ import {
   installCacheScope,
 } from "./services/install-cache.js";
 import { macServiceLauncher } from "./services/mac-launcher.js";
+import { Placements } from "./services/placements.js";
 import {
   ServiceSupervisor,
   serviceCodeRoot,
@@ -431,11 +432,13 @@ export function createStagedDevice(o: StagedDeviceOptions): StagedDevice {
   // what a previous run of this program left running (it died without stopping them) is killed
   // now, before anything starts; the sweep reads macOS's process table. While it cannot, host
   // services stay off: the next launch tries the sweep again first
+  const hostPlacements = new Placements(deviceDir);
   const sweep = (service?: string): boolean => {
     if (!hostServices) return false;
     const log = o.log ?? ((line: string) => console.error(line));
     const killed = (o.sweepHostLeftovers ?? sweepHostLeftovers)(hostRecordDir, {
       warn: log,
+      confirmExit: (name, token) => hostPlacements.confirmExit(name, token),
       ...(service && { service }),
     });
     if (killed === null) return false;
