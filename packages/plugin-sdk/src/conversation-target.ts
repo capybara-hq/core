@@ -269,7 +269,17 @@ export type ExternalEvent =
         error?: string;
       };
     }
-  | { type: "external_turn"; payload: { state: "ended" | "failed"; error?: string } };
+  | {
+      type: "external_turn";
+      payload: {
+        state: "ended" | "failed";
+        /** Local agents supply both IDs. Unattributed events are display only. */
+        treeId?: string;
+        /** The admitted message ID. */
+        turnId?: string;
+        error?: string;
+      };
+    };
 
 /** Why a target closed an `external_request` without an answer. */
 export type ExternalRequestCloseReason = "cancelled" | "expired" | "superseded";
@@ -490,7 +500,19 @@ function parseOne(raw: unknown, at: string): ExternalEvent {
     case "external_turn": {
       const state = oneOf(p, "state", pa, ["ended", "failed"] as const);
       const error = optionalBounded(p, "error", pa);
-      return { type: "external_turn", payload: { state, ...(error !== undefined && { error }) } };
+      return {
+        type: "external_turn",
+        payload: {
+          state,
+          ...(p.treeId !== undefined && {
+            treeId: id(p, "treeId", pa, EXTERNAL_EVENT_ID_RE, idChars),
+          }),
+          ...(p.turnId !== undefined && {
+            turnId: id(p, "turnId", pa, EXTERNAL_EVENT_ID_RE, idChars),
+          }),
+          ...(error !== undefined && { error }),
+        },
+      };
     }
     default:
       throw new TypeError(`${at}.type is not an external event type`);

@@ -33,6 +33,17 @@ const request: ExternalEvent = {
 const turn: ExternalEvent = { type: "external_turn", payload: { state: "ended" } };
 
 describe("parseExternalEvents", () => {
+  it("preserves bounded terminal tree and admitted message IDs, including queued failures", () => {
+    const events = ["ended", "failed"].map((state, i) => ({
+      type: "external_turn",
+      payload: { state, treeId: "tree", turnId: `message-${i}` },
+    }));
+    expect(parseExternalEvents(events)).toEqual(events);
+    for (const key of ["treeId", "turnId"])
+      expect(() =>
+        parseExternalEvents([{ type: "external_turn", payload: { state: "ended", [key]: "" } }]),
+      ).toThrow();
+  });
   it("accepts each kind", () => {
     expect(parseExternalEvents([message, activity, request, turn])).toEqual([
       message,
