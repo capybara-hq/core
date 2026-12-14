@@ -586,6 +586,9 @@ export async function setupInstance(
     source: ExtensionSource;
     sha256: string | null;
     config: unknown;
+    channelFixture?: ReturnType<
+      typeof import("../extensions/isolation-test-seam.js").channelFixtureFor
+    >;
     configHash: string;
     permissions: PermissionSet;
     /** 已建好 ctx、setup 进行中时回调（宿主据此在 close() 时立即关闭它）。 */
@@ -633,6 +636,7 @@ export async function setupInstance(
     : deps.kernel;
   const ctx = createExtensionContext(kernel, manifest, live, deps.objectStore, {
     sha256: input.sha256,
+    channelFixture: input.channelFixture,
     admission: input.admission,
     ...(input.revision !== undefined && { revision: input.revision }),
     inflight,

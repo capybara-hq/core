@@ -10,6 +10,9 @@ import {
   channelSchema,
   slackDestination,
 } from "../../src/channels/broker.js";
+import { ExtensionHost } from "../../src/extensions/host.js";
+import { channelFixtureFor } from "../../src/extensions/isolation-test-seam.js";
+import { KERNEL_CHANNEL_FIXTURE, KERNEL_FIXTURE_TRUST } from "../../src/lifecycle/tokens.js";
 
 const purpose = { zh: "测试", en: "Test" };
 const declarations: ChannelCredentialDeclaration[] = [
@@ -407,4 +410,230 @@ describe("Telegram webhook identity", () => {
       a.close();
     }
   });
+});
+
+describe("source channel test transport", () => {
+  const origin = "http://127.0.0.1:35123";
+  const fixture = { name: "slack", version: "1.0.0", setup: () => {} };
+  const entryUrl = "file:///fixtures/slack.ts";
+  const pin = {
+    plugin: "slack",
+    version: fixture.version,
+    entryUrl,
+    setup: fixture.setup,
+    point: "channel@1",
+    origin,
+  } as const;
+  const grant = new AbortController().signal;
+  const verify = async (
+    transport?: ReturnType<typeof channelFixtureFor>,
+    apiUrl = `${origin}/api/`,
+  ) => {
+    const fetch = vi.fn(async () => Response.json({ ok: true }));
+    const authority = channelAuthority({
+      declarations,
+      net: { fetch },
+      deployment: { apiUrl },
+      network: ["slack.com", "127.0.0.1"],
+      grant: async () => grant,
+      org: "org-a",
+      signal: new AbortController().signal,
+      operation: "channel.verify",
+      config,
+      fixture: transport,
+    });
+    try {
+      const result = authority.broker.request({ platform: "slack", method: "auth.test" });
+      if (transport && apiUrl === `${pin.origin}/api/`)
+        await expect(result).resolves.toMatchObject({ ok: true });
+      else await expect(result).rejects.toThrow();
+      return fetch.mock.calls.length;
+    } finally {
+      authority.close();
+    }
+  };
+  it("refuses HTTP even with loopback in the network list and the deployment URL", async () => {
+    expect(await verify()).toBe(0);
+  });
+  it("the host denies a catalog install even when its source entry and setup match the pin", async () => {
+    const instances = await import("../../src/extensions/instance.js");
+    const host = Object.assign(Object.create(ExtensionHost.prototype), {
+      imports: { record: () => false },
+      dbIdentity: { resolve: async () => ({ separate: true }) },
+      openExtensionDb: () => undefined,
+      options: { [KERNEL_FIXTURE_TRUST]: true, [KERNEL_CHANNEL_FIXTURE]: pin },
+    }) as ExtensionHost;
+    // Observe the actual handoff to the context builder. Drive the broker with that exact binding.
+    const stop = new Error("stop before registration");
+    const setup = vi.spyOn(instances, "setupInstance").mockRejectedValue(stop);
+    try {
+      for (const source of ["config", "install"] as const) {
+        const spec = {
+          source,
+          entryUrl,
+          manifest: fixture,
+          permissions: { config: {} },
+          sha256: source === "install" ? "a".repeat(64) : null,
+        };
+        await expect(
+          host["setup"](spec as unknown as Parameters<ExtensionHost["setup"]>[0]),
+        ).rejects.toBe(stop);
+        const transport = setup.mock.lastCall?.[2].channelFixture;
+        expect(await verify(transport)).toBe(source === "config" ? 1 : 0);
+      }
+    } finally {
+      setup.mockRestore();
+    }
+  });
+  it("admits only the pinned module and the exact fake origin", async () => {
+    const options = { [KERNEL_FIXTURE_TRUST]: true, [KERNEL_CHANNEL_FIXTURE]: pin } as const;
+    const bound = channelFixtureFor(options, fixture, entryUrl);
+    expect(await verify(bound)).toBe(1);
+    expect(await verify(bound, "http://127.0.0.1:35124/api/")).toBe(0);
+    expect(await verify(bound, `${origin}/other`)).toBe(0);
+    expect(channelFixtureFor({ [KERNEL_FIXTURE_TRUST]: true }, fixture, entryUrl)).toBeUndefined();
+    expect(channelFixtureFor({ [KERNEL_CHANNEL_FIXTURE]: pin }, fixture, entryUrl)).toBeUndefined();
+    expect(channelFixtureFor(options, fixture, `${entryUrl}2`)).toBeUndefined();
+    for (const change of [{ name: "lark" }, { version: "2" }, { setup: () => {} }])
+      expect(channelFixtureFor(options, { ...fixture, ...change }, entryUrl)).toBeUndefined();
+    for (const bad of [
+      "http://localhost:35123",
+      `${origin}/path`,
+      `${origin}@example.com`,
+      "http://127.0.0.1",
+      `${origin}#foo`,
+    ])
+      expect(
+        channelFixtureFor(
+          { ...options, [KERNEL_CHANNEL_FIXTURE]: { ...pin, origin: bad } },
+          fixture,
+          entryUrl,
+        ),
+      ).toBeUndefined();
+  });
+
+  it("keeps discovery, upload and socket destinations on the pinned Slack port", async () => {
+    const options = { [KERNEL_FIXTURE_TRUST]: true, [KERNEL_CHANNEL_FIXTURE]: pin } as const;
+    const ws = "ws://127.0.0.1:35123/link?ticket=1";
+    const websocket = vi.fn(
+      async () =>
+        ({
+          url: "",
+          addEventListener: vi.fn(),
+          close: vi.fn(),
+        }) as unknown as import("@capybara-hq/plugin-sdk").ExtensionWebSocket,
+    );
+    const fetch = vi.fn(async () => Response.json({ ok: true, url: ws }));
+    const env = {
+      fixture: channelFixtureFor(options, fixture, entryUrl),
+      net: { fetch, websocket },
+      config,
+      org: "org-a",
+      signal: grant,
+      grant: async () => grant,
+      declarations: [
+        ...declarations,
+        { scheme: "slack-bot", operation: "channel.sendFile", purpose } as const,
+      ],
+      deployment: { apiUrl: `${origin}/api/` },
+      network: ["slack.com", "files.slack.com"],
+    };
+    const a = channelAuthority({ ...env, operation: "channel.connect" });
+    const f = channelAuthority({ ...env, operation: "channel.sendFile" });
+    try {
+      for (const url of [
+        ws.replace("35123", "35124"),
+        ws.replace("/link", "/other"),
+        `${ws}&extra=1`,
+        "wss://wss-primary.slack.com/link?ticket=1",
+      ]) {
+        fetch.mockImplementationOnce(async () => Response.json({ ok: true, url }));
+        await expect(a.broker.openSocket()).rejects.toThrow();
+      }
+      expect(websocket).not.toHaveBeenCalled();
+      await a.broker.openSocket();
+      expect(websocket).toHaveBeenCalledTimes(1);
+      for (const upload_url of [
+        `${origin}/other`,
+        "http://127.0.0.1:35124/upload/F1",
+        "https://files.slack.com/upload/F1",
+      ]) {
+        fetch.mockImplementationOnce(async () => Response.json({ ok: true, upload_url }));
+        await expect(
+          f.broker.request({ platform: "slack", method: "files.getUploadURLExternal" }),
+        ).rejects.toThrow();
+      }
+      fetch.mockImplementationOnce(async () =>
+        Response.json({ ok: true, upload_url: `${origin}/upload/F1` }),
+      );
+      const response = await f.broker.request({
+        platform: "slack",
+        method: "files.getUploadURLExternal",
+      });
+      const { upload_url } = (await response.json()) as {
+        upload_url: import("@capybara-hq/plugin-sdk").ChannelUploadReference;
+      };
+      expect(upload_url).not.toContain(origin);
+      await f.broker.upload(upload_url, new Uint8Array([1]));
+    } finally {
+      a.close();
+      f.close();
+    }
+  });
+
+  it.each(["telegram", "lark"] as const)(
+    "keeps the %s fake on its pinned origin and native network grant",
+    async (plugin) => {
+      const bound = channelFixtureFor(
+        { [KERNEL_FIXTURE_TRUST]: true, [KERNEL_CHANNEL_FIXTURE]: { ...pin, plugin } },
+        { ...fixture, name: plugin },
+        entryUrl,
+      );
+      const fetch = vi.fn(async (_url: string) =>
+        Response.json({ ok: true, code: 0, tenant_access_token: "test-tenant" }),
+      );
+      const network = plugin === "telegram" ? "api.telegram.org" : "open.larksuite.com";
+      const call = async (network: string[], apiUrl: string) => {
+        const auth = channelAuthority({
+          fixture: bound,
+          net: { fetch },
+          signal: grant,
+          grant: async () => grant,
+          org: "org-a",
+          config: { botToken: "123:fake", appId: "app", appSecret: "local-secret" },
+          deployment: { apiUrl },
+          declarations: [
+            {
+              scheme: plugin === "telegram" ? "telegram-bot" : "lark-tenant",
+              operation: "channel.verify",
+              purpose,
+            },
+          ],
+          network,
+          operation: "channel.verify",
+        });
+        try {
+          return await auth.broker.request(
+            plugin === "telegram"
+              ? { platform: plugin, method: "getMe" }
+              : { platform: plugin, method: "bot.info" },
+          );
+        } finally {
+          auth.close();
+        }
+      };
+      await expect(call([], origin)).rejects.toThrow();
+      await expect(call([network], "http://127.0.0.1:35124")).rejects.toThrow();
+      expect(fetch).not.toHaveBeenCalled();
+      await expect(call([network], origin)).resolves.toMatchObject({ ok: true });
+      expect(fetch.mock.calls.map(([url]) => url)).toEqual(
+        plugin === "telegram"
+          ? [`${origin}/bot123:fake/getMe`]
+          : [
+              `${origin}/open-apis/auth/v3/tenant_access_token/internal`,
+              `${origin}/open-apis/bot/v3/info`,
+            ],
+      );
+    },
+  );
 });
