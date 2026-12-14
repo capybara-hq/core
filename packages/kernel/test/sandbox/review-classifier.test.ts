@@ -917,6 +917,7 @@ import { enableModelProviders } from "../helpers/runs.js";
 it("staged child classifier retains parent hooks and explicit budget accounting", async () => {
   const input = { file_path: "/outside/reports/report.txt" };
   const f = await permissionFixture(k, raw, "Write", input, true);
+  await f.delegate({ directories: ["/outside/reports"] });
   // a model provider is on only in the orgs that enabled it: the classifier's too
   await enableModelProviders(k, f.orgId);
   const childId = randomUUID(),
