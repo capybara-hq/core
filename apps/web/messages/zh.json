@@ -7187,8 +7187,8 @@
           "config": "部署配置超出隔离进程支持的范围",
           "identity": "登录方式声明的内容超出隔离登录支持的范围：只允许已审阅的登录策略、网络访问和配置检查"
         },
-        "platformTitle": "组织调用将使用平台凭据",
-        "platformConsent": "我同意组织调用在上述操作和目的地使用列出的平台凭据。",
+        "platformTitle": "组织调用使用平台凭据或专用端点",
+        "platformConsent": "我同意组织调用按上述用途和目的地使用列出的平台凭据或专用端点。",
         "acknowledgeAll": "我确认授予{realms}完全访问权限。",
         "realmAck": {
           "server": "服务器",
