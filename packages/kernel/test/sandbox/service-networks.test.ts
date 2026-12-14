@@ -15,3 +15,164 @@ describe("Browser network delivery", () => {
     expect(job.data).toEqual(data);
   });
 });
+
+import {
+  buildReplacement,
+  exactRoute,
+  reviewedBrowser,
+} from "../../src/sandbox/service-network-snapshot.js";
+
+const binding = { epoch: "test", machineId: "machine", provenance: "approved" };
+const alice = { conversationId: "one", decisions: [{ id: "decision", host: "10.0.0.1:443" }] };
+const bob = { conversationId: "two", decisions: [{ id: "second", host: "office.internal:80" }] };
+const now = 100000;
+describe("full service replacement", () => {
+  it("renews simultaneous conversations without sharing or changing their scope IDs", () => {
+    const a = buildReplacement(binding, [alice, bob], now);
+    const b = buildReplacement(binding, [bob, alice], now + 20000, a);
+    expect(b.scopes).toEqual(a.scopes);
+    expect(b.snapshot.revision).toBe(2);
+    expect(b.snapshot.expiresAt - now - 20000).toBeLessThan(60000);
+    expect(b.snapshot.scopes).toHaveLength(2);
+    expect(b.snapshot.scopes[0]).not.toHaveProperty("authority");
+    expect(b.scopes[0]?.scopeId).not.toBe(b.scopes[1]?.scopeId);
+  });
+  it("retires removed scopes, rotates on an approval replacement and never trusts request contents", () => {
+    const a = buildReplacement(binding, [alice, bob], now);
+    const changed = { ...alice, decisions: [{ host: "10.0.0.1:443", id: "replacement" }] };
+    const b = buildReplacement(binding, [changed], now + 1, a);
+    expect(b.scopes).toHaveLength(1);
+    expect(b.scopes[0]?.scopeId).not.toBe(a.scopes[0]?.scopeId);
+    const request = { ...changed, body: { conversationId: "two", scopeId: a.scopes[1]?.scopeId } };
+    expect(exactRoute(b.scopes, request)).toEqual({
+      conversationId: "one",
+      scopeId: b.scopes[0]?.scopeId,
+    });
+    expect(() => exactRoute(b.scopes, bob)).toThrow();
+    expect(() => exactRoute(b.scopes, alice)).toThrow();
+    expect(() => exactRoute(b.scopes, { conversationId: "one", decisions: [] })).toThrow();
+    expect(exactRoute(b.scopes, { conversationId: "other", decisions: [] })).toBeUndefined();
+    expect(buildReplacement(binding, [], now + 2, b).snapshot.scopes).toEqual([]);
+  });
+  it("does not resume expired, replaced or superseded authority", () => {
+    const a = buildReplacement(binding, [alice], now);
+    for (const b of [
+      buildReplacement(binding, [alice], now + 60000, a),
+      buildReplacement({ ...binding, machineId: "other" }, [alice], now + 1, a),
+      buildReplacement({ ...binding, provenance: "other" }, [alice], now + 1, a),
+    ]) {
+      expect(b.scopes[0]?.scopeId).not.toBe(a.scopes[0]?.scopeId);
+    }
+  });
+  it.each(["169.254.169.254:80", "127.0.0.1:80", "[fe80::1]:80", "*.internal:80"])(
+    "refuses %s",
+    (host) => {
+      expect(() =>
+        buildReplacement(binding, [{ ...alice, decisions: [{ id: "bad", host }] }], now),
+      ).toThrow();
+    },
+  );
+  it("requires reviewed platform sandbox Browser provenance", () => {
+    const good = {
+      extension: "browser",
+      service: "browser.browser",
+      platform: true,
+      authority: "super_admin",
+      source: "review",
+      keys: ["permissions.deviceaccess:browser"],
+      disabled_keys: [] as string[],
+      retired_keys: [] as string[],
+    };
+    expect(reviewedBrowser(good)).toBe(true);
+    for (const change of [
+      { service: "browser.other" },
+      { extension: "other" },
+      { platform: false },
+      { authority: "auto" },
+      { source: "auto" },
+      { keys: [...good.keys, "permissions.deviceaccess.host:browser"] },
+      { disabled_keys: good.keys },
+      { retired_keys: good.keys },
+    ])
+      expect(reviewedBrowser({ ...good, ...change })).toBe(false);
+  });
+});
+
+import { fileURLToPath } from "node:url";
+import { startTestPostgres, type TestContainer } from "@capybara-hq/testing";
+import { sql } from "kysely";
+import { afterAll, beforeAll } from "vitest";
+import { migrate } from "../../src/db/migrator.js";
+import { createDb } from "../../src/db/pool.js";
+import { KernelDb } from "../../src/infra/database/kernel-db.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
+import { TransactionHost } from "../../src/infra/database/transaction-host.js";
+import { OutboxService } from "../../src/infra/outbox/outbox.service.js";
+import { createLogger } from "../../src/log.js";
+import { NetworkLedger } from "../../src/sandbox/service-network-ledger.js";
+import { ServiceNetworks } from "../../src/sandbox/service-networks.js";
+
+describe("durable replacements", () => {
+  let pg: TestContainer, raw: ReturnType<typeof createDb>;
+  beforeAll(async () => {
+    pg = await startTestPostgres();
+    await migrate(pg.url, {
+      schema: "capybara",
+      dir: fileURLToPath(new URL("../../src/migrations", import.meta.url)),
+    });
+    raw = createDb(pg.url, 5);
+    await sql`
+ INSERT INTO capybara.orgs(id,slug,name) VALUES ('o','one','One');
+ INSERT INTO capybara.accounts(id,display_name) VALUES ('a','Alice');
+ INSERT INTO capybara.devices(id,org_id,owner_kind,owner_account_id) VALUES ('d','o','personal','a');
+ `.execute(raw);
+  });
+  afterAll(async () => {
+    await raw?.destroy();
+    await pg?.stop();
+  });
+  it("rolls debt back with revocation, fences late receipts and keeps only one retry generation", () =>
+    withOrgScope("o", async () => {
+      const tx = new TransactionHost(raw, createLogger("error"));
+      const db = new KernelDb(raw, tx);
+      const outbox = new OutboxService(tx, db, async () => {});
+      const networks = new ServiceNetworks(db, tx, outbox);
+      const store = new NetworkLedger(db, tx, outbox);
+      const who = { orgId: "o", deviceId: "d", accountId: "a" };
+      const replacement = buildReplacement(binding, [alice, bob], Date.now());
+      const staged = await tx.run(() => store.stage(who, replacement));
+      const read = () => tx.run(() => store.locked(who));
+      expect((await read())?.pending).toBe(true);
+      await expect(
+        tx.run(async () => {
+          await networks.invalidate("o", "d");
+          throw Error("rollback");
+        }),
+      ).rejects.toThrow("rollback");
+      expect((await read())?.generation).toBe(staged.generation);
+      const ack = { epoch: "test", service: "browser.browser", revision: 1 };
+      await expect(tx.run(() => store.ack(staged, { ...ack, revision: 2 }))).rejects.toThrow();
+      await tx.run(() => networks.invalidate("o", "d", "one"));
+      await expect(tx.run(() => store.ack(staged, ack))).rejects.toThrow();
+      const invalidated = await read();
+      expect(invalidated?.pending).toBe(true);
+      const next = await tx.run(() =>
+        store.stage(who, buildReplacement(binding, [bob], Date.now(), replacement)),
+      );
+      await tx.run(() => store.ack(next, { ...ack, revision: 2 }));
+      await expect(tx.run(() => store.ack(next, { ...ack, revision: 2 }))).rejects.toThrow();
+      const live = await read();
+      expect(live?.pending).toBe(false);
+      expect(live?.scopes.map((s) => s.conversationId)).toEqual(["two"]);
+      const jobs = await db
+        .selectFrom("outbox")
+        .selectAll()
+        .where("org_id", "=", "o")
+        .where("job_name", "=", "service-network")
+        .execute();
+      expect(jobs).toHaveLength(4);
+      expect(jobs.filter((j) => j.job_id === `service-network-${live?.generation}`)).toHaveLength(
+        1,
+      );
+    }));
+});

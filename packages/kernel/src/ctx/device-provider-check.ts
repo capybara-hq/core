@@ -42,6 +42,7 @@ export function declaredProvider(impl: DeviceProvider): DeviceProvider {
     "stopService",
     "serviceStatus",
     "serviceRequest",
+    "syncServiceNetwork",
     "openStream",
   ] as const) {
     const fn = impl[key];

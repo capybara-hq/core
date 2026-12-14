@@ -1,0 +1,264 @@
+import {
+  type DeviceServiceStatus,
+  parseServiceNetworkSnapshot,
+  type SandboxHandle,
+  type ServiceNetworkRoute,
+} from "@capybara-hq/plugin-sdk";
+import { Inject, Injectable } from "@nestjs/common";
+import { runOutsideTransaction, TransactionHost } from "../infra/database/transaction-host.js";
+import { Transactional } from "../infra/database/transactional.decorator.js";
+import { LockService } from "../infra/lock/lock.service.js";
+import { type DeviceServiceMethods, SandboxService } from "./sandbox.service.js";
+import { type BrowserCall, ServiceNetworkAuthority } from "./service-network-authority.js";
+import { NetworkLedger, type Owner } from "./service-network-ledger.js";
+import {
+  buildReplacement,
+  type Decisions,
+  exactRoute,
+  type NetworkRow,
+  type Replacement,
+  unavailable,
+} from "./service-network-snapshot.js";
+import { BROWSER_SERVICE, type ServiceNetworkJob } from "./service-networks.js";
+
+function stored(row: NetworkRow): Replacement {
+  const { epoch, service, scopes } = row;
+  return {
+    machineId: row.machine_id,
+    epoch,
+    provenance: row.provenance,
+    scopes,
+    snapshot: parseServiceNetworkSnapshot({
+      epoch,
+      service,
+      revision: Number(row.revision),
+      expiresAt: row.expires_at.getTime(),
+      scopes: scopes.map(({ conversationId, scopeId, hosts }) => ({
+        conversationId,
+        scopeId,
+        hosts,
+      })),
+    }),
+  };
+}
+
+function identity(grant: string | undefined, status: DeviceServiceStatus | undefined) {
+  return grant &&
+    status?.name === BROWSER_SERVICE &&
+    status.state === "running" &&
+    status.filesDigest
+    ? JSON.stringify([grant, status.filesDigest, status.startedAt])
+    : "";
+}
+
+type Work = { job: ServiceNetworkJob } | { call: BrowserCall };
+
+@Injectable()
+export class ServiceNetworkDelivery {
+  constructor(
+    @Inject(TransactionHost) readonly txHost: TransactionHost,
+    @Inject(NetworkLedger) private readonly ledger: NetworkLedger,
+    @Inject(ServiceNetworkAuthority) private readonly authority: ServiceNetworkAuthority,
+    @Inject(SandboxService) private readonly sandbox: SandboxService,
+    @Inject(LockService) private readonly locks: LockService,
+  ) {}
+
+  /** The caller holds the same service-rules lock used by every sandbox service launch. */
+  async ensured(
+    call: BrowserCall,
+    status: DeviceServiceStatus,
+    expectedDigest: string,
+    p: DeviceServiceMethods,
+    h: SandboxHandle,
+    signal: AbortSignal,
+  ) {
+    if (
+      !p.declarations.owner ||
+      status.state !== "running" ||
+      status.filesDigest !== expectedDigest
+    )
+      return;
+    await this.replace({ call }, status, p, h, signal);
+  }
+
+  /** Never resume or create an instance to deliver a renewal or a retirement. */
+  async deliver(job: ServiceNetworkJob) {
+    if (!(await this.current(job))) return;
+    const signal = AbortSignal.timeout(12000);
+    try {
+      const current = await this.sandbox.currentInstance(job.deviceId);
+      if (!current) return;
+      await this.sandbox.ifRunning(
+        job.deviceId,
+        { createdAt: current.createdAt },
+        async (p, h, sig) => {
+          await this.locks.run(
+            `service-rules-${job.deviceId}-${BROWSER_SERVICE}`,
+            { ttlMs: 30000, waitMs: 5000, signal: sig },
+            async (held) => {
+              // abort-any(short): run only while both instance and service leases stand.
+              const active = AbortSignal.any([sig, held.lost]);
+              const status = await p.serviceStatus?.(h, BROWSER_SERVICE, active);
+              await this.replace({ job }, status, p, h, active);
+            },
+          );
+        },
+        signal,
+      );
+    } finally {
+      // A completed stage has already advanced the generation and owns its own retry.
+      await this.ledger.defer(job);
+    }
+  }
+
+  @Transactional({ propagation: "requires_new" })
+  private async current(job: ServiceNetworkJob) {
+    return (await this.ledger.locked(job))?.generation === job.generation;
+  }
+
+  @Transactional({ propagation: "requires_new" })
+  private async prepare(work: Work, status: DeviceServiceStatus | undefined) {
+    const call = "call" in work ? work.call : undefined;
+    const target = "job" in work ? work.job : work.call;
+    const who = await this.authority.enrollment(target);
+    if (!who) return;
+    const row = await this.ledger.locked(target);
+    if ("job" in work && row?.generation !== work.job.generation) return;
+    if (call && who.accountId !== call.accountId) throw unavailable();
+    // A replacement machine cannot settle a previous enrollment's outstanding lease.
+    if (
+      row &&
+      (row.machine_id !== who.machineId || row.epoch !== who.epoch) &&
+      (row.pending || row.scopes.length) &&
+      row.expires_at.getTime() > Date.now()
+    )
+      throw unavailable();
+    const requested = call?.attended
+      ? await this.authority.decisions(who, call.conversationId)
+      : undefined;
+    if (!row?.scopes.length && !row?.pending && !requested?.decisions.length) return;
+    const grant = await this.authority.provenance(who.orgId, call?.caller);
+    const provenance = identity(grant, status);
+    if (call && !provenance) throw unavailable();
+    const prior = row && stored(row);
+    const same =
+      prior &&
+      prior.epoch === who.epoch &&
+      prior.machineId === who.machineId &&
+      prior.provenance === provenance;
+    // No reattachment to another enrollment or revision. A reviewed ensure is needed
+    // to bind a fresh conversation after a roll. Never send hosts to a different digest.
+    const ids = new Set(same && provenance ? prior.scopes.map((s) => s.conversationId) : []);
+    if (requested?.decisions.length) ids.add(requested.conversationId);
+    const inputs: Decisions[] = [];
+    for (const id of ids)
+      inputs.push(
+        id === requested?.conversationId ? requested : await this.authority.decisions(who, id),
+      );
+    const next = buildReplacement({ ...who, provenance }, inputs, Date.now(), prior);
+    if (
+      call &&
+      row &&
+      same &&
+      !row.pending &&
+      row.expires_at.getTime() > Date.now() + 10000 &&
+      next.scopes.length === row.scopes.length &&
+      next.scopes.every((s, i) => s.scopeId === row.scopes[i]?.scopeId)
+    )
+      return;
+    return this.ledger.stage(who, next);
+  }
+
+  /** Re-read after the intent commits, then again before accepting the exact receipt.
+   * Callback arguments and receipt fields can never identify a device or a grant. */
+  private async checked(
+    target: Owner | ServiceNetworkJob,
+    expected: NetworkRow,
+    status: DeviceServiceStatus | undefined,
+    call?: BrowserCall,
+  ) {
+    const who = await this.authority.enrollment(target);
+    const row = await this.ledger.locked(target);
+    if (
+      !who ||
+      !row?.pending ||
+      row.generation !== expected.generation ||
+      row.revision !== expected.revision ||
+      row.account_id !== who.accountId ||
+      row.machine_id !== who.machineId ||
+      row.epoch !== who.epoch ||
+      row.expires_at.getTime() <= Date.now()
+    )
+      throw unavailable();
+    if (row.scopes.length) {
+      const grant = await this.authority.provenance(who.orgId, call?.caller);
+      if (!grant || identity(grant, status) !== row.provenance) throw unavailable();
+      for (const scope of row.scopes)
+        exactRoute(row.scopes, await this.authority.decisions(who, scope.conversationId));
+    }
+    return row;
+  }
+
+  private async replace(
+    work: Work,
+    status: DeviceServiceStatus | undefined,
+    p: DeviceServiceMethods,
+    h: SandboxHandle,
+    signal: AbortSignal,
+  ) {
+    const target = "job" in work ? work.job : work.call;
+    const call = "call" in work ? work.call : undefined;
+    const intent = await this.prepare(work, status);
+    if (!intent) return;
+    const sync = p.syncServiceNetwork?.bind(p);
+    if (!sync || !p.declarations.owner || (!p.declarations.privateHosts && intent.scopes.length))
+      throw unavailable();
+    const { pending } = await this.txHost.run(
+      async () => {
+        const row = await this.checked(target, intent, status, call);
+        const { snapshot } = stored(row);
+        signal.throwIfAborted();
+        const pending = runOutsideTransaction(() => sync(h, snapshot, signal));
+        void pending.catch(() => {});
+        return { pending };
+      },
+      { propagation: "requires_new" },
+    );
+    const receipt = await pending;
+    await this.txHost.run(
+      async () => {
+        const current = await this.checked(target, intent, status, call);
+        signal.throwIfAborted();
+        await this.ledger.ack(current, receipt);
+      },
+      { propagation: "requires_new" },
+    );
+  }
+
+  /** In the final request admission transaction, before dispatch. */
+  @Transactional({ propagation: "mandatory" })
+  async route(
+    call: BrowserCall | (Owner & { conversationId: string; attended: true; caller?: never }),
+  ): Promise<ServiceNetworkRoute | undefined> {
+    const who = await this.authority.enrollment(call);
+    if (!who) return;
+    if (who.accountId !== call.accountId) throw unavailable();
+    const row = await this.ledger.locked(call);
+    const input = await this.authority.decisions(who, call.conversationId);
+    if (!row) return exactRoute([], input);
+    if (
+      row.pending ||
+      (row.scopes.length &&
+        (row.epoch !== who.epoch ||
+          row.machine_id !== who.machineId ||
+          row.expires_at.getTime() <= Date.now()))
+    )
+      throw unavailable();
+    const route = exactRoute(row.scopes, input);
+    if (route) {
+      const grant = await this.authority.provenance(who.orgId, call.caller);
+      if (!call.attended || !grant || JSON.parse(row.provenance)[0] !== grant) throw unavailable();
+    }
+    return route;
+  }
+}
