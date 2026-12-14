@@ -346,6 +346,12 @@ export interface DialInConnectionInfo {
 /**
  * `ctx.dialIn` (requires `permissions.dialIn`): talks to the machines serving this extension's
  * devices. Each call checks that the device is served by the calling extension.
+ *
+ * For requests and stream opens, `expectedConnectionId` is an optional restriction to
+ * the exact UUID received as `connection.connectionId` in {@link DialInHandler.onHello}.
+ * Resolve the holder normally. Reject malformed values and refuse to send or open if
+ * the current connection differs, including after a reconnect. This check can only
+ * narrow delivery. Never use it to select a connection or bypass other fences.
  */
 export interface DialInChannel {
   /**
@@ -358,7 +364,7 @@ export interface DialInChannel {
   request(
     deviceId: string,
     frame: unknown,
-    opts: { timeoutMs: number; signal?: AbortSignal },
+    opts: { timeoutMs: number; signal?: AbortSignal; expectedConnectionId?: string },
   ): Promise<unknown>;
   online(deviceId: string): Promise<boolean>;
   /**
@@ -380,7 +386,11 @@ export interface DialInChannel {
    * device. Each message must fit the connection's frame capacity once base64-encoded in a
    * `stream-data` frame. `signal` bounds the opening only.
    */
-  openStream(deviceId: string, body: unknown, opts: { signal: AbortSignal }): Promise<DeviceStream>;
+  openStream(
+    deviceId: string,
+    body: unknown,
+    opts: { signal: AbortSignal; expectedConnectionId?: string },
+  ): Promise<DeviceStream>;
 }
 
 /**
