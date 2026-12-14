@@ -53,13 +53,39 @@ and memory. Keep that placement fixed when comparing results.
      packages/testing/src/isolation-load/scale-entry.ts
    ```
 
-2. Configure SSH aliases in the operator's existing configuration. The controller needs
-   batch access to each load account, including TCP forwarding. On each secondary set
-   `CAPYBARA_SCALE_SERVICE_ALIAS` in its wrapper to a local SSH alias for the first load account.
-   The agent listens only on 127.0.0.1. The controller delivers a fresh secret over SSH stdin
-   for a single authenticated session through an SSH tunnel. No token appears in arguments,
-   logs or reports. Store neither hostnames nor private keys in this repository.
-3. Set the protected environment secrets `SCALE_TWO` and `SCALE_THREE` to ordered comma-separated
+2. Reserve IPv4 loopback ports 29451 (PostgreSQL) and 29452 (Valkey) exclusively on host 1
+   and 29453 (agent) on each host for the run. Abort on any conflict. Do not reuse listeners
+   or substitute ports. The harness checks the exact destination for each forward. Only
+   the secondary's local tunnel endpoints use dynamically allocated ports.
+3. Use dedicated load accounts **outside the docker group**, with access only to the
+   dedicated test Engines. Deny access to deployment sockets, data and credentials.
+   Use a separate forwarding-only account on host 1 with no Engine access. Restrict both
+   accounts in sshd to public key authentication, local TCP forwarding only
+   (`AllowTcpForwarding local`), `AllowStreamLocalForwarding no`, `PermitTunnel no`,
+   `PermitTTY no`, `AllowAgentForwarding no` and `X11Forwarding no`. Disable user rc
+   files and user environment overrides. Do not grant interactive sessions.
+4. Create distinct run-only SSH keys. Install these mandatory authorized_keys entries
+   with the actual public keys and the absolute path of the administrator-controlled
+   wrapper. The first entry goes on host 1 for each secondary's forwarding key. The second
+   goes on each replica for its controller key. Protect the wrapper, checkout and key
+   restrictions from modification by the load accounts.
+
+   ```text
+   restrict,port-forwarding,permitopen="127.0.0.1:29451",permitopen="127.0.0.1:29452",command="/bin/false" <secondary-public-key>
+   restrict,port-forwarding,permitopen="127.0.0.1:29453",command="/absolute/path/to/capybara-scale-agent" <controller-public-key>
+   ```
+
+   The secondary uses `ssh -N` with a local readiness signal. The controller can start
+   only the forced wrapper and forward only to the agent. Neither key grants a shell.
+   Configure dedicated aliases in the operator's existing SSH configuration with the
+   matching IdentityFile, verified host keys and no additional forwards. On each secondary
+   set `CAPYBARA_SCALE_SERVICE_ALIAS` in its wrapper to the forwarding account alias.
+   The controller delivers a fresh secret over SSH stdin for a single authenticated
+   session through the tunnel. Keep all private keys and hostnames outside the repository
+   and artifacts. Place private keys on secondaries and the controller only for the run.
+   On every exit, including interruption, terminate open tunnels, revoke all these keys
+   by removing their authorized_keys entries and delete all temporary private keys.
+5. Set the protected environment secrets `SCALE_TWO` and `SCALE_THREE` to ordered comma-separated
    SSH aliases, first host first. For a local controller set `CAPYBARA_SCALE_AGENTS` instead.
 
    ```sh
@@ -68,7 +94,7 @@ and memory. Keep that placement fixed when comparing results.
    ```
 
 The harness creates a private network and fresh PostgreSQL and Valkey containers with unique
-names, dynamically assigned loopback ports and disposable storage on host 1. The secondary
+names, reserved loopback ports and disposable storage on host 1. The secondary
 agents forward both services over SSH. The kernel leaves `extensionHost.isolation.postgresSocket`
 unset. Its multiplexer uses `sslmode=verify-full` and a local `sslrootcert` for a CA created
 for this run. Children keep their per-lane Unix sockets. The CA signing key is discarded
@@ -76,6 +102,22 @@ after signing. The server key stays on the service host. Teardown stops the tunn
 containers and their anonymous volumes, removes the network and removes certificate directories.
 Only the aggregate reports are uploaded. After an interrupted run confirm cleanup on the
 dedicated test daemon before reusing it. Never prune a deployment daemon.
+
+After a forced kill, inspect the affected account's private `$TMPDIR/isolation-scale-*`
+directories (normally under `/tmp`). Each step records its own worker group leaders in
+`logs/*.pgid` below the step directory. For each recorded PGID inspect
+`ps -eo user,pid,ppid,pgid,lstart,args` locally and select rows by exact PGID. Verify the
+account, launch time, checkout and run before signalling any surviving group. IDs can be
+reused. Never match by process name or signal an unverified group. Normal cleanup requests
+worker shutdown over IPC and escalates only for a live group leader the agent started.
+
+For each replica in ramp step details, soak and fairness, inspect `hostResources.samples`
+at the step boundaries and every ten seconds. Host busy percent covers the preceding
+interval. Non-free bytes include filesystem cache. Host 1 also records PostgreSQL and
+Valkey memory usage and cumulative CPU nanoseconds. Divide the change in CPU nanoseconds
+by elapsed nanoseconds to get cores. Check `unavailable` for missed intermediate samples.
+Compare these with `usage` for each arm's kernel and per-phase driver and upstream CPU
+cores and peak RSS. Host totals include all these processes and unrelated system activity.
 
 Each synchronized reference step needs complete results from every replica. At the last pass
 the harness runs a 30-minute steady window and a burst, rotates the worker processes one at

@@ -14,7 +14,7 @@ import {
   referenceDaemonsProblem,
   referenceHostProblem,
 } from "./environment.js";
-import { agentToken, alias, sshOptions } from "./scale-agent.js";
+import { agentToken, alias, scalePorts, sshOptions } from "./scale-agent.js";
 
 export function rejectExternalServices(env: NodeJS.ProcessEnv) {
   if (
@@ -121,18 +121,22 @@ async function privateDir(stack: Cleanup) {
 class LocalPostgres extends PostgreSqlContainer {
   constructor() {
     super(TEST_PG_IMAGE);
-    this.hostConfig.PortBindings = { "5432/tcp": [{ HostIp: "127.0.0.1", HostPort: "0" }] };
+    this.hostConfig.PortBindings = {
+      "5432/tcp": [{ HostIp: "127.0.0.1", HostPort: String(scalePorts.postgres) }],
+    };
   }
 }
 class LocalValkey extends GenericContainer {
   constructor() {
     super(TEST_VALKEY_IMAGE);
     this.withExposedPorts(6379);
-    this.hostConfig.PortBindings = { "6379/tcp": [{ HostIp: "127.0.0.1", HostPort: "0" }] };
+    this.hostConfig.PortBindings = {
+      "6379/tcp": [{ HostIp: "127.0.0.1", HostPort: String(scalePorts.valkey) }],
+    };
   }
 }
 /** Only the service agent mints endpoints. The controller never accepts URLs or mounts. */
-export async function startServices(stack: Cleanup): Promise<ServiceTicket> {
+export async function startServices(stack: Cleanup) {
   const dir = await privateDir(stack);
   const ca = await certificates(dir);
   const network = await new Network().start();
@@ -168,7 +172,7 @@ export async function startServices(stack: Cleanup): Promise<ServiceTicket> {
   };
   const local = await attachServices(stack, ticket);
   await closePublicConnect(local.pgAdminUrl);
-  return ticket;
+  return { ticket, containers: { postgres: postgres.getId(), valkey: redis.getId() } };
 }
 
 export async function attachServices(
@@ -176,13 +180,13 @@ export async function attachServices(
   ticket: ServiceTicket,
   serviceAlias?: string,
 ): Promise<ScaleServices> {
+  if (ticket.pgPort !== scalePorts.postgres || ticket.redisPort !== scalePorts.valkey)
+    throw new Error("Invalid service port");
   const dir = await privateDir(stack);
   const root = join(dir, "ca.crt");
   await writeFile(root, ticket.ca, { mode: 0o600 });
-  let { pgPort, redisPort } = ticket;
-  for (const port of [pgPort, redisPort])
-    if (!Number.isInteger(port) || port < 1024 || port > 65535)
-      throw new Error("Invalid service port");
+  let pgPort: number = ticket.pgPort;
+  let redisPort: number = ticket.redisPort;
   if (serviceAlias !== undefined) {
     pgPort = await freeLoopbackPort();
     redisPort = await freeLoopbackPort();
@@ -193,12 +197,17 @@ export async function attachServices(
         ...sshOptions,
         "-o",
         "ExitOnForwardFailure=yes",
+        // Signal readiness locally after binding both listeners. No remote session or shell.
+        "-N",
+        "-o",
+        "PermitLocalCommand=yes",
+        "-o",
+        "LocalCommand=printf ready",
         "-L",
-        forward(pgPort, ticket.pgPort),
+        forward(pgPort, scalePorts.postgres),
         "-L",
-        forward(redisPort, ticket.redisPort),
+        forward(redisPort, scalePorts.valkey),
         alias(serviceAlias),
-        "printf ready; cat >/dev/null",
       ],
       { stdio: ["pipe", "pipe", "ignore"] },
     );

@@ -1,20 +1,94 @@
 import { ModelError } from "@capybara-hq/plugin-sdk";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { parseCli } from "../src/isolation-load/cli.js";
 import { remoteError } from "../src/isolation-load/process-protocol.js";
 import { profileNamed } from "../src/isolation-load/profiles/index.js";
 import { measureTogether, runScale, scaleRamp } from "../src/isolation-load/scale.js";
 import {
+  agentTarget,
   agentToken,
   aliases,
   connectAgent,
   listenAgent,
 } from "../src/isolation-load/scale-agent.js";
+import { sampleStep } from "../src/isolation-load/scale-resources.js";
 import { ScaleRound } from "../src/isolation-load/scale-round.js";
-import { cleanup, rejectExternalServices } from "../src/isolation-load/scale-services.js";
+import {
+  attachServices,
+  type Cleanup,
+  cleanup,
+  rejectExternalServices,
+} from "../src/isolation-load/scale-services.js";
 import { transitionEvidence } from "../src/isolation-load/scale-worker.js";
 
 describe("scale", () => {
+  it("records step-local host and service usage without disclosing IDs", async () => {
+    vi.useFakeTimers();
+    try {
+      const read = vi.fn(async (id: string) => ({
+        cpuNs: performance.now() * 1000,
+        memoryBytes: id === "pg-id" ? 100 : 200,
+      }));
+      const result = await sampleStep(
+        { postgres: "pg-id", valkey: "cache-id" },
+        async () => {
+          await vi.advanceTimersByTimeAsync(11000);
+          return 1;
+        },
+        read,
+      );
+      expect(result.samples).toHaveLength(3);
+      expect(result.samples[1]).toMatchObject({
+        elapsedMs: 10000,
+        nonFreeBytes: expect.any(Number),
+        postgres: { memoryBytes: 100, cpuNs: expect.any(Number) },
+        valkey: { memoryBytes: 200 },
+      });
+      expect(result.samples[1]).toHaveProperty("busyPercent");
+      expect(JSON.stringify(result)).not.toContain("-id");
+      const secondary = await sampleStep(undefined, async () => 1, read);
+      expect(secondary.samples[0]).not.toHaveProperty("postgres");
+      await expect(
+        sampleStep(
+          undefined,
+          async () => {
+            throw new Error("stop");
+          },
+          read,
+        ),
+      ).rejects.toThrow("stop");
+      expect(read).toHaveBeenCalledTimes(6);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+  it("limits controller forwarding to the reserved agent listener", () => {
+    expect(agentTarget(29453)).toBe("127.0.0.1:29453");
+    for (const port of [29451, 29452, 22, 65535])
+      expect(() => agentTarget(port)).toThrow("Invalid agent port");
+  });
+  it.each([
+    [5432, 29452],
+    [29451, 6379],
+    [29452, 29451],
+    [29451, 29451],
+  ])("refuses service targets %i and %i before setup", async (pgPort, redisPort) => {
+    const stack: Cleanup = [];
+    try {
+      await expect(
+        attachServices(
+          stack,
+          { pgPort, redisPort, password: "", redisPassword: "", ca: "" },
+          "--invalid",
+        ),
+      ).rejects.toThrow("Invalid service port");
+      expect(stack).toHaveLength(0);
+    } finally {
+      await cleanup(stack);
+    }
+  });
+
   it("runs one synchronized ladder across two loopback agents and bisects a single replica miss", async () => {
     const servers = await Promise.all(
       [0, 1].map(async (index) => {

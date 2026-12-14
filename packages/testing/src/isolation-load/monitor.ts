@@ -37,7 +37,7 @@ const SANDBOX_FILTER = encodeURIComponent(
   JSON.stringify({ label: ["com.capybara.extension-sandbox=1"] }),
 );
 
-interface Stats {
+export interface Stats {
   memory_stats?: { usage?: number };
   cpu_stats?: { cpu_usage?: { total_usage?: number } };
 }

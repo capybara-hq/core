@@ -61,10 +61,17 @@ import { added, percentile, summarize } from "../src/isolation-load/stats.js";
 describe("isolation load child processes", () => {
   it("reports an upstream process and propagates its unexpected exit", async () => {
     const dir = await mkdtemp(join(tmpdir(), "load-processes-"));
-    const group = new LoadProcessGroup();
+    const group = new LoadProcessGroup(true);
     try {
       const upstream = await group.start("upstream", dir, { role: "upstream" });
       expect(upstream.pid).not.toBe(process.pid);
+      if (process.platform !== "win32") {
+        const pgid = Number(
+          await readFile(join(dir, "logs", `upstream-${upstream.pid}.pgid`), "utf8"),
+        );
+        expect(pgid).toBe(upstream.pid);
+        expect(process.kill(-pgid, 0)).toBe(true);
+      }
       const urls = upstream.ready;
       expect(urls.mcp).toMatch(/^http:/);
       await upstream.request("phase", { phase: "steady-a" });

@@ -48,7 +48,7 @@ jobs:
             --out "$OUT" "${options[@]}"
           jq -e '.status == "completed" and .replicas == 1 and .host.referenceClass and
             (.mixes | length > 0) and all(.mixes[]; .sustainable.members > 0)' "$OUT/capacity-report.json"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:
           name: isolation-capacity

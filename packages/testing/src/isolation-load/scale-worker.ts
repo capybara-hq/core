@@ -9,6 +9,7 @@ import { capacityProfile, scaleProfile } from "./profiles/index.js";
 import { type RunResult, runIsolationLoad } from "./run.js";
 import { type Command, checkout, type Init, type Ready } from "./scale.js";
 import type { Peer } from "./scale-agent.js";
+import { armUsage, sampleStep } from "./scale-resources.js";
 import { ScaleRound } from "./scale-round.js";
 import {
   attachServices,
@@ -147,6 +148,7 @@ async function measure(round: ScaleRound, members: number, index: number) {
     services: report.services,
     image: report.isolation.image,
     sustainable: mix.sustainable,
+    usage: { control: armUsage(control), isolated: armUsage(isolated) },
     control: control.samples,
     isolated: isolated.samples,
     overhead: report.overhead,
@@ -161,7 +163,18 @@ async function measure(round: ScaleRound, members: number, index: number) {
     authority: round.results,
   };
 }
-export type Measurement = Awaited<ReturnType<typeof measure>>;
+async function measuredStep(
+  round: ScaleRound,
+  members: number,
+  index: number,
+  containers: Parameters<typeof sampleStep>[0],
+) {
+  const { value, samples, unavailable } = await sampleStep(containers, () =>
+    measure(round, members, index),
+  );
+  return { ...value, hostResources: { samples, unavailable } };
+}
+export type Measurement = Awaited<ReturnType<typeof measuredStep>>;
 
 async function run(peer: Peer, stack: Cleanup) {
   const init = await peer.read<Init>();
@@ -179,7 +192,8 @@ async function run(peer: Peer, stack: Cleanup) {
     .digest("hex");
   const host = describeHost();
   if (!host.referenceClass) throw new Error("Outside reference class");
-  const ticket = init.index === 0 ? await startServices(stack) : init.ticket;
+  const owned = init.index === 0 ? await startServices(stack) : undefined;
+  const ticket = init.index === 0 ? owned?.ticket : init.ticket;
   if (!ticket) throw new Error("Missing service setup");
   const services = await attachServices(
     stack,
@@ -214,7 +228,7 @@ async function run(peer: Peer, stack: Cleanup) {
       command.task === "fairness",
     );
     try {
-      const value = await measure(round, command.members, i);
+      const value = await measuredStep(round, command.members, i, owned?.containers);
       await peer.write({ stage: "measured", value });
     } finally {
       await rm(dir, { recursive: true, force: true });

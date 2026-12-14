@@ -4,6 +4,12 @@ import { once } from "node:events";
 import { createConnection, createServer } from "node:net";
 import type { Readable, Writable } from "node:stream";
 
+// Keep these destinations in sync with the mandatory SSH permitopen rules.
+export const scalePorts = { postgres: 29451, valkey: 29452, agent: 29453 } as const;
+export function agentTarget(port: number) {
+  if (port !== scalePorts.agent) throw new Error("Invalid agent port");
+  return `127.0.0.1:${scalePorts.agent}`;
+}
 export const agentToken = () => randomBytes(32).toString("hex");
 export function alias(value: string) {
   if (!/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,62}$/.test(value))
@@ -95,7 +101,11 @@ export async function connectAgent(port: number, token: string) {
   await once(socket, "connect");
   return authenticate(new Peer(socket, socket, () => socket.destroy()), token);
 }
-export async function listenAgent(token: string, run: (peer: Peer) => Promise<void>) {
+export async function listenAgent(
+  token: string,
+  run: (peer: Peer) => Promise<void>,
+  port: 0 | typeof scalePorts.agent = 0,
+) {
   if (!/^[a-f0-9]{64}$/.test(token)) throw new Error("Invalid scale bootstrap");
   const host = "127.0.0.1";
   let finish!: () => void;
@@ -145,7 +155,7 @@ export async function listenAgent(token: string, run: (peer: Peer) => Promise<vo
       }
     })();
   });
-  server.listen({ host, port: 0 });
+  server.listen({ host, port });
   await once(server, "listening");
   const address = server.address();
   if (!address || typeof address === "string") throw closed();
@@ -162,6 +172,10 @@ export const sshOptions = [
   "-T",
   "-o",
   "BatchMode=yes",
+  "-o",
+  "IdentitiesOnly=yes",
+  "-o",
+  "ControlPath=none",
   "-o",
   "StrictHostKeyChecking=yes",
   "-o",
@@ -181,8 +195,7 @@ export async function remoteAgent(name: string) {
   try {
     await boot.write(token);
     const port = await boot.read<number>(120000);
-    if (!Number.isInteger(port) || port < 1 || port > 65535) throw closed();
-    const tunnel = spawn("ssh", [...sshOptions, "-W", `127.0.0.1:${port}`, target], {
+    const tunnel = spawn("ssh", [...sshOptions, "-W", agentTarget(port), target], {
       stdio: ["pipe", "pipe", "ignore"],
     });
     tunnel.on("error", () => tunnel.stdout.destroy());

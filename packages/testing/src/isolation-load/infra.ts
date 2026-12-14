@@ -182,7 +182,7 @@ export async function startInfra(opts: {
   splitHeavyUpstream?: boolean | undefined;
   diagnostics?: boolean | undefined;
 }): Promise<Infra> {
-  const processes = new LoadProcessGroup();
+  const processes = new LoadProcessGroup(opts.shared !== undefined);
   const stops: (() => Promise<unknown>)[] = [];
   const stop = async () => {
     await processes.close();
