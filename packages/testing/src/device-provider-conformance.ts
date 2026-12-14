@@ -244,6 +244,7 @@ async function until<T>(
       const v = await check();
       if (v !== undefined) return v;
     } catch (e) {
+      if (e instanceof ProbeReadError) throw e;
       last = e;
     }
     if (Date.now() > deadline)
@@ -403,17 +404,48 @@ const probeLoop = (url: string, marker: string) =>
   `b=$(curl -sS -m 3 '${url}' 2>/dev/null); ` +
   `case "$b" in *'${marker}'*) echo "$i reached";; *) echo "$i refused";; esac; sleep 0.1; done`;
 
-/** Read one snapshot. A live probe can add a beat faster than the provider returns a page. */
-export async function probeSnapshot(
+class ProbeReadError extends Error {}
+
+/** One page per live poll. Only drain a finished probe, within the same read budget. */
+export function probeReader(
   provider: Pick<DeviceProvider, "backgroundTail">,
   h: SandboxHandle,
   tag: string,
-): Promise<string> {
-  const maxBytes = 65_536;
-  const page = await provider.backgroundTail(h, { tag, fromByte: 0, maxBytes }, signal());
-  // These ASCII probes fit in one page. Never discard evidence beyond the window.
-  assert(!page.truncated && page.nextByte < maxBytes, "probe output exceeded the snapshot window");
-  return page.stdout;
+) {
+  let text = "";
+  let fromByte = 0;
+  let calls = 0;
+  const limit = 65_536;
+  async function read(reader = provider) {
+    if (++calls > 1024) throw new ProbeReadError("probe tail call budget exhausted");
+    const maxBytes = Math.max(4, limit - fromByte);
+    const page = await reader.backgroundTail(h, { tag, fromByte, maxBytes }, signal());
+    // Probe commands emit ASCII. Both streams contribute to the provider's byte cursor.
+    const bytes = Buffer.byteLength(page.stdout) + Buffer.byteLength(page.stderr);
+    if (page.truncated || page.nextByte !== fromByte + bytes || page.nextByte > limit)
+      throw new ProbeReadError("probe output truncated or inconsistent byte window");
+    text += page.stdout;
+    fromByte = page.nextByte;
+    return bytes;
+  }
+  async function poll(reader = provider) {
+    await read(reader);
+    return text;
+  }
+  async function finish() {
+    while ((await read()) > 0) {
+      // A short page can still have a successor. Only an empty read confirms EOF.
+    }
+    return text;
+  }
+  async function afterNarrowing(mark: number, source: Pick<DeviceProvider, "backgroundStatus">) {
+    const lines = linesAfter(await poll(), mark);
+    if (lines.includes("reached")) return lines;
+    const status = await source.backgroundStatus(h, { tag }, signal());
+    if (status.state === "exited") return linesAfter(await finish(), mark);
+    return status.state === "running" && lines.length >= 3 ? lines : undefined;
+  }
+  return { poll, finish, afterNarrowing };
 }
 
 /** The complete probe lines of a {@link probeLoop} output. */
@@ -1316,6 +1348,7 @@ const cases: Case[] = [
     applies: allowlist,
     async run(env) {
       const tag = newTag();
+      const probe = probeReader(env.provider, env.h, tag);
       await env.provider.startBackground(
         env.h,
         env.request(
@@ -1327,9 +1360,7 @@ const cases: Case[] = [
       );
       try {
         await until("the background loop to reach example.com", async () =>
-          probeLines(await probeSnapshot(env.provider, env.h, tag)).includes("reached")
-            ? true
-            : undefined,
+          probeLines(await probe.poll()).includes("reached") ? true : undefined,
         );
         // a work call with an allowlist that excludes the target narrows the instance network
         const narrowing = parseExecResult(
@@ -1348,19 +1379,12 @@ const cases: Case[] = [
           isStaleFenceError,
           "StaleFenceError",
         );
-        const mark = (await probeSnapshot(env.provider, env.h, tag)).length;
+        const mark = (await probe.poll()).length;
         // either the loop keeps running and is refused, or the provider ended it (a valid way to
         // satisfy a narrowing it cannot apply in place); either way nothing reaches the target
-        const after = await until("the background loop to log refusals or end", async () => {
-          const lines = linesAfter(await probeSnapshot(env.provider, env.h, tag), mark);
-          // a reach after the mark already decides the case: stop waiting
-          if (lines.includes("reached") || lines.filter((l) => l === "refused").length >= 3)
-            return lines;
-          const status = await env.provider.backgroundStatus(env.h, { tag }, signal());
-          return status.state === "exited"
-            ? linesAfter(await probeSnapshot(env.provider, env.h, tag), mark)
-            : undefined;
-        });
+        const after = await until("the background loop to log refusals or end", () =>
+          probe.afterNarrowing(mark, env.provider),
+        );
         assert(
           !after.includes("reached"),
           `after the narrowing exec returned, the running loop must not reach example.com, got ${after.join(", ")}`,
@@ -1398,13 +1422,14 @@ const cases: Case[] = [
       const host = url.hostname;
       const other = host === "example.net" ? "example.org" : "example.net";
       const tag = newTag();
+      const probe = probeReader(env.provider, env.h, tag);
       // logs `open <line>` for every line the server streams, then `closed` once curl ends
       const holder =
         `curl -sN '${url.href}' 2>/dev/null | while IFS= read -r l; do echo "open $l"; done; ` +
         "echo closed";
       /** The server times of the beats the device logged, and whether it logged `closed`. */
-      const deviceLog = async () => {
-        const text = await probeSnapshot(env.provider, env.h, tag);
+      const deviceLog = async (finished = false) => {
+        const text = await (finished ? probe.finish() : probe.poll());
         const beats = [...text.matchAll(/^open beat \d+ (\d+)$/gm)].map((m) => Number(m[1]));
         return { beats, closed: /^closed$/m.test(text) };
       };
@@ -1450,8 +1475,10 @@ const cases: Case[] = [
         // the work is a valid way to satisfy a narrowing), or for a beat that decides the case
         const log = await until("the device to log the closed connection", async () => {
           const l = await deviceLog();
-          if (l.closed || l.beats.some((t) => t > deadline)) return l;
-          return (await stateOf(env, tag)) === "exited" ? await deviceLog() : undefined;
+          if (l.beats.some((t) => t > deadline)) return l;
+          return l.closed || (await stateOf(env, tag)) === "exited"
+            ? await deviceLog(true)
+            : undefined;
         });
         const late = log.beats.filter((t) => t > deadline);
         assert.deepEqual(
@@ -1485,6 +1512,7 @@ const cases: Case[] = [
       // created with an open network (wider than what follows); the loop's start narrows it
       const narrow = { publicNetwork: { allowlist: ["example.org"] } };
       const tag = newTag();
+      const probe = probeReader(env.provider, env.h, tag);
       await env.provider.startBackground(
         env.h,
         env.request(probeLoop("http://example.com/", markerOf(env.opts)), narrow, tag),
@@ -1493,7 +1521,7 @@ const cases: Case[] = [
       let fresh: DeviceProvider | undefined;
       try {
         const before = await until("the background loop to log refusals", async () => {
-          const lines = probeLines(await probeSnapshot(env.provider, env.h, tag));
+          const lines = probeLines(await probe.poll());
           return lines.length >= 2 ? lines : undefined;
         });
         assert(
@@ -1505,10 +1533,10 @@ const cases: Case[] = [
         // only calls that carry no rules, through the fresh object
         const status = await fresh.backgroundStatus(env.h, { tag }, signal());
         assert.equal(status.state, "running", "the fresh provider object sees the running loop");
-        const mark = (await probeSnapshot(fresh, env.h, tag)).length;
+        const mark = (await probe.poll(fresh)).length;
         const reader = fresh;
         const after = await until("more probes after the fresh provider object", async () => {
-          const lines = linesAfter(await probeSnapshot(reader, env.h, tag), mark);
+          const lines = linesAfter(await probe.poll(reader), mark);
           return lines.includes("reached") || lines.length >= 3 ? lines : undefined;
         });
         assert(
@@ -1523,11 +1551,9 @@ const cases: Case[] = [
           signal(),
         );
         assert.equal(widening.exitCode, 0, `the widening exec runs: ${output(widening)}`);
-        const mark2 = (await probeSnapshot(fresh, env.h, tag)).length;
+        const mark2 = (await probe.poll(fresh)).length;
         await until("the loop to reach example.com once the rules allow it", async () =>
-          linesAfter(await probeSnapshot(reader, env.h, tag), mark2).includes("reached")
-            ? true
-            : undefined,
+          linesAfter(await probe.poll(reader), mark2).includes("reached") ? true : undefined,
         );
       } finally {
         await (fresh ?? env.provider).kill(env.h, { tags: [tag] }, signal());

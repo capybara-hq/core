@@ -31,7 +31,7 @@ import {
   DEVICE_PROVIDER_BYPASS_PROBES,
   type DeviceProviderConformanceOptions,
   POLICY_FIXTURE_SKIP,
-  probeSnapshot,
+  probeReader,
   runDeviceProviderConformance,
 } from "../src/device-provider-conformance.js";
 
@@ -234,6 +234,25 @@ const RESIDUAL =
   "E2B metadata service reachable, returns 401 without a token; full isolation not claimed (plugins#521)";
 const PRIVATE_CASE = "a private host is refused, then admitted";
 
+it("drains short pages after exit before accepting a narrowed loop", async () => {
+  const output = "1 reached\n2 refused\n3 refused\n4 refused\n5 refused\n6 reached\n7 reached\n";
+  const offsets: number[] = [];
+  const provider: Pick<DeviceProvider, "backgroundTail" | "backgroundStatus"> = {
+    async backgroundTail(_, { fromByte }) {
+      offsets.push(fromByte);
+      const stdout = output.slice(fromByte, fromByte + 10);
+      return { stdout, stderr: "", nextByte: fromByte + stdout.length, truncated: false };
+    },
+    async backgroundStatus() {
+      return { state: "exited" };
+    },
+  };
+  const log = probeReader(provider, { id: "unused" }, "probe");
+  const mark = (await log.poll()).length;
+  expect(await log.afterNarrowing(mark, provider)).toContain("reached");
+  expect(offsets.at(-1)).toBe(output.length);
+});
+
 it("reads a live probe without chasing beats arriving between tail calls", async () => {
   let reads = 0;
   const provider: Pick<DeviceProvider, "backgroundTail"> = {
@@ -243,7 +262,7 @@ it("reads a live probe without chasing beats arriving between tail calls", async
       return { stdout, stderr: "", nextByte: fromByte + stdout.length, truncated: false };
     },
   };
-  expect(await probeSnapshot(provider, { id: "unused" }, "probe")).toBe(
+  expect(await probeReader(provider, { id: "unused" }, "probe").poll()).toBe(
     "open beat 1 1234567890123\n",
   );
 });
@@ -254,8 +273,23 @@ it("fails closed when a live probe snapshot may omit evidence", async () => {
     { truncated: false, nextByte: 65_536 },
   ]) {
     const provider = { backgroundTail: async () => ({ stdout: "", stderr: "", ...page }) };
-    await expect(probeSnapshot(provider, { id: "unused" }, "probe")).rejects.toThrow(/window/);
+    await expect(probeReader(provider, { id: "unused" }, "probe").poll()).rejects.toThrow(/window/);
   }
+});
+
+it("bounds a live probe that keeps growing even after reported exit", async () => {
+  const probe = probeReader(
+    {
+      async backgroundTail(_, { fromByte }) {
+        return { stdout: "x", stderr: "", nextByte: fromByte + 1, truncated: false };
+      },
+    },
+    { id: "unused" },
+    "probe",
+  );
+  expect(await probe.poll()).toBe("x");
+  expect(await probe.poll()).toBe("xx");
+  await expect(probe.finish()).rejects.toThrow(/budget/);
 });
 
 describe("legacy operation stop evidence", () => {
