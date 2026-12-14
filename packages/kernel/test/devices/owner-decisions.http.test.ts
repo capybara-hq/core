@@ -1,6 +1,8 @@
 import { randomUUID } from "node:crypto";
 import type { DeviceProvider } from "@capybara-hq/plugin-sdk";
 import { startTestPostgres, startTestRedis, type TestContainer } from "@capybara-hq/testing";
+import { getQueueToken } from "@nestjs/bullmq";
+import type { Queue } from "bullmq";
 import { sql } from "kysely";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { AutomationStore } from "../../src/automations/store.js";
@@ -8,6 +10,7 @@ import type { KernelSchemaDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import { coversExpansion, liveDelegation } from "../../src/devices/live-delegation.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
+import { MAINTENANCE_QUEUE_NAME } from "../../src/runtime/maintenance-queue.js";
 import { OperationRulesService } from "../../src/sandbox/operation-rules.js";
 import { browserPrivateHosts } from "../../src/sandbox/private-hosts.js";
 import { DeviceProviders } from "../../src/sandbox/providers.js";
@@ -15,6 +18,7 @@ import { ApprovalsService } from "../../src/tools/approvals.service.js";
 import { legacyDbFor } from "../helpers/conversations.js";
 import { sessionPrincipal } from "../helpers/http.js";
 import { accountsFor, apiTokensFor } from "../helpers/identity.js";
+import { drainOutbox } from "../helpers/outbox.js";
 import {
   createOrg,
   PW,
@@ -709,14 +713,18 @@ it("retires the exact logged-out enrollment without touching replacement authori
       .where("placement_id", "=", placement)
       .executeTakeFirst(),
   ).toEqual({ status: "retired", generation: 1 });
-  expect(
-    await db
-      .selectFrom("outbox")
-      .select("job_id")
-      .where("org_id", "=", orgId)
-      .where("job_id", "=", `device-grant-rotate-${placement}`)
-      .executeTakeFirst(),
-  ).toBeDefined();
+  // The after-commit dispatcher may have moved this job to Redis before the HTTP reply.
+  const jobId = `device-grant-rotate-${placement}`;
+  await drainOutbox(kernel.app, { jobId });
+  const maintenance = kernel.app.get<Queue>(getQueueToken(MAINTENANCE_QUEUE_NAME));
+  expect((await maintenance.getJob(jobId))?.data).toEqual({
+    orgId,
+    deviceId: id,
+    placementId: placement,
+    extension: "test",
+    service: "worker",
+    kind: "rotate",
+  });
   expect(
     await db
       .selectFrom("device_private_hosts")
@@ -837,6 +845,7 @@ it("retirement requires a matching owner and outstanding fence, makes no claim o
     .where("org_id", "=", orgId)
     .where("action", "=", "device.old_work_retired")
     .where("target", "=", deviceId)
+    .where(sql<boolean>`detail->>'fence'=${fence}`)
     .execute();
   expect(audit).toHaveLength(1);
   expect(audit[0]).toMatchObject({
