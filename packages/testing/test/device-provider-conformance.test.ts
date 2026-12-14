@@ -207,11 +207,17 @@ const FENCE_CASE = "allowlist publication rejects missing and stale fences acros
 const TIMEOUT_CASE =
   "background status distinguishes an ordinary exit 124 from a confirmed timeout";
 const SUSPEND_CASE = "a tag that ran never answers unknown, also across suspend and resume";
+const EXIT_OUTPUT = "foreground nonzero exit preserves both streams";
+const TIMEOUT_OUTPUT = "foreground timeout preserves both streams without an exit code";
+const KILL_OUTPUT = "foreground kill preserves both streams and fences replay";
 const NON_BYPASS = [
   "metadata is refused",
   "a private host is refused, then admitted",
   "a loopback listener is reached from a second exec",
   "writes are refused outside writeRoots",
+  EXIT_OUTPUT,
+  TIMEOUT_OUTPUT,
+  KILL_OUTPUT,
   "abort kills",
   "gone",
   "exec and startBackground refuse UUIDv4 tags",
@@ -1647,6 +1653,37 @@ const broken: {
     },
     fails: [fault === "paused loss" ? SUSPEND_CASE : TIMEOUT_CASE],
     error: fault === "missing confirmation" ? /confirm the controlled timeout/ : /timedOut/,
+  })),
+  ...(["lost stderr", "timeout success", "kill timeout", "replay"] as const).map((fault) => ({
+    label: `foreground evidence: ${fault}`,
+    provider: (): DeviceProvider => {
+      const p = fake();
+      let killed: string | undefined;
+      return {
+        ...p,
+        async exec(h, req, signal) {
+          if (fault === "replay" && killed === req.tag)
+            return p.exec(h, { ...req, tag: deviceExecTag(Date.now(), randomUUID()) }, signal);
+          const r = await p.exec(h, req, signal);
+          if (!r.stdout.startsWith("foreground-out")) return r;
+          if (fault === "lost stderr" && r.exitCode === 3) return { ...r, stderr: "" };
+          if (fault === "timeout success" && r.timedOut)
+            return { ...r, exitCode: 0, timedOut: false };
+          if (r.exitCode === null && !r.timedOut) {
+            killed = req.tag;
+            if (fault === "kill timeout") return { ...r, timedOut: true };
+          }
+          return r;
+        },
+      };
+    },
+    fails: [
+      fault === "lost stderr"
+        ? EXIT_OUTPUT
+        : fault === "timeout success"
+          ? TIMEOUT_OUTPUT
+          : KILL_OUTPUT,
+    ],
   })),
 ];
 
