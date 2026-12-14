@@ -200,3 +200,39 @@ it("narrows ports before publishing and commits new ports only after confirmatio
   expect(listener.updatePorts).toHaveBeenLastCalledWith(ports, expect.anything(), true);
   expect(open).toHaveBeenCalledOnce();
 });
+
+it("binds observations to the committed revision and its original host order", async () => {
+  const { manager, state, open, publish, route } = fixture();
+  let identity!: Parameters<Parameters<NetworkScopes["sync"]>[2]>[2];
+  const sync = (revision: number, hosts: string[]) =>
+    manager.sync(
+      { ...state, revision, scopes: [{ ...route, hosts }] },
+      { receivedAt: performance.now(), wallAt: Date.now(), transportBoundMs: 5000 },
+      async (_hosts, _live, get) => {
+        identity = get;
+        return open();
+      },
+      publish,
+    );
+  publish.mockImplementationOnce(async (e) => {
+    expect(() => identity("nas:443")).toThrow();
+    return { epoch: e.epoch, service: e.service, revision: e.revision };
+  });
+  await sync(1, ["other:443", "nas:443"]);
+  expect(identity("nas:443")).toEqual({
+    epoch: state.epoch,
+    service: state.service,
+    revision: 1,
+    scopeId: route.scopeId,
+    hostIndex: 1,
+  });
+  publish.mockImplementationOnce(async (e) => {
+    expect(identity("nas:443")).toMatchObject({ revision: 1, hostIndex: 1 });
+    return { epoch: e.epoch, service: e.service, revision: e.revision };
+  });
+  await sync(2, ["nas:443", "other:443"]);
+  expect(identity("nas:443")).toMatchObject({ revision: 2, hostIndex: 0 });
+  expect(() => identity("nas:80")).toThrow();
+  manager.reset();
+  expect(() => identity("nas:443")).toThrow();
+});

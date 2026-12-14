@@ -18,6 +18,7 @@ import {
 import { isDeviceAddress } from "../exec/local-address.js";
 import { privateHostSpec } from "../exec/runtime-config.js";
 
+import type { AccessReservation } from "./network-access.js";
 import type { NetworkTiming } from "./network-scopes.js";
 
 interface Guard {
@@ -104,6 +105,7 @@ export async function createNetworkProxy(
   dial = (ip: string, port: number) => connect(port, ip),
   interfaces = () =>
     Object.values(networkInterfaces()).flatMap((entries) => entries?.map((e) => e.address) ?? []),
+  reserve?: (authority: string) => AccessReservation,
 ): Promise<NetworkProxy> {
   const challenge = `Basic realm="${token()}"`;
   const username = token(),
@@ -161,7 +163,19 @@ export async function createNetworkProxy(
     const { ip, port } = target;
     const authorized = () => live() && (!target.local || granted(port));
     if (closed || !authorized() || client.destroyed || atCapacity()) throw Error();
-    const remote = track(dial(ip, port));
+    let reservation: AccessReservation | undefined;
+    if (!target.local && privateIP(ip)) {
+      if (!reserve) throw Error("Browser audit unavailable");
+      reservation = reserve(target.authority);
+    }
+    let remote: Socket;
+    try {
+      if (!authorized()) throw Error();
+      remote = track(dial(ip, port));
+    } catch (e) {
+      reservation?.cancel();
+      throw e;
+    }
     if (target.local) {
       for (const socket of [client, remote]) {
         localSockets.set(socket, port);
@@ -179,11 +193,19 @@ export async function createNetworkProxy(
       const timer = setTimeout(() => remote.destroy(), CONNECT_MS);
       remote.once("close", () => {
         clearTimeout(timer);
+        reservation?.cancel();
         reject(Error("Browser connection closed"));
       });
       remote.once("connect", () => {
         clearTimeout(timer);
-        resolve();
+        try {
+          reservation?.connected();
+          reservation = undefined;
+          resolve();
+        } catch (e) {
+          remote.destroy();
+          reject(e);
+        }
       });
     });
     if (!check()) throw Error();
@@ -230,7 +252,7 @@ export async function createNetworkProxy(
         !granted(port)
       )
         throw Error();
-      return { ip: host === "::1" ? "::1" : "127.0.0.1", port, url, local: true };
+      return { ip: host === "::1" ? "::1" : "127.0.0.1", port, url, local: true as const };
     }
     const publicAllowed =
       network === "open" ||
@@ -250,7 +272,7 @@ export async function createNetworkProxy(
         : privateIP(ip) && !validatePrivateHost(authority).length && allowed.has(authority))
     )
       throw Error();
-    return { ip, port, url, local: false };
+    return { ip, port, url, authority, local: false as const };
   }
   const server = createServer({ headersTimeout: 10000 }, async (req, res) => {
     res.setHeader("Connection", "close");

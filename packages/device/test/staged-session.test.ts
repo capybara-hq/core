@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { mkdir, mkdtemp, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -8,6 +9,8 @@ import WebSocket, { WebSocketServer } from "ws";
 import { createStagedSessionState, drainStagedSession, serveStagedSession } from "../src/client.js";
 import { createMacOperationBackend } from "../src/exec/mac-operation-backend.js";
 import type { MacWorkerRequest } from "../src/exec/operation-worker.js";
+import { NetworkAccessQueue } from "../src/services/network-access.js";
+import type { ServiceSupervisor } from "../src/services/supervisor.js";
 import {
   PROGRAM_RUN_ID,
   type StagedMachineControl,
@@ -35,6 +38,7 @@ async function fixture(
     readyCap?: number;
     /** The machine lifecycle (`create` / `stop`); absent: unsupported. */
     machine?: StagedMachineControl;
+    services?: ServiceSupervisor;
   } = {},
 ) {
   const root = await realpath(await mkdtemp(join(tmpdir(), "cap-output-session-")));
@@ -157,6 +161,7 @@ async function fixture(
     state,
     {},
     opts.machine,
+    opts.services,
   );
   if (negotiate) await expect.poll(() => session.ready()).toBeDefined();
   const request = (op: string, args: unknown, deadlineMs = 10000, key = String(++id)) => {
@@ -783,4 +788,37 @@ it("machine applies settings frame", async () => {
   expect(code).toBe(4400);
   expect(applied).toHaveLength(1);
   f.finish();
+});
+
+it("delivers Browser evidence independently and consumes direct committed receipts", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "cap-audit-"));
+  cleanups.push(() => rm(dir, { recursive: true, force: true }));
+  const networkAccess = new NetworkAccessQueue(dir, () => "e1", vi.fn());
+  const ack = vi.spyOn(networkAccess, "ack");
+  const services = {
+    networkAccess,
+    resetNetworks: vi.fn(),
+    setEventSink: vi.fn(),
+    clearEventSink: vi.fn(),
+  } as unknown as ServiceSupervisor;
+  const { socket } = await fixture(true, { services });
+  const message = once(socket, "message");
+  const identity = {
+    service: "browser.browser",
+    epoch: "e1",
+    revision: 1,
+    scopeId: randomUUID(),
+    hostIndex: 0,
+  };
+  networkAccess.reserve(identity).connected();
+  const [raw] = await message;
+  const frame = JSON.parse(raw.toString());
+  expect(frame).toEqual({
+    type: "event",
+    body: { ...identity, type: "service.network.access", operationId: expect.any(String) },
+  });
+  const receipt = { ...frame.body, type: "service.network.access.ack" };
+  socket.send(JSON.stringify(receipt));
+  await expect.poll(() => ack.mock.calls.length).toBe(1);
+  expect(ack).toHaveBeenCalledWith(expect.any(Function), receipt);
 });

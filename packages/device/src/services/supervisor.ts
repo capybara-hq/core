@@ -57,6 +57,7 @@ import {
 } from "./host-events.js";
 import { HOST_NETWORK_KEY } from "./host-launcher.js";
 import { type InstallCache, type InstallLease, validInstallKey } from "./install-cache.js";
+import { NetworkAccessQueue } from "./network-access.js";
 import { createNetworkProxy, loadNetworkGuard } from "./network-proxy.js";
 import { NetworkScopes } from "./network-scopes.js";
 import { Placements } from "./placements.js";
@@ -515,10 +516,16 @@ export class ServiceSupervisor {
   /** A consent check is running: a notification meanwhile is covered by the next poll. */
   private consentChecking = false;
 
+  readonly networkAccess: NetworkAccessQueue;
   /** Host service events kept until the provider acknowledges them (`<device dir>/svc-host-events`). */
   private readonly hostEvents: HostServiceEvents;
 
   constructor(private readonly o: ServiceSupervisorOptions) {
+    this.networkAccess = new NetworkAccessQueue(
+      join(o.deviceDir, "network-access"),
+      () => o.networkEpoch?.() ?? "",
+      o.warn ?? console.warn,
+    );
     this.placements = new Placements(o.deviceDir);
     this.aliasRoot = o.socketAliasRoot ?? defaultSocketAliasRoot();
     this.now = o.now ?? (() => new Date());
@@ -1024,7 +1031,7 @@ export class ServiceSupervisor {
         return await scopes.sync(
           snapshot,
           timing,
-          async (hosts, live) => {
+          async (hosts, live, identity) => {
             if (!guard) {
               const runtime = await acquireSealedRuntime(this.o.runtimeHash?.());
               try {
@@ -1036,7 +1043,15 @@ export class ServiceSupervisor {
               }
             }
             if (!live()) throw Error("Service network expired");
-            return createNetworkProxy(hosts, r.launchNetwork ?? { allowlist: [] }, guard, live);
+            return createNetworkProxy(
+              hosts,
+              r.launchNetwork ?? { allowlist: [] },
+              guard,
+              live,
+              undefined,
+              undefined,
+              (authority) => this.networkAccess.reserve(identity(authority)),
+            );
           },
           async (frame, lease) => {
             const wait = AbortSignal.any([signal, lease, AbortSignal.timeout(5000)]);

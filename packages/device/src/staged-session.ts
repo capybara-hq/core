@@ -5,6 +5,7 @@ import {
   type OperationRules,
   parseDialInKernelFrame,
   parseDialInMachineFrame,
+  type ServiceNetworkAccess,
 } from "@capybara-hq/plugin-sdk";
 import {
   DEVICE_DIAL_IN_PROTOCOL,
@@ -385,13 +386,20 @@ export function serveStagedSession(
   } satisfies DialInMachineFrame;
   let ready: { connectionId: string; maxFrameBytes: number; binary: boolean } | undefined;
   /** Sends an event body once the connection is ready; false when it is not or does not fit. */
-  const sendEvent = (body: DeviceConsentChanged | ServiceEventMessage): boolean => {
+  const sendEvent = (
+    body: DeviceConsentChanged | ServiceEventMessage | ServiceNetworkAccess,
+  ): boolean => {
     if (ready === undefined || socket.readyState !== socket.OPEN) return false;
     const raw = JSON.stringify({ type: "event", body });
     if (Buffer.byteLength(raw) > limit()) return false;
     socket.send(raw);
     return true;
   };
+  const accessSink = (body: ServiceNetworkAccess) =>
+    state.current === deliverHere &&
+    report.body.consent.epoch === body.epoch &&
+    socket.bufferedAmount < limit() &&
+    sendEvent(body);
   const eventSink = (m: ServiceEventMessage) => sendEvent(m);
   /** This connection's capacity: the kernel's effective one once ready, the credential's before. */
   const limit = () => ready?.maxFrameBytes ?? cap;
@@ -532,6 +540,7 @@ export function serveStagedSession(
         state.resetNetworks?.();
         state.resetNetworks = () => services?.resetNetworks();
         state.current = deliverHere;
+        services?.networkAccess.attach(accessSink);
         // host service events go on this connection now, the ones not yet acknowledged first
         services?.setEventSink(eventSink, () =>
           socket.close(1000, "Host service events unacknowledged; reconnecting"),
@@ -546,6 +555,10 @@ export function serveStagedSession(
       }
       if (!ready || state.current !== deliverHere)
         throw new Error("Wait for ready before sending requests");
+      if (envelope.type === "service.network.access.ack") {
+        services?.networkAccess.ack(accessSink, envelope);
+        return;
+      }
       if (envelope.type === "stop") {
         // a session served without the machine lifecycle (tests) has nothing to stop
         machine?.kernelStop?.(envelope.reason);
@@ -688,6 +701,7 @@ export function serveStagedSession(
     }
   });
   socket.on("close", () => {
+    services?.networkAccess.detach(accessSink);
     services?.clearEventSink(eventSink);
     streams.closeAll("connection closed");
     state.sockets.delete(credentialChanged);

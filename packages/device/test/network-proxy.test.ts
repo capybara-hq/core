@@ -21,6 +21,7 @@ afterEach(() => {
 });
 async function fixture(hosts: string[], address = "10.1.2.3", local?: () => string[]) {
   const seen: string[] = [];
+  const recorded: string[] = [];
   const target = createServer((req, res) => res.end(JSON.stringify(req.headers)));
   target.listen(0, "127.0.0.1");
   await once(target, "listening");
@@ -41,9 +42,10 @@ async function fixture(hosts: string[], address = "10.1.2.3", local?: () => stri
       return connect((target.address() as { port: number }).port, "127.0.0.1");
     },
     local,
+    (authority) => ({ connected: () => recorded.push(authority), cancel: () => {} }),
   );
   cleanup.push(() => proxy.close());
-  return { proxy, seen };
+  return { proxy, seen, recorded };
 }
 function auth(p: NetworkProxy) {
   return `Basic ${Buffer.from(`${p.proxy.username}:${p.proxy.password}`).toString("base64")}`;
@@ -312,6 +314,8 @@ it.each(["up", "down", "delayed HTTP"])(
         dialed();
         return direction === "delayed HTTP" ? remote : start();
       },
+      undefined,
+      () => ({ connected() {}, cancel() {} }),
     );
     cleanup.push(() => proxy.close());
     const accepted = once(target, "connection");
@@ -407,4 +411,79 @@ it("closes idle local tunnels at their own deadlines and gates wall jumps", asyn
   } finally {
     vi.useRealTimers();
   }
+});
+
+it("records only private HTTP and CONNECT successes", async () => {
+  const { proxy, recorded } = await fixture(["nas:443", "nas:80"]);
+  expect((await get(proxy, "nas")).status).toBe(200);
+  const c = await tunnel(proxy);
+  c.socket.destroy();
+  expect(c.status).toBe(200);
+  expect((await get(proxy, "other")).status).toBe(403);
+  const timing = { receivedAt: performance.now(), wallAt: Date.now(), transportBoundMs: 5000 };
+  proxy.updatePorts([{ port: 80, expiresAt: Date.now() + 30000 }], timing, true);
+  expect((await get(proxy, "localhost")).status).toBe(200);
+  expect(recorded).toEqual(["nas:80", "nas:443"]);
+  const pub = await fixture([], "8.8.8.8");
+  expect((await get(pub.proxy, "a.example.org")).status).toBe(200);
+  expect(pub.recorded).toEqual([]);
+});
+
+it("refuses unrecordable private traffic and cancels failed dials", async () => {
+  const guard = await loadNetworkGuard(guardPath, (_, __, cb) =>
+    cb(null, [{ address: "10.1.2.3", family: 4 }]),
+  );
+  const dial = vi.fn(() => {
+    throw Error();
+  });
+  const cancel = vi.fn(),
+    connected = vi.fn();
+  const reserve = vi
+    .fn(() => ({ connected, cancel }))
+    .mockImplementationOnce(() => {
+      throw Error();
+    });
+  const proxy = await createNetworkProxy(
+    ["nas:80"],
+    "open",
+    guard,
+    () => true,
+    dial,
+    undefined,
+    reserve,
+  );
+  cleanup.push(() => proxy.close());
+  expect((await get(proxy, "nas")).status).toBe(403);
+  expect(dial).not.toHaveBeenCalled();
+  expect((await get(proxy, "nas")).status).toBe(403);
+  expect(dial).toHaveBeenCalledOnce();
+  expect(cancel).toHaveBeenCalledOnce();
+  expect(connected).not.toHaveBeenCalled();
+});
+
+it("sends no application bytes if recording the connection fails", async () => {
+  const guard = await loadNetworkGuard(guardPath, (_, __, cb) =>
+    cb(null, [{ address: "10.1.2.3", family: 4 }]),
+  );
+  const received = vi.fn();
+  const target = createServer(received);
+  target.listen(0, "127.0.0.1");
+  await once(target, "listening");
+  cleanup.push(() => target.close());
+  const connected = vi.fn(() => {
+    throw Error();
+  });
+  const proxy = await createNetworkProxy(
+    ["nas:80"],
+    "open",
+    guard,
+    () => true,
+    () => connect((target.address() as { port: number }).port, "127.0.0.1"),
+    undefined,
+    () => ({ connected, cancel() {} }),
+  );
+  cleanup.push(() => proxy.close());
+  expect((await get(proxy, "nas")).status).toBe(403);
+  expect(connected).toHaveBeenCalledOnce();
+  expect(received).not.toHaveBeenCalled();
 });

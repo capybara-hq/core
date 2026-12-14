@@ -11,6 +11,7 @@ import {
   type ServiceNetworkSnapshot,
 } from "@capybara-hq/plugin-sdk";
 import { writePrivate } from "../state.js";
+import type { AccessIdentity } from "./network-access.js";
 import type { NetworkProxy } from "./network-proxy.js";
 
 export interface NetworkTiming {
@@ -20,7 +21,7 @@ export interface NetworkTiming {
 }
 interface Scope {
   id: string;
-  confirmed: boolean;
+  publication?: { ack: ServiceNetworkAck; hosts: string[] };
   hosts: string;
   listener: NetworkProxy;
 }
@@ -80,7 +81,7 @@ export class NetworkScopes {
   }
   allows(route: ServiceNetworkRoute) {
     const scope = this.scopes.get(route.conversationId);
-    return !!scope?.confirmed && scope.id === route.scopeId && this.live();
+    return !!scope?.publication && scope.id === route.scopeId && this.live();
   }
   private watch() {
     clearTimeout(this.timer);
@@ -113,7 +114,11 @@ export class NetworkScopes {
   async sync(
     value: ServiceNetworkSnapshot,
     timing: NetworkTiming,
-    open: (hosts: string[], live: () => boolean) => Promise<NetworkProxy>,
+    open: (
+      hosts: string[],
+      live: () => boolean,
+      identity: (authority: string) => AccessIdentity,
+    ) => Promise<NetworkProxy>,
     publish: (frame: ServiceNetworkEnvelope, signal: AbortSignal) => Promise<ServiceNetworkAck>,
     dialLoopback?: (port: number) => import("node:net").Socket,
   ): Promise<ServiceNetworkAck> {
@@ -188,14 +193,23 @@ export class NetworkScopes {
       for (const { conversationId, scopeId, hosts } of scopes) {
         let current = this.scopes.get(conversationId);
         if (!current) {
-          const listener = await open(hosts, () => this.live());
+          const listener = await open(
+            hosts,
+            () => this.live(),
+            (authority) => {
+              const scope = this.scopes.get(conversationId);
+              if (!scope?.publication || scope.id !== scopeId || !this.live()) invalid();
+              const hostIndex = scope.publication.hosts.indexOf(authority);
+              if (hostIndex < 0) invalid();
+              return { ...scope.publication.ack, scopeId, hostIndex };
+            },
+          );
           if (!this.live()) {
             listener.close();
             invalid();
           }
           current = {
             listener,
-            confirmed: false,
             id: scopeId,
             hosts: JSON.stringify([...hosts].sort()),
           };
@@ -216,7 +230,7 @@ export class NetworkScopes {
       this.lease = lease;
       for (const [conversation, scope] of this.scopes) {
         scope.listener.updatePorts(next.get(conversation)?.loopbackPorts ?? [], timing, true);
-        scope.confirmed = true;
+        scope.publication = { ack, hosts: next.get(conversation)?.hosts ?? [] };
       }
       this.pending = false;
       this.watch();
