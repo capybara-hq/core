@@ -3680,6 +3680,7 @@ export interface DeviceServiceNetworksTable {
       conversationId: string;
       scopeId: string;
       hosts: string[];
+      loopbackPorts?: import("@capybara-hq/plugin-sdk").ServiceNetworkLoopbackPort[];
       lastUsedAt: number;
       authority: string;
     }[]

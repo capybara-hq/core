@@ -187,6 +187,8 @@ describe("durable replacements", () => {
       await expect(tx.run(() => store.ack(next, { ...ack, revision: 2 }))).rejects.toThrow();
       const live = await read();
       expect(live?.pending).toBe(false);
+      await tx.run(() => networks.invalidate("o", "another-device"));
+      expect((await read())?.generation).toBe(live?.generation);
       expect(live?.scopes.map((s) => s.conversationId)).toEqual(["two"]);
       const jobs = await db
         .selectFrom("outbox")

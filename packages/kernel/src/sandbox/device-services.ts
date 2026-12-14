@@ -219,7 +219,7 @@ export class DeviceServices {
     );
   }
 
-  /** Old loopback grants are inert. A refresh only reapplies the service baseline. */
+  /** Port changes owe a separate scoped replacement. This refresh only reapplies the service baseline. */
   async refreshLoopback(
     orgId: string,
     deviceId: string,

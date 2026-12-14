@@ -32,9 +32,10 @@ import {
   rowOf,
 } from "./loopback-grant-records.js";
 import { LoopbackLivePorts } from "./loopback-live-ports.js";
-import { type PermissionAvailability, runtimeReportVerdict } from "./permission-availability.js";
+import type { PermissionAvailability } from "./permission-availability.js";
 import { PermissionFacts } from "./permission-facts.js";
 import { escalationCeilingWhy, escalationRuntimeWhy } from "./review/permission-candidate.js";
+import { BROWSER_SERVICE, invalidateServiceNetwork } from "./service-network-jobs.js";
 
 // the constants, types and plain functions live in a leaf module (no services imported), so
 // conversation deletion and ceiling writes import them without an import cycle
@@ -199,6 +200,8 @@ export class LoopbackGrants {
         ...(by.call !== undefined && { ...by.call }),
       },
     });
+    if (key.serviceId === BROWSER_SERVICE)
+      await invalidateServiceNetwork(db, this.outbox, key.orgId, key.deviceId);
     await oweRefresh(
       this.outbox,
       { orgId: key.orgId, deviceId: key.deviceId, serviceId: key.serviceId },
@@ -316,25 +319,12 @@ export class LoopbackGrants {
               layer: facts.box.layer.outsideSandbox,
               boundary: facts.box.boundary,
               description: facts.description,
-              changeHint: facts.changeHint,
             });
-    return loopbackRefusal(facts.box, facts.support, escalation);
+    return loopbackRefusal(facts.box, escalation);
   }
 
-  /**
-   * The refresh job. First it revokes the (device, service)'s live grants (reason
-   * `outside-sandbox-off`, audited) when the device refuses loopback grants now: a ceiling layer
-   * keeps running outside the sandbox off, or the provider's known support lacks
-   * `network.loopbackPorts` (a provider that lost it; {@link knownLoopbackRefusal}). A support
-   * not known (none stored, a failed read, or a closed one with an `unavailableReason`, as while a
-   * device re-binds) revokes nothing: grants are consents, and new ones are refused meanwhile.
-   * Then it sends the live set to an `ifRunning` ensure of the service
-   * (`DeviceServices.refreshLoopback`), always, so a revocation already recorded reaches the
-   * machine whatever the support says. A stopped service or instance needs nothing: its
-   * next ensure sends the set. A failed send owes a delayed follow-up
-   * ({@link oweLoopbackFollowUp}), so a narrowing never stays on a machine the kernel records as
-   * running because one send failed.
-   */
+  /** A narrowing revokes the affected grants and owes a scoped replacement.
+   * Baseline refreshes never publish the union of conversations' ports. */
   async refresh(data: LoopbackRefreshJobData, signal: AbortSignal): Promise<void> {
     const refused = knownLoopbackRefusal(
       await this.facts.deviceSandboxFacts(data.orgId, data.deviceId),
@@ -375,7 +365,8 @@ export class LoopbackGrants {
       .where("revoked_at", "is", null)
       .returning(["id", "org_id", "device_id", "service_id", "conversation_id", "port"])
       .execute();
-    // audited only: this job is the refresh their revocation would owe
+    if (rows.length && data.serviceId === BROWSER_SERVICE)
+      await invalidateServiceNetwork(this.db.db, this.outbox, data.orgId, data.deviceId);
     for (const r of rows)
       await audit(this.db.db, {
         actorAccountId: null,
@@ -468,6 +459,6 @@ export class LoopbackGrants {
 /** Why the device's runtime cannot run anything outside its sandbox now; null when it can. */
 function runtimeWhy(availability: PermissionAvailability): string | null {
   if (availability.state === "unsupported") return availability.reason;
-  if (availability.state === "supported") return runtimeReportVerdict(availability.report);
+
   return null;
 }

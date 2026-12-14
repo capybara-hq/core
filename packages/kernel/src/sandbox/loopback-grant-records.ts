@@ -4,7 +4,6 @@ import {
   LOOPBACK_DATABASE_PORTS,
   LOOPBACK_MAX_PORTS_PER_SERVICE,
   type LoopbackGrantSource,
-  type SandboxPermissionSupport,
 } from "@capybara-hq/plugin-sdk";
 import { type Selectable, sql } from "kysely";
 import type { DeviceLoopbackGrantsTable, KernelSchemaDb } from "../db/kernel-schema.js";
@@ -13,6 +12,7 @@ import { asPlatform } from "../infra/database/org-scope.js";
 import type { OutboxService } from "../infra/outbox/outbox.service.js";
 import { MAINTENANCE_QUEUE_NAME } from "../runtime/maintenance-queue.js";
 import type { DeviceSandbox } from "./device-sandbox.js";
+import { BROWSER_SERVICE, invalidateServiceNetwork } from "./service-network-jobs.js";
 
 /**
  * Loopback port grants (browser loopback port grants design §4, §6): one device service of a
@@ -143,38 +143,23 @@ export class LoopbackLimitError extends DeviceAccessError {
  */
 export function loopbackRefusal(
   box: DeviceSandbox,
-  support: SandboxPermissionSupport | null,
   escalationRefusal: string | null | undefined,
 ): string | null {
   if (escalationRefusal !== null && escalationRefusal !== undefined)
     return `running outside the sandbox is not possible here (${escalationRefusal})`;
-  if (support?.network.loopbackPorts !== true || !box.loopbackPorts)
+  if (!box.loopbackPorts)
     return "this device's provider cannot open a local port to a device service";
   return null;
 }
 
-/**
- * Whether the device refuses loopback grants now, as far as that is known: a ceiling layer keeps
- * running outside the sandbox off (`ceiling`), or a known, usable support lacks loopback ports
- * (`provider-support`: no `network.loopbackPorts`, an old capybara-device, or nothing run outside
- * the sandbox). A support not known (none stored, a failed read, or a closed one naming an
- * `unavailableReason`, as while a device re-binds) refuses nothing: grants are consents and are
- * kept until the support is known again. Null when nothing known refuses.
- */
-export function knownLoopbackRefusal(facts: {
+/** Keep loopback authority within the effective owner and platform ceiling. */
+export function knownLoopbackRefusal({
+  box,
+}: {
   box: DeviceSandbox;
-  support: SandboxPermissionSupport | null;
 }): "ceiling" | "provider-support" | null {
-  const { box, support } = facts;
-  // no run here: only the device's ceiling decides whether a call could run outside now
   if (!box.outsideSandbox && box.layer.outsideSandbox !== "provider") return "ceiling";
-  if (support === null || support.unavailableReason !== undefined) return null;
-  const refusal = loopbackRefusal(
-    box,
-    support,
-    box.outsideSandbox ? null : "the provider runs nothing outside the sandbox",
-  );
-  return refusal === null ? null : "provider-support";
+  return box.loopbackPorts ? null : "provider-support";
 }
 
 export const rowOf = (r: Selectable<DeviceLoopbackGrantsTable>): LoopbackGrantRow => ({
@@ -393,5 +378,9 @@ export async function endedGrants(
         grantId: r.id,
       });
   }
-  for (const { target, grantId } of owed.values()) await oweRefresh(outbox, target, `r${grantId}`);
+  for (const { target, grantId } of owed.values()) {
+    if (target.serviceId === BROWSER_SERVICE)
+      await invalidateServiceNetwork(db, outbox, target.orgId, target.deviceId);
+    await oweRefresh(outbox, target, `r${grantId}`);
+  }
 }

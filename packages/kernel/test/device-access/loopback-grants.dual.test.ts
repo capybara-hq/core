@@ -34,14 +34,13 @@ import {
   LoopbackLimitError,
   oweRefresh,
 } from "../../src/sandbox/loopback-grants.js";
+import { DeviceProviders } from "../../src/sandbox/providers.js";
 import { CommandReviewService } from "../../src/sandbox/review/review.service.js";
-import {
-  FAKE_PERMISSION_SUPPORT,
-  readFakeSandboxOps,
-  readFakeServiceLoopbackPorts,
-} from "../fixtures/plugins/device-fake/index.js";
+import { readFakeSandboxOps } from "../fixtures/plugins/device-fake/index.js";
 import { onlyBuiltins } from "../helpers/disabled-tools.js";
 import { accountsFor } from "../helpers/identity.js";
+import { seedOutsideConsent } from "../helpers/installed-evidence.js";
+import { LOOPBACK_PROVIDER, registerLoopbackProvider } from "../helpers/loopback-provider.js";
 import { testMembers } from "../helpers/members.js";
 import { MODEL_FAKE } from "../helpers/model-plugins.js";
 import {
@@ -116,6 +115,7 @@ beforeAll(async () => {
   b = await startKernel(cfg);
   // the echo service's launch passes the command review on whichever replica runs the call
   for (const k of [a, b]) {
+    registerLoopbackProvider(k.app.get(DeviceProviders), sandboxRoot);
     vi.spyOn(k.app.get(CommandReviewService), "review").mockResolvedValue({
       decision: "allow",
       by: "rule",
@@ -143,12 +143,10 @@ beforeAll(async () => {
       owner_kind: "personal",
       owner_account_id: accountId,
       name: "Box",
-      provider: "device-fake",
-      network_mode: "allowlist",
-      network_hosts: JSON.stringify(["a.dev"]),
-      report: JSON.stringify({ support: FAKE_PERMISSION_SUPPORT }),
+      provider: LOOPBACK_PROVIDER,
     })
     .execute();
+  await seedOutsideConsent(db, { orgId, deviceId, accountId });
   const res = await req({
     method: "POST",
     url: `/api/v1/orgs/${orgId}/agents`,
@@ -280,16 +278,14 @@ const settled = () =>
     "the refreshes settled",
   );
 
-/** What the refresh jobs run after `fn` settles add: their ensures and the sets they sent. */
+/** What the refresh jobs run after `fn` settles add: their baseline ensures. */
 async function refreshesOf(fn: () => Promise<unknown>) {
   await settled();
   const ensures = await ifRunningEnsures();
-  const sent = (await readFakeServiceLoopbackPorts(sandboxRoot)).length;
   await fn();
   await settled();
   return {
     ensures: (await ifRunningEnsures()) - ensures,
-    sent: (await readFakeServiceLoopbackPorts(sandboxRoot)).slice(sent),
   };
 }
 
@@ -364,8 +360,7 @@ describe("loopback port grants on two replicas", () => {
       (e) => e.payload.scopeKind === "loopback-port",
     );
     expect(reviews).toHaveLength(1);
-    // the re-run's own ensure already sent the granted port
-    expect(await readFakeServiceLoopbackPorts(sandboxRoot)).toContainEqual([3999]);
+    expect(await livePorts()).toEqual([3999]);
 
     await waitFor(async () => (await owedRefreshes()) === "0", 20_000, "the outbox delivered");
     expect(await pendingRefreshJobs()).toHaveLength(1);
@@ -378,7 +373,6 @@ describe("loopback port grants on two replicas", () => {
     );
     await waitFor(async () => (await owedRefreshes()) === "0", 20_000, "the outbox delivered");
 
-    const sentBefore = (await readFakeServiceLoopbackPorts(sandboxRoot)).length;
     const refreshesBefore = await ifRunningEnsures();
     await maintenance.resume();
     await waitFor(
@@ -387,7 +381,6 @@ describe("loopback port grants on two replicas", () => {
       "the refresh ran",
     );
     expect((await ifRunningEnsures()) - refreshesBefore).toBe(1);
-    expect((await readFakeServiceLoopbackPorts(sandboxRoot)).slice(sentBefore)).toEqual([[3999]]);
   });
 
   it("the expiry job runs once per tick across replicas", async () => {
@@ -433,7 +426,8 @@ describe("loopback port grants on two replicas", () => {
       (e) => (e.detail as { port?: number }).port === 4000,
     );
     expect(granted).toHaveLength(1);
-    expect(ran).toEqual({ ensures: 1, sent: [[4000]] });
+    expect(ran.ensures).toBe(1);
+    expect(await livePorts()).toEqual([4000]);
   });
 
   it("two replicas granting past the 32-port cap at once admit one", async () => {
@@ -455,7 +449,8 @@ describe("loopback port grants on two replicas", () => {
         await withOrgScope(orgId, () => b.app.get(LoopbackGrants).revoke(key(4000), accountId)),
       ).toBe(true);
     });
-    expect(ran).toEqual({ ensures: 1, sent: [before.filter((p) => p !== 4000)] });
+    expect(ran.ensures).toBe(1);
+    expect(await livePorts()).toEqual(before.filter((p) => p !== 4000));
     expect(await livePorts()).not.toContain(4000);
   });
 
@@ -472,11 +467,7 @@ describe("loopback port grants on two replicas", () => {
       });
       expect(res.statusCode, res.body).toBe(204);
     });
-    // the deleting transaction owes two changes (the revoke's and the root's ceiling bump); each
-    // sends the empty set
-    expect(ran.sent.length).toBeGreaterThan(0);
-    expect(ran.sent).toEqual(ran.sent.map(() => []));
-    expect(ran.ensures).toBe(ran.sent.length);
+    expect(ran.ensures).toBeGreaterThan(0);
     expect(await livePorts()).toEqual([]);
     const deleted = (await audits("device.loopback_revoked")).filter(
       (e) => (e.detail as { reason?: string }).reason === "conversation-deleted",

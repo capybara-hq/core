@@ -3,7 +3,6 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { SandboxPermissionSupport } from "@capybara-hq/plugin-sdk";
 import { startTestPostgres, startTestRedis, type TestContainer } from "@capybara-hq/testing";
 import { sql } from "kysely";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -16,13 +15,13 @@ import { DeviceAccessService } from "../../src/device-access/device-access.servi
 import { DeviceSiteGrants } from "../../src/device-access/site-grants.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { TransactionHost } from "../../src/infra/database/transaction-host.js";
-import { OrgSettingsService } from "../../src/orgs/settings.service.js";
 import { ExecutionRevoked } from "../../src/runtime/run-execution.js";
 import { Waits } from "../../src/runtime/waits.js";
 import { DeviceServices } from "../../src/sandbox/device-services.js";
 import { LoopbackGrants } from "../../src/sandbox/loopback-grants.js";
 import { SandboxOperationAuthority } from "../../src/sandbox/operation-authority.js";
 import { PermissionFacts } from "../../src/sandbox/permission-facts.js";
+import { DeviceProviders } from "../../src/sandbox/providers.js";
 import { ESCALATION_UNATTENDED_WHY } from "../../src/sandbox/review/permission-candidate.js";
 import { CommandReviewService } from "../../src/sandbox/review/review.service.js";
 import { ApprovalsService } from "../../src/tools/approvals.service.js";
@@ -36,14 +35,12 @@ import {
 import { addressLayerNote, serviceAskedNote } from "../../src/tools/network-asks.js";
 import { ToolPipeline } from "../../src/tools/pipeline.js";
 import { fakeDeviceAccessCalls } from "../fixtures/extensions/fake-device-access/index.js";
-import {
-  FAKE_PERMISSION_SUPPORT,
-  readFakeServiceLoopbackPorts,
-} from "../fixtures/plugins/device-fake/index.js";
 import { scriptRules } from "../fixtures/plugins/model-script/index.js";
 import { legacyDbFor } from "../helpers/conversations.js";
 import { onlyBuiltins } from "../helpers/disabled-tools.js";
 import { accountsFor } from "../helpers/identity.js";
+import { seedOutsideConsent } from "../helpers/installed-evidence.js";
+import { LOOPBACK_PROVIDER, registerLoopbackProvider } from "../helpers/loopback-provider.js";
 import { testMembers } from "../helpers/members.js";
 import { MODEL_FAKE } from "../helpers/model-plugins.js";
 import {
@@ -72,7 +69,7 @@ import {
  * grant is written for the conversation's root and the call runs again in the next attempt.
  * `fake-device-access`'s `navigate` reports the loopback refusal of a `http://127.0.0.1:…` URL on
  * the first invocation of a call and loads the page on the re-run; with `service: true` it starts
- * the echo service first (every ensure sends the service's live loopback set to `device-fake`).
+ * the echo service first. Only Browser can receive private network scopes.
  */
 
 const FAKE_DEVICE_ACCESS = fileURLToPath(
@@ -114,6 +111,7 @@ beforeAll(async () => {
   ownerId = (await accountsFor(db).createLocal({ login: "owner", password: PW, displayName: "O" }))
     .id;
   const owner = await session(k, "owner");
+  registerLoopbackProvider(k.app.get(DeviceProviders), sandboxRoot);
   orgId = await createOrgWithProviders(k, owner);
   await enableExtensions(raw, orgId, "fake-device-access");
   // the org's effective hosts take cdn.example.org (the device's own list holds only a.dev)
@@ -171,12 +169,10 @@ beforeEach(async () => {
       owner_kind: "personal",
       owner_account_id: accountId,
       name: "Box",
-      provider: "device-fake",
-      network_mode: "allowlist",
-      network_hosts: JSON.stringify(["a.dev"]),
-      report: JSON.stringify({ support: FAKE_PERMISSION_SUPPORT }),
+      provider: LOOPBACK_PROVIDER,
     })
     .execute();
+  await seedOutsideConsent(db, { orgId, deviceId, accountId });
   const res = await req({
     method: "POST",
     url: `/api/v1/orgs/${orgId}/agents`,
@@ -303,19 +299,13 @@ const startedAttempts = async (conversationId = s.conversationId) =>
       .execute()
   ).map((e) => Number(e.idem_key?.split(":")[3] ?? 1));
 
-const sentCount = async () => (await readFakeServiceLoopbackPorts(sandboxRoot)).length;
-const sentSince = async (from: number) =>
-  (await readFakeServiceLoopbackPorts(sandboxRoot)).slice(from);
-
-/** The provider's support as the facts read it, with `over` applied. */
-function supportOverride(over: (s: SandboxPermissionSupport) => SandboxPermissionSupport) {
+function refuseLoopback() {
   const facts = k.app.get(PermissionFacts);
   const original = facts.deviceSandboxFacts.bind(facts);
   vi.spyOn(facts, "deviceSandboxFacts").mockImplementation(async (...args) => {
     const f = await original(...args);
     return {
       ...f,
-      support: f.support === null ? null : over(f.support),
       box: { ...f.box, loopbackPorts: false },
     };
   });
@@ -607,7 +597,6 @@ describe("site action asks", () => {
 describe("loopback port asks", () => {
   it("full access grants the port with no person and reruns the call", async () => {
     await profile("full-access");
-    const from = await sentCount();
     await navigate();
     await waitForTerminal(db, s.conversationId, 1, 30_000);
     const evs = await eventsOf(db, s.conversationId);
@@ -639,7 +628,7 @@ describe("loopback port asks", () => {
       approval_id: null,
     });
     expect(g?.run_id).toBe(reviewed?.runId);
-    expect(await sentSince(from)).toContainEqual([3999]);
+    expect(g?.revoked_at).toBeNull();
     expect(await asks()).toEqual([]);
   });
 
@@ -842,7 +831,7 @@ describe("loopback port asks", () => {
     await profile("request-approval");
     await navigate();
     const ask = await nextAsk();
-    supportOverride((sup) => ({ ...sup, network: { ...sup.network, loopbackPorts: false } }));
+    refuseLoopback();
     const res = await decide(ask.id, { decision: "approve", scope: "session" });
     expect(res.statusCode).toBe(409);
     expect((res.json() as { error: { code: string } }).error.code).toBe(
@@ -880,31 +869,18 @@ describe("loopback port asks", () => {
   });
 
   describe("refuses with a note when outside-sandbox is off, an unattended run, or the provider lacks support", () => {
-    it("the org's outside-sandbox setting is off", async () => {
+    it("the owner withdrew outside-sandbox consent", async () => {
       await profile("full-access");
-      const before = await db
-        .selectFrom("orgs")
-        .select("settings")
-        .where("id", "=", orgId)
-        .executeTakeFirstOrThrow();
-      await withOrgScope(orgId, () =>
-        k.app.get(OrgSettingsService).update(orgId, { outsideSandbox: "off" }, ownerId),
-      );
-      try {
-        await navigate();
-        await waitForTerminal(db, s.conversationId, 1, 30_000);
-      } finally {
-        await db
-          .updateTable("orgs")
-          .set({ settings: JSON.stringify(before.settings) })
-          .where("id", "=", orgId)
-          .execute();
-      }
+      await db
+        .updateTable("device_owner_consents")
+        .set({ revoked_at: new Date(), revoked_reason: "owner" })
+        .where("org_id", "=", orgId)
+        .where("device_id", "=", s.deviceId)
+        .execute();
+      await navigate();
+      await waitForTerminal(db, s.conversationId, 1, 30_000);
       const [r] = await results();
-      expect(r?.content).toContain(
-        "[network] 127.0.0.1:3999 is a local port on the device. Local ports stay closed to the browser because running outside the sandbox is not possible here (",
-      );
-      expect(r?.content).toMatch(/organization/);
+      expect(r?.content).toContain("Local ports stay closed to the browser");
       expect(r?.content).not.toContain('sandbox: "escalated"');
       expect(await asks()).toEqual([]);
       expect(await grants()).toEqual([]);
@@ -980,7 +956,7 @@ describe("loopback port asks", () => {
 
     it("the provider lacks support", async () => {
       await profile("full-access");
-      supportOverride((sup) => ({ ...sup, network: { ...sup.network, loopbackPorts: false } }));
+      refuseLoopback();
       await navigate();
       await waitForTerminal(db, s.conversationId, 1, 30_000);
       const [r] = await results();

@@ -5,6 +5,7 @@ import {
   parseServiceNetworkSnapshot,
   SERVICE_NETWORK_MAX_HOSTS,
   SERVICE_NETWORK_MAX_SCOPES,
+  type ServiceNetworkLoopbackPort,
   type ServiceNetworkRoute,
   type ServiceNetworkSnapshot,
 } from "@capybara-hq/plugin-sdk";
@@ -15,6 +16,7 @@ import { BROWSER_SERVICE } from "./service-networks.js";
 
 export type NetworkRow = Selectable<DeviceServiceNetworksTable>;
 export interface Decisions {
+  loopbackPorts?: ServiceNetworkLoopbackPort[];
   conversationId: string;
   decisions: { id: string; host: string }[];
 }
@@ -138,6 +140,7 @@ export function buildReplacement(
         authority: digest,
         lastUsedAt: old?.lastUsedAt ?? now,
         hosts: destinations(input),
+        ...(input.loopbackPorts && { loopbackPorts: input.loopbackPorts }),
       };
     })
     .sort((a, b) =>
@@ -148,11 +151,16 @@ export function buildReplacement(
     epoch: binding.epoch,
     revision: (prior?.snapshot.revision ?? 0) + 1,
     expiresAt: now + NETWORK_LEASE_MS,
-    scopes: scopes.map(({ conversationId, scopeId, hosts }) => ({
-      conversationId,
-      scopeId,
-      hosts,
-    })),
+    scopes: scopes.map(wireScope),
   });
   return { ...binding, scopes, snapshot };
+}
+
+export function wireScope({
+  conversationId,
+  scopeId,
+  hosts,
+  loopbackPorts,
+}: NetworkRow["scopes"][number]) {
+  return { conversationId, scopeId, hosts, ...(loopbackPorts && { loopbackPorts }) };
 }

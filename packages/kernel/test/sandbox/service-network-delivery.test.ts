@@ -23,6 +23,7 @@ import { ServiceNetworks } from "../../src/sandbox/service-networks.js";
 
 vi.mock("../../src/sandbox/sandbox.service.js", () => ({ SandboxService: class {} }));
 
+vi.mock("../../src/sandbox/permission-facts.js", () => ({ PermissionFacts: class {} }));
 let pg: TestContainer, raw: ReturnType<typeof createDb>;
 beforeAll(async () => {
   pg = await startTestPostgres();
@@ -69,13 +70,18 @@ it("binds the authenticated owner to live approvals, retries a lost receipt and 
         revisionKey: `rev:browser@1#${revision.sha512}`,
         sha256: null,
         signal,
-        permissions: { permissions: { deviceAccess: { services: ["browser"] } } },
+        permissions: {
+          permissions: { deviceAccess: { services: ["browser"], loopbackPorts: true } },
+        },
       }),
     } as unknown as ExtensionRegistry;
     const authority = new ServiceNetworkAuthority(
       db,
       tx,
       new PermissionAuthorityLock(db, tx, new XactLock(db, tx)),
+      {
+        deviceSandboxFacts: async () => ({ box: { loopbackPorts: true, outsideSandbox: true } }),
+      } as unknown as import("../../src/sandbox/permission-facts.js").PermissionFacts,
       registry,
     );
     const sent: ServiceNetworkSnapshot[] = [];
@@ -332,6 +338,51 @@ it("binds the authenticated owner to live approvals, retries a lost receipt and 
     }
     expect(sent).toHaveLength(sentBefore + 1);
     expect(sent.at(-1)?.scopes.map((s) => s.conversationId)).toEqual(["one", "two"]);
+    const ids = () => sent.at(-1)?.scopes.map((s) => s.scopeId);
+    const original = ids();
+    const ports = () => sent.at(-1)?.scopes.map((s) => s.loopbackPorts?.map((p) => p.port));
+    await sql`
+      INSERT INTO capybara.device_loopback_grants(id,org_id,device_id,service_id,conversation_id,port,source,expires_at)
+      VALUES ('g','o','d','browser.browser','one',3999,'owner-panel',now()+interval '1 hour'),
+      ('h','o','d','browser.browser','one',4000,'owner-panel',now()+interval '2 hours'),
+      ('expired','o','d','browser.browser','two',4010,'owner-panel',now()-interval '1 second'),
+      ('other','o','d','other.browser','two',4001,'owner-panel',now()+interval '1 hour');
+      UPDATE capybara.extension_revision_grants SET keys='["permissions.deviceaccess:browser","permissions.deviceaccess.loopbackports"]' WHERE plugin='browser';
+    `.execute(raw);
+    await delivery.deliver(await job());
+    expect(ports()).toEqual([undefined, undefined]);
+    await sql`
+      UPDATE capybara.device_machines SET consent=jsonb_set(consent,'{outsideSandbox}','true') WHERE device_id='d';
+      INSERT INTO capybara.device_owner_consents(id,org_id,device_id,account_id,machine_id,epoch,kind,decision)
+      SELECT 'consent','o','d','a',id,'test','outsideSandbox','{}' FROM capybara.device_machines WHERE device_id='d';
+    `.execute(raw);
+    await delivery.deliver(await job());
+    expect(ports()).toEqual([[3999, 4000], undefined]);
+    const expiries = sent.at(-1)?.scopes[0]?.loopbackPorts?.map((p) => p.expiresAt) ?? [];
+    expect(expiries[1]).toBeGreaterThan(expiries[0] ?? 0);
+    expect(ids()).toEqual(original);
+    const generation = await job();
+    await tx.run(async () => {
+      const ended = await db
+        .updateTable("device_loopback_grants")
+        .set({ revoked_at: new Date(), revoke_reason: "revoked" })
+        .where("org_id", "=", "o")
+        .where("id", "=", "g")
+        .returningAll()
+        .execute();
+      const { endedGrants } = await import("../../src/sandbox/loopback-grant-records.js");
+      await endedGrants(db.db, outbox, ended, "revoked", "a");
+    });
+    expect(await job()).not.toEqual(generation);
+    await delivery.deliver(await job());
+    expect(ports()).toEqual([[4000], undefined]);
+    expect(ids()).toEqual(original);
+    await sql`UPDATE capybara.extension_revision_grants SET keys='["permissions.deviceaccess:browser"]' WHERE plugin='browser'`.execute(
+      raw,
+    );
+    await delivery.deliver(await job());
+    expect(ports()).toEqual([undefined, undefined]);
+    expect(ids()).toEqual(original);
     const slowJob = await job();
     const start = performance.now();
     const clock = vi.spyOn(performance, "now").mockReturnValue(start);

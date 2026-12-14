@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import {
   type DeviceServiceStatus,
   parseServiceNetworkSnapshot,
@@ -20,6 +21,7 @@ import {
   type NetworkRow,
   type Replacement,
   unavailable,
+  wireScope,
 } from "./service-network-snapshot.js";
 import {
   NETWORK_DISPATCH_MIN_MS,
@@ -41,11 +43,7 @@ function stored(row: NetworkRow): Replacement {
       service,
       revision: Number(row.revision),
       expiresAt: row.expires_at.getTime(),
-      scopes: scopes.map(({ conversationId, scopeId, hosts }) => ({
-        conversationId,
-        scopeId,
-        hosts,
-      })),
+      scopes: scopes.map(wireScope),
     }),
   };
 }
@@ -157,7 +155,7 @@ export class ServiceNetworkDelivery {
     if (!row?.scopes.length && !row?.pending && !requested?.decisions.length) return;
     if (!supported) throw unavailable();
     const grant = await this.authority.provenance(who.orgId, call?.caller);
-    const provenance = identity(grant, status);
+    const provenance = identity(grant?.key, status);
     if (call && !provenance) throw unavailable();
     const prior = row && stored(row);
     const same =
@@ -180,12 +178,9 @@ export class ServiceNetworkDelivery {
       inputs.push(
         id === requested?.conversationId ? requested : await this.authority.decisions(who, id),
       );
-    const next = buildReplacement(
-      { ...who, provenance },
-      boundedInputs(inputs, requested?.conversationId),
-      Date.now(),
-      prior,
-    );
+    const live = boundedInputs(inputs, requested?.conversationId);
+    if (grant?.loopback) await this.authority.ports(who, live);
+    const next = buildReplacement({ ...who, provenance }, live, Date.now(), prior);
     if (
       call &&
       row &&
@@ -193,7 +188,11 @@ export class ServiceNetworkDelivery {
       !row.pending &&
       row.expires_at.getTime() > Date.now() + 10000 &&
       next.scopes.length === row.scopes.length &&
-      next.scopes.every((s, i) => s.scopeId === row.scopes[i]?.scopeId)
+      next.scopes.every(
+        (s, i) =>
+          s.scopeId === row.scopes[i]?.scopeId &&
+          isDeepStrictEqual(s.loopbackPorts, row.scopes[i]?.loopbackPorts),
+      )
     )
       return;
     return this.ledger.stage(who, next);
@@ -223,9 +222,19 @@ export class ServiceNetworkDelivery {
       throw unavailable();
     if (row.scopes.length) {
       const grant = await this.authority.provenance(who.orgId, call?.caller);
-      if (!grant || identity(grant, status) !== row.provenance) throw unavailable();
-      for (const scope of row.scopes)
-        exactRoute(row.scopes, await this.authority.decisions(who, scope.conversationId));
+      if (!grant || identity(grant?.key, status) !== row.provenance) throw unavailable();
+      const inputs: Decisions[] = [];
+      for (const scope of row.scopes) {
+        const input = await this.authority.decisions(who, scope.conversationId);
+        exactRoute(row.scopes, input);
+        inputs.push(input);
+      }
+      if (grant.loopback) await this.authority.ports(who, inputs);
+      const now = Date.now();
+      for (const [i, input] of inputs.entries()) {
+        const expected = row.scopes[i]?.loopbackPorts?.filter((p) => p.expiresAt > now) ?? [];
+        if (!isDeepStrictEqual(input.loopbackPorts ?? [], expected)) throw unavailable();
+      }
     }
     return row;
   }
@@ -306,7 +315,7 @@ export class ServiceNetworkDelivery {
       )
         throw unavailable();
       const grant = await this.authority.provenance(who.orgId, call.caller);
-      if ((call.caller && !call.trusted()) || !grant || JSON.parse(row.provenance)[0] !== grant)
+      if ((call.caller && !call.trusted()) || !grant || JSON.parse(row.provenance)[0] !== grant.key)
         throw unavailable();
       await this.ledger.touch(row, route.scopeId);
     }

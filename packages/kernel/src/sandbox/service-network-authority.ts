@@ -1,7 +1,8 @@
+import { DEVICE_LOOPBACK_PORTS_KEY } from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable } from "@nestjs/common";
 import { sql } from "kysely";
 import type { DeviceAccessCaller } from "../device-access/device-access.service.js";
-import { readEnrollment } from "../devices/owner-consent.js";
+import { readEnrollment, serverAllows } from "../devices/owner-consent.js";
 import { assertDeviceSettled } from "../dial-in/settlement.js";
 import { isExtensionEnabled } from "../extensions/enabled.js";
 import { ExtensionRegistry } from "../extensions/registry.js";
@@ -10,6 +11,7 @@ import { KernelDb } from "../infra/database/kernel-db.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { PermissionAuthorityLock } from "./permission-authority-lock.js";
+import { PermissionFacts } from "./permission-facts.js";
 import { browserPrivateHosts } from "./private-hosts.js";
 import type { Owner, Target } from "./service-network-ledger.js";
 import { type Decisions, reviewedBrowser, unavailable } from "./service-network-snapshot.js";
@@ -29,6 +31,7 @@ export class ServiceNetworkAuthority {
     @Inject(KernelDb) private readonly kdb: KernelDb,
     @Inject(TransactionHost) readonly txHost: TransactionHost,
     @Inject(PermissionAuthorityLock) private readonly locks: PermissionAuthorityLock,
+    @Inject(PermissionFacts) private readonly facts: Pick<PermissionFacts, "deviceSandboxFacts">,
     @Inject(ExtensionRegistry) private readonly registry: ExtensionRegistry,
   ) {}
 
@@ -184,12 +187,54 @@ export class ServiceNetworkAuthority {
       })
     )
       return;
-    return JSON.stringify([
-      live.revisionKey,
-      grant.generation,
-      grant.review_hash,
-      install?.install_generation,
-    ]);
+    const loopback =
+      permissions.loopbackPorts === true &&
+      grant.keys.includes(DEVICE_LOOPBACK_PORTS_KEY) &&
+      !grant.disabled_keys.includes(DEVICE_LOOPBACK_PORTS_KEY) &&
+      !grant.retired_keys.includes(DEVICE_LOOPBACK_PORTS_KEY);
+    return {
+      loopback,
+      key: JSON.stringify([
+        live.revisionKey,
+        grant.generation,
+        grant.review_hash,
+        install?.install_generation,
+      ]),
+    };
+  }
+
+  /** Only supplement already-private scopes. Never inherit a root or service-wide union. */
+  @Transactional({ propagation: "mandatory" })
+  async ports(who: Owner, inputs: Decisions[]) {
+    if (!inputs.length) return;
+    const { orgId, deviceId } = who;
+    const db = this.kdb.db;
+    const grants = await db
+      .selectFrom("device_loopback_grants")
+      .select(["conversation_id", "port", "expires_at"])
+      .where("org_id", "=", orgId)
+      .where("device_id", "=", deviceId)
+      .where("service_id", "=", BROWSER_SERVICE)
+      .where(
+        "conversation_id",
+        "in",
+        inputs.map((i) => i.conversationId),
+      )
+      .where("revoked_at", "is", null)
+      .where("expires_at", ">", sql<Date>`clock_timestamp()`)
+      .orderBy("port")
+      .execute();
+    if (!grants.length || !(await serverAllows(db, who, "outsideSandbox"))) return;
+    const { box } = await this.facts.deviceSandboxFacts(orgId, deviceId);
+    if (!box.outsideSandbox || !box.loopbackPorts) return;
+    for (const input of inputs) {
+      const ports = grants
+        .filter(
+          (r) => r.conversation_id === input.conversationId && r.expires_at.getTime() > Date.now(),
+        )
+        .map((r) => ({ port: r.port, expiresAt: r.expires_at.getTime() }));
+      if (ports.length) input.loopbackPorts = ports;
+    }
   }
 
   @Transactional({ propagation: "mandatory" })
