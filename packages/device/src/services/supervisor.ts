@@ -1409,12 +1409,18 @@ export class ServiceSupervisor {
         if (code !== "ENOENT" && code !== "ECONNREFUSED") throw error;
         conn = await this.dial(await this.revive(name, r), signal);
       }
+      let cancelFirst: (() => void) | undefined;
       try {
+        // The dispatch fsync can outlast either the grant or the host binding.
+        if (admission) cancelFirst = this.placements.dispatch(admission);
         signal.throwIfAborted();
         if (route && (!r.scopes?.allows(route) || r.stopping || this.running.get(name) !== r))
           throw new ServiceSpecError("Service network scope retired");
         const active = this.running.get(name);
-        if (active?.spec.host && !this.hostHolds(name, active))
+        if (
+          (admission && (active !== r || r.stopping)) ||
+          (active?.spec.host && !this.hostHolds(name, active))
+        )
           throw Error("Host authority withdrawn");
         const envelope =
           kind === "request"
@@ -1427,11 +1433,12 @@ export class ServiceSupervisor {
               })
             : Buffer.from(JSON.stringify({ kind }));
         const frame = encodeServiceMessage(envelope);
-        if (admission) this.placements.dispatch(admission);
+        cancelFirst = undefined;
         conn.write(frame);
       } catch (error) {
         conn.destroy();
-        if (admission) this.placements.abandonUnsent(admission);
+        if (cancelFirst) cancelFirst();
+        else if (admission) this.placements.abandonUnsent(admission);
         throw error;
       }
       return conn;

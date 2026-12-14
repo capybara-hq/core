@@ -286,42 +286,36 @@ const ignoreGone = (send: () => void) => {
   }
 };
 // Darwin ps exposes a masked kernel pointer for sess. Ask getsid for each PID.
-// A PID can exit between ps and getsid. Confirm ESRCH independently and take
-// another snapshot for children it could have forked. Anything else fails closed.
-const SNAPSHOT = `
+// A PID missing at getsid could have forked since ps. Discard the entire pass,
+// including the last pass, if any live row loses its session evidence.
+export const DARWIN_SNAPSHOT = `
 import os, subprocess
-for attempt in range(2):
+for attempt in range(8):
     ps = subprocess.Popen(['/bin/ps','-axo','pid=,ppid=,pgid=,stat=,lstart='],stdout=subprocess.PIPE,text=True)
     data = ps.communicate()[0]
     if ps.returncode:
         raise RuntimeError('Process table unavailable')
     rows = []
-    changed = False
-    for line in data.splitlines():
-        pid = int(line.split()[0])
-        status = line.split()[3]
-        if pid == ps.pid or status.startswith('Z') or 'E' in status:
-            continue
-        try:
-            sid = os.getsid(pid)
-        except ProcessLookupError:
-            try:
-                os.kill(pid, 0)
-            except ProcessLookupError:
-                changed = True
+    try:
+        for line in data.splitlines():
+            fields = line.split()
+            pid = int(fields[0])
+            if pid == ps.pid or fields[3].startswith('Z') or 'E' in fields[3]:
                 continue
-            raise
-        rows.append(str(sid)+' '+line)
-    if not changed:
-        break
-print(*rows, sep='\\n')
+            rows.append(str(os.getsid(pid))+' '+line)
+    except ProcessLookupError:
+        continue
+    print(*rows, sep='\\n')
+    break
+else:
+    raise RuntimeError('Unstable Darwin process table')
 `;
 export const macOrphanProcesses: OrphanProcesses = {
   list: () =>
     new Promise((resolve, reject) => {
       execFile(
         "/usr/bin/python3",
-        ["-I", "-S", "-c", SNAPSHOT],
+        ["-I", "-S", "-c", DARWIN_SNAPSHOT],
         {
           encoding: "utf8",
           timeout: 10_000,

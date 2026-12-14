@@ -1,10 +1,15 @@
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseDialInKernelFrame } from "@capybara-hq/plugin-sdk";
 import { afterEach, expect, it } from "vitest";
+import {
+  DARWIN_SNAPSHOT,
+  parseProcessTable,
+  verifyMacCompletion,
+} from "../src/exec/mac-orphans.js";
 import { reapLegacyHosts, settleLegacyOperations } from "../src/legacy-settlement.js";
 import { writePrivate } from "../src/state.js";
 import { legacyJournal, proof } from "./helpers/legacy-journal.js";
@@ -19,6 +24,52 @@ function journal(identity: unknown) {
   legacyJournal(dir, identity);
   return dir;
 }
+it.runIf(process.platform === "darwin")(
+  "discards every unstable Darwin pass before proving live or legacy exit",
+  async () => {
+    const pid = 1000001;
+    const identity = { pid, token: "old", launchedAtMs: 10005 };
+    const dir = journal(identity);
+    const fake = `
+import os, subprocess
+class Sample:
+    pid = 9
+    returncode = 0
+    def __init__(self,*args,**kwargs): pass
+    def communicate(self):
+        return ('1 0 1 Ss Sat Nov 21 09:00:00 2026\\n1000002 1 1000002 S Sat Nov 21 09:00:00 2026',None)
+def session(pid):
+    if pid == 1: return 1
+    raise ProcessLookupError()
+subprocess.Popen = Sample
+os.getsid = session
+`;
+    const result = spawnSync("/usr/bin/python3", ["-I", "-S", "-c", fake + DARWIN_SNAPSHOT], {
+      encoding: "utf8",
+    });
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain("Unstable Darwin process table");
+    expect(result.stdout).toBe("");
+    let unstable = true;
+    const processes = {
+      list: async () => {
+        if (unstable) throw Error("Unstable Darwin process table");
+        return parseProcessTable("1000001 1000003 1 1000003 S Sat Nov 21 09:00:00 2026", true);
+      },
+      pause: async () => {},
+      signal: () => {},
+      killGroup: () => {},
+    };
+    const legacy = () =>
+      settleLegacyOperations(dir, "d", "darwin", proof(), "credential", processes);
+    const live = () => verifyMacCompletion(identity, false, processes);
+    await expect(legacy()).rejects.toThrow(/Unstable/);
+    await expect(live()).rejects.toThrow(/Unstable/);
+    unstable = false;
+    expect(await legacy()).toBe(false);
+    await expect(live()).rejects.toThrow(/pending/);
+  },
+);
 it("withholds only the operation with a reparented survivor in another process group", async () => {
   const pid = 1000001;
   const dir = journal({ pid });

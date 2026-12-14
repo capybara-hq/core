@@ -177,6 +177,12 @@ export class Placements {
     if (!b.unsent?.includes(tree.treeId)) return;
     b.unsent = b.unsent.filter((id) => id !== tree.treeId);
     writePrivate(this.file(tree.service), JSON.stringify(b));
+    // The serialized caller may use this only until its first write attempt.
+    return () => {
+      b.pending = b.pending.filter((id) => id !== tree.treeId);
+      b.stopped.push(tree.treeId);
+      writePrivate(this.file(tree.service), JSON.stringify(b));
+    };
   }
   abandonUnsent(tree: TreeStop) {
     const b = this.read(tree.service);

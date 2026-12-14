@@ -1383,6 +1383,100 @@ it.each(["withdraw", "stop"])(
     expect(store.read(KEY)?.placementId).toBe("next");
   },
 );
+it.each(["expire", "retry", "short", "withdraw", "abort"])(
+  "rechecks grant and authority after dispatch fsync (%s)",
+  async (mode) => {
+    const f = await fixture({ watch: false });
+    allow(f.consent);
+    const name = "local-agents.agents";
+    const ensure = hostEnsure();
+    ensure.spec.name = name;
+    expect(await serveServiceOp(f.supervisor, ensure, signal())).toMatchObject({ ok: true });
+    const tree = { service: name, placementId: "p", treeId: "dispatch" } as const;
+    const store = new Placements(f.deviceDir);
+    if (mode === "retry") store.reserve(tree);
+    const ctl = new AbortController();
+    const frames: Uint8Array[] = [];
+    const dial = vi
+      .spyOn(f.supervisor as unknown as { dial(): Promise<unknown> }, "dial")
+      .mockResolvedValueOnce({
+        write(frame: Uint8Array) {
+          frames.push(frame);
+          throw Error("write attempted");
+        },
+        destroy() {},
+      });
+    const original = Placements.prototype.dispatch;
+    let elapsed = 0;
+    const now = Date.now();
+    const wall = vi.spyOn(Date, "now").mockImplementation(() => now + elapsed);
+    const mono = vi.spyOn(performance, "now").mockImplementation(() => elapsed);
+    const dispatch = vi.spyOn(Placements.prototype, "dispatch").mockImplementationOnce(function (
+      this: Placements,
+      work,
+    ) {
+      const cancel = original.call(this, work);
+      elapsed = mode === "short" ? 30 : mode === "withdraw" || mode === "abort" ? 0 : 300;
+      if (mode === "withdraw") f.consent.set("hostServices", false);
+      if (mode === "abort") ctl.abort(Error("aborted"));
+      return cancel;
+    });
+    try {
+      const sent = f.supervisor.request(name, bytes("x"), {
+        signal: ctl.signal,
+        timeoutMs: 5000,
+        timing: { receivedAt: 0, wallAt: now, transportBoundMs: 5000 },
+        admission: {
+          ...tree,
+          initiator: "agent",
+          agent: "claude",
+          mode: "auto",
+          orgId: "org",
+          accountId: "owner",
+          deviceId: "device",
+          conversationId: "conversation",
+          taskId: "task",
+          root: "~/project",
+          cwd: "~/project/work",
+          action: { kind: "launch", messageId: "m" },
+          deadline: {
+            lineageId: "lineage",
+            revision: 1,
+            expiresAt: now + 60000,
+            remainingMs: 5100,
+          },
+        },
+      });
+      await expect(sent).rejects.toThrow(
+        mode === "short"
+          ? /write attempted/
+          : mode === "abort"
+            ? /aborted/
+            : mode === "withdraw"
+              ? /withdrawn/
+              : /expired/,
+      );
+      expect(dispatch).toHaveBeenCalledOnce();
+    } finally {
+      wall.mockRestore();
+      mono.mockRestore();
+      dispatch.mockRestore();
+      dial.mockRestore();
+    }
+    expect(frames).toHaveLength(mode === "short" ? 1 : 0);
+    if (mode === "short")
+      expect(
+        JSON.parse(
+          Buffer.from(frames[0] as Uint8Array)
+            .subarray(4)
+            .toString(),
+        ).admission.deadline.remainingMs,
+      ).toBe(70);
+    const ambiguous = mode === "short" || mode === "retry";
+    expect(store.read(name)?.pending).toEqual(ambiguous ? [tree.treeId] : []);
+    expect(store.read(name)?.stopped).toEqual(ambiguous ? [] : [tree.treeId]);
+  },
+);
 it.each(["failed dial", "crash", "retry"])(
   "recovers only provably unsent reservations after %s",
   async (mode) => {
