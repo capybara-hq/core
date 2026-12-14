@@ -1,5 +1,10 @@
 import { randomUUID } from "node:crypto";
-import { type DeviceServiceSpec, deviceServiceFilesDigest } from "@capybara-hq/plugin-sdk";
+import {
+  DEFAULT_SANDBOX_ROOTS,
+  type DeviceServiceSpec,
+  deviceServiceFilesDigest,
+} from "@capybara-hq/plugin-sdk";
+import { fakeHostServiceHandler } from "@capybara-hq/testing";
 import type { KernelSchemaDb } from "../../src/db/kernel-schema.js";
 import { waitFor } from "../helpers/runs.js";
 
@@ -47,4 +52,24 @@ export async function approveFixture(
         ...(kind === "service" && { service, files_digest: deviceServiceFilesDigest(spec.files) }),
       })
       .execute();
+}
+
+export function hostMachine(deviceId: string, machineId: string, extension: string) {
+  return fakeHostServiceHandler(
+    deviceId,
+    extension,
+    (body) => {
+      const { op } = body as { op: string };
+      if (op === "create")
+        return {
+          roots: {
+            ...DEFAULT_SANDBOX_ROOTS,
+            workspace: `/home/me/.capybara/workspace/${deviceId}`,
+          },
+        };
+      if (op === "resume") return { state: "resumed" };
+      return {};
+    },
+    machineId,
+  );
 }

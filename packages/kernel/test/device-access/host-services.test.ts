@@ -11,7 +11,6 @@ import {
 } from "@capybara-hq/plugin-sdk";
 import {
   FakeDialInMachine,
-  fakeHostServiceHandler,
   fakeHostServiceRunning,
   setFakeHostConsent,
   startTestPostgres,
@@ -95,7 +94,7 @@ import {
   waitFor,
   waitForTerminal,
 } from "../helpers/runs.js";
-import { approveFixture, hostCeiling } from "./host-fixture.js";
+import { approveFixture, hostCeiling, hostMachine } from "./host-fixture.js";
 
 /**
  * Host device services (local agents spec, Part 1): a platform extension's service on its owner's
@@ -215,7 +214,7 @@ interface Machine {
   credential: string;
 }
 
-type Handler = ReturnType<typeof fakeHostServiceHandler>;
+type Handler = ReturnType<typeof hostMachine>;
 
 /**
  * Connects a fake machine for the device; its hello says whether its owner allows outside work,
@@ -233,7 +232,7 @@ async function connect(
     hello: { consent: consentOf({ outsideSandbox }), ...extra },
   });
   open.push(machine);
-  machine.onRequest(wrap(fakeHostServiceHandler(m.deviceId, EXT, undefined, m.machineId)));
+  machine.onRequest(wrap(hostMachine(m.deviceId, m.machineId, EXT)));
   await waitFor(
     async () => (await redis.get(deviceLeaseKey(m.deviceId))) !== null,
     10_000,

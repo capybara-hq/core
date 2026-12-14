@@ -216,13 +216,14 @@ export class HostIntents {
         })
         .returning("expires_at")
         .executeTakeFirstOrThrow();
+      if (!created.expires_at) throw staleDecision();
       if (first)
         await this.outbox.add({
           ...externalCallJob(
             { orgId: w.orgId, conversationId: first.conversationId, call: "start", seq: 1 },
             `consent-${id}-expiry`,
           ),
-          runAt: created.expires_at ?? undefined,
+          runAt: created.expires_at,
         });
       return null;
     }

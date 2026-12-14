@@ -57,7 +57,7 @@ import {
   type TestKernel,
   waitFor,
 } from "../helpers/runs.js";
-import { approveFixture, hostCeiling } from "./host-fixture.js";
+import { approveFixture, hostCeiling, hostMachine } from "./host-fixture.js";
 
 /**
  * Host service stops across replicas (device model simplification phase 1, review focus 5):
@@ -154,7 +154,7 @@ async function connectToB(
     hello: { consent: consent ?? hostCeiling },
   });
   open.push(machine);
-  machine.onRequest(fakeHostServiceHandler(device.deviceId, EXT, undefined, device.machineId));
+  machine.onRequest(hostMachine(device.deviceId, device.machineId, EXT));
   await waitFor(
     async () => (await redis.get(deviceLeaseKey(device.deviceId))) !== null,
     10_000,
@@ -527,7 +527,7 @@ it("delivers the owner's exact local launch and answer across replicas and fence
   const service = "local-agents.agents";
   const { deviceId, accountId, machineId } = m;
   setFakeHostConsent(deviceId, service, true);
-  const handle = fakeHostServiceHandler(deviceId, EXT, undefined, machineId);
+  const handle = hostMachine(deviceId, machineId, EXT);
   const received: ServiceAdmission[] = [];
   m.machine.onRequest(async (raw) => {
     const result = await handle(raw);
