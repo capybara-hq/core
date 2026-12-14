@@ -36,6 +36,7 @@ export function finishRun(
     // runs finished by hand ask for nothing: no waits to cancel
     { cancelPendingIn: async () => [] },
     { cancelPendingIn: async () => [] },
+    { recoverBashIn: async () => {} },
   ).finish(a);
 }
 
