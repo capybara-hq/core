@@ -432,7 +432,7 @@ describe("device authorization", () => {
     expect(v).toMatchObject({
       name: "Laptop",
       dialIn: true,
-      provider: "fake-dial-in",
+      provider: { id: "fake-dial-in" },
       online: false,
       machine: { name: "grant-mbp", os: "darwin", programVersion: "0.1.0" },
     });
@@ -1008,7 +1008,7 @@ describe("a dial-in device's sandbox network", () => {
     const m = await member();
     const g = await login(m.req, "Laptop");
     expect(await envView(m.req, g.deviceId)).toMatchObject({
-      provider: "fake-dial-in",
+      provider: { id: "fake-dial-in" },
       dialIn: true,
       machine: { name: MACHINE.name },
     });
