@@ -4,6 +4,10 @@ import type { ContentBlock, ModelMessage } from "@capybara-hq/plugin-sdk";
 export const UNKNOWN_RESULT_TEXT =
   "Result unknown: the call was interrupted before a result was recorded. Verify the outcome before retrying.";
 
+/** The device was dispatched, but its command result cannot be established. */
+export const UNCERTAIN_COMMAND_TEXT =
+  "This command may have run. Its outcome is unknown. Do not repeat it without checking.";
+
 type ToolResult = Extract<ContentBlock, { type: "tool_result" }>;
 
 /**

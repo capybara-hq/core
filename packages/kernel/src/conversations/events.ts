@@ -1624,6 +1624,8 @@ export const ConversationEventSchema = z.discriminatedUnion("type", [
       toolKey: z.string(),
       content: z.string(),
       isError: z.boolean(),
+      /** Recovery after dispatch with no confirmed command outcome. */
+      recovery: z.literal("uncertain").optional(),
       outputId: z.string().optional(),
       contentTypes: z.array(z.string()).optional(),
       /**
