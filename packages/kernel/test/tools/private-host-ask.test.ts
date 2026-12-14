@@ -5,6 +5,8 @@ import {
   type OperationRules,
 } from "@capybara-hq/plugin-sdk";
 import { startTestPostgres, startTestRedis, type TestContainer } from "@capybara-hq/testing";
+import { getQueueToken } from "@nestjs/bullmq";
+import type { Queue } from "bullmq";
 import { Redis } from "ioredis";
 import { sql } from "kysely";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -21,15 +23,17 @@ import { reconstructRequest } from "../../src/evals/reconstruct.js";
 import { takeSnapshot, toEvents } from "../../src/evals/snapshot.js";
 import { buildTrajectory } from "../../src/evals/trajectory.js";
 import { KernelConfigService } from "../../src/infra/config/kernel-config.service.js";
+import { KernelDb } from "../../src/infra/database/kernel-db.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { TransactionHost } from "../../src/infra/database/transaction-host.js";
+import { MAINTENANCE_QUEUE_NAME } from "../../src/runtime/maintenance-queue.js";
 import { assistantIdemKey } from "../../src/runtime/model-call.js";
 import { ProviderRegistry } from "../../src/runtime/providers.js";
 import { ExecutionRevoked, RunExecution } from "../../src/runtime/run-execution.js";
 import { Waits } from "../../src/runtime/waits.js";
 import { PermissionAuthorityLock } from "../../src/sandbox/permission-authority-lock.js";
 import { PrivateHostKills } from "../../src/sandbox/private-host-kills.js";
-import { DevicePrivateHosts } from "../../src/sandbox/private-hosts.js";
+import { DevicePrivateHosts, privateHostRevokeJobId } from "../../src/sandbox/private-hosts.js";
 import { DeviceProviders } from "../../src/sandbox/providers.js";
 import { NETWORK_ASK_CANCELLED_NOTE } from "../../src/tools/approvals.service.js";
 import {
@@ -970,25 +974,43 @@ describe("the owed kill of a revoked host", () => {
     s.dev.killFails = true;
     await revoke(hostId);
     expect(await killState(hostId)).toEqual({ kill_tags: [tag], kill_acked_at: null });
+    // A separate operation revoke can send the same tag. Check the original job's own retries.
+    const maintenance = k.app.get<Queue>(getQueueToken(MAINTENANCE_QUEUE_NAME));
+    const jobId = privateHostRevokeJobId(hostId);
+    await waitFor(
+      async () => ((await maintenance.getJob(jobId))?.attemptsMade ?? 0) >= 2,
+      30_000,
+      "the kill retried",
+    );
+    expect(kills.filter((t) => t.includes(tag)).length).toBeGreaterThanOrEqual(2);
+    expect(await killState(hostId)).toEqual({ kill_tags: [tag], kill_acked_at: null });
+
     await sql`UPDATE capybara.device_private_hosts
       SET revoked_at = now() - interval '11 minutes'
       WHERE id = ${hostId}`.execute(raw);
     const sweep = k.app.get(PrivateHostKills);
-    expect(await sweep.runOnce()).toBe(1);
-    const reowed = await db
-      .selectFrom("outbox")
-      .select("job_id")
-      .where("job_id", "like", `device-private-host-revoke-${hostId}-w%`)
-      .execute();
-    expect(reowed).toHaveLength(1);
-    // the job is retried while the machine refuses; the row stays owed
-    await waitFor(
-      async () => kills.filter((t) => t.includes(tag)).length >= 2,
-      30_000,
-      "the kill retried",
+    // Inspect the sweep's row before commit, while the relay cannot deliver and delete it.
+    await withOrgScope(orgId, () =>
+      k.app.get(TransactionHost).run(async () => {
+        expect(await sweep.runOnce()).toBe(1);
+        const reowed = await k.app
+          .get(KernelDb)
+          .selectFrom("outbox")
+          .select(["queue", "job_name", "data", "org_id"])
+          .where("job_id", "like", `${jobId}-w%`)
+          .execute();
+        expect(reowed).toEqual([
+          {
+            queue: MAINTENANCE_QUEUE_NAME,
+            job_name: "device-private-host-revoke",
+            data: { orgId, deviceId: s.deviceId, hostId },
+            org_id: orgId,
+          },
+        ]);
+      }),
     );
     expect((await killState(hostId)).kill_acked_at).toBeNull();
-    // a late acknowledgement clears it; the sweep owes it no more
+    // A late acknowledgement clears it. The sweep owes it no more.
     s.dev.killFails = false;
     await waitFor(
       async () => (await killState(hostId)).kill_acked_at !== null,
