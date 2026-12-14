@@ -3,7 +3,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { type DeviceProvider, StaleFenceError, ToolError } from "@capybara-hq/plugin-sdk";
+import { type DeviceProvider, StaleFenceError } from "@capybara-hq/plugin-sdk";
 import { startTestPostgres, startTestRedis, type TestContainer } from "@capybara-hq/testing";
 import { Redis } from "ioredis";
 import { sql } from "kysely";
@@ -12,44 +12,31 @@ import { KernelConfigSchema } from "../../src/config/schema.js";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { migrate } from "../../src/db/migrator.js";
 import { createDb } from "../../src/db/pool.js";
-import { ApiError } from "../../src/errors.js";
+import type { ApiError } from "../../src/errors.js";
 import { SandboxLockLostError } from "../../src/sandbox/leases.js";
 import type { SandboxService } from "../../src/sandbox/sandbox.service.js";
 import {
   mapSandboxError,
   SANDBOX_CREATE_FAILED_TEXT,
-  SANDBOX_OPEN_NETWORK_REFUSED_TEXT,
 } from "../../src/tools/builtins/sandbox/common.js";
 import {
   createFakeSandbox,
   FAKE_REFUSAL_SECRET,
   type FakeSandboxOptions,
-  fakeSandboxMeta,
   fakeSandboxState,
   readFakeSandboxLimits,
   readFakeSandboxOps,
-  removeFakeSandbox,
-  setFakeSandboxDelays,
-  setFakeSandboxNetwork,
   setFakeSandboxRefuseOpenEgress,
 } from "../fixtures/plugins/device-fake/index.js";
 import { truncateTables } from "../helpers/db.js";
 import {
   managedUse,
   type SandboxServiceDeps,
-  sandboxLeasesFor,
   sandboxServiceFor,
   seedDevice,
 } from "../helpers/sandbox.js";
 
-/**
- * Device modes and limits on cloud devices (auto mode spec §4.2, §4.3): an instance records the
- * mode and network kind it was made with; a use that finds another effective value updates the
- * instance (`update`), or recreates it on the kept files, or (a provider whose limits are fixed at
- * its file system, without `update`) keeps it and reports a pending file reset. A NULL record (an
- * instance made before auto mode) differs once. The host list, cpu and memory never trigger it.
- */
-
+/** Publication and recovery of per-operation network rules on cloud devices. */
 let pgc: TestContainer;
 let rdc: TestContainer;
 let raw: ReturnType<typeof createDb>;
@@ -185,18 +172,16 @@ const ops = async (op: string) => (await readFakeSandboxOps(root)).filter((o) =>
 describe("creation records the effective mode and network", () => {
   it("a device follows the org: auto mode with the open public network, sandbox with the allowlist", async () => {
     const s = service();
-    const a = await use(s);
-    expect((await fakeSandboxMeta(root, a.h.id))?.limits).toMatchObject({
-      network: { kind: "open-public" },
-    });
+    await use(s);
+    expect((await readFakeSandboxLimits(root)).at(-1)?.rules?.publicNetwork).toBe("open");
     expect(await modeOf()).toBe("auto");
     expect(await networkKindOf()).toBe("open-public");
 
     const other = await seedDevice(raw, orgId);
     await setAutoMode("off");
-    const b = await use(s, undefined, other);
-    expect((await fakeSandboxMeta(root, b.h.id))?.limits).toMatchObject({
-      network: { kind: "allowlist" },
+    await use(s, undefined, other);
+    expect((await readFakeSandboxLimits(root)).at(-1)?.rules?.publicNetwork).toMatchObject({
+      allowlist: expect.any(Array),
     });
     expect(await modeOf(other)).toBe("sandbox");
     expect(await networkKindOf(other)).toBe("allowlist");
@@ -204,134 +189,25 @@ describe("creation records the effective mode and network", () => {
 });
 
 describe("a changed mode on use", () => {
-  it("update answers updated: the same instance, the new limits, no restart", async () => {
-    provider = fake({ updateMode: "updated" });
+  it("resume carries current rules before the instance becomes usable", async () => {
+    const base = fake();
+    let network: unknown;
+    provider = {
+      ...base,
+      async resume(h, args, sig) {
+        network = args.rules.publicNetwork;
+        return base.resume(h, args, sig);
+      },
+    };
     const s = service();
     const first = await use(s);
-    await setAutoMode("off");
-    const state = await s.limitsState({ orgId, deviceId });
-    expect(state.applied).toMatchObject({ mode: "auto", network: { kind: "open-public" } });
-    expect(state.effective).toMatchObject({ mode: "sandbox", network: { kind: "allowlist" } });
-    expect(state.pendingNextUse).toBe(true);
-    expect(state.pendingFilesReset).toBe(false);
-    const again = await use(s);
-    expect(again.h).toEqual(first.h);
-    expect(again.info).toMatchObject({ fresh: false, restarted: false });
-    expect(await ops("update")).toEqual([["update", first.h.id, "updated"]]);
-    const updates = (await readFakeSandboxLimits(root)).filter((e) => e.op === "update");
-    expect(updates.map((e) => e.limits.network.kind)).toEqual(["allowlist"]);
-    expect(await modeOf()).toBe("sandbox");
-    expect((await s.limitsState({ orgId, deviceId })).pendingNextUse).toBe(false);
-    // applied once: the next use takes a shared lease and changes nothing
-    await use(s);
-    expect(await ops("update")).toHaveLength(1);
-    expect(await ops("create")).toHaveLength(1);
-  });
-
-  it("update answers recreate: the instance is recreated on the kept files with a restart", async () => {
-    provider = fake({ updateMode: "recreate" });
-    const s = service();
-    const first = await use(s);
-    const fs = (await fakeSandboxMeta(root, first.h.id))?.fileSystem;
+    expect(await s.suspendIdle(new Date(Date.now() + 86400000))).toBe(1);
     await setAutoMode("off");
     const again = await use(s);
-    expect(again.h).not.toEqual(first.h);
-    expect(again.info).toMatchObject({ fresh: true, restarted: true });
-    expect(await ops("update")).toEqual([["update", first.h.id, "recreate"]]);
-    expect(await ops("destroy")).toEqual([["destroy", first.h.id]]);
-    expect(await ops("create-fs")).toHaveLength(1);
-    const meta = await fakeSandboxMeta(root, again.h.id);
-    expect(meta?.fileSystem).toBe(fs);
-    expect(meta?.limits).toMatchObject({ network: { kind: "allowlist" } });
-    expect(await modeOf()).toBe("sandbox");
-  });
-
-  it("no update (Docker today): destroy and create on the same files, files kept", async () => {
-    const s = service();
-    const first = await use(s);
-    const fsOf = async (id: string) => (await fakeSandboxMeta(root, id))?.fileSystem;
-    const fs = await fsOf(first.h.id);
-    await setAutoMode("off");
-    const again = await use(s);
-    expect(again.info).toMatchObject({ fresh: true, restarted: true });
-    expect(await fsOf(again.h.id)).toBe(fs);
-    expect(await ops("create")).toHaveLength(2);
-    expect(await modeOf()).toBe("sandbox");
-  });
-
-  it("a suspended instance is resumed, then gets the new mode", async () => {
-    provider = fake({ updateMode: "updated" });
-    const s = service();
-    const first = await use(s);
-    await s.suspendIdle(new Date(Date.now() + 24 * 60 * 60_000));
-    expect(await ops("suspend")).toHaveLength(1);
-    await setAutoMode("off");
-    const again = await use(s);
-    expect(again.h).toEqual(first.h);
+    expect(again.h.id).toBe(first.h.id);
+    expect(network).toMatchObject({ allowlist: expect.any(Array) });
     expect(await ops("resume")).toHaveLength(1);
-    expect(await ops("update")).toEqual([["update", first.h.id, "updated"]]);
-    expect(await modeOf()).toBe("sandbox");
-  });
-
-  it("limits fixed at the file system, no update: keeps running as is, pending a file reset", async () => {
-    provider = fake({ limitsApplyAt: "fileSystem" });
-    const s = service();
-    const first = await use(s);
-    expect(await modeOf()).toBe("auto");
-    await setAutoMode("off");
-    const again = await use(s);
-    expect(again.h).toEqual(first.h);
-    expect(again.info).toMatchObject({ fresh: false, restarted: false });
-    expect(await ops("create")).toHaveLength(1);
-    expect(await modeOf()).toBe("auto");
-    const state = await s.limitsState({ orgId, deviceId });
-    expect(state).toMatchObject({ pendingNextUse: false, pendingFilesReset: true });
-    // a file reset applies it
-    await s.resetFileSystem(deviceId);
-    expect(await record()).toBeNull();
-    await use(s);
-    expect(await modeOf()).toBe("sandbox");
-    expect((await s.limitsState({ orgId, deviceId })).pendingFilesReset).toBe(false);
-  });
-
-  it("limits fixed at the file system, update answers recreate: recorded unapplied, not retried", async () => {
-    provider = fake({ limitsApplyAt: "fileSystem", updateMode: "recreate" });
-    const s = service();
-    const first = await use(s);
-    await setAutoMode("off");
-    const again = await use(s);
-    expect(again.h).toEqual(first.h);
-    expect(await ops("create")).toHaveLength(1);
-    const rec = (await record()) as { unapplied?: { mode?: string } };
-    expect(rec.unapplied).toMatchObject({ mode: "sandbox", network: { kind: "allowlist" } });
-    expect((await s.limitsState({ orgId, deviceId })).pendingFilesReset).toBe(true);
-    await use(s);
-    expect(await ops("update")).toHaveLength(1);
-  });
-
-  it("a mode changed while a use waits for the lease is applied before that use runs", async () => {
-    provider = fake({ updateMode: "updated" });
-    const leases = sandboxLeasesFor({ redis, log: {}, pollMs: 20 });
-    const s = sandboxServiceFor({
-      db,
-      redis,
-      providers: () => [{ plugin: "device-fake", version: "1.0.0", impl: provider }],
-      config: () => config,
-      log,
-      lockPollMs: 20,
-      leases,
-    });
-    const first = await use(s);
-    // another holder (a sweep) has the device alone: the use reads its limits, then waits
-    const ex = await leases.tryExclusive(deviceId);
-    expect(ex).not.toBeNull();
-    const waiting = use(s);
-    await new Promise((r) => setTimeout(r, 150));
-    await setAutoMode("off");
-    await ex?.release();
-    const again = await waiting;
-    expect(again.h).toEqual(first.h);
-    expect(await ops("update")).toEqual([["update", first.h.id, "updated"]]);
+    expect(await ops("stat")).toHaveLength(0);
     expect(await modeOf()).toBe("sandbox");
   });
 
@@ -340,7 +216,7 @@ describe("a changed mode on use", () => {
     async (layer) => {
       // a cloud device has no outside of its sandbox: toggling the setting is no provider update
       // (Docker would drop its egress proxy) and no pending change
-      provider = fake({ updateMode: "updated" });
+      provider = fake();
       const s = service();
       const first = await use(s);
       const before = await record();
@@ -355,9 +231,9 @@ describe("a changed mode on use", () => {
         pendingFilesReset: false,
       });
       const again = await use(s);
-      expect(again.h).toEqual(first.h);
+      expect(again.h.id).toBe(first.h.id);
       expect(again.info).toMatchObject({ fresh: false, restarted: false });
-      expect(await ops("update")).toEqual([]);
+      expect(await ops("stat")).toEqual([]);
       expect(await ops("create")).toHaveLength(1);
       expect(await record()).toEqual(before);
     },
@@ -369,16 +245,17 @@ describe("a changed mode on use", () => {
     await sql`UPDATE capybara.device_instances SET instance_limits = NULL
       WHERE device_id = ${deviceId}`.execute(raw);
     const again = await use(s);
-    expect(again.info).toMatchObject({ restarted: true });
+    expect(again.info).toMatchObject({ restarted: false });
     expect(await modeOf()).toBe("auto");
     await use(s);
-    expect(await ops("create")).toHaveLength(2);
+    expect(await ops("create")).toHaveLength(1);
+    expect(await ops("stat")).toHaveLength(1);
   });
 
   // device-provider spec §6.3: a host added to a list reaches the existing instance at its next
   // use, once (the record then covers it); resources alone still wait for a new instance
   it("a widened host list reaches the running instance once at its next use; cpu or memory alone never", async () => {
-    provider = fake({ updateMode: "updated" });
+    provider = fake();
     const s = service();
     await setAutoMode("off");
     const first = await use(s);
@@ -391,70 +268,27 @@ describe("a changed mode on use", () => {
       pendingFilesReset: false,
     });
     const again = await use(s);
-    expect(again.h).toEqual(first.h);
-    expect(await ops("update")).toEqual([["update", first.h.id, "updated"]]);
+    expect(again.h.id).toBe(first.h.id);
+    expect(await ops("stat")).toEqual([["stat", first.h.id]]);
     const network = (await record())?.network as { hosts?: string[] } | undefined;
     expect(network?.hosts).toContain("example.com");
     expect((await s.limitsState({ orgId, deviceId })).pendingNextUse).toBe(false);
     // applied once: no loop
     await use(s);
-    expect(await ops("update")).toHaveLength(1);
+    expect(await ops("stat")).toHaveLength(1);
     await sql`INSERT INTO capybara.deployment_settings (key, value)
       VALUES ('sandboxLimitOverrides', ${JSON.stringify({ [orgId]: { cpu: 4 } })}::jsonb)
       ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`.execute(raw);
     await use(s);
-    expect(await ops("update")).toHaveLength(1);
+    expect(await ops("stat")).toHaveLength(1);
     expect(await ops("create")).toHaveLength(1);
     await sql`DELETE FROM capybara.deployment_settings WHERE key = 'sandboxLimitOverrides'`.execute(
       raw,
     );
   });
 
-  it("a widened host list without update recreates the instance on its kept files at its next use", async () => {
-    const s = service();
-    await setAutoMode("off");
-    const first = await use(s);
-    const fs = (await fakeSandboxMeta(root, first.h.id))?.fileSystem;
-    await setOrgSettings({
-      outsideSandbox: "off",
-      deviceNetwork: { ceiling: "allowlist", extraHosts: ["example.com"] },
-    });
-    const again = await use(s);
-    expect(again.info).toMatchObject({ fresh: true, restarted: true });
-    expect((await fakeSandboxMeta(root, again.h.id))?.fileSystem).toBe(fs);
-    expect(
-      ((await fakeSandboxMeta(root, again.h.id))?.limits as { network?: { hosts?: string[] } })
-        ?.network?.hosts,
-    ).toContain("example.com");
-    await use(s);
-    expect(await ops("create")).toHaveLength(2);
-  });
-
-  it("limits fixed at the file system: a widened host list waits for a file reset", async () => {
-    provider = fake({ limitsApplyAt: "fileSystem" });
-    const s = service();
-    await setAutoMode("off");
-    const first = await use(s);
-    await setOrgSettings({
-      outsideSandbox: "off",
-      deviceNetwork: { ceiling: "allowlist", extraHosts: ["example.com"] },
-    });
-    expect(await s.limitsState({ orgId, deviceId })).toMatchObject({
-      pendingNextUse: false,
-      pendingFilesReset: true,
-    });
-    const again = await use(s);
-    expect(again.h).toEqual(first.h);
-    expect(await ops("create")).toHaveLength(1);
-    await s.resetFileSystem(deviceId);
-    await use(s);
-    const network = (await record())?.network as { hosts?: string[] } | undefined;
-    expect(network?.hosts).toContain("example.com");
-    expect((await s.limitsState({ orgId, deviceId })).pendingFilesReset).toBe(false);
-  });
-
   it("a host-only narrowing reaches the running instance on its next use (spec §124)", async () => {
-    provider = fake({ updateMode: "updated" });
+    provider = fake();
     const s = service();
     await setAutoMode("off");
     const first = await use(s);
@@ -468,33 +302,16 @@ describe("a changed mode on use", () => {
       pendingFilesReset: false,
     });
     const again = await use(s);
-    expect(again.h).toEqual(first.h);
-    expect(await ops("update")).toHaveLength(1);
+    expect(again.h.id).toBe(first.h.id);
+    expect(await ops("stat")).toHaveLength(1);
     expect((await s.limitsState({ orgId, deviceId })).pendingNextUse).toBe(false);
     const network = (await record())?.network as { hosts?: string[] } | undefined;
     expect(network?.hosts).toContain("github.com");
     expect(network?.hosts).not.toContain("pypi.org");
   });
-
-  it("limits fixed at the file system, no update: a host-only narrowing is pending a file reset", async () => {
-    provider = fake({ limitsApplyAt: "fileSystem" });
-    const s = service();
-    await setAutoMode("off");
-    await use(s);
-    await setOrgSettings({
-      outsideSandbox: "off",
-      deviceNetwork: { ceiling: "allowlist", excludedHosts: ["pypi.org"] },
-    });
-    expect(await s.limitsState({ orgId, deviceId })).toMatchObject({
-      pendingNextUse: false,
-      pendingFilesReset: true,
-    });
-  });
 });
 
-// device update fencing design §7, §9: every lifecycle call carries the holder's committed
-// fencing generation; the intent of an update is recorded before it is sent
-describe("fencing token and update intent", () => {
+describe("network fence and pending publication", () => {
   const hostsOf = (rec: Record<string, unknown> | null | undefined) =>
     (rec?.network as { hosts?: string[] } | undefined)?.hosts ?? [];
   /** The row as another connection sees it now (only committed writes). */
@@ -505,45 +322,43 @@ describe("fencing token and update intent", () => {
         WHERE device_id = ${deviceId}`.execute(raw)
     ).rows[0];
 
-  it("create and update carry the generation already committed, and the intent precedes the update", async () => {
-    const base = fake({ updateMode: "updated" });
-    const seen: { op: string; token: number; row: Awaited<ReturnType<typeof committed>> }[] = [];
-    provider = Object.assign(Object.create(base) as DeviceProvider, {
-      create: async (a: Parameters<DeviceProvider["create"]>[0]) => {
-        seen.push({ op: "create", token: a.fence.token, row: await committed() });
-        return base.create(a);
+  it("commits pending rules before dispatch and publishes the new token only after success", async () => {
+    const base = fake();
+    let seen: Awaited<ReturnType<typeof committed>> | undefined;
+    let token: number | undefined;
+    let network: unknown;
+    provider = {
+      ...base,
+      async stat(h, args, sig) {
+        seen = await committed();
+        token = h.networkFence?.token;
+        network = args.rules.publicNetwork;
+        return base.stat(h, args, sig);
       },
-      update: async (...a: Parameters<NonNullable<DeviceProvider["update"]>>) => {
-        seen.push({ op: "update", token: a[3].token, row: await committed() });
-        return (base.update as NonNullable<DeviceProvider["update"]>)(...a);
-      },
-    });
+    };
     const s = service();
+    const first = await use(s);
     await setAutoMode("off");
-    await use(s);
-    await setOrgSettings({
-      outsideSandbox: "off",
-      deviceNetwork: { ceiling: "allowlist", extraHosts: ["example.com"] },
+    const again = await use(s);
+    expect(again.h.id).toBe(first.h.id);
+    expect(again.info).toMatchObject({ fresh: false, restarted: false });
+    expect(seen?.generation).toBe(token);
+    expect(seen?.instance_limits).toMatchObject({
+      networkGeneration: first.h.networkFence?.token,
+      network: { kind: "open-public" },
+      pending: { network: { kind: "allowlist" } },
     });
-    await use(s);
-    expect(seen.map((c) => c.op)).toEqual(["create", "update"]);
-    for (const c of seen) expect(c.token).toBe(c.row?.generation);
-    // the intent: what was in force stays `applied`, the target is `pending` while the call runs
-    const during = seen[1]?.row?.instance_limits;
-    expect(hostsOf(during)).not.toContain("example.com");
-    expect(hostsOf(during?.pending as Record<string, unknown> | undefined)).toContain(
-      "example.com",
-    );
-    // answered `updated`: recorded, the intent cleared
-    const after = await record();
-    expect(after?.pending).toBeUndefined();
-    expect(hostsOf(after)).toContain("example.com");
+    expect(network).toEqual({ allowlist: expect.arrayContaining(["github.com"]) });
+    expect(again.h.networkFence?.token).toBeGreaterThan(token ?? 0);
+    expect((await record())?.networkGeneration).toBe(again.h.networkFence?.token);
+    expect((await record())?.pending).toBeUndefined();
+    expect(await ops("create")).toHaveLength(1);
   });
 
-  it("a StaleFenceError from update is a lost lease: nothing recreated, nothing recorded", async () => {
-    const base = fake({ updateMode: "updated" });
+  it("a stale widening leaves the original publication intact and the target pending", async () => {
+    const base = fake();
     provider = Object.assign(Object.create(base) as DeviceProvider, {
-      update: async () => {
+      stat: async () => {
         throw new StaleFenceError("a newer holder applied a higher token", { current: 99 });
       },
     });
@@ -554,23 +369,17 @@ describe("fencing token and update intent", () => {
       outsideSandbox: "off",
       deviceNetwork: { ceiling: "allowlist", extraHosts: ["example.com"] },
     });
-    await expect(use(s)).rejects.toBeInstanceOf(SandboxLockLostError);
+    await expect(use(s)).rejects.toBeInstanceOf(StaleFenceError);
     expect(await ops("create")).toHaveLength(1);
     expect(await ops("destroy")).toHaveLength(0);
     // a stale holder touches nothing more (no quarantine of what a newer holder may use)
     expect(await ops("suspend")).toHaveLength(0);
     expect(await status()).toBe("running");
-    expect((await fakeSandboxMeta(root, first.h.id))?.limits.network).not.toMatchObject({
-      hosts: expect.arrayContaining(["example.com"]),
-    });
+    expect(await fakeSandboxState(root, first.h.id)).toBe("running");
     // never recorded as applied; the intent stays for the next holder
     const rec = await record();
     expect(hostsOf(rec)).not.toContain("example.com");
     expect(rec?.pending).toBeDefined();
-    // here the record still holds (only the provider is ahead), so the kernel raised its generation
-    expect(warned).toContain(
-      "a device provider holds a fence token ahead of the device record; generation raised so the next use applies again",
-    );
   });
 
   it("a StaleFenceError from create while the record still holds heals: the generation passes the provider's token", async () => {
@@ -599,12 +408,12 @@ describe("fencing token and update intent", () => {
   });
 
   it("a recorded intent whose applied limits match the desired ones is applied again at the next use", async () => {
-    provider = fake({ updateMode: "updated" });
+    provider = fake();
     const s = service();
     await setAutoMode("off");
     const first = await use(s);
     const rec = await record();
-    // an update sent by a holder that never heard back, to limits the org since left again
+    // A holder sent a wider list and never received a reply.
     await sql`UPDATE capybara.device_instances
       SET instance_limits = ${JSON.stringify({
         ...rec,
@@ -612,233 +421,91 @@ describe("fencing token and update intent", () => {
       })}::jsonb WHERE device_id = ${deviceId}`.execute(raw);
     expect((await s.limitsState({ orgId, deviceId })).pendingNextUse).toBe(true);
     const again = await use(s);
-    expect(again.h).toEqual(first.h);
-    const updates = (await readFakeSandboxLimits(root)).filter((e) => e.op === "update");
-    expect(updates).toHaveLength(1);
-    expect(updates[0]?.limits.network).toMatchObject({ kind: "allowlist" });
-    expect(
-      updates[0]?.limits.network.kind === "allowlist" && updates[0].limits.network.hosts,
-    ).not.toContain("wide.example");
+    expect(again.h.id).toBe(first.h.id);
+    expect(await ops("stat")).toHaveLength(1);
+    expect(hostsOf(await record())).not.toContain("wide.example");
     expect((await record())?.pending).toBeUndefined();
     expect((await s.limitsState({ orgId, deviceId })).pendingNextUse).toBe(false);
   });
 });
 
-/**
- * Issue #766: a provider whose `update` cannot honor the fence (E2B) may end up enforcing a stale
- * replica's wider list after the newer holder's change. The instance's installed network
- * (`appliedNetwork`) is read at a lifecycle step under the exclusive lease; wider than the record
- * (or unknown) applies the desired limits again, equal or narrower changes nothing.
- */
-describe("installed network wider than the record (#766)", () => {
-  const hostsOf = (rec: Record<string, unknown> | null | undefined) =>
-    ((rec?.network as { hosts?: string[] } | undefined)?.hosts ?? []).slice();
-  const later = () => new Date(Date.now() + 24 * 60 * 60_000);
-  const updates = async () => (await readFakeSandboxLimits(root)).filter((e) => e.op === "update");
-  const sentHosts = (e: Awaited<ReturnType<typeof updates>>[number] | undefined) =>
-    e?.limits.network.kind === "allowlist" ? e.limits.network.hosts : ["<open-public>"];
-
-  /** A running instance on the org's allowlist, then suspended (its next use resumes it). */
-  async function suspendedOnAllowlist(o: FakeSandboxOptions = {}) {
-    provider = fake({ updateMode: "updated", reportsNetwork: true, ...o });
+describe("failed network publications", () => {
+  it("quarantines a failed narrowing and resumes with fresh rules", async () => {
+    const base = fake();
+    provider = {
+      ...base,
+      async stat() {
+        throw new Error("publication failed");
+      },
+    };
     const s = service();
-    await setAutoMode("off");
     const first = await use(s);
-    const rec = await record();
-    // a new instance is read only when its limits are fixed at its file system (createSettled)
-    const reads = (await ops("applied-network")).length;
-    expect(reads).toBe(o.limitsApplyAt === "fileSystem" ? 1 : 0);
-    // a shared use of the running instance reads nothing: the check is on lifecycle steps only
-    await use(s);
-    expect(await ops("applied-network")).toHaveLength(reads);
-    await s.suspendIdle(later());
-    return { s, first, rec };
-  }
-
-  it("a resumed instance allowing a host the record lacks gets the desired list again", async () => {
-    const { s, first, rec } = await suspendedOnAllowlist();
-    await setFakeSandboxNetwork(root, first.h.id, {
-      kind: "allowlist",
-      hosts: [...hostsOf(rec), "wide.example"],
-    });
-    const again = await use(s);
-    expect(again.h).toEqual(first.h);
-    expect(again.info).toMatchObject({ fresh: false, restarted: false });
-    expect(await ops("applied-network")).toHaveLength(1);
-    const sent = await updates();
-    expect(sent).toHaveLength(1);
-    expect(sentHosts(sent[0])).toEqual(hostsOf(rec));
-    expect(hostsOf((await fakeSandboxMeta(root, first.h.id))?.limits as never)).not.toContain(
-      "wide.example",
-    );
-    expect(await record()).toEqual(rec);
-    expect(await ops("create")).toHaveLength(1);
-  });
-
-  it("a resumed instance on the open public network while the record is a list is narrowed", async () => {
-    const { s, first, rec } = await suspendedOnAllowlist();
-    await setFakeSandboxNetwork(root, first.h.id, { kind: "open-public", hosts: [] });
-    await use(s);
-    const sent = await updates();
-    expect(sent).toHaveLength(1);
-    expect(sentHosts(sent[0])).toEqual(hostsOf(rec));
-    expect((await fakeSandboxMeta(root, first.h.id))?.limits.network.kind).toBe("allowlist");
-  });
-
-  it("an equal or narrower installed network changes nothing", async () => {
-    const { s, first, rec } = await suspendedOnAllowlist();
-    await use(s);
-    expect(await ops("applied-network")).toHaveLength(1);
-    await s.suspendIdle(later());
-    await setFakeSandboxNetwork(root, first.h.id, {
-      kind: "allowlist",
-      hosts: hostsOf(rec).slice(1),
-    });
-    await use(s);
-    expect(await ops("applied-network")).toHaveLength(2);
-    expect(await updates()).toHaveLength(0);
-    expect(await record()).toEqual(rec);
-  });
-
-  it("an installed network the provider cannot tell, or a failed read, applies the desired list again", async () => {
-    const { s, rec } = await suspendedOnAllowlist();
-    const base = provider;
-    let answer: "null" | "throw" = "null";
-    provider = Object.assign(Object.create(base) as DeviceProvider, {
-      appliedNetwork: async () => {
-        if (answer === "throw") throw new Error("backend unavailable");
-        return null;
-      },
-    });
-    await use(s);
-    expect((await updates()).map(sentHosts)).toEqual([hostsOf(rec)]);
-    await s.suspendIdle(later());
-    answer = "throw";
-    await use(s);
-    expect((await updates()).map(sentHosts)).toEqual([hostsOf(rec), hostsOf(rec)]);
-    expect(warned).toContain(
-      "cannot read the instance's installed network; applying the desired limits again",
-    );
-    expect((await record())?.pending).toBeUndefined();
-  });
-
-  it("limits fixed at the file system (E2B): a wider installed network is narrowed through update", async () => {
-    const { s, first, rec } = await suspendedOnAllowlist({ limitsApplyAt: "fileSystem" });
-    await setFakeSandboxNetwork(root, first.h.id, {
-      kind: "allowlist",
-      hosts: [...hostsOf(rec), "wide.example"],
-    });
-    await use(s);
-    expect((await updates()).map(sentHosts)).toEqual([hostsOf(rec)]);
-    expect(hostsOf((await fakeSandboxMeta(root, first.h.id))?.limits as never)).not.toContain(
-      "wide.example",
-    );
-    expect(await ops("create")).toHaveLength(1);
-  });
-
-  it("limits fixed at the file system: an update that cannot narrow a wider instance stops it and keeps the intent", async () => {
-    const { s, first, rec } = await suspendedOnAllowlist({
-      limitsApplyAt: "fileSystem",
-      updateMode: "recreate",
-    });
-    await setFakeSandboxNetwork(root, first.h.id, { kind: "open-public", hosts: [] });
-    const err = await use(s).catch((e: unknown) => e);
-    expect((err as Error).message).toMatch(/enforces a wider network than its recorded limits/);
+    await setAutoMode("off");
+    await expect(use(s)).rejects.toThrow("publication failed");
+    expect(await status()).toBe("suspended");
     expect(await fakeSandboxState(root, first.h.id)).toBe("suspended");
-    expect(await status()).toBe("suspended");
-    // never recorded unapplied (that would claim the instance runs the record); the intent stays
-    const after = await record();
-    expect(after?.unapplied).toBeUndefined();
-    expect(hostsOf(after?.pending as Record<string, unknown> | undefined)).toEqual(hostsOf(rec));
-    expect((await s.limitsState({ orgId, deviceId })).pendingNextUse).toBe(true);
-  });
-
-  it("limits fixed at the file system: an instance created on kept files that came up wider is narrowed", async () => {
-    const { s, first, rec } = await suspendedOnAllowlist({ limitsApplyAt: "fileSystem" });
-    // the instance is gone; the next one comes up with the network its file system kept (E2B)
-    await removeFakeSandbox(root, first.h.id);
-    const base = provider;
-    provider = Object.assign(Object.create(base) as DeviceProvider, {
-      create: async (a: Parameters<DeviceProvider["create"]>[0]) => {
-        const h = await base.create(a);
-        await setFakeSandboxNetwork(root, h.id, { kind: "open-public", hosts: [] });
-        return h;
-      },
-    });
-    const again = await use(s);
-    expect(again.h).not.toEqual(first.h);
-    expect((await updates()).map(sentHosts)).toEqual([hostsOf(rec)]);
-    expect((await fakeSandboxMeta(root, again.h.id))?.limits.network.kind).toBe("allowlist");
+    expect((await record())?.pending).toMatchObject({ network: { kind: "allowlist" } });
+    expect((await use(s)).h.id).toBe(first.h.id);
     expect((await record())?.pending).toBeUndefined();
+    expect(await networkKindOf()).toBe("allowlist");
   });
 
-  it("an instance-bound provider's new instance is not read: create applied the desired limits", async () => {
-    const { s, first } = await suspendedOnAllowlist();
-    await removeFakeSandbox(root, first.h.id);
-    await use(s);
+  it("destroys a running instance on kept files if quarantine cannot suspend it", async () => {
+    const base = fake();
+    provider = {
+      ...base,
+      async stat() {
+        throw new Error("publication failed");
+      },
+      async suspend() {
+        throw new Error("suspend failed");
+      },
+    };
+    const s = service();
+    const first = await use(s);
+    await setAutoMode("off");
+    await expect(use(s)).rejects.toThrow("publication failed");
+    expect(await status()).toBe("destroyed");
+    expect((await use(s)).h.id).not.toBe(first.h.id);
+    expect(await ops("create-fs")).toHaveLength(1);
     expect(await ops("create")).toHaveLength(2);
-    expect(await ops("applied-network")).toHaveLength(0);
-    expect(await updates()).toHaveLength(0);
-  });
-});
-
-describe("a provider that refuses the open public network", () => {
-  /** The refusal and the tool text it becomes; the provider's own message never reaches it. */
-  const refused = async (err: unknown) => {
-    expect(err).toBeInstanceOf(ApiError);
-    expect((err as ApiError).code).toBe("sandbox.open_network_refused");
-    expect((err as Error).message).not.toContain(FAKE_REFUSAL_SECRET);
-    const tool = mapSandboxError(err, undefined) as Error;
-    expect(tool).toBeInstanceOf(ToolError);
-    expect(tool.message).toBe(SANDBOX_OPEN_NETWORK_REFUSED_TEXT);
-    expect(tool.message).not.toContain(FAKE_REFUSAL_SECRET);
-    expect(tool.message).not.toContain("openEgress");
-    // provider-neutral and actionable (hardening spec K5): what an admin can do now, never a
-    // provider setting that may not exist
-    for (const text of [(err as Error).message, tool.message]) {
-      expect(text).toMatch(/cloud network to an allowlist/);
-      expect(text).toMatch(/provider that offers the open network/);
-      expect(text).not.toMatch(/extension's settings|openEgress|refuseOpenNetwork/);
-    }
-    expect(warned.some((m) => m.includes("refused an instance with the open public network"))).toBe(
-      true,
-    );
-  };
-
-  it("a new instance in auto mode: the create is refused; sandbox mode works on the same provider", async () => {
-    await setFakeSandboxRefuseOpenEgress(root, true);
-    await refused(await use(service()).catch((e: unknown) => e));
-    await setAutoMode("off");
-    expect((await use(service())).info).toMatchObject({ fresh: true });
   });
 
-  it("a running instance moved to auto mode: the failed update recreates, and that create is refused", async () => {
-    await setAutoMode("off");
-    provider = fake({ updateMode: "updated" });
+  it("refuses unsupported allowlists and suspends the open instance", async () => {
+    provider = fake({ egressAllowlist: false });
     const s = service();
     await use(s);
-    await setFakeSandboxRefuseOpenEgress(root, true);
-    await setAutoMode("allowed");
-    await refused(await use(s).catch((e: unknown) => e));
-  });
-
-  it("limits fixed at the file system: a new file system in auto mode is refused", async () => {
-    provider = fake({ limitsApplyAt: "fileSystem" });
-    await setFakeSandboxRefuseOpenEgress(root, true);
-    await refused(await use(service()).catch((e: unknown) => e));
-    expect(await ops("create-fs")).toEqual([]);
-  });
-
-  it("limits fixed at the file system: a refused update suspends the instance with the error", async () => {
     await setAutoMode("off");
-    provider = fake({ updateMode: "updated", limitsApplyAt: "fileSystem" });
-    const s = service();
-    await use(s);
-    await setFakeSandboxRefuseOpenEgress(root, true);
-    await setAutoMode("allowed");
-    await refused(await use(s).catch((e: unknown) => e));
+    await expect(use(s)).rejects.toMatchObject({ code: "device.provider_no_allowlist" });
     expect(await status()).toBe("suspended");
-    expect(await modeOf()).toBe("sandbox");
+    expect((await record())?.pending).toBeDefined();
+    expect(await ops("stat")).toHaveLength(0);
+  });
+
+  it("defers widening on a narrowing-only probe and publishes it on the next full refresh", async () => {
+    const s = service();
+    const device = { orgId, deviceId };
+    await setAutoMode("off");
+    await use(s);
+    await setAutoMode("allowed");
+    expect(await s.applyLimitsIfRunning(device, signal(), true)).toBe("unchanged");
+    expect(await networkKindOf()).toBe("allowlist");
+    expect(await s.applyLimitsIfRunning(device, signal())).toBe("applied");
+    expect(await networkKindOf()).toBe("open-public");
+    expect(await s.applyLimitsIfRunning(device, signal())).toBe("unchanged");
+    expect(await ops("stat")).toHaveLength(1);
+  });
+
+  it("redacts an open network refusal and can still create with an allowlist", async () => {
+    await setFakeSandboxRefuseOpenEgress(root, true);
+    const s = service();
+    await expect(use(s)).rejects.toMatchObject({
+      code: "sandbox.open_network_refused",
+      message: expect.not.stringContaining(FAKE_REFUSAL_SECRET),
+    });
+    await setAutoMode("off");
+    await use(s);
+    expect(await networkKindOf()).toBe("allowlist");
   });
 
   it("any other create failure becomes sandbox.create_failed without the provider's message", async () => {
@@ -856,123 +523,7 @@ describe("a provider that refuses the open public network", () => {
   });
 });
 
-describe("a failed limits change", () => {
-  it("an update that fails on a provider bound to instances recreates it; nothing claims the update", async () => {
-    provider = fake({ updateMode: "throw" });
-    const s = service();
-    const first = await use(s);
-    await setAutoMode("off");
-    const again = await use(s);
-    expect(again.h).not.toEqual(first.h);
-    expect(again.info).toMatchObject({ fresh: true, restarted: true });
-    expect(await ops("update")).toEqual([["update", first.h.id, "throw"]]);
-    // recorded by the create that applied it
-    expect(await modeOf()).toBe("sandbox");
-    expect((await fakeSandboxMeta(root, again.h.id))?.limits.network.kind).toBe("allowlist");
-    expect(warned.some((m) => m.includes("update failed"))).toBe(true);
-  });
-
-  it("an update aborted on a provider bound to instances suspends the instance instead of recreating it", async () => {
-    provider = fake({ updateMode: "throw" });
-    const s = service();
-    const first = await use(s);
-    await setAutoMode("off");
-    await setFakeSandboxDelays(root, { update: 5000 });
-    const ac = new AbortController();
-    const run = use(s, undefined, deviceId, ac.signal).catch((e: unknown) => e);
-    // aborted while the update runs: the instance may hold half-applied limits
-    await new Promise((r) => setTimeout(r, 200));
-    ac.abort();
-    expect(await run).toBeInstanceOf(Error);
-    await setFakeSandboxDelays(root, {});
-    expect(await ops("update")).toEqual([]);
-    expect(await ops("create")).toHaveLength(1);
-    expect(await fakeSandboxState(root, first.h.id)).toBe("suspended");
-    expect(await status()).toBe("suspended");
-    expect(await modeOf()).toBe("auto");
-  });
-
-  it("an update that fails on a provider bound to its file system suspends the instance and throws", async () => {
-    provider = fake({ updateMode: "throw", limitsApplyAt: "fileSystem" });
-    const s = service();
-    const first = await use(s);
-    await setAutoMode("off");
-    const err = await use(s).catch((e: unknown) => e);
-    expect((err as Error).message).toBe("fake update failed");
-    expect(await fakeSandboxState(root, first.h.id)).toBe("suspended");
-    expect(await status()).toBe("suspended");
-    expect(await modeOf()).toBe("auto");
-    // the next use resumes it, tries again, and leaves it suspended when that fails too
-    await use(s).catch(() => undefined);
-    expect(await ops("resume")).toHaveLength(1);
-    expect(await ops("update")).toHaveLength(2);
-    expect(await status()).toBe("suspended");
-    expect(await ops("create")).toHaveLength(1);
-  });
-
-  it("a failed limits change on a resumed instance revokes its generation exactly, never killAll (B-1)", async () => {
-    provider = fake({ updateMode: "throw", limitsApplyAt: "fileSystem" });
-    const revoked: string[] = [];
-    const s = service(undefined, undefined, {
-      operationIntents: {
-        revokeIncarnation: async (_env, inst) =>
-          void revoked.push(`${inst.provider}@${inst.generation}`),
-      },
-    });
-    const first = await use(s);
-    const generation = String((await s.currentInstance(deviceId))?.createdAt.getTime());
-    await setAutoMode("off");
-    // the failed update suspends it (the provider could suspend: nothing to revoke while paused)
-    await use(s).catch(() => undefined);
-    expect(revoked).toEqual([]);
-    // the next use resumes it; the update fails again: what the pause brought back is revoked
-    await use(s).catch(() => undefined);
-    expect(await ops("resume")).toHaveLength(1);
-    expect(revoked).toEqual([`device-fake@${generation}`]);
-    expect(await ops("kill-all")).toEqual([]);
-    expect(await ops("kill-tagged")).toEqual([]);
-    expect(await fakeSandboxState(root, first.h.id)).toBe("suspended");
-  });
-
-  it("a quarantine that cannot suspend revokes the generation exactly, never killAll (B-1)", async () => {
-    const p = fake({ updateMode: "throw", limitsApplyAt: "fileSystem" });
-    p.suspend = async () => {
-      throw new Error("suspend failed");
-    };
-    provider = p;
-    const revoked: string[] = [];
-    const s = service(undefined, undefined, {
-      operationIntents: {
-        revokeIncarnation: async (_env, inst) => void revoked.push(inst.generation),
-      },
-    });
-    await use(s);
-    const generation = String((await s.currentInstance(deviceId))?.createdAt.getTime());
-    await setAutoMode("off");
-    await use(s).catch(() => undefined);
-    expect(revoked).toEqual([generation]);
-    expect(await ops("kill-all")).toEqual([]);
-    expect(await status()).toBe("suspended");
-  });
-
-  it("a lease lost during update records nothing and stops the instance", async () => {
-    provider = fake({ updateMode: "updated" });
-    const s = service(undefined, 300);
-    const first = await use(s);
-    await setAutoMode("off");
-    await setFakeSandboxDelays(root, { update: 2000 });
-    const run = use(s).catch((e: unknown) => e);
-    // the exclusive lease expires under the slow update
-    await new Promise((r) => setTimeout(r, 150));
-    await redis.del(`capk:sandbox:${deviceId}`, `capk:sandbox-users:${deviceId}`);
-    const err = await run;
-    expect(err).toBeInstanceOf(Error);
-    await setFakeSandboxDelays(root, {});
-    expect(await modeOf()).toBe("auto");
-    expect(await ops("update")).toEqual([]);
-    expect(await fakeSandboxState(root, first.h.id)).toBe("suspended");
-  });
-
+describe("file reset", () => {
   it("a file reset clears the record of an instance provider; the next create records again", async () => {
     const s = service();
     await use(s);

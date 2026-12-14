@@ -1,4 +1,5 @@
-import { SandboxScopeDeniedError } from "@capybara-hq/plugin-sdk";
+import { randomUUID } from "node:crypto";
+import { deviceExecTag, SandboxScopeDeniedError } from "@capybara-hq/plugin-sdk";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { BackgroundTaskRow } from "../../src/background/store.js";
 import { BackgroundTasks } from "../../src/background/tasks.service.js";
@@ -425,6 +426,7 @@ describe("the kernel's file read (agents.register-skill)", () => {
 });
 
 describe("background tasks (HTTP output and stop)", () => {
+  const taskTag = deviceExecTag(Date.now(), randomUUID());
   const managed: BackgroundTaskRow = {
     id: "bt_aaaaaa",
     orgId: ORG,
@@ -450,8 +452,8 @@ describe("background tasks (HTTP output and stop)", () => {
     operationId: "op1",
     workingRoot: WS,
     retainUntil: null,
-    taskTag: "task-tag",
-    executionRef: { instanceId: "h1", tag: "task-tag", startedAt: new Date(0).toISOString() },
+    taskTag,
+    executionRef: { instanceId: "h1", tag: taskTag, startedAt: new Date(0).toISOString() },
     instanceId: "h1",
     instanceGeneration: "1000",
     cancelRequestedAt: null,

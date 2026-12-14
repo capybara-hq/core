@@ -44,6 +44,7 @@ import {
   setFakeFileSystemIdsByName,
   setFakeSandboxDelays,
 } from "../fixtures/plugins/device-fake/index.js";
+import { fakeNetwork } from "../fixtures/plugins/device-fake/v2.js";
 import { truncateTables } from "../helpers/db.js";
 import {
   managedUse,
@@ -222,29 +223,29 @@ describe("没有提供方", () => {
   });
 });
 
-describe("组织云网络设置（auto mode spec §4.3）", () => {
+describe("organization cloud network settings", () => {
   const setOrg = (value: unknown, org = orgId) =>
     sql`UPDATE capybara.orgs SET settings = ${JSON.stringify(value)}::jsonb
       WHERE id = ${org}`.execute(raw);
-  const limitsOf = async (s: SandboxService, id = envId) =>
-    (await fakeSandboxMeta(root, (await use(s, id)).h.id))?.limits;
+  const networkOf = async (s: SandboxService, id = envId) =>
+    fakeNetwork(root, (await use(s, id)).h.id);
 
-  it("an org's own host list (base none) applies; a changed host list reaches only later instances", async () => {
+  it("new instances receive the effective host list for each organization setting", async () => {
     const s = service();
     await setOrg({
       outsideSandbox: "off",
       deviceNetwork: { ceiling: "allowlist", base: "none", extraHosts: ["example.com"] },
     });
-    expect(await limitsOf(s, await newDevice())).toMatchObject({
-      network: { kind: "allowlist", hosts: ["example.com"] },
+    expect(await networkOf(s, await newDevice())).toMatchObject({
+      allowlist: ["example.com"],
     });
     await setOrg({ outsideSandbox: "off", deviceNetwork: { ceiling: "allowlist" } });
-    expect(await limitsOf(s, await newDevice())).toMatchObject({
-      network: { kind: "allowlist", hosts: config.sandbox.limits.allowHosts },
+    expect(await networkOf(s, await newDevice())).toMatchObject({
+      allowlist: config.sandbox.limits.allowHosts,
     });
   });
 
-  it("the org's network ceiling applies whatever running outside allows; an added host or a kind change recreates", async () => {
+  it("a host addition and network kind change reach the same instance on its next use", async () => {
     const s = service();
     // a cloud device has no outside: the org's allowlist ceiling is its sandbox network
     await setOrg({
@@ -252,11 +253,9 @@ describe("组织云网络设置（auto mode spec §4.3）", () => {
       deviceNetwork: { ceiling: "allowlist", base: "none", extraHosts: ["example.com"] },
     });
     const first = await use(s);
-    expect((await fakeSandboxMeta(root, first.h.id))?.limits).toMatchObject({
-      network: { kind: "allowlist", hosts: ["example.com"] },
+    expect(fakeNetwork(root, first.h.id)).toMatchObject({
+      allowlist: ["example.com"],
     });
-    // an added host under the same network kind reaches the instance at its next use (this
-    // provider has no update: recreated on its files, device-provider spec §6.3), once
     await setOrg({
       outsideSandbox: "allowed",
       deviceNetwork: {
@@ -266,19 +265,17 @@ describe("组织云网络设置（auto mode spec §4.3）", () => {
       },
     });
     const added = await use(s);
-    expect(added.h).not.toEqual(first.h);
-    expect((await fakeSandboxMeta(root, added.h.id))?.limits).toMatchObject({
-      network: { kind: "allowlist", hosts: ["example.com", "other.example.com"] },
+    expect(added.h.id).toBe(first.h.id);
+    expect(fakeNetwork(root, added.h.id)).toEqual({
+      allowlist: ["example.com", "other.example.com"],
     });
     expect((await use(s)).h).toEqual(added.h);
-    // opening the org's network changes the kind: the instance is recreated on the open network
     await setOrg({ outsideSandbox: "allowed" });
     const again = await use(s);
-    expect(again.h).not.toEqual(added.h);
-    expect(again.info).toMatchObject({ fresh: true, restarted: true });
-    expect((await fakeSandboxMeta(root, again.h.id))?.limits).toMatchObject({
-      network: { kind: "open-public" },
-    });
+    expect(again.h.id).toBe(first.h.id);
+    expect(again.info).toMatchObject({ fresh: false, restarted: false });
+    expect(fakeNetwork(root, again.h.id)).toBe("open");
+    expect(await ops("create")).toHaveLength(1);
   });
 });
 
@@ -294,7 +291,7 @@ describe("lazy creation", () => {
       cpu: 1,
       memoryMb: 2048,
       diskMb: 5120,
-      network: { kind: "open-public", hosts: [] },
+      maxCommandSeconds: config.sandbox.limits.maxCommandSeconds,
     };
     const meta = await fakeSandboxMeta(root, a.h.id);
     expect(meta).toEqual({
@@ -316,7 +313,8 @@ describe("lazy creation", () => {
       fs_status: "ready",
       fs_handle: { id: meta?.fileSystem },
     });
-    expect(r?.handle).toEqual(a.h);
+    expect(r?.handle).toEqual({ id: a.h.id });
+    expect(fakeNetwork(root, a.h.id)).toBe("open");
 
     const b = await use(s);
     expect(b.info).toEqual({ fresh: false, restarted: false, roots: DEFAULT_SANDBOX_ROOTS });
@@ -453,8 +451,9 @@ describe("空闲休眠（审查重点 3）", () => {
 
     const b = await use(s);
     expect(b.info).toEqual({ fresh: false, restarted: false, roots: DEFAULT_SANDBOX_ROOTS });
-    expect(b.h).toEqual(a.h);
-    expect(await ops("resume")).toEqual([["resume", a.h.id]]);
+    expect(b.h.id).toBe(a.h.id);
+    expect(b.h.networkFence?.token).toBeGreaterThan(a.h.networkFence?.token ?? 0);
+    expect(await ops("resume")).toEqual([["resume", a.h.id, "resumed"]]);
     expect((await row())?.status).toBe("running");
     expect(await fakeSandboxState(root, a.h.id)).toBe("running");
   });
@@ -1079,10 +1078,10 @@ describe("执行中发现实例已不在（SandboxGoneError，fix round 1）", (
     const rebuilt = await row();
     if (!rebuilt?.handle) throw new Error("expected the rebuilt instance");
     expect(rebuilt).toMatchObject({ status: "running" });
-    expect(rebuilt.handle).not.toEqual(a.h);
+    expect((rebuilt.handle as SandboxHandle).id).not.toBe(a.h.id);
     // the holder's next use runs on the rebuilt instance and is told of the restart
     const next = await use(s);
-    expect(next.h).toEqual(rebuilt.handle);
+    expect(next.h.id).toBe((rebuilt.handle as SandboxHandle).id);
     expect(next.info).toEqual({ fresh: false, restarted: true, roots: DEFAULT_SANDBOX_ROOTS });
   });
 
@@ -1213,7 +1212,7 @@ describe("gone after a durable dispatch (final review m4)", () => {
     const rebuilt = await row();
     if (!rebuilt?.handle) throw new Error("expected the rebuilt instance");
     expect(rebuilt.status).toBe("running");
-    expect(rebuilt.handle).not.toEqual(a.h);
+    expect((rebuilt.handle as SandboxHandle).id).not.toBe(a.h.id);
     expect(await fakeSandboxState(root, (rebuilt.handle as SandboxHandle).id)).toBe("running");
     // the use's lease and the rebuild's were each left exactly once; nothing is held after
     expect(left).toHaveLength(2);
@@ -1224,7 +1223,7 @@ describe("gone after a durable dispatch (final review m4)", () => {
     await free?.release();
     // the holder's next call runs on the rebuilt instance and is told of the restart
     const next = await use(s);
-    expect(next.h).toEqual(rebuilt.handle);
+    expect(next.h.id).toBe((rebuilt.handle as SandboxHandle).id);
     expect(next.info).toMatchObject({ restarted: true });
   });
 });
@@ -1258,9 +1257,9 @@ describe("gone before the request was sent (#643)", () => {
     expect(calls).toBe(1);
     const rebuilt = await row();
     if (!rebuilt?.handle) throw new Error("expected the rebuilt instance");
-    expect(rebuilt.handle).not.toEqual(a.h);
+    expect((rebuilt.handle as SandboxHandle).id).not.toBe(a.h.id);
     const next = await use(s);
-    expect(next.h).toEqual(rebuilt.handle);
+    expect(next.h.id).toBe((rebuilt.handle as SandboxHandle).id);
     expect(next.info).toMatchObject({ restarted: true });
   });
 });
