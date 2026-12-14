@@ -15,7 +15,8 @@ import { runIsolationLoad } from "./run.js";
 
 const USAGE = `Usage: pnpm --filter @capybara-hq/testing isolation-load [options]
 
-  --profile <name>    ci (default) or capacity
+  --profile <name>    ci (default), capacity or scale
+  --baseline <path>   capacity-report.json for scale, with replica aliases in CAPYBARA_SCALE_AGENTS
   --duration <time>   steady duration per arm, e.g. 60s or 5m (default: the profile's)
   --warmup <time>     warm-up per arm (default: the profile's)
   --cold-bursts <n>   cold-grant bursts per arm (default: the profile's)
@@ -60,6 +61,7 @@ interface RampCliOptions {
 }
 
 interface CliOptions {
+  baseline?: string;
   profile: ReturnType<typeof profileNamed>;
   out?: string;
   durationMs?: number;
@@ -89,6 +91,7 @@ export function parseCli(argv: string[]): CliOptions | undefined {
   const { values } = parseArgs({
     args: argv[0] === "--" ? argv.slice(1) : argv,
     options: {
+      baseline: { type: "string" },
       profile: { type: "string", default: "ci" },
       duration: { type: "string" },
       warmup: { type: "string" },
@@ -142,6 +145,18 @@ export function parseCli(argv: string[]): CliOptions | undefined {
     capacity = parsed as CapacityConfig;
   }
   const profile = profileNamed(values.profile);
+  if (profile.name === "scale") {
+    if (
+      !values.baseline ||
+      argv.some(
+        (a) =>
+          a.startsWith("-") &&
+          a !== "--" &&
+          !["--profile", "--baseline", "--out"].includes(a.split("=")[0] ?? ""),
+      )
+    )
+      throw new Error("Scale takes --baseline and --out only");
+  } else if (values.baseline !== undefined) throw new Error("--baseline needs scale");
   let ramp: RampCliOptions | undefined;
   if (profile.ramp) {
     const positive = (name: string, text: string | undefined, integer: boolean) => {
@@ -201,6 +216,7 @@ export function parseCli(argv: string[]): CliOptions | undefined {
     ...(values.warmup !== undefined && { warmupMs: parseDuration(values.warmup) }),
     ...(coldBursts !== undefined && { coldBursts }),
     ...(seed !== undefined && { seed }),
+    ...(values.baseline && { baseline: values.baseline }),
     ...(capacity !== undefined && { capacity }),
     ...(values["reference-host"] && { referenceHost: true }),
     ...(values["prod-env"] !== undefined && { prodEnvFile: values["prod-env"] }),
@@ -222,6 +238,17 @@ export async function main(argv: string[]): Promise<number> {
   }
   const { profile, out, ramp, prodEnvFile, ...run } = cli;
   const outDir = resolve(out ?? join(tmpdir(), `isolation-load-${profile.name}-${Date.now()}`));
+  if (profile.name === "scale" && cli.baseline) {
+    try {
+      const { runScale } = await import("./scale.js");
+      return (await runScale(outDir, cli.baseline)) ? 0 : 1;
+    } catch {
+      console.error(
+        "Scale failed. Check the reference report, local SSH setup and disposable services.",
+      );
+      return 1;
+    }
+  }
   let prodEnv: Record<string, string> | undefined;
   if (prodEnvFile !== undefined) {
     try {

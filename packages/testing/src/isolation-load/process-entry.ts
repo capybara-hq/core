@@ -93,6 +93,10 @@ async function call(request: Request): Promise<unknown> {
       return replica.call(request.argument);
     case "createOrg":
       return replica.createOrg(request.argument);
+    case "installConnector":
+      return replica.installConnector(request.argument);
+    case "connectorVersion":
+      return replica.connectorVersion();
     case "disable":
       return replica.disable(request.argument);
     case "dropHints":
