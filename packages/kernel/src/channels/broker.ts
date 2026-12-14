@@ -20,6 +20,7 @@ import { isolatedDeploymentSchema } from "../extensions/isolated/admission.js";
 import { linkSignals } from "../linked-signal.js";
 import type { PlatformBoundFetch } from "../net/platform-routes.js";
 import { TELEGRAM_PUBLIC, telegramMethods } from "../net/telegram-endpoint.js";
+import { SlackCommands } from "./slack-command.js";
 
 type Fields = Record<string, unknown>;
 type Scheme = Declaration["scheme"];
@@ -462,12 +463,22 @@ export function channelAuthority(env: Environment) {
     );
     return { response, value: await read(response) };
   };
+  const commands = new SlackCommands();
   // A webhook may need the bot identity on a KV miss. Only the host authenticates
   // the incoming update, and the permission ends with this invocation.
   let telegramIdentityAvailable = false;
   const request: ChannelBroker["request"] = async (input, body, signal) => {
     const api = structuredClone(input);
-    if (
+    const inboundCommand =
+      api?.platform === "slack" &&
+      (env.operation === "channel.connect" || env.operation === "channel.webhook") &&
+      (api.method === "chat.postMessage" || api.method === "conversations.open");
+    if (inboundCommand) {
+      if (Object.keys(api).length !== 2 || apiRoot("slack") !== `${slack.discoveryOrigin}/api`)
+        return deny();
+      body = commands.take(api.method, body);
+      if (!body) return deny();
+    } else if (
       !api ||
       !Object.hasOwn(allowed, api.platform) ||
       !allowed[api.platform][env.operation]?.includes(api.method)
@@ -486,6 +497,7 @@ export function channelAuthority(env: Environment) {
       )
         return deny();
       telegramIdentityAvailable = false;
+      commands.clear();
     }
     const login = api.method === "login-tenant.query";
     const scheme =
@@ -627,6 +639,7 @@ export function channelAuthority(env: Environment) {
           lifetime.signal,
           "slack-v1",
         );
+        commands.observe(socket);
         const close = () => socket.close();
         signal?.addEventListener("abort", close, { once: true });
         socket.addEventListener("close", () => signal?.removeEventListener("abort", close), {
@@ -700,9 +713,11 @@ export function channelAuthority(env: Environment) {
     close: () => {
       lifetime.abort();
       uploads.clear();
+      commands.clear();
     },
     async webhook(request: ChannelWebhookRequest) {
       telegramIdentityAvailable = false;
+      commands.clear();
       const auth = env.declarations.find(
         (d) =>
           d.operation === "channel.webhook" &&
@@ -711,6 +726,13 @@ export function channelAuthority(env: Environment) {
       if (!auth) return deny();
       await authorize(auth.scheme);
       const verified = authenticate(auth.scheme, c, request);
+      if (
+        auth.scheme === "slack-signature" &&
+        "body" in verified &&
+        request.headers["content-type"]?.split(";")[0] === "application/x-www-form-urlencoded" &&
+        !new URLSearchParams(Buffer.from(request.body).toString()).has("payload")
+      )
+        commands.verifiedForm(verified.body);
       telegramIdentityAvailable = auth.scheme === "telegram-secret-header" && "body" in verified;
       return verified;
     },
