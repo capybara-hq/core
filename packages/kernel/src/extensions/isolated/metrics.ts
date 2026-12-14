@@ -616,11 +616,6 @@ export class IsolationObserver {
     if (bytes > 0) this.count(orgId, "net_bytes_out", bytes);
   }
 
-  /** Response body bytes read back through `ctx.net`. */
-  netBytesIn(orgId: string | undefined, bytes: number): void {
-    if (bytes > 0) this.count(orgId, "net_bytes_in", bytes);
-  }
-
   busy(orgId: string | undefined, ms: number): void {
     if (ms > 0) this.count(orgId, "busy_lane_ms", Math.round(ms));
   }

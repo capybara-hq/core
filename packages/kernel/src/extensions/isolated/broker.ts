@@ -115,8 +115,6 @@ const ACKNOWLEDGED_WRITES = new Set([
 ]);
 
 interface Reader {
-  /** A channel reply is a host-generated projection of an already metered HTTP response. */
-  channelProjection?: boolean;
   lifetime?: AbortSignal | undefined;
   reader: ReadableStreamDefaultReader<Uint8Array>;
   remainder?: Uint8Array | undefined;
@@ -414,19 +412,19 @@ export function createIsolatedBroker(options: BrokerOptions): IsolatedBroker {
   const openReader = (
     scope: Invocation,
     body: ReadableStream<Uint8Array>,
-    kind: "net" | "storage" | "channel",
+    kind: "net" | "storage",
     lifetime?: AbortSignal,
     released?: () => void,
   ) => {
     const reader = body.getReader();
     return readers.add<Reader>(
       scope,
-      { reader, reading: false, lifetime, channelProjection: kind === "channel" },
+      { reader, reading: false, lifetime },
       () => {
         released?.();
         return reader.cancel();
       },
-      kind === "channel" ? "net" : kind,
+      kind,
     );
   };
   const modelResult = async (run: () => Promise<unknown>, scope: Invocation) => {
@@ -1078,7 +1076,7 @@ export function createIsolatedBroker(options: BrokerOptions): IsolatedBroker {
   };
   const read =
     (kind: "net" | "storage" | "models") =>
-    async ([id]: unknown[], org: string | undefined, scope: Invocation) => {
+    async ([id]: unknown[], _org: string | undefined, scope: Invocation) => {
       const stream = readers.get<Reader>(scope, id);
       if (stream instanceof NetHandle || stream.reading || stream.lifetime?.aborted)
         return refuse();
@@ -1099,7 +1097,7 @@ export function createIsolatedBroker(options: BrokerOptions): IsolatedBroker {
             ? stream.remainder.subarray(CHUNK_BYTES)
             : undefined;
         observer?.streamFrame(callLabels(scope), kind);
-        if (kind === "net" && !stream.channelProjection) observer?.netBytesIn(org, chunk.length);
+        // HTTP ingress was counted before decompression. RPC copies only consume stream frames.
         return new RpcByteChunk({ done: false }, chunk);
       } finally {
         stream.reading = false;
@@ -1485,12 +1483,8 @@ export function createIsolatedBroker(options: BrokerOptions): IsolatedBroker {
         statusText: response.statusText,
         headers: [...response.headers],
         ...(response.body && {
-          stream: openReader(
-            scope,
-            response.body,
-            name === "channel.request" ? "channel" : "net",
-            credentialLifetime,
-            () => releaseCredentialResponse(response),
+          stream: openReader(scope, response.body, "net", credentialLifetime, () =>
+            releaseCredentialResponse(response),
           ),
         }),
       };
