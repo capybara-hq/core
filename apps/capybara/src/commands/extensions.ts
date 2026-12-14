@@ -467,7 +467,9 @@ async function approveInstall(
     review.review.consent.kind === "review" &&
     review.review.display.rows.some((row) => row.platformCredential)
   )
-    return fail("A super admin must confirm platform credentials separately in the web console.");
+    return fail(
+      "A super admin must confirm platform credentials or private endpoints separately in the web console.",
+    );
   const needed = review.review.acknowledge;
   const given = [...new Set(opts.acknowledgeFullAccess ?? [])].sort();
   if (needed.join() !== given.join()) {

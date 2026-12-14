@@ -6,6 +6,11 @@ import {
   permissionCatalogMatches,
 } from "@capybara-hq/plugin-sdk";
 import type { PublisherEvidence } from "../catalog/provenance.js";
+import {
+  TELEGRAM_ALIAS,
+  TELEGRAM_ORIGIN_PREFIX,
+  telegramOriginKey,
+} from "../net/telegram-endpoint.js";
 import { canonicalJson } from "../tools/canonical-json.js";
 import {
   type ExecutionDecision,
@@ -69,8 +74,21 @@ export function fullAccessPurpose(realm: ExecutionRealm): PurposeRow {
 export function grantPurposeRows(
   set: PermissionSet,
   decision: Pick<ExecutionDecision, "fullAccess">,
+  telegramOrigin?: string,
 ): { rows: PurposeRow[]; missing: string[] } {
   const { rows, missing } = purposeRowsOf(set);
+  if (
+    telegramOrigin &&
+    set.permissions.channelCredentials?.some((d) => d.scheme === "telegram-bot") &&
+    set.permissions.net?.privateEndpoints?.some((e) => e.alias === TELEGRAM_ALIAS)
+  ) {
+    const plain = telegramOrigin.startsWith("http:");
+    rows.push({
+      key: telegramOriginKey(telegramOrigin),
+      en: `Organization channel calls use the platform's private telegram-api endpoint ${telegramOrigin}. ${plain ? "HTTP sends the bot token in clear text to this origin." : "The host sends the bot token to this origin over HTTPS."}`,
+      zh: `组织渠道调用使用平台配置的专用端点 telegram-api（${telegramOrigin}）。${plain ? "HTTP 会以明文向该地址发送机器人令牌。" : "平台通过 HTTPS 向该地址发送机器人令牌。"}`,
+    });
+  }
   const realms = Object.entries(decision.fullAccess) as [ExecutionRealm, string[]][];
   const full = realms.map(([realm]) => fullAccessPurpose(realm));
   return {
@@ -105,6 +123,7 @@ export interface ReviewRow extends PurposeRow {
 }
 
 export interface ReviewInput {
+  telegramOrigin?: string | undefined;
   revision: RevisionIdentity;
   set: PermissionSet;
   /** Where the revision runs: computed here from the set, so it cannot disagree with it. */
@@ -196,7 +215,11 @@ export function reviewDisplay(input: ReviewInput): ReviewDisplay {
     ...(input.unbrokeredSecrets !== undefined && { unbrokeredSecrets: input.unbrokeredSecrets }),
     ...(input.testIsolatedPoints !== undefined && { testIsolatedPoints: input.testIsolatedPoints }),
   });
-  const { rows, missing } = grantPurposeRows(input.set, execution);
+  const { rows, missing } = grantPurposeRows(
+    input.set,
+    execution,
+    input.revision.plugin === "telegram" ? input.telegramOrigin : undefined,
+  );
   const previous = input.previous;
   const before = new Map(previous?.purposes.map((row) => [row.key, row]) ?? []);
   const serving = new Set(previous ? effectiveKeys(previous) : []);
@@ -253,7 +276,9 @@ export function reviewDisplay(input: ReviewInput): ReviewDisplay {
                 : "purpose_changed";
     return {
       ...row,
-      ...(platformKeys.has(row.key) && { platformCredential: true as const }),
+      ...((platformKeys.has(row.key) || row.key.startsWith(TELEGRAM_ORIGIN_PREFIX)) && {
+        platformCredential: true as const,
+      }),
       family: match?.family ?? null,
       risk: match?.risk ?? null,
       reason: match?.reason ?? null,

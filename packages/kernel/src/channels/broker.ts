@@ -15,9 +15,10 @@ import {
 } from "@capybara-hq/plugin-sdk";
 import { z } from "zod";
 import { configFields } from "../config/fields.js";
-import type { KernelExtensionNet } from "../ctx/net.js";
+import type { KernelExtensionNet, TelegramFetch } from "../ctx/net.js";
 import { isolatedDeploymentSchema } from "../extensions/isolated/admission.js";
 import { linkSignals } from "../linked-signal.js";
+import { TELEGRAM_PUBLIC, telegramMethods, telegramOriginKey } from "../net/telegram-endpoint.js";
 
 type Fields = Record<string, unknown>;
 type Scheme = Declaration["scheme"];
@@ -246,14 +247,7 @@ const allowed: Record<
       "files.completeUploadExternal",
     ],
   },
-  telegram: {
-    "channel.verify": ["getMe", "getWebhookInfo"],
-    "channel.connect": ["getMe", "getWebhookInfo", "getUpdates", "answerCallbackQuery"],
-    "channel.webhook": ["answerCallbackQuery"],
-    "channel.send": ["sendMessage", "sendRichMessage"],
-    "channel.update": ["editMessageText"],
-    "channel.sendFile": ["sendPhoto", "sendDocument"],
-  },
+  telegram: telegramMethods,
   lark: {
     "channel.verify": ["bot.info", "tenant.query", "login-tenant.query"],
     "channel.connect": ["bot.info", "tenant.query", "login-tenant.query", "users.get"],
@@ -294,6 +288,7 @@ function larkRoute(api: Extract<ChannelApiRequest, { platform: "lark" }>): [stri
 
 type Environment = {
   net: KernelExtensionNet;
+  telegram?: TelegramFetch | undefined;
   declarations: readonly Declaration[];
   network: readonly string[];
   deployment: unknown;
@@ -342,14 +337,9 @@ export function channelAuthority(env: Environment) {
       delete projection[key];
     }
   }
-  const authorize = async (scheme: Scheme) => {
-    lifetime.signal.throwIfAborted();
-    const declaration = env.declarations.find(
-      (d) => d.scheme === scheme && d.operation === env.operation,
-    );
-    if (!declaration) return deny();
-    const key = channelCredentialKey(declaration);
+  const bindGrant = async (key: string) => {
     const signal = await env.grant(key);
+    signal.throwIfAborted();
     if (keys.has(key) && keys.get(key) !== signal) return deny();
     if (!keys.has(key)) {
       keys.set(key, signal);
@@ -357,19 +347,19 @@ export function channelAuthority(env: Environment) {
     }
     lifetime.signal.throwIfAborted();
   };
+  const authorize = async (scheme: Scheme) => {
+    lifetime.signal.throwIfAborted();
+    const declaration = env.declarations.find(
+      (d) => d.scheme === scheme && d.operation === env.operation,
+    );
+    if (!declaration) return deny();
+    await bindGrant(channelCredentialKey(declaration));
+  };
   const destination = async (url: URL) => {
     if (url.protocol !== "https:" || url.username || url.password || url.hash) return deny();
     const name = env.network.find((entry) => entry === url.hostname || entry === url.origin);
     if (!name) return deny();
-    const key = `permissions.network:${name}`;
-    const grant = await env.grant(key);
-    if (keys.has(key) && keys.get(key) !== grant) return deny();
-    if (!keys.has(key)) {
-      keys.set(key, grant);
-      lifetime.follow(grant);
-    }
-    grant.throwIfAborted();
-    lifetime.signal.throwIfAborted();
+    await bindGrant(`permissions.network:${name}`);
   };
   const apiRoot = (vendor: string) => {
     const root = new URL(
@@ -441,6 +431,9 @@ export function channelAuthority(env: Environment) {
     );
     return { response, value: await read(response) };
   };
+  // A webhook may need the bot identity on a KV miss. Only the host authenticates
+  // the incoming update, and the permission ends with this invocation.
+  let telegramIdentityAvailable = false;
   const request: ChannelBroker["request"] = async (input, body, signal) => {
     const api = structuredClone(input);
     if (
@@ -449,6 +442,20 @@ export function channelAuthority(env: Environment) {
       !allowed[api.platform][env.operation]?.includes(api.method)
     )
       return deny();
+    if (
+      api.platform === "telegram" &&
+      api.method === "getMe" &&
+      env.operation === "channel.webhook"
+    ) {
+      if (
+        !telegramIdentityAvailable ||
+        body !== undefined ||
+        Object.keys(api).length !== 2 ||
+        new URL(apiRoot("telegram")).pathname !== "/"
+      )
+        return deny();
+      telegramIdentityAvailable = false;
+    }
     const login = api.method === "login-tenant.query";
     const scheme =
       api.platform === "lark"
@@ -487,7 +494,20 @@ export function channelAuthority(env: Environment) {
       } else if (api.platform === "telegram") {
         const token = field(c, "botToken");
         if (!/^\d+:[A-Za-z0-9_-]+$/.test(token)) return deny();
-        response = await fetch(new URL(`${root}/bot${token}/${api.method}`), live, "POST", body);
+        if (root === TELEGRAM_PUBLIC)
+          response = await fetch(new URL(`${root}/bot${token}/${api.method}`), live, "POST", body);
+        else {
+          if (!env.telegram || root !== new URL(root).origin) return deny();
+          await bindGrant(telegramOriginKey(root));
+          const init: RequestInit = { method: "POST", redirect: "error", signal: live };
+          if (body instanceof FormData) init.body = body;
+          else if (body !== undefined) {
+            init.headers = { "content-type": "application/json" };
+            init.body = JSON.stringify(body);
+          }
+          response = await env.telegram(root, env.org, token, api.method, init);
+          privateValues.push(root, new URL(root).hostname);
+        }
       } else {
         if (body instanceof FormData) return deny();
         if (body && Object.keys(body).some((key) => /token|authorization|response_url/i.test(key)))
@@ -627,6 +647,7 @@ export function channelAuthority(env: Environment) {
       uploads.clear();
     },
     async webhook(request: ChannelWebhookRequest) {
+      telegramIdentityAvailable = false;
       const auth = env.declarations.find(
         (d) =>
           d.operation === "channel.webhook" &&
@@ -634,7 +655,9 @@ export function channelAuthority(env: Environment) {
       );
       if (!auth) return deny();
       await authorize(auth.scheme);
-      return authenticate(auth.scheme, c, request);
+      const verified = authenticate(auth.scheme, c, request);
+      telegramIdentityAvailable = auth.scheme === "telegram-secret-header" && "body" in verified;
+      return verified;
     },
   };
 }
@@ -646,7 +669,7 @@ export function bindChannelConfig(config: object, id: string) {
   Object.defineProperty(config, runtimeId, { value: id });
 }
 
-type Host = Pick<Environment, "net" | "network" | "declarations" | "grant"> & {
+type Host = Pick<Environment, "net" | "network" | "declarations" | "grant" | "telegram"> & {
   deployment: () => unknown;
   org: () => string;
   version: (config: unknown) => string;

@@ -58,6 +58,7 @@ import { linkSignals } from "../../linked-signal.js";
 import { createRedactor } from "../../log.js";
 import { logContext } from "../../log-context.js";
 import { packagePath } from "../../packages/tgz.js";
+import { withoutPaths } from "../../push/credential-mask.js";
 import {
   BROKERED_PUSH_SEND,
   type KernelPushProvider,
@@ -1416,7 +1417,15 @@ async function bind(
           mode: setupCheck ? "setupCheck" : mode,
           // the isolated tier hands an extension no secret value (3.3a): a brokered secret reaches
           // a request only through its broker; the rest of the config travels as is
-          config: codecCall?.credentialOperation ? {} : withoutSecrets(deploymentSchema, config),
+          config: codecCall?.credentialOperation
+            ? {}
+            : withoutPaths(
+                withoutSecrets(deploymentSchema, config),
+                manifest.name === "telegram" &&
+                  manifest.permissions?.channelCredentials?.some((d) => d.scheme === "telegram-bot")
+                  ? ["apiUrl"]
+                  : [],
+              ),
           ...(credentialConfig && { credentialConfig }),
           signal,
           authoritySignal: grant.authoritySignal,

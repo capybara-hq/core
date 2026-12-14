@@ -1,6 +1,6 @@
 import { createHmac } from "node:crypto";
 import { type ChannelCredentialDeclaration, SLACK_SOCKET_PROFILE } from "@capybara-hq/plugin-sdk";
-import { expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   authenticate,
   bindChannelConfig,
@@ -229,4 +229,133 @@ it("keeps the packed secret marks and scopes a projected version to one org and 
   expect(await version("one", "xoxb-rotated")).not.toBe(first);
   org = "org-b";
   expect(await version("one")).not.toBe(first);
+});
+
+describe("Telegram webhook identity", () => {
+  const api = { platform: "telegram", method: "getMe" } as const;
+  const incoming = {
+    method: "POST" as const,
+    headers: { "x-telegram-bot-api-secret-token": "signed" },
+    body: Buffer.from('{"update_id":1}'),
+    receivedAt: 1000,
+  };
+  function fixture(
+    operation:
+      | "channel.webhook"
+      | "channel.send"
+      | "channel.sendFile"
+      | "channel.update" = "channel.webhook",
+    apiUrl = "https://api.telegram.org",
+  ) {
+    const fetch = vi.fn(async (_url: string, _init?: RequestInit) =>
+      Response.json({ ok: true, result: { id: 42, username: "bot" } }),
+    );
+    const granted = new AbortController().signal;
+    const auth = channelAuthority({
+      declarations: [
+        { scheme: "telegram-bot", operation, purpose },
+        { scheme: "telegram-secret-header", operation: "channel.webhook", purpose },
+      ],
+      network: ["api.telegram.org"],
+      net: { fetch },
+      deployment: { apiUrl },
+      grant: async () => granted,
+      config: { botToken: "42:fixture", webhookSecret: "signed" },
+      org: "org",
+      signal: new AbortController().signal,
+      operation,
+    });
+    return { ...auth, fetch };
+  }
+  it("permits a bodyless POST to the host-selected getMe path only after verification", async () => {
+    const a = fixture();
+    try {
+      expect(await a.webhook(incoming)).toHaveProperty("body");
+      const result = await a.broker.request(api);
+      expect(await result.json()).toEqual({ ok: true, result: { id: 42, username: "bot" } });
+      await expect(a.broker.request(api)).rejects.toThrow();
+      expect(a.fetch).toHaveBeenCalledExactlyOnceWith(
+        "https://api.telegram.org/bot42:fixture/getMe",
+        expect.objectContaining({ method: "POST", redirect: "error" }),
+        { orgId: "org" },
+      );
+      expect(a.fetch.mock.calls[0]?.[1]).not.toHaveProperty("body");
+      expect(JSON.stringify(a.broker)).not.toContain("42:fixture");
+    } finally {
+      a.close();
+    }
+  });
+  it("keeps a token-bearing Telegram transport error out of logs and the webhook reply", async () => {
+    const a = fixture();
+    const logs = [
+      vi.spyOn(console, "warn").mockImplementation(() => {}),
+      vi.spyOn(console, "error").mockImplementation(() => {}),
+      vi.spyOn(console, "log").mockImplementation(() => {}),
+    ];
+    try {
+      await a.webhook(incoming);
+      a.fetch.mockImplementationOnce(async (url) => {
+        throw new Error(url);
+      });
+      const error = await a.broker.request(api).catch((e: unknown) => e);
+      expect(error).toBeInstanceOf(Error);
+      expect(String(error)).toBe("Error: Channel operation refused");
+      expect(JSON.stringify(logs.map((log) => log.mock.calls))).not.toContain("42:fixture");
+    } finally {
+      for (const log of logs) log.mockRestore();
+      a.close();
+    }
+  });
+  it("rejects a prefixed Bot API path", async () => {
+    const a = fixture("channel.webhook", "https://api.telegram.org/extra");
+    try {
+      await a.webhook(incoming);
+      await expect(a.broker.request(api)).rejects.toThrow();
+      expect(a.fetch).not.toHaveBeenCalled();
+    } finally {
+      a.close();
+    }
+  });
+  it.each(["before", "failed"] as const)("refuses getMe with %s authentication", async (when) => {
+    const a = fixture();
+    try {
+      if (when === "failed")
+        expect(await a.webhook({ ...incoming, headers: {} })).toMatchObject({ kind: "reject" });
+      await expect(a.broker.request(api)).rejects.toThrow();
+      expect(a.fetch).not.toHaveBeenCalled();
+    } finally {
+      a.close();
+    }
+  });
+  it.each(["channel.send", "channel.update", "channel.sendFile"] as const)(
+    "refuses getMe from %s",
+    async (operation) => {
+      const a = fixture(operation);
+      try {
+        await expect(a.broker.request(api)).rejects.toThrow();
+        expect(a.fetch).not.toHaveBeenCalled();
+      } finally {
+        a.close();
+      }
+    },
+  );
+  it.each([
+    [{ method: "getUpdates" }, undefined],
+    [{ method: "getMe?x=1" }, undefined],
+    [{ method: "../getMe" }, undefined],
+    [{ path: "/getUpdates" }, undefined],
+    [{ query: "x=1" }, undefined],
+    [{ verb: "GET" }, undefined],
+    [{}, {}],
+    [{}, new FormData()],
+  ] as const)("rejects webhook getMe request overrides %#", async (extra, body) => {
+    const a = fixture();
+    try {
+      await a.webhook(incoming);
+      await expect(a.broker.request({ ...api, ...extra } as typeof api, body)).rejects.toThrow();
+      expect(a.fetch).not.toHaveBeenCalled();
+    } finally {
+      a.close();
+    }
+  });
 });
