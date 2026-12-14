@@ -449,6 +449,11 @@ most 3 hops, each authorized and checked); a cross-origin redirect is refused.
 through `ctx.net` for an organization (`ctx.net.fetch` bodies and upgraded connections) are counted
 in `net_bytes_in` / `net_bytes_out` (`extension_usage`), not only an isolated extension's.
 
+**Isolated channel HTTP is counted in wire bytes.** The host charges the calling organization and
+plugin for HTTP request and response bodies, including multipart boundaries. When
+`Content-Encoding` applies, the counters use the compressed size. HTTP headers, transport framing
+and the RPC copy delivered to the channel are excluded.
+
 `capybara bootstrap` (the compose `init` container) and a starting kernel check object-store-s3
 before they install anything. If its platform endpoint is private and has no alias, they log a
 warning while the pinned version still uses the global fetch. Once the pin moves to the `ctx.net`

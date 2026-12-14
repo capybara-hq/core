@@ -6,6 +6,7 @@ import {
 } from "node:http";
 import { createServer as createHttpsServer } from "node:https";
 import { type AddressInfo, connect as netConnect, type Socket } from "node:net";
+import { gzipSync } from "node:zlib";
 import {
   type Channel,
   channelCredentialKey,
@@ -1931,10 +1932,12 @@ function channelResolution() {
 }
 
 describe("isolated channel HTTP accounting", () => {
-  it.each(["slack", "telegram", "json", "ordinary"] as const)(
+  it.each(["slack", "telegram", "json", "gzip", "ordinary"] as const)(
     "attributes %s bytes once, independently of RPC frames",
     async (mode) => {
-      const plugin = mode === "telegram" || mode === "json" ? "telegram" : "slack";
+      const json = mode === "json" || mode === "gzip";
+      const plugin = mode === "telegram" || json ? "telegram" : "slack";
+      const message = mode === "gzip" ? "消息".repeat(1000) : "消息";
       const org = "org-a";
       const lifetime = new AbortController();
       const { signal } = lifetime;
@@ -1949,9 +1952,11 @@ describe("isolated channel HTTP accounting", () => {
           ? '{ "ok": true, "upload_url": "https://files.slack.com/upload/reference", "file_id":"file" }'
           : req.url === "/upload/reference"
             ? "OK"
-            : '{ "ok": true, "result": "消息" }';
-        replies.push(Buffer.byteLength(reply));
-        res.end(reply);
+            : JSON.stringify({ ok: true, result: message }, null, 2);
+        const payload = mode === "gzip" ? gzipSync(reply) : Buffer.from(reply);
+        if (mode === "gzip") res.setHeader("content-encoding", "gzip");
+        replies.push(payload.byteLength);
+        res.end(payload);
       };
       let channelFetch: KernelExtensionNet["fetch"] | undefined;
       const net = createExtensionNet({
@@ -2016,7 +2021,7 @@ describe("isolated channel HTTP accounting", () => {
       }
       const data = Buffer.from([0, 1, 255, 8]);
       if (!channelFetch) throw new Error("Missing host channel binding");
-      const operation = mode === "json" ? "channel.send" : "channel.sendFile";
+      const operation = json ? "channel.send" : "channel.sendFile";
       const authority = channelAuthority({
         declarations: [
           {
@@ -2049,34 +2054,35 @@ describe("isolated channel HTTP accounting", () => {
           expect(usage).not.toHaveBeenCalled();
           return;
         }
-        const channel =
-          mode === "json"
-            ? new ChannelExchange("send", {
-                broker: authority.broker,
-                config: {},
-                signal,
-                locale: "en",
-                target: { chatType: "dm", chatId: "chat" },
-                message: { text: "你好" },
-              })
-            : new ChannelExchange("sendFile", {
-                broker: authority.broker,
-                config: {},
-                signal,
-                locale: "en",
-                target: { chatType: "dm", chatId: "chat" },
-                file: { data, kind: "file", name: "x.txt", contentType: "text/plain" },
-              });
+        const channel = json
+          ? new ChannelExchange("send", {
+              broker: authority.broker,
+              config: {},
+              signal,
+              locale: "en",
+              target: { chatType: "dm", chatId: "chat" },
+              message: { text: "你好" },
+            })
+          : new ChannelExchange("sendFile", {
+              broker: authority.broker,
+              config: {},
+              signal,
+              locale: "en",
+              target: { chatType: "dm", chatId: "chat" },
+              file: { data, kind: "file", name: "x.txt", contentType: "text/plain" },
+            });
         Object.assign(invocation, { channel, codec, channelConfirm: async () => true });
         channel.request(codec);
-        if (mode !== "json") await call("channel.pull", [0]);
-        if (mode === "json") {
-          await read(
+        if (!json) await call("channel.pull", [0]);
+        if (json) {
+          const decoded = await read(
             await call("channel.request", [
               { platform: "telegram", method: "sendMessage" },
               { json: { chat_id: "chat", text: "你好" } },
             ]),
           );
+          expect(decoded.result).toBe(message);
+          if (mode === "gzip") expect(replies[0]).toBeLessThan(Buffer.byteLength(message));
         } else if (mode === "slack") {
           const reply = await read(
             await call("channel.request", [
