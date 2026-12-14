@@ -7,6 +7,7 @@ import {
   DEFAULT_SANDBOX_ROOTS,
   type DeviceProvider,
   DeviceRequestNotSentError,
+  deviceExecTag,
   isSandboxGoneError,
   isSandboxOperationOutcomeUnknownError,
   SandboxGoneError,
@@ -30,6 +31,7 @@ import {
   RENEW_SHARED_LEASE,
 } from "../../src/infra/lock/shared-lease.js";
 import { SandboxLeases } from "../../src/sandbox/leases.js";
+import type { OperationIntent } from "../../src/sandbox/operation-intents.js";
 import { SandboxLockLostError, type SandboxService } from "../../src/sandbox/sandbox.service.js";
 import {
   createFakeSandbox,
@@ -1323,7 +1325,7 @@ describe("leftovers of interrupted creates and of other providers (fix round 1)"
     cpu: 1,
     memoryMb: 1,
     diskMb: 1,
-    network: { kind: "allowlist", hosts: [] },
+    maxCommandSeconds: 60,
   };
   const name = () => `cap-device-${envId}`;
 
@@ -1339,6 +1341,7 @@ describe("leftovers of interrupted creates and of other providers (fix round 1)"
     const h = await p.create({
       name: name(),
       limits: tiny,
+      rules: { writeRoots: "instance", publicNetwork: { allowlist: [] }, privateHosts: [] },
       fileSystem: fs,
       signal: signal(),
       fence: { token: 0 },
@@ -1723,59 +1726,88 @@ describe("taking over from a crashed holder", () => {
     // owed already: the record is forgotten
     expect(await redis.exists(`capk:sandbox-holders:${envId}`)).toBe(0);
   });
+});
 
-  it("a failing inline operation revoke is only warned (its job retries); fn still runs", async () => {
-    const base = createFakeSandbox(root);
+function owedCommand(h: SandboxHandle, method: "exec" | "background", tag: string) {
+  return {
+    org_id: orgId,
+    instance_id: h.id,
+    provider: "device-fake",
+    legacy: false,
+    method,
+    tag,
+  } as OperationIntent;
+}
+
+describe("a resume revokes exactly, never killAll (B-1)", () => {
+  it("an unconfirmed stop blocks resume and leaves the command owed", async () => {
     const failing: DeviceProvider = {
-      ...base,
-      revokeOperation: async () => {
-        throw new Error("revoke failed");
-      },
+      ...createFakeSandbox(root),
+      kill: async () => ({ killed: [], stopped: [] }),
     };
+    let original: SandboxHandle;
     const acked: string[] = [];
     const s = service(() => failing, undefined, {
       operationIntents: {
         owedRevocations: async () => [
-          { operationId: "op-1", deadline: new Date(), method: "exec" },
+          owedCommand(original, "exec", deviceExecTag(Date.now(), randomUUID())),
         ],
-        acknowledgeRevocation: async (id) => void acked.push(id),
+        originalHandle: async () => original,
+        acknowledgeRevocation: async (intent) => void acked.push(intent.tag),
       },
     });
-    await use(s);
+    original = (await use(s)).h;
     expect(await s.suspendIdle(later(DAY))).toBe(1);
-    const r = await managedUse(s, at(), async () => "ran", signal());
-    expect(r).toBe("ran");
-    expect(warned).toContain("cannot deliver an owed operation revoke now; its job retries");
+    await expect(managedUse(s, at(), async () => "ran", signal())).rejects.toThrow(
+      "exact command stop",
+    );
+    expect(await ops("resume")).toHaveLength(0);
+    expect((await row())?.status).toBe("suspended");
     expect(acked).toEqual([]);
   });
-});
 
-describe("a resume revokes exactly, never killAll (B-1)", () => {
-  it("resume from suspended revokes the generation and delivers its owed revokes before fn", async () => {
+  it("verifies both stops before resume and leaves background settlement to the worker", async () => {
     const order: string[] = [];
     const base = createFakeSandbox(root);
+    let original: SandboxHandle;
+    const exec = deviceExecTag(Date.now(), randomUUID());
+    const background = deviceExecTag(Date.now(), randomUUID());
     const spy: DeviceProvider = {
       ...base,
-      revokeOperation: async (_h, ref) => void order.push(`revoke ${ref.operationId}`),
+      kill: async (h, { tags }) => {
+        expect(h.id).toBe(original.id);
+        order.push(`stop ${tags.join(",")}`);
+        return { killed: [], stopped: [...tags] };
+      },
+      resume: async (...args) => {
+        order.push("resume");
+        return base.resume(...args);
+      },
     };
     const s = service(() => spy, undefined, {
       operationIntents: {
         revokeIncarnation: async (_env, inst) => void order.push(`incarnation ${inst.provider}`),
         owedRevocations: async () => [
-          { operationId: "op-1", deadline: new Date(), method: "exec" },
-          { operationId: "op-2", deadline: new Date(), method: "backgroundStart" },
+          owedCommand(original, "exec", exec),
+          owedCommand(original, "background", background),
         ],
-        acknowledgeRevocation: async (id) => void order.push(`ack ${id}`),
+        originalHandle: async () => original,
+        verifyReply: async (intent) => void order.push(`verified ${intent.tag}`),
+        acknowledgeRevocation: async (intent) => void order.push(`ack ${intent.tag}`),
       },
     });
-    await use(s);
+    original = (await use(s)).h;
     expect(await s.suspendIdle(later(DAY))).toBe(1);
     await managedUse(s, at(), async () => void order.push("fn"), signal());
     expect(order).toEqual([
       "incarnation device-fake",
-      "revoke op-1",
-      "ack op-1",
-      "revoke op-2",
+      `stop ${exec}`,
+      `verified ${exec}`,
+      `ack ${exec}`,
+      `stop ${background}`,
+      `verified ${background}`,
+      "resume",
+      "incarnation device-fake",
       "fn",
     ]);
     expect(await ops("kill-all")).toHaveLength(0);
@@ -1786,10 +1818,11 @@ describe("a resume revokes exactly, never killAll (B-1)", () => {
   });
 
   it("a resume whose revocation cannot be recorded fails closed and stays suspended", async () => {
+    let revocations = 0;
     const s = service(undefined, undefined, {
       operationIntents: {
         revokeIncarnation: async () => {
-          throw new Error("database unavailable");
+          if (++revocations === 2) throw new Error("database unavailable");
         },
       },
     });
@@ -1806,7 +1839,7 @@ describe("a resume revokes exactly, never killAll (B-1)", () => {
     expect(await ops("kill-all")).toHaveLength(0);
   });
 
-  it("a suspend that also fails is only warned; the revocation's error is thrown", async () => {
+  it("a failed quarantine suspend destroys the instance and preserves the revocation error", async () => {
     const base = createFakeSandbox(root);
     let suspends = 0;
     const flaky: DeviceProvider = {
@@ -1817,10 +1850,11 @@ describe("a resume revokes exactly, never killAll (B-1)", () => {
         return base.suspend(h, sig);
       },
     };
+    let revocations = 0;
     const s = service(() => flaky, undefined, {
       operationIntents: {
         revokeIncarnation: async () => {
-          throw new Error("database unavailable");
+          if (++revocations === 2) throw new Error("database unavailable");
         },
       },
     });
@@ -1829,7 +1863,6 @@ describe("a resume revokes exactly, never killAll (B-1)", () => {
     await expect(managedUse(s, at(), async () => "ran", signal())).rejects.toThrow(
       "database unavailable",
     );
-    expect(warned).toContain("cannot suspend the instance again after a failed revocation");
-    expect((await row())?.status).toBe("suspended");
+    expect((await row())?.status).toBe("destroyed");
   });
 });
