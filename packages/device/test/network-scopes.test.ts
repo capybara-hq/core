@@ -5,6 +5,7 @@ import { join } from "node:path";
 import type { ServiceNetworkEnvelope, ServiceNetworkSnapshot } from "@capybara-hq/plugin-sdk";
 import { afterEach, expect, it, vi } from "vitest";
 import { NetworkScopes } from "../src/services/network-scopes.js";
+import * as privateState from "../src/state.js";
 
 const cleanups: (() => void)[] = [];
 afterEach(() => {
@@ -358,4 +359,115 @@ it("keeps the last confirmed idle deadline while a restarted daemon confirms an 
   });
   await expect(sync({ ...state, revision: 2 }, make())).rejects.toThrow();
   await expect(sync({ ...state, revision: 3 }, make())).rejects.toThrow();
+});
+
+it.each(["watchdog", "before timer", "closed probe"])(
+  "preserves the other confirmed scope when idle expiry races readiness (%s)",
+  async (mode) => {
+    const { manager, state, route, open, publish, sync, stop } = fixture();
+    const binding = (conversationId: string, ms: number) => ({
+      conversationId,
+      scopeId: randomUUID(),
+      hosts: ["nas:443"],
+      idleExpiresAt: Date.now() + ms,
+    });
+    const a = { ...binding("one", 1000), ...route };
+    const b = binding("two", 20000);
+    const withdrawn = binding("withdrawn", 20000);
+    const tentative = binding("tentative", 20000);
+    const listeners = Array.from({ length: 4 }, () => ({
+      proxy: { server: "http://127.0.0.1:1234", username: "user", password: randomUUID() },
+      close: vi.fn(),
+      ready: vi.fn(async () => {}),
+      updatePorts: vi.fn(),
+    }));
+    const [first, second, removed, added] = listeners;
+    if (!first || !second || !removed || !added) throw Error();
+    for (const listener of listeners) open.mockResolvedValueOnce(listener);
+    await sync({ ...state, scopes: [a, b, withdrawn] });
+    const credentials = { ...second.proxy };
+    let release!: () => void;
+    const hold = new Promise<void>((r) => {
+      release = r;
+    });
+    let started!: () => void;
+    const ready = new Promise<void>((r) => {
+      started = r;
+    });
+    second.ready.mockImplementationOnce(async () => {
+      started();
+      await hold;
+    });
+    if (mode === "closed probe")
+      first.ready.mockImplementationOnce(async () => {
+        await hold;
+        throw Error("closed");
+      });
+    const revision = {
+      ...state,
+      revision: 2,
+      scopes: [
+        { ...a, idleExpiresAt: Date.now() + 30000 },
+        { ...b, idleExpiresAt: Date.now() + 30000 },
+        tentative,
+      ],
+    };
+    const pending = manager.sync(
+      revision,
+      { receivedAt: performance.now(), wallAt: Date.now(), transportBoundMs: 5000 },
+      open,
+      publish,
+      () => {
+        throw Error("unused");
+      },
+    );
+    await ready;
+    if (mode === "before timer") {
+      const now = performance.now();
+      const spy = vi.spyOn(performance, "now").mockReturnValue(now + 1000);
+      vi.setSystemTime(Date.now() + 1000);
+      cleanups.push(() => spy.mockRestore());
+    } else vi.advanceTimersByTime(1000);
+    release();
+    await expect(pending).rejects.toThrow();
+    expect(publish).toHaveBeenCalledOnce();
+    expect(stop).not.toHaveBeenCalled();
+    for (const listener of [first, removed, added]) expect(listener.close).toHaveBeenCalledOnce();
+    expect(second.close).not.toHaveBeenCalled();
+    expect(manager.allows(a)).toBe(false);
+    expect(manager.allows(withdrawn)).toBe(false);
+    expect(manager.allows(tentative)).toBe(false);
+    expect(manager.allows(b)).toBe(true);
+    await expect(sync(revision)).rejects.toThrow();
+    await sync({ ...state, revision: 3, scopes: [b] });
+    expect(publish.mock.calls[1]?.[0].scopes[0]?.proxy).toEqual(credentials);
+    expect(open).toHaveBeenCalledTimes(4);
+    expect(stop).not.toHaveBeenCalled();
+  },
+);
+
+it("retires the generation if writing the last idle tombstone fails, then accepts a fresh ID", async () => {
+  const { state, manager, route, sync, closed, stop, make } = fixture();
+  await sync({
+    ...state,
+    scopes: state.scopes.map((s) => ({ ...s, idleExpiresAt: Date.now() + 1000 })),
+  });
+  const write = vi.spyOn(privateState, "writePrivate").mockImplementationOnce(() => {
+    throw Error("storage unavailable");
+  });
+  cleanups.push(() => write.mockRestore());
+  vi.advanceTimersByTime(1000);
+  expect(write).toHaveBeenCalledOnce();
+  expect(closed).toHaveBeenCalledOnce();
+  expect(stop).toHaveBeenCalledOnce();
+  expect(manager.allows(route)).toBe(false);
+  const replacement = make();
+  await expect(sync({ ...state, revision: 2 }, replacement)).rejects.toThrow();
+  const fresh = { ...route, scopeId: randomUUID() };
+  await sync(
+    { ...state, revision: 3, scopes: state.scopes.map((s) => ({ ...s, ...fresh })) },
+    replacement,
+  );
+  expect(replacement.allows(fresh)).toBe(true);
+  expect(stop).toHaveBeenCalledOnce();
 });
