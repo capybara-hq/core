@@ -255,7 +255,11 @@ describe("protocol 9 admission", () => {
         ws.once("error", reject);
       });
       ws.send(
-        JSON.stringify({ ...helloEnvelope(), protocol: DEVICE_DIAL_IN_PROTOCOL, body: hello }),
+        JSON.stringify({
+          ...helloEnvelope({ bootId: "prior" }),
+          protocol: DEVICE_DIAL_IN_PROTOCOL,
+          body: hello,
+        }),
       );
       return { ws, closed, frame };
     }
@@ -274,6 +278,8 @@ describe("protocol 9 admission", () => {
         .set({ legacy_settlement_fence: fence, legacy_settlement_boot_id: "prior" })
         .where("id", "=", m.machineId)
         .execute();
+    }
+    async function addHosts() {
       await db
         .insertInto("device_host_services")
         .values({
@@ -307,7 +313,7 @@ describe("protocol 9 admission", () => {
         .selectFrom("device_private_hosts")
         .select("kill_acked_at")
         .where("id", "=", hostId)
-        .executeTakeFirstOrThrow();
+        .executeTakeFirst();
       const services = await db
         .selectFrom("device_host_services")
         .select("service")
@@ -326,7 +332,7 @@ describe("protocol 9 admission", () => {
       return [
         row.legacy_settlement_fence,
         row.legacy_settlement_boot_id,
-        host.kill_acked_at,
+        host?.kill_acked_at ?? null,
         services.length,
       ];
     }
@@ -336,6 +342,8 @@ describe("protocol 9 admission", () => {
       onHello,
       dial,
       quarantine,
+      addHosts,
+      hostId,
       debt,
       fence,
       cleanup: () => {
@@ -344,29 +352,82 @@ describe("protocol 9 admission", () => {
       },
     };
   }
+  function answer(frame: Record<string, unknown>, ok = true) {
+    return { type: "settled", challenge: frame.challenge, fence: frame.fence, ok };
+  }
+  it("keeps older enrollment work quarantined even with a plausible replacement boot", async () => {
+    const f = await fixture();
+    try {
+      await f.quarantine();
+      await sql`insert into capybara.device_machines (org_id,device_id,account_id,credential_hash,name,os,arch,revoked_at)
+      values (${orgId},${f.deviceId},${f.accountId},${randomUUID()},'prior','linux','arm64',now())`.execute(
+        raw,
+      );
+      expect(await (await f.dial()).closed).toBe(1011);
+      expect(await f.debt()).toEqual([f.fence, "prior", null, 0]);
+    } finally {
+      f.cleanup();
+    }
+  });
+  it("rolls back exact settlement when a silent lease takeover races confirmation", async () => {
+    const f = await fixture();
+    const confirm = machines.confirmSettlement.bind(machines);
+    const spy = vi
+      .spyOn(machines, "confirmSettlement")
+      .mockImplementationOnce(async (who, key, snapshot, live) => {
+        let reads = 0;
+        await confirm(who, key, snapshot, async () => {
+          if (++reads === 2) await redis.set(deviceLeaseKey(f.deviceId), randomUUID(), "PX", 6000);
+          return live();
+        });
+      });
+    try {
+      await f.quarantine();
+      const c = await f.dial();
+      c.ws.send(JSON.stringify(answer(await c.frame())));
+      expect(await c.closed).toBe(1011);
+      expect(spy).toHaveBeenCalledOnce();
+      expect(await f.debt()).toEqual([f.fence, "prior", null, 0]);
+      expect(
+        await db
+          .selectFrom("audit_events")
+          .select("action")
+          .where("target", "=", f.deviceId)
+          .where("action", "=", "device.legacy_work_stopped")
+          .execute(),
+      ).toEqual([]);
+    } finally {
+      spy.mockRestore();
+      f.cleanup();
+    }
+  });
   it("rejects duplicate receipt keys on the raw socket and requires a new challenge before admitting", async () => {
     const f = await fixture();
     try {
       await f.quarantine();
       const first = await f.dial();
       const challenge = await first.frame();
-      expect(challenge).toMatchObject({ type: "settle", fence: f.fence });
+      expect(challenge).toMatchObject({
+        type: "settle",
+        fence: f.fence,
+        evidence: { bootId: "prior", operationIds: [f.hostId] },
+      });
       expect(await relay.online(f.deviceId)).toBe(false);
       expect(await f.gw.holderAddress(f.deviceId)).toBeNull();
-      const reply = { ...challenge, type: "settled", ok: true };
+      const reply = answer(challenge);
       first.ws.send(JSON.stringify(reply).replace('"ok":true', '"ok":false,"ok":true'));
       expect(await first.closed).toBe(4400);
       const stale = await f.dial();
       expect((await stale.frame()).challenge).not.toBe(challenge.challenge);
       stale.ws.send(JSON.stringify(reply));
       expect(await stale.closed).toBe(1011);
-      expect(await f.debt()).toEqual([f.fence, "prior", null, 1]);
+      expect(await f.debt()).toEqual([f.fence, "prior", null, 0]);
       expect(f.onHello).not.toHaveBeenCalled();
       const next = await f.dial();
       const request = await next.frame();
-      next.ws.send(JSON.stringify({ ...request, type: "settled", ok: true }));
+      next.ws.send(JSON.stringify(answer(request)));
       expect((await next.frame()).type).toBe("ready");
-      expect(await f.debt()).toEqual([null, null, expect.any(Date), 0]);
+      expect(await f.debt()).toEqual([null, null, null, 0]);
       expect(f.onHello).toHaveBeenCalledOnce();
       next.ws.send(JSON.stringify(reply));
       expect(await next.closed).toBe(4400);
@@ -380,7 +441,7 @@ describe("protocol 9 admission", () => {
     try {
       await f.quarantine();
       const negative = await f.dial();
-      negative.ws.send(JSON.stringify({ ...(await negative.frame()), type: "settled", ok: false }));
+      negative.ws.send(JSON.stringify(answer(await negative.frame(), false)));
       expect(await negative.closed).toBe(1011);
       f.gw.settlementTimeoutMs = 25;
       const missing = await f.dial();
@@ -389,13 +450,10 @@ describe("protocol 9 admission", () => {
       f.gw.settlementTimeoutMs = timeout;
       const changed = await f.dial();
       const receipt = await changed.frame();
-      await db
-        .updateTable("device_host_services")
-        .set({ digest: "changed" })
-        .where("device_id", "=", f.deviceId)
-        .execute();
-      changed.ws.send(JSON.stringify({ ...receipt, type: "settled", ok: true }));
+      await f.addHosts();
+      changed.ws.send(JSON.stringify(answer(receipt)));
       expect(await changed.closed).toBe(1011);
+      expect(await (await f.dial()).closed).toBe(1011);
       await withOrgScope(orgId, () =>
         machines.logOut({
           orgId,
@@ -436,9 +494,9 @@ describe("protocol 9 admission", () => {
         .set({ legacy_settlement_fence: replacement })
         .where("id", "=", f.machineId)
         .execute();
-      c.ws.send(JSON.stringify({ ...challenge, type: "settled", ok: true }));
+      c.ws.send(JSON.stringify(answer(challenge)));
       expect(await c.closed).toBe(1011);
-      expect(await f.debt()).toEqual([replacement, "prior", null, 1]);
+      expect(await f.debt()).toEqual([replacement, "prior", null, 0]);
       expect(f.onHello).not.toHaveBeenCalled();
     } finally {
       f.cleanup();

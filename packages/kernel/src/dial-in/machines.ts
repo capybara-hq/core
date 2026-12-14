@@ -30,16 +30,12 @@ import { ServiceNetworks } from "../sandbox/service-networks.js";
 import { deviceRevokedTopic } from "./keys.js";
 import { MachineConsents } from "./machine-consent.js";
 import { DialInRelay } from "./relay.js";
-import {
-  assertDeviceSettled,
-  finishLegacyHostDebt,
-  type LegacyHostDebt,
-  snapshotLegacyHostDebt,
-} from "./settlement.js";
+import { assertDeviceSettled, snapshotLegacyHostDebt } from "./settlement.js";
 
 export interface SettlementSnapshot {
   fence: string;
-  hosts: LegacyHostDebt;
+  bootId: string;
+  attempt: string;
   operations: string[];
 }
 
@@ -230,11 +226,14 @@ export class DialInMachines {
       .where("a.status", "=", "active");
   }
 
-  /** No network call under these locks. Reacquire and compare the snapshot after the receipt. */
+  /** Never hold locks across the machine round trip. The attempt is a server challenge. */
   @Transactional()
   async settlement(
     identity: MachineIdentity,
     credential: string,
+    attempt: string,
+    live: () => Promise<boolean>,
+    confirming = false,
   ): Promise<SettlementSnapshot | null> {
     const { orgId, deviceId, machineId, accountId } = identity;
     const device = await this.lockDeviceOf(machineId);
@@ -248,18 +247,25 @@ export class DialInMachines {
     await this.ceilings.lock({ orgId, deviceId }, "device");
     const rows = await this.db
       .selectFrom("device_machines")
-      .select(["id", "account_id", "revoked_at", "credential_hash", "legacy_settlement_fence"])
+      .select([
+        "id",
+        "account_id",
+        "revoked_at",
+        "credential_hash",
+        "legacy_settlement_fence",
+        "legacy_settlement_boot_id",
+        "legacy_settlement_attempt",
+      ])
       .where("org_id", "=", orgId)
       .where("device_id", "=", deviceId)
-      .where((eb) =>
-        eb.or([eb("revoked_at", "is", null), eb("legacy_settlement_fence", "is not", null)]),
-      )
       .orderBy("id")
       .forUpdate()
       .execute();
     const current = rows.find((m) => m.id === machineId);
     if (
-      rows.length !== 1 ||
+      rows.some(
+        (m) => m.id !== machineId && (m.revoked_at === null || m.legacy_settlement_fence !== null),
+      ) ||
       !current ||
       current.revoked_at !== null ||
       current.account_id !== accountId ||
@@ -268,6 +274,13 @@ export class DialInMachines {
       throw new Error("Original enrollment required");
     const fence = current.legacy_settlement_fence;
     if (!fence) return null;
+    const bootId = current.legacy_settlement_boot_id;
+    if (
+      rows.length !== 1 ||
+      !isDeviceBootId(bootId) ||
+      (confirming && current.legacy_settlement_attempt !== attempt)
+    )
+      throw new Error("Ambiguous settlement provenance");
     await this.db
       .selectFrom("memberships as ms")
       .innerJoin("accounts as a", "a.id", "ms.account_id")
@@ -281,7 +294,21 @@ export class DialInMachines {
       .executeTakeFirstOrThrow();
     const operations = await snapshotLegacyOperations(this.db.db, orgId, deviceId);
     const hosts = await snapshotLegacyHostDebt(this.db.db, orgId, deviceId);
-    return { fence, operations, hosts };
+    // v8 kept no durable local proof for host processes, private tags or their queues.
+    if (!operations.length || hosts.services.length || hosts.privateHosts.length)
+      throw new Error("Legacy work requires owner retirement");
+    if (!(await live())) throw new Error("Settlement lease lost");
+    if (!confirming)
+      await this.db
+        .updateTable("device_machines")
+        .set({ legacy_settlement_attempt: attempt })
+        .where("org_id", "=", orgId)
+        .where("device_id", "=", deviceId)
+        .where("id", "=", machineId)
+        .where("legacy_settlement_fence", "=", fence)
+        .returning("id")
+        .executeTakeFirstOrThrow();
+    return { fence, operations, bootId, attempt };
   }
 
   @Transactional()
@@ -289,23 +316,26 @@ export class DialInMachines {
     identity: MachineIdentity,
     credential: string,
     expected: SettlementSnapshot,
-    signal: AbortSignal,
+    live: () => Promise<boolean>,
   ): Promise<void> {
     const { orgId, deviceId, machineId } = identity;
-    const current = await this.settlement(identity, credential);
+    const current = await this.settlement(identity, credential, expected.attempt, live, true);
     if (!current || !isDeepStrictEqual(current, expected))
       throw new Error("Settlement obligations changed");
-    signal.throwIfAborted();
     await settleLegacyOperations(this.db.db, orgId, deviceId, current.operations);
-    await finishLegacyHostDebt(this.db.db, orgId, deviceId, current.hosts, "stopped");
     await this.db
       .updateTable("device_machines")
-      .set({ legacy_settlement_fence: null, legacy_settlement_boot_id: null })
+      .set({
+        legacy_settlement_fence: null,
+        legacy_settlement_boot_id: null,
+        legacy_settlement_attempt: null,
+      })
       .where("org_id", "=", orgId)
       .where("device_id", "=", deviceId)
       .where("id", "=", machineId)
       .where("revoked_at", "is", null)
       .where("legacy_settlement_fence", "=", current.fence)
+      .where("legacy_settlement_attempt", "=", current.attempt)
       .returning("id")
       .executeTakeFirstOrThrow();
     await audit(this.db.db, {
@@ -315,11 +345,9 @@ export class DialInMachines {
       detail: {
         machineId,
         operations: current.operations.length,
-        services: current.hosts.services.length,
-        privateHosts: current.hosts.privateHosts.length,
       },
     });
-    signal.throwIfAborted();
+    if (!(await live())) throw new Error("Settlement lease lost");
   }
 
   /** Read live at dispatch. Even a missed revocation hint cannot route to a replacement. */

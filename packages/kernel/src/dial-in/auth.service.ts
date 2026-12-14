@@ -37,11 +37,11 @@ export const DEVICE_PAGE_PATH = "/devices/link";
 /** The machine's WebSocket route: `ws(s)://<http.publicUrl host>/device/connect`. */
 export const DEVICE_CONNECT_PATH = "/device/connect";
 
-/** The sign-in state of one device code: `capk:device-auth:<sha256(deviceCode)>` (a hash). */
+/** The sign-in state of one device code: `capk:device-auth:v9:<sha256(deviceCode)>` (a hash). */
 export const deviceAuthKey = (deviceCode: string): string => authKeyOf(sha256Hex(deviceCode));
-const authKeyOf = (deviceCodeHash: string) => `capk:device-auth:${deviceCodeHash}`;
-/** The user code's pointer to its device code's hash: `capk:device-user:<XXXX-XXXX>`. */
-export const deviceUserKey = (userCode: string): string => `capk:device-user:${userCode}`;
+const authKeyOf = (deviceCodeHash: string) => `capk:device-auth:v9:${deviceCodeHash}`;
+/** The user code's pointer to its device code's hash: `capk:device-user:v9:<XXXX-XXXX>`. */
+export const deviceUserKey = (userCode: string): string => `capk:device-user:v9:${userCode}`;
 
 /**
  * The poll (`ARGV[1]` now in ms, `ARGV[2]` jitter ms, `ARGV[3]` slow-down step s). Missing →
@@ -187,9 +187,9 @@ function newUserCode(): string {
  * for a code pair (`authorize`), the signed-in person confirms the user code on the web page
  * `/device` (`pending`, `confirm` or `deny`), and the program polls `token` until it gets the
  * machine credential, once. State lives only in Redis, both keys with the code's TTL
- * (`devices.dialIn.authCodeTtlSeconds`): `capk:device-auth:<sha256(deviceCode)>` (a hash:
+ * (`devices.dialIn.authCodeTtlSeconds`): `capk:device-auth:v9:<sha256(deviceCode)>` (a hash:
  * `info` JSON, `status`, `interval`, `lastPollAt`, the parked `grant`) and
- * `capk:device-user:<userCode>` → the device code's hash. The device code itself is never stored.
+ * `capk:device-user:v9:<userCode>` → the device code's hash. The device code itself is never stored.
  */
 @Injectable()
 export class DialInAuthService {

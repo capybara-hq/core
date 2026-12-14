@@ -90,6 +90,7 @@ DELETE FROM outbox WHERE queue = 'cap-kernel-maintenance' AND job_name IN (
 -- The prior boot is a snapshot. A reconnect must not overwrite the settlement baseline.
 ALTER TABLE device_machines ADD COLUMN IF NOT EXISTS legacy_settlement_fence uuid;
 ALTER TABLE device_machines ADD COLUMN IF NOT EXISTS legacy_settlement_boot_id text;
+ALTER TABLE device_machines ADD COLUMN IF NOT EXISTS legacy_settlement_attempt uuid;
 CREATE INDEX IF NOT EXISTS device_machines_unsettled_idx ON device_machines (org_id, device_id)
   WHERE legacy_settlement_fence IS NOT NULL;
 
@@ -101,7 +102,7 @@ BEGIN
              AND table_name = 'device_delegations' AND column_name = 'signature') THEN
     -- Stop debt remains until the authenticated machine proves settlement. Serialize the
     -- snapshot with legacy writers, including commands still being handed to the provider.
-    LOCK TABLE sandbox_operation_intents, background_tasks, device_private_hosts,
+    LOCK TABLE device_machines, sandbox_operation_intents, background_tasks, device_private_hosts,
       device_host_services IN SHARE ROW EXCLUSIVE MODE;
     UPDATE device_host_services SET stop_owed_at = now() WHERE stop_owed_at IS NULL;
 
@@ -130,20 +131,21 @@ BEGIN
       )
       WHERE h.revoked_at IS NULL;
 
-    -- A logged-out device still owes its stops. Carry the last enrollment's fence
-    -- forward on re-enrollment. A different program run alone proves nothing.
+    -- One fence for owner retirement even when logged out or replaced. Only a sole
+    -- original enrollment can supply the boot baseline for automatic settlement.
     WITH affected AS (
       SELECT org_id, device_id FROM device_host_services
       UNION SELECT org_id, device_id FROM device_private_hosts WHERE kill_acked_at IS NULL
       UNION SELECT org_id, device_id FROM sandbox_operation_intents
         WHERE state = 'revoked' AND NOT revoke_acknowledged
     ), enrollment AS (
-      SELECT DISTINCT ON (m.org_id, m.device_id) m.id
+      SELECT DISTINCT ON (m.org_id, m.device_id) m.id,
+        count(*) OVER (PARTITION BY m.org_id, m.device_id) AS enrollments
       FROM device_machines m JOIN affected USING (org_id, device_id)
       ORDER BY m.org_id, m.device_id, (m.revoked_at IS NULL) DESC, m.created_at DESC, m.id DESC
     )
     UPDATE device_machines m SET legacy_settlement_fence = gen_random_uuid(),
-      legacy_settlement_boot_id = m.boot_id
+      legacy_settlement_boot_id = CASE WHEN e.enrollments = 1 AND m.revoked_at IS NULL THEN m.boot_id END
       FROM enrollment e WHERE m.id = e.id AND m.legacy_settlement_fence IS NULL;
 
     -- Re-owe existing stops too. A pending job already carrying the same identity suffices.

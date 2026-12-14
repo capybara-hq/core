@@ -12,6 +12,7 @@ import {
   decodeDialInStreamData,
   type ExtensionContext,
   type MachineConsent,
+  parseDialInKernelFrame,
   parseDialInMachineFrame,
   parseMachineConsent,
 } from "@capybara-hq/plugin-sdk";
@@ -356,13 +357,26 @@ class DeviceConnection {
     );
   }
 
-  private async settle(): Promise<boolean> {
-    const snapshot = await this.gw.machines.settlement(this.identity, this.credential);
+  private async settle(bootId: string | undefined): Promise<boolean> {
+    const challenge = randomUUID();
+    const snapshot = await this.gw.machines.settlement(
+      this.identity,
+      this.credential,
+      challenge,
+      () => this.ownsLease(),
+    );
     if (!(await this.ownsLease())) return false;
     if (!snapshot) return true;
     if (this.protocol !== DEVICE_DIAL_IN_PROTOCOL) return false;
     const { fence } = snapshot;
-    const challenge = randomUUID();
+    if (bootId !== snapshot.bootId) return false;
+    const text = JSON.stringify({
+      type: "settle",
+      fence,
+      challenge,
+      evidence: { bootId, operationIds: snapshot.operations },
+    });
+    parseDialInKernelFrame(text, this.effectiveCap ?? 0);
     const timeout = this.gw.settlementTimeoutMs;
     const start = performance.now();
     const wall = Date.now();
@@ -381,7 +395,7 @@ class DeviceConnection {
       this.receipt = (frame) =>
         finish(frame.ok && frame.fence === fence && frame.challenge === challenge && active());
       try {
-        this.socket.send(JSON.stringify({ type: "settle", fence, challenge }));
+        this.socket.send(text);
       } catch (error) {
         reject(error);
         abort();
@@ -393,7 +407,7 @@ class DeviceConnection {
         this.identity,
         this.credential,
         snapshot,
-        this.ended.signal,
+        async () => (await this.ownsLease()) && active() && !this.ended.signal.aborted,
       ),
     );
     return this.ownsLease();
@@ -603,11 +617,11 @@ class DeviceConnection {
           parseDeviceFrame(frame.body, "hello");
         }
       } catch (e) {
-        this.gw.log.warn("device sent an invalid consent in its hello", {
+        this.gw.log.warn("device sent an invalid hello", {
           deviceId: this.deviceId,
           error: errMsg(e),
         });
-        this.close(DEVICE_CLOSE.protocol, "invalid consent");
+        this.close(DEVICE_CLOSE.protocol, "invalid hello");
         return;
       }
       clearTimeout(this.helloTimer);
@@ -693,7 +707,7 @@ class DeviceConnection {
   ): Promise<void> {
     if (!(await this.claim())) return;
     try {
-      if (!(await this.settle())) {
+      if (!(await this.settle(hello.program.bootId))) {
         await this.close(DEVICE_CLOSE.internal, "Legacy settlement unconfirmed; reconnect");
         return;
       }

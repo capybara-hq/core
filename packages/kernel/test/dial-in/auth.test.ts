@@ -331,6 +331,16 @@ describe("device authorization", () => {
     }
   });
 
+  it("expires approved grants parked by the prior signing protocol", async () => {
+    const a = await authorize();
+    const old = deviceAuthKey(a.deviceCode).replace(":v9:", ":");
+    await redis.rename(deviceAuthKey(a.deviceCode), old);
+    await redis.hset(old, "status", "approved", "grant", JSON.stringify({ keys: ["obsolete"] }));
+    const result = await token(a.deviceCode);
+    expect(errCode(result)).toBe("device_sign_in.expired");
+    expect(result.body).not.toContain("obsolete");
+  });
+
   it("full flow: authorize → pending → confirm with a new name → token returns a working credential once", async () => {
     const m = await member();
     const a = await authorize();
@@ -764,7 +774,7 @@ describe("device authorization", () => {
     const m = await member();
     const a = await authorize();
     interceptParking(async (original, hash) => {
-      await redis.del(`capk:device-auth:${hash}`);
+      await redis.del(deviceAuthKey(a.deviceCode));
       return original(hash, "claimed", "approved", "{}");
     });
     const c = await confirm(m.req, { userCode: a.userCode, name: "Late" });

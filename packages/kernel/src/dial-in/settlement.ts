@@ -51,12 +51,11 @@ export async function snapshotLegacyHostDebt(db: KernelSchemaDb, orgId: string, 
 export type LegacyHostDebt = Awaited<ReturnType<typeof snapshotLegacyHostDebt>>;
 
 /** The caller holds the snapshot locks through commit. Retirement archives debt without an ack. */
-export async function finishLegacyHostDebt(
+async function archiveLegacyHostDebt(
   db: KernelSchemaDb,
   orgId: string,
   deviceId: string,
   debt: LegacyHostDebt,
-  mode: "retire" | "stopped",
 ) {
   for (const row of debt.services) {
     await db
@@ -70,26 +69,14 @@ export async function finishLegacyHostDebt(
       .executeTakeFirstOrThrow();
   }
   for (const row of debt.privateHosts) {
-    if (mode === "retire") {
-      await db
-        .deleteFrom("device_private_hosts")
-        .where("org_id", "=", orgId)
-        .where("device_id", "=", deviceId)
-        .where("id", "=", row.id)
-        .where("kill_acked_at", "is", null)
-        .returning("id")
-        .executeTakeFirstOrThrow();
-    } else {
-      await db
-        .updateTable("device_private_hosts")
-        .set({ kill_acked_at: sql<Date>`now()` })
-        .where("org_id", "=", orgId)
-        .where("device_id", "=", deviceId)
-        .where("id", "=", row.id)
-        .where("kill_acked_at", "is", null)
-        .returning("id")
-        .executeTakeFirstOrThrow();
-    }
+    await db
+      .deleteFrom("device_private_hosts")
+      .where("org_id", "=", orgId)
+      .where("device_id", "=", deviceId)
+      .where("id", "=", row.id)
+      .where("kill_acked_at", "is", null)
+      .returning("id")
+      .executeTakeFirstOrThrow();
   }
 }
 
@@ -100,6 +87,6 @@ export async function takeLegacyHostDebt(
   deviceId: string,
 ): Promise<LegacyHostDebt> {
   const debt = await snapshotLegacyHostDebt(db, orgId, deviceId);
-  await finishLegacyHostDebt(db, orgId, deviceId, debt, "retire");
+  await archiveLegacyHostDebt(db, orgId, deviceId, debt);
   return debt;
 }

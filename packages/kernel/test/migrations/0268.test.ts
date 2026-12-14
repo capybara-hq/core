@@ -101,6 +101,10 @@ const legacy = sql`
   INSERT INTO capybara.device_machines (org_id,device_id,account_id,credential_hash,name,os,arch)
     SELECT org_id,id,owner_account_id,id,id,'linux','arm64' FROM capybara.devices
       WHERE id IN ('other','clean','host-only','tags-only');
+  -- A replacement has its own plausible boot and credential. Neither proves the older stop.
+  INSERT INTO capybara.device_machines (org_id,device_id,account_id,credential_hash,name,os,arch,revoked_at)
+    VALUES ('two','other','b','prior','A','linux','arm64',now());
+  UPDATE capybara.device_machines SET boot_id='new-boot' WHERE device_id='other' AND revoked_at IS NULL;
   UPDATE capybara.device_machines SET boot_id='old-boot' WHERE device_id='dev';
   UPDATE capybara.device_machines SET revoked_at=now() WHERE device_id='tags-only';
   INSERT INTO capybara.device_host_services (org_id,device_id,extension,service,stop_owed_at)
@@ -184,6 +188,8 @@ describe.each(["upgrade", "fresh"])("0268 %s", (mode) => {
     expect(fences.map((f) => f.device_id)).toEqual(devices);
     expect(new Set(fences.map((f) => f.fence)).size).toBe(devices.length);
     if (mode === "upgrade") expect(fences[0]?.boot).toBe("old-boot");
+    if (mode === "upgrade")
+      expect(fences.find((row) => row.device_id === "other")?.boot).toBeNull();
     await repeatMigration();
     expect(await readFences()).toEqual(fences);
   });

@@ -1515,6 +1515,7 @@ export interface DeviceMachinesTable {
   legacy_settlement_fence: NullableText;
   /** The boot at cutover, independent of subsequent authenticated reports. */
   legacy_settlement_boot_id: NullableText;
+  legacy_settlement_attempt: NullableText;
   id: Generated<string>;
   /** 0157: the OS boot identity its last connection reported; null: none reported. */
   boot_id: ColumnType<string | null, string | null | undefined, string | null>;
