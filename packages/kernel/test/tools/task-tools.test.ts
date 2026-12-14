@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -23,6 +23,7 @@ import { TASK_LIST_FINISHED_LIMIT } from "../../src/tools/builtins/sandbox/task-
 import { subagentNotTaskText } from "../../src/tools/builtins/sandbox/task-output.js";
 import type { BuiltinCallContext, BuiltinTool } from "../../src/tools/registry.js";
 import { ToolRegistry } from "../../src/tools/registry.js";
+import { fakeExecutionExited } from "../helpers/background-fake.js";
 import { taskReservation } from "../helpers/background-reservation.js";
 import { legacyDbFor } from "../helpers/conversations.js";
 import { builtinsOff, onlyBuiltins } from "../helpers/disabled-tools.js";
@@ -200,18 +201,6 @@ async function fakeInstance(c: Conv): Promise<{ instanceId: string; fileSystem: 
   return { instanceId, fileSystem: meta.fileSystem };
 }
 
-/** Whether the fake recorded the task's exit (its execution ended on its own). */
-async function fakeExited(c: Conv, t: BackgroundTaskRow): Promise<boolean> {
-  const { instanceId } = await fakeInstance(c);
-  const hash = createHash("sha256")
-    .update(t.operationId as string)
-    .digest("hex");
-  return readFile(join(root, "instances", instanceId, "executions", hash, "exit"), "utf8").then(
-    () => true,
-    () => false,
-  );
-}
-
 const output = (c: Conv, input: Record<string, unknown>, over?: Partial<BuiltinCallContext>) =>
   call("TaskOutput", input, ctxOf(c, over));
 const stop = (c: Conv, input: Record<string, unknown>, over?: Partial<BuiltinCallContext>) =>
@@ -369,12 +358,16 @@ describe("TaskOutput", () => {
     expect(text.match(/x{100,}/)?.[0]).toHaveLength(SPILL);
     expect(text.length).toBeGreaterThan(SPILL);
     expect(text.length).toBeLessThan(SPILL + 500);
-    expect(text).toContain(`${20_000_000 - SPILL} more bytes`);
+    // The workspace artifact holds the full output. The positional spool retains 64 KiB.
+    expect(await taskOut(c, t)).toHaveLength(20_000_000);
+    const retained = 64 * 1024;
+    expect(text).toContain(`${retained - SPILL} more bytes`);
     expect((await withOrgScope(t.orgId, () => store.get(t.id)))?.readOffset).toBe(SPILL);
     // the next read continues after it
     const next = textOf(await output(c, { task_id: t.id, block: false }));
-    expect(next.match(/x{100,}/)?.[0]).toHaveLength(SPILL);
-    expect((await withOrgScope(t.orgId, () => store.get(t.id)))?.readOffset).toBe(2 * SPILL);
+    expect(next.match(/x{100,}/)?.[0]).toHaveLength(retained - SPILL);
+    expect(next).not.toContain("more bytes");
+    expect((await withOrgScope(t.orgId, () => store.get(t.id)))?.readOffset).toBe(retained);
   });
 
   it("a multi-byte character cut by the cap is completed, never split across reads", async () => {
@@ -570,7 +563,7 @@ describe("TaskOutput: leases, reservations, reporting", () => {
   it("a call that fails after the task finished leaves the finish to the poller, unreported", async () => {
     const c = await conversation();
     const t = await start(ctxOf(c), "echo bye");
-    await waitFor(async () => fakeExited(c, t), 10_000, "the task's exit");
+    await waitFor(() => fakeExecutionExited(root, t), 10_000, "the task's exit");
     vi.spyOn(store, "advanceOffset").mockRejectedValueOnce(new Error("database down"));
     await expect(output(c, { task_id: t.id })).rejects.toThrow("database down");
     expect((await withOrgScope(t.orgId, () => store.get(t.id)))?.status).toBe("running");
@@ -589,7 +582,9 @@ describe("TaskOutput: leases, reservations, reporting", () => {
     };
     vi.spyOn(sandbox, "ifRunning").mockImplementationOnce(async (_conv, _inst, fn) => {
       const p = {
-        background: { status: gone, readOutput: gone, tail: gone, stop: gone },
+        backgroundStatus: gone,
+        backgroundTail: gone,
+        kill: gone,
       } as unknown as Parameters<typeof fn>[0];
       const h = { id: t.instanceId } as Parameters<typeof fn>[1];
       return { kind: "ran", value: await fn(p, h, signal()) };

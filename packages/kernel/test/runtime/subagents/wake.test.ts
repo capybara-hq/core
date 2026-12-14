@@ -27,7 +27,7 @@ import { renderSubagentDelivery } from "../../../src/runtime/subagents/render.js
 import { processDeliverToParent } from "../../../src/runtime/subagents/tree-jobs.js";
 import { Waits } from "../../../src/runtime/waits.js";
 import type { ScriptRule } from "../../fixtures/plugins/model-script/index.js";
-import { seedAcknowledgedTask } from "../../helpers/background-reservation.js";
+import { seedAcknowledgedTaskWithIntent } from "../../helpers/background-reservation.js";
 import { legacyDbFor } from "../../helpers/conversations.js";
 import { onlyBuiltins } from "../../helpers/disabled-tools.js";
 import { accountsFor } from "../../helpers/identity.js";
@@ -568,7 +568,7 @@ describe("waking on sub-agent deliveries", () => {
     const store = k.app.get(BackgroundTaskStore);
     const id = newTaskId();
     const startedAt = new Date(Date.now() - 5_000);
-    await seedAcknowledgedTask(raw, {
+    await seedAcknowledgedTaskWithIntent(raw, {
       id,
       orgId,
       conversationId: child.conversationId,
@@ -787,7 +787,11 @@ describe("waking on sub-agent deliveries", () => {
       15_000,
       "the earlier task stopped",
     );
-    expect(stopped.payload).toMatchObject({ stoppedBy: "subagent_end" });
+    expect(stopped.payload).toMatchObject({
+      status: "lost",
+      lostReason: "sandbox_gone",
+      stoppedBy: "subagent_end",
+    });
   });
 
   /** The task's `background_task_finished` in `conversationId`'s log, once it was written. */
@@ -824,7 +828,11 @@ describe("waking on sub-agent deliveries", () => {
     });
     expect(res.statusCode, res.body).toBe(202);
     const stopped = await taskFinish(leaf.conversationId, task.taskId);
-    expect(stopped.payload).toMatchObject({ stoppedBy: "subagent_end" });
+    expect(stopped.payload).toMatchObject({
+      status: "lost",
+      lostReason: "sandbox_gone",
+      stoppedBy: "subagent_end",
+    });
     await waitForTerminal(db, mid.conversationId, 1, 30_000);
     await new Promise((r) => setTimeout(r, 500));
     await expectNoWake(leaf.conversationId, 1);
@@ -848,7 +856,11 @@ describe("waking on sub-agent deliveries", () => {
     });
     expect(res.statusCode, res.body).toBe(202);
     const stopped = await taskFinish(mid.conversationId, task.taskId);
-    expect(stopped.payload).toMatchObject({ stoppedBy: "subagent_end" });
+    expect(stopped.payload).toMatchObject({
+      status: "lost",
+      lostReason: "sandbox_gone",
+      stoppedBy: "subagent_end",
+    });
     await waitFor(
       async () =>
         (await deliveriesOf(mid.conversationId)).find((d) => d.payload.childRunId === leaf.runId) ??
@@ -873,7 +885,11 @@ describe("waking on sub-agent deliveries", () => {
     });
     expect(res.statusCode, res.body).toBe(204);
     const stopped = await taskFinish(child.conversationId, task.taskId);
-    expect(stopped.payload).toMatchObject({ stoppedBy: "deletion" });
+    expect(stopped.payload).toMatchObject({
+      status: "lost",
+      lostReason: "sandbox_gone",
+      stoppedBy: "deletion",
+    });
   });
 
   it("unpausing the root wakes the sub-agents whose wake it held", async () => {
@@ -1011,7 +1027,7 @@ async function finishChildTask(
   const store = k.app.get(BackgroundTaskStore);
   const id = newTaskId();
   const startedAt = new Date(Date.now() - 5_000);
-  await seedAcknowledgedTask(raw, {
+  await seedAcknowledgedTaskWithIntent(raw, {
     id,
     orgId,
     conversationId: child.conversationId,

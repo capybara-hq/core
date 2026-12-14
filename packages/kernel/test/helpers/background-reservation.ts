@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { deviceExecTag } from "@capybara-hq/plugin-sdk";
 import { managedTaskArtifactPath } from "../../src/background/launch.js";
 import type { ManagedTaskReservation } from "../../src/background/store.js";
 import { kernelDb } from "../../src/db/kernel-schema.js";
@@ -36,6 +37,13 @@ export async function seedAcknowledgedTask(raw: ReturnType<typeof createDb>, see
   const deviceId = seed.deviceId ?? (await seedDevice(raw, seed.orgId, seed.triggerAccountId));
   const row = taskReservation({ ...seed, deviceId });
   const generation = String(row.startedAt.getTime());
+  const tag = deviceExecTag(row.startedAt.getTime(), randomUUID());
+  const executionId = randomUUID();
+  const executionRef = JSON.stringify({
+    instanceId: deviceId,
+    tag,
+    startedAt: row.startedAt.toISOString(),
+  });
   await kernelDb(raw)
     .insertInto("background_tasks")
     .values({
@@ -58,20 +66,57 @@ export async function seedAcknowledgedTask(raw: ReturnType<typeof createDb>, see
       launch_state: "acknowledged",
       operation_id: row.operationId,
       input_digest: "a".repeat(64),
-      run_execution_id: randomUUID(),
-      task_tag: row.id,
+      run_execution_id: executionId,
+      task_tag: tag,
       instance_id: deviceId,
       instance_provider: "device-fake",
       instance_provider_version: "test",
       instance_generation: generation,
       profile_revision: 1,
       ceiling_revision: "1",
-      execution_ref: JSON.stringify({
-        operationId: row.operationId,
-        executionId: randomUUID(),
-        instanceGeneration: generation,
-        instanceId: deviceId,
+      execution_ref: executionRef,
+    })
+    .execute();
+  return { row, tag, executionId, executionRef };
+}
+
+/** Stop and wake tests need the original intent even after the instance disappears. */
+export async function seedAcknowledgedTaskWithIntent(
+  raw: ReturnType<typeof createDb>,
+  seed: TaskSeed,
+) {
+  const { row, tag, executionId, executionRef } = await seedAcknowledgedTask(raw, seed);
+  await kernelDb(raw)
+    .insertInto("sandbox_operation_intents")
+    .values({
+      operation_id: row.operationId,
+      org_id: row.orgId,
+      account_id: row.triggerAccountId,
+      device_id: row.deviceId,
+      root_conversation_id: row.sandboxConversationId,
+      conversation_id: row.conversationId,
+      run_id: row.runId,
+      call_id: row.callId,
+      ordinal: 0,
+      method: "background",
+      input_hash: "a".repeat(64),
+      tag,
+      rules: JSON.stringify({
+        writeRoots: [row.workingRoot],
+        privateHosts: [],
+        publicNetwork: { allowlist: [] },
       }),
+      epochs: JSON.stringify({ platform: 0, org: 0, device: 0, root: 0 }),
+      provider: "device-fake",
+      provider_version: "test",
+      instance_id: row.deviceId,
+      instance_handle: JSON.stringify({ id: row.deviceId }),
+      instance_created_at: row.startedAt,
+      deadline: row.deadlineAt,
+      retain_until: row.retainUntil,
+      state: "background-running",
+      execution_id: executionId,
+      execution_ref: executionRef,
     })
     .execute();
 }
