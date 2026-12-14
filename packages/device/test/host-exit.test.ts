@@ -28,6 +28,7 @@ import { serveServiceOp } from "../src/services/ops.js";
 import { Placements } from "../src/services/placements.js";
 import { ServiceSupervisor } from "../src/services/supervisor.js";
 
+const visiblePids = vi.hoisted(() => new Set<string>());
 // Simulate procfs denying one file even on runners with permission to read it.
 const denied = vi.hoisted(() => ({ path: "", code: "EACCES", vanished: 0 }));
 vi.mock("node:fs", async (original) => {
@@ -36,6 +37,8 @@ vi.mock("node:fs", async (original) => {
     ...fs,
     readdirSync: (...args: Parameters<typeof fs.readdirSync>) => {
       const entries = fs.readdirSync(...args);
+      if (args[0] === "/proc" && visiblePids.size)
+        return entries.filter((entry) => visiblePids.has(String(entry)));
       if (args[0] === "/proc" && denied.vanished > 0) {
         denied.vanished--;
         return [...entries, "99999999"];
@@ -51,6 +54,7 @@ vi.mock("node:fs", async (original) => {
 
 const cleanups: (() => Promise<unknown>)[] = [];
 afterEach(async () => {
+  visiblePids.clear();
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
 });
 const KEY = "ext.agents";
@@ -523,10 +527,15 @@ it.runIf(process.platform === "linux").each(["scope", "subtree"] as const)(
       ok: true,
     });
     expect(attempts).toEqual(kind === "scope" ? ["scope"] : ["scope", "subtree"]);
-    expect(JSON.parse(readFileSync(join(records, KEY + ".json"), "utf8"))).toMatchObject({
+    const record = JSON.parse(readFileSync(join(records, KEY + ".json"), "utf8"));
+    expect(record).toMatchObject({
       containment: "cgroup",
       group: { kind },
     });
+    // This service spawns no descendants. Keep both real PIDs in the scan so unrelated
+    // processes exiting during /proc enumeration cannot mask the group driver's verdict.
+    visiblePids.add(String(process.pid));
+    visiblePids.add(String(record.pid));
     expect(await serveServiceOp(supervisor, stopHost, signal())).toMatchObject({ ok: false });
     state = "lost";
     const restart = open();
