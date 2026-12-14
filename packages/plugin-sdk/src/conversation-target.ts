@@ -381,6 +381,21 @@ function treeError(value: unknown, at: string): string | undefined {
   return value.replace(/[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]+/gu, " ").trim() || undefined;
 }
 
+// Snapshot bounded own data entries before mapping. Array methods supplied by a caller
+// can bypass validation, and even an ordinary map skips holes preserved by structuredClone.
+function denseEntries(value: unknown, at: string, max: number): unknown[] {
+  if (!Array.isArray(value)) throw new TypeError(`${at} must be an array`);
+  const length: number = value.length;
+  if (length > max) throw new TypeError(`${at} has more than ${max} items`);
+  const entries: unknown[] = [];
+  for (let i = 0; i < length; i++) {
+    const entry = Object.getOwnPropertyDescriptor(value, i);
+    if (!entry || !("value" in entry)) throw new TypeError(`${at}[${i}] must be an array entry`);
+    entries.push(entry.value);
+  }
+  return entries;
+}
+
 /** Rebuild one event from its known fields. Terminal reports require an exact shape. */
 function parseOne(raw: unknown, at: string): ExternalEvent {
   const e = obj(raw, at);
@@ -413,12 +428,10 @@ function parseOne(raw: unknown, at: string): ExternalEvent {
       const requestId = id(p, "requestId", pa, EXTERNAL_EVENT_ID_RE, idChars);
       const t = title(p, pa);
       const detail = optionalBounded(p, "detail", pa);
-      if (!Array.isArray(p.options) || p.options.length === 0)
-        throw new TypeError(`${pa}.options must be a non-empty array`);
-      if (p.options.length > EXTERNAL_EVENT_LIMITS.options)
-        throw new TypeError(`${pa}.options has more than ${EXTERNAL_EVENT_LIMITS.options} items`);
+      const entries = denseEntries(p.options, `${pa}.options`, EXTERNAL_EVENT_LIMITS.options);
+      if (!entries.length) throw new TypeError(`${pa}.options must be a non-empty array`);
       const offered = new Set<string>();
-      const options = p.options.map((opt, j) => {
+      const options = entries.map((opt, j) => {
         const oa = `${pa}.options[${j}]`;
         const o = obj(opt, oa);
         const optionId = id(
@@ -491,11 +504,9 @@ function parseOne(raw: unknown, at: string): ExternalEvent {
  * Throws `TypeError` naming the field and the limit it breaks.
  */
 export function parseExternalEvents(x: unknown): ExternalEvent[] {
-  if (!Array.isArray(x)) throw new TypeError("events must be an array");
-  if (x.length > EXTERNAL_EVENT_LIMITS.events)
-    throw new TypeError(`events has more than ${EXTERNAL_EVENT_LIMITS.events} items`);
+  const events = denseEntries(x, "events", EXTERNAL_EVENT_LIMITS.events);
   let total = 1;
-  const out = x.map((raw, i) => {
+  const out = events.map((raw, i) => {
     const e = parseOne(raw, `events[${i}]`);
     const size = bytes(JSON.stringify(e));
     if (size > EXTERNAL_EVENT_LIMITS.eventBytes)

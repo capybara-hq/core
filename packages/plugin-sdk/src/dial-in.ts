@@ -199,7 +199,35 @@ function parseFrame(schema: z.ZodType, text: string, maxBytes: number): unknown 
     const at = issue?.path.length ? ` at ${issue.path.join(".")}` : "";
     throw new DialInProtocolError(`invalid dial-in frame${at}: ${issue?.message ?? "malformed"}`);
   }
+  if (
+    parsed !== null &&
+    typeof parsed === "object" &&
+    "type" in parsed &&
+    (parsed.type === "settle" || parsed.type === "settled")
+  ) {
+    checkSettlementMembers(text, Object.keys(parsed).length);
+  }
   return r.data;
+}
+
+// JSON.parse has validated the syntax and collapsed equal decoded names, including escapes.
+// Each top-level member has exactly one unquoted colon. More than the distinct key count
+// means an earlier value was overwritten, even if it was an entire nested object.
+function checkSettlementMembers(text: string, distinct: number): void {
+  let depth = 0;
+  let quoted = false;
+  let members = 0;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (quoted) {
+      if (c === "\\") i++;
+      else if (c === '"') quoted = false;
+    } else if (c === '"') quoted = true;
+    else if (c === "{" || c === "[") depth++;
+    else if (c === "}" || c === "]") depth--;
+    else if (c === ":" && depth === 1) members++;
+  }
+  if (members !== distinct) throw new DialInProtocolError("duplicate settlement member");
 }
 
 const kernelFrame = z.discriminatedUnion("type", [
