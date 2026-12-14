@@ -17,6 +17,7 @@ import {
   ownerRootRefusal,
   ownerWriteRoots,
 } from "../../src/sandbox/operation-rules.js";
+import { browserDestination } from "../../src/sandbox/private-destination.js";
 import { PRIVATE_HOSTS_FULL_TEXT, WRITE_ROOTS_FULL_TEXT } from "../../src/sandbox/rule-caps.js";
 
 /**
@@ -350,4 +351,36 @@ describe("owner operation rules", () => {
       ownerRootRefusal(`${HOME}/.capybara/workspace/a/b`, HOME, `${HOME}/.capybara/workspace/a/b`),
     ).toBe("denied");
   });
+});
+
+it("keeps a Browser refusal's exact private destination and rejects forged address classes", () => {
+  for (const [host, port, expected] of [
+    ["DB.Example.", 5432, "db.example:5432"],
+    ["10.2.3.4", 8443, "10.2.3.4:8443"],
+    ["fd00::1", 80, "[fd00::1]:80"],
+    ["127.0.0.1", 443, null],
+    ["localhost", 443, null],
+    ["a.localhost", 443, null],
+    ["::1", 443, null],
+    ["fe80::1", 443, null],
+    ["169.254.169.254", 443, null],
+    ["metadata.google.internal", 443, null],
+    ["10.1.2.3:8443", 443, null],
+    ["10.1.2.3", 0, null],
+    ["0x7f000001", 443, null],
+    ["2130706433", 443, null],
+    ["8.8.8.8", 443, null],
+  ] as const) {
+    const result = browserDestination({ layer: "address", class: "private", host, port });
+    expect(result?.destination ?? null, host).toBe(expected);
+  }
+  expect(
+    browserDestination({ layer: "address", host: "internal.test", port: 4443 })?.destination,
+  ).toBe("internal.test:4443");
+  expect(
+    browserDestination({ layer: "address", class: "metadata", host: "internal.test", port: 443 }),
+  ).toBeUndefined();
+  expect(
+    browserDestination({ layer: "address", class: "private", host: "internal.test" }),
+  ).toBeUndefined();
 });

@@ -86,6 +86,7 @@ import type {
   PermissionEscalation,
   PermissionExpansion,
 } from "../sandbox/permission-call-types.js";
+import { exactBrowserHost } from "../sandbox/private-destination.js";
 import type { DevicePrivateHosts } from "../sandbox/private-hosts.js";
 import { DEVICE_PRIVATE_HOSTS } from "../sandbox/private-hosts.token.js";
 import { isSessionGrantableRule } from "../sandbox/review/types.js";
@@ -469,8 +470,10 @@ interface CommandDecision {
  * The record without an ask's kept command result (what routes and cards may show). A secure
  * input request shows its fields and target, never the call's input it binds.
  */
-function publicCommand({ outsideSubject: _subject, ...command }: CommandAskDetail) {
-  return command;
+function publicCommand({ outsideSubject: _subject, outsideExec, ...command }: CommandAskDetail) {
+  if (!outsideExec) return command;
+  const { env: _env, ...shown } = outsideExec;
+  return { ...command, outsideExec: shown };
 }
 
 export function publicRecord(r: ApprovalRecord): ApprovalPublicRecord {
@@ -1142,8 +1145,17 @@ export class ApprovalsService {
       throw new Error("a network ask's host is 1 to 255 characters");
     }
     if (input.toolKey.length === 0) throw new Error("a network ask names its call's tool key");
-    // a service's ask offers only the device's own list (a run grant cannot reach its process)
-    if (input.detail.kind === "service" && input.scopes.some((k) => k !== "always")) {
+    // A Browser scope can follow its run. Other services share one long-lived process.
+    const browser = input.detail.kind === "service" && input.detail.class === "private";
+    if (
+      browser &&
+      (input.detail.kind !== "service" ||
+        input.detail.service !== "browser" ||
+        hosts.length !== 1 ||
+        !exactBrowserHost(hosts[0]))
+    )
+      throw staleDecision();
+    if (input.detail.kind === "service" && !browser && input.scopes.some((k) => k !== "always")) {
       throw new Error('a device service\'s network ask offers only "always"');
     }
     const scopes = new Set(input.scopes);
@@ -1220,7 +1232,14 @@ export class ApprovalsService {
     }
     const existing = await this.networkForCall(input.runId, input.callId);
     if (existing !== null) return { record: existing, toSeq: null };
-    const detail = input.detail;
+    // Evidence is minted by this transaction and the session decision, never by the caller.
+    const {
+      sessionConfirmed: _confirmed,
+      machineId: _machine,
+      epoch: _epoch,
+      ceilingRevision: _revision,
+      ...detail
+    } = input.detail;
     const approvalId = randomUUID();
     const privateAsk = "class" in detail && detail.class === "private";
     if (
@@ -1572,8 +1591,15 @@ export class ApprovalsService {
           candidate?.scopeKind === "sandbox-escalation",
         )
       : undefined;
+    const {
+      sessionConfirmed: _confirmed,
+      machineId: _machine,
+      epoch: _epoch,
+      ceilingRevision: _revision,
+      ...askDetail
+    } = input.detail;
     const detail: CommandAskDetail = {
-      ...input.detail,
+      ...askDetail,
       ...evidence,
       ...(candidate
         ? {
@@ -1890,6 +1916,12 @@ export class ApprovalsService {
       // exact hosts only: the device and the run grants never take anything else (a private
       // address: exactly the private host as asked)
       const priv = detail.class === "private";
+      if (
+        priv &&
+        detail.kind === "service" &&
+        (detail.service !== "browser" || asked.length !== 1 || !exactBrowserHost(asked[0]))
+      )
+        throw staleDecision();
       const granted = [...new Set(body.hosts ?? asked)].filter((h) =>
         priv
           ? validatePrivateHost(h).length === 0
@@ -2873,7 +2905,8 @@ export class ApprovalsService {
     const ownerDecision =
       approved &&
       deviceAsk &&
-      (deviceAsk.machineId || (await this.devices.needsOwnerDecision(orgId, deviceAsk.deviceId)));
+      (Boolean(deviceAsk.machineId) ||
+        (await this.devices.needsOwnerDecision(orgId, deviceAsk.deviceId)));
     if (ownerDecision && deviceAsk) {
       if (
         actorTokenId !== undefined ||
@@ -2977,7 +3010,7 @@ export class ApprovalsService {
                   : {
                       ...before.detail,
                       grantedHosts: network.granted,
-                      ...(ownerDecision && { sessionConfirmed: true }),
+                      sessionConfirmed: ownerDecision === true,
                       outcome: network.outcome === "always" ? "always" : "once",
                     }) satisfies NetworkAskDetail,
             ),

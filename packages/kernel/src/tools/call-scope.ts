@@ -70,6 +70,7 @@ export interface CallScope {
   blocked: {
     deviceId: string | null;
     hosts: Map<string, NetworkBlockLayer>;
+    privateDestination?: { host: string; port: number; destination: string };
     url: string | null;
     loopback: { serviceId: string; host: string; port: number } | null;
   } | null;

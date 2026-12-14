@@ -47,7 +47,10 @@ afterAll(async () => {
 });
 
 beforeEach(async () => {
-  await truncateTables(raw, "capybara.accounts, capybara.orgs, capybara.outbox");
+  await truncateTables(
+    raw,
+    "capybara.accounts, capybara.orgs, capybara.outbox, capybara.sandbox_operation_intents",
+  );
   await queue.obliterate();
   await sql`INSERT INTO capybara.accounts (id,display_name) VALUES ('owner','Owner')`.execute(raw);
   await sql`INSERT INTO capybara.orgs (id,slug,name,created_by)
@@ -326,3 +329,25 @@ it("preserves a lost background task until its provider cancellation settles", a
   expect(await batch()).toBe("more");
   expect(await batch()).toBe("done");
 });
+
+it.each(["exec", "background", "legacy"] as const)(
+  "keeps an unacknowledged %s revocation past retention",
+  async (kind) => {
+    const method = kind === "legacy" ? "exec" : kind;
+    await sql`INSERT INTO capybara.sandbox_operation_intents
+ (operation_id,org_id,account_id,device_id,root_conversation_id,conversation_id,ordinal,method,input_hash,input,epochs,provider,provider_version,
+ deadline,retain_until,state,execution_id,outcome_unknown,tag,rules,instance_id,instance_created_at,legacy,legacy_method)
+ VALUES ('retained',${target.orgId},'owner','device',${target.conversationId},${target.conversationId},0,${method},'hash','{}','{}','test','1',
+ now()-interval '50 days',now()-interval '49 days','revoked','exec',true,'11111111-2222-7333-8444-555555555555','{}','instance',now(),${kind === "legacy"},${kind === "legacy" ? "exec" : null})`.execute(
+      raw,
+    );
+    expect(await batch()).toBe("blocked");
+    expect(
+      await db
+        .selectFrom("sandbox_operation_intents")
+        .select("operation_id")
+        .where("org_id", "=", target.orgId)
+        .execute(),
+    ).toEqual([{ operation_id: "retained" }]);
+  },
+);

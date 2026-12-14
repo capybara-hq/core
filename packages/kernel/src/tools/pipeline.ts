@@ -129,6 +129,7 @@ import type {
   PermissionCandidate,
 } from "../sandbox/permission-call-types.js";
 import { PermissionFacts, permissionScopeHash } from "../sandbox/permission-facts.js";
+import { browserDestination } from "../sandbox/private-destination.js";
 import {
   type CommandReview,
   isSessionGrantableRule,
@@ -791,6 +792,7 @@ export interface ServiceBlocked {
   deviceId: string | null;
   /** Each host once, with the most restrictive layer reported for it. */
   hosts: ServiceBlockedHost[];
+  privateDestination?: { host: string; port: number; destination: string };
   /** The page the refusals came from, when the service said. */
   url: string | null;
   /**
@@ -1262,6 +1264,7 @@ function withBlocked(outcome: ExecOutcome, scope: CallScope | undefined): ExecOu
           deviceId: blocked.deviceId,
           hosts: [...blocked.hosts].map(([host, layer]) => ({ host, layer })),
           url: blocked.url,
+          ...(blocked.privateDestination && { privateDestination: blocked.privateDestination }),
           ...(blocked.loopback !== null && { loopback: { ...blocked.loopback } }),
         },
       }),
@@ -1301,6 +1304,10 @@ function mergeBlocked(a: ServiceBlocked | undefined, b: ServiceBlocked): Service
     deviceId: b.deviceId ?? a?.deviceId ?? null,
     hosts: mergeServiceHosts(validServiceHosts(a?.hosts), validServiceHosts(b.hosts)),
     url: b.url ?? a?.url ?? null,
+    ...(b.privateDestination
+      ? { privateDestination: b.privateDestination }
+      : a?.privateDestination &&
+        a.deviceId === b.deviceId && { privateDestination: a.privateDestination }),
     ...(loopback !== undefined && { loopback }),
   };
 }
@@ -1359,7 +1366,9 @@ function withCarried(outcome: ExecOutcome, carried: QuestionCarried): ExecOutcom
  */
 function serviceRerunAfter(ask: ApprovalRecord | null): number | null {
   const d = ask?.detail;
-  if (ask?.status !== "approved" || ask.scope !== "always" || d?.kind !== "service") return null;
+  if (ask?.status !== "approved" || d?.kind !== "service") return null;
+  if (d.class === "private" && (!d.sessionConfirmed || d.service !== "browser")) return null;
+  if (ask.scope !== "always" && !(d.class === "private" && ask.scope === "once")) return null;
   // hosts that apply only at the device's next use or after a files reset are not in force for
   // a re-run now: the kept result is written with the outcome's note instead, as for a command
   if (d.appliesAt !== "next-command") return null;
@@ -2855,17 +2864,29 @@ export class ToolPipeline {
         loopbackNotes = handled.notes;
       }
     }
+    const destination = scoped?.privateDestination;
+    const proposal =
+      destination &&
+      tool.source.kind === "plugin" &&
+      tool.source.plugin === "browser" &&
+      browserDestination({
+        host: destination.host,
+        port: destination.port,
+        layer: "address",
+        class: "private",
+      });
     const report =
       commandReport ??
       (scoped === undefined || serviceHosts === undefined || serviceHosts.length === 0
         ? undefined
         : {
             deviceId: scoped.deviceId,
-            // a service reports host names with their layers only: the event carries the HTTPS
-            // port. The layer is the service's word: it only chooses the note or the ask, and the
-            // plan still refuses to ask about a host the device list cannot take (an IP literal
-            // or other invalid name is always `address`)
-            blocked: serviceHosts.map(({ host, layer }) => ({ host, port: 443, layer })),
+            // Browser reports are untrusted. Only a validated exact destination can prompt.
+            blocked: serviceHosts.map(({ host, layer }) =>
+              proposal && layer === "address" && host === proposal.host
+                ? { host: proposal.destination, port: proposal.port, layer: "private" as const }
+                : { host, layer, port: 443 },
+            ),
           });
     let content = spilled.content;
     if (report !== undefined) {

@@ -560,12 +560,11 @@ export class SandboxOperationAuthority {
       throw new EscalationGrantMissingError(
         "This device needs current outside-sandbox consent for the exact command.",
       );
+    const project = f.projectWriteAuthority;
     if (
-      f.projectWriteAuthority &&
+      project?.state === "missing" &&
       grant?.expansion.writeDirectories.some(
-        (path) =>
-          withinDirectory(path, f.projectWriteAuthority?.path) ||
-          withinDirectory(f.projectWriteAuthority?.path, path),
+        (path) => withinDirectory(path, project.path) || withinDirectory(project.path, path),
       )
     )
       throw new SandboxScopeDeniedError(PROJECT_CONFIRMATION_REQUIRED);

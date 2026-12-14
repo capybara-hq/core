@@ -51,6 +51,7 @@ import {
   type LoopbackGrantRow,
   LoopbackGrants,
 } from "../sandbox/loopback-grants.js";
+import { browserDestination } from "../sandbox/private-destination.js";
 import { DeviceProviders } from "../sandbox/providers.js";
 import { CommandReviewService, LOOPBACK_UNATTENDED_WHY } from "../sandbox/review/review.service.js";
 import { BROWSER_SERVICE } from "../sandbox/service-networks.js";
@@ -682,6 +683,19 @@ export class DeviceAccessService {
     if (scope.blocked === null)
       scope.blocked = { deviceId: scope.device, hosts: new Map(), url, loopback: null };
     else if (url !== null) scope.blocked.url = url;
+    if (
+      caller.extension === "browser" &&
+      reportedService(caller, opts?.service) === "browser" &&
+      !scope.blocked.privateDestination
+    ) {
+      for (const h of valid) {
+        const candidate = browserDestination(h);
+        if (candidate) {
+          scope.blocked.privateDestination = candidate;
+          break;
+        }
+      }
+    }
     const seen = scope.blocked.hosts;
     for (const h of valid) {
       const key = serviceHostKey(h.host);

@@ -15,6 +15,7 @@ import { type OrgRole, roleAtLeast } from "../orgs/roles.js";
 import { PermissionAuthorityEpochStore } from "./permission-authority-epochs.js";
 import { assertAuthorityWriteHeld, PermissionAuthorityLock } from "./permission-authority-lock.js";
 import { PermissionCeilingWrites } from "./permission-ceiling-writes.js";
+import { exactBrowserHost } from "./private-destination.js";
 import { ServiceNetworks } from "./service-networks.js";
 /** The outbox job a private host's revoke owes: kill the device's commands that may hold it. */
 export const PRIVATE_HOST_REVOKE_JOB = "device-private-host-revoke";
@@ -177,10 +178,15 @@ export class DevicePrivateHosts {
       .where("org_id", "=", orgId)
       .where("device_id", "=", deviceId)
       .where("legacy", "=", false)
+      .where("method", "in", ["exec", "background"])
       .where("state", "in", ["admitted", "dispatching", "started-or-unknown", "background-running"])
       .execute();
     const tags = running
-      .flatMap((r) => (r.tag && r.rules?.privateHosts.includes(row.host) ? [r.tag] : []))
+      .flatMap((r) =>
+        r.tag && (!Array.isArray(r.rules?.privateHosts) || r.rules.privateHosts.includes(row.host))
+          ? [r.tag]
+          : [],
+      )
       .sort();
     await this.db
       .updateTable("device_private_hosts")
@@ -374,13 +380,7 @@ export async function browserPrivateHosts(
     )
       return [];
     return d.grantedHosts.flatMap((host) => {
-      if (
-        typeof host !== "string" ||
-        !/:\d+$/.test(host) ||
-        validatePrivateHost(host).length ||
-        host !== canonicalHost(host)
-      )
-        return [];
+      if (!exactBrowserHost(host)) return [];
       if (r.scope === "always" && r.hostId && r.host === host) return [{ id: r.hostId, host }];
       return r.scope === "once" ? [{ id: r.id, host }] : [];
     });
