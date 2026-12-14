@@ -25,15 +25,7 @@ const platform = (
 
 const extra = { pendingNextUse: false, pendingFilesReset: false, recent: [] };
 
-/** An instance-boundary provider's support (a cloud provider). */
-const INSTANCE = providerLayerOf({
-  version: 2,
-  boundary: "instance",
-  restricted: null,
-  network: { openPublic: true, allowlist: true, perOperationHosts: false },
-  outsideSandbox: false,
-  background: true,
-});
+const INSTANCE = providerLayerOf();
 
 const boxOf = (device: DeviceSandboxDeviceLayer, org: DeviceSandboxOrgLayer = {}, p = platform()) =>
   effectiveDeviceSandbox(p, org, device, INSTANCE);

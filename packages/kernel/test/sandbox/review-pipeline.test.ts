@@ -665,11 +665,11 @@ describe("the command review in the pipeline", () => {
     await waitForTerminal(db, conv, 1, 30_000);
     const exec = await db
       .selectFrom("sandbox_operation_intents")
-      .select(["rules", "permission_grant_id"])
+      .select(["rules", "call_id"])
       .where("conversation_id", "=", conv)
       .where("method", "=", "exec")
       .executeTakeFirstOrThrow();
-    expect(exec.permission_grant_id).toBeNull();
+    expect(exec.call_id).toBeTruthy();
     expect(exec.rules).toMatchObject({ writeRoots: "instance" });
   });
 
@@ -1171,7 +1171,7 @@ describe("the permission review order", () => {
   const intentsOf = (conv: string) =>
     db
       .selectFrom("sandbox_operation_intents")
-      .select(["method", "rules", "permission_grant_id"])
+      .select(["method", "rules", "call_id"])
       .where("conversation_id", "=", conv)
       .execute();
   const grantsOf = (conv: string) =>
@@ -1215,7 +1215,7 @@ describe("the permission review order", () => {
     // no expansion: no grant, and the command ran under the base scope
     expect(await grantsOf(conv)).toEqual([]);
     const exec = (await intentsOf(conv)).filter((i) => i.method === "exec").at(-1);
-    expect(exec?.permission_grant_id).toBeNull();
+    expect(exec?.call_id).toBeTruthy();
     expect(exec?.rules).toMatchObject({ writeRoots: "instance" });
   });
 
@@ -1298,7 +1298,7 @@ describe("the permission review order", () => {
     const [grant] = await grantsOf(conv);
     expect(grant).toMatchObject({ source: "human" });
     const write = (await intentsOf(conv)).find((i) => i.method === "writeFile");
-    expect(write?.permission_grant_id).toBe((grant as { id: string }).id);
+    expect(write?.call_id).toBe(grant?.call_id);
   });
 });
 

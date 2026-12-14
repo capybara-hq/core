@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { DeviceProvider } from "@capybara-hq/plugin-sdk";
+import { deviceExecTag } from "@capybara-hq/plugin-sdk";
 import { startTestPostgres, startTestRedis, type TestContainer } from "@capybara-hq/testing";
 import pg from "pg";
 import { afterAll, beforeAll, beforeEach, expect, it, vi } from "vitest";
@@ -8,7 +9,6 @@ import { resolveConfig } from "../../src/config/load.js";
 import { KernelConfigSchema } from "../../src/config/schema.js";
 import { PermissionProfileStore } from "../../src/conversations/permission-profile-store.js";
 import { DeviceAccess } from "../../src/devices/access.js";
-import { DialInRelay } from "../../src/dial-in/relay.js";
 import { KernelConfigService } from "../../src/infra/config/kernel-config.service.js";
 import { KernelDb } from "../../src/infra/database/kernel-db.js";
 import { asPlatform, withOrgScope } from "../../src/infra/database/org-scope.js";
@@ -164,8 +164,6 @@ function readers(cfg = config(), env: NodeJS.ProcessEnv = {}) {
       k.app.get(PermissionAuthorityLock),
       facts,
       k.app.get(PermissionProfileStore),
-      k.app.get(DialInRelay),
-      service,
       k.app.get(NetworkGrants),
     ),
   );
@@ -498,15 +496,16 @@ async function intent(
         run_id: null,
         call_id: null,
         ordinal: 0,
-        method,
+        method: method === "backgroundStart" ? "background" : method,
         input_hash: "a".repeat(64),
-        admission_hash: "b".repeat(64),
+        tag: deviceExecTag(Date.now(), randomUUID()),
         input: "{}",
-        scope: JSON.stringify(scope),
+        rules: JSON.stringify(scope.rules),
         epochs: JSON.stringify({ platform: 0, org: 0, device: 0, root: 0 }),
         provider: "@activation-test",
         provider_version: "test",
-        instance_generation: "test",
+        instance_id: f.deviceId,
+        instance_created_at: new Date(),
         deadline: new Date(Date.now() + 30_000),
         retain_until: new Date(Date.now() + 60_000),
         state: "admitted",

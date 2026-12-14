@@ -183,12 +183,10 @@ it.each(["Write", "Edit"])(
     );
     const approval = (await commandForCall(f))!;
     await withOrgScope(f.orgId, () =>
-      k.app
-        .get(ApprovalsService)
-        .decide(f.orgId, approval.id, sessionPrincipal(f.accountId), {
-          decision: "approve",
-          scope: "once",
-        }),
+      k.app.get(ApprovalsService).decide(f.orgId, approval.id, sessionPrincipal(f.accountId), {
+        decision: "approve",
+        scope: "once",
+      }),
     );
     await withOrgScope(f.orgId, () =>
       k.app.get(RunExecution).withClaim(
@@ -202,7 +200,8 @@ it.each(["Write", "Edit"])(
     const [grant] = await f.db.selectFrom("permission_call_grants").selectAll().execute();
     const [intent] = await f.db.selectFrom("sandbox_operation_intents").selectAll().execute();
     expect(grant?.expansion).toEqual(approval.command?.permissionScope);
-    expect(intent?.permission_grant_id).toBe(grant?.id);
+    expect(intent?.call_id).toBe(grant?.call_id);
+    expect(intent?.rules).toEqual(f.scopes[0]);
     expect(intent?.granted_hosts).toEqual([]);
   },
 );
@@ -311,12 +310,10 @@ it("root change atomically supersedes pending discretionary cards and owes reche
   ).toEqual([{ job_id: `permission-recheck-${f.conversationId}-1` }]);
   await expect(
     withOrgScope(f.orgId, () =>
-      k.app
-        .get(ApprovalsService)
-        .decide(f.orgId, approval.id, sessionPrincipal(f.accountId), {
-          decision: "approve",
-          scope: "once",
-        }),
+      k.app.get(ApprovalsService).decide(f.orgId, approval.id, sessionPrincipal(f.accountId), {
+        decision: "approve",
+        scope: "once",
+      }),
     ),
   ).rejects.toMatchObject({ code: "approval.already_decided" });
   expect(await f.db.selectFrom("permission_call_grants").selectAll().execute()).toEqual([]);
@@ -422,12 +419,10 @@ it.each(["allow", "ask", "deny"] as const)(
         const ask = (await commandForCall(f))!;
         expect(ask.command?.permissionCandidate).toEqual(candidate);
         await withOrgScope(f.orgId, () =>
-          k.app
-            .get(ApprovalsService)
-            .decide(f.orgId, ask.id, sessionPrincipal(f.accountId), {
-              decision: "approve",
-              scope: "once",
-            }),
+          k.app.get(ApprovalsService).decide(f.orgId, ask.id, sessionPrincipal(f.accountId), {
+            decision: "approve",
+            scope: "once",
+          }),
         );
         await withOrgScope(f.orgId, () =>
           k.app.get(RunExecution).withClaim(
@@ -626,7 +621,8 @@ it.each([false, true])(
       expect(f.scopes[1]?.writeRoots).not.toContain("/outside/reports");
     } else {
       expect(ledger.map((row) => row.method)).toEqual(["writeFile"]);
-      expect(ledger[0]?.permission_grant_id).toBeTruthy();
+      expect(ledger[0]?.call_id).toBe(f.callId);
+      expect(ledger[0]?.rules).toEqual(f.scopes.at(-1));
       expect(f.scopes.every((s) => s.writeRoots.includes("/outside/reports"))).toBe(true);
     }
   },
@@ -1133,11 +1129,11 @@ it("Full access: an outside directory is auto-granted once, recorded, audited an
   // admission took the grant as this call's evidence
   const intents = await f.db
     .selectFrom("sandbox_operation_intents")
-    .select(["permission_grant_id", "state"])
+    .select(["call_id", "state", "rules"])
     .where("run_id", "=", f.runId)
     .execute();
   expect(intents.length).toBeGreaterThan(0);
-  expect(intents.every((i) => i.permission_grant_id === grants[0]?.id)).toBe(true);
+  expect(intents.every((i) => i.call_id === grants[0]?.call_id)).toBe(true);
   expect(f.effects()).toBeGreaterThan(0);
   const toolResult = await f.db
     .selectFrom("conversation_events")

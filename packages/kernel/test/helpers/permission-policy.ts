@@ -151,10 +151,12 @@ export async function permissionFixture(
       await effect(rules, "exec", undefined, input);
       return { exitCode: 0, stdout: "", stderr: "", truncated: false, timedOut: false };
     },
-  } as DeviceProvider;
-  k.app
-    .get(DeviceProviders)
-    .register({ plugin: "@permission-policy-test", version: "test-1", impl: provider });
+  } satisfies Partial<DeviceProvider>;
+  k.app.get(DeviceProviders).register({
+    plugin: "@permission-policy-test",
+    version: "test-1",
+    impl: provider as Partial<DeviceProvider> as DeviceProvider,
+  });
   const spec = {
     name: toolKey,
     description: "Operate on a project file.",
@@ -181,9 +183,11 @@ export async function permissionFixture(
     version: "test-1",
   });
   const install = (replica: TestKernel) => {
-    replica.app
-      .get(DeviceProviders)
-      .register({ plugin: "@permission-policy-test", version: "test-1", impl: provider });
+    replica.app.get(DeviceProviders).register({
+      plugin: "@permission-policy-test",
+      version: "test-1",
+      impl: provider as Partial<DeviceProvider> as DeviceProvider,
+    });
     Object.assign((replica.app.get(ToolPipeline) as unknown as { deps: object }).deps, {
       permissionOperations: new Set(staged ? [toolKey] : []),
     });

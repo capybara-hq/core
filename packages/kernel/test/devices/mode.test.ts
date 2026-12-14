@@ -11,7 +11,6 @@ import { DeviceProviders } from "../../src/sandbox/providers.js";
 import { SandboxService } from "../../src/sandbox/sandbox.service.js";
 import { legacyDbFor } from "../helpers/conversations.js";
 import { accountsFor } from "../helpers/identity.js";
-import { SUPPORTS_BOTH } from "../helpers/installed-evidence.js";
 import {
   createOrg,
   PW,
@@ -78,12 +77,22 @@ const MACHINE_PROVIDER = "@mode-test";
 
 /**
  * A device of the owner whose provider runs each operation on its machine (an operation boundary
- * allowing work outside the sandbox), as its stored report and support say.
+ * allowing work outside the sandbox), as its provider declares.
  */
 async function localDevice(): Promise<string> {
-  k.app
-    .get(DeviceProviders)
-    .register({ plugin: MACHINE_PROVIDER, version: "0.0.0", impl: {} as DeviceProvider });
+  k.app.get(DeviceProviders).register({
+    plugin: MACHINE_PROVIDER,
+    version: "0.0.0",
+    impl: {
+      declarations: {
+        owner: true,
+        outsideSandbox: true,
+        privateHosts: true,
+        egressAllowlist: false,
+        hostServices: false,
+      },
+    } as DeviceProvider,
+  });
   const deviceId = randomUUID();
   await db
     .insertInto("devices")
@@ -102,7 +111,6 @@ async function localDevice(): Promise<string> {
     home: null,
     limits: [],
     reset: false,
-    support: SUPPORTS_BOTH,
   })}::jsonb WHERE id = ${deviceId}`.execute(raw);
   return deviceId;
 }

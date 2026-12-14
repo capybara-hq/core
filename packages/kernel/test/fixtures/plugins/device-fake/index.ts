@@ -24,6 +24,7 @@ import {
   defineExtension,
   deviceServiceFilesDigest,
   encodeServiceMessage,
+  type OperationRules,
   ProjectPathRefusedError,
   platformOnly,
   SandboxGoneError,
@@ -80,6 +81,7 @@ export interface FakeSandboxLimitsEntry {
   /** The file system id (`create-fs`) or the instance id. */
   id: string;
   limits: SandboxLimits;
+  rules?: OperationRules;
   /** The fence token a `create` or `update` got (absent: none given). */
   fence?: number;
 }
@@ -823,7 +825,13 @@ export function createFakeSandbox(
       if (args.rules.publicNetwork === "open" && existsSync(join(root, "refuse-open-egress")))
         throw new Error(`Open network refused ${FAKE_REFUSAL_SECRET}`);
       const h = await base.create(args);
-      await logLimits({ op: "create", id: h.id, limits: args.limits, fence: args.fence.token });
+      await logLimits({
+        op: "create",
+        id: h.id,
+        limits: args.limits,
+        rules: args.rules,
+        fence: args.fence.token,
+      });
       await log(`create ${h.id} ${args.name} ${args.fileSystem.id}`);
       return h;
     },

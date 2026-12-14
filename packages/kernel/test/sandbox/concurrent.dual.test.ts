@@ -161,17 +161,11 @@ describe("concurrent sandbox holders (two replicas)", () => {
 
   it("a crashed holder in a shared device is taken over without any kill; a live sibling runs on", async () => {
     const fake = createFakeSandbox(root);
-    // A dies with its command still running: its provider never kills on abort (a managed command
-    // runs through the operation the provider opens for its admitted scope)
+    // Replica A dies before its command sees the abort.
     const never = () => new AbortController().signal;
-    const open = fake.operation;
-    if (!open) throw new Error("device-fake opens operations");
     const deaf: DeviceProvider = {
       ...fake,
-      operation: async (h, scope) => {
-        const op = await open(h, scope, never());
-        return { ...op, exec: (a) => op.exec({ ...a, signal: never() }) };
-      },
+      exec: (handle, args) => fake.exec(handle, args, never()),
     };
     const a = replica(deaf, { ttlMs: 1500 });
     const b = replica(fake);

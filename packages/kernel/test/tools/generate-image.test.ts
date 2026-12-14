@@ -408,7 +408,7 @@ const grantsOf = (conv: string) =>
 const intentsOf = (conv: string) =>
   db
     .selectFrom("sandbox_operation_intents")
-    .select(["method", "permission_grant_id"])
+    .select(["method", "call_id", "rules"])
     .where("conversation_id", "=", conv)
     .execute();
 
@@ -950,7 +950,7 @@ describe("GenerateImage file_path", () => {
     const [grant] = await grantsOf(conv);
     expect(grant).toMatchObject({ source: "human", tool_key: "GenerateImage" });
     const write = (await intentsOf(conv)).find((i) => i.method === "writeFile");
-    expect(write?.permission_grant_id).toBe((grant as { id: string }).id);
+    expect(write?.call_id).toBe(grant?.call_id);
   });
 });
 

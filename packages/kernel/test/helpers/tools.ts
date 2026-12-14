@@ -115,7 +115,7 @@ export function approvalsFor(
         cpu: 1,
         memoryMb: 512,
         diskMb: 1024,
-        mode: "auto" as const,
+        maxCommandSeconds: 60,
         network: { kind: "open-public" as const, hosts: [] },
       }),
     },

@@ -174,12 +174,10 @@ it("Request approval asks the person with the command, cwd and justification; th
     workingRoot: f.workspace,
   });
   await withOrgScope(f.orgId, () =>
-    k.app
-      .get(ApprovalsService)
-      .decide(f.orgId, ask!.id, sessionPrincipal(f.accountId), {
-        decision: "approve",
-        scope: "once",
-      }),
+    k.app.get(ApprovalsService).decide(f.orgId, ask!.id, sessionPrincipal(f.accountId), {
+      decision: "approve",
+      scope: "once",
+    }),
   );
   await f.step();
   expect(f.effects()).toBe(1);
@@ -192,7 +190,8 @@ it("Request approval asks the person with the command, cwd and justification; th
     escalation: { justification: JUSTIFICATION },
   });
   const [intent] = await f.db.selectFrom("sandbox_operation_intents").selectAll().execute();
-  expect(intent?.permission_grant_id).toBe(grant?.id);
+  expect(intent?.call_id).toBe(grant?.call_id);
+  expect(intent?.rules).toEqual(f.scopes[0]);
   expect((await f.results())[0]?.review).toMatchObject({
     decision: "allow",
     by: "person",
@@ -212,12 +211,10 @@ it("an approved escalation is bound to its call: a changed input never matches t
   await f.step();
   const ask = (await commandForCall(f.orgId, f))!;
   await withOrgScope(f.orgId, () =>
-    k.app
-      .get(ApprovalsService)
-      .decide(f.orgId, ask.id, sessionPrincipal(f.accountId), {
-        decision: "approve",
-        scope: "once",
-      }),
+    k.app.get(ApprovalsService).decide(f.orgId, ask.id, sessionPrincipal(f.accountId), {
+      decision: "approve",
+      scope: "once",
+    }),
   );
   const candidate = ask.command!.permissionCandidate!;
   const changed = { ...candidate.binding, callInputHash: "0".repeat(64) };
@@ -579,12 +576,10 @@ it("a second escalated call with the same command but another callId asks again"
   await f.step();
   const first = (await commandForCall(f.orgId, f))!;
   await withOrgScope(f.orgId, () =>
-    k.app
-      .get(ApprovalsService)
-      .decide(f.orgId, first.id, sessionPrincipal(f.accountId), {
-        decision: "approve",
-        scope: "once",
-      }),
+    k.app.get(ApprovalsService).decide(f.orgId, first.id, sessionPrincipal(f.accountId), {
+      decision: "approve",
+      scope: "once",
+    }),
   );
   await f.step();
   expect(f.effects()).toBe(1);
@@ -626,12 +621,10 @@ it.each(["approve-for-me", "request-approval"] as const)(
       await f.step();
       const ask = (await commandForCall(f.orgId, f))!;
       await withOrgScope(f.orgId, () =>
-        k.app
-          .get(ApprovalsService)
-          .decide(f.orgId, ask.id, sessionPrincipal(f.accountId), {
-            decision: "approve",
-            scope: "once",
-          }),
+        k.app.get(ApprovalsService).decide(f.orgId, ask.id, sessionPrincipal(f.accountId), {
+          decision: "approve",
+          scope: "once",
+        }),
       );
     }
     // a device-level authority change between the review and admission (an owner ceiling or

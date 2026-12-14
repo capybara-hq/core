@@ -15,7 +15,11 @@ import { createDb } from "../../src/db/pool.js";
 import { readSandboxLimitOverride } from "../../src/identity/settings.js";
 import { effectiveSandboxLimits } from "../../src/orgs/settings.service.js";
 import type { SandboxService } from "../../src/sandbox/sandbox.service.js";
-import { createFakeSandbox, fakeSandboxMeta } from "../fixtures/plugins/device-fake/index.js";
+import {
+  createFakeSandbox,
+  fakeSandboxMeta,
+  readFakeSandboxLimits,
+} from "../fixtures/plugins/device-fake/index.js";
 import { truncateTables } from "../helpers/db.js";
 import { orgSettingsFor } from "../helpers/identity.js";
 import { managedUse, sandboxServiceFor, seedDevice } from "../helpers/sandbox.js";
@@ -29,19 +33,18 @@ const DEPLOYMENT: SandboxLimits = {
   cpu: 1,
   memoryMb: 1024,
   diskMb: 2048,
-  network: { kind: "allowlist", hosts: ["registry.npmjs.org"] },
+  maxCommandSeconds: 60,
 };
 
 describe("effectiveSandboxLimits", () => {
-  it("no override -> the deployment defaults (a new object, not sharing network.hosts)", () => {
+  it("no override returns a fresh copy of the deployment limits", () => {
     const got = effectiveSandboxLimits(DEPLOYMENT, undefined);
     expect(got).toEqual(DEPLOYMENT);
     expect(got).not.toBe(DEPLOYMENT);
-    expect(got.network).not.toBe(DEPLOYMENT.network);
-    expect(got.network.hosts).not.toBe(DEPLOYMENT.network.hosts);
+    expect(got).not.toHaveProperty("network");
   });
 
-  it("cpu only / memoryMb only / both; fields not given use the deployment's; disk and the network stay", () => {
+  it("CPU and memory overrides preserve disk and command timeout limits", () => {
     expect(effectiveSandboxLimits(DEPLOYMENT, { cpu: 4 })).toEqual({ ...DEPLOYMENT, cpu: 4 });
     expect(effectiveSandboxLimits(DEPLOYMENT, { memoryMb: 8192 })).toEqual({
       ...DEPLOYMENT,
@@ -176,7 +179,6 @@ describe("创建沙箱时按组织覆盖 cpu / memoryMb", () => {
       cpu: 2.5,
       memoryMb: 3072,
       diskMb: config.sandbox.limits.diskMb,
-      network: { kind: "open-public" },
     });
     expect(await limitsOf(s, await newDevice(other), other)).toMatchObject({
       cpu: config.sandbox.limits.cpu,
@@ -210,15 +212,17 @@ describe("创建沙箱时按组织覆盖 cpu / memoryMb", () => {
       masterKey: Buffer.alloc(32, 7).toString("base64"),
       sandbox: { limits: { egress: "none" } },
     });
-    expect(await limitsOf(service(), await newDevice())).toMatchObject({
-      network: { kind: "allowlist", hosts: [] },
+    await limitsOf(service(), await newDevice());
+    expect((await readFakeSandboxLimits(root)).at(-1)?.rules?.publicNetwork).toEqual({
+      allowlist: [],
     });
     // the org cannot widen it back
     await sql`UPDATE capybara.orgs SET settings = ${JSON.stringify({
       deviceNetwork: { default: "open", allowHosts: ["a.com"] },
     })}::jsonb WHERE id = ${orgId}`.execute(raw);
-    expect(await limitsOf(service(), await newDevice())).toMatchObject({
-      network: { kind: "allowlist", hosts: [] },
+    await limitsOf(service(), await newDevice());
+    expect((await readFakeSandboxLimits(root)).at(-1)?.rules?.publicNetwork).toEqual({
+      allowlist: [],
     });
   });
 });

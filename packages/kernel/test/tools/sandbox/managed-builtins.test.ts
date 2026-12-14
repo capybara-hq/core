@@ -647,7 +647,7 @@ describe("builtin tools on the managed route", () => {
     const f = await seed();
     startRefusesWith = new SandboxScopeDeniedError(
       outsideSandboxConsentMessage(
-        { reason: "timeout", prompt: "0a1b2c3d" },
+        { reason: "disabled" },
         "device words (check the path or command and retry)",
       ),
     );
@@ -657,10 +657,8 @@ describe("builtin tools on the managed route", () => {
     expect(err).toBeInstanceOf(ToolError);
     const message = (err as ToolError).message;
     expect(message).toMatch(/^The background task was not started\. /);
-    expect(message).toContain(
-      "the owner can answer it with capybara-device prompts allow 0a1b2c3d, on the computer or over ssh",
-    );
-    expect(message).toContain("Do not retry it in a loop");
+    expect(message).toContain("The owner has disabled commands outside the sandbox");
+    expect(message).toContain("Do not retry in a loop");
     expect(message).not.toContain("device words");
     const task = await f.db
       .selectFrom("background_tasks")
@@ -668,7 +666,7 @@ describe("builtin tools on the managed route", () => {
       .where("conversation_id", "=", f.conversationId)
       .executeTakeFirstOrThrow();
     expect(task.status).toBe("failed");
-    expect(task.lost_reason).toContain("capybara-device prompts allow 0a1b2c3d");
+    expect(task.lost_reason).toContain("The owner has disabled commands outside the sandbox");
   });
 
   it("a background start the scope refuses invites an escalation only where one is possible", async () => {

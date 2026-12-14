@@ -4,6 +4,7 @@ import { mkdtemp, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { deviceExecTag } from "@capybara-hq/plugin-sdk";
 import { DEVICE_DIAL_IN_PROTOCOL } from "@capybara-hq/plugin-sdk/device-protocol";
 import { startTestPostgres, startTestRedis, type TestContainer } from "@capybara-hq/testing";
 import { sql } from "kysely";
@@ -992,16 +993,11 @@ describe("a cloud device's sandbox network (approval-only profiles design)", () 
     const intent = async (network: Record<string, unknown>) => {
       const operationId = randomUUID();
       const scope = {
-        operationId,
-        deviceId,
-        rootConversationId: conversationId,
-        profileRevision: 0,
-        ceilingRevision: "test",
-        profile: "full-access",
-        actor: { accountId, conversationId },
-        tag: "test",
-        filesystem: { kind: "scoped", projectRoot: "/w", writeRoots: ["/w"] },
-        network,
+        rules: {
+          writeRoots: "instance",
+          privateHosts: [],
+          publicNetwork: network.kind === "open-public" ? "open" : { allowlist: network.hosts },
+        },
       };
       await db
         .insertInto("sandbox_operation_intents")
@@ -1017,13 +1013,14 @@ describe("a cloud device's sandbox network (approval-only profiles design)", () 
           ordinal: 0,
           method: "exec",
           input_hash: "a".repeat(64),
-          admission_hash: "b".repeat(64),
+          tag: deviceExecTag(Date.now(), randomUUID()),
           input: "{}",
-          scope: JSON.stringify(scope),
+          rules: JSON.stringify(scope.rules),
           epochs: JSON.stringify({ platform: 0, org: 0, device: 0, root: 0 }),
           provider: "device-fake",
           provider_version: "test",
-          instance_generation: "test",
+          instance_id: deviceId,
+          instance_created_at: new Date(),
           deadline: new Date(Date.now() + 30_000),
           retain_until: new Date(Date.now() + 60_000),
           state: "admitted",

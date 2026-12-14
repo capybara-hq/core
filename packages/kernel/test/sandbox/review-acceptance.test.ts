@@ -374,12 +374,12 @@ describe("acceptance: auto mode on a real kernel", () => {
     const created = await waitFor(
       async () => {
         const entries = await readFakeSandboxLimits(root);
-        return entries.filter((e) => e.op !== "update").at(-1) ?? null;
+        return entries.filter((e) => e.op === "create").at(-1) ?? null;
       },
       30_000,
       "the created device's limits",
     );
-    expect(created.limits.network.kind).toBe("allowlist");
+    expect(created.rules?.publicNetwork).toMatchObject({ allowlist: expect.any(Array) });
   });
 
   it("scenario 3: a background git clone is reviewed before it launches and TaskOutput shows it", async () => {

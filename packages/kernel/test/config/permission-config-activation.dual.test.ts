@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { DeviceProvider } from "@capybara-hq/plugin-sdk";
+import { deviceExecTag } from "@capybara-hq/plugin-sdk";
 import { startTestPostgres, startTestRedis, type TestContainer } from "@capybara-hq/testing";
 import pg from "pg";
 import { afterAll, beforeAll, beforeEach, expect, it, vi } from "vitest";
@@ -338,7 +339,7 @@ async function mixedIntents(full: Awaited<ReturnType<typeof consent>>) {
     rootConversationId: full.conversationId,
     full: await admittedIntent(full),
     network: await admittedIntent(await consent(), true),
-    read: await admittedIntent(await consent(), true, "readFile"),
+    write: await admittedIntent(await consent(), true, "writeFile"),
   };
 }
 
@@ -366,8 +367,8 @@ function assertMixedEffects(
   );
   // Every profile is sandboxed: H0 allowed -> H1 off revokes only escalated work, and the Full
   // access exec here is a sandboxed a.example scope like the restricted one. N0 -> N1 removes both
-  // a.example exec scopes; the restricted readFile remains valid.
-  const revoked = changesNetwork ? [intents.full, intents.network] : [];
+  // a.example exec scopes; the restricted writeFile remains valid.
+  const revoked: string[] = changesNetwork ? [intents.full, intents.network] : [];
   for (const row of after.intents) {
     const previous = before.intents.find((entry) => entry.operation_id === row.operation_id);
     expect(previous).toBeDefined();
@@ -546,7 +547,7 @@ it.each(["watch", "activation"])(
 async function admittedIntent(
   f: Awaited<ReturnType<typeof consent>>,
   restricted = false,
-  method: "exec" | "readFile" = "exec",
+  method: "exec" | "writeFile" = "exec",
 ) {
   return withOrgScope(f.orgId, async () => {
     if (restricted)
@@ -573,13 +574,14 @@ async function admittedIntent(
         ordinal: 0,
         method,
         input_hash: "a".repeat(64),
-        admission_hash: "b".repeat(64),
+        tag: deviceExecTag(Date.now(), randomUUID()),
         input: "{}",
-        scope: JSON.stringify(scope),
+        rules: JSON.stringify(scope.rules),
         epochs: JSON.stringify({ platform: 0, org: 0, device: 0, root: 0 }),
         provider: "@activation-dual",
         provider_version: "test",
-        instance_generation: "test",
+        instance_id: f.deviceId,
+        instance_created_at: new Date(),
         deadline: new Date(Date.now() + 30_000),
         retain_until: new Date(Date.now() + 60_000),
         state: "admitted",

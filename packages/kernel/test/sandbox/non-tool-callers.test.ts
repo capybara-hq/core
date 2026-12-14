@@ -119,7 +119,6 @@ describe("device projects (owner browse)", () => {
       {} as never,
       log,
       {} as never,
-      {} as never,
     );
 
   it("a device that cannot be asked answers generically and logs the cause", async () => {
@@ -451,12 +450,8 @@ describe("background tasks (HTTP output and stop)", () => {
     operationId: "op1",
     workingRoot: WS,
     retainUntil: null,
-    executionRef: {
-      executionId: "x1",
-      operationId: "op1",
-      instanceId: "h1",
-      instanceGeneration: "1000",
-    },
+    taskTag: "task-tag",
+    executionRef: { instanceId: "h1", tag: "task-tag", startedAt: new Date(0).toISOString() },
     instanceId: "h1",
     instanceGeneration: "1000",
     cancelRequestedAt: null,

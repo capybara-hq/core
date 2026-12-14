@@ -839,18 +839,16 @@ describe("cloud installed evidence in the real lifecycle", () => {
     expect(await admission(f)).toBe("admitted");
   });
 
-  it("a narrowing a file-system-bound provider cannot apply is recorded unapplied and stays unprobed", async () => {
-    register("v1", { limitsApplyAt: "fileSystem" });
+  it("a provider without allowlist support cannot publish a narrowing", async () => {
+    register("v1", { egressAllowlist: false });
     const f = await seedCloud();
     await call(f);
     expect(await admission(f)).toBe("admitted");
     await setOuter(f, ["a.example"]);
     expect(await admission(f)).toMatch(/not verified yet/);
-    // the next use records the narrowing as unapplied; managed work is unavailable until a reset
-    const err = await failure(call(f));
-    expect((err as ToolError).message).toBe(MANAGED_DEVICE_CONTEXT_UNAVAILABLE_TEXT);
-    expect((await appliedLimits(f))?.unapplied).toBeTruthy();
-    expect(await admission(f)).toMatch(/not verified yet/);
+    await expect(call(f)).rejects.toThrow();
+    expect(await evidence(f)).toBeNull();
+    expect(await admission(f)).not.toBe("admitted");
   });
 
   it("a pending network publication blocks held evidence until committed", async () => {
@@ -1026,7 +1024,6 @@ describe("cloud installed evidence in the real lifecycle", () => {
       .selectFrom("sandbox_operation_intents")
       .select(["state", "outcome_unknown"])
       .where("device_id", "=", f.deviceId)
-      .where("method", "=", "stat")
       .execute();
     expect(rows).toEqual([]);
     // the gone instance was rebuilt on the kept files at once
