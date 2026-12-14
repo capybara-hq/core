@@ -104,12 +104,13 @@ const legacy = sql`
   -- A replacement has its own plausible boot and credential. Neither proves the older stop.
   INSERT INTO capybara.device_machines (org_id,device_id,account_id,credential_hash,name,os,arch,revoked_at)
     VALUES ('two','other','b','prior','A','linux','arm64',now());
-  UPDATE capybara.device_machines SET boot_id='new-boot' WHERE device_id='other' AND revoked_at IS NULL;
+  UPDATE capybara.device_machines SET boot_id='new-boot' WHERE device_id IN ('other','host-only') AND revoked_at IS NULL;
   UPDATE capybara.device_machines SET boot_id='old-boot' WHERE device_id='dev';
   UPDATE capybara.device_machines SET revoked_at=now() WHERE device_id='tags-only';
   INSERT INTO capybara.device_host_services (org_id,device_id,extension,service,stop_owed_at)
     VALUES ('one','dev','local-agents','agents',NULL),
            ('one','host-only','local-agents','agents','2025-01-01Z');
+  UPDATE capybara.device_host_services SET created_at='2025-01-01Z' WHERE device_id='host-only';
   INSERT INTO capybara.device_private_hosts (id,org_id,device_id,host,granted_by,revoked_at,kill_tags)
     VALUES ('prior','one','tags-only','prior','a','2025-01-01Z','{previous-tag}');
   INSERT INTO capybara.sandbox_operation_intents
@@ -188,8 +189,10 @@ describe.each(["upgrade", "fresh"])("0268 %s", (mode) => {
     expect(fences.map((f) => f.device_id)).toEqual(devices);
     expect(new Set(fences.map((f) => f.fence)).size).toBe(devices.length);
     if (mode === "upgrade") expect(fences[0]?.boot).toBe("old-boot");
-    if (mode === "upgrade")
-      expect(fences.find((row) => row.device_id === "other")?.boot).toBeNull();
+    if (mode === "upgrade") {
+      for (const device of ["other", "host-only"])
+        expect(fences.find((row) => row.device_id === device)?.boot).toBeNull();
+    }
     await repeatMigration();
     expect(await readFences()).toEqual(fences);
   });

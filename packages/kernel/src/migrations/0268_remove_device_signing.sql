@@ -133,19 +133,24 @@ BEGIN
 
     -- One fence for owner retirement even when logged out or replaced. Only a sole
     -- original enrollment can supply the boot baseline for automatic settlement.
-    WITH affected AS (
-      SELECT org_id, device_id FROM device_host_services
-      UNION SELECT org_id, device_id FROM device_private_hosts WHERE kill_acked_at IS NULL
-      UNION SELECT org_id, device_id FROM sandbox_operation_intents
+    -- An older obligation also rules out the remaining enrollment, even if
+    -- the prior account and its revoked credential have already been erased.
+    WITH debts AS (
+      SELECT org_id, device_id, created_at FROM device_host_services
+      UNION ALL SELECT org_id, device_id, created_at FROM device_private_hosts WHERE kill_acked_at IS NULL
+      UNION ALL SELECT org_id, device_id, created_at FROM sandbox_operation_intents
         WHERE state = 'revoked' AND NOT revoke_acknowledged
+    ), affected AS (
+      SELECT org_id, device_id, min(created_at) AS oldest FROM debts GROUP BY org_id, device_id
     ), enrollment AS (
-      SELECT DISTINCT ON (m.org_id, m.device_id) m.id,
+      SELECT DISTINCT ON (m.org_id, m.device_id) m.id, affected.oldest,
         count(*) OVER (PARTITION BY m.org_id, m.device_id) AS enrollments
       FROM device_machines m JOIN affected USING (org_id, device_id)
       ORDER BY m.org_id, m.device_id, (m.revoked_at IS NULL) DESC, m.created_at DESC, m.id DESC
     )
     UPDATE device_machines m SET legacy_settlement_fence = gen_random_uuid(),
-      legacy_settlement_boot_id = CASE WHEN e.enrollments = 1 AND m.revoked_at IS NULL THEN m.boot_id END
+      legacy_settlement_boot_id = CASE WHEN e.enrollments = 1 AND m.revoked_at IS NULL
+        AND m.created_at <= e.oldest THEN m.boot_id END
       FROM enrollment e WHERE m.id = e.id AND m.legacy_settlement_fence IS NULL;
 
     -- Re-owe existing stops too. A pending job already carrying the same identity suffices.
