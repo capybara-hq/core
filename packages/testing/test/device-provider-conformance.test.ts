@@ -31,6 +31,7 @@ import {
   DEVICE_PROVIDER_BYPASS_PROBES,
   type DeviceProviderConformanceOptions,
   POLICY_FIXTURE_SKIP,
+  probeSnapshot,
   runDeviceProviderConformance,
 } from "../src/device-provider-conformance.js";
 
@@ -232,6 +233,30 @@ const PAUSED_CASE = "E2B keeps paused live kills owed until resume";
 const RESIDUAL =
   "E2B metadata service reachable, returns 401 without a token; full isolation not claimed (plugins#521)";
 const PRIVATE_CASE = "a private host is refused, then admitted";
+
+it("reads a live probe without chasing beats arriving between tail calls", async () => {
+  let reads = 0;
+  const provider: Pick<DeviceProvider, "backgroundTail"> = {
+    async backgroundTail(_, { fromByte }) {
+      if (++reads > 2) throw new Error("still chasing a growing log");
+      const stdout = `open beat ${reads} 1234567890123\n`;
+      return { stdout, stderr: "", nextByte: fromByte + stdout.length, truncated: false };
+    },
+  };
+  expect(await probeSnapshot(provider, { id: "unused" }, "probe")).toBe(
+    "open beat 1 1234567890123\n",
+  );
+});
+
+it("fails closed when a live probe snapshot may omit evidence", async () => {
+  for (const page of [
+    { truncated: true, nextByte: 1 },
+    { truncated: false, nextByte: 65_536 },
+  ]) {
+    const provider = { backgroundTail: async () => ({ stdout: "", stderr: "", ...page }) };
+    await expect(probeSnapshot(provider, { id: "unused" }, "probe")).rejects.toThrow(/window/);
+  }
+});
 
 describe("legacy operation stop evidence", () => {
   const h = { id: "unused" };
