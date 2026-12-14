@@ -102,7 +102,11 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 beforeEach(async () => {
-  await truncateTables(raw, "capybara.accounts, capybara.orgs, capybara.audit_events");
+  // Operation intents have no org foreign key, so TRUNCATE CASCADE misses earlier tasks.
+  await truncateTables(
+    raw,
+    "capybara.accounts, capybara.orgs, capybara.audit_events, capybara.sandbox_operation_intents",
+  );
   await redis.flushdb();
   owner = await accounts.createLocal({ login: "owner", password: PW, displayName: "Owner" });
 });

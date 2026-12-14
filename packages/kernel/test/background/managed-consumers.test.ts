@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { DeviceOfflineError, deviceExecTag, EXEC_MERGE_COUNT_MAX } from "@capybara-hq/plugin-sdk";
+import { DeviceProtocolError } from "@capybara-hq/plugin-sdk/device-protocol";
 import { startTestPostgres, startTestRedis, type TestContainer } from "@capybara-hq/testing";
 import { Redis } from "ioredis";
 import { sql } from "kysely";
@@ -96,7 +97,11 @@ afterEach(() => {
   stopAttemptMs = 20_000;
 });
 beforeEach(async () => {
-  await truncateTables(raw, "capybara.accounts, capybara.orgs, capybara.audit_events");
+  // Operation intents have no org foreign key, so TRUNCATE CASCADE misses earlier tasks.
+  await truncateTables(
+    raw,
+    "capybara.accounts, capybara.orgs, capybara.audit_events, capybara.sandbox_operation_intents",
+  );
   await redis.flushdb();
   owner = await accounts.createLocal({ login: "owner", password: PW, displayName: "Owner" });
   added = [];
@@ -1162,10 +1167,16 @@ describe("fix round 1", () => {
       .execute();
     f.provider.exit(0);
     await poller().pollOnce();
-    f.provider.state.failTail = true;
+    f.provider.state.beforeRead = async () => {
+      throw new DeviceProtocolError("Invalid background tail response");
+    };
     const res = await f.req({ method: "GET", url });
     expect(res.statusCode).toBe(200);
-    expect(res.json()).toMatchObject({ source: "event", unavailable: { reason: "read_failed" } });
+    expect(res.json()).toMatchObject({
+      source: "event",
+      text: expect.stringContaining("kept"),
+      unavailable: { reason: "read_failed" },
+    });
   });
 
   it("M5: a tail failure after a successful stop keeps the stopped outcome", async () => {
