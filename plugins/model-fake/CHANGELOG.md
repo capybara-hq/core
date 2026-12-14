@@ -1,5 +1,25 @@
 # @capybara-hq/plugin-model-fake
 
+## 0.1.0-rc.132
+
+### Patch Changes
+
+- Updated dependencies [eb508bb]
+- Updated dependencies [eb508bb]
+- Updated dependencies [eb508bb]
+- Updated dependencies [eb508bb]
+- Updated dependencies [eb508bb]
+- Updated dependencies [eb508bb]
+- Updated dependencies [eb508bb]
+- Updated dependencies [eb508bb]
+- Updated dependencies [eb508bb]
+- Updated dependencies [eb508bb]
+- Updated dependencies [eb508bb]
+- Updated dependencies [eb508bb]
+- Updated dependencies [eb508bb]
+- Updated dependencies [eb508bb]
+  - @capybara-hq/plugin-sdk@0.1.0-rc.130
+
 ## 0.1.0-rc.131
 
 ### Patch Changes
