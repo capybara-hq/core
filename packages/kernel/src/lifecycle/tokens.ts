@@ -104,7 +104,7 @@ export function assertTestSwitchesExclusive(
   }
 }
 
-/** An explicit source fixture pin supplied only by the testing harness. */
+/** Testing only, not forwarded by kernel.ts. Use fixture credentials only, never real tokens. */
 export const KERNEL_CHANNEL_FIXTURE = Symbol("KERNEL_CHANNEL_FIXTURE");
 
 export type KernelFixtureTrust = {

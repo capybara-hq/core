@@ -47,3 +47,14 @@ Capybara is on 0.x: these helpers may change in breaking ways between minor vers
 ## License
 
 [Apache-2.0](https://github.com/capybara-hq/core/blob/main/LICENSE). See `NOTICE`.
+
+## Testing channel transports
+
+Use fixture credentials only. Never use real tokens with a channel fixture pin.
+The fake server receives credentials over unencrypted loopback HTTP.
+
+For a trusted source fixture, pass `channelFixture: { plugin, version, entry, origin }` as a
+test option to `startTestKernel` or the dual-replica harness. Use the absolute entry filename
+from `extensions` and the fake server's exact `http://127.0.0.1:<port>` origin without a path.
+Each replica pins the loaded setup function. Deployment config alone cannot enable the pin.
+Installed packages and isolated revisions cannot use this transport.

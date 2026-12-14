@@ -454,6 +454,37 @@ describe("source channel test transport", () => {
   it("refuses HTTP even with loopback in the network list and the deployment URL", async () => {
     expect(await verify()).toBe(0);
   });
+  it("the host denies a catalog install even when its source entry and setup match the pin", async () => {
+    const { ExtensionHost } = await import("../../src/extensions/host.js");
+    const instances = await import("../../src/extensions/instance.js");
+    const host = Object.assign(Object.create(ExtensionHost.prototype), {
+      imports: { record: () => false },
+      dbIdentity: { resolve: async () => ({ separate: true }) },
+      openExtensionDb: () => undefined,
+      options: { [KERNEL_FIXTURE_TRUST]: true, [KERNEL_CHANNEL_FIXTURE]: pin },
+    }) as ExtensionHost;
+    // Observe the actual handoff to the context builder. Drive the broker with that exact binding.
+    const stop = new Error("stop before registration");
+    const setup = vi.spyOn(instances, "setupInstance").mockRejectedValue(stop);
+    try {
+      for (const source of ["config", "install"] as const) {
+        const spec = {
+          source,
+          entryUrl,
+          manifest: fixture,
+          permissions: { config: {} },
+          sha256: source === "install" ? "a".repeat(64) : null,
+        };
+        await expect(
+          host["setup"](spec as unknown as Parameters<ExtensionHost["setup"]>[0]),
+        ).rejects.toBe(stop);
+        const transport = setup.mock.lastCall?.[2].channelFixture;
+        expect(await verify(transport)).toBe(source === "config" ? 1 : 0);
+      }
+    } finally {
+      setup.mockRestore();
+    }
+  });
   it("admits only the pinned module and the exact fake origin", async () => {
     const options = { [KERNEL_FIXTURE_TRUST]: true, [KERNEL_CHANNEL_FIXTURE]: pin } as const;
     const bound = channelFixtureFor(options, fixture, entryUrl);
