@@ -32,6 +32,7 @@ import {
   type DeviceProviderConformanceOptions,
   POLICY_FIXTURE_SKIP,
   probeReader,
+  readExecStatus,
   runDeviceProviderConformance,
 } from "../src/device-provider-conformance.js";
 
@@ -203,6 +204,9 @@ const policySkips = [
 runDeviceProviderConformance(options, policySkips);
 
 const FENCE_CASE = "allowlist publication rejects missing and stale fences across replacement";
+const TIMEOUT_CASE =
+  "background status distinguishes an ordinary exit 124 from a confirmed timeout";
+const SUSPEND_CASE = "a tag that ran never answers unknown, also across suspend and resume";
 const NON_BYPASS = [
   "metadata is refused",
   "a private host is refused, then admitted",
@@ -215,7 +219,8 @@ const NON_BYPASS = [
   "exec and startBackground refuse far-future tags",
   "a repeated startBackground of a tag starts nothing and returns the first startedAt",
   "a tag that never ran answers unknown",
-  "a tag that ran never answers unknown, also across suspend and resume",
+  TIMEOUT_CASE,
+  SUSPEND_CASE,
   "kill durably stops live and unseen tags across restart",
   "kill never proves an unseen protocol-8 operation stopped",
   "kill refuses more than 1000 tags",
@@ -461,6 +466,41 @@ it("bounds a live probe that keeps growing even after reported exit", async () =
   expect(await probe.poll()).toBe("x");
   expect(await probe.poll()).toBe("xx");
   await expect(probe.finish()).rejects.toThrow(/budget/);
+});
+
+describe("in-process timeout evidence", () => {
+  const exited = { state: "exited", exitCode: null } as const;
+  const timeout = { ...exited, timedOut: true } as const;
+  const read = (value: unknown, deadline?: number) =>
+    readExecStatus(
+      {
+        backgroundStatus: async () =>
+          value as Awaited<ReturnType<DeviceProvider["backgroundStatus"]>>,
+      },
+      { id: "instance" },
+      "tag",
+      deadline,
+    );
+
+  it("rejects malformed status even when a timeout was expected", async () => {
+    for (const value of [
+      { state: "running", timedOut: true },
+      { state: "unknown", timedOut: true },
+      { state: "too_old", timedOut: true },
+      { state: "exited", timedOut: true },
+      { ...timeout, exitCode: 124 },
+      ...[false, undefined, 1, "true"].map((timedOut) => ({ ...exited, timedOut })),
+    ])
+      await expect(read(value, 0)).rejects.toThrow(/timedOut/);
+  });
+
+  it("rejects a forged timeout on loss, cancellation or an ordinary exit", async () => {
+    await expect(read(timeout)).rejects.toThrow(/timedOut/);
+    await expect(read(timeout, Infinity)).rejects.toThrow(/timedOut/);
+    await expect(read(exited)).resolves.toEqual(exited);
+    await expect(read({ ...exited, exitCode: 124 })).resolves.toEqual({ ...exited, exitCode: 124 });
+    await expect(read(timeout, 0)).resolves.toEqual(timeout);
+  });
 });
 
 describe("legacy operation stop evidence", () => {
@@ -888,6 +928,8 @@ describe("E2B pause, destruction and metadata contract with an offline VM double
     expect(outcome.skipped).toEqual([]);
     expect(outcome.passed).not.toContain(RESIDUAL);
     expect(outcome.passed).toContain(PAUSED_CASE);
+    expect(outcome.passed).toContain(TIMEOUT_CASE);
+    expect(outcome.passed).toContain(SUSPEND_CASE);
     expect(outcome.passed).toContain(FENCE_CASE);
     expect(outcome.passed).toContain("every work call on a gone instance throws gone");
     expect(outcome.passed).toContain(DURABLE_CASE);
@@ -960,6 +1002,8 @@ describe("owner provider", () => {
   it("checks reusable private access with scoped roots", () => {
     expect(outcome.failed).toEqual([]);
     expect(outcome.passed).toContain(PRIVATE_CASE);
+    expect(outcome.passed).toContain(TIMEOUT_CASE);
+    expect(outcome.passed).toContain(SUSPEND_CASE);
     expect(outcome.skipped).toEqual(policySkips.slice(0, 3));
     expect(outcome.inapplicable).toEqual([
       RESIDUAL,
@@ -1359,7 +1403,7 @@ const broken: {
           suspended ? { state: "unknown" } : p.backgroundStatus(h, args, signal),
       };
     },
-    fails: ["a tag that ran never answers unknown, also across suspend and resume"],
+    fails: [SUSPEND_CASE],
   },
   ...(["omit unseen", "extra tag", "false killed", "forgot retry"] as const).map((flaw) => ({
     label: `kill: ${flaw}`,
@@ -1577,6 +1621,33 @@ const broken: {
     },
     fails: [],
   },
+  ...(["ordinary 124", "paused loss", "missing confirmation"] as const).map((fault) => ({
+    label: `timeout evidence: ${fault}`,
+    provider: (): DeviceProvider => {
+      const p = fake();
+      let suspended = false;
+      return {
+        ...p,
+        async suspend(...args) {
+          await p.suspend(...args);
+          suspended = true;
+        },
+        async backgroundStatus(...args) {
+          const status = await p.backgroundStatus(...args);
+          if (fault === "missing confirmation" && status.timedOut)
+            return { state: "exited", exitCode: null };
+          if (
+            (fault === "ordinary 124" && status.exitCode === 124) ||
+            (fault === "paused loss" && suspended && status.exitCode === null)
+          )
+            return { state: "exited", exitCode: null, timedOut: true };
+          return status;
+        },
+      };
+    },
+    fails: [fault === "paused loss" ? SUSPEND_CASE : TIMEOUT_CASE],
+    error: fault === "missing confirmation" ? /confirm the controlled timeout/ : /timedOut/,
+  })),
 ];
 
 /** The variants in groups, each group its own hook (and hook budget). */

@@ -457,7 +457,7 @@ export function probeReader(
   ): Promise<() => Promise<("reached" | "refused")[] | undefined>> {
     // A stale request can widen the network even if rejected. Fix the observation
     // offset before issuing it, and never move that offset after the challenge.
-    const state = async () => (await source.backgroundStatus(h, { tag }, signal())).state;
+    const state = async () => (await readExecStatus(source, h, tag)).state;
     const before = await state();
     if (before === "exited") {
       // The narrowing may have stopped the command. Its retained pages predate
@@ -491,7 +491,7 @@ export function probeReader(
     if (lines.includes("reached")) return lines;
     const advanced = linesAfter(output, progress).length >= 3;
     if (advanced) await throughBoundary(provider);
-    const status = await source.backgroundStatus(h, { tag }, signal());
+    const status = await readExecStatus(source, h, tag);
     if (status.state === "exited") {
       const final = await finish();
       if (final.length < mark)
@@ -593,9 +593,35 @@ async function readText(env: RunEnv, path: string): Promise<string> {
   return f === null ? "" : new TextDecoder().decode(f.data);
 }
 
+/** @internal Read in-process status evidence for a controlled command. */
+export async function readExecStatus(
+  provider: Pick<DeviceProvider, "backgroundStatus">,
+  h: SandboxHandle,
+  tag: string,
+  timeoutNotBefore?: number,
+) {
+  const raw = await provider.backgroundStatus(h, { tag }, signal());
+  try {
+    const status = parseOpResult("backgroundStatus", raw);
+    // The wire shape alone cannot distinguish a lost exit from a real timeout.
+    // Only the controlled timeout probe supplies a deadline.
+    if (
+      "timedOut" in raw &&
+      (status.timedOut !== true ||
+        timeoutNotBefore === undefined ||
+        performance.now() < timeoutNotBefore)
+    )
+      throw new Error("timedOut without a confirmed command timeout");
+    return status;
+  } catch (error) {
+    // A later valid poll must never mask invalid evidence from an earlier one.
+    throw new ProbeReadError(`invalid backgroundStatus: ${String(error)}`);
+  }
+}
+
 /** The state `backgroundStatus` answers for `tag`. */
 const stateOf = async (env: RunEnv, tag: string) =>
-  (await env.provider.backgroundStatus(env.h, { tag }, signal())).state;
+  (await readExecStatus(env.provider, env.h, tag)).state;
 
 /** The limits the suite creates its own file systems and instances with. */
 const LIMITS: SandboxLimits = { cpu: 1, memoryMb: 512, diskMb: 1024, maxCommandSeconds: 60 };
@@ -1135,7 +1161,7 @@ const cases: Case[] = [
         const p = await pidIn(parentFile);
         return c !== undefined && p !== undefined ? [c, p] : undefined;
       });
-      const status = await env.provider.backgroundStatus(env.h, { tag }, signal());
+      const status = await readExecStatus(env.provider, env.h, tag);
       assert.equal(status.state, "running", "a running exec's tag answers running");
       const processes = [
         ["the command", parent],
@@ -1162,7 +1188,7 @@ const cases: Case[] = [
       assert(Date.now() - t0 < 5_000, "an aborted exec returns within 5 s");
       assert.equal(r.exitCode, null, "an aborted exec has no exit code");
       assert.equal(r.timedOut, false, "an aborted exec did not time out");
-      const after = await env.provider.backgroundStatus(env.h, { tag }, signal());
+      const after = await readExecStatus(env.provider, env.h, tag);
       assert.equal(after.state, "exited", "the aborted command must be exited on return");
       for (const [what, pid] of processes) {
         await until(
@@ -1190,9 +1216,7 @@ const cases: Case[] = [
           "SandboxGoneError",
         );
       await gone("exec", () => env.provider.exec(env.h, env.request("true"), signal()));
-      await gone("backgroundStatus", () =>
-        env.provider.backgroundStatus(env.h, { tag: newTag() }, signal()),
-      );
+      await gone("backgroundStatus", () => readExecStatus(env.provider, env.h, newTag()));
       await gone("backgroundTail", () =>
         env.provider.backgroundTail(
           env.h,
@@ -1263,6 +1287,28 @@ const cases: Case[] = [
     },
   },
   {
+    name: "background status distinguishes an ordinary exit 124 from a confirmed timeout",
+    async run(env) {
+      for (const timed of [false, true]) {
+        const req = env.request(timed ? "exec sleep 60" : "exit 124");
+        if (timed) req.timeoutMs = 1_000;
+        const deadline = timed ? performance.now() + req.timeoutMs : undefined;
+        await env.provider.startBackground(env.h, req, signal());
+        const status = await until("the controlled background command to exit", async () => {
+          const observed = await readExecStatus(env.provider, env.h, req.tag, deadline);
+          return observed.state === "running" ? undefined : observed;
+        });
+        assert.equal(status.state, "exited", "the controlled command must have an exit record");
+        if (timed) {
+          assert.equal(status.timedOut, true, "the provider must confirm the controlled timeout");
+          assert.equal(status.exitCode, null);
+        } else {
+          assert.equal(status.exitCode, 124, "preserve ordinary exit code 124");
+        }
+      }
+    },
+  },
+  {
     name: "a tag that ran never answers unknown, also across suspend and resume",
     async run(env) {
       const foreground = newTag();
@@ -1281,13 +1327,25 @@ const cases: Case[] = [
           assert.equal(await stateOf(env, tag), "exited", `${what} answers exited ${when}`);
       };
       await check("once it ended");
+      // A paused provider may lose supervision and report a null exit. The live
+      // command's timeout cannot have fired during this short suspension.
+      const live = env.request("exec sleep 60");
+      live.timeoutMs = 60_000;
+      await env.provider.startBackground(env.h, live, signal());
+      assert.equal(await stateOf(env, live.tag), "running");
       await env.provider.suspend(env.h, signal());
+      const paused = await stateOf(env, live.tag);
+      assert(paused === "running" || paused === "exited", "a suspended live tag must be retained");
+      await env.opts.e2b?.assertPaused(env.h);
       assert.equal(
         await env.provider.resume(env.h, { rules: env.rules() }, signal()),
         "resumed",
         "the suspended instance resumes",
       );
       await check("after suspend and resume");
+      const resumed = await stateOf(env, live.tag);
+      assert(resumed === "running" || resumed === "exited", "a resumed live tag must be retained");
+      if (resumed === "running") await env.provider.kill(env.h, { tags: [live.tag] }, signal());
     },
   },
   durableKillCase(false),
@@ -1635,7 +1693,7 @@ const cases: Case[] = [
         // a fresh provider object, as after a provider restart: it has received no rules
         fresh = checkedProvider(env);
         // only calls that carry no rules, through the fresh object
-        const status = await fresh.backgroundStatus(env.h, { tag }, signal());
+        const status = await readExecStatus(fresh, env.h, tag);
         assert.equal(status.state, "running", "the fresh provider object sees the running loop");
         const reader = fresh;
         const mark = await probe.boundary(reader);
