@@ -13,6 +13,7 @@ import { sandboxBaseTimeoutMs } from "../tools/builtins/sandbox/common.js";
 import { type BackgroundFinish, BackgroundTaskFinisher } from "./finish.js";
 import { LAUNCH_EXEC_TIMEOUT_MS } from "./launch.js";
 import {
+  commandStatus,
   exactRefOf,
   lastLinesByRef,
   onManagedInstance,
@@ -219,7 +220,9 @@ export class BackgroundTaskPollJob {
           // one task's failing status never holds back the others of its instance
           try {
             const { ref } = exactRefOf(t);
-            const to = statusEnd(await bg.status(h, ref, sig));
+            if (ref.instanceId !== h.id)
+              throw new Error("The task belongs to another device instance");
+            const to = statusEnd(await commandStatus(bg, h, ref, sig));
             if (to) {
               ends.set(t.id, {
                 to,

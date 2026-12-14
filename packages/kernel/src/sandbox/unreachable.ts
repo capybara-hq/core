@@ -119,8 +119,6 @@ export function guardProviderConnection<P extends object>(impl: P): P {
   return new Proxy(impl, {
     get(target, prop) {
       const value: unknown = Reflect.get(target, prop, target);
-      if (prop === "background" && value !== null && typeof value === "object")
-        return guardProviderConnection(value);
       if (typeof value !== "function") return value;
       return (...args: unknown[]) => {
         let r: unknown;
@@ -130,19 +128,9 @@ export function guardProviderConnection<P extends object>(impl: P): P {
           throw converted(e);
         }
         if (r instanceof Promise) {
-          return r
-            .then((result: unknown) => {
-              if (
-                ["operation", "prepare", "browse"].includes(String(prop)) &&
-                result !== null &&
-                typeof result === "object"
-              )
-                return guardProviderConnection(result);
-              return result;
-            })
-            .catch((e: unknown) => {
-              throw converted(e);
-            });
+          return r.catch((e: unknown) => {
+            throw converted(e);
+          });
         }
         return r;
       };
