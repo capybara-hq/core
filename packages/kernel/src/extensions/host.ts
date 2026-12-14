@@ -5312,20 +5312,25 @@ export class ExtensionHost {
           )
             return Promise.resolve(undefined);
           const scope = orgId === undefined ? { plugin: name } : { plugin: name, orgId };
+          let firstProbeRead = preparing() && !current();
           return this.isolatedGrants.issue(
             scope,
             async () => {
               if (preparing()) {
-                // A periodic recheck of the probe grant can span publication. Only this
-                // exact instance can carry the approval across that transition.
+                const first = firstProbeRead;
+                firstProbeRead = false;
+                const previous = first ? this.registry.current(name) : undefined;
                 const epoch = this.grantEpoch.fresh();
-                return (
-                  epoch !== undefined &&
-                  (await checkGrant()) &&
-                  this.grantEpoch.fresh() === epoch &&
-                  !this.stopping &&
-                  (preparing() || current())
-                );
+                if (epoch === undefined || !(await checkGrant()) || this.stopping) return false;
+                const observed = this.grantEpoch.fresh();
+                if (observed === undefined) return false;
+                // A periodic recheck can span publication only for this exact instance
+                // at the same epoch. Never carry an old result across both changes.
+                if (observed === epoch) return preparing() || current();
+                // A sibling publishing its status can advance the epoch during the first
+                // private admission. issue() tags this read with its original epoch, so
+                // it must read PostgreSQL again before it can issue the probe grant.
+                return first && preparing() && this.registry.current(name) === previous;
               }
               if (!canConfirm()) return false;
               const old = active && this.predecessors.get(active);

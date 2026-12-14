@@ -8,6 +8,7 @@ import {
   startTestPostgres,
   startTestRedis,
 } from "@capybara-hq/testing";
+import { sql } from "kysely";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { closeKernelApp, KERNEL_ISOLATION_TEST_SEAMS, startKernelApp } from "../../src/app.js";
 import { ExtensionHost } from "../../src/extensions/host.js";
@@ -22,6 +23,7 @@ vi.mock("../../src/extensions/isolated/revision.js", { spy: true });
 
 const name = "reload-store";
 let app: Awaited<ReturnType<typeof startKernelApp>>;
+let beforeAdmission: (() => void) | undefined;
 let onProbe: (() => Promise<void>) | undefined;
 const revoke = vi.fn();
 const cleanups: (() => Promise<unknown>)[] = [];
@@ -79,6 +81,7 @@ beforeAll(async () => {
         async (signal) => {
           if (!probe || probe !== onProbe) return;
           onProbe = undefined;
+          beforeAdmission?.();
           const call = await options.authorize(undefined, { signal });
           if (!call) throw new Error("Storage probe refused");
           call.release();
@@ -205,3 +208,93 @@ it.each([
     vi.restoreAllMocks();
   }
 });
+
+const admissionFailures = [
+  "expired",
+  "stopping",
+  "two consecutive epoch crossings",
+  "denied",
+  "revoked after read",
+] as const;
+
+it.each(admissionFailures)(
+  "refuses the first private storage admission when %s",
+  async (scenario) => {
+    const host = app.get(ExtensionHost);
+    await host.converge();
+    // biome-ignore lint/complexity/useLiteralKeys: control when the replica observes a commit or expiry.
+    const epochs = host["grantEpoch"];
+    const read = authorization.readIsolatedGrant;
+    const grant = vi.spyOn(authorization, "readIsolatedGrant");
+    const admitted = vi.fn(async () => {});
+    const decisions: boolean[] = [];
+    let restoreGrant: (() => Promise<unknown>) | undefined;
+    revoke.mockClear();
+    onProbe = admitted;
+    beforeAdmission = () => {
+      if (scenario === "two consecutive epoch crossings") {
+        const crossEpoch: typeof read = async (db, scope) => {
+          const previous = epochs.fresh();
+          const ok = await read(db, scope);
+          // A different sibling publishes after each positive primary read.
+          await sql`
+            INSERT INTO capybara.extension_replica_status
+              (replica_id, plugin, version, source, state, serving_sha512, heartbeat_at)
+            SELECT ${`sibling-${decisions.length}`}, plugin, version, source, state, serving_sha512, now()
+            FROM capybara.extension_replica_status
+            WHERE plugin = ${name} AND state = 'loaded' LIMIT 1
+          `.execute(db);
+          const next = await epochs.refreshAfterCommit();
+          if (!previous || !next || previous === next) throw new Error("Expected an epoch advance");
+          decisions.push(ok);
+          return ok;
+        };
+        grant.mockImplementationOnce(crossEpoch).mockImplementationOnce(crossEpoch);
+        return;
+      }
+      grant
+        .mockImplementationOnce(async (db, scope) => {
+          const withdraw = async () => {
+            const change = (state: "approved" | "revoked") =>
+              db
+                .updateTable("extension_revision_grants")
+                .set({ state })
+                .where("plugin", "=", name)
+                .where("state", "=", state === "approved" ? "revoked" : "approved")
+                .executeTakeFirstOrThrow();
+            await change("revoked");
+            restoreGrant = () => change("approved");
+            await epochs.refreshAfterCommit();
+          };
+          if (scenario === "denied") await withdraw();
+          const ok = await read(db, scope);
+          decisions.push(ok);
+          if (scenario === "revoked after read") await withdraw();
+          if (scenario === "expired") vi.spyOn(epochs, "fresh").mockReturnValue(undefined);
+          // biome-ignore lint/complexity/useLiteralKeys: stop before returning the positive decision.
+          if (scenario === "stopping") host["stopping"] = true;
+          return ok;
+        })
+        .mockImplementationOnce(async (db, scope) => {
+          const ok = await read(db, scope);
+          decisions.push(ok);
+          return ok;
+        });
+    };
+    try {
+      await expect(host.reload(name).then((i) => i.generation)).rejects.toThrow("during backend");
+      expect(admitted).not.toHaveBeenCalled();
+      expect(revoke).toHaveBeenCalledOnce();
+      if (scenario === "two consecutive epoch crossings") expect(decisions).toEqual([true, true]);
+      else if (scenario === "revoked after read") expect(decisions).toEqual([true, false]);
+      else expect(decisions).toEqual([scenario !== "denied"]);
+    } finally {
+      // biome-ignore lint/complexity/useLiteralKeys: restore the shared host after the stop case.
+      if (scenario === "stopping") host["stopping"] = false;
+      onProbe = undefined;
+      beforeAdmission = undefined;
+      vi.restoreAllMocks();
+      await restoreGrant?.();
+    }
+  },
+);
