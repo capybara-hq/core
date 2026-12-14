@@ -232,6 +232,7 @@ async function localDevice(
     .set({ network_mode: owner.network, network_hosts: JSON.stringify(allowedDomains) })
     .where("id", "=", deviceId)
     .execute();
+  const files = new Map<string, Buffer>();
   const executions = new Set<string>();
   const answer = (req: KernelReq): Answer => {
     const a = req.args as Record<string, unknown>;
@@ -242,10 +243,17 @@ async function localDevice(
         };
       case "resume":
         return { state: "resumed" };
-      case "stat":
-        return { size: 0, isDir: false };
-      case "readFile":
-        return { dataB64: "", truncated: false };
+      case "stat": {
+        const file = files.get(String(a.path));
+        return file === undefined ? null : { size: file.length, isDir: false };
+      }
+      case "readFile": {
+        const file = files.get(String(a.path));
+        return file === undefined ? null : { dataB64: file.toString("base64"), truncated: false };
+      }
+      case "writeFile":
+        files.set(String(a.path), Buffer.from(String(a.dataB64), "base64"));
+        return null;
       case "exec":
         return {
           exitCode: 0,
