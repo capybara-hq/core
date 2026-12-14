@@ -537,6 +537,15 @@ describe("isolation-load workflow triggers", () => {
     "utf8",
   );
 
+  it("keeps the regular profile and opts into short diagnostic spans explicitly", () => {
+    expect(workflow).toMatch(
+      / {6}profile:[\s\S]*?default: ci\s+options: \[ci, reference, channel-heavy\]/,
+    );
+    expect(workflow).toMatch(/ {6}spans:[\s\S]*?type: boolean\s+default: false/);
+    expect(workflow).toContain('if [ "$PROFILE" != ci ]');
+    expect(workflow).toContain("src/isolation-load/diagnose.ts");
+  });
+
   it("schedules a nightly run", () => {
     expect(workflow).toMatch(/^ {2}schedule:\n {4}- cron: '25 19 \* \* \*'$/m);
   });

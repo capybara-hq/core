@@ -791,3 +791,34 @@ must drain. The short CI scenario waits for at least seven frozen offers on each
 replica before publication and logs affected samples for any failing phase.
 The measurement run leaves the freeze duration untouched. The ready count samples physical warm lanes per offer,
 including lanes temporarily frozen for admission. Frozen offers are reported separately.
+
+## Manual paired diagnostics
+
+Run the isolation-load workflow with `stall_mode=diagnose`, `comparison_order=single`
+and no channel or stream comparison. The default `profile=ci` keeps the regular
+load. For short attribution choose `reference` or `channel-heavy`. Each uses a
+single replica, 500 members, seed 1, the requested lane class, a 30 s warmup,
+60 s steady and 60 s burst. Both arms exercise 28 grant fences with eight real
+connector calls per fence. These runs have no heavy principal and ignore heavy_rate.
+They are diagnostic only. They do not replace a ramp or revocation drill.
+
+Each run archives unprobed and probed comparisons on the same runner. Set
+`spans=true` to add connector details to the probed comparison only. Local ci
+runs can use `--spans` (implies diagnostics). Inspect samples-isolated.jsonl for
+kernel.policyMs (reader invocation to the end of the bounded wait, including any
+fallback), kernel.methods, and connectorTiming. The latter separates KV reads and
+writes, first connection acquisition, select, upsert and network. The first checkout
+includes any socket and lease work. The upsert acquires separately. SQL and MCP
+still run on KV hits. Callback intervals overlap the child timings. Keep unprobed
+numbers for comparison because probes can move tail ranks.
+
+In isolated host reports, callbackPressure groups per-window counts by fixture,
+method and source. net.fetch covers the wait through headers, net.read an individual
+body read, and other covers remaining methods. admitted counts serving scheduler
+admissions. in_flight and budget refer to RPC ingress, hard_limit to the shared
+extension ceiling, principal_queue and total_queue to queue capacity, queue_timeout
+to an expired waiter, and control to control-lane admission. other_refusal preserves
+unclassified serving refusals. Cancelled waiters do not count. These are callback
+counts, so a single model invocation can contribute many reads. They do not change
+the rejection budget. The context@1 real-lane test logs admission-to-init milliseconds
+by lane kind and start reason separately from the whole Vitest duration.

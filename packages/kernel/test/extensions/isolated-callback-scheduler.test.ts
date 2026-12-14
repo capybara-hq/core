@@ -1,3 +1,4 @@
+import { channel } from "node:diagnostics_channel";
 import { describe, expect, it } from "vitest";
 import {
   CALLBACK_MAX_WAIT_MS,
@@ -7,6 +8,10 @@ import {
   CallbackScheduler,
   fairShare,
 } from "../../src/extensions/isolated/callback-scheduler.js";
+import {
+  callbackPressure,
+  ISOLATED_PRESSURE_DIAGNOSTICS,
+} from "../../src/extensions/isolated/diagnostics.js";
 
 /** A scheduler on a manual clock, utilization and timer. */
 function harness(hardLimit = 32, target = 0.6) {
@@ -66,7 +71,9 @@ describe("brokered callback scheduler", () => {
     load(0.3);
     const first = immediate(scheduler.admit("a"));
     immediate(scheduler.admit("b"));
-    expect(() => scheduler.admit("c")).toThrow(expect.objectContaining({ code: "overloaded" }));
+    expect(() => scheduler.admit("c")).toThrow(
+      expect.objectContaining({ code: "overloaded", source: "hard_limit" }),
+    );
     first.release();
     first.release();
     expect(immediate(scheduler.admit("c")).waitedMs).toBe(0);
@@ -189,7 +196,7 @@ describe("brokered callback scheduler", () => {
     expect(scheduler.waiting).toBe(1);
     advance(50);
     fire();
-    await expect(expiring).rejects.toMatchObject({ code: "overloaded" });
+    await expect(expiring).rejects.toMatchObject({ code: "overloaded", source: "queue_timeout" });
     expect(scheduler.waiting).toBe(0);
     expect(() => scheduler.admit("heavy", [controller.signal])).toThrow(
       expect.objectContaining({ code: "cancelled" }),
@@ -206,7 +213,9 @@ describe("brokered callback scheduler", () => {
       scheduler.admit("heavy"),
     );
     for (const pending of queued) void Promise.resolve(pending).catch(() => {});
-    expect(() => scheduler.admit("heavy")).toThrow(expect.objectContaining({ code: "overloaded" }));
+    expect(() => scheduler.admit("heavy")).toThrow(
+      expect.objectContaining({ code: "overloaded", source: "principal_queue" }),
+    );
     // Still saturated, so each window admits a few; the rest give up at the maximum wait.
     advance(CALLBACK_MAX_WAIT_MS);
     fire();
@@ -229,4 +238,23 @@ describe("brokered callback scheduler", () => {
     ).toBe(50);
     expect(fairShare(new Map([["a", 5]]), 60)).toBe(Number.POSITIVE_INFINITY);
   });
+});
+
+it("reports bounded method classes even for untrusted callback names", () => {
+  const events: unknown[] = [];
+  const sink = (value: unknown) => events.push(value);
+  const stream = channel(ISOLATED_PRESSURE_DIAGNOSTICS);
+  stream.subscribe(sink);
+  try {
+    callbackPressure("fixture", "broker.net.read", "hard_limit");
+    callbackPressure("fixture", "broker.net.fetch", "budget");
+    callbackPressure("fixture", "untrusted.method", "in_flight");
+  } finally {
+    stream.unsubscribe(sink);
+  }
+  expect(events).toEqual([
+    { plugin: "fixture", method: "net.read", source: "hard_limit" },
+    { plugin: "fixture", method: "net.fetch", source: "budget" },
+    { plugin: "fixture", method: "other", source: "in_flight" },
+  ]);
 });

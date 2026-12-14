@@ -3,6 +3,7 @@ import { channel } from "node:diagnostics_channel";
 import { EventEmitter } from "node:events";
 import {
   asPlatform,
+  type CallbackPressure,
   closeKernelApp,
   createLogger,
   ExtensionAdminOps,
@@ -12,6 +13,7 @@ import {
   ISOLATED_CALLBACK_DIAGNOSTICS,
   ISOLATED_PG_ACQUIRE_DIAGNOSTICS,
   ISOLATED_PREFLIGHT_DIAGNOSTICS,
+  ISOLATED_PRESSURE_DIAGNOSTICS,
   ISOLATED_SERVING_DIAGNOSTICS,
   type IsolatedCallbackDiagnostic,
   type IsolatedPgAcquireDiagnostic,
@@ -137,9 +139,23 @@ export async function startReplica(config: Extract<WorkerStart, { role: "replica
   const observePreflight = (event: unknown) => {
     const { callId, ...preflight } = event as IsolatedPreflightDiagnostic;
     const trace = traces.get(callId);
-    if (trace) trace.preflight = preflight;
+    if (trace) {
+      trace.preflight = preflight;
+      if (config.spans && preflight.policyMs !== undefined) trace.policyMs = preflight.policyMs;
+    }
   };
   const tracing = config.kind === "isolated" && config.diagnostics === true;
+
+  const pressure = channel(ISOLATED_PRESSURE_DIAGNOSTICS);
+  const counts = new Map<string, number>();
+  const fixtures = new Set<string>(Object.values(WORKLOADS).map((w) => w.plugin));
+  const count = (event: unknown) => {
+    const { plugin, method, source } = event as CallbackPressure;
+    if (!fixtures.has(plugin)) return;
+    const key = [plugin, method, source].join("/");
+    counts.set(key, (counts.get(key) ?? 0) + 1);
+  };
+  if (config.kind === "isolated") pressure.subscribe(count);
   if (tracing) {
     callbackChannel.subscribe(observeCallback);
     preflightChannel.subscribe(observePreflight);
@@ -152,6 +168,7 @@ export async function startReplica(config: Extract<WorkerStart, { role: "replica
       await gateway?.close();
       await probes?.stop();
       if (config.kind === "isolated") {
+        pressure.unsubscribe(count);
         servingChannel.unsubscribe(observeServing);
         pgChannel.unsubscribe(observePg);
       }
@@ -166,7 +183,12 @@ export async function startReplica(config: Extract<WorkerStart, { role: "replica
     async serviceProbes() {
       return (await probes?.samples()) ?? [];
     },
-    metrics: () => metrics.collect(),
+    async metrics() {
+      const points = await metrics.collect();
+      for (const [key, value] of counts)
+        points.push({ name: "harness.callback_pressure", attributes: { key }, value });
+      return points;
+    },
     async installConnector({ archive, upgrade }: Argument<"installConnector">) {
       const bytes = Buffer.from(archive, "base64");
       const plugin = WORKLOADS.connector.plugin;

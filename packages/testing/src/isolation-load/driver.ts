@@ -73,6 +73,8 @@ export interface Sample {
 }
 
 export interface KernelTiming {
+  policyMs?: number;
+  methods?: KernelTrace["callbacks"];
   callbacks: number;
   /** Frame arrival in the kernel to callback admission, summed over the call's callbacks. */
   callbackAdmissionMs: number;
@@ -93,6 +95,10 @@ export function kernelTiming(trace: KernelTrace): KernelTiming {
     callbackHandlingMs += Math.max(0, settledAt - dispatched);
   }
   return {
+    ...(trace.policyMs !== undefined && {
+      methods: trace.callbacks,
+      policyMs: trace.policyMs,
+    }),
     callbacks: trace.callbacks.length,
     callbackAdmissionMs,
     callbackHandlingMs,
@@ -289,7 +295,7 @@ export async function drive(opts: {
     connector: (heavy, diagnosticId) => ({
       url: (heavy ? urls.heavyMcp : undefined) ?? urls.mcp,
       key: `${heavy ? "heavy" : "key"}-${Math.floor((heavy ? heavyRandom : random)() * 500)}`,
-      ...(diagnosticId && { diagnosticId }),
+      ...(diagnosticId && { diagnosticId, ...(infra.spans && { spans: true }) }),
     }),
   };
 

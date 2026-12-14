@@ -10,6 +10,7 @@ import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import { CapacityOverrides } from "../../src/extensions/isolated/capacity-overrides.js";
+import { OrgCapacityOverride } from "../../src/extensions/isolated/capacity-overrides.schemas.js";
 import { LaneDemandStore, MINUTE_MS } from "../../src/extensions/isolated/demand.js";
 import { ApiTokenService } from "../../src/identity/api-tokens.js";
 import { SuperAdminLock } from "../../src/identity/super-admin.js";
@@ -317,6 +318,16 @@ it("applies stricter upgrade and lane limits on a peer without any invalidation"
     org: { maxUpgrades: 0 },
   });
   expect(await peer.readFor(name, orgB)).toEqual({ extension: { maxLanesPerGroup: 1 }, org: null });
+});
+
+it("inherits absent rows without decoding an absent org override", async () => {
+  const decode = vi.spyOn(OrgCapacityOverride, "safeParse");
+  try {
+    expect(await peer.readFor(randomUUID(), orgA)).toEqual({ extension: null, org: null });
+    expect(decode).not.toHaveBeenCalled();
+  } finally {
+    decode.mockRestore();
+  }
 });
 
 it("forces RLS for deployment and per-org overrides", async () => {

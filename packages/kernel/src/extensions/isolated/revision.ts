@@ -1382,15 +1382,21 @@ async function bind(
         if (grant && orgId !== undefined && !setupCheck && readOrgAdmissionPolicy) {
           // Capacity reads may call through to PostgreSQL when the cache is unavailable.
           const read = linkSignals([grant.signal, meta.signal, codec?.signal]);
+          let policyStart: number | undefined;
           try {
             orgAdmissionPolicy = await readBoundedAdmissionPolicy(
-              () => readOrgAdmissionPolicy(orgId),
+              () => {
+                if (preflightTrace) policyStart = performance.now();
+                return readOrgAdmissionPolicy(orgId);
+              },
               read.signal,
               codec?.deadline ?? facts?.deadlineAt,
               observer,
             );
           } finally {
             read.dispose();
+            if (preflightTrace && policyStart !== undefined)
+              preflightTrace.policyMs = performance.now() - policyStart;
           }
         }
       } finally {

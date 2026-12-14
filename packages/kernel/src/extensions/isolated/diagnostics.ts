@@ -88,6 +88,8 @@ export interface IsolatedPreflightDiagnostic {
   outcome: "admitted" | "preflight_limit";
   /** Milliseconds of the preflight spent in the grant check (plan 2.7a observation). */
   grantMs?: number;
+  /** Elapsed time from invoking the policy reader until the bounded wait ends. */
+  policyMs?: number;
 }
 
 export const isolationPreflightDiagnostics = channel(ISOLATED_PREFLIGHT_DIAGNOSTICS);
@@ -95,7 +97,7 @@ export const isolationPreflightDiagnostics = channel(ISOLATED_PREFLIGHT_DIAGNOST
 /** A pending preflight trace, or undefined without a subscriber or a diagnostic call id. */
 export function tracePreflight(
   callId: string | undefined,
-): Pick<IsolatedPreflightDiagnostic, "callId" | "startedAt" | "grantMs"> | undefined {
+): Pick<IsolatedPreflightDiagnostic, "callId" | "startedAt" | "grantMs" | "policyMs"> | undefined {
   if (!isolationPreflightDiagnostics.hasSubscribers || callId === undefined) return undefined;
   return { callId, startedAt: wallClock() };
 }
@@ -125,4 +127,50 @@ export async function timeGrantCheck<T>(
   } finally {
     trace.grantMs = (trace.grantMs ?? 0) + (wallClock() - started);
   }
+}
+
+export const ISOLATED_PRESSURE_DIAGNOSTICS = "capybara.isolation.callbackPressure";
+const pressure = channel(ISOLATED_PRESSURE_DIAGNOSTICS);
+
+export interface CallbackPressure {
+  plugin: string;
+  method: "net.fetch" | "net.read" | "other";
+  source:
+    | "in_flight"
+    | "budget"
+    | "hard_limit"
+    | "principal_queue"
+    | "total_queue"
+    | "queue_timeout"
+    | "control"
+    | "other_refusal"
+    | "admitted";
+}
+
+/** Never publish untrusted frame names or arguments, including before envelope validation. */
+export function callbackPressure(
+  plugin: string,
+  method: string,
+  source: CallbackPressure["source"],
+) {
+  if (pressure.hasSubscribers)
+    pressure.publish({
+      plugin,
+      method:
+        method === "broker.net.fetch"
+          ? "net.fetch"
+          : method === "broker.net.read"
+            ? "net.read"
+            : "other",
+      source,
+    } satisfies CallbackPressure);
+}
+
+export const ISOLATED_START_DIAGNOSTICS = "capybara.isolation.laneStart";
+export const startDiagnostics = channel(ISOLATED_START_DIAGNOSTICS);
+export interface LaneStartSample {
+  plugin: string;
+  kind: string;
+  reason: string;
+  milliseconds: number;
 }
