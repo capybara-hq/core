@@ -68,7 +68,7 @@ describe("checkDeviceProvider", () => {
   it("accepts a complete provider", () => {
     const impl = fullFake();
     expect(checkDeviceProvider("p", impl)).toMatchObject({
-      declarations: impl.declarations,
+      declarations: fullFake().declarations,
       exec: expect.any(Function),
     });
   });
@@ -102,7 +102,7 @@ describe("checkDeviceProvider and permissions.dialIn", () => {
   it("passes a provider that declares and implements dialIn", () => {
     const impl = { ...fullFake(), dialIn: handler };
     expect(checkDeviceProvider("p", impl, dialIn)).toMatchObject({
-      declarations: impl.declarations,
+      declarations: fullFake().declarations,
       exec: expect.any(Function),
     });
   });

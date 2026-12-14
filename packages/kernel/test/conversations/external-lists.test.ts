@@ -601,6 +601,8 @@ describe("the inbox", () => {
     const request: ExternalEvent = {
       type: "external_request",
       payload: {
+        treeId: "tree-1",
+        turnId: "turn-1",
         requestId: "push-1",
         title: "Push to origin?",
         detail: "git push origin main",
@@ -662,6 +664,8 @@ describe("the inbox", () => {
       {
         type: "external_request",
         payload: {
+          treeId: "tree-1",
+          turnId: "turn-1",
           requestId: "emoji-1",
           title,
           detail,
@@ -685,6 +689,8 @@ describe("the inbox", () => {
       {
         type: "external_request",
         payload: {
+          treeId: "tree-1",
+          turnId: "turn-1",
           requestId: "stale-1",
           title: "Allow mkdir?",
           options: [{ id: "allow", label: { zh: "允许", en: "Allow" } }],
@@ -706,6 +712,8 @@ describe("the inbox", () => {
       {
         type: "external_request",
         payload: {
+          treeId: "tree-1",
+          turnId: "turn-1",
           requestId: "pending-1",
           title: "Run the migration?",
           options: [{ id: "yes", label: { zh: "是", en: "Yes" } }],

@@ -12,13 +12,17 @@ const deps = (view: Partial<ApprovalView>): Parameters<typeof personFieldsCard>[
     },
   }) as unknown as Parameters<typeof personFieldsCard>[0];
 
-describe("IM signing handoff", () => {
-  it("IM widening ask links to sign", async () => {
-    const d = deps({ kind: "command", status: "pending", signingRequests: [{} as never] });
+describe("IM device review handoff", () => {
+  it("machine-bound requests link to owner review", async () => {
+    const d = deps({
+      kind: "command",
+      status: "pending",
+      command: { machineId: "machine-1" } as NonNullable<ApprovalView["command"]>,
+    });
     await expect(approvalCard(d, approvalId, base, "en")).resolves.toBeUndefined();
     await expect(personFieldsCard(d, approvalId, base, "en")).resolves.toEqual({
       kind: "bind",
-      text: "Sign in Capybara",
+      text: "Review device access in Capybara",
       url: `${base}${conversationPath}?approval=${approvalId}`,
     });
   });
