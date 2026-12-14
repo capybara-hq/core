@@ -244,6 +244,7 @@ const isMachineSecurityEvent = (body: unknown): boolean =>
   body !== null &&
   [
     "consent",
+    "containment",
     "keys",
     "signature.refused",
     "service.network.access",
@@ -683,6 +684,8 @@ class DeviceConnection {
       if (isMachineSecurityEvent(frame.body)) {
         try {
           event = parseDeviceFrame(frame.body, "event");
+          if (event.type === "containment" && this.protocol !== DEVICE_DIAL_IN_PROTOCOL)
+            throw new Error("Unexpected containment report");
           if (
             event.type === "service.network.access" &&
             (this.protocol !== DEVICE_DIAL_IN_PROTOCOL || Buffer.byteLength(text) > 2048)
@@ -934,6 +937,10 @@ class DeviceConnection {
           return;
         }
         await this.whileHolding(async () => {
+          if (event.type === "containment") {
+            if (!this.programRunId) throw new Error("Missing program identity");
+            await this.gw.machines.reportProcessGroup(this.identity, this.programRunId);
+          }
           if (event.type === "consent")
             await this.gw.consents.record(this.identity.machineId, event.consent);
         });
@@ -946,6 +953,7 @@ class DeviceConnection {
         return;
       }
     }
+    if (event?.type === "containment") return;
     if (this.state === "closed" || this.accepted === undefined || !(await this.current(false)))
       return;
     try {
@@ -1525,6 +1533,7 @@ export class DialInGateway {
       | "authenticate"
       | "isDeviceDeleted"
       | "recordConnect"
+      | "reportProcessGroup"
       | "settlement"
       | "confirmSettlement"
       | "oweConnectedReductions"

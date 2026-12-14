@@ -236,7 +236,12 @@ describe("protocol 9 admission", () => {
       handler: { onHello, onFrame },
     });
     const sockets: WebSocket[] = [];
-    async function dial(hello: unknown = body, autoPong = true, bootId: string | null = prior) {
+    async function dial(
+      hello: unknown = body,
+      autoPong = true,
+      bootId: string | null = prior,
+      containment?: "cgroup" | "process-group",
+    ) {
       const ws = new WebSocket(url, {
         headers: {
           Authorization: `Bearer ${m.credential}`,
@@ -259,9 +264,11 @@ describe("protocol 9 admission", () => {
         ws.once("open", resolve);
         ws.once("error", reject);
       });
+      const envelope = helloEnvelope({ bootId: bootId ?? undefined });
       ws.send(
         JSON.stringify({
-          ...helloEnvelope({ bootId: bootId ?? undefined }),
+          ...envelope,
+          program: { ...(envelope.program as object), containment },
           protocol: DEVICE_DIAL_IN_PROTOCOL,
           body: hello,
         }),
@@ -661,6 +668,49 @@ describe("protocol 9 admission", () => {
       operationId: randomUUID(),
     };
   }
+  it("shows the host containment downgrade only on its current enrollment and program", async () => {
+    const f = await fixture();
+    try {
+      const c = await f.dial(body, true, prior, "cgroup");
+      expect((await c.frame()).type).toBe("ready");
+      const read = () =>
+        db
+          .selectFrom("device_machines")
+          .select(["host_containment", "consent"])
+          .where("id", "=", f.machineId)
+          .executeTakeFirstOrThrow();
+      const initial = await read();
+      expect(initial.host_containment).toBe("cgroup");
+      await withOrgScope(orgId, () =>
+        f.gw.machines.reportProcessGroup(
+          { orgId, deviceId: f.deviceId, machineId: f.machineId, accountId: f.accountId },
+          randomUUID(),
+        ),
+      );
+      expect(await read()).toEqual(initial);
+      c.ws.send(
+        JSON.stringify({
+          type: "event",
+          body: { type: "containment", containment: "process-group" },
+        }),
+      );
+      await waitFor(
+        async () => (await read()).host_containment === "process-group",
+        10000,
+        "reported process group",
+      );
+      expect((await read()).consent).toEqual(initial.consent);
+      expect(f.onFrame).not.toHaveBeenCalled();
+      c.ws.send(
+        JSON.stringify({ type: "event", body: { type: "containment", containment: "cgroup" } }),
+      );
+      expect(await c.closed).toBe(4400);
+      expect((await read()).host_containment).toBe("process-group");
+    } finally {
+      f.cleanup();
+    }
+  });
+
   it("keeps consent and the socket live across two audit batches blocked on the device lock", async () => {
     const f = await fixture();
     const access = vi.spyOn(f.gw.networks, "access");

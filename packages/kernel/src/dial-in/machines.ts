@@ -500,7 +500,14 @@ export class DialInMachines {
   @Transactional()
   async recordConnect(
     machineId: string,
-    program: { version: string; os: string; arch: string; bootId?: string; runId?: string },
+    program: {
+      version: string;
+      os: string;
+      arch: string;
+      bootId?: string;
+      runId?: string;
+      containment?: "cgroup" | "process-group";
+    },
     consent?: MachineConsent,
   ): Promise<void> {
     const identity = await this.lockDeviceOf(machineId);
@@ -530,6 +537,7 @@ export class DialInMachines {
       .set({
         ...(program.runId !== undefined && { program_run_id: program.runId }),
         program_version: program.version,
+        host_containment: program.containment ?? null,
         os: program.os,
         arch: program.arch,
         boot_id:
@@ -623,6 +631,22 @@ export class DialInMachines {
         target: row.id,
         detail: { deviceId, reason },
       });
+  }
+
+  /** A live report can only downgrade the label on the authenticated program's own row. */
+  @Transactional()
+  async reportProcessGroup(identity: MachineIdentity, runId: string): Promise<void> {
+    await this.db
+      .updateTable("device_machines")
+      .set({ host_containment: "process-group" })
+      .where("org_id", "=", identity.orgId)
+      .where("device_id", "=", identity.deviceId)
+      .where("account_id", "=", identity.accountId)
+      .where("id", "=", identity.machineId)
+      .where("program_run_id", "=", runId)
+      .where("revoked_at", "is", null)
+      .where("host_containment", "is distinct from", "process-group")
+      .execute();
   }
 
   /** Marks the machine seen (a ping); writes at most once every 60 seconds. */
