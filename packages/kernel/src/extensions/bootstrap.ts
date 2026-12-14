@@ -473,6 +473,19 @@ export class BootstrapService {
             manifest: o.manifest,
             tree: gitTrees.get(e.name),
           });
+          if (
+            r.action === "refused" &&
+            !o.carry?.some(
+              (prior) =>
+                prior.name === r.name && prior.version === r.version && prior.action === "refused",
+            )
+          ) {
+            this.log.warn("bootstrap: incompatible extension point", {
+              plugin: r.name,
+              version: r.version,
+              ...r.leftDisabled,
+            });
+          }
           const c = carried(r, o.carry);
           results.push(fromExtra.has(e.name) ? { ...c, extra: true } : c);
         } catch (err) {
@@ -822,11 +835,14 @@ export class BootstrapService {
     // A refused pin never enters the install pipeline. Leave any admin-selected revision intact.
     const refusal = incompatibleExtensionPoint(plugin.provides ?? []);
     if (refusal && (!row || raisable(row, e.version) || row.version === e.version)) {
-      this.log.warn("bootstrap: incompatible extension point", {
-        plugin: e.name,
-        version: e.version,
-        ...refusal,
-      });
+      // Validate the complete archive, including a Git entry's module graph. The offline
+      // approval batch still needs these exact bytes even though no install is created.
+      await this.installs.ingest(
+        null,
+        bytes,
+        { source: "bootstrap", ref: source.ref },
+        { store: "pg" },
+      );
       return { name: e.name, version: e.version, action: "refused", leftDisabled: refusal };
     }
     let result: BootstrapEntryResult;

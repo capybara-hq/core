@@ -1261,6 +1261,41 @@ describe("obtaining the packages: offline directory, else npm (startup bootstrap
     reg = undefined;
   });
 
+  it("retains refused downloads for complete offline approval review across starts", async () => {
+    const fx = await fixture(
+      [
+        { bytes: await lifePkg({ name: "alpha", version: "1.0.0" }) },
+        {
+          bytes: await pluginTgz({
+            manifest: { name: "old-provider" },
+            extension: {
+              manifest: {
+                provides: ["device-provider@1"],
+                permissions: { dialIn: { protocol: "local/1" } },
+              },
+            },
+          }),
+          required: false,
+        },
+      ],
+      { source: "npm" },
+    );
+    await serve(fx.packages);
+    const config = {
+      extensions: [],
+      extensionPermissions: { autoApprove: false },
+      bootstrap: { approvedReviews: [await bootstrapPreseed(fx)] },
+      packages: { npmRegistry: reg?.url },
+    };
+    for (let n = 0; n < 2; ++n) {
+      const k = await boot(fx, config);
+      expect(k.app.get(ExtensionHost).current("alpha")?.manifest.version).toBe("1.0.0");
+      expect((await installs()).map((r) => r.name)).toEqual(["alpha"]);
+      expect(tarballs()).toHaveLength(2);
+      await stopAll();
+    }
+  });
+
   it("a registry mirror serves pinned bytes without any startup attestation request", async () => {
     const fx = await npmFixture();
     await serve(fx.packages);
