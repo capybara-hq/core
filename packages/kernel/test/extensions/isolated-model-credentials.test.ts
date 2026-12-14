@@ -181,12 +181,16 @@ describe("model credential scope", () => {
       config: { publicLabel: "public" },
       credentialPresent: { key: true },
     });
+    expect(
+      projectModelConfig(schema, { ...shared, ...platform }, declarations.slice(1))
+        .credentialPresent,
+    ).toEqual({});
     expect(projectModelConfig(schema, { ...shared, ...org }, declarations)).toEqual({
       config: { publicLabel: "public" },
       credentialPresent: { orgKey: true },
     });
   });
-  it("projects only platform fields for deployment and only the selected key flag for a model", () => {
+  it("projects public catalog fields with only the authorized platform listing flag or selected model flag", () => {
     const schema = z.object({
       url: platformOnly(z.string()),
       key: platformOnly(secret(z.string())),
@@ -199,11 +203,11 @@ describe("model credential scope", () => {
           ...platform,
           operation: listing.operation,
           source: "platform",
-          config: { ...config, extra: "hidden" },
+          config: { ...config, extra: "catalog" },
         },
         [listing],
       ),
-    ).toEqual({ config: { url }, credentialPresent: { key: true } });
+    ).toEqual({ config: { url, extra: "catalog" }, credentialPresent: { key: true } });
     const selected = { ...stream, field: "keys" };
     expect(projectModelConfig(modelSchema, modelConfig, [selected])).toEqual({
       config: { endpoints: [endpoint] },
@@ -398,14 +402,106 @@ describe("model credential scope", () => {
       codec.close();
     }
   });
-  it("keeps platform defaults off org-overridable endpoints even when both fields are overridable", async () => {
-    const { scope, codec, call } = setup(false, modelSchema);
+  it.each(["config-url", "model-endpoint"] as const)(
+    "uses an inherited public %s on the org lane without private exemptions",
+    async (kind) => {
+      const named = kind === "model-endpoint";
+      const schema = named ? modelSchema : z.object({ url: z.string(), key: secret(z.string()) });
+      const { scope, codec, call, sent, vendor, generation } = setup(false, schema);
+      try {
+        scope.credentialConfig = named
+          ? { ...modelConfig, source: "platform" }
+          : { ...org, source: "platform", operation: listing.operation, config };
+        const confirm = vi.fn(async () => {});
+        scope.model = {
+          method: named ? "model.stream" : "model.listModels",
+          sha512: "fixture",
+          read: vi.fn(),
+          settle: vi.fn(),
+          confirm,
+        };
+        const issue = () => call("secrets.configReference", named ? "chat" : "catalog");
+        const request = (secretRef: unknown) =>
+          call(
+            "net.fetch",
+            url + (named ? "/chat" : "/models"),
+            { method: named ? "POST" : "GET", headers: [] },
+            { secretRef },
+          );
+        const stale = await issue();
+        generation.mockReturnValue(2);
+        await expect(request(stale)).rejects.toThrow();
+        expect(vendor).not.toHaveBeenCalled();
+        const changed = await issue();
+        confirm.mockRejectedValueOnce(new Error("snapshot changed"));
+        await expect(request(changed)).rejects.toThrow();
+        expect(vendor).not.toHaveBeenCalled();
+        const result = (await request(await issue())) as { stream: string };
+        expect(sent.mock.calls.at(-1)?.[2]).toEqual({ orgId: "one", publicOnly: true });
+        await call("net.close", result.stream);
+        expect(vendor).toHaveBeenCalledOnce();
+      } finally {
+        codec.close();
+      }
+    },
+  );
+  it("refuses inherited config URLs paired with platform-only secrets or destinations", async () => {
+    for (const schema of [
+      z.object({ url: z.string(), key: platformOnly(secret(z.string())) }),
+      z.object({ url: platformOnly(z.string()), key: secret(z.string()) }),
+    ]) {
+      const { scope, codec, call, sent } = setup(false, schema);
+      try {
+        scope.credentialConfig = {
+          ...org,
+          source: "platform",
+          operation: listing.operation,
+          config,
+        };
+        await expect(call("secrets.configReference", "catalog")).rejects.toThrow();
+        expect(sent).not.toHaveBeenCalled();
+      } finally {
+        codec.close();
+      }
+    }
+  });
+  it("keeps keyless inherited traffic public and refuses child network policy options", async () => {
+    const { scope, codec, call, sent } = setup(false, modelSchema);
+    const confirm = vi.fn(async () => {});
+    scope.model = {
+      method: "model.stream",
+      sha512: "fixture",
+      read: vi.fn(),
+      settle: vi.fn(),
+      confirm,
+    };
+    scope.credentialConfig = {
+      ...modelConfig,
+      source: "platform",
+      config: { ...config, keys: {} },
+    };
     try {
-      scope.credentialConfig = { ...modelConfig, source: "platform" };
-      await expect(call("secrets.configReference", "chat")).rejects.toThrow();
+      const request = (options: unknown) =>
+        call("net.fetch", url + "/chat", { method: "POST", headers: [] }, options);
+      await expect(request({ publicOnly: false })).rejects.toThrow();
+      expect(sent).not.toHaveBeenCalled();
+      sent.mockResolvedValueOnce(new Response("ok"));
+      const result = (await request({})) as { stream: string };
+      expect(confirm).toHaveBeenCalledOnce();
+      expect(sent.mock.calls[0]?.[2]).toEqual({ orgId: "one", publicOnly: true });
+      expect(sent.mock.calls[0]?.[4]).toBeUndefined();
+      await call("net.close", result.stream);
     } finally {
       codec.close();
     }
+  });
+  it("projects inherited model lists for local platform discovery without any keys", () => {
+    const view = projectModelConfig(
+      modelSchema,
+      { ...platform, source: "platform", config, operation: listing.operation },
+      [],
+    );
+    expect(view).toEqual({ config: { endpoints: config.endpoints }, credentialPresent: {} });
   });
   it("selects the credential from the resolved model and binds the base URL and path", async () => {
     const { scope, codec, call, sent } = setup(false, modelSchema);
@@ -419,6 +515,7 @@ describe("model credential scope", () => {
         else await expect(request).rejects.toThrow();
       }
       expect(sent).toHaveBeenCalledTimes(1);
+      expect(sent.mock.calls[0]?.[2]).toEqual({ orgId: "one" });
     } finally {
       codec.close();
     }

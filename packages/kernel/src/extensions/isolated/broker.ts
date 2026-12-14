@@ -40,7 +40,7 @@ import { pullPreview } from "./codecs/file-preview.js";
 import { pullPolicy } from "./codecs/hooks.js";
 import { consumeIdentityExchange } from "./codecs/identity-source.js";
 import type { CodecScope, CodecSinkBudget } from "./codecs/index.js";
-import type { ConfigCredentialBroker } from "./credential-broker.js";
+import { type ConfigCredentialBroker, inheritedOrgModel } from "./credential-broker.js";
 import type { BrokerCall, Invocation } from "./lanes.js";
 import type { CallLabels, IsolationObserver, StreamKind } from "./metrics.js";
 import { ModelUpload } from "./model-upload.js";
@@ -665,6 +665,7 @@ export function createIsolatedBroker(options: BrokerOptions): IsolatedBroker {
               }
             },
             init.redirect,
+            scope.model?.confirm,
           )
         : undefined;
     const credential =
@@ -697,6 +698,12 @@ export function createIsolatedBroker(options: BrokerOptions): IsolatedBroker {
         : undefined;
     try {
       if (org !== undefined) await authorize();
+      const inherited = inheritedOrgModel(scope.credentialConfig);
+      // Placed credentials recheck the same snapshot during resolution, after network authorization.
+      if (inherited && !placement) {
+        if (!scope.model) return refuse();
+        await scope.model.confirm();
+      }
       if (!isCurrent(signal)) return refuse();
       if (upload) scope.codec?.remainingMs();
       const body = upload?.body ?? (init.body !== undefined ? bytes(init.body) : undefined);
@@ -710,7 +717,7 @@ export function createIsolatedBroker(options: BrokerOptions): IsolatedBroker {
           ...(body && { body }),
           signal,
         },
-        org === undefined ? {} : { orgId: org },
+        org === undefined ? {} : { orgId: org, ...(inherited && { publicOnly: true as const }) },
         // A platform setup probe must satisfy broker policy unless the host uses a live alias.
         org === undefined ? authorize : undefined,
         credential,

@@ -73,13 +73,9 @@ export function projectModelConfig(
   placements: readonly CredentialPlacementDeclaration[],
 ) {
   if (call.scope === "platform" && call.source !== "platform") return refuse();
+  const view = projectProviderConfig(schema, call.config);
+  // Public defaults are shared. Presence follows the operation and its credential scope.
   const levels = fieldLevels(schema);
-  const view = projectProviderConfig(
-    schema,
-    call.config,
-    (path) => call.scope !== "platform" || pathLevel(levels, path) === "platform",
-  );
-  // Public org fields inherit platform defaults. Presence flags follow issuance authority.
   const allowed = new Set<string>();
   const selected = new Map<string, string>();
   for (const placement of placements) {

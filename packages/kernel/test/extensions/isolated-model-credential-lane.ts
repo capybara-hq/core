@@ -33,14 +33,15 @@ import { packPluginDir } from "../helpers/plugin-packages.js";
 import { providerRegistryFor } from "../helpers/runtime.js";
 import { selfSigned } from "../net/self-signed.js";
 
+const origin = "https://models.example";
 const config = {
+  baseUrl: origin,
   platformKey: "platform-canary-29c56e99e152",
   key: "org-canary-1c34f59c89cf",
   label: "private",
   publicLabel: "public",
 };
 const rotated = { ...config, key: "rotated-canary-077f9ad2414d" };
-const origin = "https://models.example";
 const purpose = { en: "Authorize model calls", zh: "授权模型调用" };
 const placements: CredentialPlacementDeclaration[] = (
   ["platform", "org", "stream", "embed", "generateImage"] as const
@@ -52,7 +53,10 @@ const placements: CredentialPlacementDeclaration[] = (
     id === "platform" || id === "org"
       ? ("model-provider.listModels" as const)
       : (`model-provider.${id}` as const),
-  destination: { kind: "origin", origin },
+  destination:
+    id === "stream" || id === "org"
+      ? { kind: "config-url", field: "baseUrl" }
+      : { kind: "origin", origin },
   method: id === "platform" || id === "org" ? "GET" : "POST",
   pathPrefix: `/${id}`,
   purpose,
@@ -73,13 +77,13 @@ import original from "./original.js";
 import {createFakeProvider} from "./script.js";
 export default defineExtension({...original,
   permissions:{network:[{value:"models.example",purpose:${JSON.stringify(purpose)}}],credentialPlacements:${JSON.stringify(placements)}},
-  config:{deployment:z.object({platformKey:platformOnly(secret(z.string())),key:secret(z.string()),label:z.string(),publicLabel:platformOnly(z.string())})},
+  config:{deployment:z.object({baseUrl:z.string(),platformKey:platformOnly(secret(z.string())),key:secret(z.string()),label:z.string(),publicLabel:platformOnly(z.string())})},
   setup(ctx){
   const provider=createFakeProvider({kv:ctx.kv,models:[{id:"fake-1",cache:"none"},{id:"emb-1",kind:"embedding"},{id:"img-1",kind:"image_generation"}]});
   async function fetchFor(id,opts){
     const {config,orgId,credentialPresent}=opts;
     if(config.publicLabel!=="public" || config.key!==undefined || config.platformKey!==undefined ||
-       (orgId ? config.label!=="private" || credentialPresent.key!==true || Object.hasOwn(credentialPresent,"platformKey") : config.label!==undefined || credentialPresent.key!==undefined || credentialPresent.platformKey!==true))throw new Error("projection");
+       (orgId ? config.label!=="private" || credentialPresent.key!==true || Object.hasOwn(credentialPresent,"platformKey") : config.label!=="private" || credentialPresent.platformKey!==true || Object.keys(credentialPresent).length!==1))throw new Error("projection");
     const forbidden=id==="platform"?["org"]:id==="org"?["platform"]:["platform",id==="stream"?"embed":id==="embed"?"image":"stream"];
     for(const other of forbidden){
       // The host test checks each actual broker refusal, independently of later calls.
@@ -199,6 +203,9 @@ export function credentialCases(launch: Launch, request: (text: string) => Model
     let issuedForFetch: unknown;
     let claimed = false;
     let rotateAfterIssue = false;
+    let inherited = false;
+    let copyAfterIssue = false;
+    const source = () => (inherited ? ("platform" as const) : ("copy" as const));
     let issued = 0;
     let codec: CodecInvocation<unknown, unknown> | undefined;
     let registry: ReturnType<typeof providerRegistryFor>;
@@ -303,6 +310,7 @@ export function credentialCases(launch: Launch, request: (text: string) => Model
               );
               issued++;
               if (rotateAfterIssue && issued === 2) changed = true;
+              if (copyAfterIssue && issued === 2) inherited = false;
             }
             return result;
           };
@@ -316,7 +324,7 @@ export function credentialCases(launch: Launch, request: (text: string) => Model
         config: async (orgId) => ({
           ok: true,
           config: orgId ? current() : config,
-          source: orgId ? "copy" : "platform",
+          source: orgId ? source() : "platform",
         }),
       });
       registry = providerRegistryFor(
@@ -332,7 +340,7 @@ export function credentialCases(launch: Launch, request: (text: string) => Model
         undefined,
         {
           modelLimits: limits,
-          effective: { get: async () => ({ ok: true, config: current(), source: "copy" }) },
+          effective: { get: async () => ({ ok: true, config: current(), source: source() }) },
         },
       );
       expect((await registry.listWithStatus())[0]).toMatchObject({ status: "ok" });
@@ -433,6 +441,25 @@ export function credentialCases(launch: Launch, request: (text: string) => Model
       } finally {
         changed = false;
         requireRotated = false;
+      }
+    });
+    it("allows inherited public discovery and chat but rejects a switch to an identical org copy", async () => {
+      inherited = true;
+      try {
+        const before = captured.length;
+        const { provider } = await registry.resolve("a", ref("fake-1"));
+        expect(await complete(provider)).toBe(1);
+        expect(captured.slice(before)).toEqual(["/org", "/stream"]);
+        issued = 0;
+        copyAfterIssue = true;
+        const count = arrivals;
+        await expect(complete(provider)).rejects.toMatchObject({ kind: "aborted" });
+        expect(issued).toBe(2);
+        expect(arrivals).toBe(count);
+        expect(codec?.referenceCount).toBe(0);
+      } finally {
+        inherited = false;
+        copyAfterIssue = false;
       }
     });
     it("cancels a stream when config changes between reference issue and upload", async () => {

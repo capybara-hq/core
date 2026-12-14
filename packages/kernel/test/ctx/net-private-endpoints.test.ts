@@ -611,6 +611,30 @@ describe("ctx.net.fetch: net.privateEndpoints", () => {
     expect(seen).toHaveLength(1);
   });
 
+  it("keeps inherited model traffic public even with a matching org allowance and alias", async () => {
+    const origin = `https://gw.internal:${tlsPort}`;
+    cfg.net.privateEndpoints = { "llm-gateway": alias({ origin }) };
+    const net = createExtensionNet({
+      ...netServices,
+      plugin: "anthropic",
+      isolated: true,
+      allowances: {
+        policyFor: async () => ({ allowPrivateHosts: ["gw.internal"], trustedOrigins: [origin] }),
+      },
+      privateEndpointDeclared: () => true,
+      privateEndpointGranted: () => ({ allowed: true }),
+      signal: new AbortController().signal,
+      log: { warn: () => {} },
+    });
+    const inherited = { orgId: "one", publicOnly: true as const };
+    expect((await refused(net.fetch(origin, {}, inherited))).code).toBe("net.private_address");
+    expect(seen).toEqual([]);
+    expect(await (await net.fetch(`https://public.example:${tlsPort}`, {}, inherited)).text()).toBe(
+      "ok",
+    );
+    expect(await (await net.fetch(origin, {}, { orgId: "one" })).text()).toBe("ok");
+  });
+
   it("leaves org-bound requests to the org's allowances", async () => {
     const e = await refused(
       makeNet().fetch(`http://gw.internal:${httpPort}/v1`, undefined, { orgId: "org-1" }),
