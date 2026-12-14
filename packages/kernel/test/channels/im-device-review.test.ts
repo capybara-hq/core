@@ -22,6 +22,7 @@ describe("IM device review handoff", () => {
     await expect(approvalCard(d, approvalId, base, "en")).resolves.toBeUndefined();
     await expect(personFieldsCard(d, approvalId, base, "en")).resolves.toEqual({
       kind: "bind",
+      purpose: "review",
       text: "Review device access in Capybara",
       url: `${base}${conversationPath}?approval=${approvalId}`,
     });

@@ -445,6 +445,7 @@ export async function personFieldsCard(
   if (v?.status === "pending" && (v.command?.machineId || v.detail?.machineId)) {
     return {
       kind: "bind",
+      purpose: "review",
       text: phrase("deviceApprovalOnWeb", locale, product),
       url: `${base}${v.conversationPath}${v.conversationPath.includes("?") ? "&" : "?"}approval=${encodeURIComponent(v.id)}`,
     };
@@ -452,6 +453,7 @@ export async function personFieldsCard(
   if (v?.kind === "network" && v.detail?.kind === "site") {
     return {
       kind: "bind",
+      purpose: "review",
       text: phrase("siteApprovalOnWeb", locale),
       url: `${base}${v.conversationPath}`,
     };
@@ -460,6 +462,7 @@ export async function personFieldsCard(
   if (!v || n === 0) return undefined;
   return {
     kind: "bind",
+    purpose: "input",
     text:
       n === 1
         ? phrase("personFieldOnWeb", locale)
@@ -585,7 +588,7 @@ export function cardMessage(text: string, card: ChannelCard): OutboundMessage {
   if (card.kind === "approval" && card.state === "pending") {
     const separator = card.webUrl.includes("?") ? "&" : "?";
     const url = `${card.webUrl}${separator}${card.kind}=${encodeURIComponent(card.id)}`;
-    return { text, cards: [{ kind: "bind", text, url }] };
+    return { text, cards: [{ kind: "bind", purpose: "review", text, url }] };
   }
   return { text, cards: [card] };
 }

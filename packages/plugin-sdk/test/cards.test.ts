@@ -749,3 +749,13 @@ describe("question choices and body", () => {
     expect(renderCardAsText({ ...card, state: "answered" }, "en")).not.toContain("Options");
   });
 });
+
+it("distinguishes account linking, review, input and general web links", () => {
+  expect(validateChannelCard(bind)).toEqual([]);
+  for (const purpose of ["review", "input", "open"]) {
+    expect(validateChannelCard({ ...bind, purpose })).toEqual([]);
+  }
+  expect(validateChannelCard({ ...bind, purpose: "other" })).toEqual([
+    "purpose must be review, input or open",
+  ]);
+});

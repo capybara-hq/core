@@ -60,7 +60,14 @@ export type ChannelCard =
       textReply?: "plain" | "mention";
     }
   | { kind: "connect"; appName: string; url: string }
-  | { kind: "bind"; url: string; text: string }
+  | {
+      kind: "bind";
+      url: string;
+      text: string;
+      /** Omit for account linking. Use review for approval decisions, input for
+       * fields to fill in and open for general web handoffs. */
+      purpose?: "review" | "input" | "open";
+    }
   | {
       /**
        * One edited progress card per run (kernel-produced; the channel edits the same message in
@@ -281,6 +288,13 @@ export function validateChannelCard(card: unknown): string[] {
       url("url");
       return out;
     case "bind":
+      if (
+        c.purpose !== undefined &&
+        c.purpose !== "review" &&
+        c.purpose !== "input" &&
+        c.purpose !== "open"
+      )
+        out.push("purpose must be review, input or open");
       url("url");
       nonEmpty("text");
       return out;
