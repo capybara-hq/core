@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   deadlineBudgetMs,
   parseDeadline,
+  parseHostServiceStop,
   parseRefreshAck,
   parseTreeStop,
 } from "../src/device-controls.js";
@@ -323,6 +324,7 @@ describe("protocol 9 operations", () => {
     expect([...DEVICE_SERVICE_OPS]).toEqual([
       "service.ensure",
       "service.stop",
+      "service.stopHost",
       "service.status",
       "service.request",
       "service.event.ack",
@@ -460,6 +462,32 @@ describe("binding controls", () => {
       { ...tree, treeId: "t/x" },
     ])
       expect(() => parse("refreshDeadline", { work, deadline })).toThrow(DeviceProtocolError);
+  });
+
+  it("binds host retirement to the original machine, service and placement", () => {
+    const stop = {
+      service: tree.service,
+      placementId: tree.placementId,
+      machineId: "80000000-0000-4000-8000-000000000001",
+    };
+    expect(isDeviceServiceOp({ op: "service.stopHost", ...stop })).toBe(true);
+    expect(parseHostServiceStop(stop, stop)).toEqual(stop);
+    for (const bad of [
+      { service: "x.y" },
+      { placementId: "other" },
+      { machineId: "80000000-0000-4000-8000-000000000002" },
+    ])
+      expect(() => parseHostServiceStop({ ...stop, ...bad }, stop)).toThrow(/match/);
+    for (const bad of [
+      { service: "bare" },
+      { placementId: "" },
+      { machineId: "machine" },
+      { machineId: undefined },
+      { generation: 1 },
+      { host: true },
+      { name: tree.service },
+    ])
+      expect(() => parseHostServiceStop({ ...stop, ...bad })).toThrow();
   });
 
   it("requires an exact stop echo, never a service-level acknowledgement", () => {

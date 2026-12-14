@@ -16,6 +16,7 @@
 import { createHash } from "node:crypto";
 import {
   type Deadline,
+  type HostServiceStop,
   parseDeadline,
   type Refresh,
   type RefreshAck,
@@ -1601,7 +1602,17 @@ export interface DeviceProvider {
     snapshot: ServiceNetworkSnapshot,
     signal: AbortSignal,
   ): Promise<ServiceNetworkAck>;
-  /** Stops the named service; succeeds when it is not running. */
+  /**
+   * Relay flat `{op:"service.stopHost", ...stop}` only on the original enrollment.
+   * Pin the connection and require an exact receipt after verified exit of that
+   * installation or proof of its retirement. Refuse unknown placements.
+   */
+  stopHostService?(
+    h: SandboxHandle,
+    stop: HostServiceStop,
+    signal: AbortSignal,
+  ): Promise<HostServiceStop>;
+  /** Stops a sandbox service only. Never use a name alone to stop a host installation. */
   stopService?(h: SandboxHandle, name: string, signal: AbortSignal): Promise<void>;
   /**
    * The named service's state in the instance, without starting it (optional; the kernel's

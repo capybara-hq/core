@@ -53,6 +53,45 @@ export function parseServicePlacement(
   });
 }
 
+/** One host installation on its original authenticated enrollment. */
+export interface HostServiceStop {
+  service: string;
+  placementId: string;
+  machineId: string;
+}
+
+/**
+ * Validate the flat service.stopHost fields without op. Pass the issued stop when
+ * validating the result. The gateway independently authenticates the enrollment.
+ */
+export function parseHostServiceStop(value: unknown, expected?: HostServiceStop): HostServiceStop {
+  const { service, placementId, machineId } = strictRecord(
+    value,
+    ["service", "placementId", "machineId"],
+    "host service stop",
+  );
+  if (typeof service !== "string" || !DEVICE_SERVICE_ID_RE.test(service))
+    throw new TypeError("Expected a qualified service name");
+  if (
+    typeof machineId !== "string" ||
+    !/^[0-9a-f]{8}-[0-9a-f]{4}-[47][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(machineId)
+  )
+    throw new TypeError("Expected an enrollment UUID");
+  const result = Object.freeze({
+    service,
+    placementId: controlId(placementId, "placementId"),
+    machineId,
+  });
+  if (
+    expected &&
+    (service !== expected.service ||
+      placementId !== expected.placementId ||
+      machineId !== expected.machineId)
+  )
+    throw new TypeError("Host service stop does not match the request");
+  return result;
+}
+
 /** Exactly one immutable tree on one service placement. Never stop the service itself. */
 export interface TreeStop {
   service: string;
