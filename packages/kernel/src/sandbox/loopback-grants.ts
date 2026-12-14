@@ -32,6 +32,7 @@ import {
   rowOf,
 } from "./loopback-grant-records.js";
 import { LoopbackLivePorts } from "./loopback-live-ports.js";
+import { PermissionAuthorityLock } from "./permission-authority-lock.js";
 import type { PermissionAvailability } from "./permission-availability.js";
 import { PermissionFacts } from "./permission-facts.js";
 import { escalationCeilingWhy, escalationRuntimeWhy } from "./review/permission-candidate.js";
@@ -75,6 +76,7 @@ export class LoopbackGrants {
     @Inject(TransactionHost) readonly txHost: TransactionHost,
     @Inject(OutboxService) private readonly outbox: OutboxService,
     @Inject(LoopbackGrantLock) private readonly locks: LoopbackGrantLock,
+    @Inject(PermissionAuthorityLock) private readonly authority: PermissionAuthorityLock,
     @Inject(LoopbackLivePorts) private readonly live: LoopbackLivePorts,
     @Inject(PermissionFacts)
     private readonly facts: Pick<PermissionFacts, "deviceSandboxFacts">,
@@ -101,6 +103,15 @@ export class LoopbackGrants {
   ): Promise<LoopbackGrantRow> {
     if ((by.source === "owner-panel") !== (by.call === undefined))
       throw new Error("A loopback grant names its call unless the owner's panel made it");
+    // Serialize the final check and insert with owner withdrawal. Decisions and fenced runs
+    // acquire this same subject before locking conversation rows. Panel grants start here.
+    await this.authority.acquire(key, { kind: "admit" });
+    const why = await this.refusalNow(key.orgId, key.deviceId);
+    if (why !== null)
+      throw new DeviceAccessError(
+        "loopback_unavailable",
+        `Port ${key.port} cannot be opened: ${why}.`,
+      );
     const db = this.db.db;
     // the root must be a live root conversation, read FOR SHARE: a deletion that commits first is
     // seen here (the row is re-checked after its lock), and one that comes later waits for this
@@ -304,8 +315,7 @@ export class LoopbackGrants {
    * or approval; an unattended run is refused before), in the note's words ({@link loopbackRefusal});
    * null when grantable. The escalation refusal is previewCall's for an attended call: the runtime
    * cannot run anything outside its sandbox now, else the device's outside-sandbox ceiling. Read
-   * outside the grant's transaction: a ceiling switched off meanwhile owes a refresh whose job
-   * revokes the grant ({@link refresh}), so the window is bounded.
+   * during preview and again under the device authority lock before granting.
    */
   async refusalNow(orgId: string, deviceId: string): Promise<string | null> {
     const facts = await this.facts.deviceSandboxFacts(orgId, deviceId);

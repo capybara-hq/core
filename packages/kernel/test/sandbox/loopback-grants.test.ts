@@ -10,6 +10,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import type { KernelSchemaDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import { DevicesService } from "../../src/devices/devices.service.js";
+import { MachineConsents } from "../../src/dial-in/machine-consent.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { OUTBOX_DISPATCH_FAILS } from "../../src/infra/outbox/outbox.dispatcher.js";
 import { OutboxService } from "../../src/infra/outbox/outbox.service.js";
@@ -26,6 +27,7 @@ import {
 } from "../../src/sandbox/loopback-grants.js";
 import { PermissionFacts } from "../../src/sandbox/permission-facts.js";
 import { DeviceProviders } from "../../src/sandbox/providers.js";
+import { BROWSER_SERVICE } from "../../src/sandbox/service-networks.js";
 import type { SandboxUseContext } from "../../src/sandbox/use-context.js";
 import { readFakeSandboxOps } from "../fixtures/plugins/device-fake/index.js";
 import { legacyDbFor } from "../helpers/conversations.js";
@@ -124,6 +126,7 @@ afterAll(async () => {
 });
 
 interface Setup {
+  enrollment: Awaited<ReturnType<typeof seedOutsideConsent>>;
   accountId: string;
   req: Req;
   deviceId: string;
@@ -153,7 +156,7 @@ beforeEach(async () => {
       provider: LOOPBACK_PROVIDER,
     })
     .execute();
-  await seedOutsideConsent(db, { orgId, deviceId, accountId });
+  const enrollment = await seedOutsideConsent(db, { orgId, deviceId, accountId });
   const agentId = await createAgent(req, orgId);
   const conversationId = await createConv(req, orgId, agentId);
   await db
@@ -161,7 +164,7 @@ beforeEach(async () => {
     .set({ device_id: deviceId })
     .where("id", "=", conversationId)
     .execute();
-  s = { accountId, req, deviceId, conversationId };
+  s = { accountId, req, deviceId, conversationId, enrollment };
 });
 
 const use = (): SandboxUseContext => ({
@@ -188,10 +191,13 @@ const key = (port: number): LoopbackGrantKey => ({
   port,
 });
 
-const grant = (port: number) =>
+const grant = (port: number, serviceId = SERVICE) =>
   inOrg(() =>
     kernelTransaction(k, () =>
-      grants.grantIn(key(port), { source: "owner-panel", actorAccountId: s.accountId }),
+      grants.grantIn(
+        { ...key(port), serviceId },
+        { source: "owner-panel", actorAccountId: s.accountId },
+      ),
     ),
   );
 
@@ -410,6 +416,104 @@ describe("loopback port grants", () => {
       change: "reach-test",
     });
   });
+
+  it.each(["owner withdrawal", "lower ceiling", "machine reduction"] as const)(
+    "ends loopback grants immediately on %s even when refreshes cannot run",
+    async (change) => {
+      failing = true;
+      const { deviceId, accountId, conversationId, enrollment } = s;
+      const { machineId, epoch } = enrollment;
+      const browser = await grant(3998, BROWSER_SERVICE);
+      const other = await grant(3999);
+      const generation = randomUUID();
+      const now = Date.now();
+      const scope = { scopeId: randomUUID(), conversationId, idleExpiresAt: now + 600000 };
+      await db
+        .insertInto("device_service_networks")
+        .values({
+          org_id: orgId,
+          device_id: deviceId,
+          account_id: accountId,
+          machine_id: machineId,
+          epoch,
+          service: BROWSER_SERVICE,
+          revision: 1,
+          generation,
+          pending: false,
+          expires_at: new Date(now + 55000),
+          provenance: "test",
+          confirmed: JSON.stringify([scope]),
+          scopes: JSON.stringify([
+            {
+              ...scope,
+              authority: "test",
+              lastUsedAt: now,
+              hosts: ["intranet.example:443"],
+              loopbackPorts: [{ port: browser.port, expiresAt: Date.parse(browser.expiresAt) }],
+            },
+          ]),
+        })
+        .execute();
+      const url = `/api/v1/orgs/${orgId}/devices/${deviceId}`;
+      const decision = { ...enrollment, ceilingRevision: 1 };
+      const consent = { ...decision, kind: "outsideSandbox" };
+      const report = (revision: number, outsideSandbox: boolean) =>
+        inOrg(() =>
+          k.app
+            .get(MachineConsents)
+            .record(machineId, { epoch, revision, outsideSandbox, hostServices: false }),
+        );
+      if (change === "machine reduction") {
+        expect(await report(2, false)).toBe(true);
+      } else {
+        const withdrawal = change === "owner withdrawal";
+        const res = await s.req(
+          withdrawal
+            ? {
+                method: "DELETE",
+                url: `${url}/machine-consents`,
+                payload: { ...consent, expectedRevision: 1 },
+              }
+            : {
+                method: "POST",
+                url: `${url}/lower-ceiling`,
+                payload: { ...decision, outsideSandbox: false },
+              },
+        );
+        expect(res.statusCode, res.body).toBe(withdrawal ? 204 : 201);
+      }
+      expect((await rows()).map((r) => r.revoke_reason)).toEqual([
+        "outside-sandbox-off",
+        "outside-sandbox-off",
+      ]);
+      expect(await audits("device.loopback_revoked")).toHaveLength(2);
+      for (const [service, row] of [
+        [BROWSER_SERVICE, browser],
+        [SERVICE, other],
+      ] as const)
+        expect(await owed(loopbackRefreshJobId(deviceId, service, `r${row.id}`))).toHaveLength(1);
+      const network = await db
+        .selectFrom("device_service_networks")
+        .select(["generation", "pending"])
+        .where("device_id", "=", deviceId)
+        .executeTakeFirstOrThrow();
+      expect(network.pending).toBe(true);
+      expect(network.generation).not.toBe(generation);
+      expect(await owed(`service-network-${network.generation}`)).toHaveLength(1);
+      // A panel request can reach its write transaction after a successful earlier preview.
+      await expect(grant(4000)).rejects.toMatchObject({ code: "loopback_unavailable" });
+      if (change === "owner withdrawal") {
+        const enabled = await s.req({
+          method: "POST",
+          url: `${url}/machine-consents`,
+          payload: { ...consent, expectedRevision: 2 },
+        });
+        expect(enabled.statusCode, enabled.body).toBe(201);
+      } else if (change === "machine reduction") expect(await report(3, true)).toBe(true);
+      expect(await inOrg(() => grants.livePorts(orgId, deviceId, BROWSER_SERVICE))).toEqual([]);
+      expect(await inOrg(() => grants.livePorts(orgId, deviceId, SERVICE))).toEqual([]);
+    },
+  );
 
   it("ceiling publication owes a refresh and the job revokes", async () => {
     await withOrgScope(orgId, () =>

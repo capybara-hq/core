@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import {
   canonicalHost,
   connectorToolKey,
+  DeviceAccessError,
   type LocalizedName,
   parseToolKey,
   type SiteAccessAction,
@@ -2313,6 +2314,7 @@ export class ApprovalsService {
       accountId,
       body,
       network,
+      detail.deviceId,
       rootConversationId,
       async () => {
         const key = {
@@ -2401,7 +2403,7 @@ export class ApprovalsService {
   }
 
   /**
-   * A loopback port ask's approval in one transaction: the tree's root conversation row first
+   * A loopback port ask's approval in one transaction: device authority, then the root row
    * (`FOR NO KEY UPDATE`, the order a run's fence takes it in), then the grant, then the decision.
    * Taking the root before the grant's `FOR SHARE` read and its (device, service) lock keeps one
    * lock order with a concurrent panel grant (root share, then that lock): without it the
@@ -2415,9 +2417,12 @@ export class ApprovalsService {
     accountId: string,
     body: DecisionInput,
     network: NetworkDecision,
+    deviceId: string,
     rootConversationId: string,
     grant: () => Promise<unknown>,
   ): Promise<{ record: ApprovalRecord; toSeq: number }> {
+    if (!this.permissionLocks) throw staleDecision();
+    await this.permissionLocks.acquire({ orgId, deviceId, rootConversationId }, { kind: "admit" });
     await this.db.db
       .selectFrom("conversations")
       .select("id")
@@ -2430,7 +2435,10 @@ export class ApprovalsService {
     } catch (e) {
       // the conversation was deleted meanwhile
       if (e instanceof ApiError && e.code === "conversation.not_found") throw notFound();
-      if (e instanceof LoopbackLimitError)
+      if (
+        e instanceof LoopbackLimitError ||
+        (e instanceof DeviceAccessError && e.code === "loopback_unavailable")
+      )
         throw new ApiError("approval.loopback_unavailable", e.message);
       throw e;
     }

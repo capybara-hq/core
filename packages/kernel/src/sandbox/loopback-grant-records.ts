@@ -20,8 +20,8 @@ import { BROWSER_SERVICE, invalidateServiceNetwork } from "./service-network-job
  * records in `device_loopback_grants` are the live set; every change to it (a grant, a revoke, an
  * expiry, a conversation's deletion, a narrowing ceiling) owes a `device-loopback-refresh` job per
  * affected (device, service), which sends the whole live set to an `ifRunning` ensure of the
- * service. A ceiling narrows by revocation: the refresh job revokes (`outside-sandbox-off`) when
- * the device refuses loopback grants now.
+ * service. Withdrawal of owner consent or its local ceiling ends the grants in the same
+ * transaction. Refresh also revokes grants when other ceilings no longer permit them.
  */
 
 /** A grant's lifetime from issue. */
@@ -293,24 +293,35 @@ export async function oweLoopbackRefreshes(
 }
 
 /**
- * Revokes a deleted device's live grants (reason `revoked`, audited with `cause: "device-deleted"`)
- * and owes their refreshes, in the caller's transaction (the device's deletion or its owner's
- * offboarding).
+ * End all grants on device deletion or withdrawal of outside-sandbox authority. Do not defer
+ * revocation to a worker that might see consent enabled again. endedGrants also invalidates
+ * the Browser snapshot in the writer's transaction.
  */
 export async function revokeLoopbackGrantsOfDevice(
   db: KernelSchemaDb,
   outbox: Pick<OutboxService, "add">,
   target: { orgId: string; deviceId: string },
+  reason: "revoked" | "outside-sandbox-off" = "revoked",
 ): Promise<void> {
   const rows = await db
     .updateTable("device_loopback_grants")
-    .set({ revoked_at: sql<Date>`now()`, revoke_reason: "revoked" })
+    .set({ revoked_at: sql<Date>`now()`, revoke_reason: reason })
     .where("org_id", "=", target.orgId)
     .where("device_id", "=", target.deviceId)
     .where("revoked_at", "is", null)
     .returning(["id", "org_id", "device_id", "service_id", "conversation_id", "port"])
     .execute();
-  await endedGrants(db, outbox, rows, "revoked", null, "device-deleted");
+  await endedGrants(
+    db,
+    outbox,
+    rows,
+    reason,
+    null,
+    reason === "revoked" ? "device-deleted" : undefined,
+  );
+  // Even if a prior revoke already ended the Browser row, fence its outstanding snapshot.
+  if (reason === "outside-sandbox-off" && !rows.some((r) => r.service_id === BROWSER_SERVICE))
+    await invalidateServiceNetwork(db, outbox, target.orgId, target.deviceId);
 }
 
 /**

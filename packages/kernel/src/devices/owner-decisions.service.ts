@@ -12,6 +12,7 @@ import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { OutboxService } from "../infra/outbox/outbox.service.js";
 import { retireOwedOperations } from "../sandbox/legacy-settlement.js";
+import { revokeLoopbackGrantsOfDevice } from "../sandbox/loopback-grant-records.js";
 import { PermissionCeilingWrites } from "../sandbox/permission-ceiling-writes.js";
 import { ServiceNetworks } from "../sandbox/service-networks.js";
 import { UNKNOWN_ENROLLMENT } from "./enrollment-debt.js";
@@ -157,7 +158,9 @@ export class OwnerDecisions {
         id,
         "withdrawn",
       );
-      if (kind !== "outsideSandbox") {
+      if (kind === "outsideSandbox") {
+        await revokeLoopbackGrantsOfDevice(this.db.db, this.outbox, who, "outside-sandbox-off");
+      } else {
         const keep =
           kind === "service"
             ? (
@@ -248,7 +251,8 @@ export class OwnerDecisions {
         row.id,
         "ceiling",
       );
-    await this.networks.invalidate(orgId, deviceId);
+    // MachineConsents.lower already invalidates the snapshot when it withdraws outside access.
+    if (outsideSandbox !== false) await this.networks.invalidate(orgId, deviceId);
     await this.outbox.add({
       orgId,
       queue: "cap-kernel-maintenance",

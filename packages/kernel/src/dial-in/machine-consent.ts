@@ -16,6 +16,7 @@ import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { OutboxService } from "../infra/outbox/outbox.service.js";
 import { KERNEL_BUS } from "../infra/tokens.js";
+import { revokeLoopbackGrantsOfDevice } from "../sandbox/loopback-grant-records.js";
 import { PermissionCeilingWrites } from "../sandbox/permission-ceiling-writes.js";
 import { deviceStreamCheckTopic } from "./keys.js";
 import { assertDeviceSettled } from "./settlement.js";
@@ -180,6 +181,10 @@ export class MachineConsents {
         hostServices: consent.hostServices,
       },
     });
+    // Both a lower-ceiling request and an authenticated local switch change come through here.
+    // A newly enrolled machine must not inherit ports from the previous one.
+    if (!before || (before.outsideSandbox && !consent.outsideSandbox))
+      await revokeLoopbackGrantsOfDevice(db, this.outbox, subject, "outside-sandbox-off");
     // the device epoch moves: authority bound to the old consent is stale (no running work is
     // revoked here: the machine enforces its own consent on what it runs)
     await this.ceilings.publishLocked(subject, "device", false);

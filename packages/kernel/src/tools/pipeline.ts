@@ -4736,20 +4736,29 @@ export class ToolPipeline {
       decisionSource: "review-model" | "rule" | "full-access" = source,
     ): Promise<{ kind: "rerun"; notes: string[] } | { kind: "write"; notes: string[] }> => {
       try {
-        await this.grantLoopbackIn(
-          ctx,
-          call.id,
-          toolKey,
-          kept,
-          key,
-          { runId: ctx.runId, callId: call.id, attempt },
-          source,
-          [reviewed("allow", reason, decisionSource), ...pre],
-          callAudit,
+        const locks = this.permissionLocks;
+        if (!locks) throw new Error("Loopback authority is unavailable");
+        await withTransactionFencePrelude(
+          () => locks.acquire(key, { kind: "admit" }),
+          () =>
+            this.grantLoopbackIn(
+              ctx,
+              call.id,
+              toolKey,
+              kept,
+              key,
+              { runId: ctx.runId, callId: call.id, attempt },
+              source,
+              [reviewed("allow", reason, decisionSource), ...pre],
+              callAudit,
+            ),
         );
       } catch (e) {
-        // the service holds the most ports it may: the note says so, nothing was granted
-        if (e instanceof LoopbackLimitError)
+        // A ceiling change during review or a full port set leaves the port closed.
+        if (
+          e instanceof LoopbackLimitError ||
+          (e instanceof DeviceAccessError && e.code === "loopback_unavailable")
+        )
           return {
             kind: "write",
             notes: [`[network] ${hp} is a local port on the device. ${e.message}`],
