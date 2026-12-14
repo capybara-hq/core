@@ -54,9 +54,9 @@ describe("state", () => {
 
   it("removes only the old-format files it names", () => {
     for (const name of OLD_FORMAT_FILES) writeFileSync(join(dir, name), "{}");
-    writeFileSync(join(dir, "consent.json"), "{}");
+    writeFileSync(join(dir, "ceiling.json"), "{}");
     expect(removeOldFormatFiles(dir).sort()).toEqual([...OLD_FORMAT_FILES].sort());
-    expect(readdirSync(dir)).toEqual(["consent.json"]);
+    expect(readdirSync(dir)).toEqual(["ceiling.json"]);
     expect(removeOldFormatFiles(dir)).toEqual([]);
   });
 

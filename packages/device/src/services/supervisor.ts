@@ -20,26 +20,30 @@ import {
   DEVICE_SERVICE_INSTALL_ENV,
   DEVICE_SERVICE_INSTALL_KEY_FILE,
   DEVICE_SERVICE_INSTALL_SEAL,
+  DEVICE_SERVICE_PLACEMENT_ENV,
   DEVICE_SERVICE_SOCKET_ENV,
   DEVICE_SERVICE_STATE_ENV,
   DEVICE_SERVICE_WORKSPACE_ENV,
   type DeviceServiceStatus,
   deviceServiceFilesDigest,
+  encodeServiceControlEnvelope,
   encodeServiceMessage,
   encodeServiceRequestEnvelope,
   type OperationRules,
+  parseRefreshAck,
+  parseServicePlacement,
+  parseTreeStop,
   SandboxScopeDeniedError,
+  type ServiceAdmission,
+  type ServiceControlEnvelope,
   ServiceMessageDecoder,
+  type ServicePlacement,
 } from "@capybara-hq/plugin-sdk";
 import { validHostPath } from "../consent/consent-store.js";
 import { isSafeText } from "../consent/texts.js";
+import { forwarded, installDeadline, type ReceiptTiming } from "../deadlines.js";
 import { SandboxRuntimeError } from "../exec/operation-types.js";
-import {
-  HOST_DIGEST_RE,
-  type HostConsent,
-  HostConsentNeededError,
-  hostConsentQuestionKey,
-} from "./host-consent.js";
+import { HOST_DIGEST_RE, type HostConsent, HostConsentNeededError } from "./host-consent.js";
 import {
   HostServiceEvents,
   SERVICE_EVENT_SOCKET_NAME,
@@ -48,6 +52,7 @@ import {
 } from "./host-events.js";
 import { HOST_NETWORK_KEY } from "./host-launcher.js";
 import { type InstallCache, type InstallLease, validInstallKey } from "./install-cache.js";
+import { Placements } from "./placements.js";
 
 /**
  * The longest unix socket path a service is given, in bytes: macOS's `sun_path` holds 104 bytes
@@ -487,7 +492,7 @@ export class ServiceSupervisor {
   private readonly running = new Map<string, Running>();
   /** The ensure or restart in flight per name (they run one after another per name). */
   private readonly starting = new Map<string, Promise<unknown>>();
-  private readonly hostEnsures = new Map<string, Set<Promise<DeviceServiceStatus>>>();
+  private readonly placements: Placements;
   /** Aborts the start in flight per name (a stop during a start), and whether it is a host one. */
   private readonly startCtl = new Map<string, { ctl: AbortController; host: boolean }>();
   private readonly aliasRoot: string;
@@ -501,6 +506,7 @@ export class ServiceSupervisor {
   private readonly hostEvents: HostServiceEvents;
 
   constructor(private readonly o: ServiceSupervisorOptions) {
+    this.placements = new Placements(o.deviceDir);
     this.aliasRoot = o.socketAliasRoot ?? defaultSocketAliasRoot();
     this.now = o.now ?? (() => new Date());
     this.hostEvents = new HostServiceEvents(join(o.deviceDir, "svc-host-events"), o.warn, {
@@ -576,7 +582,7 @@ export class ServiceSupervisor {
     spec: LocalServiceSpec,
     network: OperationRules["publicNetwork"] | undefined,
     signal: AbortSignal,
-    opts: { ifRunning?: boolean; filesDigest?: string } = {},
+    opts: { ifRunning?: boolean; filesDigest?: string; placement?: ServicePlacement } = {},
   ): Promise<DeviceServiceStatus> {
     signal.throwIfAborted();
     // an ifRunning ensure reads only the name (the kernel sends `{ name, entry: "", args: [],
@@ -586,25 +592,13 @@ export class ServiceSupervisor {
     const name = spec.name;
     const hostRequest =
       spec.host === true && !opts.ifRunning ? this.hostQuestion(spec, opts.filesDigest) : undefined;
-    const question = hostRequest && hostConsentQuestionKey(hostRequest.service);
-    const pending =
-      question === undefined
-        ? undefined
-        : (this.hostEnsures.get(question) ?? new Set<Promise<DeviceServiceStatus>>());
-    const prior = pending?.values().next().value;
-    // Share the answer to the question. Pending belongs to the wait that ran out of time.
-    const shared = prior?.catch((error: unknown) => {
-      if (
-        error instanceof HostConsentNeededError &&
-        (error.reason === "not-now" || error.reason === "declined" || error.reason === "timeout")
-      )
-        throw error;
+    const placement = parseServicePlacement(opts.placement, {
+      host: spec.host,
+      ifRunning: opts.ifRunning,
     });
-    let awaitingConsent = hostRequest !== undefined;
     let launchCommitted = false;
     const startDeadline = hostRequest && new AbortController();
     const run = this.serialize(name, async () => {
-      if (shared) await shared;
       // a process that removed its socket is on its way out: it is not running for this ensure
       await this.settleExiting(name);
       const current = this.running.get(name);
@@ -622,8 +616,9 @@ export class ServiceSupervisor {
           await this.checkStoredDigest(name, hostRequest.service.digest);
           await this.checkStoredEntry(name, spec.entry);
         }
-        await hostRequest.consent.admit(hostRequest.service, signal);
-        awaitingConsent = false;
+        this.requireConsent(name, hostDigest);
+        if (!placement) throw Error("Missing host placement");
+        this.placements.check(name, placement, hostRequest.service.digest, spec.entry);
         signal.throwIfAborted();
       }
       // the code the ensure names (an ifRunning ensure names none: it keeps the launched code)
@@ -632,7 +627,12 @@ export class ServiceSupervisor {
         : (hostDigest ??
           opts.filesDigest ??
           (spec.files ? deviceServiceFilesDigest(spec.files) : undefined));
-      if (current?.network === key && (wanted === undefined || wanted === current.filesDigest))
+      if (
+        current?.network === key &&
+        host === (current.spec.host === true) &&
+        (!placement || this.placements.read(name)?.placementId === placement.placementId) &&
+        (wanted === undefined || wanted === current.filesDigest)
+      )
         return this.status(name);
       if (!current && opts.ifRunning) return this.status(name);
       // under ifRunning a running service is restarted with the new network from the spec it was
@@ -653,6 +653,8 @@ export class ServiceSupervisor {
       if (hostRequest) {
         // Commit the launch in the same turn as the deadline check and starting it.
         signal.throwIfAborted();
+        if (!placement) throw Error("Missing host placement");
+        this.placements.install(name, placement, hostRequest.service.digest, spec.entry);
         launchCommitted = true;
       }
       return this.controlledStart(
@@ -666,25 +668,10 @@ export class ServiceSupervisor {
         startDeadline,
       );
     });
-    if (question === undefined || pending === undefined || !hostRequest || !startDeadline)
-      return withSignal(run, signal);
-    // A different revision can be queued ahead of us. Deliver a shared refusal immediately.
-    const result = shared ? Promise.race([run, shared.then(() => run)]) : run;
-    pending.add(result);
-    this.hostEnsures.set(question, pending);
-    void result
-      .finally(() => {
-        pending.delete(result);
-        if (pending.size === 0) this.hostEnsures.delete(question);
-      })
-      .catch(() => {});
-    // The start timeout also bounds the caller's wait. Serialization still covers cleanup.
-    return withSignal(withSignal(result, startDeadline.signal), signal, {
+    if (!startDeadline) return withSignal(run, signal);
+    return withSignal(withSignal(run, startDeadline.signal), signal, {
       committed: () => launchCommitted,
-      reason: () =>
-        awaitingConsent && hostRequest.consent.isAsking()
-          ? new HostConsentNeededError(name, hostRequest.service.digest, "pending")
-          : signal.reason,
+      reason: () => signal.reason,
     });
   }
 
@@ -734,49 +721,14 @@ export class ServiceSupervisor {
     const digest = sent ?? filesDigest;
     if (digest === undefined)
       throw new ServiceFilesNeededError(spec.name, "no files and no digest");
-    const dot = spec.name.indexOf(".");
-    // the dialog is built only from the request: the plugin, the service and the program it runs
-    const service = {
-      id: spec.name,
-      plugin: spec.name.slice(0, dot),
-      name: spec.name.slice(dot + 1),
-      program: join(serviceCodeRoot(this.o.deviceDir), spec.name, spec.entry),
-      entry: spec.entry,
-      digest,
-    };
-    return { service, consent };
+    return { service: { digest } };
   }
-
-  /**
-   * Throws {@link HostConsentNeededError} unless the consent holds for exactly `digest` and
-   * `entry` (no dialog: the files read back right before a launch, or a running service's, are
-   * checked as they are).
-   */
-  private requireConsent(name: string, digest: string | undefined, entry: string): void {
-    if (this.o.hostConsent?.holds(name, digest, entry)) return;
-    if (digest === undefined)
-      throw new SandboxScopeDeniedError(
-        `The files of the host service ${name} cannot be read back for their digest; it is not started`,
-      );
-    throw new HostConsentNeededError(
-      name,
-      digest,
-      this.o.hostConsent?.refusal(name, digest, entry) ?? "revoked",
-    );
+  private requireConsent(name: string, digest: string | undefined) {
+    if (!digest) throw new SandboxScopeDeniedError("Host files could not be verified");
+    if (!this.o.hostConsent) throw hostUnsupported();
+    const reason = this.o.hostConsent.refusal();
+    if (reason) throw new HostConsentNeededError(name, digest, reason);
   }
-
-  /**
-   * The owner's consent to a host service: whether it is approved while host services are on, and
-   * the digest a prompt queued on a headless machine waits with.
-   */
-  consent(name: string): { allowed: boolean; pendingDigest?: string } {
-    checkName(name);
-    const consent = this.o.hostConsent;
-    if (!consent) throw hostUnsupported();
-    return consent.status(name);
-  }
-
-  /** Runs `fn` after the ensure or restart of `name` in flight, as the one in flight now. */
   private serialize<T>(name: string, fn: () => Promise<T>): Promise<T> {
     const previous = this.starting.get(name);
     const run = (async () => {
@@ -930,7 +882,11 @@ export class ServiceSupervisor {
    * exactly the files it runs (a consent file that cannot be read says no).
    */
   private hostHolds(name: string, r: Running): boolean {
-    return this.o.hostConsent?.holds(name, r.filesDigest, r.spec.entry) === true;
+    return (
+      !!this.o.hostConsent &&
+      !this.o.hostConsent.refusal() &&
+      this.placements.read(name)?.digest === r.filesDigest
+    );
   }
 
   /**
@@ -940,6 +896,14 @@ export class ServiceSupervisor {
    * connected or not. A service whose start is in flight is left to that start, which checks
    * itself right before the launch.
    */
+  async stopHosts(signal: AbortSignal) {
+    for (const { ctl, host } of this.startCtl.values()) if (host) ctl.abort();
+    await Promise.allSettled([...this.starting.values()]);
+    await Promise.all(
+      [...this.running].filter(([, r]) => r.spec.host).map(([name]) => this.stop(name, signal)),
+    );
+    signal.throwIfAborted();
+  }
   async stopRevokedHostServices(): Promise<void> {
     const revoked = [...this.running].filter(
       ([name, r]) => r.spec.host === true && !this.starting.has(name) && !this.hostHolds(name, r),
@@ -1010,9 +974,68 @@ export class ServiceSupervisor {
   async request(
     name: string,
     body: Uint8Array,
-    opts: { timeoutMs: number; signal: AbortSignal },
+    opts: {
+      timeoutMs: number;
+      signal: AbortSignal;
+      admission?: ServiceAdmission;
+      timing?: ReceiptTiming;
+    },
   ): Promise<Uint8Array> {
-    const conn = await this.connect(name, "request", opts.signal);
+    const grant = opts.admission?.deadline && installDeadline(opts.admission.deadline, opts.timing);
+    const conn = await this.connect(name, "request", opts.signal, opts.admission, grant);
+    return this.exchange(name, conn, body, opts);
+  }
+  async control(control: ServiceControlEnvelope, signal: AbortSignal, timing?: ReceiptTiming) {
+    const tree =
+      control.kind === "stopTree"
+        ? parseTreeStop({
+            service: control.service,
+            placementId: control.placementId,
+            treeId: control.treeId,
+          })
+        : control.work;
+    const grant =
+      control.kind === "refreshDeadline" ? installDeadline(control.deadline, timing) : undefined;
+    const name = tree.service;
+    return this.serialize(name, async () => {
+      signal.throwIfAborted();
+      const bucket = this.placements.read(name);
+      if (control.kind === "stopTree" && bucket?.retired === tree.placementId) return tree;
+      const r = this.running.get(name);
+      if (!bucket || bucket.placementId !== tree.placementId || !r?.spec.host || r.stopping)
+        throw Error("Unverified service placement");
+      if (
+        control.kind === "refreshDeadline" &&
+        (!this.hostHolds(name, r) || !bucket.pending.includes(tree.treeId))
+      )
+        throw Error("No live tree");
+      const conn = await this.dial(r, signal);
+      try {
+        const message =
+          control.kind === "refreshDeadline" && grant
+            ? { ...control, deadline: forwarded(grant) }
+            : control;
+        const data = await this.exchange(name, conn, encodeServiceControlEnvelope(message), {
+          signal,
+          timeoutMs: 30000,
+        });
+        const answer = JSON.parse(Buffer.from(data).toString("utf8"));
+        if (control.kind === "refreshDeadline")
+          return parseRefreshAck(answer, { work: tree, deadline: control.deadline });
+        const ack = parseTreeStop(answer, tree);
+        this.placements.settled(tree);
+        return ack;
+      } finally {
+        conn.destroy();
+      }
+    });
+  }
+  private exchange(
+    name: string,
+    conn: Socket,
+    body: Uint8Array,
+    opts: { signal: AbortSignal; timeoutMs: number },
+  ): Promise<Uint8Array> {
     return new Promise<Uint8Array>((resolve, reject) => {
       const decoder = new ServiceMessageDecoder();
       let settled = false;
@@ -1050,6 +1073,7 @@ export class ServiceSupervisor {
         finish(new Error(`The device service ${name} closed the connection without an answer`)),
       );
       try {
+        opts.signal.throwIfAborted();
         conn.write(encodeServiceMessage(body));
       } catch (error) {
         finish(error as Error);
@@ -1085,6 +1109,8 @@ export class ServiceSupervisor {
     name: string,
     kind: "request" | "stream",
     signal: AbortSignal,
+    admission?: ServiceAdmission,
+    grant?: ReturnType<typeof installDeadline>,
   ): Promise<Socket> {
     signal.throwIfAborted();
     // Keep a socket revival and an authority refresh in order. A request must never revive
@@ -1099,23 +1125,40 @@ export class ServiceSupervisor {
         r.stopping = true;
         await r.proc.stop(SERVICE_STOP_GRACE_MS);
         await r.gone;
-        this.requireConsent(name, r.filesDigest, r.spec.entry);
+        this.requireConsent(name, r.filesDigest);
         // allowed again meanwhile: it was stopped all the same, so it starts with the next ensure
         throw new ServiceNotRunningError(name);
+      }
+      if (admission) {
+        if (!r.spec.host || name !== admission.service || r.stopping)
+          throw Error("Wrong service admission");
+        this.placements.reserve(admission);
       }
       let conn: Socket;
       try {
         conn = await this.dial(r, signal);
       } catch (error) {
         const code = (error as NodeJS.ErrnoException).code;
+        if (admission) throw error;
         if (code !== "ENOENT" && code !== "ECONNREFUSED") throw error;
         conn = await this.dial(await this.revive(name, r), signal);
       }
-      const envelope =
-        kind === "request"
-          ? encodeServiceRequestEnvelope({ kind })
-          : Buffer.from(JSON.stringify({ kind }));
-      conn.write(encodeServiceMessage(envelope));
+      try {
+        signal.throwIfAborted();
+        const envelope =
+          kind === "request"
+            ? encodeServiceRequestEnvelope({
+                kind,
+                ...(admission && {
+                  admission: grant ? { ...admission, deadline: forwarded(grant) } : admission,
+                }),
+              })
+            : Buffer.from(JSON.stringify({ kind }));
+        conn.write(encodeServiceMessage(envelope));
+      } catch (error) {
+        conn.destroy();
+        throw error;
+      }
       return conn;
     });
     return withSignal(run, signal);
@@ -1204,7 +1247,11 @@ export class ServiceSupervisor {
     // a host service runs as the machine's user: only the files now in its code directory, read
     // back, decide, whichever path led here (an ensure, a restart on stored code, a revival)
     const hostDigest = host ? await codeDirectoryDigest(codeDir) : undefined;
-    if (host) this.requireConsent(spec.name, hostDigest, spec.entry);
+    if (host) {
+      this.requireConsent(spec.name, hostDigest);
+      if (hostDigest !== this.placements.read(spec.name)?.digest)
+        throw new SandboxScopeDeniedError("Installed host service digest mismatch");
+    }
     // what the service installed once (a browser): read only once it sealed it, emptied when
     // its files change; a restart on stored code keeps it as it is. A service that names its
     // install key gets it from the machine-wide cache instead, keyed by that
@@ -1342,6 +1389,12 @@ export class ServiceSupervisor {
     let proc: ServiceProcess;
     try {
       signal.throwIfAborted();
+      if (spec.host) {
+        this.requireConsent(spec.name, o.filesDigest ?? this.placements.read(spec.name)?.digest);
+        const current = this.placements.read(spec.name);
+        if (!current) throw Error("Missing placement");
+        env[DEVICE_SERVICE_PLACEMENT_ENV] = current.placementId;
+      }
       proc = await launcher.launch(
         {
           name: spec.name,

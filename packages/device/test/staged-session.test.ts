@@ -145,7 +145,7 @@ async function fixture(
   const body: DeviceHello = {
     roots,
     sessionIsolation: false,
-    consent: { epoch: "e1", revision: 1, outsideSandbox: "off", hostServices: "off", services: [] },
+    consent: { epoch: "e1", revision: 1, outsideSandbox: false, hostServices: false },
   };
   const hello = stagedHello(body);
   let state = opts.state ?? createStagedSessionState({ graceMs: 10000 });
@@ -722,7 +722,7 @@ it("the hello is the dial-in envelope around the device protocol body", async ()
   const body = {
     roots: { workspace: "/w", skills: "/s", tmp: "/t" },
     sessionIsolation: false,
-    consent: { epoch: "e1", revision: 1, outsideSandbox: "off", hostServices: "off", services: [] },
+    consent: { epoch: "e1", revision: 1, outsideSandbox: false, hostServices: false },
   } satisfies DeviceHello;
   serveStagedSession(
     client,

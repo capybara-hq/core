@@ -66,9 +66,9 @@ const stagedParts = (calls: string[] = []) =>
   }) as unknown as StagedDevice;
 
 describe("start: the credential", () => {
-  it("a credential of protocol 8 or older is refused, reading nothing of the old format", async () => {
+  it("a credential of protocol 7 or older is refused, reading nothing of the old format", async () => {
     const { protocol: _p, ...old } = cred;
-    for (const credential of [old, { ...cred, protocol: 8 }]) {
+    for (const credential of [old, { ...cred, protocol: 7 }]) {
       writeCredential(dir, credential as typeof cred);
       // an old-format policy file is never read
       writeFileSync(join(dir, "policy.json"), "{broken");

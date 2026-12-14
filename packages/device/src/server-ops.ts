@@ -1,10 +1,18 @@
 import type { ExecRequest, ExecResult, OperationRules } from "@capybara-hq/plugin-sdk";
+import {
+  type LowerCeiling,
+  type MachineConsent,
+  parseLowerCeiling,
+  parseRefresh,
+  parseTreeStop,
+} from "@capybara-hq/plugin-sdk";
 import type { DeviceResponse, KernelRequest } from "@capybara-hq/plugin-sdk/device-protocol";
 import type { RunningOperations } from "./activity.js";
 import type { CommandLog, CommandLogEntry } from "./command-log.js";
+import { installDeadline, type ReceiptTiming } from "./deadlines.js";
 import { execTimingsOf } from "./exec/exec-timing.js";
-
 import type { MacOperationBackend } from "./exec/mac-operation-backend.js";
+import type { ServiceSupervisor } from "./services/supervisor.js";
 
 /** A deployment-supplied string fit for the local log: no control or format characters. */
 function clean(s: unknown, max: number): string {
@@ -19,6 +27,8 @@ function clean(s: unknown, max: number): string {
  */
 export interface StagedOwner {
   log?: CommandLog;
+  settle?: () => Promise<boolean>;
+  lower?: (lower: LowerCeiling, signal: AbortSignal) => Promise<MachineConsent>;
   running?: RunningOperations;
 }
 
@@ -108,6 +118,8 @@ export async function serveOperationV9(
   request: KernelRequest,
   signal: AbortSignal,
   owner: StagedOwner,
+  services?: ServiceSupervisor,
+  timing?: ReceiptTiming,
 ): Promise<DeviceResponse> {
   const sdk = await import("@capybara-hq/plugin-sdk");
   const proto = await import("@capybara-hq/plugin-sdk/device-protocol");
@@ -117,6 +129,28 @@ export async function serveOperationV9(
     signal.throwIfAborted();
     let result: unknown;
     switch (op) {
+      case "lowerCeiling":
+        if (!owner.lower) throw Error("No local ceiling");
+        result = await owner.lower(parseLowerCeiling(a), signal);
+        break;
+      case "stopTree":
+        if (!services) throw Error("No service supervisor");
+        result = await services.control({ kind: "stopTree", ...parseTreeStop(a) }, signal);
+        break;
+      case "refreshDeadline": {
+        const { work, deadline } = parseRefresh(a);
+        if ("tag" in work)
+          result = await backend.refresh(work.tag, installDeadline(deadline, timing));
+        else {
+          if (!services) throw Error("No service supervisor");
+          result = await services.control(
+            { kind: "refreshDeadline", work, deadline },
+            signal,
+            timing,
+          );
+        }
+        break;
+      }
       case "backgroundStatus":
         result = await backend.status(a.tag as string, signal);
         break;
@@ -155,6 +189,7 @@ export async function serveOperationV9(
                 tag,
               );
             },
+            timing,
           );
         } catch (error) {
           note(

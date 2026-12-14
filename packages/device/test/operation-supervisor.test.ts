@@ -1299,13 +1299,18 @@ it("a gate that times out before release leaves a spent unconfirmed start", asyn
       await closed;
     },
   };
-  await expect(supervisor.start(req, "hash", Date.now() + 60_000, signal)).rejects.toThrow(
-    /not confirmed/,
-  );
-  expect(supervisor.priorStart(tag, "hash")).toBeUndefined();
-  await expect(supervisor.start(req, "hash", Date.now() + 60_000, signal)).rejects.toThrow(
-    /unknown/,
-  );
+  try {
+    await expect(supervisor.start(req, "hash", Date.now() + 60_000, signal)).rejects.toThrow(
+      /not confirmed/,
+    );
+    expect(supervisor.priorStart(tag, "hash")).toBeUndefined();
+    await expect(supervisor.start(req, "hash", Date.now() + 60_000, signal)).rejects.toThrow(
+      /unknown/,
+    );
+  } finally {
+    await supervisor.settle(signal);
+    supervisor.close();
+  }
 });
 
 it("the launch gate preserves literal environment values and closes its private descriptor", async () => {

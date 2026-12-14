@@ -24,6 +24,7 @@ import {
   SandboxScopeDeniedError,
   SandboxWorkUnsettledError,
 } from "@capybara-hq/plugin-sdk";
+import { remaining as budgetLeft, type InstalledDeadline } from "../deadlines.js";
 import { appendCommandTail, readCommandTail } from "./command-tail.js";
 import { type HelperLauncher, hostHelperLauncher } from "./helper-launcher.js";
 import { discardLinuxReceipt, linuxReceiptPrefix, sweepLinuxReceipts } from "./linux-orphans.js";
@@ -49,6 +50,8 @@ export type StopResult = (
 ) &
   ExecWriteMerge;
 interface Entry {
+  grant?: InstalledDeadline;
+  outside?: boolean;
   startedAt?: string;
   background?: boolean;
   tailBytes?: number;
@@ -768,12 +771,15 @@ export class MacOperationSupervisor {
       if (this.entries.size >= 10000) throw new Error("Operation journal capacity exhausted");
       const entry: Entry = {
         tag: id,
+        ...(request.grant && { grant: request.grant }),
+        ...(request.rules.outsideSandbox && { outside: true }),
         admitBeforeMs: deadline,
         hash,
         retainUntilMs,
         state: "consumed",
         revoked: false,
       };
+      if (entry.grant) budgetLeft(entry.grant);
       this.entries.set(id, entry);
       this.persist();
       return { entry, fresh: true };
@@ -828,6 +834,7 @@ export class MacOperationSupervisor {
     };
     const live: Live = { controller, completion };
     this.live.set(entry.tag, live);
+    if (entry.grant) this.arm(entry);
     this.options.onLiveChanged?.(true);
     const promise = (async () => {
       let released = false;
@@ -838,6 +845,7 @@ export class MacOperationSupervisor {
             ...(process.platform === "linux" ? { linuxReceiptPrefix: this.receiptPrefix } : {}),
             beforeLaunch: async () => {
               await request.beforeLaunch();
+              if (entry.grant) budgetLeft(entry.grant);
               await this.serial(() => {
                 if (entry.revoked || controller.signal.aborted)
                   throw new SandboxScopeDeniedError("Operation revoked before launch");
@@ -863,6 +871,8 @@ export class MacOperationSupervisor {
                 this.persist();
               });
               await request.onLaunch(identity);
+              if (entry.grant) budgetLeft(entry.grant);
+              if (entry.revoked) throw Error("Revoked before release");
             },
             onOutput: async (b, stream = "stdout") => {
               const spool = this.spools.get(entry.tag);
@@ -1294,7 +1304,70 @@ export class MacOperationSupervisor {
    * The owner watcher runs while anything is owned: a live worker, a faulted collector's owner or
    * an exact cancellation still settling (an idle socket or a disconnect does not end it).
    */
+
+  private readonly timers = new Map<string, NodeJS.Timeout>();
+  private arm(entry: Entry) {
+    const { tag } = entry;
+    clearTimeout(this.timers.get(tag));
+    const tick = () => {
+      if (!entry.grant || !this.live.has(tag)) return;
+      let wait: number;
+      try {
+        wait = budgetLeft(entry.grant);
+      } catch {
+        void this.stop(tag, { graceMs: 0, signal: new AbortController().signal }).catch(() => {});
+        return;
+      }
+      this.timers.set(tag, setTimeout(tick, Math.min(wait, 1000)).unref());
+    };
+    tick();
+  }
+  async refresh(tag: string, next: InstalledDeadline) {
+    return this.serial(() => {
+      const entry = this.entries.get(tag);
+      if (
+        !entry?.grant ||
+        entry.revoked ||
+        entry.stop ||
+        entry.state !== "running" ||
+        !this.live.has(tag)
+      )
+        throw Error("No live command binding");
+      const prior = entry.grant;
+      budgetLeft(prior);
+      budgetLeft(next);
+      const { lineageId, revision, expiresAt } = next.deadline;
+      if (
+        lineageId !== prior.deadline.lineageId ||
+        revision < prior.deadline.revision ||
+        expiresAt < prior.deadline.expiresAt
+      )
+        throw Error("Stale grant");
+      if (revision === prior.deadline.revision) {
+        if (expiresAt !== prior.deadline.expiresAt) throw Error("Conflicting grant");
+      } else {
+        entry.grant = next;
+        try {
+          this.persist();
+        } catch (error) {
+          entry.grant = prior;
+          throw error;
+        }
+        this.arm(entry);
+      }
+      return { work: { tag }, lineageId, revision };
+    });
+  }
+  async stopOutside(signal: AbortSignal) {
+    const tags = [...this.entries.values()]
+      .filter((e) => e.outside && !this.settledEntry(e))
+      .map((e) => e.tag);
+    for (let i = 0; i < tags.length; i += 1000) await this.kill(tags.slice(i, i + 1000), signal);
+  }
   private liveEnded(tag: string): void {
+    clearTimeout(this.timers.get(tag));
+    this.timers.delete(tag);
+
     try {
       this.options.onLiveEnded?.(tag);
     } catch {

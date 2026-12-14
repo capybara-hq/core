@@ -18,6 +18,7 @@ import {
 } from "@capybara-hq/plugin-sdk/device-protocol";
 import type WebSocket from "ws";
 import { currentBootId } from "./boot-id.js";
+import { DeliveryProofs, type ReceiptTiming } from "./deadlines.js";
 
 import type { MacOperationBackend } from "./exec/mac-operation-backend.js";
 import { DrainPendingError } from "./exec/operation-supervisor.js";
@@ -59,6 +60,8 @@ export interface StagedSessionState {
   draining: boolean;
   /** Set when a credential change replaced this state: it holds nothing and serves no socket. */
   discarded: boolean;
+  settling?: Promise<boolean>;
+  admitted?: boolean;
   /** Closes each socket this state serves; a discard closes them all. */
   readonly sockets: Set<() => void>;
   /** Answers waiting for the next ready socket, with their expiry. */
@@ -356,6 +359,7 @@ export function serveStagedSession(
    * dial-in streams to them; without it both are refused.
    */
   services?: ServiceSupervisor,
+  proofs = new DeliveryProofs(),
 ): StagedSession {
   if (!state || state.discarded)
     throw new Error("Serve the session with the current credential's session state");
@@ -463,6 +467,8 @@ export function serveStagedSession(
   });
   const credentialChanged = () => socket.close(4401, "Credential changed; reconnect");
   state.sockets.add(credentialChanged);
+  let challenged = false,
+    verified = false;
   socket.on("message", (data, binary) => {
     // a socket opened before its credential's state was discarded admits nothing more
     if (state.discarded) {
@@ -486,7 +492,32 @@ export function serveStagedSession(
         return;
       }
       const envelope = parseDialInKernelFrame(data.toString(), limit());
+      if (envelope.type === "settle") {
+        if (ready || challenged || state.admitted || state.current)
+          throw Error("Unexpected settlement");
+        challenged = true;
+        const { fence, challenge } = envelope;
+        state.settling ??= Promise.resolve()
+          .then(async () => {
+            if (state.discarded || state.admitted || state.running.size || !owner.settle)
+              return false;
+            return owner.settle();
+          })
+          .catch(() => false);
+        const task = state.settling;
+        void task
+          .then((ok) => {
+            if (state.settling === task) delete state.settling;
+            if (state.discarded || state.admitted || socket.readyState !== socket.OPEN) return;
+            verified = ok;
+            send({ type: "settled", fence, challenge, ok });
+          })
+          .catch(fail);
+        return;
+      }
       if (envelope.type === "ready") {
+        if (state.settling || (challenged && !verified)) throw Error("Settlement incomplete");
+        state.admitted = true;
         // the effective capacity is at most what this program announced
         if (ready || envelope.maxFrameBytes > cap)
           throw new Error("Invalid ready capacity; reconnect");
@@ -525,6 +556,25 @@ export function serveStagedSession(
       }
       if (envelope.type !== "req")
         throw new Error(`Unexpected ${(envelope as { type: string }).type} frame`);
+      const request = envelope.body as {
+        op?: string;
+        args?: { deadline?: unknown };
+        admission?: { deadline?: unknown };
+      } | null;
+      let timing: ReceiptTiming | undefined;
+      if (
+        request?.op === "service.network" ||
+        request?.op === "refreshDeadline" ||
+        request?.args?.deadline !== undefined ||
+        request?.admission?.deadline !== undefined
+      ) {
+        try {
+          timing = proofs.consume(envelope.id, envelope.transportBoundMs);
+        } catch {
+          refuse(envelope.id, "denied", "Missing or stale delivery proof");
+          return;
+        }
+      }
       // a device service body (`service.*`, the device-local provider's): answered like an
       // operation, with a typed error for a malformed one
       if (isServiceOpBody(envelope.body)) {
@@ -545,6 +595,7 @@ export function serveStagedSession(
         // always answered, an elapsed deadline as a typed error: a request's own wait ends
         // before the deadline (clamped), so the kernel hears why instead of nothing
         const done = serveServiceOp(services, envelope.body, ctl.signal, {
+          ...(timing && { timing }),
           deadlineMs: envelope.deadlineMs,
         })
           .then((answer) => deliver({ type: "res", id, ...answer } as DeviceResponse))
@@ -596,7 +647,7 @@ export function serveStagedSession(
       const done = (
         CONTROLS.has(frame.op)
           ? serveMachineControl(machine, frame, ctl.signal)
-          : serveOperationV9(backend, frame, ctl.signal, owner)
+          : serveOperationV9(backend, frame, ctl.signal, owner, services, timing)
       )
         .then((res) => {
           if (overdue || ctl.signal.aborted) return;

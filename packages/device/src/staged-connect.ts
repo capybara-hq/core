@@ -16,6 +16,7 @@ import {
 } from "./client.js";
 import { type ConsentLanguage, consentLanguage } from "./consent/texts.js";
 import type { LiveStatus } from "./control/protocol.js";
+import { DeliveryProofs } from "./deadlines.js";
 import { type OwnedStop, type StagedDevice, unconfirmedStops } from "./staged-device.js";
 import {
   drainStagedSession,
@@ -245,7 +246,9 @@ export function connectStaged(device: StagedDevice, opts: StagedConnectOptions =
   const runSession = (cred: Credential): Promise<SessionEnd> =>
     new Promise<SessionEnd>((resolveSession) => {
       session = resolveSession;
+      const proofs = new DeliveryProofs();
       const sock = new WebSocket(cred.connectUrl, {
+        autoPong: false,
         headers: {
           Authorization: `Bearer ${cred.credential}`,
           "X-Capybara-Device-Protocol": DEVICE_DIAL_IN_PROTOCOL,
@@ -264,7 +267,13 @@ export function connectStaged(device: StagedDevice, opts: StagedConnectOptions =
         clearTimeout(liveness);
         liveness = setTimeout(() => sock.terminate(), livenessMs);
       };
-      sock.on("ping", heard);
+      sock.on("ping", (data) => {
+        heard();
+        if (sock.readyState === WebSocket.OPEN) {
+          proofs.ping(data);
+          sock.pong(data);
+        }
+      });
       sock.on("message", heard);
       sock.on("open", () => {
         opened = true;
@@ -295,6 +304,7 @@ export function connectStaged(device: StagedDevice, opts: StagedConnectOptions =
               device.owner,
               machine,
               device.services,
+              proofs,
             );
           } catch (error) {
             err(`Cannot report this device: ${(error as Error).message}`);

@@ -13,10 +13,8 @@ import { RunningOperations } from "./activity.js";
 import { CommandLog } from "./command-log.js";
 import { forwardSocketPathFor, listConnections, machineDirOfConnection } from "./connections.js";
 import { ConsentStore, newConsentEpoch } from "./consent/consent-store.js";
-import { type Dialog, pickDialog } from "./consent/dialog.js";
-import { DialogBudget } from "./consent/dialog-budget.js";
 import { outsideSandboxGate } from "./consent/outside-sandbox.js";
-import { PromptsQueue } from "./consent/prompts-queue.js";
+
 import { ConnectionNetns } from "./exec/linux-netns.js";
 import type { MacBackendDependencies, MacOperationBackend } from "./exec/mac-operation-backend.js";
 import type { MacSelfCheckInput } from "./exec/mac-self-check.js";
@@ -101,8 +99,7 @@ export interface StagedDeviceOptions {
   hostLoginEnv?: () => Promise<Record<string, string>>;
   /** The sweep of a previous run's host services (default: {@link sweepHostLeftovers}). */
   sweepHostLeftovers?: typeof sweepHostLeftovers;
-  /** The consent dialog of this machine (default: {@link pickDialog} for it). */
-  consentDialog?: Dialog;
+
   /** Test seams of this connection's backend: its clock and housekeeping tick. */
   backendDependencies?: Pick<MacBackendDependencies, "now" | "watch">;
   /**
@@ -127,12 +124,6 @@ export interface StagedDevice {
   readonly services: ServiceSupervisor;
   /** The owner's consent on this machine for this connection (`consent.json`). */
   readonly consent: ConsentStore;
-  /**
-   * The consent dialog of this machine (a system dialog, or the prompts queue on a headless
-   * machine): host service starts ask through it, and so does the first approved
-   * outside-sandbox call.
-   */
-  readonly dialog: Dialog;
   /** The machine's fixed rules now (the deny list includes the other connections' directories). */
   fixed(): FixedRules;
   /** The one verified backend for this credential. */
@@ -183,10 +174,9 @@ export const unconfirmedStops = (stops: readonly OwnedStop[]) =>
 const closedConsent = (epoch: string): MachineConsent =>
   Object.freeze({
     epoch,
-    revision: 0,
-    outsideSandbox: "never",
-    hostServices: "never",
-    services: [],
+    revision: 1,
+    outsideSandbox: false,
+    hostServices: false,
   }) as MachineConsent;
 
 /**
@@ -332,18 +322,7 @@ export function createStagedDevice(o: StagedDeviceOptions): StagedDevice {
       );
   }
   const consent = new ConsentStore(stateDir);
-  const prompts = new PromptsQueue(stateDir);
-  const dialog = o.consentDialog ?? pickDialog({ queue: prompts, platform });
-  // one dialog budget for the machine's questions, host services and outside-sandbox calls alike
-  const budget = new DialogBudget();
-  const outsideSandbox = outsideSandboxGate({
-    consent,
-    dialog: () => dialog,
-    budget,
-    queue: prompts,
-    ...(o.backendDependencies?.now && { now: o.backendDependencies.now }),
-  });
-
+  const outsideSandbox = outsideSandboxGate(consent);
   // the operations executing now, for the local control socket
   const commandLog = new CommandLog(stateDir);
   const running = new RunningOperations();
@@ -359,6 +338,13 @@ export function createStagedDevice(o: StagedDeviceOptions): StagedDevice {
       roots,
       fixed,
       outsideSandbox,
+      ceilingEnabled: () => {
+        try {
+          return consent.read().outsideSandbox;
+        } catch {
+          return false;
+        }
+      },
       // HOME of a sandboxed command: the device's own, next to its roots
       sandboxHome: deviceSandboxHome(deviceDir),
       runtimeHash,
@@ -467,7 +453,7 @@ export function createStagedDevice(o: StagedDeviceOptions): StagedDevice {
     launcher: () => (platform === "darwin" || platform === "linux" ? serviceLauncher : undefined),
     hostLauncher: () => (hostServices ? hostLauncher : undefined),
     // host services depend only on the consent's hostServices switch and per-service approvals
-    hostConsent: new HostConsent(consent, { dialog: () => dialog, queue: prompts, budget }),
+    hostConsent: new HostConsent(consent),
     installCache,
     warn: o.log ?? ((line) => console.error(line)),
   });
@@ -482,7 +468,22 @@ export function createStagedDevice(o: StagedDeviceOptions): StagedDevice {
     if (!current) throw Error("Verify the device runtime before use");
     return current;
   };
-  const owner: StagedOwner = { log: commandLog, running };
+  const owner: StagedOwner = {
+    log: commandLog,
+    running,
+    async lower(lower, signal) {
+      const applied = consent.lower(lower);
+      await Promise.all([
+        lower.hostServices === false && services.stopHosts(signal),
+        lower.outsideSandbox === false && backend().stopOutside(signal),
+      ]);
+      signal.throwIfAborted();
+      const current = consent.read();
+      if (current.epoch !== applied.epoch || current.revision !== applied.revision)
+        throw Error("Local ceiling changed");
+      return current;
+    },
+  };
   // The provider fences instance changes. Here every change waits for exact cancellation,
   // including recovered orphans. Host services are independent of the instance.
   let suspended = false;
@@ -534,7 +535,7 @@ export function createStagedDevice(o: StagedDeviceOptions): StagedDevice {
     owner,
     services,
     consent,
-    dialog,
+
     fixed,
     backend,
     consentReport,

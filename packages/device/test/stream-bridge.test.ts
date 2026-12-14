@@ -259,7 +259,7 @@ it("the staged session serves service bodies and stream frames on its socket", a
   const body: DeviceHello = {
     roots,
     sessionIsolation: false,
-    consent: { epoch: "e1", revision: 1, outsideSandbox: "off", hostServices: "off", services: [] },
+    consent: { epoch: "e1", revision: 1, outsideSandbox: false, hostServices: false },
   };
   serveStagedSession(
     client,
@@ -374,9 +374,8 @@ it("the staged session offers binary stream data and uses it once the ready agre
       consent: {
         epoch: "e1",
         revision: 1,
-        outsideSandbox: "off",
-        hostServices: "off",
-        services: [],
+        outsideSandbox: false,
+        hostServices: false,
       },
     }),
     { maxFrameBytes: 69632 },

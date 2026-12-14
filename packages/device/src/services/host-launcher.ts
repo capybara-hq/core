@@ -1,6 +1,6 @@
 import { type ChildProcess, execFile, execFileSync, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { mkdirSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { DEVICE_SERVICE_ID_RE } from "@capybara-hq/plugin-sdk";
 import { type ProcessRow, parseProcessTable } from "../exec/mac-orphans.js";
@@ -26,7 +26,7 @@ export const HOST_GROUP_GRACE_MS = 2_000;
 const GROUP_CHECK_MS = 25;
 
 /** How much a recorded start time may be off from the boot time (whole seconds). */
-const START_SLACK_MS = 2_000;
+const _START_SLACK_MS = 2_000;
 
 /** The environment variable carrying a host launch's token (inherited by its descendants). */
 export const HOST_SERVICE_TOKEN_ENV = "CAPYBARA_HOST_SERVICE_TOKEN";
@@ -152,6 +152,25 @@ export interface SweepProcess {
  * line counts). Throws when `ps` fails.
  */
 export function readSweepProcesses(): SweepProcess[] {
+  if (process.platform === "linux") {
+    const rows: SweepProcess[] = [];
+    for (const name of readdirSync("/proc")) {
+      if (!/^\d+$/.test(name)) continue;
+      const dir = join("/proc", name);
+      try {
+        if (statSync(dir).uid !== process.getuid?.()) continue;
+        const cmd = readFileSync(join(dir, "cmdline"), "utf8");
+        if (!cmd) continue;
+        rows.push({
+          pid: Number(name),
+          text: `${cmd} ${readFileSync(join(dir, "environ"), "utf8")}`,
+        });
+      } catch (error) {
+        if (!["ENOENT", "ESRCH"].includes((error as NodeJS.ErrnoException).code ?? "")) throw error;
+      }
+    }
+    return rows;
+  }
   const out = execFileSync(
     "/bin/ps",
     ["-wwE", "-U", String(process.getuid?.() ?? 0), "-o", "pid=,command="],
@@ -238,14 +257,13 @@ export function sweepHostLeftovers(
   let entries: string[];
   try {
     entries = readdirSync(dir);
-  } catch {
-    return [];
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "ENOENT" ? [] : null;
   }
   const files = entries
     .filter((e) => e.endsWith(".json") && DEVICE_SERVICE_ID_RE.test(e.slice(0, -5)))
     .map((e) => join(dir, e));
   if (files.length === 0) return [];
-  const boot = (o.bootMs ?? bootTimeMs)();
   const tokens: string[] = [];
   for (const file of files) {
     let rec: Partial<HostProcessRecord> | undefined;
@@ -260,13 +278,15 @@ export function sweepHostLeftovers(
       TOKEN_RE.test(rec.token) &&
       typeof rec.startMs === "number" &&
       Number.isSafeInteger(rec.startMs);
-    // a run from before the last boot left nothing running
-    if (valid && (boot === undefined || (rec?.startMs as number) >= boot - START_SLACK_MS))
-      tokens.push(rec?.token as string);
-  }
-  if (tokens.length === 0) {
-    for (const file of files) rmSync(file, { force: true });
-    return [];
+    if (
+      !valid ||
+      !rec?.pid ||
+      !Number.isSafeInteger(rec.pid) ||
+      rec.pid <= 1 ||
+      rec.pgid !== rec.pid
+    )
+      return null;
+    tokens.push(rec.token as string);
   }
   let processes: SweepProcess[];
   try {
@@ -290,6 +310,9 @@ export function sweepHostLeftovers(
       // gone meanwhile
     }
   }
+  // A delivered signal is not proof. Keep all evidence until a later clean scan.
+  if (killed.length || processes.some((p) => tokens.some((t) => p.text.includes(t))))
+    return killed.length ? killed : null;
   for (const file of files) rmSync(file, { force: true });
   return killed;
 }
@@ -410,6 +433,8 @@ export function hostServiceLauncher(o: HostServiceLauncherOptions): ServiceLaunc
             );
           if (signalGroup(0)) signalGroup("SIGKILL");
           await exited;
+          while (signalGroup(0))
+            await new Promise((resolve) => setTimeout(resolve, GROUP_CHECK_MS));
         })();
         return reaping;
       };

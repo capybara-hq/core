@@ -216,29 +216,25 @@ describe("status: every connection of the machine", () => {
   it("status shows the consent and the approved host services read only", async () => {
     const a = addConnection("dev-a", { url: "http://a.test" });
     const store = new ConsentStore(a);
-    store.initialize("on");
-    store.set("outsideSandbox", "never");
-    store.allowService("ext.agents", `sha256:${"1".repeat(64)}`, "main.js");
+    store.initialize(false, true);
     const before = JSON.stringify(store.readFile());
     addConnection("dev-b", { url: "http://b.test" });
     const one = await run(m, false, { running: () => undefined }, "dev-a");
     const text = one.out.join("\n");
-    expect(text).toContain("outside the sandbox: never");
-    expect(text).toContain("host services:       on");
-    expect(text).toContain("ext.agents (main.js, sha256:");
+    expect(text).toContain("outside the sandbox: false");
+    expect(text).toContain("host services:       true");
     const json = await run(m, true, { running: () => undefined }, "dev-a");
     expect(JSON.parse(json.out[0] ?? "")).toMatchObject({
       workspace: join(dirname(m), "workspace", "dev-a"),
       consent: {
-        outsideSandbox: "never",
-        hostServices: "on",
-        services: [{ id: "ext.agents", entry: "main.js" }],
+        outsideSandbox: false,
+        hostServices: true,
       },
     });
     // read only: nothing changed, and a connection without a file still has none
     expect(JSON.stringify(store.readFile())).toBe(before);
     const b = await run(m, true, { running: () => undefined }, "dev-b");
-    expect(JSON.parse(b.out[0] ?? "").consent).toMatchObject({ hostServices: "off", services: [] });
+    expect(JSON.parse(b.out[0] ?? "").consent).toMatchObject({ hostServices: false });
     expect(new ConsentStore(connectionDir(m, "dev-b")).exists()).toBe(false);
   });
 

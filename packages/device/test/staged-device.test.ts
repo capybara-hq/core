@@ -13,7 +13,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   DEVICE_SERVICE_SOCKET_ENV,
-  deviceServiceFilesDigest,
   FileSystemGoneError,
   parseDialInMachineFrame,
 } from "@capybara-hq/plugin-sdk";
@@ -35,8 +34,6 @@ import {
 import { start } from "../src/commands/start.js";
 import { connectionDir, machineDirOfConnection } from "../src/connections.js";
 import { ConsentStore } from "../src/consent/consent-store.js";
-import type { Dialog } from "../src/consent/dialog.js";
-import { MACHINE_DIALOGS } from "../src/consent/dialog-budget.js";
 import type { ConnectionNetns } from "../src/exec/linux-netns.js";
 import type { MacSelfCheckInput } from "../src/exec/mac-self-check.js";
 import { SandboxRuntimeError } from "../src/exec/operation-types.js";
@@ -171,8 +168,6 @@ function staged(
     tempBase?: string;
     /** The owner's consent to running outside the sandbox (default on). */
     outside?: "on" | "off" | "never";
-    /** The machine's dialog (default: the owner answers Not now). */
-    dialog?: Dialog;
     /** Linux seams: the sandbox check, the connection's network namespace and the log. */
     sandboxCheck?: () => { ok: true } | { ok: false; reason: string };
     netns?: ConnectionNetns;
@@ -183,8 +178,8 @@ function staged(
   // the owner allowed running approved calls outside the sandbox (the fixture's tasks do)
   const consent = new ConsentStore(state);
   if (!consent.exists()) {
-    consent.initialize("off");
-    if ((o.outside ?? "on") !== "off") consent.set("outsideSandbox", o.outside ?? "on");
+    consent.initialize(false, false);
+    if ((o.outside ?? "on") !== "off") consent.initialize(true, false);
   }
   const checks: MacSelfCheckInput[] = [];
   const verifications: { stageIn: string }[] = [];
@@ -202,8 +197,6 @@ function staged(
     startWorker: w.startWorker,
     // host services start with this environment, never the login shell's
     hostLoginEnv: async () => ({ PATH: process.env.PATH ?? "/usr/bin:/bin" }),
-    // never a real system dialog in tests: the owner answers Not now
-    consentDialog: o.dialog ?? { ask: async () => ({ answer: "not-now" as const }) },
     ...(o.dispose && { dispose: o.dispose }),
     selfCheckRetryMs: o.clock ? 100 : 0,
     ...(o.clock && { selfCheckNow: o.clock }),
@@ -424,45 +417,43 @@ describe("staged device parts (W3-M)", () => {
     expect(body.features).toEqual(["networkReport", "projects", "hostServices"]);
     expect(body.consent).toEqual({
       epoch: expect.stringMatching(/^[A-Za-z0-9_-]{1,64}$/),
-      revision: 2,
-      outsideSandbox: "on",
-      hostServices: "off",
-      services: [],
+      revision: 1,
+      outsideSandbox: true,
+      hostServices: false,
     });
     for (const key of ["ownerCeiling", "policy", "mode"]) expect(body).not.toHaveProperty(key);
     expect(body.roots.workspace).toBe(workspace);
     expect(() => parseDeviceFrame(body, "hello")).not.toThrow();
     // a consent file that cannot be trusted reports everything never
-    writeFileSync(join(state, "consent.json"), "not json", { mode: 0o600 });
+    writeFileSync(join(state, "ceiling.json"), "not json", { mode: 0o600 });
     expect((await s.device.report()).body.consent).toMatchObject({
-      outsideSandbox: "never",
-      hostServices: "never",
+      outsideSandbox: false,
+      hostServices: false,
     });
   });
 
   it("an unreadable consent file reports closed consent under a fresh, stable epoch", async () => {
     const s = staged();
     const good = s.device.consentReport();
-    writeFileSync(join(state, "consent.json"), "not json", { mode: 0o600 });
+    writeFileSync(join(state, "ceiling.json"), "not json", { mode: 0o600 });
     const closed = s.device.consentReport();
     // a new epoch, so the kernel and device-local accept it as a new state, not "not newer"
     expect(closed).toEqual({
       epoch: expect.stringMatching(/^[A-Za-z0-9_-]{1,64}$/),
-      revision: 0,
-      outsideSandbox: "never",
-      hostServices: "never",
-      services: [],
+      revision: 1,
+      outsideSandbox: false,
+      hostServices: false,
     });
     expect(closed.epoch).not.toBe(good.epoch);
     // repeated reports while the file stays unreadable keep that epoch (no churn)
     expect(s.device.consentReport().epoch).toBe(closed.epoch);
     expect((await s.device.report()).body.consent.epoch).toBe(closed.epoch);
     // a readable file again reports its own epoch, which differs from the closed one
-    rmSync(join(state, "consent.json"));
-    s.device.consent.initialize("off");
+    rmSync(join(state, "ceiling.json"));
+    s.device.consent.initialize(false, false);
     const again = s.device.consentReport();
     expect(again.epoch).not.toBe(closed.epoch);
-    expect(again.hostServices).toBe("off");
+    expect(again.hostServices).toBe(false);
   });
 
   it("the hello describes the machine without binding or capability data", async () => {
@@ -526,69 +517,16 @@ describe("staged device parts (W3-M)", () => {
     expect(s.device.services.status("tx.echo").state).toBe("stopped");
   });
 
-  it("outside-sandbox call shows the dialog when off and runs after Allow", async () => {
-    const asked: unknown[] = [];
-    const s = staged({
-      outside: "off",
-      dialog: {
-        ask: async (q) => {
-          asked.push(q);
-          return { answer: "allow" };
-        },
-      },
-    });
+  it("refuses disabled execution without a dialog, then accepts a local raise", async () => {
+    const s = staged({ outside: "off" });
     await s.device.initialize();
-    const running = s.startExec("outside-1");
-    await vi.waitFor(() => expect(s.launched.length).toBe(1));
-    expect(asked).toEqual([{ kind: "outside-sandbox" }]);
-    expect(s.device.consent.readFile().outsideSandbox).toBe("on");
-    expect(s.launched[0]?.rules.outsideSandbox).toBe(true);
-    for (const f of s.finishers) f();
-    await running;
-    // on now: the next call runs without another dialog
-    const again = s.startExec("outside-2");
-    await vi.waitFor(() => expect(s.launched.length).toBe(2));
-    expect(asked).toHaveLength(1);
-    for (const f of s.finishers) f();
-    await again;
-  });
-
-  it("never refuses outside-sandbox calls with outside_sandbox_refused", async () => {
-    const ask = vi.fn(async () => ({ answer: "allow" as const }));
-    const s = staged({ outside: "never", dialog: { ask } });
-    await s.device.initialize();
-    await expect(s.startExec("outside-never")).rejects.toThrow(
-      /^outside_sandbox_refused\[never\]: /,
-    );
-    expect(ask).not.toHaveBeenCalled();
+    await expect(s.startExec("blocked")).rejects.toThrow(/disabled/);
     expect(s.launched).toHaveLength(0);
+    s.device.consent.set("outsideSandbox", true);
+    await s.startTask("raised");
+    expect(s.launched).toHaveLength(1);
+    await s.device.cancelOwners(signal());
   });
-
-  it.each(["not-now", "timeout", "never"] as const)(
-    "an outside-sandbox call never reaches the worker without the owner's consent (%s)",
-    async (answer) => {
-      const s = staged({ outside: "off", dialog: { ask: async () => ({ answer }) } });
-      await s.device.initialize();
-      // never refuses; not now and no answer leave the question open (consent_needed)
-      const code = answer === "never" ? /^outside_sandbox_refused\[never\]: / : /^consent_needed\[/;
-      await expect(s.startExec(`outside-${answer}`)).rejects.toThrow(code);
-      await expect(s.startTask(`task-${answer}`)).rejects.toThrow(code);
-      expect(s.launched).toHaveLength(0);
-      expect(s.device.consent.readFile().outsideSandbox).toBe(answer === "never" ? "never" : "off");
-    },
-  );
-
-  it("caps consent dialogs machine-wide: past the budget no dialog, rate_limited", async () => {
-    const ask = vi.fn(async () => ({ answer: "not-now" as const }));
-    const s = staged({ outside: "off", dialog: { ask } });
-    await s.device.initialize();
-    for (let i = 0; i < MACHINE_DIALOGS; i++)
-      await expect(s.startExec(`outside-cap-${i}`)).rejects.toThrow(/Not now/);
-    await expect(s.startExec("outside-cap-last")).rejects.toThrow(/as many consent dialogs/);
-    expect(ask).toHaveBeenCalledTimes(MACHINE_DIALOGS);
-    expect(s.launched).toHaveLength(0);
-  });
-
   it("machine stop exact-stops every owned operation and admits nothing new", async () => {
     const s = staged();
     expect(await s.device.cancelOwners(signal())).toEqual([]);
@@ -746,7 +684,7 @@ describe("staged connection (W3-M)", () => {
     });
     const hello = await k.waitFor("hello", () => k.of("hello")[0]);
     ready(k, 0);
-    s.device.consent.set("hostServices", "never");
+    s.device.consent.set("hostServices", true);
     const event = await k.waitFor("event", () => k.of("event")[0]);
     const body = parseDeviceFrame(event.body, "event");
     expect(body).toEqual({ type: "consent", consent: s.device.consent.read() });
@@ -757,7 +695,7 @@ describe("staged connection (W3-M)", () => {
     await new Promise((r) => setTimeout(r, 80));
     expect(k.of("event")).toHaveLength(1);
     // a removed file comes back with a new epoch, and that is announced too
-    rmSync(join(state, "consent.json"));
+    rmSync(join(state, "ceiling.json"));
     const next = await k.waitFor("second event", () => k.of("event")[1]);
     expect(next.body.consent.epoch).not.toBe(hello.body.consent.epoch);
   });
@@ -1220,6 +1158,7 @@ process.on("SIGTERM", () => process.exit(0));
     op: "service.ensure",
     rules: { writeRoots: [], privateHosts: [], publicNetwork: "open" },
     host: true,
+    placement: { placementId: "p", generation: 1 },
     spec: {
       name: HOST_KEY,
       entry: "main.cjs",
@@ -1247,12 +1186,7 @@ process.on("SIGTERM", () => process.exit(0));
     const s = staged({ cred });
     // the owner allowed host services and these files on the machine
     const consent = new ConsentStore(state);
-    consent.set("hostServices", "on");
-    consent.allowService(
-      HOST_KEY,
-      deviceServiceFilesDigest({ "main.cjs": new Uint8Array(Buffer.from(HOST_MAIN, "utf8")) }),
-      "main.cjs",
-    );
+    consent.set("hostServices", true);
     expect(await serveServiceOp(s.device.services, hostEnsure(), signal())).toMatchObject({
       ok: true,
       result: { state: "running" },

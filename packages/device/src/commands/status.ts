@@ -82,10 +82,8 @@ export type ConnectionStatusJson = {
 /** The consent as `status` shows it (never changed by `status`). */
 export type ConsentStatus =
   | {
-      outsideSandbox: "on" | "off" | "never";
-      hostServices: "on" | "off" | "never";
-      /** The host services approved, each with the digest of the files and the entry approved. */
-      services: { id: string; digest: string; entry: string; allowedAt: string }[];
+      outsideSandbox: boolean;
+      hostServices: boolean;
     }
   | { unreadable: string };
 
@@ -101,7 +99,6 @@ function consentStatus(c: ConnectionInfo): ConsentStatus {
     return {
       outsideSandbox: f.outsideSandbox,
       hostServices: f.hostServices,
-      services: f.services.map((x) => ({ ...x })),
     };
   } catch (e) {
     return { unreadable: (e as Error).message };
@@ -111,16 +108,7 @@ function consentStatus(c: ConnectionInfo): ConsentStatus {
 /** The consent lines of `status -c <connection>`. */
 export function consentLines(s: ConsentStatus): string[] {
   if ("unreadable" in s) return [`  consent:      unreadable (${s.unreadable})`];
-  return [
-    `  outside the sandbox: ${s.outsideSandbox}`,
-    `  host services:       ${s.hostServices}`,
-    ...(s.services.length === 0
-      ? ["  approved services:   none"]
-      : s.services.map(
-          (x, i) =>
-            `${i === 0 ? "  approved services:   " : "                       "}${x.id} (${x.entry}, ${x.digest}, ${x.allowedAt})`,
-        )),
-  ];
+  return [`  outside the sandbox: ${s.outsideSandbox}`, `  host services:       ${s.hostServices}`];
 }
 
 async function connectionStatus(
