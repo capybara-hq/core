@@ -77,7 +77,7 @@ export const peekDevice = (userCode: string) =>
   apiFetch<PendingDevice>(`${base}/pending/${encodeURIComponent(userCode)}`);
 
 export const listDeviceProviders = (orgId: string, userCode: string) =>
-  apiFetch<{ providers: DeviceProviderChoice[] }>(
+  apiFetch<{ providers: DeviceProviderChoice[]; requiredProtocol?: string }>(
     `${base}/providers?orgId=${encodeURIComponent(orgId)}&userCode=${encodeURIComponent(userCode)}`,
   );
 

@@ -118,7 +118,7 @@ export class DialInAuthController {
     @ZQuery(DeviceProvidersQueryDto) query: z.infer<typeof DeviceProvidersQuery>,
     @Req() req: FastifyRequest,
     @Res({ passthrough: true }) reply: FastifyReply,
-  ): Promise<{ providers: DialInProviderChoice[] }> {
+  ): Promise<{ providers: DialInProviderChoice[]; requiredProtocol?: string }> {
     const p = requireUser(principal);
     return this.counted(req, reply, () =>
       withOrgScope(query.orgId, () => this.auth.providers(p, query)),

@@ -121,6 +121,7 @@ describe("/devices/link", () => {
     await renderAuthRouteWithCache(PAGE, lastStubRoutes());
     const note = await screen.findByRole("note");
     expect(note.textContent).toContain("Confirming does not let commands run outside the sandbox");
+    expect(note.textContent).toContain("the machine shows no approval prompts");
     // no control on this page widens the machine
     for (const role of ["checkbox", "radio", "switch", "button"] as const) {
       expect(screen.queryByRole(role, { name: /Auto/ })).toBeNull();
@@ -261,6 +262,16 @@ describe("/devices/link", () => {
     expect(await screen.findByText(D.doneTitle)).toBeTruthy();
     expect(screen.queryByRole("combobox", { name: D.provider })).toBeNull();
     expect(bodyOf(calls.find((c) => c.method === "POST"))).toMatchObject({ provider: "@local" });
+  });
+
+  it("shows the required protocol for an outdated device", async () => {
+    stubApi({
+      ...ROUTES,
+      [`GET ${PROVIDERS_URL("o1")}`]: () => json(200, { providers: [], requiredProtocol: "9" }),
+    });
+    await renderAuthRouteWithCache(PAGE, lastStubRoutes());
+    expect(await screen.findByText(D.updateProgram.replace("{protocol}", "9"))).toBeTruthy();
+    expect(screen.queryByText(D.noProvider)).toBeNull();
   });
 
   it("an org with no provider for this machine says so and cannot confirm", async () => {

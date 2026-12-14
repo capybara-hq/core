@@ -382,7 +382,9 @@ function ConfirmForm({
             <FormError message={errorMessage(providersRead.error)} />
           ) : providersRead.data !== undefined && provider === undefined ? (
             <Text variant="prose" tone="muted">
-              {t("noProvider")}
+              {providersRead.data.requiredProtocol
+                ? t("updateProgram", { protocol: providersRead.data.requiredProtocol })
+                : t("noProvider")}
             </Text>
           ) : (
             provider !== undefined && (

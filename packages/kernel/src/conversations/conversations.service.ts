@@ -172,6 +172,7 @@ export interface ConversationView {
 /** An external conversation's target and state ({@link ConversationView.external}). */
 export interface ExternalConversationView {
   modeRevision?: number;
+  mode?: string;
   extension: string;
   targetKey: string;
   label: string;
@@ -1618,16 +1619,19 @@ export class ConversationsService {
     conversationId: string,
     viewerAccountId: string,
   ): Promise<ConversationView> {
-    const view = toView(await this.readable(orgId, conversationId, viewerAccountId));
+    const row = await this.readable(orgId, conversationId, viewerAccountId);
+    const view = toView(row);
     if (view.external?.extension === "local-agents") {
       const latest = await this.db
         .selectFrom("device_person_modes")
-        .select("revision")
+        .select(["revision", "mode", "revoked_at"])
         .where("org_id", "=", orgId)
         .where("conversation_id", "=", conversationId)
         .orderBy("revision", "desc")
         .executeTakeFirst();
       view.external.modeRevision = latest?.revision ?? 0;
+      const mode = latest?.revoked_at === null ? latest.mode : row.external?.options?.mode;
+      if (mode) view.external.mode = mode;
     }
     return view;
   }

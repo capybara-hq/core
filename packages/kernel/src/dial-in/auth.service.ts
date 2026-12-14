@@ -351,13 +351,17 @@ export class DialInAuthService {
   async providers(
     principal: UserPrincipal,
     input: { orgId: string; userCode: string },
-  ): Promise<{ providers: DialInProviderChoice[] }> {
+  ): Promise<{ providers: DialInProviderChoice[]; requiredProtocol?: string }> {
     await authorizeOrgAction(this.db.db, principal, input.orgId, "agents.use");
     const { info } = await this.lookup(input.userCode, "pending");
-    const served = (await this.dialIn.onInOrg(input.orgId)).filter(
-      (p) => p.protocol === info.machine.protocol,
-    );
-    if (served.length === 0) return { providers: [] };
+    const available = await this.dialIn.onInOrg(input.orgId);
+    const served = available.filter((p) => p.protocol === info.machine.protocol);
+    if (served.length === 0) {
+      const local = available.find((p) => p.protocol.startsWith("capybara-device/"));
+      return local && info.machine.protocol.startsWith("capybara-device/")
+        ? { providers: [], requiredProtocol: local.protocol.slice("capybara-device/".length) }
+        : { providers: [] };
+    }
     const plugins = served.map((p) => p.plugin);
     const [names, rows] = await Promise.all([
       this.displayNames.many(plugins),

@@ -712,6 +712,27 @@ export function commandAskOf(
   };
 }
 
+const reviewRules = [
+  "unsure_unparsed",
+  "unsure_interpreter",
+  "unsure_uncovered",
+  "ask_credential-link",
+  "ask_credential-print",
+  "ask_docker-privileged",
+  "ask_dynamic-arg",
+  "ask_force-push",
+  "ask_git-exec",
+  "ask_global-install",
+  "ask_kill-other",
+  "ask_outside-link",
+  "ask_outside-write",
+  "ask_remote-destroy",
+  "ask_remote-write",
+  "ask_sudo",
+  "ask_persistence",
+] as const;
+type ReviewRule = (typeof reviewRules)[number];
+
 /** The `approval.command.lead.*` key of a command ask, and its values. */
 export interface CommandLead {
   key:
@@ -723,6 +744,7 @@ export interface CommandLead {
     | "host"
     | "escalation"
     | "rule"
+    | `rules.${ReviewRule}`
     | "reviewModel"
     | "readUnsure"
     | "writeUnsure"
@@ -773,6 +795,9 @@ export function commandLeadOf(
     if (from.kind === "write") return crossing("write");
     return crossing(reach.writeDirectories.length === 0 ? "host" : "directory");
   }
+  const key = from.rule?.replace(".", "_");
+  const rule = reviewRules.find((id) => id === key);
+  if (rule) return { key: `rules.${rule}`, values: {} };
   return from.rule === null
     ? { key: "reviewModel", values: {}, detail: true }
     : { key: "rule", values: { rule: from.rule }, detail: true };

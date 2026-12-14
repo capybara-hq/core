@@ -1713,6 +1713,9 @@ describe("local agents on the new conversation page (local agents spec Part 2)",
     await user.click(await screen.findByRole("option", { name: /Codex CLI/ }));
     sendComposer("go");
     const dialog = await screen.findByRole("dialog");
+    expect(dialog.textContent).toContain("Build box");
+    expect(dialog.textContent).toContain("~/.capybara/workspace/…");
+    expect(dialog.textContent).toContain(en.owner.modes["full-access"]);
     expect(dialog.textContent).toContain(en.owner.yolo);
     expect(dialog.textContent).toContain(en.owner.restartSession);
     expect(calls.some((c) => c.method === "POST")).toBe(false);

@@ -1,13 +1,27 @@
 "use client";
 import { Button, Dialog, Field, Select, Stack, Text, useToast } from "@capybara-hq/design";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useTranslations } from "next-intl";
+import { useLocale, useTranslations } from "next-intl";
 import { useState } from "react";
 import { type LocalLaunch, setLocalMode } from "../../lib/conversations";
 import { keys } from "../../lib/query/keys";
 import { useAppMutation } from "../../lib/query/mutation";
 import { conversationTargetsQuery } from "../../lib/query/targets";
 import { useErrorMessage } from "../../lib/use-error-message";
+
+export function useModeLabel() {
+  const t = useTranslations("owner.modes");
+  const locale = useLocale() === "zh" ? "zh" : "en";
+  return (agent: string, id: string, fallback?: Record<"zh" | "en", string>) => {
+    const key =
+      id === "default" && agent === "codex"
+        ? "codexDefault"
+        : id === "auto" && agent === "agy"
+          ? "agyAuto"
+          : id;
+    return t.has(key) ? t(key as "default") : (fallback?.[locale] ?? id);
+  };
+}
 
 export function LaunchReview({
   launch,
@@ -23,6 +37,11 @@ export function LaunchReview({
   restart?: boolean;
 }) {
   const t = useTranslations("owner");
+  const modeLabel = useModeLabel();
+  const root =
+    launch.root === `~/.capybara/workspace/${launch.deviceId}`
+      ? "~/.capybara/workspace/…"
+      : launch.root;
   return (
     <Dialog
       open
@@ -42,9 +61,17 @@ export function LaunchReview({
       }
     >
       <Stack gap={8}>
-        <Text>{t("identity", { device: name, id: launch.deviceId })}</Text>
         <Text>
-          {t("launchScope", { agent: launch.agent, mode: launch.mode, root: launch.root })}
+          {name === launch.deviceId
+            ? t("yourDevice", { device: launch.deviceId.slice(0, 8) })
+            : t("identity", { device: name, id: launch.deviceId.slice(0, 8) })}
+        </Text>
+        <Text>
+          {t("launchScope", {
+            agent: launch.agent,
+            mode: modeLabel(launch.agent, launch.mode),
+            root,
+          })}
         </Text>
         {["bypassPermissions", "full-access", "yolo"].includes(launch.mode) && (
           <Text variant="prose" tone="warn">
@@ -63,6 +90,7 @@ export function LocalMode({
   name,
   agent,
   root,
+  currentMode,
   modeRevision,
 }: {
   orgId: string;
@@ -71,6 +99,7 @@ export function LocalMode({
   name: string;
   agent: string;
   root: string;
+  currentMode?: string | undefined;
   modeRevision: number | undefined;
 }) {
   const t = useTranslations("owner");
@@ -96,25 +125,28 @@ export function LocalMode({
       toast.error(e.status === 409 ? t("waiting") : message(e));
     },
   });
+  const modeLabel = useModeLabel();
   if (device?.restarting) return <Text tone="warn">{t("restarting")}</Text>;
   const options =
     device?.modes.filter((m) => m.launch?.agent === agent && m.launch.mode === m.id) ?? [];
-  const mode = selected || device?.defaults.mode;
-  if (!options.length) return null;
+  if (!options[0]) return null;
+  const mode =
+    [selected, currentMode, device?.defaults.mode].find((id) => options.some((o) => o.id === id)) ??
+    options[0].id;
   return (
     <Stack gap={4}>
       <Text variant="small">{t("restartSession")}</Text>
       <Stack direction="row" wrap align="center" gap={8}>
         <Field label={t("mode")}>
           <Select
-            value={mode ?? ""}
+            value={mode}
             onChange={(e) => setSelected(e.target.value)}
-            options={options.map((o) => ({ value: o.id, label: o.id }))}
+            options={options.map((o) => ({ value: o.id, label: modeLabel(agent, o.id, o.label) }))}
           />
         </Field>
         <Button
           density="dense"
-          disabled={!validRevision || write.isPending || !options.some((o) => o.id === mode)}
+          disabled={!validRevision || write.isPending}
           onClick={() =>
             mode &&
             validRevision &&
@@ -136,7 +168,8 @@ export function LocalMode({
               ask.expectedRevision !== modeRevision ||
               ask.root !== root ||
               ask.deviceId !== deviceId ||
-              ask.agent !== agent
+              ask.agent !== agent ||
+              !options.some((o) => o.id === ask.mode)
             ) {
               toast.error(t("stale"));
               return;

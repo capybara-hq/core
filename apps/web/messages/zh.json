@@ -73,7 +73,23 @@
     "preserve": "按原权限续期",
     "stale": "权限已变更。请关闭后重新核对。",
     "reminder": "授权将在 15 分钟内到期。请续期以保持任务运行。",
-    "sameHint": "以上全部权限将保留至新的到期时间。"
+    "sameHint": "以上全部权限将保留至新的到期时间。",
+    "modes": {
+      "codexDefault": "按需询问（可写入项目）",
+      "default": "操作前询问",
+      "manual": "操作前询问",
+      "untrusted": "运行不受信任的命令前询问",
+      "read-only": "只读",
+      "full-access": "完全访问，不再询问（yolo）",
+      "acceptEdits": "自动接受编辑",
+      "accept-edits": "自动接受编辑",
+      "auto": "自动（由分类器批准大部分操作）",
+      "agyAuto": "自动（允许编辑和沙箱内命令）",
+      "plan": "仅规划",
+      "bypassPermissions": "跳过权限检查（yolo）",
+      "yolo": "跳过所有权限确认（yolo）"
+    },
+    "serviceDetails": "服务标识和文件摘要"
   },
   "orgCapability": {
     "market": {
@@ -1994,7 +2010,8 @@
       "ended": "已结束",
       "modelLocked": "本地智能体沿用自己的模型和强度",
       "answered": "已回答",
-      "turnFailed": "本地智能体的这一轮失败了"
+      "turnFailed": "本地智能体的这一轮失败了",
+      "stopped": "已停止"
     },
     "stats": "第 {n} 轮 · 已用 {elapsed}",
     "contextPct": "上下文 {n}%",
@@ -2020,7 +2037,7 @@
       "hosts": "请求在这次调用中访问 {hosts}",
       "writeAndHosts": "请求在这次调用中写入 {path} 并访问 {hosts}",
       "writeConversationAndHosts": "请求在本次会话中写入 {path}，并在这次调用中访问 {hosts}",
-      "rule": "审查规则 {rule} 请你确认",
+      "rule": "这条命令需要你确认",
       "reviewModel": "审查模型请你确认"
     },
     "pickModel": "切换模型",
@@ -2827,7 +2844,26 @@
         "hostUnsure": "审查模型无法替你决定。这条命令需要沙箱网络不允许的主机；允许后，仅这一次调用可以访问下面列出的主机。",
         "escalationUnsure": "审查模型无法替你决定。智能体想让这条命令在沙箱外运行一次：它会以你的身份在这台设备上运行。",
         "rule": "审查规则 {rule} 要求你确认这次调用。",
-        "reviewModel": "审查模型拿不准这次调用，需要你确认。"
+        "reviewModel": "审查模型拿不准这次调用，需要你确认。",
+        "rules": {
+          "unsure_unparsed": "这条命令可能包含循环等复杂结构，无法自动判断，需要你确认。",
+          "unsure_interpreter": "这条命令会通过解释器运行代码，请确认代码内容。",
+          "unsure_uncovered": "无法自动判断这条命令的影响，需要你确认。",
+          "ask_credential-link": "这条命令可能会链接到凭据，需要你确认。",
+          "ask_credential-print": "这条命令可能会输出凭据，需要你确认。",
+          "ask_docker-privileged": "这条命令可能会以特权运行容器，需要你确认。",
+          "ask_dynamic-arg": "这条命令可能会在运行时生成参数，需要你确认。",
+          "ask_force-push": "这条命令可能会覆盖远端 Git 历史，需要你确认。",
+          "ask_git-exec": "这条命令可能会通过 Git 运行其他程序，需要你确认。",
+          "ask_global-install": "这条命令可能会全局安装软件，需要你确认。",
+          "ask_kill-other": "这条命令可能会停止其他进程，需要你确认。",
+          "ask_outside-link": "这条命令可能会链接到工作区外，需要你确认。",
+          "ask_outside-write": "这条命令可能会写入工作区外的文件，需要你确认。",
+          "ask_remote-destroy": "这条命令可能会删除远端资源，需要你确认。",
+          "ask_remote-write": "这条命令可能会修改远端资源，需要你确认。",
+          "ask_sudo": "这条命令可能会以更高权限运行，需要你确认。",
+          "ask_persistence": "这条命令可能会做出持久性更改，需要你确认。"
+        }
       },
       "exact": "在 {device}（{id}）的 {cwd} 中运行一次 · 超时 {timeout} 毫秒",
       "enable": "允许后还会在服务端开启沙箱外命令权限，直至撤销或解除关联。本次只批准这条命令。"
@@ -4316,7 +4352,7 @@
     "newDevice": "新建设备",
     "name": "新设备名称",
     "noOrg": "你还没有加入任何组织，无法连接机器。",
-    "disclosure": "确认后，你和你的智能体可以在这台机器上运行命令。命令输出和智能体读到的文件内容会进入对话并发送给模型。随时可以在设备页断开，或在这台机器上运行 capybara-device stop。确认不会让命令在沙箱外运行：主人第一次要在这台机器的对话框里允许。",
+    "disclosure": "确认后，你和你的智能体可以在这台机器上运行命令。命令输出和智能体读到的文件内容会进入对话并发送给模型。随时可以在设备页断开，或在这台机器上运行 capybara-device stop。确认连接不会授权在沙箱外运行命令。登录时，你在这台电脑上选择权限上限。之后电脑上不会再弹出审批对话框。",
     "confirm": "确认连接",
     "deny": "拒绝",
     "doneTitle": "已连接",
@@ -4327,7 +4363,8 @@
     "invalidTitle": "连接码已失效",
     "invalidHint": "在机器上重新运行 capybara-device login，获取新的连接码。",
     "goHome": "前往 {product}",
-    "noProvider": "这个组织里没有可以连接这台电脑的设备提供方。"
+    "noProvider": "这个组织里没有可以连接这台电脑的设备提供方。",
+    "updateProgram": "请更新 capybara-device（需要协议 {protocol}）。"
   },
   "trajectories": {
     "title": "评测与运行",

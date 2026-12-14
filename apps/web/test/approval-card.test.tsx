@@ -82,6 +82,20 @@ afterEach(() => {
 });
 
 describe("ApprovalCard: a command review ask (auto mode §5.4)", () => {
+  it("explains an unparsed command in the page language", async () => {
+    const rule = "unsure.unparsed";
+    stubApi({
+      "GET /api/v1/orgs/o1/approvals/ap1": () =>
+        json(200, { approval: APPROVAL_COMMAND({ command: { ...DETAIL, rule } }) }),
+    });
+    const { container } = renderPage(
+      <ApprovalCard orgId="o1" item={item({ command: eventCommand({ rule }) })} />,
+      { locale: "zh" },
+    );
+    expect(await screen.findByText(zh.approval.command.lead.rules.unsure_unparsed)).toBeTruthy();
+    expect(container.textContent).not.toContain(rule);
+    expect(container.textContent).not.toContain(DETAIL.reason);
+  });
   it("asks to run the command with the reason, both scopes and the scope it posts", async () => {
     const calls = stubApi({
       "GET /api/v1/orgs/o1/approvals/ap1": () => json(200, { approval: APPROVAL_COMMAND() }),
