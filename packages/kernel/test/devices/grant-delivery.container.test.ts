@@ -18,6 +18,7 @@ import { GrantRepair } from "../../src/devices/grant-repair.js";
 import { GrantWorker } from "../../src/devices/grant-worker.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { killTag } from "../../src/sandbox/operation-revoke.js";
+import { ceilingWritesOver } from "../helpers/identity.js";
 import { fixture, id, machineId, owner, placementId, tree } from "./grant-fixture.js";
 
 const replica = fixture();
@@ -127,7 +128,15 @@ it("delivers one reminder, ignores stale deadlines and waits for the exact last 
       await confirmTree(a.db.db, active, 1);
       return reserved;
     });
-    const repair = new GrantRepair({} as never, {} as never, {} as never, a.db, a.tx, a.outbox);
+    const repair = new GrantRepair(
+      {} as never,
+      {} as never,
+      {} as never,
+      a.db,
+      a.tx,
+      a.outbox,
+      ceilingWritesOver({ db: a.db, txHost: a.tx }),
+    );
     const check = { ...abandoned, id: live.bindingId };
     const state = () =>
       a.db

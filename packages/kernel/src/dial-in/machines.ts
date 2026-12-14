@@ -16,8 +16,6 @@ import {
   oweHostServicesStopOnDevice,
   oweHostServicesStopOnDevices,
 } from "../device-access/host-service-stop.js";
-import { detachEnrollment } from "../devices/enrollment-debt.js";
-import { changeAuthority } from "../devices/grant-lifecycle.js";
 import { audit } from "../identity/audit.js";
 import { sha256Hex } from "../identity/hash.js";
 import { afterCommit } from "../infra/database/after-commit.js";
@@ -30,10 +28,10 @@ import type { KernelLogger } from "../log.js";
 import { settleLegacyOperations, snapshotLegacyOperations } from "../sandbox/legacy-settlement.js";
 import { PermissionCeilingWrites } from "../sandbox/permission-ceiling-writes.js";
 import { ServiceNetworks } from "../sandbox/service-networks.js";
-import { revokeEnrollmentPermissions } from "./enrollment-permissions.js";
 import { deviceRevokedTopic } from "./keys.js";
 import { MachineConsents } from "./machine-consent.js";
 import { DialInRelay } from "./relay.js";
+import { revokeEnrollment } from "./revoke-enrollment.js";
 import {
   assertDeviceSettled,
   finishLegacyHostDebt,
@@ -603,45 +601,6 @@ export class DialInMachines {
       .executeTakeFirst();
   }
 
-  private async fenceEnrollment(orgId: string, deviceId: string) {
-    // Shared task edits lock the delegation before its commands. Take the same
-    // order before collecting private-host tags or publishing a new ceiling.
-    await this.db
-      .selectFrom("device_delegations")
-      .select("id")
-      .where("org_id", "=", orgId)
-      .where("device_id", "=", deviceId)
-      .where("revoked_at", "is", null)
-      .orderBy("id")
-      .forUpdate()
-      .execute();
-    await revokeEnrollmentPermissions(this.db.db, this.outbox, orgId, deviceId);
-  }
-
-  private async revokeDelegations(
-    orgId: string,
-    deviceId: string,
-    reason: "logout" | "re-enrolled" | "deleted",
-  ) {
-    const revoked = await this.db
-      .updateTable("device_delegations")
-      .set({ revoked_at: sql<Date>`now()`, revoked_reason: reason })
-      .where("org_id", "=", orgId)
-      .where("device_id", "=", deviceId)
-      .where("revoked_at", "is", null)
-      .returning("id")
-      .execute();
-    for (const row of revoked)
-      await changeAuthority(this.db.db, this.outbox, orgId, "delegation", row.id, reason);
-    for (const row of revoked)
-      await audit(this.db.db, {
-        orgId,
-        action: "device.delegation_revoked",
-        target: row.id,
-        detail: { deviceId, reason },
-      });
-  }
-
   /** A live report can only downgrade the label on the authenticated program's own row. */
   @Transactional()
   async reportProcessGroup(identity: MachineIdentity, runId: string): Promise<void> {
@@ -692,30 +651,16 @@ export class DialInMachines {
       .forNoKeyUpdate()
       .executeTakeFirstOrThrow();
     await this.ceilings.lock({ orgId: device.org_id, deviceId }, "device");
-    await this.db
-      .selectFrom("device_machines")
-      .select("id")
-      .where("org_id", "=", device.org_id)
-      .where("device_id", "=", deviceId)
-      .where("revoked_at", "is", null)
-      .forUpdate()
-      .execute();
-    if (reason === "replaced") await assertDeviceSettled(this.db.db, device.org_id, deviceId);
-    await this.fenceEnrollment(device.org_id, deviceId);
-    await this.ceilings.publishLocked({ orgId: device.org_id, deviceId }, "device", true, true);
-    if (reason === "deleted") await this.revokeDelegations(device.org_id, deviceId, "deleted");
-    if (reason === "replaced") await this.revokeDelegations(device.org_id, deviceId, "re-enrolled");
-    const row = await this.db
-      .updateTable("device_machines")
-      .set({ revoked_at: sql<Date>`now()` })
-      .where("device_id", "=", deviceId)
-      .where("revoked_at", "is", null)
-      .returning("id")
-      .executeTakeFirst();
+    const scope = { orgId: device.org_id, deviceId };
+    const machineId = await revokeEnrollment(
+      this.db.db,
+      this.outbox,
+      scope,
+      reason === "replaced" ? "re-enrolled" : reason === "deleted" ? "deleted" : "logout",
+      () => this.ceilings.publishLocked(scope, "device", true, true),
+    );
     await this.networks.invalidate(device.org_id, deviceId);
-    if (!row) return null;
-    const machineId = row.id;
-    await detachEnrollment(this.db.db, { orgId: device.org_id, deviceId, machineId });
+    if (!machineId) return null;
     afterCommit(() => this.disconnect(deviceId, machineId, reason));
     return machineId;
   }
@@ -741,24 +686,14 @@ export class DialInMachines {
       .forNoKeyUpdate()
       .executeTakeFirstOrThrow();
     await this.ceilings.lock({ orgId: machine.org_id, deviceId: machine.device_id }, "device");
-    const row = await this.db
-      .updateTable("device_machines")
-      .set({ revoked_at: sql<Date>`now()` })
-      .where("id", "=", machineId)
-      .where("revoked_at", "is", null)
-      .returning("device_id")
-      .executeTakeFirst();
-    if (!row) return false;
-    const deviceId = row.device_id;
-    await this.fenceEnrollment(machine.org_id, deviceId);
-    await this.ceilings.publishLocked(
-      { orgId: machine.org_id, deviceId: machine.device_id },
-      "device",
-      true,
-      true,
-    );
-    await this.revokeDelegations(machine.org_id, deviceId, "logout");
-    await detachEnrollment(this.db.db, { orgId: machine.org_id, deviceId, machineId });
+    const deviceId = machine.device_id;
+    const scope = { orgId: machine.org_id, deviceId };
+    if (
+      !(await revokeEnrollment(this.db.db, this.outbox, { ...scope, machineId }, "logout", () =>
+        this.ceilings.publishLocked(scope, "device", true, true),
+      ))
+    )
+      return false;
     await this.networks.invalidate(machine.org_id, deviceId);
     afterCommit(() => this.disconnect(deviceId, machineId, "revoked", { stop: false }));
     return true;
@@ -806,17 +741,12 @@ export class DialInMachines {
     const { orgId, deviceId, machineId } = machine;
     if (!(await this.lockDeviceOf(machineId))) return false;
     await this.ceilings.lock({ orgId, deviceId }, "device");
-    const row = await this.db
-      .updateTable("device_machines")
-      .set({ revoked_at: sql<Date>`now()` })
-      .where("id", "=", machineId)
-      .where("org_id", "=", orgId)
-      .where("revoked_at", "is", null)
-      .returning("id")
-      .executeTakeFirst();
-    if (!row) return false;
-    await this.fenceEnrollment(orgId, deviceId);
-    await this.ceilings.publishLocked({ orgId, deviceId }, "device", true, true);
+    if (
+      !(await revokeEnrollment(this.db.db, this.outbox, machine, "logout", () =>
+        this.ceilings.publishLocked({ orgId, deviceId }, "device", true, true),
+      ))
+    )
+      return false;
     await this.db
       .updateTable("devices")
       .set({ logged_out_at: sql<Date>`now()` })
@@ -824,8 +754,6 @@ export class DialInMachines {
       .where("org_id", "=", orgId)
       .execute();
     await this.networks.invalidate(orgId, deviceId);
-    await this.revokeDelegations(orgId, deviceId, "logout");
-    await detachEnrollment(this.db.db, { orgId, deviceId, machineId });
     await oweHostServicesStopOnDevices(this.db.db, this.outbox, { orgId, deviceIds: [deviceId] });
     await audit(this.db.db, {
       actorAccountId: revokedBy ?? machine.accountId,

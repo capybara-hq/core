@@ -323,7 +323,7 @@ export async function retireBindings(
   for (const p of snapshot.placements) {
     await db
       .updateTable("device_service_placements")
-      .set({ status: "retired", updated_at: new Date() })
+      .set({ status: "retired", updated_at: sql`clock_timestamp()` })
       .where("org_id", "=", orgId)
       .where("device_id", "=", deviceId)
       .where("machine_id", "=", p.machine_id)

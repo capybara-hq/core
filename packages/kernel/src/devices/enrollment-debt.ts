@@ -37,7 +37,7 @@ export async function detachEnrollment(db: KernelSchemaDb, origin: Origin) {
   const { orgId, deviceId, machineId } = origin;
   const machine = await db
     .selectFrom("device_machines")
-    .select(["id", "account_id", "legacy_settlement_fence"])
+    .select(["id", "account_id", "boot_id", "legacy_settlement_fence"])
     .where("org_id", "=", orgId)
     .where("device_id", "=", deviceId)
     .where("id", "=", machineId)
@@ -53,12 +53,12 @@ export async function detachEnrollment(db: KernelSchemaDb, origin: Origin) {
     .where("device_id", "=", deviceId)
     .where("machine_id", "=", machineId)
     .where("account_id", "=", machine.account_id)
-    .where("status", "not in", ["retired", "stopped"])
+    .where("status", "!=", "stopped")
     .orderBy("placement_id")
     .forUpdate()
     .execute();
   for (const p of placements) {
-    if (p.install_dispatched_at !== null || p.status !== "installing") {
+    if (p.status !== "retired" && (p.install_dispatched_at !== null || p.status !== "installing")) {
       await db
         .insertInto("device_enrollment_debts")
         .values({
@@ -66,6 +66,7 @@ export async function detachEnrollment(db: KernelSchemaDb, origin: Origin) {
           device_id: deviceId,
           account_id: p.account_id,
           machine_id: machineId,
+          boot_id: machine.boot_id,
           epoch: p.epoch,
           id: `placement-${p.placement_id}`,
           placement_id: p.placement_id,
@@ -107,7 +108,6 @@ export async function detachEnrollment(db: KernelSchemaDb, origin: Origin) {
     .forUpdate()
     .execute();
   for (const b of bindings) {
-    if (!b.epoch) throw new Error("Missing original device work epoch");
     if (b.tree_id) await closeTreeRequests(db, orgId, b.tree_id);
     await db
       .insertInto("device_enrollment_debts")
@@ -116,7 +116,8 @@ export async function detachEnrollment(db: KernelSchemaDb, origin: Origin) {
         device_id: deviceId,
         account_id: b.account_id,
         machine_id: machineId,
-        epoch: b.epoch,
+        boot_id: machine.boot_id,
+        epoch: b.epoch ?? "unknown-at-cutover",
         id: b.id,
         placement_id: b.placement_id,
         service: b.service,
@@ -141,4 +142,24 @@ export async function detachEnrollment(db: KernelSchemaDb, origin: Origin) {
       target: deviceId,
       detail: { machineId, bindings: bindings.length, placements: placements.length },
     });
+}
+
+// A retired generation no longer owes a stop, but its slot must become reusable.
+export const stranded = sql<boolean>`m.revoked_at IS NOT NULL AND m.legacy_settlement_fence IS NULL AND (
+ EXISTS (SELECT 1 FROM capybara.device_work_bindings b WHERE b.org_id=m.org_id
+   AND b.device_id=m.device_id AND b.machine_id=m.id AND b.status<>'stopped')
+ OR EXISTS (SELECT 1 FROM capybara.device_service_placements p WHERE p.org_id=m.org_id
+   AND p.device_id=m.device_id AND p.machine_id=m.id AND p.status<>'stopped'))`;
+
+export async function detachRevokedWork(db: KernelSchemaDb, orgId: string, deviceId: string) {
+  const revoked = await db
+    .selectFrom("device_machines as m")
+    .select("m.id")
+    .where("m.org_id", "=", orgId)
+    .where("m.device_id", "=", deviceId)
+    .where(stranded)
+    .orderBy("m.id")
+    .forUpdate()
+    .execute();
+  for (const row of revoked) await detachEnrollment(db, { orgId, deviceId, machineId: row.id });
 }

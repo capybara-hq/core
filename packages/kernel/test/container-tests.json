@@ -32,6 +32,7 @@
   "devices/grant-delivery.container.test.ts",
   "devices/grant-lifecycle.container.test.ts",
   "devices/grant-races.dual.test.ts",
+  "devices/grant-revocation.container.test.ts",
   "devices/grant-enrollment.container.test.ts",
   "dial-in/gateway.dual.test.ts",
   "dial-in/streams.dual.test.ts",

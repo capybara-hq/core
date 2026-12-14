@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { startTestPostgres, type TestContainer } from "@capybara-hq/testing";
 import { sql } from "kysely";
-import { afterAll, beforeAll } from "vitest";
+import { afterAll, beforeAll, beforeEach } from "vitest";
 import { migrate } from "../../src/db/migrator.js";
 import { createDb } from "../../src/db/pool.js";
 import { liveDelegation } from "../../src/devices/live-delegation.js";
@@ -30,7 +30,7 @@ export function tree(conversationId: string) {
     initiator: "agent" as const,
   };
 }
-export function fixture() {
+export function fixture(reset = false) {
   let pg: TestContainer, raw: ReturnType<typeof createDb>;
   beforeAll(async () => {
     pg = await startTestPostgres();
@@ -39,6 +39,16 @@ export function fixture() {
       dir: fileURLToPath(new URL("../../src/migrations", import.meta.url)),
     });
     raw = createDb(pg.url, 5);
+    if (!reset) await seed();
+  });
+  if (reset)
+    beforeEach(async () => {
+      await sql`TRUNCATE capybara.accounts,capybara.orgs,capybara.outbox,capybara.device_service_placements,capybara.device_work_bindings,capybara.device_host_decisions CASCADE`.execute(
+        raw,
+      );
+      await seed();
+    });
+  async function seed() {
     await sql`
  INSERT INTO capybara.orgs(id,slug,name) VALUES ('o','one','One');
  INSERT INTO capybara.accounts(id,display_name) VALUES ('a','Alice');
@@ -80,7 +90,7 @@ export function fixture() {
     await sql`INSERT INTO capybara.device_delegations(id,org_id,device_id,account_id,task_id,scope,decision,expires_at) VALUES (${id},'o','d','a','task',${JSON.stringify(scope)}::jsonb,'{}',date_trunc('milliseconds',now())+interval '10 minutes')`.execute(
       raw,
     );
-  });
+  }
   afterAll(async () => {
     await raw?.destroy();
     await pg?.stop();

@@ -10,6 +10,8 @@ import { OutboxService } from "../infra/outbox/outbox.service.js";
 import { LockedInterval } from "../infra/schedule/locked-interval.js";
 import { KERNEL_LOGGER } from "../infra/tokens.js";
 import type { KernelLogger } from "../log.js";
+import { PermissionCeilingWrites } from "../sandbox/permission-ceiling-writes.js";
+import { detachRevokedWork, stranded } from "./enrollment-debt.js";
 import { abandonedLaunch, owe, withdrawnTree } from "./grant-lifecycle.js";
 
 // Task 4 owns journal stop retries. Rotate through at most 100 eligible bindings
@@ -34,7 +36,21 @@ const duePlacement = sql<boolean>`updated_at<=now()-interval '1 minute'
         AND c.revoked_at IS NULL AND c.kind='service'
         AND c.service=device_service_placements.extension||'.'||device_service_placements.service
         AND c.files_digest=coalesce(device_service_placements.next_spec->>'digest',device_service_placements.digest))))`;
-const prunable = sql<boolean>`status='stopped' AND stopped_at<now()-interval '10 minutes'`;
+const prunable = sql<boolean>`status='stopped' AND stopped_at<now()-interval '10 minutes'
+AND NOT EXISTS (
+        -- recoverMessage needs positive stop evidence even after a decision closes.
+        SELECT 1 FROM capybara.device_host_decisions d
+        JOIN capybara.conversations c ON c.org_id=d.org_id AND c.id=d.conversation_id
+          AND c.account_id=d.account_id AND c.device_id=d.device_id
+        JOIN capybara.conversation_events e ON e.org_id=c.org_id AND e.conversation_id=c.id
+          AND e.type='external_user_message' AND e.payload->>'messageId'=d.turn_id
+        WHERE device_work_bindings.service='local-agents.agents' AND d.org_id=device_work_bindings.org_id AND d.device_id=device_work_bindings.device_id
+          AND d.account_id=device_work_bindings.account_id AND d.conversation_id=device_work_bindings.conversation_id
+          AND d.tree_id=device_work_bindings.tree_id AND d.placement_id=device_work_bindings.placement_id AND d.kind='message'
+          AND d.decision->>'outcome' IN ('tree_gone','placement_sealed','reconciliation_pending','unsent')
+          AND c.kind='external' AND c.deleted_at IS NULL AND c.external_delivered_seq>=0
+          AND (e.payload->>'deliverySeq')::bigint>c.external_delivered_seq
+      )`;
 @Injectable()
 export class GrantRepair {
   constructor(
@@ -44,6 +60,7 @@ export class GrantRepair {
     @Inject(KernelDb) private readonly db: KernelDb,
     @Inject(TransactionHost) readonly txHost: TransactionHost,
     @Inject(OutboxService) private readonly outbox: OutboxService,
+    @Inject(PermissionCeilingWrites) private readonly ceilings: PermissionCeilingWrites,
   ) {}
   @LockedInterval("device-grant-repair", () => 30000)
   async sweep() {
@@ -53,6 +70,7 @@ export class GrantRepair {
  SELECT org_id FROM capybara.device_delegations WHERE revoked_at IS NULL AND expires_at<=now()+interval '15 minutes' AND (expires_at<=now() OR reminded_revision IS DISTINCT FROM revision)
  UNION SELECT org_id FROM capybara.device_work_bindings WHERE ${dueBinding} OR ${prunable}
  UNION SELECT org_id FROM capybara.device_service_placements WHERE ${duePlacement}
+ UNION SELECT m.org_id FROM capybara.device_machines m WHERE ${stranded}
  UNION SELECT org_id FROM capybara.device_machines WHERE revoked_at IS NULL AND pending_ceiling_reductions!='[]'::jsonb`.execute(
         this.db.db,
       ),
@@ -67,24 +85,33 @@ export class GrantRepair {
   }
   @Transactional()
   async repair(orgId: string) {
+    // Repair one device per transaction before taking any binding or placement locks.
+    const orphan = await this.db
+      .selectFrom("device_machines as m")
+      .select("m.device_id")
+      .where("m.org_id", "=", orgId)
+      .where(stranded)
+      .orderBy("m.device_id")
+      .limit(1)
+      .executeTakeFirst();
+    if (orphan) {
+      const device = await this.db
+        .selectFrom("devices")
+        .select("id")
+        .where("org_id", "=", orgId)
+        .where("id", "=", orphan.device_id)
+        .forNoKeyUpdate()
+        .skipLocked()
+        .executeTakeFirst();
+      if (device) {
+        await this.ceilings.lock({ orgId, deviceId: device.id }, "device");
+        await detachRevokedWork(this.db.db, orgId, device.id);
+      }
+    }
     // Preserve person-mode markers and the command journal. Neither is an
     // attribute of a disposable, conclusively stopped binding.
     await sql`WITH page AS (
-      SELECT w.id FROM capybara.device_work_bindings w WHERE w.org_id=${orgId} AND ${prunable}
-      AND NOT EXISTS (
-        -- recoverMessage needs positive stop evidence even after a decision closes.
-        SELECT 1 FROM capybara.device_host_decisions d
-        JOIN capybara.conversations c ON c.org_id=d.org_id AND c.id=d.conversation_id
-          AND c.account_id=d.account_id AND c.device_id=d.device_id
-        JOIN capybara.conversation_events e ON e.org_id=c.org_id AND e.conversation_id=c.id
-          AND e.type='external_user_message' AND e.payload->>'messageId'=d.turn_id
-        WHERE w.service='local-agents.agents' AND d.org_id=w.org_id AND d.device_id=w.device_id
-          AND d.account_id=w.account_id AND d.conversation_id=w.conversation_id
-          AND d.tree_id=w.tree_id AND d.placement_id=w.placement_id AND d.kind='message'
-          AND d.decision->>'outcome' IN ('tree_gone','placement_sealed','reconciliation_pending','unsent')
-          AND c.kind='external' AND c.deleted_at IS NULL AND c.external_delivered_seq>=0
-          AND (e.payload->>'deliverySeq')::bigint>c.external_delivered_seq
-      )
+      SELECT id FROM capybara.device_work_bindings WHERE org_id=${orgId} AND ${prunable}
       ORDER BY stopped_at,id LIMIT 500 FOR UPDATE SKIP LOCKED
     ) DELETE FROM capybara.device_work_bindings b USING page
       WHERE b.org_id=${orgId} AND b.id=page.id`.execute(this.db.db);

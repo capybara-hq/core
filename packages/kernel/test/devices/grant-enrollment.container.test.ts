@@ -205,7 +205,15 @@ it("prunes only a bounded page of conclusively stopped bindings and cascades dep
  SELECT 'o',id,'outside','old',1,'{}' FROM capybara.device_work_bindings WHERE id LIKE 'prune-%'`.execute(
       db.db,
     );
-    const repair = new GrantRepair({} as never, {} as never, {} as never, db, tx, outbox);
+    const repair = new GrantRepair(
+      {} as never,
+      {} as never,
+      {} as never,
+      db,
+      tx,
+      outbox,
+      ceilingWritesOver({ db, txHost: tx }),
+    );
     await repair.repair("o");
     const remaining = () =>
       db
@@ -263,7 +271,15 @@ it("settles only the original service and placement named by an authenticated ex
 it("retains exact stopped trees only while a refused message awaits external delivery", () =>
   withOrgScope("o", async () => {
     const { db, tx, outbox } = replica();
-    const repair = new GrantRepair({} as never, {} as never, {} as never, db, tx, outbox);
+    const repair = new GrantRepair(
+      {} as never,
+      {} as never,
+      {} as never,
+      db,
+      tx,
+      outbox,
+      ceilingWritesOver({ db, txHost: tx }),
+    );
     const outcomes = [
       "tree_gone",
       "placement_sealed",

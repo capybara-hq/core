@@ -6,6 +6,7 @@ import { SetupLock, SetupLockModule } from "../admin/setup-lock.js";
 import type { AccountsTable } from "../db/kernel-schema.js";
 import { oweHostServicesStopOfAccount } from "../device-access/host-service-stop.js";
 import { deviceRevokedTopic } from "../dial-in/keys.js";
+import { revokeEnrollment } from "../dial-in/revoke-enrollment.js";
 import { ApiError } from "../errors.js";
 import { afterCommit } from "../infra/database/after-commit.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
@@ -25,6 +26,7 @@ import { KERNEL_BUS } from "../infra/tokens.js";
 import { deletePushRegistrationsForSessions } from "../push/registration-cleanup.js";
 import { PermissionCeilingWritesModule } from "../sandbox/permission-authority.module.js";
 import { PermissionCeilingWrites } from "../sandbox/permission-ceiling-writes.js";
+import { invalidateServiceNetwork } from "../sandbox/service-network-jobs.js";
 import { assertThemeOnForAccount } from "../themes/theme-state.js";
 import { type AccountAvatar, type AccountView, withAvatarUrl } from "./account-avatar.js";
 import { revokePersonalTokens } from "./api-tokens.js";
@@ -231,17 +233,15 @@ export class AccountsService {
     await asPlatform("Revoke an account's machine credentials in all its orgs", async () => {
       for (const d of devices) {
         const scope = { orgId: d.org_id, deviceId: d.id };
-        await this.ceilings.publishDeviceUnderPlatform(scope);
-        const row = await this.db
-          .updateTable("device_machines")
-          .set({ revoked_at: sql<Date>`now()` })
-          .where("org_id", "=", d.org_id)
-          .where("device_id", "=", d.id)
-          .where("account_id", "=", accountId)
-          .where("revoked_at", "is", null)
-          .returning("id")
-          .executeTakeFirst();
-        if (!row) continue;
+        const machineId = await revokeEnrollment(
+          this.db.db,
+          this.outbox,
+          { ...scope, accountId },
+          "logout",
+          () => this.ceilings.publishDeviceUnderPlatform(scope),
+        );
+        if (!machineId) continue;
+        await invalidateServiceNetwork(this.db.db, this.outbox, d.org_id, d.id);
         await this.db
           .updateTable("devices")
           .set({ logged_out_at: sql<Date>`now()` })
@@ -252,13 +252,13 @@ export class AccountsService {
           orgId: d.org_id,
           action: "device.machine_revoked",
           target: d.id,
-          detail: { accountId, machineId: row.id, reason },
+          detail: { accountId, machineId, reason },
         });
         // The Redis-free admin CLI has no bus. Revocation is durable without this hint.
         const bus = this.bus;
         if (bus)
           afterCommit(() =>
-            bus.publish(deviceRevokedTopic(d.id), { machineId: row.id, reason: "revoked" }),
+            bus.publish(deviceRevokedTopic(d.id), { machineId, reason: "revoked" }),
           );
       }
       if (devices.length && reason !== "disabled")

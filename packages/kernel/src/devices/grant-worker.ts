@@ -465,7 +465,7 @@ export class GrantWorker {
     if (!(await this.lock(job))) return;
     const current = await this.db
       .selectFrom("device_machines as m")
-      .innerJoin("device_instances as i", (j) =>
+      .leftJoin("device_instances as i", (j) =>
         j.onRef("i.org_id", "=", "m.org_id").onRef("i.device_id", "=", "m.device_id"),
       )
       .select("i.handle")
@@ -474,7 +474,9 @@ export class GrantWorker {
       .where("m.device_id", "=", job.deviceId)
       .where("m.revoked_at", "is", null)
       .executeTakeFirst();
-    if (current?.handle?.id !== instance) {
+    // An exact stop still settles the original binding after its handle changes.
+    // A refresh, by contrast, requires a live matching instance.
+    if (!current || (job.kind === "refresh" && current.handle?.id !== instance)) {
       if (job.kind === "stop") {
         await this.db
           .deleteFrom("device_enrollment_debts")

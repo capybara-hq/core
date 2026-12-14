@@ -441,8 +441,8 @@ it("retains closed decisions through the tree stop and expires abandoned consent
   await sql`INSERT INTO capybara.devices (id,org_id,owner_kind,owner_account_id,name,provider)
     VALUES ('device',${target.orgId},'personal','owner','Device','test')`.execute(raw);
   await sql`INSERT INTO capybara.device_work_bindings
-    (id,org_id,device_id,account_id,instance_id,conversation_id,service,placement_id,tree_id,required_scope,status)
-    VALUES ('binding',${target.orgId},'device','owner','instance',${target.conversationId},'local-agents.agents','p','tree','{}','stopping')`.execute(
+    (id,org_id,device_id,account_id,instance_id,conversation_id,service,placement_id,tree_id,required_scope,status,machine_id,epoch)
+    VALUES ('binding',${target.orgId},'device','owner','instance',${target.conversationId},'local-agents.agents','p','tree','{}','stopping',gen_random_uuid(),'test')`.execute(
     raw,
   );
   await sql`INSERT INTO capybara.device_host_decisions
