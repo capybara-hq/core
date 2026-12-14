@@ -35,7 +35,14 @@ export {
   credentialPlacementKey,
 } from "./credential-placement.js";
 export * from "./ctx.js";
-export * from "./define-extension.js";
+export {
+  defineExtension,
+  EXTENSION_NAME_RE,
+  type ExtensionDefinition,
+  type ExtensionManifest,
+  ExtensionManifestError,
+  extensionDefinitionOf,
+} from "./define-extension.js";
 export * from "./device-controls.js";
 export {
   DEVICE_DEFAULT_STATE_PATH,
@@ -71,7 +78,22 @@ export {
   type PermissionDeclaration,
   type PermissionFlagDeclaration,
 } from "./permission-declarations.js";
-export * from "./permissions.js";
+export {
+  DEVICE_ACCESS_MAX_SERVICES,
+  ExtensionPermissionError,
+  type ExtensionPermissions,
+  ExtensionPointUnavailableError,
+  embedSurfaceProblems,
+  HOOK_MOUNT_POINTS,
+  type HookMountPoint,
+  PEOPLE_FIELDS,
+  PERMISSION_DECLARATION_KEYS,
+  PERMISSION_PURPOSE_MAX_CHARS,
+  type PeopleField,
+  type PermissionPurpose,
+  validatePermissions,
+  validateUiContributions,
+} from "./permissions.js";
 export * from "./platform-only.js";
 export * from "./plugin-manifest.js";
 export * from "./plugin-package.js";

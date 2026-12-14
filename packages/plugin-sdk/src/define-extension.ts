@@ -14,9 +14,9 @@ import {
   type PermissionDeclaration,
 } from "./permission-declarations.js";
 import {
+  checkPermissions,
   type ExtensionPermissions,
   embedSurfaceProblems,
-  validatePermissions,
   validateUiContributions,
 } from "./permissions.js";
 import type { UiContribution } from "./ui.js";
@@ -116,6 +116,14 @@ function checkRefs(label: string, refs: readonly string[], fail: (m: string) => 
 
 /** Validate the authoring manifest and supply the runtime with normalized declarations. */
 export function defineExtension(input: ExtensionDefinition): ExtensionManifest {
+  return checkDefinition(input, "runtime");
+}
+
+/** @internal The catalog must be able to describe an incompatible revision before activation. */
+export function checkDefinition(
+  input: ExtensionDefinition,
+  mode: "catalog" | "runtime",
+): ExtensionManifest {
   const authored = extensionDefinitionOf(input as ExtensionManifest);
   const m = authored;
   const plugin = typeof m?.name === "string" && m.name !== "" ? m.name : "<unnamed>";
@@ -173,7 +181,7 @@ export function defineExtension(input: ExtensionDefinition): ExtensionManifest {
     }
   }
   if (m.permissions !== undefined) {
-    const errs = validatePermissions(plugin, m.permissions, provides);
+    const errs = checkPermissions(plugin, m.permissions, provides, mode);
     if (errs.length > 0) fail(`invalid permissions: ${errs.join("; ")}`);
   }
   // structural ui problems only; slot resolution never fails the extension (UI slots spec §3.2)

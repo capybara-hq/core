@@ -407,18 +407,29 @@ export function validatePermissions(
   p: unknown,
   provides: readonly string[] = [],
 ): string[] {
+  return checkPermissions(plugin, p, provides, "runtime");
+}
+
+/** @internal Catalog inspection validates declarations without granting a runtime permission. */
+export function checkPermissions(
+  plugin: string,
+  p: unknown,
+  provides: readonly string[],
+  mode: "catalog" | "runtime",
+): string[] {
   if (p === undefined) return [];
   if (!isObj(p)) return ["permissions must be an object"];
   const normalized = normalizePermissionDeclarations(p);
   const value = normalized.permissions as Record<string, unknown>;
   const errs = normalized.errors;
-  return [...errs, ...validateNormalizedPermissions(plugin, value, provides)];
+  return [...errs, ...validateNormalizedPermissions(plugin, value, provides, mode)];
 }
 
 function validateNormalizedPermissions(
   plugin: string,
   p: Record<string, unknown>,
   provides: readonly string[],
+  mode: "catalog" | "runtime",
 ): string[] {
   const errs: string[] = [];
   for (const k of Object.keys(p)) {
@@ -714,7 +725,10 @@ function validateNormalizedPermissions(
         `permissions.dialIn must be { protocol: "<name>/<major>" } matching ${DIAL_IN_PROTOCOL_RE}`,
       );
     }
-    if (!provides.includes(DEVICE_PROVIDER_EXTENSION_POINT)) {
+    if (
+      !provides.includes(DEVICE_PROVIDER_EXTENSION_POINT) &&
+      !(mode === "catalog" && provides.some((ref) => ref.startsWith("device-provider@")))
+    ) {
       errs.push(`permissions.dialIn needs "${DEVICE_PROVIDER_EXTENSION_POINT}" in provides`);
     }
   }

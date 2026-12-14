@@ -127,6 +127,15 @@ acceptance ship as further rcs (`0.1.0-rc.1`, ...), and then everything is promo
   built), so the images of the round bake the round's plugins. Then the tag `v<version>` and its
   GitHub release.
 
+### Protocol 9 rollout
+
+Publish the core SDK release candidate first. During the interval before the plugin pin
+refresh, development and production kernels can boot with a refused `device-provider@1`
+plugin. Check the super admin plugin inventory for `incompatible_extension_point` and the
+offered and accepted versions. Devices using that plugin are unavailable until the refresh.
+Publish the plugins together against that SDK, refresh the core pins and verify the provider
+is active and accepts sign-in. Release `capybara-device` last.
+
 ### One commit pins what core takes from `capybara-hq/plugins`
 
 `marketplace.commit` in `packages/kernel/bootstrap.json` pins the npm versions and SHA-512 values

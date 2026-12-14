@@ -19,7 +19,7 @@ import {
   credentialPlacementsSchema,
 } from "./credential-placement.js";
 import {
-  defineExtension,
+  checkDefinition,
   EXTENSION_NAME_RE,
   type ExtensionDefinition,
 } from "./define-extension.js";
@@ -839,15 +839,18 @@ const schema = z
     // Name, version, sdk range, extension point refs, permissions, UI contributions: the same
     // rules as defineExtension (with a placeholder setup).
     try {
-      defineExtension({
-        ...(em as unknown as ExtensionDefinition),
-        config: undefined,
-        migrations:
-          em.tables === undefined
-            ? undefined
-            : { path: m.extension?.migrations ?? "", tables: em.tables },
-        setup() {},
-      } as unknown as ExtensionDefinition);
+      checkDefinition(
+        {
+          ...(em as unknown as ExtensionDefinition),
+          config: undefined,
+          migrations:
+            em.tables === undefined
+              ? undefined
+              : { path: m.extension?.migrations ?? "", tables: em.tables },
+          setup() {},
+        } as unknown as ExtensionDefinition,
+        "catalog",
+      );
     } catch (e) {
       issue(["extension", "manifest"], e instanceof Error ? e.message : String(e));
     }

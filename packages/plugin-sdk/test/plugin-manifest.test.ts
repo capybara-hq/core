@@ -69,6 +69,21 @@ const errorsOf = (json: unknown): string[] => {
   return "errors" in r ? r.errors : [];
 };
 
+it("preserves an incompatible provider for catalog inspection while refusing runtime dial-in", () => {
+  const permissions = { dialIn: { protocol: "local/1" } };
+  const provides = ["device-provider@1"] as const;
+  const raw = withExtension({}, { provides: [...provides], permissions });
+  expect(parsePluginManifest(raw)).toEqual(raw);
+  expect(validatePermissions("todo", permissions, provides)).toContain(
+    'permissions.dialIn needs "device-provider@2" in provides',
+  );
+  expect(
+    parsePluginManifest(
+      withExtension({}, { provides: [...provides], permissions: { dialIn: { protocol: "bad" } } }),
+    ),
+  ).toHaveProperty("errors");
+});
+
 describe("parsePluginManifest", () => {
   it("names the manifest file", () => {
     expect(PLUGIN_MANIFEST_FILE).toBe(".capybara-plugin/plugin.json");

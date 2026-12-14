@@ -208,6 +208,58 @@ afterAll(async () => {
   await Promise.all([pgc?.stop(), rd?.stop()]);
 });
 
+describe("an incompatible provider pin", () => {
+  afterAll(stopAll);
+
+  it("records the refusal without loading code and installs the next compatible pin", async () => {
+    await reset();
+    const bytes = await pluginTgz({
+      manifest: { name: "old-provider" },
+      extension: {
+        manifest: {
+          provides: ["device-provider@1"],
+          permissions: { dialIn: { protocol: "local/1" } },
+        },
+        entry: 'throw new Error("must never be evaluated")',
+      },
+    });
+    const other = { bytes: await lifePkg({ name: "alpha", version: "1.0.0" }), required: true };
+    const fx = await fixture([{ bytes, required: false }, other]);
+    const first = await boot(fx);
+    expect(first.app.get(ExtensionHost).current("alpha")).toBeDefined();
+    expect(await installs()).toEqual([expect.objectContaining({ name: "alpha" })]);
+    expect(await audits("bootstrap.completed")).toMatchObject([
+      {
+        detail: {
+          results: expect.arrayContaining([
+            {
+              name: "old-provider",
+              version: "1.0.0",
+              action: "refused",
+              leftDisabled: expect.objectContaining({
+                code: "incompatible_extension_point",
+                offered: "device-provider@1",
+                accepted: "device-provider@2",
+              }),
+            },
+          ]),
+        },
+      },
+    ]);
+    await stopAll();
+    await boot(fx);
+    expect(await audits("bootstrap.completed")).toHaveLength(1);
+    await stopAll();
+    const next = await boot(
+      await fixture([
+        { bytes: await lifePkg({ name: "old-provider", version: "2.0.0" }), required: false },
+        other,
+      ]),
+    );
+    expect(next.app.get(ExtensionHost).current("old-provider")?.manifest.version).toBe("2.0.0");
+  });
+});
+
 describe("a fresh deployment", () => {
   let fx: Awaited<ReturnType<typeof bootstrapFixture>>;
   let k: TestKernel;
