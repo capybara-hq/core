@@ -29,11 +29,19 @@ import { Placements } from "../src/services/placements.js";
 import { ServiceSupervisor } from "../src/services/supervisor.js";
 
 // Simulate procfs denying one file even on runners with permission to read it.
-const denied = vi.hoisted(() => ({ path: "", code: "EACCES" }));
+const denied = vi.hoisted(() => ({ path: "", code: "EACCES", vanished: 0 }));
 vi.mock("node:fs", async (original) => {
   const fs = await original<typeof import("node:fs")>();
   return {
     ...fs,
+    readdirSync: (...args: Parameters<typeof fs.readdirSync>) => {
+      const entries = fs.readdirSync(...args);
+      if (args[0] === "/proc" && denied.vanished > 0) {
+        denied.vanished--;
+        return [...entries, "99999999"];
+      }
+      return entries;
+    },
     readFileSync: (...args: Parameters<typeof fs.readFileSync>) => {
       if (args[0] === denied.path) throw Object.assign(Error("denied"), { code: denied.code });
       return fs.readFileSync(...args);
@@ -105,6 +113,8 @@ async function fixture(
                 const row = readProcessTable(helper)[0];
                 if (row && row.ppid !== parent) {
                   lostObservation(row.pid);
+                  // Another process can exit after /proc is listed, before its stat is read.
+                  if (process.platform === "linux") denied.vanished = 1;
                   return hostSessions();
                 }
               }
@@ -313,6 +323,9 @@ it.runIf(process.platform === "linux")(
     const kill = vi.fn(() => true as const);
     const sweep = () => sweepHostLeftovers(records, { confirmExit, kill });
     try {
+      denied.vanished = 8;
+      expect(() => hostSessions()).toThrow();
+      denied.vanished = 0;
       for (const code of ["EACCES", "EPERM"]) {
         denied.code = code;
         denied.path = `/proc/${process.pid}/environ`;

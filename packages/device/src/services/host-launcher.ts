@@ -385,6 +385,19 @@ export function hostSessions(): HostRow[] {
     return parseProcessTable(ps.stdout, true);
   }
   if (process.platform !== "linux") throw Error("Host session evidence unavailable");
+  // A process can exit between readdir and stat. Discard the entire partial
+  // snapshot so a child created during that interval is included on the next pass.
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return linuxHostSessions();
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (attempt >= 4 || (code !== "ENOENT" && code !== "ESRCH")) throw error;
+    }
+  }
+}
+
+function linuxHostSessions(): HostRow[] {
   const rows: HostRow[] = [];
   for (const name of readdirSync("/proc")) {
     if (!/^\d+$/.test(name)) continue;

@@ -80,6 +80,7 @@ export const expectedSkips = {
     "host-exit.test.ts > requires the selected scope to be readable and recursively empty on restart",
     "host-exit.test.ts > requires the selected subtree to be readable and recursively empty on restart",
     "host-exit.test.ts > reports the process fallback on a read-only Docker cgroup mount",
+    "host-exit.test.ts > uses independent session evidence for a protected unrelated environment only",
     "host-exit.test.ts > filters only flagged kernel threads and retains live user helpers",
     "host-exit.test.ts > awaits the real scope keeper on failed disposal without clearing debt",
     "operation-supervisor.test.ts > recovers Linux process-group handoff only after the last descendant exits (new session false)",
