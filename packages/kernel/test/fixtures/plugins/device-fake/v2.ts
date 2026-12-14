@@ -1098,6 +1098,12 @@ export function createDeviceFakeV2(options: DeviceFakeV2Options): DeviceProvider
       let kept = 0;
       let truncated = false;
       const out = (stream: 1 | 2, chunk: Buffer) => {
+        // Only the positional spool has a retention budget.
+        try {
+          if (artifact !== undefined) appendFileSync(artifact, chunk);
+        } catch {
+          // Artifact loss must not discard the independently retained spool.
+        }
         const room = req.maxOutputBytes - kept;
         if (chunk.byteLength > room) truncated = true;
         if (room <= 0) return;
@@ -1108,7 +1114,6 @@ export function createDeviceFakeV2(options: DeviceFakeV2Options): DeviceProvider
         header.writeUInt32BE(part.byteLength, 1);
         try {
           appendFileSync(file, Buffer.concat([header, part]));
-          if (artifact !== undefined) appendFileSync(artifact, part);
         } catch {
           // the instance was destroyed meanwhile
         }

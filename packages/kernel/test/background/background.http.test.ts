@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, open, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -416,6 +416,23 @@ describe("background task routes", () => {
     expect(Buffer.byteLength(body.text)).toBe(65_536);
     expect(body).toMatchObject({ truncated: true, source: "live" });
     expect(body.text).toBe("a".repeat(65_536));
+    const artifact = await open(
+      join(
+        fakeWorkspaceDir(root, t.instanceId as string),
+        t.outputPath.replace(/^\/workspace\//, ""),
+      ),
+      "r",
+    );
+    try {
+      const { size } = await artifact.stat();
+      expect(size).toBe(20_000_004);
+      const suffix = Buffer.alloc(4);
+      const { bytesRead } = await artifact.read(suffix, 0, suffix.length, size - suffix.length);
+      expect(bytesRead).toBe(suffix.length);
+      expect(suffix.toString()).toBe("END\n");
+    } finally {
+      await artifact.close();
+    }
   });
 
   it("with the sandbox suspended answers a finished task from its event and a running one with 409", async () => {
