@@ -19,6 +19,7 @@ ALTER TABLE device_work_bindings ADD CONSTRAINT device_work_origin CHECK (
 );
 -- Only the settlement verifier is retained. Attempts are single use across replicas.
 ALTER TABLE device_machines
+  ADD COLUMN IF NOT EXISTS debt_key_unavailable boolean NOT NULL DEFAULT false,
   ADD COLUMN IF NOT EXISTS debt_commitment text CHECK (debt_commitment ~ '^[0-9a-f]{64}$'),
   ADD COLUMN IF NOT EXISTS debt_attempt uuid,
   ADD COLUMN IF NOT EXISTS debt_attempt_at timestamptz,

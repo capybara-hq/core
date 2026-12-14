@@ -1495,6 +1495,7 @@ export interface DeviceInstancesTable {
  * what the kernel's former local provider kept here (a provider keeps its own machine facts).
  */
 export interface DeviceMachinesTable {
+  debt_key_unavailable: Generated<boolean>;
   debt_commitment: NullableText;
   debt_attempt: NullableText;
   debt_attempt_at: TsNullable;
