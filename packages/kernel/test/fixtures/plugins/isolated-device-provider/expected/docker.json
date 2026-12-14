@@ -1,4 +1,31 @@
 {
+  "secretExec": {
+    "request": {
+      "origin": "http://engine.invalid",
+      "method": "POST",
+      "path": "/v1.45/containers/c7/exec",
+      "headers": { "Content-Type": "application/json" },
+      "query": {},
+      "body": {
+        "Cmd": [
+          "/opt/cap/supervisor",
+          "exec",
+          "01d1a949-e568-7000-8000-000000000007",
+          "5000",
+          "printf ok"
+        ],
+        "WorkingDir": "/workspace",
+        "User": "1000:1000",
+        "Env": ["LANG=C.UTF-8", { "$secret": "secretEnv", "prefix": "DEMO_KEY=" }],
+        "AttachStdin": true,
+        "AttachStdout": true,
+        "AttachStderr": true,
+        "Tty": false,
+        "Privileged": false
+      }
+    },
+    "response": { "Id": "exec7" }
+  },
   "fileHelper": {
     "request": {
       "origin": "http://engine.invalid",

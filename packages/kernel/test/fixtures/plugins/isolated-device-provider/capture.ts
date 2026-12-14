@@ -13,7 +13,7 @@ function resolve(value: unknown, secrets: Secrets): unknown {
     const secret = secrets[value.$secret];
     if (!secret || ("bytes" in value && Buffer.byteLength(secret) !== value.bytes))
       throw new Error("Missing or invalid test secret");
-    return secret;
+    return "prefix" in value && typeof value.prefix === "string" ? value.prefix + secret : secret;
   }
   return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, resolve(v, secrets)]));
 }
@@ -64,6 +64,17 @@ export function capture<P extends keyof typeof profiles>(
   return {
     get requests() {
       return structuredClone(requests);
+    },
+    receiveJson(wire: string): unknown {
+      let actual: unknown;
+      try {
+        actual = JSON.parse(wire);
+      } catch {
+        // Parser messages can include a fragment of the actual payload.
+        requests.push({ rejected: true });
+        throw new Error("Malformed request");
+      }
+      return this.receive(actual);
     },
     receive(actual: unknown): unknown {
       const entry = script[next];

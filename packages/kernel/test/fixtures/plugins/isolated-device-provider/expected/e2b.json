@@ -1,4 +1,27 @@
 {
+  "secretExec": {
+    "request": {
+      "origin": "https://49983-sb7.example.invalid",
+      "method": "POST",
+      "path": "/process.Process/Start",
+      "headers": {
+        "X-Access-Token": { "$secret": "envdToken" },
+        "Authorization": { "$secret": "userAuth" },
+        "Content-Type": "application/connect+json"
+      },
+      "query": {},
+      "body": {
+        "process": {
+          "cmd": "/opt/cap/supervisor",
+          "args": ["exec", "01d1a949-e568-7000-8000-000000000007", "5000", "printf ok"],
+          "envs": { "LANG": "C.UTF-8", "DEMO_KEY": { "$secret": "secretEnv" } },
+          "cwd": "/workspace"
+        },
+        "stdin": true
+      }
+    },
+    "response": { "event": { "start": { "pid": 78 } } }
+  },
   "lookupNext": {
     "request": {
       "origin": "https://api.example.invalid",

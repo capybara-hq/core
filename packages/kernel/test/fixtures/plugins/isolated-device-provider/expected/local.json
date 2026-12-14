@@ -1,4 +1,50 @@
 {
+  "secretExec": {
+    "request": {
+      "deviceId": "d7",
+      "expectedConnectionId": "conn7",
+      "maxFrameBytes": 65536,
+      "frame": {
+        "type": "req",
+        "id": "r5",
+        "deadlineMs": 10000,
+        "transportBoundMs": 5000,
+        "body": {
+          "op": "exec",
+          "args": {
+            "command": "printf ok",
+            "cwd": "/workspace",
+            "env": { "LANG": "C.UTF-8", "DEMO_KEY": { "$secret": "secretEnv" } },
+            "timeoutMs": 5000,
+            "maxOutputBytes": 4096,
+            "tag": "01d1a949-e568-7000-8000-000000000007",
+            "actor": { "accountId": "a7", "conversationId": "conv7", "runId": "run7" },
+            "rules": { "writeRoots": ["/workspace"], "privateHosts": [], "publicNetwork": "open" },
+            "deadline": {
+              "lineageId": "l7",
+              "revision": 1,
+              "expiresAt": 2000000000000,
+              "remainingMs": 15000
+            }
+          }
+        }
+      }
+    },
+    "response": {
+      "type": "res",
+      "id": "r5",
+      "body": {
+        "ok": true,
+        "result": {
+          "exitCode": 0,
+          "timedOut": false,
+          "stdout": "ok",
+          "stderr": "",
+          "truncated": false
+        }
+      }
+    }
+  },
   "online": { "request": { "target": "online", "deviceId": "d7" }, "response": true },
   "capacity": {
     "request": { "target": "capacity", "deviceId": "d7" },
@@ -91,7 +137,7 @@
         "type": "req",
         "id": "r5",
         "deadlineMs": 10000,
-        "transportBoundMs": 50,
+        "transportBoundMs": 5000,
         "body": {
           "op": "exec",
           "args": {
@@ -137,7 +183,7 @@
         "type": "req",
         "id": "r6",
         "deadlineMs": 10000,
-        "transportBoundMs": 50,
+        "transportBoundMs": 5000,
         "body": {
           "op": "backgroundStart",
           "args": {
@@ -398,7 +444,7 @@
         "type": "req",
         "id": "r17",
         "deadlineMs": 10000,
-        "transportBoundMs": 50,
+        "transportBoundMs": 5000,
         "body": {
           "op": "refreshDeadline",
           "args": {
@@ -613,7 +659,7 @@
         "type": "req",
         "id": "r24",
         "deadlineMs": 10000,
-        "transportBoundMs": 50,
+        "transportBoundMs": 5000,
         "body": {
           "op": "service.network",
           "service": "demo.echo",
@@ -659,7 +705,7 @@
         "type": "req",
         "id": "r26",
         "deadlineMs": 10000,
-        "transportBoundMs": 50,
+        "transportBoundMs": 5000,
         "body": {
           "op": "service.request",
           "name": "local-agents.agents",
