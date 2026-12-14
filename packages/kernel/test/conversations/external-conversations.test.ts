@@ -664,6 +664,38 @@ describe("later calls", () => {
       ).statusCode,
     ).toBe(400);
     expect(callsOf(id, "answer")).toHaveLength(0);
+    const pat = await apiTokensFor(db).createPersonal(ownerId, { name: "cli" });
+    const mode = { deviceId: device, agent: "claude", mode: "auto", root: "/work" };
+    for (const [path, payload] of [
+      [url("req-1"), { optionId: "yes" }],
+      [url("req-1"), { optionId: "no" }],
+      [`/api/v1/orgs/${orgId}/conversations/${id}/local-mode`, mode],
+    ] as const) {
+      const result = await k.http.inject({
+        method: "POST",
+        url: path,
+        payload,
+        headers: { authorization: `Bearer ${pat.token}`, "x-capybara-csrf": "1" },
+      });
+      expect(result.statusCode, result.body).toBe(403);
+      expect(errCode(result)).toBe("auth.session_required");
+    }
+    const service = k.app.get(ExternalConversationsService);
+    await withOrgScope(orgId, async () => {
+      await expect(
+        service.answer(orgId, id, ownerId as never, "req-1", "yes"),
+      ).rejects.toMatchObject({ code: "auth.session_required" });
+      await expect(
+        service.changeLocalMode(orgId, id, ownerId as never, mode),
+      ).rejects.toMatchObject({ code: "auth.session_required" });
+      await expect(service.denyFromCard(orgId, id, otherId, "req-1", "no")).rejects.toMatchObject({
+        code: "conversation.not_found",
+      });
+      // This target has no kernel-verified local denial. A negative label conveys no authority.
+      await expect(service.denyFromCard(orgId, id, ownerId, "req-1", "no")).rejects.toMatchObject({
+        code: "conversation.request_closed",
+      });
+    });
     const unknown = await owner({
       method: "POST",
       url: url("req-2"),

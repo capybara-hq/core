@@ -934,13 +934,6 @@ export class ConversationsController {
     return { runId: await this.conversations.abort(org.orgId, id, p.account.id) };
   }
 
-  /**
-   * The person's answer to a local agent's request (`external_request`, local agents spec Part 2,
-   * call 8): 202 `{ event }`, the `external_request_answered` written once (the first answer wins;
-   * a second → 409 `conversation.request_answered`; one the target closed → 409
-   * `conversation.request_closed`) and the target's `answer` owed. An unknown request → 404
-   * `conversation.request_not_found`; an option it does not offer → 400.
-   */
   @Post(":id/local-mode")
   @SessionOnly()
   @OrgAction("agents.use")
@@ -950,9 +943,16 @@ export class ConversationsController {
     @Param("id") id: string,
     @ZBody(LocalModeDto) body: z.infer<typeof LocalMode>,
   ) {
-    return this.external.changeLocalMode(org.orgId, id, requireUser(p).account.id, body);
+    return this.external.changeLocalMode(org.orgId, id, p, body);
   }
 
+  /**
+   * The person's answer to a local agent's request (`external_request`, local agents spec Part 2,
+   * call 8): 202 `{ event }`, the `external_request_answered` written once (the first answer wins;
+   * a second → 409 `conversation.request_answered`; one the target closed → 409
+   * `conversation.request_closed`) and the target's `answer` owed. An unknown request → 404
+   * `conversation.request_not_found`; an option it does not offer → 400.
+   */
   @Post(":id/external-requests/:requestId")
   @SessionOnly()
   @HttpCode(202)
@@ -963,12 +963,11 @@ export class ConversationsController {
     @ZParam(ExternalRequestParamsDto) params: z.infer<typeof ExternalRequestParams>,
     @ZBody(ExternalAnswerBodyDto) body: z.infer<typeof ExternalAnswerBody>,
   ): Promise<{ event: ConversationEvent }> {
-    const p = requireUser(principal);
     return {
       event: await this.external.answer(
         org.orgId,
         params.id,
-        p.account.id,
+        principal,
         params.requestId,
         body.optionId,
       ),

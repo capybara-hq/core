@@ -38,6 +38,7 @@ import { ExtensionDisplayNames } from "../../extensions/display-name.js";
 import { ExtensionsModule } from "../../extensions/extensions.module.js";
 import { ExtensionPointDefaults, type PointProvider } from "../../extensions/point-defaults.js";
 import { audit } from "../../identity/audit.js";
+import { decisionSessionAccountId, type Principal } from "../../identity/principal.js";
 import { InboxItemsModule, InboxItemsService } from "../../inbox/inbox-items.service.js";
 import { KernelConfigService } from "../../infra/config/kernel-config.service.js";
 import { KernelDb } from "../../infra/database/kernel-db.js";
@@ -879,12 +880,13 @@ export class ExternalConversationsService {
   async answer(
     orgId: string,
     conversationId: string,
-    accountId: string,
+    principal: Principal,
     requestId: string,
     optionId: string,
   ): Promise<ConversationEvent> {
+    const accountId = decisionSessionAccountId(principal);
     await this.writableExternal(orgId, conversationId, accountId);
-    const event = await this.answerIn(orgId, conversationId, accountId, requestId, optionId);
+    const event = await this.answerIn(orgId, conversationId, accountId, requestId, optionId, "web");
     await this.eventLog.notify(conversationId, event.seq);
     return event;
   }
@@ -906,9 +908,10 @@ export class ExternalConversationsService {
   async changeLocalMode(
     orgId: string,
     conversationId: string,
-    accountId: string,
+    principal: Principal,
     body: { deviceId: string; agent: string; mode: string; root: string },
   ) {
+    const accountId = decisionSessionAccountId(principal);
     await this.writableExternal(orgId, conversationId, accountId);
     if (!(await this.confirmMode(orgId, conversationId, accountId, body)))
       throw new ApiError(
@@ -1009,7 +1012,7 @@ export class ExternalConversationsService {
     accountId: string,
     requestId: string,
     optionId: string,
-    route: "web" | "im" = "web",
+    route: "web" | "im",
   ): Promise<ConversationEvent> {
     const conv = await this.lockLive(orgId, conversationId);
     const req = await this.db
