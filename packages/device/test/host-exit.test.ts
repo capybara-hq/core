@@ -20,12 +20,26 @@ import {
   hostSessions,
   parseLinuxHostRow,
   readProcessTable,
+  readSweepProcesses,
   recordHostProcess,
   sweepHostLeftovers,
 } from "../src/services/host-launcher.js";
 import { serveServiceOp } from "../src/services/ops.js";
 import { Placements } from "../src/services/placements.js";
 import { ServiceSupervisor } from "../src/services/supervisor.js";
+
+// Simulate procfs denying one file even on runners with permission to read it.
+const denied = vi.hoisted(() => ({ path: "", code: "EACCES" }));
+vi.mock("node:fs", async (original) => {
+  const fs = await original<typeof import("node:fs")>();
+  return {
+    ...fs,
+    readFileSync: (...args: Parameters<typeof fs.readFileSync>) => {
+      if (args[0] === denied.path) throw Object.assign(Error("denied"), { code: denied.code });
+      return fs.readFileSync(...args);
+    },
+  };
+});
 
 const cleanups: (() => Promise<unknown>)[] = [];
 afterEach(async () => {
@@ -282,6 +296,80 @@ it.runIf(process.platform === "linux")(
       expect(() => parseLinuxHostRow(3, stat)).toThrow();
   },
 );
+
+it.runIf(process.platform === "linux")(
+  "uses independent session evidence for a protected unrelated environment only",
+  async () => {
+    const { records } = await fixture();
+    const rec = {
+      pid: 9999999,
+      pgid: 9999999,
+      startMs: 1,
+      entry: "main.cjs",
+      token: "ab".repeat(16),
+      observation: "quiesced" as const,
+    };
+    const confirmExit = vi.fn();
+    const kill = vi.fn(() => true as const);
+    const sweep = () => sweepHostLeftovers(records, { confirmExit, kill });
+    try {
+      for (const code of ["EACCES", "EPERM"]) {
+        denied.code = code;
+        denied.path = `/proc/${process.pid}/environ`;
+        recordHostProcess(records, KEY, rec);
+        expect(() => readSweepProcesses()).toThrow();
+        expect(sweep()).toEqual([]);
+        expect(confirmExit).toHaveBeenCalledWith(KEY, rec.token);
+        confirmExit.mockClear();
+
+        recordHostProcess(records, KEY, { ...rec, tracked: [process.pid] });
+        expect(sweep()).toBeNull();
+        recordHostProcess(records, KEY, rec);
+        denied.path = `/proc/${process.pid}/cmdline`;
+        expect(sweep()).toBeNull();
+        expect(confirmExit).not.toHaveBeenCalled();
+        expect(kill).not.toHaveBeenCalled();
+      }
+    } finally {
+      denied.path = "";
+      denied.code = "EACCES";
+    }
+  },
+);
+
+it("keeps an inaccessible environment pending for every related identity", async () => {
+  const { records } = await fixture();
+  const rec = {
+    pid: 500,
+    pgid: 500,
+    startMs: 1,
+    entry: "main.cjs",
+    token: "ab".repeat(16),
+    observation: "quiesced" as const,
+    tracked: [501],
+  };
+  recordHostProcess(records, KEY, rec);
+  const row = { pid: 502, ppid: 1, pgid: 502, sid: 502, ticks: "100" };
+  const deniedRow = { pid: 502, text: "other", environmentDenied: true as const };
+  const kill = vi.fn(() => true as const);
+  const confirmExit = vi.fn();
+  const check = (rows: ReturnType<typeof hostSessions>, proc = deniedRow) =>
+    sweepHostLeftovers(records, {
+      sessions: () => rows,
+      processes: () => [proc],
+      kill,
+      confirmExit,
+    });
+  expect(check([])).toBeNull();
+  for (const pid of [500, 501]) expect(check([{ ...row, pid }], { ...deniedRow, pid })).toBeNull();
+  for (const identity of [{ pgid: 500 }, { sid: 500 }, { ppid: 500 }, { ppid: 501 }])
+    expect(check([{ ...row, ...identity }])).toBeNull();
+  expect(check([row], { ...deniedRow, text: rec.token })).toBeNull();
+  expect(kill).not.toHaveBeenCalled();
+  expect(confirmExit).not.toHaveBeenCalled();
+  expect(check([row])).toEqual([]);
+  expect(confirmExit).toHaveBeenCalledWith(KEY, rec.token);
+});
 
 it("requires independent boot evidence for an unobserved exit", async () => {
   const { records } = await fixture();

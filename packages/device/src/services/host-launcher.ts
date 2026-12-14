@@ -153,6 +153,8 @@ export interface SweepProcess {
   pid: number;
   /** The command line, and its environment where the system shows it (`ps -E`). */
   text: string;
+  /** Linux exposed the command line but denied access to the environment. */
+  environmentDenied?: true;
 }
 
 /**
@@ -161,6 +163,12 @@ export interface SweepProcess {
  * line counts). Throws when `ps` fails.
  */
 export function readSweepProcesses(): SweepProcess[] {
+  return readProcesses("strict");
+}
+
+// Legacy callers have no independent session scan. Only track() can exclude
+// an unrelated process whose environment Linux protects (e.g. non-dumpable).
+function readProcesses(mode: "strict" | "with-sessions"): SweepProcess[] {
   if (process.platform === "linux") {
     const rows: SweepProcess[] = [];
     for (const name of readdirSync("/proc")) {
@@ -170,10 +178,16 @@ export function readSweepProcesses(): SweepProcess[] {
         if (statSync(dir).uid !== process.getuid?.()) continue;
         const cmd = readFileSync(join(dir, "cmdline"), "utf8");
         if (!cmd) continue;
-        rows.push({
-          pid: Number(name),
-          text: `${cmd} ${readFileSync(join(dir, "environ"), "utf8")}`,
-        });
+        try {
+          rows.push({
+            pid: Number(name),
+            text: `${cmd} ${readFileSync(join(dir, "environ"), "utf8")}`,
+          });
+        } catch (error) {
+          const code = (error as NodeJS.ErrnoException).code;
+          if (mode === "strict" || (code !== "EACCES" && code !== "EPERM")) throw error;
+          rows.push({ pid: Number(name), text: cmd, environmentDenied: true });
+        }
       } catch (error) {
         if (!["ENOENT", "ESRCH"].includes((error as NodeJS.ErrnoException).code ?? "")) throw error;
       }
@@ -400,7 +414,15 @@ function track(rec: HostProcessRecord, rows: HostRow[], processes: SweepProcess[
   // Never append a token-only PID to a session receipt. The process can
   // disappear between the two listings. Keep the last known identity pairs.
   const starts = { ...rec.starts };
-  const seen = new Set(rows.map((r) => r.pid));
+  const seen = new Map(rows.map((r) => [r.pid, r]));
+  // A missing environment is harmless only for an independently identified
+  // outsider. Record, token, group, session and descendant matches all veto it.
+  for (const p of processes) {
+    if (!p.environmentDenied) continue;
+    const row = seen.get(p.pid);
+    if (!row || p.pid === rec.pid || row.ppid === rec.pid || family.has(p.pid))
+      throw Error("Incomplete host process identity");
+  }
   let complete = !processes.some((p) => p.text.includes(rec.token) && !seen.has(p.pid));
   for (const row of rows)
     if (family.has(row.pid)) {
@@ -534,7 +556,7 @@ export function sweepHostLeftovers(
   }
   let processes: SweepProcess[];
   try {
-    processes = (o.processes ?? readSweepProcesses)();
+    processes = o.processes ? o.processes() : readProcesses("with-sessions");
   } catch (error) {
     // nothing is killed on a guess; the records stay for the next start
     o.warn?.(
@@ -761,7 +783,8 @@ export function hostServiceLauncher(o: HostServiceLauncherOptions): ServiceLaunc
                 throw Error("Host leader unavailable before stop");
               // Reviewed services keep every launcher in this session. A session
               // record permits another exit check, never confirmation on its own.
-              if (!track(registered, rows, readSweepProcesses())) throw Error("Incomplete family");
+              if (!track(registered, rows, readProcesses("with-sessions")))
+                throw Error("Incomplete family");
               const observed = registered.tracked?.every(
                 (pid) =>
                   rows.some((row) => row.pid === pid && row.sid === leader.pid) &&
@@ -807,7 +830,7 @@ export function hostServiceLauncher(o: HostServiceLauncherOptions): ServiceLaunc
         if (registered && (o.recordDir || req.hostLifecycle)) {
           const rows =
             process.platform === "darwin" ? await macOrphanProcesses.list() : hostSessions();
-          const commands = readSweepProcesses();
+          const commands = readProcesses("with-sessions");
           const complete = track(registered, rows, commands);
           if (
             !complete ||
