@@ -2377,3 +2377,78 @@ it("acknowledges a newer worker cutoff and refuses a stale worker refresh", asyn
     await worker.completion.catch(() => {});
   }
 });
+it("preserves normal exit 124 when managed output credit crosses the command deadline", async () => {
+  const f = await fixture();
+  let release!: () => void;
+  let exited!: () => void;
+  const credit = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const exit = new Promise<void>((resolve) => {
+    exited = resolve;
+  });
+  const timeoutMs = 1000;
+  let received = 0;
+  let launch = 0;
+  const worker = await startMacOperationWorker(
+    {
+      ...request(f.stateDir),
+      linuxReceiptPrefix: linuxReceiptPrefix(f.stateDir, "d"),
+      args: { command: "head -c 98304 /dev/zero; exit 124", timeoutMs, maxOutputBytes: 1000 },
+      onLaunch: async (identity) => {
+        launch = identity.launchedAtMs ?? Date.now();
+      },
+      onControl: (event) => {
+        if (event === "process-exit") exited();
+      },
+      onOutput: async (bytes) => {
+        received += bytes.length;
+        await credit;
+      },
+    },
+    signal,
+  );
+  try {
+    await worker.ready;
+    await exit;
+    await vi.waitFor(() => expect(received).toBeGreaterThan(0));
+    expect(received).toBeLessThan(98304);
+    await vi.waitFor(() => expect(Date.now()).toBeGreaterThan(launch + timeoutMs), {
+      timeout: 2 * timeoutMs,
+    });
+    release();
+    await expect(worker.completion).resolves.toMatchObject({ exitCode: 124, timedOut: false });
+    expect(received).toBe(98304);
+  } finally {
+    release();
+    await worker.cancel("test cleanup").catch(() => {});
+    await worker.completion.catch(() => {});
+  }
+});
+
+it.each(["grant", "command"])("classifies the first deadline to expire (%s)", async (first) => {
+  const f = await fixture();
+  const req: MacWorkerRequest = {
+    ...request(f.stateDir),
+    linuxReceiptPrefix: linuxReceiptPrefix(f.stateDir, "d"),
+    args: {
+      command: "exec /bin/sleep 30",
+      timeoutMs: first === "grant" ? 30000 : 600,
+      maxOutputBytes: 1000,
+    },
+    beforeLaunch: async () => {
+      req.grant = timedGrant(first === "grant" ? 600 : 30000);
+    },
+  };
+  const worker = await startMacOperationWorker(req, signal);
+  try {
+    await worker.ready;
+    await expect(worker.completion).resolves.toMatchObject({
+      exitCode: null,
+      timedOut: first === "command",
+    });
+  } finally {
+    await worker.cancel("test cleanup").catch(() => {});
+    await worker.completion.catch(() => {});
+  }
+});

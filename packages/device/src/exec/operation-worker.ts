@@ -278,7 +278,13 @@ const interfaces=()=>Object.values(networkInterfaces()).flatMap(entries=>entries
 const gate=${JSON.stringify(LAUNCH_GATE)};
 let permitted=false,guarded=false,guardianEvidence='';
 let manager,initialized=false,wrapped=false,closing=false,full=false,child,childClosed,timer,timedOut=false,killed=false,exited=false,forced=false,settling=false,settleTimer,closed=false,loaded;
-let cutoff,expiry,withdrawal;
+let cutoff,expiry,withdrawal,terminal;
+// A leader's exit, cancellation or timeout is final even while output and descendants drain.
+function finishCommand(cause){
+ if(terminal)return;
+ terminal=cause;clearTimeout(timer);clearTimeout(expiry);
+ timedOut=cause==='timeout';killed=cause==='cancelled';
+}
 function left(c){
  const dt=Number(process.hrtime.bigint())/1e6-c.mono;
  const wall=Date.now()-c.wall;
@@ -290,7 +296,7 @@ function enforce(){
  if(!cutoff||closed)return;
  const ms=left(cutoff);
  if(ms>0){expiry=setTimeout(enforce,Math.min(250,ms));return;}
- timedOut=true;
+ finishCommand('cancelled');
  try{signalOwned();settle();}catch{expiry=setTimeout(enforce,100);}
 }
 const owned=new Map(),signaled=new Set(),report={asks:new Set(),privateAccess:new Set()};
@@ -335,9 +341,12 @@ function signalOwned(signal='SIGKILL'){
  if(signal==='SIGTERM'&&process.platform==='darwin')stopTree(false);
  if(signal==='SIGKILL')for(const pid of stopTree())try{process.kill(pid,'SIGKILL');}catch{}for(const pid of owned.keys()){if(signaled.has(pid))continue;if(!signalGroup(pid,signal)||signal==='SIGKILL')signaled.add(pid);}}
 function settle(){
- if(!child||closed||settling||!exited||!(killed||timedOut||closing))return;settling=true;
+ if(!child||closed||settling||!exited)return;settling=true;
  const started=Date.now();let goneAt=0;
  const tick=()=>{
+  // A healthy sink may hold credit beyond the deadline. Only force a stalled
+  // pipe after the sink has drained, or when the owner explicitly cancels it.
+  if(credit&&!killed&&!timedOut&&!closing){settleTimer=setTimeout(tick,50);return;}
   let gone=false;try{gone=!signalGroup(child.pid,0);}catch{}
   const now=Date.now();if(gone&&!goneAt)goneAt=now;
   if((goneAt&&now-goneAt>=250)||now-started>=5000){
@@ -349,7 +358,7 @@ function settle(){
  settleTimer=setTimeout(tick,50);
 }
 async function stop(){
- if(closing)return;closing=true;
+ if(closing)return;closing=true;finishCommand('cancelled');
  if(credit){outputFailed=true;const pending=credit;credit=undefined;pending.reject(Error('Owned output channel closed'));child?.stdout.resume();}
  try{signalOwned();}catch(error){closing=false;send({event:'error',message:'Owned cancellation remains pending: '+error.code});return;}
  settle();await childClosed;owned.clear();await manager?.reset();process.disconnect?.();
@@ -389,14 +398,14 @@ process.on('message',async message=>{try{
   child.stdio[4].on('error',()=>{});
   child.stdio[4].once('data',data=>{if(permitted&&data.toString()==='R')send({event:'started',token:identity.token});});
   childClosed=new Promise(resolve=>child.once('close',async code=>{closed=true;clearTimeout(expiry);clearTimeout(timer);clearTimeout(settleTimer);await outputDone;
-   if(guarded&&(guardianEvidence.length!==65||!['!','S'].includes(guardianEvidence[64]))){send({event:'error',message:'Linux guardian did not confirm process-tree exit'});resolve();return;}
-   send({event:'completed',forced,code:guardianEvidence[64]==='S'?null:code,timedOut,killed,outputFailed,network:full?undefined:{asks:[...report.asks],privateAccess:[...report.privateAccess]}});resolve();}));
-  child.once('exit',code=>{exited=true;send({event:'process-exit',code,timedOut,killed});try{signalOwned();}catch(error){send({event:'error',message:'Owned group cleanup pending: '+error.code});}settle();});
+   if(guarded&&(guardianEvidence.length!==66||guardianEvidence[64]!=='E'||!['!','S'].includes(guardianEvidence[65]))){send({event:'error',message:'Linux guardian did not confirm process-tree exit'});resolve();return;}
+   send({event:'completed',forced,code:guardianEvidence[65]==='S'?null:code,timedOut,killed,outputFailed,network:full?undefined:{asks:[...report.asks],privateAccess:[...report.privateAccess]}});resolve();}));
+  child.once('exit',code=>{exited=true;finishCommand('exited');send({event:'process-exit',code,timedOut,killed});try{signalOwned();}catch(error){send({event:'error',message:'Owned group cleanup pending: '+error.code});}settle();});
   if(message.managed){
     if(child.stdout.readableHighWaterMark>65536)throw Error('Unbounded managed producer buffer');
     outputDone=collect(child.stdout);let diagnosticBytes=0;child.stderr.on('data',bytes=>{diagnosticBytes+=bytes.length;if(diagnosticBytes<=65536)send({event:'diagnostic',text:bytes.toString()});});
   }else for(const stream of ['stdout','stderr'])child[stream].on('data',bytes=>{child[stream].pause();if(!process.connected){child[stream].resume();return;}process.send({event:'output',stream,data:bytes.toString('base64')},()=>child[stream].resume());});
-  timer=setTimeout(()=>{timedOut=true;try{signalOwned();}catch(error){send({event:'error',message:'Owned timeout cancellation pending: '+error.code});}settle();},message.timeoutMs);
+  timer=setTimeout(()=>{finishCommand('timeout');try{signalOwned();}catch(error){send({event:'error',message:'Owned timeout cancellation pending: '+error.code});}settle();},message.timeoutMs);
   withdrawal=message.withdrawal;cutoff=message.cutoff;
   enforce();
   if(!guarded)send({event:'launched',...identity});
@@ -405,6 +414,7 @@ process.on('message',async message=>{try{
    for(const fd of [5,6])child.stdio[fd].on('error',()=>{});
    child.stdio[6].on('data',chunk=>{
     guardianEvidence+=chunk.toString('ascii');
+    if(guardianEvidence[64]==='E')finishCommand('exited');
     if(identity.session||guardianEvidence.length<64)return;
     identity.session={sid:child.pid,boot,commitment:guardianEvidence.slice(0,64)};
     send({event:'launched',...identity});
@@ -422,12 +432,12 @@ process.on('message',async message=>{try{
   child.stdio[3].end(Object.entries(message.extraEnv).map(([key,value])=>key+'='+value+'\\0').join('')+'\\0');
  }else if(message.type==='refresh-deadline'){
   const next=message.cutoff;
-  if(!permitted||closing||killed||exited||timedOut||!cutoff||!(left(cutoff)>0)||!(left(next)>0)||
+  if(!permitted||closing||terminal||!cutoff||!(left(cutoff)>0)||!(left(next)>0)||
     next.lineageId!==cutoff.lineageId||!(next.revision>cutoff.revision)||next.expiresAt<cutoff.expiresAt)
       throw Error('Invalid or expired worker refresh');
   cutoff=next;enforce();send({event:'refreshed-'+next.revision});
  }else if(message.type==='cancel'){
-  killed=true;try{if(message.graceMs>0&&child){signalOwned('SIGTERM');const force=setTimeout(()=>{try{signalOwned();}catch(error){send({event:'error',message:'Owned graceful cancellation pending: '+error.code});}},message.graceMs);childClosed.finally(()=>clearTimeout(force));}else signalOwned();send({event:'cancelled',ok:true});}catch(error){send({event:'cancelled',ok:false,message:'Owned cancellation pending: '+error.code});}settle();
+  finishCommand('cancelled');try{if(message.graceMs>0&&child){signalOwned('SIGTERM');const force=setTimeout(()=>{try{signalOwned();}catch(error){send({event:'error',message:'Owned graceful cancellation pending: '+error.code});}},message.graceMs);childClosed.finally(()=>clearTimeout(force));}else signalOwned();send({event:'cancelled',ok:true});}catch(error){send({event:'cancelled',ok:false,message:'Owned cancellation pending: '+error.code});}settle();
  }else if(message.type==='register'){
   if(!Number.isSafeInteger(message.pid)||message.pid<=1||typeof message.token!=='string')throw Error('Invalid trusted launch identity');
   owned.set(message.pid,message.token);send({event:'registered'});

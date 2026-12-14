@@ -148,6 +148,11 @@ while not os.waitid(os.P_PID, leader, os.WEXITED | os.WNOWAIT | os.WNOHANG):
         send(-leader, sig)
         if sig == signal.SIGKILL:
             send(leader, sig)
+# Stop the command clock now. Only the final marker below proves tree cleanup.
+try:
+    os.write(6, b"E")
+except BrokenPipeError:
+    pass
 send(-leader, signal.SIGKILL)
 _, status = os.waitpid(leader, 0)
 
