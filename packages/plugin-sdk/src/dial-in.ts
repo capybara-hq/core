@@ -3,12 +3,17 @@
  * serve one device of a `device-provider@2` extension that declares `permissions.dialIn`. The
  * kernel signs the machine in, holds its socket on the gateway role, bounds every frame by the
  * negotiated size and relays the frames' opaque `body` between the machine and the device's
- * provider. It never reads a body: what a body means is the provider's protocol, named by
- * `permissions.dialIn.protocol` and by the machine's hello.
+ * provider. The gateway consumes reserved network access observations itself on
+ * authenticated device connections. Never forward those observations to a plugin.
  */
 
 import { z } from "zod";
+import { memberCount } from "./device-control-fields.js";
 import type { DeviceStream } from "./device-provider.js";
+import {
+  type ServiceNetworkAccessAck,
+  serviceNetworkAccessAckSchema,
+} from "./service-network-access.js";
 
 /**
  * A dial-in protocol: `<name>/<major>`, a lower-case name of 1 to 41 characters and a major
@@ -77,7 +82,12 @@ export type DialInKernelFrame =
    * The kernel supplies the enrollment fence and a fresh challenge for this attempt.
    * Failed, missing, late or mismatched replies keep the machine unavailable.
    */
-  | { type: "settle"; fence: string; challenge: string }
+  | {
+      type: "settle";
+      fence: string;
+      challenge: string;
+      evidence: { bootId: string; operationIds: string[] };
+    }
   /**
    * The kernel accepted the hello (the provider's `onHello` answered ok). `maxFrameBytes` is the
    * connection's effective frame capacity: the smaller of the machine's `transport.maxFrameBytes`
@@ -105,6 +115,7 @@ export type DialInKernelFrame =
   | { type: "stop"; reason: "drain" | "stop" }
   /** Opens a stream on the machine; `body` names the target in the provider's protocol. */
   | { type: "stream-open"; streamId: string; body: unknown }
+  | ServiceNetworkAccessAck
   | DialInStreamFrame;
 
 /** A machine frame that is not a valid dial-in envelope. The kernel closes the socket on it. */
@@ -174,11 +185,21 @@ const machineFrame = z.discriminatedUnion("type", [
 /**
  * Strictly parses one machine frame: the text must be at most `maxBytes` UTF-8 bytes (checked
  * before `JSON.parse`), an object of a known `type` with exactly that type's keys. `body` is kept
- * as parsed, never inspected. Throws {@link DialInProtocolError}; a `maxBytes` that is not a
- * positive integer throws a `RangeError`.
+ * as parsed. Reserved audit observations reject duplicate fields. Throws {@link DialInProtocolError}.
+ * A `maxBytes` that is not a positive integer throws a `RangeError`.
  */
 export function parseDialInMachineFrame(text: string, maxBytes: number): DialInMachineFrame {
-  return parseFrame(machineFrame, text, maxBytes) as DialInMachineFrame;
+  const frame = parseFrame(machineFrame, text, maxBytes) as DialInMachineFrame;
+  if (
+    frame.type === "event" &&
+    typeof frame.body === "object" &&
+    frame.body !== null &&
+    "type" in frame.body &&
+    frame.body.type === "service.network.access" &&
+    memberCount(text) !== 2 + Object.keys(frame.body).length
+  )
+    throw new DialInProtocolError("Invalid network access event members");
+  return frame;
 }
 
 function parseFrame(schema: z.ZodType, text: string, maxBytes: number): unknown {
@@ -205,16 +226,15 @@ function parseFrame(schema: z.ZodType, text: string, maxBytes: number): unknown 
     "type" in parsed &&
     (parsed.type === "settle" || parsed.type === "settled")
   ) {
-    checkSettlementMembers(text, Object.keys(parsed).length);
+    checkSettlementMembers(text, Object.keys(parsed).length + (parsed.type === "settle" ? 2 : 0));
   }
   return r.data;
 }
 
 // JSON.parse has validated the syntax and collapsed equal decoded names, including escapes.
-// Each top-level member has exactly one unquoted colon. More than the distinct key count
+// Each object member has exactly one unquoted colon. More than the distinct key count
 // means an earlier value was overwritten, even if it was an entire nested object.
 function checkSettlementMembers(text: string, distinct: number): void {
-  let depth = 0;
   let quoted = false;
   let members = 0;
   for (let i = 0; i < text.length; i++) {
@@ -223,15 +243,24 @@ function checkSettlementMembers(text: string, distinct: number): void {
       if (c === "\\") i++;
       else if (c === '"') quoted = false;
     } else if (c === '"') quoted = true;
-    else if (c === "{" || c === "[") depth++;
-    else if (c === "}" || c === "]") depth--;
-    else if (c === ":" && depth === 1) members++;
+    else if (c === ":") members++;
   }
   if (members !== distinct) throw new DialInProtocolError("duplicate settlement member");
 }
 
 const kernelFrame = z.discriminatedUnion("type", [
-  z.strictObject({ type: z.literal("settle"), ...settlement }),
+  z.strictObject({
+    type: z.literal("settle"),
+    ...settlement,
+    evidence: z.strictObject({
+      bootId: id,
+      operationIds: z
+        .array(id)
+        .min(1)
+        .max(4096)
+        .refine((ids) => new Set(ids).size === ids.length),
+    }),
+  }),
   z.strictObject({
     type: z.literal("ready"),
     connectionId: id,
@@ -248,6 +277,7 @@ const kernelFrame = z.discriminatedUnion("type", [
   z.strictObject({ type: z.literal("cancel"), id }),
   z.strictObject({ type: z.literal("stop"), reason: z.enum(["drain", "stop"]) }),
   z.strictObject({ type: z.literal("stream-open"), streamId: id, body }),
+  serviceNetworkAccessAckSchema,
   ...streamFrames,
 ]);
 
@@ -258,7 +288,13 @@ const kernelFrame = z.discriminatedUnion("type", [
  * that is not a positive integer throws a `RangeError`.
  */
 export function parseDialInKernelFrame(text: string, maxBytes: number): DialInKernelFrame {
-  return parseFrame(kernelFrame, text, maxBytes) as DialInKernelFrame;
+  const frame = parseFrame(kernelFrame, text, maxBytes) as DialInKernelFrame;
+  if (
+    frame.type === "service.network.access.ack" &&
+    memberCount(text) !== Object.keys(frame).length
+  )
+    throw new DialInProtocolError("Duplicate network access receipt member");
+  return frame;
 }
 
 /** The first byte of a binary `stream-data` message (the only binary dial-in message). */

@@ -49,6 +49,7 @@ import {
   parseMachineConsent,
   parseOperationRules,
 } from "./device-rules.js";
+import { parseServiceNetworkAccess, type ServiceNetworkAccess } from "./service-network-access.js";
 /**
  * The major version of {@link DEVICE_DIAL_IN_PROTOCOL}. Protocol 9 is `device-provider@2` on the
  * wire: every work request carries its rules, and there are no operation scopes, no instance
@@ -854,7 +855,7 @@ export interface DeviceBodies {
   hello: DeviceHello;
   req: DeviceRequestBody;
   res: DeviceResponseBody;
-  event: DeviceConsentChanged;
+  event: DeviceConsentChanged | ServiceNetworkAccess;
 }
 
 function requestBody(value: unknown): DeviceRequestBody {
@@ -933,6 +934,7 @@ function responseBody(value: unknown): DeviceResponseBody {
 
 function eventBody(value: unknown): DeviceBodies["event"] {
   const o = obj(value, "event body");
+  if (o.type === "service.network.access") return wire(() => parseServiceNetworkAccess(o));
   if (o.type !== "consent") throw new DeviceProtocolError("Unknown event type");
   keys(o, ["type", "consent"]);
   return freeze({ type: "consent", consent: consent(o.consent) });
