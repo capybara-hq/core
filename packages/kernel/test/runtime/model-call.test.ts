@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
 import {
   ModelError,
@@ -655,19 +656,21 @@ describe("runModelStep", () => {
   });
 
   /**
-   * Intercepts the retry-after wait (the only 30 s timer) so a test can fire it by hand: faking
-   * every timer starves the database driver, and a real 30 s wait is a fixed sleep.
+   * Capture the 30 s retry only within this step. Background jobs can schedule the same delay,
+   * and faking every timer would starve the database driver.
    */
   const captureRetryWait = () => {
+    const inStep = new AsyncLocalStorage<true>();
     const waits: { fire: () => void; cleared: boolean }[] = [];
     const real = globalThis.setTimeout;
     const realClear = globalThis.clearTimeout;
     const set = vi.spyOn(globalThis, "setTimeout").mockImplementation(((
-      fn: () => void,
+      fn: (...args: unknown[]) => void,
       ms?: number,
+      ...args: unknown[]
     ) => {
-      if (ms !== 30_000) return real(fn, ms);
-      const w = { fire: fn, cleared: false };
+      if (ms !== 30_000 || !inStep.getStore()) return real(fn, ms, ...args);
+      const w = { fire: () => fn(...args), cleared: false };
       waits.push(w);
       return w as unknown as NodeJS.Timeout;
     }) as typeof setTimeout);
@@ -681,10 +684,12 @@ describe("runModelStep", () => {
       return waits[0] as { fire: () => void; cleared: boolean };
     };
     return {
+      step: (over: Parameters<typeof step>[0]) => inStep.run(true, () => step(over)),
       arrived,
       restore: () => {
         set.mockRestore();
         clear.mockRestore();
+        inStep.disable();
       },
     };
   };
@@ -701,7 +706,7 @@ describe("runModelStep", () => {
     const background = setTimeout(() => {}, 30_000);
     try {
       background.unref();
-      const pending = step({
+      const pending = timers.step({
         agent: agentWith({ model: { provider: "stub", model: "flaky" } }),
         deadline: Date.now() + 120_000,
       });
@@ -726,7 +731,9 @@ describe("runModelStep", () => {
     await say("hi");
     const timers = captureRetryWait();
     try {
-      const pending = step({ agent: agentWith({ model: { provider: "stub", model: "flaky" } }) });
+      const pending = timers.step({
+        agent: agentWith({ model: { provider: "stub", model: "flaky" } }),
+      });
       const wait = await timers.arrived();
       expect(n).toBe(1);
       wait.fire();
@@ -773,7 +780,7 @@ describe("runModelStep", () => {
     const ac = new AbortController();
     const timers = captureRetryWait();
     try {
-      const pending = step({
+      const pending = timers.step({
         signal: ac.signal,
         agent: agentWith({ model: { provider: "stub", model: "busy" } }),
         deadline: Date.now() + 120_000,
