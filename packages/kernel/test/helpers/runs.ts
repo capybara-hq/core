@@ -416,6 +416,28 @@ export async function enableDeviceProviders(
   }
 }
 
+/** A fixture can serve before this replica sees its committed grants. Refresh before
+ * direct ctx calls so a delayed poll cannot invalidate their lease mid-write. */
+export async function observeFixtureGrants(k: Pick<TestKernel, "app">): Promise<void> {
+  // biome-ignore lint/complexity/useLiteralKeys: drive the replica's real grant poll.
+  expect(await k.app.get(ExtensionHost)["grantEpoch"].refreshAfterCommit()).toBeDefined();
+}
+
+/** Toggle an existing fixture switch and settle the epoch before using the restored grant. */
+export async function setFixtureExtensionEnabled<DB>(
+  k: Pick<TestKernel, "app">,
+  db: Kysely<DB>,
+  orgId: string,
+  plugin: string,
+  enabled: boolean,
+): Promise<void> {
+  await withOrgScope(orgId, () =>
+    sql`UPDATE capybara.component_org_switches SET enabled = ${enabled}
+      WHERE kind = 'extension' AND component_id = ${plugin} AND org_id = ${orgId}`.execute(db),
+  );
+  if (enabled) await observeFixtureGrants(k);
+}
+
 /** Switches the named extensions on in `orgId` (a row of the org's own switch). */
 export async function enableExtensions(
   // biome-ignore lint/suspicious/noExplicitAny: any pool handle

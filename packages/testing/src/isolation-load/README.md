@@ -156,7 +156,9 @@ on 127.0.0.1. It runs from a core checkout only.
   Engine and a test-only pin for the model archive's exact name, version, point and SHA-512.
   The replica checks the actual provider placement before accepting samples.
 - **Load** (§1 rules, `load-model.ts`): one closed-loop model stream per steady run (2% of
-  members), Poisson connector calls at 0.2 per run per second, Poisson inbound channel events at
+  members). Comparisons pin at most seven streams per replica to stay below the original
+  eight-connection HTTP/1.1 pool. Capacity steps keep their full steady and burst loads.
+  Both use Poisson connector calls at 0.2 per run per second, Poisson inbound channel events at
   0.002 per member per second. Members are drawn from a Zipf distribution (exponent 1.1). The
   second half of the steady window adds the heavy principals: automations making back-to-back
   connector calls at a fixed concurrency. Cold-grant probes are spread over the window. Each fences
@@ -198,8 +200,8 @@ Budgets (D3): warm p95 ≤ 5 ms and p99 ≤ 10 ms, cold p95 ≤ 20 ms and p99 �
 and revocation on the sibling replica within 5 s. The absolute budget for the isolated arm's
 member p95 rise is 20%. It is marked `invalid: host/harness saturated` when control rises by
 more than 20%. This also invalidates both model comparisons while retaining their measurements.
-Without a heavy phase or a measured fairness rise, control first-delta p95 above four paced
-intervals invalidates both model budgets. Each arm needs one first-delta and throughput sample
+Independently, control first-delta p95 above four paced intervals (200 ms at 20/s, zero
+scripted initial delay) invalidates both model budgets even with a heavy phase. Each arm needs one first-delta and throughput sample
 per successful warm model call whenever streams are offered. Missing or mismatched samples
 and control failures end the run. The CI profile requires zero failed steady model calls.
 The isolated-minus-control rise check always reports PASS or MISS against

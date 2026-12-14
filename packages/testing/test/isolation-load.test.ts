@@ -31,6 +31,7 @@ import {
   principalDeferrals,
 } from "../src/isolation-load/host-metrics.js";
 import {
+  comparisonReplicas,
   orgLoad,
   poissonGapMs,
   seededRandom,
@@ -259,6 +260,15 @@ describe("load model (isolation capacity spec §1)", () => {
       toolInvocationsPerSecond: 4,
       inboundEventsPerSecond: 2,
     });
+  });
+
+  it("pins at most seven closed-loop model streams to each comparison replica", () => {
+    const load = steadyLoad(1000);
+    const replicas = comparisonReplicas(load.modelStreams, 2);
+    expect(replicas).toEqual(Array.from({ length: 14 }, (_, i) => i % 2));
+    expect(comparisonReplicas(3, 2)).toEqual([0, 1, 0]);
+    expect(comparisonReplicas(20, 3)).toHaveLength(20);
+    expect(load.modelStreams).toBe(20);
   });
 
   it("draws a reproducible Zipf population with a heavy head", () => {
@@ -733,12 +743,12 @@ describe("report", () => {
       }
     }
   });
-  it("uses four paced intervals for model saturation without a heavy phase", () => {
+  it("uses four paced intervals for model saturation with or without a heavy phase", () => {
     const control = arm("control", 0);
     const isolated = arm("isolated", 0);
-    for (const rise of [null, 0]) {
+    for (const rise of [null, 0, -0.1956]) {
       control.fairness.rise = rise;
-      control.heavy.calls = rise === null ? 1 : 0;
+      control.heavy.calls = rise === 0 ? 0 : 1;
       for (const tokensPerSecond of [10, 20]) {
         const bound = (4 * 1000) / tokensPerSecond;
         for (const delay of [bound, bound + 1]) {

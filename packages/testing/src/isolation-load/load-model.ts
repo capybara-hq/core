@@ -70,6 +70,11 @@ export function steadyLoad(members: number): OfferedLoad {
   };
 }
 
+/** Keep one slot free even on the original eight-connection H1 pool. Capacity steps bypass this. */
+export function comparisonReplicas(streams: number, replicas: number): number[] {
+  return Array.from({ length: Math.min(streams, 7 * replicas) }, (_, index) => index % replicas);
+}
+
 /** Burst: runs at 3% of members. */
 export function burstLoad(members: number): OfferedLoad {
   const load = orgLoad(members);
