@@ -1934,13 +1934,15 @@ function channelResolution() {
 
 describe("in-process HTTP accounting", () => {
   it.each([true, false])(
-    "counts compressed response bytes with pooling=%s",
+    "counts streamed request and compressed response bytes with pooling=%s",
     async (reuseConnections) => {
       const lifetime = new AbortController();
       const usage = vi.fn();
       const text = "消息".repeat(1000);
       const payload = gzipSync(text);
-      handler = async (_req, res) => {
+      const received: Buffer[] = [];
+      handler = async (req, res) => {
+        for await (const chunk of req) received.push(chunk);
         res.setHeader("content-encoding", "gzip");
         res.end(payload);
       };
@@ -1955,13 +1957,29 @@ describe("in-process HTTP accounting", () => {
         privateEndpointGranted: async () => ({ allowed: false, reason: "ungranted" }),
       });
       try {
-        const response = await net.fetch(
-          `https://public.example:${tlsPort}/`,
-          {},
-          { orgId: "org" },
-        );
+        const init: RequestInit = {
+          method: "POST",
+          duplex: "half",
+          body: new ReadableStream<Uint8Array>({
+            start(controller) {
+              controller.enqueue(Buffer.from("消息"));
+              controller.enqueue(Uint8Array.of(0, 255));
+              controller.close();
+            },
+          }),
+        };
+        const response = await net.fetch(`https://public.example:${tlsPort}/`, init, {
+          orgId: "org",
+        });
         expect(await response.text()).toBe(text);
-        expect(usage.mock.calls).toEqual([["org", "fixture", "in", payload.byteLength]]);
+        expect(usage.mock.calls.filter((c) => c[2] === "in")).toEqual([
+          ["org", "fixture", "in", payload.byteLength],
+        ]);
+        const wire = Buffer.concat(received);
+        expect(wire).toEqual(Buffer.concat([Buffer.from("消息"), Buffer.from([0, 255])]));
+        const sent = usage.mock.calls.filter((c) => c[2] === "out");
+        expect(sent.every(([org, plugin]) => org === "org" && plugin === "fixture")).toBe(true);
+        expect(sent.reduce((sum, c) => sum + c[3], 0)).toBe(wire.byteLength);
       } finally {
         lifetime.abort();
       }

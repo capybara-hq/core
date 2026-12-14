@@ -452,8 +452,9 @@ in `net_bytes_in` / `net_bytes_out` (`extension_usage`), not only an isolated ex
 **HTTP response bodies use wire bytes.** For both isolated and in-process extensions,
 `ctx.net.fetch` charges the calling organization and plugin for the encoded response body in
 `net_bytes_in`. A gzip response counts at its compressed size. HTTP headers, transport framing
-and RPC copies are excluded. Isolated channel HTTP also counts encoded request bodies, including
-multipart boundaries, in `net_bytes_out`.
+and RPC copies are excluded. In-process HTTP and isolated channel HTTP count transmitted
+request bodies, including streamed chunks and multipart boundaries, in `net_bytes_out`. Ordinary
+isolated fetches continue to count their encoded request body once in the broker.
 
 `capybara bootstrap` (the compose `init` container) and a starting kernel check object-store-s3
 before they install anything. If its platform endpoint is private and has no alias, they log a

@@ -467,17 +467,6 @@ type OpenUpgrade = {
   close(close: KernelClose): void;
 };
 
-/** The bytes of a request body whose size is known up front; a stream is counted as it is read. */
-function requestBytes(body: RequestInit["body"] | undefined): number {
-  if (body == null) return 0;
-  if (typeof body === "string") return Buffer.byteLength(body);
-  if (body instanceof ArrayBuffer) return body.byteLength;
-  if (ArrayBuffer.isView(body)) return body.byteLength;
-  if (body instanceof Blob) return body.size;
-  if (body instanceof URLSearchParams) return Buffer.byteLength(body.toString());
-  return 0;
-}
-
 /** Validates extension-supplied handshake headers: the kernel owns the framing ones. */
 function handshakeHeaders(init: RequestInit["headers"] | undefined, websocket: boolean): Headers {
   const headers = new Headers(init);
@@ -611,27 +600,24 @@ export function createExtensionNet(
     // Only ordinary isolated request bodies are metered by the RPC broker.
     const inProcess = deps.isolated !== true;
     const owner = orgs[0] ?? orgs[1];
-    // The multipart boundary is chosen by the transport. Keep counts per request,
-    // including when a plugin sends the same form concurrently.
+    // Aggregate in-process chunks per request, even when the same body is sent concurrently.
     let encoded = 0;
     let settled = false;
-    const onMultipartChunk =
-      inProcess && credential === undefined && init?.body instanceof FormData
-        ? (bytes: number) => {
-            if (settled) meter(owner, "out", bytes);
-            else encoded += bytes;
-          }
-        : undefined;
     const accounting: HttpAccounting = {
       onResponseBytes: (bytes) => meter(owner, "in", bytes),
     };
-    if (deps.isolated && source === "channel") {
+    if (inProcess) {
+      accounting.onRequestBytes = (bytes) => {
+        if (settled) meter(owner, "out", bytes);
+        else encoded += bytes;
+      };
+    } else if (source === "channel") {
       accounting.onRequestBytes = (bytes) => meter(owner, "out", bytes);
-    } else if (onMultipartChunk) accounting.onRequestBytes = onMultipartChunk;
+    }
     const guard = pool ? new AbortController() : undefined;
     if (guard) pending.set(guard, orgs);
     try {
-      const response = await fetch(
+      return await fetch(
         url,
         init,
         opts,
@@ -643,9 +629,6 @@ export function createExtensionNet(
         accounting,
         guard?.signal,
       );
-      if (!inProcess || credential !== undefined) return response;
-      if (!onMultipartChunk) meter(owner, "out", requestBytes(init?.body));
-      return response;
     } finally {
       if (guard) pending.delete(guard);
       // A disconnect or a refused redirect can follow a partial or complete upload.
@@ -1786,7 +1769,7 @@ export function createExtensionNet(
         answer.socket?.destroy();
         throw engineDenied();
       }
-      meter(owner, "out", requestBytes(body));
+      meter(owner, "out", Buffer.byteLength(body ?? ""));
       meter(owner, "in", answer.bytes.length);
       const status = answer.status;
       if (upgrade) {
