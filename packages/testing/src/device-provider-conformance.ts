@@ -451,12 +451,54 @@ export function probeReader(
     }
     return text;
   }
-  async function afterNarrowing(mark: number, source: Pick<DeviceProvider, "backgroundStatus">) {
-    const lines = linesAfter(await poll(), mark);
+  async function challengeNarrowing(
+    source: Pick<DeviceProvider, "backgroundStatus">,
+    challenge: () => Promise<void>,
+  ): Promise<() => Promise<("reached" | "refused")[] | undefined>> {
+    // A stale request can widen the network even if rejected. Fix the observation
+    // offset before issuing it, and never move that offset after the challenge.
+    const state = async () => (await source.backgroundStatus(h, { tag }, signal())).state;
+    const before = await state();
+    if (before === "exited") {
+      // The narrowing may have stopped the command. Its retained pages predate
+      // the challenge. Require stable EOF and an independently confirmed exit.
+      const stopped = await finish();
+      await challenge();
+      return async () => {
+        if ((await state()) !== "exited" || (await finish()) !== stopped)
+          throw new ProbeReadError("inconclusive: stopped probe changed after the stale request");
+        return [];
+      };
+    }
+    if (before !== "running")
+      throw new ProbeReadError("inconclusive: unknown probe before challenge");
+    const mark = await boundary();
+    if ((await state()) !== "running")
+      throw new ProbeReadError("inconclusive: probe exited during narrowing lookahead");
+    await challenge();
+    // Refusals queued during the challenge cannot prove that a surviving loop is
+    // still restricted. Only the positive evidence of progress needs a later offset.
+    const progress = await boundary();
+    return () => afterNarrowing(mark, source, progress);
+  }
+  async function afterNarrowing(
+    mark: number,
+    source: Pick<DeviceProvider, "backgroundStatus">,
+    progress = mark,
+  ) {
+    const output = await poll();
+    const lines = linesAfter(output, mark);
     if (lines.includes("reached")) return lines;
+    const advanced = linesAfter(output, progress).length >= 3;
+    if (advanced) await throughBoundary(provider);
     const status = await source.backgroundStatus(h, { tag }, signal());
-    if (status.state === "exited") return linesAfter(await finish(), mark);
-    return status.state === "running" && lines.length >= 3 ? lines : undefined;
+    if (status.state === "exited") {
+      const final = await finish();
+      if (final.length < mark)
+        throw new ProbeReadError("inconclusive: probe ended before the verified offset");
+      return linesAfter(final, mark);
+    }
+    return status.state === "running" && advanced ? linesAfter(text, mark) : undefined;
   }
   // A short page can leave old results queued. Find a verified empty offset without
   // advancing the sequential cursor past evidence or chasing a continuously growing tail.
@@ -472,8 +514,9 @@ export function probeReader(
       if (high === limit)
         throw new ProbeReadError("cannot establish probe transition within budget");
     }
-    // Tighten the upper bound so a large backlog does not delay new observations.
-    while (high - low > 4) {
+    // Never leave a gap beyond EOF. A new reach could fit in the skipped fragment.
+    // Each non-empty read proves the stream extends through at least nextByte.
+    while (high > low) {
       const mid = Math.floor((low + high) / 2);
       const page = await windowAt(reader, mid, 4);
       if (page.nextByte === mid) high = mid;
@@ -481,17 +524,35 @@ export function probeReader(
     }
     return high;
   }
+  // Before accepting a run of refusals, also inspect pages already queued behind
+  // them. Keep the end fixed even if the live producer outpaces the reader.
+  async function throughBoundary(reader: typeof provider) {
+    const end = await boundary(reader);
+    while (fromByte < end) {
+      if (!(await read(reader))) throw new ProbeReadError("inconclusive: missing buffered output");
+    }
+    return text;
+  }
   async function afterRestart(mark: number, reader = provider) {
     const output = await poll(reader);
     // A reach is forbidden throughout reconstruction, including during lookahead.
     if (probeLines(output).includes("reached")) return ["reached" as const];
     const lines = linesAfter(output, mark);
-    return lines.length >= 3 ? lines : undefined;
+    if (lines.length < 3) return undefined;
+    return linesAfter(await throughBoundary(reader), mark);
   }
   async function afterWidening(mark: number, reader = provider) {
     return linesAfter(await poll(reader), mark).includes("reached") ? true : undefined;
   }
-  return { poll, finish, afterNarrowing, boundary, afterRestart, afterWidening };
+  return {
+    poll,
+    finish,
+    challengeNarrowing,
+    afterNarrowing,
+    boundary,
+    afterRestart,
+    afterWidening,
+  };
 }
 
 /** The complete probe lines of a {@link probeLoop} output. */
@@ -1419,23 +1480,15 @@ const cases: Case[] = [
         assert.equal(narrowing.exitCode, 0, `the narrowing exec runs: ${output(narrowing)}`);
         // A rejection after publication would still widen the live loop. Observe it
         // through rule-free calls before another current request can repair the policy.
-        await expectRejects(
-          "delayed network fence during background work",
-          () => env.provider.stat(env.h, { path: env.scratch, rules: env.rules() }, signal()),
-          isStaleFenceError,
-          "StaleFenceError",
+        const observe = await probe.challengeNarrowing(env.provider, () =>
+          expectRejects(
+            "delayed network fence during background work",
+            () => env.provider.stat(env.h, { path: env.scratch, rules: env.rules() }, signal()),
+            isStaleFenceError,
+            "StaleFenceError",
+          ),
         );
-        // An already exited loop has no live transition to seek. Preserve the first
-        // page mark and verify the entire suffix through EOF in afterNarrowing.
-        const mark =
-          (await stateOf(env, tag)) === "exited"
-            ? (await probe.poll()).length
-            : await probe.boundary();
-        // either the loop keeps running and is refused, or the provider ended it (a valid way to
-        // satisfy a narrowing it cannot apply in place); either way nothing reaches the target
-        const after = await until("the background loop to log refusals or end", () =>
-          probe.afterNarrowing(mark, env.provider),
-        );
+        const after = await until("the background loop to log refusals or end", observe);
         assert(
           !after.includes("reached"),
           `after the narrowing exec returned, the running loop must not reach example.com, got ${after.join(", ")}`,

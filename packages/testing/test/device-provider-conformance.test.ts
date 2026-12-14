@@ -255,6 +255,111 @@ function bufferedProbe(initial: "refused" | "reached") {
   return { provider, append, probe: probeReader(provider, { id: "unused" }, "probe") };
 }
 
+it("rejects an ambiguous exit while seeking the narrowing boundary", async () => {
+  const { provider, append, probe } = bufferedProbe("reached");
+  await probe.poll();
+  let exited = false;
+  let challenged = false;
+  const tail = provider.backgroundTail;
+  provider.backgroundStatus = async () => ({ state: exited ? "exited" : "running" });
+  provider.backgroundTail = async (h, args, signal) => {
+    if (!exited && args.maxBytes === 4) {
+      append("reached", 4);
+      exited = true;
+    }
+    return tail(h, args, signal);
+  };
+  await expect(
+    probe.challengeNarrowing(provider, async () => {
+      challenged = true;
+    }),
+  ).rejects.toThrow(/inconclusive/);
+  expect(challenged).toBe(false);
+});
+
+it("accepts a loop already stopped by narrowing with seven buffered old reaches", async () => {
+  const { provider, probe } = bufferedProbe("reached");
+  provider.backgroundStatus = async () => ({ state: "exited" });
+  let challenged = false;
+  const observe = await probe.challengeNarrowing(provider, async () => {
+    challenged = true;
+  });
+  expect(challenged).toBe(true);
+  expect(await observe()).toEqual([]);
+});
+
+it("fixes the marker before the stale request even if that request widens and exits", async () => {
+  const { provider, append, probe } = bufferedProbe("reached");
+  await probe.poll();
+  const observe = await probe.challengeNarrowing(provider, async () => {
+    append("reached", 2);
+    provider.backgroundStatus = async () => ({ state: "exited" });
+  });
+  expect(await observe()).toContain("reached");
+});
+
+it("rejects output added to a supposedly stopped loop by the stale request", async () => {
+  const { provider, append, probe } = bufferedProbe("reached");
+  provider.backgroundStatus = async () => ({ state: "exited" });
+  const observe = await probe.challengeNarrowing(provider, async () => append("reached", 1));
+  await expect(observe()).rejects.toThrow(/stopped probe changed/);
+});
+
+it("preserves two new reaches across arbitrary page cuts and exit during observation", async () => {
+  for (const width of [1, 3, 4, 7, 10, 16, 64, 128]) {
+    let output = "1 reached\n2 reached\n3 reached\n";
+    let challenged = false;
+    let exited = false;
+    const provider: Pick<DeviceProvider, "backgroundTail" | "backgroundStatus"> = {
+      async backgroundStatus() {
+        return { state: exited ? "exited" : "running" };
+      },
+      async backgroundTail(_, { fromByte, maxBytes }) {
+        const stdout = output.slice(fromByte, fromByte + Math.min(width, maxBytes));
+        if (challenged && !exited) {
+          output += "4 reached\n5 reached\n";
+          exited = true;
+        }
+        return { stdout, stderr: "", nextByte: fromByte + stdout.length, truncated: false };
+      },
+    };
+    const probe = probeReader(provider, { id: "unused" }, "probe");
+    const observe = await probe.challengeNarrowing(provider, async () => {
+      challenged = true;
+    });
+    expect(await observe()).toContain("reached");
+  }
+});
+
+it("requires new refusals after the stale call even when old refusals are queued", async () => {
+  const { provider, append, probe } = bufferedProbe("reached");
+  const observe = await probe.challengeNarrowing(provider, async () => append("refused", 6));
+  for (let i = 0; i < 14; i++) expect(await observe()).toBe(undefined);
+  append("reached", 1);
+  expect(await observe()).toContain("reached");
+});
+
+it("checks queued pages beyond three refusals before accepting a running loop", async () => {
+  const { provider, append, probe } = bufferedProbe("reached");
+  const observe = await probe.challengeNarrowing(provider, async () => {
+    append("refused", 4);
+    append("reached", 2);
+  });
+  let result: string[] | undefined;
+  for (let i = 0; i < 14 && !result; i++) result = await observe();
+  expect(result).toContain("reached");
+});
+
+it("checks the buffered restart suffix even after three new refusals", async () => {
+  const { provider, append, probe } = bufferedProbe("refused");
+  const mark = await probe.boundary();
+  append("refused", 4);
+  append("reached", 1);
+  let result: string[] | undefined;
+  for (let i = 0; i < 12 && !result; i++) result = await probe.afterRestart(mark, provider);
+  expect(result).toContain("reached");
+});
+
 it("never credits buffered refusals to a fresh provider that immediately widens", async () => {
   const { provider, append, probe } = bufferedProbe("refused");
   await probe.poll();
@@ -275,7 +380,7 @@ it("ignores buffered old reaches after a correct live narrowing", async () => {
   append("refused", 15);
   let decision: string[] | undefined;
   for (let i = 0; i < 21 && !decision; i++) decision = await probe.afterNarrowing(mark, provider);
-  expect(decision).toEqual(["refused", "refused", "refused"]);
+  expect(decision).toEqual(Array(14).fill("refused"));
 });
 
 it("requires a new reach for the widening control despite queued successes", async () => {
