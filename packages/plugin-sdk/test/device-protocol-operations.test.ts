@@ -326,8 +326,10 @@ describe("protocol 9 operations", () => {
       "service.status",
       "service.request",
       "service.event.ack",
+      "service.network",
     ]);
     expect(isDeviceServiceOp({ op: "service.ensure", spec: {} })).toBe(true);
+    expect(isDeviceServiceOp({ op: "service.network" })).toBe(true);
     expect(isDeviceServiceOp({ op: "service.consent" })).toBe(false);
     expect(isDeviceServiceOp({ op: "service.unknown" })).toBe(false);
     expect(isDeviceServiceOp({ op: "exec", args: {} })).toBe(false);

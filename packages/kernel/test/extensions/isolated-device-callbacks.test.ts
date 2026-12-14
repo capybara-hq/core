@@ -23,6 +23,7 @@ const peers: IsolatedRpcPeer[] = [];
 afterEach(() => {
   for (const peer of peers.splice(0)) peer.close();
 });
+const connectionId = "8b5ba645-21fa-4528-9456-f2377cbe0349";
 const canary = `cap_dev_${"x".repeat(43)}`;
 function pair(override?: RpcHandler) {
   const scope: CodecScope = {
@@ -42,7 +43,7 @@ function pair(override?: RpcHandler) {
   const check = vi.fn(async () => true);
   const connection = {
     machineId: "machine",
-    connectionId: "old",
+    connectionId,
     leaseGeneration: "private-fence",
     credential: canary,
   };
@@ -90,7 +91,7 @@ it("sends the authenticated identity and a credit-framed hello without connectio
   expect(handler.onHello).toHaveBeenCalledWith("device", body, expect.any(AbortSignal), {
     orgId: "org",
     machineId: "machine",
-    connectionId: "old",
+    connectionId,
   });
   const wire = Buffer.concat(frames).toString();
   expect(wire).toContain("machine");
@@ -106,7 +107,7 @@ it("awaits close of the original machine with a separate terminal invocation", a
   expect(handler.onClose).toHaveBeenCalledWith("device", "replaced", {
     orgId: "org",
     machineId: "machine",
-    connectionId: "old",
+    connectionId,
   });
 });
 

@@ -8,7 +8,7 @@
  */
 
 import { canonicalHost } from "./canonical-host.js";
-import { controlRevision, strictRecord } from "./device-control-fields.js";
+import { boundedArray, controlRevision, strictRecord } from "./device-control-fields.js";
 import { DEVICE_DEFAULT_STATE_PATH, DEVICE_DENIED_SECRET_PATHS } from "./device-denied-paths.js";
 import { validateAllowHost, validateSandboxPathShape } from "./device-provider.js";
 import { classifyAddress } from "./network-classes.js";
@@ -143,19 +143,6 @@ const METADATA_HOST_NAMES: readonly string[] = [
   "instance-data",
   "instance-data.ec2.internal",
 ];
-/** A dense array of at most `max` entries, copied entry by entry (no accessor runs). */
-function boundedArray(v: unknown, max: number, what: string): unknown[] {
-  if (!Array.isArray(v)) throw new TypeError(`${what} must be an array`);
-  const length: number = v.length;
-  if (length > max) throw new TypeError(`${what} must have at most ${max} entries`);
-  const out: unknown[] = [];
-  for (let i = 0; i < length; i++) {
-    const d = Object.getOwnPropertyDescriptor(v, i);
-    if (!d || !("value" in d)) throw new TypeError(`${what}[${i}] must be an array entry`);
-    out.push(d.value);
-  }
-  return out;
-}
 
 /** Whether `ip` is an IP literal the device rules never admit (metadata and link-local). */
 function isMetadataLiteral(ip: string): boolean {

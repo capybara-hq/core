@@ -608,6 +608,18 @@ export const OUTBOX_JOBS = {
       removeOnFail: true,
     },
   },
+  "service-network": {
+    queue: "cap-kernel-maintenance",
+    idempotent:
+      "Only the current generation can publish or acknowledge a service network replacement.",
+    processedIn: "packages/kernel/src/runtime/maintenance.ts",
+    opts: {
+      attempts: 3,
+      backoff: { type: "exponential", delay: 1000 },
+      removeOnComplete: true,
+      removeOnFail: true,
+    },
+  },
   // `sandbox/private-hosts.ts` PRIVATE_HOST_REVOKE_JOB: owed by the transaction that revokes a
   // remembered private host (`DevicePrivateHosts.revoke`), under `privateHostRevokeJobId`, and
   // owed again by `PrivateHostKills.sweep` under `<that id>-w<window>` while the kill stays owed.

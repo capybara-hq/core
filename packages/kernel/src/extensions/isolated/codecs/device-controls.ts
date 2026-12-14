@@ -33,6 +33,7 @@ export interface DeviceBinding {
   budget: CodecSinkBudget;
 }
 
+const connectionUuid = z.uuid();
 const handle = z.string().regex(/^[a-f0-9]{32}$/);
 const verbs = z.enum([
   "request",
@@ -140,6 +141,7 @@ export class DeviceControls {
     )
       refused();
     const { deviceId, provider, generation, maxFrameBytes, budget, check, connection } = binding;
+    if (connection !== undefined && !connection) refused();
     this.binding = Object.freeze({
       deviceId,
       provider,
@@ -150,7 +152,7 @@ export class DeviceControls {
       ...(connection && {
         connection: Object.freeze({
           machineId: connection.machineId,
-          connectionId: connection.connectionId,
+          connectionId: codecValue(connectionUuid, connection.connectionId),
           leaseGeneration: connection.leaseGeneration,
         }),
       }),
@@ -226,7 +228,7 @@ export class DeviceControls {
 
   /** The encoder and complete operation (including all approvals) belong to the kernel. */
   request(frame: unknown, timeoutMs: number, send: DialInChannel["request"]) {
-    const { deviceId, maxFrameBytes } = this.binding;
+    const { deviceId, maxFrameBytes, connection } = this.binding;
     if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1) refused();
     const wire = deviceJson(frame, maxFrameBytes);
     // The relay also enforces the actual negotiated envelope cap at send time.
@@ -237,6 +239,7 @@ export class DeviceControls {
     return this.issue("request", async (signal) => {
       const reply = await send(deviceId, JSON.parse(wire), {
         timeoutMs: Math.min(timeoutMs, this.invocation.remainingMs()),
+        ...(connection && { expectedConnectionId: connection.connectionId }),
         signal,
       });
       return this.body(reply);
@@ -288,7 +291,10 @@ export class DeviceControls {
     if (this.invocation.laneScope().role !== "gateway" || !connection) refused();
     const wire = deviceJson(target, maxFrameBytes);
     return this.issue("openStream", async (signal) => {
-      const stream = await open(deviceId, JSON.parse(wire), { signal });
+      const stream = await open(deviceId, JSON.parse(wire), {
+        signal,
+        expectedConnectionId: connection.connectionId,
+      });
       let sink = new CodecSink(maxFrameBytes, budget);
       let ended = false;
       const end = () => {
