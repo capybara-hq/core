@@ -272,6 +272,7 @@ export class BackgroundTaskStopper {
             throw new Error("The original managed command is unavailable");
           const original = await this.intents.originalHandle(binding);
           const killed = await killTag(bg, original, ref.tag, sig);
+          await this.intents.verifyReply(binding);
           // A stop receipt contains no exit code or merge report. Missing status after the
           // proof of termination does not undo that proof.
           const status = await commandStatus(bg, original, ref, sig).catch(() => null);

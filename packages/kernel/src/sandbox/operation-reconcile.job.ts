@@ -61,6 +61,7 @@ export class SandboxOperationReconcileJob {
         "backgroundStatus",
         await provider.backgroundStatus(handle, { tag: row.tag }, AbortSignal.timeout(30000)),
       );
+      await this.intents.verifyReply(row);
       if (status.state === "unknown" || status.state === "too_old") {
         // A request still in transit may start before its tombstone arrives.
         await this.intents.abandon(row);
@@ -109,9 +110,10 @@ export class SandboxOperationReconcileJob {
       const destroyed = await this.intents.confirmedDestruction(original);
       if (!destroyed) {
         // A tombstone on an unseen legacy ID says nothing about the old process.
-        if (original.legacy) return this.intents.defer(original, true);
+        if (original.legacy) return;
         const { provider, handle } = await this.original(original);
         await killTag(provider, handle, original.tag, AbortSignal.timeout(30000));
+        await this.intents.verifyReply(original);
       }
       await this.intents.acknowledgeRevocation(original, async () => {
         if (original.method !== "background") return;

@@ -1,5 +1,10 @@
 import { randomUUID } from "node:crypto";
-import { DEFAULT_SANDBOX_ROOTS, type DeviceProvider, deviceExecTag } from "@capybara-hq/plugin-sdk";
+import {
+  DEFAULT_SANDBOX_ROOTS,
+  type DeviceProvider,
+  deviceExecTag,
+  SandboxGoneError,
+} from "@capybara-hq/plugin-sdk";
 import { startTestPostgres, startTestRedis, type TestContainer } from "@capybara-hq/testing";
 import { Queue } from "bullmq";
 import { Redis } from "ioredis";
@@ -20,6 +25,7 @@ import { MAINTENANCE_QUEUE_NAME } from "../../src/runtime/maintenance-queue.js";
 import { HOLDER_REVOKE, SandboxOperationIntents } from "../../src/sandbox/operation-intents.js";
 import { SandboxOperationReconcileJob } from "../../src/sandbox/operation-reconcile.job.js";
 import { PermissionCeilingWrites } from "../../src/sandbox/permission-ceiling-writes.js";
+import { PrivateHostKills } from "../../src/sandbox/private-host-kills.js";
 import { DeviceProviders } from "../../src/sandbox/providers.js";
 import { SandboxService } from "../../src/sandbox/sandbox.service.js";
 import { runInBackgroundManaged } from "../../src/tools/builtins/sandbox/bash.js";
@@ -904,7 +910,16 @@ it("a limits replacement keeps the revoked start's instance until its destroy is
     .spyOn(entry.impl, "destroy")
     .mockRejectedValueOnce(new Error("destroy unavailable"));
   try {
-    // A device with unknown applied limits needs to recreate on its existing files.
+    // Republishing unknown limits discovers a gone instance. Only destruction proves a stop.
+    k.app.get(DeviceProviders).register({
+      ...entry,
+      impl: {
+        ...entry.impl,
+        async stat() {
+          throw new SandboxGoneError("Instance is gone");
+        },
+      },
+    });
     await db()
       .updateTable("device_instances")
       .set({ instance_limits: null })
@@ -1154,5 +1169,94 @@ it.each(["running", "suspended"] as const)(
     expect(await revokeAcknowledged(id)).toBe(false);
     await run();
     expect(destroy).toHaveBeenCalledOnce();
+  },
+);
+
+it.each(["exec", "backgroundStart", "legacy", "orphan", "in-flight"] as const)(
+  "private host %s debt cannot be acknowledged by a replacement enrollment",
+  async (kind) => {
+    const f = await machineDevice();
+    const old = randomUUID(),
+      hostId = randomUUID(),
+      current = randomUUID();
+    const id = await seedIntent(f, {
+      method: kind === "backgroundStart" ? "backgroundStart" : "exec",
+      state: "dispatching",
+      generation: "1",
+    });
+    const intent = await db()
+      .updateTable("sandbox_operation_intents")
+      .set({
+        state: "revoked",
+        outcome_unknown: true,
+        instance_machine_id: old,
+        ...(kind === "legacy" && { legacy: true, legacy_method: "exec", tag: id }),
+      })
+      .where("org_id", "=", f.orgId)
+      .where("operation_id", "=", id)
+      .returning("tag")
+      .executeTakeFirstOrThrow();
+    const machine = {
+      org_id: f.orgId,
+      device_id: f.deviceId,
+      account_id: f.accountId,
+      name: "Test",
+      os: "linux",
+      arch: "arm64",
+    };
+    await db()
+      .insertInto("device_machines")
+      .values({ ...machine, id: old, credential_hash: randomUUID() })
+      .execute();
+    const replace = async () => {
+      await db()
+        .updateTable("device_machines")
+        .set({ revoked_at: new Date() })
+        .where("org_id", "=", f.orgId)
+        .where("id", "=", old)
+        .execute();
+      await db()
+        .insertInto("device_machines")
+        .values({ ...machine, id: current, credential_hash: randomUUID() })
+        .execute();
+    };
+    const entry = k.app.get(DeviceProviders).forDevice(PROVIDER);
+    if (!entry) throw new Error("missing test provider");
+    const kill = vi.spyOn(entry.impl, "kill").mockImplementation(async (_h, { tags }) => {
+      await replace();
+      return { killed: [], stopped: [...tags] };
+    });
+    if (kind !== "in-flight") await replace();
+    await db()
+      .insertInto("device_private_hosts")
+      .values({
+        id: hostId,
+        org_id: f.orgId,
+        device_id: f.deviceId,
+        granted_by: f.accountId,
+        host: "private.example",
+        revoked_at: new Date(),
+        kill_tags: [kind === "orphan" ? randomUUID() : intent.tag],
+      })
+      .execute();
+    await expect(
+      withOrgScope(f.orgId, () =>
+        k.app.get(PrivateHostKills).deliver({
+          hostId,
+          orgId: f.orgId,
+          deviceId: f.deviceId,
+        }),
+      ),
+    ).rejects.toThrow("unconfirmed");
+    expect(kill).toHaveBeenCalledTimes(kind === "in-flight" ? 1 : 0);
+    expect(await revokeAcknowledged(id)).toBe(false);
+    expect(
+      await db()
+        .selectFrom("device_private_hosts")
+        .select("kill_acked_at")
+        .where("org_id", "=", f.orgId)
+        .where("id", "=", hostId)
+        .executeTakeFirstOrThrow(),
+    ).toEqual({ kill_acked_at: null });
   },
 );

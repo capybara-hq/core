@@ -2576,6 +2576,7 @@ export class SandboxService {
           row.tag,
           AbortSignal.any([signal, AbortSignal.timeout(MAINTENANCE_CALL_TIMEOUT_MS)]),
         );
+        await this.operationIntents.verifyReply(row);
         if (row.method === "exec")
           await runOutsideTransaction(() => this.operationIntents.acknowledgeRevocation(row));
       } catch (err) {
@@ -2611,6 +2612,7 @@ export class SandboxService {
         if (!entry || entry.plugin !== row.provider || row.legacy)
           throw new Error("The original provider is unavailable");
         await killTag(entry.impl, await this.operationIntents.originalHandle(row), row.tag, signal);
+        await this.operationIntents.verifyReply(row);
         if (row.method === "exec")
           await runOutsideTransaction(() => this.operationIntents.acknowledgeRevocation(row));
       } catch {
@@ -3246,6 +3248,7 @@ export class SandboxService {
       const attempt = AbortSignal.any([signal, AbortSignal.timeout(MAINTENANCE_CALL_TIMEOUT_MS)]);
       try {
         await killTag(p.impl, original, intent.tag, attempt);
+        await this.operationIntents.verifyReply(intent);
       } catch (error) {
         if (!servesDialIn(p) && !p.impl.declarations.owner && isDeviceReplacementRequired(error))
           return "replace";

@@ -466,7 +466,25 @@ it("keeps cloud legacy commands quarantined until an exact fenced destruction is
   );
   await job.revoke(row.operation_id);
   expect((await a().intents.read(row.operation_id)).revoke_acknowledged).toBe(false);
+  const age = () =>
+    sql`update capybara.sandbox_operation_intents set updated_at=now()-interval '2 hours'`.execute(
+      required(pools[1]),
+    );
+  await age();
+  expect(await a().intents.requeueStops()).toBe(0);
   await a().intents.recordDestruction("org", "device", { provider: "fake", generation: "1" });
+  expect(await a().intents.requeueStops()).toBe(1);
+  await age();
+  const pool = required(pools[1]);
+  await sql`insert into capybara.device_machines(org_id,device_id,account_id,credential_hash,name,os,arch)
+      values('org','device','owner','historical','Local','linux','arm64')`.execute(pool);
+  try {
+    expect(await b().intents.requeueStops()).toBe(0);
+  } finally {
+    await sql`delete from capybara.device_machines where org_id='org' and device_id='device'`.execute(
+      pool,
+    );
+  }
   await job.revoke(row.operation_id);
   expect(await a().intents.read(row.operation_id)).toMatchObject({
     outcome_unknown: true,
@@ -521,4 +539,32 @@ it("waits for the live dispatcher before recovering and preserves its exact resu
   const result = { stdout: "original", stderr: "", exitCode: 0, truncated: false, timedOut: false };
   await a().intents.settle(row, result);
   expect(await b().intents.result((await begin(b())).row)).toEqual(result);
+});
+it("does not trust a stop receipt when enrollment changes inside the provider call", async () => {
+  const pool = required(pools[1]);
+  await sql`insert into capybara.device_machines(org_id,device_id,account_id,credential_hash,name,os,arch)
+ values('org','device','owner','original','First','linux','arm64')`.execute(pool);
+  try {
+    const { row } = await begin(a());
+    await a().intents.abandon(row);
+    const kill = vi.fn(async () => {
+      await sql`update capybara.device_machines set revoked_at=now() where credential_hash='original';
+     insert into capybara.device_machines(org_id,device_id,account_id,credential_hash,name,os,arch)
+       values('org','device','owner','replacement','Next','linux','arm64')`.execute(pool);
+      return { killed: [], stopped: [row.tag] };
+    });
+    await worker(b(), { kill }).revoke(row.operation_id);
+    expect(kill).toHaveBeenCalledOnce();
+    expect(await a().intents.read(row.operation_id)).toMatchObject({
+      revoke_acknowledged: false,
+      outcome_unknown: true,
+    });
+    await expect(begin(a(), start, { ...invocation(), ordinal: 1 })).rejects.toThrow(
+      "previous enrollment",
+    );
+  } finally {
+    await sql`delete from capybara.device_machines where org_id='org' and device_id='device'`.execute(
+      pool,
+    );
+  }
 });

@@ -725,6 +725,38 @@ export class SandboxOperationIntents {
           .where("state", "=", "revoked")
           .where("owner_acknowledged_uncertain", "=", false)
           .where("revoke_acknowledged", "=", false)
+          // A legacy ID cannot be sent as a command tag. Only a recorded destruction
+          // can make progress here. Enrolled work belongs to the gateway and owner.
+          .where((eb) =>
+            eb.or([
+              eb("legacy", "=", false),
+              eb.and([
+                eb("instance_machine_id", "is", null),
+                eb.not(
+                  eb.exists(
+                    eb
+                      .selectFrom("device_machines as m")
+                      .select("m.id")
+                      .whereRef("m.org_id", "=", "sandbox_operation_intents.org_id")
+                      .whereRef("m.device_id", "=", "sandbox_operation_intents.device_id"),
+                  ),
+                ),
+                eb.exists(
+                  eb
+                    .selectFrom("device_instance_destructions as d")
+                    .select("d.device_id")
+                    .whereRef("d.device_id", "=", "sandbox_operation_intents.device_id")
+                    .whereRef("d.provider", "=", "sandbox_operation_intents.provider")
+                    .where(
+                      "d.instance_generation",
+                      "=",
+                      sql<string>`trunc(extract(epoch from sandbox_operation_intents.instance_created_at)*1000)::text`,
+                    )
+                    .where("d.confirmed", "=", true),
+                ),
+              ]),
+            ]),
+          )
           .where("updated_at", "<", new Date(now.getTime() - 3_600_000))
           .orderBy("updated_at")
           .limit(100)
@@ -893,6 +925,11 @@ export class SandboxOperationIntents {
     if (row.instance_machine_id !== (await this.enrollment(row.org_id, row.device_id, false)))
       throw new Error("The original enrollment is unavailable");
     return row.instance_handle;
+  }
+
+  /** A replacement may answer an in-flight call with a tombstone for a tag it never saw. */
+  async verifyReply(row: OperationIntent) {
+    if (row.instance_machine_id !== null) await this.originalHandle(row);
   }
 
   async byTag(orgId: string, deviceId: string, tag: string) {
