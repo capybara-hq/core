@@ -73,13 +73,10 @@ export function projectModelConfig(
   placements: readonly CredentialPlacementDeclaration[],
 ) {
   if (call.scope === "platform" && call.source !== "platform") return refuse();
+  const view = projectProviderConfig(schema, call.config);
+  // Local catalogs use overridable defaults. Platform credential authority stays host-only.
+  if (call.scope === "platform") return { config: view.config, credentialPresent: {} };
   const levels = fieldLevels(schema);
-  const view = projectProviderConfig(
-    schema,
-    call.config,
-    (path) => call.scope !== "platform" || pathLevel(levels, path) === "platform",
-  );
-  // Public org fields inherit platform defaults. Presence flags follow issuance authority.
   const allowed = new Set<string>();
   const selected = new Map<string, string>();
   for (const placement of placements) {
@@ -87,7 +84,7 @@ export function projectModelConfig(
       placement.scheme !== "bearer" ||
       placement.placement.kind === "body-field" ||
       placement.operation !== call.operation ||
-      pathLevel(levels, placement.field) !== (call.scope === "platform" ? "platform" : "override")
+      pathLevel(levels, placement.field) !== "override"
     )
       continue;
     allowed.add(placement.field);

@@ -302,12 +302,19 @@ export function releaseCredentialResponse(response: Response): void {
   credentialResponseReleases.delete(response);
 }
 
+type KernelFetchOptions = NonNullable<Parameters<ExtensionNet["fetch"]>[2]> & {
+  /** Keep org attribution but exclude private allowances for inherited model defaults. */
+  publicOnly?: true;
+};
+
 /** The host can require its broker policy and supply a credential without exposing it to the SDK. */
 export type KernelExtensionNet = {
   deviceEngine?(name: string): DeviceEngineClient;
   fetch(
     ...args: [
-      ...Parameters<ExtensionNet["fetch"]>,
+      url: string,
+      init?: RequestInit,
+      opts?: KernelFetchOptions,
       authorizeWithoutAlias?: () => Promise<void>,
       credential?: KernelNetCredential | KernelNetInjection,
       authoritySignal?: AbortSignal,
@@ -711,7 +718,7 @@ export function createExtensionNet(
   async function fetch(
     url: string,
     init: RequestInit | undefined,
-    opts: Parameters<ExtensionNet["fetch"]>[2],
+    opts: KernelFetchOptions | undefined,
     authorizeWithoutAlias: (() => Promise<void>) | undefined,
     credential: KernelNetCredential | KernelNetInjection | undefined,
     authoritySignal: AbortSignal | undefined,
@@ -744,7 +751,7 @@ export function createExtensionNet(
   async function send(
     url: string,
     init: RequestInit | undefined,
-    opts: Parameters<ExtensionNet["fetch"]>[2],
+    opts: KernelFetchOptions | undefined,
     authorizeWithoutAlias: (() => Promise<void>) | undefined,
     supplied: KernelNetCredential | KernelNetInjection | undefined,
     authoritySignal: AbortSignal | undefined,
@@ -816,6 +823,7 @@ export function createExtensionNet(
       "fetch",
       undefined,
       bound,
+      opts?.publicOnly,
     );
     if (grantSignal) {
       authorities.push(grantSignal);
@@ -1021,12 +1029,14 @@ export function createExtensionNet(
     operation: NetOperation,
     upgrade?: PrivateEndpointUpgrade,
     bound?: BoundDestination,
+    publicOnly = false,
   ): Promise<{ policy: NetPolicy; match?: PrivateEndpointMatch; grantSignal?: AbortSignal }> {
     const cfg = deps.config.get();
     const net = cfg.net;
-    const exemptions = orgId
-      ? await deps.allowances.policyFor(orgId)
-      : { allowPrivateHosts: [], trustedOrigins: [] };
+    const exemptions =
+      orgId && !publicOnly
+        ? await deps.allowances.policyFor(orgId)
+        : { allowPrivateHosts: [], trustedOrigins: [] };
     let match: PrivateEndpointMatch | undefined;
     let privateEndpoint: NetPolicy["privateEndpoint"];
     let grantSignal: AbortSignal | undefined;
@@ -1037,7 +1047,7 @@ export function createExtensionNet(
     try {
       const endpoint = bound && net.privateEndpoints?.[bound.route.alias];
       const matches =
-        orgId === undefined || bound
+        !publicOnly && (orgId === undefined || bound)
           ? matchPrivateEndpoints(
               bound
                 ? endpoint

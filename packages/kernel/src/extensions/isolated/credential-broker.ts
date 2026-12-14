@@ -72,6 +72,10 @@ export interface CredentialConfig {
 
 type CallConfig = CredentialConfig | ModelCredentialConfig;
 
+export function inheritedOrgModel(config: CallConfig | undefined): boolean {
+  return !!config && "scope" in config && config.scope === "org" && config.source === "platform";
+}
+
 type Exchange = Extract<
   CredentialPlacementDeclaration,
   { scheme: "credential-exchange" }
@@ -217,9 +221,12 @@ export class ConfigCredentialBroker {
     }
     const level = this.level(target.field);
     if (this.fields.get(target.field) !== false) return refuse();
+    // Only an override-level pair can be inherited from the same platform snapshot.
+    if (inheritedOrgModel(config) && level !== "override") return refuse();
     if (
       level === "override" &&
-      fields.some((field) => this.level(field) === "platform" || config.source === "platform")
+      (fields.some((field) => this.level(field) === "platform") ||
+        (config.source === "platform" && !inheritedOrgModel(config)))
     )
       return refuse();
     let endpoint: ReturnType<typeof modelEndpoint> | undefined;
@@ -350,6 +357,7 @@ export class ConfigCredentialBroker {
     protect: (value: string) => void,
     rewritten: () => void,
     redirect: "follow" | "error" | "manual" = "error",
+    confirmSnapshot?: () => Promise<void>,
   ): KernelNetCredential | undefined {
     const ref = invocation.resolveHandle(id, requester);
     if (!(ref instanceof ConfigReference)) return;
@@ -419,6 +427,10 @@ export class ConfigCredentialBroker {
           value = ref.endpoint
             ? (selectedModelKey(ref.config.config, ref.declaration.field, ref.endpoint) ?? refuse())
             : this.read(ref.config.config, ref.declaration.field);
+        }
+        if (inheritedOrgModel(ref.config)) {
+          if (!confirmSnapshot) return refuse();
+          await confirmSnapshot();
         }
         const final = await guard();
         protect(value);
