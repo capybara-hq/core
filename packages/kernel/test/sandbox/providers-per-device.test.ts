@@ -254,10 +254,19 @@ describe("DeviceProviders", () => {
         })),
     }) as unknown as Pick<ExtensionRegistry, "list">;
 
-  it("forDevice finds internal providers first, then the extension of that name, never another; loaded lists the extensions", () => {
+  it("forDevice finds internal providers first, then the extension of that name, never another; loaded lists the extensions", async () => {
     const a = createFakeSandbox(rootA);
     const b = createFakeSandbox(rootB);
-    const internal = createFakeSandbox(localRoot);
+    const failure = Object.assign(new Error("Fixture connection refused"), {
+      code: "ECONNREFUSED",
+    });
+    const internal: DeviceProvider = {
+      ...createFakeSandbox(localRoot),
+      async report() {
+        expect(this).toBe(internal);
+        throw failure;
+      },
+    };
     const p = new DeviceProviders(
       registry([
         { plugin: "device-fake", impl: a },
@@ -272,8 +281,21 @@ describe("DeviceProviders", () => {
     expect(p.forDevice(null)).toBeUndefined();
     expect(p.forDevice(IN_PROCESS)).toBeUndefined();
     p.register({ plugin: IN_PROCESS, version: "1.0.0", impl: internal });
-    // an internal provider is handed out as registered (not guarded) and is never in loaded()
-    expect(p.forDevice(IN_PROCESS)?.impl).toBe(internal);
+    // Registration snapshots the declarations and binds methods once for in-process providers.
+    const registered = p.forDevice(IN_PROCESS);
+    expect(registered).toMatchObject({
+      plugin: IN_PROCESS,
+      version: "1.0.0",
+      impl: { declarations: internal.declarations },
+    });
+    expect(registered?.impl).not.toBe(internal);
+    expect(registered?.impl.declarations).not.toBe(internal.declarations);
+    expect(Object.isFrozen(registered?.impl.declarations)).toBe(true);
+    expect(p.forDevice(IN_PROCESS)).toBe(registered);
+    // An in-process method keeps its receiver and propagates the original error unguarded.
+    await expect(
+      registered?.impl.report({ deviceId: randomUUID(), orgId, handle: null }, signal()),
+    ).rejects.toBe(failure);
     expect(p.loaded().map((e) => e.plugin)).toEqual(["device-fake", "device-fake-b"]);
   });
 });

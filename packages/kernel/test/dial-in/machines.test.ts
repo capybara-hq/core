@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { generateKeyPairSync, randomUUID } from "node:crypto";
 import { startTestPostgres, startTestRedis, type TestContainer } from "@capybara-hq/testing";
 import { sql } from "kysely";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -7,6 +7,7 @@ import { createDb } from "../../src/db/pool.js";
 import { DialInMachines } from "../../src/dial-in/machines.js";
 import { asPlatform, withOrgScope } from "../../src/infra/database/org-scope.js";
 import { TransactionHost } from "../../src/infra/database/transaction-host.js";
+import { OUTBOX_DISPATCH_FAILS } from "../../src/infra/outbox/outbox.dispatcher.js";
 import { legacyDbFor } from "../helpers/conversations.js";
 import { accountsFor } from "../helpers/identity.js";
 import { testMembers } from "../helpers/members.js";
@@ -42,7 +43,12 @@ beforeAll(async () => {
   [pgc, rd] = await Promise.all([startTestPostgres(), startTestRedis()]);
   raw = createDb(pgc.url, 3);
   db = legacyDbFor(raw);
-  k = await startKernel(runConfig({ pg: pgc.url, redis: rd.url }, { roles: ["api"] }));
+  k = await startKernel(runConfig({ pg: pgc.url, redis: rd.url }, { roles: ["api"] }), {
+    // Keep the owed kill visible even when the outbox fast path runs before the assertion.
+    overrides: [
+      { provide: OUTBOX_DISPATCH_FAILS, useValue: (queue) => queue === "cap-kernel-maintenance" },
+    ],
+  });
   machines = k.app.get(DialInMachines);
   txHost = k.app.get(TransactionHost);
   ownerId = (await accountsFor(db).createLocal({ login: "owner", password: PW, displayName: "O" }))
@@ -199,10 +205,15 @@ describe("DialInMachines", () => {
       expect(
         await db
           .selectFrom("outbox")
-          .select("job_name")
+          .select(["job_name", "queue", "data", "org_id"])
           .where("job_id", "=", `device-private-host-revoke-${host}`)
           .executeTakeFirst(),
-      ).toEqual({ job_name: "device-private-host-revoke" });
+      ).toEqual({
+        job_name: "device-private-host-revoke",
+        queue: "cap-kernel-maintenance",
+        org_id: orgId,
+        data: { orgId, deviceId, hostId: host },
+      });
     },
   );
 
@@ -282,12 +293,18 @@ describe("DialInMachines", () => {
   it("recordConnect stores what the program reported; touch writes at most every 60 s", async () => {
     const a = await member();
     const m = await connected(a);
+    const runId = randomUUID();
+    const { x } = generateKeyPairSync("ed25519").publicKey.export({ format: "jwk" });
+    if (!x) throw new Error("Missing test continuity key");
+    const debtCommitment = Buffer.from(x, "base64url").toString("hex");
     await withOrgScope(orgId, () =>
       machines.recordConnect(m.machineId, {
         version: "0.2.0",
         os: "linux",
         arch: "arm64",
         bootId: "boot-1",
+        runId,
+        debtCommitment,
       }),
     );
     const row = await db
@@ -300,6 +317,9 @@ describe("DialInMachines", () => {
       os: "linux",
       arch: "arm64",
       boot_id: "boot-1",
+      program_run_id: runId,
+      debt_commitment: debtCommitment,
+      debt_key_unavailable: false,
     });
     expect(row.last_seen_at).not.toBeNull();
 

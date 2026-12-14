@@ -17,7 +17,7 @@ import {
   DevicesService,
   type DeviceView,
 } from "../../src/devices/devices.service.js";
-import { deviceLeaseKey } from "../../src/dial-in/keys.js";
+import { deviceLeaseKey, deviceTransportKey } from "../../src/dial-in/keys.js";
 import { AccountDeviceCleanup } from "../../src/erasure/device-cleanup.js";
 import { eraseOrgBatch } from "../../src/erasure/org-batches.js";
 import type { ApiError } from "../../src/errors.js";
@@ -37,14 +37,17 @@ import { bootstrapFixture, fakeDialInPkg } from "../helpers/plugin-packages.js";
 import {
   createOrgWithProviders,
   enableExtensions,
+  observeFixtureGrants,
   PW,
   type Req,
   runConfig,
   session,
+  setFixtureExtensionEnabled,
   startKernel,
   type TestKernel,
   waitFor,
 } from "../helpers/runs.js";
+import { TEST_HOLDER_CONNECTION, TEST_HOLDER_TOKEN } from "../helpers/test-holder.js";
 
 /**
  * Who may use a device ({@link DeviceAccess}: the owner, while the device's own provider is on in
@@ -92,6 +95,7 @@ beforeAll(async () => {
   owner = await session(k, "owner");
   orgId = await createOrgWithProviders(k, owner);
   await enableExtensions(raw, orgId, DIAL_IN);
+  await observeFixtureGrants(k);
   await waitFor(async () => k.app.get(DeviceProviders).forDevice(DIAL_IN) ?? null);
   // two providers are loaded: device-fake stays the org's default
   await sql`UPDATE capybara.orgs SET settings = COALESCE(settings, '{}'::jsonb)
@@ -108,8 +112,7 @@ afterAll(async () => {
 });
 
 const setEnabled = (plugin: string, enabled: boolean) =>
-  sql`UPDATE capybara.component_org_switches SET enabled = ${enabled}
-    WHERE kind = 'extension' AND component_id = ${plugin} AND org_id = ${orgId}`.execute(raw);
+  setFixtureExtensionEnabled(k, raw, orgId, plugin, enabled);
 
 /** A member of the org with a fresh login. */
 async function newMember(prefix: string): Promise<{ id: string; req: Req }> {
@@ -125,7 +128,11 @@ const selectionOf = (
   defaultProvider?: string,
   paused = false,
 ): Pick<DeviceProviderSelection, "provisioningFor" | "isOnInOrg" | "defaultFor"> => {
-  const entry = (plugin: string) => ({ plugin, version: "1.0.0", impl: {} as never });
+  const entry = (plugin: string) => {
+    const provider = k.app.get(DeviceProviders).forDevice(plugin);
+    if (!provider) throw new Error(`Missing fixture provider ${plugin}`);
+    return provider;
+  };
   return {
     provisioningFor: async () => on.map((plugin) => ({ entry: entry(plugin), paused })),
     isOnInOrg: async (_org, plugin) => on.includes(plugin),
@@ -396,7 +403,7 @@ describe("device access", () => {
       expect(body.items[0]).toMatchObject({
         id,
         isDefault: true,
-        provider: "device-fake",
+        provider: { id: "device-fake", declarations: { owner: false } },
         available: false,
       });
       expect(body.items[0]).not.toHaveProperty("demotedFrom");
@@ -590,7 +597,7 @@ describe("dial-in devices", () => {
     });
     expect(body.items.find((e) => e.id === id)).toMatchObject({
       dialIn: true,
-      provider: DIAL_IN,
+      provider: { id: DIAL_IN, declarations: { owner: true } },
       available: true,
       online: false,
       machine: null,
@@ -612,7 +619,12 @@ describe("dial-in devices", () => {
     await sql`INSERT INTO capybara.device_machines
         (org_id, device_id, account_id, credential_hash, name, os, arch, revoked_at)
       VALUES (${orgId}, ${id}, ${me.id}, 'h2', 'old', 'linux', 'x64', now())`.execute(raw);
-    await (k.app.get(REDIS) as Redis).set(deviceLeaseKey(id), "replica-1", "PX", 60_000);
+    const redis = k.app.get<Redis>(REDIS);
+    const transport = deviceTransportKey(id, TEST_HOLDER_TOKEN);
+    await redis.set(deviceLeaseKey(id), TEST_HOLDER_TOKEN, "PX", 60_000);
+    // The gateway claims its lease before publishing the negotiated transport at ready.
+    expect((await list()).items.find((e) => e.id === id)?.online).toBe(false);
+    await redis.set(transport, JSON.stringify(TEST_HOLDER_CONNECTION), "PX", 60_000);
     body = await list();
     expect(body.items.find((e) => e.id === id)).toMatchObject({
       online: true,
@@ -625,7 +637,7 @@ describe("dial-in devices", () => {
       },
     });
     expect(body.items.find((e) => e.id === id)?.machine).not.toHaveProperty("mode");
-    await (k.app.get(REDIS) as Redis).del(deviceLeaseKey(id));
+    await redis.del(transport, deviceLeaseKey(id));
     expect((await list()).items.find((e) => e.id === id)?.online).toBe(false);
   });
 
