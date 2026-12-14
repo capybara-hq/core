@@ -41,7 +41,7 @@ import {
   KERNEL_ISOLATION_TEST_SEAMS,
   type KernelIsolationTestSeams,
 } from "../../src/lifecycle/tokens.js";
-import { packModelFixture } from "./isolated-model-archive.js";
+import * as modelArchive from "./isolated-model-archive.js";
 
 let manifest: ExtensionManifest;
 let dir: string;
@@ -54,7 +54,9 @@ const grant = (source = archive.review.section) =>
   testSectionGrantFor(options, plugin, { section: source, sha512: archive.sha512 });
 beforeAll(async () => {
   dir = await mkdtemp(join(tmpdir(), "model-placement-"));
-  const bytes = await packModelFixture();
+  // Simulate a pack subprocess that stays cold throughout the setup hook.
+  vi.spyOn(modelArchive, "packModelFixture").mockImplementation(() => new Promise<never>(() => {}));
+  const bytes = await modelArchive.packModelFixture();
   const file = join(dir, "model.tgz");
   await writeFile(file, bytes);
   archive = await readConfiguredExtensionPackage(file, dir);
