@@ -29,7 +29,11 @@ import {
 import { lockHostDevice } from "../../device-access/host-gate.js";
 import { firstConsent } from "../../device-access/host-intents.js";
 import { endLocalTree, mirrorTreeEnd } from "../../device-access/local-admissions.js";
-import { issuePersonHandle, revokePersonHandle } from "../../device-access/person-handles.js";
+import {
+  issuePersonHandle,
+  revokePersonHandle,
+  type SkippedHostStart,
+} from "../../device-access/person-handles.js";
 import { ConversationDevices } from "../../devices/conversation-devices.js";
 import { DeviceProjectsService } from "../../devices/device-projects.service.js";
 import { DevicesModule } from "../../devices/devices.module.js";
@@ -1352,6 +1356,7 @@ export class ExternalConversationsService {
     const ext = conv.external;
     const localMessage = ext.extension === "local-agents" ? message?.messageId : undefined;
     let startedApproved = false;
+    const skipped: { start?: SkippedHostStart } = {};
     if (localMessage) {
       const previous = await this.localReceipt(d, localMessage);
       if (previous === "accepted" || previous === "already_handled") {
@@ -1444,6 +1449,13 @@ export class ExternalConversationsService {
           call: d.call,
           messageId: message?.messageId,
           decisionId: d.decisionId,
+          ...(localMessage &&
+            d.call === "start" &&
+            startedApproved && {
+              onSkippedStart: (evidence: SkippedHostStart) => {
+                skipped.start = evidence;
+              },
+            }),
         },
       };
       const at = { conversationId: d.conversationId, deviceId: conv.device_id };
@@ -1504,6 +1516,10 @@ export class ExternalConversationsService {
           await this.markDelivered(d, seq);
           return;
         }
+        // The host lock is released before the error reaches this handler. A
+        // ready successor is relevant only to this exact skipped invocation.
+        // Retain the cursor. Normal delivery checks the claim and authority again.
+        const proof = receipt === "approved" ? skipped.start : undefined;
         if (
           receipt === "pending" ||
           receipt === "retry" ||
@@ -1523,6 +1539,19 @@ export class ExternalConversationsService {
                 eb.or([
                   eb("status", "in", ["sealed", "retiring", "retired"]),
                   eb.and([eb("status", "=", "installing"), eb("rotation_from", "is not", null)]),
+                  ...(proof
+                    ? [
+                        eb.and([
+                          eb("status", "=", "ready"),
+                          eb("placement_id", "!=", proof.predecessor),
+                          eb("generation", "=", proof.generation + 1),
+                          eb("machine_id", "=", proof.machineId),
+                          eb("epoch", "=", proof.epoch),
+                          eb("digest", "=", proof.digest),
+                          sql<boolean>`spec = ${proof.plan}::jsonb`,
+                        ]),
+                      ]
+                    : []),
                 ]),
               )
               .executeTakeFirst()))

@@ -12,6 +12,17 @@ import type { DevicePersonHandle } from "@capybara-hq/plugin-sdk";
  */
 const persons = new WeakMap<object, PersonHandleScope>();
 
+/** Kernel-only evidence captured during this invocation's locked ensure.
+ * The target receives just its opaque person handle. */
+export interface SkippedHostStart {
+  predecessor: string;
+  generation: number;
+  machineId: string;
+  epoch: string;
+  digest: string;
+  plan: string;
+}
+
 /**
  * What a live handle stands for; `deviceId` only for a handle bound to one device (null: bound to
  * none, so no device is reached with it).
@@ -21,6 +32,7 @@ export interface HostInvocation {
   call: "start" | "send" | "answer" | "stop" | "deleted";
   messageId?: string | undefined;
   decisionId?: string | undefined;
+  onSkippedStart?: (evidence: SkippedHostStart) => void;
 }
 export interface PersonHandleScope {
   invocation?: HostInvocation;

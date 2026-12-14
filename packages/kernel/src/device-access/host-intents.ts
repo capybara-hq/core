@@ -245,6 +245,41 @@ export class HostIntents {
       )
     )
       throw staleDecision();
+    if (
+      old &&
+      ["sealed", "retiring", "retired"].includes(old.status) &&
+      !rotation &&
+      old.account_id === w.accountId &&
+      old.next_spec
+    ) {
+      const next = old.next_spec as HostPlan & {
+        machineId: string;
+        epoch: string;
+        ceilingRevision: number;
+      };
+      // Compare the persisted JSON plan, including argument order and revision.
+      const expected = JSON.parse(JSON.stringify(plan)) as HostPlan;
+      if (
+        next.machineId === machineId &&
+        next.epoch === epoch &&
+        next.ceilingRevision === ceilingRevision &&
+        isDeepStrictEqual(
+          { service: next.service, digest: next.digest, caller: next.caller, spec: next.spec },
+          expected,
+        )
+      ) {
+        if (first && invocation && prior?.state === "approved")
+          invocation.onSkippedStart?.({
+            predecessor: old.placement_id,
+            generation: old.generation,
+            machineId,
+            epoch,
+            digest,
+            plan: JSON.stringify(expected),
+          });
+        throw restarting();
+      }
+    }
     if (old?.status === "retired" && !rotation) throw restarting();
     if (old && old.status !== "stopped" && old.status !== "retired") {
       if (old.status === "retiring") throw restarting();
@@ -259,25 +294,6 @@ export class HostIntents {
         prior.spec.entry !== spec.entry ||
         JSON.stringify(prior.spec.args) !== JSON.stringify(spec.args)
       ) {
-        if (old.status === "sealed" && old.account_id === w.accountId && old.next_spec) {
-          const next = old.next_spec as HostPlan & {
-            machineId: string;
-            epoch: string;
-            ceilingRevision: number;
-          };
-          // Compare the persisted JSON plan, including argument order and revision.
-          const expected = JSON.parse(JSON.stringify(plan)) as HostPlan;
-          if (
-            next.machineId === machineId &&
-            next.epoch === epoch &&
-            next.ceilingRevision === ceilingRevision &&
-            isDeepStrictEqual(
-              { service: next.service, digest: next.digest, caller: next.caller, spec: next.spec },
-              expected,
-            )
-          )
-            throw restarting();
-        }
         if (old.status !== "ready") throw staleDecision();
         await this.db
           .updateTable("device_service_placements")

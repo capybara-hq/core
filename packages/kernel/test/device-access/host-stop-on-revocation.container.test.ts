@@ -629,7 +629,7 @@ async function localStart(reply: (admission: ServiceAdmission) => unknown = () =
   };
 }
 
-it.each(["digest", "placement_sealed"])(
+it.each(["digest", "ready successor", "placement_sealed"])(
   "holds the first start across delayed %s rotation and binding repair",
   async (reason) => {
     let refused = false;
@@ -655,8 +655,37 @@ it.each(["digest", "placement_sealed"])(
     const key = { orgId, deviceId, extension: "local-agents", service: "agents" };
     const placements = b.app.get(HostPlacements);
     const held = vi.spyOn(placements, "retire").mockResolvedValue(false);
+    const predecessor = randomUUID();
+    const access = b.app.get(DeviceAccessService);
+    const ensure = access.ensureHostService.bind(access);
+    let replaced = false;
+    const intercepted = vi
+      .spyOn(access, "ensureHostService")
+      .mockImplementation(async (...args) => {
+        try {
+          return await ensure(...args);
+        } catch (error) {
+          if (
+            reason === "ready successor" &&
+            !replaced &&
+            args[0].extension === "local-agents" &&
+            error instanceof DeviceAccessError &&
+            error.code === "host_service_restarting"
+          ) {
+            // B released its placement lock but the target has not returned yet.
+            const other = a.app.get(HostPlacements);
+            const target = { ...key, placementId: predecessor };
+            await withOrgScope(orgId, async () => {
+              if (!(await other.retire(target)) || !(await other.replace(target)))
+                throw Error("Rotation did not complete");
+            });
+            replaced = true;
+          }
+          throw error;
+        }
+      });
     try {
-      if (reason === "digest") {
+      if (reason !== "placement_sealed") {
         const spec = {
           ...echoHostServiceSpec(),
           name: "agents",
@@ -676,7 +705,7 @@ it.each(["digest", "placement_sealed"])(
             epoch: hostCeiling.epoch,
             extension: key.extension,
             service: key.service,
-            placement_id: randomUUID(),
+            placement_id: predecessor,
             generation: 1,
             digest: old.digest,
             spec: JSON.stringify(old),
@@ -691,6 +720,26 @@ it.each(["digest", "placement_sealed"])(
         payload: { intentId: pending.id, allow: true },
       });
       expect(approved.statusCode, approved.body).toBe(201);
+      if (reason === "ready successor") {
+        await waitFor(
+          async () => replaced,
+          30000,
+          "A replaced the host before B handled the refusal",
+        );
+        await waitFor(
+          async () => {
+            await redeliver(1, true);
+            if (await delivered(-1)) throw Error("Approved message was dropped after rotation");
+            return delivered(1);
+          },
+          30000,
+          "same first message resumes on ready successor",
+        );
+        expect(received).toHaveLength(1);
+        expect(received[0]?.placementId).not.toBe(predecessor);
+        expect(received[0]?.action).toMatchObject({ kind: "launch", messageId });
+        return;
+      }
       const old = await waitFor(
         async () =>
           await db
@@ -760,6 +809,7 @@ it.each(["digest", "placement_sealed"])(
       expect(received.at(-1)?.placementId).not.toBe(old.placement_id);
       expect(received).toHaveLength(reason === "digest" ? 1 : 2);
     } finally {
+      intercepted.mockRestore();
       held.mockRestore();
     }
   },
