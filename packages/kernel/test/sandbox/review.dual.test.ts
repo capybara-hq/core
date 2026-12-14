@@ -1,6 +1,7 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DEFAULT_SANDBOX_ROOTS } from "@capybara-hq/plugin-sdk";
 import {
   createDualReplicaHarness,
   FAKE_DIAL_IN_PROTOCOL,
@@ -35,8 +36,19 @@ afterEach(async () => {
 
 type Json = Record<string, unknown>;
 
-/** The machine's `fake-dial-in` hello: its provider allows work outside the sandbox. */
-const HELLO_BODY = { revision: "r1", outsideSandbox: true };
+const HELLO_BODY = { revision: "r1", home: "/home/test" };
+
+function answerFor(deviceId: string) {
+  const workspace = `${HELLO_BODY.home}/.capybara/workspace/${deviceId}`;
+  return (req: KernelReq) => {
+    if (req.op === "create") return { roots: { ...DEFAULT_SANDBOX_ROOTS, workspace } };
+    if (req.op === "resume") return { state: "resumed" };
+    if (req.op === "list") return { entries: [], truncated: false };
+    if (req.op !== "exec") return null;
+    return { exitCode: 0, stdout: "pushed\n", stderr: "", truncated: false, timedOut: false };
+  };
+}
+
 /** An exec request body as the `fake-dial-in` provider relays it. */
 type ExecBody = { command: string };
 const PUSH = { command: "git push origin main", description: "Push the branch" };
@@ -137,11 +149,7 @@ async function openAskScene(): Promise<AskScene> {
   const machine = new FakeMachine(
     `ws://127.0.0.1:${harness.replicas[0].port}/device/connect`,
     credential,
-    (req: KernelReq) => {
-      if (req.op === "resume") return "resumed";
-      if (req.op !== "exec") return null;
-      return { exitCode: 0, stdout: "pushed\n", stderr: "", truncated: false, timedOut: false };
-    },
+    answerFor(deviceId),
     { hello: false },
   );
   cleanups.push(() => machine.close());
@@ -171,13 +179,9 @@ async function openAskScene(): Promise<AskScene> {
   });
   expect(agent.status, JSON.stringify(agent.json)).toBe(201);
   const agentId = (agent.json.agent as { id: string }).id;
-  const conv = await call(0, "POST", `/api/v1/orgs/${orgId}/conversations`, { agentId });
+  const conv = await call(0, "POST", `/api/v1/orgs/${orgId}/conversations`, { agentId, deviceId });
+  expect(conv.status, JSON.stringify(conv.json)).toBe(201);
   const conversationId = (conv.json.conversation as { id: string }).id;
-  await db
-    .updateTable("conversations")
-    .set({ device_id: deviceId })
-    .where("id", "=", conversationId)
-    .execute();
   const posted = await call(
     0,
     "POST",
@@ -299,11 +303,7 @@ describe("command ask (dual replica)", () => {
     const machine = new FakeMachine(
       `ws://127.0.0.1:${harness.replicas[0].port}/device/connect`,
       credential,
-      (req: KernelReq) => {
-        if (req.op === "resume") return "resumed";
-        if (req.op !== "exec") return null;
-        return { exitCode: 0, stdout: "pushed\n", stderr: "", truncated: false, timedOut: false };
-      },
+      answerFor(deviceId),
       { hello: false },
     );
     cleanups.push(() => machine.close());
@@ -333,13 +333,12 @@ describe("command ask (dual replica)", () => {
     });
     expect(agent.status, JSON.stringify(agent.json)).toBe(201);
     const agentId = (agent.json.agent as { id: string }).id;
-    const conv = await call(0, "POST", `/api/v1/orgs/${orgId}/conversations`, { agentId });
+    const conv = await call(0, "POST", `/api/v1/orgs/${orgId}/conversations`, {
+      agentId,
+      deviceId,
+    });
+    expect(conv.status, JSON.stringify(conv.json)).toBe(201);
     const conversationId = (conv.json.conversation as { id: string }).id;
-    await db
-      .updateTable("conversations")
-      .set({ device_id: deviceId })
-      .where("id", "=", conversationId)
-      .execute();
     const posted = await call(
       0,
       "POST",
