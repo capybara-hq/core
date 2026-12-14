@@ -807,23 +807,33 @@ it("retires the exact logged-out enrollment without touching replacement authori
     ).toEqual({ revoked_at: null });
   }
   await setStopPlacement(placement);
-  // A tag or placement alone cannot identify a tree or command for retirement.
-  // A changed or missing binding pin must leave all reviewed work intact.
+  const bindings = db
+    .updateTable("device_work_bindings")
+    .where("org_id", "=", orgId)
+    .where("device_id", "=", id);
+  // Even a stopping command needs its original enrollment until delivery is settled.
+  for (const [bindingId, missing] of [
+    [binding, { machine_id: null }],
+    [treeBinding, { epoch: null }],
+    [treeBinding, { epoch: "" }],
+  ] as const) {
+    await expect(bindings.where("id", "=", bindingId).set(missing).execute()).rejects.toMatchObject(
+      {
+        code: "23514",
+        constraint: "device_work_origin",
+      },
+    );
+  }
+  // A valid but mismatched identity must leave all reviewed work intact.
   const original = { machine_id: old, epoch: oldEpoch, instance_id: "instance" };
   for (const [bindingId, changed, restore] of [
     [binding, { machine_id: fresh }, original],
-    [binding, { machine_id: null }, original],
     [binding, { instance_id: "replacement" }, original],
     [treeBinding, { machine_id: fresh }, original],
     [treeBinding, { epoch: randomUUID() }, original],
-    [treeBinding, { epoch: null }, original],
     [treeBinding, { service: "test.other" }, { service: "test.worker" }],
   ] as const) {
-    const row = db
-      .updateTable("device_work_bindings")
-      .where("org_id", "=", orgId)
-      .where("device_id", "=", id)
-      .where("id", "=", bindingId);
+    const row = bindings.where("id", "=", bindingId);
     await row.set(changed).execute();
     expect(await get(), JSON.stringify(changed)).toBeUndefined();
     expect((await retire(current)).statusCode).toBe(409);
