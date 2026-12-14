@@ -27,7 +27,7 @@ import { KERNEL_VERSION } from "../../src/version.js";
 import { truncateTables } from "../helpers/db.js";
 import { asUser, cookieJar } from "../helpers/http.js";
 import { accountsFor, apiTokensFor } from "../helpers/identity.js";
-import { seedInstalledEvidence } from "../helpers/installed-evidence.js";
+import { seedInstalledEvidence, seedOutsideConsent } from "../helpers/installed-evidence.js";
 import { testMembers } from "../helpers/members.js";
 import { MODEL_PLUGINS_CONFIG } from "../helpers/model-plugins.js";
 import { enableModelProviders, startKernel, type TestKernel } from "../helpers/runs.js";
@@ -217,6 +217,49 @@ async function localDevice(orgId: string, name = "Laptop", provider = "@permissi
     })
     .execute();
   return id;
+}
+
+async function delegate(req: Req, orgId: string, deviceId: string, conversationId: string) {
+  const db = kernelDb(raw);
+  const { id: machineId } = await db
+    .selectFrom("device_machines")
+    .select("id")
+    .where("device_id", "=", deviceId)
+    .executeTakeFirstOrThrow();
+  const { epoch } = await seedOutsideConsent(
+    db,
+    { orgId, deviceId, accountId: owner.id },
+    machineId,
+  );
+  const grant = await req({
+    method: "POST",
+    url: `/api/v1/orgs/${orgId}/devices/${deviceId}/delegations`,
+    payload: {
+      machineId,
+      epoch,
+      ceilingRevision: 1,
+      conversationId,
+      expectedRevision: 0,
+      kinds: [],
+      expiresAt: Date.now() + 3_600_000,
+    },
+  });
+  expect(grant.statusCode, grant.body).toBe(201);
+}
+async function confirmFull(req: Req, orgId: string, deviceId: string, id: string) {
+  await delegate(req, orgId, deviceId, id);
+  const url = `/api/v1/orgs/${orgId}/conversations/${id}/permissions`;
+  const current = (await req({ method: "GET", url })).json();
+  const patch = await req({
+    method: "PATCH",
+    url,
+    payload: {
+      profile: "full-access",
+      expectedRevision: current.revision,
+      consentScopeRevision: current.scopeRevision,
+    },
+  });
+  expect(patch.statusCode, patch.body).toBe(200);
 }
 
 async function providerAllowsNoOutside(deviceId: string): Promise<void> {
@@ -546,58 +589,29 @@ describe("Conversation permission profiles", () => {
       .set({ provider: "@no-factory-test" })
       .where("id", "=", deviceId)
       .execute();
-    const cause = { kind: "runtime" };
     const preview = await req({
       method: "GET",
       url: `/api/v1/orgs/${orgId}/conversation-permission-preview?deviceId=${deviceId}`,
     });
-    expect(preview.statusCode, preview.body).toBe(200);
-    expect(preview.json().availability).toEqual({
-      state: "unsupported",
-      reason: "This device's sandbox provider is not available",
-      cause,
+    expect(preview.statusCode, preview.body).toBe(503);
+    expect(preview.json().error.code).toBe("device.unavailable");
+    const conv = await createConv(req, orgId, agentId);
+    await kernelDb(raw)
+      .updateTable("conversations")
+      .set({ device_id: deviceId })
+      .where("id", "=", conv.id)
+      .execute();
+    const url = `/api/v1/orgs/${orgId}/conversations/${conv.id}/permissions`;
+    const view = await req({ method: "GET", url });
+    expect(view.statusCode, view.body).toBe(200);
+    expect(view.json()).toMatchObject({
+      availability: { state: "unsupported", reason: expect.stringContaining("@no-factory-test") },
+      allowedProfiles: expect.arrayContaining([
+        "request-approval",
+        "approve-for-me",
+        "full-access",
+      ]),
     });
-    // a first message with Auto on such a device is accepted
-    const first = await req({
-      method: "POST",
-      url: `/api/v1/orgs/${orgId}/conversations/first-message`,
-      payload: {
-        agentId,
-        deviceId,
-        message: { text: "hello", clientMessageId: "unsupported" },
-        permission: { profile: "full-access", consentScopeRevision: preview.json().scopeRevision },
-      },
-    });
-    expect(first.statusCode, first.body).toBe(201);
-    const id = first.json().conversation.id;
-    const url = `/api/v1/orgs/${orgId}/conversations/${id}/permissions`;
-    expect((await req({ method: "GET", url })).json()).toMatchObject({
-      profile: "full-access",
-      availability: { state: "unsupported", cause },
-    });
-    // every profile stays selectable, Auto with the preview's scope revision
-    let revision = 0;
-    for (const profile of ["request-approval", "approve-for-me", "full-access"] as const) {
-      const patch = await req({
-        method: "PATCH",
-        url,
-        payload: {
-          profile,
-          expectedRevision: revision,
-          ...(profile === "full-access"
-            ? { consentScopeRevision: preview.json().scopeRevision }
-            : {}),
-        },
-      });
-      expect(patch.statusCode, patch.body).toBe(200);
-      revision = patch.json().revision;
-      const view = await req({ method: "GET", url });
-      expect(view.json()).toMatchObject({
-        profile,
-        revision,
-        availability: { state: "unsupported", cause },
-      });
-    }
   });
   it("a conversation without a device keeps Auto without a scope consent", async () => {
     const req = await session("owner"),
@@ -638,7 +652,7 @@ describe("Conversation permission profiles", () => {
       deviceId,
       consentScope: null,
     });
-    const confirm = await req({
+    const denied = await req({
       method: "PATCH",
       url,
       payload: {
@@ -647,10 +661,13 @@ describe("Conversation permission profiles", () => {
         consentScopeRevision: bound.scopeRevision,
       },
     });
-    expect(confirm.statusCode, confirm.body).toBe(200);
-    expect((await req({ method: "GET", url })).json()).toMatchObject({
+    expect(denied.statusCode).toBe(409);
+    expect(denied.json().error.code).toBe("delegation_required");
+    await confirmFull(req, orgId, deviceId, id);
+    const confirmed = (await req({ method: "GET", url })).json();
+    expect(confirmed).toMatchObject({
       profile: "full-access",
-      consentScope: { deviceId, scopeRevision: bound.scopeRevision },
+      consentScope: { deviceId, scopeRevision: confirmed.scopeRevision },
     });
     const conv = await createConv(req, orgId, agentId);
     const convUrl = `/api/v1/orgs/${orgId}/conversations/${conv.id}/permissions`;
@@ -703,12 +720,6 @@ describe("Conversation permission profiles", () => {
       orgId = await createOrg(req),
       agentId = await createAgent(req, orgId),
       deviceId = await localDevice(orgId);
-    const preview = (
-      await req({
-        method: "GET",
-        url: `/api/v1/orgs/${orgId}/conversation-permission-preview?deviceId=${deviceId}`,
-      })
-    ).json();
     const first = await req({
       method: "POST",
       url: `/api/v1/orgs/${orgId}/conversations/first-message`,
@@ -716,11 +727,12 @@ describe("Conversation permission profiles", () => {
         agentId,
         deviceId,
         message: { text: "hello", clientMessageId: "remove" },
-        permission: { profile: "full-access", consentScopeRevision: preview.scopeRevision },
+        permission: { profile: "request-approval" },
       },
     });
     expect(first.statusCode, first.body).toBe(201);
     const id = first.json().conversation.id;
+    await confirmFull(req, orgId, deviceId, id);
     await kernelDb(raw)
       .updateTable("devices")
       .set({ deleted_at: new Date() })
@@ -844,7 +856,7 @@ describe("Conversation permission profiles", () => {
       agentId,
       deviceId,
       message: { text: "hello", clientMessageId: "full-device" },
-      permission: { profile: "full-access", consentScopeRevision: preview.json().scopeRevision },
+      permission: { profile: "request-approval" },
     };
     const created = await req({
       method: "POST",
@@ -854,6 +866,7 @@ describe("Conversation permission profiles", () => {
     expect(created.statusCode, created.body).toBe(201);
     const id = created.json().conversation.id,
       url = `/api/v1/orgs/${orgId}/conversations/${id}/permissions`;
+    await confirmFull(req, orgId, deviceId, id);
     expect((await req({ method: "GET", url })).json().profile).toBe("full-access");
     await kernelDb(raw)
       .updateTable("devices")

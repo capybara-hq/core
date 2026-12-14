@@ -39,6 +39,7 @@ import { SandboxService } from "../../src/sandbox/sandbox.service.js";
 import { ApprovalsService } from "../../src/tools/approvals.service.js";
 import { seedAcknowledgedTask } from "../helpers/background-reservation.js";
 import { truncateTables } from "../helpers/db.js";
+import { seedOutsideConsent } from "../helpers/installed-evidence.js";
 import { MODEL_PLUGINS_CONFIG } from "../helpers/model-plugins.js";
 import { gate, startKernel, type TestKernel, waitFor } from "../helpers/runs.js";
 import {
@@ -85,6 +86,32 @@ afterAll(async () => {
   await raw?.destroy();
   await Promise.all([pg?.stop(), redis?.stop()]);
 });
+async function grantProfile(f: ContextFixture, taskId?: string) {
+  const { orgId, deviceId, accountId, db } = f;
+  const { machineId, epoch } = await seedOutsideConsent(db, { orgId, deviceId, accountId });
+  const task = taskId
+    ? await db
+        .updateTable("automations")
+        .set({ device_id: deviceId })
+        .where("id", "=", taskId)
+        .returning("device_grant_revision")
+        .executeTakeFirstOrThrow()
+    : undefined;
+  await db
+    .insertInto("device_delegations")
+    .values({
+      id: randomUUID(),
+      org_id: orgId,
+      device_id: deviceId,
+      account_id: accountId,
+      ...(taskId ? { task_id: taskId } : { conversation_id: f.rootId }),
+      scope: JSON.stringify({ machineId, epoch, taskRevision: task?.device_grant_revision }),
+      decision: "{}",
+      expires_at: new Date(Date.now() + 3600000),
+    })
+    .execute();
+}
+
 beforeEach(async () => {
   vi.restoreAllMocks();
   provider.calls.length = 0;
@@ -290,6 +317,7 @@ describe("recorded permission context recorder", () => {
 
   it("appends profile changes A to B to A from the persisted log and restricted-only authority changes", async () => {
     const f = await seedContext(k, raw);
+    await grantProfile(f);
     const profiles = k.app.get(PermissionProfilesService);
     await record(f);
     await withOrgScope(f.orgId, () =>
@@ -337,6 +365,7 @@ describe("recorded permission context recorder", () => {
 
   it("a profile change records a new context without touching an admitted task's starting grant or claiming it stopped", async () => {
     const f = await seedContext(k, raw);
+    await grantProfile(f);
     await record(f);
     const taskId = newTaskId();
     await seedAcknowledgedTask(raw, {
@@ -635,6 +664,7 @@ describe("recorded permission context recorder", () => {
     "an authority writer and the recorder complete in fixed order (%s)",
     async (order) => {
       const f = await seedContext(k, raw);
+      await grantProfile(f);
       const profiles = k.app.get(PermissionProfilesService);
       const waiting = () =>
         waitFor(
@@ -743,13 +773,20 @@ describe("permission context projection", () => {
     });
   });
 
-  const unprobed = { state: "unprobed", reason: expect.any(String) };
-  it.each<[string, Parameters<typeof seedContext>[2], (f: ContextFixture) => Promise<void>]>([
-    ["no committed roots", { missingRoots: true }, async () => {}],
+  it.each<
+    [
+      string,
+      Parameters<typeof seedContext>[2],
+      (f: ContextFixture) => Promise<void>,
+      "unsupported" | "unprobed",
+    ]
+  >([
+    ["no committed roots", { missingRoots: true }, async () => {}, "unsupported"],
     [
       "a suspended instance without a committed roots",
       { status: "suspended", missingRoots: true },
       async () => {},
+      "unsupported",
     ],
     [
       "a stale runtime identity",
@@ -761,6 +798,7 @@ describe("permission context projection", () => {
           .where("device_id", "=", f.deviceId)
           .execute();
       },
+      "unsupported",
     ],
     // 9.3 M3, made discriminating (B-15): the same cloud device with and without its recorded
     // cloud evidence, and with evidence whose desired limits are not applied yet
@@ -770,6 +808,7 @@ describe("permission context projection", () => {
       async (f) => {
         cloudCalls.push((await toCloudDevice(k, f)).spy.calls);
       },
+      "unprobed",
     ],
     [
       "a cloud device with recorded evidence but desired limits still unapplied",
@@ -784,8 +823,9 @@ describe("permission context projection", () => {
         });
         cloudCalls.push(spy.calls);
       },
+      "unprobed",
     ],
-  ])("%s is unprobed without scope and calls no provider", async (_name, seed, mutate) => {
+  ])("%s withholds scope and calls no provider", async (_name, seed, mutate, state) => {
     const f = await seedContext(k, raw, seed);
     await mutate(f);
     await record(f);
@@ -793,7 +833,7 @@ describe("permission context projection", () => {
     expect(event?.payload).toMatchObject({
       effectiveProfile: "request-approval",
       deviceId: f.deviceId,
-      availability: unprobed,
+      availability: { state, reason: expect.any(String) },
       scope: null,
     });
     expect(event?.payload.scopeRevision).toEqual(expect.any(String));
@@ -874,7 +914,7 @@ describe("permission context projection", () => {
     ["local applied, restricted", {}, null, "supported"],
     ["local applied, Full with consent", { profile: "full-access" }, null, "supported"],
     ["local applied, suspended", { status: "suspended" }, null, "supported"],
-    ["local without a committed roots", { missingRoots: true }, null, "unprobed"],
+    ["local without committed roots", { missingRoots: true }, null, "unsupported"],
     [
       "local whose provider is no longer available",
       {},
@@ -898,7 +938,7 @@ describe("permission context projection", () => {
           .where("device_id", "=", f.deviceId)
           .execute();
       },
-      "unprobed",
+      "unsupported",
     ],
     [
       "local stale: committed roots differ from the instance's",
@@ -910,7 +950,7 @@ describe("permission context projection", () => {
           .where("device_id", "=", f.deviceId)
           .execute();
       },
-      "unprobed",
+      "unsupported",
     ],
     ["cloud applied, with recorded cloud evidence", {}, cloud({ evidence: true }), "supported"],
     [
@@ -1149,6 +1189,7 @@ describe("permission context projection", () => {
       scheduledRoot: true,
       profile: "full-access",
     });
+    await grantProfile(scheduledRoot, must(scheduledRoot.taskId ?? undefined));
     await record(scheduledRoot);
     expect((await contexts(raw, scheduledRoot.rootId))[0]?.payload).toMatchObject({
       execution: "scheduled",
@@ -1160,6 +1201,7 @@ describe("permission context projection", () => {
     // an interactive Full root whose child run serves an automation run (a wake or a child)
     const f = await seedContext(k, raw, { profile: "full-access" });
     const taskId = await seedTask(f.db, f, ["api.example.com"]);
+    await grantProfile(f, taskId);
     const taskRun = await seedTaskRun(f.db, f.orgId, taskId);
     const child = randomUUID();
     await f.db
@@ -1224,6 +1266,7 @@ describe("permission context projection", () => {
   it("an explicit task grant cannot change the public network of an owner device", async () => {
     const f = await seedContext(k, raw);
     const taskId = await seedTask(f.db, f, ["api.example.com", "blocked.example.org"]);
+    await grantProfile(f, taskId);
     const taskRun = await seedTaskRun(f.db, f.orgId, taskId);
     await f.db.updateTable("runs").set({ status: "completed" }).where("id", "=", f.runId).execute();
     const run = await startRun(k, raw, f.rootId, f.accountId, taskRun);
