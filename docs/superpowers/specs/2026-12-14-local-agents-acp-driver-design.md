@@ -1,0 +1,686 @@
+# Local agents: a generic ACP driver and a reviewed mode policy
+
+Design for #1556 follow-up, 2026-12-14. Extends the [local agents design](2026-12-01-local-agents-design.md)
+and the Local agents section of [owner decisions without signing](2026-12-13-remove-signing-design.md),
+which stay authoritative for admission, grants, trees and answers. Plans:
+[core (SDK, kernel, web)](../plans/2026-12-14-local-agents-acp-driver.md) and
+plugins `docs/superpowers/plans/2026-12-14-local-agents-acp-driver.md`.
+Research behind every tool fact below: the 2026-12-14 ACP survey (sources listed in
+[Sources](#sources)); nothing here was run on a real machine yet.
+
+## Intent
+
+The `local-agents` plugin drives Claude Code (stream-json), Codex (app-server) and
+Antigravity (ACP, a dedicated `agy.ts`). Several other coding CLIs now speak the Agent
+Client Protocol (ACP) natively over stdio. Instead of one hand-written driver each, the
+daemon gets **one generic ACP driver** configured by a reviewed **per-tool descriptor**.
+
+The SDK mode table assumes every tool has exactly one elevated mode and that agent work
+defaults to it. That is false for the new tools: some have no native full-access mode,
+Kimi's `auto` grants more than its `yolo`, and Copilot's full access is a launch flag
+independent of its session mode. The table is the trust boundary shared by kernel and
+daemon, so it is redesigned here before any new tool is added.
+
+## Scope
+
+**Batch 1 (this design):**
+
+| Kind | Tool | ACP launch | Driver |
+| --- | --- | --- | --- |
+| `agy` | Antigravity CLI | `agy acp` | migrated from `agy.ts` to the generic driver |
+| `copilot` | GitHub Copilot CLI | `copilot --acp --stdio` | generic |
+| `qwen` | Qwen Code | `qwen --acp` | generic |
+| `kimi` | Kimi Code CLI (the TypeScript rewrite, `@moonshot-ai/kimi-code`) | `kimi acp` | generic |
+
+Claude Code and Codex keep their dedicated drivers.
+
+**Batch 2 (extension points only, not designed here):** Cursor CLI, OpenCode and
+DeepSeek Harness. Each joins only after the real-machine checklist passes on it.
+OpenCode and DeepSeek Harness have no native full-access mode, so under the policy below
+they are **person-only**: never a target for agent-initiated or unattended work, and
+their capability card says so. The driver never simulates full access by auto-selecting
+allow options.
+
+**Non-goals:** MCP injection (every driver keeps passing no MCP servers, as today),
+Windows (the daemon's launch gate is macOS/Linux only), ACP client file system and
+terminal capabilities, elicitation forms, Copilot autopilot, any UI layout (an interaction
+design pass owns the screens; this document states behavior only).
+
+## Part 1: SDK mode policy (trust boundary)
+
+### Problems with the current table
+
+`localAgentModePolicy` in `packages/plugin-sdk/src/conversation-target.ts` holds
+`{ person, elevated, others }` per kind. It derives `elevated` from *the one mode named
+elevated*, gives agent-initiated work the elevated mode by default, and allows an agent
+any supported mode. Kernel admission, owner review (`requiresOwnerReview`), the daemon
+re-check and the web grant dialog (which hard-codes its own copy of the table in
+`apps/web/src/components/Grant.tsx`) all depend on it. The kernel stores grant service
+scopes as free JSON and only checks membership at admission, so a grant can name a mode
+the policy would refuse.
+
+### The new model
+
+Every mode is a reviewed row with an **authority tier** and the **roles** that may
+select it. Tier is assigned from the mode's actual behavior as documented by the vendor
+and verified on a real machine, never from its name.
+
+| Tier | Meaning (what the mode lets the tool do without asking) |
+| --- | --- |
+| `read-only` | Nothing that writes or runs side-effecting commands; planning and reading only |
+| `ask` | Reads; asks before edits and commands (the tool's own deny rules apply) |
+| `edits` | Edits in the working directory; asks before commands |
+| `auto` | Most actions; a classifier, sandbox or sensitivity rule still decides or asks for some |
+| `full` | Native "never ask": the tool runs every action without a prompt (explicit deny rules may still refuse) |
+
+Tiers are ordered. `elevated` means tier `full`. Person launches of a `full` mode need
+the owner review that exists today (`requiresOwnerReview`); `auto` stays non-elevated
+for people, as the signing-removal design already decided for Claude and agy.
+
+Roles are `person` (a direct human route) and `agent` (tools, triggers, automation and
+peer chains, as the kernel derives them). A mode lists the roles allowed to select it.
+
+```ts
+export type LocalAgentKind = "claude" | "codex" | "agy" | "copilot" | "qwen" | "kimi";
+export type LocalAgentTier = "read-only" | "ask" | "edits" | "auto" | "full";
+export type LocalAgentRole = "person" | "agent";
+
+export interface LocalAgentModeSpec {
+  id: string;                      // Capybara mode id, unique within the kind
+  tier: LocalAgentTier;
+  roles: readonly LocalAgentRole[];
+}
+export interface LocalAgentSpec {
+  kind: LocalAgentKind;
+  personDefault: string;           // a person-role mode of tier read-only or ask
+  agentDefault?: string;           // present iff the kind is agent-eligible; a full mode
+  modes: readonly LocalAgentModeSpec[];
+}
+```
+
+Invariants, checked by an SDK test over the whole table and asserted once when the
+module loads (a table that breaks them throws on import):
+
+1. Mode ids are unique per kind and match the existing mode id pattern.
+2. `personDefault` exists, allows `person` and has tier `read-only` or `ask`.
+3. A kind is **agent-eligible** iff it has a mode of tier `full` that allows `agent`.
+   Then `agentDefault` names such a mode; otherwise `agentDefault` is absent.
+4. Only an agent-eligible kind may list `agent` on any mode. A kind with no native
+   `full` mode is person-only in every mode.
+5. Every kind has at least one person-role mode.
+
+`localAgentModePolicy(agent, initiator, mode?)` keeps its signature and result fields
+and adds `tier`:
+
+- Unknown kind or initiator: `TypeError` (unchanged).
+- `initiator: "agent"` on a person-only kind: `TypeError("This local agent is available
+  to its owner only")`. No default, no fallback.
+- No `mode`: `personDefault` for people, `agentDefault` for agents.
+- A `mode` the kind does not list, or one that does not allow the initiator's role:
+  `TypeError`. An agent can never pick a person-only mode of an eligible kind.
+- `elevated = tier === "full"`, `requiresGrant = initiator === "agent"`,
+  `requiresOwnerReview = initiator === "person" && elevated`.
+
+A new export `localAgentSpecs(): readonly LocalAgentSpec[]` returns the frozen table so
+the kernel can serve it to the web and the daemon can compare its descriptors with it.
+`parseTargetLaunch` validates against the person role, as today.
+
+### Batch 1 table
+
+| Kind | Mode id | Tier | Roles | Native mapping (plugin descriptor, for reference) |
+| --- | --- | --- | --- | --- |
+| claude | manual (person default) | ask | person, agent | unchanged |
+| | plan | read-only | person, agent | |
+| | acceptEdits | edits | person, agent | |
+| | auto | auto | person, agent | |
+| | bypassPermissions (agent default) | full | person, agent | |
+| codex | read-only (person default) | read-only | person, agent | unchanged |
+| | untrusted | ask | person, agent | |
+| | default | edits | person, agent | |
+| | full-access (agent default) | full | person, agent | |
+| agy | default (person default) | ask | person, agent | session mode `default` |
+| | plan | read-only | person, agent | session mode `plan` |
+| | accept-edits | edits | person, agent | session mode `accept-edits` |
+| | auto | auto | person, agent | session mode `auto` |
+| | yolo (agent default) | full | person, agent | launch flag `--dangerously-skip-permissions` |
+| copilot | default (person default) | ask | person | session mode `agent`, no allow-all |
+| | plan | read-only | person | session mode `plan` |
+| | allow-all (agent default) | full | person, agent | session mode `agent` + launch flag `--allow-all` |
+| qwen | default (person default) | ask | person | `--approval-mode default` |
+| | plan | read-only | person | `--approval-mode plan` |
+| | auto-edit | edits | person | `--approval-mode auto-edit` |
+| | auto | auto | person | `--approval-mode auto` (classifier) |
+| | yolo (agent default) | full | person, agent | `--approval-mode yolo` |
+| kimi | default (person default) | ask | person | session mode `default` |
+| | plan | read-only | person | session mode `plan` |
+| | yolo | auto | person | session mode `yolo`: still asks before sensitive actions |
+| | auto (agent default) | full | person, agent | session mode `auto`: approves sensitive actions, honors explicit deny |
+
+The existing three kinds keep every mode open to agents, which is today's behavior.
+The new kinds open only their `full` mode to agents: an unattended run in a mode that
+asks would block on a prompt nobody is meant to answer. See decision Q1.
+
+Copilot `autopilot` (continuous execution without turns) is not offered in batch 1;
+Copilot's `allow_all` is independent of it and is what `full` means for Copilot.
+
+### Adding a kind or a mode
+
+A new kind or mode is a change to this table in the SDK, which means an SDK API report
+change and a changeset (`check:sdk-api`, `check:api-changeset`), and a reviewed PR whose
+description states, per mode, the vendor source and the real-machine evidence for its
+tier. The plugin cannot add modes: its daemon refuses to start a kind or mode the SDK
+table lacks, and a plugin test asserts its descriptors map exactly the SDK's modes.
+A vendor version that changes a mode's semantics needs a new review and, if the tier
+changes, an SDK change before the plugin raises its tested version (Part 2, versions).
+
+### Kernel and web consequences
+
+- **Grant creation validates the local agent scope.** When an owner decision or
+  delegation names `local-agents.agents`, its service scope must parse as
+  `{ initiators: ["agent"], agents, modes, roots }`, every agent must be agent-eligible
+  and every mode must allow the `agent` role for at least one listed agent. Invalid
+  scopes are refused with `validation_failed` at creation instead of failing later at
+  admission. `coversLocalAgent` keeps checking membership and additionally runs the
+  policy for the exact pair, so a stored scope that predates a table change cannot
+  admit a mode the table no longer opens to agents.
+- **Admission** already calls `localAgentModePolicy(agent, initiator, mode)`; with the
+  new table a person-only kind is refused for agent work with no further code. Tests
+  cover it (core plan).
+- **The web stops hard-coding modes.** The `machine-consents` response (which backs the grant dialog) carries the table
+  (`localAgents: LocalAgentSpec[]`, derived from `localAgentSpecs()`); the grant dialog
+  offers only agent-eligible kinds and their agent-role modes, and shows tier names from
+  i18n (zh and en). Person-only kinds are not offered for delegation at all.
+- **Persisted rows** (`device_person_modes.agent/mode`, delegation scopes) keep their
+  string columns; no migration. Before 0.1.0, rows naming a mode the new table refuses
+  simply stop admitting.
+
+## Part 2: the generic ACP driver (plugins `local-agents`)
+
+### Structure
+
+- `daemon/drivers/acp.ts`: `AcpDriver extends BaseDriver`, parameterized by a descriptor.
+  It owns protocol handling. It inherits the C2 contract from `BaseDriver` and
+  `sessions.ts` unchanged (see [C2 integration](#c2-integration)).
+- `daemon/agents/<kind>.ts`: one `AcpDescriptor` per ACP kind (`agy`, `copilot`, `qwen`,
+  `kimi`). Pure data plus small parsers; no protocol code.
+- `daemon/drivers/detect.ts`: a generic detection pipeline that runs descriptor probes.
+- `AGENT_KINDS`, labels and binaries derive from the descriptors plus the two dedicated
+  drivers. `agy.ts` is deleted after the migration.
+
+### Descriptor
+
+```ts
+interface AcpDescriptor {
+  kind: LocalAgentKind;
+  label: string;
+  binary: string;                         // looked up on the login PATH only
+  minVersion: string;                     // refuse older
+  testedUpTo: string;                     // newest version that passed the checklist
+  version: (output: string) => string | "legacy" | undefined;
+  preExecIdentity?: (file: Executable) => "ok" | "legacy" | "unknown"; // before running it
+  agentName?: RegExp;                     // must match initialize.agentInfo.name
+  acpArgs: readonly string[];             // e.g. ["acp"], ["--acp", "--stdio"]
+  modes: Record<string, {                 // keys = SDK mode ids for this kind, exactly
+    launchArgs: readonly string[];        // process-level authority flags
+    sessionMode?: string;                 // native mode id enforced in the session
+  }>;
+  stripEnv: readonly string[];            // authority-raising variables removed at launch
+  login: LoginProbe | null;               // null: always "unknown"
+  loginSteps: string;                     // English, actionable
+  models?: ModelSource;                   // command listing models, or none
+  usage?: UsageSource;                    // command reporting limits, or none
+  options: OptionRules;                   // permission option handling, below
+  errors: ErrorRules;                     // auth, quota, policy recognizers
+  quirks: readonly string[];              // documented pitfalls, for the code reader
+}
+```
+
+### Handshake and protocol version
+
+1. Spawn through the existing launch gate (`spawnAgent` with `record`): helper `setpgid`,
+   gate release only after the tree records the process group, lifeline pipe on fd 4.
+   One process per tree. `cwd` is the admitted absolute canonical path checked by
+   `checkDirectory` immediately before spawn.
+2. Send `initialize` with `protocolVersion: 1`, `clientInfo`, and
+   `clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false }`.
+   No elicitation capability in batch 1 (Kimi then falls back to `request_permission`).
+3. Require the response `protocolVersion === 1`. Anything else ends the launch with
+   "this version speaks ACP protocol N; Capybara supports 1". ACP library versions are
+   irrelevant; only the wire number counts.
+4. If the descriptor has `agentName`, require `agentInfo.name` to match; a mismatch ends
+   the launch (a different program owns the binary name).
+5. Record `agentCapabilities` (`loadSession`, `sessionCapabilities.resume`,
+   `promptCapabilities`, `mcpCapabilities`) and `authMethods`. The driver **never calls
+   `authenticate`**: that may start a browser flow or a device login on the person's
+   machine. A missing login surfaces as an error (below).
+
+### Opening a session
+
+- **New tree, no stored session:** `session/new { cwd, mcpServers: [] }`. Persist the
+  returned `sessionId` together with kind, tool version and absolute cwd before the first
+  prompt (the existing `session` driver event, extended with version). The `sessionId`
+  is the only session handle; never a PID or a Capybara id.
+- **New tree, stored session:** use `session/resume` if the agent advertises
+  `sessionCapabilities.resume`, else `session/load` if `loadSession`, else fail with
+  "this version cannot pick a session up". Pass the stored cwd; a different admitted cwd
+  fails (a conversation's directory does not change under it). Any failure, including
+  "session not found", **fails the launch; the driver never falls back to `session/new`**
+  (`RESUME_FAILED_MESSAGE`, as today).
+- **Replay isolation:** during `session/load` every `session/update` for the session is
+  history, not news. The driver drops them until the `session/load` response arrives
+  (one ordered stdio stream: everything before the response is replay). A
+  `request_permission` received while loading is answered `cancelled`. Replayed ids
+  never reach the sink.
+- **Absolute cwd everywhere:** the spawn cwd, `session/new`, `resume` and `load` use the
+  same string. Relative or `~` paths never reach the tool.
+
+### Applying model, effort and mode
+
+1. Prefer `configOptions` from the open response. For model, reasoning effort and mode,
+   find the option by its `category` (`model`, `thought_level`, `mode`) and call
+   `session/set_config_option` with a value the option lists. A value not listed fails
+   the launch with the offered values in the message.
+2. Only when no matching config option exists, fall back to the legacy
+   `session/set_model` (if `models` was returned) and `session/set_mode` (if `modes` was
+   returned).
+3. Mode: if the descriptor maps the admitted Capybara mode to a `sessionMode`, set it
+   unless already current. Process-level flags (`launchArgs`) were applied at spawn.
+
+### Verifying effective authority
+
+The admitted Capybara mode is the authority. The driver confirms the session matches it
+before the first prompt and keeps it matching:
+
+- After open and after applying settings, read the current mode (config option of
+  category `mode`, else `modes.currentModeId`). If the descriptor maps a `sessionMode`
+  and the tool reports a different one, set it; if it still differs or cannot be set,
+  **fail the launch**. This covers tools that persist a mode with the session (Qwen,
+  Kimi) and resume into a stronger one.
+- A `current_mode_update` (or mode config change) the driver did not request:
+  if the new mode maps to a higher tier than admitted, or to a native mode the
+  descriptor does not know, **stop the tree** (`failed`, "the agent changed its own
+  permission mode"). If it maps to a known lower tier, restore the admitted mode before
+  the next prompt; failure stops the tree. Mode changes only happen through admission (stop, then a fresh launch).
+- Launch flags cannot be observed from the session. For a `full` tree, every tool
+  permission request (not a question or plan choice) is evidence that effective
+  authority is below the admitted tier (for example a Copilot enterprise policy that
+  ignores `--allow-all`). The driver mirrors it as an ordinary owner request and adds a
+  one-line activity "<tool> asked although it runs in full access; its own policy may
+  limit it". It never answers on anyone's behalf.
+- Never lower authority silently for agent work: if the admitted mode cannot be applied,
+  the launch fails; it does not continue in a safer mode.
+
+### Prompting and streaming
+
+- `session/prompt` per admitted turn with a text block. `stopReason` maps to turn ends:
+  `end_turn`, `max_tokens`, `max_turn_requests` → `ended` (the last two with a short
+  note); `cancelled` → `ended` after an interrupt; `refusal` → `failed`.
+- `session/update` kinds: `agent_message_chunk` (text) → delta and message (as agy.ts);
+  `tool_call` / `tool_call_update` → activity; `plan` → activity; `agent_thought_chunk`,
+  `available_commands_update`, `usage_update` → ignored in batch 1; unknown kinds ignored.
+  Updates for another `sessionId` are dropped.
+- Ids are prefixed with the process nonce (as today) so a later process never repeats an
+  id the kernel holds.
+- Agent-to-client requests other than `session/request_permission` (`fs/*`,
+  `terminal/*`, `elicitation/*`, `_`-prefixed extensions) get JSON-RPC
+  `-32601`. Extension notifications are ignored.
+- stderr is kept as a bounded tail for failure messages only (last line, at most 1 KiB,
+  as `tree_ended.error` requires); it is never mirrored as conversation content.
+- **No resend.** A prompt that errored or timed out is never sent again by the driver;
+  some tools keep a failed input queued.
+
+### Cancellation
+
+`session/cancel` notification; every open permission request of the turn is answered
+`{ outcome: "cancelled" }` and closed (`external_request_closed`, `cancelled`); the turn
+end arrives as the prompt response with `stopReason: "cancelled"`. If it does not arrive
+within `INTERRUPT_WAIT_MS`, `BaseDriver` kills the tree and fails the turn (unchanged).
+Late messages from a killed process are dropped by the epoch check.
+
+### Permission requests
+
+Each `session/request_permission` is bound to the request's JSON-RPC id, the running
+turn, the live tree and the process epoch.
+
+1. Read the options actually offered. Never assume ids; never synthesize one.
+2. Classify each option by `kind` and the descriptor's `OptionRules`:
+   - `allow_once` → decision `allow`.
+   - `allow_always` → `allow-session` **only** if the descriptor declares that option's
+     scope is the current session (verified on a real machine). Options whose scope is
+     persistent (written to project or user configuration) or unknown are **dropped**.
+     Capybara never writes lasting tool configuration on the person's behalf.
+   - `reject_once` → `deny`. `reject_always` follows the same scope rule as
+     `allow_always`.
+   - Options the descriptor marks as mode-changing (for example Qwen's
+     `proceed_once_and_switch_to_default`, Kimi's plan-exit choices) are dropped: a mode
+     change goes through admission.
+   - Options the descriptor marks as answers to a question or plan choice → `choice`.
+   - Anything else is dropped.
+3. Give each kept option a Capybara id `o1…oN` and keep the map to the tool's exact
+   `optionId`. The answer sends back exactly that `optionId`, so scope is preserved.
+4. If no allow and no deny option survives, answer `cancelled`, close the request and
+   add an activity naming the dropped options.
+5. Mirror the request with the tool call title and a bounded detail (`external_request`
+   carrying `treeId` and `turnId` via `sessions.ts`). Only the owner's admitted answer
+   reaches `answer()`; agents, automations, peers and the driver itself never answer.
+6. On turn end, cancel, interrupt, process exit or tree stop, close every open request
+   (`expired`/`cancelled`), as today.
+
+### Errors
+
+Each descriptor names recognizers; the generic layer applies them in this order:
+
+| Class | Signals | Result |
+| --- | --- | --- |
+| Not logged in | JSON-RPC `-32000` / `auth_required`, descriptor text patterns | turn fails with the descriptor's login steps; detection cache marks `loggedIn: false` until the next successful turn |
+| Policy refusal | descriptor patterns (e.g. Copilot enterprise policy) | launch fails with the policy text |
+| Quota / rate limit | descriptor patterns | turn fails; no retry |
+| Unsupported | `-32601` on a method the driver needed | launch fails naming the method and the tool version |
+| Session missing | resume/load error | resume failed; never a new session |
+| Anything else | last stderr line or error message | turn fails |
+
+### Detection
+
+Detection reports, per kind, `installed`, `version`, `outdated`, `loggedIn`
+(`true | false | null`), `reason`, `models`, `efforts`, `modes`. It runs only explicit,
+bounded commands from the descriptor, in the daemon's process group, with cwd set to the
+person's home (commands) or a daemon-owned empty directory (the ACP probe). It never reads
+credential files, never starts a login, never marks a directory trusted and never sends a
+model request.
+
+1. **Resolve** the binary on the login PATH (absolute entries only). Not found →
+   `installed: false`.
+2. **Identity before execution** (`preExecIdentity`, Kimi): inspect the resolved file
+   without running it (Part 3). `legacy` → not offered, never executed.
+3. **Version**: `<binary> --version`, parsed by the descriptor. `legacy` → not offered.
+   Unparseable → offered with "did not report its version". Older than `minVersion` →
+   `outdated: true`, not offered, with the update command. Newer than `testedUpTo` →
+   offered, with "newer than the version Capybara was tested with".
+4. **Login probe**: the descriptor's command and exit-code mapping, or `null`. Timeouts
+   and unexpected output are `null`. `null` is "unknown", never "logged out".
+5. **ACP probe** (optional per descriptor; cached per binary realpath, size, mtime and
+   version): spawn the ACP command in an empty daemon-owned directory, send `initialize`,
+   close stdin, kill the group after 15 s. Records protocol version, `agentInfo.name`
+   and capabilities. A mismatch on protocol or identity → not offered. No `session/new`.
+6. **Models**: the descriptor's command if any; otherwise none at detection and the
+   person starts with the tool's default model.
+7. **Usage**: the descriptor's command if any; otherwise `unsupported` with a reason.
+
+### Detection and registration behavior (no layout)
+
+- Not installed: the kind is not offered; the target list shows the install command.
+- Legacy or foreign program on the binary name: not offered; explain which program was
+  found and how to install the supported one. Never run it.
+- Outdated: offered as unavailable with the installed and required versions and the
+  update command.
+- Login unknown (`null`): offered and startable by the person and by agents (if eligible);
+  the capability card says the login could not be checked and shows the login steps.
+  A first turn that fails with an auth error flips it to logged out.
+- Logged out (`false`, only from a reliable probe or an observed auth error): offered as
+  unavailable with the login steps.
+- Person-only kinds (no native full mode): every capability card and the grant dialog
+  say "for your own use only: Capybara agents and automations cannot start it". Agent
+  starts are refused by the SDK policy, not only hidden.
+- Copilot: the card notes that an organization policy can disable full access.
+- Each detected kind's modes are reported from the descriptor mapped to the SDK ids;
+  labels come from the plugin's i18n.
+
+### C2 integration
+
+The generic driver changes nothing in the admission and tree contract; it inherits it:
+
+- **Admission**: every launch (new, queued relaunch, resume after restart) needs a fresh
+  kernel admission with a new tree id, checked in `sessions.ts`. `claimLaunch()` allows
+  one launch per driver instance; the daemon never launches on its own.
+- **Tree**: one tree = one process group = one ACP session process. `recordLaunch`
+  journals the group before the gate opens; a failed journal write kills it.
+- **Deadline**: `sessions.ts` enforces the admitted deadline and refreshes; on expiry it
+  calls `driver.stop()`, which kills the group.
+- **`tree_ended`**: published by `sessions.ts`/`trees.ts` after the tombstone, closed
+  requests and verified descendant exit. The driver only reports `exited(reason)`.
+- **`external_turn` and requests**: the sink receives the admitted `messageId` as
+  `turnId`; `sessions.ts` adds `treeId`. ACP's own turn or request ids never appear.
+- **Launch gate**: same-session `setpgid` helper, gate pipe, lifeline pipe; probes stay
+  outside session groups.
+- **Receipts and dedupe**: unchanged; the driver never replays an accepted turn.
+- **Turn checks**: `checkDelivery()` before every `session/prompt`, including queued
+  turns.
+
+### Environment
+
+The agent runs in the login environment minus `CAPYBARA_*` (unchanged) and minus the
+descriptor's `stripEnv`. Variables that raise a tool's authority outside the admitted
+mode (for example `COPILOT_ALLOW_ALL`) are removed for every launch; the full mode adds
+its flag explicitly. Provider credentials in the environment (`GH_TOKEN`,
+`OPENAI_API_KEY`, …) are the person's and are passed through untouched, never logged.
+
+The person's own tool configuration (persistent allow rules, trusted folders, Qwen
+settings) can make a mode more permissive than its tier on their own machine. Capybara
+passes explicit mode flags where the tool has them so defaults cannot raise authority,
+never writes such configuration, and says in the full-access confirmation that the tool's
+own rules still apply.
+
+## Part 3: per-tool descriptors
+
+Versions below are research floors. The final `minVersion` and `testedUpTo` are the
+versions that pass the real-machine checklist; never lower than the floor.
+
+### Antigravity (`agy`) — migrated
+
+- Binary `agy`; `--version` prints a bare semver. **Minimum 1.5.30** (1.5.28 adds
+  `agy login --status`; 1.5.26 fixes client MCP env and header persistence; 1.5.30 fixes
+  ignored user permission rules).
+- Launch `agy acp`; `yolo` adds `--dangerously-skip-permissions`. agy can serve several
+  sessions per process; Capybara still runs one process per tree.
+- Login: `agy login --status`, exit 0 → `true`, 1 → `false`, else `null`. No offline
+  guarantee. Login steps: run `agy` (or `agy acp --login` without a browser) once.
+- Modes: `default`, `accept-edits`, `auto` (depends on account and OS sandbox; may be
+  missing from `availableModes`: then the launch fails rather than running another mode),
+  `plan`, and `yolo` as a launch flag.
+- Options: kinds `allow_once`, `allow_always`, `reject_once`, `reject_always`; ids not
+  stable. `allow_always` scope to be verified; dropped until verified as session-only.
+- Resume and load both supported; prefer resume.
+- Models: `agy models` (ids include the thinking level; no separate efforts).
+- Usage: `agy usage --json` (1.5.22+); the parser is rewritten against the verified
+  output, otherwise `unsupported`.
+- Errors: "Authentication required" → not logged in.
+
+### GitHub Copilot CLI (`copilot`)
+
+- Install `npm install -g @github/copilot`. `--version` prints
+  `GitHub Copilot CLI x.y.z`. **Floor 1.0.60** (ACP 0.0.397, permission flags 0.0.400,
+  modes 0.0.402, load 0.0.410, MCP over ACP 1.0.25, `allow_all` applied to tools, paths
+  and URLs fixed in 1.0.60).
+- Launch `copilot --acp --stdio`; `allow-all` adds `--allow-all`. `stripEnv`:
+  `COPILOT_ALLOW_ALL`.
+- Login: no reliable probe → `null`. `gh` status is not evidence. Steps: run
+  `copilot login`, or set `GH_TOKEN`/`GITHUB_TOKEN` for an account with Copilot, or a
+  BYOK provider (`COPILOT_PROVIDER_*`).
+- Modes: session `agent` and `plan`; `autopilot` not offered. Full access is the launch
+  flag, independent of the session mode. An enterprise policy can forbid it: the policy
+  error is recognized at launch; if the flag is silently ignored, the full-tree request
+  rule in Part 2 applies.
+- Options: `allow_once`, `allow_always`, `reject_once` (sample from 1.0.121; `allow_always`
+  may be absent). Scope of `allow_always` to be verified.
+- Resume: load from 0.0.410; resume only if advertised.
+- Models: from `configOptions` in the session; none at detection. Usage: `/usage` is a
+  session slash command only → `unsupported` at detection in batch 1.
+- Known pitfalls: exiting autopilot does not revoke launch flags; `--add-dir` behaves
+  differently under ACP on macOS (not used).
+
+### Qwen Code (`qwen`)
+
+- Install `npm install -g @qwen-code/qwen-code`. `--version` prints a bare semver.
+  **Floor 0.6.1** (stable `--acp`; `--experimental-acp` is never used).
+- Launch `qwen --acp --approval-mode <mode>` for **every** mode. Without an explicit mode
+  a trusted folder starts in `auto` (classifier), so the default is never relied on.
+- Login: `qwen auth status` was removed in 0.15.11 → no probe, `null`. Steps: run `qwen`
+  once and use `/auth` (Qwen OAuth or an OpenAI-compatible provider via
+  `OPENAI_API_KEY`, `OPENAI_BASE_URL`, `OPENAI_MODEL`). `authRequired` errors map to not
+  logged in.
+- Modes: `plan`, `default`, `auto-edit`, `auto`, `yolo` (Part 1 table). The session may
+  persist its approval mode; the effective-authority check runs after resume.
+- Options: `proceed_once` → allow; `cancel` → deny; **`proceed_always`,
+  `proceed_always_project`, `proceed_always_user` are dropped** (they persist approvals
+  into project or user configuration that Capybara cannot revoke); special options such
+  as `proceed_once_and_switch_to_default` are dropped as mode-changing.
+- Trust: the driver never marks a directory trusted. Directory trust also gates the
+  person's own MCP servers; that is the person's configuration.
+- Resume and load supported. Models: `configOptions` or `set_model`; none at detection.
+  Usage: `/stats` is a TUI command → `unsupported`.
+
+### Kimi Code CLI (`kimi`)
+
+- Install `npm install -g @moonshot-ai/kimi-code` or the official installer. `--version`
+  prints a bare semver. **Floor 0.9.0** (first `kimi acp` in the rewrite).
+- **Only the new implementation is supported.** The retired Python `kimi-cli` (archived at
+  1.52.0) installs the same `kimi` name, prints `kimi, version X`, and when run bare
+  downloads and runs a migration installer. Detection therefore:
+  1. Resolves the file and reads at most its first 256 bytes **without executing it**.
+     A Python shebang, or a path inside a `uv`/`pipx` tool environment, is `legacy`.
+  2. Only then runs `kimi --version`; output of the form `kimi, version X` is `legacy`.
+  3. The ACP probe and every launch require `agentInfo.name` to be `Kimi Code CLI`.
+  Bare `kimi` is never executed, by detection or by the driver.
+- Launch `kimi acp`. Windows (needs Git Bash) is out of scope.
+- Login: no reliable probe → `null` (`kimi provider list` shows configuration, not a valid
+  login). Steps: `kimi login`. Error `-32000` on `session/new`/`load` → not logged in.
+- Modes: `default`, `plan`, `yolo` (tier `auto`: still asks before sensitive actions),
+  `auto` (tier `full`: approves sensitive actions, honors explicit deny).
+- Options: `approve_once`/`allow_once` → allow; `approve_always`/`allow_always` are
+  session-scoped per the source → `allow-session` once verified; `reject` → deny.
+  Plan choices (`plan_approve`, `plan_revise`, `plan_reject_and_exit`, `plan_opt_N`) and
+  questions arrive on the same channel: question and plan options are `choice`, except
+  those that leave plan mode, which are dropped as mode-changing. In unattended `full`
+  trees a question still waits for the owner; the driver never answers it.
+- Resume, load and fork exist; fork ignores cwd and MCP (not used).
+- Models: `configOptions` (`model`, `thinking`) or `set_model`; detection may list
+  configured models with `kimi provider list --json` (configuration only).
+  Usage: `/usage` → `unsupported` at detection.
+
+### Batch 2 extension points
+
+The descriptor already covers what batch 2 needs: date-hash versions (Cursor), binary
+aliases whose identity must be checked (`agent` vs `cursor-agent`), tools whose process
+shares injected state across sessions in one directory (OpenCode: one process per tree
+already isolates it), tools without `load` (DeepSeek Harness: resume only) and tools
+without modes (DeepSeek Harness: no `sessionMode`, person-only). Person-only kinds enter
+the SDK table with `roles: ["person"]` on every mode and no `agentDefault`.
+
+## Real-machine checklist
+
+Run per tool on macOS (and Linux where available) before setting `minVersion` and
+`testedUpTo`. Use a scratch project directory; record versions and transcripts (without
+credentials) in the plugin PR.
+
+1. Detection: installed/missing, version parse, outdated message, login probe with and
+   without credentials, offline (network off: probe stays bounded, result `null` or
+   `false` as specified), no TTY.
+2. Kimi only: with the Python `kimi-cli` installed first on PATH, detection reports
+   legacy and the file is never executed (check with `fs_usage`/`strace` or a wrapper
+   that logs invocations).
+3. ACP probe: protocol 1, `agentInfo.name`, capabilities match the descriptor.
+4. Every Capybara mode: launch, read the effective mode, run one edit and one shell
+   command, record which prompts appear. Confirm the tier. Qwen in a trusted folder with
+   an explicit `--approval-mode default` must ask.
+5. Kimi `yolo` vs `auto` on a sensitive command: `yolo` asks, `auto` does not.
+6. Copilot `--allow-all` with and without an organization policy that disables it (if
+   an account with such a policy is available); with `COPILOT_ALLOW_ALL=1` in the login
+   environment and a `default` launch: it must still ask.
+7. Permission options: record ids, kinds and names for edit, command and network
+   requests; verify the scope of every `allow_always`/`reject_always` (does it survive
+   a new process? does it write a file?).
+8. Resume: new session, stop, resume in a new process; load where resume is absent;
+   history is not mirrored twice; an unknown id fails without a new session; resuming
+   a session last run in a stronger mode comes back in the admitted mode.
+9. Cancel mid-tool-call and during a pending permission request; interrupt and queue.
+10. Auth failure mid-session (revoke the token) gives the login steps.
+11. Model and effort: offered values, setting via `configOptions` or legacy, refusal of
+    an unlisted value.
+12. Process tree: a tool that spawns subprocesses is fully reaped on stop and on daemon
+    death (lifeline).
+
+## Maintainer setup (batch 1)
+
+Install on the test Mac, then sign in interactively once in a terminal (Capybara never
+signs in for you):
+
+- **Antigravity:** `curl -fsSL https://antigravity.google/cli/install.sh | bash` (or
+  the installer you already use) to reach ≥ 1.5.30; `agy --version`; `agy login --status`;
+  if it exits 1, run `agy` and sign in with Google.
+- **GitHub Copilot CLI:** needs a Copilot subscription, and for an organization account
+  the Copilot CLI policy enabled. `npm install -g @github/copilot`; `copilot --version`
+  (≥ 1.0.60); `copilot login` (device flow), or export `GH_TOKEN` for a token with
+  Copilot access. Then `copilot` once in a scratch directory to accept first-run prompts.
+- **Qwen Code:** `npm install -g @qwen-code/qwen-code`; `qwen --version`; run `qwen`
+  once in a scratch directory, `/auth`, choose Qwen OAuth or an OpenAI-compatible key;
+  `/quit`. Do not mark your projects trusted for the test unless you are testing trust.
+- **Kimi Code:** first check `which -a kimi`. If any entry is the Python `kimi-cli`
+  (`kimi --version` prints `kimi, version …`; do **not** run bare `kimi`), remove it with
+  `uv tool uninstall kimi-cli` or `pipx uninstall kimi-cli`. Then
+  `npm install -g @moonshot-ai/kimi-code` (or `curl -fsSL https://code.kimi.com/kimi-code/install.sh | bash`);
+  `kimi --version` (≥ 0.9.0, bare semver); `kimi login`.
+
+Each package's Node.js requirement is in its `engines` field; the login PATH the
+device daemon sees must find the same `node` the shell uses.
+
+## Risks
+
+- **Mode semantics drift across vendor versions.** Tiers are reviewed facts about a
+  version range. A vendor can change what a mode name means (Kimi already did between
+  implementations). Mitigation: `testedUpTo` warning, the checklist on every bump, and
+  the full-tree request signal. A silent widening inside a tested name cannot be
+  observed at runtime.
+- **Launch-flag authority is unobservable.** Copilot and agy full access are flags; only
+  the absence of prompts shows them working.
+- **Persistent tool-side approvals.** Dropping persistent options prevents Capybara from
+  creating them, but the person's existing rules still apply.
+- **Unknown login** is the norm for three of four tools; first-turn failures replace a
+  reliable pre-check.
+
+## Decisions for the maintainer
+
+- **Q1** Agent-role modes for the new kinds: only the `full` mode (designed), or every
+  mode like claude/codex/agy? And should the existing three also narrow to `full` (plus
+  `read-only`) for agents?
+- **Q2** Allow-always options whose scope is verified as session-only: offer as
+  `allow-session` (designed), or drop every allow-always option for ACP tools?
+- **Q3** Unknown login and unattended agent starts: allow and fail with login steps on
+  the first turn (designed), or require a known login for agent-initiated starts (which
+  would exclude Copilot, Qwen and Kimi from unattended work today)?
+- **Q4** The detection ACP probe (spawning the ACP server with `initialize` only in an
+  empty directory, cached): acceptable (designed), or identity by `--version` only?
+
+## AGENTS.md rules touched
+
+- **Device access (`ctx.deviceAccess`):** unchanged in text. Agent-initiated work still
+  requires a scoped grant; the SDK table now also decides which kinds and modes a grant
+  may name, and person-only kinds can never be delegated.
+- **Public API reports:** the SDK's `conversation-target` exports change
+  (`LocalAgentKind`, `LocalAgentTier`, `LocalAgentRole`, `LocalAgentModeSpec`,
+  `LocalAgentSpec`, `localAgentSpecs`, `tier` on the policy result): `pnpm gen:sdk-api`
+  and a changeset bumping `@capybara-hq/plugin-sdk`.
+- **Web UI:** the grant dialog reads the table from the kernel instead of a copy; tier
+  names go through i18n (zh and en).
+- A format replaced before 0.1.0 gets no reader, job, CLI or upgrade note.
+- Stored scopes or person modes the new table refuses get no compatibility path and no
+  migration (before 0.1.0).
+- **Language:** model-facing text unchanged; driver error texts are English, UI texts
+  i18n.
+
+## Sources
+
+ACP: [session setup](https://agentclientprotocol.com/protocol/session-setup),
+[initialization](https://agentclientprotocol.com/protocol/v1/initialization),
+[tool calls and permissions](https://agentclientprotocol.com/protocol/v1/tool-calls).
+Antigravity: [ACP guide](https://antigravity.google/docs/ide/extensions/acp/),
+[CLI changelog](https://github.com/google-antigravity/antigravity-cli/blob/c41a9ac00a3e6f59dac39b694747df65e415c404/CHANGELOG.md).
+Copilot: [ACP server](https://docs.github.com/en/copilot/reference/copilot-cli-reference/acp-server),
+[allowing tools](https://docs.github.com/en/copilot/how-tos/copilot-cli/use-copilot-cli/allowing-tools),
+[changelog](https://github.com/github/copilot-cli/blob/ec33a3025ed18084949a1efb16dd63517bec88be/changelog.md),
+[permission sample #5678](https://github.com/github/copilot-cli/issues/5678).
+Qwen Code: [approval modes](https://github.com/QwenLM/qwen-code/blob/77b7fea67ec60c81fb23e5c09b5e31f9cdfa3e54/docs/users/features/approval-mode.md),
+[ACP permission options](https://github.com/QwenLM/qwen-code/blob/3c40fb03a67fc5f5400bd2bdbca8bb462fb164e3/packages/cli/src/acp-integration/session/permissionUtils.ts).
+Kimi Code: [kimi acp](https://github.com/MoonshotAI/kimi-code/blob/eebb92b30ae44f5a2bce47bb66d78593943bfee2/docs/en/reference/kimi-acp.md),
+[modes](https://github.com/MoonshotAI/kimi-code/blob/eebb92b30ae44f5a2bce47bb66d78593943bfee2/packages/acp-server/src/modes.ts),
+[approval](https://github.com/MoonshotAI/kimi-code/blob/eebb92b30ae44f5a2bce47bb66d78593943bfee2/packages/acp-server/src/approval.ts),
+[migration from kimi-cli](https://moonshotai.github.io/kimi-code/en/guides/migration).
