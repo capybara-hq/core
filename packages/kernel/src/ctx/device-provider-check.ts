@@ -40,6 +40,7 @@ export function declaredProvider(impl: DeviceProvider): DeviceProvider {
     "scan",
     "ensureService",
     "stopService",
+    "stopHostService",
     "serviceStatus",
     "serviceRequest",
     "syncServiceNetwork",

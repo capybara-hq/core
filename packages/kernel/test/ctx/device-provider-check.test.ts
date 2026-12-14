@@ -38,6 +38,23 @@ describe("checkDeviceProvider", () => {
     },
   );
 
+  it("keeps the registered exact host stop and its provider receiver", async () => {
+    const impl = fullFake();
+    const receipt = { service: "local-agents.agents", placementId: "p", machineId: "m" };
+    impl.stopHostService = async function (this: unknown, handle: unknown, stop: unknown) {
+      expect(this).toBe(impl);
+      expect(handle).toEqual({ id: "original" });
+      expect(stop).toEqual(receipt);
+      return receipt;
+    };
+    const stop = checkDeviceProvider("p", impl).stopHostService;
+    impl.stopHostService = undefined;
+    expect(await stop?.({ id: "original" }, receipt, new AbortController().signal)).toEqual(
+      receipt,
+    );
+    expect(checkDeviceProvider("p", impl).stopHostService).toBeUndefined();
+  });
+
   it("keeps the registered network control and its provider receiver", async () => {
     const impl = fullFake();
     const receipt = { service: "browser.browser", epoch: "test", revision: 1 };
