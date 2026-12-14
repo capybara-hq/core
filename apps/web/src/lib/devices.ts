@@ -107,6 +107,7 @@ export interface Device {
   dialIn: boolean;
   /** Its provider serves the org now (on in the org). */
   available: boolean;
+  unavailableReason?: "incompatible_extension_point";
   /** What its provider last reported about it (the stored copy); null until a first one. */
   report: DeviceReport | null;
   /** A dial-in device: its machine is connected now; null for any other. */

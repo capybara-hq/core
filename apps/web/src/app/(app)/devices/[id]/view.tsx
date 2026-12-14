@@ -216,7 +216,13 @@ function Detail({
           />
         }
       >
-        {!e.available && <Callout tone="warn">{t("detail.providerOffNote", { provider })}</Callout>}
+        {!e.available && (
+          <Callout tone="warn">
+            {e.unavailableReason === "incompatible_extension_point"
+              ? t("pluginIncompatible")
+              : t("detail.providerOffNote", { provider })}
+          </Callout>
+        )}
         {e.available && state === "loggedOut" && (
           <Callout tone="info">{t("detail.loggedOutNote")}</Callout>
         )}

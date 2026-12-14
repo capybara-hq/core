@@ -2317,6 +2317,8 @@
       "loggedOut": "已登出"
     },
     "empty": "你还没有设备。",
+    "incompatiblePluginLabel": "插件版本不兼容",
+    "pluginIncompatible": "设备插件版本不兼容，等待平台更新",
     "noProviders": {
       "text": "这个组织还没有可用的设备类型",
       "hint": "请组织管理员在 扩展 中启用一个设备插件",
@@ -6270,6 +6272,7 @@
         "replicasHealthy": "{ok} / {n} 正常",
         "clearHint": "清空这里保存的全部部署配置；启动配置里的值不受影响。"
       },
+      "bootstrapRefused": "平台未加载预装插件 {name} {version}。该版本提供 {offered}，请更新到支持 {accepted} 的版本。",
       "dbLogin": {
         "notReady": "数据库登录尚未就绪",
         "cause": "原因：{cause}",

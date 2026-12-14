@@ -73,8 +73,9 @@ function Devices({ orgId }: { orgId: string }) {
       : list.data.providers.length === 0
         ? { text: t("noProviders.text"), hint: t("noProviders.hint") }
         : { text: t("empty") };
-  const callout =
-    items.length > 0 && list.data.providers.length === 0
+  const callout = items.some((e) => e.unavailableReason === "incompatible_extension_point")
+    ? { tone: "warn" as const, children: t("pluginIncompatible") }
+    : items.length > 0 && list.data.providers.length === 0
       ? { tone: "warn" as const, children: t("noProviders.notice") }
       : undefined;
   return (
@@ -107,16 +108,21 @@ function DeviceCard({ device: e }: { device: Device }) {
   const locale = labelLocale(useLocale());
   const state = deviceState(e);
   const mark = deviceCeilingMark(e);
+  const provider = e.provider === null ? t("none") : providerLabel(e, locale);
+  const incompatible = e.unavailableReason === "incompatible_extension_point";
   return (
     <ObjectCard
       avatar={{ icon: "cpu" }}
       title={nameOf(e)}
       href={`/devices/${encodeURIComponent(e.id)}`}
-      description={e.provider === null ? t("none") : providerLabel(e, locale)}
+      description={incompatible ? t("incompatiblePluginLabel") : provider}
+      {...(incompatible && { chips: [{ label: t("state.unavailable"), tone: "warn" as const }] })}
       meta={[
-        state === "filesLost" || state === "unavailable"
-          ? { label: t(`state.${state}`), tone: "warn" as const }
-          : t(`state.${state}`),
+        incompatible
+          ? provider
+          : state === "filesLost" || state === "unavailable"
+            ? { label: t(`state.${state}`), tone: "warn" as const }
+            : t(`state.${state}`),
         // whether a call may run outside the sandbox there, neutral (no daily mode, no warn tone)
         t(`sandbox.mark.${mark}`),
       ]}

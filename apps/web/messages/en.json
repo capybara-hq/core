@@ -2329,6 +2329,8 @@
       "loggedOut": "Logged out"
     },
     "empty": "You have no devices yet.",
+    "incompatiblePluginLabel": "Incompatible plugin",
+    "pluginIncompatible": "Device plugin incompatible — waiting for a platform update",
     "noProviders": {
       "text": "This organization has no device type yet",
       "hint": "Ask an org admin to switch on a device plugin under Extensions",
@@ -6282,6 +6284,7 @@
         "replicasHealthy": "{ok} / {n} healthy",
         "clearHint": "Clears every deployment setting saved here; values from the startup configuration stay."
       },
+      "bootstrapRefused": "The platform could not load the preinstalled plugin {name} {version}. It offers {offered}. Update to a version that supports {accepted}.",
       "dbLogin": {
         "notReady": "Database login not ready",
         "cause": "Cause: {cause}",
