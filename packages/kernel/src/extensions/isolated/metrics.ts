@@ -167,7 +167,8 @@ function create(meter: Meter): Instruments {
       "capybara.isolation.capacity_override_read_failures",
       {
         unit: "{read}",
-        description: "Org admission override reads that fell back to preset capacity",
+        description:
+          "Org capacity policy reads that refused live admission due to storage errors or timeouts",
       },
     ),
     startupWarmups: meter.createCounter("capybara.isolation.startup_warmups", {
@@ -489,11 +490,7 @@ export class IsolationObserver {
   }
 
   capacityOverrideReadFailed(reason: "error" | "timeout"): void {
-    instruments().capacityOverrideReadFailures.add(1, {
-      plugin: this.plugin,
-      revision: this.revisionLabel,
-      reason,
-    });
+    instruments().capacityOverrideReadFailures.add(1, { plugin: this.plugin, reason });
   }
 
   queued(call: CallLabels, seconds: number, path: AdmissionPath): void {

@@ -53,6 +53,7 @@ import type {
   ServingRole,
 } from "../../src/extensions/isolated/lanes.js";
 import { IsolatedExtensionQuota } from "../../src/extensions/isolated/lanes.js";
+import { IsolationObserver } from "../../src/extensions/isolated/metrics.js";
 import { isolatedRevision } from "../../src/extensions/isolated/revision.js";
 import { IsolatedRpcError, RpcByteChunk } from "../../src/extensions/isolated/rpc.js";
 import { ExternalIdentities } from "../../src/identity/external.js";
@@ -226,7 +227,14 @@ async function fixture(
     net: { fetch: vi.fn() },
     ...identity?.context,
   } as unknown as KernelExtensionContext;
+  const observer = new IsolationObserver(
+    reviewedSection.manifest.name,
+    "reviewed-digest",
+    () => "other",
+  );
+  const policyFailure = vi.spyOn(observer, "capacityOverrideReadFailed");
   const adapter = await isolatedRevision({
+    ...(readOrgAdmissionPolicy && { observer }),
     manifest: {
       name: reviewedSection.manifest.name,
       version: reviewedSection.manifest.version,
@@ -311,6 +319,7 @@ async function fixture(
         signal: call.signal,
       }),
     logs,
+    policyFailure,
   };
 }
 
@@ -465,9 +474,17 @@ it("refuses dispatch on an invalid saved capacity policy and admits a later repa
       new ApiError("extension.admission_refused", "Invalid org capacity override"),
     )
     .mockResolvedValueOnce({ weight: 2, maxShare: 0.25 });
-  const adapter = await fixture(undefined, undefined, undefined, read);
+  const release = vi.fn();
+  const adapter = await fixture(
+    undefined,
+    undefined,
+    async () => ({ signal: new AbortController().signal, release }),
+    read,
+  );
   await adapter.setup();
   await expect(adapter.tool()).rejects.toMatchObject({ code: "refused" });
+  expect(release).toHaveBeenCalledTimes(1);
+  expect(adapter.policyFailure).not.toHaveBeenCalled();
   expect(transport.invoke).not.toHaveBeenCalled();
   await adapter.tool();
   expect(transport.invoke.mock.lastCall?.[2].orgAdmissionPolicy).toEqual({
@@ -476,38 +493,99 @@ it("refuses dispatch on an invalid saved capacity policy and admits a later repa
   });
 });
 
-it("uses the admission defaults when reading an org override fails", async () => {
+it("refuses a failed policy read and inherits only after a successful absent read", async () => {
+  const release = vi.fn();
   const read = vi
-    .fn<(orgId: string) => Promise<OrgAdmissionPolicy>>()
-    .mockRejectedValueOnce(new Error("Capacity storage unavailable"));
-  const adapter = await fixture(undefined, undefined, undefined, read);
+    .fn<() => Promise<OrgAdmissionPolicy | undefined>>()
+    .mockRejectedValueOnce(new Error("private-storage-error"))
+    .mockResolvedValueOnce(undefined);
+  const adapter = await fixture(
+    undefined,
+    undefined,
+    async () => ({ signal: new AbortController().signal, release }),
+    read,
+  );
   await adapter.setup();
-
+  await expect(adapter.tool()).rejects.toMatchObject({ code: "overloaded" });
+  expect(transport.invoke).not.toHaveBeenCalled();
+  expect(release).toHaveBeenCalledTimes(1);
+  expect(adapter.policyFailure).toHaveBeenCalledExactlyOnceWith("error");
+  expect(JSON.parse(adapter.logs[0] ?? "{}")).toMatchObject({
+    plugin: "isolated",
+    reason: "error",
+  });
+  expect(adapter.logs.join("")).not.toContain("private-storage-error");
   await adapter.tool();
-  expect(read).toHaveBeenCalledExactlyOnceWith("org-a");
+  expect(transport.invoke).toHaveBeenCalledTimes(1);
   expect(transport.invoke.mock.lastCall?.[2].orgAdmissionPolicy).toBeUndefined();
+  expect(release).toHaveBeenCalledTimes(2);
 });
 
-it("uses the admission defaults after a slow capacity read reaches its time limit", async () => {
-  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
-  const read = vi.fn(() => new Promise<OrgAdmissionPolicy>(() => {}));
-  const adapter = await fixture(undefined, undefined, undefined, read);
-  await adapter.setup();
-
-  const dispatch = adapter.tool();
-  try {
-    await vi.advanceTimersByTimeAsync(0);
-    expect(read).toHaveBeenCalledExactlyOnceWith("org-a");
-    await vi.advanceTimersByTimeAsync(199);
-    expect(transport.invoke).not.toHaveBeenCalled();
-    await vi.advanceTimersByTimeAsync(1);
-    expect(transport.invoke).toHaveBeenCalledTimes(1);
-    await dispatch;
-    expect(transport.invoke.mock.lastCall?.[2].orgAdmissionPolicy).toBeUndefined();
-  } finally {
-    vi.useRealTimers();
-  }
-});
+it.each(["timeout", "cancelled", "deadline"] as const)(
+  "ends a pending policy read on %s without dispatch or late admission",
+  async (reason) => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    try {
+      let resolveLate!: (policy: OrgAdmissionPolicy) => void;
+      const late = new Promise<OrgAdmissionPolicy>((resolve) => {
+        resolveLate = resolve;
+      });
+      const saved = { weight: 2, maxShare: 0.25 };
+      const release = vi.fn();
+      const read = vi
+        .fn<() => Promise<OrgAdmissionPolicy>>()
+        .mockReturnValueOnce(late)
+        .mockResolvedValueOnce(saved);
+      const adapter = await fixture(
+        undefined,
+        undefined,
+        async () => ({ signal: new AbortController().signal, release }),
+        read,
+      );
+      await adapter.setup();
+      const caller = new AbortController();
+      const meta = { ...call, signal: caller.signal };
+      if (reason === "deadline")
+        attachCallScope(meta, {
+          runId: "run",
+          rootConversationId: "root",
+          step: 1,
+          agentVersion: 1,
+          unattended: false,
+          deadlineAt: performance.now() + 50,
+        });
+      const dispatch = Promise.resolve(adapter.tool(meta)).catch((error: unknown) => error);
+      await vi.advanceTimersByTimeAsync(reason === "deadline" ? 49 : 199);
+      expect(read).toHaveBeenCalledExactlyOnceWith("org-a");
+      expect(transport.invoke).not.toHaveBeenCalled();
+      expect(release).not.toHaveBeenCalled();
+      if (reason === "cancelled") caller.abort();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(await dispatch).toMatchObject({ code: reason === "timeout" ? "overloaded" : reason });
+      expect(release).toHaveBeenCalledTimes(1);
+      expect(transport.invoke).not.toHaveBeenCalled();
+      if (reason === "timeout") {
+        expect(adapter.policyFailure).toHaveBeenCalledExactlyOnceWith("timeout");
+        expect(JSON.parse(adapter.logs[0] ?? "{}")).toMatchObject({
+          plugin: "isolated",
+          reason: "timeout",
+        });
+      } else {
+        expect(adapter.policyFailure).not.toHaveBeenCalled();
+        expect(adapter.logs).toEqual([]);
+      }
+      resolveLate({ weight: 1, maxShare: 1 });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(transport.invoke).not.toHaveBeenCalled();
+      await adapter.tool();
+      expect(transport.invoke).toHaveBeenCalledTimes(1);
+      expect(transport.invoke.mock.lastCall?.[2].orgAdmissionPolicy).toEqual(saved);
+      expect(release).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  },
+);
 
 it("links an invocation to its grant and caller only while it runs (plan 2.7a-4)", async () => {
   const listeners = (signal: AbortSignal) => getEventListeners(signal, "abort").length;

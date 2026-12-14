@@ -379,7 +379,14 @@ from extending an old upgrade allowance. Existing connections keep their reserva
 migration. Reads run inside `asPlatform("capacity overrides")`. The admin routes get Platform
 operations built from their exported schemas.
 
-A missing org row inherits. A stored org row that fails validation refuses admission
+An isolated call inherits only when the lookup succeeds without an applicable org
+override. The scheduler waits at most 200 ms for this read, subject to the caller's
+earlier deadline. A live call receives a retryable overload on timeout or storage
+failure. Log the plugin and reason and count these refusals in
+`capybara_isolation_capacity_override_read_failures_total` with only `plugin` and
+`reason` (timeout or error). Caller cancellation and deadline expiry stay distinct.
+
+A stored org row that fails validation refuses admission
 for that extension and org, including new upgrades. Log the plugin and org without
 the stored data. Count each invalid read, including admin reads, in
 `capybara_isolation_invalid_org_overrides_total` by plugin only. The super admin

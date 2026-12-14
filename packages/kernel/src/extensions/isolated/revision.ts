@@ -970,6 +970,8 @@ export async function isolatedRevision(options: RevisionOptions): Promise<Extens
               () => options.readOrgAdmissionPolicy?.(orgId) ?? Promise.resolve(undefined),
               signal,
               deadline,
+              manifest.name,
+              ctx.log,
               options.observer,
             ),
         });
@@ -1120,30 +1122,52 @@ async function readBoundedAdmissionPolicy(
   read: () => Promise<OrgAdmissionPolicy | undefined>,
   signal: AbortSignal,
   deadline: number | undefined,
+  plugin: string,
+  log: KernelExtensionContext["log"],
   observer: IsolationObserver | undefined,
 ): Promise<OrgAdmissionPolicy | undefined> {
-  const remainingMs = deadline === undefined ? Infinity : Math.ceil(deadline - performance.now());
-  if (signal.aborted || remainingMs <= 0) return;
+  const started = performance.now();
+  const checkCaller = (now: number) => {
+    if (signal.aborted) throw new IsolatedRpcError("cancelled");
+    if (deadline !== undefined && now >= deadline) throw new IsolatedRpcError("deadline");
+  };
+  checkCaller(started);
+  const limit = started + ORG_ADMISSION_POLICY_TIMEOUT_MS;
   const timeout = new AbortController();
   const timer = setTimeout(
     () => timeout.abort(),
-    Math.min(remainingMs, ORG_ADMISSION_POLICY_TIMEOUT_MS),
+    Math.ceil(Math.min(deadline ?? Infinity, limit) - started),
   );
   timer.unref();
-  // The invocation's signal outlives this read: a linked signal, detached in the finally.
   const bounded = linkSignals([signal, timeout.signal]);
   try {
-    return await untilAborted(read(), bounded.signal);
-  } catch (error) {
-    // A known invalid row is an explicit refusal, never a transient storage fallback.
-    if (error instanceof ApiError && error.code === "extension.admission_refused")
-      throw new IsolatedRpcError("refused");
-    // Caller cancellation and expiry are handled by dispatch. Only storage fallbacks are counted.
-    if (!signal.aborted && (deadline === undefined || performance.now() < deadline))
-      observer?.capacityOverrideReadFailed(timeout.signal.aborted ? "timeout" : "error");
+    let result: OrgAdmissionPolicy | undefined;
+    try {
+      result = await untilAborted(read(), bounded.signal);
+    } catch (error) {
+      const now = performance.now();
+      checkCaller(now);
+      if (error instanceof ApiError && error.code === "extension.admission_refused")
+        throw new IsolatedRpcError("refused");
+      return unavailable(timeout.signal.aborted || now >= limit ? "timeout" : "error");
+    }
+    // A late completion may run before the timer when the event loop was busy.
+    const now = performance.now();
+    checkCaller(now);
+    if (now >= limit) return unavailable("timeout");
+    return result;
   } finally {
     clearTimeout(timer);
     bounded.dispose();
+  }
+
+  function unavailable(reason: "error" | "timeout"): never {
+    observer?.capacityOverrideReadFailed(reason);
+    log.error("Refusing admission because the organization capacity policy is unavailable", {
+      plugin,
+      reason,
+    });
+    throw new IsolatedRpcError("overloaded");
   }
 }
 
@@ -1394,6 +1418,8 @@ async function bind(
               },
               read.signal,
               codec?.deadline ?? facts?.deadlineAt,
+              manifest.name,
+              ctx.log,
               observer,
             );
           } finally {
@@ -1402,6 +1428,10 @@ async function bind(
               preflightTrace.policyMs = performance.now() - policyStart;
           }
         }
+      } catch (error) {
+        // Dispatch takes ownership only after preflight succeeds.
+        grant?.release();
+        throw error;
       } finally {
         releaseAdmission();
         if (preflightTrace) publishPreflight(preflightTrace, "admitted");

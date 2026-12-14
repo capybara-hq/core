@@ -32,6 +32,7 @@ it("scrapes every isolation metric under its §7 name", async () => {
   observer.pgAcquire(call, [0.004, 0.035]);
   observer.pgCancelUnconfirmed("tcp");
   observer.capacityOverrideReadFailed("timeout");
+  observer.capacityOverrideReadFailed("error");
   recordInvalidOrgOverride("fixture");
   observer.overhead(call, 0.002, false);
   observer.laneStarted(call, "demand", 0.5);
@@ -86,11 +87,17 @@ it("scrapes every isolation metric under its §7 name", async () => {
       .find((line) => line.startsWith("capybara_isolation_invalid_org_overrides_total{"));
     expect(invalid).toMatch(/plugin="fixture".*} 1$/);
     expect(invalid).not.toContain("org=");
-    const fallback = text
+    const failures = text
       .split("\n")
-      .find((line) => line.startsWith("capybara_isolation_capacity_override_read_failures_total{"));
-    expect(fallback).toMatch(/plugin="fixture".*reason="timeout".*} 1$/);
-    expect(fallback).not.toContain("org=");
+      .filter((line) =>
+        line.startsWith("capybara_isolation_capacity_override_read_failures_total{"),
+      );
+    expect(failures).toHaveLength(2);
+    for (const reason of ["error", "timeout"]) {
+      const line = failures.find((row) => row.includes(`reason="${reason}"`));
+      expect(line).toMatch(/plugin="fixture".*} 1$/);
+      expect(line).not.toMatch(/org=|revision=/);
+    }
     expect(text).toContain('capybara_isolation_queue_seconds_bucket{plugin="fixture"');
     expect(text).toContain('admission_path="fast"');
     expect(text).toMatch(/capybara_isolation_pg_acquire_seconds_count\{[^}]*\} 2/);
