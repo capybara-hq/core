@@ -1995,6 +1995,7 @@ export type DialInMachineFrame = {
         os: string;
         arch: string;
         bootId?: string;
+        containment?: "cgroup" | "process-group";
     };
     transport: {
         maxFrameBytes: number;
