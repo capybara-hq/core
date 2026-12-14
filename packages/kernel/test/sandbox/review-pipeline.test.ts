@@ -36,9 +36,11 @@ import { Waits } from "../../src/runtime/waits.js";
 import { SandboxOperationAuthority } from "../../src/sandbox/operation-authority.js";
 import { PermissionFacts } from "../../src/sandbox/permission-facts.js";
 import { REVIEW_SYSTEM_PROMPT } from "../../src/sandbox/review/index.js";
+import { ESCALATION_NO_OUTSIDE_WHY } from "../../src/sandbox/review/permission-candidate.js";
 import {
   admissionUnavailableText,
   DEVICE_OF_ANOTHER_ACCOUNT_TEXT,
+  SCOPE_DENIED_TOOL_TEXT,
 } from "../../src/tools/builtins/sandbox/common.js";
 import { PERMISSION_SUPPORT_UNVERIFIED_TEXT, ToolPipeline } from "../../src/tools/pipeline.js";
 import { readFakeSandboxOps } from "../fixtures/plugins/device-fake/index.js";
@@ -434,11 +436,11 @@ describe("the command review in the pipeline", () => {
         k.app.get(ConversationDevices).reviewFacts(orgId, conv),
       );
       const bash = execute.mock.calls.find(([tool]) => tool.key === "Bash");
-      // device-fake's support runs a call outside the sandbox: the hints invite one
+      // The cloud instance itself is the sandbox, so Bash cannot suggest an outside retry.
       expect(bash?.[6]).toEqual({
         workingRoot: undefined,
         against: facts?.workingRoot,
-        escalation: "available",
+        escalationRefusal: ESCALATION_NO_OUTSIDE_WHY,
       });
       expect(facts?.workingRoot).toBe(facts?.workspace);
     } finally {
@@ -468,7 +470,7 @@ describe("the command review in the pipeline", () => {
       expect(bash?.[6]).toEqual({
         workingRoot: undefined,
         against: approvedRoot,
-        escalation: "available",
+        escalationRefusal: ESCALATION_NO_OUTSIDE_WHY,
       });
     } finally {
       execute.mockRestore();
@@ -878,10 +880,11 @@ describe("the command review in the pipeline", () => {
     });
     expect((await decide(ask.id, { decision: "approve", scope: "once" })).statusCode).toBe(200);
     await waitForTerminal(db, conv, 1, 30_000);
-    const written = (await results(conv)).at(-1) as ToolResult;
-    expect(written.payload.isError).toBe(false);
-    expect(written.payload.content).toContain("Created /etc/capybara-t7/note.txt");
-    expect(written.payload.review).toMatchObject({
+    // The approval cannot make /etc accessible on the fake provider's three mounts.
+    const refused = (await results(conv)).at(-1) as ToolResult;
+    expect(refused.payload.isError).toBe(true);
+    expect(refused.payload.content).toContain(SCOPE_DENIED_TOOL_TEXT);
+    expect(refused.payload.review).toMatchObject({
       decision: "allow",
       by: "person",
       rule: "ask.outside-write",
@@ -1022,7 +1025,15 @@ describe("runs of accounts that own no device here", () => {
       .executeTakeFirstOrThrow();
     expect(bound.account_id).toBe(ownerId);
     expect(bound.device_id).not.toBeNull();
-    expect(JSON.stringify(await readFakeSandboxOps(root))).toContain(ownerId);
+    // The provider records the instance and tag, not the account or command.
+    const intent = await db
+      .selectFrom("sandbox_operation_intents")
+      .select(["instance_id", "tag"])
+      .where("conversation_id", "=", conv)
+      .where("method", "=", "exec")
+      .executeTakeFirstOrThrow();
+    const ownerOps = await readFakeSandboxOps(root);
+    expect(ownerOps).toContainEqual(["exec", intent.instance_id, intent.tag]);
 
     // a member's already-authorized message (as a wake or a shared thread attributes a run to
     // another member; the HTTP entrance itself checks ownership)
@@ -1068,9 +1079,7 @@ describe("runs of accounts that own no device here", () => {
     expect(result?.payload.content).toBe(DEVICE_OF_ANOTHER_ACCOUNT_TEXT);
     // refused before any review: no review model, no command review record of an allow
     expect(result?.payload.review).toMatchObject({ decision: "deny", by: "rule", rule: null });
-    const ops = JSON.stringify(await readFakeSandboxOps(root));
-    expect(ops).not.toContain(otherId);
-    expect(ops).not.toContain("from-member");
+    expect((await readFakeSandboxOps(root)).slice(ownerOps.length)).toEqual([]);
   });
 
   it("another member's run never reads, stops or launches background tasks on the owner's device", async () => {
@@ -1273,7 +1282,7 @@ describe("the permission review order", () => {
 
   it("an outside Write asks with the directory proposal; approved, the grant lets it write", async () => {
     const conv = await createConv(owner, orgId, agentId);
-    const target = "/etc/capybara-grant/note.txt";
+    const target = "/tmp/capybara-grant/note.txt";
     await postMessage(
       owner,
       orgId,
@@ -1286,7 +1295,7 @@ describe("the permission review order", () => {
       kind: "write",
       targetPath: target,
       permissionScope: {
-        writeDirectories: ["/etc/capybara-grant"],
+        writeDirectories: ["/tmp/capybara-grant"],
         hosts: [],
       },
     });
@@ -1295,6 +1304,7 @@ describe("the permission review order", () => {
     const r = (await results(conv)).at(-1) as ToolResult;
     expect(r.payload.isError, r.payload.content).toBe(false);
     expect(r.payload.content).toContain(`Created ${target}`);
+    expect(r.payload.review).toMatchObject({ decision: "allow", by: "person" });
     const [grant] = await grantsOf(conv);
     expect(grant).toMatchObject({ source: "human" });
     const write = (await intentsOf(conv)).find((i) => i.method === "writeFile");
@@ -1356,7 +1366,7 @@ describe("the first managed call of a device", () => {
   it("a fresh cloud device's first outside Write asks with the proposal; approved, the grant lets it write", async () => {
     const conv = await createConv(owner, orgId, agentId);
     await freshDevice(conv);
-    const target = "/etc/capybara-first/note.txt";
+    const target = "/tmp/capybara-first/note.txt";
     await postMessage(
       owner,
       orgId,
@@ -1365,7 +1375,7 @@ describe("the first managed call of a device", () => {
     );
     const ask = await pendingCommandAsk(conv);
     expect(ask.detail as Record<string, unknown>).toMatchObject({
-      permissionScope: { writeDirectories: ["/etc/capybara-first"] },
+      permissionScope: { writeDirectories: ["/tmp/capybara-first"] },
     });
     expect((await decide(ask.id, { decision: "approve", scope: "once" })).statusCode).toBe(200);
     await waitForTerminal(db, conv, 1, 30_000);

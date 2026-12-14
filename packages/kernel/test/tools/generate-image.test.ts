@@ -915,7 +915,7 @@ describe("GenerateImage file_path", () => {
 
   it("Request approval: an outside file_path asks with the directory proposal; approved, the grant lets it copy", async () => {
     const conv = await createConv(owner, orgId, agentId);
-    const dir = `/etc/capybara-img-${randomUUID().slice(0, 6)}`;
+    const dir = `/tmp/capybara-img-${randomUUID().slice(0, 6)}`;
     const seen = providerCalls();
     await postMessage(
       owner,
@@ -1033,7 +1033,7 @@ describe("GenerateImage file_path: several paths", () => {
 
   it("n=2 outside the workspace: the proposal and the approved target name both suffixed paths", async () => {
     const conv = await createConv(owner, orgId, agentId);
-    const dir = `/etc/capybara-img-${randomUUID().slice(0, 6)}`;
+    const dir = `/tmp/capybara-img-${randomUUID().slice(0, 6)}`;
     await postMessage(
       owner,
       orgId,
@@ -1088,7 +1088,7 @@ describe("GenerateImage on the activated permission review", () => {
     // the first copy binds the device the profile is set for
     await outDir(conv);
     await setProfile(conv, "full-access");
-    const dir = `/etc/capybara-img-${randomUUID().slice(0, 6)}`;
+    const dir = `/tmp/capybara-img-${randomUUID().slice(0, 6)}`;
     const r = await call(conv, { prompt: "a fox", file_path: `${dir}/fox.png` }, 2);
     expect(r.payload.isError, r.payload.content).toBe(false);
     // the binding copy made the first artifact; this call's is the latest
