@@ -21,6 +21,7 @@ import type { KernelConfigService } from "../infra/config/kernel-config.service.
 import { currentScope } from "../infra/database/org-scope.js";
 import {
   recordExtensionNetBytes,
+  recordExtensionPoolWait,
   recordUpgradeClosed,
   recordUpgradeOpened,
   type UpgradeCloseReason,
@@ -532,10 +533,14 @@ export function createExtensionNet(
     isolated?: boolean;
   },
 ): Required<KernelExtensionNet> {
-  // Serving destinations include HTTP/1.1, where overlapping bodies need independent sockets.
-  // Eight sockets per origin let a small burst make progress while bounding idle H1 sockets and
-  // the number of H2 sessions Undici can open before ALPN completes.
-  const pool = deps.reuseConnections ? new PinnedClientPool(undefined, 8) : undefined;
+  const pool = deps.reuseConnections
+    ? new PinnedClientPool(
+        undefined,
+        deps.config.get().net.maxConnectionsPerOrigin,
+        undefined,
+        (queued, seconds) => recordExtensionPoolWait(deps.plugin, queued, seconds),
+      )
+    : undefined;
   const partitionKey = pool ? randomBytes(32) : undefined;
   if (pool) {
     if (deps.signal.aborted) pool.close();

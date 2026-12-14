@@ -1147,6 +1147,20 @@ export const KernelConfigSchema = z.strictObject({
     .prefault({} as never),
   net: z
     .strictObject({
+      maxConnectionsPerOrigin: platformOnly(
+        z
+          .number()
+          .int()
+          .positive()
+          .max(128)
+          .default(32)
+          .meta(
+            meta({
+              description:
+                "Maximum connections per origin in each serving extension instance's org-partitioned fetch pool on each replica (1–128, restart required). At the default of 32, retained pools can theoretically hold 2,048 HTTP/1.1 sockets per instance (64 partitions), including up to 512 per tenant (16 partitions), excluding one-shot clients and transient teardown. Higher limits let more HTTP/1.1 streams run concurrently but can retain more idle sockets and open more HTTP/2 sessions before ALPN completes",
+            }),
+          ),
+      ),
       allowInsecureLoopback: z
         .boolean()
         .default(false)

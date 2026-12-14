@@ -1,5 +1,5 @@
 import { createHmac, randomBytes } from "node:crypto";
-import type { Agent } from "undici";
+import type { Agent, Dispatcher } from "undici";
 import { linkSignals } from "../linked-signal.js";
 import { untilAborted } from "../until-aborted.js";
 import { proxyAgent } from "./proxy.js";
@@ -17,8 +17,41 @@ const MAX_CLIENTS_PER_TENANT = 16;
 const BODY_PROGRESS_TIMEOUT_MS = 5 * 60_000;
 const IDLE_MS = 30_000;
 
+type ObserveWait = (queued: boolean, seconds: number) => void;
+
+// Let Undici own admission, including H2 multiplexing. A cold connection alone is not a queue.
+// Inspect the queue synchronously after dispatch. Once queued, the time until the request
+// starts can include connection setup, but never upstream response or body time.
+function measuredDispatcher(agent: Agent, observe: ObserveWait): Dispatcher {
+  return agent.compose((dispatch) => (opts, handler) => {
+    const start = performance.now();
+    let queued = false;
+    let recorded = false;
+    const accepted = dispatch(opts, {
+      ...handler,
+      onRequestStart(controller, context) {
+        if (!recorded) {
+          recorded = true;
+          observe(queued, queued ? (performance.now() - start) / 1000 : 0);
+        }
+        handler.onRequestStart?.call(this, controller, context);
+      },
+    });
+    if (!recorded) {
+      const stats = agent.stats[String(opts.origin)];
+      // A single Client also counts a connecting request and a deferred H2 body as pending.
+      // Require backpressure and an earlier request before counting a wait there.
+      if (stats)
+        queued =
+          "queued" in stats ? stats.queued > 0 : !accepted && stats.pending > 0 && stats.size > 1;
+    }
+    return accepted;
+  });
+}
+
 type Entry = {
   agent: Agent;
+  dispatcher: Dispatcher;
   route: string;
   users: number;
   authorities: readonly AbortSignal[];
@@ -45,6 +78,7 @@ export class PinnedClientPool {
     private readonly idleMs = IDLE_MS,
     private readonly connections = 1,
     private readonly bodyProgressMs = BODY_PROGRESS_TIMEOUT_MS,
+    private readonly observeWait?: ObserveWait,
   ) {}
 
   private destroy(origin: string, entry: Entry) {
@@ -240,6 +274,8 @@ export class PinnedClientPool {
                 : (options.proxyDispatcherFor?.(proxyUrl) ?? proxyAgent(proxyUrl, transport));
             const created: Entry = {
               agent,
+              dispatcher:
+                pooled && this.observeWait ? measuredDispatcher(agent, this.observeWait) : agent,
               route,
               users: 0,
               authorities,
@@ -263,7 +299,7 @@ export class PinnedClientPool {
           clearTimeout(entry.idle);
           entry.users++;
           checkout = entry;
-          return entry.agent;
+          return entry.dispatcher;
         },
       });
       // The body also ends when its client is destroyed.

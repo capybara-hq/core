@@ -1,6 +1,8 @@
 import { getEventListeners } from "node:events";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
+import { metrics } from "@opentelemetry/api";
+import { MeterProvider, MetricReader } from "@opentelemetry/sdk-metrics";
 import { Agent, buildConnector, fetch as undiciFetch } from "undici";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createExtensionNet, createPushEgress, fenceExtensionNet } from "../../src/ctx/net.js";
@@ -543,6 +545,124 @@ it.each(["dns", "request", "response"])(
       resume.release();
       f.pool.close();
       await inFlight.catch(() => {});
+    }
+  },
+);
+
+class PoolReader extends MetricReader {
+  protected async onForceFlush(): Promise<void> {}
+  protected async onShutdown(): Promise<void> {}
+}
+
+function servingPool(limit: number) {
+  const life = new AbortController();
+  const held: ServerResponse[] = [];
+  handler = (req, res) => {
+    if (req.url !== "/hold") return res.end("ok");
+    held.push(res);
+    res.write("held");
+  };
+  const settings = { allowInsecureLoopback: true, noProxy: [], maxConnectionsPerOrigin: limit };
+  const net = createExtensionNet({
+    config: { get: () => ({ net: settings }) } as unknown as Pick<KernelConfigService, "get">,
+    allowances: { policyFor: async () => LOOPBACK },
+    log: { warn: () => {} },
+    plugin: "pool-test",
+    privateEndpointDeclared: () => false,
+    privateEndpointGranted: () => ({ allowed: false, reason: "ungranted" }),
+    signal: life.signal,
+    reuseConnections: true,
+  });
+  settings.maxConnectionsPerOrigin = 8;
+  const request = (org: string, path: string, authority?: AbortSignal) =>
+    withOrgScope(org, () =>
+      net.fetch(`http://127.0.0.1:${port}/${path}`, {}, undefined, undefined, undefined, authority),
+    );
+  return { life, net, held, request };
+}
+
+it.each(["authority", "org fence", "instance retirement"])(
+  "never sends a queued H1 request after %s",
+  async (trigger) => {
+    const { life, net, held, request } = servingPool(1);
+    const authority = new AbortController();
+    const dispatch = vi.spyOn(Agent.prototype, "dispatch");
+    try {
+      // Both requests must share the same authority and origin to occupy one client.
+      const response = await request("a", "hold", authority.signal);
+      const body = response.text().catch(() => undefined);
+      const queued = request("a", "queued", authority.signal).then((r) => r.text());
+      const result = Promise.allSettled([queued]);
+      await vi.waitFor(() => expect(dispatch).toHaveBeenCalledTimes(2));
+      expect(seen.map((r) => r.url)).toEqual(["/hold"]);
+      if (trigger === "authority") authority.abort();
+      else if (trigger === "org fence") fenceExtensionNet(net, "a");
+      else life.abort();
+      held[0]?.end();
+      const [outcome] = await result;
+      await body;
+      if (trigger === "instance retirement") {
+        const replacement = servingPool(1);
+        try {
+          expect(await (await replacement.request("b", "independent")).text()).toBe("ok");
+        } finally {
+          replacement.life.abort();
+        }
+      } else {
+        expect(await (await request("b", "independent")).text()).toBe("ok");
+      }
+      expect(seen.map((r) => r.url)).toEqual(["/hold", "/independent"]);
+      // Instance shutdown retires the pool epoch before the individual request aborts.
+      const reason =
+        trigger === "instance retirement"
+          ? { message: "Egress client retired" }
+          : { name: "AbortError" };
+      expect(outcome).toMatchObject({ status: "rejected", reason });
+    } finally {
+      life.abort();
+      dispatch.mockRestore();
+    }
+  },
+);
+
+it.each([1, 2])(
+  "queues only the next H1 request at a configured cap of %i per org",
+  async (limit) => {
+    const reader = new PoolReader();
+    const provider = new MeterProvider({ readers: [reader] });
+    expect(metrics.setGlobalMeterProvider(provider)).toBe(true);
+    const dispatch = vi.spyOn(Agent.prototype, "dispatch");
+    const { life, held, request } = servingPool(limit);
+    try {
+      const first = await Promise.all(Array.from({ length: limit }, () => request("a", "hold")));
+      expect(held).toHaveLength(limit);
+      const next = request("a", "queued").then((r) => r.text());
+      void next.catch(() => {});
+      await vi.waitFor(() => expect(dispatch).toHaveBeenCalledTimes(limit + 1));
+      expect(await (await request("b", "independent")).text()).toBe("ok");
+      expect(seen.map((r) => r.url)).not.toContain("/queued");
+      held[0]?.end();
+      expect(await next).toBe("ok");
+      for (const res of held.slice(1)) res.end();
+      expect(await Promise.all(first.map((r) => r.text()))).toEqual(Array(limit).fill("held"));
+      const points = (await reader.collect()).resourceMetrics.scopeMetrics
+        .flatMap((scope) => scope.metrics)
+        .find((m) => m.descriptor.name === "capybara.extension.net.pool_wait_seconds")?.dataPoints;
+      expect(points).toHaveLength(2);
+      for (const queued of [false, true]) {
+        const point = points?.find((p) => p.attributes.queued === queued);
+        if (!point || typeof point.value !== "object" || !("sum" in point.value))
+          throw new Error("Missing wait histogram");
+        expect(point.attributes).toEqual({ plugin: "pool-test", queued });
+        expect(point.value.count).toBe(queued ? 1 : limit + 1);
+        if (queued) expect(point.value.sum).toBeGreaterThan(0);
+        else expect(point.value.sum).toBe(0);
+      }
+    } finally {
+      life.abort();
+      dispatch.mockRestore();
+      metrics.disable();
+      await provider.shutdown();
     }
   },
 );

@@ -187,6 +187,26 @@ describe("changedPaths / secretValues", () => {
 });
 
 describe("resolveConfig", () => {
+  it("limits the serving origin pool at the platform level on restart", () => {
+    const path = "net.maxConnectionsPerOrigin";
+    const input = { db: { url: "postgres://a" }, redis: { url: "redis://a" }, masterKey };
+    expect(resolveConfig(input, {}).net.maxConnectionsPerOrigin).toBe(32);
+    const field = configFields(KernelConfigSchema).find((f) => f.path === path);
+    expect(field?.meta?.platformOnly).toBe(true);
+    expect(field?.meta?.hot).toBeFalsy();
+    const parse = (limit: string) =>
+      resolveConfig(
+        { ...input, net: { maxConnectionsPerOrigin: 4 } },
+        {
+          CAPYBARA_NET__MAX_CONNECTIONS_PER_ORIGIN: limit,
+        },
+      );
+    for (const limit of [1, 2, 128])
+      expect(parse(String(limit)).net.maxConnectionsPerOrigin).toBe(limit);
+    for (const limit of ["0", "-1", "1.5", "129", "1000000"])
+      expect(() => parse(limit)).toThrow(/maxConnectionsPerOrigin/);
+  });
+
   it("原始配置深合并环境变量覆盖后校验", () => {
     const c = resolveConfig(
       { db: { url: "postgres://a" }, redis: { url: "redis://a" }, masterKey },
