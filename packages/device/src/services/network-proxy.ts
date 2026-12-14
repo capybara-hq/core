@@ -3,6 +3,7 @@ import { createServer, type IncomingHttpHeaders, type IncomingMessage, request }
 import * as net from "node:net";
 import { connect, isIP, type Socket } from "node:net";
 import { networkInterfaces } from "node:os";
+import { Transform } from "node:stream";
 import { setTimeout as delay } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import {
@@ -131,15 +132,43 @@ export async function createNetworkProxy(
     s.on("error", () => s.destroy());
     return s;
   }
-  function upstreamSocket(ip: string, port: number) {
-    if (atCapacity()) throw Error("Browser destination refused");
-    const socket = track(dial(ip, port));
-    const timer = setTimeout(() => socket.destroy(), CONNECT_MS);
-    socket.once("connect", () => clearTimeout(timer));
-    socket.once("close", () => clearTimeout(timer));
-    return socket;
+  async function establish(client: Socket, target: Awaited<ReturnType<typeof destination>>) {
+    const { ip, port } = target;
+    if (closed || !live() || client.destroyed || atCapacity()) throw Error();
+    const remote = track(dial(ip, port));
+    client.once("close", () => remote.destroy());
+    const check = () => {
+      if (!closed && !client.destroyed && !remote.destroyed && live()) return true;
+      client.destroy();
+      remote.destroy();
+      return false;
+    };
+    await new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(() => remote.destroy(), CONNECT_MS);
+      remote.once("close", () => {
+        clearTimeout(timer);
+        reject(Error("Browser connection closed"));
+      });
+      remote.once("connect", () => {
+        clearTimeout(timer);
+        resolve();
+      });
+    });
+    if (!check()) throw Error();
+    // Both halves must revalidate after wake, even before the watchdog runs.
+    function gate() {
+      return new Transform({
+        transform(chunk, _encoding, done) {
+          done(null, check() ? chunk : undefined);
+        },
+      });
+    }
+    return { remote, check, gate };
   }
+  let probing = false;
+  let overflow: Socket | undefined;
   function authenticated(req: IncomingMessage) {
+    if (req.socket === overflow) return false;
     const supplied = Buffer.from(req.headers["proxy-authorization"] ?? "");
     return supplied.length === expected.length && timingSafeEqual(supplied, expected);
   }
@@ -199,8 +228,10 @@ export async function createNetworkProxy(
         res.writeHead(400).end();
         return;
       }
-      const { ip, port, url } = await destination(req, false);
-      if (closed || !live() || req.socket.destroyed) return res.destroy();
+      const target = await destination(req, false);
+      const { ip, port, url } = target;
+      const { remote, check, gate } = await establish(req.socket, target);
+      if (!check()) return;
       const headers: IncomingHttpHeaders = { ...req.headers, host: url.host, connection: "close" };
       for (const h of [
         "proxy-authorization",
@@ -224,24 +255,38 @@ export async function createNetworkProxy(
           method: req.method,
           path: url.pathname + url.search,
           headers,
-          createConnection: () => upstreamSocket(ip, port),
+          createConnection: () => remote,
         },
         (response) => {
+          if (!check()) return response.destroy();
           const headers = { ...response.headers, connection: "close" };
           delete headers["proxy-authenticate"];
           res.writeHead(response.statusCode === 407 ? 502 : (response.statusCode ?? 502), headers);
-          response.on("error", () => res.destroy()).pipe(res);
+          response
+            .on("error", () => res.destroy())
+            .pipe(gate())
+            .pipe(res);
         },
       );
       res.once("close", () => upstream.destroy());
       upstream.on("error", () => (res.headersSent ? res.destroy() : res.writeHead(502).end()));
-      req.pipe(upstream);
+      req.pipe(gate()).pipe(upstream);
     } catch {
       res.writeHead(403).end();
     }
   });
-  server.maxConnections = 128;
-  server.on("connection", track);
+  // One challenge-only slot remains available when the data share shrinks or fills.
+  server.maxConnections = 129;
+  server.on("connection", (s) => {
+    if (!closed && probing && !overflow && atCapacity()) {
+      overflow = s;
+      s.on("error", () => s.destroy());
+      s.setTimeout(1000, () => s.destroy());
+      s.once("close", () => {
+        overflow = undefined;
+      });
+    } else track(s);
+  });
   server.on("connect", async (req, client, head) => {
     if (!authenticated(req)) {
       client.end(
@@ -250,17 +295,14 @@ export async function createNetworkProxy(
       return;
     }
     try {
-      const { ip, port } = await destination(req, true);
-      if (closed || !live() || client.destroyed) return client.destroy();
-      const remote = upstreamSocket(ip, port);
-      client.once("close", () => remote.destroy());
+      const target = await destination(req, true);
+      const { remote, check, gate } = await establish(req.socket, target);
       remote.once("close", () => client.destroy());
-      remote.once("connect", () => {
-        if (closed || !live() || client.destroyed) return remote.destroy();
-        client.write("HTTP/1.1 200 Connection Established\r\n\r\n");
-        if (head.length) remote.write(head);
-        remote.pipe(client).pipe(remote);
-      });
+      if (!check()) return;
+      client.write("HTTP/1.1 200 Connection Established\r\n\r\n");
+      if (head.length) remote.write(head);
+      remote.pipe(gate()).pipe(client);
+      client.pipe(gate()).pipe(remote);
     } catch {
       client.end("HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n");
     }
@@ -277,29 +319,34 @@ export async function createNetworkProxy(
     // Linux mirrors host listeners asynchronously. Probe without credentials and
     // require this listener's random realm before disclosing its password to Chromium.
     async ready(dialLoopback, signal) {
-      for (;;) {
-        signal.throwIfAborted();
-        if (closed) throw Error("Browser proxy closed");
-        const result = await new Promise<string | undefined>((resolve) => {
-          const probe = request(
-            {
-              method: "HEAD",
-              host: "127.0.0.1",
-              port: address.port,
-              createConnection: () => dialLoopback(address.port),
-              signal,
-            },
-            (response) => {
-              response.resume();
-              resolve(response.headers["proxy-authenticate"] ?? "");
-            },
-          );
-          probe.on("error", () => resolve(undefined));
-          probe.end();
-        });
-        if (result === challenge) return;
-        if (result !== undefined) throw Error("Unexpected browser proxy listener");
-        await delay(40, undefined, { signal });
+      probing = true;
+      try {
+        for (;;) {
+          signal.throwIfAborted();
+          if (closed) throw Error("Browser proxy closed");
+          const result = await new Promise<string | undefined>((resolve) => {
+            const probe = request(
+              {
+                method: "HEAD",
+                host: "127.0.0.1",
+                port: address.port,
+                createConnection: () => dialLoopback(address.port),
+                signal,
+              },
+              (response) => {
+                response.resume();
+                resolve(response.headers["proxy-authenticate"] ?? "");
+              },
+            );
+            probe.on("error", () => resolve(undefined));
+            probe.end();
+          });
+          if (result === challenge) return;
+          if (result !== undefined) throw Error("Unexpected browser proxy listener");
+          await delay(40, undefined, { signal });
+        }
+      } finally {
+        probing = false;
       }
     },
     close() {
@@ -307,6 +354,7 @@ export async function createNetworkProxy(
       closed = true;
       listeners--;
       server.close();
+      overflow?.destroy();
       for (const socket of sockets) socket.destroy();
     },
   };

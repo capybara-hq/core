@@ -1,7 +1,7 @@
 import { once } from "node:events";
 import { createServer, request } from "node:http";
 import { createRequire } from "node:module";
-import { connect, type Socket } from "node:net";
+import { connect, Socket } from "node:net";
 import { dirname, join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import {
@@ -274,7 +274,64 @@ it("counts both sides of each tunnel against the scope share without starving an
   });
   expect(held.every((t) => t.status === 200)).toBe(true);
   const next = await tunnel(other);
-  next.socket.destroy();
+  cleanup.push(() => next.socket.destroy());
+  const identity = { ...other.proxy };
+  const probe = () => proxy.ready((port) => connect(port, "127.0.0.1"), AbortSignal.timeout(1000));
+  await probe();
+  extra.push(await createNetworkProxy([], "open", guard, () => true));
+  await probe();
+  expect(other.proxy).toEqual(identity);
+  expect(next.socket.destroyed).toBe(false);
   expect(next.status).toBe(200);
   await expect(tunnel(proxy)).rejects.toThrow();
 });
+
+it.each(["up", "down", "delayed HTTP"])(
+  "checks wall expiry before forwarding %s",
+  async (direction) => {
+    const target = (await import("node:net")).createServer();
+    target.listen(0, "127.0.0.1");
+    await once(target, "listening");
+    cleanup.push(() => target.close());
+    const expires = Date.now() + 30000;
+    const guard = await loadNetworkGuard(guardPath, (_, __, cb) =>
+      cb(null, [{ address: "10.1.2.3", family: 4 }]),
+    );
+    const remote = new Socket();
+    const start = () => remote.connect((target.address() as { port: number }).port, "127.0.0.1");
+    let dialed!: () => void;
+    const dialing = new Promise<void>((r) => {
+      dialed = r;
+    });
+    const proxy = await createNetworkProxy(
+      ["nas:443"],
+      "open",
+      guard,
+      () => Date.now() < expires,
+      () => {
+        dialed();
+        return direction === "delayed HTTP" ? remote : start();
+      },
+    );
+    cleanup.push(() => proxy.close());
+    const accepted = once(target, "connection");
+    const http =
+      direction === "delayed HTTP" ? get(proxy, "nas:443").catch(() => undefined) : undefined;
+    const client = http ? undefined : (await tunnel(proxy)).socket;
+    await dialing;
+    const clock = vi.spyOn(Date, "now").mockReturnValue(expires + 1);
+    cleanup.push(() => clock.mockRestore());
+    if (http) start();
+    const [origin] = (await accepted) as [Socket];
+    const received: Buffer[] = [];
+    const reader = direction === "down" && client ? client : origin;
+    reader.on("data", (chunk) => {
+      received.push(Buffer.from(chunk));
+    });
+    const done = once(reader, "close");
+    if (client) (direction === "up" ? client : origin).write("secret");
+    await done;
+    await http;
+    expect(received).toEqual([]);
+  },
+);

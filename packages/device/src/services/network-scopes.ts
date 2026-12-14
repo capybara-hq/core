@@ -134,7 +134,7 @@ export class NetworkScopes {
         revision !== floor.revision ||
         floor.digest !== digest ||
         this.lease?.ack.revision !== revision ||
-        !this.live()
+        !(this.scopes.size ? this.live() : this.valid(this.lease))
       )
         invalid();
       return this.lease.ack;

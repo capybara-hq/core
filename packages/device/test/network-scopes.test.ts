@@ -168,3 +168,13 @@ it("rotates credentials and denies the old route on narrowing", async () => {
   expect(open).toHaveBeenCalledTimes(2);
   expect(closed).toHaveBeenCalledOnce();
 });
+
+it("rejects an expired empty retry without disabling the next revision", async () => {
+  const { sync, state, manager, route } = fixture();
+  const empty = { ...state, scopes: [] };
+  await sync(empty);
+  vi.advanceTimersByTime(30001);
+  await expect(sync(empty)).rejects.toThrow();
+  await sync({ ...state, revision: 2, expiresAt: Date.now() + 30000 });
+  expect(manager.allows(route)).toBe(true);
+});
