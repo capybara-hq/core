@@ -127,3 +127,35 @@ it.each([true, false])(
     ).rejects.toThrow("rollback test changes");
   },
 );
+
+import {
+  retireOwedOperations,
+  snapshotOwedOperations,
+} from "../../src/sandbox/legacy-settlement.js";
+
+it("only the current owner can retire the exact mixed legacy and protocol 9 debt", async () => {
+  await expect(
+    db.transaction().execute(async (trx) => {
+      const k = kernelDb(trx);
+      await expect(snapshotOwedOperations(k, "one", "dev", "another")).rejects.toThrow();
+      const ids = await snapshotOwedOperations(k, "one", "dev", "a");
+      expect(ids).toEqual(["bg", "fresh", "read"]);
+      await expect(retireOwedOperations(k, "one", "dev", "a", ["bg", "read"])).rejects.toThrow();
+      await retireOwedOperations(k, "one", "dev", "a", ids);
+      expect(await snapshotOwedOperations(k, "one", "dev", "a")).toEqual([]);
+      const rows = await k
+        .selectFrom("sandbox_operation_intents")
+        .selectAll()
+        .where("org_id", "=", "one")
+        .where("device_id", "=", "dev")
+        .execute();
+      for (const r of rows)
+        expect(r).toMatchObject({
+          outcome_unknown: true,
+          revoke_acknowledged: false,
+          owner_acknowledged_uncertain: true,
+        });
+      throw new Error("rollback fixture");
+    }),
+  ).rejects.toThrow("rollback fixture");
+});
