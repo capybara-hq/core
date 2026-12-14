@@ -24,6 +24,7 @@ import {
 import {
   PermissionReview,
   useAcknowledgeLabel,
+  usePlatformCredentialConsent,
 } from "../../../../../../../components/plugins/review/PermissionReview";
 import { RestorePermissionKeys } from "../../../../../../../components/plugins/review/RestorePermissionKeys";
 import { usePagePath, usePathWord } from "../../../../../../../components/shell/path";
@@ -127,10 +128,6 @@ function Review({
     ],
   });
 
-  if (read.kind === "notFound" || live.kind === "notFound") return <NotFound />;
-  if (read.kind === "error") return <ErrorFrame reset={read.retry} />;
-  if (live.kind === "error") return <ErrorFrame reset={live.retry} />;
-
   const data = read.kind === "ready" && live.kind === "ready" ? read.data : undefined;
   const review = data?.review;
   const restoration = target === undefined ? data?.restoration : undefined;
@@ -139,7 +136,15 @@ function Review({
     live.kind === "ready" && review ? `${review.hash}:${live.data.reviewHash}` : undefined;
   const warningsPending =
     warnings.some((warning) => warning.sensitive) && warningsReadAt !== warningKey;
-  const acknowledgement = fullAccessAcknowledgement(review, checked);
+  const realmAck = fullAccessAcknowledgement(review, checked);
+  const platform = usePlatformCredentialConsent(review, realmAck);
+  const acknowledgement = platform.ack;
+  if (read.kind === "notFound" || live.kind === "notFound") return <NotFound />;
+  const unavailable =
+    read.kind === "error" && read.code === "extension.permission_review_unavailable";
+  if (read.kind === "error" && !unavailable) return <ErrorFrame reset={read.retry} />;
+  if (live.kind === "error" && !unavailable) return <ErrorFrame reset={live.retry} />;
+
   const stale =
     error?.code === "extension.permission_review_stale" ||
     error?.code === "plugin.full_access_ack_invalid";
@@ -151,6 +156,7 @@ function Review({
       data === undefined ||
       blocked ||
       warningsPending ||
+      platform.pending ||
       (data.review.acknowledge.length > 0 && acknowledgement === undefined)
     )
       return;
@@ -200,7 +206,7 @@ function Review({
             consent: [
               {
                 label: acknowledgeLabel(review.acknowledge),
-                checked: acknowledgement !== undefined,
+                checked: realmAck !== undefined,
                 disabled: approval.isPending,
                 onChange: (value: boolean) =>
                   setChecked(
@@ -211,24 +217,33 @@ function Review({
           }),
         ...(blocked && { note: t("blockedNote") }),
         cancel: { label: common("cancel"), onSelect: () => router.push(returnTo ?? back) },
-        primary: {
-          label: t("submit"),
-          onSelect: () => void submit(),
-          loading: approval.isPending,
-          disabled:
-            data === undefined ||
-            read.kind !== "ready" ||
-            read.refreshing ||
-            (live.kind === "ready" && live.refreshing) ||
-            stale ||
-            restore.isPending ||
-            blocked ||
-            warningsPending ||
-            (data.review.acknowledge.length > 0 && acknowledgement === undefined),
-        },
+        primary: unavailable
+          ? { label: common("retry"), onSelect: read.retry }
+          : {
+              label: t("submit"),
+              onSelect: () => void submit(),
+              loading: approval.isPending,
+              disabled:
+                data === undefined ||
+                read.kind !== "ready" ||
+                read.refreshing ||
+                (live.kind === "ready" && live.refreshing) ||
+                stale ||
+                restore.isPending ||
+                blocked ||
+                warningsPending ||
+                platform.pending ||
+                (data.review.acknowledge.length > 0 && acknowledgement === undefined),
+            },
       }}
-      {...(data === undefined && { loading: { content: [{ kind: "lines" as const, lines: 4 }] } })}
+      {...(data === undefined &&
+        !unavailable && { loading: { content: [{ kind: "lines" as const, lines: 4 }] } })}
     >
+      {unavailable && (
+        <Callout tone="warn" action={{ label: t("pluginDetails"), href: back }}>
+          {t("unavailable")}
+        </Callout>
+      )}
       {data && review && (
         <Stack gap={16}>
           {target !== undefined && (
@@ -277,6 +292,7 @@ function Review({
             />
           )}
           <PermissionReview
+            platformConsent={platform.control}
             review={review}
             placement={data.placement}
             isolation={data.isolation}
@@ -294,15 +310,19 @@ function Review({
                     restoration={restoration}
                     disabled={approval.isPending || (read.kind === "ready" && read.refreshing)}
                     pending={restore.isPending}
-                    onRestore={async (keys, realms) => {
+                    onRestore={async (keys, realms, platformCredentialKeys) => {
                       await restore.mutateAsync({
                         revision: data.revision,
                         reviewHash: restoration.hash,
                         generation: restoration.generation,
                         disabledKeys: restoration.disabledKeys,
                         keys,
-                        ...(realms.length > 0 && {
-                          fullAccessAcknowledgement: { reviewHash: restoration.hash, realms },
+                        ...((realms.length > 0 || platformCredentialKeys?.length) && {
+                          fullAccessAcknowledgement: {
+                            reviewHash: restoration.hash,
+                            realms,
+                            ...(platformCredentialKeys && { platformCredentialKeys }),
+                          },
                         }),
                       });
                       toast.success(t("restore.done"));

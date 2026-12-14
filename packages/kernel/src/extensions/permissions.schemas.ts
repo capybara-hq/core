@@ -89,6 +89,7 @@ export const FullAccessAcknowledgementBody = z
   .object({
     reviewHash: z.string().min(1).max(128),
     realms: z.array(Realm).max(3),
+    platformCredentialKeys: z.array(z.string().min(1).max(512)).min(1).max(32).optional(),
   })
   .strict();
 
@@ -249,7 +250,9 @@ export interface PermissionInventoryEntry {
   /** The install's approved revision when it is another one (an upgrade waiting for review). */
   approved: (PermissionRevision & { generation: number }) | null;
   /** The install's candidate revision, waiting for review. */
-  candidate: PermissionRevision | null;
+  candidate:
+    | (PermissionRevision & { unavailable?: "unreadable"; reviewAfterInstall?: true })
+    | null;
   /** Per live replica, the placement from its last convergence (empty until it ran). */
   placements: PermissionReplicaPlacement[];
 }

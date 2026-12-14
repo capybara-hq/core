@@ -610,12 +610,15 @@ export class DialInMachines {
    * when the machine was no longer active.
    */
   @Transactional()
-  async logOut(machine: {
-    machineId: string;
-    orgId: string;
-    deviceId: string;
-    accountId: string;
-  }): Promise<boolean> {
+  async logOut(
+    machine: {
+      machineId: string;
+      orgId: string;
+      deviceId: string;
+      accountId: string;
+    },
+    revokedBy?: string,
+  ): Promise<boolean> {
     const { orgId, deviceId, machineId } = machine;
     if (!(await this.lockDeviceOf(machineId))) return false;
     await this.ceilings.lock({ orgId, deviceId }, "device");
@@ -639,13 +642,15 @@ export class DialInMachines {
     await this.signedOps.cancelPending(orgId, deviceId);
     await oweHostServicesStopOnDevices(this.db.db, this.outbox, { orgId, deviceIds: [deviceId] });
     await audit(this.db.db, {
-      actorAccountId: machine.accountId,
+      actorAccountId: revokedBy ?? machine.accountId,
       orgId,
       action: "device.machine_revoked",
       target: deviceId,
-      detail: { machineId, reason: "logged_out" },
+      detail: { machineId, reason: revokedBy ? "revoked" : "logged_out" },
     });
-    afterCommit(() => this.disconnect(deviceId, machineId, "revoked", { stop: false }));
+    afterCommit(() =>
+      this.disconnect(deviceId, machineId, "revoked", { stop: revokedBy !== undefined }),
+    );
     return true;
   }
 

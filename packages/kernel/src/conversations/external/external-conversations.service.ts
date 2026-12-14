@@ -16,7 +16,7 @@ import {
   type SignedApproval,
   type TargetOption,
 } from "@capybara-hq/plugin-sdk";
-import { Inject, Injectable, Module, Optional } from "@nestjs/common";
+import { Inject, Injectable, Module } from "@nestjs/common";
 import { sql } from "kysely";
 import type { ExternalRef } from "../../db/kernel-schema.js";
 import { issuePersonHandle, revokePersonHandle } from "../../device-access/person-handles.js";
@@ -42,7 +42,7 @@ import { Transactional } from "../../infra/database/transactional.decorator.js";
 import { LockService } from "../../infra/lock/lock.service.js";
 import { OutboxService } from "../../infra/outbox/outbox.service.js";
 import { QueueModule } from "../../infra/queue/queue.module.js";
-import { KERNEL_BUS, KERNEL_LOGGER } from "../../infra/tokens.js";
+import { KERNEL_LOGGER } from "../../infra/tokens.js";
 import { linkSignals } from "../../linked-signal.js";
 import type { KernelLogger } from "../../log.js";
 import { SigningModule } from "../../signing/signing.module.js";
@@ -51,14 +51,7 @@ import { SigningRequests } from "../../signing/signing-requests.service.js";
 import { canonicalJson } from "../../tools/canonical-json.js";
 import { untilAborted } from "../../until-aborted.js";
 import { type ConversationView, toView, viewColumns } from "../conversations.service.js";
-import {
-  type AppendEvent,
-  type ConversationBusMessage,
-  conversationTopic,
-  type EventBus,
-  EventLog,
-  EventLogModule,
-} from "../event-log.js";
+import { type AppendEvent, EventLog, EventLogModule } from "../event-log.js";
 import type { ConversationEvent } from "../events.js";
 import { userMessageIdemKey } from "../idem-keys.js";
 import { ConversationTargetInfoSchema } from "./external.schemas.js";
@@ -72,6 +65,7 @@ import {
   requestItemKey,
   TARGET_POINT,
 } from "./external-calls.js";
+import { mirrorScope } from "./mirror-scope.js";
 import { EXTERNAL_CONVERSATIONS_BACKEND } from "./token.js";
 
 /** One target the new conversation page lists (`GET …/conversation-targets`). */
@@ -217,6 +211,11 @@ const cutUtf16 = (s: string, max: number): string => {
   return /[\uD800-\uDBFF]$/.test(out) ? out.slice(0, -1) : out;
 };
 
+// The local-agents daemon fixture emits two activities per tool plus a message and a turn.
+// At one such cycle per second, 24 hours costs 345,600 events. Allow over 11 times that.
+const DAILY_EXTERNAL_EVENTS = 4_000_000;
+const PAUSE_TITLE = "Mirroring paused: daily limit reached. Resumes at midnight UTC.";
+
 /** The idempotency key of an event a target appends: its own id (an activity's per status). */
 function externalIdemKey(e: ExternalEvent): string | undefined {
   switch (e.type) {
@@ -341,8 +340,6 @@ export class ExternalConversationsService {
     /** The owner's inbox item for each request (spec call 8). */
     @Inject(InboxItemsService)
     private readonly inbox: Pick<InboxItemsService, "post" | "resolveKernelItem">,
-    // Optional: the Redis-free CLI has no bus; a partial text is a hint whose loss is harmless
-    @Optional() @Inject(KERNEL_BUS) private readonly bus: EventBus | undefined,
   ) {}
 
   // ---- targets ----
@@ -1346,6 +1343,7 @@ export class ExternalConversationsService {
   async appendExternal(
     extension: string,
     args: { orgId: string; conversationId: string; events: unknown },
+    fence: () => void,
   ): Promise<void> {
     const conversationId = conversationIdOf(args);
     let events: ExternalEvent[];
@@ -1355,9 +1353,16 @@ export class ExternalConversationsService {
       throw new CtxReadError("invalid_args", errMsg(e));
     }
     await this.assertServes(extension, args.orgId);
-    if (events.length === 0) return;
-    const toSeq = await this.appendIn(extension, args.orgId, conversationId, events);
+    const { toSeq, limited } = await this.appendIn(
+      extension,
+      args.orgId,
+      conversationId,
+      events,
+      fence,
+    );
     if (toSeq !== null) await this.eventLog.notify(conversationId, toSeq);
+    // Surface the refusal only after committing any closes and the one visible notice.
+    if (limited) throw new CtxReadError("external_event_limit", PAUSE_TITLE);
   }
 
   @Transactional()
@@ -1366,10 +1371,12 @@ export class ExternalConversationsService {
     orgId: string,
     conversationId: string,
     events: ExternalEvent[],
-  ): Promise<number | null> {
+    fence: () => void,
+  ): Promise<{ toSeq: number | null; limited: boolean }> {
     const { accountId } = await this.ownRow(extension, orgId, conversationId, true);
+    fence();
     const known = await this.knownRequests(orgId, conversationId, events);
-    const appends: AppendEvent[] = events
+    let appends: AppendEvent[] = events
       // closing a request the conversation never had is a no-op (one answered already shares the
       // resolution key with its answer, so it is not written either)
       .filter((e) => e.type !== "external_request_closed" || known.has(e.payload.requestId))
@@ -1377,9 +1384,62 @@ export class ExternalConversationsService {
         const idemKey = externalIdemKey(e);
         return { ...projectExternal(e), ...(idemKey !== undefined && { idemKey }) };
       });
-    if (appends.length === 0) return null;
+    if (appends.length === 0) return { toSeq: null, limited: false };
+    // ownRow holds the conversation lock through the log append and counter update.
+    const budget = await this.db
+      .selectFrom("conversations")
+      .select([
+        "external_event_count",
+        "external_event_day",
+        sql<number>`floor(extract(epoch from statement_timestamp()) / 86400)::int`.as("today"),
+      ])
+      .where("org_id", "=", orgId)
+      .where("id", "=", conversationId)
+      .executeTakeFirstOrThrow();
+    const used = budget.today > budget.external_event_day ? 0 : budget.external_event_count;
+    const day = Math.max(budget.today, budget.external_event_day);
+    const charged = appends.filter((e) => e.type !== "external_request_closed");
+    let limited = false;
+    if (used + charged.length > DAILY_EXTERNAL_EVENTS) {
+      // A retry at capacity still succeeds. Probe only this bounded batch's idempotency keys.
+      const keys = new Set(charged.flatMap((e) => (e.idemKey ? [e.idemKey] : [])));
+      if (keys.size) {
+        const prior = await this.db
+          .selectFrom("conversation_events")
+          .select("idem_key")
+          .where("org_id", "=", orgId)
+          .where("conversation_id", "=", conversationId)
+          .where("idem_key", "in", [...keys])
+          .execute();
+        for (const row of prior) if (row.idem_key) keys.delete(row.idem_key);
+      }
+      const fresh = keys.size + charged.filter((e) => !e.idemKey).length;
+      limited = fresh > 0 && used + fresh > DAILY_EXTERNAL_EVENTS;
+      if (limited) {
+        appends = appends.filter((e) => e.type === "external_request_closed");
+        if (used <= DAILY_EXTERNAL_EVENTS)
+          appends.push({
+            type: "external_activity",
+            idemKey: `mirror-paused:${day}`,
+            payload: { activityId: `mirror-paused-${day}`, title: PAUSE_TITLE, status: "failed" },
+          });
+      }
+    }
+    fence();
+    if (!appends.length) return { toSeq: null, limited };
     const r = await this.eventLog.appendInReport(conversationId, appends);
     const written = r.events.filter((_, i) => r.fresh[i] === true);
+    // A value above the limit marks a paused bucket, even when a whole batch did not fit.
+    const count = limited
+      ? DAILY_EXTERNAL_EVENTS + 1
+      : used + written.filter((e) => e.type !== "external_request_closed").length;
+    if (count !== used)
+      await this.db
+        .updateTable("conversations")
+        .set({ external_event_count: count, external_event_day: day })
+        .where("org_id", "=", orgId)
+        .where("id", "=", conversationId)
+        .execute();
     // a new request also reaches the owner's inbox (spec call 8), and a closed one leaves it (as
     // an answer does), in the same transaction
     for (const e of written) {
@@ -1392,7 +1452,8 @@ export class ExternalConversationsService {
           requestItemKey(conversationId, e.payload.requestId),
         );
     }
-    return written.length === 0 ? null : Math.max(...written.map((e) => e.seq));
+    fence();
+    return { toSeq: written.length === 0 ? null : Math.max(...written.map((e) => e.seq)), limited };
   }
 
   /**
@@ -1487,6 +1548,7 @@ export class ExternalConversationsService {
   async setExternalState(
     extension: string,
     args: { orgId: string; conversationId: string; state: unknown },
+    fence: () => void,
   ): Promise<void> {
     const conversationId = conversationIdOf(args);
     const state = args.state;
@@ -1498,6 +1560,7 @@ export class ExternalConversationsService {
       args.orgId,
       conversationId,
       state as ExternalConversationState,
+      fence,
     );
     if (changed) await this.eventLog.publishChanged(conversationId, "external_state");
   }
@@ -1508,8 +1571,10 @@ export class ExternalConversationsService {
     orgId: string,
     conversationId: string,
     state: ExternalConversationState,
+    fence: () => void,
   ): Promise<boolean> {
     const { state: current } = await this.ownRow(extension, orgId, conversationId, true);
+    fence();
     if (current === state) return false;
     // a conversation whose start the kernel dropped stays `ended`
     const r = await this.db
@@ -1519,44 +1584,20 @@ export class ExternalConversationsService {
       .where("org_id", "=", orgId)
       .where("external_delivered_seq", "<>", String(START_DROPPED_SEQ))
       .executeTakeFirst();
+    fence();
     return Number(r.numUpdatedRows) > 0;
   }
 
   /**
    * `ctx.conversations.streamExternalText` of `extension` (the ctx checks the arguments): a bus
-   * hint `external_delta` on the conversation's topic, never stored; dropped (logged) for a
-   * conversation that is not a live one of `extension` in the org.
+   * hint `external_delta` on the conversation's topic. Refusals reach the caller.
    */
-  async streamExternalText(
+  async authorizeDraft(
     extension: string,
     args: { orgId: string; conversationId: string; messageId: string; text: string },
   ): Promise<void> {
-    if (!this.bus) return;
-    try {
-      await this.assertServes(extension, args.orgId);
-      await this.ownRow(extension, args.orgId, args.conversationId, false);
-    } catch (err) {
-      this.log.warn("external partial text dropped", {
-        plugin: extension,
-        orgId: args.orgId,
-        conversationId: args.conversationId,
-        err: errMsg(err),
-      });
-      return;
-    }
-    const msg: ConversationBusMessage = {
-      kind: "external_delta",
-      messageId: args.messageId,
-      text: args.text,
-    };
-    try {
-      await this.bus.publish(conversationTopic(args.conversationId), msg);
-    } catch (err) {
-      this.log.warn("external partial text publish failed", {
-        conversationId: args.conversationId,
-        err: errMsg(err),
-      });
-    }
+    await this.assertServes(extension, args.orgId);
+    await this.ownRow(extension, args.orgId, args.conversationId, false);
   }
 
   /** Refuses an extension that does not serve the point in the org. */
@@ -1580,7 +1621,7 @@ export class ExternalConversationsService {
   ): Promise<{ state: ExternalConversationState; accountId: string }> {
     let q = this.db
       .selectFrom("conversations")
-      .select(["external_state", "account_id"])
+      .select(["external_state", "account_id", "device_id"])
       .where("id", "=", conversationId)
       .where("org_id", "=", orgId)
       .where("kind", "=", "external")
@@ -1588,7 +1629,8 @@ export class ExternalConversationsService {
       .where(sql<string>`external->>'extension'`, "=", extension);
     if (lock) q = q.forUpdate();
     const row = await q.executeTakeFirst();
-    if (!row)
+    const scope = mirrorScope(extension, orgId, conversationId);
+    if (!row || (scope && (row.account_id !== scope.accountId || row.device_id !== scope.deviceId)))
       throw new CtxReadError(
         "invalid_args",
         "conversationId is not a live external conversation of this extension in the organization",
@@ -1607,7 +1649,7 @@ const EXTERNAL_STATES: readonly ExternalConversationState[] = [
 /** What `ctx.conversations`' external methods call through (found at the time of use). */
 export type ExternalConversationsBackend = Pick<
   ExternalConversationsService,
-  "appendExternal" | "setExternalState" | "streamExternalText"
+  "appendExternal" | "setExternalState" | "authorizeDraft"
 >;
 
 const EXTERNAL_CALLS_QUEUE_MODULE = QueueModule.registerQueue(EXTERNAL_CALLS_QUEUE);

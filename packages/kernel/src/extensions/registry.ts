@@ -146,6 +146,7 @@ export class ExtensionRegistry {
     const out: ExtensionPointEntry[] = [];
     const tracked = TRACKED_EXTENSION_POINTS[extensionPointName];
     for (const i of this.instances.values()) {
+      if (extensionPointName === "object-store" && i.storageReady?.() === false) return [];
       for (const [cap, impl] of i.provided) {
         if (parseExtensionPoint(cap).name === extensionPointName) {
           const registered =
@@ -193,10 +194,14 @@ export class ExtensionRegistry {
         const method = Reflect.get(obj, key, receiver);
         // events is synchronous metadata. Multi-batch visibility and identity callbacks
         // must never restart partway through the operation.
+        // Model resolution pins the revision and the stream factory is synchronous. The lane
+        // waits through a freeze, resumes on rollback and reports typed drain on publication.
+        // Never rebind a resolved call to another revision through the install gate.
         if (
           typeof method !== "function" ||
           key === "events" ||
           key === "visible" ||
+          cap === "model-provider@2" ||
           cap.startsWith("identity-source@")
         )
           return method;

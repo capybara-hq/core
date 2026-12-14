@@ -1,4 +1,9 @@
-import { isPlatformOnly, type JsonSchema } from "@capybara-hq/plugin-sdk";
+import {
+  configFieldOwnership,
+  isPlatformOnly,
+  type JsonSchema,
+  configPathLevel as pathLevel,
+} from "@capybara-hq/plugin-sdk";
 import { z } from "zod";
 
 /**
@@ -53,16 +58,7 @@ function markedAnywhere(schema: z.ZodTypeAny, seen = new Set<unknown>()): boolea
   return false;
 }
 
-/**
- * The level of config field `path` (`a.b.c`): its top-level key's level, undefined when `levels`
- * has no such key.
- */
-export function pathLevel(
-  levels: ReadonlyMap<string, FieldLevel>,
-  path: string,
-): FieldLevel | undefined {
-  return levels.get(path.split(".")[0] ?? "");
-}
+export { pathLevel };
 
 /**
  * Whether config field paths of `schema` are platform only: their top-level key is marked anywhere
@@ -88,43 +84,9 @@ export function fieldLevels(schema: z.ZodTypeAny | undefined): Map<string, Field
   return out;
 }
 
-const markedPlatformOnly = (node: unknown): boolean =>
-  (node as { "x-platform-only"?: unknown } | null)?.["x-platform-only"] === true;
-
-/**
- * Whether a JSON Schema node or anything below it carries `"x-platform-only": true`, following
- * local `$ref`s (`#/…`) into `root`.
- */
-function jsonMarkedAnywhere(node: unknown, root: unknown, seen = new Set<unknown>()): boolean {
-  if (typeof node !== "object" || node === null || seen.has(node)) return false;
-  seen.add(node);
-  if (markedPlatformOnly(node)) return true;
-  const ref = (node as { $ref?: unknown }).$ref;
-  if (typeof ref === "string" && ref.startsWith("#/")) {
-    let target: unknown = root;
-    for (const part of ref.slice(2).split("/")) {
-      const k = part.replace(/~1/g, "/").replace(/~0/g, "~");
-      target = typeof target === "object" && target !== null ? (target as never)[k] : undefined;
-    }
-    if (jsonMarkedAnywhere(target, root, seen)) return true;
-  }
-  return Object.values(node).some((v) => jsonMarkedAnywhere(v, root, seen));
-}
-
-/**
- * The same levels read from a package's static form schema (`x-platform-only` on the root, a
- * top-level property or, failing closed, anywhere below one), for an install record whose module
- * this replica has not loaded.
- */
+/** Static package readers keep ambiguous keys platform-only even before validation. */
 export function jsonSchemaFieldLevels(schema: JsonSchema | undefined): Map<string, FieldLevel> {
-  const out = new Map<string, FieldLevel>();
-  const props = (schema as { properties?: unknown } | undefined)?.properties;
-  if (typeof props !== "object" || props === null) return out;
-  const root = markedPlatformOnly(schema);
-  for (const [key, prop] of Object.entries(props as Record<string, unknown>)) {
-    out.set(key, root || jsonMarkedAnywhere(prop, schema) ? "platform" : "override");
-  }
-  return out;
+  return configFieldOwnership(schema).levels;
 }
 
 const overrideKeys = (schema: z.ZodTypeAny): string[] =>

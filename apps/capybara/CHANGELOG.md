@@ -1,5 +1,51 @@
 # @capybara-hq/capybara
 
+## 0.1.0-rc.211
+
+### Patch Changes
+
+- a2c8c04: Require separate super admin consent for organization calls that use platform credentials. Enforce field ownership and exact destinations at isolated admission and in the credential broker.
+- 9a844e4: Start isolated extension lanes with their guard-selected memory and CPU limits, including stream lanes and custom profiles. Upgrade the Engine guard and sandbox image together.
+- Updated dependencies [a2c8c04]
+- Updated dependencies [8a05a07]
+- Updated dependencies [a2c8c04]
+- Updated dependencies [5faede8]
+- Updated dependencies [9a844e4]
+- Updated dependencies [fbed984]
+  - @capybara-hq/kernel@0.1.0-rc.183
+
+## 0.1.0-rc.210
+
+### Patch Changes
+
+- b92d5e8: Prevent visible links from automatically fetching page metadata and exhausting the API quota while browsing the web app.
+- Updated dependencies [ccd35e9]
+- Updated dependencies [59b9303]
+- Updated dependencies [05db08b]
+- Updated dependencies [0addf6a]
+- Updated dependencies [87860ee]
+- Updated dependencies [3fd8a21]
+- Updated dependencies [60a93c7]
+- Updated dependencies [1df62f8]
+- Updated dependencies [a8addf0]
+- Updated dependencies [1aec90c]
+- Updated dependencies [16ed45b]
+  - @capybara-hq/kernel@0.1.0-rc.182
+
+## 0.1.0-rc.209
+
+### Patch Changes
+
+- dafda9f: Show retained extension data even when no plugins remain, link to data management, and block deletion when the preflight refresh fails.
+- 811bc4b: Start owner-device conversations in Request approval and show when a grant has ended. Show device names with IDs, compact empty permission lists, and localize login guidance and runtime cache cleanup messages.
+- Updated dependencies [4fc39b0]
+- Updated dependencies [cb8b5e5]
+- Updated dependencies [4fc39b0]
+- Updated dependencies [b823a45]
+- Updated dependencies [811bc4b]
+- Updated dependencies [34f0baa]
+  - @capybara-hq/kernel@0.1.0-rc.181
+
 ## 0.1.0-rc.208
 
 ### Patch Changes

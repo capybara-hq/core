@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import {
+  credentialPlacementKey,
   PERMISSION_CATALOG_VERSION,
   type PermissionRisk,
   permissionCatalogMatches,
@@ -94,6 +95,7 @@ export type RowChange =
   | "withdrawn";
 
 export interface ReviewRow extends PurposeRow {
+  platformCredential?: true;
   family: string | null;
   risk: PermissionRisk | null;
   /** The kernel's risk sentence for the family. */
@@ -225,6 +227,11 @@ export function reviewDisplay(input: ReviewInput): ReviewDisplay {
     execution[realm].mode === "full-access" && realms[realm] === undefined
       ? "unavailable"
       : execution[realm].mode;
+  const platformKeys = new Set(
+    input.set.permissions.credentialPlacements
+      ?.filter((item) => item.platformCredential)
+      .map(credentialPlacementKey),
+  );
   const reviewRows: ReviewRow[] = rows.map((row) => {
     const [match] = permissionCatalogMatches(row.key);
     const old = before.get(row.key);
@@ -246,6 +253,7 @@ export function reviewDisplay(input: ReviewInput): ReviewDisplay {
                 : "purpose_changed";
     return {
       ...row,
+      ...(platformKeys.has(row.key) && { platformCredential: true as const }),
       family: match?.family ?? null,
       risk: match?.risk ?? null,
       reason: match?.reason ?? null,

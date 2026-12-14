@@ -690,8 +690,8 @@ describe("dispatch", () => {
 
 describe("dispatch idempotency under the parent run lock", () => {
   /** A `running` parent run of a new conversation, and the tool step context of its step 1. */
-  async function parentRun() {
-    const conv = await createConv(owner, orgId, agentId);
+  async function parentRun(lead = agentId) {
+    const conv = await createConv(owner, orgId, lead);
     const runId = randomUUID();
     await db
       .insertInto("runs")
@@ -707,7 +707,7 @@ describe("dispatch idempotency under the parent run lock", () => {
     const v = await db
       .selectFrom("agent_versions")
       .select("definition")
-      .where("agent_id", "=", agentId)
+      .where("agent_id", "=", lead)
       .where("version", "=", 1)
       .executeTakeFirstOrThrow();
     const ctx = {
@@ -715,7 +715,7 @@ describe("dispatch idempotency under the parent run lock", () => {
       conversationId: conv,
       runId,
       step: 1,
-      agentId,
+      agentId: lead,
       agentVersion: 1,
       agent: normalizeStoredDefinition(v.definition),
       accountId: ownerId,
@@ -1157,12 +1157,94 @@ describe("dispatch idempotency under the parent run lock", () => {
     const free = await db.transaction().execute(async (t) =>
       sql`select id from capybara.runs where id = ${runId} for update nowait`.execute(t).then(
         () => true,
-        () => false,
+        (err: { code?: string }) => {
+          if (err.code !== "55P03") throw err;
+          return false;
+        },
       ),
     );
     release();
     await stop;
     expect(free).toBe(true);
+    expect((await dispatch).kind).toBe("dispatched");
+  });
+
+  it("an org agent dispatch holds both agent rows FOR SHARE before the parent conversation (lock order level 8)", async () => {
+    const create = async (definition: Record<string, unknown>) => {
+      const res = await owner({
+        method: "POST",
+        url: `/api/v1/orgs/${orgId}/agents`,
+        payload: { definition, visibility: "org" },
+      });
+      expect(res.statusCode, res.body).toBe(201);
+      return (res.json() as { agent: { id: string } }).agent.id;
+    };
+    const model = { provider: "model-script", model: "script-1" };
+    const analyst = await create({
+      name: "Analyst",
+      instructions: "Answer data questions.",
+      model,
+      subagents: { dispatchable: true },
+    });
+    const lead = await create({
+      name: "Lead with analyst",
+      instructions: INSTRUCTIONS,
+      model,
+      disabledTools: onlyBuiltins([{ kind: "builtin", name: "Agent" }]),
+      subagents: {
+        agents: [{ agentId: analyst, as: "analyst", description: "Answers data questions." }],
+      },
+    });
+    const { conv, ctx } = await parentRun(lead);
+    let release!: () => void;
+    const held = new Promise<void>((r) => {
+      release = r;
+    });
+    let locked!: () => void;
+    const holding = new Promise<void>((r) => {
+      locked = r;
+    });
+    // a stop path holds the parent conversation row
+    let blockerPid!: number;
+    const stop = db.transaction().execute(async (t) => {
+      await t
+        .selectFrom("conversations")
+        .select("id")
+        .where("id", "=", conv)
+        .forUpdate()
+        .executeTakeFirst();
+      blockerPid = Number(
+        (await sql<{ pid: number }>`SELECT pg_backend_pid() AS pid`.execute(t)).rows[0]?.pid,
+      );
+      locked();
+      await held;
+    });
+    await holding;
+    const dispatch = dispatchIn({
+      ctx,
+      callId: "c1",
+      input: { ...input, subagent_type: "analyst" },
+    });
+    await blockedBy(blockerPid);
+    // while the dispatch waits for the conversation row it already holds both agent rows: an
+    // agent save (FOR NO KEY UPDATE) cannot take either
+    const free = async (id: string) =>
+      db.transaction().execute(async (t) =>
+        sql`select id from capybara.agents where id = ${id} for no key update nowait`
+          .execute(t)
+          .then(
+            () => true,
+            (err: { code?: string }) => {
+              if (err.code !== "55P03") throw err;
+              return false;
+            },
+          ),
+      );
+    const leadFree = await free(lead);
+    const analystFree = await free(analyst);
+    release();
+    await stop;
+    expect({ leadFree, analystFree }).toEqual({ leadFree: false, analystFree: false });
     expect((await dispatch).kind).toBe("dispatched");
   });
 

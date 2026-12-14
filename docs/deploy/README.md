@@ -351,6 +351,56 @@ AWS S3), leave `CAPYBARA_WEB_OBJECT_STORE_URL` unset. Set the extension's `publi
 endpoint, or leave it empty for AWS, and allow the web origin in the bucket's CORS rules. The README
 section on object storage has CORS examples.
 
+**Host signing for brokered S3 providers.** The host uses its guarded network client only for
+`endpoint` (including the configured bucket host for virtual hosting, or the regional S3 origin
+when unset). Redirects are refused. Set the final origin directly. `publicEndpoint` is exclusively
+for signing browser requests and is never contacted by the signer. Set both to root origins.
+The host holds the credentials and sends the signed result only to the authorized caller.
+The provider coordinates operations through handles. Object bodies stay between the kernel
+and the host transport. This contract does not change the bundled provider pin.
+
+The broker explicitly sets region, credentials, endpoint, standard defaults and retry mode,
+one attempt and checksums only when required. FIPS, dual-stack, acceleration and region
+redirects are disabled. The pinned SDK has no single client switch for all shared configuration
+reads. Keep the kernel environment free of AWS client overrides (`AWS_*`) and shared AWS profiles
+(`~/.aws/config`). Configure storage through the provider's platform settings.
+
+**Required isolated storage at startup.** Each replica must start a deployment lane and list
+at most one entry under the reserved readiness prefix before publishing the store. The kernel
+checks again before opening queues, schedules and gateway connections. This read checks backend
+access only. A fresh installation without saved or supplied settings can still open the admin
+console for configuration. An invalid, unreadable or partially supplied configuration blocks
+startup. Use `/admin/plugins` for imports that need isolated storage. The CLI cannot run its lane.
+
+If a replica exits before it listens, inspect its startup log for the plugin, revision and
+readiness phase. Check approval of that exact revision, split database login provisioning,
+migration status and the local isolation supervisor and capacity. For a backend failure, check
+the private endpoint allowlist, bucket, region, clock and list permission using the reported
+HTTP status and S3 code. Keep keys and signed instructions out of diagnostics. Restore the
+last approved package and matching settings if needed, then restart the failed replica.
+After startup, a lost required store fails readiness on that replica until reconciliation
+probes it successfully. Liveness remains independent. Check every replica before resuming
+a rollout. Never enable full access as an automatic fallback.
+
+**Upgrade a required store only through isolated cutover (#1919).** Keep the installed
+revision pointer on the approved version until publication. Moving it to an unapproved
+revision can make every replica unready and prevent new replicas from starting, even
+while the old generation can still serve calls. If this happens, restore the previous
+approved pointer through the deployment rollback procedure. Review the exact candidate
+at `/admin/plugins/pending` before attempting cutover again.
+
+A transient backend error fails that operation and triggers a local read-only check.
+Concurrent checks join the same probe. The first probe starts immediately, then a
+one-second minimum interval limits additional checks during throttling. Request counts
+never fence a replica. For a healthy store, a transient probe failure gets one confirmation
+after one second within the same deadline. Two failed probes fence it. Startup, lane loss,
+invalid credentials, denied access, signature mismatch and missing buckets fail closed
+immediately. For RequestTimeTooSkewed, check NTP on both the kernel and storage servers.
+Clock skew invalidates subsequent signed requests too, so this also fences immediately.
+Loss requests one local reconciliation. If immediate recovery fails, expect to wait for
+periodic reconciliation unless another change triggers it sooner. A retryable error does not guarantee that a write
+had no effect. Check the owning operation's intent before retrying a write.
+
 ### More kernel settings: `compose.override.yaml`
 
 `compose.yaml` passes the kernel only the variables listed in its `x-kernel-env` block. To set any
@@ -1406,6 +1456,23 @@ environment leaves unset. An invalid value stops the guard with the variable nam
 | `EXTENSION_ENGINE_MAX_CONCURRENT_LAUNCHES` | 2 × `NCPU`, from 2 to 8 | Sandbox launches in progress at once (at most 64). |
 | `EXTENSION_ENGINE_<CLASS>_MEMORY` | `standard` and `control` 192 MiB, `stream` 384 MiB | Memory limit of a sandbox of the class: 64 MiB to a quarter of the budget. |
 | `EXTENSION_ENGINE_<CLASS>_CPUS` | `standard` and `control` 0.5, `stream` 1.0 | CPU limit of a sandbox of the class: 0.1 to `NCPU`. |
+
+With `extensionHost.capacity.laneClass` set to `auto`, an isolated serving lane uses
+`stream` if the extension provides a `channel` or `model-provider` point and `standard`
+otherwise. Streaming a response or processing a large file does not change the class.
+Only points admitted for isolation can run this way. Set the same field to
+`standard` or `stream` to force that class for all serving lanes. Non-serving lanes always use `control`.
+
+Replace `<CLASS>` with `STANDARD`, `STREAM` or `CONTROL` in the guard environment.
+For example, set `EXTENSION_ENGINE_STREAM_MEMORY=512MiB` and
+`EXTENSION_ENGINE_STREAM_CPUS=1.25` on a node with at least a 2 GiB sandbox budget
+and two CPUs. CPU values accept up to two decimal places. Restart the guard to apply
+changes to new sandboxes. Upgrade the guard and sandbox image together. The guard sets
+the cgroup limits and passes the same limits and node bounds to PID 1. Missing or invalid
+arguments or a looser cgroup limit stop startup before the worker runs.
+PID 1 enforces the quarter-budget ceiling even for defaults. Allow at least 768 MiB
+of sandbox budget for default standard or control lanes and 1536 MiB for default stream
+lanes. On smaller budgets, lower the corresponding class memory before starting lanes.
 
 `MemTotal` is the memory of the whole host. Docker reads it from `/proc/meminfo`, which is not
 limited by a cgroup, so an Engine in a memory-limited container or pod still reports the full

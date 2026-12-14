@@ -638,6 +638,28 @@ describe("the device picker (environments design §4.1)", () => {
       events: [userMsg(1, "go")],
     });
 
+  it("sends the first message on an owner device without asking for a delegation by default", async () => {
+    resetNavigation("/");
+    const api = {
+      ...withDevices({
+        ...DEVICES,
+        items: [envView("e1", "Laptop", { dialIn: true, online: true })],
+      }),
+      [`POST ${ORG}/conversations/first-message`]: createdAt,
+    };
+    const calls = stubApi(api);
+    await renderRouteWithCache("/", api);
+    await screen.findByRole("button", { name: /^Permissions: Request approval/ });
+    await send("go");
+    await vi.waitFor(() => expect(router.replace).toHaveBeenCalledWith("/chat/c9"));
+    const writes = calls.filter((c) => c.method !== "GET");
+    expect(writes.map((c) => c.url)).toEqual([`${ORG}/conversations/first-message`]);
+    expect(bodyOf(writes[0])).toMatchObject({
+      deviceId: "e1",
+      permission: { profile: "request-approval" },
+    });
+  });
+
   it("starts with Request approval and signs before switching a new owner conversation", async () => {
     resetNavigation("/");
     fakePasskey();
@@ -679,6 +701,11 @@ describe("the device picker (environments design §4.1)", () => {
     };
     const calls = stubApi(api);
     await renderRouteWithCache("/", api);
+    const pickerUser = userEvent.setup();
+    await pickerUser.click(
+      await screen.findByRole("button", { name: /^Permissions: Request approval/ }),
+    );
+    await pickerUser.click(await screen.findByRole("menuitemradio", { name: /^Approve for me/ }));
     const user = await send("go");
     const sign = await screen.findByRole("button", { name: "Sign" });
     expect(bodyOf(calls.find((c) => c.url.endsWith("first-message")))).toMatchObject({
@@ -1078,15 +1105,18 @@ describe("the first send carries the permission choice (atomic first message, Ta
     (JSON.parse(body ?? "{}") as { message: { clientMessageId: string } }).message.clientMessageId;
   async function choose(user: ReturnType<typeof userEvent.setup>, name: string) {
     await user.click(permissionButton());
-    await user.click(await screen.findByRole("menuitemradio", { name: new RegExp(`^${name}`) }));
+    // Wait for the menu to accept input and for the scope preview to enable the item.
+    // Retrying the click itself can close the menu while the preview is still loading.
+    const item = await vi.waitFor(() => {
+      const option = screen.getByRole("menuitemradio", { name: new RegExp(`^${name}`) });
+      expect(option.getAttribute("aria-disabled")).toBeNull();
+      expect(getComputedStyle(option).pointerEvents).not.toBe("none");
+      return option;
+    });
+    await user.click(item);
   }
   async function chooseFull(user: ReturnType<typeof userEvent.setup>) {
-    await vi.waitFor(async () => {
-      await user.click(permissionButton());
-      const full = await screen.findByRole("menuitemradio", { name: /^Auto/ });
-      expect(full.getAttribute("aria-disabled")).toBeNull();
-      await user.click(full);
-    });
+    await choose(user, "Auto");
     const dialog = await screen.findByRole("dialog");
     await user.click(within(dialog).getByRole("button", { name: "Use Auto" }));
     await vi.waitFor(() =>

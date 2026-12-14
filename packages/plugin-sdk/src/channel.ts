@@ -1,5 +1,6 @@
 import type { ZodTypeAny } from "zod";
 import type { CardAction, Locale, OutboundMessage } from "./cards.js";
+import type { ChannelBroker } from "./channel-credentials.js";
 
 /**
  * The delivery target of a message. In a group chat `threadId` is the **`messageId` of the thread's
@@ -86,10 +87,14 @@ export type InboundEvent =
   /** The platform pushes a personnel change hint; the kernel triggers a directory sync from it. */
   | { type: "directory_changed"; tenantId: string };
 
-export interface ChannelConnectArgs {
-  connectionId: string;
-  /** Already validated against connectionSchema, secrets included. */
+/** A brokered call receives public connection config and an invocation-scoped broker. */
+export interface ChannelCall {
   config: unknown;
+  broker?: ChannelBroker;
+}
+
+export interface ChannelConnectArgs extends ChannelCall {
+  connectionId: string;
   /**
    * Hands an inbound event to the kernel. The kernel only deduplicates and durably enqueues the
    * event (fast; it does not process the message here); resolving means the kernel has
@@ -106,8 +111,7 @@ export interface ChannelConnectArgs {
   signal: AbortSignal;
 }
 
-export interface ChannelSendArgs {
-  config: unknown;
+export interface ChannelSendArgs extends ChannelCall {
   target: ChannelTarget;
   /**
    * The message content. When `text` exceeds the platform's per-message length limit the plugin
@@ -137,7 +141,8 @@ export interface ChannelSendArgs {
 /**
  * An inbound webhook request as the kernel received it on `POST /channels/webhook/<connectionId>`.
  * `headers` names are lowercase (repeated headers joined with `, `; cookies are dropped); `body` is
- * the raw request bytes, unparsed, so the plugin can verify signatures over them; `receivedAt` is the
+ * the verified, sanitized payload for a brokered webhook and raw bytes otherwise. Credential
+ * headers, token fields and signed response URLs stay in the host for brokered calls. `receivedAt` is the
  * kernel's receive time in epoch milliseconds (use it for timestamp replay checks).
  */
 export interface ChannelWebhookRequest {
@@ -170,10 +175,8 @@ export type ChannelWebhookResult =
   | { kind: "reject"; status: 400 | 401 | 403 };
 
 /**
- * Optional webhook inbound mode (`Channel.webhook`). Signature verification, decryption and
- * timestamp replay protection all happen here: the kernel knows no platform formats, applies no
- * auth on the route, and only calls this for connections in webhook mode. `config` is the
- * connection config (validated against `connectionSchema`, secrets included).
+ * Optional webhook inbound mode. With a reviewed webhook authenticator the host verifies the
+ * original request before dispatch. Unbrokered handlers must verify their own raw requests.
  *
  * Timing: one request has a 10 second kernel deadline covering `handle` and handing its events to
  * the kernel. `signal` aborts at the deadline or when the platform hangs up; past the deadline the
@@ -188,7 +191,7 @@ export type ChannelWebhookResult =
  *   longer matches `connectionSchema`; only reachable with an existing webhook connection's id;
  * - 413 `payload_too_large` above `channels.webhookMaxBodyBytes` (default 1 MiB), and 415 for a
  *   malformed `Content-Type` header, both before `handle` is called (any well-formed content type,
- *   or none, reaches the plugin as raw bytes);
+ *   or none, is accepted before webhook authentication);
  * - after `handle`: 503 `channel.webhook_retry` when the deadline passes or any `onEvent` rejects,
  *   500 `internal` when `handle` throws or returns something else.
  * Every response carries `x-content-type-options: nosniff` and
@@ -196,12 +199,13 @@ export type ChannelWebhookResult =
  * `set-cookie`, `content-length`, `transfer-encoding`, `connection` and `keep-alive` are dropped.
  */
 export interface ChannelWebhook {
-  handle(args: {
-    connectionId: string;
-    config: unknown;
-    request: ChannelWebhookRequest;
-    signal: AbortSignal;
-  }): Promise<ChannelWebhookResult>;
+  handle(
+    args: ChannelCall & {
+      connectionId: string;
+      request: ChannelWebhookRequest;
+      signal: AbortSignal;
+    },
+  ): Promise<ChannelWebhookResult>;
 }
 
 /** One conversation artifact handed to {@link Channel.sendFile}. */
@@ -215,8 +219,7 @@ export interface ChannelFile {
 }
 
 /** Arguments of {@link Channel.sendFile}: one file for one message; the whole file is in memory. */
-export interface ChannelSendFileArgs {
-  config: unknown;
+export interface ChannelSendFileArgs extends ChannelCall {
   target: ChannelTarget;
   file: ChannelFile;
   signal: AbortSignal;
@@ -249,10 +252,11 @@ export interface Channel {
     minEditIntervalMs?: number;
     files?: { maxBytes: number; imageMaxBytes?: number };
   };
-  verify(args: {
-    config: unknown;
-    signal: AbortSignal;
-  }): Promise<{ botUserId: string; botName: string; tenantId: string }>;
+  verify(
+    args: ChannelCall & {
+      signal: AbortSignal;
+    },
+  ): Promise<{ botUserId: string; botName: string; tenantId: string }>;
   /**
    * Long-connection loop: returns when `signal` aborts; reconnects by itself after a disconnect.
    */

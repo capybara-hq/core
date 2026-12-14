@@ -1296,11 +1296,14 @@ process.on("SIGTERM", () => process.exit(0));
     expect(readdirSync(join(state, HOST_RECORD_DIR))).toEqual([]);
   }
 
-  it("a 4003 deleted close stops running host services and the program exits", async () => {
+  it.each([
+    ["the device was deleted", DELETED_MESSAGE],
+    ["the machine was disconnected", DISCONNECTED_MESSAGE],
+  ] as const)("4003 stops host services and exits when %s", async (reason, message) => {
     const { k, s, pid, errs, ended } = await serving();
-    k.sockets[0]?.close(4003, "the device was deleted");
+    k.sockets[0]?.close(4003, reason);
     expect(await ended).toBe(0);
-    expect(errs).toContain(DELETED_MESSAGE);
+    expect(errs).toContain(message);
     await hostStopped(s, pid);
   });
 

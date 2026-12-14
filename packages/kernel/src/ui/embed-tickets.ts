@@ -45,6 +45,7 @@ const PLUGIN_RE = /^[a-z][a-z0-9-]{1,40}$/;
 const CLAIM_KEYS = new Set([
   "v",
   "plugin",
+  "viewerBinding",
   "scope",
   "orgId",
   "accountId",
@@ -108,6 +109,15 @@ function parseClaims(v: unknown): EmbedClaims | null {
   if (typeof c.plugin !== "string" || !PLUGIN_RE.test(c.plugin)) return null;
   if (!isId(c.contribution)) return null;
   if (typeof c.exp !== "number" || !Number.isSafeInteger(c.exp)) return null;
+  if (
+    c.viewerBinding !== undefined &&
+    (c.scope !== "org" ||
+      !isId(c.conversationId) ||
+      typeof c.viewerBinding !== "string" ||
+      !/^[A-Za-z0-9_-]{43}$/.test(c.viewerBinding) ||
+      c.fileId !== undefined)
+  )
+    return null;
   if (c.scope === "share") return parseShareClaims(c, c.plugin, c.contribution, c.exp);
   // the share fields belong to the share scope only
   if (c.shareId !== undefined || c.generation !== undefined) return null;
@@ -132,6 +142,7 @@ function parseClaims(v: unknown): EmbedClaims | null {
     };
   }
   if (c.scope !== "org" || !isId(c.orgId) || !ROLES.has(c.role)) return null;
+
   if (c.conversationId !== undefined && !isId(c.conversationId)) return null;
   if (c.agentId !== undefined && (!isId(c.agentId) || c.conversationId !== undefined)) return null;
   // a file of the conversation, or without one a library file of the account's own
@@ -150,6 +161,7 @@ function parseClaims(v: unknown): EmbedClaims | null {
     orgId: c.orgId,
     accountId: c.accountId,
     role: c.role as OrgEmbedClaims["role"],
+    ...(c.viewerBinding !== undefined && { viewerBinding: c.viewerBinding }),
     ...(c.conversationId !== undefined && { conversationId: c.conversationId }),
     ...(c.agentId !== undefined && { agentId: c.agentId }),
     ...(c.fileId !== undefined && { fileId: c.fileId }),
@@ -221,7 +233,7 @@ export class EmbedTickets {
   /** Issues a ticket: `exp` is now plus {@link EMBED_TICKET_TTL_SECONDS}. */
   issue(
     c:
-      | Omit<OrgEmbedClaims, "exp">
+      | (Omit<OrgEmbedClaims, "exp"> & { viewerBinding?: string })
       | Omit<PlatformEmbedClaims, "exp">
       | Omit<ShareEmbedClaims, "exp">,
   ): {

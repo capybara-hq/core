@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import type { ClassResources, SandboxClass } from "./engine-admission.js";
+import type { GuardCapacity, SandboxClass } from "./engine-admission.js";
 
 export const EXTENSION_ENGINE_REQUEST_TIMEOUT_MS = 10_000;
 export const EXTENSION_ENGINE_CAPACITY_CODE = "extension_sandbox_capacity";
@@ -71,8 +71,9 @@ export function extensionContainerOptions(
   mounts: ReturnType<typeof sandboxBind>[],
   owner: string,
   cls: SandboxClass,
-  resources: ClassResources,
+  capacity: GuardCapacity,
 ) {
+  const resources = capacity.classes[cls];
   return {
     Image: image,
     User: SANDBOX_USER,
@@ -80,7 +81,10 @@ export function extensionContainerOptions(
     WorkingDir: SANDBOX_PACKAGE_ROOT,
     Entrypoint: ["/usr/local/bin/node", "/app/sandbox-entry.mjs"],
     Labels: { [SANDBOX_LABEL]: "1", [OWNER_LABEL]: owner, [CLASS_LABEL]: cls },
-    Cmd: [],
+    // Only the guard builds PID 1's arguments. The worker starts with a separate argv and env.
+    Cmd: [resources.memoryBytes, resources.nanoCpus, capacity.budgetBytes, capacity.nodeCpus].map(
+      String,
+    ),
     Env: [],
     Healthcheck: { Test: ["NONE"] },
     OpenStdin: true,

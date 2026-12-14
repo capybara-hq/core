@@ -49,7 +49,7 @@ export interface IsolationSeamsInput {
    * `identitySourceFixture` and `pushProviderFixture` change nothing since the catalog marks
    * `identity-source@1` (catalog 11) and `push-provider@1` (catalog 10) isolatable; they stay
    * accepted until callers stop passing them. `browserFullAccess` lets a plugin's client
-   * run in the page beside its isolated server. Nothing here widens the server realm.
+   * run in the page beside its isolated server. `objectStoreFixture` exercises the storage broker before catalog marking.
    */
   admission?: Record<string, IsolationTestAdmission>;
   /**
@@ -75,6 +75,8 @@ const ADMISSION_FLAGS = new Set([
   "browserFullAccess",
   "identitySourceFixture",
   "pushProviderFixture",
+  "objectStoreFixture",
+  "conversationTargetFixture",
   "httpRoutesFixture",
   "connectorFixture",
   "webFetchFixture",
@@ -250,7 +252,9 @@ function isolatedConfigArgs(
 export function admissionPoints(flags: IsolationTestAdmission | undefined): string[] | undefined {
   const points: string[] = [];
   if (flags?.identitySourceFixture === true) points.push("identity-source@1");
+  if (flags?.conversationTargetFixture === true) points.push("conversation-target@1");
   if (flags?.pushProviderFixture === true) points.push("push-provider@1");
+  if (flags?.objectStoreFixture === true) points.push("object-store@1");
   return points.length > 0 ? points : undefined;
 }
 
@@ -288,7 +292,9 @@ export async function grantIsolatedRevisions(
   logger: KernelLogger,
 ): Promise<UngrantedRevision[]> {
   const ungranted: UngrantedRevision[] = [];
-  const cli = await openExtensionCli(config, logger);
+  const cli = await openExtensionCli(config, logger, {
+    [KERNEL_ISOLATION_TEST_SEAMS]: { admission },
+  });
   try {
     const grants = cli.app.get(ExtensionRevisionGrants);
     for (const file of archives) {
@@ -381,32 +387,30 @@ export interface IsolatedTestKernelInput extends IsolationSeamsInput {
   /** JSON log lines at `log.level` and above (discarded by default). */
   log?: { level: LogLevel; write: (line: string) => void };
   /**
-   * A real object store for the kernel (the file library, attachments, `ctx.storage`), which the
-   * isolated tier cannot provide: `object-store@1` is not isolatable, and a config-declared archive
-   * must run isolated. `true` starts a SeaweedFS container (`startTestS3`, stopped by `close()`);
-   * `{ s3 }` uses one you started. The harness installs the `fake-object-store` fixture
-   * ({@link ISOLATION_STORAGE_PLUGIN}) as production installs its object store: a required
-   * bootstrap pin (the kernel's bootstrap step, from an offline directory) approved by the
-   * operator as `capybara bootstrap approve` does, with its full access, and that S3 as its
-   * deployment config. It runs in the kernel process beside the isolated plugins; it is not one of
-   * `plugins` and is not asserted isolated. Needs the optional peer `@capybara-hq/plugin-tools`
-   * (packing). `startIsolatedTestKernel` only.
+   * Install a required offline fixture with an operator grant. By default the full-access
+   * fake runs in process (true starts SeaweedFS, or supply s3). With isolated: true the
+   * brokered archive must run isolated and joins the asserted plugins on every replica.
+   * Requires the optional peer @capybara-hq/plugin-tools to pack the fixture.
    */
-  storage?: true | { s3: Omit<TestS3, "stop"> };
+  storage?: true | { s3: Omit<TestS3, "stop">; isolated?: true };
 }
+
+const brokeredStore = "isolation-object-store";
 
 /** The plugin name of the object store the `storage` option installs (in process, full access). */
 export const ISOLATION_STORAGE_PLUGIN = "fake-object-store";
 
 /** What the `storage` option prepared: the bootstrap pin, its offline directory and its config. */
 interface PreparedStorage {
+  name: string;
+  revision: { version: string; sha512: string };
   dir: string;
   manifest: BootstrapManifest;
   config: Record<string, unknown>;
 }
 
 /**
- * The `storage` option's object store: the packed `fake-object-store` archive in an offline
+ * The `storage` option's object store: the packed fixture archive in an offline
  * bootstrap directory, a manifest pinning it (required) and its deployment config on the given or
  * a started S3. Undefined without the option.
  */
@@ -425,16 +429,17 @@ async function prepareStorage(
   }
   const work = await mkdtemp(join(tmpdir(), "capybara-isolated-storage-"));
   cleanups.push(() => rm(work, { recursive: true, force: true }));
-  const packed = await packFixture(ISOLATION_STORAGE_PLUGIN, work);
+  const name = storage !== true && storage.isolated ? brokeredStore : ISOLATION_STORAGE_PLUGIN;
+  const packed = await packFixture(name, work);
   const pkg = await readExtensionPackage(packed.bytes, {
     maxBytes: 64 * 1024 * 1024,
     hostSdkVersion: SDK_VERSION,
   });
   const entry = {
-    name: ISOLATION_STORAGE_PLUGIN,
+    name,
     source: "workspace" as const,
     // only check:bootstrap reads `path`; the kernel installs from the offline directory
-    path: `plugins/${ISOLATION_STORAGE_PLUGIN}`,
+    path: `plugins/${name}`,
     version: pkg.section.version,
     integrity: `sha512-${createHash("sha512").update(packed.bytes).digest("base64")}`,
     required: true,
@@ -443,6 +448,11 @@ async function prepareStorage(
   await mkdir(dir);
   await writeFile(join(dir, bootstrapFileName(entry)), packed.bytes);
   return {
+    name,
+    revision: {
+      version: entry.version,
+      sha512: createHash("sha512").update(packed.bytes).digest("hex"),
+    },
     dir,
     manifest: { schemaVersion: 1, plugins: [entry] },
     config: {
@@ -464,10 +474,15 @@ async function prepareStorage(
 async function approveStoragePin(
   config: KernelConfig,
   storage: PreparedStorage,
+  seams: Seams | undefined,
   logger: KernelLogger,
 ): Promise<void> {
   const manifest = await loadBootstrapManifest({ builtin: storage.manifest });
-  const cli = await openExtensionCli(config, logger);
+  const cli = await openExtensionCli(
+    config,
+    logger,
+    seams ? { [KERNEL_ISOLATION_TEST_SEAMS]: seams } : {},
+  );
   try {
     const service = cli.app.get(BootstrapReviewService);
     await asPlatform("isolated test harness approves its storage bootstrap pin", async () => {
@@ -478,6 +493,11 @@ async function approveStoragePin(
         declared: false,
       });
       const review = await service.review(inputs);
+      if (storage.name === brokeredStore) {
+        const display = review.entries.find((e) => e.name === storage.name)?.display;
+        if (!display || Object.keys(display.execution.realms).length !== 0)
+          throw new Error("Expected an isolated bootstrap review without full access");
+      }
       await service.approve(inputs, review.hash, "cli");
     });
   } finally {
@@ -526,6 +546,7 @@ export interface PreparedIsolatedKernel {
   logger: KernelLogger;
   /** Why archives got no grant (`plugin needs full access (realms)`), or "". */
   refusal: string;
+  installedRevision?: { name: string; version: string; sha512: string };
   /** The `storage` option's bootstrap step (`startKernelApp` options), undefined without it. */
   bootstrap?: Pick<KernelAppOptions, "bootstrap" | "bootstrapManifest">;
 }
@@ -543,12 +564,18 @@ export async function prepareIsolatedKernel(
 ): Promise<PreparedIsolatedKernel> {
   assertArchivePaths(input.extensions);
   const plugins = await Promise.all(input.extensions.map(pluginNameOf));
-  if (input.storage !== undefined && plugins.includes(ISOLATION_STORAGE_PLUGIN)) {
+  const storage = await prepareStorage(input.storage, cleanups);
+  if (storage && plugins.includes(storage.name)) {
     throw new Error(
-      `the storage option installs ${ISOLATION_STORAGE_PLUGIN} itself: do not pass it among the isolated archives`,
+      `the storage option installs ${storage.name} itself: do not pass it among the isolated archives`,
     );
   }
-  const seams = isolationTestSeams(input, plugins);
+  const admission = { ...input.admission };
+  if (storage?.name === brokeredStore) {
+    plugins.push(storage.name);
+    admission[storage.name] = { objectStoreFixture: true };
+  }
+  const seams = isolationTestSeams({ ...input, admission }, plugins);
   const cacheDir = await mkdtemp(join(tmpdir(), "capybara-isolated-kernel-"));
   cleanups.push(() => rm(cacheDir, { recursive: true, force: true }));
   let redisUrl = input.redisUrl;
@@ -558,11 +585,10 @@ export async function prepareIsolatedKernel(
     cleanups.push(() => redis.stop());
     redisUrl = redis.url;
   }
-  const storage = await prepareStorage(input.storage, cleanups);
   const fresh = await createFreshDatabase(postgres.adminUrl);
   cleanups.push(() => fresh.drop());
   await registerTestExtensionNames(
-    storage === undefined ? plugins : [...plugins, ISOLATION_STORAGE_PLUGIN],
+    storage?.name === ISOLATION_STORAGE_PLUGIN ? [...plugins, storage.name] : plugins,
   );
   const db = await prepareRlsTestDb({
     ...KernelConfigSchema.shape.db.parse({ url: fresh.url }),
@@ -574,7 +600,7 @@ export async function prepareIsolatedKernel(
     const extensionConfig = (overrides?.extensionConfig ?? {}) as Record<string, unknown>;
     overrides = {
       ...overrides,
-      extensionConfig: { ...extensionConfig, [ISOLATION_STORAGE_PLUGIN]: storage.config },
+      extensionConfig: { ...extensionConfig, [storage.name]: storage.config },
     };
   }
   const options: IsolatedKernelConfigOptions = {
@@ -598,7 +624,7 @@ export async function prepareIsolatedKernel(
     input.admission ?? {},
     logger,
   );
-  if (storage !== undefined) await approveStoragePin(config, storage, logger);
+  if (storage !== undefined) await approveStoragePin(config, storage, seams, logger);
   return {
     plugins,
     seams,
@@ -612,6 +638,9 @@ export async function prepareIsolatedKernel(
       .map((u) => `${u.plugin} needs full access (${u.realms.join(", ")})`)
       .join("; "),
     ...(storage !== undefined && {
+      ...(storage.name === brokeredStore && {
+        installedRevision: { name: storage.name, ...storage.revision },
+      }),
       bootstrap: { bootstrap: { dir: storage.dir }, bootstrapManifest: storage.manifest },
     }),
   };
@@ -691,7 +720,7 @@ export async function startIsolatedTestKernel(
     }
     try {
       for (const plugin of plugins) await expectIsolated({ app }, plugin);
-      if (input.storage !== undefined) {
+      if (input.storage !== undefined && (input.storage === true || !input.storage.isolated)) {
         const tier = executionTierOf({ app }, ISOLATION_STORAGE_PLUGIN);
         if (tier !== "in_process") {
           throw new Error(

@@ -650,6 +650,22 @@ describe("login", () => {
     expect(readCredential(stateDir())?.credential).toBe("new");
   });
 
+  it("uses the consent language for login and preserves a runtime with a PID file", async () => {
+    const other = stateDir("dev-active");
+    const runtime = join(other, "operation-runtime", "copy");
+    mkdirSync(runtime, { recursive: true });
+    writePid(other, process.pid);
+    runEnv = { LANG: "zh_CN.UTF-8" };
+    try {
+      tokenAnswers = [granted];
+      expect(await run(["login", "--url", base])).toBe(0);
+      expect(existsSync(runtime)).toBe(true);
+      expect(out.join("\n")).toContain("已登录。设备");
+      expect(out.join("\n")).toContain("连接设备");
+    } finally {
+      runEnv = {};
+    }
+  });
   it("login removes old-format files", async () => {
     const conn = stateDir();
     mkdirSync(conn, { recursive: true, mode: 0o700 });
@@ -721,6 +737,8 @@ describe("login", () => {
     expect(out).toContain(`Removed the state directory of an earlier release: ${old}`);
     expect(existsSync(join(other, "policy.json"))).toBe(false);
     expect(existsSync(join(other, "operation-runtime"))).toBe(false);
+    expect(out.join("\n")).toContain("It will be staged again at the next start.");
+    expect(out.join("\n")).not.toMatch(/old-format.*operation-runtime/);
     expect(existsSync(credFile())).toBe(true);
   });
 

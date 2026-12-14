@@ -361,7 +361,7 @@ export function overheadOf(isolated: ArmReport, control: ArmReport): Overhead {
     modelThroughputLoss:
       isolatedRate === null || controlRate === null || controlRate === 0
         ? null
-        : round(1 - isolatedRate / controlRate),
+        : (controlRate - isolatedRate) / controlRate,
   };
 }
 
@@ -428,6 +428,7 @@ function compareFairness(
 
 /** Compares the measured values with the D3 budgets. Misses are advisory; nothing here throws. */
 export function evaluateBudgets(input: {
+  tokensPerSecond: number;
   budgets: Budgets;
   isolated?: ArmReport | undefined;
   control?: ArmReport | undefined;
@@ -474,10 +475,6 @@ export function evaluateBudgets(input: {
     "ratio",
     isolated?.fairness.rise,
   );
-  if (fairness.status !== "SKIPPED" && controlRise != null && controlRise > FAIRNESS_RISE_LIMIT) {
-    fairness.status = "invalid: host/harness saturated";
-    fairness.note = `Control rose ${ratio(controlRise ?? null)}`;
-  }
   const results: BudgetResult[] = [
     atMost(
       "warm-p95",
@@ -590,6 +587,23 @@ export function evaluateBudgets(input: {
       overhead?.modelThroughputLoss,
     ),
   );
+  const controlP95 = input.control?.model.firstDelta.p95;
+  // The fake upstream scripts zero initial delay. Match the rounded driver interval.
+  const pacingBoundMs = 4 * Math.round(1000 / input.tokensPerSecond);
+  // A ramp can have two windows without a heavy principal. Their rise is not a fairness probe.
+  const saturated = controlRise != null && controlRise > FAIRNESS_RISE_LIMIT;
+  const slowControl = controlP95 != null && controlP95 > pacingBoundMs;
+  for (const result of results) {
+    if (result.status === "SKIPPED") continue;
+    const model = result.id === "model-first-delta" || result.id === "model-throughput";
+    if (saturated && (model || result.id === "heavy-principal")) {
+      result.status = "invalid: host/harness saturated";
+      result.note = `Control rose ${ratio(controlRise)}`;
+    } else if (model && slowControl) {
+      result.status = "invalid: host/harness saturated";
+      result.note = `Control first delta p95 ${ms(controlP95)} exceeded four paced intervals (${ms(pacingBoundMs)})`;
+    }
+  }
   return results;
 }
 
@@ -610,6 +624,8 @@ function rejectionNote(isolated: ArmReport | undefined): string | undefined {
   return isolated.rejections.total > 0 ? reasons(isolated.rejections.byReason) : undefined;
 }
 
+export const ISOLATED_MODEL_FAILURE = "model samples incomplete in the isolated arm";
+
 /** Why the run produced no usable data, if it did not: the only case that fails the run. */
 export function brokenReason(report: IsolationLoadReport): string | undefined {
   if (report.status === "skipped") return undefined;
@@ -618,6 +634,28 @@ export function brokenReason(report: IsolationLoadReport): string | undefined {
     return "the in-process control arm produced no successful calls";
   }
   const isolated = report.arms.isolated;
+  // Missing measurements take priority over load shedding, even at the capacity knee.
+  if ((report.load?.offered.modelStreams ?? 1) > 0) {
+    if (report.isolation.available && !isolated) return "model samples missing in the isolated arm";
+    for (const arm of [control, isolated]) {
+      if (!arm) continue;
+      const { calls, failures, warm } = arm.workloads.model;
+      if (
+        !calls ||
+        !warm.count ||
+        arm.model.firstDelta.count !== warm.count ||
+        arm.model.deltasPerSecond.count !== warm.count
+      )
+        return `model samples missing in the ${arm.kind} arm (${calls} steady calls, ${failures} failed, ${warm.count} warm successes, ${arm.model.firstDelta.count} first deltas, ${arm.model.deltasPerSecond.count} rates)`;
+      if (failures > 0) {
+        const reason =
+          arm.kind === "isolated"
+            ? ISOLATED_MODEL_FAILURE
+            : "model samples incomplete in the control arm";
+        return `${reason} (${failures} of ${calls} steady calls failed)`;
+      }
+    }
+  }
   if (report.isolation.available && (!isolated || isolated.samples.ok === 0)) {
     return `the isolated arm produced no successful calls${
       isolated
@@ -1029,6 +1067,8 @@ export function renderMarkdown(report: IsolationLoadReport): string {
     lines.push("", "## How this was measured", "");
     for (const note of report.notes) lines.push(`- ${note}`);
   }
+  const reason = brokenReason(report);
+  if (reason) lines.push("", `**Incomplete run:** ${reason}.`);
   lines.push("");
   return lines.join("\n");
 }

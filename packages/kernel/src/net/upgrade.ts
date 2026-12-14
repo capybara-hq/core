@@ -1,7 +1,7 @@
 import { request as httpRequest, type IncomingHttpHeaders } from "node:http";
 import { isIP, connect as netConnect, type Socket } from "node:net";
 import { connect as tlsConnect } from "node:tls";
-import type { ExtensionDuplex } from "@capybara-hq/plugin-sdk";
+import { type ExtensionDuplex, SLACK_SOCKET_PROFILE as slack } from "@capybara-hq/plugin-sdk";
 import type { UpgradeCloseReason, UpgradeKind } from "../infra/metrics/kernel-metrics.js";
 import { connectTunnel } from "./proxy.js";
 import type { LookupFn } from "./public-address.js";
@@ -232,6 +232,7 @@ export type ConnectionPolicy = {
   maxBytesOut?: number | undefined;
   idleMs: number;
   /** WebSockets only: the kernel's ping interval. */
+  slackHeartbeat?: boolean;
   pingMs?: number | undefined;
   maxDurationMs?: number | undefined;
   bucket: ByteBucket;
@@ -255,6 +256,28 @@ export class ConnectionGuard {
   private durationTimer: NodeJS.Timeout | undefined;
   private pingTimer: NodeJS.Timeout | undefined;
   private stopped = false;
+  private watchdog?: NodeJS.Timeout;
+  private lastPong?: number;
+  private unanswered = 0;
+
+  pong() {
+    this.activity();
+    this.lastPong = performance.now();
+  }
+
+  serverPing() {
+    this.activity();
+    if (!this.policy.slackHeartbeat || this.stopped) return;
+    clearTimeout(this.watchdog);
+    this.watchdog = setTimeout(() => this.expire(), slack.serverPingTimeoutMs);
+    this.watchdog.unref();
+  }
+
+  private expire() {
+    if (this.stopped) return;
+    this.stop();
+    this.close({ code: 1008, reason: "heartbeat expired", why: "idle" });
+  }
 
   constructor(
     readonly policy: ConnectionPolicy,
@@ -271,7 +294,18 @@ export class ConnectionGuard {
       );
       this.durationTimer.unref();
     }
-    if (this.policy.pingMs !== undefined && this.ping !== undefined) {
+    if (this.policy.slackHeartbeat && this.ping) {
+      this.pingTimer = setInterval(() => {
+        if (
+          this.lastPong === undefined
+            ? this.unanswered++ >= slack.initialMisses
+            : performance.now() - this.lastPong > slack.pongTimeoutMs
+        )
+          return this.expire();
+        this.ping?.();
+      }, slack.pingIntervalMs);
+      this.pingTimer.unref();
+    } else if (this.policy.pingMs !== undefined && this.ping !== undefined) {
       const ping = this.ping;
       this.pingTimer = setInterval(() => ping(), this.policy.pingMs);
       this.pingTimer.unref();
@@ -315,6 +349,7 @@ export class ConnectionGuard {
     clearTimeout(this.idleTimer);
     clearTimeout(this.durationTimer);
     clearInterval(this.pingTimer);
+    clearTimeout(this.watchdog);
   }
 
   private scheduleIdle(ms: number): void {

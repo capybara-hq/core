@@ -201,7 +201,7 @@ async function launch(
     mounts,
     incarnation,
     body.class,
-    capacity.classes[body.class],
+    capacity,
   );
   // the class, for the reservation after a guard restart while no container exists yet
   await writeFile(

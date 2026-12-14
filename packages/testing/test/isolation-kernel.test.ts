@@ -20,6 +20,7 @@ const ENGINE_NOWHERE = "http://127.0.0.1:9";
 
 let work: string;
 let owned: TestContainer[] = [];
+let storageFailure: PromiseSettledResult<unknown>;
 let fullAccess: PromiseSettledResult<unknown>;
 let probeFails: PromiseSettledResult<unknown>;
 let pushAdmitted: PromiseSettledResult<unknown>;
@@ -55,6 +56,30 @@ beforeAll(async () => {
     await kernel.close();
     return kernel;
   };
+  const store = "isolation-object-store";
+  const archive = await packFixture(store, work);
+  [storageFailure] = (await Promise.allSettled([
+    startIsolatedTestKernel({
+      stack,
+      postgres,
+      redisUrl: redis.url,
+      extensions: [archive.file],
+      admission: { [store]: { objectStoreFixture: true } },
+      config: {
+        roles: ["api"],
+        extensionConfig: {
+          [store]: {
+            bucket: "capybara",
+            region: "us-east-1",
+            endpoint: "https://storage.isolation.test",
+            forcePathStyle: true,
+            accessKeyId: "test",
+            secretAccessKey: "test",
+          },
+        },
+      },
+    }).then((kernel) => kernel.close()),
+  ])) as [PromiseSettledResult<unknown>];
   // sequential: both kernels share the Redis
   fullAccess = await start("fake-im").then(
     (value) => ({ status: "fulfilled", value }) as const,
@@ -91,6 +116,12 @@ describe("startIsolatedTestKernel fails closed", () => {
     expect(probeFails.status).toBe("rejected");
     expect(messageOf(probeFails)).toMatch(
       /expected isolation-trigger-source to run isolated, but the isolation supervisor fails its \w+ check/,
+    );
+  });
+
+  it("fails the required storage gate when the isolated runtime is unavailable", () => {
+    expect(messageOf(storageFailure)).toMatch(
+      /Required object storage isolation-object-store is unavailable/,
     );
   });
 

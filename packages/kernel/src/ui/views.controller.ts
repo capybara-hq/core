@@ -1,12 +1,16 @@
 import type { JsonValue, UiActionResult, UiView } from "@capybara-hq/plugin-sdk";
 import { Controller, Get, HttpCode, Inject, Post, Req, Res } from "@nestjs/common";
 import type { FastifyReply, FastifyRequest } from "fastify";
+import type { Redis } from "ioredis";
 import type { z } from "zod";
+import type { Keyring } from "../ctx/secrets.js";
 import { ApiError } from "../errors.js";
+import { ExtensionRegistry } from "../extensions/registry.js";
 import { ApiTokenService } from "../identity/api-tokens.js";
 import { credentialCheck } from "../identity/credential-check.js";
 import { CurrentPrincipal, type Principal, requireUser } from "../identity/principal.js";
 import { SessionService } from "../identity/sessions.js";
+import { KEYRING, REDIS } from "../infra/tokens.js";
 import { createZodDto } from "../infra/validation/create-zod-dto.js";
 import { ZBody, ZParam, ZQuery } from "../infra/validation/zod-params.js";
 import { CurrentOrg, OrgAction, type OrgContext } from "../orgs/org.guard.js";
@@ -20,6 +24,7 @@ import {
   ViewQuery,
 } from "./ui.schemas.js";
 import { OrgUiStreams } from "./ui-stream.js";
+import { issueViewerBinding } from "./viewer-binding.js";
 import { type UiArrangementSlot, type UiContributionItem, UiViews } from "./views.js";
 
 export const BEARER_RE = /^Bearer\s+(\S+)$/i;
@@ -97,6 +102,9 @@ export class UiController {
     @Inject(OrgUiStreams) private readonly streams: OrgUiStreams,
     @Inject(SessionService) private readonly sessions: SessionService,
     @Inject(ApiTokenService) private readonly tokens: ApiTokenService,
+    @Inject(ExtensionRegistry) private readonly registry: ExtensionRegistry,
+    @Inject(REDIS) private readonly redis: Redis,
+    @Inject(KEYRING) private readonly keys: Keyring,
     @Inject(EmbedTickets) private readonly embeds: EmbedTickets,
   ) {}
 
@@ -162,6 +170,7 @@ export class UiController {
     const p = requireUser(principal);
     return this.views.act(
       {
+        fromSession: p.via === "session",
         ...clientBuildOf(req),
         orgId: org.orgId,
         accountId: p.account.id,
@@ -193,6 +202,7 @@ export class UiController {
     const p = requireUser(principal);
     return this.views.query(
       {
+        fromSession: p.via === "session",
         ...clientBuildOf(req),
         orgId: org.orgId,
         accountId: p.account.id,
@@ -215,7 +225,13 @@ export class UiController {
     @CurrentOrg() org: OrgContext,
     @ZParam(UiContributionParamsDto) { plugin, id }: z.infer<typeof ContributionParams>,
     @ZBody(UiEmbedTokenBodyDto) body: z.infer<typeof EmbedTokenBody>,
-  ): Promise<{ token: string; src: string; expiresAt: string; expiresIn: number }> {
+  ): Promise<{
+    token: string;
+    viewerProof?: string;
+    src: string;
+    expiresAt: string;
+    expiresIn: number;
+  }> {
     const p = requireUser(principal);
     if ((body.skillId === undefined) !== (body.path === undefined)) {
       throw new ApiError("validation_failed", "skillId and path go together");
@@ -242,7 +258,27 @@ export class UiController {
       ...(body.fileId !== undefined && { fileId: body.fileId }),
       ...(skillFile !== undefined && { skillFile }),
     });
+    const pair =
+      p.via === "session" &&
+      target.conversationId &&
+      !target.fileId &&
+      this.registry.current(target.plugin)?.permissions.permissions.deviceAccess?.services?.length
+        ? await issueViewerBinding(
+            this.redis,
+            this.keys,
+            {
+              extension: target.plugin,
+              contribution: target.contribution,
+              conversationId: target.conversationId,
+              orgId: org.orgId,
+              accountId: p.account.id,
+            },
+            p.sessionId,
+            Math.floor(Date.now() / 1000) + EMBED_TICKET_TTL_SECONDS,
+          )
+        : undefined;
     const { token, expiresAt } = this.embeds.issue({
+      ...(pair && { viewerBinding: pair.binding }),
       plugin: target.plugin,
       scope: "org",
       orgId: org.orgId,
@@ -256,6 +292,7 @@ export class UiController {
     });
     return {
       token,
+      ...(pair && { viewerProof: pair.viewerProof }),
       src: embedSrc(target.plugin, target.path),
       expiresAt: expiresAt.toISOString(),
       // 网页按收到的时刻加上它安排续期，不比较浏览器时钟与 expiresAt

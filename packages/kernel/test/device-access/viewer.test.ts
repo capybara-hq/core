@@ -1,5 +1,6 @@
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
+import { request } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -31,15 +32,17 @@ import { viewerThrottleOn } from "../../src/device-access/viewer-routes.js";
 import { DEVICE_UPGRADE_ROUTES, registerDeviceConnectRoute } from "../../src/dial-in/routes.js";
 import { redactPath } from "../../src/http/error.filter.js";
 import { registerWebSocketScope } from "../../src/http/upgrades.js";
+import { SessionService } from "../../src/identity/sessions.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { createLogger } from "../../src/log.js";
 import { DeviceServices } from "../../src/sandbox/device-services.js";
 import { SandboxService } from "../../src/sandbox/sandbox.service.js";
 import type { SandboxUseContext } from "../../src/sandbox/use-context.js";
+import { viewerProtocol } from "../../src/ui/viewer-binding.js";
 import { echoServiceSpec } from "../fixtures/extensions/fake-device-access/index.js";
 import { FAKE_PERMISSION_SUPPORT } from "../fixtures/plugins/device-fake/index.js";
 import { legacyDbFor } from "../helpers/conversations.js";
-import { accountsFor } from "../helpers/identity.js";
+import { accountsFor, apiTokensFor } from "../helpers/identity.js";
 import { testMembers } from "../helpers/members.js";
 import { MODEL_FAKE } from "../helpers/model-plugins.js";
 import {
@@ -54,6 +57,7 @@ import {
   type TestKernel,
   waitFor,
 } from "../helpers/runs.js";
+import { viewerSession } from "./viewer-session.js";
 
 /**
  * The viewer endpoint (browser use spec §6.2): `GET /device/stream?ticket=` on the gateway role
@@ -124,6 +128,7 @@ afterAll(async () => {
 });
 
 interface Setup {
+  req: Awaited<ReturnType<typeof session>>;
   accountId: string;
   deviceId: string;
   conversationId: string;
@@ -175,7 +180,7 @@ async function memberWithDevice(): Promise<Setup> {
         AbortSignal.timeout(30_000),
       ),
   );
-  return { accountId, deviceId, conversationId };
+  return { accountId, deviceId, conversationId, req };
 }
 
 let s: Setup;
@@ -184,8 +189,20 @@ beforeEach(async () => {
   s = await memberWithDevice();
 });
 
-const mintTicketInOrg = (...args: Parameters<DeviceAccessService["mintTicket"]>) =>
-  withOrgScope(args[0].orgId, () => access.mintTicket(...args));
+const pairs = new Map<string, Awaited<ReturnType<typeof viewerSession>>>();
+function pairFor(ticket: string) {
+  const pair = pairs.get(ticket);
+  if (!pair) throw new Error("No viewer pair");
+  return pair;
+}
+const mintTicketInOrg = async (...args: Parameters<DeviceAccessService["mintTicket"]>) => {
+  const pair = await viewerSession(k.app, redis, args[0]);
+  const ticket = await pair.run(() =>
+    withOrgScope(args[0].orgId, () => access.mintTicket(...args)),
+  );
+  pairs.set(ticket.id, pair);
+  return ticket;
+};
 
 const mint = async (who: Setup = s): Promise<string> =>
   (
@@ -212,8 +229,16 @@ interface Viewer {
 }
 
 /** A browser's viewer socket on `/device/stream?ticket=`. */
-function viewer(ticket: string, headers: Record<string, string> = {}): Viewer {
-  const ws = new WebSocket(`ws://127.0.0.1:${k.port}/device/stream?ticket=${ticket}`, { headers });
+function viewer(
+  ticket: string,
+  headers: Record<string, string> = {},
+  proof = pairs.get(ticket)?.viewerProof,
+): Viewer {
+  const ws = new WebSocket(
+    `ws://127.0.0.1:${k.port}/device/stream?ticket=${ticket}`,
+    proof ? [viewerProtocol, proof] : [],
+    { headers },
+  );
   const received: string[] = [];
   const waiting: ((m: string) => void)[] = [];
   let first: ((m: string) => void) | null = null;
@@ -386,6 +411,207 @@ describe("device stream viewer", () => {
     expect(await auditsOf("browser.view", s.deviceId)).toHaveLength(0);
   });
 
+  it("binds a real embed route to the session and never accepts a PAT or a substituted pair", async () => {
+    const url = `/api/v1/orgs/${orgId}/ui/embeds/fake-device-access/viewer/token`;
+    const payload = { conversationId: s.conversationId };
+    const issue = async () => {
+      const r = await s.req({ method: "POST", url, payload });
+      expect(r.statusCode, r.body).toBe(200);
+      return r.json() as { token: string; viewerProof: string };
+    };
+    const route = (token: string) =>
+      k.http.inject({
+        method: "POST",
+        url: "/plugins/fake-device-access/ui/ticket",
+        headers: { authorization: `Bearer ${token}` },
+        payload: { sessionId: "ignored" },
+      });
+    const first = await issue();
+    const next = await issue();
+    expect(first.viewerProof).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    expect(first.viewerProof).not.toBe(next.viewerProof);
+    expect((await route(first.viewerProof)).statusCode).toBe(401);
+    const api = await k.http.inject({
+      method: "GET",
+      url: "/api/v1/me",
+      headers: { authorization: `Bearer ${first.viewerProof}` },
+    });
+    expect(api.statusCode).toBe(401);
+    const { token } = await apiTokensFor(db).createPersonal(s.accountId, { name: "cli" });
+    const pat = await k.http.inject({
+      method: "POST",
+      url,
+      payload,
+      headers: { authorization: `Bearer ${token}` },
+    });
+    expect(pat.statusCode, pat.body).toBe(200);
+    expect(pat.json()).not.toHaveProperty("viewerProof");
+    expect((await route(pat.json().token)).statusCode).toBe(403);
+    const r = await route(first.token);
+    expect(r.statusCode, r.body).toBe(200);
+    expect(r.body).not.toContain(first.viewerProof);
+    const id = new URL(r.json().url).searchParams.get("ticket") ?? "";
+    expect((await viewer(id, {}, next.viewerProof).closed).code).toBe(4401);
+    const v = viewer(id, {}, first.viewerProof);
+    await v.context;
+    v.ws.close();
+  });
+
+  it("never echoes malformed viewer offers or spends the legitimate ticket", async () => {
+    const id = await mint();
+    const proof = pairFor(id).viewerProof;
+    const rawUpgrade = (offer: string | string[]) =>
+      new Promise<void>((resolve, reject) => {
+        const req = request({
+          hostname: "127.0.0.1",
+          port: k.port,
+          path: `/device/stream?ticket=${id}`,
+          headers: {
+            Connection: "Upgrade",
+            Upgrade: "websocket",
+            "Sec-WebSocket-Version": "13",
+            "Sec-WebSocket-Key": randomBytes(16).toString("base64"),
+            "Sec-WebSocket-Protocol": offer,
+          },
+        });
+        req.once("error", reject);
+        req.once("response", (res) => {
+          res.resume();
+          reject(new Error("expected the viewer close code after upgrade"));
+        });
+        req.once("upgrade", (res, socket, head) => {
+          let bytes = head;
+          const read = (data: Buffer) => {
+            bytes = Buffer.concat([bytes, data]);
+            if (bytes.length < 4) return;
+            try {
+              expect(res.statusCode).toBe(101);
+              expect(res.rawHeaders.join(" ")).not.toContain(proof);
+              expect(res.headers["sec-websocket-protocol"]).toBeUndefined();
+              // The first frame is a close. No viewer data reached this client.
+              expect(bytes[0]).toBe(0x88);
+              expect(bytes.readUInt16BE(2)).toBe(4401);
+              resolve();
+            } catch (err) {
+              reject(err);
+            } finally {
+              socket.destroy();
+            }
+          };
+          socket.on("data", read);
+          socket.once("error", reject);
+          socket.once("end", () => reject(new Error("missing close frame")));
+          read(Buffer.alloc(0));
+        });
+        req.end();
+      });
+    for (const offer of [
+      proof,
+      viewerProtocol,
+      `${proof}, ${viewerProtocol}`,
+      `${viewerProtocol}, ${proof}, extra`,
+      `${viewerProtocol}, ${proof}, ${proof}`,
+      [viewerProtocol, proof],
+      `${viewerProtocol}, ${proof}x`,
+      `${viewerProtocol}, !${proof.slice(1)}`,
+      `${viewerProtocol},${" ".repeat(96)}${proof}`,
+    ]) {
+      await rawUpgrade(offer);
+      expect(await redis.exists(DEVICE_STREAM_TICKET_PREFIX + id)).toBe(1);
+    }
+    const accepted = viewer(id);
+    await accepted.context;
+    expect(accepted.ws.protocol).toBe(viewerProtocol);
+    accepted.ws.close();
+  });
+
+  it("requires the original session proof and consumes a matching ticket once", async () => {
+    const ticket = await mint();
+    const other = await mint();
+    expect((await viewer(ticket, {}, "").closed).code).toBe(4401);
+    expect((await viewer(ticket, {}, pairs.get(other)?.viewerProof).closed).code).toBe(4401);
+    const a = viewer(ticket),
+      b = viewer(ticket);
+    const winner = await Promise.race([a.context.then(() => a), b.context.then(() => b)]);
+    expect(winner.ws.protocol).toBe(viewerProtocol);
+    expect((await (winner === a ? b : a).closed).code).toBe(4401);
+    winner.ws.close();
+  });
+
+  it("revoking the issuing session refuses admission and closes a live viewer", async () => {
+    const viewers = k.app.get(DeviceStreamViewers);
+    viewers.recheckMs = 50;
+    const revoke = async (id: string) => k.app.get(SessionService).revoke(pairFor(id).sessionId);
+    try {
+      const t = await mint();
+      await revoke(t);
+      expect((await viewer(t).closed).code).toBe(4401);
+      const id = await mint();
+      const v = viewer(id);
+      await v.context;
+      await revoke(id);
+      expect((await v.closed).code).toBe(4401);
+    } finally {
+      viewers.recheckMs = VIEWER_RECHECK_MS;
+    }
+  });
+
+  it("closes an open viewer when the session lookup fails", async () => {
+    const viewers = k.app.get(DeviceStreamViewers);
+    const id = await mint();
+    viewers.recheckMs = 50;
+    const v = viewer(id);
+    try {
+      await v.context;
+      const failure = vi
+        .spyOn(
+          access as unknown as { liveViewer: (id: string, account: string) => Promise<boolean> },
+          "liveViewer",
+        )
+        .mockRejectedValueOnce(new Error("session store unavailable"));
+      try {
+        expect((await v.closed).code).toBe(1011);
+      } finally {
+        failure.mockRestore();
+      }
+    } finally {
+      v.ws.close();
+      viewers.recheckMs = VIEWER_RECHECK_MS;
+    }
+  });
+
+  it("refuses expired proofs, disabled accounts and a failed session lookup", async () => {
+    const expired = await mint();
+    const key = DEVICE_STREAM_TICKET_PREFIX + expired;
+    const record = JSON.parse((await redis.get(key)) as string);
+    await redis.set(
+      key,
+      JSON.stringify({ ...record, proofExp: Math.floor(Date.now() / 1000) - 1 }),
+      "EX",
+      60,
+    );
+    expect((await viewer(expired).closed).code).toBe(4401);
+    const broken = await mint();
+    const failure = vi
+      .spyOn(
+        access as unknown as { liveViewer: (id: string, account: string) => Promise<boolean> },
+        "liveViewer",
+      )
+      .mockRejectedValueOnce(new Error("session store unavailable"));
+    try {
+      expect((await viewer(broken).closed).code).toBe(4401);
+    } finally {
+      failure.mockRestore();
+    }
+    const id = await mint();
+    await db
+      .updateTable("accounts")
+      .set({ status: "disabled" })
+      .where("id", "=", s.accountId)
+      .execute();
+    expect((await viewer(id).closed).code).toBe(4401);
+  });
+
   it("ticket is single use", async () => {
     const ticket = await mint();
     const first = viewer(ticket);
@@ -482,7 +708,9 @@ describe("device stream viewer", () => {
     hop.terminate();
     await waitFor(async () => lines.some((l) => l.includes("/device/stream")));
     await waitFor(async () => lines.some((l) => l.includes("/internal/device-stream/:ticket")));
-    expect(lines.filter((l) => l.includes(ticket))).toEqual([]);
+    expect(
+      lines.filter((l) => l.includes(ticket) || l.includes(pairFor(ticket).viewerProof)),
+    ).toEqual([]);
     expect(redactPath(`/internal/device-stream/${ticket}`)).toBe("/internal/device-stream/:ticket");
   });
 
@@ -627,10 +855,12 @@ describe("device stream viewer", () => {
       const app = Fastify();
       const reserve = vi.fn(async () => {});
       const succeeded = vi.fn(async () => {});
-      const serve = vi.fn(async (socket: WebSocket, _t: string, onTaken?: () => Promise<void>) => {
-        await onTaken?.();
-        socket.close(4401, "invalid ticket");
-      });
+      const serve = vi.fn(
+        async (socket: WebSocket, _t: string, _proof: string, onTaken?: () => Promise<void>) => {
+          await onTaken?.();
+          socket.close(4401, "invalid ticket");
+        },
+      );
       // as the app wires them: the upgrade scope first, the device routes outside it
       await registerWebSocketScope(
         app,
@@ -638,7 +868,12 @@ describe("device stream viewer", () => {
         async () => {},
       );
       await registerDeviceConnectRoute(app, {
-        gateway: { admit: async () => null, accept: async () => {} },
+        throttler: { reserve: async () => {}, succeeded: async () => {} },
+        gateway: {
+          allowConnect: async () => true,
+          admit: async () => null,
+          accept: async () => {},
+        },
         maxFrameBytes: 1024 * 1024,
         streams: {
           viewers: {

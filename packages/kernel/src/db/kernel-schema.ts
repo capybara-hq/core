@@ -473,6 +473,8 @@ type Int8 = ColumnType<string, number | string | undefined, number | string>;
 
 /** 0006_conversations.sql：会话；`last_seq` 为已分配的最大事件序号。 */
 export interface ConversationsTable {
+  external_event_day: Generated<number>;
+  external_event_count: Generated<number>;
   permission_profile: ColumnType<
     "request-approval" | "approve-for-me" | "full-access",
     "request-approval" | "approve-for-me" | "full-access" | undefined,

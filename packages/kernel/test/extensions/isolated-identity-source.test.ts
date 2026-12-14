@@ -3,6 +3,7 @@ import {
   configJsonSchema,
   identityExchangeKey,
   identityPolicySchema,
+  identityTenantExchangeKey,
   permissionKeys,
   platformOnly as platformOnlyRoot,
   secret,
@@ -350,7 +351,7 @@ it("requires HTTPS issuers and omits an unsafe avatar from verified claims", asy
 });
 
 it("maps collision-resistant URI claim names from verified claims", async () => {
-  const slack = {
+  const slack = identityPolicySchema.parse({
     ...policy,
     verification: { ...policy.verification, requiredClaims: ["https://slack.com/team_id"] },
     mapping: {
@@ -358,8 +359,7 @@ it("maps collision-resistant URI claim names from verified claims", async () => 
       subject: "https://slack.com/user_id",
       tenant: { kind: "claim" as const, field: "https://slack.com/team_id" },
     },
-  };
-  expect(identityPolicySchema.safeParse(slack).success).toBe(true);
+  });
   const { exchange } = await source(
     await sign({ "https://slack.com/team_id": "T123", "https://slack.com/user_id": "U1" }),
     slack,
@@ -676,4 +676,123 @@ it("keeps an identity source outside the sign-in slice in process: decision and 
     expect(decision.fullAccess, label).toEqual({ server: [IDENTITY_SHAPE_UNSUPPORTED_KEY] });
     expect(() => assertIsolatedSection(section), label).toThrow(/only network permissions/);
   }
+});
+
+it("uses two live sign-in grants and the sign-in app tenant before returning Lark evidence", async () => {
+  const lark = identityPolicySchema.parse({
+    ...policy,
+    authorizeUrl: "https://accounts.example/open-apis/authen/v1/authorize",
+    tokenUrl: "https://open.example/open-apis/authen/v2/oauth/token",
+    body: "json",
+    clientIdField: "appId",
+    clientSecretField: "appSecret",
+    verification: {
+      kind: "lark-profile",
+      profileUrl: "https://open.example/open-apis/authen/v1/user_info",
+      envelope: "data",
+      requiredClaims: ["open_id", "tenant_key"],
+      tenantTokenUrl: "https://open.example/open-apis/auth/v3/tenant_access_token/internal",
+      tenantQueryUrl: "https://open.example/open-apis/tenant/v2/tenant/query",
+      purpose: policy.purpose,
+    },
+    mapping: { subject: "open_id", tenant: { kind: "claim", field: "tenant_key" } },
+  });
+  const tenantKey = identityTenantExchangeKey(lark);
+  const login = identityConfig(
+    z.object({
+      appId: z.string().meta(platformOnly),
+      appSecret: secret(z.string()).meta({ ...platformOnly, secret: true }),
+    }),
+    { appId: "cli_login", appSecret: "login-secret" },
+    lark,
+  );
+  const check = async (tenant: string, abortAt: number) => {
+    const aux = new AbortController();
+    const grant = vi.fn(async (key: string) =>
+      key === tenantKey ? aux.signal : new AbortController().signal,
+    );
+    const responses = [
+      { code: 0, access_token: "user-access" },
+      { code: 0, data: { tenant_key: "org-a", open_id: "ou_1" } },
+      { code: 0, tenant_access_token: "login-tenant-token" },
+      { code: 0, data: { tenant: { tenant_key: tenant } } },
+    ];
+    let index = 0;
+    const fetch = vi.fn<KernelExtensionContext["net"]["fetch"]>(async () => {
+      if (index + 1 === abortAt) aux.abort();
+      return Response.json(responses[index++]);
+    });
+    if (abortAt === 0) aux.abort();
+    const exchange = identityExchange(
+      {
+        net: { fetch },
+        identityExchangeGrant: grant,
+        log: { warn: vi.fn() } as unknown as KernelExtensionContext["log"],
+      },
+      "lark",
+      lark,
+      login,
+      oauth,
+      { network: async () => true, jwks: new IdentityJwks() },
+    );
+    const result = exchange.run(new AbortController().signal);
+    if (abortAt >= 0 || tenant !== "org-a") {
+      await expect(result).rejects.toMatchObject({ code: "refused" });
+      expect(fetch.mock.calls.length).toBe(abortAt < 0 ? 4 : abortAt);
+      return;
+    }
+    const proof = await result;
+    expect(proof.identity).toMatchObject({
+      source: "lark:org-a",
+      externalId: "ou_1",
+      emailVerified: false,
+    });
+    expect(grant).toHaveBeenCalledWith(tenantKey);
+    expect(fetch.mock.calls[2]?.[1]?.body).toBe(
+      JSON.stringify({ app_id: "cli_login", app_secret: "login-secret" }),
+    );
+    expect(fetch.mock.calls[3]?.[1]?.headers).toEqual({
+      authorization: "Bearer login-tenant-token",
+    });
+    expect(JSON.stringify(proof)).not.toContain("login-secret");
+  };
+  await check("org-a", -1);
+  await check("other", -1);
+  for (let i = 0; i <= 4; i++) await check("org-a", i);
+});
+
+it("permits KV and directory only beside a reviewed channel and keeps the production point closed", async () => {
+  const { executionDecision, identitySourceShapeFits } = await import(
+    "../../src/extensions/execution-realm.js"
+  );
+  const keys = permissionKeys({
+    provides: ["identity-source@1", "channel@1", "directory@1"],
+    permissions: {
+      identityPolicy: { ...policy, tokenUrl: "https://slack.com/api/openid.connect.token" },
+      kv: true,
+      channelCredentials: [
+        { scheme: "slack-bot", operation: "channel.verify", purpose: policy.purpose },
+      ],
+    },
+  });
+  expect(identitySourceShapeFits(keys)).toBe(true);
+  expect(
+    identitySourceShapeFits(
+      keys.map((key) => key.replace("channel-v1:slack-bot", "channel-v1:lark-tenant")),
+    ),
+  ).toBe(false);
+  expect(
+    identitySourceShapeFits(
+      keys.map((key) => key.replace("https://slack.com/", "https://slack.com.other/")),
+    ),
+  ).toBe(false);
+  for (const key of ["permissions.bus", "permissions.queue", "permissions.tools:extra"])
+    expect(identitySourceShapeFits([...keys, key])).toBe(false);
+  expect(executionDecision({ keys, server: true, host: "available" }).server.mode).toBe(
+    "full-access",
+  );
+  expect(
+    executionDecision({ keys, server: true, host: "available", testIsolatedPoints: ["channel@1"] })
+      .server.mode,
+  ).toBe("isolated");
 });

@@ -699,6 +699,7 @@ describe("versioned permission catalog", () => {
       people: { read: true, fields: ["name", "avatar", "active"] },
       personalCredentials: true,
       fullAccess: { rawEgress: { purpose } },
+      channelCredentials: [{ scheme: "slack-bot", operation: "channel.verify", purpose }],
       credentialPlacements: [
         {
           id: "configure-search",
@@ -1106,6 +1107,6 @@ describe("versioned permission catalog", () => {
       expect([...errors, ...warnings], directory).toEqual([]);
     }
     expect(manifests).toContain(resolve(root, "plugins/model-fake"));
-    expect(manifests).toHaveLength(43);
+    expect(manifests).toHaveLength(44);
   });
 });

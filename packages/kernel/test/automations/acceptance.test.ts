@@ -24,7 +24,7 @@ import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { OUTBOX_DISPATCH_FAILS } from "../../src/infra/outbox/outbox.dispatcher.js";
 import { MAINTENANCE_QUEUE_NAME } from "../../src/runtime/maintenance-queue.js";
 import { truncateTables } from "../helpers/db.js";
-import { accountsFor } from "../helpers/identity.js";
+import { accountsFor, apiTokensFor } from "../helpers/identity.js";
 import { expectHints, expectNoHints, watchHints } from "../helpers/me-stream.js";
 import { MODEL_FAKE } from "../helpers/model-plugins.js";
 import {
@@ -437,6 +437,35 @@ describe("directed events: auto", () => {
 });
 
 describe("directed events: confirm and off", () => {
+  it("a personal token can narrow rules and decline an offer only", async () => {
+    const pat = await apiTokensFor(db).createPersonal(ownerId, { name: "cli" });
+    const headers = { authorization: `Bearer ${pat.token}`, "x-capybara-csrf": "1" };
+    const base = `/api/v1/orgs/${orgId}/automations`;
+    const put = (mode: string | null) =>
+      k.http.inject({
+        method: "PUT",
+        url: `${base}/acceptance`,
+        headers,
+        payload: { rules: [{ source: PLUGIN, mode }] },
+      });
+    await setRule(owner, "auto");
+    expect((await put("off")).statusCode).toBe(200);
+    for (const mode of ["auto", "confirm", null]) {
+      expect(codeOf(await put(mode))).toBe("auth.session_required");
+    }
+    await setRule(owner, "confirm");
+    await dispatch(await assign());
+    const [offer] = await offers();
+    const decide = (action: string) =>
+      k.http.inject({
+        method: "POST",
+        url: `${base}/offers/${offer?.id}/${action}`,
+        headers,
+      });
+    expect(codeOf(await decide("accept"))).toBe("auth.session_required");
+    expect((await decide("decline")).statusCode).toBe(204);
+  });
+
   it("confirm creates an offer, accept fires, decline notifies the causer", async () => {
     await setRule(owner, "confirm");
     const e1 = await assign();

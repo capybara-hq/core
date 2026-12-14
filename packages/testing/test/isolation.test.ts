@@ -195,6 +195,7 @@ describe("isolatedKernelConfig", () => {
 
 describe("the isolated grants", () => {
   it("derive the fixture points from the admission flags, as the kernel's seam does", () => {
+    expect(admissionPoints({ conversationTargetFixture: true })).toEqual(["conversation-target@1"]);
     expect(admissionPoints(undefined)).toBeUndefined();
     expect(admissionPoints({ browserFullAccess: true })).toBeUndefined();
     expect(admissionPoints({ identitySourceFixture: true, pushProviderFixture: true })).toEqual([

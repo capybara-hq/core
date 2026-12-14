@@ -1,0 +1,845 @@
+import {
+  type BrokeredObjectStore,
+  platformOnly,
+  type StorageOperation,
+  secret,
+} from "@capybara-hq/plugin-sdk";
+import { describe, expect, it, vi } from "vitest";
+import { z } from "zod";
+import type { KernelExtensionContext } from "../../src/ctx/create-ctx.js";
+import { createIsolatedBroker } from "../../src/extensions/isolated/broker.js";
+import { invocationUsesConfig } from "../../src/extensions/isolated/child-protocol.js";
+import { ChildRegistrationLedger } from "../../src/extensions/isolated/child-registration.js";
+import { CodecInvocation, CodecSinkBudget } from "../../src/extensions/isolated/codecs/index.js";
+import {
+  storageNamingConfig,
+  storageOperation,
+} from "../../src/extensions/isolated/codecs/object-store.js";
+import {
+  dispatchStorageStep,
+  StorageBinding,
+  storageAdapter,
+  storageDiagnostics,
+} from "../../src/extensions/isolated/object-store-broker.js";
+import { STREAM_FRAME_BYTES } from "../../src/extensions/isolated/rpc-frame.js";
+import { STREAM_WINDOW_BYTES } from "../../src/extensions/isolated/rpc-stream.js";
+import {
+  reviewedStorageConfig,
+  S3Transport,
+  StorageClients,
+} from "../../src/extensions/isolated/s3-transport.js";
+import { PART_SIZE, storageStream } from "../../src/extensions/isolated/storage-stream.js";
+
+const scope = {
+  mode: "deployment",
+  role: "worker",
+  invocation: "call",
+  revision: "rev",
+  lane: "lane",
+} as const;
+const config = {
+  endpoint: "https://private.example",
+  publicEndpoint: "https://public.example",
+  region: "us-east-1",
+  forcePathStyle: true,
+  bucket: "test-bucket",
+  accessKeyId: "ACCESS-CANARY",
+  secretAccessKey: "SECRET-CANARY",
+};
+const fields = {
+  endpoint: z.string(),
+  publicEndpoint: z.string(),
+  region: z.string(),
+  forcePathStyle: z.boolean(),
+  bucket: z.string(),
+  accessKeyId: secret(z.string()),
+  secretAccessKey: secret(z.string()),
+};
+const key = "deployment/test/a b";
+const post = {
+  method: "presignPut",
+  key,
+  options: { ttlSeconds: 90, maxSize: 42, contentType: "text/plain" },
+} as const;
+function fixture(
+  op: StorageOperation = post,
+  fetch = vi.fn(async (_url: string, _init?: RequestInit) => new Response(null, { status: 204 })),
+  io: ConstructorParameters<typeof StorageBinding>[4] = {},
+  budget = new CodecSinkBudget(),
+) {
+  let live = true;
+  let current = true;
+  let now = 0;
+  const codec = new CodecInvocation(scope, {
+    now: () => now,
+    parentDeadline: 60_000,
+    maxTimeoutMs: 60_000,
+    maxReferences: 1,
+  });
+  const traces: unknown[] = [];
+  const record = (message: unknown) => {
+    traces.push(message);
+  };
+  storageDiagnostics.subscribe(record);
+  const log = { warn: vi.fn() };
+  const observer = { streamFrame: vi.fn(), streamOpened: vi.fn(), streamClosed: vi.fn() };
+  const transient = vi.fn(),
+    unavailable = vi.fn();
+  const transport = new S3Transport(config, { fetch });
+  const binding = new StorageBinding(
+    op,
+    reviewedStorageConfig(platformOnly(z.object(fields)), config),
+    transport,
+    () => current,
+    io,
+    { log, observer, transient, unavailable },
+    undefined,
+    budget,
+  );
+  const request = binding.request(codec, async () => live);
+  const frames: unknown[] = [request];
+  const step = async (action: string) => {
+    const args = [request.handle, action];
+    frames.push(args);
+    const progress = await dispatchStorageStep(codec, scope, args, codec.signal);
+    frames.push(progress);
+    return progress;
+  };
+  const ledger = new ChildRegistrationLedger(
+    undefined,
+    undefined,
+    async <T>(_domain: string, _method: string, args: unknown[]) =>
+      (await step(String(args[1]))) as T,
+  );
+  const provider: BrokeredObjectStore = {
+    transport: "s3",
+    async execute(operation, next) {
+      if (operation.method === "deletePrefix") {
+        for (;;) {
+          const progress = await next("listForDeletion");
+          if (progress.done) return progress.instruction;
+          await next("deletePage");
+        }
+      }
+      if (operation.method === "put" && operation.size === undefined) {
+        await next("beginMultipart");
+        for (;;) {
+          const uploaded = await next("uploadPart");
+          if (uploaded.done) throw new Error("Early completion");
+          if (!uploaded.count) break;
+        }
+        const complete = await next("completeMultipart");
+        if (!complete.done) throw new Error("Incomplete");
+        return complete.instruction;
+      }
+      const result = await next(operation.method);
+      if (!result.done) throw new Error("Expected a terminal");
+      return result.instruction;
+    },
+    async uri(full) {
+      return `s3://test-bucket/${full}`;
+    },
+  };
+  ledger.runners().provide("object-store@1", provider);
+  const invoke = async () => {
+    const response = await ledger.handler("object-store")([request], codec.signal, {});
+    frames.push(response);
+    return response;
+  };
+  return {
+    binding,
+    transient,
+    unavailable,
+    transport,
+    observer,
+    log,
+    traces,
+    codec,
+    step,
+    invoke,
+    frames,
+    request,
+    fetch,
+    ledger,
+    replace: () => {
+      current = false;
+    },
+    revoke: () => {
+      live = false;
+    },
+    expire: () => {
+      now = 60_001;
+    },
+    close: () => {
+      storageDiagnostics.unsubscribe(record);
+      void binding.close();
+      transport.close();
+      codec.close();
+    },
+  };
+}
+
+function assertControlOnly(f: ReturnType<typeof fixture>) {
+  const captured = [
+    f.frames,
+    f.traces,
+    f.log.warn.mock.calls,
+    ...Object.values(f.observer).map((spy) => spy.mock.calls),
+  ];
+  const inspect = (value: unknown): void => {
+    if (!value || typeof value !== "object") return;
+    if (ArrayBuffer.isView(value) || value instanceof ArrayBuffer)
+      throw new Error("Unexpected binary payload in control or telemetry");
+    for (const field of Object.values(value)) inspect(field);
+  };
+  inspect(captured);
+  const encoded = JSON.stringify(captured);
+  expect(encoded).not.toMatch(/CANARY|Signature|Policy|X-Amz-Credential|https:/i);
+  expect(encoded).not.toContain(Buffer.from("FILE-CANARY").toString("base64"));
+  expect(encoded).not.toContain(JSON.stringify([...Buffer.from("FILE-CANARY")]));
+}
+
+describe("isolated object-store control", () => {
+  it("requires a platform-only destination and both secret markers", () => {
+    expect(() => reviewedStorageConfig(z.object(fields), config)).toThrow();
+    expect(() =>
+      reviewedStorageConfig(platformOnly(z.object({ ...fields, accessKeyId: z.string() })), config),
+    ).toThrow();
+    expect(() =>
+      reviewedStorageConfig(platformOnly(z.object(fields)), {
+        ...config,
+        endpoint: "https://user@other.test",
+      }),
+    ).toThrow();
+  });
+  it("rejects invalid control data before dispatch", () => {
+    for (const bad of [
+      { ...post, key: "deployment/a${" },
+      { ...post, key: "/a" },
+      { ...post, key: "kernel/not-an-org/k" },
+      { ...post, key: "deployment/../x" },
+      { ...post, key: `deployment/${"界".repeat(340)}` },
+      { ...post, endpoint: "https://other.example" },
+      { ...post, options: { ...post.options, ttlSeconds: 604801 } },
+      { method: "get", key, range: { start: 2, end: 1 } },
+      { method: "put", key, body: "no", contentType: "text/plain" },
+      { method: "list", prefix: "", limit: 1 },
+      { method: "list", prefix: "deployment/", limit: 1001 },
+    ])
+      expect(() => storageOperation(bad)).toThrow();
+  });
+  it("admits only a live host probe through the broker before registry publication", async () => {
+    const fetch = vi.fn(
+      async (_url: string, _init?: RequestInit) =>
+        new Response("<ListBucketResult><IsTruncated>false</IsTruncated></ListBucketResult>"),
+    );
+    const f = fixture({ method: "list", prefix: "deployment/.readiness/", limit: 1 }, fetch);
+    const refuse = (): never => {
+      throw new Error("Unexpected capability");
+    };
+    const broker = createIsolatedBroker({
+      ctx: {} as KernelExtensionContext,
+      plugin: "store",
+      current: () => false,
+      network: refuse,
+      effects: refuse,
+      keys: refuse,
+    });
+    const call = (action: string, probe?: () => boolean, method = "broker.objectStore.step") =>
+      broker(
+        method,
+        [f.request.handle, action],
+        { mode: "deployment", codec: f.codec, ...(probe && { storageProbe: probe }) },
+        f.codec.signal,
+        scope,
+      );
+    try {
+      await expect(call("list")).rejects.toMatchObject({ code: "refused" });
+      await expect(call("list", () => false)).rejects.toMatchObject({ code: "refused" });
+      await expect(call("delete", () => true)).rejects.toMatchObject({ code: "refused" });
+      await expect(call("list", () => true, "broker.log.info")).rejects.toMatchObject({
+        code: "refused",
+      });
+      expect(fetch).not.toHaveBeenCalled();
+      const result = (await call("list", () => true)) as { instruction: string };
+      await expect(f.binding.redeem(f.codec, result.instruction)).resolves.toEqual({ items: [] });
+      expect(fetch).toHaveBeenCalledOnce();
+    } finally {
+      f.close();
+    }
+  });
+  it("signs only after single-use redemption without sending either credential or form into the child", async () => {
+    const f = fixture();
+    try {
+      expect(invocationUsesConfig("object-store")).toBe(false);
+      expect(storageNamingConfig(f.request)).toEqual({});
+      expect(() => storageNamingConfig({ ...f.request, bucket: "test-bucket" })).toThrow();
+      expect(f.ledger.declarations).toEqual([
+        { kind: "object-store", id: "object-store", transport: "s3", uri: true },
+      ]);
+      await expect(f.binding.redeem(f.codec, f.request.handle)).rejects.toThrow();
+      const instruction = await f.invoke();
+      expect(f.frames).toContainEqual([f.request.handle, "presignPut"]);
+      expect(f.frames).toContainEqual({ done: true, instruction });
+      expect(f.traces).toContainEqual({ action: "presignPut", ok: true });
+      expect(JSON.stringify([f.frames, f.traces, f.log.warn.mock.calls])).not.toMatch(
+        /CANARY|Policy|Signature|https:/,
+      );
+      const signed = (await f.binding.redeem(f.codec, instruction)) as {
+        url: string;
+        method: string;
+        fields: Record<string, string>;
+      };
+      expect(signed.method).toBe("POST");
+      expect(new URL(signed.url).origin).toBe(config.publicEndpoint);
+      const policy = JSON.parse(Buffer.from(signed.fields.Policy ?? "", "base64").toString());
+      expect(policy.conditions).toEqual(
+        expect.arrayContaining([
+          { key },
+          { bucket: config.bucket },
+          ["content-length-range", 0, 42],
+          ["eq", "$Content-Type", "text/plain"],
+        ]),
+      );
+      expect(JSON.stringify(signed)).not.toContain(config.secretAccessKey);
+      expect(JSON.stringify(signed)).toContain(config.accessKeyId);
+      assertControlOnly(f);
+      await expect(f.binding.redeem(f.codec, instruction)).rejects.toThrow();
+      expect(f.fetch).not.toHaveBeenCalled();
+    } finally {
+      f.close();
+    }
+  });
+  it("signs the exact GET, response type, disposition and TTL for the browser only", async () => {
+    const f = fixture({
+      method: "presignGet",
+      key,
+      options: { ttlSeconds: 30, downloadName: "你好", responseContentType: "image/png" },
+    });
+    try {
+      const url = new URL((await f.binding.redeem(f.codec, await f.invoke())) as string);
+      expect(url.origin).toBe(config.publicEndpoint);
+      expect(decodeURIComponent(url.pathname)).toBe(`/test-bucket/${key}`);
+      expect(url.searchParams.get("response-content-disposition")).toContain(
+        "attachment; filename=",
+      );
+      expect(url.searchParams.get("response-content-type")).toBe("image/png");
+      expect(url.searchParams.get("X-Amz-Expires")).toBe("30");
+      expect(url.searchParams.get("X-Amz-Credential")).toContain(config.accessKeyId);
+      assertControlOnly(f);
+      expect(JSON.stringify(f.frames)).not.toMatch(/CANARY|Signature|https:/);
+    } finally {
+      f.close();
+    }
+  });
+  it.each(["revoke", "replace", "expire"] as const)("fences an instruction on %s", async (stop) => {
+    const f = fixture();
+    try {
+      const instruction = await f.invoke();
+      f[stop]();
+      await expect(f.binding.redeem(f.codec, instruction)).rejects.toThrow();
+    } finally {
+      f.close();
+    }
+  });
+  it("rejects mismatched scopes, operations, forged results and raw signing requests", async () => {
+    const f = fixture();
+    try {
+      for (const mismatch of [
+        { role: "api" as const },
+        { lane: "other" },
+        { revision: "other" },
+        { invocation: "other" },
+      ])
+        await expect(
+          dispatchStorageStep(
+            f.codec,
+            { ...scope, ...mismatch },
+            [f.request.handle, "presignPut"],
+            f.codec.signal,
+          ),
+        ).rejects.toThrow();
+      await expect(f.step("sign")).rejects.toThrow();
+      await expect(f.binding.redeem(f.codec, "https://other.example")).rejects.toThrow();
+      await expect(f.step("delete")).rejects.toThrow();
+      expect(f.fetch).not.toHaveBeenCalled();
+    } finally {
+      f.close();
+    }
+  });
+  it("requires the exact unsigned URI", async () => {
+    const f = fixture({ method: "uri", key });
+    try {
+      expect(storageNamingConfig(f.request)).toEqual({ bucket: "test-bucket" });
+      expect(JSON.stringify(f.request)).not.toMatch(/CANARY|https:/);
+      await expect(
+        f.binding.redeem(f.codec, "https://example.test/?signature=x"),
+      ).rejects.toThrow();
+      await expect(f.binding.redeem(f.codec, await f.invoke())).resolves.toBe(
+        `s3://test-bucket/${key}`,
+      );
+    } finally {
+      f.close();
+    }
+  });
+  it("routes only the bound delete through guarded fetch and never returns the signed request", async () => {
+    const f = fixture({ method: "delete", key });
+    try {
+      await expect(f.binding.redeem(f.codec, await f.invoke())).resolves.toBeUndefined();
+      const [url, init] = f.fetch.mock.calls[0] ?? [];
+      expect(new URL(String(url)).origin).toBe(config.endpoint);
+      expect(init?.method).toBe("DELETE");
+      expect(init?.redirect).toBe("error");
+      expect(new Headers(init?.headers).get("authorization")).toContain("AWS4-HMAC-SHA256");
+      expect(JSON.stringify(f.frames)).not.toMatch(/CANARY|Signature|https:/);
+    } finally {
+      f.close();
+    }
+  });
+
+  it("re-lists after each batch and accounts only for confirmed deletes", async () => {
+    let page = 0;
+    const fetch = vi.fn(async (_url: string, init?: RequestInit) => {
+      if (init?.method === "POST") return new Response("<DeleteResult/>");
+      const items =
+        page < 2 ? `<Contents><Key>deployment/test/${page}</Key><Size>7</Size></Contents>` : "";
+      page++;
+      return new Response(
+        `<ListBucketResult><IsTruncated>false</IsTruncated>${items}</ListBucketResult>`,
+      );
+    });
+    const f = fixture({ method: "deletePrefix", prefix: "deployment/test/" }, fetch);
+    try {
+      await expect(f.binding.redeem(f.codec, await f.invoke())).resolves.toBe(2);
+      expect(fetch.mock.calls.map(([, init]) => init?.method)).toEqual([
+        "GET",
+        "POST",
+        "GET",
+        "POST",
+        "GET",
+      ]);
+    } finally {
+      f.close();
+    }
+  });
+  it("never lets the child nominate a deletion page or delete an out-of-scope item", async () => {
+    const fetch = vi.fn(
+      async (_url: string, _init?: RequestInit) =>
+        new Response(
+          "<ListBucketResult><IsTruncated>false</IsTruncated><Contents><Key>deployment/sibling</Key><Size>1</Size></Contents></ListBucketResult>",
+        ),
+    );
+    const f = fixture({ method: "deletePrefix", prefix: "deployment/test/" }, fetch);
+    try {
+      await expect(f.invoke()).rejects.toThrow();
+      expect(fetch).toHaveBeenCalledTimes(1);
+      await expect(f.step("deletePage")).rejects.toThrow();
+      expect(fetch).toHaveBeenCalledTimes(1);
+    } finally {
+      f.close();
+    }
+  });
+  it("rejects redirects without exposing vendor errors", async () => {
+    const fetch = vi.fn(
+      async (_url: string, _init?: RequestInit) =>
+        new Response(config.secretAccessKey, {
+          status: 307,
+          headers: { location: "https://other.example" },
+        }),
+    );
+    const f = fixture({ method: "head", key }, fetch);
+    try {
+      await expect(f.invoke()).rejects.toThrow("Isolated RPC handler failed");
+      expect(fetch).toHaveBeenCalledTimes(1);
+      expect(JSON.stringify(f.frames)).not.toContain("CANARY");
+    } finally {
+      f.close();
+    }
+  });
+});
+
+describe("host storage streams", () => {
+  const marker = "FILE-CANARY";
+  function body(text: string) {
+    return new ReadableStream<Uint8Array>({
+      start(c) {
+        c.enqueue(Buffer.from(text));
+        c.close();
+      },
+    });
+  }
+  it("returns a verified range before EOF and keeps bytes out of control and telemetry", async () => {
+    let finish!: () => void;
+    const fetch = vi.fn(
+      async (_url: string, _init?: RequestInit) =>
+        new Response(
+          new ReadableStream({
+            start(c) {
+              finish = () => {
+                c.enqueue(Buffer.from(marker));
+                c.close();
+              };
+            },
+          }),
+          { status: 206, headers: { "content-range": "bytes 3-13/30", "content-length": "11" } },
+        ),
+    );
+    let bridge!: ReturnType<typeof fixture>;
+    const store = storageAdapter(
+      false,
+      async <T>(
+        op: StorageOperation,
+        _signal?: AbortSignal,
+        io?: ConstructorParameters<typeof StorageBinding>[4],
+      ) => {
+        bridge = fixture(op, fetch, io);
+        return (await bridge.binding.redeem(bridge.codec, await bridge.invoke())) as T;
+      },
+    );
+    const result = await store.get(key, { range: { start: 3, end: 13 } });
+    try {
+      expect(result?.head.size).toBe(30);
+      expect(new Headers(fetch.mock.calls[0]?.[1]?.headers).get("range")).toBe("bytes=3-13");
+      finish();
+      expect(await new Response(result?.body).text()).toBe(marker);
+      expect(bridge.frames).toContainEqual([bridge.request.handle, "get"]);
+      expect(bridge.frames).toContainEqual({
+        done: true,
+        instruction: expect.stringMatching(/^[a-f0-9]{32}$/),
+      });
+      expect(bridge.traces).toContainEqual({ action: "get", ok: true });
+      expect(bridge.observer.streamFrame).toHaveBeenCalled();
+      assertControlOnly(bridge);
+      expect(
+        JSON.stringify([
+          bridge.frames,
+          bridge.traces,
+          bridge.observer.streamFrame.mock.calls,
+          bridge.log.warn.mock.calls,
+        ]),
+      ).not.toMatch(/CANARY|Policy|Signature|https:/);
+    } finally {
+      bridge.close();
+    }
+  });
+  it.each([403, 416, 500])(
+    "never reports HTTP %i as missing or logs a reflected body",
+    async (status) => {
+      const f = fixture(
+        { method: "get", key },
+        vi.fn(
+          async (_url: string, _init?: RequestInit) =>
+            new Response(
+              "<Error><Code>AccessDenied</Code><Message>SECRET-CANARY ACCESS-CANARY X-Amz-Signature Policy</Message></Error>",
+              { status },
+            ),
+        ),
+        { open: vi.fn() },
+      );
+      try {
+        await expect(f.invoke()).rejects.toThrow();
+        expect(f.log.warn).toHaveBeenCalledWith("Object storage request failed", {
+          httpStatus: status,
+          s3Code: "AccessDenied",
+        });
+        expect(f.traces).toContainEqual({ action: "get", ok: false });
+        expect(JSON.stringify([f.log.warn.mock.calls, f.frames, f.traces])).not.toMatch(
+          /CANARY|Signature|Policy/,
+        );
+      } finally {
+        f.close();
+      }
+    },
+  );
+  it.each([
+    [503, "SlowDown", true, false],
+    [500, "AccessDenied", true, false],
+    [403, "RequestTimeTooSkewed", false, true],
+    [403, "AccessDenied", false, true],
+    [403, "InvalidAccessKeyId", false, true],
+    [403, "SignatureDoesNotMatch", false, true],
+    [404, "NoSuchBucket", false, true],
+    [416, "InvalidRange", false, false],
+    [403, "Unknown", false, false],
+    [0, "Unknown", true, false],
+  ] as const)(
+    "classifies %i %s using only host observations",
+    async (status, code, retryable, hard) => {
+      const f = fixture(
+        { method: "get", key },
+        vi.fn(async (_url: string, _init?: RequestInit) => {
+          if (!status) throw new Error("network unavailable");
+          return new Response(`<Error><Code>${code}</Code></Error>`, { status });
+        }),
+        { open: vi.fn() },
+      );
+      try {
+        await expect(f.invoke()).rejects.toThrow();
+        expect(f.binding.retryable).toBe(retryable);
+        expect(f.transient).toHaveBeenCalledTimes(Number(retryable));
+        expect(f.unavailable).toHaveBeenCalledTimes(Number(hard));
+        if (code === "RequestTimeTooSkewed")
+          expect(JSON.stringify(f.log.warn.mock.calls)).toContain("NTP");
+      } finally {
+        f.close();
+      }
+    },
+  );
+  it("reserves one full multipart buffer across bindings until the transport settles", async () => {
+    const budget = new CodecSinkBudget(PART_SIZE);
+    const make = () => {
+      const f = fixture(
+        { method: "put", key, contentType: "text/plain" },
+        undefined,
+        { body: body(marker) },
+        budget,
+      );
+      vi.spyOn(f.transport, "begin").mockResolvedValue("upload");
+      vi.spyOn(f.transport, "abort").mockResolvedValue();
+      return f;
+    };
+    const first = make(),
+      second = make();
+    let release!: () => void, started!: () => void;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const entered = new Promise<void>((resolve) => {
+      started = resolve;
+    });
+    vi.spyOn(first.transport, "upload").mockImplementation(async () => {
+      started();
+      await held;
+      return "tag";
+    });
+    const denied = vi.spyOn(second.transport, "upload").mockResolvedValue("unused");
+    try {
+      await first.step("beginMultipart");
+      await second.step("beginMultipart");
+      const uploading = first.step("uploadPart");
+      await entered;
+      expect(budget.usedBytes).toBe(PART_SIZE);
+      await expect(second.step("uploadPart")).rejects.toMatchObject({ code: "overloaded" });
+      expect(denied).not.toHaveBeenCalled();
+      expect(budget.usedBytes).toBe(PART_SIZE);
+      release();
+      await uploading;
+      expect(budget.usedBytes).toBe(0);
+    } finally {
+      release();
+      first.close();
+      second.close();
+    }
+  });
+  it("releases the multipart reservation after transport failure", async () => {
+    const budget = new CodecSinkBudget(PART_SIZE);
+    const f = fixture(
+      { method: "put", key, contentType: "text/plain" },
+      undefined,
+      { body: body(marker) },
+      budget,
+    );
+    vi.spyOn(f.transport, "begin").mockResolvedValue("upload");
+    vi.spyOn(f.transport, "upload").mockRejectedValue(new Error("network"));
+    vi.spyOn(f.transport, "abort").mockResolvedValue();
+    try {
+      await f.step("beginMultipart");
+      await expect(f.step("uploadPart")).rejects.toThrow();
+      expect(budget.usedBytes).toBe(0);
+    } finally {
+      f.close();
+    }
+  });
+  it("streams a known-length source exactly once and fails closed on both length mismatches", async () => {
+    for (const size of [marker.length, marker.length + 1, marker.length - 1]) {
+      let read = "";
+      const fetch = vi.fn(async (_url: string, init?: RequestInit) => {
+        read = await new Response(init?.body).text();
+        return new Response(null, { status: 200 });
+      });
+      const f = fixture({ method: "put", key, size, contentType: "text/plain" }, fetch, {
+        body: body(marker),
+      });
+      try {
+        if (size !== marker.length) {
+          await expect(f.invoke()).rejects.toThrow();
+          continue;
+        }
+        await expect(f.binding.redeem(f.codec, await f.invoke())).resolves.toMatchObject({
+          key,
+          size,
+        });
+        expect(read).toBe(marker);
+        assertControlOnly(f);
+        expect(f.frames).toContainEqual([f.request.handle, "put"]);
+        expect(f.observer.streamFrame).toHaveBeenCalled();
+        expect(JSON.stringify([f.frames, f.traces, f.observer.streamFrame.mock.calls])).not.toMatch(
+          /CANARY|Signature|Policy/,
+        );
+      } finally {
+        f.close();
+      }
+    }
+  });
+  it("keeps the upload id and sequential part numbers in the host", async () => {
+    const data = Buffer.alloc(5 * 1024 * 1024 + 7, 42);
+    const f = fixture({ method: "put", key, contentType: "text/plain" }, undefined, { body: data });
+    vi.spyOn(f.transport, "begin").mockResolvedValue("PRIVATE-ID");
+    const parts = vi.spyOn(f.transport, "upload").mockResolvedValue("tag");
+    const complete = vi.spyOn(f.transport, "complete").mockResolvedValue("final");
+    try {
+      await expect(f.binding.redeem(f.codec, await f.invoke())).resolves.toMatchObject({
+        key,
+        size: data.length,
+        etag: "final",
+      });
+      expect(parts.mock.calls.map(([, id, n, b]) => [id, n, b.length])).toEqual([
+        ["PRIVATE-ID", 1, 5 * 1024 * 1024],
+        ["PRIVATE-ID", 2, 7],
+      ]);
+      expect(complete.mock.calls[0]?.[2]).toEqual([
+        { PartNumber: 1, ETag: "tag" },
+        { PartNumber: 2, ETag: "tag" },
+      ]);
+      expect(f.frames).toContainEqual({ done: false, count: 1 });
+      assertControlOnly(f);
+      expect(JSON.stringify(f.frames)).not.toMatch(/PRIVATE-ID|CANARY|tag/);
+    } finally {
+      f.close();
+    }
+  });
+  it("refuses premature completion and aborts only the bound upload", async () => {
+    const f = fixture({ method: "put", key, contentType: "text/plain" }, undefined, {
+      body: body(marker),
+    });
+    vi.spyOn(f.transport, "begin").mockResolvedValue("PRIVATE-ID");
+    const abort = vi.spyOn(f.transport, "abort").mockResolvedValue();
+    try {
+      await f.step("beginMultipart");
+      await expect(f.step("completeMultipart")).rejects.toThrow();
+      await f.binding.close();
+      expect(abort).toHaveBeenCalledWith(key, "PRIVATE-ID");
+    } finally {
+      f.close();
+    }
+  });
+  it("reuses clients only within the same generation and secret identity", () => {
+    const stop = new AbortController();
+    const clients = new StorageClients({ fetch: vi.fn() }, stop.signal);
+    const generation = {};
+    const first = clients.acquire(config, generation);
+    expect(clients.acquire({ ...config }, generation)).toBe(first);
+    const second = clients.acquire({ ...config, secretAccessKey: "NEW-CANARY" }, generation);
+    expect(first.stop.signal.aborted).toBe(true);
+    clients.acquire(second.config, {});
+    expect(second.stop.signal.aborted).toBe(true);
+    stop.abort();
+    expect(() => clients.acquire(config, generation)).toThrow();
+  });
+});
+
+describe("storage transfer fences", () => {
+  it("stalls at one window and propagates cancellation to a blocked source", async () => {
+    const cancel = vi.fn();
+    let sent = 0;
+    let reached!: () => void;
+    const full = new Promise<void>((resolve) => {
+      reached = resolve;
+    });
+    const source = new ReadableStream<Uint8Array>({
+      pull(c) {
+        c.enqueue(new Uint8Array(STREAM_FRAME_BYTES));
+      },
+      cancel,
+    });
+    const stop = new AbortController();
+    const transfer = storageStream(
+      source,
+      stop.signal,
+      undefined,
+      STREAM_WINDOW_BYTES * 4,
+      () => {
+        sent += STREAM_FRAME_BYTES;
+        if (sent === STREAM_WINDOW_BYTES) reached();
+      },
+      () => stop.abort(),
+    );
+    await full;
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(sent).toBe(STREAM_WINDOW_BYTES);
+    stop.abort();
+    await expect(transfer.done).rejects.toThrow();
+    expect(cancel).toHaveBeenCalledOnce();
+  });
+  it("rejects an unknown-length source over budget", async () => {
+    const source = new ReadableStream<Uint8Array>({
+      start(c) {
+        c.enqueue(new Uint8Array(4));
+        c.close();
+      },
+    });
+    const transfer = storageStream(
+      source,
+      new AbortController().signal,
+      undefined,
+      3,
+      vi.fn(),
+      vi.fn(),
+    );
+    await expect(transfer.done).rejects.toThrow();
+  });
+  it("cancels an incomplete multipart read and cleans up once", async () => {
+    const cancel = vi.fn();
+    const f = fixture({ method: "put", key, contentType: "text/plain" }, undefined, {
+      body: new ReadableStream({ cancel }),
+    });
+    vi.spyOn(f.transport, "begin").mockResolvedValue("PRIVATE-ID");
+    const abort = vi.spyOn(f.transport, "abort").mockResolvedValue();
+    try {
+      await f.step("beginMultipart");
+      const pending = expect(f.step("uploadPart")).rejects.toThrow();
+      f.codec.close();
+      await f.binding.close();
+      await pending;
+      expect(cancel).toHaveBeenCalledOnce();
+      expect(abort).toHaveBeenCalledOnce();
+    } finally {
+      f.close();
+    }
+  });
+  it.each([200, 206])("rejects an unverified range on status %i before opening", async (status) => {
+    const open = vi.fn();
+    const f = fixture(
+      { method: "get", key, range: { start: 3, end: 4 } },
+      vi.fn(
+        async (_url: string, _init?: RequestInit) =>
+          new Response("aa", {
+            status,
+            headers: { "content-range": "bytes 0-1/5", "content-length": "2" },
+          }),
+      ),
+      { open },
+    );
+    try {
+      await expect(f.invoke()).rejects.toThrow();
+      expect(open).not.toHaveBeenCalled();
+    } finally {
+      f.close();
+    }
+  });
+  it("reports a confirmed NoSuchKey as missing", async () => {
+    const f = fixture(
+      { method: "get", key },
+      vi.fn(
+        async (_url: string, _init?: RequestInit) =>
+          new Response("<Error><Code>NoSuchKey</Code></Error>", { status: 404 }),
+      ),
+      { open: vi.fn() },
+    );
+    try {
+      expect(await f.binding.redeem(f.codec, await f.invoke())).toBeNull();
+    } finally {
+      f.close();
+    }
+  });
+});

@@ -1,6 +1,8 @@
 import {
+  type ChannelCredentialDeclaration,
   type CredentialOperationName,
   type CredentialPlacementDeclaration,
+  credentialPlacementConfigError,
   credentialPlacementKey,
   isCanonicalSecretOrigin,
 } from "@capybara-hq/plugin-sdk";
@@ -13,6 +15,12 @@ import { isolatedConfigFingerprint } from "../effective-config.js";
 import { fieldLevels, pathLevel } from "../org-levels.js";
 import type { CodecInvocation, CodecScope } from "./codecs/index.js";
 import { WEB_FETCH_MAX_MS } from "./codecs/web-fetch.js";
+import {
+  type ModelCredentialConfig,
+  modelEndpoint,
+  selectedModelKey,
+} from "./model-credentials.js";
+import { MAX_RPC_LEASE_MS } from "./rpc.js";
 import { IsolatedRpcError } from "./rpc-frame.js";
 
 const MAX_EXCHANGE_BYTES = 32 * 1024;
@@ -25,12 +33,28 @@ export const CONFIG_REFERENCE_TTL_MS = 30_000;
  * How long one credentialed request may run once its reference is claimed, by operation, the
  * response body read included; never past the invocation's own deadline. A new operation states
  * its budget here or the kernel does not compile (3.3a prerequisite (c)). `web-fetch.fetch` is a
- * leased codec method (`WEB_FETCH_MAX_MS`); the others are unary calls.
+ * leased codec method. Model ceilings follow the list, embedding and image config maxima
+ * and the stream lease ceiling. The invocation enforces the actual caller and idle limits.
  */
-export const CREDENTIAL_REQUEST_BUDGET_MS: Readonly<Record<CredentialOperationName, number>> = {
+export const CREDENTIAL_REQUEST_BUDGET_MS: Readonly<
+  Record<CredentialOperationName | ChannelCredentialDeclaration["operation"], number>
+> = {
+  "channel.verify": 15_000,
+  "channel.connect": 60_000,
+  "channel.webhook": 10_000,
+  "channel.send": 15_000,
+  "channel.update": 15_000,
+  "channel.sendFile": 120_000,
+  "channel.setup.bot-token": 10_000,
+  "channel.setup.bot-scopes": 10_000,
+  "channel.setup.app-token": 10_000,
   "directory.listMembers": 30_000,
   "web-search.search": 30_000,
   "web-fetch.fetch": WEB_FETCH_MAX_MS,
+  "model-provider.listModels": 300_000,
+  "model-provider.stream": MAX_RPC_LEASE_MS,
+  "model-provider.embed": 600_000,
+  "model-provider.generateImage": 600_000,
 };
 
 const refuse = (): never => {
@@ -41,10 +65,12 @@ type Operation = CredentialPlacementDeclaration["operation"];
 type Target = CredentialPlacementDeclaration["destination"];
 
 export interface CredentialConfig {
-  operation: Operation;
+  operation: Exclude<Operation, ModelCredentialConfig["operation"]>;
   config: unknown;
   source: "platform" | "copy";
 }
+
+type CallConfig = CredentialConfig | ModelCredentialConfig;
 
 type Exchange = Extract<
   CredentialPlacementDeclaration,
@@ -56,6 +82,9 @@ interface BrokerOptions {
   schema: z.ZodTypeAny;
   declarations: readonly CredentialPlacementDeclaration[];
   authorize(org: string, key: string): Promise<{ signal: AbortSignal; generation: number }>;
+  authorizePlatformListing?(
+    declaration: CredentialPlacementDeclaration,
+  ): Promise<{ signal: AbortSignal; generation: number }>;
   network(url: URL, org: string): Promise<boolean>;
   fetch: KernelExtensionNet["fetch"];
   retired: AbortSignal;
@@ -81,12 +110,13 @@ class ConfigReference {
   constructor(
     readonly declaration: CredentialPlacementDeclaration,
     readonly key: string,
-    readonly config: CredentialConfig,
-    readonly org: string,
+    readonly config: CallConfig,
+    readonly org: string | undefined,
     readonly generation: number,
     readonly origin: string,
     readonly prefix: string,
     readonly exchangeUrl: URL | undefined,
+    readonly endpoint: string | undefined,
   ) {}
 }
 
@@ -160,16 +190,30 @@ export class ConfigCredentialBroker {
     );
   }
 
+  private validate(declaration: CredentialPlacementDeclaration) {
+    const error = credentialPlacementConfigError(declaration, (path) => {
+      const secret = this.fields.get(path);
+      const level = pathLevel(this.levels, path);
+      if (secret === undefined || level === undefined) return;
+      return { secret, platformOnly: level === "platform" };
+    });
+    if (error) return refuse();
+  }
+
   private level(field: string) {
     const level = pathLevel(this.levels, field);
     if (level === undefined || !this.fields.has(field)) return refuse();
     return level;
   }
 
-  private destination(target: Target, config: CredentialConfig, fields: readonly string[]): URL {
+  private destination(
+    target: Target,
+    config: CallConfig,
+    fields: readonly string[],
+  ): { url: URL; endpoint?: string } {
     if (target.kind === "origin") {
       if (!isCanonicalSecretOrigin(target.origin)) return refuse();
-      return new URL(target.origin);
+      return { url: new URL(target.origin) };
     }
     const level = this.level(target.field);
     if (this.fields.get(target.field) !== false) return refuse();
@@ -178,30 +222,70 @@ export class ConfigCredentialBroker {
       fields.some((field) => this.level(field) === "platform" || config.source === "platform")
     )
       return refuse();
-    const value = getPath(config.config, target.field);
+    let endpoint: ReturnType<typeof modelEndpoint> | undefined;
+    if (target.kind === "model-endpoint") {
+      if (!("scope" in config) || fields.some((field) => this.level(field) !== level))
+        return refuse();
+      endpoint = modelEndpoint(config, target.field);
+    }
+    const value = endpoint?.baseUrl ?? getPath(config.config, target.field);
     if (typeof value !== "string") return refuse();
     const url = new URL(value);
     checkedPath(url);
-    if (url.search) return refuse();
-    return url;
+    if (url.href.includes("?") || url.href.includes("#")) return refuse();
+    return endpoint ? { url, endpoint: endpoint.name } : { url };
+  }
+
+  private authorize(
+    config: CallConfig,
+    org: string | undefined,
+    declaration: CredentialPlacementDeclaration,
+  ) {
+    if ("scope" in config && config.scope === "platform") {
+      if (
+        org !== undefined ||
+        config.operation !== "model-provider.listModels" ||
+        config.source !== "platform" ||
+        declaration.operation !== config.operation ||
+        !this.options.authorizePlatformListing
+      )
+        return refuse();
+      return this.options.authorizePlatformListing(declaration);
+    }
+    if (!org || ("scope" in config && (config.scope !== "org" || config.orgId !== org)))
+      return refuse();
+    return this.options.authorize(org, credentialPlacementKey(declaration));
   }
 
   async issue(
     id: unknown,
-    config: CredentialConfig,
+    config: CallConfig,
     invocation: CodecInvocation<unknown, unknown>,
-    org: string,
+    org: string | undefined,
     signal: AbortSignal,
   ) {
+    const lane = invocation.laneScope();
+    const modelCall = "scope" in config;
     const declaration = typeof id === "string" ? this.declarations.get(id) : undefined;
     if (
       !declaration ||
       declaration.operation !== config.operation ||
-      invocation.laneScope().orgId !== org
+      lane.revision !== this.options.revision ||
+      lane.orgId !== org ||
+      lane.mode !== (org === undefined ? "deployment" : "org") ||
+      declaration.operation.startsWith("model-provider.") !== modelCall
     )
       return refuse();
+    this.validate(declaration);
     const key = credentialPlacementKey(declaration);
-    const lease = await this.options.authorize(org, key);
+    if (modelCall) {
+      if (declaration.scheme !== "bearer" || declaration.placement.kind === "body-field")
+        return refuse();
+      // A fixed origin still requires a secret belonging to the invoking model scope.
+      if (this.level(declaration.field) !== (config.scope === "platform" ? "platform" : "override"))
+        return refuse();
+    }
+    const lease = await this.authorize(config, org, declaration);
     // Only a check: each source is read, no composite is built over these long-lived signals.
     for (const source of [lease.signal, signal, invocation.signal, this.options.retired]) {
       source.throwIfAborted();
@@ -217,14 +301,24 @@ export class ConfigCredentialBroker {
         : [declaration.field];
     if (fields.length === 0 || fields.some((field) => this.fields.get(field) !== true))
       return refuse();
-    const base = this.destination(declaration.destination, config, fields);
+    const { url: base, endpoint } = this.destination(declaration.destination, config, fields);
+    if (
+      endpoint &&
+      (declaration.scheme !== "bearer" ||
+        !selectedModelKey(config.config, declaration.field, endpoint))
+    )
+      return refuse();
     const prefix =
       declaration.pathPrefix === "/"
         ? base.pathname
         : base.pathname.replace(/\/$/, "") + declaration.pathPrefix;
     let exchangeUrl: URL | undefined;
     if (declaration.scheme === "credential-exchange") {
-      const exchangeBase = this.destination(declaration.exchange.destination, config, fields);
+      const { url: exchangeBase } = this.destination(
+        declaration.exchange.destination,
+        config,
+        fields,
+      );
       exchangeUrl = new URL(exchangeBase.origin);
       exchangeUrl.pathname = exchangeBase.pathname.replace(/\/$/, "") + declaration.exchange.path;
       checkedPath(exchangeUrl);
@@ -240,6 +334,7 @@ export class ConfigCredentialBroker {
         base.origin,
         prefix,
         exchangeUrl,
+        endpoint,
       ),
       expires,
     );
@@ -254,17 +349,22 @@ export class ConfigCredentialBroker {
     signal: AbortSignal,
     protect: (value: string) => void,
     rewritten: () => void,
+    redirect: "follow" | "error" | "manual" = "error",
   ): KernelNetCredential | undefined {
     const ref = invocation.resolveHandle(id, requester);
     if (!(ref instanceof ConfigReference)) return;
     if (!invocation.releaseHandle(id, requester)) return refuse();
+    this.validate(ref.declaration);
+    if (credentialPlacementKey(ref.declaration) !== ref.key) return refuse();
     checkedPath(url);
     if (
       requester.revision !== this.options.revision ||
       requester.orgId !== ref.org ||
       ref.origin !== url.origin ||
       method !== ref.declaration.method ||
-      !containsPath(ref.prefix, url.pathname)
+      (ref.declaration.platformCredential
+        ? redirect !== "error" || url.href !== ref.origin + ref.prefix
+        : !containsPath(ref.prefix, url.pathname))
     )
       return refuse();
     // The request may run for its operation's budget from the claim, within the invocation's
@@ -283,7 +383,7 @@ export class ConfigCredentialBroker {
       invocation.remainingMs();
       if (this.now() >= ends) return refuse();
       for (const bound of bounds) bound.throwIfAborted();
-      const lease = await this.options.authorize(ref.org, ref.key);
+      const lease = await this.authorize(ref.config, ref.org, ref.declaration);
       invocation.remainingMs();
       if (this.now() >= ends || ref.generation !== lease.generation) return refuse();
       for (const bound of [...bounds, lease.signal]) bound.throwIfAborted();
@@ -291,6 +391,7 @@ export class ConfigCredentialBroker {
     };
     return {
       origin: ref.origin,
+      ...(ref.org === undefined && { platformListing: true as const }),
       authorityKey: ref.key,
       placement: ref.declaration.placement,
       rewritten,
@@ -315,7 +416,9 @@ export class ConfigCredentialBroker {
             live.dispose();
           }
         } else {
-          value = this.read(ref.config.config, ref.declaration.field);
+          value = ref.endpoint
+            ? (selectedModelKey(ref.config.config, ref.declaration.field, ref.endpoint) ?? refuse())
+            : this.read(ref.config.config, ref.declaration.field);
         }
         const final = await guard();
         protect(value);
@@ -350,7 +453,8 @@ export class ConfigCredentialBroker {
     protect: (value: string) => void,
   ) {
     const url = ref.exchangeUrl;
-    if (!url || !(await this.options.network(url, ref.org))) return refuse();
+    if (!url || ref.org === undefined || !(await this.options.network(url, ref.org)))
+      return refuse();
     signal.throwIfAborted();
     const payload: Record<string, string> = Object.create(null);
     const sources: string[] = [];
@@ -445,10 +549,12 @@ export class ConfigCredentialBroker {
     fingerprint: string,
   ): Promise<string> {
     signal.throwIfAborted();
+    if (ref.org === undefined) return refuse();
     const response = await this.options.fetch(
       url.href,
       {
         method: "POST",
+        redirect: "error",
         body: JSON.stringify(payload),
         headers: { "content-type": "application/json" },
         signal,

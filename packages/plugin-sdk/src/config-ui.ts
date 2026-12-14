@@ -405,6 +405,101 @@ export function configSchemaProperty(
   return current;
 }
 
+/** Resolve a nested deployment path through its top-level owner. Unknown keys have no level. */
+export function configPathLevel(
+  levels: ReadonlyMap<string, "platform" | "override">,
+  path: string,
+): "platform" | "override" | undefined {
+  return levels.get(path.split(".")[0] ?? "");
+}
+
+/**
+ * Classify deployment fields and validate ownership metadata. Only the deployment root and
+ * its immediate properties may carry a literal true mark. Readers of stored schemas keep
+ * ambiguous fields platform-only. Manifest and UI validation must reject all problems.
+ */
+export function configFieldOwnership(
+  schema: JsonSchema | undefined,
+  level: "deployment" | "connection" = "deployment",
+): { levels: Map<string, "platform" | "override">; problems: ConfigUiProblem[] } {
+  const levels = new Map<string, "platform" | "override">();
+  const problems: ConfigUiProblem[] = [];
+  if (!schema) return { levels, problems };
+  const mark = (node: JsonSchema, path: string, nested: boolean) => {
+    if (!Object.hasOwn(node, "x-platform-only")) return false;
+    if (level !== "deployment")
+      problems.push({
+        path,
+        message: `x-platform-only is only allowed at the deployment level, not ${level}`,
+      });
+    else if (nested)
+      problems.push({
+        path,
+        message: "x-platform-only is only allowed on the config root or a top-level field",
+      });
+    else if (node["x-platform-only"] !== true)
+      problems.push({ path, message: "x-platform-only must be true" });
+    return true;
+  };
+  // Inspect each owner independently. Traverse iteratively so recursive local references
+  // terminate and a shared definition counts for every property that uses it.
+  const fields = properties(schema);
+  function scan(start: JsonSchema, key: string, root: boolean) {
+    const seen = new Set<unknown>();
+    const pending: { node: unknown; path: string }[] = [{ node: start, path: key }];
+    let platform = false;
+    while (pending.length) {
+      const next = pending.pop();
+      if (!next) break;
+      const { node, path } = next;
+      if (!isObj(node) || seen.has(node)) continue;
+      seen.add(node);
+      if (mark(node, path, node !== start)) platform = true;
+      const ref = node.$ref;
+      if (typeof ref === "string" && ref.startsWith("#/")) {
+        let target: unknown = schema;
+        for (const part of ref.slice(2).split("/")) {
+          const name = part.replace(/~1/g, "/").replace(/~0/g, "~");
+          target =
+            target && typeof target === "object" && Object.hasOwn(target, name)
+              ? (target as JsonSchema)[name]
+              : undefined;
+        }
+        pending.push({ node: target, path });
+      }
+      for (const [name, child] of Object.entries(node)) {
+        // A nullable root exposes its properties through its non-null branch. Visit these
+        // separately below. Definitions only contribute through the field referencing them.
+        if ((root && child === fields) || name === "$defs" || name === "definitions") continue;
+        if (
+          ["properties", "patternProperties", "dependentSchemas"].includes(name) &&
+          isObj(child)
+        ) {
+          for (const [k, v] of Object.entries(child))
+            pending.push({ node: v, path: path ? `${path}.${k}` : k });
+        } else if (
+          ["items", "prefixItems", "allOf", "anyOf", "oneOf"].includes(name) &&
+          Array.isArray(child)
+        ) {
+          for (const branch of child) pending.push({ node: branch, path });
+        } else if (
+          isObj(child) &&
+          !["default", "const", "examples", "x-ui", "purpose"].includes(name)
+        ) {
+          pending.push({ node: child, path: path ? `${path}.${name}` : name });
+        }
+      }
+    }
+    return platform;
+  }
+  const root = scan(schema, "", true);
+  for (const [key, field] of Object.entries(fields)) {
+    const marked = scan(field, key, false);
+    levels.set(key, root || marked ? "platform" : "override");
+  }
+  return { levels, problems };
+}
+
 function itemsOf(node: JsonSchema): JsonSchema | null {
   const i = shapeOf(node).items;
   return isObj(i) ? i : null;
@@ -432,7 +527,7 @@ export function validateConfigUi(
   level: "deployment" | "connection",
   opts: ValidateConfigUiOptions = {},
 ): ConfigUiProblem[] {
-  const problems: ConfigUiProblem[] = [];
+  const { problems } = configFieldOwnership(schema, level);
   const L = CONFIG_UI_LIMITS;
   const rootHints = isObj(schema["x-ui"]) ? schema["x-ui"] : {};
   const sectionIds = new Set(
@@ -454,15 +549,6 @@ export function validateConfigUi(
 
   const visit = (node: JsonSchema, path: string, isRoot: boolean, depth: number): void => {
     const report = (message: string) => problems.push({ path, message });
-    if (node["x-platform-only"] !== undefined) {
-      if (level !== "deployment")
-        report(`x-platform-only is only allowed at the deployment level, not ${level}`);
-      else if (depth > 1)
-        report("x-platform-only is only allowed on the config root or a top-level field");
-      else if (node["x-platform-only"] !== true) {
-        report(`x-platform-only must be true, not ${JSON.stringify(node["x-platform-only"])}`);
-      }
-    }
     const text = (value: unknown, what: string, max: number, plainOk = false) => {
       if (value === undefined) return;
       if (plainOk && typeof value === "string") {

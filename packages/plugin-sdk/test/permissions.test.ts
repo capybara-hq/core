@@ -351,3 +351,44 @@ describe("scoped secrets", () => {
     }
   });
 });
+
+describe("model provider credential placements", () => {
+  const placement = {
+    id: "model",
+    scheme: "bearer",
+    operation: "model-provider.stream",
+    field: "apiKey",
+    destination: { kind: "config-url", field: "baseUrl" },
+    method: "POST",
+    pathPrefix: "/chat/completions",
+    placement: { kind: "bearer" },
+    purpose: { en: "Call the model", zh: "调用模型" },
+  };
+  const validate = (row: unknown, point = "model-provider@2") =>
+    validatePermissions("test", { credentialPlacements: [row] }, [point]);
+
+  it.each(["listModels", "stream", "embed", "generateImage"])(
+    "binds %s to the provider's exact major",
+    (method) => {
+      const row = { ...placement, operation: `model-provider.${method}` };
+      expect(validate(row)).toEqual([]);
+      expect(validate(row, "model-provider@1")).not.toEqual([]);
+      expect(validate(row, "web-fetch@1")).not.toEqual([]);
+    },
+  );
+
+  it("limits endpoint-key selection to a model call with a kernel-selected endpoint", () => {
+    const row = {
+      ...placement,
+      field: "apiKeys",
+      destination: { kind: "model-endpoint", field: "endpoints" },
+    };
+    expect(validate(row)).toEqual([]);
+    expect(validate({ ...row, operation: "model-provider.listModels" })).not.toEqual([]);
+    expect(validate({ ...row, operation: "web-fetch.fetch" }, "web-fetch@1")).not.toEqual([]);
+    expect(validate({ ...row, destination: { ...row.destination, name: "chosen" } })).not.toEqual(
+      [],
+    );
+    expect(validate({ ...row, placement: { kind: "body-field", path: ["key"] } })).not.toEqual([]);
+  });
+});

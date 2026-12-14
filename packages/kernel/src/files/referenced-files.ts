@@ -256,15 +256,15 @@ export class ReferencedFiles {
    * form logs already hold), and `etag` (with `refKey` set, `refEtag` as recorded; else the
    * blob's). Byte reads still check the current blob's own size and etag.
    */
-  modelRef(
+  async modelRef(
     orgId: string,
     f: Pick<LibraryFile, "id" | "refKey" | "refEtag"> & {
       blob: Pick<BlobRow, "objectKey" | "etag">;
     },
-  ): { uri: string; etag: string | null } {
+  ): Promise<{ uri: string; etag: string | null }> {
     const key = f.refKey ?? f.blob.objectKey;
     return {
-      uri: this.storage.kernel(orgId).uri?.(key) ?? `capybara://attachments/${f.id}`,
+      uri: (await this.storage.kernel(orgId).uri?.(key)) ?? `capybara://attachments/${f.id}`,
       etag: f.refKey !== null ? f.refEtag : f.blob.etag,
     };
   }
@@ -323,14 +323,17 @@ export class ReferencedFiles {
    */
   async listForConversation(orgId: string, conversationId: string): Promise<AttachedFile[]> {
     const refs = await this.references(orgId, [conversationId], { role: "attached" });
-    return refs.map((f) => ({
-      id: f.id,
-      name: f.name,
-      available: isLive(f),
-      uri: f.blob
-        ? this.modelRef(orgId, { ...f, blob: f.blob }).uri
-        : `capybara://attachments/${f.id}`,
-    }));
+    const result: AttachedFile[] = [];
+    for (const f of refs)
+      result.push({
+        id: f.id,
+        name: f.name,
+        available: isLive(f),
+        uri: f.blob
+          ? (await this.modelRef(orgId, { ...f, blob: f.blob })).uri
+          : `capybara://attachments/${f.id}`,
+      });
+    return result;
   }
 
   /**

@@ -270,14 +270,19 @@ async function liveDmThread(messageId: string): Promise<string> {
 
 const dmTask = (name: string) =>
   withOrgScope(orgId, () =>
-    svc().create(orgId, ownerId, {
-      agentId,
-      name,
-      prompt: "dm tick",
-      trigger: { kind: "cron", expr: "0 9 * * *" },
-      mode: "chat",
-      chat: { connectionId: connId, chatId: "dm-u-owner", chatType: "dm" },
-    }),
+    svc().create(
+      orgId,
+      ownerId,
+      { approvedBy: "session" },
+      {
+        agentId,
+        name,
+        prompt: "dm tick",
+        trigger: { kind: "cron", expr: "0 9 * * *" },
+        mode: "chat",
+        chat: { connectionId: connId, chatId: "dm-u-owner", chatType: "dm" },
+      },
+    ),
   );
 
 describe("scanning and firing", () => {
@@ -727,13 +732,18 @@ describe("scanning and firing", () => {
 
   it("run now does not move next_run_at", async () => {
     const created = await withOrgScope(orgId, () =>
-      svc().create(orgId, ownerId, {
-        agentId,
-        name: "Run now",
-        prompt: "run now please",
-        trigger: { kind: "cron", expr: "0 9 * * *" },
-        mode: "new",
-      }),
+      svc().create(
+        orgId,
+        ownerId,
+        { approvedBy: "session" },
+        {
+          agentId,
+          name: "Run now",
+          prompt: "run now please",
+          trigger: { kind: "cron", expr: "0 9 * * *" },
+          mode: "new",
+        },
+      ),
     );
     const run = await withOrgScope(orgId, () =>
       svc().runNow(orgId, ownerId, created.id, { trial: false }),

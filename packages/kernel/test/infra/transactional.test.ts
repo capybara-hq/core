@@ -340,3 +340,37 @@ it("ordered authority preludes run inside inherited fences, join nested writes a
     ),
   ).rejects.toThrow("before opening a transaction");
 });
+
+it("nested ordered preludes run outer first, inside an inherited fence and without one", async () => {
+  const nested = (order: string[]) =>
+    withTransactionFencePrelude(
+      async () => {
+        order.push("authority");
+      },
+      () =>
+        withTransactionFencePrelude(
+          async () => {
+            // the inner prelude runs in the transaction it orders
+            expect(host.current()).toBeDefined();
+            order.push("agents");
+          },
+          () =>
+            host.run(async () => {
+              order.push("body");
+            }),
+        ),
+    );
+  const fenced: string[] = [];
+  await withTransactionFence(
+    async ({ prelude }) => {
+      fenced.push("fence:org");
+      await prelude?.();
+      fenced.push("fence:conversations");
+    },
+    () => nested(fenced),
+  );
+  expect(fenced).toEqual(["fence:org", "authority", "agents", "fence:conversations", "body"]);
+  const alone: string[] = [];
+  await nested(alone);
+  expect(alone).toEqual(["authority", "agents", "body"]);
+});

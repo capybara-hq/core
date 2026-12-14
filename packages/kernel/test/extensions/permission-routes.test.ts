@@ -23,6 +23,12 @@ import { enabledExtensionsByOrg, isExtensionEnabled } from "../../src/extensions
 import { ExtensionHost } from "../../src/extensions/host.js";
 import { ExtensionInstalls } from "../../src/extensions/installs.js";
 import {
+  assertIsolatedSection,
+  isolatedDeploymentSchema,
+} from "../../src/extensions/isolated/admission.js";
+import { CodecInvocation } from "../../src/extensions/isolated/codecs/index.js";
+import { ConfigCredentialBroker } from "../../src/extensions/isolated/credential-broker.js";
+import {
   IsolationStatusReader,
   ReplicaIsolationStore,
 } from "../../src/extensions/isolated/status.js";
@@ -30,6 +36,7 @@ import { permissionSetOfPackage, readExtensionPackage } from "../../src/extensio
 import type { PermissionReviewView } from "../../src/extensions/permissions.schemas.js";
 import { ExtensionPermissions } from "../../src/extensions/permissions.service.js";
 import { ExtensionRegistry } from "../../src/extensions/registry.js";
+import { ExtensionRevisionApprovals } from "../../src/extensions/revision-approvals.js";
 import {
   ExtensionRevisionGrants,
   effectiveKeys,
@@ -360,6 +367,273 @@ describe("private endpoints in the catalog import review (#1536)", () => {
     } finally {
       spy.mockRestore();
     }
+  });
+});
+
+describe("platform credential policy", () => {
+  const archive = (name: string, marked: boolean) =>
+    pluginTgz({
+      manifest: { name, version: "1.0.0" },
+      packageName: `@acme/plugin-${name}`,
+      extension: {
+        manifest: {
+          provides: ["directory@1"],
+          config: {
+            deployment: ["apiUrl", "appId", "appSecret"].map((path) => ({
+              path,
+              secret: path === "appSecret",
+              hot: false,
+            })),
+          },
+          permissions: {
+            credentialPlacements: [
+              {
+                id: "login-app",
+                operation: "directory.listMembers",
+                scheme: "credential-exchange",
+                ...(marked && { platformCredential: true }),
+                destination: { kind: "config-url", field: "apiUrl" },
+                pathPrefix: "/open-apis/tenant/v2/tenant/query",
+                method: "GET",
+                placement: { kind: "bearer" },
+                purpose,
+                exchange: {
+                  destination: { kind: "config-url", field: "apiUrl" },
+                  path: "/open-apis/auth/v3/tenant_access_token/internal",
+                  fields: [
+                    { name: "app_id", configField: "appId" },
+                    { name: "app_secret", configField: "appSecret" },
+                  ],
+                  tokenPath: ["tenant_access_token"],
+                  expiresInPath: ["expire"],
+                },
+              },
+            ],
+          },
+        } as never,
+        section: {
+          configSchemas: {
+            deployment: {
+              type: "object",
+              properties: {
+                apiUrl: { type: "string", "x-platform-only": true },
+                appId: { type: "string", "x-platform-only": true },
+                appSecret: { type: "string", "x-platform-only": true, "x-secret": true },
+              },
+            },
+          },
+        },
+      },
+    });
+
+  async function install(name: string, bytes: Uint8Array) {
+    await asPlatform("install a directory credential fixture", async () => {
+      const stored = await k.app
+        .get(ExtensionInstalls)
+        .ingest(null, bytes, { source: "file", ref: name });
+      await k.app.get(ExtensionAdminOps).install(name, stored.sha256, null);
+    });
+    return getReview(name);
+  }
+
+  async function bootstrapReview(bytes: Uint8Array, marked: boolean) {
+    const fixture = await bootstrapFixture([{ bytes, required: true }]);
+    try {
+      await asPlatform("review the directory pin", async () => {
+        const bootstrap = k.app.get(BootstrapReviewService);
+        const inputs = await bootstrap.collect({
+          manifest: fixture.manifest,
+          dir: fixture.dir,
+          network: false,
+          declared: false,
+        });
+        const batch = await bootstrap.review(inputs);
+        expect(batch.entries).toMatchObject([{ status: "approvable" }]);
+        if (marked)
+          await expect(bootstrap.approve(inputs, batch.hash, "config")).rejects.toThrow(
+            "signed-in super admin",
+          );
+      });
+    } finally {
+      await fixture.cleanup();
+    }
+  }
+
+  describe("unmarked Lark login-app", () => {
+    const name = "pr-old-login";
+    let bytes: Uint8Array;
+    let section: Awaited<ReturnType<typeof readExtensionPackage>>["section"];
+    beforeAll(async () => {
+      bytes = await archive(name, false);
+      ({ section } = await readExtensionPackage(bytes, {
+        maxBytes: MAX_BYTES,
+        hostSdkVersion: SDK_VERSION,
+      }));
+    });
+
+    it("keeps the archive readable in bootstrap, review and decisions", async () => {
+      await bootstrapReview(bytes, false);
+      const view = await install(name, bytes);
+      expect(view.review.blocked).toBeUndefined();
+      expect(view.review.display.rows.some((row) => row.key.includes("login-app"))).toBe(true);
+      const decisions = await asPlatform("read installed grants", () =>
+        k.app.get(ExtensionRevisionApprovals).decisions(name),
+      );
+      expect(decisions).toHaveLength(1);
+      expect(decisions[0]?.status).not.toBe("unreadable");
+    });
+
+    it("refuses isolated admission", () => {
+      expect(() => assertIsolatedSection(section)).toThrow(/override-level/);
+    });
+
+    function invocation() {
+      const controller = new AbortController();
+      const call = new CodecInvocation(
+        {
+          invocation: "test",
+          lane: "directory",
+          role: "worker",
+          mode: "org",
+          orgId: orgA,
+          revision: "rev",
+        },
+        { parentDeadline: performance.now() + 5000, maxTimeoutMs: 5000, maxReferences: 1 },
+      );
+      const broker = (schema: unknown) =>
+        new ConfigCredentialBroker({
+          revision: "rev",
+          schema: isolatedDeploymentSchema(schema),
+          declarations: section.manifest.permissions.credentialPlacements ?? [],
+          authorize: async () => ({ generation: 1, signal: controller.signal }),
+          network: async () => true,
+          fetch: async () => new Response("unused"),
+          retired: controller.signal,
+        });
+      const issue = (issuer: ConfigCredentialBroker) =>
+        issuer.issue(
+          "login-app",
+          {
+            operation: "directory.listMembers",
+            source: "platform",
+            config: { apiUrl: "https://vendor.example", appId: "app", appSecret: "secret" },
+          },
+          call,
+          orgA,
+          controller.signal,
+        );
+      const claim = (owner: ConfigCredentialBroker, id: string) =>
+        owner.claim(
+          id,
+          new URL("https://vendor.example/open-apis/tenant/v2/tenant/query"),
+          "GET",
+          call,
+          call.laneScope(),
+          controller.signal,
+          () => {},
+          () => {},
+        );
+      return {
+        archived: broker(section.configSchemas?.deployment),
+        broker,
+        issue,
+        claim,
+        close() {
+          call.close();
+          controller.abort();
+        },
+      };
+    }
+
+    it("refuses reference issue for the archived platform inputs", async () => {
+      const ctx = invocation();
+      try {
+        await expect(ctx.issue(ctx.archived)).rejects.toMatchObject({ code: "refused" });
+      } finally {
+        ctx.close();
+      }
+    });
+
+    it("refuses claim even for a live reference with the same placement key", async () => {
+      const ctx = invocation();
+      try {
+        // Issue against an override-level schema to reach claim independently. The declaration,
+        // invocation, scope, target and key stay identical. Only the input ownership changes.
+        const issuer = ctx.broker({
+          type: "object",
+          properties: {
+            apiUrl: { type: "string", "x-platform-only": true },
+            appId: { type: "string" },
+            appSecret: { type: "string", "x-secret": true },
+          },
+        });
+        const control = await ctx.issue(issuer);
+        expect(ctx.claim(issuer, control)).toBeDefined();
+        const id = await ctx.issue(issuer);
+        expect(() => ctx.claim(ctx.archived, id)).toThrow(
+          expect.objectContaining({ code: "refused" }),
+        );
+      } finally {
+        ctx.close();
+      }
+    });
+  });
+
+  it("skips automatic approval for a marked placement", async () => {
+    const name = "pr-auto-login";
+    const bytes = await archive(name, true);
+    const pkg = await readExtensionPackage(bytes, {
+      maxBytes: MAX_BYTES,
+      hostSdkVersion: SDK_VERSION,
+    });
+    const result = await asPlatform("try automatic grant", () =>
+      k.app.get(RevisionReviews).autoGrant({
+        revision: { plugin: name, version: "1.0.0", sha512: sha512(bytes) },
+        pkg,
+        set: permissionSetOfPackage(pkg),
+        approvalScope: { mode: "all" },
+      }),
+    );
+    expect(result).toMatchObject({
+      status: "skipped",
+      reason: expect.stringContaining("Platform credentials"),
+    });
+  });
+
+  it("refuses a bootstrap preseed for a marked placement", async () => {
+    await bootstrapReview(await archive("pr-pin-login", true), true);
+  });
+
+  it("requires a web session for platform credential confirmation", async () => {
+    const name = "pr-session-login";
+    const view = await install(name, await archive(name, true));
+    const keys = view.review.display.rows
+      .filter((row) => row.platformCredential)
+      .map((row) => row.key);
+    expect(keys).toHaveLength(1);
+    const payload = {
+      ...approveBody(view),
+      fullAccessAcknowledgement: {
+        reviewHash: view.review.hash,
+        realms: view.review.acknowledge,
+        platformCredentialKeys: keys,
+      },
+    };
+    const created = await admin({
+      method: "POST",
+      url: "/api/v1/me/tokens",
+      payload: { name: "platform-review" },
+    });
+    const denied = await k.http.inject({
+      method: "POST",
+      url: approveUrl(name),
+      payload,
+      headers: { authorization: `Bearer ${created.json().token}` },
+    });
+    expect(denied.statusCode, denied.body).toBe(403);
+    expect(denied.json().error.code).toBe("auth.session_required");
+    const approved = await admin({ method: "POST", url: approveUrl(name), payload });
+    expect(approved.statusCode, approved.body).toBe(200);
   });
 });
 
@@ -2554,5 +2828,170 @@ describe("autoApprove (PR5a): production never writes an auto grant", () => {
       off.mockRestore();
     }
     expect(await autoGrantsOf("aa-direct")).toEqual([]);
+  });
+});
+
+describe("install candidates", () => {
+  async function stage(name: string, version: string) {
+    const bytes = await tgz(name, version);
+    const pkg = await asPlatform("stage an upgrade", () =>
+      k.app.get(ExtensionInstalls).ingest(null, bytes, { source: "file", ref: version }),
+    );
+    return {
+      bytes,
+      sha256: pkg.sha256,
+      revision: { plugin: name, version, sha512: sha512(bytes) },
+    };
+  }
+
+  async function candidate(name: string) {
+    const inventory = await asPlatform("read permission inventory", () =>
+      k.app.get(ExtensionPermissions).inventory(),
+    );
+    return inventory.entries.find((entry) => entry.plugin === name)?.candidate;
+  }
+
+  it("clears a pending install when a later granted release is installed and ignores legacy rows", async () => {
+    const name = "pr-superseded";
+    const old = await installed(name, "1.0.0-rc.9");
+    const next = await stage(name, "1.0.0-rc.10");
+    const grants = k.app.get(ExtensionRevisionGrants);
+    await asPlatform("upgrade to a granted release", async () => {
+      await grantPackageRevision(k.app as never, next.bytes);
+      await k.app.get(ExtensionAdminOps).install(name, next.sha256, null);
+      expect.soft((await grants.installRevisions(name)).candidate).toBeUndefined();
+      await grants.setCandidate(name, { plugin: name, version: "1.0.0-rc.9", sha512: old.sha512 });
+    });
+    expect.soft(await candidate(name)).toBeNull();
+    expect((await getReview(name)).revision.version).toBe(next.revision.version);
+  });
+
+  it("keeps a newer candidate across an intermediate install until the install catches up", async () => {
+    const name = "pr-staged";
+    await installed(name);
+    const next = await stage(name, "3.0.0");
+    await asPlatform("record the staged revision", () =>
+      k.app.get(ExtensionRevisionGrants).setCandidate(name, next.revision),
+    );
+    await installed(name, "2.0.0");
+    expect(await candidate(name)).toMatchObject({ version: "3.0.0", reviewAfterInstall: true });
+    const intermediate = await getReview(name);
+    expect(intermediate.revision.version).toBe("2.0.0");
+    const approval = await admin({
+      method: "POST",
+      url: approveUrl(name),
+      payload: approveBody(intermediate),
+    });
+    expect(approval.statusCode, approval.body).toBe(200);
+    expect((await getReview(name)).revision.version).toBe("3.0.0");
+    await asPlatform("install the staged revision", async () => {
+      await k.app.get(ExtensionAdminOps).install(name, next.sha256, null);
+      expect(
+        (await k.app.get(ExtensionRevisionGrants).installRevisions(name)).candidate,
+      ).toBeUndefined();
+    });
+  });
+
+  it("preserves distinct git builds of equal precedence until the exact candidate is installed", async () => {
+    const name = "pr-git-build";
+    await installed(name, "1.0.0+git.aaaaaaaaaaaa");
+    const next = await stage(name, "1.0.0+git.bbbbbbbbbbbb");
+    await asPlatform("stage a git build", () =>
+      k.app.get(ExtensionRevisionGrants).setCandidate(name, next.revision),
+    );
+    expect.soft(await candidate(name)).toMatchObject({ version: next.revision.version });
+    const other = await stage(name, "1.0.0+git.cccccccccccc");
+    await asPlatform("install another git build", async () => {
+      await grantPackageRevision(k.app as never, other.bytes);
+      await k.app.get(ExtensionAdminOps).install(name, other.sha256, null);
+    });
+    expect.soft(await candidate(name)).toMatchObject({ version: next.revision.version });
+    expect((await getReview(name)).revision.version).toBe(next.revision.version);
+    await asPlatform("install the staged build", () =>
+      k.app.get(ExtensionAdminOps).install(name, next.sha256, null),
+    );
+    expect(await candidate(name)).toBeNull();
+  });
+
+  it("reviews the candidate when the installed revision needs republishing", async () => {
+    const name = "pr-republish-stage";
+    await installed(name, "1.0.0", true);
+    const next = await stage(name, "2.0.0");
+    await asPlatform("stage a corrected package", () =>
+      k.app.get(ExtensionRevisionGrants).setCandidate(name, next.revision),
+    );
+    expect((await getReview(name)).revision.version).toBe(next.revision.version);
+  });
+
+  it("reviews the candidate when the installed revision has unavailable placement", async () => {
+    const name = "pr-unplaced-stage";
+    await installed(name);
+    const next = await stage(name, "2.0.0");
+    await asPlatform("stage a replacement", () =>
+      k.app.get(ExtensionRevisionGrants).setCandidate(name, next.revision),
+    );
+    const placements = vi
+      .spyOn(k.app.get(IsolationStatusReader), "replicaPlacements")
+      .mockResolvedValue(
+        new Map([
+          [
+            name,
+            [
+              {
+                replicaId: "unplaced",
+                version: "1.0.0",
+                host: "failing",
+                placement: "unavailable",
+                uncovered: {},
+                hostReasonRetired: false,
+                decision: { kind: "code", fullAccess: {}, unknownKeys: [], confirmable: false },
+              },
+            ],
+          ],
+        ]),
+      );
+    try {
+      expect((await getReview(name)).revision.version).toBe(next.revision.version);
+    } finally {
+      placements.mockRestore();
+    }
+  });
+
+  it("omits a staged revision without a package row", async () => {
+    const name = "pr-missing-stage";
+    await installed(name);
+    await asPlatform("record a missing package", () =>
+      k.app
+        .get(ExtensionRevisionGrants)
+        .setCandidate(name, { plugin: name, version: "2.0.0", sha512: "a".repeat(128) }),
+    );
+    expect(await candidate(name)).toBeNull();
+  });
+
+  it("keeps an unreadable staged package visible and returns a review conflict until repaired", async () => {
+    const name = "pr-unreadable-stage";
+    const current = await installed(name);
+    await asPlatform("grant the current install", () =>
+      grantPackageRevision(k.app as never, current.bytes),
+    );
+    const next = await stage(name, "2.0.0");
+    await asPlatform("record the staged revision", () =>
+      k.app.get(ExtensionRevisionGrants).setCandidate(name, next.revision),
+    );
+    await db.deleteFrom("extension_blobs").where("sha256", "=", next.sha256).execute();
+    const res = await admin({ method: "GET", url: reviewUrl(name) });
+    expect(res.statusCode).toBe(409);
+    expect(res.json()).toMatchObject({
+      error: { code: "extension.permission_review_unavailable" },
+    });
+    expect(await candidate(name)).toMatchObject({
+      version: next.revision.version,
+      unavailable: "unreadable",
+    });
+    await asPlatform("restore the original archive", () =>
+      k.app.get(ExtensionInstalls).ingest(null, next.bytes, { source: "file", ref: "repair" }),
+    );
+    expect(await candidate(name)).toMatchObject({ version: next.revision.version });
+    expect((await getReview(name)).revision).toMatchObject({ sha512: next.revision.sha512 });
   });
 });

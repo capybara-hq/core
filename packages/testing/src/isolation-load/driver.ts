@@ -8,6 +8,7 @@ import { monitorRunnerCpu, type RunnerCpu } from "./cpu-diagnostics.js";
 import type { Infra, Workload } from "./infra.js";
 import { upstreamUrls } from "./infra.js";
 import {
+  comparisonReplicas,
   type OfferedLoad,
   poissonGapMs,
   seededRandom,
@@ -53,7 +54,7 @@ export interface Sample {
   ok: boolean;
   /** Why the call failed: the isolated RPC error code when there is one. */
   reason?: string;
-  /** Replica acceptance to the fixture handler's first line: grant check, admission wait, lane start, transport. */
+  /** Replica acceptance to tool or model handler entry, including lane admission and transport. */
   dispatchMs?: number;
   timing?: InvocationTiming;
   /** Replica acceptance to the first streamed delta (model workload). */
@@ -231,12 +232,15 @@ export async function drive(opts: {
   // not depend on how many heavy calls the replica completed.
   const heavyRandom = opts.heavyRate === undefined ? random : seededRandom(opts.seed + 7_919);
   const zipf = zipfSampler(opts.members, profile.load.zipfExponent, random);
+  const replicas = arm.replicas.length;
   const offered = opts.schedule?.offered ?? steadyLoad(opts.members);
+  // Pin closed loops so different completion rates cannot concentrate streams on one replica.
+  const targets = opts.schedule ? undefined : comparisonReplicas(offered.modelStreams, replicas);
+  if (targets) offered.modelStreams = targets.length;
   const accounts = Array.from({ length: opts.members }, () => randomUUID());
   const heavyAccounts = Array.from({ length: opts.heavyPrincipals }, () => randomUUID());
   const samples: Sample[] = [];
   const fences: FenceWindow[] = [];
-  const replicas = arm.replicas.length;
   const intervalMs = Math.round(1000 / profile.load.model.tokensPerSecond);
   const streamMs = profile.load.model.streamLength * intervalMs;
   let phase: Phase = "warmup";
@@ -358,10 +362,10 @@ export async function drive(opts: {
 
   // One stream per run, back to back. A failed stream waits out its nominal length so a refused
   // admission does not turn into a tight retry loop.
-  const streamer = async () => {
+  const streamer = async (target?: number) => {
     while (running && !signal.aborted) {
       const begun = performance.now();
-      const sample = await issue("model", "member", zipf(), nextReplica(), "warm");
+      const sample = await issue("model", "member", zipf(), target ?? nextReplica(), "warm");
       const rest = streamMs - (performance.now() - begun);
       if (!sample.ok && rest > 0 && running) await pause(rest).catch(() => {});
     }
@@ -423,7 +427,7 @@ export async function drive(opts: {
   };
 
   await opts.onPhase("warmup");
-  const streamers = Array.from({ length: offered.modelStreams }, () => streamer());
+  const streamers = Array.from({ length: offered.modelStreams }, (_, i) => streamer(targets?.[i]));
   const stops = [
     arrivals(offered.toolInvocationsPerSecond, "connector"),
     arrivals(offered.inboundEventsPerSecond, "channel"),

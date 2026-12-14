@@ -1160,6 +1160,8 @@ describe("policy decisions", () => {
   it.each([16383, 16384, 16385, 150000])(
     "bounds UTF-8 inline input at 16 KiB (%i bytes)",
     async (size) => {
+      // Exercise the byte boundary independently of elapsed time under CPU contention.
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
       const codec = invocation();
       try {
         const event = {
@@ -1183,6 +1185,7 @@ describe("policy decisions", () => {
         if (value.kind === "read") expect(() => pullPolicy(value.handle, codec, scope)).toThrow();
       } finally {
         codec.close();
+        vi.useRealTimers();
       }
     },
   );

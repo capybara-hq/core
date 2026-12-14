@@ -1,4 +1,8 @@
 import {
+  type ChannelCredentialDeclaration,
+  channelCredentialsSchema,
+} from "./channel-credentials.js";
+import {
   type CredentialPlacementDeclaration,
   credentialPlacementsSchema,
 } from "./credential-placement.js";
@@ -64,6 +68,8 @@ export interface ExtensionPermissions {
   };
   /** Reviewed policy for the identity-source OAuth exchange. */
   identityPolicy?: IdentityPolicy;
+  /** Closed channel operations using credentials held by the host. */
+  channelCredentials?: ChannelCredentialDeclaration[];
   /** Writes encrypted org secrets to the extension namespace. */
   secrets?: boolean;
   /** Named org secrets the broker may use at one reviewed destination. */
@@ -256,6 +262,7 @@ export const PERMISSION_DECLARATION_KEYS = [
   "secrets",
   "secretReferences",
   "credentialPlacements",
+  "channelCredentials",
   "pushDelivery",
   "identityPolicy",
   "secretsRawRead",
@@ -447,6 +454,33 @@ function validateNormalizedPermissions(
   ) {
     errs.push("permissions.pushDelivery requires push-provider@1 and unique reviewed endpoints");
   }
+  if (p.channelCredentials !== undefined) {
+    const result = channelCredentialsSchema.safeParse(p.channelCredentials);
+    if (!provides.includes("channel@1") || !result.success) {
+      errs.push(
+        "permissions.channelCredentials requires channel@1 and unique operations for one platform",
+      );
+    } else {
+      const checks = p.setupChecks;
+      if (
+        result.data.some(({ scheme }) => scheme === "lark-login-tenant") &&
+        (!provides.includes("identity-source@1") ||
+          identityPolicySchema.safeParse(p.identityPolicy).data?.verification.kind !==
+            "lark-profile")
+      ) {
+        errs.push("lark-login-tenant requires the reviewed Lark sign-in policy");
+      }
+      for (const { operation } of result.data) {
+        const prefix = "channel.setup.";
+        if (
+          operation.startsWith(prefix) &&
+          (!Array.isArray(checks) || !checks.includes(operation.slice(prefix.length)))
+        ) {
+          errs.push(`permissions.channelCredentials requires the setup check for ${operation}`);
+        }
+      }
+    }
+  }
   if (p.credentialPlacements !== undefined) {
     const placements = credentialPlacementsSchema.safeParse(p.credentialPlacements);
     if (!placements.success) {
@@ -454,7 +488,10 @@ function validateNormalizedPermissions(
         "permissions.credentialPlacements needs unique, bounded credential operations with reviewed destinations and purposes",
       );
     } else if (
-      placements.data.some(({ operation }) => !provides.includes(`${operation.split(".")[0]}@1`))
+      placements.data.some(({ operation }) => {
+        const point = operation.split(".")[0];
+        return !provides.includes(point === "model-provider" ? "model-provider@2" : `${point}@1`);
+      })
     ) {
       errs.push(
         "permissions.credentialPlacements must name an operation on an extension point the plugin provides",

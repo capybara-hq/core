@@ -1,4 +1,5 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
+import type { ChannelApiRequest, ChannelUploadReference } from "@capybara-hq/plugin-sdk";
 import {
   type ExtensionContext,
   type IdentityPolicyProbe,
@@ -10,6 +11,7 @@ import {
   type TriggerEvent,
 } from "@capybara-hq/plugin-sdk";
 import { z } from "zod";
+import { sanitized } from "../../channels/broker.js";
 import type { KernelExtensionContext } from "../../ctx/create-ctx.js";
 import {
   assertEffectKey,
@@ -26,19 +28,24 @@ import {
 } from "../../ctx/net.js";
 import { loggedHost } from "../../devices/public-suffix.js";
 import { asPlatform, withOrgScope } from "../../infra/database/org-scope.js";
+import { linkSignals } from "../../linked-signal.js";
 import {
   type ConnectorReferences,
   isConnectorReference,
 } from "../../tools/connector-references.js";
 import { ISOLATED_MODEL_RESULT_BYTES } from "./child-protocol.js";
+import { CHANNEL_TERM_REQUESTS, channelBody } from "./codecs/channel.js";
 import { CONNECTOR_CALLBACK_METHOD } from "./codecs/connector.js";
 import { pullPreview } from "./codecs/file-preview.js";
 import { pullPolicy } from "./codecs/hooks.js";
 import { consumeIdentityExchange } from "./codecs/identity-source.js";
-import type { CodecScope } from "./codecs/index.js";
+import type { CodecScope, CodecSinkBudget } from "./codecs/index.js";
 import type { ConfigCredentialBroker } from "./credential-broker.js";
 import type { BrokerCall, Invocation } from "./lanes.js";
 import type { CallLabels, IsolationObserver, StreamKind } from "./metrics.js";
+import { ModelUpload } from "./model-upload.js";
+import { NetHandle } from "./net-handle.js";
+import { dispatchStorageStep } from "./object-store-broker.js";
 import type { PushBroker } from "./push-broker.js";
 import { IsolatedRpcError, RpcByteChunk } from "./rpc.js";
 
@@ -73,10 +80,22 @@ const LOG_METHODS = {
   "log.error": "error",
 } as const;
 
-/** `ctx.net` upgrade methods an isolated child cannot call through the broker. */
-const UPGRADE_METHODS = new Set(["net.websocket", "net.upgrade"]);
-
+const handshake = z.strictObject({
+  orgId: z.string().optional(),
+  headers: z.array(z.tuple([z.string(), z.string()])).max(64),
+  redirect: z.enum(["error", "follow"]).optional(),
+});
+const websocketOptions = handshake.extend({
+  protocols: z.union([z.string(), z.array(z.string()).max(32)]).optional(),
+});
+const upgradeOptions = handshake.extend({
+  protocol: z.string(),
+  method: z.string().optional(),
+  body: z.string().optional(),
+});
 const ACKNOWLEDGED_WRITES = new Set([
+  "target.write",
+  "target.chunk",
   "bus.publish",
   "bus.unsubscribe",
   "inbox.post",
@@ -227,6 +246,7 @@ const requestInit = z.strictObject({
   method: z.string().max(12),
   headers: z.array(z.tuple([z.string(), z.string()])).max(64),
   redirect: z.enum(["error", "manual", "follow"]).optional(),
+  upload: z.strictObject({ id: referenceId, size: z.number().int().positive() }).optional(),
   body: z
     .string()
     .max(4 * Math.ceil(CHUNK_BYTES / 3))
@@ -275,6 +295,7 @@ export interface BrokerOptions {
   /** Exact package revision of this host broker. No reference operation without it. */
   revision?: string;
   credentials?: ConfigCredentialBroker;
+  modelUploadBudget?: CodecSinkBudget | undefined;
   /**
    * The connector credential references (`ccr_…`) the kernel issued for this revision's connector
    * sessions (`ConnectorOpenArgs.auth()`); absent: every such reference is refused.
@@ -317,6 +338,8 @@ export type IsolatedBroker = BrokerCall & {
 export function createIsolatedBroker(options: BrokerOptions): IsolatedBroker {
   const { ctx } = options;
   const now = options.secretClock ?? (() => performance.now());
+  // A model invocation may stage one large request. Polls keep their normal inline budget.
+  const modelUploads = new WeakMap<Invocation, ModelUpload>();
   const references = new WeakMap<Invocation, Map<string, IssuedSecret>>();
   const sensitive = new WeakMap<Invocation, Set<string> | true>();
   const custody = () => {
@@ -641,6 +664,7 @@ export function createIsolatedBroker(options: BrokerOptions): IsolatedBroker {
                 ctx.log.warn("Broker removed a reflected credential from an outbound response");
               }
             },
+            init.redirect,
           )
         : undefined;
     const credential =
@@ -659,17 +683,31 @@ export function createIsolatedBroker(options: BrokerOptions): IsolatedBroker {
       }
       if (!isCurrent(signal)) return refuse();
     };
-    if (org !== undefined) await authorize();
-    if (!isCurrent(signal)) return refuse();
-    if (init.body !== undefined) observer?.netBytesOut(org, Buffer.byteLength(init.body, "base64"));
+    const staged = modelUploads.get(scope);
+    if (
+      init.upload &&
+      (!requester || !staged || init.method !== "POST" || init.body !== undefined)
+    ) {
+      if (requester) staged?.discard(init.upload.id, requester);
+      return refuse();
+    }
+    const upload =
+      init.upload && requester
+        ? staged?.take(init.upload.id, requester, init.upload.size)
+        : undefined;
     try {
+      if (org !== undefined) await authorize();
+      if (!isCurrent(signal)) return refuse();
+      if (upload) scope.codec?.remainingMs();
+      const body = upload?.body ?? (init.body !== undefined ? bytes(init.body) : undefined);
+      if (body) observer?.netBytesOut(org, body.byteLength);
       return await ctx.net.fetch(
         url.href,
         {
           method: init.method,
           headers: init.headers,
           redirect: init.redirect ?? "error",
-          ...(init.body !== undefined && { body: bytes(init.body) }),
+          ...(body && { body }),
           signal,
         },
         org === undefined ? {} : { orgId: org },
@@ -688,9 +726,107 @@ export function createIsolatedBroker(options: BrokerOptions): IsolatedBroker {
         throw new IsolatedRpcError("refused");
       }
       throw error;
+    } finally {
+      upload?.release();
     }
   };
+  const handle = (scope: Invocation, id: unknown) => {
+    const value = readers.get<unknown>(scope, id);
+    return value instanceof NetHandle ? value : refuse();
+  };
+  const dial =
+    (ws: boolean): Dispatch =>
+    async ([raw, opts], org, scope, signal) => {
+      if (
+        !scope.cleanup ||
+        !scope.signal ||
+        scope.providerProbe ||
+        scope.privateSearch ||
+        scope.authoritySignal?.aborted
+      )
+        return refuse();
+      const url = new URL(string(raw));
+      if (ws) {
+        if (url.protocol !== "wss:" && url.protocol !== "ws:") return refuse();
+        url.protocol = url.protocol === "wss:" ? "https:" : "http:";
+      } else if (!["http:", "https:"].includes(url.protocol)) return refuse();
+      const parsed = (ws ? websocketOptions : upgradeOptions).safeParse(opts);
+      if (!parsed.success) return refuse();
+      own(org, parsed.data.orgId ?? org);
+      const socket = new NetHandle();
+      const link = linkSignals([signal, scope.signal, scope.authoritySignal, socket.end.signal]);
+      const id = readers.add(scope, socket, () => socket.release(), "net");
+      try {
+        if (!(await options.network(url, org)) || !isCurrent(signal) || link.signal.aborted)
+          return refuse();
+        const common = {
+          orgId: org,
+          signal: link.signal,
+          headers: parsed.data.headers,
+          redirect: parsed.data.redirect ?? "error",
+        } as const;
+        if (ws) {
+          if (!ctx.net.websocket) return refuse();
+          const { protocols } = websocketOptions.parse(opts);
+          const opened = await ctx.net.websocket(
+            string(raw),
+            { ...(protocols !== undefined && { protocols }), ...common },
+            undefined,
+            scope.authoritySignal,
+          );
+          socket.attach(opened);
+          if (link.signal.aborted || !isCurrent(signal)) return refuse();
+          return { id, url: opened.url, protocol: opened.protocol };
+        }
+        if (!ctx.net.upgrade) return refuse();
+        const { body, ...init } = upgradeOptions.parse(opts);
+        const result = await ctx.net.upgrade(
+          string(raw),
+          {
+            protocol: init.protocol,
+            method: init.method ?? "GET",
+            ...common,
+            ...(body !== undefined && { body: bytes(body) }),
+          },
+          undefined,
+          scope.authoritySignal,
+        );
+        if (result.socket) socket.attach(result.socket);
+        if (link.signal.aborted || !isCurrent(signal)) return refuse();
+        if (!result.socket) await readers.close(scope, id);
+        return {
+          status: result.status,
+          // Only return the negotiated protocol. Never project arbitrary peer metadata.
+          headers:
+            result.socket &&
+            result.headers.get("upgrade")?.toLowerCase() === init.protocol.toLowerCase()
+              ? [["upgrade", init.protocol]]
+              : [],
+          ...(result.socket && { id }),
+        };
+      } catch {
+        await readers.close(scope, id);
+        return refuse();
+      }
+    };
   const dispatch: Record<string, Dispatch> = {
+    "net.websocket": dial(true),
+    "net.upgrade": dial(false),
+    "net.receive": async ([id, seq], _org, scope) => {
+      const result = await handle(scope, id).read(seq);
+      if ("done" in result) await readers.close(scope, id);
+      if (result instanceof RpcByteChunk) observer?.streamFrame(callLabels(scope), "net");
+      return result;
+    },
+    "net.send": async ([id, seq, flags, data], _org, scope) => {
+      const result = await handle(scope, id).write(seq, flags, data);
+      observer?.streamFrame(callLabels(scope), "net");
+      return result;
+    },
+    "net.disconnect": async ([id, code, reason], _org, scope) => {
+      handle(scope, id).close(code, reason);
+      return null;
+    },
     "kv.get": ([key], org) => ctx.kv.get(`${org}:${string(key)}`),
     "kv.set": ([key, value, opts], org) =>
       ctx.kv.set(`${org}:${string(key)}`, string(value), kvWriteOptions.parse(opts)),
@@ -916,10 +1052,11 @@ export function createIsolatedBroker(options: BrokerOptions): IsolatedBroker {
     "lock.release": ([id], _org, scope) => leases.close(scope, id),
   };
   const read =
-    (kind: "net" | "storage" | "models"): Dispatch =>
-    async ([id], org, scope) => {
+    (kind: "net" | "storage" | "models") =>
+    async ([id]: unknown[], org: string | undefined, scope: Invocation) => {
       const stream = readers.get<Reader>(scope, id);
-      if (stream.reading || stream.lifetime?.aborted) return refuse();
+      if (stream instanceof NetHandle || stream.reading || stream.lifetime?.aborted)
+        return refuse();
       stream.reading = true;
       try {
         if (stream.remainder === undefined) {
@@ -943,7 +1080,8 @@ export function createIsolatedBroker(options: BrokerOptions): IsolatedBroker {
         stream.reading = false;
       }
     };
-  dispatch["net.read"] = read("net");
+  const readNet = read("net");
+  dispatch["net.read"] = readNet;
   dispatch["storage.read"] = read("storage");
   dispatch["models.read"] = read("models");
   dispatch["models.close"] = ([id], _org, scope) => readers.close(scope, id);
@@ -989,16 +1127,105 @@ export function createIsolatedBroker(options: BrokerOptions): IsolatedBroker {
     logText(logWindows.failure, scope, message);
 
   const brokerCall: BrokerCall = async (method, args, scope, signal, requester) => {
-    if (signal.aborted || args.length > 4 || !method.startsWith("broker.")) return refuse();
+    if (
+      signal.aborted ||
+      scope.signal?.aborted ||
+      scope.authoritySignal?.aborted ||
+      args.length > 4 ||
+      !method.startsWith("broker.")
+    )
+      return refuse();
     const org = scope.orgId;
     const name = method.slice("broker.".length);
-    // Upgraded connections are not brokered for isolated code (plan task 3.1c; invocation-scoped
-    // frames are plan row 4.2b): refused whatever the scope, before any other check.
-    if (UPGRADE_METHODS.has(name)) return refuse();
+    // The registry cannot publish this generation before its first ListObjects succeeds.
+    // Only the host-bound probe may cross that barrier. The ordinary handle, operation,
+    // lane and grant checks still run in dispatchStorageStep before and after the read.
+    const admitted = () =>
+      isCurrent(signal) ||
+      (!signal.aborted &&
+        name === "objectStore.step" &&
+        args[1] === "list" &&
+        scope.mode === "deployment" &&
+        org === undefined &&
+        scope.storageProbe?.() === true);
     const run = async () => {
-      if (!isCurrent(signal)) return refuse();
+      if (!admitted()) return refuse();
+      if (name === "channel.probe") {
+        if (scope.mode !== "setupCheck" || !scope.channelProbe || args.length) return refuse();
+        return scope.channelProbe(signal);
+      }
+      if (scope.channelProbe && !Object.hasOwn(LOG_METHODS, name)) return refuse();
+      if (scope.channel?.broker && ["net.websocket", "net.upgrade", "net.fetch"].includes(name))
+        return refuse();
+      if (name.startsWith("channel.")) {
+        const { channel, codec, channelConfirm } = scope;
+        if (
+          !channel ||
+          !codec ||
+          !channelConfirm ||
+          !requester ||
+          scope.mode !== "org" ||
+          !org ||
+          requester.orgId !== org ||
+          requester.role !== scope.role ||
+          scope.signal?.aborted ||
+          codec.signal.aborted
+        )
+          return refuse();
+        codec.remainingMs();
+        if (name === "channel.event" && args.length === 2)
+          return channel.accept(codec, requester, args[0], args[1], signal, channelConfirm);
+        if (name === "channel.pull" && args.length === 1) return channel.pull(args[0]);
+        const api = channel.broker;
+        if (!api || !codec.takeNetFetch() || !(await channelConfirm())) return refuse();
+        if (channel.method === "connect" && codec.netFetchCount.count >= CHANNEL_TERM_REQUESTS) {
+          channel.renew?.();
+          return refuse();
+        }
+        if (name === "channel.request" && args.length === 2)
+          return api.request(args[0] as ChannelApiRequest, channelBody(channel, args[1]), signal);
+        if (name === "channel.upload" && args.length === 2 && typeof args[0] === "string")
+          return api.upload(args[0] as ChannelUploadReference, channel.file(args[1]), signal);
+        if (
+          name === "channel.socket" &&
+          !args.length &&
+          channel.method === "connect" &&
+          scope.role === "gateway" &&
+          scope.cleanup
+        ) {
+          const port = new NetHandle((data) => {
+            if (typeof data !== "string") return refuse();
+            return sanitized(JSON.parse(data));
+          });
+          const id = readers.add(scope, port, () => port.release(), "net");
+          const abort = () => void readers.close(scope, id).catch(() => {});
+          signal.addEventListener("abort", abort, { once: true });
+          try {
+            signal.throwIfAborted();
+            const opened = await api.openSocket(port.end.signal);
+            if (opened.platform !== "slack") {
+              opened.socket.close();
+              return refuse();
+            }
+            port.attach(opened.socket);
+            if (!(await channelConfirm()) || signal.aborted) return refuse();
+            return { id, url: new URL(opened.socket.url).origin, protocol: opened.socket.protocol };
+          } catch {
+            await readers.close(scope, id);
+            return refuse();
+          } finally {
+            signal.removeEventListener("abort", abort);
+          }
+        }
+        return refuse();
+      }
       // an HTTP route invocation's body, written response and socket (plan task 3.2b): only on
       // the invocation the kernel opened for that request
+      if (name.startsWith("target.")) {
+        if (!scope.target || !requester || scope.mode !== "org" || !org || requester.orgId !== org)
+          return refuse();
+        return scope.target.callback(name, args, requester, ctx.conversations, signal);
+      }
       if (name.startsWith("http.")) {
         if (!scope.http) return refuse();
         return scope.http.dispatch(name, args, signal);
@@ -1025,7 +1252,11 @@ export function createIsolatedBroker(options: BrokerOptions): IsolatedBroker {
       }
       // a codec invocation's bound on the extension's requests (each redirect hop is one): past
       // it, refused; logged with closed fields only, never the URL
-      if (name === "net.fetch" && scope.codec && !scope.codec.takeNetFetch()) {
+      if (
+        ["net.fetch", "net.websocket", "net.upgrade"].includes(name) &&
+        scope.codec &&
+        !scope.codec.takeNetFetch()
+      ) {
         ctx.log.warn("isolated codec call exceeded its network request bound", {
           plugin: options.plugin,
           orgId: org,
@@ -1033,11 +1264,76 @@ export function createIsolatedBroker(options: BrokerOptions): IsolatedBroker {
         });
         return refuse();
       }
+      const config = scope.credentialConfig;
+      const platformListing = config && "scope" in config && config.scope === "platform";
+      if (config && "scope" in config) {
+        if (
+          !requester ||
+          !scope.codec?.accepts(requester) ||
+          scope.providerProbe ||
+          requester.mode !== scope.mode ||
+          requester.orgId !== org ||
+          (config.scope === "org"
+            ? scope.mode !== "org" || org !== config.orgId
+            : scope.mode !== "deployment" ||
+              org !== undefined ||
+              config.operation !== "model-provider.listModels" ||
+              config.source !== "platform")
+        )
+          return refuse();
+      }
+      if (name === "net.upload" || name === "net.chunk" || name === "net.discard") {
+        if (
+          !config ||
+          !("uploadBytes" in config) ||
+          ![
+            "model-provider.stream",
+            "model-provider.embed",
+            "model-provider.generateImage",
+          ].includes(config.operation) ||
+          config.scope !== "org" ||
+          !requester ||
+          !scope.codec ||
+          !options.modelUploadBudget
+        )
+          return refuse();
+        const upload = modelUploads.get(scope);
+        if (name === "net.upload") {
+          if (upload || args.length !== 0) return refuse();
+          const opened = new ModelUpload(
+            scope.codec,
+            options.modelUploadBudget,
+            config.uploadBytes,
+          );
+          modelUploads.set(scope, opened);
+          return opened.handle;
+        }
+        if (!upload) return refuse();
+        if (name === "net.chunk" && args.length === 3)
+          upload.write(args[0], requester, args[1], args[2]);
+        else if (name === "net.discard" && args.length === 1) upload.discard(args[0], requester);
+        else return refuse();
+        return null;
+      }
+      if (platformListing) {
+        if (name === "net.fetch") {
+          const opts = netOptions.parse(args[2]);
+          if (
+            args.length !== 3 ||
+            opts.orgId !== undefined ||
+            !opts.secretRef ||
+            isConnectorReference(opts.secretRef)
+          )
+            return refuse();
+          return fetch(args[0], args[1], undefined, signal, scope, opts.secretRef, requester);
+        }
+        if (name === "net.read") return readNet(args, undefined, scope);
+        if (name === "net.close") return readers.close(scope, args[0]);
+      }
       if (name === "secrets.configReference") {
         if (
           args.length !== 1 ||
-          org === undefined ||
-          scope.mode !== "org" ||
+          (!platformListing && (org === undefined || scope.mode !== "org")) ||
           scope.providerProbe ||
           !requester ||
           !scope.codec ||
@@ -1046,6 +1342,11 @@ export function createIsolatedBroker(options: BrokerOptions): IsolatedBroker {
         )
           return refuse();
         return options.credentials.issue(args[0], scope.credentialConfig, scope.codec, org, signal);
+      }
+      if (name === "objectStore.step") {
+        if (!scope.codec || !requester || scope.mode !== "deployment" || org !== undefined)
+          return refuse();
+        return dispatchStorageStep(scope.codec, requester, args, signal);
       }
       if (name === "push.deliver") {
         if (
@@ -1128,7 +1429,7 @@ export function createIsolatedBroker(options: BrokerOptions): IsolatedBroker {
     const result = await (org === undefined
       ? asPlatform("Dispatch an isolated deployment callback", run)
       : withOrgScope(org, run));
-    if (name === "net.fetch") {
+    if (name === "net.fetch" || name === "channel.request") {
       const response = result as Response;
       const credentialLifetime = credentialResponseSignals.get(response);
       if (!isCurrent(signal) || scope.signal?.aborted || credentialLifetime?.aborted) {
@@ -1152,7 +1453,7 @@ export function createIsolatedBroker(options: BrokerOptions): IsolatedBroker {
     }
     // The scope was checked before dispatch. Reporting a completed write as refused can cause
     // the caller to repeat it. Reads and live handles still require current authority.
-    if (!ACKNOWLEDGED_WRITES.has(name) && !isCurrent(signal)) return refuse();
+    if (!ACKNOWLEDGED_WRITES.has(name) && !admitted()) return refuse();
     return result;
   };
   return Object.assign(brokerCall, { childLogText });

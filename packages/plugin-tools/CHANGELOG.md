@@ -1,5 +1,27 @@
 # @capybara-hq/plugin-tools
 
+## 0.1.0-rc.47
+
+### Patch Changes
+
+- 05db08b: Declare scoped channel credentials, package channel connection schemas and review the
+  Lark sign-in application's tenant lookup separately. These contracts reserve request
+  budgets and review keys. Channels still require server full access. Isolated Lark
+  sign-in stays unavailable until the host can perform both reviewed exchanges.
+- Updated dependencies [ccd35e9]
+- Updated dependencies [59b9303]
+- Updated dependencies [05db08b]
+- Updated dependencies [0addf6a]
+- Updated dependencies [87860ee]
+- Updated dependencies [3fd8a21]
+- Updated dependencies [60a93c7]
+- Updated dependencies [1df62f8]
+- Updated dependencies [a8addf0]
+- Updated dependencies [1aec90c]
+- Updated dependencies [16ed45b]
+  - @capybara-hq/kernel@0.1.0-rc.182
+  - @capybara-hq/plugin-sdk@0.1.0-rc.128
+
 ## 0.1.0-rc.46
 
 ### Patch Changes

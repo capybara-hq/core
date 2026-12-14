@@ -7,8 +7,10 @@ import {
   validateDecoded,
 } from "./rpc-frame.js";
 
-const BYTES = 64 * 1024;
-const EVENTS = 64;
+export const STREAM_WINDOW_BYTES = 64 * 1024;
+const BYTES = STREAM_WINDOW_BYTES;
+export const STREAM_WINDOW_EVENTS = 64;
+const EVENTS = STREAM_WINDOW_EVENTS;
 const utf8 = new TextDecoder("utf-8", { fatal: true });
 function invalid(): never {
   throw new IsolatedRpcError("invalid");
@@ -24,6 +26,8 @@ export interface StreamConsumer extends StreamLimits {
   /** Validate a record and its transition. Only the RPC result exposes the terminal. */
   decode(value: unknown): { terminal: boolean; value: unknown };
   consume(value: unknown): void | Promise<void>;
+  /** Local diagnosis only. An incomplete reply still fails the generic protocol check. */
+  incomplete?(reason: "missing_terminal" | "truncated_record"): void;
 }
 
 function checkLimits(limits: StreamLimits) {
@@ -111,6 +115,16 @@ export class StreamWriter {
     }
     this.check();
   }
+  /** A local binary sink uses the same cumulative window without a JSON record prefix. */
+  async binary(data: Uint8Array) {
+    this.check();
+    if (this.size || !data.length || data.length > STREAM_FRAME_BYTES) invalid();
+    await this.wait(data.length, 1);
+    this.check();
+    this.events++;
+    this.emit(Buffer.from(data));
+  }
+
   /** One serial producer. The four-byte record prefix never straddles frames. */
   async append(record: Buffer) {
     this.check();
@@ -293,14 +307,17 @@ export class StreamReader {
     const end = value as { frames?: unknown; bytes?: unknown; events?: unknown } | null;
     if (
       this.replied ||
-      !this.terminal ||
-      this.partial ||
       end?.frames !== this.frames ||
       end.bytes !== this.bytes ||
       end.events !== this.events ||
       Object.keys(end).length !== 3
     )
       invalid();
+    // Bad counts are framing errors, even if the peer also omitted the terminal.
+    if (!this.terminal || this.partial) {
+      this.consumer.incomplete?.(this.partial ? "truncated_record" : "missing_terminal");
+      invalid();
+    }
     this.replied = true;
     this.drain();
   }

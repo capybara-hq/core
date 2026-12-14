@@ -30,6 +30,7 @@ import { type HintPublisher, publishAccountInbox } from "../../invalidation/audi
 import { InvalidationHints } from "../../invalidation/invalidation-hints.js";
 import { InvalidationHintsModule } from "../../invalidation/invalidation-hints.module.js";
 import type { KernelLogger } from "../../log.js";
+import { OrgLock, OrgLockModule } from "../../orgs/org-lock.js";
 import { roleAtLeast } from "../../orgs/roles.js";
 import { pluginDisplayNames } from "../../tools/display-names.js";
 import { type EffectiveAutomationSettings, readAutomationSettings } from "../effective-settings.js";
@@ -166,6 +167,7 @@ export class AcceptanceService {
   constructor(
     /** Offers publish `inbox` to their person after the commit. */
     @Inject(InvalidationHints) private readonly hints: HintPublisher,
+    @Inject(OrgLock) private readonly orgLock: OrgLock,
     @Inject(KernelDb) private readonly kdb: KernelDb,
     @Inject(TransactionHost) readonly txHost: TransactionHost,
     @Inject(KernelConfigService) private readonly config: Pick<KernelConfigService, "get">,
@@ -562,6 +564,7 @@ export class AcceptanceService {
     orgId: string,
     accountId: string,
     rules: readonly { source: string; mode: AcceptanceMode | null }[],
+    actorTokenId?: string,
   ): Promise<AcceptanceRulesView> {
     const settings = await readAutomationSettings(this.kdb.db, this.config, orgId);
     const setting = rules.filter((r) => r.mode !== null);
@@ -574,7 +577,7 @@ export class AcceptanceService {
         );
       }
     }
-    await this.writeRules(orgId, accountId, rules);
+    await this.writeRules(orgId, accountId, rules, actorTokenId);
     return this.rules(orgId, accountId);
   }
 
@@ -583,8 +586,32 @@ export class AcceptanceService {
     orgId: string,
     accountId: string,
     rules: readonly { source: string; mode: AcceptanceMode | null }[],
+    actorTokenId?: string,
   ): Promise<void> {
     const db = this.kdb.db;
+    // Serialize even the first override with other writers and org default changes.
+    await this.orgLock.lockAndAuthorize(orgId, accountId, "automations.use");
+    if (actorTokenId !== undefined) {
+      const { directedDefault } = await readAutomationSettings(db, this.config, orgId);
+      const stored = await db
+        .selectFrom("automation_acceptance")
+        .select(["source", "mode"])
+        .where("org_id", "=", orgId)
+        .where("account_id", "=", accountId)
+        .execute();
+      const current = new Map(stored.map((r) => [r.source, r.mode]));
+      const rank = { off: 0, confirm: 1, auto: 2 };
+      for (const { source, mode } of rules) {
+        const next = mode ?? directedDefault;
+        if (rank[next] > rank[current.get(source) ?? directedDefault]) {
+          throw new ApiError(
+            "auth.session_required",
+            "Use a web session to widen acceptance rules",
+          );
+        }
+        current.set(source, next);
+      }
+    }
     for (const r of rules) {
       if (r.mode === null) {
         await db
@@ -608,6 +635,7 @@ export class AcceptanceService {
     await audit(db, {
       actorAccountId: accountId,
       orgId,
+      ...(actorTokenId !== undefined && { actorTokenId }),
       action: "automation.acceptance_changed",
       detail: { rules: rules.map((r) => ({ source: r.source, mode: r.mode })) },
     });
@@ -1000,6 +1028,7 @@ export class AcceptanceService {
 @Module({
   imports: [
     // invalidation hints its writers publish after their commit
+    OrgLockModule,
     InvalidationHintsModule,
     ExtensionsModule,
     AgentLookupModule,

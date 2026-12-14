@@ -27,7 +27,8 @@ const exclusiveScope = new AsyncLocalStorage<true>();
 /**
  * Runs `fn` (a tool step, a sub-agent dispatch) with every fenced transaction it opens admitted
  * exclusively, even one that asks for shared admission (an event append made by a tool). Tool code
- * takes org-level locks (`OrgLock`, agents, memberships, devices) after the conversation rows,
+ * takes org-level locks (`OrgLock`, memberships, devices, a Platform operation's agent rows) after
+ * the conversation rows,
  * which only the exclusive admission (the org row first) keeps in the global lock order; a
  * transaction asking for shared admission takes none (an org-level lock in one throws,
  * `assertNotSharedAdmission`), so this scope is not what keeps the order: it keeps tool steps
@@ -76,8 +77,9 @@ export class ExecutionRevoked extends Error {
  *   then sees the org deleted), and are not starved by a stream of them (the lock queues fairly).
  *
  * Global order (`OrgLock`): org admission lock → org row → membership → device row → super admin
- * lock → permission authority locks (an ordered prelude, `withTransactionFencePrelude`, runs here
- * and takes them with the locks before them) → root conversation → conversation; a writer that
+ * lock → permission authority locks → agent rows (an ordered prelude, `withTransactionFencePrelude`,
+ * runs here and takes them with the locks before them: the tool admission's authority locks, then
+ * an Agent dispatch's agent rows `FOR SHARE`) → root conversation → conversation; a writer that
  * locks several conversation or run rows of one tree locks the tree's root first (the fence
  * does, so every fenced write of a tree serializes on its root). A claim never
  * opens a nested fenced `requires_new` transaction (shared or not) and waits for it while its

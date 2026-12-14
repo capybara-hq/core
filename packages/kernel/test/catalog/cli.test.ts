@@ -11,7 +11,11 @@ import { KERNEL_FIXTURE_TRUST } from "../../src/app.js";
 import { loadCliObjectStore } from "../../src/catalog/cli.js";
 import { admissionGrantOf, planAdmission } from "../../src/extensions/admission.js";
 import type { ExtensionCli } from "../../src/extensions/cli.js";
-import { ExtensionHost } from "../../src/extensions/host.js";
+import {
+  ExtensionHost,
+  storageCandidates,
+  storagePrerequisites,
+} from "../../src/extensions/host.js";
 import type { DesiredExtension } from "../../src/extensions/installs.js";
 import { permissionSetOfPackage, readExtensionPackage } from "../../src/extensions/package.js";
 import type { RevisionDecision, RevisionFacts } from "../../src/extensions/revision-approvals.js";
@@ -158,6 +162,43 @@ async function cliOf(
 }
 
 describe("loadCliObjectStore", () => {
+  it("refuses an isolated declaration before admission or fallback to an installed store", async () => {
+    const cli = await cliOf([fixture("mem-store")], [], true, [
+      await installedStore("other-store"),
+    ]);
+    Object.assign(cli.inspected[0] ?? {}, { isolated: {} });
+    const read = vi.spyOn(cli, "readPackage");
+    const grant = vi.spyOn(cli, "declaredAdmission");
+    await expect(loadCliObjectStore(cli, log, syncDir)).resolves.toMatchObject({
+      store: undefined,
+      reason: expect.stringContaining("/admin/plugins"),
+    });
+    expect(read).not.toHaveBeenCalled();
+    expect(grant).not.toHaveBeenCalled();
+  });
+
+  it("keeps invalid optional installs out of storage election and fails closed for required ones", async () => {
+    const store = (await installedStore("store-pg")).desired;
+    const broken = (await installedStore("other-store")).desired;
+    Object.assign(broken, { section: {}, required: false });
+    expect(storageCandidates([broken, store])).toEqual([store]);
+    expect(() => storageCandidates([{ ...broken, required: true }, store])).toThrow(
+      "required plugin manifest",
+    );
+  });
+
+  it("loads only the provider closure from PG and rejects recursive or object-backed startup", async () => {
+    const store = (await installedStore("store-pg")).desired;
+    const unrelated = (await installedStore("other-store")).desired;
+    const inventory = [unrelated, store];
+    expect(storagePrerequisites(store, inventory, []).map((d) => d.name)).toEqual(["store-pg"]);
+    expect(() => storagePrerequisites({ ...store, blobStore: "object" }, inventory, [])).toThrow(
+      "cycle",
+    );
+    Object.assign(store.section.manifest, { permissions: { storage: true } });
+    expect(() => storagePrerequisites(store, inventory, [])).toThrow("cycle");
+  });
+
   it("returns an unavailable store when the config provider's grant read fails", async () => {
     const cli = await cliOf([fixture("mem-store")], [], true);
     cli.revisionApprovals.decideRevision = async () => {

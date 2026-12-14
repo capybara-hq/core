@@ -1,5 +1,7 @@
 import { createCipheriv, createDecipheriv, createHash, hkdfSync, randomBytes } from "node:crypto";
 import {
+  type CredentialPlacementDeclaration,
+  credentialPlacementKey,
   type ExtensionContext,
   SECRET_RAW_READ_KEY_PREFIX,
   type SecretReferenceUse,
@@ -215,6 +217,22 @@ export function createScopedSecrets(options: {
   };
   return {
     namespace: options.namespace,
+    /** Only the host may authorize discovery on the deployment lane. No org store is consulted. */
+    async checkPlatformListing(declaration: CredentialPlacementDeclaration) {
+      const key = credentialPlacementKey(declaration);
+      if (
+        currentScope()?.kind !== "platform" ||
+        declaration.operation !== "model-provider.listModels" ||
+        declaration.scheme !== "bearer" ||
+        !options.keys.has(key)
+      )
+        return options.refuse(key);
+      const signal = await options.authorize(key);
+      signal.throwIfAborted();
+      const generation = options.generation?.();
+      if (generation === undefined) return options.refuse(key);
+      return { signal, generation };
+    },
     async checkConfigReference(orgId: string, key: string) {
       const signal = await check(orgId, key);
       const generation = options.generation?.();

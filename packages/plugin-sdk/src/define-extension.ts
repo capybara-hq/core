@@ -40,6 +40,8 @@ export interface ExtensionManifest {
    */
   ui?: UiContribution[];
   config?: { deployment?: z.ZodTypeAny };
+  /** The channel's connectionSchema for packing without running setup. */
+  channelConnectionSchema?: z.ZodTypeAny;
   migrations?: string;
   setup(ctx: ExtensionContext): void | Promise<void>;
   /**
@@ -157,6 +159,9 @@ export function defineExtension(input: ExtensionDefinition): ExtensionManifest {
   for (const r of optional) {
     if (provides.includes(r) || requires.includes(r))
       fail(`field "optional" entry "${r}" overlaps with "provides" or "requires"`);
+  }
+  if (m.channelConnectionSchema !== undefined && !provides.includes("channel@1")) {
+    fail("channelConnectionSchema requires channel@1");
   }
   if (m.config !== undefined) {
     if (typeof m.config !== "object" || m.config === null || Array.isArray(m.config)) {

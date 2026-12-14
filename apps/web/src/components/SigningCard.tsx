@@ -6,6 +6,7 @@ import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { ApiClientError } from "../lib/api";
 import { automationQuery } from "../lib/query/automations";
 import { conversationQuery } from "../lib/query/conversation";
+import { devicesQuery } from "../lib/query/devices";
 import { keys } from "../lib/query/keys";
 import { useAppMutation } from "../lib/query/mutation";
 import { delegationsQuery, machineKeysQuery, signingKeysQuery } from "../lib/query/signing";
@@ -104,6 +105,8 @@ function StatementReview({
   );
   const [hidden, setHidden] = useState(false);
   const { statement: s } = request;
+  const devices = useQuery({ ...devicesQuery(orgId), retry: false });
+  const name = devices.data?.items.find((d) => d.id === s.deviceId)?.name;
   const qc = useQueryClient();
   const conversation = useQuery({
     ...conversationQuery(orgId, conversationId ?? ""),
@@ -362,7 +365,7 @@ function StatementReview({
                     ? "remove"
                     : "review",
       )}
-      device={s.deviceId}
+      device={name && name !== s.deviceId ? `${name} · ${s.deviceId}` : s.deviceId}
       context={scope ? target : (projectName ?? request.projectName ?? "")}
       command={!!exec}
       rows={rows}

@@ -204,6 +204,22 @@ const closeReason = (text: string): string => {
   return out;
 };
 
+async function withinDeviceLimit(
+  redis: Redis,
+  bucket: string,
+  deviceId: string,
+  limit: number,
+): Promise<boolean> {
+  const count = await redis.eval(
+    `local n = redis.call("INCR", KEYS[1])
+     if n == 1 then redis.call("PEXPIRE", KEYS[1], 60000) end
+     return n`,
+    1,
+    `capk:device-rate:${bucket}:${deviceId}`,
+  );
+  return Number(count) <= limit;
+}
+
 /** A host service event body (`{ op: "service.event", … }`), which the device sends again. */
 const isServiceEvent = (body: unknown): boolean =>
   typeof body === "object" && body !== null && (body as { op?: unknown }).op === "service.event";
@@ -729,6 +745,10 @@ class DeviceConnection {
   ): Promise<void> {
     if (event !== undefined && this.state === "holding") {
       try {
+        if (!(await withinDeviceLimit(this.gw.redis, "report", this.deviceId, 10))) {
+          await this.close(DEVICE_CLOSE.protocol, "too many device reports");
+          return;
+        }
         await this.whileHolding(async () => {
           if (event.type === "consent")
             await this.gw.consents.record(this.identity.machineId, event.consent);
@@ -1332,6 +1352,10 @@ export class DialInGateway {
 
   maxFrameBytes(): number {
     return this.config.get().devices.dialIn.maxFrameBytes;
+  }
+
+  allowConnect(deviceId: string): Promise<boolean> {
+    return withinDeviceLimit(this.redis, "connect", deviceId, 30);
   }
 
   /**

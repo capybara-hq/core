@@ -29,6 +29,12 @@ export interface IsolationTestAdmission {
    * stop passing it.
    */
   pushProviderFixture?: true;
+  /** Test-only admission for the brokered storage archive before catalog marking. */
+  objectStoreFixture?: true;
+  /** Test-only admission before conversation-target@1 has catalog evidence. */
+  conversationTargetFixture?: true;
+  /** Test-only admission pending channel isolation evidence. */
+  channelFixture?: true;
   /** No-op since catalog 12. Kept for existing isolation harness callers. */
   httpRoutesFixture?: true;
   /** No-op since catalog 12. Kept for existing isolation harness callers. */
@@ -54,6 +60,22 @@ export type TestResolutionTarget =
 export const KERNEL_ISOLATION_TEST_SEAMS = Symbol("KERNEL_ISOLATION_TEST_SEAMS");
 export type KernelIsolationTestSeams = {
   readonly [KERNEL_ISOLATION_TEST_SEAMS]?: {
+    /** One explicitly pinned, config-declared test archive. Never derived from the child. */
+    readonly modelProviderFixture?: {
+      readonly sha512: string;
+      readonly point: "model-provider@2";
+    } & (
+      | {
+          readonly plugin: "model-fake";
+          readonly version: string;
+          readonly embeddingModel: "emb-1";
+        }
+      | {
+          readonly plugin: "isolation-load-model";
+          readonly version: "0.1.0";
+          readonly embeddingModel?: never;
+        }
+    );
     readonly admission?: Readonly<Record<string, IsolationTestAdmission>>;
     /**
      * Reviewed hostnames the kernel's extension egress (`ctx.net`, the identity broker's exchange

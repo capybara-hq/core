@@ -1,13 +1,23 @@
 import semver from "semver";
 import { z } from "zod";
 import { AGENT_TEMPLATE_LIMITS } from "./agent-template.js";
+import { channelCredentialsSchema, channelSecretFields } from "./channel-credentials.js";
 import {
   CLIENT_REALMS,
   type PluginClientSection,
   validateClientSection,
 } from "./client-section.js";
-import { CONFIG_UI_LIMITS, configSchemaProperty, type JsonSchema } from "./config-ui.js";
-import { credentialPlacementsSchema } from "./credential-placement.js";
+import {
+  CONFIG_UI_LIMITS,
+  configFieldOwnership,
+  configPathLevel,
+  configSchemaProperty,
+  type JsonSchema,
+} from "./config-ui.js";
+import {
+  credentialPlacementConfigError,
+  credentialPlacementsSchema,
+} from "./credential-placement.js";
 import {
   defineExtension,
   EXTENSION_NAME_RE,
@@ -131,7 +141,7 @@ export interface PluginExtensionSection {
    * extension not loaded on a replica still gets its form; each ≤
    * {@link CONFIG_UI_LIMITS}`.configSchemaBytes`. Not part of the `manifest_mismatch` comparison.
    */
-  configSchemas?: { deployment?: JsonSchema };
+  configSchemas?: { deployment?: JsonSchema; channel?: JsonSchema };
   /** Browser code, styles and assets (needs `permissions.client: true`); see {@link PluginClientSection}. */
   client?: PluginClientSection;
 }
@@ -297,6 +307,7 @@ const staticExtensionManifest = z.strictObject({
   permissions: z.looseObject({
     silentTools: z.array(silentTool).optional(),
     pushDelivery: pushDeliveryEndpointsSchema.optional(),
+    channelCredentials: channelCredentialsSchema.optional(),
     credentialPlacements: credentialPlacementsSchema.optional(),
     identityPolicy: identityPolicySchema.optional(),
     secretReferences: z
@@ -407,7 +418,9 @@ const extensionSection = z.strictObject({
   manifest: staticExtensionManifest,
   migrations: dotPath("migrations").optional(),
   ui: dotPath("ui").optional(),
-  configSchemas: z.strictObject({ deployment: configSchemaJson.optional() }).optional(),
+  configSchemas: z
+    .strictObject({ deployment: configSchemaJson.optional(), channel: configSchemaJson.optional() })
+    .optional(),
   client: clientSection.optional(),
 });
 
@@ -746,17 +759,72 @@ const schema = z
       }
       seen.add(f.path);
     }
+    const connection = ext.configSchemas?.channel;
+    if (connection && !extensionPointRefs(em.provides).includes("channel@1")) {
+      issue(["extension", "configSchemas", "channel"], "A channel schema requires channel@1");
+    }
     const deployment = ext.configSchemas?.deployment;
     const fieldSpecs = new Map(em.config.deployment.map(({ path, secret }) => [path, secret]));
+    const { levels, problems } = configFieldOwnership(deployment);
+    for (const { path, message } of problems)
+      issue(["extension", "configSchemas", "deployment", path], message);
+    for (const { path, message } of configFieldOwnership(connection, "connection").problems)
+      issue(["extension", "configSchemas", "channel", path], message);
+    const platform = (path: string) => configPathLevel(levels, path) === "platform";
+    // In-process packages may declare an unmarked placement that isolated org calls cannot use.
+    // Admission and the broker enforce the full input policy before granting a reference.
+    for (const item of em.permissions.credentialPlacements ?? []) {
+      if (!item.platformCredential) continue;
+      const problem = credentialPlacementConfigError(item, (path) => {
+        const property = configSchemaProperty(deployment, path);
+        const secret = fieldSpecs.get(path);
+        if (!property || secret === undefined || secret !== (property["x-secret"] === true)) return;
+        return { secret, platformOnly: platform(path) };
+      });
+      if (problem) issue(["extension", "manifest", "permissions", "credentialPlacements"], problem);
+    }
+    for (const item of em.permissions.channelCredentials ?? []) {
+      const problem = (message: string) =>
+        issue(["extension", "manifest", "permissions", "channelCredentials"], message);
+      const api = configSchemaProperty(deployment, "apiUrl");
+      if (
+        fieldSpecs.get("apiUrl") !== false ||
+        api?.type !== "string" ||
+        api["x-secret"] === true ||
+        !platform("apiUrl")
+      ) {
+        problem("Channel credentials require a public platform-only apiUrl");
+      }
+      const login = item.scheme === "lark-login-tenant";
+      const source = login ? deployment : connection;
+      if (login || item.scheme === "lark-tenant") {
+        const id = configSchemaProperty(source, "appId");
+        if (
+          id?.type !== "string" ||
+          id["x-secret"] === true ||
+          (login && (fieldSpecs.get("appId") !== false || !platform("appId")))
+        ) {
+          problem(
+            `${item.scheme} requires a public string appId in the ${login ? "platform-only deployment" : "connection"} schema`,
+          );
+        }
+      }
+      for (const name of channelSecretFields[item.scheme]) {
+        const field = configSchemaProperty(source, name);
+        if (
+          field?.["x-secret"] !== true ||
+          field.type !== "string" ||
+          (login && (fieldSpecs.get(name) !== true || !platform(name)))
+        ) {
+          problem(`${item.scheme} requires a secret string field ${name} on its credential source`);
+        }
+      }
+    }
     for (const endpoint of em.permissions.pushDelivery ?? []) {
       for (const field of pushCredentialFields(endpoint.credential)) {
-        const top = field.path.split(".")[0] ?? "";
         const property = configSchemaProperty(deployment, field.path);
-        const platformOnly =
-          deployment?.["x-platform-only"] === true ||
-          configSchemaProperty(deployment, top)?.["x-platform-only"] === true;
         if (
-          !platformOnly ||
+          !platform(field.path) ||
           !property ||
           !fieldSpecs.has(field.path) ||
           (field.secret && (fieldSpecs.get(field.path) !== true || property["x-secret"] !== true))

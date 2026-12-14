@@ -123,6 +123,8 @@ export interface ExtensionInstanceInit {
  * 旧模块代码留在内存里直到进程重启（ESM 无法卸载）。
  */
 export class ExtensionInstance {
+  /** Only isolated storage binds a local readiness postcondition. */
+  storageReady?: () => boolean;
   readonly name: string;
   readonly version: string;
   readonly sha256: string | null;

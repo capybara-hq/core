@@ -75,13 +75,18 @@ export function hasTransactionFence(): boolean {
  * Install once before opening a transaction: the ordered authority (the permission authority
  * locks) runs inside the inherited run fence, after its org row and before its conversation rows.
  * The global lock order (`OrgLock`): org admission -> org row -> membership -> device row -> super
- * admin lock -> permission authority locks (platform, org, device, root) -> root conversation ->
- * conversation; a prelude may take the locks before the permission locks too. Offboarding and
+ * admin lock -> permission authority locks (platform, org, device, root) -> agent rows -> root
+ * conversation -> conversation; a prelude may take the locks before the permission locks and the
+ * agent rows after them too. Offboarding and
  * the org writers hold the org row when they take an org permission lock exclusively, so a
  * prelude that took its shared permission locks before the fence's org row could deadlock with
  * them.
  * Existing transactions are rejected because their row locks cannot be retroactively reordered.
  * The inherited fence remains intact; this does not expose an unfenced callback or dispatch API.
+ *
+ * Preludes nest: one installed inside another (the tool admission's authority locks, then an
+ * Agent dispatch's agent rows) runs after it, in the same transaction, so the outer prelude takes
+ * the earlier lock levels and the inner one the later ones.
  */
 export function withTransactionFencePrelude<T>(
   prelude: () => Promise<void>,
@@ -91,11 +96,16 @@ export function withTransactionFencePrelude<T>(
     throw new Error("An ordered fence prelude must be installed before opening a transaction");
   const inherited = fences.getStore();
   let entered = false;
-  return withTransactionFence(async () => {
+  return withTransactionFence(async (admission) => {
     if (entered) throw new Error("An ordered fence prelude permits only one new transaction");
     entered = true;
-    if (!inherited) {
+    // a prelude nested inside this one runs after it (its locks come later in the order)
+    const ordered = async () => {
       await prelude();
+      await admission.prelude?.();
+    };
+    if (!inherited) {
+      await ordered();
       return "exclusive";
     }
     let ran = false;
@@ -106,7 +116,7 @@ export function withTransactionFencePrelude<T>(
       prelude: async () => {
         if (ran) throw new Error("The ordered fence prelude runs once");
         ran = true;
-        await prelude();
+        await ordered();
       },
     });
     if (!ran) throw new Error("The inherited fence did not run the ordered authority prelude");

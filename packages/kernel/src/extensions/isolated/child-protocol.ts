@@ -19,6 +19,8 @@ import {
 
 export const ISOLATED_PACKAGE_ROOT = "/app/extension";
 export const ISOLATED_STREAM_CHUNK = 64 * 1024;
+/** 24 MiB of request media as base64 plus 8 MiB for the serialized model request. */
+export const ISOLATED_MODEL_UPLOAD_BYTES = 40 * 1024 * 1024;
 export const ISOLATED_MODEL_RESULT_BYTES = 16 * 1024 * 1024;
 export const ISOLATED_MAX_CALLBACKS = 256;
 
@@ -52,6 +54,7 @@ export const ISOLATED_DB_LEASE = "db.lease";
 export const ISOLATED_DB_LEASE_MAX = 128;
 
 export const childInitSchema = z.strictObject({
+  modelFixture: z.literal(true).optional(),
   entry: z.string().refine(isSafePackagePath),
   nonce: boundedId,
   mode: z.enum(["registration", "org", "deployment", "setupCheck"]),
@@ -91,8 +94,11 @@ export type ChildConfigPrepare = z.infer<typeof childConfigPrepareSchema>;
 export function invocationUsesConfig(callback: string): boolean {
   return (
     callback !== "trigger-source.subjectLink" &&
+    callback !== "object-store" &&
     callback !== "push-provider.apps" &&
     callback !== "push-provider.send" &&
+    !callback.startsWith("model-provider.") &&
+    !callback.startsWith("channel.") &&
     callback !== "directory.configured" &&
     callback !== "directory.listMembers" &&
     callback !== "web-search.configured" &&
@@ -134,6 +140,7 @@ export type ChildCallback =
       visibleId: "trigger-source.visible";
       subjectLinkId?: "trigger-source.subjectLink";
     }
+  | { kind: "conversation-target"; id: "conversation-target" }
   | { kind: "context"; id: "context.provide" }
   | {
       kind: "counter";
@@ -147,6 +154,15 @@ export type ChildCallback =
       id: "push-provider";
       appsId: "push-provider.apps";
       sendId: "push-provider.send";
+    }
+  | { kind: "object-store"; id: "object-store"; transport: "s3"; uri: boolean }
+  | {
+      kind: "channel";
+      id: "channel";
+      features: import("@capybara-hq/plugin-sdk").Channel["features"];
+      schema: JsonSchema;
+      sendFile: boolean;
+      webhook: boolean;
     }
   | { kind: "directory"; id: "directory"; configured: boolean }
   | { kind: "web-search"; id: "web-search"; configured: boolean }
@@ -169,8 +185,8 @@ export type ChildCallback =
 export interface ChildRegistration {
   nonce: string;
   manifest: StaticExtensionManifest;
-  configSchemas?: { deployment: JsonSchema };
-  callbacks: ChildCallback[];
+  configSchemas?: { deployment?: JsonSchema; channel?: JsonSchema };
+  callbacks: ChildCallback[] | [import("./child-model.js").RegisteredModel["descriptor"]];
 }
 
 export type ChildBrokerCall = (

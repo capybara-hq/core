@@ -1,5 +1,6 @@
 import {
   CREDENTIAL_ORIGIN_KEYWORD,
+  credentialPlacementConfigError,
   extensionPointRefs,
   ISOLATED_EXTENSION_POINTS,
   ISOLATED_SURFACE_SINCE,
@@ -13,6 +14,8 @@ import { configFields, unreachableSecrets } from "../../config/fields.js";
 import type { OfficialNpmRevision } from "../../packages/official-publisher.js";
 import { UNTRUSTED_SCHEMA_MAX_BYTES } from "../../tools/validate.js";
 import { identitySourceShapeFits } from "../execution-realm.js";
+import { admitsModelFixture, type ModelFixtureGrant } from "../isolation-test-seam.js";
+import { fieldLevels, pathLevel } from "../org-levels.js";
 import { permissionSetOfSection } from "../package.js";
 import { permissionKeys } from "../permission-set.js";
 
@@ -312,7 +315,8 @@ function schemaSecretPaths(section: SecretSection): Set<string> | undefined {
 }
 
 type SecretSection = Pick<PluginExtensionSection, "configSchemas"> & {
-  manifest: Pick<StaticExtensionManifest, "config" | "permissions">;
+  manifest: Pick<StaticExtensionManifest, "config" | "permissions"> &
+    Partial<Pick<StaticExtensionManifest, "provides">>;
 };
 
 /**
@@ -344,9 +348,19 @@ export function secretMarkMismatches(section: SecretSection): string[] {
  * unbrokered even when a broker names it, so a review never shows a broker for a value the kernel
  * would hand the child. Sorted paths; empty when every secret is brokered.
  */
-export function unbrokeredSecretFields(section: SecretSection): string[] {
+export function unbrokeredSecretFields(
+  section: SecretSection,
+  testPoints?: readonly string[],
+): string[] {
   const permissions = section.manifest.permissions ?? {};
   const named = new Set<string>();
+  if (
+    testPoints?.includes("object-store@1") &&
+    extensionPointRefs(section.manifest.provides ?? []).includes("object-store@1")
+  ) {
+    named.add("accessKeyId");
+    named.add("secretAccessKey");
+  }
   for (const placement of permissions.credentialPlacements ?? []) {
     if (placement.scheme === "bearer") named.add(placement.field);
     else for (const { configField } of placement.exchange.fields) named.add(configField);
@@ -366,7 +380,7 @@ export function unbrokeredSecretFields(section: SecretSection): string[] {
 /** The permission declarations an isolated identity source may carry beside its policy. */
 // capybara:allow-module-state read-only constant
 /** What the isolated server admission takes from a revision's grant. */
-export interface IsolatedSectionGrant {
+export interface IsolatedSectionGrant extends ModelFixtureGrant {
   /**
    * The revision's live grant covers browser full access (`execution.full-access:browser`): its
    * client entry, client permission and UI components run in the page beside the isolated server
@@ -377,6 +391,11 @@ export interface IsolatedSectionGrant {
   identitySourceFixture?: true;
   /** Exercised the push broker isolated before catalog 10 marked push-provider@1 (2.5b): no-op. */
   pushProviderFixture?: true;
+  /** Test-only admission for the brokered storage archive before catalog marking. */
+  objectStoreFixture?: true;
+  /** Test-only admission before conversation-target@1 has catalog evidence. */
+  conversationTargetFixture?: true;
+  channelFixture?: true;
   /** No-op since catalog 12. Kept for existing isolation harness callers. */
   httpRoutesFixture?: true;
   /** No-op since catalog 12. Kept for existing isolation harness callers. */
@@ -405,15 +424,25 @@ export function assertIsolatedSection(
     );
   }
   const permissions = manifest.permissions;
-  const identitySource = extensionPointRefs(manifest.provides).includes("identity-source@1");
+  const provides = extensionPointRefs(manifest.provides);
+  const modelFixture = admitsModelFixture(grant, section);
+  if (
+    modelFixture &&
+    (provides.length !== 1 ||
+      provides[0] !== "model-provider@2" ||
+      manifest.requires.length ||
+      manifest.optional.length)
+  )
+    throw new Error("Expected only the model-provider@2 test fixture");
+  const identitySource = provides.includes("identity-source@1");
   const isolatedPoint = (point: string) =>
     ISOLATED_EXTENSION_POINTS.includes(point) ||
     (grant.identitySourceFixture === true && point === "identity-source@1" && identitySource) ||
-    (grant.pushProviderFixture === true && point === "push-provider@1");
-  // This slice admits identity-only revisions so no callback can request raw config: besides the
-  // policy, only reviewed outbound hosts (each a sensitive `permissions.network:<host>` key) and
-  // setup checks, whose config the revision narrows to the policy projection (revision.ts). The
-  // execution decision reads the same predicate, so it never places isolated what is refused here.
+    (grant.objectStoreFixture === true && point === "object-store@1") ||
+    (grant.pushProviderFixture === true && point === "push-provider@1") ||
+    (grant.channelFixture === true && point === "channel@1") ||
+    (grant.conversationTargetFixture === true && point === "conversation-target@1");
+  // Mixed sign-in, channel and directory registrations share this predicate with placement.
   if (
     identitySource &&
     !identitySourceShapeFits(permissionKeys(permissionSetOfSection(section, [])))
@@ -425,7 +454,7 @@ export function assertIsolatedSection(
   const inPage = grant.browserFullAccess === true;
   if (
     (!inPage && (client !== undefined || permissions?.client)) ||
-    !extensionPointRefs(manifest.provides).every(isolatedPoint) ||
+    (!modelFixture && !provides.every(isolatedPoint)) ||
     !extensionPointRefs(manifest.requires ?? []).every(isolatedPoint) ||
     !extensionPointRefs(manifest.optional ?? []).every(isolatedPoint) ||
     manifest.ui?.some(
@@ -442,13 +471,28 @@ export function assertIsolatedSection(
     // raw egress opens its own connections: only the server full-access realm carries it
     permissions?.fullAccess?.rawEgress ||
     // a secret no reviewed broker uses would have to reach the child (3.3a prerequisite (b))
-    unbrokeredSecretFields(section).length > 0
+    unbrokeredSecretFields(section, grant.objectStoreFixture ? ["object-store@1"] : undefined)
+      .length > 0
   ) {
     throw new Error("This extension declares a capability that requires trusted execution");
   }
   if (section.configSchemas?.deployment !== undefined) {
-    isolatedDeploymentSchema(section.configSchemas.deployment);
-  } else if (manifest.config.deployment.length) {
+    const schema = isolatedDeploymentSchema(section.configSchemas.deployment);
+    if (permissions?.credentialPlacements?.length) {
+      const levels = fieldLevels(schema);
+      const fields = new Map(configFields(schema).map((f) => [f.path, f.meta?.secret === true]));
+      const declared = new Map(manifest.config.deployment.map((f) => [f.path, f.secret]));
+      for (const placement of permissions.credentialPlacements) {
+        const error = credentialPlacementConfigError(placement, (path) => {
+          const secret = fields.get(path);
+          const level = pathLevel(levels, path);
+          if (level === undefined || secret === undefined || declared.get(path) !== secret) return;
+          return { secret, platformOnly: level === "platform" };
+        });
+        if (error) throw new Error(error);
+      }
+    }
+  } else if (manifest.config.deployment.length || permissions?.credentialPlacements?.length) {
     throw new Error("Isolated extensions must include a declarative deployment config schema");
   }
 }

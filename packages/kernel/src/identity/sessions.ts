@@ -13,7 +13,7 @@ import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { KEYRING, REDIS } from "../infra/tokens.js";
 import { deletePushRegistrationsForSessions } from "../push/registration-cleanup.js";
-import { ACCOUNT_COLUMNS, type Account, toAccount } from "./accounts.js";
+import { ACCOUNT_COLUMNS, type Account, AccountsService, toAccount } from "./accounts.js";
 import { lockAccountForAdmission } from "./erasure-admission.js";
 import { sha256Hex } from "./hash.js";
 
@@ -56,6 +56,7 @@ export class SessionService {
   constructor(
     @Inject(KernelDb) private readonly db: KernelDb,
     @Inject(TransactionHost) readonly txHost: TransactionHost,
+    @Inject(AccountsService) private readonly accounts: Pick<AccountsService, "revokeMachines">,
     @Inject(REDIS) private readonly redis: Redis,
     @Inject(KEYRING) keyring: Keyring,
     @Inject(KernelConfigService) private readonly config: Pick<KernelConfigService, "get">,
@@ -273,6 +274,7 @@ export class SessionService {
    * Revokes the account's sessions (but `exceptSessionId`) and deletes their push registrations
    * in one transaction, then writes the markers.
    */
+  // No production caller today. Future global sign-out must also revoke every machine.
   async revokeAllForAccount(accountId: string, exceptSessionId?: string): Promise<number> {
     const ids = await this.revokeAllIn(accountId, exceptSessionId);
     await this.markRevoked(ids);
@@ -281,6 +283,7 @@ export class SessionService {
 
   @Transactional()
   private async revokeAllIn(accountId: string, exceptSessionId?: string): Promise<string[]> {
+    await this.accounts.revokeMachines(accountId, "signed_out");
     let q = this.db
       .updateTable("sessions")
       .set({ revoked_at: sql<Date>`now()` })

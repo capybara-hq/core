@@ -29,6 +29,7 @@ export class InboxItemActions {
    * `inbox.action_not_found`. Returns the action's toast, if any.
    */
   async click(input: {
+    fromSession: boolean;
     orgId: string;
     accountId: string;
     role: OrgRole;
@@ -49,6 +50,7 @@ export class InboxItemActions {
           orgId,
           accountId,
           role: input.role,
+          fromSession: input.fromSession,
           plugin: item.plugin,
           id: action.uiAction.contribution,
           locale: input.locale,

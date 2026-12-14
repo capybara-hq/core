@@ -35,6 +35,7 @@ import {
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { OutboxService } from "../infra/outbox/outbox.service.js";
 import type { OrgRole } from "../orgs/roles.js";
+import { roleAtLeast } from "../orgs/roles.js";
 import { deviceHasOwner } from "../sandbox/device-owner.js";
 import { DeviceReports } from "../sandbox/device-reports.js";
 import type {
@@ -331,7 +332,7 @@ export class DevicesService {
     /** Each device's provider (whether it serves its devices over the dial-in channel). */
     @Inject(DeviceProviders) private readonly providers: Pick<DeviceProviders, "forDevice">,
     @Inject(DialInMachines)
-    private readonly machines: Pick<DialInMachines, "revokeActive" | "revokeMachine">,
+    private readonly machines: Pick<DialInMachines, "revokeActive" | "revokeMachine" | "logOut">,
     @Inject(PermissionCeilingWrites) private readonly ceilings: PermissionCeilingWrites,
     @Inject(PermissionFacts)
     private readonly facts: Pick<PermissionFacts, "deviceSandbox" | "deviceSandboxFacts">,
@@ -1177,6 +1178,44 @@ export class DevicesService {
       .forUpdate("d")
       .executeTakeFirstOrThrow();
     await this.retireLocked(orgId, accountId, id);
+  }
+
+  /** A stale action targets the old enrollment even if the same device has signed in again. */
+  @Transactional()
+  async signOutMachine(
+    orgId: string,
+    actorId: string,
+    deviceId: string,
+    machineId: string,
+  ): Promise<void> {
+    const member = await this.db
+      .selectFrom("memberships")
+      .select("role")
+      .where("org_id", "=", orgId)
+      .where("account_id", "=", actorId)
+      .forShare()
+      .executeTakeFirst();
+    if (!member) throw deviceNotFound();
+    const machine = await this.db
+      .selectFrom("device_machines as m")
+      .innerJoin("devices as d", "d.id", "m.device_id")
+      .select(["m.account_id", "m.revoked_at"])
+      .where("m.org_id", "=", orgId)
+      .where("d.org_id", "=", orgId)
+      .where("m.id", "=", machineId)
+      .where("m.device_id", "=", deviceId)
+      .where("d.owner_kind", "=", "personal")
+      .whereRef("d.owner_account_id", "=", "m.account_id")
+      .where("d.deleted_at", "is", null)
+      .forNoKeyUpdate("d")
+      .executeTakeFirst();
+    if (!machine || (machine.account_id !== actorId && !roleAtLeast(member.role, "admin")))
+      throw deviceNotFound();
+    if (!machine.revoked_at)
+      await this.machines.logOut(
+        { orgId, deviceId, machineId, accountId: machine.account_id },
+        actorId,
+      );
   }
 
   /** Close one remaining enrollment under the deleted org's recovery fence. */

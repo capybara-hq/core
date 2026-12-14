@@ -1,5 +1,75 @@
 # @capybara-hq/kernel
 
+## 0.1.0-rc.183
+
+### Patch Changes
+
+- a2c8c04: Bind isolated network upgrades and their bidirectional streams to the active invocation.
+  Add brokered channel registration, authenticated webhook projection, leased gateway callbacks,
+  file transfer and login tenant verification to the isolated extension host. Show the reviewed
+  Slack socket destination and heartbeat policy in permission reviews.
+- 8a05a07: Prepare scoped model credential placement and bounded request uploads for isolated providers.
+  Model provider placement remains unchanged.
+- a2c8c04: Require separate super admin consent for organization calls that use platform credentials. Enforce field ownership and exact destinations at isolated admission and in the credential broker.
+- 5faede8: Share deployment field ownership checks between manifest readers, config validation and the kernel.
+  Existing unmarked placements remain readable. Isolated organization calls using platform-only
+  credentials require an explicit platformCredential declaration with a fixed method and exact path.
+- 9a844e4: Start isolated extension lanes with their guard-selected memory and CPU limits, including stream lanes and custom profiles. Upgrade the Engine guard and sandbox image together.
+- fbed984: Keep an isolated object store available when a successful grant recheck spans publication of the same generation during reload. A denial or a stale grant epoch still fences the lane.
+- Updated dependencies [5faede8]
+  - @capybara-hq/plugin-sdk@0.1.0-rc.129
+
+## 0.1.0-rc.182
+
+### Minor Changes
+
+- 87860ee: Super admins can read one organization's recorded extension workload in 24-hour UTC
+  windows. The Platform operation limits reads to the conversation's organization.
+
+### Patch Changes
+
+- ccd35e9: Place agent rows in the global lock order (after the permission authority locks, before the tree root): an org agent dispatch now locks both agent rows `FOR SHARE` in its transaction's ordered prelude instead of after the parent conversation and run rows.
+- 59b9303: Bind browser live viewing to the session that opened the embedded panel. Require its proof when opening a stream and close the viewer when the session ends.
+- 05db08b: Declare scoped channel credentials, package channel connection schemas and review the
+  Lark sign-in application's tenant lookup separately. These contracts reserve request
+  budgets and review keys. Channels still require server full access. Isolated Lark
+  sign-in stays unavailable until the host can perform both reviewed exchanges.
+- 0addf6a: Limit device connection attempts and machine reports across replicas. Bound queued host service events and daily external conversation events.
+  
+  Expose external_event_limit when a conversation pauses mirroring until the next UTC day.
+- 3fd8a21: Require interactive approval for automation tool grants and offer acceptance. Personal tokens can only narrow acceptance rules and connector tool policies.
+- 60a93c7: Require interactive sessions for tool approval decisions. Send web review links for pending approvals and keep ordinary questions answerable inline.
+- 1df62f8: Await canonical object URIs and define the brokered object store contract for deployment-scoped storage.
+- a8addf0: Allow owners and org admins to sign out a specific machine. Revoke machine credentials on password changes, account disablement and global sign-out. Restrict code denial to the initiating reviewer.
+- 1aec90c: Restrict device access through plugin UI actions and queries to interactive sessions. Require a session for personal inbox actions.
+- 16ed45b: Fix the extension runtime image build: the viewer caller slot is typed with an optional value.
+- Updated dependencies [05db08b]
+- Updated dependencies [0addf6a]
+- Updated dependencies [1df62f8]
+  - @capybara-hq/plugin-sdk@0.1.0-rc.128
+
+## 0.1.0-rc.181
+
+### Minor Changes
+
+- 4fc39b0: Await `ctx.conversations.streamExternalText` to observe publication or rejection.
+  Drafts are disposable. Keep appending the final message through `appendExternal`.
+- 4fc39b0: Exercise the isolated `conversation-target@1` adapter with the test-only
+  `conversationTargetFixture` admission. Production catalog placement is unchanged.
+
+### Patch Changes
+
+- cb8b5e5: Remove superseded plugin updates from pending permission reviews, preserve newer updates and distinct Git builds, and keep temporarily unreadable packages visible for retry.
+- b823a45: Declare reviewed credentials for model discovery, chat, embedding and image generation.
+  Model call options carry cancellation for discovery and credential presence for isolated
+  calls. The kernel reserves request budgets for these operations. Model providers still
+  require server full access until the isolation rollout reaches this point.
+- 811bc4b: Start owner-device conversations in Request approval and show when a grant has ended. Show device names with IDs, compact empty permission lists, and localize login guidance and runtime cache cleanup messages.
+- 34f0baa: Refresh the grant epoch after recording replica status so a joining replica can prewarm isolated policy hooks before serving requests.
+- Updated dependencies [4fc39b0]
+- Updated dependencies [b823a45]
+  - @capybara-hq/plugin-sdk@0.1.0-rc.127
+
 ## 0.1.0-rc.180
 
 ### Patch Changes

@@ -6,6 +6,7 @@ import type { Keyring } from "../ctx/secrets.js";
 import { openKernelCli } from "../infra/cli/kernel-cli.module.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import { KERNEL_BUS, KEYRING } from "../infra/tokens.js";
+import { KERNEL_ISOLATION_TEST_SEAMS, type KernelIsolationTestSeams } from "../lifecycle/tokens.js";
 import type { KernelLogger } from "../log.js";
 import { ExtensionAdminOps } from "./admin-ops.js";
 import { ExtensionAdmin, type PublishBus } from "./admin-view.js";
@@ -132,7 +133,7 @@ export function parseDeploymentConfig(
 export async function openExtensionCli(
   config: KernelConfig,
   log: KernelLogger,
-  opts: {
+  opts: KernelIsolationTestSeams & {
     resolveFrom?: string;
     /** More domain modules for the context (the catalog CLI adds its import module). */
     modules?: (Type | DynamicModule)[];
@@ -143,6 +144,9 @@ export async function openExtensionCli(
     ...(opts.resolveFrom !== undefined && { resolveFrom: opts.resolveFrom }),
   });
   const app = await openKernelCli(config, {
+    ...(opts[KERNEL_ISOLATION_TEST_SEAMS] && {
+      [KERNEL_ISOLATION_TEST_SEAMS]: opts[KERNEL_ISOLATION_TEST_SEAMS],
+    }),
     logger: log,
     ...(opts.resolveFrom !== undefined && { resolveFrom: opts.resolveFrom }),
     modules: [ExtensionsModule, ...(opts.modules ?? [])],

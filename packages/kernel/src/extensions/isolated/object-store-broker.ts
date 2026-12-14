@@ -1,0 +1,466 @@
+import { channel } from "node:diagnostics_channel";
+import type {
+  Logger,
+  ObjectHead,
+  ObjectStore,
+  StorageOperation,
+  StorageStep,
+} from "@capybara-hq/plugin-sdk";
+import { linkSignals } from "../../linked-signal.js";
+import type { CodecInvocation, CodecScope, CodecSinkBudget } from "./codecs/index.js";
+import {
+  refuseStore,
+  storageHandle,
+  storageOperation,
+  storageStep,
+} from "./codecs/object-store.js";
+import type { CallLabels, IsolationObserver } from "./metrics.js";
+import { IsolatedRpcError } from "./rpc-frame.js";
+import { type reviewedStorageConfig, type S3Transport, storageFailure } from "./s3-transport.js";
+import { MAX_PARTS, MultipartSource, PART_SIZE, storageStream } from "./storage-stream.js";
+
+export const storageDiagnostics = channel("capybara.isolation.storage");
+type Download = { head: ObjectHead; body: ReadableStream<Uint8Array> };
+type Transfer = {
+  body?: Uint8Array | ReadableStream<Uint8Array>;
+  open?: (download: Download) => void;
+};
+type Telemetry = {
+  unavailable?: () => void;
+  transient?: () => void;
+  log: Pick<Logger, "warn">;
+  observer?: Pick<IsolationObserver, "streamOpened" | "streamClosed" | "streamFrame"> | undefined;
+};
+
+type Config = ReturnType<typeof reviewedStorageConfig>;
+type Invocation = CodecInvocation<unknown, unknown>;
+type Confirm = () => Promise<boolean>;
+
+/** The provider selects steps, never a URL, key, credential, policy, deletion page or result. */
+export class StorageBinding {
+  readonly operation: StorageOperation;
+  private readonly lifetime = linkSignals();
+  private source: MultipartSource | undefined;
+  private uploadId: string | undefined;
+  private readonly parts: { PartNumber: number; ETag: string }[] = [];
+  private transfer: ReturnType<typeof storageStream> | undefined;
+  private labels: CallLabels | undefined;
+  private streaming = false;
+  private total = 0;
+  private busy = false;
+  private failed = false;
+  private retry = false;
+  get retryable() {
+    return this.retry;
+  }
+  private page: string[] | undefined;
+  private previous: string | undefined;
+  private deleted = 0;
+  private result: unknown;
+  private terminal = false;
+  private confirm?: Confirm;
+  constructor(
+    value: StorageOperation,
+    private readonly config: Config,
+    private readonly transport: S3Transport,
+    private readonly current: () => boolean,
+    private readonly io: Transfer = {},
+    private readonly telemetry?: Telemetry,
+    generation?: AbortSignal,
+    private readonly budget?: CodecSinkBudget,
+  ) {
+    this.operation = storageOperation(value);
+    this.lifetime.follow(generation);
+  }
+  request(codec: Invocation, confirm: Confirm) {
+    if (this.confirm || codec.laneScope().mode !== "deployment") return refuseStore();
+    this.confirm = confirm;
+    this.lifetime.follow(codec.signal);
+    this.labels = {
+      mode: "deployment",
+      role: codec.laneScope().role,
+      laneClass: "standard",
+      orgId: undefined,
+    };
+    return {
+      operation: this.operation,
+      handle: codec.issueHandle(this),
+      ...(this.operation.method === "uri" && { bucket: this.config.bucket }),
+    };
+  }
+  private async check(codec: Invocation) {
+    codec.remainingMs();
+    if (!(await this.confirm?.()) || this.failed || !this.current()) return refuseStore();
+    this.lifetime.signal.throwIfAborted();
+    codec.remainingMs();
+  }
+  async step(
+    codec: Invocation,
+    scope: CodecScope,
+    id: string,
+    action: StorageStep,
+    signal: AbortSignal,
+  ) {
+    if (
+      this.busy ||
+      this.terminal ||
+      this.operation.method === "uri" ||
+      codec.resolveHandle(id, scope) !== this
+    )
+      return refuseStore();
+    this.busy = true;
+    const active = linkSignals([signal, this.lifetime.signal]);
+    const cancel = () => this.lifetime.abort();
+    signal.addEventListener("abort", cancel, { once: true });
+    let ok = false;
+    try {
+      await this.check(codec);
+      active.signal.throwIfAborted();
+      const count = await this.perform(action, active.signal, () => this.check(codec));
+      await this.check(codec);
+      active.signal.throwIfAborted();
+      ok = true;
+      if (count !== undefined) return { done: false, count };
+      if (!codec.releaseHandle(id, scope)) return refuseStore();
+      this.terminal = true;
+      return { done: true, instruction: codec.issueHandle(this) };
+    } catch (error) {
+      this.failed = true;
+      if (!(error instanceof IsolatedRpcError)) {
+        const failure = storageFailure(error);
+        if (!active.signal.aborted) {
+          const { httpStatus, s3Code } = failure;
+          // Do not treat a reflected code on a gateway failure as evidence
+          // that the deployment credentials are wrong.
+          if (
+            httpStatus === 0 ||
+            httpStatus >= 500 ||
+            httpStatus === 429 ||
+            httpStatus === 408 ||
+            s3Code === "SlowDown" ||
+            s3Code === "RequestTimeout"
+          ) {
+            this.retry = true;
+            this.telemetry?.transient?.();
+          } else if (
+            [
+              "RequestTimeTooSkewed",
+              "AccessDenied",
+              "InvalidAccessKeyId",
+              "SignatureDoesNotMatch",
+              "NoSuchBucket",
+            ].includes(s3Code)
+          ) {
+            this.telemetry?.unavailable?.();
+          }
+        }
+        this.telemetry?.log.warn(
+          failure.s3Code === "RequestTimeTooSkewed"
+            ? "Object storage request failed. Check kernel and storage server clocks and NTP synchronization."
+            : "Object storage request failed",
+          failure,
+        );
+      }
+      this.lifetime.abort();
+      // Never pass vendor errors, headers, policies or response bodies back through RPC.
+      throw error instanceof IsolatedRpcError ? error : new IsolatedRpcError("failed");
+    } finally {
+      this.busy = false;
+      signal.removeEventListener("abort", cancel);
+      active.dispose();
+      if (storageDiagnostics.hasSubscribers) storageDiagnostics.publish({ action, ok });
+    }
+  }
+  private openStream(
+    source: ReadableStream<Uint8Array>,
+    size: number | undefined,
+    signal: AbortSignal,
+  ) {
+    if (!this.labels || this.streaming) return refuseStore();
+    this.streaming = true;
+    const labels = this.labels;
+    const kind = this.operation.method === "put" ? "upload" : "storage";
+    this.telemetry?.observer?.streamOpened(labels, kind);
+    this.transfer = storageStream(
+      source,
+      signal,
+      size,
+      size ?? PART_SIZE * MAX_PARTS,
+      () => this.telemetry?.observer?.streamFrame(labels, kind),
+      () => this.lifetime.abort(),
+    );
+    return this.transfer;
+  }
+
+  private async write(
+    op: Extract<StorageOperation, { method: "put" }>,
+    action: StorageStep,
+    signal: AbortSignal,
+    check: () => Promise<void>,
+  ) {
+    const { key, size, contentType } = op;
+    if (!this.transfer) {
+      const body = this.io.body;
+      if (
+        !body ||
+        (size !== undefined && size > 5 * 1024 ** 3) ||
+        (size === undefined ? action !== "beginMultipart" : action !== "put")
+      )
+        return refuseStore();
+      const source =
+        body instanceof Uint8Array
+          ? new ReadableStream<Uint8Array>({
+              start(c) {
+                c.enqueue(body);
+                c.close();
+              },
+            })
+          : body;
+      const input = this.openStream(source, size, this.lifetime.signal);
+      if (size !== undefined) {
+        if (size === 0) await input.done;
+        this.result = await this.transport.put(key, contentType, size, input.stream, signal);
+        await input.done;
+        return;
+      }
+      this.source = new MultipartSource(input.stream);
+      this.uploadId = await this.transport.begin(key, contentType, signal);
+      if (this.lifetime.signal.aborted) {
+        await this.abortUpload();
+        return refuseStore();
+      }
+      return 0;
+    }
+    const id = this.uploadId;
+    if (!id || !this.source) return refuseStore();
+    if (action === "uploadPart" && !this.source.ended) {
+      // A short final part still holds the entire backing allocation. Keep
+      // its reservation until the transport has stopped using the buffer.
+      const budget = this.budget;
+      if (!budget?.reserve(PART_SIZE)) throw new IsolatedRpcError("overloaded");
+      try {
+        const data = await this.source.next();
+        if (data.length || !this.parts.length) {
+          const PartNumber = this.parts.length + 1;
+          if (PartNumber > MAX_PARTS || (!this.source.ended && data.length !== PART_SIZE))
+            return refuseStore();
+          await check();
+          signal.throwIfAborted();
+          const ETag = await this.transport.upload(key, id, PartNumber, data, signal);
+          this.parts.push({ PartNumber, ETag });
+          this.total += data.length;
+        }
+        // Zero tells the provider to request completion. It never chooses a part or upload ID.
+        return this.source.ended ? 0 : this.parts.length;
+      } finally {
+        budget.release(PART_SIZE);
+      }
+    }
+    if (action === "abortMultipart") {
+      await this.abortUpload();
+      return refuseStore();
+    }
+    if (action !== "completeMultipart" || !this.source.ended || !this.parts.length)
+      return refuseStore();
+    await this.transfer.done;
+    if (this.total !== this.transfer.size) return refuseStore();
+    await check();
+    signal.throwIfAborted();
+    const etag = await this.transport.complete(key, id, this.parts, signal);
+    this.uploadId = undefined;
+    this.result = { key, size: this.total, contentType, ...(etag && { etag }) };
+  }
+
+  private async abortUpload() {
+    const id = this.uploadId;
+    if (id && this.operation.method === "put") {
+      this.uploadId = undefined;
+      try {
+        await this.transport.abort(this.operation.key, id);
+      } catch (error) {
+        this.telemetry?.log.warn("Object storage multipart cleanup failed", storageFailure(error));
+      }
+    }
+  }
+  private async perform(
+    action: StorageStep,
+    signal: AbortSignal,
+    check: () => Promise<void>,
+  ): Promise<number | undefined> {
+    const op = this.operation;
+    if (op.method === "put") return this.write(op, action, signal, check);
+    if (op.method === "deletePrefix") {
+      if (action === "listForDeletion" && !this.page) {
+        const { items } = await this.transport.list(op.prefix, 1000, undefined, signal);
+        if (!items.length) {
+          this.result = this.deleted;
+          return;
+        }
+        if (items[0]?.key === this.previous) return refuseStore();
+        this.page = items.map((item) => item.key);
+        this.previous = this.page[0];
+        return items.length;
+      }
+      if (action === "deletePage" && this.page) {
+        await this.transport.deletePage(this.page, signal);
+        this.deleted += this.page.length;
+        this.page = undefined;
+        return this.deleted;
+      }
+      return refuseStore();
+    }
+    if (action !== op.method) return refuseStore();
+    switch (op.method) {
+      case "head":
+        this.result = await this.transport.head(op.key, signal);
+        return;
+      case "delete":
+        await this.transport.delete(op.key, signal);
+        return;
+      case "list":
+        this.result = await this.transport.list(op.prefix, op.limit, op.cursor, signal);
+        return;
+      case "presignGet":
+      case "presignPut":
+        return;
+      case "get": {
+        if (!this.io.open) return refuseStore();
+        const result = await this.transport.get(op, signal);
+        if (!result) {
+          this.result = null;
+          return;
+        }
+        try {
+          await check();
+          signal.throwIfAborted();
+        } catch (error) {
+          void result.body.cancel().catch(() => {});
+          throw error;
+        }
+        const download = this.openStream(result.body, result.length, signal);
+        this.io.open({ head: result.head, body: download.stream });
+        await download.done;
+        return;
+      }
+      default:
+        return refuseStore();
+    }
+  }
+  async redeem(codec: Invocation, value: unknown) {
+    const op = this.operation;
+    await this.check(codec);
+    if (op.method === "uri") {
+      if (value !== `s3://${this.config.bucket}/${op.key}`) return refuseStore();
+      return value;
+    }
+    const scope = codec.laneScope();
+    const id = storageHandle(value);
+    if (
+      !this.terminal ||
+      this.busy ||
+      codec.resolveHandle(id, scope) !== this ||
+      !codec.releaseHandle(id, scope)
+    )
+      return refuseStore();
+    if (op.method !== "presignGet" && op.method !== "presignPut") return this.result;
+    try {
+      const signed = await this.transport.sign(op);
+      await this.check(codec);
+      return signed;
+    } catch {
+      throw new IsolatedRpcError("failed");
+    }
+  }
+  async close() {
+    this.failed = true;
+    this.lifetime.abort();
+    this.transfer?.fail();
+    if (this.labels && this.streaming)
+      this.telemetry?.observer?.streamClosed(
+        this.labels,
+        this.operation.method === "put" ? "upload" : "storage",
+      );
+    this.streaming = false;
+    await this.abortUpload();
+  }
+}
+
+export async function dispatchStorageStep(
+  codec: Invocation,
+  scope: CodecScope,
+  args: unknown[],
+  signal: AbortSignal,
+) {
+  if (args.length !== 2 || scope.mode !== "deployment" || scope.orgId !== undefined)
+    return refuseStore();
+  const id = storageHandle(args[0]);
+  const binding = codec.resolveHandle(id, scope);
+  if (!(binding instanceof StorageBinding)) return refuseStore();
+  return binding.step(codec, scope, id, storageStep(args[1]), signal);
+}
+
+export function storageAdapter(
+  hasUri: boolean,
+  call: <T>(op: StorageOperation, signal?: AbortSignal, io?: Transfer) => Promise<T>,
+): ObjectStore {
+  return {
+    head: (key) => call({ method: "head", key }),
+    delete: (key) => call({ method: "delete", key }),
+    list: (prefix, opts) =>
+      call({
+        method: "list",
+        prefix,
+        limit: Math.min(1000, opts?.limit ?? 1000),
+        ...(opts?.cursor !== undefined && { cursor: opts.cursor }),
+      }),
+    deletePrefix: (prefix) => call({ method: "deletePrefix", prefix }),
+    presignGet: (key, options) => call({ method: "presignGet", key, options }),
+    presignPut: (key, options) => call({ method: "presignPut", key, options }),
+    ...(hasUri && { uri: (key: string) => call<string>({ method: "uri", key }) }),
+    get: (key, opts) =>
+      new Promise<Download | null>((resolve, reject) => {
+        const link = linkSignals([opts?.signal]);
+        const completed = call<null | undefined>(
+          { method: "get", key, ...(opts?.range && { range: opts.range }) },
+          link.signal,
+          {
+            open: ({ head, body }) => {
+              const reader = body.getReader();
+              resolve({
+                head,
+                body: new ReadableStream<Uint8Array>(
+                  {
+                    async pull(c) {
+                      const chunk = await reader.read();
+                      if (chunk.done) {
+                        await completed;
+                        c.close();
+                      } else c.enqueue(chunk.value);
+                    },
+                    async cancel() {
+                      link.abort();
+                      await reader.cancel();
+                    },
+                  },
+                  { highWaterMark: 0 },
+                ),
+              });
+            },
+          },
+        );
+        void completed
+          .then((result) => {
+            if (result === null) resolve(null);
+          }, reject)
+          .finally(() => link.dispose());
+      }),
+    put: (key, body, opts) => {
+      const size = opts.size ?? (body instanceof Uint8Array ? body.byteLength : undefined);
+      return call(
+        { method: "put", key, contentType: opts.contentType, ...(size !== undefined && { size }) },
+        opts.signal,
+        { body },
+      );
+    },
+  };
+}

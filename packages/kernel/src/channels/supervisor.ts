@@ -560,24 +560,36 @@ export class ChannelSupervisor {
     // 租约丢失（LockService 记一行 `lock lost`）：中止，不释放（已不是自己的）
     lease.lost.addEventListener("abort", () => this.drop(id, h), { once: true });
     h.done = (async () => {
+      let entry: import("../extensions/inflight.js").InflightEntry | undefined;
       try {
+        entry = rt.inflight?.enter(abort.signal);
+        const live = entry?.signal ?? abort.signal;
+        const assertHeld = () => {
+          live.throwIfAborted();
+          if (lease.lost.aborted || this.held.get(id) !== h) throw new Error("Channel lease lost");
+        };
+        assertHeld();
         await rt.channel.connect({
           connectionId: id,
           config: rt.config,
           onEvent: (e) =>
             this.track(
               (async () => {
+                assertHeld();
                 await this.connections.assertProviderAvailable(rt.row.plugin);
+                assertHeld();
                 await this.inbound.onEvent(id, e);
+                assertHeld();
               })(),
             ),
-          signal: abort.signal,
+          signal: live,
         });
         if (!abort.signal.aborted) throw new Error("connect returned before it was aborted");
       } catch (err) {
         if (abort.signal.aborted) return;
         await this.failed(id, err, redact);
       } finally {
+        entry?.leave();
         // 自己结束（出错 / 提前返回）：交还租约，退避后由任一副本重试
         if (!abort.signal.aborted && this.held.get(id) === h) {
           this.held.delete(id);

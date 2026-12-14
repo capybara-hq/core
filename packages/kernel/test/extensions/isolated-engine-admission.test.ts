@@ -11,12 +11,30 @@ import {
   SandboxAdmission,
   type SchedulerTimers,
 } from "../../src/extensions/isolated/engine-admission.js";
+import { extensionContainerOptions } from "../../src/extensions/isolated/engine-policy.js";
 import { EngineVaults, VAULT_CLASS_FILE } from "../../src/extensions/isolated/engine-vaults.js";
 
 const MIB = 1024 * 1024;
 const GIB = 1024 * MIB;
 
 describe("guard capacity from the node (plan task 3.1b)", () => {
+  it.each(["standard", "stream", "control"] as const)(
+    "passes the guard's %s limits and node bounds to PID 1",
+    (cls) => {
+      const capacity = guardCapacity(
+        {
+          EXTENSION_ENGINE_CONTROL_MEMORY: "512MiB",
+          EXTENSION_ENGINE_CONTROL_CPUS: "1.25",
+        },
+        { memTotal: 8 * GIB, ncpu: 4 },
+      );
+      const { Cmd, HostConfig } = extensionContainerOptions("image", [], "owner", cls, capacity);
+      const { memoryBytes, nanoCpus } = capacity.classes[cls];
+      expect(HostConfig).toMatchObject({ Memory: memoryBytes, NanoCpus: nanoCpus });
+      expect(Cmd).toEqual([String(memoryBytes), String(nanoCpus), String(4 * GIB), "4"]);
+    },
+  );
+
   it("computes every default from the Engine's memory and CPUs", () => {
     const prod = guardCapacity({}, { memTotal: Math.round(15.1 * GIB), ncpu: 4 });
     expect(prod.budgetBytes).toBe(Math.floor(Math.round(15.1 * GIB) / 2));

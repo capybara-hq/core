@@ -127,7 +127,7 @@ export function conversationIdOf(args: { conversationId?: unknown } | null): str
   return id;
 }
 
-/** The checks `ctx.conversations.streamExternalText` makes before the call (it returns nothing). */
+/** The checks `ctx.conversations.streamExternalText` makes before its first await. */
 export function checkExternalText(args: unknown): {
   orgId: string;
   conversationId: string;

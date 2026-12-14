@@ -897,6 +897,471 @@
                     "additionalProperties": false
                   }
                 },
+                "channelCredentials": {
+                  "minItems": 1,
+                  "maxItems": 16,
+                  "type": "array",
+                  "items": {
+                    "oneOf": [
+                      {
+                        "type": "object",
+                        "properties": {
+                          "scheme": {
+                            "type": "string",
+                            "const": "slack-bot"
+                          },
+                          "operation": {
+                            "type": "string",
+                            "enum": [
+                              "channel.verify",
+                              "channel.connect",
+                              "channel.webhook",
+                              "channel.send",
+                              "channel.update",
+                              "channel.sendFile",
+                              "channel.setup.bot-token",
+                              "channel.setup.bot-scopes"
+                            ]
+                          },
+                          "purpose": {
+                            "type": "object",
+                            "properties": {
+                              "en": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 500
+                              },
+                              "zh": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 500
+                              }
+                            },
+                            "required": [
+                              "en",
+                              "zh"
+                            ],
+                            "additionalProperties": false
+                          }
+                        },
+                        "required": [
+                          "scheme",
+                          "operation",
+                          "purpose"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "scheme": {
+                            "type": "string",
+                            "const": "slack-app-probe"
+                          },
+                          "operation": {
+                            "type": "string",
+                            "const": "channel.setup.app-token"
+                          },
+                          "purpose": {
+                            "type": "object",
+                            "properties": {
+                              "en": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 500
+                              },
+                              "zh": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 500
+                              }
+                            },
+                            "required": [
+                              "en",
+                              "zh"
+                            ],
+                            "additionalProperties": false
+                          }
+                        },
+                        "required": [
+                          "scheme",
+                          "operation",
+                          "purpose"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "scheme": {
+                            "type": "string",
+                            "const": "slack-socket"
+                          },
+                          "profile": {
+                            "type": "object",
+                            "properties": {
+                              "version": {
+                                "type": "number",
+                                "const": 1
+                              },
+                              "discoveryOrigin": {
+                                "type": "string",
+                                "const": "https://slack.com"
+                              },
+                              "discoveryPath": {
+                                "type": "string",
+                                "const": "/api/apps.connections.open"
+                              },
+                              "method": {
+                                "type": "string",
+                                "const": "POST"
+                              },
+                              "selector": {
+                                "type": "string",
+                                "const": "url"
+                              },
+                              "protocol": {
+                                "type": "string",
+                                "const": "wss:"
+                              },
+                              "port": {
+                                "type": "number",
+                                "const": 443
+                              },
+                              "hostPattern": {
+                                "type": "string",
+                                "const": "^wss-(?:primary|backup|[0-9]+)\\.slack\\.com$"
+                              },
+                              "redirect": {
+                                "type": "string",
+                                "const": "error"
+                              },
+                              "pingIntervalMs": {
+                                "type": "number",
+                                "const": 5000
+                              },
+                              "initialMisses": {
+                                "type": "number",
+                                "const": 3
+                              },
+                              "pongTimeoutMs": {
+                                "type": "number",
+                                "const": 5000
+                              },
+                              "serverPingTimeoutMs": {
+                                "type": "number",
+                                "const": 30000
+                              },
+                              "activity": {
+                                "type": "string",
+                                "const": "control-frames-only"
+                              }
+                            },
+                            "required": [
+                              "version",
+                              "discoveryOrigin",
+                              "discoveryPath",
+                              "method",
+                              "selector",
+                              "protocol",
+                              "port",
+                              "hostPattern",
+                              "redirect",
+                              "pingIntervalMs",
+                              "initialMisses",
+                              "pongTimeoutMs",
+                              "serverPingTimeoutMs",
+                              "activity"
+                            ],
+                            "additionalProperties": false
+                          },
+                          "operation": {
+                            "type": "string",
+                            "const": "channel.connect"
+                          },
+                          "purpose": {
+                            "type": "object",
+                            "properties": {
+                              "en": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 500
+                              },
+                              "zh": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 500
+                              }
+                            },
+                            "required": [
+                              "en",
+                              "zh"
+                            ],
+                            "additionalProperties": false
+                          }
+                        },
+                        "required": [
+                          "scheme",
+                          "profile",
+                          "operation",
+                          "purpose"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "scheme": {
+                            "type": "string",
+                            "const": "slack-signature"
+                          },
+                          "operation": {
+                            "type": "string",
+                            "const": "channel.webhook"
+                          },
+                          "purpose": {
+                            "type": "object",
+                            "properties": {
+                              "en": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 500
+                              },
+                              "zh": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 500
+                              }
+                            },
+                            "required": [
+                              "en",
+                              "zh"
+                            ],
+                            "additionalProperties": false
+                          }
+                        },
+                        "required": [
+                          "scheme",
+                          "operation",
+                          "purpose"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "scheme": {
+                            "type": "string",
+                            "const": "lark-tenant"
+                          },
+                          "operation": {
+                            "type": "string",
+                            "enum": [
+                              "channel.verify",
+                              "channel.connect",
+                              "channel.webhook",
+                              "channel.send",
+                              "channel.update",
+                              "channel.sendFile"
+                            ]
+                          },
+                          "purpose": {
+                            "type": "object",
+                            "properties": {
+                              "en": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 500
+                              },
+                              "zh": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 500
+                              }
+                            },
+                            "required": [
+                              "en",
+                              "zh"
+                            ],
+                            "additionalProperties": false
+                          }
+                        },
+                        "required": [
+                          "scheme",
+                          "operation",
+                          "purpose"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "scheme": {
+                            "type": "string",
+                            "const": "lark-login-tenant"
+                          },
+                          "operation": {
+                            "type": "string",
+                            "enum": [
+                              "channel.verify",
+                              "channel.connect"
+                            ]
+                          },
+                          "purpose": {
+                            "type": "object",
+                            "properties": {
+                              "en": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 500
+                              },
+                              "zh": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 500
+                              }
+                            },
+                            "required": [
+                              "en",
+                              "zh"
+                            ],
+                            "additionalProperties": false
+                          }
+                        },
+                        "required": [
+                          "scheme",
+                          "operation",
+                          "purpose"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "scheme": {
+                            "type": "string",
+                            "const": "lark-event"
+                          },
+                          "operation": {
+                            "type": "string",
+                            "const": "channel.webhook"
+                          },
+                          "purpose": {
+                            "type": "object",
+                            "properties": {
+                              "en": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 500
+                              },
+                              "zh": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 500
+                              }
+                            },
+                            "required": [
+                              "en",
+                              "zh"
+                            ],
+                            "additionalProperties": false
+                          }
+                        },
+                        "required": [
+                          "scheme",
+                          "operation",
+                          "purpose"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "scheme": {
+                            "type": "string",
+                            "const": "telegram-bot"
+                          },
+                          "operation": {
+                            "type": "string",
+                            "enum": [
+                              "channel.verify",
+                              "channel.connect",
+                              "channel.webhook",
+                              "channel.send",
+                              "channel.update",
+                              "channel.sendFile"
+                            ]
+                          },
+                          "purpose": {
+                            "type": "object",
+                            "properties": {
+                              "en": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 500
+                              },
+                              "zh": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 500
+                              }
+                            },
+                            "required": [
+                              "en",
+                              "zh"
+                            ],
+                            "additionalProperties": false
+                          }
+                        },
+                        "required": [
+                          "scheme",
+                          "operation",
+                          "purpose"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "scheme": {
+                            "type": "string",
+                            "const": "telegram-secret-header"
+                          },
+                          "operation": {
+                            "type": "string",
+                            "const": "channel.webhook"
+                          },
+                          "purpose": {
+                            "type": "object",
+                            "properties": {
+                              "en": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 500
+                              },
+                              "zh": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 500
+                              }
+                            },
+                            "required": [
+                              "en",
+                              "zh"
+                            ],
+                            "additionalProperties": false
+                          }
+                        },
+                        "required": [
+                          "scheme",
+                          "operation",
+                          "purpose"
+                        ],
+                        "additionalProperties": false
+                      }
+                    ]
+                  }
+                },
                 "credentialPlacements": {
                   "minItems": 1,
                   "maxItems": 32,
@@ -906,6 +1371,10 @@
                       {
                         "type": "object",
                         "properties": {
+                          "platformCredential": {
+                            "type": "boolean",
+                            "const": true
+                          },
                           "id": {
                             "type": "string",
                             "pattern": "^[a-z][a-z0-9-]{0,39}$"
@@ -915,34 +1384,60 @@
                             "enum": [
                               "directory.listMembers",
                               "web-search.search",
-                              "web-fetch.fetch"
+                              "web-fetch.fetch",
+                              "model-provider.listModels",
+                              "model-provider.stream",
+                              "model-provider.embed",
+                              "model-provider.generateImage"
                             ]
                           },
                           "destination": {
-                            "oneOf": [
+                            "anyOf": [
                               {
-                                "type": "object",
-                                "properties": {
-                                  "kind": {
-                                    "type": "string",
-                                    "const": "origin"
+                                "oneOf": [
+                                  {
+                                    "type": "object",
+                                    "properties": {
+                                      "kind": {
+                                        "type": "string",
+                                        "const": "origin"
+                                      },
+                                      "origin": {
+                                        "type": "string"
+                                      }
+                                    },
+                                    "required": [
+                                      "kind",
+                                      "origin"
+                                    ],
+                                    "additionalProperties": false
                                   },
-                                  "origin": {
-                                    "type": "string"
+                                  {
+                                    "type": "object",
+                                    "properties": {
+                                      "kind": {
+                                        "type": "string",
+                                        "const": "config-url"
+                                      },
+                                      "field": {
+                                        "type": "string",
+                                        "maxLength": 160
+                                      }
+                                    },
+                                    "required": [
+                                      "kind",
+                                      "field"
+                                    ],
+                                    "additionalProperties": false
                                   }
-                                },
-                                "required": [
-                                  "kind",
-                                  "origin"
-                                ],
-                                "additionalProperties": false
+                                ]
                               },
                               {
                                 "type": "object",
                                 "properties": {
                                   "kind": {
                                     "type": "string",
-                                    "const": "config-url"
+                                    "const": "model-endpoint"
                                   },
                                   "field": {
                                     "type": "string",
@@ -1073,6 +1568,10 @@
                       {
                         "type": "object",
                         "properties": {
+                          "platformCredential": {
+                            "type": "boolean",
+                            "const": true
+                          },
                           "id": {
                             "type": "string",
                             "pattern": "^[a-z][a-z0-9-]{0,39}$"
@@ -1082,7 +1581,11 @@
                             "enum": [
                               "directory.listMembers",
                               "web-search.search",
-                              "web-fetch.fetch"
+                              "web-fetch.fetch",
+                              "model-provider.listModels",
+                              "model-provider.stream",
+                              "model-provider.embed",
+                              "model-provider.generateImage"
                             ]
                           },
                           "destination": {
@@ -1550,6 +2053,77 @@
                             "profileUrl",
                             "expectedTenantField",
                             "requiredClaims"
+                          ],
+                          "additionalProperties": false
+                        },
+                        {
+                          "type": "object",
+                          "properties": {
+                            "kind": {
+                              "type": "string",
+                              "const": "lark-profile"
+                            },
+                            "profileUrl": {
+                              "type": "string",
+                              "maxLength": 320
+                            },
+                            "envelope": {
+                              "type": "string",
+                              "const": "data"
+                            },
+                            "requiredClaims": {
+                              "type": "array",
+                              "prefixItems": [
+                                {
+                                  "type": "string",
+                                  "const": "open_id"
+                                },
+                                {
+                                  "type": "string",
+                                  "const": "tenant_key"
+                                }
+                              ],
+                              "items": false,
+                              "minItems": 2,
+                              "maxItems": 2
+                            },
+                            "tenantTokenUrl": {
+                              "type": "string",
+                              "maxLength": 320
+                            },
+                            "tenantQueryUrl": {
+                              "type": "string",
+                              "maxLength": 320
+                            },
+                            "purpose": {
+                              "type": "object",
+                              "properties": {
+                                "en": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "maxLength": 160
+                                },
+                                "zh": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "maxLength": 160
+                                }
+                              },
+                              "required": [
+                                "en",
+                                "zh"
+                              ],
+                              "additionalProperties": false
+                            }
+                          },
+                          "required": [
+                            "kind",
+                            "profileUrl",
+                            "envelope",
+                            "requiredClaims",
+                            "tenantTokenUrl",
+                            "tenantQueryUrl",
+                            "purpose"
                           ],
                           "additionalProperties": false
                         }
@@ -2100,6 +2674,13 @@
           "type": "object",
           "properties": {
             "deployment": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {}
+            },
+            "channel": {
               "type": "object",
               "propertyNames": {
                 "type": "string"

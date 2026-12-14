@@ -42,7 +42,11 @@ import { useCatalogErrorLines } from "./CatalogParts";
 import { useCapabilityLabel } from "./ExtensionTabs";
 import { FormError } from "./form-error";
 import { PermissionReview as LegacyPermissionDetails } from "./PermissionReview";
-import { PermissionReviewSections, useAcknowledgeLabel } from "./plugins/review/PermissionReview";
+import {
+  PermissionReviewSections,
+  useAcknowledgeLabel,
+  usePlatformCredentialConsent,
+} from "./plugins/review/PermissionReview";
 import { useAdminThemeName, useThemeImpactGroup } from "./ThemeImpact";
 
 const optVersion = (v: string | null) => (v === null ? "—" : versionLabel(v));
@@ -109,7 +113,8 @@ export function PlatformUpdateDialog({
     target !== undefined &&
     target.blocked === undefined &&
     target.consent.kind === "review" &&
-    target.acknowledge.length > 0
+    (target.acknowledge.length > 0 ||
+      target.display.rows.some((row) => row.platformCredential && row.change !== "withdrawn"))
       ? { hash: target.hash, acknowledge: target.acknowledge, display: target.display }
       : undefined;
   const needsAck = review !== undefined;
@@ -118,7 +123,12 @@ export function PlatformUpdateDialog({
   const [warningsReadFor, setWarningsReadFor] = useState<string>();
   const warningsPending =
     needsAck && warnings.some((w) => w.sensitive) && warningsReadFor !== review.hash;
-  const acknowledged = needsAck && acked === review.hash;
+  const realmChecked = needsAck && acked === review.hash;
+  const platform = usePlatformCredentialConsent(
+    review,
+    realmChecked ? { reviewHash: review.hash, realms: review.acknowledge } : undefined,
+  );
+  const acknowledged = platform.ack !== undefined;
   const { mutateAsync: ask } = previewIt;
   const load = useCallback(
     () =>
@@ -134,16 +144,15 @@ export function PlatformUpdateDialog({
     void load();
   }, [load]);
   const confirm = async () => {
-    if (preview === null) return;
+    if (preview === null || (needsAck && (!acknowledged || warningsPending))) return;
     setError(undefined);
     setNotice(undefined);
     try {
       const r = await update.mutateAsync({
         diffHash: preview.diffHash,
-        ...(review !== undefined &&
-          acknowledged && {
-            fullAccessAcknowledgement: { reviewHash: review.hash, realms: review.acknowledge },
-          }),
+        ...(platform.ack && {
+          fullAccessAcknowledgement: platform.ack,
+        }),
       });
       toast.success(t("done", { name, version: versionLabel(version) }));
       if (r.extensionLeftDisabled !== undefined) {
@@ -204,10 +213,13 @@ export function PlatformUpdateDialog({
         )}
         {review !== undefined && (
           <Stack gap={12}>
-            <Callout tone="warn">
-              {t("fullAccess", { realms: acknowledgeLabel.realms(review.acknowledge) })}
-            </Callout>
+            {review.acknowledge.length > 0 && (
+              <Callout tone="warn">
+                {t("fullAccess", { realms: acknowledgeLabel.realms(review.acknowledge) })}
+              </Callout>
+            )}
             <PermissionReviewSections
+              platformConsent={platform.control}
               review={review}
               version={preview?.extension?.to ?? undefined}
               privateEndpoints={target?.privateEndpoints}
@@ -228,12 +240,14 @@ export function PlatformUpdateDialog({
                 onChange={(value) => setWarningsReadFor(value ? review.hash : undefined)}
               />
             )}
-            <Checkbox
-              label={acknowledgeLabel(review.acknowledge)}
-              checked={acknowledged}
-              disabled={update.isPending}
-              onChange={(value) => setAcked(value ? review.hash : undefined)}
-            />
+            {review.acknowledge.length > 0 && (
+              <Checkbox
+                label={acknowledgeLabel(review.acknowledge)}
+                checked={realmChecked}
+                disabled={update.isPending}
+                onChange={(value) => setAcked(value ? review.hash : undefined)}
+              />
+            )}
           </Stack>
         )}
         {target?.blocked !== undefined && <Callout tone="warn">{t("fullAccessBlocked")}</Callout>}

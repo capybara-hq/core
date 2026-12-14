@@ -1,0 +1,159 @@
+import { type ConversationsCtx, CtxReadError } from "@capybara-hq/plugin-sdk";
+import { z } from "zod";
+import {
+  issueTargetHandles,
+  runTargetMirror,
+  type TargetDispatch,
+} from "./codecs/conversation-target.js";
+import { CODEC_CREDIT_BYTES } from "./codecs/framing.js";
+import {
+  type CodecInvocation,
+  type CodecScope,
+  CodecSink,
+  type CodecSinkBudget,
+  codecValue,
+} from "./codecs/index.js";
+import { inlineLimit, parseBytes, targetFields, transferLimit } from "./codecs/target-wire.js";
+import { IsolatedRpcError, RpcByteChunk } from "./rpc-frame.js";
+
+const writeMethod = z.enum(["appendExternal", "setExternalState", "streamExternalText"]);
+const chunkHeader = z.strictObject({
+  transfer: z.string().uuid(),
+  offset: z.number().int().nonnegative(),
+  total: z.number().int().min(1).max(transferLimit),
+});
+class Input {
+  offset = 0;
+  constructor(readonly bytes: Buffer) {}
+}
+function refuse(): never {
+  throw new IsolatedRpcError("refused");
+}
+
+/** One broker endpoint per dispatch. Only the kernel selects the method and the dispatch owner. */
+export class TargetExchange {
+  private cachedRequest?: ReturnType<TargetExchange["buildRequest"]>;
+  private upload?: { key: string; offset: number; sink: CodecSink } | undefined;
+  constructor(
+    private readonly codec: CodecInvocation<unknown, unknown>,
+    private readonly dispatch: TargetDispatch,
+    private readonly extension: string,
+    private readonly signal: AbortSignal,
+    private readonly budget: CodecSinkBudget | undefined,
+  ) {
+    codec.signal.addEventListener("abort", () => this.discardUpload(), { once: true });
+  }
+
+  private discardUpload() {
+    const upload = this.upload;
+    this.upload = undefined;
+    upload?.sink.close();
+  }
+
+  request() {
+    this.codec.remainingMs();
+    this.signal.throwIfAborted();
+    this.cachedRequest ??= this.buildRequest();
+    return this.cachedRequest;
+  }
+
+  private buildRequest() {
+    const { codec, dispatch, signal, extension } = this;
+    const handles = issueTargetHandles(
+      codec,
+      { extension, signal, check: () => signal.throwIfAborted() },
+      dispatch,
+    );
+    const fields = targetFields(dispatch.method, dispatch.args);
+    const bytes = Buffer.from(JSON.stringify(fields));
+    if (bytes.length > transferLimit) refuse();
+    const input =
+      bytes.length > inlineLimit
+        ? { pull: codec.issueHandle(new Input(bytes)), size: bytes.length }
+        : { fields };
+    return { ...handles, input };
+  }
+
+  async callback(
+    name: string,
+    args: unknown[],
+    requester: CodecScope,
+    ctx: ConversationsCtx,
+    signal: AbortSignal,
+  ) {
+    try {
+      return await this.receive(name, args, requester, ctx, signal);
+    } catch (error) {
+      this.discardUpload();
+      throw error;
+    }
+  }
+
+  private async receive(
+    name: string,
+    args: unknown[],
+    requester: CodecScope,
+    ctx: ConversationsCtx,
+    signal: AbortSignal,
+  ) {
+    const { codec, extension, dispatch } = this;
+    this.signal.throwIfAborted();
+    signal.throwIfAborted();
+    const [id, operation, value, chunk] = args;
+    if (typeof id !== "string") refuse();
+    if (name === "target.read" && args.length === 2) {
+      const input = codec.resolveHandle(id, requester);
+      if (!(input instanceof Input) || operation !== input.offset) refuse();
+      const part = input.bytes.subarray(input.offset, input.offset + CODEC_CREDIT_BYTES);
+      input.offset += part.length;
+      if (input.offset === input.bytes.length) codec.releaseHandle(id, requester);
+      return new RpcByteChunk({}, part);
+    }
+    if (dispatch.method === "targets" || dispatch.method === "deleted") refuse();
+    const method = codecValue(writeMethod, operation);
+    return runTargetMirror(codec, requester, extension, dispatch.method, id, async () => {
+      let body = value;
+      if (name === "target.chunk" && args.length === 4 && chunk instanceof Uint8Array) {
+        const { transfer, offset, total } = codecValue(chunkHeader, value);
+        const key = JSON.stringify([id, method, transfer, total]);
+        if (!this.upload && offset === 0)
+          this.upload = { key, offset: 0, sink: new CodecSink(total, this.budget) };
+        const upload = this.upload;
+        if (
+          !upload ||
+          upload.key !== key ||
+          offset !== upload.offset ||
+          chunk.length !== Math.min(CODEC_CREDIT_BYTES, total - offset)
+        )
+          refuse();
+        upload.sink.write(chunk);
+        upload.offset += chunk.length;
+        if (upload.offset < total) return null;
+        try {
+          body = parseBytes(upload.sink.take());
+        } finally {
+          this.discardUpload();
+        }
+      } else {
+        if (name !== "target.write" || args.length !== 3) refuse();
+        // Writes are serialized by the child. A complete inline write abandons any partial body.
+        this.discardUpload();
+      }
+      try {
+        // These are the instance's gated ctx methods. They recheck the live row and the
+        // provides lease after queueing and inside the durable transactions.
+        await ctx[method](body as never);
+        return null;
+      } catch (error) {
+        if (
+          error instanceof CtxReadError &&
+          (error.code === "org_disabled" ||
+            error.code === "invalid_args" ||
+            error.code === "external_event_limit")
+        )
+          return error.code;
+        throw error;
+      }
+    });
+  }
+}

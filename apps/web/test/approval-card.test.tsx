@@ -1313,11 +1313,14 @@ it.each([
     const request = await signingRequest(kind, subject);
     request.statement.text.en = "Allow /project";
     request.challenge = await statementChallenge(request.statement);
-    stubApi(machineRoutes());
+    stubApi({
+      ...machineRoutes(),
+      "GET /api/v1/orgs/o1/devices": () => json(200, { items: [{ id: "e1", name: "Laptop" }] }),
+    });
     renderPage(<SigningCard orgId="o1" deviceId="e1" request={request} />);
     await screen.findByText("Allow /project");
     for (const value of fields) expect(screen.getByText(value)).toBeTruthy();
-    expect(screen.getByText("e1")).toBeTruthy();
+    expect(await screen.findByText("Laptop · e1")).toBeTruthy();
   },
 );
 it.each(["never", "unpinned"])(

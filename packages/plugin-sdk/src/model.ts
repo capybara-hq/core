@@ -595,16 +595,21 @@ export class ModelError extends Error {
 }
 
 /**
- * Options of a model call made for an organization.
- * `config` is the extension's effective deployment config for this org: the platform's deployment
- * config with the org's copy applied to the overridable fields (every field not marked
- * `platformOnly`), or the platform's config (equal to `ctx.config`) while the org follows it. Use
- * it, not `ctx.config`, for work done for this org. Both are absent on a call not made for an org,
- * such as a conformance run.
+ * The effective config for the caller's org, or platform config for deployment discovery.
+ * For org calls, use this config with its org overrides instead of ctx.config.
+ * A standalone conformance run may omit both orgId and config.
  */
 export interface ModelCallOptions {
   orgId?: string;
   config?: unknown;
+  /** Cancellation for catalog discovery. Streaming, embedding and image calls require it. */
+  signal?: AbortSignal;
+  /**
+   * Present in isolation. Config contains only public fields. Each flag names a secret field
+   * and reports whether it has a value for this invocation (only the selected key for a
+   * model-endpoint placement). Use ctx.secrets.configReference for each authenticated fetch.
+   */
+  credentialPresent?: Readonly<Record<string, boolean>>;
 }
 
 export interface EmbedRequest {

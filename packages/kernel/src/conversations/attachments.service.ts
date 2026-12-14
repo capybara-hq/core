@@ -671,17 +671,15 @@ export class AttachmentsService {
       .where("id", "in", [...ids])
       .execute();
     const store = this.storage.kernel(orgId);
-    return new Map(
-      rows.map((r) => [
-        r.id,
-        {
-          size: Number(r.size),
-          pages: r.pages,
-          etag: r.etag,
-          uri: store.uri?.(r.object_key) ?? `capybara://attachments/${r.id}`,
-        },
-      ]),
-    );
+    const result = new Map<string, MediaInfo>();
+    for (const r of rows)
+      result.set(r.id, {
+        size: Number(r.size),
+        pages: r.pages,
+        etag: r.etag,
+        uri: (await store.uri?.(r.object_key)) ?? `capybara://attachments/${r.id}`,
+      });
+    return result;
   }
 
   /**

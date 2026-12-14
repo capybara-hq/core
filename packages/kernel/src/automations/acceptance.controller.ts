@@ -1,6 +1,12 @@
 import { Controller, Get, HttpCode, Inject, Post, Put } from "@nestjs/common";
 import type { z } from "zod";
-import { CurrentPrincipal, type Principal, requireUser } from "../identity/principal.js";
+import {
+  CurrentPrincipal,
+  type Principal,
+  patTokenId,
+  requireUser,
+  SessionOnly,
+} from "../identity/principal.js";
 import { ZBody, ZParam, ZQuery } from "../infra/validation/zod-params.js";
 import { CurrentOrg, OrgAction, type OrgContext } from "../orgs/org.guard.js";
 import {
@@ -50,10 +56,11 @@ export class AcceptanceController {
     @ZBody(AutomationAcceptanceBodyDto) body: z.infer<typeof AutomationAcceptanceBody>,
   ): Promise<AcceptanceRulesView> {
     const p = requireUser(principal);
-    return this.acceptance.setRules(org.orgId, p.account.id, body.rules);
+    return this.acceptance.setRules(org.orgId, p.account.id, body.rules, patTokenId(p));
   }
 
   @Post("offers/:id/accept")
+  @SessionOnly()
   @OrgAction("automations.use")
   @HttpCode(200)
   async accept(

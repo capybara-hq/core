@@ -18,6 +18,8 @@ import {
   hasUnsupportedHost,
   isPendingRevision,
   type PermissionInventoryEntry,
+  pendingCandidate,
+  reviewCandidate,
 } from "../../lib/admin-permission-inventory";
 import {
   type CatalogItemVersion,
@@ -153,14 +155,16 @@ export function realmsOfDisclosure(
 export function revisionGrants(entry: PermissionInventoryEntry | undefined): RevisionGrant[] {
   if (entry === undefined) return [];
   // a host that cannot isolate it: no consent can let it run there, so no confirm link
-  const confirm = hasUnsupportedHost(entry)
-    ? {}
-    : { confirmHref: extensionPermissionConfirmHref(entry.plugin) };
+  const confirm =
+    hasUnsupportedHost(entry) && !reviewCandidate(entry)
+      ? {}
+      : { confirmHref: extensionPermissionConfirmHref(entry.plugin) };
   const out: RevisionGrant[] = [];
   const pending = isPendingRevision(entry);
   if (entry.approved !== null)
     out.push({ version: entry.approved.version, state: "approved", running: true });
-  const installedWaits = pending && (entry.approved !== null || entry.candidate === null);
+  const candidate = pendingCandidate(entry);
+  const installedWaits = pending && (!entry.decision.wouldServe || candidate === null);
   out.push({
     version: entry.revision.version,
     state: installedWaits
@@ -169,10 +173,15 @@ export function revisionGrants(entry: PermissionInventoryEntry | undefined): Rev
         ? "partiallyRevoked"
         : "approved",
     running: entry.approved === null && !installedWaits,
-    ...(installedWaits && confirm),
+    ...(installedWaits && !reviewCandidate(entry) && confirm),
   });
-  if (entry.candidate !== null && entry.candidate.version !== entry.revision.version)
-    out.push({ version: entry.candidate.version, state: "pending", running: false, ...confirm });
+  if (candidate)
+    out.push({
+      version: candidate.version,
+      state: "pending",
+      running: false,
+      ...(reviewCandidate(entry) && confirm),
+    });
   return out;
 }
 

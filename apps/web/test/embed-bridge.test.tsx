@@ -218,6 +218,24 @@ describe("createEmbedBridge", () => {
     expect(opts.onToast).toHaveBeenCalledWith("Saved");
   });
 
+  it("rotates the viewer proof and embed together and clears a missing proof", async () => {
+    const fetchToken = vi
+      .fn()
+      .mockResolvedValueOnce({ token: "first", viewerProof: "one", expiresIn: 300 })
+      .mockResolvedValueOnce({ token: "next", viewerProof: "two", expiresIn: 300 })
+      .mockResolvedValueOnce({ token: "plain", expiresIn: 300 });
+    const { bridge, clock, posted } = setup({ fetchToken });
+    await bridge.start();
+    bridge.loaded();
+    expect(posted.at(-1)).toMatchObject({ type: "init", token: "first", viewerProof: "one" });
+    await clock.advance(240_000);
+    await flush();
+    expect(posted.at(-1)).toMatchObject({ type: "token", token: "next", viewerProof: "two" });
+    await clock.advance(240_000);
+    await flush();
+    expect(posted.at(-1)).toEqual({ protocol: EMBED_PROTOCOL, type: "token", token: "plain" });
+  });
+
   it("续期在过期前 60 秒发出（假时钟），之后按新的过期时间继续", async () => {
     const { bridge, clock, posted, fetchToken } = setup();
     await bridge.start();
@@ -246,12 +264,12 @@ describe("createEmbedBridge", () => {
     // no timer had to run
     expect(fetchToken).toHaveBeenCalledTimes(2);
     expect(posted.at(-1)).toEqual({ protocol: EMBED_PROTOCOL, type: "token", token: "tok-2" });
-    // a second report right after is ignored, one after the cool-down renews again
+    // More reports queue exactly one renewal at the end of the cooldown.
     bridge.receive({ source: frame, data: child({ type: "token-expired" }) });
     await flush();
     expect(fetchToken).toHaveBeenCalledTimes(2);
-    await clock.advance(EMBED_EXPIRED_MIN_MS);
     bridge.receive({ source: frame, data: child({ type: "token-expired" }) });
+    await clock.advance(EMBED_EXPIRED_MIN_MS);
     await flush();
     expect(fetchToken).toHaveBeenCalledTimes(3);
     // only from this iframe, and only the bare message

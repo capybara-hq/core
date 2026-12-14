@@ -243,13 +243,13 @@ export interface UpdateTaskInput {
 }
 
 /**
- * Where a grant write comes from: `fromSession` only for a person in a signed-in web session (not a
+ * Where a grant write comes from: `session` only for a person in a signed-in web session (not a
  * personal access token, the Platform tool or the automation tools). Network domains are approved
  * only there (network ask-to-allow spec §8.1): an agent must never pre-approve a domain for itself.
  */
-export interface GrantWriteSource {
-  fromSession?: boolean;
-}
+export type GrantWriteSource = {
+  approvedBy: "session" | "personal-confirmation" | "none";
+};
 
 /** The refusal of a network grant written outside a person's web session. */
 const NETWORK_GRANT_NEEDS_PERSON = "Network domains are approved on the task page by a person.";
@@ -375,9 +375,9 @@ export class AutomationsService {
   async create(
     orgId: string,
     accountId: string,
+    source: GrantWriteSource,
     input: CreateTaskInput,
     browserTimeZone?: string,
-    source: GrantWriteSource = {},
   ): Promise<Automation> {
     const { role } = await this.orgLock.lockAndAuthorize(orgId, accountId, "automations.use");
     const t = this.db.db;
@@ -528,6 +528,7 @@ export class AutomationsService {
           ...(g.connectorId !== null && { connectorId: g.connectorId }),
         })),
         null,
+        { approvedBy: "revalidation" },
       );
       for (const g of regranted) await this.store.addGrant(t, task.id, g);
     }
@@ -1155,7 +1156,7 @@ export class AutomationsService {
 
   /**
    * Creator only; each grant is checked as at create (spec §7); network domains only from a web
-   * session (`source.fromSession`).
+   * session (`source.approvedBy === "session"`).
    */
   @Transactional()
   async addGrants(
@@ -1163,7 +1164,7 @@ export class AutomationsService {
     accountId: string,
     id: string,
     grants: GrantInput[],
-    source: GrantWriteSource = {},
+    source: GrantWriteSource,
   ): Promise<AutomationGrant[]> {
     const { role } = await this.orgLock.lockAndAuthorize(orgId, accountId, "automations.use");
     const t = this.db.db;
@@ -1677,10 +1678,10 @@ export class AutomationsService {
    * refused by {@link networkGrantRefusal} against the org's effective egress and the summary of
    * `deviceId`, the task's device (null: none can be determined, the device rule is skipped),
    * stored with `spec_hash` `network` and no connector (plan P-D7), and only when
-   * `source.fromSession` (a person on the task page; never a token, the Platform tool or the
+   * `source.approvedBy === "session"` (a person on the task page; never a token, the Platform tool or the
    * automation tools). Each git push key (`git:push`, `git:push:<owner>/<repo>`, the repository
    * lower-cased) is refused by {@link gitGrantRefusal} and stored with `spec_hash` `git` and no
-   * connector, also only when `source.fromSession`. Duplicates keep the last.
+   * connector, also only when `source.approvedBy === "session"`. Duplicates keep the last.
    */
   private async resolveGrants(
     orgId: string,
@@ -1688,13 +1689,13 @@ export class AutomationsService {
     agent: AgentView,
     grants: readonly GrantInput[],
     _deviceId: string | null,
-    source: GrantWriteSource = {},
+    source: GrantWriteSource | { approvedBy: "revalidation" },
   ): Promise<AutomationGrant[]> {
     if (grants.length === 0) return [];
     const out = new Map<string, AutomationGrant>();
     const network = grants.filter((g) => isNetworkGrantKey(g.toolKey));
     if (network.length > 0) {
-      if (source.fromSession !== true) throw grantNotAllowed(NETWORK_GRANT_NEEDS_PERSON);
+      if (source.approvedBy !== "session") throw grantNotAllowed(NETWORK_GRANT_NEEDS_PERSON);
       const ctx = await this.networkGrantContext(orgId);
       for (const g of network) {
         if (g.connectorId !== undefined) {
@@ -1710,7 +1711,7 @@ export class AutomationsService {
     const git = grants.filter((g) => isGitGrantKey(g.toolKey));
     if (git.length > 0) {
       // a push is the creator's decision, never an agent's or a token's (as network domains)
-      if (source.fromSession !== true) throw grantNotAllowed(GIT_GRANT_NEEDS_PERSON);
+      if (source.approvedBy !== "session") throw grantNotAllowed(GIT_GRANT_NEEDS_PERSON);
       const gitDenials = await readOrgGitPushDenials(this.db.db, orgId);
       for (const g of git) {
         if (g.connectorId !== undefined) {
@@ -1724,6 +1725,13 @@ export class AutomationsService {
     }
     const toolGrants = grants.filter((g) => !isNonToolGrantKey(g.toolKey));
     if (toolGrants.length === 0) return [...out.values()];
+    if (
+      source.approvedBy !== "session" &&
+      source.approvedBy !== "personal-confirmation" &&
+      source.approvedBy !== "revalidation"
+    ) {
+      throw new ApiError("auth.session_required", "Use a web session to approve automation tools");
+    }
     const d = agent.definition;
     const { tools } = await this.tools.forAgent(orgId, {
       disabledTools: d.disabledTools ?? [],

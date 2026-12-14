@@ -1,11 +1,18 @@
-import type { IdentityExchangeReference, IdentitySource } from "@capybara-hq/plugin-sdk";
+import type {
+  BrokeredObjectStore,
+  IdentityExchangeReference,
+  IdentitySource,
+} from "@capybara-hq/plugin-sdk";
 import {
   type BrokeredPushProvider,
+  type Channel,
   CONNECTOR_EXTENSION_POINT,
   COUNTER_PROVIDER_METHODS,
   type Connector,
   type ContextProvider,
+  type ConversationTarget,
   type CounterProvider,
+  configJsonSchema,
   type Directory,
   type ExtensionContext,
   type FilePreviewArgs,
@@ -22,6 +29,7 @@ import {
   type WebSearchProvider,
 } from "@capybara-hq/plugin-sdk";
 import { deepFreeze } from "../deep-freeze.js";
+import { runChannel } from "./child-channel.js";
 import type { ChildConnectorSessions } from "./child-connector.js";
 import { bodyPuller, childRouteSocket, responseWriter } from "./child-http.js";
 import {
@@ -30,6 +38,7 @@ import {
   ISOLATED_STREAM_CHUNK,
 } from "./child-protocol.js";
 import type { InvokeBroker } from "./child-streams.js";
+import { methods as channelMethods } from "./codecs/channel.js";
 import { contextReply, contextRequest } from "./codecs/context.js";
 import { counterReadRequest, counterRequest } from "./codecs/counter.js";
 import { directoryReply, directoryRequest } from "./codecs/directory.js";
@@ -43,8 +52,17 @@ import {
   identityCallbackReply,
   identityCallbackRequest,
 } from "./codecs/identity-source.js";
+import {
+  refuseStore,
+  storageHandle,
+  storageOperation,
+  storageProgress,
+  storageRequest,
+  storageStep,
+} from "./codecs/object-store.js";
 import { configuredReply, providerConfig } from "./codecs/provider-config.js";
 import { pushApps, pushChildAppsRequest, pushChildRequest } from "./codecs/push-provider.js";
+import { type ChildTarget, targetMethods } from "./codecs/target-wire.js";
 import { triggerLinkRequest, triggerVisibilityRequest } from "./codecs/trigger-source.js";
 import { fetchRequest, runFetch } from "./codecs/web-fetch.js";
 import { runSearch, searchRequest } from "./codecs/web-search.js";
@@ -77,6 +95,7 @@ export class ChildRegistrationLedger {
     private readonly invocationBroker?: InvokeBroker,
     /** The lane's connector sessions: `connector@1` registers only where the child has them. */
     private readonly connectors?: ChildConnectorSessions,
+    private readonly target?: ChildTarget,
   ) {}
 
   get declarations(): ChildCallback[] {
@@ -215,6 +234,20 @@ export class ChildRegistrationLedger {
               id,
               ([arg], signal, config) => {
                 const call = ChildRegistrationLedger.withCall<SetupCheckArgs>(arg, signal, config);
+                const broker = this.invocationBroker;
+                if (
+                  call.target.kind === "channel-connection" &&
+                  call.target.credentialPresent &&
+                  broker
+                ) {
+                  return def.run({
+                    ...call,
+                    target: {
+                      ...call.target,
+                      probe: (signal) => broker("channel", "probe", [], signal),
+                    },
+                  });
+                }
                 return def.run(
                   call.target?.kind === "extension-deployment"
                     ? { ...call, target: { ...call.target, config } }
@@ -263,11 +296,99 @@ export class ChildRegistrationLedger {
         },
       },
       provide: (point, impl) => {
+        if (point === "conversation-target@1") {
+          const provider = impl as ConversationTarget;
+          const target = this.target;
+          if (!target || !targetMethods.every((method) => typeof provider?.[method] === "function"))
+            throw new Error("Invalid conversation target");
+          this.add(
+            { kind: "conversation-target", id: "conversation-target" },
+            targetMethods.map((method) => [
+              `conversation-target.${method}`,
+              ([value], signal, config) => target.invoke(provider, method, value, signal, config),
+            ]),
+          );
+          return;
+        }
         if (point === CONNECTOR_EXTENSION_POINT) {
           if (!this.connectors) throw new Error("Invalid connector");
           // one connector per extension: its handler IDs are fixed
           const { descriptor, handlers } = this.connectors.register(impl as Connector);
           this.add(descriptor, handlers);
+          return;
+        }
+        if (point === "object-store@1") {
+          const provider = impl as BrokeredObjectStore;
+          const broker = this.invocationBroker;
+          if (
+            !broker ||
+            provider?.transport !== "s3" ||
+            typeof provider.execute !== "function" ||
+            (provider.uri !== undefined && typeof provider.uri !== "function")
+          )
+            throw new Error("Invalid brokered object store");
+          this.add(
+            { kind: "object-store", id: "object-store", transport: "s3", uri: !!provider.uri },
+            [
+              [
+                "object-store",
+                async (args, signal) => {
+                  if (args.length !== 1) return refuseStore();
+                  const request = storageRequest(args[0]);
+                  const op = storageOperation(request.operation);
+                  if (op.method === "uri") {
+                    if (!provider.uri) return refuseStore();
+                    return provider.uri(op.key);
+                  }
+                  return storageHandle(
+                    await provider.execute(
+                      op,
+                      async (action) =>
+                        storageProgress(
+                          await broker(
+                            "objectStore",
+                            "step",
+                            [request.handle, storageStep(action)],
+                            signal,
+                          ),
+                        ),
+                      signal,
+                    ),
+                  );
+                },
+              ],
+            ],
+          );
+          return;
+        }
+        if (point === "channel@1") {
+          const provider = impl as Channel;
+          const broker = this.invocationBroker;
+          if (
+            !broker ||
+            !provider?.connectionSchema ||
+            !!provider.features.files !== (typeof provider.sendFile === "function") ||
+            (provider.webhook !== undefined && typeof provider.webhook.handle !== "function") ||
+            [provider.verify, provider.connect, provider.send, provider.update].some(
+              (fn) => typeof fn !== "function",
+            )
+          )
+            throw new Error("Invalid channel");
+          const descriptor = {
+            kind: "channel" as const,
+            id: "channel" as const,
+            schema: configJsonSchema(provider.connectionSchema),
+            features: provider.features,
+            webhook: !!provider.webhook,
+            sendFile: !!provider.sendFile,
+          };
+          this.add(
+            descriptor,
+            channelMethods(descriptor).map((method) => [
+              `channel.${method}`,
+              ([value], signal) => runChannel(provider, method, value, signal, broker),
+            ]),
+          );
           return;
         }
         if (point === "directory@1") {

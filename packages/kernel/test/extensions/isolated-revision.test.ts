@@ -28,6 +28,7 @@ import { KernelConfigSchema } from "../../src/config/schema.js";
 import type { KernelExtensionContext } from "../../src/ctx/create-ctx.js";
 import type { ExtensionDbCredentials } from "../../src/db/extension-db-pool.js";
 import { isolatedConfigFingerprint } from "../../src/extensions/effective-config.js";
+import { assertIsolatedSection } from "../../src/extensions/isolated/admission.js";
 import type { IsolatedInvocationGrant } from "../../src/extensions/isolated/authorization.js";
 import { createChildSession } from "../../src/extensions/isolated/child-session.js";
 import { counterCodec } from "../../src/extensions/isolated/codecs/counter.js";
@@ -236,7 +237,7 @@ async function fixture(
     },
     revision: "reviewed-digest",
     section: reviewedSection,
-    ...(identity && { grant: { identitySourceFixture: true } }),
+    ...(identity && { grant: { identitySourceFixture: true, channelFixture: true } }),
     identity: {
       login: "extension_login",
       url: "postgresql://extension_login:dedicated-password@localhost/db",
@@ -2060,4 +2061,361 @@ it.each([
     await adapter.dispose();
     await rm(root, { force: true, recursive: true });
   }
+});
+
+async function channelAdapter(role: ServingRole) {
+  const connectionSchema = z.object({});
+  const schema = configJsonSchema(connectionSchema);
+  transport.register.mockResolvedValue([
+    {
+      kind: "channel",
+      id: "channel",
+      schema,
+      features: { cards: false, threads: false, edit: false },
+      webhook: false,
+      sendFile: false,
+    },
+  ]);
+  const adapter = await fixture(
+    [role],
+    undefined,
+    async () => ({
+      signal: new AbortController().signal,
+      confirm: async () => true,
+      release() {},
+    }),
+    undefined,
+    {
+      section: {
+        entry: "./index.mjs",
+        manifest: staticManifestOf({
+          name: "isolated",
+          sdk: "*",
+          version: "1.0.0",
+          provides: ["channel@1"],
+          channelConnectionSchema: connectionSchema,
+          setup() {},
+        }),
+        configSchemas: { channel: schema },
+      },
+      context: { net: { fetch: vi.fn() }, identityExchangeGrant: vi.fn() },
+      network: async () => false,
+    },
+  );
+  return adapter;
+}
+it.each(["api", "gateway"] as const)(
+  "leases a channel connection only on a gateway (local role %s)",
+  async (role) => {
+    const adapter = await channelAdapter(role);
+    try {
+      await adapter.setup();
+      const provider = adapter.providers.get(
+        "channel@1",
+      ) as import("@capybara-hq/plugin-sdk").Channel;
+      // Even on the gateway a premature return must fail and release the lease.
+      await expect(
+        withOrgScope("org-a", () =>
+          provider.connect({
+            config: {},
+            connectionId: "one",
+            signal: new AbortController().signal,
+            onEvent: async () => {},
+          }),
+        ),
+      ).rejects.toThrow();
+      if (role === "api") expect(transport.invoke).not.toHaveBeenCalled();
+      else
+        expect(transport.invoke.mock.lastCall?.[2]).toMatchObject({
+          role: "gateway",
+          orgId: "org-a",
+          work: "stream",
+          lease: { hardMs: expect.any(Number) },
+        });
+    } finally {
+      await adapter.dispose();
+    }
+  },
+);
+
+it.each(["deadline", "budget"])(
+  "waits for the previous gateway term to settle before renewal on %s",
+  async (cause) => {
+    const adapter = await channelAdapter("gateway");
+    await adapter.setup();
+    const channel = adapter.providers.get("channel@1") as import("@capybara-hq/plugin-sdk").Channel;
+    const holder = new AbortController();
+    let release!: () => void;
+    const cleanup = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const active: string[] = [];
+    let overlap = false;
+    const request = vi.fn(async () => Response.json({ ok: true }));
+    const api = {
+      configVersion: "one",
+      credentialPresent: {},
+      request,
+      upload: vi.fn(),
+      openSocket: vi.fn(),
+    };
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    const invoke = async (_id: string, _args: readonly unknown[], scope: Invocation) => {
+      if (active.length) overlap = true;
+      if (!scope.codec || !scope.signal) throw new Error("Missing term");
+      active.push(scope.codec.scope.invocation);
+      await new Promise<void>((resolve) =>
+        scope.signal?.addEventListener("abort", () => resolve(), { once: true }),
+      );
+      await cleanup;
+      active.pop();
+      throw new Error("term ended");
+    };
+    transport.invoke.mockImplementationOnce(invoke).mockImplementationOnce(invoke);
+    const running = withOrgScope("org-a", () =>
+      channel.connect({
+        signal: holder.signal,
+        connectionId: "one",
+        config: {},
+        broker: api,
+        onEvent: async () => {},
+      }),
+    );
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      const first = transport.invoke.mock.lastCall?.[2];
+      if (!first?.codec || !first.signal) throw new Error("Missing initial term");
+      const codec = first.codec;
+      const sender = { ...codec.scope, lane: "lane" };
+      codec.laneReady();
+      codec.bindLane(sender);
+      if (cause === "deadline") {
+        await vi.advanceTimersByTimeAsync(24 * 60 * 60 * 1000 - 60001);
+        expect(first.signal.aborted).toBe(false);
+        await vi.advanceTimersByTimeAsync(1);
+      } else {
+        const broker = transport.broker;
+        if (!broker) throw new Error("Missing broker");
+        const call = (source: typeof sender) =>
+          broker(
+            "broker.channel.request",
+            [{ platform: "telegram", method: "getUpdates" }, null],
+            first,
+            holder.signal,
+            source,
+          );
+        await expect(call({ ...sender, orgId: "foreign" })).rejects.toThrow();
+        await expect(call({ ...sender, role: "api" })).rejects.toThrow();
+        expect(codec.netFetchCount.count).toBe(0);
+        for (let n = 0; n < 65535; n++) codec.takeNetFetch();
+        expect(first.signal.aborted).toBe(false);
+        await expect(call(sender)).rejects.toThrow();
+        expect(codec.netFetchCount.count).toBe(65536);
+        expect(request).not.toHaveBeenCalled();
+      }
+      expect(first.signal.aborted).toBe(true);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(transport.invoke).toHaveBeenCalledTimes(1);
+      release();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(transport.invoke).toHaveBeenCalledTimes(2);
+      expect(overlap).toBe(false);
+      const next = transport.invoke.mock.lastCall?.[2];
+      if (!next?.codec) throw new Error("Missing replacement term");
+      expect(next.codec.scope.invocation).not.toBe(sender.invocation);
+      expect(next.codec.netFetchCount.count).toBe(0);
+    } finally {
+      release();
+      holder.abort();
+      vi.useRealTimers();
+      await running;
+      await adapter.dispose();
+    }
+  },
+);
+
+it.each(["invalid event", "first confirmation", "second confirmation", "deadline check"])(
+  "renews a consumed gateway callback after a failed %s and accepts a valid event",
+  async (cause) => {
+    const adapter = await channelAdapter("gateway");
+    await adapter.setup();
+    const channel = adapter.providers.get("channel@1") as import("@capybara-hq/plugin-sdk").Channel;
+    const holder = new AbortController();
+    const received: string[] = [];
+    const event = { type: "directory_changed", tenantId: "valid" };
+    const invoke = async (_id: string, _args: readonly unknown[], scope: Invocation) => {
+      const { codec, channel: exchange, signal } = scope;
+      if (!codec || !exchange || !signal) throw new Error("Missing channel");
+      const sender = { ...codec.scope, lane: "gateway" };
+      codec.laneReady();
+      codec.bindLane(sender);
+      const key = exchange.request(codec).callback;
+      if (transport.invoke.mock.calls.length === 1) {
+        let checks = 0;
+        const confirm = async () => {
+          checks++;
+          if (cause === "deadline check" && checks === 2) codec.close();
+          return !(
+            (cause === "first confirmation" && checks === 1) ||
+            (cause === "second confirmation" && checks === 2)
+          );
+        };
+        await expect(
+          exchange.accept(
+            codec,
+            sender,
+            key,
+            cause === "invalid event" ? {} : { ...event, tenantId: "initial" },
+            signal,
+            confirm,
+          ),
+        ).rejects.toThrow();
+        throw new Error("Term ended");
+      }
+      await exchange.accept(codec, sender, key, event, signal, async () => true);
+      holder.abort();
+      throw new Error("Done");
+    };
+    transport.invoke.mockImplementationOnce(invoke).mockImplementationOnce(invoke);
+    try {
+      await withOrgScope("org-a", () =>
+        channel.connect({
+          config: {},
+          connectionId: "one",
+          signal: holder.signal,
+          onEvent: async (event) => {
+            if (event.type === "directory_changed") received.push(event.tenantId);
+          },
+        }),
+      );
+      expect(received.at(-1)).toBe("valid");
+      expect(transport.invoke).toHaveBeenCalledTimes(2);
+    } finally {
+      holder.abort();
+      transport.invoke.mockReset();
+      await adapter.dispose();
+    }
+  },
+);
+
+it.each([false, true])(
+  "caps failed gateway renewals and resets after progress (%s)",
+  async (progress) => {
+    const adapter = await channelAdapter("gateway");
+    await adapter.setup();
+    const provider = adapter.providers.get(
+      "channel@1",
+    ) as import("@capybara-hq/plugin-sdk").Channel;
+    const holder = new AbortController();
+    const invoke = async (_id: string, _args: readonly unknown[], scope: Invocation) => {
+      const { codec, channel, signal } = scope;
+      if (!codec || !channel || !signal) throw new Error("Missing channel");
+      const sender = { ...codec.scope, lane: "gateway" };
+      codec.laneReady();
+      codec.bindLane(sender);
+      let key = channel.request(codec).callback;
+      const submit = (tenantId: string) =>
+        channel.accept(
+          codec,
+          sender,
+          key,
+          { type: "directory_changed", tenantId },
+          signal,
+          async () => true,
+        );
+      if (progress && transport.invoke.mock.calls.length === 3) key = await submit("accepted");
+      await submit("unavailable");
+      throw new Error("Unexpected success");
+    };
+    // Supply a finite number of failing calls even if the cap regresses.
+    for (let i = 0; i < 9; i++) transport.invoke.mockImplementationOnce(invoke);
+    try {
+      await expect(
+        withOrgScope("org-a", () =>
+          provider.connect({
+            config: {},
+            connectionId: "one",
+            signal: holder.signal,
+            onEvent: async (event) => {
+              if (event.type !== "directory_changed" || event.tenantId !== "accepted")
+                throw new Error("Queue unavailable");
+            },
+          }),
+        ),
+      ).rejects.toThrow();
+      expect(transport.invoke).toHaveBeenCalledTimes(progress ? 7 : 4);
+    } finally {
+      holder.abort();
+      transport.invoke.mockReset();
+      await adapter.dispose();
+    }
+  },
+);
+
+it.each([true, false])(
+  "bounds gateway cleanup when the child ignores cancellation (lane retires within grace %s)",
+  async (retires) => {
+    const adapter = await channelAdapter("gateway");
+    await adapter.setup();
+    const channel = adapter.providers.get("channel@1") as import("@capybara-hq/plugin-sdk").Channel;
+    const holder = new AbortController();
+    let release!: () => void;
+    const stuck = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    transport.invoke.mockImplementationOnce(async () => {
+      await stuck;
+      throw new Error("Late cancellation");
+    });
+    if (retires)
+      transport.invoke.mockImplementationOnce(async () => {
+        holder.abort();
+        throw new Error("Replacement opened");
+      });
+    const failed = vi.fn();
+    const running = withOrgScope("org-a", () =>
+      channel.connect({
+        config: {},
+        connectionId: "one",
+        signal: holder.signal,
+        onEvent: async () => {},
+      }),
+    ).catch(failed);
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      const first = transport.invoke.mock.lastCall?.[2];
+      if (!first?.channel) throw new Error("Missing channel");
+      first.channel.renew?.();
+      await vi.advanceTimersByTimeAsync(250);
+      expect(failed).not.toHaveBeenCalled();
+      expect(transport.invoke).toHaveBeenCalledTimes(1);
+      if (retires) release();
+      await vi.advanceTimersByTimeAsync(100);
+      if (retires) {
+        expect(failed).not.toHaveBeenCalled();
+        expect(transport.invoke).toHaveBeenCalledTimes(2);
+      } else {
+        expect(failed).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({ code: "deadline" }),
+        );
+        expect(transport.invoke).toHaveBeenCalledTimes(1);
+      }
+    } finally {
+      holder.abort();
+      release();
+      vi.useRealTimers();
+      await running;
+      await adapter.dispose();
+    }
+  },
+);
+
+it("checks the compiled field level at isolated admission even for fixed origins", () => {
+  const changed = structuredClone(section);
+  const schema = changed.configSchemas?.deployment as {
+    properties: { token: Record<string, unknown> };
+  };
+  schema.properties.token["x-platform-only"] = true;
+  expect(() => assertIsolatedSection(changed)).toThrow(/override-level/);
 });

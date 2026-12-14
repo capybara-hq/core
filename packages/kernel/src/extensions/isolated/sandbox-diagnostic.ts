@@ -15,6 +15,7 @@ const observations = {
   tmp_mount: new RegExp(
     `^noexec=${bool} nosuid=${bool} nodev=${bool} tmpfs=${bool} bytes=${count}$`,
   ),
+  resource_profile: /^invalid$/,
   memory_limit: new RegExp(`^memory\\.max=${count} memory\\.swap\\.max=${count}$`),
   process_limit: new RegExp(`^pids\\.max=${count}$`),
   cpu_limit: new RegExp(`^cpu\\.max=${count} ${count}$`),
@@ -50,7 +51,6 @@ function cpuCounters(line: string): CpuCounters | undefined {
     stamp <= 0 ||
     quota <= 0 ||
     period <= 0 ||
-    quota * 2 > period ||
     throttled > periods
   )
     return;

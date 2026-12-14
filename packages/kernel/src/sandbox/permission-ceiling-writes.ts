@@ -122,6 +122,48 @@ export class PermissionCeilingWrites {
     this.locks.assertHeld(level, id, true);
     const vector = await this.epochs.readLocked(subject);
     const epoch = await this.epochs.bumpLocked(level, id, required(vector[level]));
+    await this.publishEffects(
+      subject,
+      level,
+      id,
+      epoch,
+      revoke,
+      invalidateFullConsent,
+      refreshStartedServices,
+      platformProfiles,
+    );
+  }
+
+  /** The exclusive platform writer already excludes every device writer. Keep each device's
+   * epoch and effects scoped to that device without acquiring descendant authority locks. */
+  @Transactional({ propagation: "mandatory" })
+  async publishDeviceUnderPlatform(subject: { orgId: string; deviceId: string }): Promise<void> {
+    this.locks.assertHeld("platform", "platform", true);
+    const id = subject.deviceId;
+    const { revision } = await this.db
+      .insertInto("permission_authority_epochs")
+      .values({ kind: "device", id, revision: 1 })
+      .onConflict((oc) =>
+        oc
+          .columns(["kind", "id"])
+          .doUpdateSet((eb) => ({ revision: eb("permission_authority_epochs.revision", "+", 1) })),
+      )
+      .returning("revision")
+      .executeTakeFirstOrThrow();
+    await this.publishEffects(subject, "device", id, revision, true, true, false, undefined, true);
+  }
+
+  private async publishEffects(
+    subject: AuthoritySubject,
+    level: "platform" | "org" | "device" | "root",
+    id: string,
+    epoch: number,
+    revoke: NonNullable<Parameters<PermissionCeilingWrites["publishLocked"]>[2]>,
+    invalidateFullConsent: boolean,
+    refreshStartedServices: boolean,
+    platformProfiles?: readonly PermissionProfile[],
+    underPlatform = false,
+  ) {
     if (invalidateFullConsent) {
       await this.db
         .updateTable("permission_authority_epochs")
@@ -140,7 +182,13 @@ export class PermissionCeilingWrites {
       // a platform or org widening never resets a consent given on a device with an owner
       if (level === "platform" || level === "org") roots = roots.where(notOwnerConsent);
       for (const root of await roots.orderBy("org_id").orderBy("id").forUpdate().execute())
-        await this.resetRoot(root, subject, level, undefined, platformProfiles);
+        await this.resetRoot(
+          root,
+          underPlatform ? {} : subject,
+          underPlatform ? "platform" : level,
+          undefined,
+          platformProfiles,
+        );
     }
     // every revoking writer may have narrowed the outside-sandbox ceiling: the refresh of each
     // live loopback grant set under the subject decides, and revokes the grants it now refuses

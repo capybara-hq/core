@@ -356,7 +356,7 @@
   },
   "changePassword": {
     "title": "Set a new password",
-    "subtitle": "You signed in with an initial password. Choose your own to continue.",
+    "subtitle": "You signed in with an initial password. Choose your own to continue. This signs the {product} device program out on all your computers. Sign in again on each computer to reconnect.",
     "current": "Initial password",
     "next": "New password",
     "confirm": "Repeat the new password",
@@ -2248,6 +2248,7 @@
         "confirm": "Use Auto",
         "cancel": "Cancel"
       },
+      "grantMissing": "Grant ended · Renew or request approval",
       "unconfirmed": "Last confirmed permissions. Refreshing before they can change again.",
       "unconfirmedFailed": "Couldn't confirm the current permissions. The value shown is the last confirmed one.",
       "refresh": "Refresh",
@@ -2382,6 +2383,9 @@
       "noGuide": "This device type has no connection guide; ask an org admin."
     },
     "detail": {
+      "signOutMachine": "Sign out computer",
+      "signOutHint": "Sign the device program out on {name}. Your device and conversations stay here. To reconnect, sign in again on that computer.",
+      "signedOutMachine": "Signed out {name}",
       "loggedOutNote": "This computer logged out of the device, so nothing runs on it. Run capybara-device login on it to use the device again, or delete the device if you no longer use it; its conversations keep their history.",
       "providerOffNote": "This device's provider ({provider}) is not on in this organization; its files are kept.",
       "filesLostNote": "The files of this device are gone at the provider. Rebuild the files to use it again.",
@@ -2670,6 +2674,7 @@
       "connectors": "Connectors",
       "themes": "Themes",
       "models": "Models",
+      "capacity": "Extension usage",
       "usage": "Usage",
       "settings": "Deployment settings",
       "templates": "Templates",
@@ -4016,7 +4021,7 @@
     "syncHint": "Directory sync adds and removes organization members from the platform's directory.",
     "syncStarted": "Directory sync started.",
     "review": {
-      "network": "Declared only; the platform does not enforce it",
+      "network": "Declared network destinations. Isolated extensions use the platform network broker. Extensions with full access can bypass the broker and reach other destinations.",
       "clientItem": "Runs plugin code in the browser",
       "loopbackItem": "Ports on the device (loopback)",
       "siteAccessItem": "Website actions with approval",
@@ -4986,6 +4991,33 @@
     }
   },
   "admin": {
+    "extensionUsage": {
+      "description": "Only recorded hourly workload is shown. These records cannot establish saturation. Missing records do not imply zero usage.",
+      "org": "Organization",
+      "choose": "Select an organization",
+      "window": "Last 24 complete hours · UTC",
+      "earlier": "24-hour window · UTC",
+      "prev": "Previous 24 hours",
+      "next": "Next 24 hours",
+      "refresh": "Refresh",
+      "hour": "Hour start (UTC)",
+      "plugin": "Plugin",
+      "busy": "Lane busy (s)",
+      "seconds": "{value} s busy",
+      "calls": "Calls",
+      "frames": "Stream frames",
+      "sent": "Sent (bytes)",
+      "received": "Received (bytes)",
+      "callbacks": "Broker callbacks by family",
+      "noCallbacks": "No callbacks recorded",
+      "detail": "Details",
+      "close": "Close",
+      "empty": "No usage recorded for this window.",
+      "failed": "Could not load extension usage.",
+      "orgError": "Could not load organizations.",
+      "retry": "Retry",
+      "row": "{plugin} at {hour} UTC, {seconds} seconds busy"
+    },
     "counterUsage": {
       "title": "Extension counters",
       "description": "These observations are separate from platform usage totals.",
@@ -5036,6 +5068,7 @@
       "capabilities": "Capabilities",
       "push": "Push",
       "storage": "Storage",
+      "capacity": "Extension usage",
       "usage": "Usage"
     },
     "overview": {
@@ -6141,6 +6174,8 @@
         "refresh": "Refresh and review again",
         "notApproved": "Not approved yet.",
         "pendingShort": "Waiting for permission approval",
+        "unavailable": "Permission review is unavailable. Try again shortly. If the problem persists, restore the plugin package by uploading the same version and files again.",
+        "pluginDetails": "Plugin details",
         "descriptionBlocked": "It cannot be approved until its purposes are added; what follows is for reading only.",
         "descriptionFullAccess": "This version needs full access. Read where it runs and the permissions to read, then confirm.",
         "restore": {
@@ -6959,6 +6994,7 @@
         },
         "need": {
           "fullAccess": "Needs full access to {realms} confirmed",
+          "packageUnavailable": "Package temporarily unavailable. Retry the review.",
           "fullAccessAny": "Needs full access confirmed",
           "review": "Needs its permissions reviewed",
           "republish": "{count, plural, one {# permission lacks} other {# permissions lack}} a purpose; republish it",
@@ -7165,6 +7201,8 @@
           "config": "The deployment configuration goes beyond what the isolated process supports",
           "identity": "The sign-in method declares more than isolated sign-in supports: a reviewed sign-in policy, network access and setup checks only"
         },
+        "platformTitle": "Organization calls use a platform credential",
+        "platformConsent": "I allow organization calls to use the listed platform credentials for these operations and destinations.",
         "acknowledgeAll": "I acknowledge full access to {realms}.",
         "realmAck": {
           "server": "the server",

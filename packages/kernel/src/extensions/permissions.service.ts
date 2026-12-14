@@ -25,6 +25,7 @@ import { ExtensionAdmin } from "./admin-view.js";
 import { ExtensionBlobs } from "./blobs.js";
 import { canonicalJson } from "./config-hash.js";
 import { ExtensionDbLogins } from "./db-logins.js";
+import { supersedesCandidate } from "./install-candidate.js";
 import { IsolationStatusReader } from "./isolated/status.js";
 import { testIsolatedPointsFor } from "./isolation-test-seam.js";
 import { PluginInstallLock } from "./locks.js";
@@ -85,6 +86,22 @@ import { classifyKey, revocationView } from "./revocation-leases.js";
 /** The web page where a person confirms the installed revision's permission review. */
 export const permissionConfirmUrl = (name: string) =>
   `/admin/plugins/extensions/${encodeURIComponent(name)}/permissions`;
+
+/** Review the install first only if consent can unblock that revision. */
+function reviewInstallFirst(
+  decision: PermissionInventoryEntry["decision"],
+  placements: PermissionInventoryEntry["placements"] = [],
+): boolean {
+  return (
+    ["missing_grant", "awaiting_acknowledgement", "realm_uncovered", "auto_refused"].includes(
+      decision.status,
+    ) &&
+    decision.missingPurposes.length === 0 &&
+    !placements.some(
+      (p) => p.version === decision.revision.version && p.placement === "unavailable",
+    )
+  );
+}
 
 const notFound = (name: string) =>
   new ApiError("extension.not_found", `Extension ${name} is not installed`);
@@ -258,8 +275,16 @@ export class ExtensionPermissions {
             }
           : null,
         candidate:
-          row.candidate_version !== null && row.candidate_sha512 !== null
-            ? { version: row.candidate_version, sha512: row.candidate_sha512 }
+          row.candidate_version &&
+          row.candidate_sha512 &&
+          !supersedesCandidate(row, {
+            version: row.candidate_version,
+            sha512: row.candidate_sha512,
+          })
+            ? await this.inventoryCandidate(
+                row.name,
+                reviewInstallFirst(decision, placements.get(row.name)),
+              )
             : null,
         placements: placements.get(row.name) ?? [],
       });
@@ -731,6 +756,12 @@ export class ExtensionPermissions {
     checkAcknowledgement(
       {
         hash: review.hash,
+        display: {
+          authority: "super_admin",
+          rows: policy.display.rows
+            .filter((row) => choices.some((c) => c.key === row.key))
+            .map((row) => ({ ...row, change: "regranted" as const })),
+        },
         acknowledge: choices.flatMap(({ realm }) => (realm === undefined ? [] : [realm])),
       },
       body.fullAccessAcknowledgement,
@@ -766,6 +797,9 @@ export class ExtensionPermissions {
         ...body.revision,
         generation: grant.generation,
         restored,
+        ...(body.fullAccessAcknowledgement?.platformCredentialKeys && {
+          platformCredentialKeys: body.fullAccessAcknowledgement.platformCredentialKeys,
+        }),
         realms,
         reviewHash: review.hash,
       },
@@ -852,6 +886,46 @@ export class ExtensionPermissions {
   /** An upgrade may need consent before the pointer moves. Only offer the same
    * package owner's exact stored candidate. Approval never changes the serving pointer. */
   private async reviewable(name: string): Promise<InstalledRevision> {
+    const target = await this.stagedTarget(name);
+    if (!target) return this.installed(name);
+    // The installed revision must be approvable before a staged upgrade can take its place.
+    const [current] = await this.approvals.decisions(name);
+    if (
+      current &&
+      reviewInstallFirst(current, (await this.isolation.replicaPlacements()).get(name))
+    ) {
+      return this.installed(name);
+    }
+    const revision = await this.revisionOf(name, target);
+    return {
+      ...revision,
+      candidateGeneration: target.installGeneration,
+      approvalScope: target.required ? { mode: "all" } : revision.approvalScope,
+    };
+  }
+
+  private async inventoryCandidate(
+    name: string,
+    reviewAfterInstall: boolean,
+  ): Promise<PermissionInventoryEntry["candidate"]> {
+    const target = await this.stagedTarget(name);
+    if (!target) return null;
+    const candidate = {
+      version: target.version,
+      sha512: target.sha512,
+      ...(reviewAfterInstall && { reviewAfterInstall: true as const }),
+    };
+    try {
+      await this.revisionOf(name, target);
+      return candidate;
+    } catch (error) {
+      if (error instanceof ApiError && error.code === "extension.permission_review_unavailable")
+        return { ...candidate, unavailable: "unreadable" };
+      throw error;
+    }
+  }
+
+  private async stagedTarget(name: string) {
     const target = await this.kdb.db
       .selectFrom("extension_installs as i")
       .innerJoin("extension_packages as current", "current.sha256", "i.sha256")
@@ -862,21 +936,27 @@ export class ExtensionPermissions {
           .onRef("p.sha512", "=", "i.candidate_sha512")
           .onRef("p.package_name", "=", "current.package_name"),
       )
-      .select(["p.version", "p.sha256", "i.catalog_item_id", "i.install_generation", "i.required"])
+      .select([
+        "p.version",
+        "p.sha512",
+        "p.sha256",
+        "current.sha512 as installedDigest",
+        "i.version as installedVersion",
+        "i.catalog_item_id as catalogItemId",
+        "i.install_generation as installGeneration",
+        "i.required",
+      ])
       .where("i.name", "=", name)
-      .whereRef("i.sha256", "!=", "p.sha256")
       .executeTakeFirst();
-    if (!target) return this.installed(name);
-    const revision = await this.revisionOf(name, {
-      version: target.version,
-      sha256: target.sha256,
-      catalogItemId: target.catalog_item_id,
-    });
-    return {
-      ...revision,
-      candidateGeneration: target.install_generation,
-      approvalScope: target.required ? { mode: "all" } : revision.approvalScope,
-    };
+    if (
+      !target ||
+      supersedesCandidate(
+        { version: target.installedVersion, sha512: target.installedDigest },
+        target,
+      )
+    )
+      return undefined;
+    return target;
   }
 
   /** The install's current revision, read for a review (outside any transaction). */

@@ -20,6 +20,7 @@ import {
   type DeviceStreamTicket,
 } from "../../src/device-access/device-access.service.js";
 import { deviceLeaseKey } from "../../src/dial-in/keys.js";
+import { proofDigest, viewerProtocol } from "../../src/ui/viewer-binding.js";
 import { accountsFor } from "../helpers/identity.js";
 import { MODEL_FAKE } from "../helpers/model-plugins.js";
 import { bootstrapFixture, fakeDialInPkg } from "../helpers/plugin-packages.js";
@@ -182,9 +183,21 @@ async function heldDevice(opts: { maxFrameBytes?: number } = {}) {
     VALUES (${childId}, ${orgId}, ${agentId}, ${ownerId}, 'subagent', ${conversationId})`.execute(
     raw,
   );
+  const {
+    rows: [session],
+  } = await sql<{
+    id: string;
+  }>`select id from capybara.sessions where account_id=${ownerId} and revoked_at is null`.execute(
+    raw,
+  );
+  if (!session) throw new Error("Missing viewer session");
   const ticket = async (): Promise<string> => {
     const id = randomUUID().replaceAll("-", "");
     const record: DeviceStreamTicket = {
+      binding: randomUUID(),
+      sessionId: session.id,
+      proofExp: Math.floor(Date.now() / 1000) + 300,
+      proofHash: proofDigest(proof),
       orgId,
       accountId: ownerId,
       conversationId: childId,
@@ -204,8 +217,9 @@ async function heldDevice(opts: { maxFrameBytes?: number } = {}) {
  * A browser's viewer socket. The first message received (the echo of the viewer context the kernel
  * writes first on the stream) resolves `context` and is not a round trip's answer.
  */
+const proof = "p".repeat(43);
 function viewer(url: string) {
-  const ws = new WebSocket(url);
+  const ws = new WebSocket(url, [viewerProtocol, proof]);
   const waiting: ((m: string) => void)[] = [];
   let first: ((m: string) => void) | null = null;
   const context = new Promise<string>((resolve) => {

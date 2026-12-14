@@ -88,6 +88,13 @@ An optional manual `stream_base` ancestor SHA selects the
 [stream comparison](../../packages/testing/src/isolation-load/README.md#comparing-child-event-streams-1519-41a).
 It runs synthetic streams and paired base/head ci and single-step capacity samples on the same
 runner. Keep the results for relative comparisons only.
+
+A manual dispatch with `channel_evidence` replaces the load profile and host self-tests with
+the channel lane fixture in the CPU-limited runtime with a stub database gate, plus gateway rotation, socket and dual-replica
+tests. The `channel/` artifact records the revision, measurements and assertions. The replica
+test uses fake-im and seeds the pending dedupe key to represent a crash during enqueue.
+The sandbox uses the container suite time budget so a connection can outlive a unary call.
+
 A manual dispatch with `stall_mode` runs the stall attribution of plan task 2.7a-3 instead,
 at a fixed heavy rate (`heavy_rate`, default 180 calls/s): `diagnose` runs an unprobed and a
 probed run of this checkout on the same runner; `ab` runs `stall_base` (a commit that already has
@@ -108,7 +115,7 @@ the stall options) and this checkout, both probed, in `stall_order`. Each probed
   `isolation-embed`, `isolation-undeclared` and `isolation-load-*`, `packages/testing/test/isolation.container.test.ts`,
   `packages/testing/test/isolation-replicas.container.test.ts`,
   `packages/testing/test/isolation-points.container.test.ts`,
-  `packages/testing/test/isolation-storage.container.test.ts`, the fixture `fake-object-store`
+  `packages/testing/test/isolation-storage.container.test.ts`, the brokered fixture `isolation-object-store` and `fake-object-store`
   (the harness's `storage` option), the permission catalog
   (`packages/plugin-sdk/src/permission-catalog.ts`, which marks points isolatable),
   `packages/testing/test/isolation-load*.ts`,

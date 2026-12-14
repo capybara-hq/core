@@ -5,12 +5,16 @@ import {
   useRouter as nextUseRouter,
   useSearchParams as nextUseSearchParams,
 } from "next/navigation";
+import { type ComponentProps, createElement } from "react";
 
 /**
- * Navigation for the app's pages. URLs carry no language prefix (the language is a cookie, see
- * `routing.ts`), so these are Next's own; pages import them from here so tests can swap them.
+ * Each automatic route prefetch renders metadata and spends the viewer's API quota on
+ * theme and session reads. WarmLink still warms the selected route on pointerdown.
  */
-export const Link = NextLink;
+export function Link(props: ComponentProps<typeof NextLink>) {
+  return createElement(NextLink, { ...props, prefetch: false });
+}
+
 export const usePathname = nextUsePathname;
 export const useRouter = nextUseRouter;
 export const useSearchParams = nextUseSearchParams;

@@ -7,7 +7,15 @@ import { kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import { asUser, cookieJar } from "../helpers/http.js";
 import { accountsFor, apiTokensFor, orgsFor, settingsFor } from "../helpers/identity.js";
-import { PW, type Req, runConfig, session, startKernel, type TestKernel } from "../helpers/runs.js";
+import {
+  createOrg,
+  PW,
+  type Req,
+  runConfig,
+  session,
+  startKernel,
+  type TestKernel,
+} from "../helpers/runs.js";
 import { seedConversation } from "../helpers/tool-fixtures.js";
 
 /**
@@ -218,5 +226,191 @@ describe("GET /admin/overview/usage", () => {
     }
     expect(await redis.keys("cache:admin-usage-snapshot:Europe/Paris:*")).toEqual([]);
     expect((await usage(rootA, "Europe/Paris")).statusCode).toBe(200);
+  });
+});
+
+describe("GET /admin/overview/extension-usage", () => {
+  let admin: Req;
+  let member: Req;
+  let ownOrg: string;
+  let otherOrg: string;
+  let empty: string;
+  let deleted: string;
+  const path = "/api/v1/admin/overview/extension-usage";
+  const to = "2025-12-13T16:00:00.000Z";
+  const from = "2025-12-12T16:00:00.000Z";
+  const query = `to=${to}&page=1&size=20`;
+  const read = (orgId: string, req = rootA, fields = query) =>
+    req({ method: "GET", url: `${path}?orgId=${orgId}&${fields}` });
+
+  beforeAll(async () => {
+    const accounts = accountsFor(kernelDb(raw));
+    const administrator = await accounts.createLocal({
+      login: "usage-admin",
+      displayName: "Usage Admin",
+      password: PW,
+    });
+    const user = await accounts.createLocal({
+      login: "usage-member",
+      displayName: "Usage Member",
+      password: PW,
+    });
+    admin = await session(a, "usage-admin");
+    member = await session(a, "usage-member");
+    ownOrg = await createOrg(rootA, "Usage A");
+    otherOrg = await createOrg(ownerReq, "Usage B");
+    empty = await createOrg(ownerReq, "Empty");
+    deleted = await createOrg(ownerReq, "Deleted");
+    await sql`UPDATE capybara.orgs SET deleted_at=now() WHERE id=${deleted}`.execute(raw);
+    await sql`INSERT INTO capybara.memberships (org_id,account_id,role)
+    VALUES (${otherOrg},${administrator.id},'admin'),(${otherOrg},${user.id},'member')`.execute(
+      raw,
+    );
+    await sql`INSERT INTO capybara.extension_usage (org_id,plugin,hour,counter,amount)
+    VALUES (${ownOrg},'alpha',${from},'invocations',11),(${otherOrg},'alpha',${from},'invocations',22),
+    (${otherOrg},'alpha',${from},'broker.net',4),(${otherOrg},'alpha',${to},'invocations',99),
+    (${deleted},'alpha',${from},'invocations',55)`.execute(raw);
+    await sql`INSERT INTO capybara.extension_usage (org_id,plugin,hour,counter,amount)
+    SELECT ${otherOrg},'fixture-'||i,'2025-12-13T15:00:00Z','stream_frames',i
+    FROM generate_series(1,20) i`.execute(raw);
+  });
+
+  it("reads one explicit org, including a non-member org, without mixing pages", async () => {
+    const [first, second, own] = await Promise.all([
+      read(otherOrg),
+      read(otherOrg, rootA, `to=${to}&page=2&size=20`),
+      read(ownOrg),
+    ]);
+    for (const res of [first, second, own]) expect(res.statusCode, res.body).toBe(200);
+    expect(first.json()).toMatchObject({ orgId: otherOrg, from, to, page: 1, size: 20, total: 21 });
+    expect(first.json().items).toHaveLength(20);
+    for (const row of first.json().items)
+      expect(row).toMatchObject({ orgId: otherOrg, hour: "2025-12-13T15:00:00.000Z" });
+    expect(second.json()).toEqual({
+      orgId: otherOrg,
+      from,
+      to,
+      page: 2,
+      size: 20,
+      total: 21,
+      items: [
+        {
+          orgId: otherOrg,
+          hour: from,
+          plugin: "alpha",
+          invocations: 22,
+          brokerCallbacks: { net: 4 },
+          busyLaneSeconds: 0,
+          streamFrames: 0,
+          netBytesOut: 0,
+          netBytesIn: 0,
+        },
+      ],
+    });
+    expect(own.json()).toMatchObject({
+      orgId: ownOrg,
+      total: 1,
+      items: [{ orgId: ownOrg, invocations: 11, brokerCallbacks: {} }],
+    });
+  });
+
+  it("distinguishes missing records from a deleted or unknown organization", async () => {
+    expect((await read(empty)).json()).toEqual({
+      orgId: empty,
+      from,
+      to,
+      page: 1,
+      size: 20,
+      total: 0,
+      items: [],
+    });
+    for (const id of [deleted, "unknown"]) {
+      const res = await read(id);
+      expect(res.statusCode).toBe(404);
+      expect(res.json().error.code).toBe("org.not_found");
+    }
+  });
+
+  it("requires a super admin even in the selected org", async () => {
+    expect((await a.http.inject({ method: "GET", url: path })).statusCode).toBe(401);
+    for (const actor of [ownerReq, admin, member])
+      expect((await read(otherOrg, actor)).statusCode).toBe(403);
+  });
+
+  it("rejects ambiguous orgs, invalid UTC hours and unsafe or missing page fields", async () => {
+    for (const fields of [
+      query,
+      `orgId=&${query}`,
+      `orgId=${ownOrg}&orgId=${otherOrg}&${query}`,
+      `orgId=${ownOrg}&${query}&page=2`,
+      `orgId=${ownOrg}&${query}&plugin=x`,
+      `orgId=${ownOrg}&to=${to}&size=20`,
+      `orgId=${ownOrg}&to=${to}&page=1`,
+      `orgId=${ownOrg}&page=1&size=20`,
+      ...[
+        "invalid",
+        "2025-02-30T00:00:00Z",
+        "2025-12-13T16:01:00Z",
+        "2025-12-13T16:00:00.0001Z",
+        "2025-12-13T16:00:00-01:00",
+        "2999-01-01T00:00:00Z",
+      ].map((end) => `orgId=${ownOrg}&to=${end}&page=1&size=20`),
+      ...[
+        "page=0x1&size=20",
+        "page=1&size=2e1",
+        "page=0&size=20",
+        "page=1&size=21",
+        "page=9007199254740991&size=100",
+      ].map((p) => `orgId=${ownOrg}&to=${to}&${p}`),
+    ])
+      expect((await rootA({ method: "GET", url: `${path}?${fields}` })).statusCode, fields).toBe(
+        400,
+      );
+  });
+
+  it("returns a controlled timeout and reads fresh data once the lock clears", async () => {
+    await raw.transaction().execute(async (tx) => {
+      await sql`LOCK TABLE capybara.extension_usage IN ACCESS EXCLUSIVE MODE`.execute(tx);
+      const res = await read(ownOrg, rootB);
+      expect(res.statusCode, res.body).toBe(503);
+      expect(res.json().error.code).toBe("admin.usage_unavailable");
+    });
+    expect((await read(ownOrg, rootB)).statusCode).toBe(200);
+  });
+
+  it("keeps the exact total beyond the last page and reflects late groups on reread", async () => {
+    const orgId = await createOrg(ownerReq, "Late usage");
+    const pageTwo = () => read(orgId, rootA, `to=${to}&page=2&size=20`);
+    await sql`INSERT INTO capybara.extension_usage (org_id,plugin,hour,counter,amount)
+    SELECT ${orgId},'fixture-'||i,${from}::timestamptz,'invocations',i
+    FROM generate_series(1,20) i`.execute(raw);
+    const before = await pageTwo();
+    expect(before.statusCode, before.body).toBe(200);
+    expect(before.json()).toEqual({ orgId, from, to, page: 2, size: 20, total: 20, items: [] });
+    const hour = "2025-12-13T15:00:00.000Z";
+    await sql`INSERT INTO capybara.extension_usage (org_id,plugin,hour,counter,amount)
+    VALUES (${orgId},'late',${hour},'invocations',7),(${orgId},'late',${hour},'broker.net',3)`.execute(
+      raw,
+    );
+    const after = await pageTwo();
+    expect(after.statusCode, after.body).toBe(200);
+    expect(after.json()).toMatchObject({
+      orgId,
+      from,
+      to,
+      page: 2,
+      size: 20,
+      total: 21,
+      items: [{ orgId, hour: from }],
+    });
+    const first = await read(orgId);
+    expect(first.json()).toMatchObject({ orgId, from, to, page: 1, size: 20, total: 21 });
+    expect(first.json().items[0]).toMatchObject({
+      orgId,
+      hour,
+      plugin: "late",
+      invocations: 7,
+      brokerCallbacks: { net: 3 },
+    });
   });
 });

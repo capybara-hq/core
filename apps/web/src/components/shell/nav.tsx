@@ -384,6 +384,7 @@ const ADMIN_ICONS: Record<AdminPageId, IconName> = {
   push: "inbox",
   storage: "folder",
   usage: "gauge",
+  capacity: "clock",
   settings: "sliders",
 };
 

@@ -33,10 +33,12 @@ import {
   ExternalCallsSweepJob,
 } from "../../src/conversations/external/external-calls.processor.js";
 import { ExternalConversationsService } from "../../src/conversations/external/external-conversations.service.js";
+import { withMirrorScope } from "../../src/conversations/external/mirror-scope.js";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import { personOf } from "../../src/device-access/person-handles.js";
 import { ConversationDevices } from "../../src/devices/conversation-devices.js";
+import { ExtensionHost } from "../../src/extensions/host.js";
 import { ExtensionPointDefaults } from "../../src/extensions/point-defaults.js";
 import { ExtensionRegistry } from "../../src/extensions/registry.js";
 import { KernelConfigService } from "../../src/infra/config/kernel-config.service.js";
@@ -163,6 +165,9 @@ beforeAll(async () => {
     k.app.get(ConversationDevices).forNew(orgId, ownerId, {}),
   ).then((id) => id as string);
   setFakeTargetDevices([onDevice(device)]);
+  // Serving can precede the replica observing the fixture grants. If the epoch changes
+  // during the first mirror write, its fence rejects the write and the worker retries start.
+  expect(await k.app.get(ExtensionHost)["grantEpoch"].refreshAfterCommit()).toBeDefined();
   const points = k.app.get(ExtensionPointDefaults);
   await waitFor(
     () => withOrgScope(orgId, () => points.serves(orgId, TARGET_POINT, EXT)),
@@ -388,6 +393,7 @@ describe("targets and the first message", () => {
       return r.external_delivered_seq === "1" ? r : null;
     });
     expect(row).toEqual({ title_source: "generated", external_delivered_seq: "1", agent_id: null });
+    expect(callsOf(id, "start")).toHaveLength(1);
 
     // a retry of the same first message answers with the same conversation and starts nothing
     const again = await owner({ method: "POST", url, payload: body });
@@ -1189,6 +1195,91 @@ describe("delivery reliability", () => {
 });
 
 describe("the mirror", () => {
+  it("rolls back both mirror transactions when the post-write fence fails", async () => {
+    const conversationId = await startConversation("post-write fence");
+    // The fake target can still set idle after its echo. Snapshot only after it returns.
+    await waitFor(
+      async () => (await deliveredSeq(conversationId)) === "1",
+      30_000,
+      "start settled",
+    );
+    const service = k.app.get(ExternalConversationsService);
+    const before = await eventsOf(conversationId);
+    const state = () =>
+      withOrgScope(orgId, () =>
+        db
+          .selectFrom("conversations")
+          .select("external_state")
+          .where("id", "=", conversationId)
+          .executeTakeFirstOrThrow(),
+      );
+    const original = await state();
+    const failAt = (n: number) => () => {
+      if (--n === 0) throw new Error("post-write withdrawal");
+    };
+    await expect(
+      withOrgScope(orgId, () =>
+        service.appendExternal(
+          EXT,
+          {
+            orgId,
+            conversationId,
+            events: [
+              {
+                type: "external_message",
+                payload: { messageId: "rollback", role: "assistant", text: "withdrawn" },
+              },
+            ],
+          },
+          failAt(3),
+        ),
+      ),
+    ).rejects.toThrow("post-write withdrawal");
+    expect(await eventsOf(conversationId)).toEqual(before);
+    await expect(
+      withOrgScope(orgId, () =>
+        service.setExternalState(
+          EXT,
+          { orgId, conversationId, state: original.external_state === "ended" ? "idle" : "ended" },
+          failAt(2),
+        ),
+      ),
+    ).rejects.toThrow("post-write withdrawal");
+    expect(await state()).toEqual(original);
+  });
+
+  it("binds every mirror write to the authenticated owner and device, including empty batches", async () => {
+    const conversationId = await startConversation("scoped mirror");
+    const ctx = fakeTargetConversations();
+    const args = { orgId, conversationId };
+    const scope = {
+      ...args,
+      extension: EXT,
+      accountId: ownerId,
+      deviceId: device,
+      signal: new AbortController().signal,
+      check: () => {},
+    };
+    for (const wrong of [
+      { accountId: otherId },
+      { deviceId: randomUUID() },
+      { conversationId: randomUUID() },
+    ]) {
+      await withMirrorScope({ ...scope, ...wrong }, async () => {
+        await expect(ctx.appendExternal({ ...args, events: [] })).rejects.toMatchObject({
+          code: "invalid_args",
+        });
+        await expect(ctx.setExternalState({ ...args, state: "ended" })).rejects.toMatchObject({
+          code: "invalid_args",
+        });
+        await expect(
+          ctx.streamExternalText({ ...args, messageId: "m", text: "x" }),
+        ).rejects.toMatchObject({ code: "invalid_args" });
+      });
+    }
+    await withMirrorScope(scope, () => ctx.appendExternal({ ...args, events: [] }));
+  });
+
   it("appendExternal refuses another extension's conversation and another org's", async () => {
     const id = await startConversation("mine");
     const ctx = fakeTargetConversations();
@@ -1252,6 +1343,71 @@ describe("the mirror", () => {
       ctx.appendExternal({ orgId, conversationId: id, events: [event] }),
     );
     expect(await echoes(id)).toEqual(["echo: mine", "sneaky"]);
+  });
+
+  it("pauses mirroring once per UTC day, preserves retries and closes, then resumes", async () => {
+    const id = await startConversation("quota");
+    const ctx = fakeTargetConversations();
+    const append = (messageId: string) =>
+      withOrgScope(orgId, () =>
+        ctx.appendExternal({
+          orgId,
+          conversationId: id,
+          events: [
+            { type: "external_message", payload: { messageId, role: "assistant", text: "quota" } },
+          ],
+        }),
+      );
+    const send = (events: ExternalEvent[]) =>
+      withOrgScope(orgId, () => ctx.appendExternal({ orgId, conversationId: id, events }));
+    await send([
+      {
+        type: "external_request",
+        payload: {
+          requestId: "pending",
+          title: "Continue?",
+          options: [{ id: "yes", label: { en: "Yes", zh: "是" } }],
+        },
+      },
+    ]);
+    await append("kept");
+    const bucket = () =>
+      db.updateTable("conversations").where("org_id", "=", orgId).where("id", "=", id);
+    await bucket().set({ external_event_count: 4_000_000 }).execute();
+    await append("kept");
+    for (const message of ["refused", "again"])
+      await expect(append(message)).rejects.toMatchObject({ code: "external_event_limit" });
+    await expect(
+      send([
+        { type: "external_request_closed", payload: { requestId: "pending", reason: "cancelled" } },
+        { type: "external_turn", payload: { state: "failed", error: "test" } },
+      ]),
+    ).rejects.toMatchObject({ code: "external_event_limit" });
+    const log = await eventsOf(id);
+    expect(log.filter((e) => e.type === "external_request_closed")).toHaveLength(1);
+    expect(
+      log.filter(
+        (e) =>
+          e.type === "external_activity" &&
+          (e.payload as { title: string }).title.startsWith("Mirroring paused"),
+      ),
+    ).toHaveLength(1);
+    expect(
+      log.some(
+        (e) =>
+          e.type === "external_message" &&
+          (e.payload as { messageId: string }).messageId === "refused",
+      ),
+    ).toBe(false);
+    await bucket().set({ external_event_day: 0 }).execute();
+    await append("refused");
+    expect(
+      (await eventsOf(id)).some(
+        (e) =>
+          e.type === "external_message" &&
+          (e.payload as { messageId: string }).messageId === "refused",
+      ),
+    ).toBe(true);
   });
 
   it("appendExternal stores known fields only and enforces the event limits", async () => {
@@ -1364,7 +1520,7 @@ describe("the mirror", () => {
       expect(sse.status).toBe(200);
       const before = await eventsOf(id);
       await sse.until((m) => m.some((x) => x.event === "event"), 10_000, "the catch-up");
-      fakeTargetConversations().streamExternalText({
+      await fakeTargetConversations().streamExternalText({
         orgId,
         conversationId: id,
         messageId: "draft-1",

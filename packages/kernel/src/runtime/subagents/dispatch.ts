@@ -4,9 +4,13 @@ import { sql } from "kysely";
 import type { AgentDefinition } from "../../agents/definition.js";
 import type { EventLog } from "../../conversations/event-log.js";
 import type { ConversationEvent, EventPayload } from "../../conversations/events.js";
-import type { KernelSchemaDb } from "../../db/kernel-schema.js";
+import { type KernelSchemaDb, kernelDb } from "../../db/kernel-schema.js";
 import { audit } from "../../identity/audit.js";
 import type { KernelConfigService } from "../../infra/config/kernel-config.service.js";
+import {
+  currentStore,
+  withTransactionFencePrelude,
+} from "../../infra/database/transaction-host.js";
 import type { ModelPurposesService } from "../../models/purposes.js";
 import { forkAgentUnknownText, type SkillInvoker } from "../../skills/invoke.js";
 import { SEND_MESSAGE } from "../../tools/builtin-names.js";
@@ -575,16 +579,9 @@ export async function commitDispatchIn(
   if (limit !== null) return { kind: "limit" as const, content: limit };
   let checked: CheckedOrgAgent | undefined;
   if (plan.source === "agent") {
-    // the org agent's gates again, under the parent run's lock, with both agents' rows held
-    // FOR SHARE (in id order) so a concurrent save of either serializes with this dispatch
-    await t
-      .selectFrom("agents")
-      .select("id")
-      .where("id", "in", [ctx.agentId, plan.agentId])
-      .where("org_id", "=", ctx.orgId)
-      .orderBy("id")
-      .forShare()
-      .execute();
+    // the org agent's gates again, under the parent run's lock; both agents' rows are already
+    // held FOR SHARE by the transaction's prelude ({@link commit}), so a concurrent save of either
+    // serializes with this dispatch
     const gates = await orgAgentGates(t, a, plan.agentId, plan.agentType, plan.resumed);
     if ("refused" in gates) return { kind: "gate" as const, outcome: gates.refused };
     checked = gates.checked;
@@ -714,6 +711,33 @@ const resultEvent = (ctx: ToolStepContext, callId: string, toolKey: string, cont
   payload: { step: ctx.step, callId, toolKey, content, isError: false },
 });
 
+/**
+ * Locks the agent rows an org agent dispatch re-checks (the parent's and the dispatched agent's)
+ * `FOR SHARE` in id order. Run only as the dispatch transaction's ordered prelude ({@link commit}):
+ * agent rows are level 8 of the global lock order (`OrgLock`), after the permission authority locks
+ * and before the tree root, which the run fence locks after its prelude.
+ */
+async function lockDispatchAgents(orgId: string, ids: string[]): Promise<void> {
+  // the prelude runs inside the transaction it orders: lock on that transaction's own handle
+  const trx = currentStore()?.trx;
+  if (trx === undefined) throw new Error("The dispatch's agent prelude runs in its transaction");
+  await kernelDb(trx)
+    .selectFrom("agents")
+    .select("id")
+    .where("id", "in", ids)
+    .where("org_id", "=", orgId)
+    .orderBy("id")
+    .forShare()
+    .execute();
+}
+
+/**
+ * Opens the dispatch transaction ({@link commitDispatchIn}) and acts on its outcome. An org agent
+ * dispatch installs a read-only ordered prelude first ({@link lockDispatchAgents}): inside a run's
+ * fence it runs after the fence's org-level admission and after the tool admission's prelude
+ * (`a.admit`, the permission authority locks), before the root and the parent conversation; with
+ * no fence it runs first in the transaction.
+ */
 export async function commit(
   d: Pick<DispatchDeps, "commitDispatch" | "eventLog">,
   a: DispatchArgs,
@@ -722,7 +746,14 @@ export async function commit(
   child: ChildWriter,
 ): Promise<DispatchOutcome | null> {
   const { ctx } = a;
-  const write = () => d.commitDispatch(a, plan, child);
+  const agents = plan.source === "agent" ? [ctx.agentId, plan.agentId] : [];
+  const write = () =>
+    agents.length === 0
+      ? d.commitDispatch(a, plan, child)
+      : withTransactionFencePrelude(
+          () => lockDispatchAgents(ctx.orgId, agents),
+          () => d.commitDispatch(a, plan, child),
+        );
   const out = await (a.admit === undefined ? write() : a.admit(write));
   if (out === null) return null;
   if (out.kind === "existing") {

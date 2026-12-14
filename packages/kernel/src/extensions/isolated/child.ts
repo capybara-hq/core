@@ -19,7 +19,10 @@ async function run() {
   const session = createChildSession(
     ISOLATED_PACKAGE_ROOT,
     (method, payload, options) => peer.call(method, payload, options),
-    { raiseReceiveBudget: ingress.raise },
+    {
+      raiseReceiveBudget: ingress.raise,
+      acceptTransfers: (limits, handlers) => peer.acceptTransfers(limits, handlers),
+    },
   );
   const peer: IsolatedRpcPeer = new IsolatedRpcPeer(socket, socket, {
     // The kernel peer enforces the shared ingress ledger. This peer protects one lane.

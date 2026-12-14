@@ -356,7 +356,7 @@
   },
   "changePassword": {
     "title": "设置新密码",
-    "subtitle": "你是用初始密码登录的。请先设置自己的密码再继续。",
+    "subtitle": "你是用初始密码登录的。请先设置自己的密码再继续。这会让你所有电脑上的 {product} 设备程序退出登录。要重新连接，请在每台电脑上重新登录。",
     "current": "初始密码",
     "next": "新密码",
     "confirm": "再次输入新密码",
@@ -2236,6 +2236,7 @@
         "confirm": "使用自动模式",
         "cancel": "取消"
       },
+      "grantMissing": "授权已失效 · 重新授权或请求批准",
       "unconfirmed": "这是上次确认的权限，确认最新状态之前不能再次更改。",
       "unconfirmedFailed": "无法确认当前权限，显示的是上次确认的值。",
       "refresh": "刷新",
@@ -2370,6 +2371,9 @@
       "noGuide": "这个设备类型没有提供连接指南，请联系组织管理员。"
     },
     "detail": {
+      "signOutMachine": "退出电脑登录",
+      "signOutHint": "让 {name} 上的设备程序退出登录。设备和会话会保留。要重新连接，请在这台电脑上重新登录。",
+      "signedOutMachine": "已让 {name} 退出登录",
       "loggedOutNote": "这台电脑已从设备登出，设备上不会运行任何东西。在电脑上运行 capybara-device login 即可再次使用；不再使用时可以删除设备，相关会话的记录会保留。",
       "providerOffNote": "这台设备的设备类型（{provider}）在这个组织里没有启用，文件保留着。",
       "filesLostNote": "该设备的文件已在提供方丢失。重建文件后才能再次使用。",
@@ -2658,6 +2662,7 @@
       "connectors": "连接器",
       "themes": "主题",
       "models": "模型",
+      "capacity": "扩展用量",
       "usage": "用量",
       "settings": "部署设置",
       "templates": "模板",
@@ -4004,7 +4009,7 @@
     "syncHint": "通讯录同步会按平台通讯录增删组织成员。",
     "syncStarted": "已开始同步通讯录。",
     "review": {
-      "network": "声明，平台不拦截",
+      "network": "声明的网络目的地。隔离扩展通过平台代理访问网络。完全访问权限允许扩展绕过平台代理访问其他目的地。",
       "clientItem": "在浏览器中运行插件代码",
       "loopbackItem": "该设备上的端口（回环）",
       "siteAccessItem": "经批准的网站操作",
@@ -4974,6 +4979,33 @@
     }
   },
   "admin": {
+    "extensionUsage": {
+      "description": "这里只显示按小时记录的工作量，无法据此计算饱和率。没有记录不代表用量为零。",
+      "org": "组织",
+      "choose": "选择组织",
+      "window": "最近 24 个完整小时 · UTC",
+      "earlier": "24 小时窗口 · UTC",
+      "prev": "前 24 小时",
+      "next": "后 24 小时",
+      "refresh": "刷新",
+      "hour": "小时起点（UTC）",
+      "plugin": "插件",
+      "busy": "通道忙碌时间（秒）",
+      "seconds": "忙碌 {value} 秒",
+      "calls": "调用次数",
+      "frames": "流帧数",
+      "sent": "发送（字节）",
+      "received": "接收（字节）",
+      "callbacks": "按类别统计的代理回调次数",
+      "noCallbacks": "没有回调记录",
+      "detail": "明细",
+      "close": "关闭",
+      "empty": "这段时间没有用量记录。",
+      "failed": "无法读取扩展用量。",
+      "orgError": "无法读取组织列表。",
+      "retry": "重试",
+      "row": "{plugin}，{hour} UTC，通道忙碌 {seconds} 秒"
+    },
     "counterUsage": {
       "title": "扩展计数",
       "description": "扩展计数单独展示，与平台用量汇总分开。",
@@ -5024,6 +5056,7 @@
       "capabilities": "能力",
       "push": "推送",
       "storage": "存储",
+      "capacity": "扩展用量",
       "usage": "用量"
     },
     "overview": {
@@ -6129,6 +6162,8 @@
         "refresh": "刷新后重新审阅",
         "notApproved": "尚未批准。",
         "pendingShort": "等待确认权限",
+        "unavailable": "暂时无法审阅权限，请稍后重试。如果仍然无法审阅，请重新上传同一版本的原始插件包。",
+        "pluginDetails": "插件详情",
         "descriptionBlocked": "补充用途前不能批准；下面的内容只供查看。",
         "descriptionFullAccess": "这个版本需要完全访问权限。阅读运行位置和需要注意的权限后确认。",
         "restore": {
@@ -6947,6 +6982,7 @@
         },
         "need": {
           "fullAccess": "需要确认{realms}完全访问权限",
+          "packageUnavailable": "插件包暂时不可用，请稍后重试审阅。",
           "fullAccessAny": "需要确认完全访问权限",
           "review": "需要审阅权限",
           "republish": "{count} 项权限缺少用途，需重新发布",
@@ -7153,6 +7189,8 @@
           "config": "部署配置超出隔离进程支持的范围",
           "identity": "登录方式声明的内容超出隔离登录支持的范围：只允许已审阅的登录策略、网络访问和配置检查"
         },
+        "platformTitle": "组织调用将使用平台凭据",
+        "platformConsent": "我同意组织调用在上述操作和目的地使用列出的平台凭据。",
         "acknowledgeAll": "我确认授予{realms}完全访问权限。",
         "realmAck": {
           "server": "服务器",

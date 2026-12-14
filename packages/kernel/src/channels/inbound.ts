@@ -29,7 +29,6 @@ import { LockService } from "../infra/lock/lock.service.js";
 import { KERNEL_LOGGER, REDIS } from "../infra/tokens.js";
 import { DirectorySync } from "../orgs/directory-sync.js";
 import { parseSlashCommand } from "../skills/invoke.js";
-import { ApprovalsService } from "../tools/approvals.service.js";
 import { QuestionsService } from "../tools/questions.service.js";
 import { ChannelCardActions } from "./actions.js";
 import { type ChannelConnectionRow, ChannelConnections } from "./connections.service.js";
@@ -131,8 +130,6 @@ export class ChannelInbound {
     /** The channel queue: inbound jobs (`onEvent` only dedupes and enqueues) and deliveries. */
     @Inject(ChannelJobs)
     private readonly jobs: Pick<ChannelJobs, "enqueue" | "enqueueInbound" | "bind">,
-    /** 卡片操作：审批决定与提问回答（授权由这两个服务按点击者映射到的账号判定）。 */
-    @Inject(ApprovalsService) approvals: Pick<ApprovalsService, "decide">,
     @Inject(QuestionsService) questions: Pick<QuestionsService, "answer">,
     @Inject(AnonymousGuests) private readonly guests: Pick<AnonymousGuests, "ensure">,
     @Inject(DevicesService)
@@ -146,7 +143,6 @@ export class ChannelInbound {
         return kdb.db;
       },
       connections,
-      approvals,
       questions,
       outbound: jobs,
       resolveSpeaker: (...args) => this.resolveSpeaker(...args),

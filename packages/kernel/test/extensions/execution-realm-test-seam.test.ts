@@ -84,7 +84,11 @@ describe("executionDecision without the isolation test seam", () => {
     );
     const hash = revisionReviewHash(display);
     expect(revisionReviewHash(reviewDisplay(review({ testIsolatedPoints: undefined })))).toBe(hash);
-    const current: Pick<RevisionReview, "hash" | "acknowledge"> = { hash, acknowledge: ["server"] };
+    const current: Pick<RevisionReview, "hash" | "acknowledge" | "display"> = {
+      hash,
+      display,
+      acknowledge: ["server"],
+    };
     expect(() =>
       checkAcknowledgement(current, { reviewHash: previous, realms: ["server"] }),
     ).toThrow(/another review/);
@@ -204,6 +208,9 @@ describe("testIsolatedPointsFor", () => {
     ({ [KERNEL_ISOLATION_TEST_SEAMS]: { admission } }) as never;
 
   it("derives the points only from the named plugin's fixture flags", () => {
+    expect(testIsolatedPointsFor(seams({ p: { conversationTargetFixture: true } }), "p")).toEqual([
+      "conversation-target@1",
+    ]);
     expect(testIsolatedPointsFor(undefined, "p")).toBeUndefined();
     expect(testIsolatedPointsFor({}, "p")).toBeUndefined();
     expect(

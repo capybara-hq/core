@@ -27,6 +27,7 @@ import { pinSigningKey } from "../../infra/database/extension-effect-key-lock.js
 import { appendEffect } from "../../infra/database/extension-handoff.js";
 import { withOrgScope } from "../../infra/database/org-scope.js";
 import { linkSignals } from "../../linked-signal.js";
+import { MODEL_FIXTURE_PLUGINS } from "../isolation-test-seam.js";
 import { ChildConnectorSessions } from "./child-connector.js";
 import { childDb, type DbInvocation } from "./child-db.js";
 import {
@@ -34,6 +35,7 @@ import {
   type ChildIngressLimits,
   childIngressSchema,
 } from "./child-ingress.js";
+import { invokeChildModel, modelFixtureRegistration, type RegisteredModel } from "./child-model.js";
 import {
   type ChildBrokerCall,
   type ChildInit,
@@ -53,17 +55,22 @@ import { ChildRegistrationLedger, IsolatedContractRefusal } from "./child-regist
 import { createChildRequestBus } from "./child-request-bus.js";
 import { childNet, childStorage, type InvokeBroker } from "./child-streams.js";
 import { readPreview } from "./codecs/file-preview.js";
+import { MODEL_TRANSFERS } from "./codecs/model-transfer.js";
+import { storageNamingConfig } from "./codecs/object-store.js";
+import { ChildTarget } from "./codecs/target-wire.js";
 import {
   PG_ACQUIRE_MAX_SECONDS,
   PG_ACQUIRE_METRIC,
   PG_ACQUIRE_SAMPLE_LIMIT,
 } from "./pg-acquire-metrics.js";
 import { IsolatedRpcError, RpcByteChunk, sanitizeChildErrorDetail } from "./rpc.js";
+import type { StreamHandler, StreamWriter } from "./rpc-stream.js";
 
 type Invocation = {
   id: string;
   active: boolean;
   providerProbe?: boolean;
+  modelUpload?: boolean;
   config: unknown;
   signal: AbortSignal;
 };
@@ -79,6 +86,7 @@ const allowedDuringCheck = new Set([
   "log.error",
   "net.probe",
   "net.probeIdentityPolicy",
+  "channel.probe",
 ]);
 
 function cleanCause(event: TriggerEvent): TriggerEvent {
@@ -142,6 +150,10 @@ export function createChildSession(
   options: {
     // tests only: where the gate socket is (the sandbox mounts it at POSTGRES_DIR)
     postgresDir?: string;
+    acceptTransfers?: (
+      limits: ReadonlyMap<string, number>,
+      handlers: ReadonlyMap<string, StreamHandler>,
+    ) => void;
     raiseReceiveBudget?: (budget: ChildIngressLimits) => void;
   } = {},
 ) {
@@ -153,11 +165,17 @@ export function createChildSession(
     () => ({ lane: laneNonce, orgId, mode }),
     (id, payload) => broker("connector", "callback", payload === undefined ? [id] : [id, payload]),
   );
+  const target = new ChildTarget((domain, method, args, signal, bytes) =>
+    broker(domain, method, args, signal, bytes),
+  );
+  let registration: ReturnType<typeof modelFixtureRegistration> | undefined;
+  let model: RegisteredModel | undefined;
   const ledger = new ChildRegistrationLedger(
     (handle, size) => readPreview(size, () => broker("preview", "read", [handle])),
     (handle, template) => broker("push", "deliver", [handle, template]),
     (domain, method, args, signal, bytes) => broker(domain, method, args, signal, bytes),
     connectors,
+    target,
   );
   const transactions = new WeakMap<object, Kysely<unknown>>();
   // This session never changes its org or mode after initialization.
@@ -361,6 +379,7 @@ export function createChildSession(
       };
     const ctx: ExtensionContext = {
       ...capability,
+      ...(registration && { provide: registration.provide }),
       get config() {
         const state = scope.getStore();
         return state ? state.config : {};
@@ -439,6 +458,7 @@ export function createChildSession(
         broker,
         () => invocation().signal,
         () => mode === "setupCheck",
+        () => invocation().modelUpload === true,
       ),
       storage: childStorage(broker, () => invocation().signal, unsupported),
       outbox: {
@@ -476,9 +496,9 @@ export function createChildSession(
       agents: { usableBy: (args) => broker("agents", "usableBy", [args]) },
       conversations: {
         bySubject: (args) => broker("conversations", "bySubject", [args]),
-        appendExternal: unsupported,
-        setExternalState: unsupported,
-        streamExternalText: unsupported,
+        appendExternal: (args) => target.write(invocation().signal, "appendExternal", args),
+        setExternalState: (args) => target.write(invocation().signal, "setExternalState", args),
+        streamExternalText: (args) => target.write(invocation().signal, "streamExternalText", args),
       },
       people: {
         get: (args) => broker("people", "get", [args]),
@@ -538,6 +558,14 @@ export function createChildSession(
       guardDb(pool.withSchema(pluginSchemaName(manifest.name)), manifest.name, transactions);
     const staticManifest = staticManifestOf(manifest);
     const schema = manifest.config?.deployment;
+    if (init.modelFixture) {
+      if (
+        mode === "setupCheck" ||
+        !Object.values(MODEL_FIXTURE_PLUGINS).some((name) => name === declared.name)
+      )
+        throw new IsolatedRpcError("refused");
+      registration = modelFixtureRegistration();
+    }
     context = buildContext();
     try {
       await manifest.setup(context);
@@ -550,12 +578,37 @@ export function createChildSession(
     } finally {
       ledger.seal();
     }
+    if (registration) {
+      if (ledger.declarations.length) throw new IsolatedRpcError("refused");
+      model = registration.finish();
+      if (mode !== "registration") {
+        if (!options.acceptTransfers) throw new IsolatedRpcError("refused");
+        options.acceptTransfers(
+          MODEL_TRANSFERS,
+          new Map(
+            [...MODEL_TRANSFERS.keys()].map((method) => [
+              method,
+              async (payload, signal, writer) => {
+                await invoke(payload, signal, { method, writer });
+              },
+            ]),
+          ),
+        );
+      }
+    }
     ready = true;
     return {
       nonce: init.nonce,
       manifest: staticManifest,
-      ...(schema && { configSchemas: { deployment: configJsonSchema(schema) } }),
-      callbacks: ledger.declarations,
+      ...((schema || manifest.channelConnectionSchema) && {
+        configSchemas: {
+          ...(schema && { deployment: configJsonSchema(schema) }),
+          ...(manifest.channelConnectionSchema && {
+            channel: configJsonSchema(manifest.channelConnectionSchema),
+          }),
+        },
+      }),
+      callbacks: model ? [model.descriptor] : ledger.declarations,
     };
   }
 
@@ -610,7 +663,11 @@ export function createChildSession(
     return null;
   }
 
-  async function invoke(value: unknown, remoteSignal: AbortSignal): Promise<unknown> {
+  async function invoke(
+    value: unknown,
+    remoteSignal: AbortSignal,
+    transfer?: { method: string; writer: StreamWriter },
+  ): Promise<unknown> {
     if (!ready || mode === "registration")
       throw new Error("The isolated callback lane is unavailable");
     const frame = childInvokeSchema.safeParse(value);
@@ -621,7 +678,19 @@ export function createChildSession(
     }
     if ((mode === "setupCheck") !== call.callback.startsWith("setup.check:"))
       throw new Error("This callback is unavailable in the isolated lane");
-    const run = ledger.handler(call.callback);
+    const publicConfig = call.callback === "object-store" ? storageNamingConfig(call.args[0]) : {};
+    const fixture = model;
+    const run = fixture
+      ? (args: unknown[], signal: AbortSignal) =>
+          invokeChildModel(
+            fixture,
+            call.callback,
+            args,
+            { signal, ...(orgId && { orgId }) },
+            (payload) => broker("model", "input", [payload], signal),
+            transfer,
+          )
+      : ledger.handler(call.callback);
     // The lane's lifecycle outlives the invocation: a linked signal, detached when it ends. Its
     // callbacks and streams compose over this per-invocation signal, not over the lifecycle.
     const link = linkSignals([lifecycle.signal, remoteSignal]);
@@ -633,8 +702,14 @@ export function createChildSession(
     const state = {
       id: call.invocation,
       config:
-        call.configVersion === undefined ? {} : structuredClone(configs.get(call.configVersion)),
+        call.configVersion === undefined
+          ? publicConfig
+          : structuredClone(configs.get(call.configVersion)),
       active: true,
+      modelUpload:
+        call.callback === "model-provider.stream" ||
+        call.callback === "model-provider.embed" ||
+        call.callback === "model-provider.generateImage",
       providerProbe:
         call.callback === "directory.configured" ||
         call.callback === "web-search.configured" ||
@@ -649,7 +724,8 @@ export function createChildSession(
       state.active = false;
       // its request bus subscriptions end with it (the kernel ends its side as the call ends)
       requestBus.end(state);
-      link.dispose();
+      if (call.callback.startsWith("channel.")) link.abort();
+      else link.dispose();
     }
   }
 

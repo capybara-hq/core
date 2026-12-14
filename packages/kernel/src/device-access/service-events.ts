@@ -188,6 +188,14 @@ export class ServiceEvents {
    */
   @Transactional()
   private async store(d: ServiceEventsJobData, seq: number, body: Buffer): Promise<boolean> {
+    // Serialize new rows even before the service has a cursor. Delivery can only free capacity.
+    await this.kdb.db
+      .selectFrom("devices")
+      .select("id")
+      .where("org_id", "=", d.orgId)
+      .where("id", "=", d.deviceId)
+      .forNoKeyUpdate()
+      .executeTakeFirstOrThrow();
     const placed = await this.kdb.db
       .selectFrom("device_host_services")
       .select("service")
@@ -219,6 +227,26 @@ export class ServiceEvents {
       .onConflict((oc) => oc.columns(["device_id", "extension", "service", "seq"]).doNothing())
       .executeTakeFirst();
     const isNew = Number(inserted.numInsertedOrUpdatedRows ?? 0) > 0;
+    // Throw inside the transaction so the device receives no acknowledgement. Existing
+    // sequences still recover their delivery job when a previous acknowledgement was lost.
+    if (isNew) {
+      if (seq - Number(cursor?.delivered_seq ?? 0) > 4096)
+        throw new RangeError("Device service event sequence exceeds the delivery window");
+      const usage = await this.kdb.db
+        .selectFrom("device_service_events")
+        .select([
+          sql<string>`count(*)`.as("rows"),
+          sql<string>`sum(octet_length(body))`.as("bytes"),
+        ])
+        .where("org_id", "=", d.orgId)
+        .where("device_id", "=", d.deviceId)
+        .where("extension", "=", d.extension)
+        .where("service", "=", d.service)
+        .where("delivered_at", "is", null)
+        .executeTakeFirstOrThrow();
+      if (Number(usage.rows) > 1024 || Number(usage.bytes) > 16 * 1024 * 1024)
+        throw new RangeError("Device service event backlog is full. Retry after delivery.");
+    }
     if (isNew && cursor && seq <= Number(cursor.delivered_seq))
       // a new event behind the cursor (late after a gap was skipped, or a device directory
       // restored from an older copy) is marked delivered without a handler call

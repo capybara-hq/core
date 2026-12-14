@@ -445,7 +445,7 @@ export function decidePlacement(input: {
     ...(section.client !== undefined && { client: {} }),
     host,
     configSchemaIsolatable: deploymentConfigIsolatable(section),
-    unbrokeredSecrets: unbrokeredSecretFields(section),
+    unbrokeredSecrets: unbrokeredSecretFields(section, input.testIsolatedPoints),
     ...(input.testIsolatedPoints !== undefined && { testIsolatedPoints: input.testIsolatedPoints }),
   });
   const uncovered = uncoveredForcing(decision, grant);
@@ -531,7 +531,10 @@ export function assertPlacementFits(
     );
   }
   if (placement.decision.server.mode === "isolated") {
-    assertIsolatedSection(extension.section, isolatedSectionGrant(extension, grant));
+    assertIsolatedSection(extension.section, {
+      ...isolatedSectionGrant(extension, grant),
+      ...(testIsolatedPoints?.includes("object-store@1") && { objectStoreFixture: true }),
+    });
   }
 }
 

@@ -666,6 +666,7 @@ export function platformTool(deps: PlatformToolDeps): BuiltinTool {
       callId: ctx.callId,
       signal: ctx.signal,
       errorRole: role,
+      ...(op.personOnly && ctx.personallyConfirmed && { personallyConfirmed: true as const }),
     };
     /** The paths whose values the handler applied (the result's lines). */
     let entered: readonly string[] = [];

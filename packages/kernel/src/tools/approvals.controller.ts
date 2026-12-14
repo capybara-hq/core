@@ -6,6 +6,7 @@ import {
   type Principal,
   patTokenId,
   requireUser,
+  SessionOnly,
 } from "../identity/principal.js";
 import { createZodDto } from "../infra/validation/create-zod-dto.js";
 import { ZBody, ZQuery } from "../infra/validation/zod-params.js";
@@ -113,6 +114,7 @@ export class ApprovalsController {
     return { approval: await this.approvals.get(org.orgId, id, p.account.id) };
   }
 
+  @SessionOnly()
   @Post(":id/decision")
   @HttpCode(200)
   @OrgAction("approvals.decide")
@@ -126,7 +128,15 @@ export class ApprovalsController {
     // a network ask's kept command result stays in the kernel
     return {
       approval: publicRecord(
-        await this.approvals.decide(org.orgId, id, p.account.id, body, patTokenId(p), "web"),
+        await this.approvals.decide(
+          org.orgId,
+          id,
+          p.account.id,
+          body,
+          patTokenId(p),
+          "web",
+          p.via === "session" ? p.account.id : undefined,
+        ),
       ),
     };
   }

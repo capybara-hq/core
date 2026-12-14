@@ -60,6 +60,10 @@ export function providerRegistryFor(
     effective?: Pick<EffectiveConfigs, "get">;
     /** The kernel config's `models.listTimeoutMs` (10 s by default; `listTimeoutMs` wins). */
     configListTimeoutMs?: number;
+    modelLimits?: {
+      runtime: Pick<KernelConfig["runtime"], "streamIdleMs">;
+      attachments: Pick<KernelConfig["attachments"], "requestMediaBytes">;
+    };
     /** The disabled lists and org switches (default: nothing disabled, every provider enabled). */
     enablement?: Pick<ModelEnablement, "disabled" | "enabledIn">;
   } = {},
@@ -71,7 +75,10 @@ export function providerRegistryFor(
     redis,
     {
       get: () =>
-        ({ models: { listTimeoutMs: opts.configListTimeoutMs ?? 10_000 } }) as KernelConfig,
+        ({
+          ...opts.modelLimits,
+          models: { listTimeoutMs: opts.configListTimeoutMs ?? 10_000 },
+        }) as KernelConfig,
     },
     opts.enablement ?? {
       disabled: async () => new Set<string>(),

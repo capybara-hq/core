@@ -80,6 +80,7 @@ export interface PermissionSet {
   permissions: {
     secrets: boolean;
     identityPolicy?: IdentityPolicy;
+    channelCredentials?: NonNullable<ExtensionPermissions["channelCredentials"]>;
     secretReferences?: SecretReferenceDeclaration[];
     pushDelivery?: NonNullable<ExtensionPermissions["pushDelivery"]>;
     credentialPlacements?: CredentialPlacementDeclaration[];
@@ -312,6 +313,11 @@ export function buildPermissionSet(input: {
       }),
       ...(p.credentialPlacements?.length && {
         credentialPlacements: [...p.credentialPlacements].sort((a, b) => cmp(a.id, b.id)),
+      }),
+      ...(p.channelCredentials?.length && {
+        channelCredentials: [...p.channelCredentials].sort(
+          (a, b) => cmp(a.scheme, b.scheme) || cmp(a.operation, b.operation),
+        ),
       }),
       ...(p.identityPolicy !== undefined && { identityPolicy: p.identityPolicy }),
       ...(p.secretReferences?.length && {

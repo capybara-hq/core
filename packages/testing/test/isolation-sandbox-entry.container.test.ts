@@ -46,13 +46,16 @@ const validProcFiles = {
   "/proc/self/uid_map": "0 100000 65536",
   "/proc/self/status": ["CapEff: 0", "CapBnd: 0", "NoNewPrivs: 1", "Seccomp: 2"].join("\n"),
   "/proc/self/mountinfo": mountinfo,
+  "/proc/self/limits": "Max open files 128 128 files\nMax core file size 0 0 bytes",
   "/sys/fs/cgroup/memory.max": "201326592",
   "/sys/fs/cgroup/memory.swap.max": "0",
   "/sys/fs/cgroup/pids.max": "32",
   "/sys/fs/cgroup/cpu.max": "50000 100000",
 };
 
-function runEntry(procFiles: Record<string, string>) {
+const standard = ["201326592", "500000000", "4294967296", "4"];
+
+function runEntry(procFiles: Record<string, string>, args = standard) {
   const entry = fileURLToPath(
     new URL("../../../docker/extension-sandbox-entry.mjs", import.meta.url),
   );
@@ -66,8 +69,9 @@ function runEntry(procFiles: Record<string, string>) {
       readFileSync: (path) => files[path],
       statfsSync: () => ({ type: 0x01021994, bsize: 4096, blocks: 4096 }),
       networkInterfaces: () => ({}),
-      spawn: () => { throw new Error("worker started after a failed check"); },
+      spawn: () => process.exit(0),
       process: {
+        argv: process.argv.slice(0, 2).concat(process.argv.slice(3)),
         pid: 1,
         getuid: () => 10001,
         stderr: process.stderr,
@@ -81,8 +85,56 @@ function runEntry(procFiles: Record<string, string>) {
     script,
     entry,
     JSON.stringify({ ...validProcFiles, ...procFiles }),
+    ...args,
   ]);
 }
+
+it("starts the worker with the stream class limits", async () => {
+  await runEntry(
+    {
+      "/sys/fs/cgroup/memory.max": "402653184",
+      "/sys/fs/cgroup/cpu.max": "100000 100000",
+    },
+    ["402653184", "1000000000", "4294967296", "4"],
+  );
+});
+
+it("exits 78 when class memory exceeds a quarter of the node sandbox budget", async () => {
+  const budget = 4 * 192 * 1024 * 1024;
+  const args = (bytes: number) => ["201326592", "500000000", String(bytes), "4"];
+  await runEntry({}, args(budget));
+  await expect(runEntry({}, args(budget - 1))).rejects.toMatchObject({
+    code: 78,
+    stderr: expect.stringContaining("resource_profile (invalid)"),
+  });
+});
+
+it.each([
+  { args: [] },
+  { args: [...standard, "1"] },
+  { args: ["0", ...standard.slice(1)] },
+  { args: ["201326592", "0", "4294967296", "4"] },
+  { args: ["201326592", "500000000", "134217728", "4"] },
+  { args: ["201326592", "5000000000", "4294967296", "4"] },
+  { args: ["201326592", "500000000", "Infinity", "4"] },
+  { args: ["201326592", "500000000", "4294967296", "9007199254740992"] },
+])("rejects an invalid guard profile $args before spawning", async ({ args }) => {
+  await expect(runEntry({}, args)).rejects.toMatchObject({
+    code: 78,
+    stderr: expect.stringContaining("resource_profile (invalid)"),
+  });
+});
+
+it.each([
+  ["memory_limit", "/sys/fs/cgroup/memory.max", "402653184"],
+  ["cpu_limit", "/sys/fs/cgroup/cpu.max", "50001 100000"],
+  ["cpu_limit", "/sys/fs/cgroup/cpu.max", "max 100000"],
+])("enforces the standard %s against %s = %s", async (check, path, value) => {
+  await expect(runEntry({ [path]: value })).rejects.toMatchObject({
+    code: 78,
+    stderr: expect.stringContaining(check),
+  });
+});
 
 it("exits 78 on a malformed mountinfo record even when the required mounts are present", async () => {
   await expect(
@@ -169,7 +221,7 @@ describe.skipIf(isolationSkip !== null)(
     });
 
     /** Starts a sandbox on `code`, initializes it, and collects its stderr until it ends. */
-    async function start(code: string) {
+    async function start(code: string, laneClass: "standard" | "stream" = "standard") {
       const isolation = infra.isolation;
       if (!isolation) throw new Error("The isolation stack did not start");
       const root = await mkdtemp(join(work, "package-"));
@@ -182,7 +234,7 @@ describe.skipIf(isolationSkip !== null)(
         packageRoot: root,
         stagingDir: isolation.socketDir,
         sandboxId,
-        laneClass: "standard",
+        laneClass,
         priority: "demand",
       });
       sandboxes.push(sandbox);
@@ -247,29 +299,32 @@ describe.skipIf(isolationSkip !== null)(
       expect(stderr).toMatch(/^(?:capybara-cpu-v1(?: \d{1,16}){6}\n)*$/);
     });
 
-    it("reports cgroup CPU counters while discarding worker stderr", async () => {
-      const lane = await start(NOISY);
-      await lane.ready;
-      const configVersion = "fixture-config";
-      await lane.peer.call("config.prepare", { version: configVersion, config: {}, retire: [] });
-      await expect(
-        lane.peer.call(
-          "invoke",
-          { callback: "tool:leak", invocation: randomUUID(), args: [{}, {}], configVersion },
-          { timeoutMs: 15_000 },
-        ),
-      ).resolves.toBe("done");
-      await vi.waitFor(
-        () =>
-          expect(lane.pressure).toHaveBeenCalledWith(
-            { cpu: expect.any(Number), throttled: expect.any(Number) },
-            expect.any(Number),
+    it.each(["standard", "stream"] as const)(
+      "starts a %s lane and reports CPU counters while discarding worker stderr",
+      async (laneClass) => {
+        const lane = await start(NOISY, laneClass);
+        await lane.ready;
+        const configVersion = "fixture-config";
+        await lane.peer.call("config.prepare", { version: configVersion, config: {}, retire: [] });
+        await expect(
+          lane.peer.call(
+            "invoke",
+            { callback: "tool:leak", invocation: randomUUID(), args: [{}, {}], configVersion },
+            { timeoutMs: 15_000 },
           ),
-        { timeout: 5_000 },
-      );
-      await lane.sandbox.close();
-      const stderr = await lane.stderr;
-      expect(stderr).toMatch(/^(?:capybara-cpu-v1(?: \d{1,16}){6}\n)*$/);
-    });
+        ).resolves.toBe("done");
+        await vi.waitFor(
+          () =>
+            expect(lane.pressure).toHaveBeenCalledWith(
+              { cpu: expect.any(Number), throttled: expect.any(Number) },
+              expect.any(Number),
+            ),
+          { timeout: 5_000 },
+        );
+        await lane.sandbox.close();
+        const stderr = await lane.stderr;
+        expect(stderr).toMatch(/^(?:capybara-cpu-v1(?: \d{1,16}){6}\n)*$/);
+      },
+    );
   },
 );

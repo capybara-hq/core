@@ -22,7 +22,7 @@ import { type PermissionGroup, type PermissionItem, ROUTE_LIMITS } from "../lib/
  * - 按类别分组：one ItemList row per category (hairlines, never cards: the review sits in a card,
  *   a Sheet or a Dialog); only the 「敏感」 mark after a sensitive group's title is yellow (warn);
  *   its reasons are muted meta lines and its items the plain muted list in the row's body;
- * - 网络访问一组标「声明，平台不拦截」；
+ * - network access lists declared destinations independently from raw egress.
  * - 给了 `added` / `removed`（升级、相对已批准快照）时列出新增（a sensitive one carries the mark and its
  *   reason）/ 减少的权限键；
  * - 给了 `warnings`（迁移里的破坏性语句、DO 块）时逐条列出，同样算敏感：the last row, its hint a warn

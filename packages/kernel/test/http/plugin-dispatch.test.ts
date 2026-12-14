@@ -1264,7 +1264,9 @@ describe("websocket routes (plan task 3.2b)", () => {
         webhookMaxBodyBytes: 1024,
         devices: {
           maxFrameBytes: 16 * 1024 * 1024,
+          throttler: { reserve: async () => {}, succeeded: async () => {} },
           gateway: {
+            allowConnect: async () => true,
             admit: async () =>
               ({ identity: {}, serving: { plugin: "dev", protocol: "fake/1" } }) as never,
             accept: async (ws) => {

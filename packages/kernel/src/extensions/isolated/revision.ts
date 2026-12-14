@@ -1,16 +1,21 @@
 import { randomUUID } from "node:crypto";
+import type { Channel } from "@capybara-hq/plugin-sdk";
 import {
   type AvailableHook,
   type ContextProvider,
+  type ConversationTarget,
+  type ConversationTargetInfo,
   type Directory,
   type ExtensionManifest,
   type ExtensionPointRef,
+  ExtensionPointUnavailableError,
   type FilePreviewProvider,
   HOOKS_AVAILABLE,
   type HookHandler,
   type HttpPermission,
   type IdentitySource,
   identityExchangeKey,
+  identityTenantExchangeKey,
   type PluginExtensionSection,
   POLICY_HOOKS,
   type RouteCaller,
@@ -34,6 +39,7 @@ import {
 } from "@capybara-hq/plugin-sdk";
 import pg from "pg";
 import { z } from "zod";
+import { channelSchema } from "../../channels/broker.js";
 import { secretValues, withoutSecrets } from "../../config/fields.js";
 import type { KernelExtensionContext } from "../../ctx/create-ctx.js";
 import {
@@ -47,6 +53,7 @@ import { assertSameMigrationDatabase } from "../../db/migrator.js";
 import { ApiError } from "../../errors.js";
 import { asPlatform, currentScope, withOrgScope } from "../../infra/database/org-scope.js";
 import type { RlsMode } from "../../infra/database/scoped-dialect.js";
+import type { KernelIsolationTestSeams } from "../../lifecycle/tokens.js";
 import { linkSignals } from "../../linked-signal.js";
 import { createRedactor } from "../../log.js";
 import { logContext } from "../../log-context.js";
@@ -58,7 +65,9 @@ import {
 } from "../../push/isolated-delivery.js";
 import { toolCallDeadlines } from "../../tools/call-deadline.js";
 import { callScopeOf } from "../../tools/call-scope.js";
+import { canonicalJson } from "../../tools/canonical-json.js";
 import { untilAborted } from "../../until-aborted.js";
+import { admitsModelFixture, modelFixtureFor } from "../isolation-test-seam.js";
 import { closeByKernel, ROUTE_SOCKET_CLOSE } from "../routes/socket.js";
 import {
   assertIsolatedSection,
@@ -70,8 +79,18 @@ import {
 import type { IsolatedInvocationGrant } from "./authorization.js";
 import { type BrokerOptions, createIsolatedBroker } from "./broker.js";
 import { type ChildCallback, ISOLATED_MAX_CALLBACKS } from "./child-protocol.js";
+import {
+  CHANNEL_TERM_REQUESTS,
+  ChannelExchange,
+  type ChannelMethod,
+  channelCodec,
+  channelDescriptor,
+  methods as channelMethods,
+  channelReply,
+} from "./codecs/channel.js";
 import { CONNECTOR_CALLBACKS, connectorCodec } from "./codecs/connector.js";
 import { contextCodec, contextReply, contextRequest } from "./codecs/context.js";
+import type { TargetDispatch } from "./codecs/conversation-target.js";
 import {
   type CounterReportAdapter,
   counterAck,
@@ -109,11 +128,13 @@ import {
 } from "./codecs/identity-source.js";
 import {
   CODEC_RPC_CEILING_MS,
+  CODEC_SINK_MAX_BYTES,
   CodecInvocation,
   type CodecMethod,
   CodecRegistry,
   type CodecSinkBudget,
 } from "./codecs/index.js";
+import { objectStoreCodec } from "./codecs/object-store.js";
 import {
   configuredReply,
   type ProviderConfigured,
@@ -126,6 +147,7 @@ import {
   pushProviderCodec,
   pushReply,
 } from "./codecs/push-provider.js";
+import { parseBytes, targetCodec, targetMethods } from "./codecs/target-wire.js";
 import {
   type TriggerSourceWithDeadline,
   triggerDeclarations,
@@ -154,6 +176,7 @@ import { publishPreflight, timeGrantCheck, tracePreflight } from "./diagnostics.
 import { type AdmissionIdentity, fairnessKey, type OrgAdmissionPolicy } from "./fair-queue.js";
 import { HttpExchange } from "./http-exchange.js";
 import {
+  CANCELLATION_GRACE_MS,
   type Invocation,
   type IsolatedConnectorCallScope,
   type IsolatedExtensionQuota,
@@ -163,6 +186,8 @@ import {
   type ServingRole,
 } from "./lanes.js";
 import type { IsolationObserver } from "./metrics.js";
+import { registryFixture } from "./model-lane.js";
+import { StorageBinding, storageAdapter } from "./object-store-broker.js";
 import { IsolatedDbCredential, refusalWarnings } from "./pg-credential.js";
 import {
   PgUpstreamAuthError,
@@ -173,16 +198,22 @@ import {
 import { resolveUpstreamTarget } from "./pg-upstream-target.js";
 import { PushBroker, PushDeliveryBinding } from "./push-broker.js";
 import { IsolatedRpcError, MAX_RPC_LEASE_MS } from "./rpc.js";
+import { reviewedStorageConfig, StorageClients } from "./s3-transport.js";
 import { SANDBOX_POSTGRES_DIR } from "./sandbox.js";
+import type { StorageReadiness } from "./storage-readiness.js";
+import { TargetExchange } from "./target-exchange.js";
 
 const codecRegistry = new CodecRegistry();
 for (const codec of [
+  targetCodec,
+  channelCodec,
   connectorCodec,
   contextCodec,
   counterCodec,
   directoryCodec,
   filePreviewCodec,
   identitySourceCodec,
+  objectStoreCodec,
   pushProviderCodec,
   triggerSourceCodec,
   webSearchCodec,
@@ -207,6 +238,7 @@ const toolSpec = z.looseObject({
   defaultPolicy: z.enum(["ask", "allow"]).optional(),
 });
 const endpoints = z.discriminatedUnion("kind", [
+  channelDescriptor,
   z.strictObject({
     kind: z.literal("http.route"),
     id: key,
@@ -249,6 +281,12 @@ const endpoints = z.discriminatedUnion("kind", [
     visibleId: z.literal("trigger-source.visible"),
     subjectLinkId: z.literal("trigger-source.subjectLink").optional(),
   }),
+  z.strictObject({
+    kind: z.literal("object-store"),
+    id: z.literal("object-store"),
+    transport: z.literal("s3"),
+    uri: z.boolean(),
+  }),
   z.strictObject({ kind: z.literal("context"), id: z.literal("context.provide") }),
   z
     .strictObject({
@@ -259,6 +297,7 @@ const endpoints = z.discriminatedUnion("kind", [
       configured: z.boolean(),
     })
     .refine((counter) => counter.reportId !== undefined || counter.readId !== undefined),
+  z.strictObject({ kind: z.literal("conversation-target"), id: z.literal("conversation-target") }),
   z.strictObject({
     kind: z.literal("push-provider"),
     id: z.literal("push-provider"),
@@ -319,7 +358,10 @@ const KINDS = new Set([
   "trigger-source",
   "context",
   "counter",
+  "conversation-target",
   "push-provider",
+  "object-store",
+  "channel",
   "directory",
   "web-search",
   "web-fetch",
@@ -390,6 +432,29 @@ const DESCRIPTOR_KEYS: ReadonlySet<string> = schemaKeys(endpoints);
 const ROUTE_STREAM_SECONDS_MAX = 86_400;
 /** How long a socket's invocation may run on after its socket closed. */
 const SOCKET_SETTLE_MS = 5_000;
+// Allow three immediate redeliveries for transient queue failures. Sustained faults
+// must use the supervisor's exponential backoff to bound socket discovery traffic.
+const MAX_FAILED_GATEWAY_RENEWALS = 3;
+class GatewaySettleTimeout extends IsolatedRpcError {}
+
+async function settleGateway(pending: Promise<void>) {
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    await Promise.race([
+      pending,
+      new Promise<never>((_, reject) => {
+        // Give the lane another 100 ms to retire after the RPC cancellation grace.
+        timer = setTimeout(
+          () => reject(new GatewaySettleTimeout("deadline")),
+          CANCELLATION_GRACE_MS + 100,
+        );
+        timer.unref();
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 /**
  * Validates the callback list a registration lane returned, in the shape the bindings use.
@@ -465,6 +530,9 @@ export function registeredCallbacks(
       case "trigger-source":
         additional = [endpoint.visibleId, endpoint.subjectLinkId];
         break;
+      case "conversation-target":
+        additional = targetMethods.map((method) => `conversation-target.${method}`);
+        break;
       case "push-provider":
         additional = [endpoint.appsId, endpoint.sendId];
         break;
@@ -481,6 +549,9 @@ export function registeredCallbacks(
           CONNECTOR_CALLBACKS.close,
           endpoint.inspect ? CONNECTOR_CALLBACKS.inspect : undefined,
         ];
+        break;
+      case "channel":
+        additional = channelMethods(endpoint).map((method) => `channel.${method}`);
         break;
       case "directory":
         additional = [
@@ -549,7 +620,19 @@ function childSocketUrl(url: string, port: number): string {
   return parsed.href;
 }
 
+function reviewedSection(
+  section: PluginExtensionSection,
+): section is import("../package.js").ExtensionPackageSection {
+  return (
+    "name" in section &&
+    section.name === section.manifest.name &&
+    "version" in section &&
+    section.version === section.manifest.version
+  );
+}
+
 interface RevisionOptions {
+  modelFixture?: { seams: KernelIsolationTestSeams; sha512: string };
   manifest: ExtensionManifest;
   revision: string;
   section: PluginExtensionSection;
@@ -593,7 +676,11 @@ interface RevisionOptions {
   databaseTimeouts: { statementMs: number; idleInTransactionMs: number };
   roles: readonly ServingRole[];
   broker: Omit<BrokerOptions, "ctx" | "redactLog" | "revision">;
-  authorize: (orgId?: string) => Promise<IsolatedInvocationGrant | undefined>;
+  storageGate?: StorageReadiness | undefined;
+  authorize: (
+    orgId?: string,
+    storage?: { signal: AbortSignal | undefined },
+  ) => Promise<IsolatedInvocationGrant | undefined>;
   readOrgAdmissionPolicy?: ((orgId: string) => Promise<OrgAdmissionPolicy | undefined>) | undefined;
   effective: (
     orgId: string,
@@ -654,6 +741,19 @@ async function verifyDatabase(options: RevisionOptions, upstream: UpstreamTarget
 /** A manifest whose setup only installs reviewed kernel adapters and whose dispose closes its lanes. */
 export async function isolatedRevision(options: RevisionOptions): Promise<ExtensionManifest> {
   assertIsolatedSection(options.section, options.grant);
+  const fixture = options.modelFixture;
+  const warmRole = options.roles.includes("worker") ? "worker" : options.roles[0];
+  if (
+    fixture &&
+    (!warmRole ||
+      !admitsModelFixture(options.grant ?? {}, options.section) ||
+      !modelFixtureFor(fixture.seams, {
+        plugin: options.section.manifest.name,
+        version: options.section.manifest.version,
+        sha512: fixture.sha512,
+      }))
+  )
+    throw new IsolatedRpcError("refused");
   const { identity, section, manifest } = options;
   const { postgresSocket, ...sandbox } = options.sandbox;
   if (!identity.dedicated) {
@@ -745,6 +845,7 @@ export async function isolatedRevision(options: RevisionOptions): Promise<Extens
       // abort-any(cached): built once per revision setup (its credential broker's retirement)
       const broker = createIsolatedBroker({
         ...options.broker,
+        modelUploadBudget: options.codecSinkBudget,
         revision: options.revision,
         ...(pushBroker && { pushBroker }),
         ctx,
@@ -769,6 +870,10 @@ export async function isolatedRevision(options: RevisionOptions): Promise<Extens
                 if (!ctx.scopedSecrets) throw new IsolatedRpcError("refused");
                 return ctx.scopedSecrets.checkConfigReference(org, key);
               },
+              authorizePlatformListing: (declaration) => {
+                if (!ctx.scopedSecrets) throw new IsolatedRpcError("refused");
+                return ctx.scopedSecrets.checkPlatformListing(declaration);
+              },
               network: options.broker.network,
               fetch: ctx.net.fetch.bind(ctx.net),
             }),
@@ -778,6 +883,7 @@ export async function isolatedRevision(options: RevisionOptions): Promise<Extens
       });
       // abort-any(cached): built once per revision setup; lives as long as the instance
       const instance = new IsolatedLanes({
+        ...(fixture && warmRole && { modelFixture: { ...fixture, warmRole } }),
         sandbox,
         postgres: upstream,
         revision: options.revision,
@@ -840,8 +946,35 @@ export async function isolatedRevision(options: RevisionOptions): Promise<Extens
         dispose: () => instance.close().finally(() => credential.close()),
       });
       credential.open();
+      const callbacks = await instance.register();
+      if (fixture) {
+        if (!options.codecSinkBudget || !reviewedSection(section))
+          throw new IsolatedRpcError("refused");
+        const point = registryFixture(fixture.seams, section, fixture.sha512, callbacks, instance, {
+          revision: options.revision,
+          roles: options.roles,
+          quota: options.quota,
+          budget: options.codecSinkBudget,
+          draining: ctx.draining,
+          authorize: options.authorize,
+          config: async (orgId) =>
+            orgId === undefined
+              ? { ok: true, config: ctx.config, source: "platform" }
+              : options.effective(orgId),
+          policy: (orgId, signal, deadline) =>
+            readBoundedAdmissionPolicy(
+              () => options.readOrgAdmissionPolicy?.(orgId) ?? Promise.resolve(undefined),
+              signal,
+              deadline,
+              options.observer,
+            ),
+        });
+        await options.beforeBind?.(instance, false);
+        ctx.provide("model-provider@2", isolatedPoint({ ...point }));
+        return;
+      }
       const descriptors = registeredCallbacks(
-        await instance.register(),
+        callbacks,
         manifest.permissions?.tools ?? [],
         {
           refused: (descriptor, rule) =>
@@ -854,14 +987,48 @@ export async function isolatedRevision(options: RevisionOptions): Promise<Extens
         manifest.permissions?.http ?? [],
         manifest.permissions?.policyHooks ?? [],
       );
-      // An identity source registers its one identity source and, beside it, only setup checks of
-      // the platform's extension page: no other place hands a check a target with config.
+      const channels = descriptors.filter((d) => d.kind === "channel");
+      if (channels.length !== (manifest.provides.includes("channel@1") ? 1 : 0))
+        throw new IsolatedRpcError("refused");
+      const channel = channels[0];
+      if (channel) {
+        if (
+          !section.configSchemas?.channel ||
+          canonicalJson(channel.schema) !== canonicalJson(section.configSchemas.channel)
+        )
+          throw new IsolatedRpcError("refused");
+        channelSchema(channel.schema, manifest.permissions?.channelCredentials ?? []);
+        if (
+          channel.webhook &&
+          !manifest.permissions?.channelCredentials?.some((d) =>
+            ["slack-signature", "telegram-secret-header", "lark-event"].includes(d.scheme),
+          )
+        )
+          throw new IsolatedRpcError("refused");
+      }
+      const mixed =
+        manifest.provides.includes("channel@1") &&
+        !!manifest.permissions?.channelCredentials?.length;
       if (
         manifest.provides.includes(identitySourceCodec.point) &&
         (descriptors.filter(({ kind }) => kind === "identity-source").length !== 1 ||
           descriptors.some(
             (descriptor) =>
               descriptor.kind !== "identity-source" &&
+              !(mixed && descriptor.kind === "channel") &&
+              !(
+                mixed &&
+                descriptor.kind === "directory" &&
+                manifest.provides.includes("directory@1")
+              ) &&
+              !(
+                mixed &&
+                descriptor.kind === "setup.check" &&
+                descriptor.place === "channel-connection" &&
+                manifest.permissions?.channelCredentials?.some(
+                  (item) => item.operation === `channel.setup.${descriptor.target}`,
+                )
+              ) &&
               !(descriptor.kind === "setup.check" && descriptor.place === "extension-deployment"),
           ))
       ) {
@@ -891,6 +1058,7 @@ export async function isolatedRevision(options: RevisionOptions): Promise<Extens
             codecSinkBudget: options.codecSinkBudget,
             policyInputBudget: options.policyInputBudget,
             network: options.broker.network,
+            storageGate: options.storageGate,
             deploymentSchema: config?.deployment,
           },
         );
@@ -912,6 +1080,7 @@ type Authorize = RevisionOptions["authorize"];
 const SIGN_IN_ADMISSION: AdmissionIdentity = Object.freeze({ signIn: true });
 
 type CodecCall = {
+  target?: TargetDispatch;
   point: ExtensionPointRef;
   method: string;
   deadline?: number | undefined;
@@ -921,6 +1090,7 @@ type CodecCall = {
   privateSearch?: boolean;
   credentialOperation?: CredentialConfig["operation"];
   confirmResult?: () => Promise<void>;
+  storage?: StorageBinding;
   /** The kernel's scheduling identity of a call without tool dispatch metadata (a sign-in's). */
   admission?: AdmissionIdentity;
   /** The invocation's result sink in bytes (a result larger than an RPC frame; plan task 3.2e). */
@@ -990,6 +1160,7 @@ async function bind(
     pushBroker,
     network,
     deploymentSchema,
+    storageGate,
     readOrgAdmissionPolicy,
     webFetchMaxChars,
     codecSinkBudget,
@@ -1002,6 +1173,7 @@ async function bind(
     | "webFetchMaxChars"
     | "codecSinkBudget"
     | "policyInputBudget"
+    | "storageGate"
   > & {
     pushBroker: PushBroker | undefined;
     network: RevisionOptions["broker"]["network"];
@@ -1048,7 +1220,7 @@ async function bind(
        */
       failed?: (error: unknown, codec: CodecInvocation<unknown, unknown>) => unknown;
       /** An HTTP route invocation's exchange, and a lease for a stream or socket (3.2b). */
-      exchange?: Pick<Invocation, "http" | "lease" | "work">;
+      exchange?: Pick<Invocation, "http" | "lease" | "work" | "channel" | "channelProbe">;
       /** A connector session call: on its lease, or on a new one (plan task 3.2d). */
       pin?: ConnectorPin;
       connectorCall?: IsolatedConnectorCallScope;
@@ -1109,7 +1281,9 @@ async function bind(
                   ? LANE_COLD_START_BUDGET_MS + method.maxTimeoutMs
                   : CODEC_RPC_CEILING_MS),
             ),
-            maxReferences: codecCall?.credentialOperation ? 16 : 1,
+            // A target delivery needs person and mirror references, plus one pull handle
+            // when the escaped request exceeds the inline frame budget.
+            maxReferences: codecCall?.target ? 3 : codecCall?.credentialOperation ? 16 : 1,
             laneStartBudgetMs: LANE_COLD_START_BUDGET_MS,
             ...(codecCall?.sinkBytes !== undefined && { sinkBytes: codecCall.sinkBytes }),
             ...(codecSinkBudget && { sinkBudget: codecSinkBudget }),
@@ -1128,6 +1302,7 @@ async function bind(
           conversationId: dispatchCall.rootConversationId,
         }
       : codecCall?.admission;
+    let gatewaySettled: Promise<void> | undefined;
     const invoke = async (): Promise<T> => {
       // Reserve against the same callback quota before decrypted config or grant queries can queue.
       let releaseAdmission: () => void;
@@ -1196,8 +1371,10 @@ async function bind(
           else await lanes.beforeAdmission(meta.signal, deadline);
         }
         grant = preflightTrace
-          ? await timeGrantCheck(preflightTrace, () => authorize(orgId))
-          : await authorize(orgId);
+          ? await timeGrantCheck(preflightTrace, () =>
+              authorize(orgId, codecCall?.storage ? { signal: meta.signal } : undefined),
+            )
+          : await authorize(orgId, codecCall?.storage ? { signal: meta.signal } : undefined);
         if (grant && orgId !== undefined && !setupCheck && readOrgAdmissionPolicy) {
           // Capacity reads may call through to PostgreSQL when the cache is unavailable.
           const read = linkSignals([grant.signal, meta.signal, codec?.signal]);
@@ -1247,9 +1424,23 @@ async function bind(
           receivedAt,
           grantChecked: grant.checked === true,
           ...(codec && { codec }),
+          ...(codec &&
+            codecCall?.target && {
+              target: new TargetExchange(
+                codec,
+                codecCall.target,
+                manifest.name,
+                signal,
+                codecSinkBudget,
+              ),
+            }),
           ...(codecCall?.providerProbe && { providerProbe: true }),
           ...(codecCall?.privateSearch && { privateSearch: true }),
           ...exchange,
+          ...(exchange?.channel && {
+            channelConfirm: async () =>
+              !signal.aborted && (await grant.confirm?.()) === true && !signal.aborted,
+          }),
           ...(connectorCall && { connector: connectorCall }),
           // a leased codec method holds a stream slot under an RPC lease bounded by the codec
           // deadline (the lane renews it; the codec ends it at its deadline)
@@ -1273,9 +1464,34 @@ async function bind(
         // reservation exists yet. Drop this grant on handoff and start over on B.
         if (!setupCheck && lanes.frozen)
           await lanes.beforeAdmission(signal, codec?.deadline ?? facts?.deadlineAt);
+        const storage = codecCall?.storage;
+        if (storage) {
+          if (!codec) throw new IsolatedRpcError("refused");
+          const live = grant;
+          if (codecCall.method === "list" && storageGate?.isProbe(meta.signal))
+            scope.storageProbe = () => !signal.aborted && storageGate.isProbe(meta.signal);
+          const confirm = async () => (await live.confirm?.()) === true && !signal.aborted;
+          const reply = await lanes.invoke(id, () => [storage.request(codec, confirm)], scope);
+          // Redeem before releasing the grant. No signed result is a lane reply.
+          return (await storage.redeem(codec, reply)) as T;
+        }
         if (typeof args === "function") {
           if (!codec) throw new IsolatedRpcError("refused");
-          const result = (await lanes.invoke(id, () => args(codec, config), scope)) as T;
+          const pending = lanes.invoke(
+            id,
+            () => (scope.target ? [scope.target.request()] : args(codec, config)),
+            scope,
+          );
+          // codec.run races cancellation, which can win before the lane releases
+          // its invocation. A new gateway term must wait for that release.
+          if (scope.channel?.method === "connect")
+            gatewaySettled = pending.then(
+              () => {},
+              () => {},
+            );
+          const result = (await pending) as T;
+          if ((scope.target || scope.channel) && (!(await grant.confirm?.()) || signal.aborted))
+            throw new IsolatedRpcError("refused");
           if (descriptor.kind === "hook.policy") {
             if (codec.referenceCount !== 0 || signal.aborted) throw new IsolatedRpcError("refused");
             if (!(await grant.confirm?.()) || signal.aborted || grant.signal.aborted)
@@ -1309,6 +1525,7 @@ async function bind(
       return value;
     } finally {
       codec.close();
+      if (gatewaySettled) await settleGateway(gatewaySettled);
     }
   };
   const id = descriptor.id;
@@ -1446,6 +1663,24 @@ async function bind(
       ctx.setup.check(descriptor.target, {
         place: descriptor.place,
         run: (meta: SetupCheckArgs) => {
+          if (
+            descriptor.place === "channel-connection" &&
+            meta.target.kind === "channel-connection"
+          ) {
+            const { probe, ...target } = meta.target;
+            if (
+              !probe ||
+              !target.credentialPresent ||
+              !manifest.permissions?.channelCredentials?.some(
+                (d) => d.operation === `channel.setup.${descriptor.target}`,
+              )
+            )
+              throw new IsolatedRpcError("refused");
+            return send<SetupCheckResult>(id, [{ ...serializable(meta), target }], meta, {
+              setupCheck: true,
+              exchange: { channelProbe: probe },
+            });
+          }
           // An identity source's client secret stays with the kernel (2.3a): its setup checks get
           // only the policy projection (client ID and reviewed public fields), never the raw config.
           const policy = manifest.permissions?.identityPolicy;
@@ -1649,6 +1884,79 @@ async function bind(
       ctx.provide(counterCodec.point, isolatedPoint(point));
       break;
     }
+    case "channel": {
+      const credentials = manifest.permissions?.channelCredentials ?? [];
+      const invoke = <T>(
+        method: ChannelMethod,
+        args: ConstructorParameters<typeof ChannelExchange>[1],
+        channel = new ChannelExchange(method, args),
+      ) => {
+        if (credentials.length && !args.broker) throw new IsolatedRpcError("refused");
+        return send<T>(
+          `channel.${method}`,
+          (codec) => [channel.request(codec)],
+          { signal: args.signal },
+          {
+            orgIngress: true,
+            exchange: { channel },
+            codecCall: {
+              point: channelCodec.point,
+              method,
+              roles:
+                method === "connect" || method === "webhook"
+                  ? ["gateway"]
+                  : ["worker", "api", "gateway"],
+              netFetchLimit: method === "connect" ? CHANNEL_TERM_REQUESTS : 64,
+              ...(method === "webhook" && { sinkBytes: 8 * 1024 * 1024 }),
+            },
+            finish: (value, codec) => channelReply(method, value, codec) as T,
+          },
+        );
+      };
+      const point: Channel = {
+        connectionSchema: channelSchema(descriptor.schema, credentials),
+        features: descriptor.features,
+        verify: (args) => invoke("verify", args),
+        async connect(args) {
+          let failedRenewals = 0;
+          // Stay under the same supervisor lease. Await lane cleanup before opening another term.
+          while (!args.signal.aborted) {
+            const term = linkSignals([args.signal]);
+            term.deadline(MAX_RPC_LEASE_MS - 60000);
+            const renew = new Error("Renew channel term");
+            const call = { ...args, signal: term.signal };
+            const channel = new ChannelExchange("connect", call, () => term.abort(renew));
+            try {
+              await invoke<void>("connect", call, channel);
+              throw new IsolatedRpcError("closed");
+            } catch (error) {
+              if (args.signal.aborted) return;
+              if (
+                error instanceof GatewaySettleTimeout ||
+                !term.signal.aborted ||
+                (term.signal.reason !== renew && term.signal.reason?.name !== "TimeoutError")
+              )
+                throw error;
+              // Empty scheduled rotations neither consume nor reset the failure budget.
+              if (channel.eventProgress === "accepted") failedRenewals = 0;
+              if (
+                channel.eventProgress === "failed" &&
+                ++failedRenewals > MAX_FAILED_GATEWAY_RENEWALS
+              )
+                throw new IsolatedRpcError("closed");
+            } finally {
+              term.abort();
+            }
+          }
+        },
+        send: (args) => invoke("send", args),
+        update: (args) => invoke("update", args),
+        ...(descriptor.webhook && { webhook: { handle: (args) => invoke("webhook", args) } }),
+        ...(descriptor.sendFile && { sendFile: (args) => invoke("sendFile", args) }),
+      };
+      ctx.provide(channelCodec.point, isolatedPoint(point));
+      break;
+    }
     case "directory": {
       const point: Directory = {
         ...(descriptor.configured && {
@@ -1742,6 +2050,62 @@ async function bind(
           ),
       };
       ctx.provide(webSearchCodec.point, isolatedPoint(point));
+      break;
+    }
+    case "conversation-target": {
+      const invoke = (target: TargetDispatch) => {
+        const { method, args } = target;
+        const list = method === "targets";
+        return send<unknown>(
+          `conversation-target.${method}`,
+          () => [],
+          { orgId: args.orgId, config: args.config, signal: args.signal },
+          {
+            codecCall: {
+              point: targetCodec.point,
+              method,
+              target,
+              roles: list ? ["api"] : ["worker"],
+              admission: {
+                accountId: args.accountId,
+                ...(target.method !== "targets" && { conversationId: target.args.conversationId }),
+              },
+              ...(list && { sinkBytes: CODEC_SINK_MAX_BYTES }),
+            },
+            finish: (value, codec) => {
+              if (!list) {
+                if (value !== null) throw new IsolatedRpcError("invalid");
+                return;
+              }
+              const bytes = codec.sink?.take();
+              if (!bytes || bytes.length !== value || codec.sink?.overloaded)
+                throw new IsolatedRpcError("invalid");
+              const result = parseBytes(bytes);
+              if (!Array.isArray(result)) throw new IsolatedRpcError("invalid");
+              return result;
+            },
+          },
+        );
+      };
+      const point: ConversationTarget = {
+        targets: (args) => invoke({ method: "targets", args }) as Promise<ConversationTargetInfo[]>,
+        start: async (args) => {
+          await invoke({ method: "start", args });
+        },
+        send: async (args) => {
+          await invoke({ method: "send", args });
+        },
+        answer: async (args) => {
+          await invoke({ method: "answer", args });
+        },
+        stop: async (args) => {
+          await invoke({ method: "stop", args });
+        },
+        deleted: async (args) => {
+          await invoke({ method: "deleted", args });
+        },
+      };
+      ctx.provide(targetCodec.point, isolatedPoint(point));
       break;
     }
     case "web-fetch": {
@@ -1914,6 +2278,17 @@ async function bind(
                 },
                 async finish(value) {
                   try {
+                    const tenantKey = identityTenantExchangeKey(policy);
+                    if (tenantKey) {
+                      const aux = await ctx.identityExchangeGrant?.(tenantKey);
+                      if (!aux || aux.aborted) throw new IsolatedRpcError("refused");
+                      const now = identityConfig(deploymentSchema, ctx.config, policy);
+                      if (
+                        now.clientSecret !== config.clientSecret ||
+                        now.clientId !== config.clientId
+                      )
+                        throw new IsolatedRpcError("refused");
+                    }
                     const granted = await ctx.identityExchangeGrant?.(identityExchangeKey(policy));
                     if (!granted || granted.aborted || args.signal.aborted)
                       throw new IsolatedRpcError("refused");
@@ -1983,6 +2358,67 @@ async function bind(
           }),
         ),
       );
+      break;
+    }
+    case "object-store": {
+      reviewedStorageConfig(deploymentSchema, ctx.config);
+      const clients = new StorageClients(ctx.net, ctx.signal);
+      const call: Parameters<typeof storageAdapter>[1] = async (op, signal, io) => {
+        if (!storageGate || (!storageGate.isProbe(signal) && !storageGate.ready()))
+          throw new IsolatedRpcError("refused");
+        const generation = ctx.config;
+        const config = reviewedStorageConfig(deploymentSchema, generation);
+        const owner = clients.acquire(config, generation);
+        const storage = new StorageBinding(
+          op,
+          config,
+          owner.transport,
+          () => ctx.config === generation && !owner.stop.signal.aborted,
+          io,
+          {
+            log: ctx.log,
+            observer,
+            ...(!storageGate.isProbe(signal) && {
+              unavailable: () => storageGate.lost(),
+              transient: () => storageGate.transient(),
+            }),
+          },
+          owner.stop.signal,
+          codecSinkBudget,
+        );
+        try {
+          return await send(
+            id,
+            [],
+            { config: {}, signal },
+            {
+              codecCall: {
+                point: objectStoreCodec.point,
+                method: op.method,
+                roles: ["api", "worker", "gateway"],
+                deployment: true,
+                storage,
+              },
+            },
+          );
+        } catch (error) {
+          // Only host-observed backend failures can request a retry. The child
+          // sees the same opaque RPC failure for every vendor error.
+          if (storage.retryable)
+            throw new ExtensionPointUnavailableError(
+              "storage.unavailable: temporary object storage failure",
+            );
+          throw error;
+        } finally {
+          await storage.close();
+        }
+      };
+      storageGate?.bind(
+        (signal) => call({ method: "list", prefix: "deployment/.readiness/", limit: 1 }, signal),
+        () => ctx.config,
+      );
+      const point = storageAdapter(descriptor.uri, call);
+      ctx.provide(objectStoreCodec.point, isolatedPoint(point));
       break;
     }
     case "push-provider": {

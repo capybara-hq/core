@@ -1,5 +1,40 @@
 # @capybara-hq/plugin-sdk
 
+## 0.1.0-rc.129
+
+### Patch Changes
+
+- 5faede8: Share deployment field ownership checks between manifest readers, config validation and the kernel.
+  Existing unmarked placements remain readable. Isolated organization calls using platform-only
+  credentials require an explicit platformCredential declaration with a fixed method and exact path.
+
+## 0.1.0-rc.128
+
+### Minor Changes
+
+- 05db08b: Declare scoped channel credentials, package channel connection schemas and review the
+  Lark sign-in application's tenant lookup separately. These contracts reserve request
+  budgets and review keys. Channels still require server full access. Isolated Lark
+  sign-in stays unavailable until the host can perform both reviewed exchanges.
+- 1df62f8: Await canonical object URIs and define the brokered object store contract for deployment-scoped storage.
+
+### Patch Changes
+
+- 0addf6a: Limit device connection attempts and machine reports across replicas. Bound queued host service events and daily external conversation events.
+  
+  Expose external_event_limit when a conversation pauses mirroring until the next UTC day.
+
+## 0.1.0-rc.127
+
+### Minor Changes
+
+- 4fc39b0: Await `ctx.conversations.streamExternalText` to observe publication or rejection.
+  Drafts are disposable. Keep appending the final message through `appendExternal`.
+- b823a45: Declare reviewed credentials for model discovery, chat, embedding and image generation.
+  Model call options carry cancellation for discovery and credential presence for isolated
+  calls. The kernel reserves request budgets for these operations. Model providers still
+  require server full access until the isolation rollout reaches this point.
+
 ## 0.1.0-rc.126
 
 ### Patch Changes

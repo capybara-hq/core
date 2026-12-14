@@ -1,5 +1,9 @@
 import { createHash } from "node:crypto";
-import { type PluginExtensionSection, SDK_VERSION } from "@capybara-hq/plugin-sdk";
+import {
+  credentialPlacementKey,
+  type PluginExtensionSection,
+  SDK_VERSION,
+} from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable, Optional } from "@nestjs/common";
 import { KernelConfigService } from "../infra/config/kernel-config.service.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
@@ -149,7 +153,51 @@ export function warningsPurpose(key: string): PurposeRow {
  */
 export function purposeRowsOf(set: PermissionSet): { rows: PurposeRow[]; missing: string[] } {
   const { rows } = reviewPermissionRows(set);
-  const purposes = new Map(rows.map((row) => [row.key, row.purpose]));
+  // The CLI and both web locales render the signed purposes, independently of risk reasons.
+  const platform = new Map<string, string>();
+  for (const item of set.permissions.credentialPlacements ?? []) {
+    if (!item.platformCredential || item.destination.kind !== "config-url") continue;
+    const inputs =
+      item.scheme === "bearer"
+        ? item.field
+        : item.exchange.fields.map((f) => f.configField).join(", ");
+    const destination = `config:${item.destination.field}`;
+    const exchange =
+      item.scheme === "credential-exchange" ? ` · POST ${destination}${item.exchange.path}` : "";
+    platform.set(
+      credentialPlacementKey(item),
+      `${item.operation} · ${inputs}${exchange} · ${item.method} ${destination}${item.pathPrefix}`,
+    );
+  }
+  const socket = set.permissions.channelCredentials?.find((item) => item.scheme === "slack-socket");
+  const purposes = new Map(
+    rows.map((row) => {
+      const purpose = row.purpose;
+      const policy = platform.get(row.key);
+      if (policy && purpose)
+        return [
+          row.key,
+          {
+            en: `Organization calls use a platform credential · ${policy} · ${purpose.en}`,
+            zh: `组织调用将使用平台凭据 · ${policy} · ${purpose.zh}`,
+          },
+        ] as const;
+      if (
+        !socket ||
+        !purpose ||
+        !row.key.startsWith("permissions.net.credential-exchange:channel-v1:slack-socket:")
+      )
+        return [row.key, purpose] as const;
+      const p = socket.profile;
+      return [
+        row.key,
+        {
+          en: `${purpose.en} · ${row.reason}`,
+          zh: `${purpose.zh} · Slack Socket Mode v${p.version} · ${p.method} ${p.discoveryOrigin}${p.discoveryPath} → ${p.selector} · ${p.protocol} 端口 ${p.port}，主机 ${p.hostPattern}，禁止重定向。每 ${p.pingIntervalMs} 毫秒发送 ping，初始容忍 ${p.initialMisses} 次未应答。仅控制帧重置期限，pong ${p.pongTimeoutMs} 毫秒，服务器 ping ${p.serverPingTimeoutMs} 毫秒。`,
+        },
+      ] as const;
+    }),
+  );
   const out: PurposeRow[] = [];
   const missing: string[] = [];
   for (const key of permissionKeys(set)) {
@@ -273,7 +321,10 @@ function revisionExecution(
     client: section.client !== undefined ? {} : undefined,
     host,
     configSchemaIsolatable: deploymentConfigIsolatable(section as PluginExtensionSection),
-    unbrokeredSecrets: unbrokeredSecretFields(section as PluginExtensionSection),
+    unbrokeredSecrets: unbrokeredSecretFields(
+      section as PluginExtensionSection,
+      testIsolatedPoints,
+    ),
     ...(testIsolatedPoints !== undefined && { testIsolatedPoints }),
   });
 }
@@ -420,8 +471,8 @@ export class ExtensionRevisionApprovals implements ReviewedGrants {
   ) {}
 
   /** TESTS ONLY: the plugin's isolatable fixture points from the isolation test seam, if named. */
-  private testPoints(plugin: string): string[] | undefined {
-    return testIsolatedPointsFor(this.appOptions, plugin);
+  private testPoints(revision: RevisionFacts["revision"]): string[] | undefined {
+    return testIsolatedPointsFor(this.appOptions, revision);
   }
 
   /** The host isolation the decisions are computed for: the deployment's, else the config's. */
@@ -472,7 +523,7 @@ export class ExtensionRevisionApprovals implements ReviewedGrants {
       { own, approved, itemScope },
       await this.host(),
       autoGrantRefusal(),
-      this.testPoints(revision.plugin),
+      this.testPoints(revision),
     );
     return { decision, grant: own };
   }
@@ -525,7 +576,7 @@ export class ExtensionRevisionApprovals implements ReviewedGrants {
         { own, approved, itemScope },
         host,
         autoRefused,
-        this.testPoints(input.facts.revision.plugin),
+        this.testPoints(input.facts.revision),
       );
     });
   }
@@ -534,7 +585,7 @@ export class ExtensionRevisionApprovals implements ReviewedGrants {
    * The decision of every install record. A package that cannot be read is reported as
    * `unreadable` and never hides the others.
    */
-  async decisions(): Promise<RevisionDecision[]> {
+  async decisions(plugin?: string): Promise<RevisionDecision[]> {
     const installs = await this.kdb.db
       .selectFrom("extension_installs as i")
       .innerJoin("extension_packages as p", "p.sha256", "i.sha256")
@@ -548,6 +599,7 @@ export class ExtensionRevisionApprovals implements ReviewedGrants {
         "i.catalog_item_id",
         "p.sha512",
       ])
+      .$if(plugin !== undefined, (q) => q.where("i.name", "=", plugin as string))
       .orderBy("i.name")
       .execute();
     const out: RevisionDecision[] = [];
@@ -607,12 +659,14 @@ export class ExtensionRevisionApprovals implements ReviewedGrants {
     candidate: RevisionIdentity,
     set: PermissionSet,
     kind: PromotionKind,
+    recordPending = true,
   ): Promise<PromotionOutcome> {
     return this.promoteIn(
       candidate,
       { publisher: { evidence: "none" } },
       kind,
       promotionPurposes(set),
+      recordPending,
     );
   }
 
@@ -674,10 +728,11 @@ export class ExtensionRevisionApprovals implements ReviewedGrants {
     evidence: PromotionEvidence,
     kind: PromotionKind,
     purposes: PromotionPurposes,
+    recordPending = true,
   ): Promise<PromotionOutcome> {
     const result = await this.resolvePromotion(candidate, evidence, kind, purposes);
     if (result.status === "pending") {
-      await this.grants.setCandidate(candidate.plugin, candidate);
+      if (recordPending) await this.grants.setCandidate(candidate.plugin, candidate);
       return result;
     }
     try {
@@ -688,7 +743,7 @@ export class ExtensionRevisionApprovals implements ReviewedGrants {
         err instanceof RevisionGrantError &&
         (err.code === "not_found" || err.code === "terminal")
       ) {
-        await this.grants.setCandidate(candidate.plugin, candidate);
+        if (recordPending) await this.grants.setCandidate(candidate.plugin, candidate);
         return { status: "pending", reason: err.message };
       }
       throw err;
@@ -710,9 +765,11 @@ export class ExtensionRevisionApprovals implements ReviewedGrants {
       .where("name", "=", candidate.plugin)
       .forNoKeyUpdate()
       .execute();
+    // Installed promotions use the name only. A configured model fixture pin never applies here.
+    const points = testIsolatedPointsFor(this.appOptions, candidate.plugin);
     const own = await this.grants.live(candidate);
     if (own) {
-      const missing = missingGrantRealms(own.keys, own.realms, this.testPoints(candidate.plugin));
+      const missing = missingGrantRealms(own.keys, own.realms, points);
       if (missing.length) return pending(`review missing full access for ${missing.join(", ")}`);
       return { status: "prepared" as const, grant: own, continued: false as const };
     }
@@ -744,12 +801,7 @@ export class ExtensionRevisionApprovals implements ReviewedGrants {
       .executeTakeFirst();
     const section = pkg?.section as PluginExtensionSection | undefined;
     if (!section?.manifest?.config) return pending("the package section is unavailable for review");
-    const decision = revisionExecution(
-      purposes.keys,
-      section,
-      await this.host(),
-      this.testPoints(candidate.plugin),
-    );
+    const decision = revisionExecution(purposes.keys, section, await this.host(), points);
     const required = Object.keys(decision.fullAccess);
     if (required.length) return pending(`full access requires review for ${required.join(", ")}`);
     const problem = continuityProblem(source, {

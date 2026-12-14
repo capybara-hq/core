@@ -6396,7 +6396,16 @@ describe("/admin/plugins: installed, detail with scope, pending", () => {
       "GET /api/v1/admin/catalog/items?pending=true": () =>
         json(200, { items: [PENDING, item({ pending: true })], nextOffset: null }),
       "GET /api/v1/admin/extension-permissions": () =>
-        json(200, { entries: [inventoryEntry("jina", "missing_grant")], missingRequired: [] }),
+        json(200, {
+          entries: [
+            inventoryEntry("jina", "missing_grant"),
+            {
+              ...inventoryEntry("browser", "granted", { wouldServe: true }),
+              candidate: { version: "0.1.0-rc.27", sha512: "a".repeat(128) },
+            },
+          ],
+          missingRequired: [],
+        }),
     });
     await renderRouteWithCache("/admin/plugins/pending", lastStubRoutes());
     const list = await screen.findByRole("list", { name: P.pending.listLabel });
@@ -6408,6 +6417,52 @@ describe("/admin/plugins: installed, detail with scope, pending", () => {
         .getByRole("link", { name: P.permissionInventory.need.confirm })
         .getAttribute("href"),
     ).toBe("/admin/plugins/extensions/jina/permissions");
+  });
+
+  it("counts an unreadable candidate and offers a retry", async () => {
+    stubApi({
+      ...listRoutes,
+      "GET /api/v1/admin/extension-permissions": () =>
+        json(200, {
+          entries: [
+            {
+              ...inventoryEntry("republish-install", "missing_purposes", {
+                missingPurposes: ["k"],
+              }),
+              candidate: { version: "0.1.0-rc.30", sha512: "d".repeat(128) },
+            },
+            {
+              ...inventoryEntry("blocked-install", "missing_grant"),
+              candidate: {
+                version: "0.1.0-rc.29",
+                sha512: "c".repeat(128),
+                reviewAfterInstall: true,
+              },
+            },
+            {
+              ...inventoryEntry("browser", "granted", { wouldServe: true }),
+              candidate: {
+                version: "0.1.0-rc.28",
+                sha512: "b".repeat(128),
+                unavailable: "unreadable",
+              },
+            },
+          ],
+          missingRequired: [],
+        }),
+    });
+    await renderRouteWithCache("/admin/plugins/pending", lastStubRoutes());
+    const list = await screen.findByRole("list", { name: P.pending.listLabel });
+    expect(within(list).getByText(/package temporarily unavailable/i)).toBeTruthy();
+    const republish = within(list).getByText("republish-install").closest("li");
+    expect(republish?.textContent).toContain("0.1.0-rc.30");
+    expect(republish?.textContent).toContain(P.permissionInventory.need.confirm);
+    const blocked = within(list).getByText("blocked-install").closest("li");
+    expect(blocked?.textContent).toContain("0.1.0-rc.27");
+    expect(blocked?.textContent).not.toContain("0.1.0-rc.29");
+    expect(pendingTab().textContent).toContain(
+      String(within(list).getAllByRole("listitem").length),
+    );
   });
 
   it("pending count stays hidden until inventory arrives", async () => {
