@@ -74,8 +74,7 @@ export function projectModelConfig(
 ) {
   if (call.scope === "platform" && call.source !== "platform") return refuse();
   const view = projectProviderConfig(schema, call.config);
-  // Local catalogs use overridable defaults. Platform credential authority stays host-only.
-  if (call.scope === "platform") return { config: view.config, credentialPresent: {} };
+  // Public defaults are shared. Presence follows the operation and its credential scope.
   const levels = fieldLevels(schema);
   const allowed = new Set<string>();
   const selected = new Map<string, string>();
@@ -84,7 +83,7 @@ export function projectModelConfig(
       placement.scheme !== "bearer" ||
       placement.placement.kind === "body-field" ||
       placement.operation !== call.operation ||
-      pathLevel(levels, placement.field) !== "override"
+      pathLevel(levels, placement.field) !== (call.scope === "platform" ? "platform" : "override")
     )
       continue;
     allowed.add(placement.field);

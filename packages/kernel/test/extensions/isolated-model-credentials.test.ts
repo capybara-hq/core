@@ -179,14 +179,18 @@ describe("model credential scope", () => {
     const shared = { operation: listing.operation, source: "platform", config: snapshot } as const;
     expect(projectModelConfig(schema, { ...shared, ...platform }, declarations)).toEqual({
       config: { publicLabel: "public" },
-      credentialPresent: {},
+      credentialPresent: { key: true },
     });
+    expect(
+      projectModelConfig(schema, { ...shared, ...platform }, declarations.slice(1))
+        .credentialPresent,
+    ).toEqual({});
     expect(projectModelConfig(schema, { ...shared, ...org }, declarations)).toEqual({
       config: { publicLabel: "public" },
       credentialPresent: { orgKey: true },
     });
   });
-  it("projects public catalog fields without platform secret flags and only the selected key flag for a model", () => {
+  it("projects public catalog fields with only the authorized platform listing flag or selected model flag", () => {
     const schema = z.object({
       url: platformOnly(z.string()),
       key: platformOnly(secret(z.string())),
@@ -203,7 +207,7 @@ describe("model credential scope", () => {
         },
         [listing],
       ),
-    ).toEqual({ config: { url, extra: "catalog" }, credentialPresent: {} });
+    ).toEqual({ config: { url, extra: "catalog" }, credentialPresent: { key: true } });
     const selected = { ...stream, field: "keys" };
     expect(projectModelConfig(modelSchema, modelConfig, [selected])).toEqual({
       config: { endpoints: [endpoint] },

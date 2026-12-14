@@ -83,7 +83,7 @@ export default defineExtension({...original,
   async function fetchFor(id,opts){
     const {config,orgId,credentialPresent}=opts;
     if(config.publicLabel!=="public" || config.key!==undefined || config.platformKey!==undefined ||
-       (orgId ? config.label!=="private" || credentialPresent.key!==true || Object.hasOwn(credentialPresent,"platformKey") : config.label!=="private" || Object.keys(credentialPresent).length!==0))throw new Error("projection");
+       (orgId ? config.label!=="private" || credentialPresent.key!==true || Object.hasOwn(credentialPresent,"platformKey") : config.label!=="private" || credentialPresent.platformKey!==true || Object.keys(credentialPresent).length!==1))throw new Error("projection");
     const forbidden=id==="platform"?["org"]:id==="org"?["platform"]:["platform",id==="stream"?"embed":id==="embed"?"image":"stream"];
     for(const other of forbidden){
       // The host test checks each actual broker refusal, independently of later calls.
