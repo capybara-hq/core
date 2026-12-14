@@ -24,7 +24,7 @@
     "permissions.hooks.policy": 14
   },
   "reviews": {
-    "not_configured": "bootstrap:v1:5262184a0cd28b44637648ef06e18fd6b50d2f3c13b6d296d4d9ccddf8f89a08",
-    "available": "bootstrap:v1:50b363f0a71d15e5daa15b01a5abd54244b588f398e1c4dc1cfd9d213d1ed072"
+    "not_configured": "bootstrap:v1:bc20c97713ec7c25bfae074322e18a49d0d1f924dc7c55d3d5616d3c20c3ee8b",
+    "available": "bootstrap:v1:eba500b2eb3793cb4c2225353d25e99940edb8a1598d3d690e5656a559c96dc0"
   }
 }
