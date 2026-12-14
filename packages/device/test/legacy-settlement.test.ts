@@ -19,10 +19,55 @@ function journal(identity: unknown) {
   legacyJournal(dir, identity);
   return dir;
 }
+it("withholds only the operation with a reparented survivor in another process group", async () => {
+  const pid = 1000001;
+  const dir = journal({ pid });
+  legacyJournal(
+    dir,
+    { pid, token: "old", launchedAtMs: 10005 },
+    { pid: pid + 3, token: "other", launchedAtMs: 10005 },
+  );
+  const claim = proof();
+  claim.evidence.operationIds.push("second");
+  const row = { pid: pid + 1, pgid: pid + 1, ppid: 1, startMs: 11000 };
+  const verify = (session: { sid?: number }) =>
+    settleLegacyOperations(dir, "d", "darwin", claim, "credential", {
+      list: async () => [{ ...row, ...session }],
+      signal: () => {
+        throw Error("unexpected signal");
+      },
+      killGroup: () => {
+        throw Error("unexpected kill");
+      },
+      pause: async () => {},
+    });
+  expect(await verify({ sid: pid })).toEqual({ proof: "sameBoot", operationIds: ["second"] });
+  await expect(verify({})).rejects.toThrow(/session evidence/);
+});
+it("keeps a previously observed escaped child owed after reparenting and a new challenge", async () => {
+  const pid = 1000001;
+  const dir = journal({ pid, token: "old", launchedAtMs: 10005 });
+  const leader = { pid, pgid: pid, sid: pid, ppid: 1, startMs: 10000 };
+  const child = { pid: pid + 1, pgid: pid + 1, sid: pid + 1, ppid: pid, startMs: 11000 };
+  let rows = [leader, child];
+  const verify = () =>
+    settleLegacyOperations(dir, "d", "darwin", proof(), "credential", {
+      list: async () => rows,
+      signal: () => {},
+      killGroup: () => {
+        rows = [{ ...child, ppid: 1 }];
+      },
+      pause: async () => {},
+    });
+  expect(await verify()).toBe(false);
+  expect(await verify()).toBe(false);
+  rows = [];
+  expect(await verify()).toEqual({ proof: "sameBoot", operationIds: ["original"] });
+});
 it("refuses a surviving group without its original leader and checks exit after signaling", async () => {
   const pid = 1000001;
   const dir = journal({ pid, token: "old", launchedAtMs: 10005 });
-  const row = { pid: pid + 1, pgid: pid, ppid: 1, startMs: 10000 };
+  const row = { pid: pid + 1, pgid: pid, sid: pid, ppid: 1, startMs: 10000 };
   let rows = [row];
   const killed: number[] = [];
   const verify = () =>
@@ -71,7 +116,13 @@ it("binds the exact debt and boot to a committed inventory across lost replies",
   const dir = journal({ pid: 2147483000, token: "old", launchedAtMs: 10005 });
   const file = legacyJournal(dir);
   const claim = proof();
-  const verify = () => settleLegacyOperations(dir, "d", process.platform, claim, "credential");
+  const verify = () =>
+    settleLegacyOperations(dir, "d", process.platform, claim, "credential", {
+      list: async () => [],
+      signal: () => {},
+      killGroup: () => {},
+      pause: async () => {},
+    });
   claim.evidence.operationIds.push("missing");
   expect(await verify()).toEqual({ proof: "sameBoot", operationIds: ["original"] });
   claim.evidence.operationIds = ["missing"];
@@ -186,7 +237,7 @@ it("uses exact launch evidence to clean a host without erasing its outstanding q
   const file = join(dir, "old.agents.json");
   const token = "c".repeat(32),
     pid = 1000001;
-  const row = { pid, pgid: pid, ppid: 1, startMs: 10000 };
+  const row = { pid, pgid: pid, sid: pid, ppid: 1, startMs: 10000 };
   let rows = [row],
     signals = 0;
   const verify = () =>

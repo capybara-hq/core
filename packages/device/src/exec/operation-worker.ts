@@ -19,6 +19,7 @@ import {
 } from "./linux-overlay.js";
 import { linuxHostSocketMasks } from "./linux-service-sockets.js";
 import { linuxDenyWrite, linuxServiceDenyWrite } from "./linux-write-denies.js";
+import { verifyMacCompletion } from "./mac-orphans.js";
 import { SandboxRuntimeError } from "./operation-types.js";
 import {
   askAllFor,
@@ -54,6 +55,9 @@ export interface TrustedLaunchIdentity {
    * another process.
    */
   launchedAtMs?: number;
+  /** Descendants observed before killing a Darwin tree, including other sessions. */
+  tracked?: number[];
+  incompleteTree?: boolean;
 }
 
 /**
@@ -97,6 +101,7 @@ export interface MacWorkerRequest {
     bufferedBytes: number;
     producerLimit: number;
   }) => void;
+  onTreeObserved?: () => void;
   onControl?: (event: "cancelled" | "process-exit") => void;
   onRuntimeReady?: (info: { pid: number; proxyUrl: string }) => Promise<void>;
   /**
@@ -303,18 +308,19 @@ async function collect(stream){
  }}catch(error){if(forced)return;const alreadyFailed=outputFailed;outputFailed=true;stream.resume();if(!alreadyFailed)send({event:'error',message:'Managed producer failed'});}
 }
 const send=value=>{if(process.connected)process.send(value,()=>{});};
-function stopTree(){
+function stopTree(freeze=true){
  if(!child?.pid||child.exitCode!==null||child.signalCode!==null)return [];
- try{process.kill(child.pid,'SIGSTOP');}catch{return [];}
- const tree=new Set([child.pid]);
+ if(freeze)try{process.kill(child.pid,'SIGSTOP');}catch{return [];}
+ const tree=new Set([child.pid]);let complete=false;
  for(let round=0;round<64;round++){
   const ps=spawnSync('/bin/ps',['-axo','pid=,ppid='],{encoding:'utf8',timeout:5000});
-  if(ps.status!==0){send({event:'diagnostic',text:'Descendant snapshot failed'});break;}
+  if(ps.status!==0||ps.stderr||!ps.stdout.trim()||ps.stdout.trim().split('\\n').some(line=>!/^\\s*\\d+\\s+\\d+\\s*$/.test(line))){send({event:'diagnostic',text:'Descendant snapshot failed'});break;}
   const found=[];
   for(const line of ps.stdout.split('\\n')){const [pid,ppid]=line.trim().split(/\\s+/).map(Number);if(pid>1&&tree.has(ppid)&&!tree.has(pid))found.push(pid);}
-  if(!found.length)break;
-  for(const pid of found)try{process.kill(pid,'SIGSTOP');tree.add(pid);}catch{}
+  if(!found.length){complete=true;break;}
+  for(const pid of found){if(freeze)try{process.kill(pid,'SIGSTOP');}catch(error){if(error.code==='ESRCH')continue;}tree.add(pid);}
  }
+ if(process.platform==='darwin')send({event:'tracked',pids:[...tree].slice(1),complete});
  return [...tree];
 }
 function deadGroup(pgid){
@@ -326,6 +332,7 @@ function deadGroup(pgid){
 function signalGroup(pgid,signal){try{process.kill(-pgid,signal);return true;}catch(error){if(error.code==='ESRCH'||(error.code==='EPERM'&&deadGroup(pgid)))return false;throw error;}}
 function signalOwned(signal='SIGKILL'){
  if(guarded){if(!exited&&child?.stdio[5]?.writable)child.stdio[5].write(signal==='SIGTERM'?'T':'K');return;}
+ if(signal==='SIGTERM'&&process.platform==='darwin')stopTree(false);
  if(signal==='SIGKILL')for(const pid of stopTree())try{process.kill(pid,'SIGKILL');}catch{}for(const pid of owned.keys()){if(signaled.has(pid))continue;if(!signalGroup(pid,signal)||signal==='SIGKILL')signaled.add(pid);}}
 function settle(){
  if(!child||closed||settling||!exited||!(killed||timedOut||closing))return;settling=true;
@@ -383,7 +390,7 @@ process.on('message',async message=>{try{
   child.stdio[4].once('data',data=>{if(permitted&&data.toString()==='R')send({event:'started',token:identity.token});});
   childClosed=new Promise(resolve=>child.once('close',async code=>{closed=true;clearTimeout(expiry);clearTimeout(timer);clearTimeout(settleTimer);await outputDone;
    if(guarded&&(guardianEvidence.length!==65||!['!','S'].includes(guardianEvidence[64]))){send({event:'error',message:'Linux guardian did not confirm process-tree exit'});resolve();return;}
-   send({event:'completed',code:guardianEvidence[64]==='S'?null:code,timedOut,killed,outputFailed,network:full?undefined:{asks:[...report.asks],privateAccess:[...report.privateAccess]}});resolve();}));
+   send({event:'completed',forced,code:guardianEvidence[64]==='S'?null:code,timedOut,killed,outputFailed,network:full?undefined:{asks:[...report.asks],privateAccess:[...report.privateAccess]}});resolve();}));
   child.once('exit',code=>{exited=true;send({event:'process-exit',code,timedOut,killed});try{signalOwned();}catch(error){send({event:'error',message:'Owned group cleanup pending: '+error.code});}settle();});
   if(message.managed){
     if(child.stdout.readableHighWaterMark>65536)throw Error('Unbounded managed producer buffer');
@@ -1045,7 +1052,13 @@ export async function startMacOperationWorker(
       const launched = message(worker, "launched");
       const started = message(worker, "started");
       void started.catch(() => {});
-      const completed = message(worker, "completed");
+      const completed = message(worker, "completed").then(async (result) => {
+        if (process.platform === "darwin" && commandReleased) {
+          if (!registered) throw Error("Missing Darwin launch identity");
+          await verifyMacCompletion(registered, result.forced === true);
+        }
+        return result;
+      });
       void launched.catch(() => {});
       void completed.catch(() => {});
       let outputPending: Promise<void> | undefined;
@@ -1062,7 +1075,15 @@ export async function startMacOperationWorker(
           frameBytes: number;
           bufferedBytes: number;
           producerLimit: number;
+          pids: number[];
+          complete: boolean;
         };
+        if (item.event === "tracked" && registered) {
+          registered.tracked = [...new Set([...(registered.tracked ?? []), ...item.pids])];
+          if (!item.complete) registered.incompleteTree = true;
+          request.onTreeObserved?.();
+          return;
+        }
         if (item.event === "output-flow") {
           request.onOutputFlow?.(item);
           return;
@@ -1257,6 +1278,19 @@ export async function startMacOperationWorker(
   })();
   void completion.catch(() => {});
   const cancelAttempt = createCancellationAttempt(async (graceMs) => {
+    // A collector can still own a failed worker after its IPC has closed. Retry
+    // against the saved tree rather than accepting the previous stream close.
+    if (
+      process.platform === "darwin" &&
+      commandReleased &&
+      !execCompleted &&
+      finished &&
+      registered &&
+      commandClosed
+    ) {
+      await verifyMacCompletion(registered, false);
+      return;
+    }
     if (!execCompleted && ((execStarted && !runtime?.connected) || (commandReleased && finished)))
       throw new Error("Private supervisor lost; owned cancellation remains pending");
     if (finished) return;

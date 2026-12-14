@@ -243,7 +243,13 @@ export async function settleLegacyOperations(
   }
   if (platform !== "linux" && platform !== "darwin") return false;
   const table = processes ?? (platform === "linux" ? linuxProcesses() : macOrphanProcesses);
-  const before = await table.list();
+  const snapshot = async () => {
+    const rows = await table.list();
+    if (platform === "darwin" && rows.some((row) => !Number.isSafeInteger(row.sid) || !row.sid))
+      throw Error("Missing Darwin session evidence");
+    return rows;
+  };
+  const before = await snapshot();
   const candidates = [];
   const seen = new Set<number>(),
     ambiguous = new Set<number>();
@@ -270,6 +276,7 @@ export async function settleLegacyOperations(
       // ps truncates to whole seconds. Linux boot and start ticks each lose a fraction of a second.
       if (
         leader.pgid !== identity.pid ||
+        (platform === "darwin" && leader.sid !== identity.pid) ||
         elapsed < 0 ||
         elapsed >= (platform === "linux" ? 1000 : 2000)
       )
@@ -282,24 +289,80 @@ export async function settleLegacyOperations(
   // Revalidate the exact leader on every freeze snapshot. Never acquire a new
   // leader after the first inspection, even when the PID has been recycled.
   const starts = new Map(before.map((r) => [r.pid, r.startMs]));
+  // A descendant can leave the session before the leader dies. Preserve those
+  // observations across retries and partial-fence rotation. These PIDs can only
+  // veto settlement. They never authorize a signal.
+  const ledger = path + ".descendants-" + digest([bootId, digest(credential), decision.candidate]);
+  const tracked = new Map<string, number[]>();
+  if (platform === "darwin") {
+    try {
+      const stored = JSON.parse(evidence(ledger));
+      if (!Array.isArray(stored)) throw Error("Invalid descendant evidence");
+      for (const [id, pids] of stored) {
+        if (
+          typeof id !== "string" ||
+          !Array.isArray(pids) ||
+          pids.some((pid) => !Number.isSafeInteger(pid) || pid <= 1) ||
+          tracked.has(id)
+        )
+          throw Error("Invalid descendant evidence");
+        tracked.set(id, pids);
+      }
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    }
+  }
+  function observe(rows: typeof before) {
+    if (platform !== "darwin") return;
+    let dirty = false;
+    for (const { id, identity } of items) {
+      const descendants = new Set(tracked.get(id));
+      const count = descendants.size;
+      const family = new Set([identity.pid]);
+      for (const row of rows)
+        if (row.sid === identity.pid || row.pgid === identity.pid) family.add(row.pid);
+      for (;;) {
+        const size = family.size;
+        for (const row of rows) if (family.has(row.ppid)) family.add(row.pid);
+        if (family.size === size) break;
+      }
+      for (const pid of family) if (pid !== identity.pid) descendants.add(pid);
+      identity.tracked = [...descendants];
+      if (count !== descendants.size) {
+        tracked.set(id, identity.tracked);
+        dirty = true;
+      }
+    }
+    if (dirty) writePrivate(ledger, JSON.stringify([...tracked]));
+  }
+  observe(before);
   const settled = await reapOrphans(
     {
       ...table,
       async list() {
-        const rows = await table.list();
+        const rows = await snapshot();
         for (const row of rows)
           if (seen.has(row.pid) && row.startMs !== starts.get(row.pid))
             throw Error("Legacy leader changed");
+        observe(rows);
         return rows;
       },
     },
     items,
   );
-  const after = await table.list();
+  const after = await snapshot();
+  observe(after);
   const operationIds = items
     .filter(
       ({ identity }, i) =>
-        settled[i] && !after.some((row) => row.pid === identity.pid || row.pgid === identity.pid),
+        settled[i] &&
+        !after.some(
+          (row) =>
+            row.pid === identity.pid ||
+            row.pgid === identity.pid ||
+            row.sid === identity.pid ||
+            identity.tracked?.includes(row.pid),
+        ),
     )
     .map((c) => c.id);
   if (

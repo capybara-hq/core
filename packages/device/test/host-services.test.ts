@@ -16,6 +16,7 @@ import {
   DEVICE_SERVICE_WORKSPACE_ENV,
   deviceServiceFilesDigest,
   encodeServiceEventFrame,
+  type ServiceAdmission,
 } from "@capybara-hq/plugin-sdk";
 import { afterEach, expect, it, vi } from "vitest";
 import { connectionDir } from "../src/connections.js";
@@ -1324,6 +1325,51 @@ it.each(["withdraw", "stop"])(
     const store = new Placements(deviceDir);
     store.install(KEY, { placementId: "next", generation: 2 }, "digest", "entry");
     expect(store.read(KEY)?.placementId).toBe("next");
+  },
+);
+it.each(["failed dial", "crash", "retry"])(
+  "recovers only provably unsent reservations after %s",
+  async (mode) => {
+    const f = await fixture({ watch: false });
+    allow(f.consent);
+    await serveServiceOp(f.supervisor, hostEnsure(), signal());
+    const tree = { service: KEY, placementId: "p", treeId: "dial" };
+    const store = new Placements(f.deviceDir);
+    if (mode === "crash") {
+      store.reserve(tree, true);
+      await f.supervisor.stop(KEY, signal());
+    } else {
+      if (mode === "retry") store.reserve(tree);
+      const dial = vi
+        .spyOn(f.supervisor as unknown as { dial(): Promise<never> }, "dial")
+        .mockRejectedValueOnce(Error("dial failed"));
+      await expect(
+        f.supervisor.request(KEY, bytes("x"), {
+          signal: signal(),
+          timeoutMs: 5000,
+          admission: tree as ServiceAdmission,
+        }),
+      ).rejects.toThrow("dial failed");
+      dial.mockRestore();
+      if (mode === "retry") await f.supervisor.stop(KEY, signal());
+    }
+    f.consent.set("hostServices", false);
+    if (mode === "failed dial") await f.supervisor.stopHosts(signal());
+    const restarted = await fixture({ root: f.root, watch: false });
+    const rotate = () =>
+      store.install(KEY, { placementId: "next", generation: 2 }, "digest", "entry");
+    if (mode === "retry") {
+      await expect(restarted.supervisor.stopHosts(signal())).rejects.toThrow(/pending/);
+      expect(rotate).toThrow(/unsettled/);
+    } else {
+      await restarted.supervisor.stopHosts(signal());
+      expect(await restarted.supervisor.control({ kind: "stopTree", ...tree }, signal())).toEqual(
+        tree,
+      );
+      expect(() => store.reserve(tree)).toThrow(/terminal/);
+      rotate();
+    }
+    expect(restarted.host.calls).toHaveLength(0);
   },
 );
 it("requires a private exact daemon receipt and clean sweep after losing a stop reply", async () => {

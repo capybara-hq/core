@@ -859,6 +859,13 @@ export class MacOperationSupervisor {
                   );
               });
             },
+            onTreeObserved: () => {
+              // Signal delivery stays independent of journal IO. Keep the observed
+              // descendants for retries even if the worker subsequently disconnects.
+              void this.serial(() => {
+                if (entry.identity && entry.state !== "completed") this.persist();
+              }).catch(() => {});
+            },
             onLaunch: async (identity) => {
               await this.serial(() => {
                 if (entry.revoked)

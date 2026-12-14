@@ -16,6 +16,7 @@ interface Bucket extends ServicePlacement {
   entry: string;
   retired?: string;
   pending: string[];
+  unsent?: string[];
   stopping: string[];
   stopped: string[];
 }
@@ -98,9 +99,10 @@ export class Placements {
     const b = JSON.parse(text) as Bucket;
     parseServicePlacement({ generation: b.generation, placementId: b.placementId }, { host: true });
     if (
-      [b.pending, b.stopping, b.stopped].some(
+      [b.pending, b.stopping, b.stopped, b.unsent ?? []].some(
         (ids) => !Array.isArray(ids) || ids.some((id) => typeof id !== "string"),
       ) ||
+      b.unsent?.some((id) => !b.pending.includes(id) || b.stopping.includes(id)) ||
       b.stopping.some((id) => !b.pending.includes(id)) ||
       new Set([...b.pending, ...b.stopped]).size !== b.pending.length + b.stopped.length ||
       b.pending.length + b.stopped.length > LOCAL_AGENT_PLACEMENT_TREE_LIMIT ||
@@ -141,23 +143,59 @@ export class Placements {
       JSON.stringify({ ...p, digest, entry, retired, pending: [], stopping: [], stopped: [] }),
     );
   }
-  reserve(tree: TreeStop) {
+  reserve(tree: TreeStop, beforeDial = false) {
     const b = this.read(tree.service);
     if (!b || b.placementId !== tree.placementId) throw Error("Wrong service placement");
-    if (b.stopped.includes(tree.treeId) || b.stopping.includes(tree.treeId))
+    if (
+      b.unsent?.includes(tree.treeId) ||
+      b.stopped.includes(tree.treeId) ||
+      b.stopping.includes(tree.treeId)
+    )
       throw Error("Tree is terminal");
     if (!b.pending.includes(tree.treeId)) {
       if (b.pending.length + b.stopped.length >= LOCAL_AGENT_PLACEMENT_TREE_LIMIT)
         throw Error("Placement full");
       b.pending.push(tree.treeId);
+      if (beforeDial) {
+        b.unsent ??= [];
+        b.unsent.push(tree.treeId);
+      }
       writePrivate(this.file(tree.service), JSON.stringify(b));
     }
+  }
+  // Commit possible delivery before the first socket write. Prior versions' pending
+  // reservations and all retries already owe an exact daemon stop.
+  dispatch(tree: TreeStop) {
+    const b = this.read(tree.service);
+    if (
+      !b ||
+      b.placementId !== tree.placementId ||
+      !b.pending.includes(tree.treeId) ||
+      b.stopping.includes(tree.treeId)
+    )
+      throw Error("Missing active reservation");
+    if (!b.unsent?.includes(tree.treeId)) return;
+    b.unsent = b.unsent.filter((id) => id !== tree.treeId);
+    writePrivate(this.file(tree.service), JSON.stringify(b));
+  }
+  abandonUnsent(tree: TreeStop) {
+    const b = this.read(tree.service);
+    if (b?.placementId !== tree.placementId || !b.unsent?.includes(tree.treeId)) return false;
+    b.unsent = b.unsent.filter((id) => id !== tree.treeId);
+    b.pending = b.pending.filter((id) => id !== tree.treeId);
+    b.stopped.push(tree.treeId);
+    writePrivate(this.file(tree.service), JSON.stringify(b));
+    return true;
   }
   // A stop persists before socket delivery. An absent id behind a full bucket cannot launch.
   fence(tree: TreeStop) {
     const b = this.read(tree.service);
     if (!b || b.placementId !== tree.placementId) throw Error("Wrong service placement");
-    if (b.stopped.includes(tree.treeId)) return true;
+    if (
+      b.stopped.includes(tree.treeId) ||
+      (b.unsent?.includes(tree.treeId) && this.abandonUnsent(tree))
+    )
+      return true;
     if (b.stopping.includes(tree.treeId)) return false;
     if (!b.pending.includes(tree.treeId)) {
       if (b.pending.length + b.stopped.length >= LOCAL_AGENT_PLACEMENT_TREE_LIMIT) return true;

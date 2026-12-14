@@ -1344,14 +1344,18 @@ export class ServiceSupervisor {
           (owner && (owner.deviceId !== admission.deviceId || owner.orgId !== admission.orgId))
         )
           throw Error("Wrong service admission");
-        this.placements.reserve(admission);
+        this.placements.reserve(admission, true);
       }
       let conn: Socket;
       try {
         conn = await this.dial(r, signal);
       } catch (error) {
         const code = (error as NodeJS.ErrnoException).code;
-        if (admission || route) throw error;
+        if (admission) {
+          this.placements.abandonUnsent(admission);
+          throw error;
+        }
+        if (route) throw error;
         if (code !== "ENOENT" && code !== "ECONNREFUSED") throw error;
         conn = await this.dial(await this.revive(name, r), signal);
       }
@@ -1372,9 +1376,12 @@ export class ServiceSupervisor {
                 }),
               })
             : Buffer.from(JSON.stringify({ kind }));
-        conn.write(encodeServiceMessage(envelope));
+        const frame = encodeServiceMessage(envelope);
+        if (admission) this.placements.dispatch(admission);
+        conn.write(frame);
       } catch (error) {
         conn.destroy();
+        if (admission) this.placements.abandonUnsent(admission);
         throw error;
       }
       return conn;

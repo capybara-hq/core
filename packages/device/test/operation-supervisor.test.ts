@@ -16,6 +16,7 @@ import {
   LEGACY_MARGIN_MS,
   type OrphanProcesses,
   type ProcessRow,
+  verifyMacCompletion,
 } from "../src/exec/mac-orphans.js";
 import { MacOperationSupervisor } from "../src/exec/operation-supervisor.js";
 import { digest } from "../src/exec/operation-types.js";
@@ -1886,6 +1887,65 @@ describe("orphans a lost device process left behind", () => {
     };
     return { rows: live, signals, processes };
   };
+  it.each(["group", "forced", "tracked"])(
+    "withholds kill and lowerCeiling after leader close until verified exit (%s)",
+    async (mode) => {
+      const stateDir = await mkdtemp(join(tmpdir(), "cap-darwin-close-"));
+      dirs.push(stateDir);
+      const pid = 61000;
+      const moved = mode === "tracked";
+      const command = {
+        pid,
+        token: "worker",
+        launchedAtMs: 10000,
+        tracked: moved ? [pid + 1] : [],
+      };
+      const t = table([
+        { pid: pid + 1, pgid: moved ? pid + 1 : pid, sid: moved ? pid + 1 : pid, startMs: 10000 },
+      ]);
+      const supervisor = new MacOperationSupervisor({
+        stateDir,
+        deviceId: "d",
+        now: () => 1,
+        orphans: t.processes,
+        start: async (r) => {
+          await r.beforeLaunch();
+          await r.onLaunch(command);
+          let close!: () => void;
+          const completion = new Promise<void>((resolve) => {
+            close = resolve;
+          }).then(async () => {
+            await verifyMacCompletion(command, mode === "forced", t.processes);
+            return result;
+          });
+          return {
+            ready: Promise.resolve(),
+            completion,
+            cancel: async () => {
+              close();
+              await completion;
+            },
+          };
+        },
+      });
+      const { managedOutput: _, ...exec } = request(stateDir);
+      const work = supervisor.execute(exec, "hash", signal);
+      const failed = expect(work).rejects.toThrow(/pending/);
+      await vi.waitFor(() => expect(supervisor.ownership().workers).toBe(1));
+      await expect(supervisor.kill(["op"], signal)).rejects.toThrow();
+      await failed;
+      await supervisor.settleOrphans();
+      await expect(supervisor.stopOutside(signal)).rejects.toThrow();
+      expect(supervisor.unsettled()).toBe(1);
+      supervisor.close();
+      const restarted = open(stateDir, t.processes);
+      await expect(restarted.kill(["op"], signal)).rejects.toThrow();
+      t.rows.splice(0);
+      await restarted.stopOutside(signal);
+      expect((await restarted.kill(["op"], signal)).stopped).toEqual(["op"]);
+      restarted.close();
+    },
+  );
   const entry = (operationId: string, extra: Record<string, unknown> = {}) => ({
     tag: operationId,
     admitBeforeMs: 100_000,

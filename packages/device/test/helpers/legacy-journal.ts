@@ -13,6 +13,7 @@ export const proof = () => ({
 export function legacyJournal(
   dir: string,
   identity: unknown = { pid: 2147483000, token: randomUUID(), launchedAtMs: 10005 },
+  second?: unknown,
 ) {
   const file = join(dir, "operation-journal-" + digest("d") + ".json");
   const ref = { instanceId: "d", instanceGeneration: "g", operationId: "original" };
@@ -23,6 +24,20 @@ export function legacyJournal(
     retainUntilMs: 22000,
     revoked: false,
   };
+  const entries = (state: string) => [
+    { ...entry, state, identity },
+    ...(second
+      ? [
+          {
+            ...entry,
+            ref: { ...ref, operationId: "second" },
+            hash: digest("second"),
+            state,
+            identity: second,
+          },
+        ]
+      : []),
+  ];
   const tx = {
     id: randomUUID(),
     deviceId: "d",
@@ -34,13 +49,13 @@ export function legacyJournal(
   const floor = JSON.stringify({
     version: 1,
     transaction: tx,
-    entries: [{ ...entry, state: "running", identity }],
+    entries: entries("running"),
   });
   const transaction = { ...tx, id: randomUUID(), revision: 2, predecessor: digest(floor) };
   const text = JSON.stringify({
     version: 1,
     transaction,
-    entries: [{ ...entry, state: "completed", identity }],
+    entries: entries("completed"),
   });
   writePrivate(file + ".rollback", floor);
   writePrivate(file, text);
