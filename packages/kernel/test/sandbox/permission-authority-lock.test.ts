@@ -82,6 +82,17 @@ it("shared admissions coexist, root writer excludes its readers and unrelated ro
   await Promise.all([reader, writer]);
   expect(acquired).toBe(true);
 });
+it("holds the device writer and the shared root together for a command consent change", async () => {
+  await sql`create table capybara.devices(id text primary key, org_id text)`.execute(pool);
+  await sql`insert into capybara.devices values ('laptop', 'org')`.execute(pool);
+  await host.run(async () => {
+    await lock.acquire({ ...subject, deviceId: "laptop" }, { kind: "write", level: "device" });
+    lock.assertHeld("device", "laptop", true);
+    lock.assertHeld("root", "root");
+    expect(() => lock.assertHeld("root", "root", true)).toThrow("matching authority lock");
+    expect(() => lock.assertHeld("root", "other")).toThrow("matching authority lock");
+  });
+});
 it("forbids upgrades and CAS without the matching writer; rollback restores epoch", async () => {
   await host.run(async () => {
     await lock.acquire(subject, { kind: "admit" });
