@@ -439,6 +439,41 @@ export class LocalAdmissions {
       .forShare()
       .executeTakeFirst();
     if (!b || (b.deadline && b.deadline.getTime() <= Date.now())) throw reject();
+    if (
+      !(await this.db
+        .selectFrom("conversations")
+        .select("id")
+        .where("org_id", "=", w.orgId)
+        .where("device_id", "=", w.deviceId)
+        .where("account_id", "=", w.accountId)
+        .where("id", "=", a.conversationId)
+        .where("deleted_at", "is", null)
+        .forShare()
+        .executeTakeFirst())
+    )
+      throw reject();
+    if (
+      !b.deadline &&
+      !(await this.db
+        .selectFrom("device_person_modes as m")
+        .innerJoin("device_work_dependencies as d", "d.authority_id", "m.id")
+        .select("m.id")
+        .where("m.org_id", "=", w.orgId)
+        .where("d.org_id", "=", w.orgId)
+        .where("m.account_id", "=", w.accountId)
+        .where("m.device_id", "=", w.deviceId)
+        .where("m.conversation_id", "=", a.conversationId)
+        .where("m.revoked_at", "is", null)
+        .where("m.mode", "=", a.mode)
+        .where("m.agent", "=", a.agent)
+        .where("m.root", "=", a.root)
+        .where("d.binding_id", "=", b.id)
+        .where("d.authority_kind", "=", "person-mode")
+        .whereRef("m.revision", "=", "d.revision")
+        .forShare()
+        .executeTakeFirst())
+    )
+      throw reject();
     const g = await this.grant(w, a.root, a.agent, a.mode);
     if (
       g &&
@@ -458,6 +493,9 @@ export class LocalAdmissions {
       .select("id")
       .where("org_id", "=", w.orgId)
       .where("id", "=", p.id)
+      .where((eb) =>
+        eb.or([eb("expires_at", "is", null), eb("expires_at", ">", sql<Date>`clock_timestamp()`)]),
+      )
       .where("closed_at", "is", null)
       .forShare()
       .executeTakeFirst();

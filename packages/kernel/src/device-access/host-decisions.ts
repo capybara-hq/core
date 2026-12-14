@@ -7,7 +7,7 @@ import {
 } from "@capybara-hq/plugin-sdk";
 import { sql } from "kysely";
 import type { KernelSchemaDb } from "../db/kernel-schema.js";
-import { type DeviceOwner, readEnrollment } from "../devices/owner-consent.js";
+import { type DeviceOwner, readEnrollment, serverAllows } from "../devices/owner-consent.js";
 import { ApiError } from "../errors.js";
 import { audit } from "../identity/audit.js";
 
@@ -53,7 +53,7 @@ export async function currentTurn(
     .selectFrom("device_work_bindings as b")
     .innerJoin("device_service_placements as p", "p.placement_id", "b.placement_id")
     .innerJoin("device_host_decisions as m", "m.tree_id", "b.tree_id")
-    .select(["b.placement_id", "b.id", "p.machine_id", "p.epoch"])
+    .select(["b.placement_id", "b.id", "p.machine_id", "p.epoch", "p.digest"])
     .where("b.org_id", "=", who.orgId)
     .where("p.org_id", "=", who.orgId)
     .where("m.org_id", "=", who.orgId)
@@ -92,7 +92,8 @@ export async function currentTurn(
     !row?.placement_id ||
     !enrollment?.ceiling.hostServices ||
     row.machine_id !== enrollment.machineId ||
-    row.epoch !== enrollment.ceiling.epoch
+    row.epoch !== enrollment.ceiling.epoch ||
+    !(await serverAllows(db, who, "service", LOCAL_SERVICE, row.digest))
   )
     throw closed();
   return row.placement_id;

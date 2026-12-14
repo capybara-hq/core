@@ -65,3 +65,17 @@ it("requires agent, mode and exact root on a grant for agent initiators", () => 
   ])
     expect(coversLocalAgent({ ...grant, ...change }, need)).toBe(false);
 });
+it.each([
+  { op: "detect", background: true },
+  { op: "usage", kind: "codex" },
+  { op: "stop", conversationId: "one" },
+  { op: "delete", conversationId: "one" },
+])(
+  "accepts the non-launch protocol for $op without an admission supplied by the plugin",
+  (request) => {
+    expect(localRequest(Buffer.from(JSON.stringify(request)))).toEqual(request);
+    expect(() =>
+      localRequest(Buffer.from(JSON.stringify({ ...request, admission: {} }))),
+    ).toThrow();
+  },
+);

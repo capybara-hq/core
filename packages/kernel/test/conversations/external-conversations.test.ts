@@ -45,7 +45,7 @@ import { TransactionHost } from "../../src/infra/database/transaction-host.js";
 import { LockService } from "../../src/infra/lock/lock.service.js";
 import { OUTBOX_DISPATCH_FAILS } from "../../src/infra/outbox/outbox.dispatcher.js";
 import { asUser, cookieJar } from "../helpers/http.js";
-import { accountsFor } from "../helpers/identity.js";
+import { accountsFor, apiTokensFor } from "../helpers/identity.js";
 import { testMembers } from "../helpers/members.js";
 import { drainOutbox } from "../helpers/outbox.js";
 import {
@@ -644,6 +644,26 @@ describe("later calls", () => {
     );
     const url = (requestId: string) =>
       `/api/v1/orgs/${orgId}/conversations/${id}/external-requests/${encodeURIComponent(requestId)}`;
+    const { token } = await apiTokensFor(db).createPersonal(ownerId, { name: "external-test" });
+    const payload = { optionId: "yes" };
+    const denied = await k.http.inject({
+      method: "POST",
+      url: url("req-1"),
+      headers: { authorization: `Bearer ${token}` },
+      payload,
+    });
+    expect(denied.statusCode, denied.body).toBe(403);
+    expect((await other({ method: "POST", url: url("req-1"), payload })).statusCode).toBe(404);
+    expect(
+      (
+        await owner({
+          method: "POST",
+          url: url("req-1"),
+          payload: { ...payload, decision: "allow" },
+        })
+      ).statusCode,
+    ).toBe(400);
+    expect(callsOf(id, "answer")).toHaveLength(0);
     const unknown = await owner({
       method: "POST",
       url: url("req-2"),

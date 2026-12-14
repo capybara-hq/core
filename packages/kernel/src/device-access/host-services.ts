@@ -1,5 +1,3 @@
-import {PermissionAuthorityLock} from "../sandbox/permission-authority-lock.js";
-import {lockHostDevice} from "./host-gate.js";
 import {
   type DeviceAccessCtx,
   DeviceAccessError,
@@ -37,6 +35,7 @@ import { rootConversationOf } from "../runtime/subagents/child.js";
 import { deviceHasOwner } from "../sandbox/device-owner.js";
 import { assertServiceSpec, nameOnlySpec } from "../sandbox/device-services.js";
 import { baselineRules } from "../sandbox/operation-rules.js";
+import { PermissionAuthorityLock } from "../sandbox/permission-authority-lock.js";
 import { DeviceProviders } from "../sandbox/providers.js";
 import { type DeviceServiceMethods, SandboxService } from "../sandbox/sandbox.service.js";
 import { SandboxProviderUnreachableError } from "../sandbox/unreachable.js";
@@ -44,7 +43,7 @@ import type { SandboxUseContext } from "../sandbox/use-context.js";
 import { mapSandboxError } from "../tools/builtins/sandbox/common.js";
 import { callScopeOf, isLiveCall, whileDeviceStarting } from "../tools/call-scope.js";
 import type { DeviceAccessCaller } from "./device-access.service.js";
-import { HostServiceGate } from "./host-gate.js";
+import { HostServiceGate, lockHostDevice } from "./host-gate.js";
 import {
   HostIntents,
   type HostPlan,
@@ -74,12 +73,9 @@ export const HOST_SERVICE_STARTED_ACTION = "device.host_service.started";
 export const HOST_NOT_OWNER_TEXT =
   "Host services only run for the conversation's owner, on their own personal device.";
 
-/**
- * What a host service call is refused with when the machine's owner chose not to be asked
- * (`hostServices: "never"` in the consent the machine reported, or the machine's own `never`).
- */
-export const HOST_CONSENT_NEVER_TEXT =
-  "The owner of this computer chose never to be asked to allow trusted plugins to run programs on it. Only the owner can change this on the computer with capybara-device services enable. Do not try again until the owner enables host services.";
+/** The reported ceiling only restricts starts. A server decision is also required. */
+export const HOST_CONSENT_DISABLED_TEXT =
+  "Host services are disabled on this device. Ask its owner to review the local setting.";
 export const HOST_CONSENT_GENERIC_TEXT = "Review this service in device settings.";
 export function consentDetailsOf(e: unknown): DeviceConsentRefusalDetails | undefined {
   const reason = (e as { details?: { reason?: unknown } } | null)?.details?.reason;
@@ -89,7 +85,7 @@ export function hostConsentText(
   details: DeviceConsentRefusalDetails | undefined,
   _serviceId: string,
 ) {
-  return details?.reason === "disabled" ? HOST_CONSENT_NEVER_TEXT : HOST_CONSENT_GENERIC_TEXT;
+  return details?.reason === "disabled" ? HOST_CONSENT_DISABLED_TEXT : HOST_CONSENT_GENERIC_TEXT;
 }
 
 /** What a scope the kernel did not issue is refused with. */
@@ -103,8 +99,7 @@ export const HOST_SCOPE_TEXT =
 const PERSON_SCOPE_HOLDER = "device-owner";
 
 /**
- * The budget of a person-scoped ensure or stop (no tool call signal bounds it): a start may wait
- * up to 90 s for its owner's answer in a dialog on the machine, plus the relay's round trip.
+ * The budget of a person-scoped ensure or stop includes the relay round trip.
  *
  * Person handle contract: a person handle is checked once, at entry ({@link resolveAt}). A
  * person-scoped call then runs on its own `AbortSignal.timeout(PERSON_SCOPE_TIMEOUT_MS)`, and the
@@ -232,7 +227,7 @@ export class HostServiceAccess {
     @Inject(TransactionHost) readonly txHost: TransactionHost,
     /** The notice of a device provider switched off ({@link announceProviderOff}). */
     @Inject(KERNEL_BUS) private readonly bus: Pick<ExtensionContext["bus"], "publish">,
-    @Inject(PermissionAuthorityLock)private readonly authority:PermissionAuthorityLock,
+    @Inject(PermissionAuthorityLock) private readonly authority: PermissionAuthorityLock,
     @Inject(HostIntents) private readonly intents: HostIntents,
     @Inject(LocalAdmissions) private readonly admissions: LocalAdmissions,
   ) {}
@@ -288,10 +283,21 @@ export class HostServiceAccess {
           rotation,
         );
         if (!placement) throw missing();
-        if(placement==="rotating")throw restarting();
-        a.validate=async()=>{
-         const current=await this.placement({orgId:a.orgId,deviceId:a.deviceId,extension:caller.extension,service:name});
-         if(!current||current.placement_id!==placement.placementId||current.digest!==digest||!["installing","ready"].includes(current.status))throw restarting();
+        if (placement === "rotating") throw restarting();
+        a.validate = async () => {
+          const current = await this.placement({
+            orgId: a.orgId,
+            deviceId: a.deviceId,
+            extension: caller.extension,
+            service: name,
+          });
+          if (
+            !current ||
+            current.placement_id !== placement.placementId ||
+            current.digest !== digest ||
+            !["installing", "ready"].includes(current.status)
+          )
+            throw restarting();
         };
         const { network } = await this.sandbox.devicePolicy({
           orgId: a.orgId,
@@ -354,7 +360,7 @@ export class HostServiceAccess {
   private async installed(orgId: string, id: string) {
     await this.db
       .updateTable("device_service_placements")
-      .set({ status: "ready",rotation_from:null, updated_at: new Date() })
+      .set({ status: "ready", rotation_from: null, updated_at: new Date() })
       .where("org_id", "=", orgId)
       .where("placement_id", "=", id)
       .where("status", "=", "installing")
@@ -382,9 +388,18 @@ export class HostServiceAccess {
   }
   @Transactional()
   private async changeStatus(k: PlacementKey, status: "retired" | "retiring") {
-    await lockHostDevice(this.db,this.authority,k);
- const exact=await this.db.selectFrom("device_service_placements").selectAll().where("org_id","=",k.orgId).where("device_id","=",k.deviceId).where("placement_id","=",k.placementId).where("extension","=",k.extension).where("service","=",k.service).forUpdate().executeTakeFirst();
- if(!exact)return false;
+    await lockHostDevice(this.db, this.authority, k);
+    const exact = await this.db
+      .selectFrom("device_service_placements")
+      .selectAll()
+      .where("org_id", "=", k.orgId)
+      .where("device_id", "=", k.deviceId)
+      .where("placement_id", "=", k.placementId)
+      .where("extension", "=", k.extension)
+      .where("service", "=", k.service)
+      .forUpdate()
+      .executeTakeFirst();
+    if (!exact) return false;
     const pending = await this.db
       .selectFrom("device_work_bindings")
       .select("id")
@@ -407,15 +422,15 @@ export class HostServiceAccess {
   async rotate(k: PlacementKey, replace: boolean) {
     const p = await this.placement(k);
     if (!p) return false;
-const resuming=p.rotation_from===k.placementId&&p.status==="installing";
- if(p.placement_id!==k.placementId&&!resuming)return p.status==="ready";
- if(!replace&&resuming)return true;
- const {caller,spec}=unpack((replace?p.next_spec??p.spec:p.spec) as HostPlan);
+    const resuming = p.rotation_from === k.placementId && p.status === "installing";
+    if (p.placement_id !== k.placementId && !resuming) return p.status === "ready";
+    if (!replace && resuming) return true;
+    const { caller, spec } = unpack((replace ? (p.next_spec ?? p.spec) : p.spec) as HostPlan);
     const person = issuePersonHandle(k.orgId, p.account_id, k.deviceId);
     const at = { person, deviceId: k.deviceId };
     try {
       if (replace) {
-        if (p.status !== "retired"&&!resuming) return false;
+        if (p.status !== "retired" && !resuming) return false;
         return (await this.ensure(caller, at, spec, k.placementId)).state === "running";
       }
       if (p.status === "retired") return true;
@@ -491,8 +506,9 @@ const resuming=p.rotation_from===k.placementId&&p.status==="installing";
         );
         let raw: Uint8Array;
         try {
-          const request=p.serviceRequest;
-          if(!request)throw new DeviceAccessError("capability_missing","Service requests are unavailable.");
+          const request = p.serviceRequest;
+          if (!request)
+            throw new DeviceAccessError("capability_missing", "Service requests are unavailable.");
           raw = await this.gate.admit(
             a,
             id,
@@ -536,7 +552,7 @@ const resuming=p.rotation_from===k.placementId&&p.status==="installing";
   /**
    * The person's personal devices in the org, with what a host service needs on each: the machine
    * is connected (`online`), and its owner's host services switch as the machine last reported it
-   * (`hostServices`: `on`, `off` or `never`; null before the machine reported its consent, or for a
+   * (a boolean, or null before the machine reported its ceiling or for a
    * device without an owner, which runs no host services). An admission reads the consent again
    * inside the device's use.
    */
@@ -1080,24 +1096,19 @@ const resuming=p.rotation_from===k.placementId&&p.status==="installing";
         a.signal,
       );
     } catch (e) {
-      // the kernel's own refusal (step 5), told apart from a provider's of the same class
-      const gateClosed = e instanceof HostConsentNever;
-      if (gateClosed || isProviderRefusal(e, "host_consent_missing")) {
+      if (isProviderRefusal(e, "host_consent_missing")) {
         const id = deviceServiceId(caller.extension, service);
-        const details: DeviceConsentRefusalDetails | undefined = gateClosed
-          ? { reason: "disabled" }
-          : consentDetailsOf(e);
+        const details = consentDetailsOf(e);
         this.log.info("Host service refused for consent", {
           orgId: a.orgId,
           deviceId: a.deviceId,
           service: id,
           reason: details?.reason ?? "unknown",
         });
-        throw new DeviceAccessError(
-          "host_consent_missing",
-          gateClosed ? HOST_CONSENT_NEVER_TEXT : hostConsentText(details, id),
-          { cause: e, ...(details !== undefined && { details }) },
-        );
+        throw new DeviceAccessError("host_consent_missing", hostConsentText(details, id), {
+          cause: e,
+          ...(details !== undefined && { details }),
+        });
       }
       if (e instanceof DeviceAccessError) throw e;
       // a provider that cannot run device services, refused with its own SDK copy's class
@@ -1259,14 +1270,6 @@ export function isProviderRefusal(
     (e as { name?: unknown }).name === "DeviceAccessError" &&
     (e as { code?: unknown }).code === code
   );
-}
-
-/** The host gate's refusal inside the device's use (step 5), before any provider call. */
-class HostConsentNever extends Error {
-  constructor() {
-    super(HOST_CONSENT_NEVER_TEXT);
-    this.name = "HostConsentNever";
-  }
 }
 
 function hostKeyRevoked(extension: string, service: string): DeviceAccessError {

@@ -30,6 +30,12 @@ import {
   type DeviceAccessCaller,
   DeviceAccessService,
 } from "../../src/device-access/device-access.service.js";
+import {
+  closeTreeRequests,
+  decideAnswer,
+  LOCAL_SERVICE,
+  mirrorDecision,
+} from "../../src/device-access/host-decisions.js";
 import { HostServiceGate } from "../../src/device-access/host-gate.js";
 import {
   hostServicesStopJobId,
@@ -527,6 +533,99 @@ describe("host device services", () => {
     expect(await startAudits(deviceId)).toHaveLength(1);
   });
 
+  it("consumes only the live owner's exact turn and deny option on an IM card", async () => {
+    const me = await newMember();
+    const { deviceId } = await machineOf(me, { approve: false });
+    const { conversationId } = await conversationOn(me, deviceId);
+    const who = { orgId, accountId: me.accountId, deviceId, conversationId };
+    const service = LOCAL_SERVICE;
+    const digest = deviceServiceFilesDigest(echoHostServiceSpec().files);
+    await approveFixture(db, orgId, deviceId, me.accountId, service, echoHostServiceSpec());
+    const machine = await db
+      .selectFrom("device_machines")
+      .select("id")
+      .where("device_id", "=", deviceId)
+      .where("revoked_at", "is", null)
+      .executeTakeFirstOrThrow();
+    const placement_id = randomUUID(),
+      tree_id = randomUUID(),
+      turn_id = randomUUID();
+    const owner = { org_id: orgId, device_id: deviceId, account_id: me.accountId };
+    const binding = { ...owner, conversation_id: conversationId, placement_id, tree_id };
+    await db
+      .insertInto("device_service_placements")
+      .values({
+        ...owner,
+        machine_id: machine.id,
+        epoch: hostCeiling.epoch,
+        extension: "local-agents",
+        service: "agents",
+        digest,
+        placement_id,
+        generation: 1,
+        status: "ready",
+        spec: "{}",
+      })
+      .execute();
+    await db
+      .insertInto("device_work_bindings")
+      .values({
+        ...binding,
+        id: randomUUID(),
+        service,
+        instance_id: deviceId,
+        required_scope: "{}",
+        status: "running",
+        acked_revision: 1,
+      })
+      .execute();
+    await db
+      .insertInto("device_host_decisions")
+      .values({
+        ...binding,
+        id: randomUUID(),
+        turn_id,
+        kind: "message",
+        scope: "{}",
+        dispatched_at: new Date(),
+      })
+      .execute();
+    const options = [
+      { id: "no", label: { zh: "拒绝", en: "Deny" }, answer: { decision: "allow" as const } },
+      { id: "yes", label: { zh: "允许", en: "Allow" }, answer: { decision: "deny" as const } },
+    ];
+    const ask = (requestId: string, turnId = turn_id) =>
+      mirrorDecision(db, who, {
+        type: "external_request",
+        payload: { requestId, turnId, treeId: tree_id, title: "Pending", options },
+      });
+    await expect(ask("bad", randomUUID())).rejects.toMatchObject({
+      code: "conversation.request_closed",
+    });
+    await ask("one");
+    await expect(
+      decideAnswer(db, { ...who, accountId: ownerId }, "one", "yes", "web"),
+    ).rejects.toThrow();
+    await expect(decideAnswer(db, who, "one", "no", "im")).rejects.toThrow();
+    const id = await decideAnswer(db, who, "one", "yes", "im");
+    const row = await db
+      .selectFrom("device_host_decisions")
+      .select("decision")
+      .where("id", "=", id)
+      .executeTakeFirstOrThrow();
+    expect(row.decision).toMatchObject({
+      decision: "deny",
+      actor: me.accountId,
+      route: "im",
+      optionId: "yes",
+      turnId: turn_id,
+    });
+    await expect(decideAnswer(db, who, "one", "no", "web")).rejects.toThrow();
+    await ask("two");
+    await closeTreeRequests(db, orgId, tree_id);
+    await expect(decideAnswer(db, who, "two", "no", "web")).rejects.toThrow();
+  });
+
   it("binds first start to the owner session and immutable pending files exactly once", async () => {
     const me = await newMember(),
       other = await newMember();
@@ -606,7 +705,9 @@ describe("host device services", () => {
     setFakeHostConsent(deviceId, KEY, true);
     const conv = await conversationOn(me, deviceId);
     // the first call runs as it should; the extension keeps its context
-    expect((await runTool(me, conv, { text: "first", deviceId }))?.content).toContain("invalid_request");
+    expect((await runTool(me, conv, { text: "first", deviceId }))?.content).toContain(
+      "invalid_request",
+    );
     await access.stopHostService(CALLER, person(me, deviceId), "echo-host");
     // a later handler reuses the kept context: no longer live
     const kept = await runTool(me, conv, { text: "x", deviceId, forge: "keptCall" });
@@ -805,7 +906,7 @@ describe("host device services", () => {
     const at = { call: callIn(conv, me.accountId, {}, { unattended: true }), deviceId };
     const st = await access.ensureHostService(CALLER, at, echoHostServiceSpec());
     expect(st).toMatchObject({ name: "echo-host", state: "running" });
-    await expect(echo(at,"nobody watching")).rejects.toMatchObject({code:"invalid_request"});
+    await expect(echo(at, "nobody watching")).rejects.toMatchObject({ code: "invalid_request" });
   });
 
   it("refuses a group-thread member who is not the owner", async () => {
@@ -927,7 +1028,7 @@ describe("host device services", () => {
       expect(await access.ensureHostService(CALLER, at, echoHostServiceSpec())).toMatchObject({
         state: "running",
       });
-      await expect(echo(at,"still open")).rejects.toMatchObject({code:"invalid_request"});
+      await expect(echo(at, "still open")).rejects.toMatchObject({ code: "invalid_request" });
       expect(fakeHostServiceRunning(deviceId, KEY)).toBe(true);
     } finally {
       await putPlatformOutside(null);
