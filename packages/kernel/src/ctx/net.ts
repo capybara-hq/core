@@ -537,7 +537,10 @@ export function createExtensionNet(
     deviceEngineGrant?(name: string): Promise<AbortSignal | undefined>;
     /** Delivered to the host broker only. Never a member of ctx.net. */
     bindPlatform?(send: PlatformTransport): void;
-    /** Direct transport probe for the DNS/dispatcher unit fixture only. */
+    /**
+     * Direct transport probe for the DNS/dispatcher unit fixture only.
+     * @deprecated P4.1 PR-C will migrate the fixture to bindPlatform and remove this probe.
+     */
     bindTelegram?(send: TelegramFetch): void;
     privateEndpointDeclared(alias: string): boolean;
     /** A serving grant (with an optional revocation signal), or why the alias is refused. */
