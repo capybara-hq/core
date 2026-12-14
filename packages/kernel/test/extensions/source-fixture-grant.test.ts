@@ -16,6 +16,8 @@ import {
   pinSourceFixture,
   sourceGrantPin,
 } from "../../src/extensions/source-fixture-grant.js";
+import { KernelDb } from "../../src/infra/database/kernel-db.js";
+import { asPlatform } from "../../src/infra/database/org-scope.js";
 import { KERNEL_MIGRATIONS_DIR } from "../../src/kernel.js";
 import { KERNEL_FIXTURE_TRUST, KERNEL_SOURCE_FIXTURE_GRANT } from "../../src/lifecycle/tokens.js";
 import fixture, { placement } from "../fixtures/extensions/sensitive-directory.js";
@@ -48,6 +50,27 @@ it("serves a source directory only under an explicit fixture grant", async () =>
     try {
       expect(k.app.get(ExtensionRegistry).current(fixture.name)).toBeDefined();
       expect(k.app.get(ExtensionRegistry).current("unpinned-directory")).toBeUndefined();
+      const audit = await asPlatform("check the source fixture audit", () =>
+        // org-filter: deployment-wide fixture revision grant
+        k.app
+          .get(KernelDb)
+          .db.selectFrom("audit_events")
+          .select(["actor_account_id", "detail"])
+          .where("target", "=", fixture.name)
+          .where("action", "=", "extension.revision_granted")
+          .where("org_id", "is", null)
+          .executeTakeFirstOrThrow(),
+      );
+      expect(audit).toMatchObject({
+        actor_account_id: null,
+        detail: {
+          source: "auto",
+          authority: "auto",
+          actor: "auto",
+          fixtureGrant: true,
+          expectedKeys,
+        },
+      });
     } finally {
       await k.close();
     }

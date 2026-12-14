@@ -761,6 +761,7 @@ export class RevisionReviews {
         source: grant.source,
         authority: grant.authority,
         publisherEvidence: grant.publisherEvidence,
+        ...(sensitive.length ? { fixtureGrant: true, expectedKeys: sensitive } : {}),
         // no person approved: extensionPermissions.autoApprove (development and tests only)
         actor: "auto",
       },
