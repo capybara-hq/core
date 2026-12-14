@@ -186,7 +186,11 @@ export type RpcLeaseRole = "grant" | "accept";
 /** The longest lease a granting peer gives, whatever a caller asks. */
 export const MAX_RPC_LEASE_MS = 24 * 60 * 60 * 1000;
 
+export type ReservedRpcSlot = "cancel" | "stop";
+
 export interface IsolatedRpcOptions {
+  /** Kernel-only lookup of a live, host-issued invocation. Never trust a class on the wire. */
+  reservedCallback?: (method: string, payload: unknown) => ReservedRpcSlot | undefined;
   lease?: RpcLeaseRole;
   /** Trusted stream method to maximum lifetime. Never inferred from a request payload. */
   transfers?: ReadonlyMap<string, number>;
@@ -223,6 +227,7 @@ export interface IsolatedRpcOptions {
 }
 
 export interface RpcCallOptions {
+  reservedSlot?: ReservedRpcSlot;
   stream?: StreamConsumer;
   signal?: AbortSignal;
   /** Unary deadline or first lease term. Only a registered transfer may exceed the unary ceiling. */
@@ -261,6 +266,8 @@ export class IsolatedRpcPeer {
   private readonly transfers = new Map<string, number>();
   private readonly transferTerms = new Map<number, { hardAt: number; expiresAt: number }>();
   private readonly writers = new Map<number, StreamWriter>();
+  private readonly outgoingControls = new Set<ReservedRpcSlot>();
+  private readonly incomingControls = new Set<ReservedRpcSlot>();
   private readonly outgoing = new Map<number, Pending>();
   private readonly incoming = new Map<number, AbortController>();
   /** The ids of incoming requests counted as waits (`IsolatedRpcOptions.waits`). */
@@ -354,6 +361,7 @@ export class IsolatedRpcPeer {
     {
       stream,
       signal,
+      reservedSlot,
       timeoutMs = this.limits.timeoutMs,
       cancelGraceMs,
       lease,
@@ -374,7 +382,12 @@ export class IsolatedRpcPeer {
     ) {
       throw new IsolatedRpcError("invalid");
     }
-    if (this.outgoing.size >= this.limits.inFlight) throw new IsolatedRpcError("overloaded");
+    if (
+      reservedSlot !== undefined
+        ? !this.options.reservedCallback || this.outgoingControls.has(reservedSlot)
+        : this.outgoing.size - this.outgoingControls.size >= this.limits.inFlight
+    )
+      throw new IsolatedRpcError("overloaded");
     const id = ++this.lastSent;
     if (!isId(id)) throw new IsolatedRpcError("overloaded");
     // a lease's first term never passes its hard limit
@@ -420,6 +433,7 @@ export class IsolatedRpcPeer {
         resolve,
         reject,
         cleanup: () => {
+          if (reservedSlot) this.outgoingControls.delete(reservedSlot);
           pending.reader?.dispose();
           clearTimeout(timer);
           clearTimeout(renewal);
@@ -441,6 +455,7 @@ export class IsolatedRpcPeer {
           throw error;
         }
       }
+      if (reservedSlot) this.outgoingControls.add(reservedSlot);
       this.outgoing.set(id, pending);
       signal?.addEventListener("abort", onAbort, { once: true });
       try {
@@ -610,13 +625,17 @@ export class IsolatedRpcPeer {
         writer.credit(frame.bytes, frame.events);
         return;
       }
-      case "request":
+      case "request": {
         if (frame.id <= this.lastReceived) throw new IsolatedRpcError("invalid");
         this.lastReceived = frame.id;
+        const reserved = this.options.reservedCallback?.(frame.method, frame.payload);
         if (
-          this.options.waits?.methods.has(frame.method)
-            ? this.waiting.size >= this.options.waits.inFlight
-            : this.incoming.size - this.waiting.size >= this.limits.inFlight
+          reserved
+            ? this.incomingControls.has(reserved)
+            : this.options.waits?.methods.has(frame.method)
+              ? this.waiting.size >= this.options.waits.inFlight
+              : this.incoming.size - this.waiting.size - this.incomingControls.size >=
+                this.limits.inFlight
         ) {
           this.writeOrClose({ v: VERSION, t: "error", id: frame.id, code: "overloaded" });
           this.options.onOverloaded?.("in_flight");
@@ -627,8 +646,9 @@ export class IsolatedRpcPeer {
           this.options.onOverloaded?.("budget");
           return;
         }
-        void this.dispatch(frame);
+        void this.dispatch(frame, reserved);
         return;
+      }
       case "cancel":
         if (frame.id > this.lastReceived) throw new IsolatedRpcError("invalid");
         this.incoming.get(frame.id)?.abort(new IsolatedRpcError(frame.code ?? "cancelled"));
@@ -683,7 +703,7 @@ export class IsolatedRpcPeer {
     }
   }
 
-  private async dispatch(frame: RpcRequest): Promise<void> {
+  private async dispatch(frame: RpcRequest, reserved?: ReservedRpcSlot): Promise<void> {
     const ctrl = new AbortController();
     if (frame.hardMs !== undefined) {
       const now = performance.now();
@@ -704,7 +724,8 @@ export class IsolatedRpcPeer {
     };
     ctrl.signal.addEventListener("abort", clear, { once: true });
     this.incoming.set(frame.id, ctrl);
-    if (this.options.waits?.methods.has(frame.method)) this.waiting.add(frame.id);
+    if (reserved) this.incomingControls.add(reserved);
+    else if (this.options.waits?.methods.has(frame.method)) this.waiting.add(frame.id);
     let terminal: RpcFrame;
     try {
       const handler = (this.accepted ?? this.options.streams)?.get(frame.method);
@@ -746,6 +767,7 @@ export class IsolatedRpcPeer {
       if (term && performance.now() >= term.expiresAt) ctrl.abort(new IsolatedRpcError("deadline"));
       clear();
       this.incoming.delete(frame.id);
+      if (reserved) this.incomingControls.delete(reserved);
       this.waiting.delete(frame.id);
     }
     if (this.closed) return;

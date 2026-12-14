@@ -56,7 +56,13 @@ function changeCount(counts: Map<string, number>, principal: string, delta: 1 | 
   else counts.delete(principal);
 }
 
+export function foregroundSlots(streams: number): number {
+  return Math.max(1, Math.floor(streams / 2));
+}
+
 export type LaneReservationState = {
+  foreground?: number;
+  deviceControls?: number;
   calls: Record<WorkKind, number>;
   /**
    * The slots the lane's RPC peer was built for (its `inFlight` and `waits` limits), fixed when the
@@ -134,6 +140,7 @@ export class LaneGroup<Slot extends LaneReservationState, Admission extends { qu
     limits: IsolatedCapacity,
     laneClass: ServingLaneClass,
     now: number,
+    foreground = false,
   ): Slot | undefined {
     const capacity = laneSlots(limits, laneClass);
     const cap = Math.max(
@@ -153,6 +160,7 @@ export class LaneGroup<Slot extends LaneReservationState, Admission extends { qu
     const eligible = (slot: Slot): boolean =>
       slot.ready === ready &&
       !slot.closing &&
+      (!foreground || (slot.foreground ?? 0) < foregroundSlots(capOf(slot, capacity, "stream"))) &&
       slot.calls[work] < capOf(slot, capacity, work) &&
       !(contested && (slot.unaryByPrincipal.get(principal) ?? 0) >= cap);
     let home = dominant ? this.homes.get(principal) : undefined;
@@ -265,7 +273,10 @@ export class LaneGroup<Slot extends LaneReservationState, Admission extends { qu
       this.lowSince = undefined;
       return Infinity;
     }
-    const idle = open.filter((slot) => slot.ready && slot.calls.unary + slot.calls.stream === 0);
+    const idle = open.filter(
+      (slot) =>
+        slot.ready && slot.calls.unary + slot.calls.stream + (slot.deviceControls ?? 0) === 0,
+    );
     // Preserve the last warm process until its own idle timeout. The short reap window
     // only runs while the group has spare ready capacity throughout.
     const canShrink =

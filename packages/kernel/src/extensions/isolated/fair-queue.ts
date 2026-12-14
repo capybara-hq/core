@@ -52,6 +52,7 @@ export function fairnessKey(org: string | undefined, identity?: AdmissionIdentit
 }
 
 interface Reservation extends FairKey {
+  deviceStream?: "foreground" | "other";
   work: WorkKind;
   policy: OrgAdmissionPolicy | undefined;
 }
@@ -93,6 +94,8 @@ function rotate<K, V>(map: Map<K, V>, key: K, value: V): void {
 
 /** One queue per extension and replica. It accounts for reservations across revision cutover. */
 export class FairQueue {
+  // Account and connection IDs cross org groups. The unqualified service identity is org-local.
+  private readonly deviceStreams = new Map<string, { total: number; foreground: number }>();
   private readonly orgs = new Map<string | undefined, Org>();
   private readonly waiting = new Map<string | undefined, Org>();
   private readonly activeOrgs = counts();
@@ -121,10 +124,28 @@ export class FairQueue {
     return this.orgs.get(call.org)?.principals.get(call.principal)?.running[call.work] ?? 0;
   }
 
-  blockedBy(call: Reservation, limits: Limits, capacity: number): "principal" | "org" | undefined {
+  private deviceKey(call: Reservation) {
+    return call.principal === "service" ? `service:${call.org ?? ""}` : call.principal;
+  }
+
+  blockedBy(
+    call: Reservation,
+    limits: Limits,
+    capacity: number,
+    foregroundLimit = 8,
+  ): "principal" | "org" | undefined {
     const { work } = call;
     const org = this.orgs.get(call.org);
     const limit = work === "unary" ? limits.maxUnaryPerPrincipal : limits.maxStreamsPerPrincipal;
+    if (call.deviceStream) {
+      const used = this.deviceStreams.get(this.deviceKey(call));
+      if (
+        used &&
+        (used.total >= limits.maxStreamsPerPrincipal ||
+          (call.deviceStream === "foreground" && used.foreground >= Math.min(8, foregroundLimit)))
+      )
+        return "principal";
+    }
     if (this.principalReserved(call) >= limit) return "principal";
     if (!org || org.running[work] === 0) return;
     const share = call.policy?.maxShare ?? (this.activeOrgs[work] > 1 ? 0.6 : 1);
@@ -191,11 +212,25 @@ export class FairQueue {
     org.running[call.work]++;
     principal.running[call.work]++;
     this.running[call.work]++;
+    const key = call.deviceStream ? this.deviceKey(call) : undefined;
+    if (key !== undefined) {
+      const used = this.deviceStreams.get(key) ?? { total: 0, foreground: 0 };
+      used.total++;
+      if (call.deviceStream === "foreground") used.foreground++;
+      this.deviceStreams.set(key, used);
+    }
     let held = true;
     return () => {
       if (!held) return;
       held = false;
       this.running[call.work]--;
+      if (key !== undefined) {
+        const used = this.deviceStreams.get(key);
+        if (used) {
+          if (call.deviceStream === "foreground") used.foreground--;
+          if (--used.total === 0) this.deviceStreams.delete(key);
+        }
+      }
       org.running[call.work]--;
       if (org.queued[call.work] + org.running[call.work] === 0) this.activeOrgs[call.work]--;
       principal.running[call.work]--;
@@ -211,10 +246,12 @@ export class FairQueue {
       for (const [principalKey, principal] of org.principals) {
         for (const [conversationKey, conversation] of principal.conversations) {
           // A full unary slot cannot block a ready stream in the same conversation.
-          const tried = new Set<WorkKind>();
+          const tried = new Set<WorkKind | "foreground">();
           for (const request of conversation) {
-            if (tried.has(request.work)) continue;
-            tried.add(request.work);
+            // A viewer can use the stream capacity protected from long foreground calls.
+            const kind = request.deviceStream === "foreground" ? "foreground" : request.work;
+            if (tried.has(kind)) continue;
+            tried.add(kind);
             if (!request.admit()) continue;
             if (org.credit <= 0) org.credit = request.policy?.weight ?? 1;
             org.credit--;

@@ -90,9 +90,26 @@ export const childConfigPrepareSchema = childConfigRetireSchema.extend({
 
 export type ChildConfigPrepare = z.infer<typeof childConfigPrepareSchema>;
 
+const DEVICE_CONTROLS = [
+  "cancel",
+  "kill",
+  "stopTree",
+  "stopHostService",
+  "stopService",
+  "shutdown",
+  "settlement",
+] as const;
+export type DeviceControl = (typeof DEVICE_CONTROLS)[number];
+
+export function deviceControlFor(callback: string): DeviceControl | undefined {
+  if (!callback.startsWith("device-provider.")) return;
+  return DEVICE_CONTROLS.find((method) => callback === `device-provider.${method}`);
+}
+
 /** Public-only methods carry their reviewed fields in args and never receive a config snapshot. */
 export function invocationUsesConfig(callback: string): boolean {
   return (
+    !deviceControlFor(callback) &&
     callback !== "trigger-source.subjectLink" &&
     callback !== "object-store" &&
     callback !== "push-provider.apps" &&
