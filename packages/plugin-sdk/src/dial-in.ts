@@ -77,7 +77,12 @@ export type DialInKernelFrame =
    * The kernel supplies the enrollment fence and a fresh challenge for this attempt.
    * Failed, missing, late or mismatched replies keep the machine unavailable.
    */
-  | { type: "settle"; fence: string; challenge: string }
+  | {
+      type: "settle";
+      fence: string;
+      challenge: string;
+      evidence: { bootId: string; operationIds: string[] };
+    }
   /**
    * The kernel accepted the hello (the provider's `onHello` answered ok). `maxFrameBytes` is the
    * connection's effective frame capacity: the smaller of the machine's `transport.maxFrameBytes`
@@ -205,16 +210,15 @@ function parseFrame(schema: z.ZodType, text: string, maxBytes: number): unknown 
     "type" in parsed &&
     (parsed.type === "settle" || parsed.type === "settled")
   ) {
-    checkSettlementMembers(text, Object.keys(parsed).length);
+    checkSettlementMembers(text, Object.keys(parsed).length + (parsed.type === "settle" ? 2 : 0));
   }
   return r.data;
 }
 
 // JSON.parse has validated the syntax and collapsed equal decoded names, including escapes.
-// Each top-level member has exactly one unquoted colon. More than the distinct key count
+// Each object member has exactly one unquoted colon. More than the distinct key count
 // means an earlier value was overwritten, even if it was an entire nested object.
 function checkSettlementMembers(text: string, distinct: number): void {
-  let depth = 0;
   let quoted = false;
   let members = 0;
   for (let i = 0; i < text.length; i++) {
@@ -223,15 +227,24 @@ function checkSettlementMembers(text: string, distinct: number): void {
       if (c === "\\") i++;
       else if (c === '"') quoted = false;
     } else if (c === '"') quoted = true;
-    else if (c === "{" || c === "[") depth++;
-    else if (c === "}" || c === "]") depth--;
-    else if (c === ":" && depth === 1) members++;
+    else if (c === ":") members++;
   }
   if (members !== distinct) throw new DialInProtocolError("duplicate settlement member");
 }
 
 const kernelFrame = z.discriminatedUnion("type", [
-  z.strictObject({ type: z.literal("settle"), ...settlement }),
+  z.strictObject({
+    type: z.literal("settle"),
+    ...settlement,
+    evidence: z.strictObject({
+      bootId: id,
+      operationIds: z
+        .array(id)
+        .min(1)
+        .max(4096)
+        .refine((ids) => new Set(ids).size === ids.length),
+    }),
+  }),
   z.strictObject({
     type: z.literal("ready"),
     connectionId: id,

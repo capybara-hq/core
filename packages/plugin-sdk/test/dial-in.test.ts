@@ -109,9 +109,31 @@ describe("parseDialInMachineFrame", () => {
 describe("protocol 9 pre-ready settlement", () => {
   const fence = "dfad74dd-e7ca-4063-a8bf-68680ae2d688";
   const challenge = "77656c3f-1455-4761-95ff-2c78d9c34ca8";
-  const settle = { type: "settle", fence, challenge };
+  const evidence = { bootId: "boot", operationIds: ["op"] };
+  const settle = { type: "settle", fence, challenge, evidence };
   const settled = { type: "settled", fence, challenge, ok: true };
   const kernel = (frame: unknown) => parseDialInKernelFrame(JSON.stringify(frame), 4096);
+
+  it("requires bounded, unambiguous operation evidence", () => {
+    for (const value of [
+      undefined,
+      {},
+      { ...evidence, extra: 1 },
+      { ...evidence, bootId: "" },
+      ...[[], [""], ["one", "one"], Array.from({ length: 4097 }, (_, i) => String(i))].map(
+        (operationIds) => ({ ...evidence, operationIds }),
+      ),
+    ])
+      expect(() =>
+        parseDialInKernelFrame(JSON.stringify({ ...settle, evidence: value }), 100000),
+      ).toThrow(DialInProtocolError);
+    expect(() =>
+      parseDialInKernelFrame(
+        JSON.stringify(settle).replace('"bootId":', '"bootId":"old","bootId":'),
+        4096,
+      ),
+    ).toThrow(DialInProtocolError);
+  });
 
   it("preserves the exact challenge and both settlement outcomes, only in the right direction", () => {
     expect(kernel(settle)).toEqual(settle);

@@ -2028,6 +2028,10 @@ export type DialInKernelFrame =
     type: "settle";
     fence: string;
     challenge: string;
+    evidence: {
+        bootId: string;
+        operationIds: string[];
+    };
 }
 /**
 * The kernel accepted the hello (the provider's `onHello` answered ok). `maxFrameBytes` is the
