@@ -1345,6 +1345,50 @@ export interface Deadline {
 export function deadlineBudgetMs(deadline: Deadline, transportBoundMs: number | undefined, nowMs: number): number;
 
 // @public
+export interface DebtChallenge {
+    attempt: string;
+    bootId: string;
+    currentBootId: string;
+    machineId: string;
+    newMachineId: string;
+    type: "debt.settle";
+    work: DebtWork[];
+}
+
+// @public
+export interface DebtEvidence {
+    attempt: string;
+    bootId: string;
+    machineId: string;
+    mode: "reboot" | "exact";
+    ok: true;
+    type: "debt.settled";
+    work: DebtWork[];
+}
+
+// @public
+export function debtProofBytes(challenge: DebtChallenge, evidence: DebtEvidence): Uint8Array;
+
+// @public
+export type DebtReceipt = {
+    type: "debt.settled";
+    attempt: string;
+    machineId: string;
+    ok: false;
+} | (DebtEvidence & {
+    proof: string;
+});
+
+// @public
+export type DebtWork = {
+    tag: string;
+} | {
+    service: string;
+    placementId: string;
+    treeId?: string;
+};
+
+// @public
 export function decodeDialInStreamData(message: Uint8Array): {
     streamId: string;
     data: Uint8Array;
@@ -1930,13 +1974,20 @@ export interface DialInHandler {
 }
 
 // @public
-export type DialInKernelFrame =
+export type DialInKernelFrame = DebtChallenge
+/** Only a final committed proof permits deleting the corresponding local key. */
+| {
+    type: "debt.complete";
+    attempt: string;
+    machineId: string;
+    newMachineId: string;
+}
 /**
 * Protocol 9 only, after hello validation and before provider admission or `ready`.
 * The kernel supplies the enrollment fence and a fresh challenge for this attempt.
 * Failed, missing, late or mismatched replies keep the machine unavailable.
 */
-    {
+| {
     type: "settle";
     fence: string;
     challenge: string;
@@ -1952,6 +2003,7 @@ export type DialInKernelFrame =
 */
 | {
     type: "ready";
+    machineId?: string;
     connectionId: string;
     maxFrameBytes: number;
     binaryStreamData?: true;
@@ -1986,7 +2038,7 @@ export type DialInKernelFrame =
 } | ServiceNetworkAccessAck | DialInStreamFrame;
 
 // @public
-export type DialInMachineFrame = {
+export type DialInMachineFrame = DebtReceipt | {
     type: "hello";
     protocol: string;
     programRunId: string;
@@ -1995,6 +2047,8 @@ export type DialInMachineFrame = {
         os: string;
         arch: string;
         bootId?: string;
+        debtCommitment?: string;
+        debtOrigins?: string[];
         containment?: "cgroup" | "process-group";
     };
     transport: {
