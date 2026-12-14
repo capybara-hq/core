@@ -754,7 +754,8 @@ async function loadProjectSkill(
       ),
     );
   }
-  const r = await inToolSandbox(deps, ctx, async (s) => {
+  const reviewed = await ctx.reviewSkillDevice?.(ctx.signal);
+  const r = await inToolSandbox(deps, { ...ctx, ...reviewed }, async (s) => {
     try {
       return await readProjectSkill(s, project.root, bare, ctx.signal);
     } catch (e) {
@@ -890,9 +891,10 @@ export function skillLoadTool(deps: SkillLoadDeps): BuiltinTool {
           "follow the instructions in the body without them.";
       } else {
         // the skill's marker is read, compared and written: one holder at a time per skill
+        const reviewed = await ctx.reviewSkillDevice?.(ctx.signal);
         const r = await inSandboxPreparation(
           deps,
-          ctx,
+          { ...ctx, ...reviewed },
           "skills",
           // directories only: a device pins each write root as a directory, so the marker's
           // own path (a file once written) is granted through the marker directory

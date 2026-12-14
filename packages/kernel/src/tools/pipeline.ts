@@ -2287,7 +2287,13 @@ export class ToolPipeline {
     // its approval), before the plugin hooks and `tool_call_started`. A deny ends the call here; an
     // ask parks the run on the command approval (attended) or is a deny at once (unattended). An
     // already decided command approval resumes the call without re-reviewing.
-    const reviewed = await this.reviewCall(ctx, call, tool, input);
+    // Skill can return instructions from storage alone. Only its loader knows if the
+    // resolved version needs a project read or file preparation. Neither can ask for
+    // command approval, so defer the device check until just before sandbox entry.
+    const deferSkill = tool.source.kind === "builtin" && tool.key === BUILTIN.Skill;
+    const reviewed: ReviewOutcome = deferSkill
+      ? { kind: "continue" }
+      : await this.reviewCall(ctx, call, tool, input);
     if (reviewed.kind === "wait") return reviewed.wait;
     if (reviewed.kind === "result") {
       review = reviewed.review;
@@ -2295,6 +2301,21 @@ export class ToolPipeline {
     }
     review = reviewed.review;
     const reviewedRoots = {
+      ...(deferSkill && {
+        reviewSkillDevice: async (signal: AbortSignal) => {
+          const checked = await this.reviewCall({ ...ctx, signal }, call, tool, input);
+          if (checked.kind === "wait")
+            throw new ToolError("Skill cannot request command approval.");
+          review = checked.review;
+          if (checked.kind === "result") throw new ToolError(checked.content);
+          return {
+            ...(checked.workingRoot !== undefined && { reviewedWorkingRoot: checked.workingRoot }),
+            ...(checked.reviewedAgainst !== undefined && {
+              reviewedAgainstRoot: checked.reviewedAgainst,
+            }),
+          };
+        },
+      }),
       workingRoot: reviewed.workingRoot,
       against: reviewed.reviewedAgainst,
       ...(reviewed.sandboxEscalation !== undefined && { escalation: reviewed.sandboxEscalation }),
@@ -5510,6 +5531,7 @@ export class ToolPipeline {
     resume?: ToolResume,
     stepTools?: readonly ResolvedTool[],
     reviewed?: {
+      reviewSkillDevice?: BuiltinCallContext["reviewSkillDevice"];
       workingRoot?: string | undefined;
       against?: string | undefined;
       escalation?: "available" | "escalated" | undefined;
@@ -5571,6 +5593,10 @@ export class ToolPipeline {
       ...(tool.source.kind === "builtin" &&
         ctx.deadline !== undefined && { runDeadline: ctx.deadline }),
       ...(tool.source.kind === "builtin" && approvalEvidence),
+      ...(tool.source.kind === "builtin" &&
+        reviewed?.reviewSkillDevice && {
+          reviewSkillDevice: reviewed.reviewSkillDevice,
+        }),
       ...(tool.source.kind === "builtin" &&
         reviewed?.projectWriteRefusal && {
           projectWriteRefusal: reviewed.projectWriteRefusal,

@@ -118,6 +118,10 @@ export interface BuiltinCallContext extends ToolCallContext {
    * runs. Absent for a call the review does not cover.
    */
   reviewedAgainstRoot?: string;
+  /** Check device authority only when Skill actually needs the sandbox. */
+  reviewSkillDevice?: (
+    signal: AbortSignal,
+  ) => Promise<Pick<BuiltinCallContext, "reviewedWorkingRoot" | "reviewedAgainstRoot">>;
   /**
    * A reviewed `Bash` call under a restricted profile (per-call sandbox escalation): `escalated`
    * when this call was approved to run outside the OS sandbox, `available` when it runs sandboxed
