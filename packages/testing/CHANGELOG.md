@@ -1,5 +1,13 @@
 # @capybara-hq/testing
 
+## 0.1.0-rc.93
+
+### Patch Changes
+
+- 4f871af: Bind the device-provider loopback probe to an OS-assigned port and check a unique response from that listener when conformance cases run concurrently.
+- @capybara-hq/kernel@0.1.0-rc.186
+  - @capybara-hq/plugin-tools@0.1.0-rc.47
+
 ## 0.1.0-rc.92
 
 ### Minor Changes
