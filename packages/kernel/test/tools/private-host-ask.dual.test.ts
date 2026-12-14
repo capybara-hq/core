@@ -28,6 +28,7 @@ import { enableExtensions, eventsOf, PW, waitFor } from "../helpers/runs.js";
  * and the next command, on whichever replica, carries the host in its rules.
  */
 
+const HOME = "/home/me";
 const DB = "db.corp:5432";
 
 let h: Harness | undefined;
@@ -142,14 +143,30 @@ async function scene(): Promise<Scene> {
     credential,
     hello: {
       revision: "r1",
+      home: HOME,
       consent: { epoch, revision: 1, outsideSandbox: false, hostServices: false },
     },
   });
   cleanups.push(() => machine.close());
+  await waitFor(
+    async () =>
+      (
+        await db
+          .selectFrom("devices")
+          .select("report")
+          .where("id", "=", deviceId)
+          .executeTakeFirstOrThrow()
+      ).report != null,
+    15_000,
+    "device report stored",
+  );
   const execs: Scene["execs"] = [];
   machine.onRequest((body) => {
     const { op, args } = body as { op: string; args: Scene["execs"][number] };
-    if (op === "create") return { roots: DEFAULT_SANDBOX_ROOTS };
+    if (op === "create")
+      return {
+        roots: { ...DEFAULT_SANDBOX_ROOTS, workspace: `${HOME}/.capybara/workspace/${deviceId}` },
+      };
     if (op === "resume") return { state: "resumed" };
     if (op !== "exec") return null;
     execs.push(args);

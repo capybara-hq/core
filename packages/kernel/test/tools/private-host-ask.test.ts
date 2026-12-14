@@ -81,6 +81,7 @@ import { webCaller } from "../helpers/step-context.js";
  */
 const origin = "https://cap.example";
 const CURL_ERR = "curl: (7) Failed to connect: the private address is not allowed";
+const HOME = "/home/me";
 const DB = "db.corp:5432";
 const METADATA = "169.254.169.254";
 
@@ -173,12 +174,14 @@ interface ExecBody {
 const allowedHosts = (args: ExecBody) => args.rules.privateHosts;
 
 /** `curl <host>…`: a private host the rules do not carry is refused and reported as an ask. */
-function answer(dev: Device) {
+function answer(dev: Device, deviceId: string) {
   const running = new Set<string>();
   return (req: KernelReq) => {
     switch (req.op) {
       case "create":
-        return { roots: DEFAULT_SANDBOX_ROOTS };
+        return {
+          roots: { ...DEFAULT_SANDBOX_ROOTS, workspace: `${HOME}/.capybara/workspace/${deviceId}` },
+        };
       case "resume":
         return { state: "resumed" };
       case "backgroundStart":
@@ -219,11 +222,14 @@ function answer(dev: Device) {
 }
 
 async function connect(deviceId: string, credential: string, dev: Device) {
-  const machine = new FakeMachine(wsUrl, credential, answer(dev), { hello: false });
+  const machine = new FakeMachine(wsUrl, credential, answer(dev, deviceId), { hello: false });
   open.push(machine);
   await machine.opened;
   const epoch = randomUUID();
-  machine.hello({ consent: { epoch, revision: 1, outsideSandbox: false, hostServices: false } });
+  machine.hello({
+    home: HOME,
+    consent: { epoch, revision: 1, outsideSandbox: false, hostServices: false },
+  });
   await machine.ready;
   await waitFor(
     async () => (await redis.get(deviceLeaseKey(deviceId))) !== null,
@@ -541,21 +547,26 @@ describe("the private-host ask and its outcomes", () => {
     expect(live).toEqual([{ id: replacement.id, approval_id: null }]);
   });
 
-  it("concurrent owner decisions create just one live grant and one grant audit", async () => {
+  it("only the fresh concurrent decision can grant access after withdrawal", async () => {
     const other = await createConv(s.req, orgId, s.agentId);
     await sql`UPDATE capybara.conversations
       SET device_id = ${s.deviceId}, permission_profile = 'request-approval'
       WHERE id = ${other}`.execute(raw);
-    await post([curl([DB])]);
-    const first = await nextAsk();
+    const { host, ask: stale } = await blockedHost();
+    await revoke(host.id);
+    delete s.dev.blocked;
     await post([curl([DB])], other);
-    const second = await nextAsk(other);
-    const ids = [first.id, second.id];
-    const decisions = await Promise.all(ids.map(allow));
-    expect(decisions.map((r) => r.statusCode).sort()).toEqual([200, 409]);
-    const winner = ids[decisions.findIndex((r) => r.statusCode === 200)];
-    expect(await remembered()).toMatchObject([{ approval_id: winner, revoked_at: null }]);
-    expect(await auditsOf("device.private_host_granted")).toHaveLength(1);
+    const fresh = await nextAsk(other);
+    const decisions = await Promise.all([allow(stale.id), allow(fresh.id)]);
+    expect(decisions.map((r) => r.statusCode)).toEqual([409, 200]);
+    expect((await remembered()).filter((row) => !row.revoked_at)).toMatchObject([
+      { approval_id: fresh.id },
+    ]);
+    const grants = await auditsOf("device.private_host_granted");
+    expect(grants).toHaveLength(2);
+    expect(grants.map((row) => row.detail)).toContainEqual(
+      expect.objectContaining({ approvalId: fresh.id }),
+    );
   });
 
   it("the owner can revoke a blocked grant and explicitly approve a fresh one", async () => {
