@@ -1,9 +1,5 @@
 import { randomUUID } from "node:crypto";
-import {
-  DEFAULT_SANDBOX_ROOTS,
-  type ExtensionContext,
-  type SandboxOperationScope,
-} from "@capybara-hq/plugin-sdk";
+import { DEFAULT_SANDBOX_ROOTS, type ExtensionContext } from "@capybara-hq/plugin-sdk";
 import { startTestPostgres, startTestRedis, type TestContainer } from "@capybara-hq/testing";
 import { afterAll, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { KernelConfigSchema } from "../../src/config/schema.js";
@@ -202,11 +198,7 @@ it.each(["Write", "Edit"])(
       ),
     );
     expect(f.effects()).toBe(1);
-    expect(f.scopes[0]?.filesystem).toEqual({
-      kind: "scoped",
-      projectRoot: null,
-      writeRoots: ["/outside/reports", "/work"],
-    });
+    expect(f.scopes[0]?.writeRoots).toEqual([f.workspace, "/outside/reports"].sort());
     const [grant] = await f.db.selectFrom("permission_call_grants").selectAll().execute();
     const [intent] = await f.db.selectFrom("sandbox_operation_intents").selectAll().execute();
     expect(grant?.expansion).toEqual(approval.command?.permissionScope);
@@ -332,63 +324,35 @@ it("root change atomically supersedes pending discretionary cards and owes reche
 
 import { SandboxOperationIntents } from "../../src/sandbox/operation-intents.js";
 
-it("same pending ID refreshes only before effect", async () => {
-  const f = await fixture("Read", { file_path: "/work/a" }, true);
-  const intents = k.app.get(SandboxOperationIntents),
-    pending = intents.pending.bind(intents),
-    ids: string[] = [];
-  vi.spyOn(intents, "pending").mockImplementation(async (...args) => {
-    const row = await pending(...args);
-    ids.push(row.operation_id);
-    if (ids.length === 1)
+it.each([true, false])(
+  "reads check the deadline before dispatch without an intent (expired %s)",
+  async (expired) => {
+    const f = await fixture("Read", { file_path: "/work/a" }, true);
+    const intents = k.app.get(SandboxOperationIntents);
+    const read = intents.readRules.bind(intents);
+    const calls = vi.spyOn(intents, "readRules").mockImplementation(async (ctx, i, ...rest) => {
       await k.app.get(PermissionProfilesService).set(f.orgId, f.conversationId, f.accountId, {
         profile: "request-approval",
         expectedRevision: 0,
       });
-    return row;
-  });
-  await withOrgScope(f.orgId, () =>
-    k.app.get(RunExecution).withClaim(
-      f.claim,
-      () => true,
-      () => k.app.get(ToolPipeline).runStep(f.ctx),
-    ),
-  );
-  expect(ids).toHaveLength(2);
-  expect(new Set(ids).size).toBe(1);
-  expect(f.effects()).toBe(1);
-  expect(f.scopes[0]?.profile).toBe("request-approval");
-});
-it("expired and stale pending invocation refuses before refresh", async () => {
-  const f = await fixture("Read", { file_path: "/work/a" }, true);
-  const intents = k.app.get(SandboxOperationIntents),
-    pending = intents.pending.bind(intents);
-  const calls = vi.spyOn(intents, "pending").mockImplementation(async (...args) => {
-    const row = await pending(...args);
-    await f.db
-      .updateTable("sandbox_operation_intents")
-      .set({ deadline: new Date(0) })
-      .where("operation_id", "=", row.operation_id)
-      .execute();
-    await k.app.get(PermissionProfilesService).set(f.orgId, f.conversationId, f.accountId, {
-      profile: "request-approval",
-      expectedRevision: 0,
+      return read(ctx, expired ? { ...i, deadlineMs: 0 } : i, ...rest);
     });
-    return row;
-  });
-  await withOrgScope(f.orgId, () =>
-    k.app.get(RunExecution).withClaim(
-      f.claim,
-      () => true,
-      () => k.app.get(ToolPipeline).runStep(f.ctx),
-    ),
-  );
-  expect(calls).toHaveBeenCalledTimes(1);
-  expect(f.effects()).toBe(0);
-  // the model gets the fixed scope text; the refusal's own reason is only logged
-  expect(f.failures.map((e) => (e as Error).message)).toEqual([SCOPE_DENIED_TOOL_TEXT]);
-  expect(f.warned.map(String).join(" ")).toContain("deadline elapsed");
-});
+    await withOrgScope(f.orgId, () =>
+      k.app.get(RunExecution).withClaim(
+        f.claim,
+        () => true,
+        () => k.app.get(ToolPipeline).runStep(f.ctx),
+      ),
+    );
+    expect(calls).toHaveBeenCalledTimes(1);
+    expect(f.effects()).toBe(expired ? 0 : 1);
+    expect(await f.db.selectFrom("sandbox_operation_intents").selectAll().execute()).toEqual([]);
+    if (expired) {
+      expect(f.failures.map((e) => (e as Error).message)).toEqual([SCOPE_DENIED_TOOL_TEXT]);
+      expect(f.warned.map(String).join(" ")).toContain("deadline elapsed");
+    } else expect(f.scopes[0]?.writeRoots).toEqual([f.workspace]);
+  },
+);
 it("legacy production route cannot skip review", async () => {
   const f = await fixture("Bash", { command: "python -c 'print(123)'" });
   const preview = await withOrgScope(f.orgId, () =>
@@ -589,33 +553,17 @@ it("owner refuses a directory proposal for file-only intent without lending pare
   expect(f.effects()).toBe(0);
   expect(await f.db.selectFrom("permission_call_grants").selectAll().execute()).toEqual([]);
 });
-it("explicit operation hosts reach only the matching admitted exec envelope", async () => {
-  // a host outside the platform's list: the device sandbox's allowlist (the org's hosts, the
-  // owner's open network adding no narrowing) already covers registry.npmjs.org
+it("an owner exec publishes open public rules without granting private hosts", async () => {
   const f = await fixture("Bash", { command: "curl https://api.example.org/data" }, true);
   vi.spyOn(k.app.get(CommandReviewService), "review").mockResolvedValue({
     decision: "allow",
     by: "classifier",
     rule: null,
-    reason: "Exact host approved",
+    reason: "Public network",
   });
-  // what a provider resolves before it runs the exec: the admitted execution's explicit hosts
-  const sent: unknown[] = [];
-  const callGrants = k.app.get(PermissionCallGrants);
-  f.setEffectHook(async (scope, method, input) => {
+  f.setEffectHook(async (rules, method) => {
     expect(method).toBe("exec");
-    const exec = async (actual: SandboxOperationScope) =>
-      sent.push(
-        await callGrants.forExecution(actual.operationId, f.deviceId, "exec", actual, input),
-      );
-    await exec(scope);
-    await expect(
-      exec({
-        ...scope,
-        operationId: randomUUID(),
-        network: { kind: "allowlist", hosts: ["api.example.org"] },
-      } as SandboxOperationScope),
-    ).rejects.toThrow("no current admitted execution identity");
+    expect(rules).toMatchObject({ publicNetwork: "open", privateHosts: [] });
     expect(
       await f.db.selectFrom("approvals").selectAll().where("kind", "=", "network").execute(),
     ).toEqual([]);
@@ -629,18 +577,13 @@ it("explicit operation hosts reach only the matching admitted exec envelope", as
   );
   expect(f.failures).toEqual([]);
   expect(f.effects()).toBe(1);
-  expect(sent).toHaveLength(1);
-  expect(sent[0]).toEqual({
-    hosts: ["api.example.org"],
-    source: { kind: "run", id: f.runId, accountId: f.accountId },
-  });
   const ledger = await f.db
     .selectFrom("sandbox_operation_intents")
     .selectAll()
     .where("run_id", "=", f.runId)
     .executeTakeFirstOrThrow();
-  expect(ledger.permission_grant_id).toBeTruthy();
-  expect(ledger.granted_hosts).toEqual(["api.example.org"]);
+  expect(ledger.rules).toEqual(f.scopes[0]);
+  expect(ledger.granted_hosts).toEqual([]);
 });
 
 it.each([false, true])(
@@ -676,15 +619,15 @@ it.each([false, true])(
       .where("run_id", "=", f.runId)
       .orderBy("ordinal")
       .execute();
-    expect(ledger[0]?.permission_grant_id).toBeTruthy();
     if (change) {
-      expect(ledger[1]?.permission_grant_id).toBeNull();
+      expect(ledger).toEqual([]);
       expect(f.failures).toHaveLength(1);
-      expect(f.scopes[0]?.profileRevision).toBe(0); // The admitted stat keeps its starting scope.
-      expect(f.scopes[1]?.profileRevision).toBe(1);
+      expect(f.scopes[0]?.writeRoots).toContain("/outside/reports");
+      expect(f.scopes[1]?.writeRoots).not.toContain("/outside/reports");
     } else {
-      expect(ledger.map((row) => row.method)).toEqual(["stat", "readFile", "writeFile"]);
-      expect(new Set(ledger.map((row) => row.permission_grant_id)).size).toBe(1);
+      expect(ledger.map((row) => row.method)).toEqual(["writeFile"]);
+      expect(ledger[0]?.permission_grant_id).toBeTruthy();
+      expect(f.scopes.every((s) => s.writeRoots.includes("/outside/reports"))).toBe(true);
     }
   },
 );
@@ -855,11 +798,7 @@ it.each([
     expect(chat).not.toHaveBeenCalled();
     expect(await commandForCall(f)).toBeNull();
     expect(await f.db.selectFrom("permission_call_grants").selectAll().execute()).toEqual([]);
-    expect(f.scopes[0]?.filesystem).toEqual({
-      kind: "scoped",
-      projectRoot: null,
-      writeRoots: ["/work"],
-    });
+    expect(f.scopes[0]?.writeRoots).toEqual([f.workspace]);
   },
 );
 

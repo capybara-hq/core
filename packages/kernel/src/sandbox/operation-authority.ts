@@ -652,7 +652,6 @@ export class SandboxOperationAuthority {
       ceilingRevision: f.authorityRevision,
       profile: f.profile,
       actor: ctx.actor,
-      tag: operationId,
       rules: operationRulesFor(
         availability.declarations,
         {

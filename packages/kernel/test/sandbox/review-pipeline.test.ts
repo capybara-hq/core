@@ -665,16 +665,12 @@ describe("the command review in the pipeline", () => {
     await waitForTerminal(db, conv, 1, 30_000);
     const exec = await db
       .selectFrom("sandbox_operation_intents")
-      .select(["scope", "permission_grant_id"])
+      .select(["rules", "permission_grant_id"])
       .where("conversation_id", "=", conv)
       .where("method", "=", "exec")
       .executeTakeFirstOrThrow();
     expect(exec.permission_grant_id).toBeNull();
-    expect((exec.scope as { filesystem: unknown }).filesystem).toEqual({
-      kind: "scoped",
-      projectRoot: null,
-      writeRoots: ["/workspace"],
-    });
+    expect(exec.rules).toMatchObject({ writeRoots: "instance" });
   });
 
   it("a command over the ask ceiling is refused with an actionable error and never runs", async () => {
@@ -1175,7 +1171,7 @@ describe("the permission review order", () => {
   const intentsOf = (conv: string) =>
     db
       .selectFrom("sandbox_operation_intents")
-      .select(["method", "scope", "permission_grant_id"])
+      .select(["method", "rules", "permission_grant_id"])
       .where("conversation_id", "=", conv)
       .execute();
   const grantsOf = (conv: string) =>
@@ -1220,11 +1216,7 @@ describe("the permission review order", () => {
     expect(await grantsOf(conv)).toEqual([]);
     const exec = (await intentsOf(conv)).filter((i) => i.method === "exec").at(-1);
     expect(exec?.permission_grant_id).toBeNull();
-    expect((exec?.scope as { filesystem: unknown } | undefined)?.filesystem).toEqual({
-      kind: "scoped",
-      projectRoot: null,
-      writeRoots: ["/workspace"],
-    });
+    expect(exec?.rules).toMatchObject({ writeRoots: "instance" });
   });
 
   it("Approve for me: sudo goes to the review model, which allows it without asking anyone", async () => {

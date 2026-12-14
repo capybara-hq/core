@@ -63,7 +63,6 @@ import {
 } from "./modes.js";
 import { assertAuthorityHeld } from "./permission-authority-lock.js";
 import {
-  deviceWorkAvailability,
   type PermissionAvailability,
   permissionAvailabilityFor,
 } from "./permission-availability.js";
@@ -621,7 +620,7 @@ export class PermissionFacts {
   }
   /**
    * The preview people see before choosing a profile: availability is the device-work verdict
-   * ({@link deviceWorkAvailability}). Kernel callers only use it as a check. `consentReach` is the
+   * from the current provider. Kernel callers only use it as a check. `consentReach` is the
    * reach an Auto consent confirmed against this `scopeRevision` records (the same layer as the
    * crossing ceilings, whatever the runtime's state): the confirmation names exactly what it
    * covers, never a guess from the runtime availability.
@@ -636,7 +635,7 @@ export class PermissionFacts {
     return {
       ...scope,
       allowedProfiles: await this.allowedProfiles(orgId),
-      availability: deviceWorkAvailability(scope.availability),
+      availability: scope.availability,
     };
   }
   async allowedProfiles(orgId: string): Promise<PermissionProfile[]> {
@@ -655,12 +654,12 @@ export class PermissionFacts {
   }
   /**
    * {@link view} as people see it (`GET …/permissions`): availability is the device-work verdict
-   * admission applies ({@link deviceWorkAvailability}), so a device whose runtime cannot enforce
+   * admission applies from the current provider, so a device whose runtime cannot enforce
    * its sandbox reads `unsupported` with the runtime cause. Kernel readers use {@link view}.
    */
   async peopleView(orgId: string, accountId: string, row: PermissionRoot) {
-    const { view, previewed } = await this.viewWithAccess(orgId, accountId, row);
-    return previewed ? { ...view, availability: deviceWorkAvailability(view.availability) } : view;
+    const { view } = await this.viewWithAccess(orgId, accountId, row);
+    return view;
   }
   /**
    * {@link view} plus how the actor reached the root's device: none selected, usable, refused for

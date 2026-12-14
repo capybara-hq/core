@@ -70,7 +70,10 @@ export async function permissionFixture(
     .set({ device_id: deviceId })
     .where("id", "=", seed.conversationId)
     .execute();
-  const roots = { ...DEFAULT_SANDBOX_ROOTS, workspace: "/work" };
+  const workspace = `/home/owner/.capybara/workspace/${deviceId}`;
+  if (typeof input.file_path === "string" && input.file_path.startsWith("/work/"))
+    input = { ...input, file_path: workspace + input.file_path.slice(5) };
+  const roots = { ...DEFAULT_SANDBOX_ROOTS, workspace };
   await db
     .insertInto("device_instances")
     .values({
@@ -225,12 +228,12 @@ export async function permissionFixture(
             : toolKey === "Bash"
               ? s.p.exec(s.h, {
                   command: String(input.command),
-                  cwd: "/work",
+                  cwd: workspace,
                   timeoutMs: 1000,
                   maxOutputBytes: 100,
                   signal: s.signal,
                 })
-              : s.p.stat(s.h, "/work/a", s.signal);
+              : s.p.stat(s.h, `${workspace}/a`, s.signal);
         },
       ).catch((error) => {
         failures.push(error);
@@ -301,6 +304,7 @@ export async function permissionFixture(
     claim,
     ctx,
     effects: () => effects,
+    workspace,
     scopes,
     failures,
     warned,

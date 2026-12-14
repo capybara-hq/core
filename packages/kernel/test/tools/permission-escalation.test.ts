@@ -159,7 +159,7 @@ it("Request approval asks the person with the command, cwd and justification; th
   expect(ask?.scopes).toEqual(["once"]);
   expect(ask?.command).toMatchObject({
     command: "npm run dev",
-    workingRoot: "/work",
+    workingRoot: f.workspace,
     escalation: { justification: JUSTIFICATION },
   });
   expect(ask?.command?.reason).toMatch(/outside the sandbox for this call only/);
@@ -171,7 +171,7 @@ it("Request approval asks the person with the command, cwd and justification; th
     .executeTakeFirstOrThrow();
   expect((requested.payload as { command?: unknown }).command).toMatchObject({
     escalation: { justification: JUSTIFICATION },
-    workingRoot: "/work",
+    workingRoot: f.workspace,
   });
   await withOrgScope(f.orgId, () =>
     k.app
@@ -203,7 +203,7 @@ it("Request approval asks the person with the command, cwd and justification; th
   review.mockClear();
   await f.nextCall({ command: "npm test" });
   expect(f.effects()).toBe(2);
-  expect(f.scopes.at(-1)?.writeRoots).toContain("/work");
+  expect(f.scopes.at(-1)?.writeRoots).toContain(f.workspace);
   expect(f.scopes.at(-1)?.outsideSandbox).toBeUndefined();
 });
 

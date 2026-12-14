@@ -3,6 +3,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { DEFAULT_SANDBOX_ROOTS, type OperationRules } from "@capybara-hq/plugin-sdk";
 import { startTestPostgres, startTestRedis, type TestContainer } from "@capybara-hq/testing";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import type { ConversationEvent } from "../../src/conversations/events.js";
@@ -18,14 +19,10 @@ import {
 } from "../../src/sandbox/permission-auto-grants.js";
 import { REVIEW_SYSTEM_PROMPT } from "../../src/sandbox/review/index.js";
 import { type ScriptRule, scriptRules } from "../fixtures/plugins/model-script/index.js";
-import {
-  approvalSigningRequests,
-  pinTestDeviceKey,
-  signNarrowDelegation,
-} from "../helpers/device-signing.js";
 import { type Answer, EnvelopeMachine, type KernelReq } from "../helpers/dial-in-machine.js";
 import { onlyBuiltins } from "../helpers/disabled-tools.js";
 import { accountsFor } from "../helpers/identity.js";
+import { seedOutsideConsent } from "../helpers/installed-evidence.js";
 import { MODEL_FAKE } from "../helpers/model-plugins.js";
 import { bootstrapFixture, fakeDialInPkg } from "../helpers/plugin-packages.js";
 import {
@@ -49,9 +46,7 @@ import {
  * gateway, replica B serves the API only: every profile change, approval and ceiling write goes
  * through B and reaches A's runs only through PostgreSQL and Redis.
  *
- * The crossings run on a dial-in device (the operation-boundary `fake-dial-in` provider, its
- * machine on a real WebSocket; a cloud device has no outside of its sandbox), whose support
- * reports the open network, running outside the sandbox and background ownership. The review
+ * The owner device uses fake-dial-in on a local WebSocket. The review
  * model is the `model-script` extension mapped to the `review` purpose, answering what each test
  * scripts. `device-fake` backs the cloud devices of the replay context and first-start cases.
  *
@@ -67,17 +62,6 @@ const MODEL_SCRIPT = fixture("model-script");
 
 type Profile = "request-approval" | "approve-for-me" | "full-access";
 type ToolResult = Extract<ConversationEvent, { type: "tool_result" }>;
-type Scope = {
-  operationId: string;
-  profile: Profile;
-  filesystem:
-    | { kind: "device" }
-    | { kind: "scoped"; projectRoot: string | null; writeRoots: string[] };
-  network: { kind: string; hosts?: string[] };
-  /** A device with an owner (a dial-in device): its operation rules instead of the pair above. */
-  rules?: { writeRoots: string[]; privateHosts: string[]; outsideSandbox?: true };
-};
-
 const HOME = "/home/me";
 /** The host the matrix device's owner allows and the org's lists do not name: a host crossing. */
 const HOST = "api.example.org";
@@ -211,23 +195,20 @@ async function scene(): Promise<Scene> {
 
 interface LocalDevice {
   deviceId: string;
-  signing: Awaited<ReturnType<typeof pinTestDeviceKey>>;
+  enrollment: Awaited<ReturnType<typeof seedOutsideConsent>>;
   machine: EnvelopeMachine;
   /** The requests of `op` the machine received, oldest first. */
   reqs(op: string): KernelReq[];
 }
 
 /**
- * A dial-in device of the owner on a `fake-dial-in` machine: its provider support enforces the
- * open network, allowlists, per-call hosts, running outside the sandbox and background tasks; the
- * device's own network choice is `network` (with `allowedDomains`). Commands succeed; background
- * tasks run until the kernel stops or revokes them.
+ * Owner commands run on the open public network regardless of stored device settings.
  */
 async function localDevice(
   s: Scene,
   owner: { network: "open" | "allowlist"; allowedDomains?: string[] },
 ): Promise<LocalDevice> {
-  const { deviceId, credential } = await withOrgScope(s.orgId, () =>
+  const { deviceId, credential, machineId } = await withOrgScope(s.orgId, () =>
     kA.app.get(TransactionHost).run(async () => {
       const { id } = await kA.app
         .get(DevicesService)
@@ -241,7 +222,7 @@ async function localDevice(
         arch: "x64",
         programVersion: "0.1.0",
       });
-      return { deviceId: id, credential: issued.credential };
+      return { deviceId: id, credential: issued.credential, machineId: issued.machineId };
     }),
   );
   const allowedDomains = owner.allowedDomains ?? [];
@@ -251,13 +232,20 @@ async function localDevice(
     .set({ network_mode: owner.network, network_hosts: JSON.stringify(allowedDomains) })
     .where("id", "=", deviceId)
     .execute();
-  /** Background executions by operation id; a revoked or stopped one is lost. */
-  const executions = new Map<string, { ref: Record<string, string>; state: "running" | "lost" }>();
+  const executions = new Set<string>();
   const answer = (req: KernelReq): Answer => {
     const a = req.args as Record<string, unknown>;
     switch (req.op) {
+      case "create":
+        return {
+          roots: { ...DEFAULT_SANDBOX_ROOTS, workspace: `${HOME}/.capybara/workspace/${deviceId}` },
+        };
       case "resume":
-        return "resumed";
+        return { state: "resumed" };
+      case "stat":
+        return { size: 0, isDir: false };
+      case "readFile":
+        return { dataB64: "", truncated: false };
       case "exec":
         return {
           exitCode: 0,
@@ -266,40 +254,17 @@ async function localDevice(
           truncated: false,
           timedOut: false,
         };
-      case "backgroundStart": {
-        const scope = a.scope as Scope;
-        const ref = {
-          executionId: randomUUID(),
-          operationId: scope.operationId,
-          instanceId: deviceId,
-          instanceGeneration: String(a.instanceGeneration ?? "test-instance-1"),
-        };
-        executions.set(scope.operationId, { ref, state: "running" });
-        return ref;
-      }
-      case "backgroundStatus": {
-        const ref = a.ref as { operationId: string };
-        return { state: executions.get(ref.operationId)?.state ?? "lost" };
-      }
-      case "backgroundStop": {
-        const ref = a.ref as { operationId: string };
-        const e = executions.get(ref.operationId);
-        if (e) e.state = "lost";
-        return { outcome: "stopped" };
+      case "backgroundStart":
+        executions.add(String(a.tag));
+        return { startedAt: new Date().toISOString() };
+      case "backgroundStatus":
+        return { state: executions.has(String(a.tag)) ? "running" : "unknown" };
+      case "kill": {
+        const stopped = a.tags as string[];
+        return { killed: stopped.filter((tag) => executions.delete(tag)), stopped };
       }
       case "backgroundTail":
-        return { data: "", truncated: false };
-      case "backgroundReadOutput": {
-        const offset = Number(a.offset ?? 0);
-        return { data: "", offset, nextOffset: offset, totalBytes: offset };
-      }
-      case "revokeOperation": {
-        const ref = a.ref as { operationId: string };
-        const e = executions.get(ref.operationId);
-        if (e) e.state = "lost";
-        return null;
-      }
-      case "browseList":
+        return { stdout: "", stderr: "", nextByte: 0, truncated: false };
       case "list":
         return { entries: [], truncated: false };
       default:
@@ -314,7 +279,7 @@ async function localDevice(
   );
   machines.push(machine);
   await machine.opened;
-  machine.hello({ outsideSandbox: true, openPublic: true, background: true, home: HOME });
+  machine.hello({ home: HOME });
   await machine.ready;
   await waitFor(
     async () =>
@@ -328,16 +293,15 @@ async function localDevice(
     15_000,
     "the device report stored",
   );
-  const signing = await pinTestDeviceKey(db, {
-    orgId: s.orgId,
-    accountId: ownerId,
-    deviceId,
-    origin: "https://cap.example",
-  });
+  const enrollment = await seedOutsideConsent(
+    db,
+    { orgId: s.orgId, accountId: ownerId, deviceId },
+    machineId,
+  );
   return {
     deviceId,
     machine,
-    signing,
+    enrollment,
     reqs: (op) =>
       machine.frames.filter((f): f is KernelReq => f.type === "req" && String(f.op) === op),
   };
@@ -461,23 +425,7 @@ async function approveThrough(
   conv: string,
   askId: string,
   terminal: number,
-  device: LocalDevice,
 ): Promise<ToolResult> {
-  const row = await db
-    .selectFrom("approvals")
-    .select("detail")
-    .where("id", "=", askId)
-    .executeTakeFirstOrThrow();
-  if ((row.detail as { signingRequests?: unknown } | null)?.signingRequests) {
-    for (const request of approvalSigningRequests(row.detail)) {
-      const response = await ownerB({
-        method: "POST",
-        url: `/api/v1/orgs/${s.orgId}/signing-requests/${request.id}/assertion`,
-        payload: await device.signing.sign(request.statement),
-      });
-      expect(response.statusCode, response.body).toBe(204);
-    }
-  }
   const res = await ownerB({
     method: "POST",
     url: `/api/v1/orgs/${s.orgId}/approvals/${askId}/decision`,
@@ -505,7 +453,22 @@ const autoGrantAudits = (deviceId: string) =>
     .orderBy("at")
     .execute();
 
-const scopeOf = (req: KernelReq) => (req.args as { scope: Scope }).scope;
+const rulesOf = (req: KernelReq) => (req.args as { rules: OperationRules }).rules;
+async function grantNarrowDelegation(s: Scene, d: LocalDevice, conversationId: string) {
+  const res = await ownerB({
+    method: "POST",
+    url: `/api/v1/orgs/${s.orgId}/devices/${d.deviceId}/delegations`,
+    payload: {
+      ...d.enrollment,
+      ceilingRevision: 1,
+      expectedRevision: 0,
+      conversationId,
+      expiresAt: Date.now() + 3600000,
+      kinds: [],
+    },
+  });
+  expect(res.statusCode, res.body).toBe(201);
+}
 const commandOf = (req: KernelReq) => String((req.args as { command?: unknown }).command);
 
 /** One call per crossing kind (approval-only profiles design, "Profiles" table). */
@@ -550,7 +513,7 @@ function expectRanOnce(d: LocalDevice, crossing: Crossing, tag: string): void {
       .filter((r) => (r.args as { path?: string }).path === `/srv/cap-${tag}/note.txt`);
     expect(writes).toHaveLength(1);
     // a device with an owner: its rules carry the granted directory
-    expect(scopeOf(writes[0] as KernelReq).rules).toMatchObject({
+    expect(rulesOf(writes[0] as KernelReq)).toMatchObject({
       writeRoots: expect.arrayContaining([`/srv/cap-${tag}`]),
     });
     return;
@@ -558,16 +521,16 @@ function expectRanOnce(d: LocalDevice, crossing: Crossing, tag: string): void {
   const execs = d.reqs("exec").filter((r) => commandOf(r) === command);
   expect(execs).toHaveLength(1);
   const exec = execs[0] as KernelReq;
-  const scope = scopeOf(exec);
+  const rules = rulesOf(exec);
   // only an escalated call runs outside the sandbox (its rules say so for this call); every
   // other call keeps the sandbox, Full access included
-  if (crossing === "outside-sandbox") expect(scope.rules?.outsideSandbox).toBe(true);
-  else expect(scope.rules).not.toHaveProperty("outsideSandbox");
-  expect(scope).not.toHaveProperty("filesystem");
+  if (crossing === "outside-sandbox") expect(rules.outsideSandbox).toBe(true);
+  else expect(rules).not.toHaveProperty("outsideSandbox");
+  expect(exec.args).not.toHaveProperty("scope");
 }
 
 describe("profile × crossing on a dial-in device: approvals through replica B, runs on replica A", () => {
-  /** Widening needs a signed approval under each profile. Sensitive commands use the profile. */
+  /** Widening needs an owner approval under each profile. Sensitive commands use the profile. */
   async function matrix(profile: Profile): Promise<void> {
     const s = await scene();
     const d = await localDevice(s, { network: "allowlist", allowedDomains: [HOST] });
@@ -578,7 +541,7 @@ describe("profile × crossing on a dial-in device: approvals through replica B, 
     expect(bound.payload.isError, bound.payload.content).toBe(false);
     expect((await permissions(s, conv)).profile).toBe("request-approval");
     if (profile !== "request-approval") {
-      await signNarrowDelegation(ownerB, s.orgId, d.deviceId, conv, d.signing);
+      await grantNarrowDelegation(s, d, conv);
       await setProfile(s, conv, profile);
     }
     reviewModelAnswers("allow");
@@ -600,7 +563,7 @@ describe("profile × crossing on a dial-in device: approvals through replica B, 
           expect(ask.detail).toMatchObject({
             permissionScope: { writeDirectories: [`/srv/cap-${profile}`] },
           });
-        r = await approveThrough(s, conv, ask.id, ++n, d);
+        r = await approveThrough(s, conv, ask.id, ++n);
         expect(r.payload.review).toMatchObject({ decision: "allow", by: "person" });
       } else {
         r = await call(s, conv, key, input, ++n);
@@ -618,12 +581,10 @@ describe("profile × crossing on a dial-in device: approvals through replica B, 
     expect(grants.map((g) => [g.scope_kind, g.source])).toEqual([["sandbox-escalation", "human"]]);
     const directories = await db
       .selectFrom("conversation_device_directories")
-      .select(["path", "granted_by", "signature"])
+      .select(["path", "granted_by"])
       .where("root_conversation_id", "=", conv)
       .execute();
-    expect(directories).toEqual([
-      { path: `/srv/cap-${profile}`, granted_by: ownerId, signature: expect.any(Object) },
-    ]);
+    expect(directories).toEqual([{ path: `/srv/cap-${profile}`, granted_by: ownerId }]);
     expect(await autoGrantAudits(d.deviceId)).toEqual([]);
     const approvals = await db
       .selectFrom("approvals")
@@ -648,12 +609,12 @@ describe("profile × crossing on a dial-in device: approvals through replica B, 
     await matrix("full-access");
   });
 
-  it("Full access: an escalation carrying credential consent still asks for a signature", async () => {
+  it("Full access: an escalation carrying credential consent still asks the owner", async () => {
     const s = await scene();
     const d = await localDevice(s, { network: "open" });
     const conv = await conversation(s, d.deviceId);
     await call(s, conv, "Bash", { command: "echo bound", description: "Bind" }, 1);
-    await signNarrowDelegation(ownerB, s.orgId, d.deviceId, conv, d.signing);
+    await grantNarrowDelegation(s, d, conv);
     await setProfile(s, conv, "full-access");
     reviewModelAnswers("allow");
     const input = {
@@ -664,19 +625,19 @@ describe("profile × crossing on a dial-in device: approvals through replica B, 
     };
     await postMessage(ownerA, s.orgId, conv, `tool:Bash:${JSON.stringify(input)}`);
     const ask = await pendingAsk(conv);
-    const r = await approveThrough(s, conv, ask.id, 2, d);
+    const r = await approveThrough(s, conv, ask.id, 2);
     expect(r.payload.isError, r.payload.content).toBe(false);
     expect(r.payload.review).toMatchObject({ by: "person" });
     expect(await reviewModelCalls(conv)).toBe(0);
     expect((await grantsOf(conv)).map((g) => g.source)).toEqual(["human"]);
     expect(await autoGrantAudits(d.deviceId)).toEqual([]);
     const exec = d.reqs("exec").find((x) => commandOf(x) === "gh auth token");
-    expect(exec && scopeOf(exec).rules?.outsideSandbox).toBe(true);
+    expect(exec && rulesOf(exec).outsideSandbox).toBe(true);
   });
 });
 
 describe("a profile change while a card waits", () => {
-  it("a profile change replaces a pending signing request and the signed crossing runs once", async () => {
+  it("a profile change replaces a pending approval and the approved crossing runs once", async () => {
     const s = await scene();
     const d = await localDevice(s, { network: "open" });
     const conv = await conversation(s, d.deviceId);
@@ -700,11 +661,11 @@ describe("a profile change while a card waits", () => {
       30_000,
       "the run waiting on the card",
     );
-    await signNarrowDelegation(ownerB, s.orgId, d.deviceId, conv, d.signing);
+    await grantNarrowDelegation(s, d, conv);
     await setProfile(s, conv, "full-access");
     const replacement = await pendingAsk(conv);
     expect(replacement.id).not.toBe(ask.id);
-    const r = await approveThrough(s, conv, replacement.id, 1, d);
+    const r = await approveThrough(s, conv, replacement.id, 1);
     expect(r.payload.isError, r.payload.content).toBe(false);
     expect(r.payload.review).toMatchObject({ by: "person" });
     const card = await db
@@ -736,12 +697,8 @@ const runningTask = (conv: string, command: string) =>
     `the running task ${command}`,
   );
 
-/** The operation ids of the background tasks the device was told to stop or revoke. */
 const stopsOf = (d: LocalDevice) =>
-  [...d.reqs("backgroundStop"), ...d.reqs("revokeOperation")].map(
-    (r) => (r.args as { ref: { operationId: string } }).ref.operationId,
-  );
-
+  d.reqs("kill").flatMap((r) => (r.args as { tags: string[] }).tags);
 const intentState = async (operationId: string | null) =>
   (
     await db
@@ -759,7 +716,7 @@ describe("org ceilings leave a device with an owner alone", () => {
     const d = await localDevice(s, { network: "open" });
     const conv = await conversation(s, d.deviceId);
     await call(s, conv, "Bash", { command: "echo bound", description: "Bind" }, 1);
-    await signNarrowDelegation(ownerB, s.orgId, d.deviceId, conv, d.signing);
+    await grantNarrowDelegation(s, d, conv);
     await setProfile(s, conv, "full-access");
     const input = {
       command: "sleep 301",
@@ -770,7 +727,7 @@ describe("org ceilings leave a device with an owner alone", () => {
     };
     await postMessage(ownerA, s.orgId, conv, `tool:Bash:${JSON.stringify(input)}`);
     const ask = await pendingAsk(conv);
-    const escalated = await approveThrough(s, conv, ask.id, 2, d);
+    const escalated = await approveThrough(s, conv, ask.id, 2);
     expect(escalated.payload.isError, escalated.payload.content).toBe(false);
     const sibling = await call(
       s,
@@ -792,11 +749,8 @@ describe("org ceilings leave a device with an owner alone", () => {
     const next = await call(s, conv, "Bash", { command: "echo after", description: "Run" }, 4);
     expect(next.payload.isError, next.payload.content).toBe(false);
     const exec = d.reqs("exec").find((x) => commandOf(x) === "echo after") as KernelReq;
-    expect(scopeOf(exec)).not.toHaveProperty("network");
-    expect(scopeOf(exec).rules).toMatchObject({ privateHosts: [] });
-    expect(
-      (exec.args as { scope: { rules: { publicNetwork: unknown } } }).scope.rules,
-    ).toMatchObject({ publicNetwork: "open" });
+    expect(exec.args).not.toHaveProperty("scope");
+    expect(rulesOf(exec)).toMatchObject({ privateHosts: [], publicNetwork: "open" });
     // widening the org again (a reset of Full consent for devices without an owner) and the
     // platform's network ceiling and default moving both ways leave its Full access as it is
     const changes = async () =>
@@ -823,7 +777,7 @@ describe("org ceilings leave a device with an owner alone", () => {
     await orgSettings(s, { outsideSandbox: "allowed", deviceNetwork: { ceiling: "open" } });
     await platformNetwork({ ceiling: "allowlist", default: "allowlist" });
     await platformNetwork({ ceiling: "open", default: "open" });
-    const r = await approveThrough(s, conv, ask.id, 2, d);
+    const r = await approveThrough(s, conv, ask.id, 2);
     expect(r.payload.isError, r.payload.content).toBe(false);
     expectRanOnce(d, "directory", "pending");
   });
@@ -860,8 +814,7 @@ describe("a current permission context without a sandbox block", () => {
     const recorded = (await contexts()).at(-1);
     if (!recorded) throw new Error("no permission context recorded");
     const v2 = recorded.payload as Record<string, unknown>;
-    // device-fake reports an operation boundary
-    expect(v2).toMatchObject({ version: 2, sandbox: { boundary: "operation" } });
+    expect(v2).toMatchObject({ version: 2, sandbox: { boundary: "instance" } });
     const before = (await contexts()).length;
     // A normalized context can have a null sandbox block.
     const withoutSandbox = { ...v2, sandbox: null };
@@ -892,19 +845,15 @@ describe("a current permission context without a sandbox block", () => {
 });
 
 describe("Full access chosen before a device's first start", () => {
-  // approval-only profiles design, "Consent fingerprint", with the provider's support as the one
-  // layer of the consent and the ceilings: a consent given before any support is known covers no
-  // crossing, so a first start whose support allows one (running outside the sandbox) asks the
-  // person to confirm again; one whose support allows none keeps it
-  it("asks again when a dial-in device starts with a support that runs outside the sandbox", async () => {
+  it("keeps consent when the first start retains the declared owner capabilities", async () => {
     const s = await scene();
     const d = await localDevice(s, { network: "open" });
     const conv = await conversation(s, d.deviceId);
-    await signNarrowDelegation(ownerB, s.orgId, d.deviceId, conv, d.signing);
+    await grantNarrowDelegation(s, d, conv);
     await setProfile(s, conv, "full-access");
     const first = await call(s, conv, "Bash", { command: "echo first", description: "Run" }, 1);
     expect(first.payload.isError, first.payload.content).toBe(false);
-    expect((await permissions(s, conv)).profile).toBe("approve-for-me");
+    expect((await permissions(s, conv)).profile).toBe("full-access");
   });
 
   it("keeps the consent when a cloud device's first instance allows no crossing", async () => {

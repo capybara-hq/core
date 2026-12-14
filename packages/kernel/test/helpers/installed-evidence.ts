@@ -152,23 +152,38 @@ export async function seedCloudInstance(
 export async function seedOutsideConsent(
   db: KernelSchemaDb,
   { orgId, deviceId, accountId }: { orgId: string; deviceId: string; accountId: string },
+  enrolledMachineId?: string,
 ) {
-  const machineId = randomUUID(),
+  const machineId = enrolledMachineId ?? randomUUID(),
     epoch = randomUUID();
   const subject = { org_id: orgId, device_id: deviceId, account_id: accountId };
-  await db
-    .insertInto("device_machines")
-    .values({
-      ...subject,
-      id: machineId,
-      credential_hash: randomUUID(),
-      name: "Laptop",
-      os: "linux",
-      arch: "x64",
-      consent: JSON.stringify({ epoch, revision: 1, outsideSandbox: true, hostServices: false }),
-      consent_revision: 1,
-    })
-    .execute();
+  const consent = {
+    consent: JSON.stringify({ epoch, revision: 1, outsideSandbox: true, hostServices: false }),
+    consent_revision: 1,
+  };
+  if (enrolledMachineId) {
+    await db
+      .updateTable("device_machines")
+      .set(consent)
+      .where("id", "=", machineId)
+      .where("device_id", "=", deviceId)
+      .where("org_id", "=", orgId)
+      .where("account_id", "=", accountId)
+      .returning("id")
+      .executeTakeFirstOrThrow();
+  } else
+    await db
+      .insertInto("device_machines")
+      .values({
+        ...subject,
+        id: machineId,
+        credential_hash: randomUUID(),
+        name: "Laptop",
+        os: "linux",
+        arch: "x64",
+        ...consent,
+      })
+      .execute();
   await db
     .insertInto("device_owner_consents")
     .values({

@@ -54,7 +54,7 @@ import {
  * approvals of kind `network` the device owner decides, offering what the device's provider
  * enforces. "Allow this time" is a run grant, offered only with per-operation hosts; "Add to this
  * device's list" adds the hosts to the device's own network list (no run grant, the command is
- * not run again), applying from the next command, the next use, or after the files are rebuilt
+ * not run again), applying from the next command, the next use, or the next time the device is used
  * (a `device-fake` with `limitsApplyAt: "fileSystem"` here). A reply skips the ask, expiry and
  * abort settle it, and the call's tool approvals are left alone.
  */
@@ -353,11 +353,7 @@ describe("decide", () => {
   });
 });
 
-/**
- * A device of the setup's member on `device-fake` with a host list of its own (a.dev) and the
- * provider support stored with its report: `FAKE_INSTANCE_PERMISSION_SUPPORT` is list-only (an
- * instance boundary), `FAKE_PERMISSION_SUPPORT` gives per-operation hosts.
- */
+/** A device with its own allowlist on the instance provider. */
 async function ownListDevice(): Promise<string> {
   const id = randomUUID();
   await db
@@ -434,7 +430,7 @@ const errCode = (res: { json(): unknown }) =>
   (res.json() as { error: { code: string } }).error.code;
 
 describe("what an ask offers (device-provider spec §6.3)", () => {
-  it("always on a fileSystem provider: appliesAt files-reset, hosts stored, pendingFilesReset", async () => {
+  it("an instance allowlist update applies at next use without resetting files", async () => {
     const device = await ownListDevice();
     // a file system made with the device's current limits: nothing pending yet
     const { effective } = await withOrgScope(orgId, () =>
@@ -448,21 +444,21 @@ describe("what an ask offers (device-provider spec §6.3)", () => {
     expect((await deviceView(device)).sandbox.pendingFilesReset).toBe(false);
     const a = await blockedAsk(device, ["b.dev"]);
     expect(a.scopes).toEqual(["always"]);
-    expect((a.detail as { appliesAt?: string } | null)?.appliesAt).toBe("files-reset");
+    expect((a.detail as { appliesAt?: string } | null)?.appliesAt).toBe("next-use");
     const res = await decide(a.id, { decision: "approve", scope: "always" });
     expect(res.statusCode, res.body).toBe(200);
     expect((res.json() as { approval: Record<string, unknown> }).approval).toMatchObject({
       status: "approved",
       scope: "always",
-      detail: { appliesAt: "files-reset", outcome: "always", grantedHosts: ["b.dev"] },
+      detail: { appliesAt: "next-use", outcome: "always", grantedHosts: ["b.dev"] },
     });
     const d = await deviceView(device);
     expect(d.sandbox.allowedDomains).toEqual(["a.dev", "b.dev"]);
-    expect(d.sandbox.pendingFilesReset).toBe(true);
+    expect(d.sandbox.pendingFilesReset).toBe(false);
     // no run grant: the command that asked never gets the host, and is not run again
     expect(await runGrantsOf(a.runId, device)).toEqual([]);
     expect(await keptResultOf(a)).toMatch(
-      /added b\.dev to this device's network list.*after the files are rebuilt\. This command is not run again\.$/i,
+      /added b\.dev to this device's network list.*the next time the device is used\. This command is not run again\.$/i,
     );
     expect(await networkAudits(device)).toEqual([
       {
@@ -472,7 +468,7 @@ describe("what an ask offers (device-provider spec §6.3)", () => {
       },
     ]);
     await waitFor(async () => (await runStatus(s.runId)) === "queued", 10_000, "run resumed");
-    // blocked again in the same run before the files are rebuilt: not asked again, told when
+    // blocked again in the same run before the next use: not asked again, told when
     const terms = deviceAskTerms(await hostRefusal(device));
     const again = planNetworkAsk(
       [{ host: "b.dev", port: 443, layer: "device" }],
@@ -480,7 +476,7 @@ describe("what an ask offers (device-provider spec §6.3)", () => {
       { unattended: null, ...terms },
     );
     expect(again.ask).toEqual([]);
-    expect(again.notes).toEqual([onListNote(["b.dev"], "files-reset")]);
+    expect(again.notes).toEqual([onListNote(["b.dev"], "next-use")]);
   });
 
   // the device write is the decision's prelude: a widening locks the device's Full access roots

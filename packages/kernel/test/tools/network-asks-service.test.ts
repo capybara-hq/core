@@ -116,7 +116,7 @@ let s: Setup;
 
 /**
  * A member with a session, a `device-fake` device of their own with a host list of its own (a.dev)
- * and per-operation hosts (a host added to its list applies from the next command), and a
+ * whose network changes apply at next use, and a
  * conversation on it.
  */
 beforeEach(async () => {
@@ -227,7 +227,7 @@ describe("network asks for extension service calls", () => {
       deviceId: s.deviceId,
       hosts: ["example.org"],
       url: "https://example.org/",
-      appliesAt: "next-command",
+      appliesAt: "next-use",
     });
     await waitFor(async () => (await runStatus()) === "waiting", 10_000, "run waiting");
     const evs = await eventsOf(db, s.conversationId);

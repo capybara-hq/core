@@ -47,10 +47,3 @@ export function permissionAvailabilityFor(
     };
   return { state: "supported", declarations: provider.impl.declarations };
 }
-
-/** Work availability uses the same declarations as admission, without provisioning. */
-export function deviceWorkAvailability(
-  availability: PermissionAvailability,
-): PermissionAvailability {
-  return availability;
-}
