@@ -1076,19 +1076,18 @@ describe("ctx.deviceAccess", () => {
     const starts = await fakeServiceStarts(sandboxRoot);
     await addNetworkHostsInOrg(CALLER, { ...scope, hosts: ["example.org"] });
     const after = await ifRunning();
-    // one ifRunning ensure finds it running, one more after the limits were applied
-    expect(after.length).toBe(before + 2);
+    // A read-only status probe precedes the single ensure with the updated rules.
+    expect(after.length).toBe(before + 1);
     expect(after.at(-1)?.[3]).toBe("running");
     expect(await fakeServiceStarts(sandboxRoot)).toBe(starts);
     expect((await readFakeServiceRules(sandboxRoot)).at(-1)?.publicNetwork).toEqual({
       allowlist: expect.arrayContaining(["example.org"]),
     });
-    // stopped (the instance runs): the ifRunning ensure finds it stopped and starts nothing
+    // A stopped service defers widening without a rules-bearing ensure.
     await stopService(ID);
     await addNetworkHostsInOrg(CALLER, { ...scope, hosts: ["cdn.example.org"] });
     const last = await ifRunning();
-    expect(last.length).toBe(before + 3);
-    expect(last.at(-1)?.[3]).toBe("stopped");
+    expect(last).toEqual(after);
     expect(await fakeServiceStarts(sandboxRoot)).toBe(starts);
     expect((await status())?.state).toBe("stopped");
   });

@@ -8,6 +8,7 @@ import {
   type DeviceProvider,
   DeviceRequestNotSentError,
   deviceExecTag,
+  deviceExecTagTime,
   isSandboxGoneError,
   isSandboxOperationOutcomeUnknownError,
   SandboxGoneError,
@@ -18,7 +19,7 @@ import {
 import { startTestPostgres, startTestRedis, type TestContainer } from "@capybara-hq/testing";
 import { Redis } from "ioredis";
 import { sql } from "kysely";
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { type KernelConfig, KernelConfigSchema } from "../../src/config/schema.js";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { migrate } from "../../src/db/migrator.js";
@@ -173,6 +174,9 @@ const at = (env = envId, org = orgId, holder = conversationId) => ({
   holderConversationId: holder,
   actor: { accountId, conversationId: holder },
 });
+
+// The network fence belongs to a single dispatch and is never stored on the instance.
+const storedHandle = ({ networkFence: _fence, ...handle }: SandboxHandle) => handle;
 
 const row = (id = envId) =>
   db.selectFrom("device_instances").selectAll().where("device_id", "=", id).executeTakeFirst();
@@ -532,10 +536,14 @@ describe("the provider reports the instance gone", () => {
     expect(b.info).toEqual({ fresh: true, restarted: true, roots: DEFAULT_SANDBOX_ROOTS });
     expect(b.h.id).not.toBe(a.id);
     expect(b.body).toBe("hi");
-    expect((await ops("resume-gone")).map((o) => o[1])).toEqual([a.id]);
+    expect(await ops("resume")).toEqual([["resume", a.id, "gone"]]);
     expect(await ops("create")).toHaveLength(2);
     expect(await ops("create-fs")).toHaveLength(1);
-    expect(await row()).toMatchObject({ status: "running", handle: b.h, fs_status: "ready" });
+    expect(await row()).toMatchObject({
+      status: "running",
+      handle: storedHandle(b.h),
+      fs_status: "ready",
+    });
   });
 
   it("an instance row of another provider than the device's: device.unavailable, nothing changes", async () => {
@@ -848,6 +856,7 @@ describe("lost files", () => {
 
 describe("actor", () => {
   it("exec carries the actor", async () => {
+    const exec = vi.spyOn(provider as DeviceProvider, "exec");
     const s = service();
     await managedUse(
       s,
@@ -856,9 +865,10 @@ describe("actor", () => {
         p.exec(h, { command: "true", timeoutMs: 5000, maxOutputBytes: 100, signal: sig }),
       signal(),
     );
-    const last = (await ops("exec")).at(-1);
-    expect(last?.[2]).not.toBe("-");
-    expect(last?.slice(5)).toEqual([accountId, conversationId]);
+    expect(exec).toHaveBeenCalledOnce();
+    const request = exec.mock.calls[0]?.[1];
+    expect(deviceExecTagTime(request?.tag ?? "")).not.toBeNull();
+    expect(request?.actor).toMatchObject({ accountId, conversationId });
   });
 });
 
@@ -1114,7 +1124,7 @@ describe("执行中发现实例已不在（SandboxGoneError，fix round 1）", (
     ]);
     expect(out.stdout).toBe("ok\n");
     expect(out.h.id).not.toBe(a.h.id);
-    expect(await row()).toMatchObject({ status: "running", handle: out.h });
+    expect(await row()).toMatchObject({ status: "running", handle: storedHandle(out.h) });
   });
 
   it("a failed destroy leaves the gone handle for a fenced retry before any replacement is created", async () => {
@@ -1151,7 +1161,7 @@ describe("执行中发现实例已不在（SandboxGoneError，fix round 1）", (
         signal(),
       );
     await expect(useGone()).rejects.toThrow("destroy unavailable");
-    expect(await row()).toMatchObject({ handle: old.h, created_at: generation });
+    expect(await row()).toMatchObject({ handle: storedHandle(old.h), created_at: generation });
     expect(confirmed).toEqual([]);
     expect(await ops("create")).toHaveLength(1);
     fail = false;
@@ -1332,6 +1342,7 @@ describe("leftovers of interrupted creates and of other providers (fix round 1)"
     const s = service();
     // the provider built the instance, but the row is still creating (the kernel exited first)
     const p = provider as DeviceProvider;
+    const destroy = vi.spyOn(p, "destroyByName");
     const fs = await p.createFileSystem({
       name: name(),
       limits: tiny,
@@ -1351,13 +1362,14 @@ describe("leftovers of interrupted creates and of other providers (fix round 1)"
         now() - interval '30 days')`.execute(raw);
     expect(await s.destroyInactive(new Date())).toBe(1);
     expect(await fakeSandboxState(root, h.id)).toBeNull();
-    expect((await ops("destroy-by-name")).map((o) => o[1])).toEqual([name()]);
+    expect(destroy.mock.calls.map(([resource]) => resource)).toEqual([name()]);
     expect(await fakeFileSystems(root)).toEqual([fs.id]);
   });
 
   it("a file system whose handle was never recorded is destroyed by name when the device is deleted", async () => {
     const s = service();
     const p = provider as DeviceProvider;
+    const destroy = vi.spyOn(p, "destroyFileSystemByName");
     await p.createFileSystem({
       name: name(),
       limits: tiny,
@@ -1366,7 +1378,7 @@ describe("leftovers of interrupted creates and of other providers (fix round 1)"
     await sql`INSERT INTO capybara.device_instances (device_id, org_id, provider, status)
       VALUES (${envId}, ${orgId}, 'device-fake', 'creating')`.execute(raw);
     await s.destroyDevice(envId);
-    expect((await ops("destroy-fs-by-name")).map((o) => o[1])).toEqual([name()]);
+    expect(destroy.mock.calls.map(([resource]) => resource)).toEqual([name()]);
     expect(await fakeFileSystems(root)).toEqual([]);
     expect(await row()).toBeUndefined();
   });
@@ -1626,7 +1638,7 @@ describe("锁的防护（fix round 2）", () => {
 });
 
 describe("被内核之外的原因停掉（fix wave S2 I1）", () => {
-  it("记录是 running、实例却停了：下一次调用由提供方自动启动接上，文件还在，不重建", async () => {
+  it("the next command restarts an externally suspended instance with its files intact", async () => {
     const s = service();
     const { h } = await use(s);
     await managedUse(
@@ -1635,8 +1647,9 @@ describe("被内核之外的原因停掉（fix wave S2 I1）", () => {
       (hh, p, _i, sig) => p.writeFile(hh, "/workspace/a.txt", new TextEncoder().encode("a"), sig),
       signal(),
     );
-    // 例如休眠扫描停了实例、却在写 suspended 之前丢了锁
+    // The idle scan lost its lease after suspending but before updating the row.
     await provider?.suspend(h, signal());
+    expect(await fakeSandboxState(root, h.id)).toBe("suspended");
     expect((await row())?.status).toBe("running");
     const out = await managedUse(
       s,
@@ -1654,7 +1667,8 @@ describe("被内核之外的原因停掉（fix wave S2 I1）", () => {
     );
     expect(out.info).toEqual({ fresh: false, restarted: false, roots: DEFAULT_SANDBOX_ROOTS });
     expect(out.r.stdout).toBe("a");
-    expect(await ops("autostart")).toHaveLength(1);
+    expect(await fakeSandboxState(root, h.id)).toBe("running");
+    expect(await ops("resume")).toHaveLength(0);
     expect(await ops("create")).toHaveLength(1);
   });
 });
@@ -1771,6 +1785,7 @@ describe("a resume revokes exactly, never killAll (B-1)", () => {
     let original: SandboxHandle;
     const exec = deviceExecTag(Date.now(), randomUUID());
     const background = deviceExecTag(Date.now(), randomUUID());
+    const acknowledged = new Set<string>();
     const spy: DeviceProvider = {
       ...base,
       kill: async (h, { tags }) => {
@@ -1786,13 +1801,17 @@ describe("a resume revokes exactly, never killAll (B-1)", () => {
     const s = service(() => spy, undefined, {
       operationIntents: {
         revokeIncarnation: async (_env, inst) => void order.push(`incarnation ${inst.provider}`),
-        owedRevocations: async () => [
-          owedCommand(original, "exec", exec),
-          owedCommand(original, "background", background),
-        ],
+        owedRevocations: async () =>
+          [
+            owedCommand(original, "exec", exec),
+            owedCommand(original, "background", background),
+          ].filter((intent) => !acknowledged.has(intent.tag)),
         originalHandle: async () => original,
         verifyReply: async (intent) => void order.push(`verified ${intent.tag}`),
-        acknowledgeRevocation: async (intent) => void order.push(`ack ${intent.tag}`),
+        acknowledgeRevocation: async (intent) => {
+          acknowledged.add(intent.tag);
+          order.push(`ack ${intent.tag}`);
+        },
       },
     });
     original = (await use(s)).h;
@@ -1807,6 +1826,9 @@ describe("a resume revokes exactly, never killAll (B-1)", () => {
       `verified ${background}`,
       "resume",
       "incarnation device-fake",
+      // Inline delivery retries only the background stop still owed to the worker.
+      `stop ${background}`,
+      `verified ${background}`,
       "fn",
     ]);
     expect(await ops("kill-all")).toHaveLength(0);
