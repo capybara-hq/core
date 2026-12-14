@@ -41,6 +41,7 @@ import {
 } from "../automations/unattended.js";
 import {
   backgroundMaxSeconds,
+  managedStartedText,
   type OutsideSandboxExec,
   outsideExecSubject,
 } from "../background/launch.js";
@@ -93,7 +94,7 @@ import { KERNEL_LOGGER } from "../infra/tokens.js";
 import { linkSignals } from "../linked-signal.js";
 import type { KernelLogger } from "../log.js";
 import { type OrgRole, roleAtLeast } from "../orgs/roles.js";
-import { UNKNOWN_RESULT_TEXT } from "../runtime/context/pairing.js";
+import { UNCERTAIN_COMMAND_TEXT, UNKNOWN_RESULT_TEXT } from "../runtime/context/pairing.js";
 import {
   type AuditEntry,
   type ConversationKindForHooks,
@@ -166,7 +167,12 @@ import { BUILTIN, SEND_MESSAGE, SUBAGENT_HANDBACK, TOOL_SEARCH } from "./builtin
 import { AGENT_TOOL, AgentToolInput } from "./builtins/agent.js";
 import { HandbackInput } from "./builtins/handback.js";
 import { generateImagePaths } from "./builtins/image/paths.js";
-import { type BashInput, planOutsideExec } from "./builtins/sandbox/bash.js";
+import {
+  BASH_SPILL_CHARS,
+  type BashInput,
+  planOutsideExec,
+  recoveredBashResult,
+} from "./builtins/sandbox/bash.js";
 import { admissionUnavailableText } from "./builtins/sandbox/common.js";
 import {
   DEVICE_CODE_PATTERN,
@@ -1621,7 +1627,8 @@ export class ToolPipeline {
     private readonly sandboxes?: Pick<
       SandboxService,
       "ensureRunning" | "hostRefusal" | "nearestGitRoots"
-    >,
+    > &
+      Partial<Pick<SandboxService, "recoverCommand">>,
     /**
      * The profile of an ask addressed to the conversation's person (profiles govern every
      * approval, R1); absent with {@link toolReview} (hand-built pipelines): every ask asks.
@@ -1799,6 +1806,59 @@ export class ToolPipeline {
     return { steps: [], callIds: new Set(forks.callIds), toSeq: forks.toSeq, fire: () => {} };
   }
 
+  /** A new run claim can resume between provider settlement and the tool_result append.
+   * Read the journal for this exact call only. Never re-enter the tool or request a grant. */
+  private async recoverBash(ctx: ToolStepContext, call: ToolCall) {
+    const recorded = await this.sandboxes?.recoverCommand?.({
+      orgId: ctx.orgId,
+      accountId: ctx.accountId,
+      conversationId: ctx.conversationId,
+      runId: ctx.runId,
+      callId: call.id,
+    });
+    if (!recorded) return;
+    if (recorded.kind === "uncertain")
+      return { isError: true, recovery: "uncertain" as const, content: UNCERTAIN_COMMAND_TEXT };
+    if (recorded.kind === "failed") return { isError: true, content: recorded.message };
+    if (recorded.kind === "background") {
+      const { id, description, output_path } = recorded.task;
+      return {
+        isError: false,
+        content: managedStartedText(id, description, output_path),
+        contentTypes: ["text"],
+        view: { kind: "command" as const, description, exitCode: null, timedOut: false },
+      };
+    }
+    const cfg = this.config.get();
+    const result = recoveredBashResult(
+      call.input as BashInput,
+      recorded,
+      cfg.sandbox.limits.maxCommandSeconds,
+    );
+    const spilled = await spillIfLarge(
+      result.text,
+      {
+        spillChars: Math.min(cfg.tools.outputSpillChars, BASH_SPILL_CHARS),
+        previewChars: cfg.tools.outputPreviewChars,
+      },
+      (content) =>
+        this.deps.outputs.save({
+          orgId: ctx.orgId,
+          conversationId: ctx.conversationId,
+          callId: call.id,
+          content,
+          reuseExact: true,
+        }),
+    );
+    return {
+      ...spilled,
+      isError: result.isError,
+      contentTypes: ["text"],
+      view: result.view,
+      display: result.display,
+    };
+  }
+
   /**
    * 处理一个尚无结果的调用。先看输入请求的轮次：最近一轮仍 pending → 继续等；否则本次是第
    * `已有轮数 + 1` 次调用，已有轮次时带 `ctx.resume`（answered → 答案，expired / cancelled → null）。
@@ -1967,14 +2027,15 @@ export class ToolPipeline {
           : command !== null
             ? approvalAuthorization(command)
             : null;
-      const source = approved ? null : (await resolve()).tools.find((t) => t.key === key)?.source;
+      const recovered = key === "Bash" ? await this.recoverBash(ctx, call) : undefined;
+      const source =
+        approved || recovered ? null : (await resolve()).tools.find((t) => t.key === key)?.source;
       await this.writeResult(
         ctx,
         call.id,
         key,
         {
-          content: UNKNOWN_RESULT_TEXT,
-          isError: true,
+          ...(recovered ?? { content: UNKNOWN_RESULT_TEXT, isError: true }),
           ...(command !== null && { review: this.personAllowRecord(command) }),
         },
         [],
@@ -6291,6 +6352,7 @@ export class ToolPipeline {
       content: string;
       isError: boolean;
       outputId?: string;
+      recovery?: "uncertain";
       contentTypes?: string[];
       loadedTools?: string[];
       media?: ToolResultMedia[];

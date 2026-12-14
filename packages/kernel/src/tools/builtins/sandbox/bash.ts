@@ -664,6 +664,51 @@ async function withEscalationHint<T>(ctx: BuiltinCallContext, fn: () => Promise<
   }
 }
 
+/** Rebuild the text and display of an already-finished command without running the tool. */
+export function recoveredBashResult(
+  input: BashInput,
+  recorded: { result: ExecResult; workspace: string; timeoutMs: number | undefined },
+  maxSeconds: number,
+) {
+  const asked = msFor(input, maxSeconds);
+  const ms = recorded.timeoutMs ?? asked;
+  const r = recorded.result;
+  const lowered = timeoutReduction(input.timeout, maxSeconds * 1000);
+  return {
+    text: formatExec(r, ms / 1000, ms < asked, recorded.workspace) + lowered,
+    isError: r.timedOut || r.exitCode === null,
+    view: commandView(input.description, r),
+    display: commandDisplay(input.command, r, ms / 1000),
+  };
+}
+
+function commandView(description: string | undefined, r: ExecResult) {
+  return {
+    kind: "command" as const,
+    ...(description !== undefined && { description }),
+    exitCode: r.exitCode,
+    timedOut: r.timedOut,
+  };
+}
+
+function commandDisplay(command: string, r: ExecResult, seconds: number) {
+  const shown = clip(command, 120);
+  return r.timedOut
+    ? display(`命令超时（${seconds} 秒）：${shown}`, `Command timed out (${seconds}s): ${shown}`)
+    : r.exitCode === null
+      ? display(`命令被中止：${shown}`, `Command stopped: ${shown}`)
+      : display(
+          `运行命令（退出码 ${r.exitCode}）：${shown}`,
+          `Ran command (exit ${r.exitCode}): ${shown}`,
+        );
+}
+
+function timeoutReduction(requested: number | undefined, maxMs: number) {
+  return requested !== undefined && requested > maxMs
+    ? `\n[timeout ${requested} ms is over the deployment maximum; it was lowered to ${maxMs} ms.]`
+    : "";
+}
+
 /** 内置工具 `Bash`：在本对话的沙箱里执行命令。 */
 export function sandboxBashTool(deps: SandboxToolDeps): BuiltinTool {
   return {
@@ -726,11 +771,7 @@ export function sandboxBashTool(deps: SandboxToolDeps): BuiltinTool {
       const loginCode = parseDeviceCode(`${r.stdout}\n${r.stderr}`);
       const seconds = ms / 1000;
       const clamped = ms < askedMs;
-      const shown = clip(command, 120);
-      const lowered =
-        requested !== undefined && requested > maxMs
-          ? `\n[timeout ${requested} ms is over the deployment maximum; it was lowered to ${maxMs} ms.]`
-          : "";
+      const lowered = timeoutReduction(requested, maxMs);
       const facts = {
         ...(ctx.sandboxEscalation !== undefined && { escalation: ctx.sandboxEscalation }),
         ...(ctx.sandboxEscalationRefusal !== undefined && {
@@ -754,23 +795,8 @@ export function sandboxBashTool(deps: SandboxToolDeps): BuiltinTool {
         content: [{ type: "text", text: withNotices(notices, text) }],
         isError: r.timedOut || r.exitCode === null || projectRefusal !== undefined,
         // display only: a non-zero exit is information on the row (not a failure), like `isError`
-        view: {
-          kind: "command",
-          ...(description !== undefined && { description }),
-          exitCode: r.exitCode,
-          timedOut: r.timedOut,
-        },
-        display: r.timedOut
-          ? display(
-              `命令超时（${seconds} 秒）：${shown}`,
-              `Command timed out (${seconds}s): ${shown}`,
-            )
-          : r.exitCode === null
-            ? display(`命令被中止：${shown}`, `Command stopped: ${shown}`)
-            : display(
-                `运行命令（退出码 ${r.exitCode}）：${shown}`,
-                `Ran command (exit ${r.exitCode}): ${shown}`,
-              ),
+        view: commandView(description, r),
+        display: commandDisplay(command, r, seconds),
         // kernel-internal: the pipeline asks the device owner or writes notes (spec §6.2)
         ...((reported || (owner.privateAccess.length > 0 && deviceId !== "")) && {
           networkReport: {

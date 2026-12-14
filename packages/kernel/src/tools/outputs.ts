@@ -44,7 +44,22 @@ export class ToolOutputs {
     conversationId: string;
     callId: string;
     content: string;
+    reuseExact?: boolean;
   }): Promise<SavedOutput> {
+    // A lost worker may already have archived this result before losing its claim.
+    if (a.reuseExact) {
+      const prior = await this.db
+        .selectFrom("tool_outputs")
+        .select(["id", "size_chars as sizeChars", "line_count as lineCount"])
+        .where("org_id", "=", a.orgId)
+        .where("conversation_id", "=", a.conversationId)
+        .where("call_id", "=", a.callId)
+        .where("content", "=", a.content)
+        .where("expires_at", ">", sql<Date>`now()`)
+        .orderBy("id")
+        .executeTakeFirst();
+      if (prior) return prior;
+    }
     const id = randomUUID();
     const sizeChars = a.content.length;
     const lineCount = countLines(a.content);

@@ -1,9 +1,12 @@
 import { createHash, randomUUID } from "node:crypto";
 import {
   deviceExecTag,
+  isSandboxOperationOutcomeUnknownError,
   type OperationRules,
   outsideSandboxConsentOf,
+  parseExecResult,
   parseOperationRules,
+  rootsOf,
   type SandboxHandle,
   SandboxOperationOutcomeUnknownError,
   SandboxScopeDeniedError,
@@ -476,6 +479,10 @@ export class SandboxOperationIntents {
         ordinal: i.ordinal,
         method,
         input_hash: hash,
+        // Only the effective execution budget is needed to render a recovered timeout.
+        ...(method === "exec" && {
+          input: JSON.stringify({ timeoutMs: (input as { timeoutMs: number }).timeoutMs }),
+        }),
         tag,
         granted_hosts: JSON.stringify(current.grantedHosts),
         rules: JSON.stringify(rules),
@@ -671,6 +678,71 @@ export class SandboxOperationIntents {
         ? JSON.stringify({ $expired: true })
         : await this.payloads.save(row.operation_id, "result", result);
     await this.exact(row).set({ result: payload }).execute();
+  }
+
+  /** Recover only the admitted Bash call. No provider, instance or current grant is needed. */
+  async recoverCommand(key: {
+    orgId: string;
+    accountId: string;
+    conversationId: string;
+    runId: string;
+    callId: string;
+  }) {
+    // Bash has a single mutating invocation. Reads do not consume an ordinal.
+    const id = operationIdFor({ claim: key, callId: key.callId, ordinal: 0 });
+    const row = await this.db
+      .selectFrom("sandbox_operation_intents")
+      .selectAll()
+      .where("org_id", "=", key.orgId)
+      .where("account_id", "=", key.accountId)
+      .where("conversation_id", "=", key.conversationId)
+      .where("run_id", "=", key.runId)
+      .where("call_id", "=", key.callId)
+      .where("operation_id", "=", id)
+      .where("method", "in", ["exec", "background"])
+      .executeTakeFirst();
+    if (!row || row.state === "pending" || row.state === "admitted") return;
+    const uncertain = { kind: "uncertain" } as const;
+    if (row.legacy || row.outcome_unknown || row.state === "revoked") return uncertain;
+    if (
+      row.method === "background" &&
+      row.state === "background-running" &&
+      row.execution_ref?.tag === row.tag
+    ) {
+      const task = await this.db
+        .selectFrom("background_tasks")
+        .select(["id", "description", "output_path"])
+        .where("org_id", "=", key.orgId)
+        .where("conversation_id", "=", key.conversationId)
+        .where("run_id", "=", key.runId)
+        .where("call_id", "=", key.callId)
+        .where("operation_id", "=", id)
+        .where("task_tag", "=", row.tag)
+        .executeTakeFirst();
+      return task ? { kind: "background" as const, task } : uncertain;
+    }
+    if (row.state !== "completed" || !row.instance_handle) return uncertain;
+    let value: unknown;
+    try {
+      value = await this.payloads.load(id, "result", row.result);
+    } catch (error) {
+      if (isSandboxOperationOutcomeUnknownError(error)) return uncertain;
+      throw error;
+    }
+    if (value && typeof value === "object" && "$failure" in value) {
+      const failure = value.$failure as OperationFailure;
+      if (failure.kind !== "failed") return;
+      return { kind: "failed" as const, message: failure.message };
+    }
+    if (row.method !== "exec" || !value || typeof value !== "object" || "$expired" in value)
+      return uncertain;
+    const timeoutMs = (row.input as { timeoutMs?: number } | null)?.timeoutMs;
+    return {
+      kind: "completed" as const,
+      result: parseExecResult(operationResult(value)),
+      workspace: rootsOf(row.instance_handle).workspace,
+      timeoutMs,
+    };
   }
 
   async result(row: OperationIntent): Promise<unknown> {

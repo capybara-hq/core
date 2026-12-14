@@ -1481,6 +1481,10 @@ export class SandboxService {
     return result.value;
   }
 
+  recoverCommand(key: Parameters<SandboxOperationIntents["recoverCommand"]>[0]) {
+    return this.operationIntents.recoverCommand(key);
+  }
+
   /**
    * Makes the device's instance run for its owner (permission activation L2, Hook 3), before an
    * owner browse ({@link withBrowse}) of a device that may be stopped: the owner, membership and
