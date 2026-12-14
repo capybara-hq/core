@@ -624,6 +624,21 @@ describe("settings and dropped paths", () => {
     expect(parse({ mergeError: "x".repeat(5000) })).toMatchObject({ mergeError: "x".repeat(4096) });
   });
 
+  it("accepts a confirmed timeout only for an exited command with no exit code", () => {
+    const timeout = { state: "exited", exitCode: null, timedOut: true };
+    expect(parseOpResult("backgroundStatus", timeout)).toEqual(timeout);
+    for (const bad of [
+      { ...timeout, timedOut: false },
+      { ...timeout, timedOut: 1 },
+      { ...timeout, exitCode: 124 },
+      { state: "exited", timedOut: true },
+      { state: "unknown", timedOut: true },
+      { state: "too_old", timedOut: true },
+      { state: "running", timedOut: true },
+    ])
+      expect(() => parseOpResult("backgroundStatus", bad)).toThrow(DeviceProtocolError);
+  });
+
   it("a background command's exited status carries its merge report", () => {
     const merge = {
       dropped: ["/w/a\\b/.git", "/w/c/.git", 7],

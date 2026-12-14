@@ -11,6 +11,7 @@
   "automations/event-guards.test.ts",
   "background/managed-artifact.test.ts",
   "background/managed-output.test.ts",
+  "background/managed-status.test.ts",
   "background/poll-providers.test.ts",
   "background/render-reasons.test.ts",
   "background/stop-failure.test.ts",

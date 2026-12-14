@@ -154,6 +154,16 @@ it("reports a background command's merge with its exit, in its status and its st
   const stop = await f.supervisor.stop(ref, { graceMs: 0, signal });
   expect(stop).toEqual({ outcome: "already-exited", exitCode: 3, timedOut: false, ...merge });
 });
+it("reports a worker timeout without inventing a process exit code", async () => {
+  const f = await fixture();
+  const ref = await f.supervisor.start(request(f.stateDir), "hash", 2000, signal);
+  f.finishWith({ ...result, timedOut: true, exitCode: null });
+  await f.supervisor.settled("op");
+  const status = await f.supervisor.status(ref, signal);
+  expect(status).toEqual({ state: "exited", exitCode: null, timedOut: true });
+  expect(parseOpResult("backgroundStatus", status)).toEqual(status);
+});
+
 it("reports a stopped background command's merge with its stop", async () => {
   const f = await fixture();
   const ref = await f.supervisor.start(request(f.stateDir), "hash", 2000, signal);

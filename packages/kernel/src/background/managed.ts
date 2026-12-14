@@ -110,13 +110,12 @@ export async function commandStatus(
 
 export function statusEnd(s: ExecStatus): BackgroundFinish | null {
   if (s.state === "running") return null;
-  if (s.state !== "exited" || s.exitCode == null) return SUPERVISION_LOST;
-  const { state: _, exitCode, network: _network, ...merge } = s;
-  return {
-    status: exitCode === 0 ? "completed" : "failed",
-    exitCode,
-    ...(Object.keys(merge).length && { merge }),
-  };
+  if (s.state !== "exited") return SUPERVISION_LOST;
+  const { state: _, exitCode, timedOut, network: _network, ...merge } = s;
+  const report = Object.keys(merge).length ? { merge } : {};
+  if (timedOut && exitCode === null) return { status: "timed_out", exitCode: 124, ...report };
+  if (exitCode == null) return SUPERVISION_LOST;
+  return { status: exitCode === 0 ? "completed" : "failed", exitCode, ...report };
 }
 
 /**

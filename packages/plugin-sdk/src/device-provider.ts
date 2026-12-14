@@ -555,6 +555,11 @@ export interface ExecStatus extends ExecWriteMerge {
    * outcome is unknown (a suspended or paused instance).
    */
   exitCode?: number | null;
+  /**
+   * Only for `exited` with `exitCode: null`, when the provider confirmed that its timeout
+   * ended the command. Omit for cancellation, uncertain exits and ordinary exit code 124.
+   */
+  timedOut?: true;
   /** What the command met on the private network so far ({@link ExecResult.network}). */
   network?: ExecNetworkReport;
 }

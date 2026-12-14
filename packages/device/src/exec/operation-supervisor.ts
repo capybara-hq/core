@@ -1689,6 +1689,9 @@ export class MacOperationSupervisor {
       return {
         state: "exited",
         exitCode: e.stop?.outcome === "stopped" ? null : e.result.exitCode,
+        ...(e.stop?.outcome !== "stopped" && e.result.timedOut && e.result.exitCode === null
+          ? { timedOut: true as const }
+          : {}),
         ...mergeOf(e.result),
         ...(e.result.network && { network: e.result.network }),
       };

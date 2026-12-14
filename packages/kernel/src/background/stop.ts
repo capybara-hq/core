@@ -278,8 +278,8 @@ export class BackgroundTaskStopper {
           const status = await commandStatus(bg, original, ref, sig).catch(() => null);
           let to: BackgroundFinish = { status: "stopped" };
           if (status?.state === "exited") {
-            const { state: _, exitCode, network: _n, ...merge } = status;
-            if (!killed && exitCode != null) to = statusEnd(status) ?? to;
+            const { state: _, exitCode, timedOut, network: _n, ...merge } = status;
+            if (!killed && (timedOut || exitCode != null)) to = statusEnd(status) ?? to;
             else if (Object.keys(merge).length) to = { ...to, merge };
           }
           const lines = summaryLines(

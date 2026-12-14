@@ -653,6 +653,7 @@ function parseStatusResult(result: unknown): ExecStatus {
   keys(r, [
     "state",
     "exitCode",
+    "timedOut",
     "network",
     "dropped",
     "droppedCount",
@@ -674,6 +675,11 @@ function parseStatusResult(result: unknown): ExecStatus {
     if (r.exitCode !== null && !Number.isSafeInteger(r.exitCode))
       throw new DeviceProtocolError('field "exitCode" must be an integer or null');
     out.exitCode = r.exitCode as number | null;
+  }
+  if (Object.hasOwn(r, "timedOut")) {
+    if (r.timedOut !== true || out.state !== "exited" || out.exitCode !== null)
+      throw new DeviceProtocolError('field "timedOut" requires true, exited and a null exit code');
+    out.timedOut = true;
   }
   if (r.network !== undefined) out.network = wire(() => parseExecNetworkReport(r.network));
   return r.state === "exited" ? { ...out, ...parseExecWriteMerge(r) } : out;
