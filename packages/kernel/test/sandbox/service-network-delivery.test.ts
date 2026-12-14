@@ -506,6 +506,36 @@ it("binds the authenticated owner to live approvals, retries a lost receipt and 
     });
     await delivery.deliver(await job());
     expect(sent.at(-1)?.scopes.map((s) => s.conversationId)).toEqual(["two"]);
+    // Remembering the destination in a completed run permits a new conversation's
+    // first navigation without another approval. Each viewer still has its own route.
+    await sql`
+      INSERT INTO capybara.device_private_hosts(id, org_id, device_id, host, approval_id, granted_by)
+      VALUES ('remembered','o','d','10.0.0.1:443','one','a');
+      UPDATE capybara.approvals SET scope='always',
+        detail=detail || '{"rememberedHostId":"remembered"}'::jsonb WHERE id='one';
+    `.execute(raw);
+    await ensure("one");
+    await ensure("other");
+    const first = await tx.run(() => delivery.route(call));
+    const other = { ...call, conversationId: "other" };
+    const second = await tx.run(() => delivery.route(other));
+    expect(first?.scopeId).toBeTruthy();
+    expect(second).toMatchObject({ conversationId: "other", scopeId: expect.any(String) });
+    expect(second?.scopeId).not.toBe(first?.scopeId);
+    expect(sent.at(-1)?.scopes.find((s) => s.scopeId === second?.scopeId)?.hosts).toEqual([
+      "10.0.0.1:443",
+    ]);
+    await expect(
+      tx.run(() =>
+        delivery.route({ ...viewer, conversationId: "other", viewerScopeId: first?.scopeId ?? "" }),
+      ),
+    ).rejects.toThrow();
+    await sql`UPDATE capybara.device_private_hosts SET revoked_at=now() WHERE id='remembered'`.execute(
+      raw,
+    );
+    await delivery.deliver(await job());
+    expect(sent.at(-1)?.scopes.map((s) => s.conversationId)).toEqual(["two"]);
+    expect(await tx.run(() => delivery.route(other))).toBeUndefined();
     await tx.run(async () => {
       await db
         .updateTable("device_machines")

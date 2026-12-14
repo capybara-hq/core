@@ -457,7 +457,7 @@ it("only an interactive owner can approve the Browser's private host for this ex
   expect(await browserPrivateHosts(db, who)).toEqual([{ id: req.id, host }]);
   expect(await browserPrivateHosts(db, { ...who, conversationId: randomUUID() })).toEqual([]);
 });
-it("remembers a Browser destination per approving conversation and never revives an old grant", async () => {
+it("remembers a Browser destination across owner conversations and never revives a revoked grant", async () => {
   const host = "db.test:8445";
   const ask = async (subject = deviceId) => {
     const conversationId = randomUUID(),
@@ -512,6 +512,7 @@ it("remembers a Browser destination per approving conversation and never revives
   expect(live).toEqual([{ id: expect.any(String), host }]);
   expect(await second.hosts()).toEqual(live);
   const staleDuring = await ask();
+  expect(await staleDuring.hosts()).toEqual(live);
   await db.deleteFrom("approvals").where("org_id", "=", orgId).where("id", "=", first.id).execute();
   expect(await second.hosts()).toEqual(live);
   expect(
@@ -527,8 +528,9 @@ it("remembers a Browser destination per approving conversation and never revives
   expect(await third.hosts()).not.toEqual(live);
   expect((await staleDuring.decide("once")).statusCode).toBe(409);
   expect((await staleDuring.decide("always")).statusCode).toBe(409);
-  expect(await staleDuring.hosts()).toEqual([]);
-  expect(await second.hosts()).toEqual([]);
+  // Rejected stale asks cannot revive the old ID. The fresh device grant applies to both.
+  expect(await staleDuring.hosts()).toEqual(await third.hosts());
+  expect(await second.hosts()).toEqual(await third.hosts());
 
   const subject = randomUUID();
   await db

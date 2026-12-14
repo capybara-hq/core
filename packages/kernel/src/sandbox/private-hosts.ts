@@ -318,8 +318,8 @@ function viewOf(r: {
   };
 }
 
-/** Only the exact conversation's human decisions can authorize a private Browser context.
- * A remembered approval needs its live host row. A once-only decision ends with its run. */
+/** A remembered destination follows the owner and device. Only the destination
+ * crosses conversations. A once-only decision stays with its originating run. */
 export async function browserPrivateHosts(
   db: KernelSchemaDb,
   input: { orgId: string; deviceId: string; accountId: string; conversationId: string },
@@ -329,7 +329,7 @@ export async function browserPrivateHosts(
   if (!current) return [];
   const rows = await db
     .selectFrom("approvals as a")
-    .innerJoin("conversations as c", "c.id", "a.conversation_id")
+    .innerJoin("conversations as c", "c.org_id", "a.org_id")
     .innerJoin("runs as r", "r.id", "a.run_id")
     .leftJoin("device_private_hosts as h", (j) =>
       j
@@ -346,7 +346,7 @@ export async function browserPrivateHosts(
     .where("c.account_id", "=", accountId)
     .where("c.deleted_at", "is", null)
     .where("c.device_id", "=", deviceId)
-    .where("r.conversation_id", "=", conversationId)
+    .whereRef("r.conversation_id", "=", "a.conversation_id")
     .where("r.trigger_account_id", "=", accountId)
     .where("r.automation_run_id", "is", null)
     .where("a.kind", "=", "network")
@@ -355,15 +355,18 @@ export async function browserPrivateHosts(
     .where("a.decided_by", "=", accountId)
     .where((eb) =>
       eb.or([
-        eb("h.id", "is not", null),
+        eb.and([eb("a.scope", "=", "always"), eb("h.id", "is not", null)]),
         eb.and([
           eb("a.scope", "=", "once"),
+          eb("a.conversation_id", "=", conversationId),
           eb("r.status", "in", ["running", "queued", "waiting"]),
         ]),
       ]),
     )
     .execute();
-  return rows.flatMap((r) => {
+  const destinations: { id: string; host: string }[] = [];
+  const remembered = new Set<string>();
+  for (const r of rows) {
     const d = r.detail as {
       sessionConfirmed?: boolean;
       class?: string;
@@ -380,11 +383,17 @@ export async function browserPrivateHosts(
       d.epoch !== current.ceiling.epoch ||
       !Array.isArray(d.grantedHosts)
     )
-      return [];
-    return d.grantedHosts.flatMap((host) => {
-      if (!exactBrowserHost(host)) return [];
-      if (r.scope === "always" && r.hostId && r.host === host) return [{ id: r.hostId, host }];
-      return r.scope === "once" ? [{ id: r.id, host }] : [];
-    });
-  });
+      continue;
+    for (const host of d.grantedHosts) {
+      if (!exactBrowserHost(host)) continue;
+      // Concurrent approvals can refer to the same row. Count it once so
+      // duplicate evidence cannot rotate an existing conversation's profile.
+      if (r.scope === "always" && r.hostId && r.host === host && !remembered.has(r.hostId)) {
+        remembered.add(r.hostId);
+        destinations.push({ id: r.hostId, host });
+      }
+      if (r.scope === "once") destinations.push({ id: r.id, host });
+    }
+  }
+  return destinations;
 }

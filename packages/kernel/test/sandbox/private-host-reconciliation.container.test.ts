@@ -69,7 +69,7 @@ it("competing approvals share one host, and withdrawal on A reaches the machine 
   const replacement = await hosts(second);
   expect(replacement).toEqual([{ id: expect.any(String), host: DB }]);
   expect(replacement[0]?.id).not.toBe(hostId);
-  expect(await hosts(first)).toEqual([]);
+  expect(await hosts(first)).toEqual(replacement);
 });
 
 it("rejects an approval from an older machine consent revision without remembering the host", async () => {
