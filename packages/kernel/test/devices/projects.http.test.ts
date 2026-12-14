@@ -876,7 +876,8 @@ describe("device projects", () => {
     await expect(outside).rejects.not.toMatchObject({
       message: expect.stringContaining("private provider detail"),
     });
-    expect(seen.at(-1)).toEqual({ op: "list", path: "/etc" });
+    // The kernel checks the workspace boundary before calling the provider.
+    expect(seen).toHaveLength(2);
     expect(
       await withOrgScope(orgId, () =>
         service.add(orgId, d.accountId, id, { path: "", name: "ws" }),

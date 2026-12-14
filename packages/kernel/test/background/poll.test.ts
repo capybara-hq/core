@@ -1054,7 +1054,8 @@ describe("exact background revocation through the outbox and the worker", () => 
       launch: false,
     });
     const profiles = k.app.get(PermissionProfilesService);
-    // the person selects Full with consent to the displayed scope; the first task starts under it
+    await f.confirmDelegation();
+    // The first task starts with Full access to the displayed scope.
     const preview = await withOrgScope(f.orgId, () =>
       k.app.get(PermissionFacts).scope(f.orgId, f.deviceId, null, null),
     );
@@ -1078,17 +1079,18 @@ describe("exact background revocation through the outbox and the worker", () => 
     const intentOf = async (taskId: string) => {
       const task = await f.db
         .selectFrom("background_tasks")
-        .select("operation_id")
+        .select(["operation_id", "profile_revision"])
         .where("id", "=", taskId)
         .executeTakeFirstOrThrow();
-      return f.db
+      const intent = await f.db
         .selectFrom("sandbox_operation_intents")
         .selectAll()
         .where("operation_id", "=", task.operation_id as string)
         .executeTakeFirstOrThrow();
+      return { ...intent, profileRevision: task.profile_revision };
     };
-    expect((await intentOf(fullTask)).scope).toMatchObject({ profile: "full-access" });
-    expect((await intentOf(restrictedTask)).scope).toMatchObject({ profile: "approve-for-me" });
+    expect((await intentOf(fullTask)).profileRevision).toBe(revision);
+    expect((await intentOf(restrictedTask)).profileRevision).toBe(revision + 1);
     await f.db.updateTable("runs").set({ status: "completed" }).where("id", "=", f.runId).execute();
     await withOrgScope(f.orgId, () =>
       k.app.get(OrgSettingsService).update(f.orgId, { outsideSandbox: "off" }, ownerAccount().id),

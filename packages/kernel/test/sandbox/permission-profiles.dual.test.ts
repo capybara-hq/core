@@ -564,7 +564,7 @@ describe("a dial-in device's project outside its fixed workspace", () => {
       (f): f is KernelReq =>
         f.type === "req" &&
         f.op === "readFile" &&
-        String((f.args as { path?: string }).path).startsWith(PROJECT),
+        (f.args as { path?: string }).path === `${PROJECT}/README.md`,
     );
     expect(first).toBeDefined();
     expect(first?.args).toMatchObject({

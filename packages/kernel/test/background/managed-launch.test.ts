@@ -48,7 +48,7 @@ import { truncateTables } from "../helpers/db.js";
 import { asUser, cookieJar } from "../helpers/http.js";
 import { accountsFor } from "../helpers/identity.js";
 import { seedInstalledEvidence } from "../helpers/installed-evidence.js";
-import { managedCapabilities } from "../helpers/managed-background.js";
+import { enrollManagedOwner, managedCapabilities } from "../helpers/managed-background.js";
 import { recordingDeviceContext } from "../helpers/managed-tool-stubs.js";
 import { MODEL_PLUGINS_CONFIG } from "../helpers/model-plugins.js";
 import { enableModelProviders, startKernel, type TestKernel } from "../helpers/runs.js";
@@ -178,7 +178,7 @@ function managedProvider() {
   return { calls, launched, stops, observations, hooks, impl };
 }
 
-async function createOrg(): Promise<{ orgId: string; agentId: string; conversationId: string }> {
+async function createOrg() {
   const req = asUser(k.http, cookieJar());
   expect(
     (
@@ -211,6 +211,7 @@ async function createOrg(): Promise<{ orgId: string; agentId: string; conversati
     payload: { agentId },
   });
   return {
+    req,
     orgId,
     agentId,
     conversationId: (conv.json() as { conversation: { id: string } }).conversation.id,
@@ -219,7 +220,7 @@ async function createOrg(): Promise<{ orgId: string; agentId: string; conversati
 
 /** One org, one local device running instance, one root conversation with one running run. */
 async function fixture(opts: { project?: string } = {}) {
-  const { orgId, agentId, conversationId } = await createOrg();
+  const { orgId, agentId, conversationId, req } = await createOrg();
   const db = kernelDb(raw);
   const provider = managedProvider();
   k.app.get(DeviceProviders).register({ plugin: PROVIDER, version: "test-1", impl: provider.impl });
@@ -235,21 +236,10 @@ async function fixture(opts: { project?: string } = {}) {
       name: "Laptop",
     })
     .execute();
-  await db
-    .insertInto("device_machines")
-    .values({
-      org_id: orgId,
-      device_id: deviceId,
-      account_id: owner.id,
-      credential_hash: randomUUID(),
-      name: "Laptop",
-      os: "darwin",
-      arch: "arm64",
-    })
-    .execute();
+  const { workspace, confirmDelegation } = await enrollManagedOwner(db, orgId, deviceId, owner.id);
   await db
     .updateTable("conversations")
-    .set({ device_id: deviceId })
+    .set({ device_id: deviceId, permission_profile: "request-approval" })
     .where("id", "=", conversationId)
     .execute();
   if (opts.project) {
@@ -267,7 +257,7 @@ async function fixture(opts: { project?: string } = {}) {
     await sql`UPDATE capybara.conversations SET project_name = 'app',
       project_path = ${opts.project} WHERE id = ${conversationId}`.execute(raw);
   }
-  const roots = { ...DEFAULT_SANDBOX_ROOTS, workspace: "/work" };
+  const roots = { ...DEFAULT_SANDBOX_ROOTS, workspace };
   await db
     .insertInto("device_instances")
     .values({
@@ -436,6 +426,8 @@ async function fixture(opts: { project?: string } = {}) {
   const jobs = () => added;
   return {
     inOrg: <T>(call: () => T) => withOrgScope(orgId, call),
+    confirmDelegation: () => confirmDelegation((o) => req(o), conversationId),
+    workspace,
     orgId,
     deviceId,
     conversationId,
@@ -519,8 +511,8 @@ describe("managed background launch identity", () => {
       instance_provider: PROVIDER,
       instance_provider_version: "test-1",
       instance_generation: String(GENERATION),
-      working_root: "/work",
-      output_path: `/work/.capybara/tasks/${row.id}.out`,
+      working_root: f.workspace,
+      output_path: managedTaskArtifactPath(f.workspace, row.id),
       execution_ref: null,
     });
     expect(seenAtDispatch.input_digest).toMatch(/\S/);
@@ -530,10 +522,10 @@ describe("managed background launch identity", () => {
     expect(seenAtDispatch.retain_until).not.toBeNull();
     const [call] = f.provider.calls;
     expect(deviceExecTagTime(call?.tag ?? "")).not.toBeNull();
-    expect(call?.cwd).toBe("/work");
+    expect(call?.cwd).toBe(f.workspace);
     expect(call?.background).toMatchObject({
       taskId: row.id,
-      outputPath: `/work/.capybara/tasks/${row.id}.out`,
+      outputPath: managedTaskArtifactPath(f.workspace, row.id),
       retainUntilMs: row.retain_until?.getTime(),
     });
     expect(row.launch_state).toBe("acknowledged");
@@ -543,7 +535,7 @@ describe("managed background launch identity", () => {
     expect(i?.state).toBe("background-running");
     expect(i?.execution_ref).toEqual(row.execution_ref);
     expect(i?.result).toBeNull();
-    expect(textOf(result)).toContain(`Output: /work/.capybara/tasks/${row.id}.out`);
+    expect(textOf(result)).toContain(`Output: ${managedTaskArtifactPath(f.workspace, row.id)}`);
     // a retry of the acknowledged call returns the recorded ref without a new start
     await f.reclaim();
     expect(textOf(await f.run({ command: "npm run dev" }))).toContain(row.id);
@@ -700,7 +692,7 @@ describe("managed background launch identity", () => {
         async (h, p, _i, signal) =>
           p.backgroundStart?.(h, {
             command: "npm run dev",
-            cwd: "/work",
+            cwd: f.workspace,
             timeoutMs: 1000,
             maxOutputBytes: 1024,
             taskId: row.id,
@@ -729,14 +721,14 @@ describe("managed background launch identity", () => {
     expect(f.provider.launched.size).toBe(1);
   });
 
-  it("a stop claimed before dispatch launches nothing and ends the reservation stopped", async () => {
+  it("a stop claimed before dispatch prevents both launch and intent publication", async () => {
     const f = await fixture();
     const intents = k.app.get(SandboxOperationIntents);
-    const admit = intents.admit.bind(intents);
-    const spy = vi.spyOn(intents, "admit").mockImplementation(async (ctx, invocation) => {
+    const begin = intents.begin.bind(intents);
+    const spy = vi.spyOn(intents, "begin").mockImplementation(async (...args) => {
       const row = await f.task();
       if (row) await k.app.get(BackgroundTaskStore).claimStop(row.id);
-      return admit(ctx, invocation);
+      return begin(...args);
     });
     try {
       await expect(f.run({ command: "npm run dev" })).rejects.toThrow(/not started/);
@@ -744,8 +736,8 @@ describe("managed background launch identity", () => {
       spy.mockRestore();
     }
     expect(f.provider.calls).toHaveLength(0);
-    expect(await f.task()).toMatchObject({ status: "stopped", launch_state: "terminal" });
-    expect(await f.intent()).toMatchObject({ state: "revoked", outcome_unknown: false });
+    expect(await f.task()).toMatchObject({ status: "failed", launch_state: "terminal" });
+    expect(await f.intent()).toBeUndefined();
   });
 
   it("a stop claimed during an in-flight start attaches the ref to an owed exact cancellation", async () => {
@@ -821,10 +813,11 @@ describe("managed background launch identity", () => {
     const f = await fixture();
     await f.run({ command: "npm run dev" });
     await f.db.updateTable("runs").set({ status: "completed" }).where("id", "=", f.runId).execute();
-    // the real profile writer only bumps the root epoch; started work keeps its starting envelope
+    // Started work keeps its original authority across the profile change.
+    await f.confirmDelegation();
     await f.inOrg(() =>
       k.app.get(PermissionProfilesService).set(f.orgId, f.conversationId, owner.id, {
-        profile: "request-approval",
+        profile: "approve-for-me",
         expectedRevision: 0,
       }),
     );
@@ -865,9 +858,9 @@ describe("managed background launch identity", () => {
         command: "other",
         launch_state: "pending",
         operation_id: randomUUID(),
-        working_root: "/work",
+        working_root: f.workspace,
         retain_until: new Date(Date.now() + 86_400_000),
-        output_path: "/work/.capybara/tasks/bt_aaaaaa.out",
+        output_path: managedTaskArtifactPath(f.workspace, "bt_aaaaaa"),
         deadline_at: new Date(Date.now() + 60_000),
         sandbox_created_at: new Date(GENERATION),
       })
@@ -992,8 +985,8 @@ describe("managed background launch identity", () => {
         description: "d",
         command: "serve",
         operationId: randomUUID(),
-        workingRoot: "/work",
-        outputPath: managedTaskArtifactPath("/work", id),
+        workingRoot: f.workspace,
+        outputPath: managedTaskArtifactPath(f.workspace, id),
         startedAt: new Date(now),
         deadlineAt: new Date(now + 60_000),
         retainUntil: new Date(now + 120_000),
@@ -1026,7 +1019,7 @@ describe("managed background launch identity", () => {
     expect(textOf(result)).toContain("lowered");
   });
 
-  it("places the artifact under a project outside the workspace when neither workspace nor tmp is writable", async () => {
+  it("places the artifact under the project even when the workspace is writable", async () => {
     const project = "/home/owner/app";
     const f = await fixture({ project });
     await f.run({ command: "npm run dev" });
@@ -1035,6 +1028,7 @@ describe("managed background launch identity", () => {
     const [call] = f.provider.calls;
     if (!call) throw new Error("no start");
     expect(call.rules.writeRoots).toContain(project);
+    expect(call.rules.writeRoots).toContain(f.workspace);
     expect(call.cwd).toBe(project);
     expect(call.background?.outputPath).toBe(`${project}/.capybara/tasks/${row.id}.out`);
     expect(row.output_path).toBe(call.background?.outputPath);
@@ -1062,7 +1056,7 @@ describe("managed background launch identity", () => {
     expect(
       await f.db.selectFrom("sandbox_operation_intents").select("operation_id").execute(),
     ).toHaveLength(1);
-    expect(f.provider.calls[0]?.rules.writeRoots).toContain("/work");
+    expect(f.provider.calls[0]?.rules.writeRoots).toContain(f.workspace);
   });
 
   it("a start the provider answers with a ToolError is refused with the kernel's reason (#903)", async () => {
@@ -1124,7 +1118,7 @@ describe("managed background launch identity", () => {
     const project = "/home/owner/app";
     const f = await fixture({ project });
     const store = k.app.get(BackgroundTaskStore);
-    // neither the device workspace nor tmp is writable: only the project is
+    // Neither path is the project's working root or this enrollment's workspace.
     for (const root of ["/work", "/tmp"]) {
       await f.reclaim();
       const claim = await f.claimFor();

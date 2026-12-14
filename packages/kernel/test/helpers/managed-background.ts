@@ -63,6 +63,59 @@ export const managedCapabilities = {
 export const MANAGED_GENERATION = 1700000000000;
 export const MANAGED_PROVIDER = "@managed-consumer-test";
 
+/** Keep the report, enrollment and free-mode root on the same owner machine. */
+export async function enrollManagedOwner(
+  db: KernelSchemaDb,
+  orgId: string,
+  deviceId: string,
+  accountId: string,
+) {
+  const machineId = randomUUID();
+  const epoch = randomUUID();
+  const consent = { epoch, revision: 1, outsideSandbox: false, hostServices: false };
+  await db
+    .insertInto("device_machines")
+    .values({
+      id: machineId,
+      org_id: orgId,
+      device_id: deviceId,
+      account_id: accountId,
+      credential_hash: randomUUID(),
+      name: "Laptop",
+      os: "darwin",
+      arch: "arm64",
+      consent: JSON.stringify(consent),
+      consent_revision: consent.revision,
+    })
+    .execute();
+  const report = await managedCapabilities.report();
+  await db
+    .updateTable("devices")
+    .set({ report: JSON.stringify(report) })
+    .where("org_id", "=", orgId)
+    .where("id", "=", deviceId)
+    .execute();
+  return {
+    workspace: `${report.home}/.capybara/workspace/${deviceId}`,
+    async confirmDelegation(req: OwnerHttp, conversationId: string) {
+      const grant = await req({
+        method: "POST",
+        url: `/api/v1/orgs/${orgId}/devices/${deviceId}/delegations`,
+        payload: {
+          machineId,
+          epoch,
+          ceilingRevision: consent.revision,
+          conversationId,
+          expectedRevision: 0,
+          kinds: [],
+          expiresAt: Date.now() + 3_600_000,
+        },
+      });
+      expect(grant.statusCode).toBe(201);
+    },
+  };
+}
+
 export function barrier() {
   let resolve!: () => void;
   const promise = new Promise<void>((r) => {
@@ -344,25 +397,15 @@ export async function managedTaskFixture(opts: {
       name: "Laptop",
     })
     .execute();
-  if (provider.impl.declarations.owner)
-    await db
-      .insertInto("device_machines")
-      .values({
-        org_id: orgId,
-        device_id: deviceId,
-        account_id: opts.accountId,
-        credential_hash: randomUUID(),
-        name: "Laptop",
-        os: "darwin",
-        arch: "arm64",
-      })
-      .execute();
+  const machine = provider.impl.declarations.owner
+    ? await enrollManagedOwner(db, orgId, deviceId, opts.accountId)
+    : undefined;
   await db
     .updateTable("conversations")
-    .set({ device_id: deviceId })
+    .set({ device_id: deviceId, ...(machine && { permission_profile: "request-approval" as const }) })
     .where("id", "=", conversationId)
     .execute();
-  const roots = { ...DEFAULT_SANDBOX_ROOTS, workspace: "/work" };
+  const roots = { ...DEFAULT_SANDBOX_ROOTS, workspace: machine?.workspace ?? "/work" };
   await db
     .insertInto("device_instances")
     .values({
@@ -538,6 +581,10 @@ export async function managedTaskFixture(opts: {
   const http: OwnerHttp = (o) => req(o);
   return {
     req: http,
+    async confirmDelegation() {
+      if (!machine) throw new Error("Missing owner enrollment");
+      await machine.confirmDelegation(http, conversationId);
+    },
     db,
     orgId,
     agentId,

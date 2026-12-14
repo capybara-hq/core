@@ -343,7 +343,7 @@ describe("device services", () => {
         deviceId,
         "fake-ext.echo",
         { id: "generation" },
-        {},
+        { declarations: provider.declarations },
         signal(),
         dispatch,
       ),
@@ -986,11 +986,14 @@ describe("refresh after an allowlist change", () => {
     await services.ensure(use(), spec(), signal());
     await setHosts(["example.com"]);
     const signals: AbortSignal[] = [];
-    const gate = Promise.withResolvers<void>();
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
     const stat = provider.stat.bind(provider);
     provider.stat = async (h, args, sig) => {
       signals.push(sig);
-      await gate.promise;
+      await gate;
       return stat(h, args, sig);
     };
     const ac = new AbortController();
@@ -1001,7 +1004,7 @@ describe("refresh after an allowlist change", () => {
     ).length;
     ac.abort(new Error("caller gave up"));
     expect(signals[0]?.aborted).toBe(false);
-    gate.resolve();
+    release();
     // the update completes and is recorded, and the ifRunning ensure after it runs on its own
     // budget although the caller's signal is spent (a provider restarts the service there)
     expect((await refreshed)?.state).toBe("running");
