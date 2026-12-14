@@ -3,7 +3,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { MAX_DEVICE_LIST_ENTRIES } from "@capybara-hq/plugin-sdk";
+import { DEFAULT_SANDBOX_ROOTS, MAX_DEVICE_LIST_ENTRIES } from "@capybara-hq/plugin-sdk";
 import { startTestPostgres, startTestRedis, type TestContainer } from "@capybara-hq/testing";
 import { Redis } from "ioredis";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
@@ -60,7 +60,7 @@ const ROOT = `${HOME}/app`;
 /** 250 files in `big`, more than one listing answers. */
 const BIG = Array.from({ length: 250 }, (_, i) => `f${String(i).padStart(3, "0")}.txt`);
 
-/** A project outside the owner's home (the browse ceiling): no scope rooted there exists. */
+/** A project outside the owner's home. */
 const OUTSIDE = "/srv/elsewhere";
 
 /** The fake machine's directories: absolute path → entries (a name ending in `/` is a directory). */
@@ -181,8 +181,8 @@ function answering(req: KernelReq): Answer {
   const p = args.path as string;
   switch (req.op) {
     case "resume":
-      return "resumed";
-    case "browseList": {
+      return { state: "resumed" };
+    case "list": {
       if (p.endsWith("/denied"))
         return { error: { kind: "scopeDenied", message: "machine says no" } };
       if (p.endsWith("/flaky")) return { error: { kind: "error", message: "EIO on the machine" } };
@@ -199,7 +199,7 @@ function answering(req: KernelReq): Answer {
       );
       return { entries: entries.slice(0, limit), truncated: entries.length > limit };
     }
-    case "browseStat": {
+    case "stat": {
       if (p.endsWith("/denied.ts")) return { error: { kind: "scopeDenied", message: "no" } };
       if (p.endsWith("/flaky")) return { error: { kind: "error", message: "EIO on the machine" } };
       if (TREE[p] !== undefined) return { size: 0, isDir: true };
@@ -215,10 +215,23 @@ function answering(req: KernelReq): Answer {
 
 /** Connects the machine (its hello reports `home`) and waits until its lease and report are stored. */
 async function connect(d: { deviceId: string; credential: string }) {
-  const machine = new FakeMachine(url, d.credential, answering, { hello: false });
+  const roots = {
+    ...DEFAULT_SANDBOX_ROOTS,
+    workspace: `${HOME}/.capybara/workspace/${d.deviceId}`,
+  };
+  const machine = new FakeMachine(
+    url,
+    d.credential,
+    (req) => (req.op === "create" ? { roots } : answering(req)),
+    { hello: false },
+  );
   open.push(machine);
   await machine.opened;
-  machine.hello({ home: HOME });
+  machine.hello({
+    home: HOME,
+    consent: { epoch: randomUUID(), revision: 1, outsideSandbox: false, hostServices: false },
+  });
+  await machine.ready;
   await waitFor(
     async () => (await redis.get(deviceLeaseKey(d.deviceId))) !== null,
     10_000,
@@ -242,10 +255,7 @@ async function connect(d: { deviceId: string; credential: string }) {
 }
 
 const reqsOf = (m: FakeMachine, method: "list" | "stat") =>
-  m.frames.filter(
-    (f): f is KernelReq =>
-      f.type === "req" && f.op === `browse${method.charAt(0).toUpperCase()}${method.slice(1)}`,
-  );
+  m.frames.filter((f): f is KernelReq => f.type === "req" && f.op === method);
 type Listing = {
   entries: { name: string; path: string; kind: string; size?: number }[];
   truncated: boolean;
@@ -277,9 +287,14 @@ describe("device project files", () => {
     // started for its owner, then browsed as its owner, in a scope rooted at the project root
     const who = { orgId, deviceId: d.deviceId, accountId: d.accountId };
     expect(starts).toHaveBeenCalledWith(who, expect.anything(), { readRoots: [ROOT] });
-    // every check narrows to the project: the start, the browse, its admission and its claim
-    expect(resolves.mock.calls.length).toBeGreaterThanOrEqual(4);
-    for (const call of resolves.mock.calls) expect(call[2]).toEqual({ readRoots: [ROOT] });
+    // The start, the browse and each operation check the roots in the kernel.
+    expect(resolves.mock.calls).toHaveLength(3);
+    for (const [ctx, , narrow] of resolves.mock.calls) {
+      expect(ctx).toEqual(who);
+      expect(narrow).toEqual({ readRoots: [ROOT] });
+    }
+    for (const result of resolves.mock.results)
+      await expect(result.value).resolves.toMatchObject({ owner: true, readRoots: [ROOT] });
     expect(browses).toHaveBeenCalledWith(who, expect.any(Function), expect.anything(), {
       readRoots: [ROOT],
     });
@@ -287,11 +302,6 @@ describe("device project files", () => {
       {
         path: ROOT,
         limit: MAX_DEVICE_LIST_ENTRIES,
-        scope: expect.objectContaining({
-          deviceId: d.deviceId,
-          accountId: d.accountId,
-          readRoots: [ROOT],
-        }),
       },
     ]);
   });
@@ -533,13 +543,16 @@ describe("device project files", () => {
       .insertInto("device_projects")
       .values({ device_id: d.deviceId, name: "far", path: OUTSIDE, created_by: d.accountId })
       .execute();
+    const resolves = vi.spyOn(k.app.get(SandboxOperationAuthority), "resolveBrowseAdmission");
     await d.req({ method: "GET", url: filesUrl(d.deviceId, "far") });
     const lists = reqsOf(machine, "list");
     expect(lists.length).toBeGreaterThan(0);
     expect(lists.at(-1)?.args).toMatchObject({
       path: OUTSIDE,
-      scope: expect.objectContaining({ readRoots: [OUTSIDE] }),
     });
+    expect(resolves).toHaveBeenCalled();
+    for (const result of resolves.mock.results)
+      await expect(result.value).resolves.toMatchObject({ owner: true, readRoots: [OUTSIDE] });
   });
 
   it("a stored project path that is not normalized is a generic 500 without the path", async () => {
@@ -556,7 +569,7 @@ describe("device project files", () => {
     expect(reqsOf(machine, "list")).toEqual([]);
   });
 
-  it("a personal API token of the owner lists them; the owner's other org does not", async () => {
+  it("a personal API token can list files but only an owner session can reconfirm the project", async () => {
     const d = await owned();
     await connect(d);
     const { token } = await apiTokensFor(db).createPersonal(d.accountId, { name: "cli" });
@@ -567,6 +580,20 @@ describe("device project files", () => {
     });
     expect(pat.statusCode, pat.body).toBe(200);
     expect((pat.json() as Listing).entries.map((e) => e.path)).toContain("src/main.ts");
+    const confirm = {
+      method: "POST" as const,
+      url: `/api/v1/orgs/${orgId}/devices/${d.deviceId}/projects/confirm`,
+      payload: { name: "app", path: ROOT },
+    };
+    const denied = await k.http.inject({
+      ...confirm,
+      headers: { authorization: `Bearer ${token}` },
+    });
+    expect(denied.statusCode, denied.body).toBe(403);
+    expect(errCode(denied)).toBe("auth.session_required");
+    const confirmed = await d.req(confirm);
+    expect(confirmed.statusCode, confirmed.body).toBe(201);
+    expect(confirmed.json()).toEqual({ ...confirm.payload, needsConfirmation: false });
     const otherOrg = await createOrg(d.req, `Other ${randomUUID().slice(0, 6)}`);
     const res = await d.req({
       method: "GET",
@@ -579,6 +606,7 @@ describe("device project files", () => {
   it("statAll: files that exist pass; a missing path or a directory is missing; an escape is refused", async () => {
     const d = await owned();
     const machine = await connect(d);
+    const resolves = vi.spyOn(k.app.get(SandboxOperationAuthority), "resolveBrowseAdmission");
     const who = { orgId, accountId: d.accountId, deviceId: d.deviceId };
     expect(
       await statAll(who, ROOT, ["src/main.ts", "./README.md", "src", "gone.ts", "src/lib/"]),
@@ -608,14 +636,13 @@ describe("device project files", () => {
     const failed = await statAll(who, ROOT, ["flaky"]).catch((e: unknown) => e);
     expect(failed).toMatchObject({ code: "device.projects_unavailable" });
     expect((failed as Error).message).not.toContain("EIO");
-    // every stat ran in a scope rooted at the project
-    expect(
-      new Set(
-        reqsOf(machine, "stat").map((r) =>
-          JSON.stringify((r.args as { scope: { readRoots: string[] } }).scope.readRoots),
-        ),
-      ),
-    ).toEqual(new Set([JSON.stringify([ROOT])]));
+    // Every stat is admitted under the project root and carries read-only owner rules.
+    const stats = reqsOf(machine, "stat");
+    expect(resolves.mock.calls.length).toBeGreaterThanOrEqual(stats.length);
+    for (const result of resolves.mock.results)
+      await expect(result.value).resolves.toMatchObject({ owner: true, readRoots: [ROOT] });
+    for (const stat of stats)
+      expect(stat.args).toMatchObject({ rules: { writeRoots: [], privateHosts: [] } });
     // the project path is the kernel's own: one not normalized is an internal error
     await expect(statAll(who, `${ROOT}/`, ["alpha.ts"])).rejects.not.toHaveProperty("code");
     // more paths than one message references is an internal error, the device never asked

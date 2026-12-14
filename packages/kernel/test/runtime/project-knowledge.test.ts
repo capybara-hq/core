@@ -327,8 +327,12 @@ describe("project knowledge at run start", () => {
     const convId = await insertBound({ name: "etc", path: "/etc" });
     const roots = projectRoots(await run(convId, 1));
     expect(roots).toHaveLength(1);
-    // the fake device has no /etc: its answer, not a kernel-side outside_mode
-    expect(roots[0]?.payload.unavailable?.reason).toBe("gone");
+    // The provider refuses /etc but serves /tmp, where a missing directory is gone.
+    expect(roots[0]?.payload.unavailable?.reason).toBe("unreadable");
+    const missing = await insertBound({ name: "tmp", path: `/tmp/missing-${randomUUID()}` });
+    const missingRoots = projectRoots(await run(missing, 1));
+    expect(missingRoots).toHaveLength(1);
+    expect(missingRoots[0]?.payload.unavailable?.reason).toBe("gone");
   });
 
   it("a provider refusing a project path answers 422 device.project_refused with its reason", async () => {
