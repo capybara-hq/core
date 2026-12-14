@@ -37,6 +37,7 @@ import {
   observedServingClasses,
   principalDeferrals,
 } from "../src/isolation-load/host-metrics.js";
+import { modelLoadMembers } from "../src/isolation-load/infra.js";
 import {
   comparisonReplicas,
   orgLoad,
@@ -2359,4 +2360,20 @@ describe("isolated host metrics (task 1.2c)", () => {
       /\| isolation-load-connector \| 3 \| 2\.5 \| 2 \| 50\.00% \| 37\.50% \|/,
     );
   });
+});
+
+it("keeps concurrent and repeated model load members local to each driver call", async () => {
+  const members = modelLoadMembers();
+  const ids = ["one", "two", "one"];
+  const observed = await Promise.all(
+    ids.map((id) =>
+      members.run("org", id, async () => {
+        await Promise.resolve();
+        return members.read();
+      }),
+    ),
+  );
+  expect(observed).toEqual(ids.map((accountId) => ({ orgId: "org", accountId })));
+  expect(members.read()).toBeUndefined();
+  expect(() => members.run("org", "", async () => {})).toThrow("Missing driver member");
 });

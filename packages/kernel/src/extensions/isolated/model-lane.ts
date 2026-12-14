@@ -3,11 +3,15 @@ import { isDeepStrictEqual } from "node:util";
 import type { ImageGenerateResult, ModelCallOptions, ModelInfo } from "@capybara-hq/plugin-sdk";
 import { ApiError } from "../../errors.js";
 import { currentScope, withOrgScope } from "../../infra/database/org-scope.js";
-import type { KernelIsolationTestSeams } from "../../lifecycle/tokens.js";
+import {
+  KERNEL_ISOLATION_TEST_SEAMS,
+  type KernelIsolationTestSeams,
+} from "../../lifecycle/tokens.js";
 import { linkSignals } from "../../linked-signal.js";
 import { logContext } from "../../log-context.js";
 import { modelSchedulingForRun } from "../../runtime/run-execution.js";
 import { untilAborted } from "../../until-aborted.js";
+import { MODEL_FIXTURE_PLUGINS } from "../isolation-test-seam.js";
 import type { ExtensionPackageSection } from "../package.js";
 import { isolatedDeploymentSchema } from "./admission.js";
 import type { IsolatedInvocationGrant } from "./authorization.js";
@@ -110,6 +114,7 @@ function dispatch(
   method: Method,
   opts: Options,
   project: Projection | undefined,
+  readLoadMember?: () => Readonly<{ orgId: string; accountId: string }> | undefined,
 ) {
   const resolution = opts[MODEL_RESOLUTION] ?? refused();
   const orgId = opts.orgId;
@@ -133,7 +138,11 @@ function dispatch(
     (ambient?.kind !== "org" || scheduling.claim.orgId !== orgId || !scheduling.live())
   )
     refused();
-  const admission = scheduling?.admission;
+  // A real claim wins even when its account is absent. The load driver runs outside a claim.
+  const member = !scheduling && method === "stream" ? readLoadMember?.() : undefined;
+  if (member && (!member.accountId || member.orgId !== orgId || ambient?.kind !== "org")) refused();
+  const admission =
+    scheduling?.admission ?? (member && Object.freeze({ accountId: member.accountId }));
   const role = servingRole(host.roles);
   const started = performance.now();
   const deadline = Math.min(started + max, resolution.deadline ?? Infinity);
@@ -349,6 +358,12 @@ export function registryFixture(
     if (!info || info.id !== model || info.kind !== kind) throw modelError("invalid_request");
     return info;
   }
+  // bindModelFixture verifies the archive digest against both the host pin and lane before
+  // exposing this chat closure. The reader stays on the host, outside the descriptor and codec.
+  const readLoadMember =
+    section.name === MODEL_FIXTURE_PLUGINS.load
+      ? options[KERNEL_ISOLATION_TEST_SEAMS]?.readModelLoadMember
+      : undefined;
   return bindModelFixture(options, { sha512, review: { section } }, declarations, {
     sha512: digest,
     async list(opts: Options = {}) {
@@ -367,7 +382,7 @@ export function registryFixture(
         info,
         facts.mediaBytes,
         facts.idleMs,
-        dispatch(host, lanes, "stream", opts, project),
+        dispatch(host, lanes, "stream", opts, project, readLoadMember),
       );
     },
     async image(request, opts: Options) {
