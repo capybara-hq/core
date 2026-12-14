@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { sql } from "kysely";
 import { expect, it, vi } from "vitest";
+import { completedDebt } from "../../src/devices/debt-settlement.js";
 import { settleHostDebt } from "../../src/devices/enrollment-debt.js";
 import { confirmTree, reserveTree, sealPlacement } from "../../src/devices/grant-lifecycle.js";
 import { GrantRepair } from "../../src/devices/grant-repair.js";
@@ -69,6 +70,9 @@ it("archives under an inherited run fence and detaches old trees on logout witho
       ceilings,
       outbox,
       {} as never,
+    );
+    await sql`UPDATE capybara.device_machines SET boot_id=${randomUUID()},debt_commitment=repeat('a',64) WHERE org_id='o' AND id=${machineId}`.execute(
+      db.db,
     );
     expect(await dial.logOut({ ...owner, machineId })).toBe(true);
     const debts = () =>
@@ -152,6 +156,11 @@ it("archives under an inherited run fence and detaches old trees on logout witho
       .executeTakeFirstOrThrow();
     await decisions.retire(owner, retirement);
     expect(await debts()).toHaveLength(0);
+    expect(
+      await tx.run(() =>
+        completedDebt(db.db, { ...owner, machineId, newMachineId: fresh.machineId }),
+      ),
+    ).toBeUndefined();
     const original = await db
       .selectFrom("device_machines")
       .select("legacy_retirement")

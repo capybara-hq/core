@@ -133,6 +133,50 @@ function page(c: DebtChallenge, set: Locked, cursor: string | null, maxBytes: nu
   return last;
 }
 
+type CompletionIdentity = Origin & { newMachineId: string };
+
+function terminalMarker(k: CompletionIdentity, attempt: string, pin: string, bootId: string) {
+  const identity = createHash("sha256")
+    .update(
+      JSON.stringify([
+        "capybara-device/9/debt.complete",
+        k.orgId,
+        k.deviceId,
+        k.accountId,
+        k.machineId,
+        k.newMachineId,
+        attempt,
+        pin,
+        bootId,
+      ]),
+    )
+    .digest("hex");
+  return `complete:${attempt}:${identity}`;
+}
+
+/** The gateway holds the authenticated replacement locks. Re-send only the
+ * original confirmation lost after commit. Empty debt alone proves nothing. */
+export async function completedDebt(db: KernelSchemaDb, k: CompletionIdentity) {
+  const m = await origin(db, k);
+  if (
+    !m?.debt_commitment ||
+    !m.boot_id ||
+    m.debt_attempt ||
+    !m.debt_snapshot?.startsWith("complete:")
+  )
+    return;
+  const attempt = m.debt_snapshot.split(":")[1];
+  if (!attempt || terminalMarker(k, attempt, m.debt_commitment, m.boot_id) !== m.debt_snapshot)
+    return;
+  if ((await lockedWork(db, k)).work.size) return;
+  return {
+    type: "debt.complete" as const,
+    attempt,
+    machineId: k.machineId,
+    newMachineId: k.newMachineId,
+  };
+}
+
 /** Both calls run under device, authority and authenticated replacement locks.
  * The gateway rechecks the live connection and credential in both transactions. */
 export async function snapshotDebt(
@@ -287,6 +331,28 @@ export async function confirmDebt(
     if (result.numDeletedRows !== BigInt(ids.length)) throw Error("Debt bindings changed");
   }
   const complete = keys.size === set.work.size;
+  // Reuse the consumed snapshot slot for a terminal marker. Only this verified
+  // final transaction may create it, never owner retirement or an empty scan.
+  if (complete)
+    await db
+      .updateTable("device_machines")
+      .set({
+        debt_snapshot: terminalMarker(
+          { ...s, newMachineId: challenge.newMachineId },
+          challenge.attempt,
+          m.debt_commitment,
+          challenge.bootId,
+        ),
+        debt_cursor: null,
+      })
+      .where("org_id", "=", orgId)
+      .where("device_id", "=", deviceId)
+      .where("account_id", "=", s.accountId)
+      .where("id", "=", machineId)
+      .where("revoked_at", "is not", null)
+      .where("debt_attempt", "is", null)
+      .returning("id")
+      .executeTakeFirstOrThrow();
   await audit(db, {
     orgId,
     action: "device.enrollment_debt_settled",

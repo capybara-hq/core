@@ -7,7 +7,12 @@ import {
 } from "@capybara-hq/plugin-sdk";
 import { sql } from "kysely";
 import { expect, it } from "vitest";
-import { confirmDebt, type DebtSnapshot, snapshotDebt } from "../../src/devices/debt-settlement.js";
+import {
+  completedDebt,
+  confirmDebt,
+  type DebtSnapshot,
+  snapshotDebt,
+} from "../../src/devices/debt-settlement.js";
 import { confirmTree, reserveTree } from "../../src/devices/grant-lifecycle.js";
 import { DialInMachines } from "../../src/dial-in/machines.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
@@ -118,7 +123,9 @@ VALUES (${randomUUID()},'o','a','d','one','one',0,'exec','input',${tag},'{"priva
         .orderBy("id")
         .execute()
     ).map((h) => h.id);
-  return { db, bootId, begin, proof, commit, rows, ack, tag, pending };
+  const replay = (newMachineId: string = fresh.machineId) =>
+    tx.run(() => completedDebt(db.db, { ...owner, machineId, newMachineId }));
+  return { db, bootId, begin, proof, commit, rows, ack, tag, pending, replay };
 }
 it("accepts only the signed ordered subset on the original boot, then confirms the last tag", () =>
   withOrgScope("o", async () => {
@@ -185,4 +192,27 @@ it("rejects changed locked evidence and rotates bounded work pages across refusa
     const second = await begin(bootId, 700);
     expect(second.challenge.work).not.toEqual(first.challenge.work);
     expect(await rows()).toHaveLength(2);
+  }));
+
+it("redelivers a lost final confirmation only to the same replacement without repeating settlement", () =>
+  withOrgScope("o", async () => {
+    const { db, begin, commit, proof, replay, rows } = await logout();
+    const partial = await begin();
+    expect(await commit(partial, proof(partial, partial.challenge.work.slice(0, 1)))).toBe(false);
+    expect(await replay()).toBeUndefined();
+    const last = await begin();
+    expect(await commit(last, proof(last))).toBe(true);
+    const { attempt, newMachineId } = last.challenge;
+    const ack = { type: "debt.complete", attempt, newMachineId, machineId };
+    expect(await replay(randomUUID())).toBeUndefined();
+    expect(await replay()).toEqual(ack);
+    expect(await replay()).toEqual(ack);
+    expect(await commit(last, proof(last))).toBe(false);
+    expect(await rows()).toEqual([]);
+    await sql`INSERT INTO capybara.device_enrollment_debts(org_id,device_id,account_id,id,machine_id,epoch,boot_id,service,placement_id)
+ VALUES ('o','d','a','unexpected',${machineId},'test',${last.challenge.bootId},'local-agents.agents','new')`.execute(
+      db.db,
+    );
+    expect(await replay()).toBeUndefined();
+    expect(await rows()).toHaveLength(1);
   }));
