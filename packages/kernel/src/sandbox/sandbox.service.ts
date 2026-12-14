@@ -1134,6 +1134,7 @@ export class SandboxService {
         return { kind: "other_instance" };
       }
       if (!this.usable(row, p, null)) return { kind: "not_running", status: row.status };
+      if (await this.mustRetire(row, p)) return { kind: "not_running", status: "gone" };
       // A stat can wake a remotely paused device. Never send one for cleanup.
       if (!maintenance && !published(row)) {
         const result = await this.applyLimitsIfRunning({ deviceId, orgId: row.org_id }, signal);
@@ -2175,7 +2176,7 @@ export class SandboxService {
         // an instance whose mode or network must change goes through the exclusive lease
         const ready = (r: Row | undefined): r is Row & { handle: SandboxHandle } =>
           this.usable(r, p, gone) && !unsupportedNetwork(p, want) && !this.mustApply(r, want);
-        if (ready(row)) {
+        if (ready(row) && !(await this.mustRetire(row, p))) {
           const lease = await this.leases.tryShared(env, this.cap, token);
           if (lease) {
             if (intent) await this.clearIntent(env, token);
@@ -2279,7 +2280,7 @@ export class SandboxService {
     const env = ctx.deviceId;
     try {
       const row = await this.readRow(ctx);
-      if (!accept(row)) {
+      if (!accept(row) || (await this.mustRetire(row, p))) {
         await lease.release();
         return null;
       }
@@ -2524,7 +2525,7 @@ export class SandboxService {
     const owed = await this.operationIntents.owedRevocations(env, instance, INLINE_REVOKE_LIMIT);
     for (const row of owed) {
       try {
-        if (row.instance_id !== handle.id || p.version !== row.provider_version) continue;
+        if (row.legacy || row.instance_id !== handle.id || p.plugin !== row.provider) continue;
         const original = await this.operationIntents.originalHandle(row);
         // abort-any(rare): once per owed command stop
         await killTag(
@@ -2563,9 +2564,9 @@ export class SandboxService {
       signal.throwIfAborted();
       try {
         const row = await this.operationIntents.byTag(orgId, deviceId, tag);
-        if (row.revoke_acknowledged) continue;
+        if (row.revoke_acknowledged || row.owner_acknowledged_uncertain) continue;
         const entry = this.providers.forDevice(row.provider);
-        if (!entry || entry.plugin !== row.provider || entry.version !== row.provider_version)
+        if (!entry || entry.plugin !== row.provider || row.legacy)
           throw new Error("The original provider is unavailable");
         await killTag(entry.impl, await this.operationIntents.originalHandle(row), row.tag, signal);
         if (row.method === "exec")
@@ -3088,7 +3089,10 @@ export class SandboxService {
     const rules = baselineRules(p.impl.declarations, want.network);
     const createdAt = row.created_at.getTime();
     const fsResets = row.fs_resets;
-    if (handle && isInstance(row, gone) && row.status === "running") {
+    if (
+      handle &&
+      ((isInstance(row, gone) && row.status === "running") || (await this.mustRetire(row, p)))
+    ) {
       await this.destroyForReplacement(id, p, held, row, handle, fence, signal);
       const created = await this.createSettled(ctx, p, held, row, fence, signal, want);
       return { ...created, fsResets, info: { fresh: true, restarted: true }, fence };
@@ -3190,7 +3194,7 @@ export class SandboxService {
         intent.org_id !== row.org_id ||
         intent.instance_id !== handle.id ||
         intent.provider !== p.plugin ||
-        (intent.provider_version !== p.version && !intent.legacy)
+        intent.legacy
       )
         throw new SandboxOperationOutcomeUnknownError(
           "Cannot verify the original instance before resume",
@@ -3208,6 +3212,15 @@ export class SandboxService {
       if (intent.method === "exec") await this.operationIntents.acknowledgeRevocation(intent);
     }
     return "resume";
+  }
+
+  /** A retained filesystem can be attached to a new instance. Its retired processes cannot. */
+  private async mustRetire(row: Row, p: DeviceProviderEntry) {
+    return (
+      !servesDialIn(p) &&
+      !p.impl.declarations.owner &&
+      (await this.operationIntents.needsReplacement(row.org_id, row.device_id, row.created_at))
+    );
   }
 
   /** Destroy the exact instance with the current fence before replacing it on the same files. */
@@ -3675,7 +3688,7 @@ export class SandboxService {
 
   /** A dial-in destroy can return while the machine is offline or already on another generation. */
   private async recordDestruction(row: Row, p: DeviceProviderEntry): Promise<void> {
-    if (row.provider !== p.plugin || servesDialIn(p)) return;
+    if (row.provider !== p.plugin || servesDialIn(p) || p.impl.declarations.owner) return;
     await runOutsideTransaction(() =>
       this.operationIntents.recordDestruction(row.org_id, row.device_id, {
         provider: p.plugin,

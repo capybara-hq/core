@@ -35,6 +35,7 @@ import { TransactionHost } from "../../src/infra/database/transaction-host.js";
 import { OutboxService } from "../../src/infra/outbox/outbox.service.js";
 import { createLogger } from "../../src/log.js";
 import type { ExecutionClaim } from "../../src/runtime/run-execution.js";
+import { SandboxLeases } from "../../src/sandbox/leases.js";
 import { operationIdFor, SandboxOperationIntents } from "../../src/sandbox/operation-intents.js";
 import { SandboxOperationReconcileJob } from "../../src/sandbox/operation-reconcile.job.js";
 import { PermissionCeilingWrites } from "../../src/sandbox/permission-ceiling-writes.js";
@@ -470,6 +471,7 @@ const reconcileJob = (
     k.app.get(DeviceProviders),
     k.app.get(BackgroundTaskStore),
     k.app.get(BackgroundTaskStopper),
+    k.app.get(SandboxLeases),
     events,
   );
   // These direct deliveries bypass runJob, which normally enters the job payload's org.
@@ -1202,7 +1204,7 @@ describe("managed background launch identity", () => {
       await job.reconcile(f.operationId);
       expect(await f.intent()).toMatchObject({
         state: "revoked",
-        outcome_unknown: state === "too_old",
+        outcome_unknown: true,
         revoke_acknowledged: false,
       });
       expect(f.provider.calls).toHaveLength(1);
@@ -1213,7 +1215,7 @@ describe("managed background launch identity", () => {
     },
   );
 
-  it("does not recover a lost start through another provider revision", async () => {
+  it("recovers a lost start after an upgrade of the original provider", async () => {
     const f = await fixture();
     f.provider.hooks.afterEffect = async () => {
       throw new Error("lost");
@@ -1222,12 +1224,10 @@ describe("managed background launch identity", () => {
     k.app
       .get(DeviceProviders)
       .register({ plugin: PROVIDER, version: "changed", impl: f.provider.impl });
-    for (let i = 1; i < 4; i++) {
-      await reconcileJob(f.orgId).reconcile(f.operationId);
-      expect((await f.intent())?.reconcile_attempt).toBe(i);
-    }
+    await reconcileJob(f.orgId).reconcile(f.operationId);
+    expect((await f.intent())?.state).toBe("background-running");
     expect(f.provider.calls).toHaveLength(1);
-    expect(f.provider.observations).toEqual([]);
+    expect(f.provider.observations).toHaveLength(1);
   });
 
   it("a delayed start cannot resurrect a tag already settled by its worker", async () => {
@@ -1243,6 +1243,9 @@ describe("managed background launch identity", () => {
       await Promise.race([sent.promise, dispatch]);
       const job = reconcileJob(f.orgId);
       await job.reconcile(f.operationId);
+      expect(f.provider.observations).toEqual([]);
+      expect((await f.intent())?.state).toBe("dispatching");
+      await narrow({ orgId: f.orgId, deviceId: f.deviceId }, "device");
       await job.revoke(f.operationId);
       expect((await f.intent())?.revoke_acknowledged).toBe(true);
     } finally {
@@ -1278,7 +1281,7 @@ describe("managed background launch identity", () => {
 
 describe("durable stops on the original instance", () => {
   it.each(["acknowledged", "unconfirmed"] as const)(
-    "a destroyed instance cannot settle an %s start",
+    "a cloud destruction record cannot settle an %s enrolled start",
     async (kind) => {
       const f = await fixture();
       if (kind === "unconfirmed")
@@ -1335,10 +1338,10 @@ describe("durable stops on the original instance", () => {
     expect(await f.intent()).toMatchObject({
       state: "revoked",
       revoke_acknowledged: false,
-      revoke_attempt: 10,
+      revoke_attempt: 8,
     });
     f.provider.hooks.kill = undefined;
-    await job.revoke(f.operationId, 10);
+    await job.revoke(f.operationId, 8);
     expect((await f.intent())?.revoke_acknowledged).toBe(true);
     expect(new Set(f.provider.stops)).toEqual(new Set([f.provider.calls[0]?.tag]));
   });

@@ -16,6 +16,7 @@ import { TransactionHost } from "../../src/infra/database/transaction-host.js";
 import type { LockService } from "../../src/infra/lock/lock.service.js";
 import { OutboxService } from "../../src/infra/outbox/outbox.service.js";
 import { createLogger } from "../../src/log.js";
+import { SandboxLeases } from "../../src/sandbox/leases.js";
 import { SandboxOperationIntents } from "../../src/sandbox/operation-intents.js";
 import { SandboxOperationReconcileJob } from "../../src/sandbox/operation-reconcile.job.js";
 import { PermissionCeilingWrites } from "../../src/sandbox/permission-ceiling-writes.js";
@@ -111,6 +112,7 @@ const reconciler = (k: TestKernel) =>
     k.app.get(DeviceProviders),
     k.app.get(BackgroundTaskStore),
     k.app.get(BackgroundTaskStopper),
+    k.app.get(SandboxLeases),
   );
 
 const revokeOperation = (k: TestKernel, f: { orgId: string; operationId: string }) =>

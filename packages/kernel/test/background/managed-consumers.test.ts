@@ -21,6 +21,7 @@ import { TransactionHost } from "../../src/infra/database/transaction-host.js";
 import type { LockService } from "../../src/infra/lock/lock.service.js";
 import { OutboxService } from "../../src/infra/outbox/outbox.service.js";
 import { createLogger } from "../../src/log.js";
+import { SandboxLeases } from "../../src/sandbox/leases.js";
 import { SandboxOperationIntents } from "../../src/sandbox/operation-intents.js";
 import { SandboxOperationReconcileJob } from "../../src/sandbox/operation-reconcile.job.js";
 import { PermissionCeilingWrites } from "../../src/sandbox/permission-ceiling-writes.js";
@@ -550,8 +551,23 @@ describe("TaskStop and the stopper on managed tasks", () => {
     expect(await poller().pollOnce()).toBe(1);
     expect(await f.taskRow()).toMatchObject({ status: "stopped", launch_state: "terminal" });
     expect(f.provider.calls.stop).toEqual([f.provider.only().ref.tag]);
+    expect((await f.intent()).revoke_acknowledged).toBe(true);
     // a revocation's stop is told to the model: the durable wake is owed
     expect(ensureRuns(f.conversationId)).toHaveLength(1);
+  });
+
+  it("does not send a stop through another enrollment on the same generation", async () => {
+    const f = await fixture();
+    await f.db
+      .updateTable("sandbox_operation_intents")
+      .set({ instance_machine_id: randomUUID() })
+      .where("org_id", "=", f.orgId)
+      .where("operation_id", "=", f.operationId)
+      .execute();
+    await f.taskStop();
+    expect(f.provider.calls.stop).toEqual([]);
+    expect(await f.taskRow()).toMatchObject({ status: "running", launch_state: "cancel-pending" });
+    expect((await f.intent()).revoke_acknowledged).toBe(false);
   });
 
   it("a stop claimed before the ref settles through the acknowledged cancellation", async () => {
@@ -584,7 +600,7 @@ describe("TaskStop and the stopper on managed tasks", () => {
     await Promise.race([
       entered.promise,
       launch.then((result) => {
-        throw new Error("Launch ended before dispatch: " + result);
+        throw new Error(`Launch ended before dispatch: ${result}`);
       }),
     ]);
     const row = await f.taskRow();
@@ -604,6 +620,7 @@ describe("TaskStop and the stopper on managed tasks", () => {
       k.app.get(DeviceProviders),
       store,
       k.app.get(BackgroundTaskStopper),
+      k.app.get(SandboxLeases),
     );
     await withOrgScope(f.orgId, () => job.revoke(f.operationId));
     expect(await f.taskRow()).toMatchObject({ status: "stopped", launch_state: "terminal" });
@@ -1238,6 +1255,18 @@ async function owedClones(
         stopping_at: null,
       } as never)
       .execute();
+    await sql`insert into capybara.sandbox_operation_intents
+        (operation_id,org_id,account_id,device_id,ordinal,method,input_hash,tag,rules,epochs,
+         provider,provider_version,instance_id,instance_created_at,deadline,retain_until,state,
+         execution_id,instance_handle,instance_machine_id,execution_ref)
+      select ${operationId},org_id,account_id,${deviceId},ordinal,method,input_hash,${ref.tag},rules,epochs,
+         provider,provider_version,instance_id,instance_created_at,deadline,retain_until,state,
+         execution_id,instance_handle,(select id from capybara.device_machines
+           where org_id=${f.orgId} and device_id=${deviceId} and revoked_at is null),
+         ${JSON.stringify(ref)}::jsonb
+      from capybara.sandbox_operation_intents where org_id=${f.orgId} and operation_id=${f.operationId}`.execute(
+      f.db,
+    );
     ids.push(id);
   }
   return ids;
@@ -1271,6 +1300,18 @@ describe("owed stops of different devices are delivered side by side", () => {
         created_at: new Date(MANAGED_GENERATION),
         fs_status: "ready",
         had_instance: true,
+      })
+      .execute();
+    await f.db
+      .insertInto("device_machines")
+      .values({
+        org_id: f.orgId,
+        device_id: other,
+        account_id: owner.id,
+        credential_hash: randomUUID(),
+        name: "Other",
+        os: "darwin",
+        arch: "arm64",
       })
       .execute();
     // owed: one stop on the silent device (before the fixture's own task, also owed there) and

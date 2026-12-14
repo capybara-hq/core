@@ -25,6 +25,8 @@ import { PermissionAuthorityLock } from "../../src/sandbox/permission-authority-
 import { PermissionCeilingWrites } from "../../src/sandbox/permission-ceiling-writes.js";
 import { permissionScopeHash } from "../../src/sandbox/permission-facts.js";
 import { PermissionTransitions } from "../../src/sandbox/permission-transitions.js";
+import { DevicePrivateHosts } from "../../src/sandbox/private-hosts.js";
+import type { ServiceNetworks } from "../../src/sandbox/service-networks.js";
 import { NO_PUSH } from "../helpers/identity.js";
 import { migrateThrough } from "../migrations/migrate-through.js";
 
@@ -100,6 +102,7 @@ function replica(pool: ReturnType<typeof createDb>) {
     { publishAfterCommit: () => undefined },
   );
   return {
+    outbox,
     host,
     db,
     tasks: new BackgroundTaskStore(
@@ -146,7 +149,7 @@ afterAll(async () => {
   await pg?.stop();
 });
 beforeEach(async () => {
-  await sql`truncate capybara.background_tasks,capybara.sandbox_operation_payload_chunks,capybara.sandbox_operation_intents,capybara.permission_authority_epochs,capybara.outbox; update capybara.device_instances set handle='{"id":"original"}', created_at=to_timestamp(0.001);update capybara.runs set execution_id='execution-1',status='running'`.execute(
+  await sql`truncate capybara.device_instance_destructions,capybara.device_private_hosts,capybara.background_tasks,capybara.sandbox_operation_payload_chunks,capybara.sandbox_operation_intents,capybara.permission_authority_epochs,capybara.outbox; update capybara.device_instances set handle='{"id":"original"}', created_at=to_timestamp(0.001);update capybara.runs set execution_id='execution-1',status='running'`.execute(
     required(pools[0]),
   );
 });
@@ -228,16 +231,17 @@ const start = { command: "true", cwd: "/work", timeoutMs: 10000, maxOutputBytes:
 const signal = new AbortController().signal;
 const begin = (r: ReturnType<typeof replica>, input: unknown = start, i = invocation()) =>
   r.intents.begin(ctx, i, instance, "exec", input, "holder", signal);
-function worker(r: ReturnType<typeof replica>, impl: Partial<DeviceProvider>) {
+function worker(r: ReturnType<typeof replica>, impl: Partial<DeviceProvider>, live = false) {
   return new SandboxOperationReconcileJob(
     r.intents,
-    { forDevice: () => ({ plugin: "fake", version: "1", impl: impl as DeviceProvider }) },
+    { forDevice: () => ({ plugin: "fake", version: "new-version", impl: impl as DeviceProvider }) },
     r.tasks,
     {
       settleStopped: async (task) => {
         await r.tasks.finish(task.id, { status: "stopped" }, { launchState: "terminal" });
       },
     },
+    { holderLive: async () => live },
   );
 }
 it("an unknown outcome settles by status on the original tag and the command runs once", async () => {
@@ -270,14 +274,14 @@ it("an unknown outcome settles by status on the original tag and the command run
   await expect(begin(b(), { ...start, command: "false" })).rejects.toThrow("different input");
 });
 it.each(["unknown", "too_old"] as const)(
-  "a foreground %s answer is failed without replay",
+  "a foreground %s answer remains uncertain without replay",
   async (state) => {
     const { row } = await begin(a());
     await a().intents.unknown(row);
     await worker(b(), { backgroundStatus: async () => ({ state }) }).reconcile(row.operation_id);
     const replay = await begin(a());
     expect(replay.fresh).toBe(false);
-    expect(replay.row.outcome_unknown).toBe(state === "too_old");
+    expect(replay.row.outcome_unknown).toBe(true);
     expect(replay.row.revoke_acknowledged).toBe(false);
     expect(replay.row.state).toBe("revoked");
     await b().intents.acknowledgeRevocation({ ...row, device_id: "wrong" });
@@ -367,15 +371,48 @@ it("revocation kills tagged background work across replicas, reowing a lost rece
     signal,
   );
   await a().intents.acknowledgeBackground(row, new Date(now).toISOString());
-  await b().host.run(async () => {
-    await b().lock.acquire(subject, { kind: "write", level: "device" });
-    await b().intents.oweKill({
+  const foreground = await begin(a(), start, { ...i, ordinal: 1 });
+  await sql`insert into capybara.device_private_hosts(id,org_id,device_id,host,granted_by) values ('00000000-0000-4000-8000-000000000001','org','device','private.test','owner')`.execute(
+    required(pools[1]),
+  );
+  const other = b();
+  const privateHosts = new DevicePrivateHosts(
+    other.db,
+    other.host,
+    other.lock,
+    other.epochs,
+    other.ceilings,
+    other.outbox,
+    { invalidate: async () => {} } as unknown as ServiceNetworks,
+  );
+  expect(
+    await privateHosts.revoke({
       orgId: "org",
       deviceId: "device",
-      tags: [row.tag],
-      reason: "private-host",
-    });
-  });
+      actorAccountId: "owner",
+      hostId: "00000000-0000-4000-8000-000000000001",
+    }),
+  ).toBe(true);
+  expect(
+    (
+      await a()
+        .db.selectFrom("device_private_hosts")
+        .select("kill_tags")
+        .where("org_id", "=", "org")
+        .where("device_id", "=", "device")
+        .executeTakeFirstOrThrow()
+    ).kill_tags,
+  ).toEqual([row.tag, foreground.row.tag].sort());
+  const foregroundKill = vi
+    .fn()
+    .mockResolvedValue({ killed: [foreground.row.tag], stopped: [foreground.row.tag] });
+  await worker(a(), { kill: foregroundKill }).revoke(foreground.row.operation_id, 0, "org");
+  expect(foregroundKill).toHaveBeenCalledWith(
+    instance.handle,
+    { tags: [foreground.row.tag] },
+    expect.any(AbortSignal),
+  );
+  expect((await a().intents.read(foreground.row.operation_id)).revoke_acknowledged).toBe(true);
   await sql`update capybara.device_instances set handle='{"id":"replacement"}',created_at=now()`.execute(
     required(pools[1]),
   );
@@ -394,6 +431,7 @@ it("revocation kills tagged background work across replicas, reowing a lost rece
       .db.selectFrom("outbox")
       .selectAll()
       .where("job_name", "=", "sandbox-operation-revoke")
+      .where("job_id", "like", `%${id}%`)
       .execute(),
   ).toHaveLength(2);
   const restarted = replica(required(pools[1]));
@@ -410,4 +448,76 @@ it("revocation kills tagged background work across replicas, reowing a lost rece
     expect(h).toEqual(instance.handle);
     expect(req).toEqual({ tags: [row.tag] });
   }
+});
+
+it("keeps cloud legacy commands quarantined until an exact fenced destruction is confirmed", async () => {
+  const { row } = await begin(a());
+  await sql`update capybara.sandbox_operation_intents set state='revoked',outcome_unknown=true,legacy=true,legacy_method='exec' where operation_id=${row.operation_id}`.execute(
+    required(pools[0]),
+  );
+  const kill = vi.fn().mockResolvedValue({ killed: [], stopped: [row.tag] });
+  const job = worker(b(), { kill });
+  await job.revoke(row.operation_id);
+  expect(kill).not.toHaveBeenCalled();
+  expect((await a().intents.read(row.operation_id)).revoke_acknowledged).toBe(false);
+  await sql`insert into capybara.device_instance_destructions(device_id,provider,instance_generation,confirmed) values ('device','fake','1',false),('device','fake','2',true)`.execute(
+    required(pools[1]),
+  );
+  await job.revoke(row.operation_id);
+  expect((await a().intents.read(row.operation_id)).revoke_acknowledged).toBe(false);
+  await a().intents.recordDestruction("org", "device", { provider: "fake", generation: "1" });
+  await job.revoke(row.operation_id);
+  expect(await a().intents.read(row.operation_id)).toMatchObject({
+    outcome_unknown: true,
+    revoke_acknowledged: true,
+  });
+  expect(kill).not.toHaveBeenCalled();
+});
+it("an enrollment change prevents a tag status or stop reaching the replacement", async () => {
+  const { row } = await begin(a());
+  const backgroundStatus = vi.fn(),
+    kill = vi.fn();
+  await sql`update capybara.sandbox_operation_intents set instance_machine_id=gen_random_uuid(),state='started-or-unknown',outcome_unknown=true where operation_id=${row.operation_id}`.execute(
+    required(pools[0]),
+  );
+  const job = worker(b(), { backgroundStatus, kill });
+  await job.reconcile(row.operation_id);
+  await a().intents.abandon(await a().intents.read(row.operation_id));
+  await job.revoke(row.operation_id);
+  expect(backgroundStatus).not.toHaveBeenCalled();
+  expect(kill).not.toHaveBeenCalled();
+  expect(await a().intents.read(row.operation_id)).toMatchObject({
+    state: "revoked",
+    revoke_acknowledged: false,
+  });
+});
+
+it("caps retry chains and requeues exhausted debts once from a bounded sweep", async () => {
+  const { row } = await begin(a());
+  await a().intents.abandon(row);
+  const kill = vi.fn().mockRejectedValue(new Error("offline"));
+  const job = worker(b(), { kill });
+  for (let attempt = 0; attempt < 9; attempt++) await job.revoke(row.operation_id);
+  expect(await a().intents.read(row.operation_id)).toMatchObject({
+    revoke_attempt: 8,
+    revoke_acknowledged: false,
+  });
+  await sql`update capybara.sandbox_operation_intents set updated_at=now()-interval '2 hours'`.execute(
+    required(pools[1]),
+  );
+  expect(
+    await Promise.all([a().intents.requeueStops(), b().intents.requeueStops()]).then(
+      ([one, two]) => one + two,
+    ),
+  ).toBe(1);
+});
+
+it("waits for the live dispatcher before recovering and preserves its exact result", async () => {
+  const { row } = await begin(a());
+  const backgroundStatus = vi.fn().mockResolvedValue({ state: "exited", exitCode: 0 });
+  await worker(b(), { backgroundStatus }, true).reconcile(row.operation_id);
+  expect(backgroundStatus).not.toHaveBeenCalled();
+  const result = { stdout: "original", stderr: "", exitCode: 0, truncated: false, timedOut: false };
+  await a().intents.settle(row, result);
+  expect(await b().intents.result((await begin(b())).row)).toEqual(result);
 });

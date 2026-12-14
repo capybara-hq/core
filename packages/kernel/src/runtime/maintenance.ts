@@ -89,7 +89,10 @@ import {
   OPERATION_RECONCILE,
   OPERATION_REVOKE,
 } from "../sandbox/operation-intents.js";
-import { SandboxOperationReconcileJob } from "../sandbox/operation-reconcile.job.js";
+import {
+  SandboxOperationReconcileJob,
+  SandboxStopSweep,
+} from "../sandbox/operation-reconcile.job.js";
 
 import { PERMISSION_APPROVAL_RECHECK } from "../sandbox/permission-transitions.js";
 import { PrivateHostKills, PrivateHostKillsModule } from "../sandbox/private-host-kills.js";
@@ -517,6 +520,7 @@ export class MaintenanceProcessor extends WorkerHost<Worker> {
   ],
   providers: [
     SandboxOperationReconcileJob,
+    SandboxStopSweep,
     configuredProcessor(MaintenanceProcessor, MAINTENANCE_QUEUE_NAME, {
       concurrency: MAINTENANCE_CONCURRENCY,
     }),

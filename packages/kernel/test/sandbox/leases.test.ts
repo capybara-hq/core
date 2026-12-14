@@ -52,6 +52,20 @@ async function expectAllKeysExpire(): Promise<void> {
 }
 
 describe("SandboxLeases", () => {
+  it("a recovery worker sees only the live dispatcher token across replicas", async () => {
+    const a = leasesA(),
+      b = leasesB();
+    const shared = await a.acquireShared("c1", 2, never(), 1000);
+    expect(await b.holderLive("c1", shared.token)).toBe(true);
+    expect(await b.holderLive("c1", "missing")).toBe(false);
+    await shared.release();
+    const exclusive = await a.acquireExclusive("c1", never(), 1000);
+    expect(await b.holderLive("c1", shared.token)).toBe(false);
+    expect(await b.holderLive("c1", exclusive.token)).toBe(true);
+    await exclusive.release();
+    expect(await b.holderLive("c1", exclusive.token)).toBe(false);
+  });
+
   it("up to cap shared leases coexist; cap+1 waits and gets in when one releases", async () => {
     const a = leasesA();
     const b = leasesB();

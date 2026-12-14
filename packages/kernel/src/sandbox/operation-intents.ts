@@ -22,6 +22,7 @@ import { STOP_CLAIM_TTL_MS } from "../background/store.js";
 import type { KernelDatabase, SandboxOperationIntentsTable } from "../db/kernel-schema.js";
 import { PROJECT_CONFIRMATION_REQUIRED } from "../devices/project-confirmation.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
+import { asPlatform } from "../infra/database/org-scope.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { OutboxService } from "../infra/outbox/outbox.service.js";
@@ -251,7 +252,7 @@ export class SandboxOperationIntents {
   }
 
   /** Even a revoked enrollment's outstanding upgrade fence blocks the device. */
-  private async enrollment(orgId: string, deviceId: string) {
+  private async enrollment(orgId: string, deviceId: string, admission = true) {
     const machines = await this.db
       .selectFrom("device_machines")
       .select(["id", "revoked_at", "legacy_settlement_fence"])
@@ -263,6 +264,21 @@ export class SandboxOperationIntents {
       .execute();
     if (machines.some((m) => m.legacy_settlement_fence !== null))
       denied("Update and restart capybara-device, or restart your computer.");
+    if (admission && machines[0]) {
+      const old = await this.db
+        .selectFrom("sandbox_operation_intents")
+        .select("operation_id")
+        .where("org_id", "=", orgId)
+        .where("device_id", "=", deviceId)
+        .where("state", "=", "revoked")
+        .where("revoke_acknowledged", "=", false)
+        .where("owner_acknowledged_uncertain", "=", false)
+        .where("instance_machine_id", "is not", null)
+        .where("instance_machine_id", "!=", machines[0].id)
+        .executeTakeFirst();
+      if (old)
+        denied("Retire unresolved commands on the previous enrollment before using this device");
+    }
     return machines[0]?.id ?? null;
   }
 
@@ -406,6 +422,11 @@ export class SandboxOperationIntents {
       String(bound.created_at.getTime()) !== instance.generation
     )
       return denied("The held instance is no longer current");
+    if (
+      !current.machine &&
+      (await this.needsReplacement(ctx.orgId, ctx.deviceId, bound.created_at))
+    )
+      denied("This instance has unresolved work and must be replaced");
     const tag = deviceExecTag(Date.now(), randomUUID());
     const inserted = await this.db
       .insertInto("sandbox_operation_intents")
@@ -452,7 +473,6 @@ export class SandboxOperationIntents {
         row.legacy ||
         row.instance_id !== instance.handle.id ||
         row.provider !== instance.provider ||
-        row.provider_version !== instance.providerVersion ||
         row.instance_machine_id !== current.machine ||
         row.instance_created_at?.getTime() !== bound.created_at.getTime()
       )
@@ -477,7 +497,7 @@ export class SandboxOperationIntents {
       jobId: `${OPERATION_RECONCILE}-${id}`,
       orgId: ctx.orgId,
       data: { operationId: id },
-      runAt: inserted.deadline,
+      runAt: new Date(inserted.deadline.getTime() + 5_000),
     });
     signal.throwIfAborted();
     if (current.deadline <= Date.now()) denied("Operation admission deadline elapsed");
@@ -575,10 +595,10 @@ export class SandboxOperationIntents {
   }
 
   @Transactional({ propagation: "requires_new" })
-  async settle(row: OperationIntent, result: unknown, fenceUnseen = false): Promise<void> {
+  async settle(row: OperationIntent, result: unknown): Promise<void> {
     const updated = await this.exact(row)
       .set({
-        state: fenceUnseen ? "revoked" : "completed",
+        state: "completed",
         outcome_unknown: false,
         updated_at: new Date(),
       })
@@ -611,18 +631,12 @@ export class SandboxOperationIntents {
         ? JSON.stringify({ $expired: true })
         : await this.payloads.save(row.operation_id, "result", result);
     await this.exact(row).set({ result: payload }).execute();
-    // A delayed request could still arrive after a never-started status.
-    if (fenceUnseen) await this.enqueueStop(row, "unseen");
   }
 
   async result(row: OperationIntent): Promise<unknown> {
-    if (
-      row.legacy ||
-      row.outcome_unknown ||
-      (row.state !== "completed" && (row.state !== "revoked" || !row.result))
-    )
+    if (row.legacy || row.outcome_unknown || row.state !== "completed")
       throw new SandboxOperationOutcomeUnknownError(
-        "This device operation was consumed and cannot run again",
+        "This operation may have run. Its outcome is unknown. Do not retry it.",
       );
     return operationResult(await this.payloads.load(row.operation_id, "result", row.result));
   }
@@ -646,6 +660,8 @@ export class SandboxOperationIntents {
   @Transactional({ propagation: "requires_new" })
   async defer(row: OperationIntent, revoke: boolean): Promise<void> {
     const key = revoke ? "revoke_attempt" : "reconcile_attempt";
+    // An exhausted stop stays owed. Only a wake or the bounded sweep retries it from here.
+    if (revoke && row.revoke_attempt >= 8) return;
     const attempt = row[key] + 1;
     const changed = await this.exact(row)
       .set({ [key]: attempt, updated_at: new Date() })
@@ -655,6 +671,7 @@ export class SandboxOperationIntents {
       .where("revoke_acknowledged", "=", false)
       .executeTakeFirst();
     if (!changed.numUpdatedRows) return;
+    if (revoke && attempt >= 8) return;
     const name = revoke ? OPERATION_REVOKE : OPERATION_RECONCILE;
     await this.outbox.add({
       queue: "cap-kernel-maintenance",
@@ -664,6 +681,50 @@ export class SandboxOperationIntents {
       data: { operationId: row.operation_id, orgId: row.org_id, attempt },
       runAt: new Date(Date.now() + Math.min(30000 * 2 ** Math.min(attempt - 1, 10), 3600000)),
     });
+  }
+
+  /** A lost job and a command that exhausted its retries are both still owed. */
+  async requeueStops(signal?: AbortSignal) {
+    // org-filter: deployment-wide scan of overdue stops. Each job carries its own org.
+    return asPlatform("requeue overdue sandbox stops", () =>
+      this.txHost.run(async () => {
+        const now = new Date();
+        const rows = await this.db
+          .selectFrom("sandbox_operation_intents")
+          .select(["operation_id", "org_id", "revoke_attempt"])
+          .where("state", "=", "revoked")
+          .where("owner_acknowledged_uncertain", "=", false)
+          .where("revoke_acknowledged", "=", false)
+          .where("updated_at", "<", new Date(now.getTime() - 3_600_000))
+          .orderBy("updated_at")
+          .limit(100)
+          .forUpdate()
+          .skipLocked()
+          .execute();
+        for (const row of rows) {
+          signal?.throwIfAborted();
+          await this.db
+            .updateTable("sandbox_operation_intents")
+            .set({ updated_at: now })
+            .where("operation_id", "=", row.operation_id)
+            .where("org_id", "=", row.org_id)
+            .execute();
+          await this.outbox.add({
+            queue: "cap-kernel-maintenance",
+            name: OPERATION_REVOKE,
+            jobId: [
+              OPERATION_REVOKE,
+              row.operation_id,
+              "sweep",
+              Math.floor(now.getTime() / 3_600_000),
+            ].join("-"),
+            orgId: row.org_id,
+            data: { operationId: row.operation_id, orgId: row.org_id, attempt: row.revoke_attempt },
+          });
+        }
+        return rows.length;
+      }),
+    );
   }
 
   /** A tag status cannot prove that a delayed start is fenced. Owe a tombstone as well. */
@@ -739,6 +800,47 @@ export class SandboxOperationIntents {
       await this.cancel(row, input.reason);
   }
 
+  /** Never resume or reuse an instance with unaddressable or retired work. */
+  async needsReplacement(orgId: string, deviceId: string, createdAt: Date) {
+    const unbound = await this.db
+      .selectFrom("sandbox_operation_intents")
+      .select("operation_id")
+      .where("org_id", "=", orgId)
+      .where("device_id", "=", deviceId)
+      .where("state", "=", "revoked")
+      .where("revoke_acknowledged", "=", false)
+      .where("owner_acknowledged_uncertain", "=", false)
+      .where("instance_created_at", "is", null)
+      .executeTakeFirst();
+    if (unbound) denied("Retire unresolved legacy work before using this device");
+    return !!(await this.db
+      .selectFrom("sandbox_operation_intents")
+      .select("operation_id")
+      .where("org_id", "=", orgId)
+      .where("device_id", "=", deviceId)
+      .where("state", "=", "revoked")
+      .where("revoke_acknowledged", "=", false)
+      .where((eb) =>
+        eb.or([eb("legacy", "=", true), eb("owner_acknowledged_uncertain", "=", true)]),
+      )
+      .where("instance_created_at", "=", createdAt)
+      .executeTakeFirst());
+  }
+
+  /** Only a fenced destruction of this exact cloud generation proves termination. */
+  async confirmedDestruction(row: OperationIntent) {
+    if (row.instance_machine_id || !row.instance_created_at || (await this.legacyEnrollment(row)))
+      return false;
+    return !!(await this.db
+      .selectFrom("device_instance_destructions")
+      .select("device_id")
+      .where("device_id", "=", row.device_id)
+      .where("provider", "=", row.provider)
+      .where("instance_generation", "=", String(row.instance_created_at.getTime()))
+      .where("confirmed", "=", true)
+      .executeTakeFirst());
+  }
+
   async legacyEnrollment(row: OperationIntent) {
     return !!(await this.db
       .selectFrom("device_machines")
@@ -757,9 +859,8 @@ export class SandboxOperationIntents {
       !row.instance_created_at
     )
       throw new Error("The original device instance is unavailable");
-    if (row.legacy && (await this.legacyEnrollment(row)))
-      throw new Error("This command requires authenticated legacy settlement");
-    if (row.instance_machine_id !== (await this.enrollment(row.org_id, row.device_id)))
+    if (row.legacy) throw new Error("A legacy operation ID cannot identify a v2 command");
+    if (row.instance_machine_id !== (await this.enrollment(row.org_id, row.device_id, false)))
       throw new Error("The original enrollment is unavailable");
     return row.instance_handle;
   }
@@ -771,7 +872,6 @@ export class SandboxOperationIntents {
       .where("org_id", "=", orgId)
       .where("device_id", "=", deviceId)
       .where("tag", "=", tag)
-      .where("legacy", "=", false)
       .where("method", "in", ["exec", "background"])
       .executeTakeFirstOrThrow();
   }
@@ -949,6 +1049,7 @@ export class SandboxOperationIntents {
       .where("instance_created_at", "=", new Date(Number(instance.generation)))
       .where("state", "=", "revoked")
       .where("revoke_acknowledged", "=", false)
+      .where("owner_acknowledged_uncertain", "=", false)
       .execute();
     for (const { operation_id: operationId } of rows)
       await this.outbox.add({
@@ -961,7 +1062,6 @@ export class SandboxOperationIntents {
   }
 
   async owedRevocations(deviceId: string, instance: RevokedIncarnation, limit?: number) {
-    // org-filter: only the lifecycle holder of the kernel-selected instance can read its obligations
     let q = this.db
       .selectFrom("sandbox_operation_intents as i")
       .selectAll("i")

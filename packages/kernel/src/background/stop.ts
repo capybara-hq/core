@@ -7,6 +7,7 @@ import { Inject, Injectable, Optional } from "@nestjs/common";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import { KERNEL_LOGGER } from "../infra/tokens.js";
 import type { KernelLogger } from "../log.js";
+import { type OperationIntent, SandboxOperationIntents } from "../sandbox/operation-intents.js";
 import { killTag } from "../sandbox/operation-revoke.js";
 import { isDeviceProgramRestarted } from "../sandbox/request-not-sent.js";
 import { type IfRunningResult, SandboxService } from "../sandbox/sandbox.service.js";
@@ -131,6 +132,7 @@ export class BackgroundTaskStopper {
     @Inject(SandboxService) private readonly sandbox: Pick<SandboxService, "ifRunning">,
     @Inject(KernelDb) private readonly db: KernelDb,
     @Inject(KERNEL_LOGGER) private readonly log: Pick<KernelLogger, "warn">,
+    @Inject(SandboxOperationIntents) private readonly intents: SandboxOperationIntents,
     @Optional()
     @Inject(BACKGROUND_STOP_ATTEMPT_MS)
     private readonly attemptMs: () => number = () => STOP_ATTEMPT_TIMEOUT_MS,
@@ -194,12 +196,12 @@ export class BackgroundTaskStopper {
   }
 
   /** Called in the exact stop acknowledgement transaction, including a lost start response. */
-  async settleStopped(task: BackgroundTaskRow) {
+  async settleStopped(task: BackgroundTaskRow, destroyed = false) {
     if (task.status !== "running") return;
     const by = task.cancelRequestedBy ?? (await this.deletedConversationStop(task));
     await this.finisher.finish(
       task,
-      { status: "stopped" },
+      destroyed ? notRunningAs("gone") : { status: "stopped" },
       LAST_LINES_UNAVAILABLE,
       false,
       stoppedByOpts(by),
@@ -250,25 +252,39 @@ export class BackgroundTaskStopper {
     const timeout = AbortSignal.timeout(this.attemptMs());
     // abort-any(rare): once per background task stop attempt
     const attempt = AbortSignal.any([...(signal ? [signal] : []), timeout]);
-    let r: IfRunningResult<{ to: BackgroundFinish | null; lastLines: string }>;
+    let r: IfRunningResult<{ to: BackgroundFinish; lastLines: string; binding: OperationIntent }>;
     try {
       await this.store.noteCancelAttempt(cur.id);
       r = await onManagedInstance(
         this.sandbox.ifRunning.bind(this.sandbox),
         cur,
         async (bg, h, ref, sig) => {
-          const killed = await killTag(bg, h, ref.tag, sig);
+          if (!cur.deviceId) throw new Error("Missing device for the managed command");
+          const binding = await this.intents.byTag(cur.orgId, cur.deviceId, ref.tag);
+          if (
+            binding.legacy ||
+            binding.method !== "background" ||
+            binding.operation_id !== cur.operationId ||
+            binding.instance_id !== h.id ||
+            String(binding.instance_created_at?.getTime()) !== cur.instanceGeneration ||
+            binding.owner_acknowledged_uncertain
+          )
+            throw new Error("The original managed command is unavailable");
+          const original = await this.intents.originalHandle(binding);
+          const killed = await killTag(bg, original, ref.tag, sig);
           // A stop receipt contains no exit code or merge report. Missing status after the
           // proof of termination does not undo that proof.
-          const status = await commandStatus(bg, h, ref, sig).catch(() => null);
+          const status = await commandStatus(bg, original, ref, sig).catch(() => null);
           let to: BackgroundFinish = { status: "stopped" };
           if (status?.state === "exited") {
             const { state: _, exitCode, network: _n, ...merge } = status;
             if (!killed && exitCode != null) to = statusEnd(status) ?? to;
             else if (Object.keys(merge).length) to = { ...to, merge };
           }
-          const lines = summaryLines(await lastLinesByRef(bg, h, ref, sig).catch(() => null));
-          return { to, lastLines: lines };
+          const lines = summaryLines(
+            await lastLinesByRef(bg, original, ref, sig).catch(() => null),
+          );
+          return { to, lastLines: lines, binding };
         },
         attempt,
       );
@@ -290,9 +306,8 @@ export class BackgroundTaskStopper {
       return pending(failure);
     }
     if (r.kind === "ran") {
-      // the device recorded the cancellation and applies it later: nothing failed
-      if (r.value.to === null) return pending(null);
       await this.finisher.finish(cur, r.value.to, r.value.lastLines, reported, opts);
+      await this.intents.acknowledgeRevocation(r.value.binding);
     } else if (r.kind === "not_running") {
       // never resumed for a stop: a suspended instance keeps the cancellation owed; a missing or
       // destroyed one is lost like an acknowledged task's (the uncertain record is retained)

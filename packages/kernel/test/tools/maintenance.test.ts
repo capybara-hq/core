@@ -18,7 +18,10 @@ import { MaintenanceModule, MaintenanceProcessor } from "../../src/runtime/maint
 import { MAINTENANCE_QUEUE_NAME } from "../../src/runtime/maintenance-queue.js";
 import { RunQueue } from "../../src/runtime/run-queue.js";
 import { SANDBOX_SUSPEND_JOB } from "../../src/sandbox/jobs.js";
-import { SandboxOperationReconcileJob } from "../../src/sandbox/operation-reconcile.job.js";
+import {
+  SandboxOperationReconcileJob,
+  SandboxStopSweep,
+} from "../../src/sandbox/operation-reconcile.job.js";
 import { PRIVATE_HOST_REVOKE_JOB } from "../../src/sandbox/private-hosts.js";
 import { SandboxService } from "../../src/sandbox/sandbox.service.js";
 import { OUTPUT_CLEANUP_JOB } from "../../src/tools/job-ids.js";
@@ -147,7 +150,7 @@ describe("output-cleanup", () => {
       (Reflect.getMetadata("providers", MaintenanceModule) as { provide: unknown }[]).map(
         (p) => p.provide ?? p,
       ),
-    ).toEqual([SandboxOperationReconcileJob, MaintenanceProcessor]);
+    ).toEqual([SandboxOperationReconcileJob, SandboxStopSweep, MaintenanceProcessor]);
   });
 });
 
@@ -237,7 +240,10 @@ describe("MaintenanceProcessor (the one consumer)", () => {
         },
       },
       { error: () => {}, warn: (...a: unknown[]) => void warned.push(a) },
-      { reconcile: async () => {}, revoke: async () => {}, settleResumeProof: async () => {} },
+      {
+        reconcile: async (id) => void calls.push(["reconcile", id]),
+        revoke: async (id, attempt, orgId) => void calls.push(["revoke", id, attempt, orgId]),
+      },
       {
         deleteBlob: async (d) => void calls.push(["blob-delete", d]),
         deleteStaging: async (d) => void calls.push(["file-staging-delete", d]),
@@ -273,8 +279,6 @@ describe("MaintenanceProcessor (the one consumer)", () => {
       {
         deliverOwedStops: async (d) => void calls.push(["host-services-stop", d]),
         announceProviderOff: async (d) => void calls.push(["device-provider-off", d]),
-        retryConsentedStart: async (d) =>
-          void calls.push(["device-host-consent-retry", d, currentScope()]),
       },
       { run: async (workId, jobId) => void calls.push(["retention", workId, jobId]) },
       { run: async (requestId, jobId) => void calls.push(["data-erasure", requestId, jobId]) },
@@ -286,7 +290,6 @@ describe("MaintenanceProcessor (the one consumer)", () => {
       {
         deliver: async (d) => void calls.push(["private-host-revoke", d, currentScope()]),
       },
-      { deliver: async (d) => void calls.push(["device-signed-ops", d, currentScope()]) },
     );
     const job = (name: string, data: unknown) => ({ name, data, id: `${name}-1` }) as never;
     await processor.process(job("retention-batch", { workId: "row" }));
@@ -338,9 +341,10 @@ describe("MaintenanceProcessor (the one consumer)", () => {
     await processor.process(job("client-kill", kill));
     const hostRevoke = { orgId: seed.orgId, deviceId: "d1", hostId: "h1" };
     await processor.process(job(PRIVATE_HOST_REVOKE_JOB, hostRevoke));
-    const signedOps = { orgId: seed.orgId, deviceId: "d1", seq: "1" };
-    await processor.process(job("device-signed-ops", signedOps));
-    await processor.process(job("device-host-consent-retry", signedOps));
+    await processor.process(job("sandbox-operation-reconcile", { operationId: "command" }));
+    await processor.process(
+      job("sandbox-operation-revoke", { operationId: "command", attempt: 8, orgId: seed.orgId }),
+    );
     await processor.process(job("sandbox-suspend-idle", {}));
     // an unknown name fails (BullMQ retries it, a newer replica knows it), never completes unrun
     for (const name of ["no-such-job", "share-object-delete", "file-library-backfill"]) {
@@ -384,8 +388,8 @@ describe("MaintenanceProcessor (the one consumer)", () => {
       ["client-kill", kill],
       // in the row's org scope
       ["private-host-revoke", hostRevoke, { kind: "org", orgId: seed.orgId }],
-      ["device-signed-ops", signedOps, { kind: "org", orgId: seed.orgId }],
-      ["device-host-consent-retry", signedOps, { kind: "org", orgId: seed.orgId }],
+      ["reconcile", "command"],
+      ["revoke", "command", 8, seed.orgId],
       ["periodic", "sandbox-suspend-idle"],
     ]);
     expect(warned).toEqual([]);

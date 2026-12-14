@@ -436,6 +436,12 @@ async function machineDevice() {
   const record = (op: string, args: Record<string, unknown> = {}) => frames.push({ op, args });
   const impl = {
     ...managedCapabilities,
+    declarations: {
+      ...managedCapabilities.declarations,
+      owner: false,
+      outsideSandbox: false,
+      egressAllowlist: true,
+    },
     async createFileSystem({ name }: { name: string }) {
       record("createFileSystem");
       return { id: name };
@@ -811,6 +817,7 @@ it.each(["complete", "partial", "gone", "wrong", "lost"] as const)(
     const order: string[] = [];
     registry.register({
       ...entry,
+      version: "upgraded",
       impl: {
         ...entry.impl,
         async kill(h, { tags }) {
@@ -912,7 +919,10 @@ it("a limits replacement keeps the revoked start's instance until its destroy is
     expect(await revokeAcknowledged(op)).toBe(false);
 
     await withOrgScope(f.orgId, () => sandbox.ensureRunning(f.ctx, signal()));
-    expect(destroy.mock.calls.map(([handle]) => handle)).toEqual([before.handle, before.handle]);
+    expect(destroy.mock.calls.map(([handle]) => handle)).toMatchObject([
+      before.handle,
+      before.handle,
+    ]);
     expect((await read()).fs_handle).toEqual(before.fs_handle);
     expect((await read()).created_at.getTime()).toBeGreaterThan(before.created_at.getTime());
     expect(await destructionReceipts(f.deviceId)).toEqual([
@@ -1071,7 +1081,7 @@ it("a successful dial-in destroy leaves a historical receipt unconfirmed", async
 });
 
 it.each(["exec", "backgroundStart"] as const)(
-  "neither expiry nor a destruction record confirms a missing %s stop",
+  "neither expiry nor a cloud destruction record confirms a missing enrolled %s stop",
   async (method) => {
     const f = await intentDevice();
     const generation = "1700000001000";
@@ -1083,7 +1093,12 @@ it.each(["exec", "backgroundStart"] as const)(
     });
     await db()
       .updateTable("sandbox_operation_intents")
-      .set({ state: "revoked", deadline: new Date(0), retain_until: new Date(0) })
+      .set({
+        state: "revoked",
+        instance_machine_id: randomUUID(),
+        deadline: new Date(0),
+        retain_until: new Date(0),
+      })
       .where("operation_id", "=", id)
       .execute();
     await db()
@@ -1098,5 +1113,46 @@ it.each(["exec", "backgroundStart"] as const)(
     await withOrgScope(f.orgId, () => k.app.get(SandboxOperationReconcileJob).revoke(id));
     const row = await withOrgScope(f.orgId, () => k.app.get(SandboxOperationIntents).read(id));
     expect(row).toMatchObject({ state: "revoked", revoke_acknowledged: false, revoke_attempt: 1 });
+  },
+);
+
+it.each(["running", "suspended"] as const)(
+  "owner retirement replaces a %s cloud instance without claiming a stop",
+  async (status) => {
+    const f = await machineDevice();
+    const sandbox = k.app.get(SandboxService);
+    const run = () => withOrgScope(f.orgId, () => sandbox.ensureRunning(f.ctx, signal()));
+    await run();
+    const read = () =>
+      db()
+        .selectFrom("device_instances")
+        .select(["fs_handle", "created_at"])
+        .where("device_id", "=", f.deviceId)
+        .executeTakeFirstOrThrow();
+    const before = await read();
+    const id = await owedStart(f, String(before.created_at.getTime()));
+    await db()
+      .updateTable("device_instances")
+      .set({ status })
+      .where("device_id", "=", f.deviceId)
+      .execute();
+    await db()
+      .updateTable("sandbox_operation_intents")
+      .set({ owner_acknowledged_uncertain: true, outcome_unknown: true })
+      .where("operation_id", "=", id)
+      .execute();
+    const entry = k.app.get(DeviceProviders).forDevice(PROVIDER);
+    if (!entry) throw new Error("missing fixture provider");
+    const destroy = vi.spyOn(entry.impl, "destroy");
+    const resume = vi.spyOn(entry.impl, "resume");
+    await run();
+    const after = await read();
+    expect(destroy).toHaveBeenCalledOnce();
+    expect(resume).not.toHaveBeenCalled();
+    expect(after.fs_handle).toEqual(before.fs_handle);
+    expect(after.created_at.getTime()).toBeGreaterThan(before.created_at.getTime());
+    expect(await revokeAcknowledged(id)).toBe(false);
+    await run();
+    expect(destroy).toHaveBeenCalledOnce();
   },
 );

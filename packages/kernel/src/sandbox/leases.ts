@@ -167,6 +167,10 @@ for i = 1, #f, 2 do
 end
 return out`);
 
+const HOLDER_LIVE =
+  sharedLeaseReadScript(`if cur == ARGV[1] or redis.call('ZSCORE', KEYS[2], ARGV[1]) then return 1 end
+return 0`);
+
 const abortReason = (signal: AbortSignal): unknown =>
   signal.reason ?? new DOMException("This operation was aborted", "AbortError");
 
@@ -434,6 +438,12 @@ export class SandboxLeases {
   async deadHolders(env: string): Promise<string[]> {
     const { lock, users } = this.keys(env);
     return (await this.redis.eval(DEAD, 3, lock, users, `${HOLDERS_PREFIX}${env}`)) as string[];
+  }
+
+  /** Keep recovery from racing the dispatcher's own result while its lease is live. */
+  async holderLive(env: string, token: string) {
+    const { lock, users } = this.keys(env);
+    return (await this.redis.eval(HOLDER_LIVE, 2, lock, users, token)) === 1;
   }
 
   /** Removes crashed holders' records whose revocation is owed durably ({@link deadHolders}). */

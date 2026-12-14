@@ -4,9 +4,15 @@ import { NoResultError } from "kysely";
 import { BackgroundTaskStopper } from "../background/stop.js";
 import { BackgroundTaskStore } from "../background/store.js";
 import { EventLog } from "../conversations/event-log.js";
+import { KernelConfigService } from "../infra/config/kernel-config.service.js";
+import { LockService } from "../infra/lock/lock.service.js";
+import { LockedInterval } from "../infra/schedule/locked-interval.js";
+import { KERNEL_LOGGER } from "../infra/tokens.js";
+import type { KernelLogger } from "../log.js";
+import { SandboxLeases } from "./leases.js";
 import { type OperationIntent, SandboxOperationIntents } from "./operation-intents.js";
 import { killTag } from "./operation-revoke.js";
-import { DeviceProviders, servesDialIn } from "./providers.js";
+import { DeviceProviders } from "./providers.js";
 
 /** A repair job can inspect or stop the original work. It has no dispatch path. */
 @Injectable()
@@ -18,6 +24,7 @@ export class SandboxOperationReconcileJob {
     private readonly tasks: Pick<BackgroundTaskStore, "byOperation" | "settleOwedCancel">,
     @Inject(BackgroundTaskStopper)
     private readonly stopper: Pick<BackgroundTaskStopper, "settleStopped">,
+    @Inject(SandboxLeases) private readonly leases: Pick<SandboxLeases, "holderLive">,
     @Optional() @Inject(EventLog) private readonly events?: Pick<EventLog, "publishChanged">,
   ) {}
   private async lookup(id: string) {
@@ -30,12 +37,8 @@ export class SandboxOperationReconcileJob {
   }
   private async original(row: OperationIntent) {
     const entry = this.providers.forDevice(row.provider);
-    if (
-      !entry ||
-      entry.plugin !== row.provider ||
-      (entry.version !== row.provider_version &&
-        (!row.legacy || servesDialIn(entry) || entry.impl.declarations.owner))
-    )
+    // Identity is the registered v2 plugin. A package upgrade does not change its tags.
+    if (!entry || entry.plugin !== row.provider || row.legacy)
       throw new Error("The original provider is unavailable");
     return { provider: entry.impl, handle: await this.intents.originalHandle(row) };
   }
@@ -45,23 +48,21 @@ export class SandboxOperationReconcileJob {
     if (!row || row.legacy) return;
     if (row.state === "revoked") return this.revoke(id, row.revoke_attempt, row.org_id);
     if (row.state !== "started-or-unknown" && row.state !== "dispatching") return;
-    if (row.method === "writeFile" || row.retain_until.getTime() <= Date.now())
-      return this.intents.abandon(row);
     try {
+      if (
+        row.state === "dispatching" &&
+        (await this.leases.holderLive(row.device_id, row.holder_token))
+      )
+        return this.intents.defer(row, false);
+      if (row.method === "writeFile" || row.retain_until.getTime() <= Date.now())
+        return this.intents.abandon(row);
       const { provider, handle } = await this.original(row);
       const status = parseOpResult(
         "backgroundStatus",
         await provider.backgroundStatus(handle, { tag: row.tag }, AbortSignal.timeout(30000)),
       );
-      if (status.state === "unknown") {
-        await this.intents.settle(
-          row,
-          {
-            $failure: { kind: "failed", message: "The command never started on the device." },
-          },
-          true,
-        );
-      } else if (status.state === "too_old") {
+      if (status.state === "unknown" || status.state === "too_old") {
+        // A request still in transit may start before its tombstone arrives.
         await this.intents.abandon(row);
       } else if (row.method === "background") {
         // Status carries no start time. Keep the reservation time and never invent a receipt.
@@ -99,14 +100,19 @@ export class SandboxOperationReconcileJob {
     if (attempt !== undefined && attempt !== row.revoke_attempt && !row.legacy) return;
     // Enrolled legacy work is settled only by the authenticated upgrade handshake.
     if (row.legacy && (await this.intents.legacyEnrollment(row))) return;
-    if (row.method === "writeFile" || row.method === null) {
+    if (!row.legacy && row.method === "writeFile") {
       await this.intents.acknowledgeRevocation(row);
       return;
     }
     const original = row;
     try {
-      const { provider, handle } = await this.original(original);
-      await killTag(provider, handle, original.tag, AbortSignal.timeout(30000));
+      const destroyed = await this.intents.confirmedDestruction(original);
+      if (!destroyed) {
+        // A tombstone on an unseen legacy ID says nothing about the old process.
+        if (original.legacy) return this.intents.defer(original, true);
+        const { provider, handle } = await this.original(original);
+        await killTag(provider, handle, original.tag, AbortSignal.timeout(30000));
+      }
       await this.intents.acknowledgeRevocation(original, async () => {
         if (original.method !== "background") return;
         const task = await this.tasks.byOperation(id);
@@ -114,16 +120,31 @@ export class SandboxOperationReconcileJob {
         if (
           task.orgId !== original.org_id ||
           task.deviceId !== original.device_id ||
-          task.instanceId !== original.instance_id ||
-          task.instanceGeneration !== String(original.instance_created_at?.getTime()) ||
-          task.taskTag !== original.tag
+          (!original.legacy &&
+            (task.instanceId !== original.instance_id ||
+              task.instanceGeneration !== String(original.instance_created_at?.getTime()) ||
+              task.taskTag !== original.tag))
         )
           throw new Error("The task no longer matches the stopped command");
-        await this.stopper.settleStopped(task);
+        await this.stopper.settleStopped(task, destroyed);
         await this.tasks.settleOwedCancel(task.id);
       });
     } catch {
       await this.intents.defer(original, true);
     }
+  }
+}
+
+@Injectable()
+export class SandboxStopSweep {
+  constructor(
+    @Inject(SandboxOperationIntents) private readonly intents: SandboxOperationIntents,
+    @Inject(LockService) readonly lockService: LockService,
+    @Inject(KernelConfigService) readonly config: KernelConfigService,
+    @Inject(KERNEL_LOGGER) readonly log: KernelLogger,
+  ) {}
+  @LockedInterval("sandbox-stop-sweep", () => 5 * 60_000)
+  async sweep(signal?: AbortSignal) {
+    await this.intents.requeueStops(signal);
   }
 }
