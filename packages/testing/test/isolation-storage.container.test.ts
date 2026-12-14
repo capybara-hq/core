@@ -214,12 +214,16 @@ async function gateway(s3: TestS3) {
       s3.endpoint,
       { method: req.method, path, headers: req.headers },
       (response) => {
+        if (check) console.info("probe response", port, response.statusCode, upstream.reusedSocket);
         if (check && response.statusCode === 200) counts.probes++;
         res.writeHead(response.statusCode ?? 502, response.headers);
         response.pipe(res);
       },
     );
-    upstream.on("error", () => res.destroy());
+    upstream.on("error", (e: NodeJS.ErrnoException) => {
+      console.info("probe transport", port, e.code, upstream.reusedSocket);
+      res.destroy();
+    });
     req.pipe(upstream);
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -376,76 +380,81 @@ async function requiredInstall(adminUrl: string, revision: { version: string; sh
   }
 }
 
-it.skipIf(skip !== null)(
-  "elects the required PG install before its consumer on both replicas and refuses a failed probe",
-  async () => {
-    if (!probe.ok) throw new Error(probe.reason);
-    const work = await mkdtemp(join(tmpdir(), "storage-required-"));
-    dirs.push(work);
-    const consumer = await packPluginArchive(fakeExtensionDir("fake-storage-user"), work);
-    const stack = await startIsolationStack({
-      engineSocket: probe.profile.engineSocket,
-      stateDir: probe.profile.stateDirectory,
-      image: probe.profile.image,
-    });
-    try {
-      const s3 = await startTestS3();
+for (let sample = 1; sample <= 8; sample++)
+  it.skipIf(skip !== null)(
+    "elects the required PG install before its consumer on both replicas and refuses a failed probe " +
+      sample,
+    async () => {
+      if (!probe.ok) throw new Error(probe.reason);
+      const work = await mkdtemp(join(tmpdir(), "storage-required-"));
+      dirs.push(work);
+      const consumer = await packPluginArchive(fakeExtensionDir("fake-storage-user"), work);
+      const stack = await startIsolationStack({
+        engineSocket: probe.profile.engineSocket,
+        stateDir: probe.profile.stateDirectory,
+        image: probe.profile.image,
+      });
       try {
-        const proxy = await gateway(s3);
-        let second: Awaited<ReturnType<typeof gateway>> | undefined;
+        const s3 = await startTestS3();
         try {
-          second = await gateway(s3);
-          // Only the consumer is config-declared. Both kernels run the offline bootstrap step.
-          const input = {
-            stack,
-            extensions: [consumer.file],
-            net: proxy.net,
-            secondReplicaNet: second.net,
-            storage: { isolated: true as const, s3: { ...s3, endpoint: proxy.config.endpoint } },
-          };
-          const dual = await startIsolatedDualReplica(input);
+          const proxy = await gateway(s3);
+          let second: Awaited<ReturnType<typeof gateway>> | undefined;
           try {
-            const revision = dual.revisions[store];
-            if (!revision) throw new Error(`Missing required bootstrap revision for ${store}`);
-            const sha256 = await requiredInstall(dual.db.adminUrl, revision);
-            const [a, b] = dual.replicas;
-            expect(a.pid).not.toBe(b.pid);
-            for (const replica of dual.replicas) {
-              expect(await replica.storage("installed")).toEqual({
-                source: "install",
-                sha256,
-                ready: true,
-                elected: true,
-                order: [store, "fake-storage-user"],
-              });
-              const response = await replica.request("/readyz");
-              await response.body?.cancel();
-              expect(response.status).toBe(200);
+            second = await gateway(s3);
+            // Only the consumer is config-declared. Both kernels run the offline bootstrap step.
+            const input = {
+              stack,
+              extensions: [consumer.file],
+              net: proxy.net,
+              secondReplicaNet: second.net,
+              storage: { isolated: true as const, s3: { ...s3, endpoint: proxy.config.endpoint } },
+            };
+            const dual = await startIsolatedDualReplica(input).catch((e) => {
+              console.info("startup", sample, proxy.counts, second?.counts);
+              throw e;
+            });
+            try {
+              const revision = dual.revisions[store];
+              if (!revision) throw new Error(`Missing required bootstrap revision for ${store}`);
+              const sha256 = await requiredInstall(dual.db.adminUrl, revision);
+              const [a, b] = dual.replicas;
+              expect(a.pid).not.toBe(b.pid);
+              for (const replica of dual.replicas) {
+                expect(await replica.storage("installed")).toEqual({
+                  source: "install",
+                  sha256,
+                  ready: true,
+                  elected: true,
+                  order: [store, "fake-storage-user"],
+                });
+                const response = await replica.request("/readyz");
+                await response.body?.cancel();
+                expect(response.status).toBe(200);
+              }
+              // Pre-publication probe and the final readiness check on each independent connection.
+              for (const listener of [proxy, second])
+                expect(listener.counts.probes).toBeGreaterThanOrEqual(2);
+              expect(await a.storage("write")).toBe(14);
+              expect(await b.storage("read")).toBe("storage");
+            } finally {
+              await dual.stop();
             }
-            // Pre-publication probe and the final readiness check on each independent connection.
+            proxy.failProbes(true);
+            second.failProbes(true);
+            await expect(
+              startIsolatedDualReplica(input).then((pair) => pair.stop()),
+            ).rejects.toThrow(/Required object storage isolation-object-store is unavailable/);
             for (const listener of [proxy, second])
-              expect(listener.counts.probes).toBeGreaterThanOrEqual(2);
-            expect(await a.storage("write")).toBe(14);
-            expect(await b.storage("read")).toBe("storage");
+              expect(listener.counts.failedProbes).toBeGreaterThan(0);
           } finally {
-            await dual.stop();
+            second?.close();
+            proxy.close();
           }
-          proxy.failProbes(true);
-          second.failProbes(true);
-          await expect(startIsolatedDualReplica(input).then((pair) => pair.stop())).rejects.toThrow(
-            /Required object storage isolation-object-store is unavailable/,
-          );
-          for (const listener of [proxy, second])
-            expect(listener.counts.failedProbes).toBeGreaterThan(0);
         } finally {
-          second?.close();
-          proxy.close();
+          await s3.stop();
         }
       } finally {
-        await s3.stop();
+        await stack.stop();
       }
-    } finally {
-      await stack.stop();
-    }
-  },
-);
+    },
+  );
