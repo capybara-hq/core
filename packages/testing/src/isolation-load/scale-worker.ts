@@ -176,9 +176,10 @@ async function measuredStep(
 }
 export type Measurement = Awaited<ReturnType<typeof measuredStep>>;
 
-async function run(peer: Peer, stack: Cleanup) {
+async function run(peer: Peer, stack: Cleanup, serviceHost: boolean) {
   const init = await peer.read<Init>();
   if (
+    (init.index === 0) !== serviceHost ||
     init.revision !== checkout() ||
     ![2, 3].includes(init.count) ||
     !Number.isInteger(init.index) ||
@@ -235,10 +236,10 @@ async function run(peer: Peer, stack: Cleanup) {
     }
   }
 }
-export async function scaleWorker(peer: Peer) {
+export async function scaleWorker(peer: Peer, serviceHost: boolean) {
   const stack: Cleanup = [];
   try {
-    await run(peer, stack);
+    await run(peer, stack, serviceHost);
   } finally {
     await cleanup(stack);
   }

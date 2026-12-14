@@ -1,11 +1,26 @@
 import { spawn } from "node:child_process";
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { once } from "node:events";
-import { createConnection, createServer } from "node:net";
+import { createConnection, createServer, type Server } from "node:net";
 import type { Readable, Writable } from "node:stream";
 
 // Keep these destinations in sync with the mandatory SSH permitopen rules.
 export const scalePorts = { postgres: 29451, valkey: 29452, agent: 29453 } as const;
+export class ScalePortUnavailable extends Error {
+  constructor(readonly port: number) {
+    super(`Scale requires free 127.0.0.1:${port}`);
+  }
+}
+
+async function bindReserved(server: Server, port: number) {
+  server.listen({ host: "127.0.0.1", port, exclusive: true });
+  try {
+    await once(server, "listening");
+  } catch {
+    throw new ScalePortUnavailable(port);
+  }
+}
+
 export function agentTarget(port: number) {
   if (port !== scalePorts.agent) throw new Error("Invalid agent port");
   return `127.0.0.1:${scalePorts.agent}`;
@@ -105,6 +120,7 @@ export async function listenAgent(
   token: string,
   run: (peer: Peer) => Promise<void>,
   port: 0 | typeof scalePorts.agent = 0,
+  serviceHost = false,
 ) {
   if (!/^[a-f0-9]{64}$/.test(token)) throw new Error("Invalid scale bootstrap");
   const host = "127.0.0.1";
@@ -155,8 +171,15 @@ export async function listenAgent(
       }
     })();
   });
-  server.listen({ host, port });
-  await once(server, "listening");
+  // Probe without connecting to any existing service. Docker must still bind the exact pair.
+  if (serviceHost) {
+    for (const target of [scalePorts.postgres, scalePorts.valkey]) {
+      const probe = createServer((socket) => socket.destroy());
+      await bindReserved(probe, target);
+      await new Promise<void>((resolve) => probe.close(() => resolve()));
+    }
+  }
+  await bindReserved(server, port);
   const address = server.address();
   if (!address || typeof address === "string") throw closed();
   const expiry = setTimeout(() => {
@@ -184,7 +207,7 @@ export const sshOptions = [
   "ConnectTimeout=15",
 ];
 /** Bootstrap over SSH stdin. The data connection carries proofs, never the bootstrap secret. */
-export async function remoteAgent(name: string) {
+export async function remoteAgent(name: string, serviceHost: boolean) {
   const target = alias(name);
   const child = spawn("ssh", [...sshOptions, target, 'exec "$HOME/capybara-scale-agent"'], {
     stdio: ["pipe", "pipe", "ignore"],
@@ -193,8 +216,16 @@ export async function remoteAgent(name: string) {
   const boot = new Peer(child.stdout, child.stdin, () => child.kill());
   child.on("error", () => child.stdout.destroy());
   try {
-    await boot.write(token);
-    const port = await boot.read<number>(120000);
+    await boot.write({ token, serviceHost });
+    const port = await boot.read<number | { unavailable: number }>(120000);
+    if (typeof port !== "number") {
+      // Never relay remote error text, credentials or aliases to the workflow.
+      for (const reserved of Object.values(scalePorts)) {
+        if (port?.unavailable === reserved)
+          console.error(new ScalePortUnavailable(reserved).message);
+      }
+      throw closed();
+    }
     const tunnel = spawn("ssh", [...sshOptions, "-W", agentTarget(port), target], {
       stdio: ["pipe", "pipe", "ignore"],
     });

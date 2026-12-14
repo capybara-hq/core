@@ -98,12 +98,18 @@ export async function runScale(out: string, baselineFile: string) {
     throw new Error("A matching single-node capacity report is required");
   const peers: Peer[] = [];
   const hosts: Omit<Ready, "ticket">[] = [];
+  // Complete every bootstrap before asking the first agent to create shared services.
+  try {
+    for (const [index, target] of targets.entries())
+      peers.push(await remoteAgent(target, index === 0));
+  } catch (error) {
+    for (const peer of peers) peer.close();
+    throw error;
+  }
   try {
     let ticket: ServiceTicket | undefined;
     const count = targets.length;
-    for (const [index, target] of targets.entries()) {
-      const peer = await remoteAgent(target);
-      peers.push(peer);
+    for (const [index, peer] of peers.entries()) {
       await peer.write({ index, count, revision, ...(ticket && { ticket }) } satisfies Init);
       const ready = await peer.read<Ready>(300000);
       if (!index) ticket = ready.ticket;

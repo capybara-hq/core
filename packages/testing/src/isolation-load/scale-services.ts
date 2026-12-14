@@ -94,6 +94,7 @@ export interface ServiceTicket {
   redisPort: number;
   password: string;
   redisPassword: string;
+  nonce: string;
   ca: string;
 }
 export interface ScaleServices {
@@ -168,11 +169,54 @@ export async function startServices(stack: Cleanup) {
     redisPort: redis.getMappedPort(6379),
     password,
     redisPassword,
+    nonce: agentToken(),
     ca,
   };
+  checkPorts(ticket);
+  await verifyCache(ticket.redisPort, ticket, true);
   const local = await attachServices(stack, ticket);
   await closePublicConnect(local.pgAdminUrl);
   return { ticket, containers: { postgres: postgres.getId(), valkey: redis.getId() } };
+}
+
+function checkPorts(ticket: ServiceTicket) {
+  if (ticket.pgPort !== scalePorts.postgres || ticket.redisPort !== scalePorts.valkey)
+    throw new Error("Invalid service port");
+}
+
+// Probe, authenticate and check identity on one connection. Never seed through a tunnel.
+async function verifyCache(port: number, ticket: ServiceTicket, seed = false) {
+  if (typeof ticket.nonce !== "string" || !/^[a-f0-9]{64}$/.test(ticket.nonce))
+    throw new Error("Invalid scale nonce");
+  const redis = new Redis({
+    host: "127.0.0.1",
+    port,
+    lazyConnect: true,
+    // RESP3 sends HELLO before PING and can close a password-protected connection.
+    protocol: 2,
+    enableReadyCheck: false,
+    disableClientInfo: true,
+    retryStrategy: () => null,
+    connectTimeout: 5000,
+    commandTimeout: 5000,
+  });
+  redis.on("error", () => {});
+  try {
+    await redis.connect();
+    const protectedCache = await redis.ping().then(
+      () => false,
+      (error: unknown) => error instanceof Error && /^NOAUTH(?: |$)/.test(error.message),
+    );
+    if (!protectedCache) throw new Error("Scale cache requires NOAUTH on unauthenticated PING");
+    if ((await redis.auth(ticket.redisPassword)) !== "OK")
+      throw new Error("Scale cache authentication failed");
+    if (seed && (await redis.set("scale:run", ticket.nonce, "NX")) !== "OK")
+      throw new Error("Scale cache already initialized");
+    if ((await redis.get("scale:run")) !== ticket.nonce)
+      throw new Error("Scale cache nonce mismatch");
+  } finally {
+    redis.disconnect();
+  }
 }
 
 export async function attachServices(
@@ -180,8 +224,7 @@ export async function attachServices(
   ticket: ServiceTicket,
   serviceAlias?: string,
 ): Promise<ScaleServices> {
-  if (ticket.pgPort !== scalePorts.postgres || ticket.redisPort !== scalePorts.valkey)
-    throw new Error("Invalid service port");
+  checkPorts(ticket);
   const dir = await privateDir(stack);
   const root = join(dir, "ca.crt");
   await writeFile(root, ticket.ca, { mode: 0o600 });
@@ -232,21 +275,13 @@ export async function attachServices(
   admin.searchParams.set("sslrootcert", root);
   const redisUrl = `redis://:${ticket.redisPassword}@127.0.0.1:${redisPort}`;
   const client = new pg.Client({ connectionString: admin.href, connectionTimeoutMillis: 5000 });
-  const redis = new Redis(redisUrl, {
-    lazyConnect: true,
-    retryStrategy: () => null,
-    connectTimeout: 5000,
-  });
-  redis.on("error", () => {});
   try {
     await client.connect();
-    await redis.connect();
-    if ((await redis.ping()) !== "PONG") throw new Error("No scale cache");
+    await verifyCache(redisPort, ticket);
     const start = performance.now();
     for (let i = 0; i < 10; i++) await client.query("SELECT 1");
     return { pgAdminUrl: admin.href, redisUrl, pgRttMs: (performance.now() - start) / 10 };
   } finally {
-    redis.disconnect();
     await client.end();
   }
 }

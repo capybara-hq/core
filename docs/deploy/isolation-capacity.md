@@ -56,7 +56,11 @@ and memory. Keep that placement fixed when comparing results.
 2. Reserve IPv4 loopback ports 29451 (PostgreSQL) and 29452 (Valkey) exclusively on host 1
    and 29453 (agent) on each host for the run. Abort on any conflict. Do not reuse listeners
    or substitute ports. The harness checks the exact destination for each forward. Only
-   the secondary's local tunnel endpoints use dynamically allocated ports.
+   the secondary's local tunnel endpoints use dynamically allocated ports. All agents
+   check their reserved listeners before host 1 starts the containers. The service host
+   creates a fresh Valkey run nonce with SET NX. On every attachment the first command
+   must be an unauthenticated PING returning NOAUTH. The same connection then authenticates
+   and reads back the expected nonce. A missing or different nonce aborts the run.
 3. Use dedicated load accounts **outside the docker group**, with access only to the
    dedicated test Engines. Deny access to deployment sockets, data and credentials.
    Use a separate forwarding-only account on host 1 with no Engine access. Restrict both

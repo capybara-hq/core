@@ -1,4 +1,7 @@
+import { once } from "node:events";
+import { createServer } from "node:net";
 import { ModelError } from "@capybara-hq/plugin-sdk";
+import pg from "pg";
 import { describe, expect, it, vi } from "vitest";
 import { parseCli } from "../src/isolation-load/cli.js";
 import { remoteError } from "../src/isolation-load/process-protocol.js";
@@ -22,6 +25,110 @@ import {
 import { transitionEvidence } from "../src/isolation-load/scale-worker.js";
 
 describe("scale", () => {
+  it.each([
+    [29451, true],
+    [29452, true],
+    [29453, true],
+    [29453, false],
+  ] as const)(
+    "refuses occupied 127.0.0.1:%i at bootstrap (service host %s)",
+    async (port, owner) => {
+      const occupied = createServer();
+      occupied.listen(port, "127.0.0.1");
+      await once(occupied, "listening");
+      try {
+        const token = agentToken();
+        await expect(
+          (async () => {
+            const unexpected = await listenAgent(token, async () => {}, 29453, owner);
+            const peer = await connectAgent(unexpected.port, token);
+            await unexpected.done;
+            peer.close();
+          })(),
+        ).rejects.toThrow(`Scale requires free 127.0.0.1:${port}`);
+      } finally {
+        await new Promise<void>((resolve) => occupied.close(() => resolve()));
+      }
+    },
+  );
+
+  it.each(["open", "wrong", "missing", "valid"])(
+    "checks cache identity on attach (%s)",
+    async (mode) => {
+      const stack: Cleanup = [];
+      const ticket = {
+        pgPort: 29451,
+        redisPort: 29452,
+        password: agentToken(),
+        redisPassword: agentToken(),
+        ca: "test",
+        nonce: agentToken(),
+      };
+      vi.spyOn(pg, "Client").mockImplementation(
+        class {
+          async connect() {}
+          async query() {}
+          async end() {}
+        } as unknown as typeof pg.Client,
+      );
+      // Check actual wire order, including any implicit commands sent by the client.
+      const script = [
+        {
+          request: "*1\r\n$4\r\nping\r\n",
+          reply: mode === "open" ? "+PONG" : "-NOAUTH Authentication required.",
+        },
+      ];
+      if (mode !== "open")
+        script.push(
+          { request: `*2\r\n$4\r\nauth\r\n$64\r\n${ticket.redisPassword}\r\n`, reply: "+OK" },
+          {
+            request: "*2\r\n$3\r\nget\r\n$9\r\nscale:run\r\n",
+            reply:
+              mode === "missing"
+                ? "$-1"
+                : `$64\r\n${mode === "valid" ? ticket.nonce : agentToken()}`,
+          },
+        );
+      let connections = 0;
+      const cache = createServer((socket) => {
+        connections++;
+        let buffer = "";
+        socket.setEncoding("utf8").on("data", (chunk) => {
+          buffer += chunk;
+          const next = script[0];
+          if (!next?.request.startsWith(buffer)) {
+            socket.destroy();
+            return;
+          }
+          if (buffer === next.request) {
+            script.shift();
+            buffer = "";
+            socket.write(`${next.reply}\r\n`);
+          }
+        });
+      });
+      cache.listen(29452, "127.0.0.1");
+      try {
+        await once(cache, "listening");
+        const result = attachServices(stack, ticket);
+        if (mode === "valid") {
+          const url = new URL((await result).pgAdminUrl);
+          expect(url.searchParams.get("sslmode")).toBe("verify-full");
+          expect(url.searchParams.get("sslrootcert")).toMatch(/\/ca\.crt$/);
+        } else
+          await expect(result).rejects.toThrow(
+            mode === "open" ? "requires NOAUTH" : "nonce mismatch",
+          );
+        expect(connections).toBe(1);
+        expect(script.length).toBe(0);
+      } finally {
+        vi.restoreAllMocks();
+        await new Promise<void>((resolve) => cache.close(() => resolve()));
+        await cleanup(stack);
+      }
+    },
+  );
+
   it("records step-local host and service usage without disclosing IDs", async () => {
     vi.useFakeTimers();
     try {
@@ -79,7 +186,7 @@ describe("scale", () => {
       await expect(
         attachServices(
           stack,
-          { pgPort, redisPort, password: "", redisPassword: "", ca: "" },
+          { pgPort, redisPort, password: "", redisPassword: "", nonce: "", ca: "" },
           "--invalid",
         ),
       ).rejects.toThrow("Invalid service port");
