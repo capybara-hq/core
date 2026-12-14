@@ -48,7 +48,8 @@ export async function revokeEnrollmentPermissions(
     .forUpdate()
     .execute();
   const hostTags = new Set<string>();
-  if (!hosts.length) return { directories, hostTags };
+  const hostIds = hosts.map((host) => host.id);
+  if (!hosts.length) return { directories, hostTags, hostIds };
   const commands = await db
     .selectFrom("sandbox_operation_intents")
     .select(["tag", "rules"])
@@ -107,5 +108,5 @@ export async function revokeEnrollmentPermissions(
       data: { orgId, deviceId, hostId: row.id } satisfies PrivateHostRevokeData,
     });
   }
-  return { directories, hostTags };
+  return { directories, hostTags, hostIds };
 }

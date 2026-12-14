@@ -20,6 +20,10 @@ import type { ConsentDto, LowerDto, RetireDto } from "./owner-decisions.dto.js";
 import { OwnerLock } from "./owner-lock.js";
 import { retireBindings, retirementSnapshot } from "./retirement.js";
 
+function consentAuthority(kind: ConsentDto["kind"]) {
+  return kind === "outsideSandbox" ? "outside" : "service-consent";
+}
+
 @Injectable()
 export class OwnerDecisions {
   constructor(
@@ -148,7 +152,7 @@ export class OwnerDecisions {
         this.db.db,
         this.outbox,
         orgId,
-        kind === "outsideSandbox" ? "outside" : "service-consent",
+        consentAuthority(kind),
         id,
         "withdrawn",
       );
@@ -239,7 +243,7 @@ export class OwnerDecisions {
         this.db.db,
         this.outbox,
         orgId,
-        row.kind === "outsideSandbox" ? "outside" : "service-consent",
+        consentAuthority(row.kind),
         row.id,
         "ceiling",
       );
@@ -378,20 +382,38 @@ export class OwnerDecisions {
     const withdrawn = replacement
       ? undefined
       : await revokeEnrollmentPermissions(db, this.outbox, orgId, deviceId);
+    // The owner retired only the reviewed debt. Other work that loses its
+    // authority still needs an actual stop, even for an unbounded person tree.
+    const revoke = (kind: string, id: string) =>
+      changeAuthority(db, this.outbox, orgId, kind, id, "retired");
+    if (withdrawn) {
+      for (const { id } of withdrawn.directories) await revoke("directory", id);
+      for (const id of withdrawn.hostIds) await revoke("private-host", id);
+    }
     if (requiresSignIn) {
-      for (const table of [
-        "device_delegations",
-        "device_owner_consents",
-        "device_person_modes",
+      for (const [table, kind] of [
+        ["device_delegations", "delegation"],
+        ["device_person_modes", "person-mode"],
       ] as const) {
-        await db
+        const revoked = await db
           .updateTable(table)
           .set({ revoked_at: sql`clock_timestamp()`, revoked_reason: "retired" })
           .where("org_id", "=", orgId)
           .where("device_id", "=", deviceId)
           .where("revoked_at", "is", null)
+          .returning("id")
           .execute();
+        for (const { id } of revoked) await revoke(kind, id);
       }
+      const consents = await db
+        .updateTable("device_owner_consents")
+        .set({ revoked_at: sql`clock_timestamp()`, revoked_reason: "retired" })
+        .where("org_id", "=", orgId)
+        .where("device_id", "=", deviceId)
+        .where("revoked_at", "is", null)
+        .returning(["id", "kind"])
+        .execute();
+      for (const { id, kind } of consents) await revoke(consentAuthority(kind), id);
       await db
         .updateTable("device_projects")
         .set({ confirmed_at: null })

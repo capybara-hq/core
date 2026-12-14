@@ -8,6 +8,7 @@ import { afterAll, beforeAll, expect, it } from "vitest";
 import { AutomationStore } from "../../src/automations/store.js";
 import type { KernelSchemaDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
+import { bindExec } from "../../src/devices/grant-exec.js";
 import { coversExpansion, liveDelegation } from "../../src/devices/live-delegation.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { MAINTENANCE_QUEUE_NAME } from "../../src/runtime/maintenance-queue.js";
@@ -897,12 +898,25 @@ it("retires the exact logged-out enrollment without touching replacement authori
   // lose authority when the owner withdraws remembered permissions.
   const active = async (tag: string, hosts: string[], roots: string[]) => {
     const operationId = randomUUID();
-    const rules = { privateHosts: hosts, writeRoots: roots, publicNetwork: "open" };
+    const rules = { privateHosts: hosts, writeRoots: roots, publicNetwork: "open" as const };
     await sql`INSERT INTO capybara.sandbox_operation_intents
     (operation_id,org_id,account_id,device_id,ordinal,method,input_hash,input,epochs,provider,provider_version,deadline,retain_until,state,execution_id,outcome_unknown,tag,rules,instance_id,instance_created_at,instance_machine_id,root_conversation_id,conversation_id)
     VALUES (${operationId},${orgId},${accountId},${id},0,'exec','hash','{}','{}','@owner','1',now()+interval '1 minute',now()+interval '1 hour','started-or-unknown','exec',true,${tag},${JSON.stringify(rules)}::jsonb,'instance',now(),${fresh},${rootConversationId},${rootConversationId})`.execute(
       raw,
     );
+    const intent = await db
+      .selectFrom("sandbox_operation_intents")
+      .selectAll()
+      .where("org_id", "=", orgId)
+      .where("operation_id", "=", operationId)
+      .executeTakeFirstOrThrow();
+    await bindExec(db, intent, rules, {
+      grant: undefined,
+      unattended: false,
+      outside: false,
+      directories: [],
+      hosts: [],
+    });
     return async () =>
       db
         .selectFrom("sandbox_operation_intents")
@@ -930,6 +944,15 @@ it("retires the exact logged-out enrollment without touching replacement authori
   });
   for (const affected of [usesHost, usesDirectory])
     expect(await affected()).toEqual({ state: "revoked", owner_acknowledged_uncertain: false });
+  expect(
+    await db
+      .selectFrom("device_work_bindings")
+      .select(["status", "stop_reason", "stopped_at"])
+      .where("org_id", "=", orgId)
+      .where("device_id", "=", id)
+      .where("conversation_id", "=", rootConversationId)
+      .execute(),
+  ).toEqual(Array(2).fill({ status: "stopping", stop_reason: "retired", stopped_at: null }));
   expect((await machine(fresh)).revoked_at).toBeNull();
   expect(
     await db
@@ -1025,7 +1048,87 @@ it("keeps a proven original enrollment signed in after retiring v8 work", async 
     .executeTakeFirstOrThrow();
   expect(machine).toEqual({ revoked_at: null, legacy_settlement_fence: null });
 });
-it("retirement requires a matching owner and outstanding fence, makes no claim of delivery and invalidates the credential", async () => {
+async function seedRetirementTrees() {
+  // These live trees are distinct from the old work in the owner's review.
+  // Give each one a single dependency so missing a revocation cannot hide behind another.
+  const root = randomUUID();
+  await sql`INSERT INTO capybara.conversations(id,org_id,account_id,agent_id,device_id)
+    VALUES(${root},${orgId},${accountId},${agentId},${deviceId})`.execute(raw);
+  const subject = { org_id: orgId, device_id: deviceId, account_id: accountId };
+  const delegation = randomUUID(),
+    mode = randomUUID(),
+    serviceConsent = randomUUID();
+  await db
+    .insertInto("device_person_modes")
+    .values({
+      ...subject,
+      id: mode,
+      decision: "{}",
+      conversation_id: root,
+      agent: agentId,
+      mode: "test",
+      root: "/home/me",
+    })
+    .execute();
+  await db
+    .insertInto("device_owner_consents")
+    .values({
+      ...subject,
+      id: serviceConsent,
+      decision: "{}",
+      machine_id: machineId,
+      epoch,
+      kind: "service",
+      service: "test.worker",
+      files_digest: "files",
+    })
+    .execute();
+  await db
+    .insertInto("device_delegations")
+    .values({
+      ...subject,
+      id: delegation,
+      decision: "{}",
+      conversation_id: root,
+      scope: "{}",
+      expires_at: sql<Date>`now()+interval '1 hour'`,
+    })
+    .execute();
+  const trees = [
+    { authority_kind: "delegation", authority_id: delegation },
+    { authority_kind: "service-consent", authority_id: serviceConsent },
+    { authority_kind: "person-mode", authority_id: mode },
+  ].map((d) => ({
+    ...d,
+    binding_id: randomUUID(),
+    org_id: orgId,
+    revision: 1,
+    required_scope: "{}",
+  }));
+  const placementId = randomUUID();
+  await db
+    .insertInto("device_work_bindings")
+    .values(
+      trees.map((d) => ({
+        ...subject,
+        id: d.binding_id,
+        instance_id: "instance",
+        machine_id: machineId,
+        epoch,
+        conversation_id: root,
+        placement_id: placementId,
+        service: "test.worker",
+        tree_id: randomUUID(),
+        required_scope: "{}",
+        status: "running" as const,
+      })),
+    )
+    .execute();
+  await db.insertInto("device_work_dependencies").values(trees).execute();
+  return trees;
+}
+it("retires only the reviewed debt and owes stops for live trees when the credential is invalidated", async () => {
+  const trees = await seedRetirementTrees();
   const fence = randomUUID();
   await db
     .updateTable("device_machines")
@@ -1050,6 +1153,31 @@ it("retirement requires a matching owner and outstanding fence, makes no claim o
   expect(retired.statusCode, retired.body).toBe(201);
   expect(retired.json()).toEqual({ outcome: "owner_acknowledged_uncertain" });
   expect((await owner(req)).statusCode).toBe(409);
+  const maintenance = kernel.app.get<Queue>(getQueueToken(MAINTENANCE_QUEUE_NAME));
+  for (const { binding_id: id, authority_kind } of trees) {
+    expect(
+      await db
+        .selectFrom("device_work_bindings")
+        .select(["status", "stop_reason", "stopped_at"])
+        .where("org_id", "=", orgId)
+        .where("id", "=", id)
+        .executeTakeFirst(),
+      authority_kind,
+    ).toEqual({
+      status: "stopping",
+      stop_reason: "retired",
+      stopped_at: null,
+    });
+    const jobId = `device-grant-stop-${id}-1`;
+    await drainOutbox(kernel.app, { jobId });
+    expect((await maintenance.getJob(jobId))?.data).toEqual({
+      kind: "stop",
+      orgId,
+      deviceId,
+      id,
+      revision: 1,
+    });
+  }
   const row = await db
     .selectFrom("device_machines")
     .selectAll()
