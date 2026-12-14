@@ -15,7 +15,7 @@ import { asPlatform, withOrgScope } from "../../src/infra/database/org-scope.js"
 import { SandboxService } from "../../src/sandbox/sandbox.service.js";
 import { fakeWorkspaceDir } from "../fixtures/plugins/device-fake/index.js";
 import type { ScriptRule } from "../fixtures/plugins/model-script/index.js";
-import { launchManaged } from "../helpers/background-fake.js";
+import { fakeExecutionExited, launchManaged } from "../helpers/background-fake.js";
 import { taskReservation } from "../helpers/background-reservation.js";
 import { legacyDbFor } from "../helpers/conversations.js";
 import { onlyBuiltins } from "../helpers/disabled-tools.js";
@@ -389,23 +389,15 @@ describe("background task routes", () => {
     }
   });
 
-  it("returns 64 KiB with truncated true for a 20 MB output", async () => {
+  it("returns the retained 64 KiB prefix with truncated true for a 20 MB output", async () => {
     const c = await conversation();
     const t = await launch(c, "head -c 20000000 /dev/zero | tr '\\000' 'a'; echo END");
-    await waitFor(
-      async () => {
-        const r = await owner({ method: "GET", url: `${base(c.conversationId)}/${t.id}/output` });
-        return r.statusCode === 200 && (r.json() as { text: string }).text.endsWith("END\n");
-      },
-      30_000,
-      "the 20 MB output",
-      300,
-    );
+    await waitFor(async () => fakeExecutionExited(root, t), 30_000, "the 20 MB output", 300);
     const r = await owner({ method: "GET", url: `${base(c.conversationId)}/${t.id}/output` });
     const body = r.json() as { text: string; truncated: boolean; source: string };
     expect(Buffer.byteLength(body.text)).toBe(65_536);
     expect(body).toMatchObject({ truncated: true, source: "live" });
-    expect(body.text.endsWith("aaaaEND\n")).toBe(true);
+    expect(body.text).toBe("a".repeat(65_536));
   });
 
   it("with the sandbox suspended answers a finished task from its event and a running one with 409", async () => {
@@ -475,19 +467,19 @@ describe("background task routes", () => {
     expect(details(no)).toEqual([{ reason: "not_started", provider: "device-fake" }]);
   });
 
-  it("a running instance without the task's output file answers 409 output_missing", async () => {
+  it("reads the retained spool after the workspace artifact is removed", async () => {
     const c = await conversation();
-    const t = await launch(c, "sleep 326");
-    // the task's output file removed on the provider's side
+    const t = await launch(c, "echo kept");
+    await waitFor(async () => fakeExecutionExited(root, t), 10_000, "the task's exit");
     await rm(
       join(
         fakeWorkspaceDir(root, t.instanceId as string),
         t.outputPath.replace(/^\/workspace\//, ""),
       ),
     );
-    const no = await owner({ method: "GET", url: `${base(c.conversationId)}/${t.id}/output` });
-    expect([no.statusCode, code(no)]).toEqual([409, "background_task.output_unavailable"]);
-    expect(details(no)).toEqual([{ reason: "output_missing", provider: "device-fake" }]);
+    const res = await owner({ method: "GET", url: `${base(c.conversationId)}/${t.id}/output` });
+    expect(res.statusCode, res.body).toBe(200);
+    expect(res.json()).toEqual({ text: "kept\n", truncated: false, source: "live" });
   });
 
   it("without access to the device any more answers from the finished event or 409, never live", async () => {

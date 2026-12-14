@@ -1,6 +1,7 @@
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
+import { deviceExecTagTime } from "@capybara-hq/plugin-sdk";
 import type { Kysely } from "kysely";
 import { expect } from "vitest";
 import { type BackgroundTaskRow, BackgroundTaskStore } from "../../src/background/store.js";
@@ -11,24 +12,30 @@ import type { BuiltinTool } from "../../src/tools/registry.js";
 import { runClaimed } from "./managed-calls.js";
 import type { TestKernel } from "./runs.js";
 
-/**
- * Managed background tasks on the `device-fake` provider (permission activation W4): a task
- * launched through the real `Bash` path, and the fake's record of its execution
- * (`root/instances/<id>/executions/<sha256(operationId)>`: `pgid`, `exit`, `lost`), which tests
- * read instead of the protocol-2 `.sid` / `.exit` files.
- */
-
-/** The fake's directory of the task's execution, on the instance its ref names. */
-export function fakeExecutionDir(root: string, t: BackgroundTaskRow): string {
-  if (t.instanceId === null || t.operationId === null)
+/** Read the provider's tag record for the exact execution the kernel acknowledged. */
+async function fakeExecution(root: string, t: BackgroundTaskRow) {
+  const ref = t.executionRef;
+  if (
+    !ref ||
+    ref.instanceId !== t.instanceId ||
+    ref.tag !== t.taskTag ||
+    deviceExecTagTime(ref.tag) === null
+  )
     throw new Error(`task ${t.id} has no managed execution`);
-  const hash = createHash("sha256").update(t.operationId).digest("hex");
-  return join(root, "instances", t.instanceId, "executions", hash);
+  const file = join(root, "instances", ref.instanceId, "tags", `${ref.tag}.json`);
+  const raw = await readFile(file, "utf8").catch((e: NodeJS.ErrnoException) => {
+    if (e.code === "ENOENT") return null;
+    throw e;
+  });
+  return raw === null
+    ? null
+    : (JSON.parse(raw) as { state: "running" | "exited"; pgid: number | null });
 }
 
-/** The process group the fake started the task's command in (0 when unknown). */
+/** The process group that the fake started for this command, if known. */
 async function pgidOf(root: string, t: BackgroundTaskRow): Promise<number> {
-  return Number(await readFile(join(fakeExecutionDir(root, t), "pgid"), "utf8").catch(() => "0"));
+  const pgid = (await fakeExecution(root, t))?.pgid;
+  return typeof pgid === "number" && Number.isSafeInteger(pgid) && pgid > 1 ? pgid : 0;
 }
 
 /** Whether a process of the task's group still runs. */
@@ -45,10 +52,7 @@ export async function fakeExecutionAlive(root: string, t: BackgroundTaskRow): Pr
 
 /** Whether the fake recorded the task's command exit. */
 export async function fakeExecutionExited(root: string, t: BackgroundTaskRow): Promise<boolean> {
-  return readFile(join(fakeExecutionDir(root, t), "exit"), "utf8").then(
-    () => true,
-    () => false,
-  );
+  return (await fakeExecution(root, t))?.state === "exited";
 }
 
 /** Kills the task's whole process group from outside the kernel (the supervisor loses it). */

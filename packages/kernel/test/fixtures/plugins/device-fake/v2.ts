@@ -3,8 +3,10 @@ import { createHash, randomUUID } from "node:crypto";
 import { lookup } from "node:dns/promises";
 import {
   appendFileSync,
+  closeSync,
   existsSync,
   mkdirSync,
+  openSync,
   readdirSync,
   readFileSync,
   realpathSync,
@@ -183,6 +185,7 @@ interface InstanceMeta {
 interface TagRecord {
   state: "running" | "exited";
   exitCode: number | null;
+  timedOut?: true;
   startedAt: string;
   pgid: number | null;
   network: ExecNetworkReport;
@@ -835,12 +838,14 @@ export function createDeviceFakeV2(options: DeviceFakeV2Options): DeviceProvider
       run.killed = true;
       killGroup(pgid);
     };
-    // a group kill that lands while the shell forks can miss the new child (macOS): once the
-    // killed shell exited, kill the group again
+    // A child left by a completed background command can keep stdout open forever.
+    // Sweep at leader exit, including when a previous group kill raced a fork.
     child.once("exit", (_code, sig) => {
-      if (run.killed || sig === "SIGKILL") killGroup(pgid);
+      if (req.background) clearTimeout(timer);
+      if (req.background || run.killed || sig === "SIGKILL") killGroup(pgid);
     });
     const timer = setTimeout(() => {
+      if (run.killed) return;
       timedOut = true;
       kill();
     }, req.timeoutMs);
@@ -862,6 +867,7 @@ export function createDeviceFakeV2(options: DeviceFakeV2Options): DeviceProvider
           writeRecordSync(h.id, req.tag, {
             state: "exited",
             exitCode,
+            ...(timedOut && { timedOut: true as const }),
             startedAt,
             pgid,
             network,
@@ -899,8 +905,13 @@ export function createDeviceFakeV2(options: DeviceFakeV2Options): DeviceProvider
     return null;
   };
   /** Checks a file call's path against its rules and returns the host path. */
-  const writablePath = async (h: SandboxHandle, path: string, rules: OperationRules) => {
-    const meta = await requireRunning(h, rules);
+  const writablePath = async (
+    h: SandboxHandle,
+    path: string,
+    rules: OperationRules,
+    meta: InstanceMeta,
+    artifact = false,
+  ) => {
     const m = mounts(h.id, meta);
     const p = hostPath(m, path);
     const refuse = () =>
@@ -913,6 +924,8 @@ export function createDeviceFakeV2(options: DeviceFakeV2Options): DeviceProvider
     for (;;) {
       const real = await realpath(probe).catch(() => null);
       if (real !== null) {
+        if (artifact && real !== probe)
+          throw new SandboxScopeDeniedError("Background output parent must not be a symlink");
         const dev = devicePath(m, real);
         if (dev === null || outsideRoots(dev + p.slice(probe.length), rules.writeRoots))
           throw refuse();
@@ -1071,6 +1084,17 @@ export function createDeviceFakeV2(options: DeviceFakeV2Options): DeviceProvider
       if (existing !== null) return { startedAt: existing.startedAt };
       const file = join(tagsDir(h.id), `${req.tag}.out`);
       writeFileSync(file, "");
+      // The workspace artifact is plain output. Retain the framed copy for positional reads.
+      // Exclusive creation and writing through the held descriptor prevent following a swapped file.
+      let artifact: number | undefined;
+      if (req.background) {
+        const { outputPath } = req.background;
+        const path = await writablePath(h, outputPath, req.rules, meta, true);
+        if (outputPath.split("/").some((part) => part.toLowerCase() === ".git"))
+          throw new SandboxScopeDeniedError("Git metadata cannot hold background output");
+        mkdirSync(posix.dirname(path), { recursive: true });
+        artifact = openSync(path, "wx", 0o600);
+      }
       let kept = 0;
       let truncated = false;
       const out = (stream: 1 | 2, chunk: Buffer) => {
@@ -1084,11 +1108,21 @@ export function createDeviceFakeV2(options: DeviceFakeV2Options): DeviceProvider
         header.writeUInt32BE(part.byteLength, 1);
         try {
           appendFileSync(file, Buffer.concat([header, part]));
+          if (artifact !== undefined) appendFileSync(artifact, part);
         } catch {
           // the instance was destroyed meanwhile
         }
       };
-      await launch(h, req, meta, out, null, () => truncated);
+      const closeArtifact = () => {
+        if (artifact !== undefined) closeSync(artifact);
+      };
+      try {
+        const command = await launch(h, req, meta, out, null, () => truncated);
+        void command.finished.then(closeArtifact);
+      } catch (error) {
+        closeArtifact();
+        throw error;
+      }
       const r = await readRecord(h.id, req.tag);
       return { startedAt: r?.startedAt ?? new Date().toISOString() };
     },
@@ -1109,6 +1143,7 @@ export function createDeviceFakeV2(options: DeviceFakeV2Options): DeviceProvider
       return {
         state: "exited",
         exitCode: r.state === "running" ? null : r.exitCode,
+        ...(r.timedOut && { timedOut: true as const }),
         network: r.network,
       };
     },
@@ -1205,7 +1240,8 @@ export function createDeviceFakeV2(options: DeviceFakeV2Options): DeviceProvider
     async writeFile(h, { path, bytes, rules }, signal) {
       signal.throwIfAborted();
       const parsed = parseOperationRules(rules);
-      const p = await writablePath(h, path, parsed);
+      const meta = await requireRunning(h, parsed);
+      const p = await writablePath(h, path, parsed, meta);
       await mkdir(posix.dirname(p), { recursive: true });
       await writeFile(p, bytes);
     },
