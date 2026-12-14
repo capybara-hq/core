@@ -226,7 +226,7 @@ export class DeviceControls {
     return pending;
   }
 
-  /** The encoder and complete operation (including all approvals) belong to the kernel. */
+  /** The encoder and complete operation (including any admission or network route) belong to the kernel. */
   request(frame: unknown, timeoutMs: number, send: DialInChannel["request"]) {
     const { deviceId, maxFrameBytes, connection } = this.binding;
     if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1) refused();

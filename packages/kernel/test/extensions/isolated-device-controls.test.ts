@@ -24,9 +24,9 @@ const frame = () => ({
   name: "plugin.svc",
   body: "AQ==",
   timeoutMs: 900,
-  approvals: [
-    { statement: { kind: "host-call" }, signature: "first" },
-    { statement: { kind: "delegation" }, signature: "second" },
+  scopes: [
+    { conversationId: "a", scopeId: "first" },
+    { conversationId: "b", scopeId: "second" },
   ],
 });
 const invocations: CodecInvocation<unknown, unknown>[] = [];
@@ -87,13 +87,13 @@ function fixture(
 }
 
 it.each([
-  ["insert", (v: ReturnType<typeof frame>) => v.approvals.push(...v.approvals.slice(0, 1))],
-  ["delete", (v: ReturnType<typeof frame>) => v.approvals.pop()],
-  ["reorder", (v: ReturnType<typeof frame>) => v.approvals.reverse()],
+  ["insert", (v: ReturnType<typeof frame>) => v.scopes.push(...v.scopes.slice(0, 1))],
+  ["delete", (v: ReturnType<typeof frame>) => v.scopes.pop()],
+  ["reorder", (v: ReturnType<typeof frame>) => v.scopes.reverse()],
   [
     "replace",
     (v: ReturnType<typeof frame>) => {
-      v.approvals[0] = { statement: { kind: "host-call" }, signature: "other" };
+      v.scopes[0] = { conversationId: "a", scopeId: "other" };
     },
   ],
   [
@@ -122,7 +122,7 @@ it("never accepts raw dial-in requests or a different verb", async () => {
     frame(),
     { kind: "request", body: frame() },
     { ...ticket, kind: "stop" },
-    { ...ticket, approvals: [] },
+    { ...ticket, scopes: [] },
     { ...ticket, expectedConnectionId: "8b5ba645-21fa-4528-9456-f2377cbe0349" },
   ])
     await expect(controls.dispatch(scope, raw)).rejects.toBeDefined();
@@ -131,7 +131,7 @@ it("never accepts raw dial-in requests or a different verb", async () => {
 
 it("spends the private operation before the first await and ignores later source mutation", async () => {
   const { controls, ticket, send, original } = fixture();
-  original.approvals.reverse();
+  original.scopes.reverse();
   original.name = "other";
   expect(Object.keys(ticket).sort()).toEqual(["handle", "kind"]);
   const first = controls.dispatch(scope, ticket);
@@ -321,20 +321,18 @@ it("rejects stream opens on a non-holder role", () => {
 });
 
 const reversed = [
-  { statement: { kind: "host-call" }, signature: "z" },
-  { statement: { kind: "delegation" }, signature: "a" },
+  { conversationId: "a", scopeId: "z" },
+  { conversationId: "b", scopeId: "a" },
 ];
-// A test encoder can bind several operations. Revocations are signed operations,
-// never extra SignedApproval entries in a host service request.
 it.each([
   ["absent", {}],
-  ["empty", { approvals: [] }],
-  ["reverse order", { approvals: reversed }],
+  ["empty", { scopes: [] }],
+  ["reverse order", { scopes: reversed }],
   [
-    "multiple signatures and revocations",
+    "active and retired scopes",
     {
-      approvals: reversed,
-      signed: [{ type: "revocations", digests: ["f".repeat(64), "a".repeat(64)] }],
+      scopes: reversed,
+      retired: ["previous", "older"],
     },
   ],
 ] as const)("preserves the exact bytes selected at issuance (%s)", async (_, fields) => {
@@ -342,7 +340,7 @@ it.each([
   const operation = structuredClone({ op: "fixture.bundle", service: "plugin.svc", ...fields });
   const expected = Buffer.from(JSON.stringify(operation));
   const ref = controls.request(operation, 900, send);
-  Object.assign(operation, { approvals: null, signed: null });
+  Object.assign(operation, { scopes: null, retired: null });
   await controls.dispatch(scope, ref);
   expect(send).toHaveBeenCalledOnce();
   expect(Buffer.from(JSON.stringify(send.mock.calls[0]?.[1]))).toEqual(expected);
