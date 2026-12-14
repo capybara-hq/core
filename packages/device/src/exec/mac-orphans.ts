@@ -289,8 +289,11 @@ const ignoreGone = (send: () => void) => {
 // A PID missing at getsid could have forked since ps. Discard the entire pass,
 // including the last pass, if any live row loses its session evidence.
 export const DARWIN_SNAPSHOT = `
-import os, subprocess
-for attempt in range(8):
+import os, subprocess, time
+# A busy host may retire unrelated processes throughout several consecutive
+# scans. Bound both the scan count and the time spent seeking a complete pass.
+until = time.monotonic() + 4
+for attempt in range(32):
     ps = subprocess.Popen(['/bin/ps','-axo','pid=,ppid=,pgid=,stat=,lstart='],stdout=subprocess.PIPE,text=True)
     data = ps.communicate()[0]
     if ps.returncode:
@@ -304,6 +307,8 @@ for attempt in range(8):
                 continue
             rows.append(str(os.getsid(pid))+' '+line)
     except ProcessLookupError:
+        if time.monotonic() >= until:
+            raise RuntimeError('Unstable Darwin process table')
         continue
     print(*rows, sep='\\n')
     break
