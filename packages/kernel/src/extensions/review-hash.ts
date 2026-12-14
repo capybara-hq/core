@@ -9,7 +9,7 @@ import type { PublisherEvidence } from "../catalog/provenance.js";
 import {
   isPlatformOriginKey,
   type PlatformReview,
-  platformPurpose,
+  platformPurposes,
 } from "../net/platform-routes.js";
 import { canonicalJson } from "../tools/canonical-json.js";
 import {
@@ -77,8 +77,7 @@ export function grantPurposeRows(
   review?: PlatformReview & { revision: RevisionIdentity },
 ): { rows: PurposeRow[]; missing: string[] } {
   const { rows, missing } = purposeRowsOf(set);
-  const purpose = review && platformPurpose(review.revision.plugin, set.permissions, review);
-  if (purpose) rows.push(purpose);
+  if (review) rows.push(...platformPurposes(review.revision.plugin, set.permissions, review));
   const realms = Object.entries(decision.fullAccess) as [ExecutionRealm, string[]][];
   const full = realms.map(([realm]) => fullAccessPurpose(realm));
   return {

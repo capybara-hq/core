@@ -15,8 +15,14 @@ import { CodecInvocation, type CodecScope } from "../../src/extensions/isolated/
 import { ConfigCredentialBroker } from "../../src/extensions/isolated/credential-broker.js";
 import type { Invocation } from "../../src/extensions/isolated/lanes.js";
 import { projectModelConfig } from "../../src/extensions/isolated/model-credentials.js";
+import {
+  createModelGateway,
+  type ModelGateway,
+} from "../../src/extensions/isolated/model-gateway.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
+import { modelConsentKey } from "../../src/net/model-routes.js";
 import { PinnedClientPool } from "../../src/net/pinned-client-pool.js";
+import { modelRoute } from "../../src/net/platform-routes.js";
 import { consumeModelStream } from "../../src/runtime/model-call.js";
 
 const listing = {
@@ -57,6 +63,7 @@ function setup(
   parent?: AbortSignal,
   orgId = "one",
   declaration: CredentialPlacementDeclaration = { ...stream, field: "keys" },
+  modelGateway?: ModelGateway,
 ) {
   const signal = new AbortController();
   const authority = new AbortController();
@@ -111,7 +118,7 @@ function setup(
     },
   );
   const broker = createIsolatedBroker({
-    ctx: { net: { fetch: sent } } as unknown as KernelExtensionContext,
+    ctx: { net: { fetch: sent }, modelGateway } as unknown as KernelExtensionContext,
     revision: "rev",
     plugin: "fixture",
     current: () => true,
@@ -634,6 +641,134 @@ describe("model credential scope", () => {
         lifetime.abort();
         transport.mockRestore();
         vi.useRealTimers();
+      }
+    },
+  );
+});
+
+describe("private model callback binding", () => {
+  it.each([true, false])(
+    "binds only the approved endpoint through issue and claim (keyed=%s)",
+    async (keyed) => {
+      const route = modelRoute("openai-compatible");
+      if (!route) throw new Error("missing route");
+      const declaration = { ...stream, field: "apiKeys", pathPrefix: "/chat/completions" };
+      const origin = "https://models.example";
+      const snapshot = {
+        endpoints: [endpoint, { ...endpoint, name: "east" }],
+        apiKeys: keyed ? { west: "fixture", east: "other" } : { east: "other" },
+      };
+      const snapshotSchema = z.object({
+        endpoints: z.array(z.unknown()),
+        apiKeys: secret(z.record(z.string(), z.string())),
+      });
+      const consent = modelConsentKey(route, { origin, prefix: "/v1", endpoint: "west" });
+      const approved = new Set([consent, credentialPlacementKey(declaration)]);
+      const seen: string[] = [];
+      const reasons: string[] = [];
+      const grant = new AbortController();
+      let epoch = 1;
+      const gateway = createModelGateway({
+        route,
+        read: () => snapshot,
+        origin: () => origin,
+        declarations: [declaration],
+        generation: () => epoch,
+        grant: async (key) => {
+          if (!approved.has(key)) throw new Error(origin);
+          return grant.signal;
+        },
+        warn: (orgId, reason) => reasons.push(orgId + " " + reason),
+        send: async (request, current) => {
+          if (!current() || !request.model) throw new Error("missing model");
+          const value = await request.model.credential.resolve();
+          seen.push(value.value);
+          expect(request.model.keyless).toBe(!keyed);
+          return new Response("ok");
+        },
+      });
+      const { scope, call, codec, sent } = setup(
+        false,
+        snapshotSchema,
+        undefined,
+        "one",
+        declaration,
+        gateway,
+      );
+      const view = gateway.project({ endpoints: snapshot.endpoints });
+      expect(JSON.stringify(view)).not.toContain("models.example");
+      expect(view).toMatchObject({
+        endpoints: [
+          { name: "west", models: endpoint.models },
+          { name: "east", models: endpoint.models },
+        ],
+      });
+      const requested = "https://model-route.invalid/chat/completions";
+      const confirm = vi.fn(async () => {});
+      scope.model = {
+        method: "model.stream",
+        sha512: "fixture",
+        read: vi.fn(),
+        settle: vi.fn(),
+        confirm,
+      };
+      const base = { ...modelConfig, config: snapshot, source: "platform" as const };
+      scope.credentialConfig = base;
+      const issue = () => call("secrets.configReference", "chat");
+      const run = async (target = requested) => {
+        const options =
+          keyed || scope.credentialConfig !== base ? { secretRef: await issue() } : {};
+        const reply = (await call(
+          "net.fetch",
+          target,
+          { method: "POST", headers: [] },
+          options,
+        )) as { stream: string };
+        await call("net.close", reply.stream);
+      };
+      try {
+        await run();
+        expect(seen).toEqual([keyed ? "fixture" : ""]);
+        scope.credentialConfig = { ...base, source: "copy" };
+        await expect(issue()).rejects.toMatchObject({
+          code: "refused",
+          message: "Isolated RPC call refused",
+        });
+        await expect(run()).rejects.toMatchObject({
+          code: "refused",
+          message: "Isolated RPC call refused",
+        });
+        scope.credentialConfig = { ...base, model: "east/v/1" };
+        await expect(run()).rejects.toMatchObject({
+          code: "refused",
+          message: "Isolated RPC call refused",
+        });
+        scope.credentialConfig = base;
+        await expect(run(requested + "?x=1")).rejects.toMatchObject({
+          code: "refused",
+          message: "Isolated RPC call refused",
+        });
+        await expect(run(url + "/chat/completions")).rejects.toMatchObject({
+          code: "refused",
+          message: "Isolated RPC call refused",
+        });
+        confirm.mockImplementationOnce(async () => {
+          epoch++;
+        });
+        await expect(run()).rejects.toMatchObject({
+          code: "refused",
+          message: "Isolated RPC call refused",
+        });
+        approved.delete(consent);
+        await expect(run()).rejects.toMatchObject({
+          code: "refused",
+          message: "Isolated RPC call refused",
+        });
+        expect(seen).toHaveLength(1);
+        expect(sent).not.toHaveBeenCalled();
+        expect(reasons.every((s) => s.startsWith("one ") && !s.includes(origin))).toBe(true);
+      } finally {
+        codec.close();
       }
     },
   );

@@ -958,6 +958,7 @@ export async function isolatedRevision(options: RevisionOptions): Promise<Extens
           quota: options.quota,
           budget: options.codecSinkBudget,
           draining: ctx.draining,
+          modelGateway: ctx.modelGateway,
           authorize: options.authorize,
           config: async (orgId) =>
             orgId === undefined
@@ -1422,7 +1423,7 @@ async function bind(
             ? {}
             : withoutPaths(
                 withoutSecrets(deploymentSchema, config),
-                platformHiddenPaths(manifest.name, manifest.permissions),
+                platformHiddenPaths(manifest.name, manifest.permissions, true),
               ),
           ...(credentialConfig && { credentialConfig }),
           signal,

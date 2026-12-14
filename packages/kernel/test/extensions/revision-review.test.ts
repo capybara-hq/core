@@ -509,3 +509,48 @@ it("binds Telegram org Bot API consent to the reviewed origin and warns about cl
     }),
   ).toThrow();
 });
+
+it("requires a separate acknowledgement per model endpoint and fresh consent for a prefix change", () => {
+  const set = setOf();
+  set.permissions.net = { privateEndpoints: [{ alias: "llm-gateway", purpose: network }] };
+  set.permissions.credentialPlacements = [
+    {
+      id: "chat",
+      operation: "model-provider.stream",
+      field: "apiKeys",
+      scheme: "bearer",
+      placement: { kind: "bearer" },
+      method: "POST",
+      pathPrefix: "/chat/completions",
+      destination: { kind: "model-endpoint", field: "endpoints" },
+      purpose: network,
+    },
+  ];
+  const revision = { plugin: "openai-compatible", version: "1.0.0", sha512: sha("oaic") };
+  const modelBindings = ["east", "west"].map((endpoint) => ({
+    endpoint,
+    prefix: "/v1",
+    origin: "https://gw.internal",
+  }));
+  const first = review({ set, revision, modelBindings });
+  const keys = first.display.rows.filter((r) => r.platformCredential).map((r) => r.key);
+  expect(keys).toHaveLength(2);
+  const ack = { reviewHash: first.hash, realms: first.acknowledge, platformCredentialKeys: keys };
+  expect(() =>
+    checkAcknowledgement(first, { ...ack, platformCredentialKeys: keys.slice(1) }),
+  ).toThrow();
+  expect(() => checkAcknowledgement(first, ack)).not.toThrow();
+  const next = review({
+    set,
+    revision,
+    modelBindings: modelBindings.map((b) => (b.endpoint === "east" ? { ...b, prefix: "/v2" } : b)),
+    own: previousGrant({ revision, keys: first.display.rows.map((r) => r.key) }),
+  });
+  expect(next.hash).not.toBe(first.hash);
+  expect(next.consent.kind).toBe("review");
+  expect(
+    next.display.rows.filter(
+      (r) => r.platformCredential && keys.includes(r.key) && r.change !== "withdrawn",
+    ),
+  ).toHaveLength(1);
+});

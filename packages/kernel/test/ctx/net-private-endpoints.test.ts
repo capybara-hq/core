@@ -10,6 +10,7 @@ import {
   type Channel,
   channelCredentialKey,
   configUrlFetch,
+  credentialPlacementKey,
   defineExtension,
   PRIVATE_ENDPOINT_KEY_PREFIX,
   platformOnly,
@@ -28,6 +29,7 @@ import { createExtensionContext, type KernelDeps, LiveConfig } from "../../src/c
 import { createExtensionNet } from "../../src/ctx/net.js";
 import { createDb } from "../../src/db/pool.js";
 import { createIsolatedBroker } from "../../src/extensions/isolated/broker.js";
+import { createModelGateway } from "../../src/extensions/isolated/model-gateway.js";
 import {
   type GrantSurface,
   leaseStateOf,
@@ -35,6 +37,8 @@ import {
 } from "../../src/extensions/revocation-leases.js";
 import type { KernelConfigService } from "../../src/infra/config/kernel-config.service.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
+import { modelConsentKey } from "../../src/net/model-routes.js";
+import { modelRoute } from "../../src/net/platform-routes.js";
 import {
   aliasEnvLines,
   BROKERED_ENDPOINT_PINS,
@@ -1283,7 +1287,7 @@ describe("host-only Telegram private Bot API", () => {
     cfg.net.privateEndpoints = { "telegram-api": alias({ origin, plugins: [plugin] }) };
     const grant = new AbortController();
     const observed: unknown[] = [];
-    let invoke: import("../../src/ctx/net.js").TelegramFetch | undefined;
+    let invoke: import("../../src/net/platform-routes.js").PlatformTransport | undefined;
     const net = createExtensionNet({
       ...netServices,
       plugin,
@@ -1296,14 +1300,24 @@ describe("host-only Telegram private Bot API", () => {
           : { allowed: false, reason: "ungranted" },
       privateEndpointDenied: (...args) => observed.push(args),
       signal: new AbortController().signal,
-      bindTelegram: (transport) => {
+      bindPlatform: (transport) => {
         invoke = transport;
       },
     });
     const run = (path = "getMe", target = origin, org = "org", method = "POST") =>
       withOrgScope("org", async () => {
         if (!invoke) throw new Error("missing Telegram transport");
-        return invoke(target, org, sentinel, path, { method, redirect: "error" });
+        return invoke(
+          {
+            origin: target,
+            org,
+            credential: sentinel,
+            operation: "channel.verify",
+            method: path,
+            init: { method, redirect: "error" },
+          },
+          () => target === origin,
+        );
       });
     return { origin, run, net, grant, observed };
   }
@@ -1517,4 +1531,244 @@ it("binds the Telegram channel to platform config and the separately approved or
     expect(JSON.stringify(labels)).not.toContain(sentinel);
   }
   expect(JSON.stringify(records)).not.toContain(sentinel);
+});
+
+describe("host-only inherited model gateway", () => {
+  it("places only the selected header at the exact approved base path and masks the response", async () => {
+    const origin = `https://gw.internal:${tlsPort}`;
+    cfg.net.privateEndpoints = { "llm-gateway": alias({ origin, pathPrefix: "/private" }) };
+    const grant = new AbortController();
+    let send: import("../../src/net/platform-routes.js").PlatformTransport | undefined;
+    const net = createExtensionNet({
+      ...netServices,
+      plugin: "anthropic",
+      isolated: true,
+      signal: new AbortController().signal,
+      log: { warn: () => {} },
+      privateEndpointDeclared: () => true,
+      privateEndpointGranted: () => ({ allowed: true, signal: grant.signal }),
+      bindPlatform: (s) => {
+        send = s;
+      },
+    });
+    const credential = "private-fixture-value";
+    const snapshot = { baseUrl: origin + "/private", apiKey: credential };
+    const declaration = {
+      id: "chat",
+      field: "apiKey",
+      scheme: "bearer",
+      operation: "model-provider.stream",
+      method: "POST",
+      pathPrefix: "/v1/messages",
+      placement: { kind: "named-header", name: "x-api-key" },
+      destination: { kind: "config-url", field: "baseUrl" },
+      purpose: { en: "test", zh: "测试" },
+    } as const;
+    const route = modelRoute("anthropic");
+    if (!route || !send) throw new Error("missing gateway");
+    let live = snapshot;
+    const approvals: string[] = [];
+    const reasons: string[] = [];
+    const host = createModelGateway({
+      route,
+      generation: () => 1,
+      read: () => live,
+      origin: () => origin,
+      send,
+      declarations: [declaration],
+      warn: (_org, reason) => reasons.push(reason),
+      grant: async (key) => {
+        approvals.push(key);
+        return grant.signal;
+      },
+    });
+    const call = {
+      operation: declaration.operation,
+      scope: "org",
+      orgId: "one",
+      source: "platform",
+      config: snapshot,
+      model: "chat",
+    } as const;
+    const view = host.project({ baseUrl: snapshot.baseUrl });
+    expect(JSON.stringify(view)).not.toContain("gw.internal");
+    const url = new URL(String(view.baseUrl) + "/v1/messages");
+    const init = { method: "POST", redirect: "error" } as const;
+    const placed = {
+      origin,
+      placement: declaration.placement,
+      authorityKey: credentialPlacementKey(declaration),
+      resolve: async () => ({ value: credential, sources: [grant.signal] }),
+    };
+    let header: string | undefined;
+    handler = (req, res) => {
+      header = String(req.headers["x-api-key"]);
+      res.end(credential + " " + origin);
+    };
+    const run = (
+      source: "platform" | "copy" = "platform",
+      target = url,
+      confirm = async () => {},
+    ) =>
+      withOrgScope("one", async () => {
+        const plan = host.select({ ...call, source }, target, "POST");
+        if (!plan) throw new Error("missing selection");
+        return plan.send(init, placed, confirm, undefined);
+      });
+    await expect(run("copy")).rejects.toThrow("Model request refused");
+    await expect(run("platform", new URL(url.href + "/more"))).rejects.toThrow(
+      "Model request refused",
+    );
+    await expect(
+      run("platform", url, async () => {
+        live = { ...snapshot, baseUrl: origin + "/new" };
+      }),
+    ).rejects.toThrow("Model request refused");
+    expect(seen).toEqual([]);
+    live = snapshot;
+    const response = await run();
+    expect(await response.text()).not.toMatch(/gw\.internal|private-fixture-value/);
+    expect(header).toBe(credential);
+    expect(seen).toEqual([`POST gw.internal:${tlsPort}/private/v1/messages`]);
+    grant.abort();
+    await expect(run()).rejects.toThrow("Model request refused");
+    expect(approvals.length).toBeGreaterThan(0);
+    expect(JSON.stringify(reasons)).not.toMatch(/gw\.internal|private-fixture-value|llm-gateway/);
+    expect(seen).toHaveLength(1);
+    expect(net).not.toHaveProperty("bindPlatform");
+  });
+});
+
+it("uses the serving model lease for one named keyless endpoint and fences its open response", async () => {
+  const origin = `https://gw.internal:${tlsPort}`;
+  const plugin = "openai-compatible";
+  const aliasName = "llm-gateway";
+  cfg.net.privateEndpoints = { [aliasName]: alias({ origin, plugins: [plugin] }) };
+  const purpose = { en: "Chat", zh: "对话" };
+  const declaration = {
+    id: "chat",
+    operation: "model-provider.stream",
+    field: "apiKeys",
+    scheme: "bearer",
+    placement: { kind: "bearer" },
+    method: "POST",
+    pathPrefix: "/chat/completions",
+    destination: { kind: "model-endpoint", field: "endpoints" },
+    purpose,
+  } as const;
+  const manifest = defineExtension({
+    name: plugin,
+    version: "1.0.0",
+    sdk: "^0.1.0-rc.0",
+    provides: ["model-provider@2"],
+    config: {
+      deployment: z.object({
+        endpoints: z.array(z.unknown()),
+        apiKeys: secret(z.record(z.string(), z.string())),
+      }),
+    },
+    permissions: {
+      net: { privateEndpoints: [{ alias: aliasName, purpose }] },
+      credentialPlacements: [declaration],
+    },
+    setup() {},
+  });
+  const route = modelRoute(plugin);
+  if (!route) throw new Error("missing route");
+  const snapshot = {
+    endpoints: ["west", "east"].map((name) => ({
+      name,
+      baseUrl: origin + "/v1",
+      models: [{ id: "local" }],
+    })),
+    apiKeys: {},
+  };
+  const consent = modelConsentKey(route, { origin, prefix: "/v1", endpoint: "west" });
+  const grant: GrantSurface = {
+    keys: [aliasKey, credentialPlacementKey(declaration), consent],
+    generation: 1,
+    disabledKeys: [],
+    retiredKeys: [],
+    realms: {},
+    retiredForcing: {},
+    state: "approved",
+  };
+  const leases = new RevisionLeases({
+    epochs: { start() {}, fresh: () => "1", ensureFresh: async () => "1" },
+    read: async (shas) => new Map(shas.map((sha) => [sha, leaseStateOf(grant)])),
+    onUnload() {},
+    onRestored() {},
+  });
+  const db = createDb("postgres://unused@127.0.0.1:1/unused", 1);
+  const logs: unknown[] = [];
+  const deps = {
+    db,
+    net: netServices,
+    keyring: { deriveKey: () => ({ current: Buffer.alloc(32, 1) }) },
+    locks: { lease: async () => false },
+    leases,
+    runWorkers: false,
+    log: { warn: (...args: unknown[]) => logs.push(args) },
+  } as unknown as KernelDeps;
+  const ctx = createExtensionContext(deps, manifest, snapshot, undefined, {
+    sha256: "a".repeat(64),
+    inProcess: false,
+    db,
+  });
+  try {
+    await withOrgScope("one", async () => {
+      await ctx.scopedSecrets?.checkConfigReference("one", credentialPlacementKey(declaration));
+      const host = ctx.modelGateway;
+      if (!host) throw new Error("missing model host");
+      const run = async (name: string, headers?: Headers) => {
+        const plan = host.select(
+          {
+            operation: declaration.operation,
+            scope: "org",
+            orgId: "one",
+            source: "platform",
+            config: snapshot,
+            model: name + "/local",
+          },
+          new URL("https://model-route.invalid/chat/completions"),
+          "POST",
+        );
+        if (!plan) throw new Error("no plan");
+        return plan.send(
+          { method: "POST", redirect: "error", ...(headers && { headers }) },
+          undefined,
+          async () => {},
+          undefined,
+        );
+      };
+      let auth: string | undefined;
+      handler = (req, res) => {
+        auth = req.headers.authorization;
+        res.writeHead(200);
+        res.write("first");
+      };
+      await expect(run("east")).rejects.toThrow("Model request refused");
+      await expect(run("west", new Headers({ Authorization: "Bearer injected" }))).rejects.toThrow(
+        "Model request refused",
+      );
+      expect(seen).toHaveLength(0);
+      const response = await run("west");
+      expect(auth).toBeUndefined();
+      const reader = response.body?.getReader();
+      expect((await reader?.read())?.done).toBe(false);
+      grant.disabledKeys = [consent];
+      grant.state = "partially_revoked";
+      await leases.fence(plugin);
+      await expect(reader?.read()).rejects.toThrow();
+      await expect(run("west")).rejects.toThrow("Model request refused");
+      expect(seen).toEqual([`POST gw.internal:${tlsPort}/v1/chat/completions`]);
+      expect(JSON.stringify(logs)).not.toMatch(/gw\.internal|llm-gateway|injected/);
+      expect(logs).toContainEqual([
+        "Model request refused",
+        expect.objectContaining({ orgId: "one", reason: "consent" }),
+      ]);
+    });
+  } finally {
+    await ctx.close();
+  }
 });

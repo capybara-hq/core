@@ -41,8 +41,6 @@ import {
   type PlatformTransport,
   platformOrigin,
   platformRoute,
-  telegramMethods,
-  telegramRoute,
 } from "../net/platform-routes.js";
 import { aliasConfigHint, BROKERED_ENDPOINT_PINS } from "../net/private-endpoint-preflight.js";
 import {
@@ -68,7 +66,11 @@ import {
   type TestResolution,
 } from "../net/safe-fetch.js";
 
-type BoundDestination = { route: PlatformRoute; current: () => boolean };
+type BoundDestination = {
+  keyless?: boolean | undefined;
+  route: PlatformRoute;
+  current: () => boolean;
+};
 
 import {
   ConnectionGuard,
@@ -99,14 +101,6 @@ import {
   prepareCredentialPlacement,
   sanitizePlacedCredential,
 } from "./credential-placement.js";
-
-export type TelegramFetch = (
-  origin: string,
-  org: string,
-  token: string,
-  method: string,
-  init: RequestInit,
-) => Promise<Response>;
 
 /** Tests only: `safeFetch`'s DNS and dispatcher seams for `ctx.net`. */
 export type ExtensionNetSeams = {
@@ -544,11 +538,6 @@ export function createExtensionNet(
     deviceEngineGrant?(name: string): Promise<AbortSignal | undefined>;
     /** Delivered to the host broker only. Never a member of ctx.net. */
     bindPlatform?(send: PlatformTransport): void;
-    /**
-     * Direct transport probe for the DNS/dispatcher unit fixture only.
-     * @deprecated P4.1 PR-C will migrate the fixture to bindPlatform and remove this probe.
-     */
-    bindTelegram?(send: TelegramFetch): void;
     privateEndpointDeclared(alias: string): boolean;
     /** A serving grant (with an optional revocation signal), or why the alias is refused. */
     privateEndpointGranted(
@@ -657,14 +646,14 @@ export function createExtensionNet(
   const route = platformRoute(deps.plugin);
   if (route) {
     const transport: PlatformTransport = async (
-      { origin, org, credential, method, operation, init },
+      { origin, org, credential, method, operation, init, model },
       current,
     ) => {
       try {
         const scope = currentScope();
-        const path = route.policy(operation, method, credential, init.method);
+        const policy = route.policy(operation, method, credential, init.method);
         if (
-          !path ||
+          !policy ||
           !org ||
           scope?.kind !== "org" ||
           scope.orgId !== org ||
@@ -673,25 +662,38 @@ export function createExtensionNet(
           platformOrigin(route, deps.config.get().net.privateEndpoints) !== origin
         )
           throw new Error(route.error);
+        const placement = policy.placement;
+        if (
+          placement.kind === "path"
+            ? model !== undefined
+            : !model ||
+              model.binding.origin !== origin ||
+              model.credential.origin !== origin ||
+              model.credential.placement?.kind !== placement.kind ||
+              (placement.kind === "named-header" &&
+                (model.credential.placement.kind !== "named-header" ||
+                  model.credential.placement.name !== placement.name))
+        )
+          throw new Error(route.error);
+        const path = (model?.binding.prefix ?? "") + policy.path;
         const url = new URL(path, origin);
         if (url.origin !== origin || url.pathname !== path || url.search || url.hash)
           throw new Error(route.error);
-        return await request({ route, current }, url.href, init, { orgId: org });
+        return await request(
+          { route, current, keyless: model?.keyless },
+          url.href,
+          init,
+          { orgId: org },
+          undefined,
+          model?.credential,
+          model?.authority,
+        );
       } catch {
         // Transport exceptions can include credential-bearing paths.
         throw new Error(route.error);
       }
     };
     deps.bindPlatform?.(transport);
-    if (deps.seams && route === telegramRoute && !deps.bindPlatform)
-      deps.bindTelegram?.((origin, org, credential, method, init) => {
-        const operation =
-          Object.keys(telegramMethods).find((key) => telegramMethods[key]?.includes(method)) ?? "";
-        return transport(
-          { origin, org, credential, method, operation, init },
-          () => platformOrigin(route, deps.config.get().net.privateEndpoints) === origin,
-        );
-      });
   }
   networkFences.set(api, (org) => {
     for (const [controller, orgs] of pending) {
@@ -954,7 +956,7 @@ export function createExtensionNet(
           else signal = AbortSignal.any([signal, AbortSignal.timeout(resolved.timeoutMs)]);
         }
         signal.throwIfAborted();
-        const request = apply ? apply(resolved.value) : { ...init, headers };
+        const request = apply && !bound?.keyless ? apply(resolved.value) : { ...init, headers };
         if (!apply) headers.set("authorization", `Bearer ${bearerValue(resolved.value)}`);
         if (resolved.authoritySignal) authorities.push(resolved.authoritySignal);
         // With a pool, the request's own link ends when the pool releases the upstream body; the
@@ -981,6 +983,7 @@ export function createExtensionNet(
         return sanitized;
       } catch (e) {
         lifetime?.dispose();
+        if (bound?.keyless !== undefined) throw new Error(bound.route.error);
         if (e instanceof NetDeniedError) {
           const host = normalizeHost(target.hostname);
           throw refusal(
@@ -1101,6 +1104,7 @@ export function createExtensionNet(
         await authorizeWithoutAlias?.();
       }
     } catch (e) {
+      if (bound?.keyless !== undefined) throw new Error(bound.route.error);
       throw refusal(
         e,
         orgId,
