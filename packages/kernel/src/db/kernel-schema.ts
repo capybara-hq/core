@@ -4,11 +4,10 @@ import type {
   ExternalConversationState,
   FileSystemHandle,
   GitHostEntry,
+  OperationRules,
   ParsedTheme,
   PermissionProfile,
-  SandboxBrowseScope,
-  SandboxExecutionRef,
-  SandboxOperationScope,
+  SandboxHandle,
   SandboxPermissionSupport,
   SandboxRoots,
   SiteAccessAction,
@@ -85,8 +84,18 @@ export interface PermissionCallGrantsTable {
   created_at: Ts;
 }
 
+export interface BackgroundExecution {
+  instanceId: string;
+  tag: string;
+  startedAt: string | null;
+}
+
 export interface SandboxOperationIntentsTable {
-  permission_grant_id: Generated<string | null>;
+  legacy: Generated<boolean>;
+  legacy_method: Generated<string | null>;
+  owner_acknowledged_uncertain: Generated<boolean>;
+  tag: string;
+  rules: Json<OperationRules>;
   operation_id: string;
   org_id: string;
   account_id: string;
@@ -96,21 +105,16 @@ export interface SandboxOperationIntentsTable {
   run_id: string | null;
   call_id: string | null;
   ordinal: number;
-  method: "exec" | "backgroundStart" | "readFile" | "writeFile" | "stat" | "list" | "scan";
-  execution_grants: ColumnType<
-    StartingExecutionGrants | null,
-    string | null | undefined,
-    string | null
-  >;
+  method: "exec" | "background" | "writeFile" | null;
   input_hash: string;
-  admission_hash: string;
   granted_hosts: Json<string[]>;
   input: Json<unknown>;
-  scope: Json<SandboxOperationScope | SandboxBrowseScope>;
   epochs: Json<AuthorityEpochVector>;
   provider: string;
   provider_version: string;
-  instance_generation: string;
+  instance_id: string | null;
+  instance_created_at: Date | null;
+  instance_handle: ColumnType<SandboxHandle | null, string | null | undefined, string | null>;
   deadline: Date;
   retain_until: Date;
   state: Generated<
@@ -123,7 +127,7 @@ export interface SandboxOperationIntentsTable {
     | "revoked"
   >;
   /** 0152: the exact typed start result of an acknowledged backgroundStart. */
-  execution_ref: ColumnType<SandboxExecutionRef | null, string | null | undefined, string | null>;
+  execution_ref: ColumnType<BackgroundExecution | null, string | null | undefined, string | null>;
   execution_id: string;
   holder_token: Generated<string>;
   result: Json<unknown>;
@@ -1349,7 +1353,7 @@ export interface BackgroundTasksTable {
   >;
   working_root: NullableText;
   retain_until: ColumnType<Date | null, Date | string | null | undefined, Date | string | null>;
-  execution_ref: ColumnType<SandboxExecutionRef | null, string | null | undefined, string | null>;
+  execution_ref: ColumnType<BackgroundExecution | null, string | null | undefined, string | null>;
   cancel_requested_at: ColumnType<
     Date | null,
     Date | string | null | undefined,
@@ -1497,6 +1501,8 @@ export interface DeviceInstancesTable {
  * what the kernel's former local provider kept here (a provider keeps its own machine facts).
  */
 export interface DeviceMachinesTable {
+  pending_ceiling_reductions: ColumnType<{lower:import("@capybara-hq/plugin-sdk").LowerCeiling;expected:import("@capybara-hq/plugin-sdk").MachineConsent}[], string | undefined, string>;
+  legacy_retirement: ColumnType<unknown | null, string | null | undefined, string | null>;
   /** 0268: reject new work until this enrollment proves legacy work has stopped. */
   legacy_settlement_fence: NullableText;
   /** The boot at cutover, independent of subsequent authenticated reports. */
@@ -2301,6 +2307,7 @@ type NullableTs = ColumnType<Date | null, Date | string | null | undefined, Date
 
 /** 0113 (renamed in 0188 from the scheduled tasks table): an automation (scheduled tasks spec §4). */
 export interface AutomationsTable {
+  device_grant_revision: Generated<number>;
   id: string;
   org_id: string;
   account_id: string;
@@ -2872,6 +2879,7 @@ export interface KernelDatabase {
   device_conversation_notices: DeviceConversationNoticesTable;
   device_loopback_grants: DeviceLoopbackGrantsTable;
   device_site_grants: DeviceSiteGrantsTable;
+  device_service_networks: DeviceServiceNetworksTable;
   device_private_hosts: DevicePrivateHostsTable;
   conversation_device_directories: ConversationDeviceDirectoriesTable;
   device_host_services: DeviceHostServicesTable;
@@ -3635,4 +3643,20 @@ export type KernelSchemaDb = Kysely<KernelDatabase>;
 // biome-ignore lint/suspicious/noExplicitAny: 入口处接收无表结构类型的实例
 export function kernelDb(db: Kysely<any>): KernelSchemaDb {
   return db.withSchema("capybara") as unknown as KernelSchemaDb;
+}
+
+/** 0271. One full replacement per device service, bound to its authenticated enrollment. */
+export interface DeviceServiceNetworksTable {
+  org_id: string;
+  device_id: string;
+  account_id: string;
+  machine_id: string;
+  epoch: string;
+  service: string;
+  generation: string;
+  revision: Int8;
+  expires_at: Ts;
+  pending: boolean;
+  provenance: string;
+  scopes: Json<{ conversationId: string; scopeId: string; hosts: string[]; authority: string }[]>;
 }

@@ -31,3 +31,29 @@ export function controlRevision(value: unknown): number {
     throw new TypeError("revision must be a positive integer of at most 2147483647");
   return value;
 }
+
+/** A dense array of at most `max` entries, copied entry by entry (no accessor runs). */
+export function boundedArray(v: unknown, max: number, what: string): unknown[] {
+  if (!Array.isArray(v)) throw new TypeError(`${what} must be an array`);
+  const length: number = v.length;
+  if (length > max) throw new TypeError(`${what} must have at most ${max} entries`);
+  const out: unknown[] = [];
+  for (let i = 0; i < length; i++) {
+    const d = Object.getOwnPropertyDescriptor(v, i);
+    if (!d || !("value" in d)) throw new TypeError(`${what}[${i}] must be an array entry`);
+    out.push(d.value);
+  }
+  return out;
+}
+
+/** Count unquoted colons in valid JSON to detect overwritten members after parsing. */
+export function memberCount(text: string): number {
+  let quoted = false;
+  let count = 0;
+  for (let i = 0; i < text.length; i++) {
+    if (quoted && text[i] === "\\") i++;
+    else if (text[i] === '"') quoted = !quoted;
+    else if (!quoted && text[i] === ":") count++;
+  }
+  return count;
+}

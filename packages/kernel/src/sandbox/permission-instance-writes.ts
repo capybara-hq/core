@@ -237,7 +237,7 @@ export class PermissionInstanceWrites {
         .execute(),
       this.db
         .selectFrom("sandbox_operation_intents")
-        .select("instance_generation as g")
+        .select("instance_created_at")
         .where("device_id", "=", deviceId)
         .execute(),
       this.db
@@ -254,7 +254,14 @@ export class PermissionInstanceWrites {
     ]);
     let high = 0;
     for (const r of instance) if (r.had_instance) high = Math.max(high, r.created_at.getTime());
-    for (const { g } of [...intents, ...tasks, ...reports]) {
+    for (const r of intents) {
+      if (!r.instance_created_at)
+        throw new InconsistentGenerationError(
+          `Device ${deviceId} records an unordered instance generation; repair it before creating an instance`,
+        );
+      high = Math.max(high, r.instance_created_at.getTime());
+    }
+    for (const { g } of [...tasks, ...reports]) {
       if (g === null) continue;
       if (!GENERATION.test(g) || Number(g) > MAX_GENERATION_MS)
         throw new InconsistentGenerationError(
