@@ -62,11 +62,20 @@ export type DialInMachineFrame =
     }
   /**
    * Protocol 9 receipt for this connection's outstanding `settle` only. Echo both UUIDs.
-   * Set `ok: true` only after verifying all pre-upgrade work and host services have stopped.
-   * The gateway must check the authenticated enrollment, session and exact challenge
-   * before clearing the matching debt. The receipt selects no work and grants no authority.
+   * Reboot covers the original enrollment's exact snapshot. On the same boot,
+   * report only individually verified exits from the challenged set. Never
+   * resume legacy work. Missing or uncertain evidence cannot earn a positive receipt.
    */
-  | { type: "settled"; fence: string; challenge: string; ok: boolean }
+  | { type: "settled"; fence: string; challenge: string; ok: false }
+  | { type: "settled"; fence: string; challenge: string; ok: true; proof: "reboot"; bootId: string }
+  | {
+      type: "settled";
+      fence: string;
+      challenge: string;
+      ok: true;
+      proof: "sameBoot";
+      operationIds: string[];
+    }
   /** The answer to the kernel's `req` with the same `id`. */
   | { type: "res"; id: string; body: unknown }
   /** An unsolicited frame, handed to {@link DialInHandler.onFrame}. */
@@ -135,6 +144,24 @@ const settlementId = z
   .string()
   .regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
 const settlement = { fence: settlementId, challenge: settlementId };
+const osBoot = z
+  .string()
+  .regex(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i);
+const operationIds = z
+  .array(id)
+  .max(4096)
+  .refine((ids) => new Set(ids).size === ids.length);
+const receipt = { type: z.literal("settled"), ...settlement };
+const settledFrame = z.union([
+  z.strictObject({ ...receipt, ok: z.literal(false) }),
+  z.strictObject({ ...receipt, ok: z.literal(true), proof: z.literal("reboot"), bootId: osBoot }),
+  z.strictObject({
+    ...receipt,
+    ok: z.literal(true),
+    proof: z.literal("sameBoot"),
+    operationIds: operationIds.min(1),
+  }),
+]);
 
 // a frame without a body is malformed (JSON has no undefined, so this is a missing key)
 const body = z.unknown().refine((v) => v !== undefined, "body is required");
@@ -170,7 +197,6 @@ const machineFrame = z.discriminatedUnion("type", [
     }),
     body,
   }),
-  z.strictObject({ type: z.literal("settled"), ...settlement, ok: z.boolean() }),
   z.strictObject({ type: z.literal("res"), id, body }),
   z.strictObject({ type: z.literal("event"), body }),
   z.strictObject({
@@ -214,7 +240,13 @@ function parseFrame(schema: z.ZodType, text: string, maxBytes: number): unknown 
   } catch {
     throw new DialInProtocolError("frame is not valid JSON");
   }
-  const r = schema.safeParse(parsed);
+  const isReceipt =
+    schema === machineFrame &&
+    parsed !== null &&
+    typeof parsed === "object" &&
+    "type" in parsed &&
+    parsed.type === "settled";
+  const r = (isReceipt ? settledFrame : schema).safeParse(parsed);
   if (!r.success) {
     const issue = r.error.issues[0];
     const at = issue?.path.length ? ` at ${issue.path.join(".")}` : "";
@@ -226,40 +258,17 @@ function parseFrame(schema: z.ZodType, text: string, maxBytes: number): unknown 
     "type" in parsed &&
     (parsed.type === "settle" || parsed.type === "settled")
   ) {
-    checkSettlementMembers(text, Object.keys(parsed).length + (parsed.type === "settle" ? 2 : 0));
+    if (memberCount(text) !== Object.keys(parsed).length + (parsed.type === "settle" ? 2 : 0))
+      throw new DialInProtocolError("duplicate settlement member");
   }
   return r.data;
-}
-
-// JSON.parse has validated the syntax and collapsed equal decoded names, including escapes.
-// Each object member has exactly one unquoted colon. More than the distinct key count
-// means an earlier value was overwritten, even if it was an entire nested object.
-function checkSettlementMembers(text: string, distinct: number): void {
-  let quoted = false;
-  let members = 0;
-  for (let i = 0; i < text.length; i++) {
-    const c = text[i];
-    if (quoted) {
-      if (c === "\\") i++;
-      else if (c === '"') quoted = false;
-    } else if (c === '"') quoted = true;
-    else if (c === ":") members++;
-  }
-  if (members !== distinct) throw new DialInProtocolError("duplicate settlement member");
 }
 
 const kernelFrame = z.discriminatedUnion("type", [
   z.strictObject({
     type: z.literal("settle"),
     ...settlement,
-    evidence: z.strictObject({
-      bootId: id,
-      operationIds: z
-        .array(id)
-        .min(1)
-        .max(4096)
-        .refine((ids) => new Set(ids).size === ids.length),
-    }),
+    evidence: z.strictObject({ bootId: osBoot, operationIds }),
   }),
   z.strictObject({
     type: z.literal("ready"),

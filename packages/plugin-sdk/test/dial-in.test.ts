@@ -109,9 +109,10 @@ describe("parseDialInMachineFrame", () => {
 describe("protocol 9 pre-ready settlement", () => {
   const fence = "dfad74dd-e7ca-4063-a8bf-68680ae2d688";
   const challenge = "77656c3f-1455-4761-95ff-2c78d9c34ca8";
-  const evidence = { bootId: "boot", operationIds: ["op"] };
+  const evidence = { bootId: fence, operationIds: ["op"] };
   const settle = { type: "settle", fence, challenge, evidence };
-  const settled = { type: "settled", fence, challenge, ok: true };
+  const denied = { type: "settled", fence, challenge, ok: false };
+  const settled = { ...denied, ok: true, proof: "sameBoot", operationIds: ["op"] };
   const kernel = (frame: unknown) => parseDialInKernelFrame(JSON.stringify(frame), 4096);
 
   it("requires bounded, unambiguous operation evidence", () => {
@@ -120,7 +121,7 @@ describe("protocol 9 pre-ready settlement", () => {
       {},
       { ...evidence, extra: 1 },
       { ...evidence, bootId: "" },
-      ...[[], [""], ["one", "one"], Array.from({ length: 4097 }, (_, i) => String(i))].map(
+      ...[[""], ["one", "one"], Array.from({ length: 4097 }, (_, i) => String(i))].map(
         (operationIds) => ({ ...evidence, operationIds }),
       ),
     ])
@@ -137,7 +138,18 @@ describe("protocol 9 pre-ready settlement", () => {
 
   it("preserves the exact challenge and both settlement outcomes, only in the right direction", () => {
     expect(kernel(settle)).toEqual(settle);
-    for (const ok of [true, false]) expect(parse({ ...settled, ok })).toEqual({ ...settled, ok });
+    expect(kernel({ ...settle, evidence: { bootId: fence, operationIds: [] } })).toBeDefined();
+    const reboot = { ...denied, ok: true, proof: "reboot", bootId: challenge.toUpperCase() };
+    for (const value of [denied, settled, reboot]) expect(parse(value)).toEqual(value);
+    for (const value of [
+      { ...denied, ok: true },
+      { ...settled, ok: false },
+      { ...settled, operationIds: [] },
+      { ...settled, operationIds: ["dup", "dup"] },
+      { ...reboot, bootId: "boot" },
+      { ...reboot, operationIds: ["op"] },
+    ])
+      expect(() => parse(value)).toThrow(DialInProtocolError);
     expect(() => kernel(settled)).toThrow(DialInProtocolError);
     expect(() => parse(settle)).toThrow(DialInProtocolError);
   });
@@ -191,7 +203,7 @@ describe("protocol 9 pre-ready settlement", () => {
     }
   });
 
-  it("accepts only a boolean receipt, with no identity, work, authority or diagnostic payload", () => {
+  it("rejects extra identity, authority or diagnostic fields on proof receipts", () => {
     for (const ok of [undefined, null, "true", 1, {}])
       expect(() => parse({ ...settled, ok })).toThrow(DialInProtocolError);
     expect(() => kernel({ ...settle, ok: true })).toThrow(DialInProtocolError);
