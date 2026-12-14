@@ -1,22 +1,24 @@
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { parseLowerCeiling, parseMachineConsent } from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable } from "@nestjs/common";
 import { sql } from "kysely";
 import { oweHostServicesStopOnDevice } from "../device-access/host-service-stop.js";
+import { revokeEnrollmentPermissions } from "../dial-in/enrollment-permissions.js";
 import { MachineConsents } from "../dial-in/machine-consent.js";
-import { finishLegacyHostDebt, snapshotLegacyHostDebt } from "../dial-in/settlement.js";
+import { finishLegacyHostDebt } from "../dial-in/settlement.js";
 import { audit } from "../identity/audit.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { OutboxService } from "../infra/outbox/outbox.service.js";
-import { retireOwedOperations, snapshotOwedOperations } from "../sandbox/legacy-settlement.js";
+import { retireOwedOperations } from "../sandbox/legacy-settlement.js";
 import { PermissionCeilingWrites } from "../sandbox/permission-ceiling-writes.js";
 import { ServiceNetworks } from "../sandbox/service-networks.js";
 import { changeAuthority } from "./grant-lifecycle.js";
 import { type DeviceOwner, requireEnrollment, staleDecision } from "./owner-consent.js";
 import type { ConsentDto, LowerDto, RetireDto } from "./owner-decisions.dto.js";
 import { OwnerLock } from "./owner-lock.js";
+import { retireBindings, retirementSnapshot } from "./retirement.js";
 
 @Injectable()
 export class OwnerDecisions {
@@ -38,54 +40,19 @@ export class OwnerDecisions {
       .where("machine_id", "=", machineId)
       .where("epoch", "=", epoch);
   }
-  /** Opaque confirmation for work without a legacy handshake fence. The active instance,
-   * enrollment and every outstanding operation are re-read under the same locks at POST. */
-  private async outstanding(who: DeviceOwner, machineId: string | null) {
-    const { orgId, deviceId, accountId } = who;
-    const db = this.db.db;
-    const operationIds = await snapshotOwedOperations(db, orgId, deviceId, accountId);
-    const hosts = await snapshotLegacyHostDebt(db, orgId, deviceId);
-    if (!operationIds.length && !hosts.services.length && !hosts.privateHosts.length) return;
-    const instance = await db
-      .selectFrom("device_instances as d")
-      .select([
-        sql<string>`d.created_at::text`.as("createdAt"),
-        sql<string | null>`d.handle->>'id'`.as("id"),
-      ])
-      .where("d.org_id", "=", orgId)
-      .where("d.device_id", "=", deviceId)
-      .forShare()
-      .executeTakeFirst();
-    const fence = createHash("sha256")
-      .update(
-        JSON.stringify({
-          orgId,
-          deviceId,
-          accountId,
-          machineId,
-          instance,
-          operationIds,
-          services: hosts.services.map((r) => r.snapshot),
-          privateHosts: hosts.privateHosts.map((r) => r.snapshot),
-        }),
-      )
-      .digest("hex");
-    return { fence, operationIds, hosts };
-  }
   @Transactional()
   async list(who: DeviceOwner) {
-    const machines = await this.owners.lock(who);
-    const debt = machines.find((m) => m.legacy_settlement_fence && m.account_id === who.accountId);
+    const machines = await this.owners.lock(who, true);
+    const debt = machines.find((m) => m.legacy_settlement_fence);
     const machine = machines.find((m) => !m.revoked_at && m.account_id === who.accountId);
-    const owed = debt ? undefined : await this.outstanding(who, machine?.id ?? null);
-    const retirement = debt
-      ? { machineId: debt.id, fence: debt.legacy_settlement_fence }
-      : owed
-        ? { machineId: machine?.id ?? null, fence: owed.fence }
-        : undefined;
+    const owed = await retirementSnapshot(this.db.db, who, machines);
+    const retirement: { machineId: string | null; fence: string } | undefined = owed
+      ? { machineId: owed.machineId, fence: owed.fence }
+      : undefined;
     const empty = {
       machineId: machine?.id ?? null,
       retirement,
+      retirementRequiresSignIn: owed?.requiresSignIn,
       ceiling: null,
       consents: [],
       pending: !!machine?.pending_ceiling_reductions.length,
@@ -296,18 +263,23 @@ export class OwnerDecisions {
   @Transactional()
   async retire(who: DeviceOwner, { machineId, fence }: RetireDto) {
     const { orgId, deviceId, accountId } = who;
-    const machines = await this.owners.lock(who);
-    const original = machines.find((m) => m.id === machineId && m.account_id === accountId);
-    if ((machineId !== null && !original) || machines.some((m) => m.id !== machineId))
-      throw staleDecision();
-    const legacy = original?.legacy_settlement_fence;
-    const snapshot = await this.outstanding(who, machineId);
-    if ((legacy ?? snapshot?.fence) !== fence) throw staleDecision();
+    const machines = await this.owners.lock(who, true);
     const db = this.db.db;
-    const operationIds = snapshot?.operationIds ?? [];
-    const hosts = snapshot?.hosts ?? { services: [], privateHosts: [] };
-    await retireOwedOperations(db, orgId, deviceId, accountId, operationIds);
-    await finishLegacyHostDebt(db, orgId, deviceId, hosts, "retire");
+    const snapshot = await retirementSnapshot(db, who, machines);
+    if (!snapshot || snapshot.machineId !== machineId || snapshot.fence !== fence)
+      throw staleDecision();
+    const {
+      original,
+      operationIds,
+      operations,
+      hosts,
+      placements,
+      replacement,
+      requiresSignIn,
+      bindings,
+      dependencies,
+    } = snapshot;
+    const legacy = original?.legacy_settlement_fence;
     const detail = {
       ...who,
       machineId,
@@ -317,16 +289,28 @@ export class OwnerDecisions {
       services: hosts.services.length,
       privateHosts: hosts.privateHosts.length,
     };
-    if (original && machineId !== null) {
+    // Archive the original delivery identities before removing any live stop rows.
+    const archive = {
+      ...detail,
+      ...hosts,
+      operationIds,
+      operations,
+      placements,
+      instance: snapshot.instance,
+      bindings,
+      dependencies,
+    };
+    if (original && machineId !== null && (original.revoked_at || requiresSignIn)) {
       const row = await db
         .updateTable("device_machines")
         .set({
-          revoked_at: original.revoked_at ?? sql`clock_timestamp()`,
+          revoked_at: sql`coalesce(revoked_at, clock_timestamp())`,
           consent: null,
           consent_revision: null,
           legacy_settlement_fence: null,
           legacy_settlement_boot_id: null,
-          legacy_retirement: JSON.stringify({ ...detail, ...hosts, operationIds }),
+          legacy_retirement: JSON.stringify(archive),
+          legacy_settlement_attempt: null,
         })
         .where("org_id", "=", orgId)
         .where("device_id", "=", deviceId)
@@ -337,40 +321,30 @@ export class OwnerDecisions {
         .returning("id")
         .executeTakeFirst();
       if (!row) throw staleDecision();
+      if (!replacement)
+        await db
+          .updateTable("devices")
+          .set({ logged_out_at: sql`clock_timestamp()` })
+          .where("org_id", "=", orgId)
+          .where("id", "=", deviceId)
+          .execute();
+    } else if (original && legacy) {
       await db
-        .updateTable("devices")
-        .set({ logged_out_at: sql`clock_timestamp()` })
-        .where("org_id", "=", orgId)
-        .where("id", "=", deviceId)
-        .execute();
-    }
-    for (const table of [
-      "device_delegations",
-      "device_owner_consents",
-      "device_person_modes",
-    ] as const) {
-      await db
-        .updateTable(table)
-        .set({ revoked_at: sql`clock_timestamp()`, revoked_reason: "retired" })
+        .updateTable("device_machines")
+        .set({
+          legacy_settlement_fence: null,
+          legacy_settlement_boot_id: null,
+          legacy_settlement_attempt: null,
+        })
         .where("org_id", "=", orgId)
         .where("device_id", "=", deviceId)
+        .where("id", "=", original.id)
+        .where("account_id", "=", accountId)
+        .where("legacy_settlement_fence", "=", legacy)
         .where("revoked_at", "is", null)
-        .execute();
+        .returning("id")
+        .executeTakeFirstOrThrow();
     }
-    await db
-      .updateTable("conversation_device_directories")
-      .set({ revoked_at: sql`clock_timestamp()` })
-      .where("org_id", "=", orgId)
-      .where("device_id", "=", deviceId)
-      .where("revoked_at", "is", null)
-      .execute();
-    await db
-      .updateTable("device_projects")
-      .set({ confirmed_at: null })
-      .where("device_id", "=", deviceId)
-      .execute();
-    await this.networks.invalidate(orgId, deviceId);
-    await this.ceilings.publishLocked({ orgId, deviceId }, "device", false);
     await audit(db, {
       orgId,
       actorAccountId: accountId,
@@ -379,10 +353,52 @@ export class OwnerDecisions {
       detail: {
         ...detail,
         operationIds,
-        privateHostIds: hosts.privateHosts.map((h) => h.id),
-        serviceIds: hosts.services.map((h) => [h.extension, h.service]),
+        operations,
+        placements,
+        bindings,
+        dependencies,
+        requiresSignIn,
+        privateHosts: hosts.privateHosts.map((h) => ({
+          id: h.id,
+          killTags: h.kill_tags,
+          revokedAt: h.revoked_at,
+        })),
+        services: hosts.services.map((h) => ({
+          extension: h.extension,
+          service: h.service,
+          digest: h.digest,
+          stopOwedAt: h.stop_owed_at,
+        })),
       },
     });
+    await retireOwedOperations(db, orgId, deviceId, accountId, operationIds);
+    await retireBindings(db, this.outbox, who, snapshot);
+    await finishLegacyHostDebt(db, orgId, deviceId, hosts, "retire");
+    if (!replacement) {
+      await revokeEnrollmentPermissions(db, this.outbox, orgId, deviceId);
+      if (requiresSignIn) {
+        for (const table of [
+          "device_delegations",
+          "device_owner_consents",
+          "device_person_modes",
+        ] as const) {
+          await db
+            .updateTable(table)
+            .set({ revoked_at: sql`clock_timestamp()`, revoked_reason: "retired" })
+            .where("org_id", "=", orgId)
+            .where("device_id", "=", deviceId)
+            .where("revoked_at", "is", null)
+            .execute();
+        }
+        await db
+          .updateTable("device_projects")
+          .set({ confirmed_at: null })
+          .where("device_id", "=", deviceId)
+          .execute();
+      }
+    }
+    await this.networks.invalidate(orgId, deviceId);
+    await this.ceilings.publishLocked({ orgId, deviceId }, "device", !replacement);
     return { outcome: detail.outcome };
   }
 }

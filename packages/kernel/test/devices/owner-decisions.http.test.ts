@@ -8,6 +8,7 @@ import type { KernelSchemaDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import { coversExpansion, liveDelegation } from "../../src/devices/live-delegation.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
+import { OperationRulesService } from "../../src/sandbox/operation-rules.js";
 import { browserPrivateHosts } from "../../src/sandbox/private-hosts.js";
 import { DeviceProviders } from "../../src/sandbox/providers.js";
 import { ApprovalsService } from "../../src/tools/approvals.service.js";
@@ -537,11 +538,273 @@ it("lowers authority immediately and owes the original machine an exact reductio
     ).statusCode,
   ).toBe(409);
 });
-it("retirement requires a matching owner and outstanding fence, makes no claim of delivery and invalidates the credential", async () => {
+it("retires the exact logged-out enrollment without touching replacement authority", async () => {
+  const id = randomUUID(),
+    old = randomUUID(),
+    fresh = randomUUID(),
+    tag = "11111111-1111-7111-8111-111111111112",
+    op = randomUUID(),
+    placement = randomUUID();
+  await db
+    .insertInto("devices")
+    .values({
+      id,
+      org_id: orgId,
+      owner_kind: "personal",
+      owner_account_id: accountId,
+      provider: "@owner",
+      name: "Different computer",
+    })
+    .execute();
+  const enroll = (machine: string) =>
+    db
+      .insertInto("device_machines")
+      .values({
+        id: machine,
+        device_id: id,
+        org_id: orgId,
+        account_id: accountId,
+        name: "Test",
+        os: "linux",
+        arch: "x64",
+        credential_hash: randomUUID(),
+        consent_revision: 1,
+        consent: JSON.stringify({
+          epoch: randomUUID(),
+          revision: 1,
+          hostServices: false,
+          outsideSandbox: false,
+        }),
+      })
+      .execute();
+  await enroll(old);
+  const owe = (operationId: string, machine: string, t: string) =>
+    sql`INSERT INTO capybara.sandbox_operation_intents
+ (operation_id,org_id,account_id,device_id,ordinal,method,input_hash,input,epochs,provider,provider_version,deadline,retain_until,state,execution_id,outcome_unknown,tag,rules,instance_id,instance_created_at,instance_machine_id)
+ VALUES (${operationId},${orgId},${accountId},${id},0,'exec','hash','{}','{}','@owner','1',now(),now(),'revoked','exec',true,${t},'{}','instance',now(),${machine})`.execute(
+      raw,
+    );
+  await owe(op, old, tag);
+  const binding = randomUUID();
+  await db
+    .insertInto("device_work_bindings")
+    .values({
+      id: binding,
+      org_id: orgId,
+      device_id: id,
+      account_id: accountId,
+      instance_id: "instance",
+      tag,
+      required_scope: "{}",
+      status: "stopping",
+    })
+    .execute();
+  await db
+    .insertInto("device_service_placements")
+    .values({
+      org_id: orgId,
+      account_id: accountId,
+      device_id: id,
+      extension: "test",
+      service: "worker",
+      machine_id: old,
+      epoch: "old",
+      digest: "test",
+      placement_id: placement,
+      generation: 1,
+      status: "ready",
+      spec: "{}",
+    })
+    .execute();
+  await db
+    .insertInto("device_host_services")
+    .values({
+      org_id: orgId,
+      device_id: id,
+      extension: "test",
+      service: "worker",
+      digest: "test",
+      stop_owed_at: new Date(),
+    })
+    .execute();
+  await db
+    .insertInto("device_private_hosts")
+    .values({
+      id: randomUUID(),
+      org_id: orgId,
+      device_id: id,
+      host: "db.test:8444",
+      granted_by: accountId,
+      revoked_at: new Date(),
+      kill_tags: [tag],
+    })
+    .execute();
+  await db
+    .updateTable("device_machines")
+    .set({ revoked_at: new Date() })
+    .where("org_id", "=", orgId)
+    .where("id", "=", old)
+    .execute();
+  const path = (part: string) => url(part).replace(deviceId, id);
+  const get = async () =>
+    (await owner({ method: "GET", url: path("machine-consents") })).json().retirement;
+  const retire = (payload: object) =>
+    owner({ method: "POST", url: path("retire-old-work"), payload });
+  const before = await get();
+  expect(before).toMatchObject({ machineId: old });
+  await enroll(fresh);
+  await db
+    .insertInto("device_private_hosts")
+    .values({
+      id: randomUUID(),
+      org_id: orgId,
+      device_id: id,
+      host: "db.test:8445",
+      granted_by: accountId,
+    })
+    .execute();
+  expect((await retire(before)).statusCode).toBe(409);
+  const current = await get();
+  expect(current).toMatchObject({ machineId: old });
+  expect(current.fence).not.toBe(before.fence);
+  const conflicting = randomUUID();
+  await owe(conflicting, fresh, "11111111-1111-7111-8111-111111111119");
+  expect(await get()).toBeUndefined();
+  expect((await retire(current)).statusCode).toBe(409);
+  await db
+    .updateTable("sandbox_operation_intents")
+    .set({ revoke_acknowledged: true })
+    .where("org_id", "=", orgId)
+    .where("operation_id", "=", conflicting)
+    .execute();
+  const result = await retire(current);
+  expect(result.statusCode, result.body).toBe(201);
+  const machine = (m: string) =>
+    db
+      .selectFrom("device_machines")
+      .select(["revoked_at", "legacy_retirement"])
+      .where("org_id", "=", orgId)
+      .where("id", "=", m)
+      .executeTakeFirstOrThrow();
+  expect((await machine(old)).legacy_retirement).toMatchObject({
+    operationIds: [op],
+    bindings: [{ id: binding, status: "stopping", acked_revision: null }],
+    services: [{ extension: "test", service: "worker", digest: "test" }],
+    privateHosts: [{ kill_tags: [tag] }],
+  });
+  expect((await machine(fresh)).revoked_at).toBeNull();
+  expect(
+    await db
+      .selectFrom("device_work_bindings")
+      .select("id")
+      .where("org_id", "=", orgId)
+      .where("id", "=", binding)
+      .execute(),
+  ).toEqual([]);
+  expect(
+    await db
+      .selectFrom("device_service_placements")
+      .select(["status", "generation"])
+      .where("org_id", "=", orgId)
+      .where("placement_id", "=", placement)
+      .executeTakeFirst(),
+  ).toEqual({ status: "retired", generation: 1 });
+  expect(
+    await db
+      .selectFrom("outbox")
+      .select("job_id")
+      .where("org_id", "=", orgId)
+      .where("job_id", "=", `device-grant-rotate-${placement}`)
+      .executeTakeFirst(),
+  ).toBeDefined();
+  expect(
+    await db
+      .selectFrom("device_private_hosts")
+      .select("host")
+      .where("org_id", "=", orgId)
+      .where("device_id", "=", id)
+      .where("revoked_at", "is", null)
+      .execute(),
+  ).toEqual([{ host: "db.test:8445" }]);
+  const rootConversationId = randomUUID(),
+    pathAllowed = "/home/me/src",
+    workspace = `/home/me/.capybara/workspace/${id}`;
+  await sql`INSERT INTO capybara.conversations(id,org_id,account_id,agent_id,device_id) VALUES(${rootConversationId},${orgId},${accountId},${agentId},${id})`.execute(
+    raw,
+  );
+  await sql`INSERT INTO capybara.conversation_events(org_id,conversation_id,seq,type,payload) VALUES(${orgId},${rootConversationId},1,'device_paths',${JSON.stringify({ roots: { workspace } })}::jsonb)`.execute(
+    raw,
+  );
+  await sql`INSERT INTO capybara.conversation_device_directories(id,org_id,root_conversation_id,device_id,path,granted_by,expires_at)
+  VALUES(${randomUUID()},${orgId},${rootConversationId},${id},${pathAllowed},${accountId},now()+interval '1 hour')`.execute(
+    raw,
+  );
+  const nextCommand = () =>
+    withOrgScope(orgId, () =>
+      kernel.app
+        .get(OperationRulesService)
+        .forOperation({ orgId, deviceId: id, rootConversationId }),
+    );
+  expect(await nextCommand()).toMatchObject({
+    writeRoots: expect.arrayContaining([workspace, pathAllowed]),
+    privateHosts: ["db.test:8445"],
+  });
+  await owe(randomUUID(), fresh, "11111111-1111-7111-8111-111111111113");
+  const live = await get();
+  expect(live.machineId).toBe(fresh);
+  const sameMachine = await retire(live);
+  expect(sameMachine.statusCode, sameMachine.body).toBe(201);
+  expect((await machine(fresh)).revoked_at).toBeNull();
+  expect(
+    await db
+      .selectFrom("device_private_hosts")
+      .select("host")
+      .where("org_id", "=", orgId)
+      .where("device_id", "=", id)
+      .where("revoked_at", "is", null)
+      .execute(),
+  ).toEqual([]);
+  await db
+    .updateTable("device_machines")
+    .set({ revoked_at: new Date() })
+    .where("org_id", "=", orgId)
+    .where("id", "=", fresh)
+    .execute();
+  await enroll(randomUUID());
+  expect(await nextCommand()).toMatchObject({ writeRoots: [workspace], privateHosts: [] });
+});
+it("keeps a proven original enrollment signed in after retiring v8 work", async () => {
   const fence = randomUUID();
   await db
     .updateTable("device_machines")
     .set({ legacy_settlement_fence: fence, legacy_settlement_boot_id: randomUUID() })
+    .where("org_id", "=", orgId)
+    .where("id", "=", machineId)
+    .execute();
+  const state = await owner({ method: "GET", url: url("machine-consents") });
+  expect(state.json()).toMatchObject({
+    retirement: { machineId, fence },
+    retirementRequiresSignIn: false,
+  });
+  const result = await owner({
+    method: "POST",
+    url: url("retire-old-work"),
+    payload: { machineId, fence },
+  });
+  expect(result.statusCode, result.body).toBe(201);
+  const machine = await db
+    .selectFrom("device_machines")
+    .select(["revoked_at", "legacy_settlement_fence"])
+    .where("org_id", "=", orgId)
+    .where("id", "=", machineId)
+    .executeTakeFirstOrThrow();
+  expect(machine).toEqual({ revoked_at: null, legacy_settlement_fence: null });
+});
+it("retirement requires a matching owner and outstanding fence, makes no claim of delivery and invalidates the credential", async () => {
+  const fence = randomUUID();
+  await db
+    .updateTable("device_machines")
+    .set({ legacy_settlement_fence: fence, legacy_settlement_boot_id: null })
     .where("id", "=", machineId)
     .execute();
   const req = {
@@ -551,6 +814,7 @@ it("retirement requires a matching owner and outstanding fence, makes no claim o
   };
   expect((await owner({ method: "GET", url: url("machine-consents") })).json()).toMatchObject({
     retirement: { machineId, fence },
+    retirementRequiresSignIn: true,
     ceiling: null,
   });
   expect((await admin(req)).statusCode).toBe(404);
@@ -572,6 +836,7 @@ it("retirement requires a matching owner and outstanding fence, makes no claim o
     .selectAll()
     .where("org_id", "=", orgId)
     .where("action", "=", "device.old_work_retired")
+    .where("target", "=", deviceId)
     .execute();
   expect(audit).toHaveLength(1);
   expect(audit[0]).toMatchObject({

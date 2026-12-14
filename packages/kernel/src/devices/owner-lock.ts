@@ -30,7 +30,7 @@ export class OwnerLock {
     return declarations;
   }
   @Transactional({ propagation: "mandatory" })
-  async lock({ orgId, accountId, deviceId }: DeviceOwner) {
+  async lock({ orgId, accountId, deviceId }: DeviceOwner, includeRevoked = false) {
     await this.orgs.lockAndAuthorize(orgId, accountId, "approvals.decide");
     const device = await this.db
       .selectFrom("devices")
@@ -51,14 +51,17 @@ export class OwnerLock {
         "account_id",
         "revoked_at",
         "legacy_settlement_fence",
+        "legacy_settlement_boot_id",
         "consent",
         "consent_revision",
         "pending_ceiling_reductions",
       ])
       .where("org_id", "=", orgId)
       .where("device_id", "=", deviceId)
-      .where((eb) =>
-        eb.or([eb("revoked_at", "is", null), eb("legacy_settlement_fence", "is not", null)]),
+      .$if(!includeRevoked, (q) =>
+        q.where((eb) =>
+          eb.or([eb("revoked_at", "is", null), eb("legacy_settlement_fence", "is not", null)]),
+        ),
       )
       .orderBy("id")
       .forUpdate()

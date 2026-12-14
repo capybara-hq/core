@@ -1,0 +1,240 @@
+import { createHash } from "node:crypto";
+import { isDeviceBootId } from "@capybara-hq/plugin-sdk/device-protocol";
+import { sql } from "kysely";
+import type { KernelSchemaDb } from "../db/kernel-schema.js";
+import { snapshotLegacyHostDebt } from "../dial-in/settlement.js";
+import type { OutboxService } from "../infra/outbox/outbox.service.js";
+import { snapshotOwedOperations } from "../sandbox/legacy-settlement.js";
+import { owe } from "./grant-lifecycle.js";
+import type { DeviceOwner } from "./owner-consent.js";
+import type { OwnerLock } from "./owner-lock.js";
+
+type Enrollments = Awaited<ReturnType<OwnerLock["lock"]>>;
+
+/** Resolve each outstanding obligation to its recorded enrollment while holding all device
+ * and machine locks. An active credential is never itself evidence of the original target. */
+export async function retirementSnapshot(
+  db: KernelSchemaDb,
+  who: DeviceOwner,
+  machines: Enrollments,
+) {
+  const { orgId, deviceId, accountId } = who;
+  const active = machines.find((m) => !m.revoked_at);
+  const legacy = machines.find((m) => m.legacy_settlement_fence);
+  const operationIds = await snapshotOwedOperations(db, orgId, deviceId, accountId);
+  const hosts = await snapshotLegacyHostDebt(db, orgId, deviceId);
+  if (!legacy && !operationIds.length && !hosts.services.length && !hosts.privateHosts.length)
+    return;
+  const tags = [...new Set(hosts.privateHosts.flatMap((h) => h.kill_tags ?? []))].sort();
+  const operations = await db
+    .selectFrom("sandbox_operation_intents")
+    .select([
+      "operation_id",
+      "instance_machine_id",
+      "instance_id",
+      "instance_created_at",
+      "tag",
+      "legacy",
+    ])
+    .where("org_id", "=", orgId)
+    .where("device_id", "=", deviceId)
+    .where(
+      sql<boolean>`(operation_id = ANY(${operationIds}::text[]) OR tag = ANY(${tags}::text[]) OR (legacy AND operation_id = ANY(${tags}::text[])))`,
+    )
+    .orderBy("operation_id")
+    .forUpdate()
+    .execute();
+  const placements = hosts.services.length
+    ? await db
+        .selectFrom("device_service_placements")
+        .select([
+          "machine_id",
+          "epoch",
+          "account_id",
+          "extension",
+          "service",
+          "digest",
+          "placement_id",
+          "generation",
+          "status",
+        ])
+        .where("org_id", "=", orgId)
+        .where("device_id", "=", deviceId)
+        .where((eb) =>
+          eb.or(
+            hosts.services.map((s) =>
+              eb.and([eb("extension", "=", s.extension), eb("service", "=", s.service)]),
+            ),
+          ),
+        )
+        .orderBy("placement_id")
+        .forUpdate()
+        .execute()
+    : [];
+  const origins = new Set<string>();
+  if (legacy) origins.add(legacy.id);
+  for (const p of placements) {
+    const service = hosts.services.find(
+      (h) => h.extension === p.extension && h.service === p.service,
+    );
+    if (
+      p.account_id !== accountId ||
+      !service ||
+      (service.digest !== null && service.digest !== p.digest)
+    )
+      return;
+    origins.add(p.machine_id);
+  }
+  const known = new Set<string>();
+  for (const op of operations) {
+    known.add(op.tag);
+    if (op.legacy) known.add(op.operation_id);
+    if (op.instance_machine_id) origins.add(op.instance_machine_id);
+    else if (machines.length && (!legacy || !op.legacy)) return;
+  }
+  // Cutover may leave pruned tags or services with no placement. Only the original
+  // migration fence (or truly orphaned, unenrolled work) may account for them.
+  if (
+    machines.length &&
+    !legacy &&
+    (tags.some((tag) => !known.has(tag)) || hosts.services.length !== placements.length)
+  )
+    return;
+  if (origins.size > 1) return;
+  const machineId = origins.values().next().value ?? null;
+  if (!machineId && machines.length) return;
+  const original = machines.find((m) => m.id === machineId && m.account_id === accountId);
+  if (machineId && !original) return;
+  const instance = await db
+    .selectFrom("device_instances as d")
+    .select([
+      sql<string>`d.created_at::text`.as("createdAt"),
+      sql<string | null>`d.handle->>'id'`.as("id"),
+    ])
+    .where("d.org_id", "=", orgId)
+    .where("d.device_id", "=", deviceId)
+    .forShare()
+    .executeTakeFirst();
+  const replacement = !!active && active.id !== machineId;
+  const provenCurrentLegacy =
+    legacy &&
+    machines.length === 1 &&
+    !legacy.revoked_at &&
+    isDeviceBootId(legacy.legacy_settlement_boot_id);
+  const requiresSignIn = Boolean(
+    original && !replacement && (original.revoked_at || (legacy && !provenCurrentLegacy)),
+  );
+  const bindings = await db
+    .selectFrom("device_work_bindings")
+    .select([
+      "id",
+      "instance_id",
+      "tag",
+      "placement_id",
+      "tree_id",
+      "service",
+      "revision",
+      "status",
+      "acked_revision",
+      "stop_reason",
+    ])
+    .where("org_id", "=", orgId)
+    .where("device_id", "=", deviceId)
+    .where("status", "!=", "stopped")
+    .where((eb) =>
+      eb.or([
+        eb("tag", "=", sql<string>`ANY(${operations.map((o) => o.tag)}::text[])`),
+        eb("placement_id", "=", sql<string>`ANY(${placements.map((p) => p.placement_id)}::text[])`),
+      ]),
+    )
+    .orderBy("id")
+    .forUpdate()
+    .execute();
+  const dependencies = bindings.length
+    ? await db
+        .selectFrom("device_work_dependencies")
+        .select(["binding_id", "authority_kind", "authority_id", "revision", "expires_at"])
+        .where("org_id", "=", orgId)
+        .where("binding_id", "=", sql<string>`ANY(${bindings.map((b) => b.id)}::text[])`)
+        .orderBy("binding_id")
+        .orderBy("authority_kind")
+        .orderBy("authority_id")
+        .forUpdate()
+        .execute()
+    : [];
+  const evidence = {
+    bindings,
+    dependencies,
+    requiresSignIn,
+    orgId,
+    deviceId,
+    accountId,
+    machineId,
+    instance,
+    activeMachineId: active?.id ?? null,
+    operationIds,
+    operations,
+    placements,
+    legacyFence: legacy?.legacy_settlement_fence,
+    services: hosts.services.map((s) => s.snapshot),
+    privateHosts: hosts.privateHosts.map((h) => h.snapshot),
+  };
+  const fence: string =
+    (!replacement && !legacy?.revoked_at && legacy?.legacy_settlement_fence) ||
+    createHash("sha256").update(JSON.stringify(evidence)).digest("hex");
+  return {
+    bindings,
+    dependencies,
+    requiresSignIn,
+    machineId,
+    fence,
+    hosts,
+    original,
+    operationIds,
+    operations,
+    placements,
+    replacement,
+    instance,
+  };
+}
+
+/** The archived identities are no longer live delivery targets. Do not turn an owner
+ * acknowledgement into a provider stop receipt. R7 verifies replacement separately. */
+export async function retireBindings(
+  db: KernelSchemaDb,
+  outbox: Pick<OutboxService, "add">,
+  who: DeviceOwner,
+  snapshot: NonNullable<Awaited<ReturnType<typeof retirementSnapshot>>>,
+) {
+  const { orgId, deviceId } = who;
+  if (snapshot.bindings.length) {
+    const removed = await db
+      .deleteFrom("device_work_bindings")
+      .where("org_id", "=", orgId)
+      .where("device_id", "=", deviceId)
+      .where("id", "=", sql<string>`ANY(${snapshot.bindings.map((b) => b.id)}::text[])`)
+      .executeTakeFirstOrThrow();
+    if (removed.numDeletedRows !== BigInt(snapshot.bindings.length))
+      throw new Error("The retired work bindings changed");
+  }
+  for (const p of snapshot.placements) {
+    await db
+      .updateTable("device_service_placements")
+      .set({ status: "retired", updated_at: new Date() })
+      .where("org_id", "=", orgId)
+      .where("device_id", "=", deviceId)
+      .where("machine_id", "=", p.machine_id)
+      .where("placement_id", "=", p.placement_id)
+      .where("generation", "=", p.generation)
+      .returning("placement_id")
+      .executeTakeFirstOrThrow();
+    await owe(outbox, {
+      kind: "rotate",
+      orgId,
+      deviceId,
+      placementId: p.placement_id,
+      extension: p.extension,
+      service: p.service,
+    });
+  }
+}
