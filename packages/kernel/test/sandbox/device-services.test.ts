@@ -714,6 +714,60 @@ describe("refresh after an allowlist change", () => {
     expect((await row())?.status).toBe("suspended");
   });
 
+  it.each(["off", "on"])(
+    "keeps unstamped cleanup bare with provider %s and never wakes a paused instance",
+    async (state) => {
+      await setHosts([]);
+      await services.ensure(use(), spec(), signal());
+      const id = await instanceId();
+      await sql`UPDATE capybara.device_instances SET instance_limits = instance_limits - 'networkGeneration' WHERE device_id = ${deviceId}`.execute(
+        raw,
+      );
+      if (state === "off") onInOrg = [];
+      else await provider.suspend({ id }, signal());
+      const stat = vi.spyOn(provider, "stat");
+      const resume = vi.spyOn(provider, "resume");
+      const status = vi.spyOn(provider, "serviceStatus");
+      const stop = vi.spyOn(provider, "stopService");
+      expect((await services.status(use(), spec().name, signal()))?.state).toBe(
+        state === "off" ? "running" : "stopped",
+      );
+      await services.stop(use(), spec().name, signal());
+      expect(status.mock.calls[0]?.[0]).toEqual({ id });
+      expect(stop.mock.calls[0]?.[0]).toEqual({ id });
+      expect(stat).not.toHaveBeenCalled();
+      expect(resume).not.toHaveBeenCalled();
+      expect(await fakeServiceRunning(root, id, spec().name)).toBe(false);
+      if (state === "on") expect(await fakeSandboxState(root, id)).toBe("suspended");
+    },
+  );
+
+  it("stops preflight on a deleted unstamped row without a caller deadline", async () => {
+    await setHosts([]);
+    await svc.ensureRunning(use(), signal());
+    const current = await svc.currentInstance(deviceId);
+    if (!current) throw new Error("missing instance");
+    await sql`UPDATE capybara.device_instances SET instance_limits = instance_limits - 'networkGeneration' WHERE device_id = ${deviceId}`.execute(
+      raw,
+    );
+    await sql`UPDATE capybara.devices SET deleted_at = now() WHERE id = ${deviceId}`.execute(raw);
+    const apply = svc.applyLimitsIfRunning.bind(svc);
+    const preflight = vi
+      .spyOn(svc, "applyLimitsIfRunning")
+      .mockImplementationOnce(apply)
+      .mockRejectedValue(new Error("repeated not_running"));
+    const send = vi.fn(async () => {});
+    expect(await svc.ifRunning(deviceId, current, send)).toMatchObject({ kind: "not_running" });
+    expect(preflight).toHaveBeenCalledOnce();
+    expect(send).not.toHaveBeenCalled();
+    expect(await updates()).toHaveLength(0);
+    expect(await svc.ifRunning(deviceId, { ...current, maintenance: true }, send)).toMatchObject({
+      kind: "ran",
+    });
+    expect(send).toHaveBeenCalledOnce();
+    expect(preflight).toHaveBeenCalledOnce();
+  });
+
   it("publishes an unstamped ready baseline exclusively before allowing a shared reader", async () => {
     await setHosts([]);
     await svc.ensureRunning(use(), signal());

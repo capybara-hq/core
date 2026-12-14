@@ -419,7 +419,7 @@ export class SandboxOperationReconcileJob {
       throw owed("The recorded execution reference does not match its start");
     const r = await this.sandbox.ifRunning(
       row.device_id,
-      { createdAt: new Date(generation) },
+      { createdAt: new Date(generation), maintenance: true },
       async (p, h, signal) => {
         if (h.id !== ref.instanceId) throw new ManagedInstanceMismatchError();
         if (!p.background)

@@ -348,7 +348,7 @@ export class DeviceServices {
     if (!current) return null;
     const r = await this.sandbox.ifRunning(
       use.deviceId,
-      { createdAt: current.createdAt },
+      { createdAt: current.createdAt, maintenance: true },
       async (p, h, sig) => {
         requireServices(p);
         return p.serviceStatus ? p.serviceStatus(h, name, sig) : null;
@@ -368,7 +368,7 @@ export class DeviceServices {
     if (!current) return;
     await this.sandbox.ifRunning(
       use.deviceId,
-      { createdAt: current.createdAt },
+      { createdAt: current.createdAt, maintenance: true },
       async (p, h, sig) => {
         requireServices(p);
         await (p.stopService as NonNullable<typeof p.stopService>)(h, name, sig);
