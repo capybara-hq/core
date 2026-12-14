@@ -9,6 +9,8 @@ import { KernelConfigSchema } from "../../src/config/schema.js";
 import { EventLog } from "../../src/conversations/event-log.js";
 import { PermissionProfilesService } from "../../src/conversations/permission-profiles.service.js";
 import { createDb } from "../../src/db/pool.js";
+import { Delegations } from "../../src/devices/delegations.service.js";
+import { readEnrollment } from "../../src/devices/owner-consent.js";
 import { KernelDb } from "../../src/infra/database/kernel-db.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { currentStore, TransactionHost } from "../../src/infra/database/transaction-host.js";
@@ -122,15 +124,25 @@ function barrier() {
   });
   return { promise, resolve };
 }
-// Human directory approvals on owner devices persist for the conversation. Use a cloud
-// provider for races over an exact-call human grant or a platform network ceiling.
-async function pending(kind: "owner" | "cloud" | "delegated" | "review" = "owner") {
+const escalatedInput = {
+  command: "npm run dev",
+  sandbox: "escalated",
+  justification: "The dev server must bind port 3000 on the machine.",
+};
+
+// An owner's approved directory persists for the conversation. Escalation grants only the
+// exact call. On a cloud instance, a sensitive command still waits for human review.
+async function pending(kind: "owner" | "escalated" | "cloud" | "delegated" | "review" = "owner") {
   const profile = kind === "review" ? "approve-for-me" : "request-approval";
   const f = await permissionFixture(
     a,
     raw,
-    "Write",
-    { file_path: "/outside/reports/report.txt" },
+    kind === "cloud" || kind === "escalated" ? "Bash" : "Write",
+    kind === "cloud"
+      ? { command: "sudo echo sensitive" }
+      : kind === "escalated"
+        ? escalatedInput
+        : { file_path: "/outside/reports/report.txt" },
     true,
     kind === "cloud"
       ? { owner: false, privateHosts: false, outsideSandbox: false, egressAllowlist: true }
@@ -197,7 +209,7 @@ async function runOwed(f: Awaited<ReturnType<typeof pending>>) {
   await b.app.get(RunWorker).process(job!, undefined);
 }
 
-it.each(["owner", "cloud"] as const)(
+it.each(["owner", "escalated"] as const)(
   "human decision survives loss immediately after commit without profile change on %s",
   async (kind) => {
     const f = await pending(kind);
@@ -230,7 +242,7 @@ it.each(["owner", "cloud"] as const)(
     await runOwed(f);
     expect(f.effects()).toBe(1);
     expect(await f.db.selectFrom("permission_call_grants").select("approval_id").execute()).toEqual(
-      kind === "cloud" ? [{ approval_id: f.ask.id }] : [],
+      kind === "escalated" ? [{ approval_id: f.ask.id }] : [],
     );
     expect(
       await f.db
@@ -284,7 +296,7 @@ it("profile writer wins before late click", async () => {
 });
 
 it("click wins but resume sees newer profile", async () => {
-  const f = await pending("cloud");
+  const f = await pending("escalated");
   await withOrgScope(f.orgId, () =>
     a.app.get(ApprovalsService).decide(f.orgId, f.ask.id, sessionPrincipal(f.accountId), {
       decision: "approve",
@@ -847,7 +859,7 @@ import { SandboxOperationAuthority } from "../../src/sandbox/operation-authority
 import { buildPermissionCandidate } from "../../src/sandbox/review/permission-candidate.js";
 
 it("system reset reaches scheduled child without lending interactive call authority", async () => {
-  const f = await pending("cloud");
+  const f = await pending("escalated");
   const parentCandidate = f.ask.command?.permissionCandidate;
   if (!parentCandidate) throw new Error("Missing parent permission candidate");
   await withOrgScope(f.orgId, () =>
@@ -884,7 +896,7 @@ it("system reset reaches scheduled child without lending interactive call author
     accountId: f.accountId,
     agentId: f.agentId,
     name: "Owned task",
-    prompt: "Write report",
+    prompt: "Start the dev server",
     trigger: { kind: "cron", expr: "0 9 * * *", timeZone: "UTC" },
     mode: "conversation",
     conversationId: f.conversationId,
@@ -917,7 +929,7 @@ it("system reset reaches scheduled child without lending interactive call author
       automation_run_id: taskRunId,
     })
     .execute();
-  const input = { file_path: "/outside/reports/report.txt" };
+  const input = escalatedInput;
   await withOrgScope(f.orgId, () =>
     a.app.get(EventLog).append(childId, [
       {
@@ -926,7 +938,7 @@ it("system reset reaches scheduled child without lending interactive call author
         payload: {
           step: 1,
           stopReason: "tool_use",
-          content: [{ type: "tool_call", id: "child", name: "Write", input }],
+          content: [{ type: "tool_call", id: "child", name: "Bash", input }],
         },
       },
     ]),
@@ -945,7 +957,7 @@ it("system reset reaches scheduled child without lending interactive call author
         deviceName: "Laptop",
         mode: "auto",
         kind: "command",
-        command: "python generated.py",
+        command: input.command,
         rule: null,
         reason: "Existing discretionary wait",
       },
@@ -956,6 +968,7 @@ it("system reset reaches scheduled child without lending interactive call author
     .set({ permission_profile: "full-access" })
     .where("id", "=", f.conversationId)
     .execute();
+  const roots = { ...DEFAULT_SANDBOX_ROOTS, workspace: f.workspace, tmp: "/changed" };
   await withOrgScope(f.orgId, () =>
     b.app
       .get(PermissionInstanceWrites)
@@ -963,8 +976,8 @@ it("system reset reaches scheduled child without lending interactive call author
         f.orgId,
         f.deviceId,
         0,
-        { ...DEFAULT_SANDBOX_ROOTS, workspace: "/changed" },
-        {},
+        roots,
+        { handle: JSON.stringify({ id: f.deviceId, roots }) },
         new AbortController().signal,
       ),
   );
@@ -977,18 +990,46 @@ it("system reset reaches scheduled child without lending interactive call author
         .executeTakeFirst()
     )?.status,
   ).toBe("superseded");
-  const snapshot = await withOrgScope(f.orgId, () =>
-    b.app.get(SandboxOperationAuthority).previewCall(
-      {
-        orgId: f.orgId,
-        deviceId: f.deviceId,
-        holderConversationId: childId,
-        actor: { accountId: f.accountId, conversationId: childId, runId: childRunId },
-      },
-      { runId: childRunId, callId: "child" },
-      new AbortController().signal,
-    ),
+  const previewChild = () =>
+    withOrgScope(f.orgId, () =>
+      b.app.get(SandboxOperationAuthority).previewCall(
+        {
+          orgId: f.orgId,
+          deviceId: f.deviceId,
+          holderConversationId: childId,
+          actor: { accountId: f.accountId, conversationId: childId, runId: childRunId },
+        },
+        { runId: childRunId, callId: "child" },
+        new AbortController().signal,
+        "widening",
+      ),
+    );
+  await expect(previewChild()).rejects.toMatchObject({ code: "delegation_required" });
+  // Grant this task access to the device only. It cannot inherit the parent's escalation.
+  const enrollment = await readEnrollment(f.db, f);
+  if (!enrollment) throw new Error("Missing device enrollment");
+  const task = await f.db
+    .selectFrom("automations")
+    .select("updated_at")
+    .where("id", "=", taskId)
+    .executeTakeFirstOrThrow();
+  await withOrgScope(f.orgId, () =>
+    a.app.get(Delegations).grant(f, {
+      taskId,
+      taskUpdatedAt: task.updated_at.toISOString(),
+      expectedRevision: 0,
+      machineId: enrollment.machineId,
+      epoch: enrollment.ceiling.epoch,
+      ceilingRevision: enrollment.ceiling.revision,
+      expiresAt: Date.now() + 3600_000,
+      kinds: [],
+      directories: [],
+      hosts: [],
+      services: [],
+      serviceScopes: {},
+    }),
   );
+  const snapshot = await previewChild();
   expect(snapshot).toMatchObject({
     unattended: true,
     profile: "request-approval",
@@ -996,7 +1037,7 @@ it("system reset reaches scheduled child without lending interactive call author
     profileRevision: 1,
   });
   const built = buildPermissionCandidate(
-    { toolKey: "Write", specHash: "child-spec", rawInput: input, validatedInput: input },
+    { toolKey: "Bash", specHash: "child-spec", rawInput: input, validatedInput: input },
     snapshot,
   );
   if (built.kind !== "proposal") throw new Error("Expected explicit proposal");
@@ -1023,7 +1064,7 @@ it("system reset reaches scheduled child without lending interactive call author
           reviewEventSeq: 1,
           decidedBy: null,
         }),
-      ).rejects.toThrow("unattended");
+      ).rejects.toThrow("This profile cannot issue an automated expansion grant");
     }),
   );
   expect(await f.db.selectFrom("permission_call_grants").selectAll().execute()).toHaveLength(1);
