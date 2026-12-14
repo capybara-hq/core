@@ -1571,6 +1571,8 @@ export interface DevicePersonModesTable extends DeviceOwnerDecision {
 
 /** 0268: dispatch identity and outstanding delivery survive deletion of the grant or target. */
 export interface DeviceWorkBindingsTable {
+  machine_id: NullableText;
+  epoch: NullableText;
   id: string;
   org_id: string;
   device_id: string;
@@ -1600,6 +1602,20 @@ export interface DeviceWorkBindingsTable {
   updated_at: Ts;
 }
 
+export interface DeviceEnrollmentDebtsTable {
+  org_id: string;
+  device_id: string;
+  account_id: string;
+  machine_id: string;
+  epoch: string;
+  id: string;
+  placement_id: NullableText;
+  service: NullableText;
+  tree_id: NullableText;
+  tag: NullableText;
+  instance_id: NullableText;
+  created_at: Ts;
+}
 export interface DeviceWorkDependenciesTable {
   org_id: string;
   binding_id: string;
@@ -2877,6 +2893,7 @@ export interface KernelDatabase {
   device_owner_consents: DeviceOwnerConsentsTable;
   device_person_modes: DevicePersonModesTable;
   device_work_bindings: DeviceWorkBindingsTable;
+  device_enrollment_debts: DeviceEnrollmentDebtsTable;
   device_work_dependencies: DeviceWorkDependenciesTable;
   device_projects: DeviceProjectsTable;
   device_conversation_notices: DeviceConversationNoticesTable;
