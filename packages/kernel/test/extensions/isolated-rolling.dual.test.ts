@@ -287,6 +287,8 @@ it("serves warm policy requests through real child processes across an install b
     finishLookup = gate();
   const paused = gate(),
     release = gate();
+  const bothWarm = gate(),
+    releaseReceipts = gate();
   try {
     await db
       .insertInto("orgs")
@@ -368,8 +370,11 @@ it("serves warm policy requests through real child processes across an install b
       const result = warm.call(this, targets, signal, reason);
       if (reason !== "cutover") return result;
       if (++preparing === 2) paused.open();
+      if (preparing > 2) return result;
       const ready = await result;
       warmed.push(ready);
+      if (warmed.length === 2) bothWarm.open();
+      await releaseReceipts.promise;
       return ready;
     });
     const publish = store.publish.bind(store);
@@ -392,6 +397,9 @@ it("serves warm policy requests through real child processes across an install b
     expect(await current()).toBe(a);
     expect(await request(first, "serving")).toMatchObject({ pid: source.pid });
     expect(await request(second, "waiting")).toMatchObject({ pid: firstSibling.pid });
+    // Free the retiring charge, but hold both warm receipts so the freeze cannot start yet.
+    release.open();
+    await Promise.race([update, bothWarm.promise]);
     // Start the time-limited hook only once both replacement children are warm.
     expect(warmed).toEqual([true, true]);
     // Hold a real A policy group between the first reply and the second dispatch.
@@ -419,7 +427,7 @@ it("serves warm policy requests through real child processes across an install b
     });
     const late = request(second, "load-late");
     await Promise.race([looking.promise, late]);
-    release.open();
+    releaseReceipts.open();
     await vi.waitFor(
       () => {
         expect(pauseGroups).toHaveBeenCalledOnce();
@@ -725,6 +733,7 @@ it("serves warm policy requests through real child processes across an install b
     finishFirst.open();
     finishLookup.open();
     release.open();
+    releaseReceipts.open();
     await Promise.allSettled(apps.map((app) => closeKernelApp(app)));
     await cli.close();
     await raw.destroy();
