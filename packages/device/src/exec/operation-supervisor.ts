@@ -830,6 +830,7 @@ export class MacOperationSupervisor {
     this.live.set(entry.tag, live);
     this.options.onLiveChanged?.(true);
     const promise = (async () => {
+      let released = false;
       try {
         const worker = await (this.options.start ?? startMacOperationWorker)(
           {
@@ -974,6 +975,7 @@ export class MacOperationSupervisor {
             );
           });
         await worker.ready;
+        released = true;
         if (background) {
           signal.removeEventListener("abort", abort);
           // Only worker readiness confirms that the command got past its gate.
@@ -983,7 +985,10 @@ export class MacOperationSupervisor {
               this.persist();
             } catch (error) {
               delete entry.startedAt;
-              throw error;
+              throw new SandboxOperationOutcomeUnknownError(
+                "Cannot persist the released background command's start time",
+                { cause: error },
+              );
             }
           });
         }
@@ -993,8 +998,12 @@ export class MacOperationSupervisor {
         controller.abort(error);
         await live.worker?.cancel("Launch failed").catch(() => {});
         await this.serial(() => {
+          // Cancellation can commit completion and discard the Linux receipt before returning.
+          if (this.settledEntry(entry)) return;
           entry.state = "unknown";
-          this.persist();
+          // A released command already has a durable identity and recovers as unknown.
+          // A second write could mask the start-time error if the journal is blocked.
+          if (!released) this.persist();
         });
         reject(error);
         this.live.delete(entry.tag);

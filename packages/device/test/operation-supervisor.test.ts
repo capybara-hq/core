@@ -2,7 +2,11 @@ import { copyFileSync } from "node:fs";
 import { copyFile, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { isSandboxScopeDeniedError, SandboxWorkUnsettledError } from "@capybara-hq/plugin-sdk";
+import {
+  isSandboxScopeDeniedError,
+  SandboxOperationOutcomeUnknownError,
+  SandboxWorkUnsettledError,
+} from "@capybara-hq/plugin-sdk";
 import { parseOpResult } from "@capybara-hq/plugin-sdk/device-protocol";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { linuxReceiptPrefix, linuxSessionsGone } from "../src/exec/linux-orphans.js";
@@ -1217,6 +1221,64 @@ it("keeps a dispatched command behind its durable launch gate throughout recover
   );
   expect(captured).toBe(true);
   await expect(readFile(marker)).rejects.toMatchObject({ code: "ENOENT" });
+});
+
+it("preserves completion when publishing the background start time fails after release", async () => {
+  const { stateDir } = await fixture();
+  const tag = commandTag("start-time");
+  const prefix = linuxReceiptPrefix(stateDir, "d");
+  const options = {
+    stateDir,
+    deviceId: "d",
+    ...(process.platform === "linux"
+      ? { linuxSessionsGone: linuxSessionsGone.bind(null, prefix) }
+      : {}),
+  };
+  let fail = false;
+  const supervisor = new MacOperationSupervisor({
+    ...options,
+    beforePersist: () => {
+      if (!fail) return;
+      fail = false;
+      throw Error("Cannot write start time");
+    },
+  });
+  let token!: string;
+  const req: MacWorkerRequest = {
+    ...foreground(stateDir, tag, Date.now() + 30_000),
+    args: {
+      command: "exec /usr/bin/python3 -I -S -c 'import signal; signal.pause()'",
+      timeoutMs: 30_000,
+      maxOutputBytes: 1000,
+    },
+    onLaunch: async (identity) => {
+      // The identity is durable. Fail only the next commit, after the gate opens.
+      token = identity.token;
+      fail = true;
+    },
+  };
+  const retainUntil = Date.now() + 60_000;
+  await expect(supervisor.start(req, "hash", retainUntil, signal)).rejects.toBeInstanceOf(
+    SandboxOperationOutcomeUnknownError,
+  );
+  if (process.platform === "linux")
+    await expect(readFile(prefix + token)).rejects.toMatchObject({ code: "ENOENT" });
+  const check = async (owner: MacOperationSupervisor) => {
+    expect(owner.priorStart(tag, "hash")).toBeUndefined();
+    await expect(owner.start(req, "hash", retainUntil, signal)).rejects.toBeInstanceOf(
+      SandboxOperationOutcomeUnknownError,
+    );
+    expect(await owner.status(tag, signal)).toMatchObject({ state: "exited", exitCode: null });
+    for (let attempt = 0; attempt < 2; attempt++)
+      expect(await owner.kill([tag], signal)).toEqual({ killed: [], stopped: [tag] });
+    owner.beginDrain("suspend");
+    await owner.settle(signal);
+    await owner.settleOrphans();
+    expect(owner.unsettled()).toBe(0);
+    owner.close();
+  };
+  await check(supervisor);
+  await check(new MacOperationSupervisor(options));
 });
 
 it("a gate that times out before release leaves a spent unconfirmed start", async () => {
