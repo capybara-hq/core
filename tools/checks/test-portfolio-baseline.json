@@ -89,7 +89,6 @@
     "packages/kernel/test/runtime/usage-report.dual.test.ts": "small app file with a double boot: two replicas with the hooks-probe fixture's per-replica delivery accounting",
     "packages/kernel/test/runtime/usage-report.test.ts": "fixed sleeps: nothing-happened windows (no hook_denied event, exactly N delivery calls, a disabled plugin receives nothing)",
     "packages/kernel/test/runtime/waits.test.ts": "fixed sleeps: 3.5 s must exceed maxRunSeconds 3 (time assertion) and five windows assert no new run, one run only, or no effect of a late decision",
-    "packages/kernel/test/sandbox/concurrent.dual.test.ts": "setTimeout wait: a 2 s wait after a replica crash is a real-time lease-expiry assertion (the crashed holder's TTL is 1.5 s)",
     "packages/kernel/test/sandbox/concurrent.test.ts": "setTimeout wait: a 200 ms slow read widens the read-modify-write window that the path lease must cover",
     "packages/kernel/test/sandbox/leases.test.ts": "fixed sleeps: lease TTL and renewal are real-time assertions (renew points, expiry, suspension timing) with no other marker",
     "packages/kernel/test/sandbox/mode-limits.dual.test.ts": "small app file with double boots (replica pairs): a 300 ms window proving a waiter is blocked on the exclusive lease while the mode changes, and the update fencing race, whose red proof needs a second pair with the fake ignoring the fence (one provider config per kernel)",
