@@ -3687,12 +3687,12 @@ export interface DeviceServiceNetworksTable {
   >;
 }
 
-interface ServiceNetworkOwner {
+export interface ServiceNetworkOwner {
   org_id: string;
   device_id: string;
   account_id: string;
 }
-interface ServiceNetworkHistoryTable extends ServiceNetworkOwner {
+export interface ServiceNetworkHistoryTable extends ServiceNetworkOwner {
   machine_id: string;
   epoch: string;
   first_revision: Int8;
@@ -3702,12 +3702,12 @@ interface ServiceNetworkHistoryTable extends ServiceNetworkOwner {
   bytes: number;
   last_issued_at: Ts;
 }
-interface ServiceAccessMinutesTable extends ServiceNetworkOwner {
+export interface ServiceAccessMinutesTable extends ServiceNetworkOwner {
   minute: Int8;
   count: number;
   flushed: Generated<boolean>;
 }
-interface ServiceAccessEventsTable extends ServiceNetworkOwner {
+export interface ServiceAccessEventsTable extends ServiceNetworkOwner {
   machine_id: string;
   epoch: string;
   revision: Int8;
