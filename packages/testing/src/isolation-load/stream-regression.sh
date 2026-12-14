@@ -26,7 +26,7 @@ sample_revision() (
   fi
   mkdir -p "$output"
   git rev-parse HEAD > "$output/commit.txt"
-  pnpm --filter @capybara-hq/testing isolation-load --profile ci --duration 60s --out "$output/ci"
+  pnpm --filter @capybara-hq/testing isolation-load --profile ci --out "$output/ci"
   pnpm --filter @capybara-hq/testing isolation-load --profile capacity --mixes model-heavy \
     --max-steps 1 --start-members 500 --steady 60s --burst 30s --fairness 60s \
     --postgres-host "$host" --redis-host "$host" --out "$output/capacity"
