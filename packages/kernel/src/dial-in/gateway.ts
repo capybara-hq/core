@@ -15,6 +15,7 @@ import {
   parseDialInKernelFrame,
   parseDialInMachineFrame,
   parseMachineConsent,
+  type ServiceNetworkAccess,
 } from "@capybara-hq/plugin-sdk";
 import {
   DEVICE_DIAL_IN_PROTOCOL,
@@ -118,6 +119,8 @@ const MAX_PUBLISH_FAILURES = 3;
  * `packages/device/src/services/host-events.ts`); change both together.
  */
 export const MAX_EVENTS_IN_FLIGHT = 32;
+/** One replay batch including the active transaction. The device retains unacknowledged reports. */
+const MAX_ACCESS_IN_FLIGHT = 32;
 /** How often a held connection re-checks its credential (membership, org, device). */
 const REAUTH_EVERY_MS = 60_000;
 
@@ -285,7 +288,10 @@ class DeviceConnection {
   private chain: Promise<void> = Promise.resolve();
   /** Resolves once the lease is handed back (or was never held). */
   private released: Promise<void> | undefined;
-  /** The hello's handling, then each event's, one after another (never rejects). */
+  /** Private socket observations never wait on the provider or block consent. */
+  private accessWrites: Promise<void> = Promise.resolve();
+  private accessInFlight = 0;
+  /** The hello's handling, then each provider event's, one after another (never rejects). */
   private handled: Promise<void> = Promise.resolve();
   /** Aborted when the connection closes: the provider's `onHello` stops waiting. */
   private readonly ended = new AbortController();
@@ -672,23 +678,6 @@ class DeviceConnection {
         this.close(DEVICE_CLOSE.protocol, "hello expected");
         return;
       }
-      if (this.eventsInFlight >= MAX_EVENTS_IN_FLIGHT) {
-        if (isServiceEvent(frame.body)) {
-          // the device keeps it until acknowledged and sends it again: dropping loses nothing
-          if (!this.serviceEventDropWarned) {
-            this.serviceEventDropWarned = true;
-            this.gw.log.warn("device sent more host service events than its provider handles", {
-              deviceId: this.deviceId,
-            });
-          }
-          return;
-        }
-        this.gw.log.warn("device sent more events than its provider handles", {
-          deviceId: this.deviceId,
-        });
-        this.close(DEVICE_CLOSE.protocol, "too many events in flight; slow down and reconnect");
-        return;
-      }
       // Validate security reports before recording or forwarding them.
       let event: DeviceBodies["event"] | undefined;
       if (isMachineSecurityEvent(frame.body)) {
@@ -707,6 +696,35 @@ class DeviceConnection {
           this.close(DEVICE_CLOSE.protocol, "invalid security event");
           return;
         }
+      }
+      if (event?.type === "service.network.access") {
+        // Validate even when full. A blocked ledger must not consume the control queue.
+        if (this.accessInFlight >= MAX_ACCESS_IN_FLIGHT) return;
+        const report = event;
+        this.accessInFlight++;
+        this.accessWrites = this.accessWrites
+          .then(() => this.recordAccess(report))
+          .finally(() => {
+            this.accessInFlight--;
+          });
+        return this.accessWrites;
+      }
+      if (this.eventsInFlight >= MAX_EVENTS_IN_FLIGHT) {
+        if (isServiceEvent(frame.body)) {
+          // the device keeps it until acknowledged and sends it again: dropping loses nothing
+          if (!this.serviceEventDropWarned) {
+            this.serviceEventDropWarned = true;
+            this.gw.log.warn("device sent more host service events than its provider handles", {
+              deviceId: this.deviceId,
+            });
+          }
+          return;
+        }
+        this.gw.log.warn("device sent more events than its provider handles", {
+          deviceId: this.deviceId,
+        });
+        this.close(DEVICE_CLOSE.protocol, "too many events in flight; slow down and reconnect");
+        return;
       }
       this.eventsInFlight++;
       // after the hello and the earlier events, in the order they came
@@ -873,6 +891,27 @@ class DeviceConnection {
     return running;
   }
 
+  /** A retry can earn the same receipt if delivery failed after the ledger commit. */
+  private async recordAccess(event: ServiceNetworkAccess): Promise<void> {
+    if (!this.serving) return;
+    try {
+      // Separate from consent reports. Allow one retry per operation at the ledger cap.
+      if (!(await withinDeviceLimit(this.gw.redis, "network-access", this.deviceId, 4096))) return;
+      if (!(await this.current(true))) return;
+      const committed = await this.gw.networks.access(this.identity, event);
+      if (!committed || !(await this.current(true))) return;
+      const ack = JSON.stringify({
+        ...event,
+        type: "service.network.access.ack",
+      } satisfies DialInKernelFrame);
+      if (Buffer.byteLength(ack) <= Math.min(this.effectiveCap ?? 0, this.gw.maxFrameBytes()))
+        this.socket.send(ack);
+    } catch {
+      // Do not log untrusted device fields or database errors containing audit payloads.
+      await this.close(DEVICE_CLOSE.internal, "network observation unavailable");
+    }
+  }
+
   /**
    * Hands one event body to the provider that accepted the hello (dropped otherwise). A consent
    * report is recorded first ({@link MachineConsents.record}), then forwarded; one the kernel
@@ -882,31 +921,6 @@ class DeviceConnection {
     body: unknown,
     event: DeviceBodies["event"] | undefined,
   ): Promise<void> {
-    // Audit observations never reach a provider or authorize a network. An exact
-    // retry can earn the same receipt if delivery failed after the ledger commit.
-    if (event?.type === "service.network.access") {
-      if (!this.serving) return;
-      try {
-        // Separate from consent reports. Allow one retry per operation at the ledger cap.
-        if (!(await withinDeviceLimit(this.gw.redis, "network-access", this.deviceId, 4096))) {
-          await this.close(DEVICE_CLOSE.protocol, "too many network observations");
-          return;
-        }
-        if (!(await this.current(true))) return;
-        const committed = await this.gw.networks.access(this.identity, event);
-        if (!committed || !(await this.current(true))) return;
-        const ack = JSON.stringify({
-          ...event,
-          type: "service.network.access.ack",
-        } satisfies DialInKernelFrame);
-        if (Buffer.byteLength(ack) <= Math.min(this.effectiveCap ?? 0, this.gw.maxFrameBytes()))
-          this.socket.send(ack);
-      } catch {
-        // Do not log untrusted device fields or database errors containing audit payloads.
-        await this.close(DEVICE_CLOSE.internal, "network observation unavailable");
-      }
-      return;
-    }
     if (event !== undefined && this.state === "holding") {
       try {
         if (!(await withinDeviceLimit(this.gw.redis, "report", this.deviceId, 10))) {

@@ -658,6 +658,100 @@ describe("protocol 9 admission", () => {
       operationId: randomUUID(),
     };
   }
+  it("keeps consent and the socket live across two audit batches blocked on the device lock", async () => {
+    const f = await fixture();
+    const access = vi.spyOn(f.gw.networks, "access");
+    const record = vi.spyOn(f.gw.consents, "record");
+    try {
+      // The real ledger accepts only local devices and previously issued scope indices.
+      await db
+        .updateTable("devices")
+        .set({ provider: "device-local" })
+        .where("id", "=", f.deviceId)
+        .execute();
+      const c = await f.dial();
+      expect((await c.frame()).type).toBe("ready");
+      record.mockClear();
+      const template = observation();
+      const reports = Array.from({ length: 64 }, () => ({
+        ...template,
+        operationId: randomUUID(),
+      }));
+      const scopes = JSON.stringify([
+        { scopeId: template.scopeId, conversationId: randomUUID(), hosts: ["internal.test:443"] },
+      ]);
+      await db
+        .insertInto("device_service_network_history")
+        .values({
+          org_id: orgId,
+          device_id: f.deviceId,
+          account_id: f.accountId,
+          machine_id: f.machineId,
+          epoch: template.epoch,
+          first_revision: "2",
+          last_revision: "2",
+          issued_ms: JSON.stringify([Date.now()]),
+          scopes,
+          bytes: Buffer.byteLength(scopes),
+          last_issued_at: new Date(),
+        })
+        .execute();
+      const receipts: unknown[] = [];
+      c.ws.on("message", (data) => receipts.push(JSON.parse(data.toString())));
+      const send = (body: unknown) => c.ws.send(JSON.stringify({ type: "event", body }));
+      const updated = { ...consent, revision: 2 };
+      await raw.transaction().execute(async (tx) => {
+        await sql`SELECT id FROM capybara.devices WHERE id=${f.deviceId} FOR NO KEY UPDATE`.execute(
+          tx,
+        );
+        reports.slice(0, 32).forEach(send);
+        await waitFor(
+          async () => access.mock.calls.length === 1,
+          10000,
+          "ledger transaction started",
+        );
+        reports.slice(32).forEach(send);
+        send({ type: "consent", consent: updated });
+        await waitFor(
+          async () => record.mock.calls.length > 0 || c.ws.readyState !== WebSocket.OPEN,
+          10000,
+          "consent dispatched",
+        );
+        expect(c.ws.readyState).toBe(WebSocket.OPEN);
+        expect(record).toHaveBeenCalledWith(f.machineId, updated);
+        expect(access).toHaveBeenCalledTimes(1);
+        expect(receipts).toHaveLength(0);
+      });
+      await waitFor(async () => receipts.length >= 32, 10000, "first audit batch committed");
+      expect(access).toHaveBeenCalledTimes(32);
+      reports.slice(32).forEach(send);
+      await waitFor(async () => receipts.length >= 64, 10000, "replayed second batch committed");
+      send(reports[0]);
+      await waitFor(async () => receipts.length >= 65, 10000, "exact duplicate acknowledged");
+      expect(receipts).toEqual(
+        [...reports, reports[0]].map((event) => ({ ...event, type: "service.network.access.ack" })),
+      );
+      const minutes = await db
+        .selectFrom("device_service_access_minutes")
+        .select("count")
+        .where("device_id", "=", f.deviceId)
+        .execute();
+      expect(minutes.reduce((sum, row) => sum + row.count, 0)).toBe(64);
+      expect(
+        await db
+          .selectFrom("device_service_access_events")
+          .select("operation_id")
+          .where("device_id", "=", f.deviceId)
+          .execute(),
+      ).toHaveLength(64);
+      expect(c.ws.readyState).toBe(WebSocket.OPEN);
+    } finally {
+      record.mockRestore();
+      access.mockRestore();
+      f.cleanup();
+    }
+  });
+
   it("acknowledges only committed private socket observations and exact retries on the authenticated socket", async () => {
     const f = await fixture();
     const access = vi
@@ -706,9 +800,14 @@ describe("protocol 9 admission", () => {
       expect(await invalid.closed).toBe(4400);
       const c = await f.dial();
       await c.frame();
-      await redis.set(`capk:device-rate:network-access:${f.deviceId}`, "4096", "PX", 60000);
+      const bucket = `capk:device-rate:network-access:${f.deviceId}`;
+      await redis.set(bucket, "4096", "PX", 60000);
+      const received = vi.fn();
+      c.ws.on("message", received);
       c.ws.send(JSON.stringify({ type: "event", body: observation() }));
-      expect(await c.closed).toBe(4400);
+      await waitFor(async () => (await redis.get(bucket)) === "4097", 10000, "rate limited");
+      expect(c.ws.readyState).toBe(WebSocket.OPEN);
+      expect(received).not.toHaveBeenCalled();
       expect(access).not.toHaveBeenCalled();
       expect(f.onFrame).not.toHaveBeenCalled();
     } finally {
