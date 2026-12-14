@@ -563,8 +563,8 @@ export class AutomationStore {
   }
 
   /** Adds a grant, replacing the task's grant of the same tool key. */
-  async addGrant(t: KernelSchemaDb, taskId: string, grant: AutomationGrant): Promise<void> {
-    await t
+  async addGrant(t: KernelSchemaDb, taskId: string, grant: AutomationGrant): Promise<boolean> {
+    const written = await t
       .insertInto("automation_grants")
       .values({
         automation_id: taskId,
@@ -573,13 +573,19 @@ export class AutomationStore {
         connector_id: grant.connectorId,
       })
       .onConflict((oc) =>
-        oc.columns(["automation_id", "tool_key"]).doUpdateSet({
-          spec_hash: grant.specHash,
-          connector_id: grant.connectorId,
-          created_at: sql`now()`,
-        }),
+        oc
+          .columns(["automation_id", "tool_key"])
+          .doUpdateSet({
+            spec_hash: grant.specHash,
+            connector_id: grant.connectorId,
+            created_at: sql`now()`,
+          })
+          .where(sql<boolean>`automation_grants.spec_hash IS DISTINCT FROM excluded.spec_hash
+         OR automation_grants.connector_id IS DISTINCT FROM excluded.connector_id`),
       )
-      .execute();
+      .returning("tool_key")
+      .executeTakeFirst();
+    return written !== undefined;
   }
 
   async removeGrant(t: KernelSchemaDb, taskId: string, toolKey: string): Promise<boolean> {

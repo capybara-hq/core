@@ -45,6 +45,7 @@ import { ProviderRegistry } from "../runtime/providers.js";
 import { orgHostOutsideCeiling } from "../sandbox/modes.js";
 import { orgAllows } from "../sandbox/network-grants.js";
 import { SandboxService } from "../sandbox/sandbox.service.js";
+import { ServiceNetworks } from "../sandbox/service-networks.js";
 import { isTimeZone } from "../time-zone.js";
 import {
   readOrgGitPushDenials,
@@ -61,6 +62,7 @@ import {
   type CalendarLimits,
   calendarRunReadLimit,
 } from "./calendar.js";
+import { invalidateDeviceGrant } from "./device-grant.js";
 import { type EffectiveAutomationSettings, readAutomationSettings } from "./effective-settings.js";
 import {
   acceptanceFixed,
@@ -356,6 +358,7 @@ export class AutomationsService {
     @Inject(ProviderRegistry) private readonly providers: Pick<ProviderRegistry, "resolve">,
     @Inject(KERNEL_LOGGER) private readonly log: Pick<KernelLogger, "warn">,
     /** "Run now" owes the fire job (consumed by the worker role). */
+    @Inject(ServiceNetworks) private readonly networks: ServiceNetworks,
     @Inject(OutboxService) private readonly outbox: Pick<OutboxService, "add">,
     /** Network grants: the org's sandbox-mode network (network ask-to-allow spec §8.1). */
     @Inject(SandboxService)
@@ -1786,33 +1789,14 @@ export class AutomationsService {
   }
 
   private async invalidateDeviceGrant(orgId: string, taskId: string, actorAccountId: string) {
-    const now = new Date();
-    await this.db
-      .updateTable("automations")
-      .set((eb) => ({
-        device_grant_revision: eb("device_grant_revision", "+", 1),
-        updated_at: now,
-      }))
-      .where("org_id", "=", orgId)
-      .where("id", "=", taskId)
-      .execute();
-    const revoked = await this.db
-      .updateTable("device_delegations")
-      .set({ revoked_at: now, revoked_reason: "task_changed" })
-      .where("org_id", "=", orgId)
-      .where("task_id", "=", taskId)
-      .where("revoked_at", "is", null)
-      .returning(["id", "device_id"])
-      .execute();
-    for (const grant of revoked)
-      await audit(this.db.db, {
-        orgId,
-        actorAccountId,
-        action: "device.delegation_revoked",
-        target: grant.id,
-        detail: { taskId, deviceId: grant.device_id, reason: "task_changed" },
-      });
-    return revoked.length > 0;
+    return invalidateDeviceGrant(
+      this.db.db,
+      this.outbox,
+      this.networks,
+      orgId,
+      taskId,
+      actorAccountId,
+    );
   }
   private async requireDelegation(orgId: string, task: Automation) {
     const deviceId = await this.taskDeviceOf(orgId, task);

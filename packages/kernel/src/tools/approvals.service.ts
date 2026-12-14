@@ -11,6 +11,7 @@ import {
 import { Inject, Injectable, Optional } from "@nestjs/common";
 import { type Selectable, sql } from "kysely";
 import { normalizeStoredDefinition } from "../agents/definition.js";
+import { invalidateDeviceGrant } from "../automations/device-grant.js";
 import {
   GIT_GRANT_SPEC_HASH,
   gitGrantRefusal,
@@ -22,6 +23,7 @@ import {
   normalizeGitRepo,
 } from "../automations/grant-rules.js";
 import { AutomationStore } from "../automations/store.js";
+import type { AutomationGrant } from "../automations/types.js";
 import { unattendedRunOf, unattendedTaskRunOf } from "../automations/unattended.js";
 import type { OutsideSandboxExec } from "../background/launch.js";
 import { ConversationApprovalProfile } from "../conversations/approval-profile.js";
@@ -70,6 +72,7 @@ import { Transactional } from "../infra/database/transactional.decorator.js";
 import { KernelEvents } from "../infra/events/kernel-events.js";
 import { LockService } from "../infra/lock/lock.service.js";
 import { WithLock } from "../infra/lock/with-lock.decorator.js";
+import { OutboxService } from "../infra/outbox/outbox.service.js";
 import { approvalTopics, type HintPublisher } from "../invalidation/audiences.js";
 import { InvalidationHints } from "../invalidation/invalidation-hints.js";
 import { OrgLock } from "../orgs/org-lock.js";
@@ -935,6 +938,7 @@ export class ApprovalsService {
     @Optional()
     @Inject(ConversationApprovalProfile)
     private readonly profiles?: ConversationApprovalProfile,
+    @Optional() @Inject(OutboxService) private readonly outbox?: OutboxService,
   ) {}
 
   /**
@@ -3253,6 +3257,29 @@ export class ApprovalsService {
     return { record: toRecord(updated), toSeq: Math.max(...written.map((e) => e.seq)) };
   }
 
+  @Transactional({ propagation: "mandatory" })
+  private async saveTrialPolicy(
+    orgId: string,
+    accountId: string,
+    taskId: string,
+    grant: AutomationGrant,
+  ) {
+    const t = this.db.db;
+    const creator = await t
+      .selectFrom("automations")
+      .select("id")
+      .where("id", "=", taskId)
+      .where("org_id", "=", orgId)
+      .where("account_id", "=", accountId)
+      .where("deleted_at", "is", null)
+      .forUpdate()
+      .executeTakeFirst();
+    if (!creator) return;
+    if (await this.automations.addGrant(t, taskId, grant)) {
+      await invalidateDeviceGrant(t, this.outbox, this.networks, orgId, taskId, accountId);
+    }
+  }
+
   /**
    * A trial run of an automation (scheduled tasks spec §7): an approval its creator granted, in
    * any scope, is also added to the task's grants with the approved definition's hash, so its
@@ -3304,7 +3331,7 @@ export class ApprovalsService {
       orgPolicy: orgPolicy.policy,
     });
     if (why !== null) return;
-    await this.automations.addGrant(t, served.taskId, {
+    await this.saveTrialPolicy(a.orgId, decidedBy, served.taskId, {
       toolKey: a.toolKey,
       specHash: a.specHash,
       connectorId: a.connectorId,
@@ -3342,7 +3369,7 @@ export class ApprovalsService {
       if (networkGrantRefusal(host, { limits }) !== null) {
         continue;
       }
-      await this.automations.addGrant(t, served.taskId, {
+      await this.saveTrialPolicy(a.orgId, decidedBy, served.taskId, {
         toolKey: `${NETWORK_GRANT_PREFIX}${host}`,
         specHash: NETWORK_GRANT_SPEC_HASH,
         connectorId: null,
@@ -3404,7 +3431,7 @@ export class ApprovalsService {
     const key = gitPushGrantKey(a.git.repo);
     const gitDenials = await readOrgGitPushDenials(t, a.orgId);
     if (gitGrantRefusal(key, { gitDenials }) !== null) return;
-    await this.automations.addGrant(t, served.taskId, {
+    await this.saveTrialPolicy(a.orgId, decidedBy, served.taskId, {
       toolKey: key,
       specHash: GIT_GRANT_SPEC_HASH,
       connectorId: null,

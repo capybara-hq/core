@@ -3,6 +3,7 @@ import type { DeviceProvider } from "@capybara-hq/plugin-sdk";
 import { startTestPostgres, startTestRedis, type TestContainer } from "@capybara-hq/testing";
 import { sql } from "kysely";
 import { afterAll, beforeAll, expect, it } from "vitest";
+import { AutomationStore } from "../../src/automations/store.js";
 import type { KernelSchemaDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import { coversExpansion, liveDelegation } from "../../src/devices/live-delegation.js";
@@ -22,6 +23,7 @@ import {
   startKernel,
   type TestKernel,
 } from "../helpers/runs.js";
+import { seedConnector } from "../helpers/tool-fixtures.js";
 
 let pg: TestContainer,
   redis: TestContainer,
@@ -259,6 +261,90 @@ it("invalidates an outstanding renewal when the conversation switches back to as
   const renewed = await grant(2);
   expect(renewed.statusCode, renewed.body).toBe(201);
   expect(renewed.json().delegation.id).not.toBe(prior.json().delegation.id);
+});
+it("a real trial approval invalidates the device opt-in for the next unattended run", async () => {
+  const payload = await task(accountId),
+    taskId = payload.taskId;
+  const granted = await owner({ method: "POST", url: url("delegations"), payload });
+  expect(granted.statusCode, granted.body).toBe(201);
+  const start = async (trial: boolean) => {
+    const conversationId = randomUUID(),
+      runId = randomUUID(),
+      taskRunId = randomUUID();
+    await sql`INSERT INTO capybara.conversations(id,org_id,account_id,agent_id,device_id)
+ VALUES(${conversationId},${orgId},${accountId},${agentId},${deviceId})`.execute(raw);
+    await new AutomationStore().insertRun(db, {
+      id: taskRunId,
+      taskId,
+      orgId,
+      scheduledFor: new Date(),
+      trial,
+      status: "running",
+    });
+    await sql`INSERT INTO capybara.runs(id,conversation_id,status,agent_version,trigger_account_id,trigger_seq,waiting_since,automation_run_id)
+ VALUES(${runId},${conversationId},'waiting',1,${accountId},0,now(),${taskRunId})`.execute(raw);
+    return {
+      conversationId,
+      runId,
+      taskRunId,
+      authority: () =>
+        liveDelegation(db, {
+          orgId,
+          deviceId,
+          accountId,
+          rootConversationId: conversationId,
+          runId,
+        }),
+    };
+  };
+  const trial = await start(true);
+  expect((await trial.authority())?.id).toBe(granted.json().delegation.id);
+  const connectorId = await seedConnector(raw, orgId, accountId, {
+    slug: "github",
+    auth: { type: "oauth2", ownership: "personal" },
+  });
+  const req = await withOrgScope(orgId, () =>
+    kernel.app.get(ApprovalsService).requestGit({
+      orgId,
+      conversationId: trial.conversationId,
+      runId: trial.runId,
+      step: 1,
+      callId: randomUUID(),
+      connectorId,
+      requestedFor: accountId,
+      detail: {
+        host: "github.com",
+        repo: "acme/app",
+        refs: ["refs/heads/feature"],
+        command: "git push origin feature",
+        result: { content: "blocked", isError: true },
+      },
+    }),
+  );
+  const accepted = await owner({
+    method: "POST",
+    url: `/api/v1/orgs/${orgId}/approvals/${req.id}/decision`,
+    payload: { decision: "approve", scope: "once" },
+  });
+  expect(accepted.statusCode, accepted.body).toBe(200);
+  expect(await new AutomationStore().listGrants(db, taskId)).toMatchObject([
+    { toolKey: "git:push:acme/app" },
+  ]);
+  expect(
+    await db
+      .selectFrom("device_delegations")
+      .select(["revoked_reason", "revision"])
+      .where("org_id", "=", orgId)
+      .where("task_id", "=", taskId)
+      .executeTakeFirst(),
+  ).toMatchObject({ revoked_reason: "task_changed", revision: 2 });
+  await db
+    .updateTable("automation_runs")
+    .set({ status: "completed" })
+    .where("org_id", "=", orgId)
+    .where("id", "=", trial.taskRunId)
+    .execute();
+  expect(await (await start(false)).authority()).toBeUndefined();
 });
 it("a first-run task grant admits only its exact host and stops authorizing after an edit", async () => {
   const payload = await task(accountId);
