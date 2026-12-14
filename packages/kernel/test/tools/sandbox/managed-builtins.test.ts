@@ -697,7 +697,7 @@ describe("builtin tools on the managed route", () => {
       /Copied notes\.txt to \/workspace\/attachments\/[0-9a-f]{12}\/notes\.txt/,
     );
     expect(await markedPaths(f)).toHaveLength(1);
-    expect(reached).toEqual([{ method: "prepare", marked: 1 }]);
+    expect(reached).toEqual([{ method: "writeFile", marked: 1 }]);
   });
 
   it("Skill reads a project skill through managed operations after its own marked paths", async () => {
@@ -743,7 +743,7 @@ describe("builtin tools on the managed route", () => {
     const r = await runTool(f, "Skill", { skill: "plug" });
     expect(textOf(r)).toContain("Plug body.");
     expect(textOf(r)).toMatch(/copied to \/skills\/plug@/);
-    expectManaged(["prepare"]);
+    expectManaged(["readFile", "writeFile"]);
   });
 
   it("GenerateImage writes its device copy through managed operations after the marked paths", async () => {
