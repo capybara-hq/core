@@ -123,6 +123,7 @@ export interface RunOptions {
   controlOnly?: boolean;
   splitHeavyUpstream?: boolean;
   diagnostics?: boolean;
+  spans?: boolean;
   /** Heavy connector calls offered per second instead of the closed loop (plan 2.7a-3). */
   heavyRate?: number;
   /** Record and attribute the heavy phase's stalls on isolated replica 0 (plan 2.7a-3). */
@@ -324,7 +325,8 @@ export async function runIsolationLoad(options: RunOptions): Promise<RunResult> 
     shared: options.scale?.services,
     isolation,
     splitHeavyUpstream: options.splitHeavyUpstream,
-    diagnostics: options.diagnostics,
+    diagnostics: options.diagnostics || options.spans,
+    spans: options.spans,
   });
   if (options.referenceHost) {
     const exposed = publishedBeyondLoopback();
@@ -461,6 +463,11 @@ export async function runIsolationLoad(options: RunOptions): Promise<RunResult> 
         infra.processes.signal.throwIfAborted();
         if (channelProbes) driven.channelProbes = channelProbes;
         driven.pgAcquires = await arm.pgAcquires();
+        if (infra.spans && kind === "isolated")
+          await writeFile(
+            join(options.outDir, "pg-acquires.json"),
+            JSON.stringify(driven.pgAcquires),
+          );
         const samples = classify(driven);
         let upstreamDropped: number | undefined;
         let diagnostics: Pick<ArmReport, "serviceProbes" | "resourceDiagnostics"> = {};
@@ -678,7 +685,13 @@ export async function runIsolationLoad(options: RunOptions): Promise<RunResult> 
       ...(fairnessChecks && { fairnessChecks }),
       ...(overhead && { overhead }),
       revocation,
-      ...(windows && { windows }),
+      ...(windows && {
+        windows,
+        callbackWindows: {
+          steady: windowArms.isolated?.steady.host?.callbackPressure ?? null,
+          burst: windowArms.isolated?.burst.host?.callbackPressure ?? null,
+        },
+      }),
       services,
       budgets: evaluateBudgets({
         profile: profile.name,

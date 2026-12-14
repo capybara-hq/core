@@ -1,6 +1,13 @@
 import { LOOP_WINDOW_MS, LoopSaturation } from "./loop-saturation.js";
 import { IsolatedRpcError } from "./rpc.js";
 
+/** Local attribution only. The RPC error code remains overloaded. */
+export class CallbackRefusal extends IsolatedRpcError {
+  constructor(readonly source: "hard_limit" | "principal_queue" | "total_queue" | "queue_timeout") {
+    super("overloaded");
+  }
+}
+
 /**
  * Brokered callback admission for one isolated extension on one replica (plan 2.2h).
  *
@@ -115,13 +122,15 @@ export class CallbackScheduler {
     if (signals.some((signal) => signal?.aborted)) throw new IsolatedRpcError("cancelled");
     const now = this.now();
     this.saturation.advance(now);
-    if (this.inFlight >= this.options.hardLimit) throw new IsolatedRpcError("overloaded");
+    if (this.inFlight >= this.options.hardLimit) throw new CallbackRefusal("hard_limit");
     this.count(this.demand, principal);
     // Another principal's queue never holds up one that is within its own share.
     if (!this.queues.has(principal) && this.allowed(principal)) return this.dispatch(principal, 0);
     const own = this.queues.get(principal);
     if ((own?.length ?? 0) >= CALLBACK_QUEUE_PER_PRINCIPAL || this.queued >= CALLBACK_QUEUE_TOTAL)
-      throw new IsolatedRpcError("overloaded");
+      throw new CallbackRefusal(
+        (own?.length ?? 0) >= CALLBACK_QUEUE_PER_PRINCIPAL ? "principal_queue" : "total_queue",
+      );
     return new Promise<CallbackAdmission>((resolve, reject) => {
       const onAbort = () => {
         if (this.remove(waiter)) reject(new IsolatedRpcError("cancelled"));
@@ -212,7 +221,7 @@ export class CallbackScheduler {
         if (!waiter) continue;
         if (now >= waiter.expiresAt) {
           this.remove(waiter);
-          waiter.reject(new IsolatedRpcError("overloaded"));
+          waiter.reject(new CallbackRefusal("queue_timeout"));
           progress = true;
           continue;
         }

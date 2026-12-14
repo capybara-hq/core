@@ -210,6 +210,8 @@ export interface IsolationLoadReport {
    * the burst window. The step passes only when both hold.
    */
   windows?: { steady: BudgetResult[]; burst: BudgetResult[] };
+  /** Callback counter deltas from the same boundaries as the two budget windows. */
+  callbackWindows?: Record<"steady" | "burst", Record<string, number> | null>;
   /** The PostgreSQL and Redis versions and limits the run used (capacity spec §8). */
   services?: ServiceDescription;
   notes: string[];
@@ -1316,6 +1318,12 @@ export function renderMarkdown(report: IsolationLoadReport): string {
   if (isolated) {
     const host = isolated.host;
     lines.push("", "## Isolated host metrics (§7, steady window)", "");
+    if (report.callbackWindows) {
+      for (const phase of ["steady", "burst"] as const) {
+        const counts = report.callbackWindows[phase];
+        lines.push(`- ${phase} callbacks — ${counts ? reasons(counts) || "none" : "missing"}`);
+      }
+    }
     if (!host) {
       lines.push("No isolated host metrics were recorded in the steady window.");
     } else {
@@ -1344,6 +1352,11 @@ export function renderMarkdown(report: IsolationLoadReport): string {
       lines.push(
         "",
         `Rejections (\`capybara.isolation.rejections\`): ${host.rejections.total}${host.rejections.total ? ` (${reasons(host.rejections.byReason)})` : ""}. Lane starts: ${host.laneStarts.total}${host.laneStarts.total ? ` (${reasons(host.laneStarts.byReason)})` : ""}. Cold-wait: ${host.coldWait.calls} of ${host.coldWait.total} admitted calls. Stream frames: ${host.streamFrames}.`,
+        ...(host.callbackPressure
+          ? [
+              `Callback admissions and refusals by plugin/method/source — ${reasons(host.callbackPressure) || "none"}.`,
+            ]
+          : []),
         `Lane exits: ${reasons(host.laneExits) || "none"}. Failed lane starts: ${reasons(host.laneStartFailures) || "none"}.`,
       );
     }

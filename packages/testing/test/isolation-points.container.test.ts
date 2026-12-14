@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { channel } from "node:diagnostics_channel";
 import { mkdtemp, rm } from "node:fs/promises";
 import { createServer, type Server } from "node:https";
 import type { AddressInfo } from "node:net";
@@ -8,7 +9,9 @@ import {
   createDb,
   ExtensionHost,
   ExtensionRegistry,
+  ISOLATED_START_DIAGNOSTICS,
   kernelDb,
+  type LaneStartSample,
   withOrgScope,
 } from "@capybara-hq/kernel";
 import type {
@@ -256,28 +259,41 @@ describe.skipIf(skip !== null)(
   `isolatable extension points on the real isolated tier${skip ? ` (skipped: ${skip})` : ""}`,
   () => {
     it("context@1: the sandboxed provider adds its context", async () => {
-      await withIsolatedPoint("isolation-context", async (kernel, orgId) => {
-        const context = provided<ContextProvider>(kernel, "isolation-context", "context@1");
-        expectLaneStartBudget(kernel, "context", "isolation-context");
-        const runId = randomUUID();
-        const result = await context.provide({
-          orgId,
-          accountId: randomUUID(),
-          agentId: randomUUID(),
-          agentName: "Points agent",
-          conversationId: randomUUID(),
-          runId,
-          source: "web",
-          role: "owner",
-          ownerAccountId: randomUUID(),
-          ownerName: "Owner",
-          tools: [],
-          config: {},
-          signal: AbortSignal.timeout(30_000),
+      const starts: LaneStartSample[] = [];
+      const events = channel(ISOLATED_START_DIAGNOSTICS);
+      const capture = (event: unknown) => {
+        const sample = event as LaneStartSample;
+        if (sample.plugin === "isolation-context") starts.push(sample);
+      };
+      events.subscribe(capture);
+      try {
+        await withIsolatedPoint("isolation-context", async (kernel, orgId) => {
+          const context = provided<ContextProvider>(kernel, "isolation-context", "context@1");
+          expectLaneStartBudget(kernel, "context", "isolation-context");
+          const runId = randomUUID();
+          const result = await context.provide({
+            orgId,
+            accountId: randomUUID(),
+            agentId: randomUUID(),
+            agentName: "Points agent",
+            conversationId: randomUUID(),
+            runId,
+            source: "web",
+            role: "owner",
+            ownerAccountId: randomUUID(),
+            ownerName: "Owner",
+            tools: [],
+            config: {},
+            signal: AbortSignal.timeout(30_000),
+          });
+          expect(result?.text).toMatch(new RegExp(`^context for Points agent in ${runId} from`));
+          expect(answeringProcess(result?.text ?? "")).not.toBe(process.pid);
         });
-        expect(result?.text).toMatch(new RegExp(`^context for Points agent in ${runId} from`));
-        expect(answeringProcess(result?.text ?? "")).not.toBe(process.pid);
-      });
+        expect(starts.some((s) => s.kind === "serving" && s.milliseconds > 0)).toBe(true);
+      } finally {
+        events.unsubscribe(capture);
+        console.info("context@1 admission to init (ms)", JSON.stringify(starts));
+      }
     });
 
     it("directory@1: the sandboxed provider lists the org's members", async () => {

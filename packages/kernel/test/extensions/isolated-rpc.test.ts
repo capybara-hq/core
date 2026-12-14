@@ -164,9 +164,11 @@ describe("isolated extension RPC", () => {
     const one = new PassThrough();
     const two = new PassThrough();
     // the child: plenty of outgoing room; the kernel: one ordinary request and two waits
+    const refused: string[] = [];
     const child = new IsolatedRpcPeer(one, two, { limits: { inFlight: 8 } });
     const kernel = new IsolatedRpcPeer(two, one, {
       limits: { inFlight: 1 },
+      onOverloaded: (cause, method) => refused.push(`${cause}/${method}`),
       waits: { methods: new Set(["broker.http.wait", "broker.http.ws.receive"]), inFlight: 2 },
       handle: async (method) => {
         if (method !== "broker.other") await release.done;
@@ -184,6 +186,7 @@ describe("isolated extension RPC", () => {
     await expect(child.call("broker.http.wait", null)).rejects.toMatchObject({
       code: "overloaded",
     });
+    expect(refused).toEqual(["in_flight/broker.http.wait"]);
     release.open();
     await expect(Promise.all(waits)).resolves.toEqual([
       "broker.http.wait",
@@ -372,7 +375,7 @@ describe("isolated extension RPC", () => {
     const receiver = new IsolatedRpcPeer(input, output, {
       requestBudget,
       handle: () => true,
-      onOverloaded: (cause) => refused.push(cause),
+      onOverloaded: (cause, method) => refused.push(`${cause}/${method}`),
     });
     peers.push(caller, receiver);
 
@@ -380,7 +383,7 @@ describe("isolated extension RPC", () => {
     await expect(caller.call("test.second", null)).rejects.toMatchObject({ code: "overloaded" });
     expect(receiver.closed).toBe(false);
     // The rejection metrics hear why the request was refused.
-    expect(refused).toEqual(["budget"]);
+    expect(refused).toEqual(["budget/test.second"]);
     now = 1_000;
     await expect(caller.call("test.later", null)).resolves.toBe(true);
   });

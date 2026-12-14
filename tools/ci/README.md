@@ -72,6 +72,10 @@ trusted to judge them. Every other `.github/` file goes to the script (`GITHUB_N
 
 ## The isolation-load job (advisory)
 
+Manual diagnose runs also accept a profile choice (ci by default) and an optional
+spans switch (off by default). See [paired diagnostics](../../packages/testing/src/isolation-load/README.md#manual-paired-diagnostics)
+for the two short workloads and callback attribution. Automatic events keep the same profile.
+
 The separate `.github/workflows/isolation-load.yml` runs the isolated extension host for real,
 which no other job and none of our hosts (cgroup v1, kernel 4.18) can do: plan task 1.4g of the
 [isolation capacity design](../../docs/superpowers/specs/2026-12-04-isolation-capacity-design.md).
