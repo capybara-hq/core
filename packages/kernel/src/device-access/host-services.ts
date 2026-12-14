@@ -60,8 +60,10 @@ import {
   type DeviceProviderOffNotice,
   type HostServicesStopJobData,
   latestMark,
+  markedHost,
   owedMarkMicros,
   oweHostServicesDelivery,
+  stopHostTrees,
 } from "./host-service-stop.js";
 import { HOST_STOP_REOWE_AFTER_MS } from "./host-service-stop-sweep.js";
 import { LocalAdmissions } from "./local-admissions.js";
@@ -148,6 +150,7 @@ interface Admitted {
   gate: boolean;
   digest?: string;
   validate?: () => Promise<void>;
+  install?: PlacementKey;
 }
 
 /** Who and where a host service call is for, read from a scope the kernel issued. */
@@ -294,6 +297,10 @@ export class HostServiceAccess {
       a.digest = deviceServiceFilesDigest(spec.files);
       const digest = deviceServiceFilesDigest(spec.files);
       return this.withPlacement(a, caller.extension, name, async () => {
+        if (rotation) {
+          const denied = await this.startRefusal(caller, a.orgId, name);
+          if (denied) throw denied;
+        }
         const placement = await this.intents.prepare(
           a,
           hostPlan(caller, spec),
@@ -303,12 +310,15 @@ export class HostServiceAccess {
         if (!placement) throw missing();
         if (placement === "rotating") throw restarting();
         a.validate = async () => {
-          const current = await this.placement({
-            orgId: a.orgId,
-            deviceId: a.deviceId,
-            extension: caller.extension,
-            service: name,
-          });
+          const current = await this.placement(
+            {
+              orgId: a.orgId,
+              deviceId: a.deviceId,
+              extension: caller.extension,
+              service: name,
+            },
+            true,
+          );
           if (
             !current ||
             current.placement_id !== placement.placementId ||
@@ -365,6 +375,13 @@ export class HostServiceAccess {
           else await this.oweStop(a.orgId, a.deviceId, caller.extension, name);
           throw refused;
         }
+        a.install = {
+          orgId: a.orgId,
+          deviceId: a.deviceId,
+          extension: caller.extension,
+          service: name,
+          placementId: placement.placementId,
+        };
         const started = await this.onDevice(caller, name, a, (h, p, sig) =>
           ensureOf(p)(
             h,
@@ -393,6 +410,24 @@ export class HostServiceAccess {
     return r.call !== null ? whileDeviceStarting(r.call, start) : start();
   }
 
+  /** Commit the possible-send fence before any non-probe provider call. */
+  @Transactional({ propagation: "requires_new" })
+  private async beginInstall(k: PlacementKey) {
+    await lockHostDevice(this.db, this.authority, k);
+    const row = await this.db
+      .updateTable("device_service_placements")
+      .set({ install_dispatched_at: sql<Date>`coalesce(install_dispatched_at,clock_timestamp())` })
+      .where("org_id", "=", k.orgId)
+      .where("device_id", "=", k.deviceId)
+      .where("placement_id", "=", k.placementId)
+      .where("extension", "=", k.extension)
+      .where("service", "=", k.service)
+      .where("status", "in", ["installing", "ready"])
+      .returning("placement_id")
+      .executeTakeFirst();
+    if (!row) throw restarting();
+  }
+
   @Transactional()
   private async installed(orgId: string, id: string) {
     await this.db
@@ -413,7 +448,7 @@ export class HostServiceAccess {
       revokePersonHandle(person);
     }
   }
-  private placement(k: Omit<PlacementKey, "placementId">) {
+  private placement(k: Omit<PlacementKey, "placementId">, lock = false) {
     return this.db
       .selectFrom("device_service_placements")
       .selectAll()
@@ -421,6 +456,7 @@ export class HostServiceAccess {
       .where("device_id", "=", k.deviceId)
       .where("extension", "=", k.extension)
       .where("service", "=", k.service)
+      .$if(lock, (q) => q.forUpdate())
       .executeTakeFirst();
   }
   @Transactional()
@@ -468,16 +504,19 @@ export class HostServiceAccess {
     try {
       if (replace) {
         if (p.status !== "retired" && !resuming) return false;
+        if (await this.startRefusal(caller, k.orgId, k.service)) return false;
         return (await this.ensure(caller, at, spec, k.placementId)).state === "running";
       }
       if (p.status === "retired") return true;
-      if (!(await this.changeStatus(k, "retiring"))) return false;
-      await this.locks.run(
+      return await this.locks.run(
         placementLockKey(k.deviceId, k.extension, k.service),
         { ttlMs: PLACEMENT_LOCK_TTL_MS, waitMs: PLACEMENT_LOCK_WAIT_MS },
-        () => this.stopExact(k, useOf(k.orgId, p.account_id, k.deviceId, null)),
+        async () => {
+          if (!(await this.changeStatus(k, "retiring"))) return false;
+          await this.stopExact(k, useOf(k.orgId, p.account_id, k.deviceId, null));
+          return this.changeStatus(k, "retired");
+        },
       );
-      return await this.changeStatus(k, "retired");
     } finally {
       revokePersonHandle(person);
     }
@@ -602,11 +641,15 @@ export class HostServiceAccess {
 
   /** Both the send and acknowledgment are fenced against settlement and replacement. */
   @Transactional()
-  private async stopOrigin(k: PlacementKey, ack?: { machineId: string; mark: string | null }) {
+  private async stopOrigin(
+    k: PlacementKey,
+    ack?: { machineId: string; mark: string | null },
+    owed?: string,
+  ) {
     await lockHostDevice(this.db, this.authority, k);
     const p = await this.db
       .selectFrom("device_service_placements")
-      .select(["machine_id", "placement_id", "status"])
+      .select(["machine_id", "placement_id", "status", "install_dispatched_at"])
       .where("org_id", "=", k.orgId)
       .where("device_id", "=", k.deviceId)
       .where("extension", "=", k.extension)
@@ -634,8 +677,11 @@ export class HostServiceAccess {
       .executeTakeFirst();
     if (row && row.placement_id !== k.placementId) throw restarting();
     const mark = row?.mark ?? null;
-    if (ack && row) {
-      if (ack.mark !== mark) throw restarting();
+    if (owed !== undefined && owed !== mark)
+      return { machineId: p.machine_id, mark, unsent: false };
+    const unsent = p.install_dispatched_at === null;
+    if (ack && ack.mark !== mark) throw restarting();
+    if ((ack || unsent) && row) {
       await this.db
         .deleteFrom("device_host_services")
         .where("org_id", "=", k.orgId)
@@ -643,7 +689,7 @@ export class HostServiceAccess {
         .where("placement_id", "=", k.placementId)
         .execute();
     }
-    if (ack && (p.status === "ready" || p.status === "installing")) {
+    if ((ack || unsent) && (mark !== null || p.status === "ready" || p.status === "installing")) {
       // Ordinary stops do not authorize automatic replacement. Keep the generation fence.
       await this.db
         .updateTable("device_service_placements")
@@ -652,11 +698,11 @@ export class HostServiceAccess {
         .where("placement_id", "=", k.placementId)
         .execute();
     }
-    return { machineId: p.machine_id, mark };
+    return { machineId: p.machine_id, mark, unsent };
   }
   private async stopExact(k: PlacementKey, use: SandboxUseContext, owed?: string) {
-    const origin = await this.stopOrigin(k);
-    if (owed !== undefined && origin.mark !== owed) return;
+    const origin = await this.stopOrigin(k, undefined, owed);
+    if (origin.unsent || (owed !== undefined && origin.mark !== owed)) return;
     const expected = {
       service: deviceServiceId(k.extension, k.service),
       machineId: origin.machineId,
@@ -1045,8 +1091,9 @@ export class HostServiceAccess {
       .where("extension", "=", extension)
       .where("service", "=", service)
       .$if(!!exact, (q) => q.where("placement_id", "=", exact ?? ""))
-      .returning(owedMarkMicros.as("mark"))
+      .returning(markedHost)
       .execute();
+    await stopHostTrees(this.db, this.outbox, rows);
     const mark = latestMark(rows);
     if (mark !== null)
       await oweHostServicesDelivery(this.outbox, { orgId, deviceId, extension }, mark);
@@ -1170,8 +1217,9 @@ export class HostServiceAccess {
       return await this.sandbox.withDeviceServices(
         a.use,
         requireHostServices,
-        (h, p, sig) =>
-          a.gate
+        async (h, p, sig) => {
+          if (a.install) await this.beginInstall(a.install);
+          return a.gate
             ? this.gate.admit(
                 a,
                 deviceServiceId(caller.extension, service),
@@ -1181,8 +1229,13 @@ export class HostServiceAccess {
                   return fn(h, p, sig);
                 },
                 a.validate,
+                async () => {
+                  const denied = await this.startRefusal(caller, a.orgId, service);
+                  if (denied) throw denied;
+                },
               )
-            : fn(h, p, sig),
+            : fn(h, p, sig);
+        },
         a.signal,
       );
     } catch (e) {

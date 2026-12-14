@@ -1,5 +1,6 @@
 import { sql } from "kysely";
 import type { KernelSchemaDb } from "../db/kernel-schema.js";
+import { stopBinding } from "../devices/grant-lifecycle.js";
 import { asPlatform, withOrgScope } from "../infra/database/org-scope.js";
 import type { OutboxService } from "../infra/outbox/outbox.service.js";
 import { MAINTENANCE_QUEUE_NAME } from "../runtime/maintenance-queue.js";
@@ -18,10 +19,8 @@ import { MAINTENANCE_QUEUE_NAME } from "../runtime/maintenance-queue.js";
  * provider's machines with `DEVICE_CLOSE_PROVIDER_OFF`), or found off by the gateway
  * (`DialInMachines.oweProviderOffStops`, a backstop for a path that owed nothing, such as a
  * catalog scope change before its scope sync ran). The owed stop is state, `device_host_services.stop_owed_at`, set in
- * the transaction that makes the change and cleared only when the machine confirms the stop (or,
- * for a deleted device, when the delivery finds the device gone: its machine is closed with 4003
- * or refused with 401, and `capybara-device` stops every host service it runs at that terminal end
- * before it exits; a disabled account's devices stay owed until a machine confirms). The delivery
+ * the transaction that makes the change. Dependent trees owe their own exact stops before
+ * the service can retire. Deletion alone cannot establish a stop. The delivery
  * is an outbox job on the maintenance queue (`HostServiceAccess.deliverOwedStops`), owed by the
  * same transaction, again by every connect of a machine that still has owed stops
  * (`DialInMachines.recordConnect`), so a machine offline at the change gets the stop when it comes
@@ -47,6 +46,63 @@ export interface HostServicesStopJobData {
  * owing transaction's `now()`), selected with {@link owedMarkMicros}.
  */
 export const owedMarkMicros = sql<string>`(extract(epoch from stop_owed_at) * 1000000)::bigint::text`;
+
+export const markedHost = [
+  "org_id",
+  "device_id",
+  "extension",
+  "service",
+  "placement_id",
+  owedMarkMicros.as("mark"),
+] as const;
+
+type MarkedHost = {
+  org_id: string;
+  device_id: string;
+  extension: string;
+  service: string;
+  placement_id: string | null;
+};
+
+/**
+ * The host UPDATE conflicts with admission's FOR SHARE. Read bindings in a separate
+ * statement so a launch that committed while the UPDATE waited is visible. Never
+ * take device or placement locks here, since admission takes them before the host.
+ */
+export async function stopHostTrees(
+  db: KernelSchemaDb,
+  outbox: Pick<OutboxService, "add">,
+  rows: readonly MarkedHost[],
+) {
+  const ordered = [...rows].sort((a, b) => {
+    for (const key of ["org_id", "device_id", "placement_id"] as const) {
+      const left = a[key] ?? "",
+        right = b[key] ?? "";
+      if (left !== right) return left < right ? -1 : 1;
+    }
+    return 0;
+  });
+  for (const row of ordered) {
+    const { org_id: orgId, device_id: deviceId, placement_id: placementId } = row;
+    // Unattributed legacy debt must wait for its own settlement proof.
+    if (!placementId) continue;
+    await withOrgScope(orgId, async () => {
+      const bindings = await db
+        .selectFrom("device_work_bindings")
+        .selectAll()
+        .where("org_id", "=", orgId)
+        .where("device_id", "=", deviceId)
+        .where("placement_id", "=", placementId)
+        .where("service", "=", `${row.extension}.${row.service}`)
+        .where("tree_id", "is not", null)
+        .where("status", "not in", ["stopping", "stopped"])
+        .orderBy("id")
+        .forUpdate()
+        .execute();
+      for (const binding of bindings) await stopBinding(db, outbox, binding, "service_withdrawn");
+    });
+  }
+}
 
 /**
  * The deterministic job id (no `:`): one delivery per narrowing and per mark, `mark` being the
@@ -114,7 +170,7 @@ export async function oweHostServicesStop(
             .set(owed)
             .where("org_id", "=", orgId)
             .$if(extension !== undefined, (q) => q.where("extension", "=", extension as string))
-            .returning(owedMarkMicros.as("mark"))
+            .returning(markedHost)
             .execute(),
         )
       : await asPlatform(`owe host service stops: ${reason}`, async () => {
@@ -124,9 +180,10 @@ export async function oweHostServicesStop(
             .updateTable("device_host_services")
             .set(owed)
             .$if(extension !== undefined, (q) => q.where("extension", "=", extension as string))
-            .returning(owedMarkMicros.as("mark"))
+            .returning(markedHost)
             .execute();
         });
+  await stopHostTrees(db, outbox, rows);
   const mark = latestMark(rows);
   if (mark !== null) await oweHostServicesDelivery(outbox, data, mark);
 }
@@ -165,7 +222,7 @@ export async function oweHostServicesStopOfExtension(
             .where("org_id", "=", orgId)
             .where("extension", "=", plugin)
             .where("service", "in", [...services])
-            .returning(owedMarkMicros.as("mark"))
+            .returning(markedHost)
             .execute(),
         )
       : await asPlatform(`owe host service stops: ${reason}`, async () => {
@@ -176,9 +233,10 @@ export async function oweHostServicesStopOfExtension(
             .set(owed)
             .where("extension", "=", plugin)
             .where("service", "in", [...services])
-            .returning(owedMarkMicros.as("mark"))
+            .returning(markedHost)
             .execute();
         });
+  await stopHostTrees(db, outbox, rows);
   const latest = latestMark(rows);
   if (latest !== null)
     await oweHostServicesDelivery(
@@ -223,9 +281,10 @@ export async function oweHostServicesStopOnDevice(
             ]),
           ),
       )
-      .returning(owedMarkMicros.as("mark"))
+      .returning(markedHost)
       .execute(),
   );
+  await stopHostTrees(db, outbox, rows);
   const mark = latestMark(rows);
   if (mark !== null)
     await oweHostServicesDelivery(outbox, { orgId: data.orgId, deviceId: data.deviceId }, mark);
@@ -248,13 +307,11 @@ export async function oweHostServicesStopOnDevices(
       .set({ stop_owed_at: sql<Date>`now()` as unknown as Date })
       .where("org_id", "=", data.orgId)
       .where("device_id", "in", [...data.deviceIds])
-      .returning(["device_id", owedMarkMicros.as("mark")])
+      .returning(markedHost)
       .execute(),
   );
-  await owePerDevice(
-    outbox,
-    rows.map((r) => ({ org_id: data.orgId, ...r })),
-  );
+  await stopHostTrees(db, outbox, rows);
+  await owePerDevice(outbox, rows);
 }
 
 /**
@@ -278,9 +335,10 @@ export async function oweHostServicesStopOfAccount(
           .where("owner_kind", "=", "personal")
           .where("owner_account_id", "=", accountId),
       )
-      .returning(["org_id", "device_id", owedMarkMicros.as("mark")])
+      .returning(markedHost)
       .execute();
   });
+  await stopHostTrees(db, outbox, rows);
   await owePerDevice(outbox, rows);
 }
 
@@ -337,7 +395,7 @@ export async function oweHostServicesStopOfProvider(
           .where("provider", "=", provider)
           .$if(orgId !== null, (q) => q.where("org_id", "=", orgId as string)),
       )
-      .returning(["org_id", "device_id", owedMarkMicros.as("mark")])
+      .returning(markedHost)
       .execute();
     const served = await db
       .selectFrom("devices")
@@ -355,6 +413,7 @@ export async function oweHostServicesStopOfProvider(
     orgId !== null
       ? await withOrgScope(orgId, work)
       : await asPlatform(`owe the stops of a device provider switched off: ${reason}`, work);
+  await stopHostTrees(db, outbox, rows);
   await owePerDevice(outbox, rows);
   if (served === undefined) return;
   const data: DeviceProviderOffJobData = { provider, ...(orgId !== null && { orgId }) };

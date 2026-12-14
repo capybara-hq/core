@@ -37,10 +37,12 @@ import {
   mirrorDecision,
 } from "../../src/device-access/host-decisions.js";
 import { HostServiceGate } from "../../src/device-access/host-gate.js";
+import { hostPlan } from "../../src/device-access/host-intents.js";
 import {
   hostServicesStopJobId,
   owedMarkMicros,
   oweHostServicesStop,
+  oweHostServicesStopOfExtension,
 } from "../../src/device-access/host-service-stop.js";
 import { HostServiceStopSweepJob } from "../../src/device-access/host-service-stop-sweep.js";
 import {
@@ -1404,6 +1406,154 @@ function spyOnDelivery(deviceId: string) {
 }
 
 describe("owed host service stops", () => {
+  it("retires an unsent sealed install without contacting an offline machine", async () => {
+    const me = await newMember();
+    const { deviceId, machineId } = await machineOf(me, { connect: false });
+    const placementId = randomUUID();
+    const spec = echoHostServiceSpec();
+    const plan = hostPlan(CALLER, spec);
+    await db
+      .insertInto("device_service_placements")
+      .values({
+        org_id: orgId,
+        device_id: deviceId,
+        account_id: me.accountId,
+        machine_id: machineId,
+        epoch: hostCeiling.epoch,
+        extension: EXT,
+        service: spec.name,
+        digest: plan.digest,
+        placement_id: placementId,
+        generation: 1,
+        status: "sealed",
+        spec: JSON.stringify(plan),
+        install_dispatched_at: null,
+      })
+      .execute();
+    const key = { orgId, deviceId, extension: EXT, service: spec.name, placementId };
+    const retired = await inOrg(() => k.app.get(HostServiceAccess).rotate(key, false));
+    expect(retired).toBe(true);
+    const row = await db
+      .selectFrom("device_service_placements")
+      .select(["status", "install_dispatched_at"])
+      .where("org_id", "=", orgId)
+      .where("placement_id", "=", placementId)
+      .executeTakeFirstOrThrow();
+    expect(row).toEqual({ status: "retired", install_dispatched_at: null });
+  });
+  it.each(["switch", "revision"] as const)(
+    "owes dependent offline person and dispatching tree stops before service retirement on %s loss",
+    async (loss) => {
+      const me = await newMember();
+      const { deviceId } = await machineOf(me, { connect: false });
+      const placement = randomUUID();
+      const base = {
+        org_id: orgId,
+        device_id: deviceId,
+        account_id: me.accountId,
+        instance_id: deviceId,
+        service: LOCAL_SERVICE,
+        placement_id: placement,
+        required_scope: JSON.stringify({ initiator: "person" }),
+      };
+      const trees = (["running", "dispatching", "running"] as const).map((status, i) => ({
+        ...base,
+        id: randomUUID(),
+        tree_id: randomUUID(),
+        status,
+        placement_id: i === 2 ? randomUUID() : placement,
+      }));
+      const rollback = Error("test rollback");
+      await expect(
+        inOrg(() =>
+          k.app.get(TransactionHost).run(async () => {
+            const tx = k.app.get(KernelDb).db;
+            const outbox = k.app.get(OutboxService);
+            await tx
+              .insertInto("device_host_services")
+              .values({
+                org_id: orgId,
+                device_id: deviceId,
+                extension: "local-agents",
+                service: "agents",
+                placement_id: placement,
+              })
+              .execute();
+            await tx.insertInto("device_work_bindings").values(trees).execute();
+            await tx
+              .insertInto("device_host_decisions")
+              .values(
+                trees.map((t) => ({
+                  org_id: orgId,
+                  device_id: deviceId,
+                  account_id: me.accountId,
+                  id: t.id,
+                  kind: "request" as const,
+                  scope: "{}",
+                  placement_id: t.placement_id,
+                  tree_id: t.tree_id,
+                })),
+              )
+              .execute();
+            if (loss === "switch")
+              await oweHostServicesStop(
+                tx,
+                outbox,
+                { orgId, extension: "local-agents" },
+                "fixture switch",
+              );
+            else
+              await oweHostServicesStopOfExtension(
+                tx,
+                outbox,
+                null,
+                "local-agents",
+                "fixture grant",
+                ["agents"],
+              );
+            for (const tree of trees) {
+              const matching = tree.placement_id === placement;
+              const row = await tx
+                .selectFrom("device_work_bindings")
+                .select(["status", "stop_reason"])
+                .where("org_id", "=", orgId)
+                .where("id", "=", tree.id)
+                .executeTakeFirstOrThrow();
+              expect(row).toEqual(
+                matching
+                  ? { status: "stopping", stop_reason: "service_withdrawn" }
+                  : { status: "running", stop_reason: null },
+              );
+              const request = await tx
+                .selectFrom("device_host_decisions")
+                .select("closed_at")
+                .where("org_id", "=", orgId)
+                .where("id", "=", tree.id)
+                .executeTakeFirstOrThrow();
+              expect(request.closed_at !== null).toBe(matching);
+              const job = await tx
+                .selectFrom("outbox")
+                .select("data")
+                .where("org_id", "=", orgId)
+                .where("job_id", "=", `device-grant-stop-${tree.id}-1`)
+                .executeTakeFirst();
+              if (matching)
+                expect(job?.data).toMatchObject({
+                  kind: "stop",
+                  id: tree.id,
+                  revision: 1,
+                  deviceId,
+                });
+              else expect(job).toBeUndefined();
+            }
+            throw rollback;
+          }),
+        ),
+      ).rejects.toBe(rollback);
+      expect(await placements(deviceId)).toEqual([]);
+    },
+  );
+
   it("keeps the original fenced debt when a deleted offline machine cannot prove a stop", async () => {
     const { me, m, machine } = await running();
     await machine.close();

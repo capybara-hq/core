@@ -212,6 +212,7 @@ export class HostIntents {
       rotation_from: rotation ?? null,
       next_spec: null,
       spec: JSON.stringify(plan),
+      install_dispatched_at: null,
       status: "installing" as const,
       reservations: 0,
       updated_at: new Date(),
