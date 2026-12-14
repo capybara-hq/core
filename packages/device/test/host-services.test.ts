@@ -200,6 +200,46 @@ it("rejects a sandbox ensure with files before it can stop a host or rewrite cod
   expect(await serveServiceOp(f.supervisor, stopHost, signal())).toMatchObject({ ok: true });
   expect(await serveServiceOp(f.supervisor, sandbox, signal())).toMatchObject({ ok: true });
 });
+it.each([true, false])(
+  "shutdown requires a verified sweep after a lost live snapshot (confirmed %s)",
+  async (confirmed) => {
+    const echo = echoLauncher();
+    const token = TOKEN_A;
+    const sweep = vi.fn((name?: string) => {
+      expect(name).toBe(KEY);
+      if (confirmed) store.confirmExit(KEY, token);
+      return true;
+    });
+    const f = await fixture({
+      watch: false,
+      verifyHostExit: sweep,
+      hostLauncher: {
+        async launch(req, signal) {
+          req.hostLifecycle?.begin(token);
+          const proc = await echo.launcher.launch(req, signal);
+          const exited = proc.exited.then(() => {
+            throw Error("lost snapshot");
+          });
+          return {
+            ...proc,
+            exited,
+            async stop(grace) {
+              await proc.stop(grace);
+              await exited;
+            },
+          };
+        },
+      },
+    });
+    const store = new Placements(f.deviceDir);
+    allow(f.consent);
+    expect(await serveServiceOp(f.supervisor, hostEnsure(), signal())).toMatchObject({ ok: true });
+    const stop = f.supervisor.stopAll({ includeHost: true, signal: signal() });
+    if (confirmed) await stop;
+    else await expect(stop).rejects.toThrow(/unverified/);
+    expect(sweep).toHaveBeenCalledOnce();
+  },
+);
 it("cannot discharge a pending launch with a stale token or missing process record", async () => {
   const f = await fixture({ watch: false, verifyHostExit: () => true });
   allow(f.consent);

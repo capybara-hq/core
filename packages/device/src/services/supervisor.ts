@@ -279,6 +279,7 @@ export class ServiceSpecError extends Error {
 }
 
 interface Running {
+  hostToken?: string;
   hostBinding?: string | undefined;
   proc: ServiceProcess;
   /** The effective network it was started with ({@link ServiceLauncher.networkKey}). */
@@ -1111,12 +1112,30 @@ export class ServiceSupervisor {
     for (const { ctl, host } of this.startCtl.values())
       if (opts.includeHost || !host) ctl.abort(new Error("Device services were stopped"));
     await Promise.allSettled([...this.starting.values()]);
-    await Promise.all(
-      [...this.running]
-        .filter(([, r]) => opts.includeHost || r.spec.host !== true)
-        .map(([name]) => this.stop(name, signal)),
-    );
+    const closing = [...this.running].filter(([, r]) => opts.includeHost || !r.spec.host);
+    const results = await Promise.allSettled(closing.map(([name]) => this.stop(name, signal)));
     if (opts.includeHost) this.unwatchHostConsent();
+    // A live exit can lose its process table during shutdown. After every stop
+    // has settled, reconcile that exact launch through the restart path. A
+    // missing record, another launch or a failed sweep cannot discharge it.
+    for (const [index, result] of results.entries()) {
+      if (result.status === "fulfilled") continue;
+      const service = closing[index];
+      if (!service?.[1].spec.host || !this.o.verifyHostExit) throw result.reason;
+      const [name, r] = service;
+      const prior = this.placements.read(name)?.launch;
+      if (
+        typeof prior !== "object" ||
+        prior.token !== r.hostToken ||
+        this.running.has(name) ||
+        this.starting.has(name) ||
+        !r.stopping ||
+        signal.aborted
+      )
+        throw result.reason;
+      if (!this.o.verifyHostExit(name)) throw result.reason;
+      this.placements.requireExit(name);
+    }
   }
 
   /** Called only for the connection losing authority. Queued calls carry the old generation. */
@@ -1689,6 +1708,7 @@ export class ServiceSupervisor {
     const realInstall = await resolvedInside(install.dir, o.installRoot);
     const events =
       eventSocket !== undefined ? await this.hostEvents.listen(spec.name, eventSocket) : undefined;
+    let hostToken: string | undefined;
     let proc: ServiceProcess;
     try {
       signal.throwIfAborted();
@@ -1705,12 +1725,14 @@ export class ServiceSupervisor {
           name: spec.name,
           ...(spec.host && {
             hostLifecycle: {
-              begin: (token: string) =>
+              begin: (token: string) => {
                 this.placements.begin(
                   spec.name,
                   env[DEVICE_SERVICE_PLACEMENT_ENV] as string,
                   token,
-                ),
+                );
+                hostToken = token;
+              },
               confirmExit: (name: string, token: string) =>
                 this.placements.confirmExit(name, token),
             },
@@ -1747,6 +1769,7 @@ export class ServiceSupervisor {
     const { files: _files, ...launched } = spec;
     const record: Running = {
       proc,
+      ...(hostToken && { hostToken }),
       network: key,
       launchNetwork: network,
       hostBinding: o.hostBinding,
