@@ -123,6 +123,7 @@ export class MeController {
    * `storage.unavailable`.
    */
   @Post("avatar/uploads")
+  @SessionOnly()
   @HttpCode(201)
   async createAvatarUpload(
     @CurrentPrincipal() principal: Principal,
@@ -138,6 +139,7 @@ export class MeController {
    * 400 `account.display_name_too_long`.
    */
   @Patch("profile")
+  @SessionOnly()
   async updateProfile(
     @CurrentPrincipal() principal: Principal,
     @ZBody(ProfilePatchBody) body: z.infer<typeof ProfilePatchSchema>,

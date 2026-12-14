@@ -34,6 +34,7 @@ import {
  *   array literal of `{ code, next }` object literals, `code` a string, `next` a non-empty string
  *   or an object literal keyed `superAdmin` / `orgAdmin` / `member` (non-empty strings) with an
  *   `orgAdmin` or `member` step, so every role of the org gets one;
+ * - platform-op-human-only: a human-only exclusion must require an interactive session.
  * - platform-op-session-only: a `@SessionOnly()` route (a web session only, never a token) mirrored
  *   by an operation, or excluded under a category other than `human-only` / `secret`: such a route
  *   is either a person's own act or carries a secret, so the agent never gets it;
@@ -59,6 +60,7 @@ export const PLATFORM_OP_RULES = [
   "platform-op-describe",
   "platform-op-literal",
   "platform-op-errors",
+  "platform-op-human-only",
   "platform-op-session-only",
   "platform-op-upload",
   "platform-op-handoff",
@@ -563,6 +565,17 @@ export function checkPlatformOps(root: string): Finding[] {
         ...at,
         rule: "platform-op-orphan",
         message: `exclusion names a route that does not exist: \`${e.route}\``,
+      });
+    }
+    if (
+      e.category === "human-only" &&
+      routes.has(e.route) &&
+      (!routes.get(e.route)?.sessionOnly || routes.get(e.route)?.authz?.kind === "public")
+    ) {
+      out.push({
+        ...at,
+        rule: "platform-op-human-only",
+        message: `\`${e.route}\` is human-only and requires @SessionOnly()`,
       });
     }
     if (routes.get(e.route)?.sessionOnly && !SESSION_ONLY_CATEGORIES.has(e.category ?? "")) {

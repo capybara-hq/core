@@ -5,6 +5,7 @@ import {
   type Principal,
   patTokenId,
   requireUser,
+  SessionOnly,
 } from "../identity/principal.js";
 import { createZodDto } from "../infra/validation/create-zod-dto.js";
 import { ZBody, ZParam, ZQuery } from "../infra/validation/zod-params.js";
@@ -38,6 +39,7 @@ export class SharesController {
 
   /** Shares one file of the caller's conversation as a snapshot: 201 `{ share }`. */
   @Post("conversations/:id/files/:fileId/shares")
+  @SessionOnly()
   @OrgAction("agents.use")
   async create(
     @CurrentPrincipal() principal: Principal,
@@ -68,6 +70,7 @@ export class SharesController {
 
   /** Shares one of the caller's library files (no conversation): 201 `{ share }`. */
   @Post("files/:fileId/shares")
+  @SessionOnly()
   @OrgAction("agents.use")
   async createForFile(
     @CurrentPrincipal() principal: Principal,
@@ -98,6 +101,7 @@ export class SharesController {
 
   /** "Update to latest": the newest available version as the next generation (creator only). */
   @Post("shares/:shareId/refresh")
+  @SessionOnly()
   @HttpCode(200)
   @OrgAction("agents.use")
   async refresh(

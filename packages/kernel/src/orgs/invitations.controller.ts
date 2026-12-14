@@ -124,6 +124,9 @@ export class InvitationsController {
     if (principal?.kind === "service") {
       throw new ApiError("forbidden", "Service tokens cannot accept invitations");
     }
+    if (principal?.kind === "user" && principal.via !== "session") {
+      throw new ApiError("auth.session_required", "Accept this invitation in a web session");
+    }
     const meta = clientMeta(req);
     await this.throttler.reserve(ACCEPT_THROTTLERS, req, reply);
     let result: { account: Account; orgId: string; role: OrgRole };

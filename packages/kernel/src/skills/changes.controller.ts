@@ -5,6 +5,7 @@ import {
   type Principal,
   patTokenId,
   requireUser,
+  SessionOnly,
 } from "../identity/principal.js";
 import { InboxNoticeParams } from "../inbox/inbox.schemas.js";
 import { InboxService, type InboxView } from "../inbox/inbox.service.js";
@@ -51,6 +52,7 @@ export class SkillChangesController {
   }
 
   @Post(":id/decide")
+  @SessionOnly()
   @HttpCode(200)
   @OrgAction("skills.manage")
   async decide(

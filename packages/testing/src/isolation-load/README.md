@@ -12,14 +12,14 @@ Both arms use the same `extensionHost.capacity` (plan task 1.2c). The harness se
 ## Running it
 
 ```sh
-pnpm --filter @capybara-hq/testing isolation-load --profile ci --duration 60s --out /tmp/il
+pnpm --filter @capybara-hq/testing isolation-load --profile ci --out /tmp/il
 ```
 
 | Option | Default | Meaning |
 | --- | --- | --- |
 | `--profile` | `ci` | `ci`, or `capacity` (a ramp: see [Capacity ramp](#capacity-ramp)) |
-| `--duration` | profile (`ci`: 5m) | Steady window per arm, e.g. `60s` for a local smoke run |
-| `--warmup` | profile (`ci`: 15s) | Warm-up per arm, not measured |
+| `--duration` | profile (`ci`: 5m) | Steady window per arm, e.g. `60s` for a control-only smoke run |
+| `--warmup` | profile (`ci`: 15s) | Warm-up per arm, supplies the control connector baseline |
 | `--cold-bursts` | profile (`ci`: 40) | Cold-grant probe bursts per arm |
 | `--out` | a new temp directory | Where `report.json`, `report.md`, `samples-<arm>.jsonl` and `logs/` go |
 | `--seed` | 1 | Seed of the schedule and the Zipf draws |
@@ -30,7 +30,7 @@ A run takes about twice the steady duration plus start-up: the in-process contro
 then the isolated arm runs on fresh replicas with the same schedule.
 
 Exit status: `0` when the run completed (whatever the budgets say) or was skipped, `1` when the
-harness failed to produce data (setup failure, crash, an arm with no successful call, or missing or failed steady model calls), `2` on a
+harness failed to produce data (setup failure, crash, an arm with no successful call, missing or failed steady model calls, or insufficient pre-heavy samples), `2` on a
 usage error. Budget misses are advisory (ruled 2026-12-04). The self-test is
 `packages/testing/test/isolation-load.container.test.ts` (testing-container project); with
 `CAPYBARA_TEST_REQUIRE_ISOLATION_LOAD=1` (set in CI) a missing isolation profile fails it with the
@@ -199,9 +199,22 @@ report says so under "How this was measured".
 Budgets (D3): warm p95 ≤ 5 ms and p99 ≤ 10 ms, cold p95 ≤ 20 ms and p99 ≤ 40 ms, zero rejections,
 and revocation on the sibling replica within 5 s. The absolute budget for the isolated arm's
 member p95 rise is 20%. It is marked `invalid: host/harness saturated` when control rises by
-more than 20%. This also invalidates both model comparisons while retaining their measurements.
-Independently, control first-delta p95 above four paced intervals (200 ms at 20/s, zero
-scripted initial delay) invalidates both model budgets even with a heavy phase. Each arm needs one first-delta and throughput sample
+more than 20%. The same rise flags heavy-phase model diagnostics as saturated.
+
+The ci model budgets use successful warm member streams issued and completed before the heavy
+phase. Each arm needs at least 1,000 such streams (50 in the slowest 5%). A shorter two-arm run
+fails for insufficient data. Control-only smoke runs skip comparison. The control first-delta p95
+must stay within four paced intervals (200 ms at 20/s, zero scripted initial delay). The control
+warm member connector p95 in that window must stay within 20% of its warmup p95. A missing or
+zero baseline invalidates the comparison. The heavy numbers remain diagnostic only. Streams
+crossing the boundary still count toward whole-run integrity checks. The report lists warm
+streams issued, completed and crossing, and counts fenced streams separately. It recomputes both
+budgets with all successful warm streams issued in steady-a. If either verdict changes, or more
+than 5% of either arm's warm streams cross the boundary, both model results are invalid. The
+extreme-rank diagnostic assigns every isolated crossing the highest rank and every control
+crossing the lowest. It does not decide the budgets. Thresholds use unrounded measurements.
+Capacity steps keep their
+own steady and burst windows. Each arm needs one first-delta and throughput sample
 per successful warm model call whenever streams are offered. Missing or mismatched samples
 and control failures end the run. The CI profile requires zero failed steady model calls.
 The isolated-minus-control rise check always reports PASS or MISS against
@@ -625,7 +638,7 @@ failure too. The unpaced results are informational.
 
 For Linux regressions dispatch the Isolation load workflow with a full ancestor SHA in
 `stream_base`. This mode takes precedence over other manual comparisons. It adds the synthetic
-report, per-revision images, commit IDs and shortened ci and model-heavy capacity samples in
+report, per-revision images, commit IDs and full ci and shortened model-heavy capacity samples in
 AB/BA order on one runner. The provider fixture measures inbound SSE reads and outbound model
 events. Compare provider placements within a run, independently of the synthetic transport test. These results
 support relative comparisons only. They do not set deployment defaults or certify capacity.

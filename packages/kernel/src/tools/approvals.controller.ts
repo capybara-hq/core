@@ -137,6 +137,7 @@ export class ToolGrantsController {
   constructor(@Inject(ApprovalsService) private readonly approvals: ApprovalsService) {}
 
   @Get()
+  @SessionOnly()
   @OrgAction("approvals.decide")
   async list(
     @CurrentPrincipal() principal: Principal,

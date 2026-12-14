@@ -5,6 +5,7 @@ import {
   type Principal,
   patTokenId,
   requireUser,
+  SessionOnly,
 } from "../identity/principal.js";
 import { createZodDto } from "../infra/validation/create-zod-dto.js";
 import { ZParam } from "../infra/validation/zod-params.js";
@@ -39,6 +40,7 @@ export class DirectorySyncController {
   }
 
   @Post("sync")
+  @SessionOnly()
   @HttpCode(202)
   @OrgAction("org.members.manage")
   async sync(

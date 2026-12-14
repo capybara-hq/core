@@ -94,6 +94,10 @@ arms at the profile's 5
 minute steady window (the harness starts the guard and HAProxy itself, as production runs them;
 see [its README](../../packages/testing/src/isolation-load/README.md)). `report.md` goes to the
 job summary; the report, samples and kernel and Engine logs are the `isolation-load` artifact.
+Manual ci profiles and stall runs accept `lane_class` (`standard` by default, `auto` or `stream`).
+With `auto`, each run archives `lane-manifest.json` with the serving classes observed per plugin
+in the isolated host's lane gauges. The channel evidence and stream comparison have separate commands.
+
 An optional manual `stream_base` ancestor SHA selects the
 [stream comparison](../../packages/testing/src/isolation-load/README.md#comparing-child-event-streams-1519-41a).
 It runs synthetic streams and paired base/head ci and single-step capacity samples on the same

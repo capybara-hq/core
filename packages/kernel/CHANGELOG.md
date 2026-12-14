@@ -1,5 +1,17 @@
 # @capybara-hq/kernel
 
+## 0.1.0-rc.184
+
+### Minor Changes
+
+- a1622e5: Raise the default serving extension HTTP connection limit per origin from 8 to 32 within each
+  organization partition. Configure it with `net.maxConnectionsPerOrigin` and observe queueing
+  with the `capybara.extension.net.pool_wait_seconds` histogram.
+
+### Patch Changes
+
+- 1b41bde: Require an interactive session for HTTP actions reserved for people, including approvals and ownership transfers.
+
 ## 0.1.0-rc.183
 
 ### Patch Changes

@@ -11,6 +11,9 @@ export class SessionController {
   @SessionOnly()
   internal() {}
 
+  @Post("unguarded")
+  unguarded() {}
+
   // fine: excluded as human-only
   @Post("human")
   @SessionOnly()

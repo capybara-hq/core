@@ -363,19 +363,17 @@ describe("PATCH /me/profile", () => {
     expect(await profileAudits()).toHaveLength(0);
   });
 
-  it("a personal token may change the profile; a service token is refused", async () => {
-    const { token, record } = await apiTokensFor(db).createPersonal(adaId, { name: "cli" });
+  it("profile changes refuse both personal and service tokens", async () => {
+    const { token } = await apiTokensFor(db).createPersonal(adaId, { name: "cli" });
     const pat = await k.http.inject({
       method: "PATCH",
       url: "/api/v1/me/profile",
       headers: { authorization: `Bearer ${token}` },
       payload: { displayName: "Ada" },
     });
-    expect(pat.statusCode, pat.body).toBe(200);
-    expect((await profileAudits()).at(-1)).toMatchObject({
-      actor_account_id: adaId,
-      actor_token_id: record.id,
-    });
+    expect(pat.statusCode, pat.body).toBe(403);
+    expect(code(pat)).toBe("auth.session_required");
+    expect(await profileAudits()).toHaveLength(0);
 
     const orgId = await createOrg(ada);
     const svc = await apiTokensFor(db).createService(orgId, {

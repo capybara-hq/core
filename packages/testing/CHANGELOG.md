@@ -1,5 +1,20 @@
 # @capybara-hq/testing
 
+## 0.1.0-rc.90
+
+### Patch Changes
+
+- 249523b: Limit isolation comparisons to seven model streams per replica and invalidate both model
+  measurements when the control first delta exceeds four pacing intervals, even under heavy load.
+- 23dbf2e: Keep available measurements in incomplete isolation-load Markdown reports and show the failure
+  reason once, including when the profile offers no model streams.
+- e4908df: Judge isolation-load model budgets on complete pre-heavy streams, require 1,000 samples per arm
+  and report heavy-phase model measurements separately from the comparison.
+- Updated dependencies [a1622e5]
+- Updated dependencies [1b41bde]
+  - @capybara-hq/kernel@0.1.0-rc.184
+  - @capybara-hq/plugin-tools@0.1.0-rc.47
+
 ## 0.1.0-rc.89
 
 ### Patch Changes

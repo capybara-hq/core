@@ -27,6 +27,7 @@ import {
   type Principal,
   patTokenId,
   requireUser,
+  SessionOnly,
   SuperAdmin,
 } from "../identity/principal.js";
 import { createZodDto } from "../infra/validation/create-zod-dto.js";
@@ -276,6 +277,7 @@ export class AdminCatalogController {
    * is an unknown field (400 `validation_failed`).
    */
   @Post("imports/:stagingId/confirm")
+  @SessionOnly()
   @HttpCode(201)
   confirm(
     @CurrentPrincipal() principal: Principal,
@@ -321,6 +323,7 @@ export class AdminCatalogController {
    * its version, the extension's approval put back; details name the cause).
    */
   @Post("imports/:stagingId/update")
+  @SessionOnly()
   @HttpCode(201)
   importAndUpdate(
     @CurrentPrincipal() principal: Principal,
@@ -527,12 +530,14 @@ export class AdminCatalogController {
 
   /** Reviews the pending extension revision even when its catalog package is not installed. */
   @Get("items/:id/permission-review")
+  @SessionOnly()
   permissionReview(@Param("id") id: string) {
     return this.scope.permissionReview(id);
   }
 
   /** Confirms the reviewed revision with a super admin session before installing or enabling it. */
   @Post("items/:id/confirm")
+  @SessionOnly()
   @HttpCode(200)
   confirmPermissions(
     @CurrentPrincipal() principal: Principal,

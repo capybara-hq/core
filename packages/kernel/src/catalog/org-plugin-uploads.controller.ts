@@ -6,6 +6,7 @@ import {
   type Principal,
   patTokenId,
   requireUser,
+  SessionOnly,
 } from "../identity/principal.js";
 import { createZodDto } from "../infra/validation/create-zod-dto.js";
 import { ZBody, ZParam } from "../infra/validation/zod-params.js";
@@ -94,6 +95,7 @@ export class OrgPluginUploadsController {
    * org by the scope sync (`installed`); a new version of its own item (`updated`).
    */
   @Post(":stagingId/confirm")
+  @SessionOnly()
   @HttpCode(201)
   @OrgAction("catalog.upload")
   confirm(

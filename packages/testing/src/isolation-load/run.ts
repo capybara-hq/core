@@ -16,6 +16,7 @@ import {
   referenceHostProblem,
 } from "./environment.js";
 import { describeServices } from "./host.js";
+import { observedServingClasses } from "./host-metrics.js";
 import { type Infra, startInfra, upstreamUrls } from "./infra.js";
 import { joinMcpTraffic, type McpTraffic } from "./member-stages.js";
 import { startMonitor } from "./monitor.js";
@@ -211,6 +212,7 @@ function skippedReport(
     arms: {},
     revocation: { status: "skipped", reason },
     budgets: evaluateBudgets({
+      profile: profile.name,
       tokensPerSecond: profile.load.model.tokensPerSecond,
       budgets: profile.budgets,
       revocation: { status: "skipped", reason },
@@ -460,6 +462,16 @@ export async function runIsolationLoad(options: RunOptions): Promise<RunResult> 
             traffic.map((visit) => JSON.stringify(visit)).join("\n"),
           );
         }
+        if (kind === "isolated" && capacity.laneClass === "auto") {
+          const manifest = {
+            requested: capacity.laneClass,
+            observedByPlugin: observedServingClasses(measured.host),
+          };
+          await writeFile(
+            join(options.outDir, "lane-manifest.json"),
+            JSON.stringify(manifest, null, 2),
+          );
+        }
         // Raw cgroup counters, so lane CPU can be recomputed over any interval from the artifact.
         if (measured.laneCpu?.length) {
           await writeFile(
@@ -495,7 +507,7 @@ export async function runIsolationLoad(options: RunOptions): Promise<RunResult> 
           };
         }
         arms[kind] = {
-          ...armReport(kind, replicas, driven, samples, measured),
+          ...armReport(kind, replicas, driven, samples, measured, profile.name),
           ...(upstreamDropped !== undefined && { upstreamDropped }),
           ...(driven.offered.heavyRate && { heavyRate: driven.offered.heavyRate }),
           ...diagnostics,
@@ -551,6 +563,7 @@ export async function runIsolationLoad(options: RunOptions): Promise<RunResult> 
       const isolatedWindow = windowArms.isolated?.[window];
       const controlWindow = windowArms.control?.[window];
       const budgets = evaluateBudgets({
+        profile: profile.name,
         tokensPerSecond: profile.load.model.tokensPerSecond,
         budgets: profile.budgets,
         isolated: isolatedWindow,
@@ -608,6 +621,7 @@ export async function runIsolationLoad(options: RunOptions): Promise<RunResult> 
       ...(windows && { windows }),
       services,
       budgets: evaluateBudgets({
+        profile: profile.name,
         tokensPerSecond: profile.load.model.tokensPerSecond,
         budgets: profile.budgets,
         isolated: arms.isolated,

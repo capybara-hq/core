@@ -248,7 +248,7 @@ describe("custom connectors are a person's (#1519)", () => {
       payload: body({ name: "Scripted", slug: "scripted" }),
     });
     expect(r.statusCode, r.body).toBe(403);
-    expect(r.json().error.code).toBe("connector.destination_widening_not_allowed");
+    expect(r.json().error.code).toBe("auth.session_required");
     expect(env.mcp.requests.length).toBe(before);
     const rows = await env.db
       .selectFrom("connectors")

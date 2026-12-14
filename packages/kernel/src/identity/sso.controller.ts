@@ -455,6 +455,7 @@ export class MeIdentitiesController {
    * they can still link (the linked accounts page).
    */
   @Get()
+  @SessionOnly()
   async list(
     @CurrentPrincipal() principal: Principal,
   ): Promise<{ identities: LinkedAccountRow[]; linkable: LinkableMethod[] }> {
