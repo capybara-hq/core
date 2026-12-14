@@ -17,6 +17,7 @@ describe("Browser network delivery", () => {
 });
 
 import {
+  boundedInputs,
   buildReplacement,
   exactRoute,
   reviewedBrowser,
@@ -27,6 +28,29 @@ const alice = { conversationId: "one", decisions: [{ id: "decision", host: "10.0
 const bob = { conversationId: "two", decisions: [{ id: "second", host: "office.internal:80" }] };
 const now = 100000;
 describe("full service replacement", () => {
+  it("rejects excess new authority and retires oversized scopes without blocking others", () => {
+    const many = {
+      ...alice,
+      decisions: Array.from({ length: 65 }, (_, i) => ({
+        id: String(i),
+        host: `host${i}:80`,
+      })),
+    };
+    expect(() => boundedInputs([many, bob], "one")).toThrow("Revoke unused");
+    expect(boundedInputs([many, bob])).toEqual([bob]);
+    expect(() =>
+      boundedInputs(
+        Array.from({ length: 65 }, (_, i) => ({ ...alice, conversationId: String(i) })),
+        "64",
+      ),
+    ).toThrow("Close one");
+  });
+  it("never reuses an idle scope after thirty minutes", () => {
+    const a = buildReplacement(binding, [alice], now);
+    for (const scope of a.scopes) scope.lastUsedAt = now - 30 * 60_000;
+    const b = buildReplacement(binding, [alice], now + 1, a);
+    expect(b.scopes[0]?.scopeId).not.toEqual(a.scopes[0]?.scopeId);
+  });
   it("renews simultaneous conversations without sharing or changing their scope IDs", () => {
     const a = buildReplacement(binding, [alice, bob], now);
     const b = buildReplacement(binding, [bob, alice], now + 20000, a);
@@ -171,6 +195,19 @@ describe("durable replacements", () => {
         .where("job_name", "=", "service-network")
         .execute();
       expect(jobs).toHaveLength(4);
+      await db
+        .updateTable("device_service_networks")
+        .set({ expires_at: new Date(0), confirmed_until: new Date(0), pending: true })
+        .where("org_id", "=", "o")
+        .where("device_id", "=", "d")
+        .execute();
+      await store.defer({ ...who, generation: live?.generation ?? "" });
+      expect(await read()).toMatchObject({
+        scopes: [],
+        confirmed: [],
+        pending: false,
+        revision: "2",
+      });
       const renewal = jobs.find((j) => j.job_id === `service-network-${live?.generation}`);
       const recovery = jobs.find((j) => j.job_id === `service-network-${next.generation}`);
       // Leave 10 s for admission, 25 s for the control, 5 s for transport and the

@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { ServiceNetworkAccess } from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable, Module } from "@nestjs/common";
+import { sql } from "kysely";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
@@ -63,6 +64,9 @@ export class ServiceNetworks {
       .where("org_id", "=", orgId)
       .where("device_id", "=", deviceId)
       .where("service", "=", BROWSER_SERVICE)
+      .where(
+        sql<boolean>`pending OR jsonb_array_length(scopes)>0 OR jsonb_array_length(confirmed)>0`,
+      )
       .returning("device_id")
       .executeTakeFirst();
     if (row) await this.outbox.add(networkJob({ orgId, deviceId, generation }));

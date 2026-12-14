@@ -12,9 +12,11 @@ import { type DeviceServiceMethods, SandboxService } from "./sandbox.service.js"
 import { type BrowserCall, ServiceNetworkAuthority } from "./service-network-authority.js";
 import { NetworkLedger, type Owner } from "./service-network-ledger.js";
 import {
+  boundedInputs,
   buildReplacement,
   type Decisions,
   exactRoute,
+  NETWORK_IDLE_MS,
   type NetworkRow,
   type Replacement,
   unavailable,
@@ -91,7 +93,13 @@ export class ServiceNetworkDelivery {
 
   /** Never resume or create an instance to deliver a renewal or a retirement. */
   async deliver(job: ServiceNetworkJob) {
-    if (!(await this.current(job))) return;
+    const row = await this.current(job);
+    if (!row) return;
+    // A failed send must not keep creating fresh lease horizons indefinitely.
+    if (row.attempts >= 3 || row.expires_at.getTime() <= Date.now()) {
+      await this.ledger.defer(job);
+      return;
+    }
     const dispatchBy = performance.now() + NETWORK_PREPARE_MS;
     const signal = AbortSignal.timeout(NETWORK_JOB_MS);
     try {
@@ -99,7 +107,7 @@ export class ServiceNetworkDelivery {
       if (!current) return;
       await this.sandbox.ifRunning(
         job.deviceId,
-        { createdAt: current.createdAt },
+        { createdAt: current.createdAt, ...(row.scopes.length === 0 && { maintenance: true }) },
         async (p, h, sig) => {
           await this.locks.run(
             `service-rules-${job.deviceId}-${BROWSER_SERVICE}`,
@@ -122,11 +130,12 @@ export class ServiceNetworkDelivery {
 
   @Transactional({ propagation: "requires_new" })
   private async current(job: ServiceNetworkJob) {
-    return (await this.ledger.locked(job))?.generation === job.generation;
+    const row = await this.ledger.locked(job);
+    return row?.generation === job.generation ? row : undefined;
   }
 
   @Transactional({ propagation: "requires_new" })
-  private async prepare(work: Work, status: DeviceServiceStatus | undefined) {
+  private async prepare(work: Work, status: DeviceServiceStatus | undefined, supported: boolean) {
     const call = "call" in work ? work.call : undefined;
     const target = "job" in work ? work.job : work.call;
     const who = await this.authority.enrollment(target);
@@ -146,6 +155,7 @@ export class ServiceNetworkDelivery {
       ? await this.authority.decisions(who, call.conversationId)
       : undefined;
     if (!row?.scopes.length && !row?.pending && !requested?.decisions.length) return;
+    if (!supported) throw unavailable();
     const grant = await this.authority.provenance(who.orgId, call?.caller);
     const provenance = identity(grant, status);
     if (call && !provenance) throw unavailable();
@@ -157,14 +167,25 @@ export class ServiceNetworkDelivery {
       prior.provenance === provenance;
     // No reattachment to another enrollment or revision. A reviewed ensure is needed
     // to bind a fresh conversation after a roll. Never send hosts to a different digest.
-    const ids = new Set(same && provenance ? prior.scopes.map((s) => s.conversationId) : []);
+    const ids = new Set(
+      same && provenance && prior.snapshot.expiresAt > Date.now()
+        ? prior.scopes
+            .filter((s) => s.lastUsedAt > Date.now() - NETWORK_IDLE_MS)
+            .map((s) => s.conversationId)
+        : [],
+    );
     if (requested?.decisions.length) ids.add(requested.conversationId);
     const inputs: Decisions[] = [];
     for (const id of ids)
       inputs.push(
         id === requested?.conversationId ? requested : await this.authority.decisions(who, id),
       );
-    const next = buildReplacement({ ...who, provenance }, inputs, Date.now(), prior);
+    const next = buildReplacement(
+      { ...who, provenance },
+      boundedInputs(inputs, requested?.conversationId),
+      Date.now(),
+      prior,
+    );
     if (
       call &&
       row &&
@@ -186,6 +207,7 @@ export class ServiceNetworkDelivery {
     status: DeviceServiceStatus | undefined,
     call?: BrowserCall,
   ) {
+    if (call && !call.trusted()) throw unavailable();
     const who = await this.authority.enrollment(target);
     const row = await this.ledger.locked(target);
     if (
@@ -219,11 +241,11 @@ export class ServiceNetworkDelivery {
     const call = "call" in work ? work.call : undefined;
     signal.throwIfAborted();
     if ("job" in work && performance.now() > work.dispatchBy) throw unavailable();
-    const intent = await this.prepare(work, status);
-    if (!intent) return;
     const sync = p.syncServiceNetwork?.bind(p);
-    if (!sync || !p.declarations.owner || (!p.declarations.privateHosts && intent.scopes.length))
-      throw unavailable();
+    const supported = !!sync && p.declarations.owner && p.declarations.privateHosts === true;
+    if (!supported && "job" in work) return;
+    const intent = await this.prepare(work, status, supported);
+    if (!intent || !sync) return;
     const { pending, active } = await this.txHost.run(
       async () => {
         const row = await this.checked(target, intent, status, call);
@@ -268,19 +290,25 @@ export class ServiceNetworkDelivery {
     const row = await this.ledger.locked(call);
     const input = await this.authority.decisions(who, call.conversationId);
     if (!row) return exactRoute([], input);
-    if (
-      row.pending ||
-      (row.scopes.length &&
-        (row.epoch !== who.epoch ||
-          row.machine_id !== who.machineId ||
-          row.expires_at.getTime() <= Date.now()))
-    )
-      throw unavailable();
+    const confirmed = row.confirmed.find((s) => s.conversationId === call.conversationId);
     const route = exactRoute(row.scopes, input);
+    if (!route && confirmed) throw unavailable();
     if (route) {
+      const now = Date.now();
+      if (
+        row.epoch !== who.epoch ||
+        row.machine_id !== who.machineId ||
+        row.expires_at.getTime() <= now ||
+        !row.confirmed_until ||
+        row.confirmed_until.getTime() <= now ||
+        confirmed?.scopeId !== route.scopeId ||
+        !row.scopes.some((s) => s.scopeId === route.scopeId && s.lastUsedAt > now - NETWORK_IDLE_MS)
+      )
+        throw unavailable();
       const grant = await this.authority.provenance(who.orgId, call.caller);
       if ((call.caller && !call.trusted()) || !grant || JSON.parse(row.provenance)[0] !== grant)
         throw unavailable();
+      await this.ledger.touch(row, route.scopeId);
     }
     return route;
   }

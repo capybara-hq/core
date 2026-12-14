@@ -41,6 +41,7 @@ export class ServiceNetworkAuthority {
       .where("org_id", "=", orgId)
       .where("id", "=", deviceId)
       .where("owner_kind", "=", "personal")
+      .where("deleted_at", "is", null)
       .forNoKeyUpdate()
       .executeTakeFirst();
     if (device?.provider !== "device-local") return;

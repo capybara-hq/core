@@ -117,9 +117,14 @@ it("binds the authenticated owner to live approvals, retries a lost receipt and 
         workerSignal: AbortSignal,
       ) => run(provider, { id: "h" }, workerSignal),
     } as unknown as SandboxService;
+    let barrier: Promise<void> | undefined;
+    let queued: (key: string) => void = () => {};
     const locks = {
-      run: async (_k: string, _o: unknown, run: (held: { lost: AbortSignal }) => Promise<void>) =>
-        run({ lost: signal }),
+      run: async (_k: string, _o: unknown, run: (held: { lost: AbortSignal }) => Promise<void>) => {
+        queued(_k);
+        await barrier;
+        return run({ lost: signal });
+      },
     } as unknown as LockService;
     const delivery = new ServiceNetworkDelivery(tx, store, authority, sandbox, locks);
     const target = { orgId: "o", deviceId: "d" };
@@ -137,6 +142,10 @@ it("binds the authenticated owner to live approvals, retries a lost receipt and 
       ...target,
       generation: (await tx.run(() => store.locked(target)))?.generation ?? "",
     });
+    provider.declarations.privateHosts = false;
+    await expect(ensure("one")).rejects.toThrow();
+    expect(await tx.run(() => store.locked(target))).toBeUndefined();
+    provider.declarations.privateHosts = true;
     await expect(ensure("one")).rejects.toThrow("lost");
     await expect(tx.run(() => delivery.route(call))).rejects.toThrow();
     lose = false;
@@ -280,7 +289,48 @@ it("binds the authenticated owner to live approvals, retries a lost receipt and 
         delivery.route({ ...call, caller: { ...call.caller, hostServices: ["browser"] } }),
       ),
     ).rejects.toThrow();
-    await ensure("two");
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let started!: () => void;
+    const syncing = new Promise<void>((resolve) => {
+      started = resolve;
+    });
+    const paused = vi
+      .spyOn(provider, "syncServiceNetwork")
+      .mockImplementationOnce(async (h, state, s) => {
+        started();
+        await gate;
+        return sync(h, state, s);
+      });
+    const waiting = new Promise<string>((resolve) => {
+      queued = resolve;
+    });
+    const adding = ensure("two");
+    barrier = adding;
+    await Promise.race([syncing, adding]);
+    const concurrent = delivery.deliver(await job());
+    try {
+      expect(await Promise.race([waiting, concurrent])).toBe("service-rules-d-browser.browser");
+      expect(
+        await tx.run(() =>
+          delivery.route({ ...target, accountId: "a", conversationId: "one", attended: true }),
+        ),
+      ).toEqual(route);
+      expect(
+        await tx.run(() => delivery.route({ ...call, conversationId: "other" })),
+      ).toBeUndefined();
+      await expect(
+        tx.run(() => delivery.route({ ...call, conversationId: "two" })),
+      ).rejects.toThrow();
+    } finally {
+      release();
+      paused.mockRestore();
+      await Promise.all([adding, concurrent]);
+      barrier = undefined;
+    }
+    expect(sent).toHaveLength(sentBefore + 1);
     expect(sent.at(-1)?.scopes.map((s) => s.conversationId)).toEqual(["one", "two"]);
     const slowJob = await job();
     const start = performance.now();
@@ -344,4 +394,34 @@ it("binds the authenticated owner to live approvals, retries a lost receipt and 
       .execute();
     await delivery.deliver(await job());
     expect(sent.at(-1)?.scopes).toEqual([]);
+    await sql`
+     UPDATE capybara.extension_revision_grants SET state='approved',source='review',authority='super_admin',approval_scope='named' WHERE plugin='browser';
+     INSERT INTO capybara.extension_packages(sha256,sha512,name,package_name,version,size,section,blob_store,source,source_ref)
+     VALUES(repeat('b',64),repeat('a',128),'browser','@fixture/browser','1',1,'{}','pg','file','fixture');
+     INSERT INTO capybara.extension_installs(name,sha256,version,source,desired_state,approved_version,approved_sha512,approved_generation)
+     VALUES('browser',repeat('b',64),'1','file','enabled','1',repeat('a',128),1);
+    `.execute(raw);
+    const pkg = () => tx.run(() => authority.provenance("o"));
+    const sha = "b".repeat(64);
+    const live = registry.current("browser");
+    vi.spyOn(registry, "current").mockReturnValue({
+      ...live,
+      sha256: sha,
+      revisionKey: sha,
+    } as NonNullable<typeof live>);
+    expect(await pkg()).toBeUndefined();
+    await sql`INSERT INTO capybara.extension_revision_grant_orgs(plugin,version,sha512,generation,org_id)
+     VALUES('browser','1',repeat('a',128),1,'o')`.execute(raw);
+    expect(await pkg()).toBeTruthy();
+    await sql`UPDATE capybara.component_org_switches SET enabled=false WHERE component_id='browser' AND org_id='o'`.execute(
+      raw,
+    );
+    expect(await pkg()).toBeUndefined();
+    await sql`
+     UPDATE capybara.component_org_switches SET enabled=true WHERE component_id='browser' AND org_id='o';
+     INSERT INTO capybara.catalog_items(id,name,publisher,description,latest_version,scope,owner_org_id)
+      VALUES(gen_random_uuid(),'owned','Fixture','','1.0.0','named','o');
+     INSERT INTO capybara.extension_catalog_sources(plugin,item_id) SELECT 'browser',id FROM capybara.catalog_items WHERE name='owned';
+    `.execute(raw);
+    expect(await pkg()).toBeUndefined();
   }));

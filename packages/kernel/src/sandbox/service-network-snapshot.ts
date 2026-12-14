@@ -3,6 +3,8 @@ import { isDeepStrictEqual } from "node:util";
 import {
   DeviceAccessError,
   parseServiceNetworkSnapshot,
+  SERVICE_NETWORK_MAX_HOSTS,
+  SERVICE_NETWORK_MAX_SCOPES,
   type ServiceNetworkRoute,
   type ServiceNetworkSnapshot,
 } from "@capybara-hq/plugin-sdk";
@@ -85,6 +87,27 @@ export function exactRoute(
   return { conversationId: input.conversationId, scopeId: scope.scopeId };
 }
 
+export const NETWORK_IDLE_MS = 30 * 60_000;
+
+/** Reject new excess authority locally. Renewal must still retire a now-oversized
+ * conversation and keep serving the rest of the device. */
+export function boundedInputs(inputs: Decisions[], requested?: string) {
+  const live = inputs.filter((input) => {
+    if (destinations(input).length <= SERVICE_NETWORK_MAX_HOSTS) return input.decisions.length > 0;
+    if (input.conversationId !== requested) return false;
+    throw new DeviceAccessError(
+      "not_running",
+      "Too many private Browser hosts. Revoke unused destinations before retrying.",
+    );
+  });
+  if (live.length > SERVICE_NETWORK_MAX_SCOPES)
+    throw new DeviceAccessError(
+      "not_running",
+      "Too many active private Browser conversations. Close one before retrying.",
+    );
+  return live;
+}
+
 export function buildReplacement(
   binding: NetworkBinding,
   inputs: Decisions[],
@@ -104,12 +127,16 @@ export function buildReplacement(
     .map((input) => {
       const digest = authority(input);
       const old = reusable.find(
-        (s) => s.conversationId === input.conversationId && s.authority === digest,
+        (s) =>
+          s.conversationId === input.conversationId &&
+          s.authority === digest &&
+          s.lastUsedAt > now - NETWORK_IDLE_MS,
       );
       return {
         conversationId: input.conversationId,
         scopeId: old?.scopeId ?? randomUUID(),
         authority: digest,
+        lastUsedAt: old?.lastUsedAt ?? now,
         hosts: destinations(input),
       };
     })

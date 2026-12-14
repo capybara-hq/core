@@ -3675,7 +3675,15 @@ export interface DeviceServiceNetworksTable {
   expires_at: Ts;
   pending: boolean;
   provenance: string;
-  scopes: Json<{ conversationId: string; scopeId: string; hosts: string[]; authority: string }[]>;
+  scopes: Json<
+    {
+      conversationId: string;
+      scopeId: string;
+      hosts: string[];
+      lastUsedAt: number;
+      authority: string;
+    }[]
+  >;
 }
 
 interface ServiceNetworkOwner {

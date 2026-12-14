@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { parseServiceNetworkAck } from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable } from "@nestjs/common";
+import { sql } from "kysely";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
@@ -57,11 +58,12 @@ export class NetworkLedger {
         service: BROWSER_SERVICE,
         account_id: accountId,
         ...values,
+        attempts: 1,
       })
       .onConflict((c) =>
         c
           .columns(["org_id", "device_id", "service"])
-          .doUpdateSet(values)
+          .doUpdateSet({ ...values, attempts: sql<number>`device_service_networks.attempts + 1` })
           .where("device_service_networks.revision", "=", String(snapshot.revision - 1))
           .where("device_service_networks.account_id", "=", accountId),
       )
@@ -89,7 +91,15 @@ export class NetworkLedger {
     const generation = randomUUID();
     const updated = await this.db
       .updateTable("device_service_networks")
-      .set({ generation, pending: false })
+      .set({
+        generation,
+        pending: false,
+        attempts: 0,
+        confirmed_until: row.expires_at,
+        confirmed: JSON.stringify(
+          row.scopes.map(({ scopeId, conversationId }) => ({ scopeId, conversationId })),
+        ),
+      })
       .where("org_id", "=", row.org_id)
       .where("device_id", "=", row.device_id)
       .where("service", "=", BROWSER_SERVICE)
@@ -110,19 +120,54 @@ export class NetworkLedger {
       );
   }
 
+  /** Requests and verified viewer checks count as use. A renewal never does. */
+  @Transactional({ propagation: "mandatory" })
+  async touch(row: NetworkRow, scopeId: string) {
+    const now = Date.now();
+    const scopes = row.scopes.map((s) => (s.scopeId === scopeId ? { ...s, lastUsedAt: now } : s));
+    await this.db
+      .updateTable("device_service_networks")
+      .set({ scopes: JSON.stringify(scopes) })
+      .where("org_id", "=", row.org_id)
+      .where("device_id", "=", row.device_id)
+      .where("service", "=", BROWSER_SERVICE)
+      .where("generation", "=", row.generation)
+      .execute();
+  }
+
   /** No live handle, no implicit settlement. Only the current job can owe another attempt. */
   @Transactional({ propagation: "requires_new" })
   async defer(job: ServiceNetworkJob) {
     const row = await this.locked(job);
     if (!row || row.generation !== job.generation) return;
     const generation = randomUUID();
+    const now = Date.now();
+    const stopAt = Math.max(row.expires_at.getTime(), row.confirmed_until?.getTime() ?? 0) + 5000;
+    const expired = now >= stopAt;
+    const delay = Math.min(30_000, 5000 * 2 ** Math.min(row.attempts, 3));
     await this.db
       .updateTable("device_service_networks")
-      .set({ generation, pending: true })
+      .set(
+        expired
+          ? {
+              generation,
+              pending: false,
+              scopes: "[]",
+              confirmed: "[]",
+              confirmed_until: null,
+              attempts: 0,
+              provenance: "",
+            }
+          : { generation, pending: true, attempts: row.attempts + 1 },
+      )
       .where("org_id", "=", job.orgId)
       .where("device_id", "=", job.deviceId)
+      .where("service", "=", BROWSER_SERVICE)
       .where("generation", "=", job.generation)
       .execute();
-    await this.outbox.add(networkJob({ ...job, generation }, new Date(Date.now() + 15000)));
+    if (!expired)
+      await this.outbox.add(
+        networkJob({ ...job, generation }, new Date(Math.min(now + delay, stopAt))),
+      );
   }
 }
