@@ -25,9 +25,11 @@ import {
   DEVICE_SERVICE_STATE_ENV,
   DEVICE_SERVICE_WORKSPACE_ENV,
   type DeviceServiceStatus,
+  decodeServiceNetworkAck,
   deviceServiceFilesDigest,
   encodeServiceControlEnvelope,
   encodeServiceMessage,
+  encodeServiceNetworkEnvelope,
   encodeServiceRequestEnvelope,
   type OperationRules,
   parseRefreshAck,
@@ -37,12 +39,15 @@ import {
   type ServiceAdmission,
   type ServiceControlEnvelope,
   ServiceMessageDecoder,
+  type ServiceNetworkRoute,
+  type ServiceNetworkSnapshot,
   type ServicePlacement,
 } from "@capybara-hq/plugin-sdk";
 import { validHostPath } from "../consent/consent-store.js";
 import { isSafeText } from "../consent/texts.js";
 import { forwarded, installDeadline, type ReceiptTiming } from "../deadlines.js";
 import { SandboxRuntimeError } from "../exec/operation-types.js";
+import { acquireSealedRuntime } from "../exec/runtime-source.js";
 import { HOST_DIGEST_RE, type HostConsent, HostConsentNeededError } from "./host-consent.js";
 import {
   HostServiceEvents,
@@ -52,6 +57,8 @@ import {
 } from "./host-events.js";
 import { HOST_NETWORK_KEY } from "./host-launcher.js";
 import { type InstallCache, type InstallLease, validInstallKey } from "./install-cache.js";
+import { createNetworkProxy, loadNetworkGuard } from "./network-proxy.js";
+import { NetworkScopes } from "./network-scopes.js";
 import { Placements } from "./placements.js";
 
 /**
@@ -291,9 +298,14 @@ interface Running {
   gone: Promise<void>;
   /** Set when this program stops it (a stop, a restart, a reconcile): it is not started again. */
   stopping: boolean;
+  scopes?: NetworkScopes;
+  retiring?: Promise<void>;
 }
 
 export interface ServiceSupervisorOptions {
+  networkEpoch?: () => string;
+  runtimeHash?: () => string | undefined;
+  dialLoopback?: (port: number) => Socket;
   /** The device directory (`<dir>/svc/<name>` holds each service's state). */
   deviceDir: string;
   /** The device's workspace root: `<workspace>/downloads` is the service's other write root. */
@@ -489,6 +501,7 @@ export function checkRelativePath(p: string, what: string): string {
  * stop it.
  */
 export class ServiceSupervisor {
+  private networkGeneration = 0;
   private readonly running = new Map<string, Running>();
   /** The ensure or restart in flight per name (they run one after another per name). */
   private readonly starting = new Map<string, Promise<unknown>>();
@@ -645,6 +658,7 @@ export class ServiceSupervisor {
         await this.checkStoredDigest(name, hostDigest ?? opts.filesDigest);
       if (current) {
         if (hostRequest) signal.throwIfAborted();
+        current.scopes?.reset(true);
         current.stopping = true;
         await current.proc.stop(SERVICE_STOP_GRACE_MS);
         await current.gone;
@@ -778,6 +792,7 @@ export class ServiceSupervisor {
    */
   private async settleExiting(name: string): Promise<void> {
     const r = this.running.get(name);
+    if (r?.retiring) return r.retiring;
     if (!r || (await isSocket(join(r.stateDir, SOCKET_NAME)))) return;
     const graceMs = this.o.exitingGraceMs ?? SERVICE_EXITING_GRACE_MS;
     let timer: NodeJS.Timeout | undefined;
@@ -825,6 +840,7 @@ export class ServiceSupervisor {
     if (!r) return;
     signal.throwIfAborted();
     r.stopping = true;
+    r.scopes?.reset(true);
     await r.proc.stop(graceMs);
     await r.gone;
   }
@@ -868,6 +884,7 @@ export class ServiceSupervisor {
             holds = false;
           }
           if (holds) return;
+          r.scopes?.reset(true);
           r.stopping = true;
           await r.proc.stop(SERVICE_STOP_GRACE_MS);
           await r.gone;
@@ -967,6 +984,91 @@ export class ServiceSupervisor {
     if (opts.includeHost) this.unwatchHostConsent();
   }
 
+  /** Called only for the connection losing authority. Queued calls carry the old generation. */
+  resetNetworks(): void {
+    this.networkGeneration++;
+    for (const r of this.running.values()) {
+      r.scopes?.reset();
+      delete r.scopes;
+    }
+  }
+
+  syncNetwork(snapshot: ServiceNetworkSnapshot, timing: ReceiptTiming, signal: AbortSignal) {
+    const generation = this.networkGeneration;
+    const name = snapshot.service;
+    const target = this.running.get(name);
+    return this.serialize(name, async () => {
+      signal.throwIfAborted();
+      const epoch = this.o.networkEpoch;
+      const r = this.running.get(name);
+      if (
+        !epoch ||
+        generation !== this.networkGeneration ||
+        !r ||
+        target !== r ||
+        r.stopping ||
+        r.spec.host
+      )
+        throw new ServiceNotRunningError(name);
+      r.scopes ??= new NetworkScopes(this.o.deviceDir, name, epoch, () => {
+        // Retire only this process. A late callback never stops a new launch of the same name.
+        if (this.running.get(name) !== r || r.stopping) return;
+        r.stopping = true;
+        r.retiring = r.proc.stop(0).then(() => r.gone);
+        void r.retiring.catch(() => this.o.warn?.("Could not verify browser retirement"));
+      });
+      const scopes = r.scopes;
+      let guard: Awaited<ReturnType<typeof loadNetworkGuard>> | undefined;
+      const abort = () => scopes.reset();
+      signal.addEventListener("abort", abort, { once: true });
+      try {
+        return await scopes.sync(
+          snapshot,
+          timing,
+          async (hosts, live) => {
+            if (!guard) {
+              const runtime = await acquireSealedRuntime(this.o.runtimeHash?.());
+              try {
+                const file = runtime.stagedFile("dist/sandbox/resolved-address-guard.js");
+                if (!file) throw Error("Missing verified sandbox network guard");
+                guard = await loadNetworkGuard(file);
+              } finally {
+                runtime.release();
+              }
+            }
+            if (!live()) throw Error("Service network expired");
+            return createNetworkProxy(hosts, r.launchNetwork ?? { allowlist: [] }, guard, live);
+          },
+          async (frame, lease) => {
+            const wait = AbortSignal.any([signal, lease, AbortSignal.timeout(5000)]);
+            const conn = await this.dial(r, wait);
+            try {
+              wait.throwIfAborted();
+              const reply = await this.exchange(name, conn, encodeServiceNetworkEnvelope(frame), {
+                signal: wait,
+                timeoutMs: 5000,
+              });
+              const ack = decodeServiceNetworkAck(reply, frame);
+              if (
+                !ack ||
+                r.stopping ||
+                this.running.get(name) !== r ||
+                generation !== this.networkGeneration
+              )
+                throw Error("Service did not confirm network replacement");
+              return ack;
+            } finally {
+              conn.destroy();
+            }
+          },
+          this.o.dialLoopback,
+        );
+      } finally {
+        signal.removeEventListener("abort", abort);
+      }
+    });
+  }
+
   /**
    * One `request` connection: sends `body`, resolves the service's one answer. Throws when the
    * service is not running, on timeout and on abort.
@@ -977,12 +1079,20 @@ export class ServiceSupervisor {
     opts: {
       timeoutMs: number;
       signal: AbortSignal;
+      route?: ServiceNetworkRoute;
       admission?: ServiceAdmission;
       timing?: ReceiptTiming;
     },
   ): Promise<Uint8Array> {
     const grant = opts.admission?.deadline && installDeadline(opts.admission.deadline, opts.timing);
-    const conn = await this.connect(name, "request", opts.signal, opts.admission, grant);
+    const conn = await this.connect(
+      name,
+      "request",
+      opts.signal,
+      opts.admission,
+      grant,
+      opts.route,
+    );
     return this.exchange(name, conn, body, opts);
   }
   async control(control: ServiceControlEnvelope, signal: AbortSignal, timing?: ReceiptTiming) {
@@ -1111,6 +1221,7 @@ export class ServiceSupervisor {
     signal: AbortSignal,
     admission?: ServiceAdmission,
     grant?: ReturnType<typeof installDeadline>,
+    route?: ServiceNetworkRoute,
   ): Promise<Socket> {
     signal.throwIfAborted();
     // Keep a socket revival and an authority refresh in order. A request must never revive
@@ -1119,6 +1230,8 @@ export class ServiceSupervisor {
       signal.throwIfAborted();
       const r = this.running.get(name);
       if (!r) throw new ServiceNotRunningError(name);
+      if (r.stopping || (route && (admission || r.spec.host || !r.scopes?.allows(route))))
+        throw new ServiceSpecError("No live network scope for this request");
       // a host service whose consent no longer holds (revoked, host services turned off) is
       // never reached, even in the moment before the consent watch stops it
       if (r.spec.host === true && !this.hostHolds(name, r)) {
@@ -1139,16 +1252,19 @@ export class ServiceSupervisor {
         conn = await this.dial(r, signal);
       } catch (error) {
         const code = (error as NodeJS.ErrnoException).code;
-        if (admission) throw error;
+        if (admission || route) throw error;
         if (code !== "ENOENT" && code !== "ECONNREFUSED") throw error;
         conn = await this.dial(await this.revive(name, r), signal);
       }
       try {
         signal.throwIfAborted();
+        if (route && (!r.scopes?.allows(route) || r.stopping || this.running.get(name) !== r))
+          throw new ServiceSpecError("Service network scope retired");
         const envelope =
           kind === "request"
             ? encodeServiceRequestEnvelope({
                 kind,
+                ...(route && { route }),
                 ...(admission && {
                   admission: grant ? { ...admission, deadline: forwarded(grant) } : admission,
                 }),
@@ -1448,6 +1564,7 @@ export class ServiceSupervisor {
     let exited = false;
     record.gone = record.gone.then(async () => {
       exited = true;
+      record.scopes?.reset(true);
       for (const c of record.conns) c.destroy();
       record.events?.close();
       // published (or let go) before the name is free: the next start finds the sealed install

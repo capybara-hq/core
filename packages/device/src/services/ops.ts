@@ -4,8 +4,12 @@ import {
   isSandboxScopeDeniedError,
   type OperationRules,
   parseServiceAdmission,
+  parseServiceNetworkRoute,
+  parseServiceNetworkSnapshot,
   parseServicePlacement,
   type ServiceAdmission,
+  type ServiceNetworkRoute,
+  type ServiceNetworkSnapshot,
   type ServicePlacement,
 } from "@capybara-hq/plugin-sdk";
 import { parseDeviceServiceRules } from "@capybara-hq/plugin-sdk/device-protocol";
@@ -61,6 +65,7 @@ export type ServiceOpBody =
       host?: true;
       placement?: ServicePlacement;
     }
+  | { op: "service.network"; snapshot: ServiceNetworkSnapshot }
   | { op: "service.stop"; name: string }
   | { op: "service.status"; name: string }
   | {
@@ -69,6 +74,7 @@ export type ServiceOpBody =
       body: Uint8Array;
       timeoutMs: number;
       admission?: ServiceAdmission;
+      route?: ServiceNetworkRoute;
     }
   | { op: "service.event.ack"; name: string; seq: number };
 
@@ -135,6 +141,14 @@ function base64(v: unknown, what: string): Uint8Array {
 export function parseServiceOpBody(body: unknown): ServiceOpBody {
   const o = record(body, "A service request");
   const op = o.op;
+  if (op === "service.network") {
+    const { op: _, ...snapshot } = o;
+    try {
+      return { op, snapshot: parseServiceNetworkSnapshot(snapshot) };
+    } catch {
+      invalid("Invalid service network snapshot");
+    }
+  }
   if (op === "service.ensure") {
     keys(
       o,
@@ -211,7 +225,7 @@ export function parseServiceOpBody(body: unknown): ServiceOpBody {
     return { op, name: str(o.name, `${op} name`, 80) };
   }
   if (op === "service.request") {
-    keys(o, ["op", "name", "body", "timeoutMs", "admission"], op);
+    keys(o, ["op", "name", "body", "timeoutMs", "admission", "route"], op);
     const timeoutMs = o.timeoutMs;
     if (
       typeof timeoutMs !== "number" ||
@@ -225,6 +239,15 @@ export function parseServiceOpBody(body: unknown): ServiceOpBody {
     const decoded = base64(o.body, "service.request body");
     if (decoded.byteLength > DEVICE_SERVICE_MAX_MESSAGE)
       invalid(`service.request body exceeds ${DEVICE_SERVICE_MAX_MESSAGE} bytes`);
+    let route: ServiceNetworkRoute | undefined;
+    if (o.route !== undefined) {
+      if (o.admission !== undefined) invalid("A sandbox route cannot carry host admission");
+      try {
+        route = parseServiceNetworkRoute(o.route);
+      } catch {
+        invalid("Invalid service network route");
+      }
+    }
     let admission: ServiceAdmission | undefined;
     try {
       if (o.admission !== undefined) admission = parseServiceAdmission(o.admission);
@@ -237,6 +260,7 @@ export function parseServiceOpBody(body: unknown): ServiceOpBody {
       name: str(o.name, "service.request name", 80),
       body: decoded,
       timeoutMs,
+      ...(route && { route }),
       ...(admission && { admission }),
     };
   }
@@ -294,6 +318,13 @@ export async function serveServiceOp(
       case "service.event.ack":
         await services.ackEvent(parsed.name, parsed.seq);
         return { ok: true, result: null };
+      case "service.network": {
+        if (!opts.timing) invalid("Missing service network delivery proof");
+        return {
+          ok: true,
+          result: await services.syncNetwork(parsed.snapshot, opts.timing, signal),
+        };
+      }
       case "service.request": {
         const timeoutMs =
           opts.deadlineMs === undefined
@@ -302,6 +333,7 @@ export async function serveServiceOp(
         const reply = await services.request(parsed.name, parsed.body, {
           timeoutMs,
           signal,
+          ...(parsed.route && { route: parsed.route }),
           ...(parsed.admission && { admission: parsed.admission }),
           ...(opts.timing && { timing: opts.timing }),
         });

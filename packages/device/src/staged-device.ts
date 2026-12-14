@@ -448,6 +448,9 @@ export function createStagedDevice(o: StagedDeviceOptions): StagedDevice {
     () => sweptAtStart || sweep(),
   );
   const services = new ServiceSupervisor({
+    networkEpoch: () => consent.read().epoch,
+    runtimeHash: () => runtimeHash,
+    ...(linux && { dialLoopback: (port: number) => linux.netns.dialLoopback(port) }),
     deviceDir,
     workspace: roots.workspace,
     launcher: () => (platform === "darwin" || platform === "linux" ? serviceLauncher : undefined),
