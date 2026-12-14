@@ -10,6 +10,7 @@ import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import { currentScope, withOrgScope } from "../../src/infra/database/org-scope.js";
 import { createLogger, type KernelLogger } from "../../src/log.js";
+import { ModelPurposesService } from "../../src/models/purposes.js";
 import { LangGraphLoop } from "../../src/runtime/langgraph-loop.js";
 import type { AgentLoop, LoopContext, LoopOutcome } from "../../src/runtime/loop.js";
 import {
@@ -205,6 +206,41 @@ it.each([0, 2])(
     expect(modelSchedulingForRun()).toBeUndefined();
   },
 );
+
+it("executes the queued title model call outside the completed run's scheduling scope", async () => {
+  let parent: ReturnType<typeof modelSchedulingForRun>;
+  const k = await worker(
+    {},
+    {
+      loop: (deps) => ({
+        async run(ctx) {
+          parent = modelSchedulingForRun();
+          return new SequentialLoop(deps).run(ctx);
+        },
+      }),
+    },
+  );
+  const { orgId, convId } = await setup();
+  const purposes = k.app.get(ModelPurposesService);
+  const chat = purposes.chat.bind(purposes);
+  const seen: unknown[] = [];
+  const probe = vi.spyOn(purposes, "chat").mockImplementation(async (...args) => {
+    if (args[1] === "title") {
+      await waitFor(() => Promise.resolve(parent && !parent.live() ? true : null));
+      seen.push({ scope: currentScope(), scheduling: modelSchedulingForRun() });
+    }
+    return chat(...args);
+  });
+  try {
+    await postMessage(req, orgId, convId, "echo:hi");
+    await waitForTerminal(db, convId);
+    await waitForEvent(db, convId, (e) => e.type === "usage" && e.payload.purpose === "title");
+    expect(parent?.admission?.accountId).toBe(ownerId);
+    expect(seen).toEqual([{ scope: { kind: "org", orgId }, scheduling: undefined }]);
+  } finally {
+    probe.mockRestore();
+  }
+});
 
 it("fails the worker job on a principal lookup error before entering the model loop", async () => {
   const { orgId, convId } = await setup();
