@@ -29,6 +29,7 @@ import {
 } from "../../src/sandbox/permission-auto-grants.js";
 import { PermissionCallGrants } from "../../src/sandbox/permission-call-grants.js";
 import type { PermissionCandidate } from "../../src/sandbox/permission-call-types.js";
+import { PermissionFacts } from "../../src/sandbox/permission-facts.js";
 import { permissionCandidateHash } from "../../src/sandbox/review/permission-candidate.js";
 import { ApprovalsService } from "../../src/tools/approvals.service.js";
 import { PermissionApprovalJobs } from "../../src/tools/permission-approval-jobs.js";
@@ -121,14 +122,23 @@ function barrier() {
   });
   return { promise, resolve };
 }
-async function pending(profile: "request-approval" | "approve-for-me" = "request-approval") {
+// Human directory approvals on owner devices persist for the conversation. Use a cloud
+// provider for races over an exact-call human grant or a platform network ceiling.
+async function pending(kind: "owner" | "cloud" | "delegated" | "review" = "owner") {
+  const profile = kind === "review" ? "approve-for-me" : "request-approval";
   const f = await permissionFixture(
     a,
     raw,
     "Write",
     { file_path: "/outside/reports/report.txt" },
     true,
+    kind === "cloud"
+      ? { owner: false, privateHosts: false, outsideSandbox: false, egressAllowlist: true }
+      : {},
   );
+  // The two review candidates race over the same binding. Both must fit the delegation.
+  if (kind === "review") await f.delegate({ directories: ["/outside/reports", "/outside/other"] });
+  else if (kind === "delegated") await f.delegate({ directories: ["/outside/reports"] });
   active = f;
   f.install(b);
   await f.db
@@ -187,46 +197,60 @@ async function runOwed(f: Awaited<ReturnType<typeof pending>>) {
   await b.app.get(RunWorker).process(job!, undefined);
 }
 
-it("human decision survives loss immediately after commit without profile change", async () => {
-  const f = await pending();
-  const service = a.app.get(PermissionCallGrants),
-    issue = service.issueLocked.bind(service);
-  vi.spyOn(service, "issueLocked").mockImplementation(async (...args) => {
-    const grant = await issue(...args);
-    const store = currentStore()!;
-    store.hooks.length = 0;
-    store.hooks.push = () => 0; // Lose every process continuation after the human transaction.
-    return grant;
-  });
-  await withOrgScope(f.orgId, () =>
-    a.app.get(ApprovalsService).decide(f.orgId, f.ask.id, sessionPrincipal(f.accountId), {
-      decision: "approve",
-      scope: "once",
-    }),
-  );
-  expect(
-    (await f.db.selectFrom("runs").select("status").where("id", "=", f.runId).executeTakeFirst())
-      ?.status,
-  ).toBe("queued");
-  expect(
-    await f.db.selectFrom("outbox").select("id").where("job_name", "=", "run").execute(),
-  ).toHaveLength(1);
-  expect(f.effects()).toBe(0);
-  await runOwed(f);
-  expect(f.effects()).toBe(1);
-  expect(await f.db.selectFrom("permission_call_grants").select("id").execute()).toHaveLength(1);
-  expect(
-    await f.db
-      .selectFrom("conversation_events")
-      .select("seq")
-      .where("run_id", "=", f.runId)
-      .where("type", "=", "tool_result")
-      .execute(),
-  ).toHaveLength(1);
-});
+it.each(["owner", "cloud"] as const)(
+  "human decision survives loss immediately after commit without profile change on %s",
+  async (kind) => {
+    const f = await pending(kind);
+    const service = a.app.get(PermissionCallGrants),
+      directories = service.grantDirectoriesLocked.bind(service);
+    let lost = false;
+    vi.spyOn(service, "grantDirectoriesLocked").mockImplementation(async (...args) => {
+      const granted = await directories(...args);
+      lost = true;
+      const store = currentStore()!;
+      store.hooks.length = 0;
+      store.hooks.push = () => 0; // Lose every process continuation after the human transaction.
+      return granted;
+    });
+    await withOrgScope(f.orgId, () =>
+      a.app.get(ApprovalsService).decide(f.orgId, f.ask.id, sessionPrincipal(f.accountId), {
+        decision: "approve",
+        scope: "once",
+      }),
+    );
+    expect(
+      (await f.db.selectFrom("runs").select("status").where("id", "=", f.runId).executeTakeFirst())
+        ?.status,
+    ).toBe("queued");
+    expect(
+      await f.db.selectFrom("outbox").select("id").where("job_name", "=", "run").execute(),
+    ).toHaveLength(1);
+    expect(lost).toBe(true);
+    expect(f.effects()).toBe(0);
+    await runOwed(f);
+    expect(f.effects()).toBe(1);
+    expect(await f.db.selectFrom("permission_call_grants").select("approval_id").execute()).toEqual(
+      kind === "cloud" ? [{ approval_id: f.ask.id }] : [],
+    );
+    expect(
+      await f.db
+        .selectFrom("conversation_device_directories")
+        .select(["path", "approval_id"])
+        .execute(),
+    ).toEqual(kind === "owner" ? [{ path: "/outside/reports", approval_id: f.ask.id }] : []);
+    expect(
+      await f.db
+        .selectFrom("conversation_events")
+        .select("seq")
+        .where("run_id", "=", f.runId)
+        .where("type", "=", "tool_result")
+        .execute(),
+    ).toHaveLength(1);
+  },
+);
 
 it("profile writer wins before late click", async () => {
-  const f = await pending(),
+  const f = await pending("delegated"),
     entered = barrier(),
     release = barrier();
   const locks = a.app.get(PermissionAuthorityLock),
@@ -244,20 +268,23 @@ it("profile writer wins before late click", async () => {
   );
   const outcome = click.catch((e) => e);
   await entered.promise;
-  await withOrgScope(f.orgId, () =>
-    b.app.get(PermissionProfilesService).set(f.orgId, f.conversationId, f.accountId, {
-      profile: "approve-for-me",
-      expectedRevision: 0,
-    }),
-  );
-  release.resolve();
+  try {
+    await withOrgScope(f.orgId, () =>
+      b.app.get(PermissionProfilesService).set(f.orgId, f.conversationId, f.accountId, {
+        profile: "approve-for-me",
+        expectedRevision: 0,
+      }),
+    );
+  } finally {
+    release.resolve();
+  }
   expect(await outcome).toMatchObject({ code: "approval.already_decided" });
   expect(await f.db.selectFrom("permission_call_grants").selectAll().execute()).toEqual([]);
   expect(f.effects()).toBe(0);
 });
 
 it("click wins but resume sees newer profile", async () => {
-  const f = await pending();
+  const f = await pending("cloud");
   await withOrgScope(f.orgId, () =>
     a.app.get(ApprovalsService).decide(f.orgId, f.ask.id, sessionPrincipal(f.accountId), {
       decision: "approve",
@@ -296,6 +323,7 @@ it("request insertion loses to supersession", async () => {
     ),
     entered = barrier(),
     release = barrier();
+  await f.delegate({ directories: ["/outside/reports"] });
   await f.db
     .updateTable("conversations")
     .set({ permission_profile: "request-approval" })
@@ -317,13 +345,16 @@ it("request insertion loses to supersession", async () => {
     )
     .catch((e) => e);
   await entered.promise;
-  await withOrgScope(f.orgId, () =>
-    b.app.get(PermissionProfilesService).set(f.orgId, f.conversationId, f.accountId, {
-      profile: "approve-for-me",
-      expectedRevision: 0,
-    }),
-  );
-  release.resolve();
+  try {
+    await withOrgScope(f.orgId, () =>
+      b.app.get(PermissionProfilesService).set(f.orgId, f.conversationId, f.accountId, {
+        profile: "approve-for-me",
+        expectedRevision: 0,
+      }),
+    );
+  } finally {
+    release.resolve();
+  }
   // the activated ask path fails closed: the superseded insertion refuses the call, not the run
   expect(await running).toMatchObject({ kind: "done" });
   expect(await f.db.selectFrom("approvals").selectAll().execute()).toEqual([]);
@@ -344,7 +375,7 @@ it("request insertion loses to supersession", async () => {
 });
 
 it("two different grant issuances race for one exact binding on distinct PostgreSQL sessions", async () => {
-  const f = await pending("approve-for-me"),
+  const f = await pending("review"),
     candidate = f.ask.command?.permissionCandidate;
   if (!candidate) throw new Error("Missing permission candidate");
   const alternative = {
@@ -403,7 +434,14 @@ it("two different grant issuances race for one exact binding on distinct Postgre
   const result = await Promise.allSettled([issue(a, candidate), issue(b, other)]);
   expect(new Set(pids).size).toBe(2);
   expect(result.filter((r) => r.status === "fulfilled")).toHaveLength(1);
-  expect(result.filter((r) => r.status === "rejected")).toHaveLength(1);
+  expect(result.filter((r) => r.status === "rejected")).toMatchObject([
+    {
+      reason: {
+        code: "conflict",
+        message: "This call already has different immutable permission evidence",
+      },
+    },
+  ]);
   const rows = await f.db.selectFrom("permission_call_grants").selectAll().execute();
   expect(rows).toHaveLength(1);
   for (const kernel of [a, b])
@@ -444,7 +482,7 @@ it("two different grant issuances race for one exact binding on distinct Postgre
 });
 
 it("duplicate reordered recheck and lost response converge while a mandatory wait blocks execution", async () => {
-  const f = await pending();
+  const f = await pending("delegated");
   await f.db
     .insertInto("approvals")
     .values({
@@ -544,7 +582,7 @@ import { PermissionInstanceWrites } from "../../src/sandbox/permission-instance-
 it.each(["instance", "selective-publication", "general-publication"] as const)(
   "automatic ceiling reset uses canonical transition through actual %s caller with a live inherited fence",
   async (writer) => {
-    const f = await pending();
+    const f = await pending("cloud");
     const unboundId = randomUUID(),
       unaffectedId = randomUUID();
     if (writer === "general-publication") {
@@ -809,7 +847,7 @@ import { SandboxOperationAuthority } from "../../src/sandbox/operation-authority
 import { buildPermissionCandidate } from "../../src/sandbox/review/permission-candidate.js";
 
 it("system reset reaches scheduled child without lending interactive call authority", async () => {
-  const f = await pending();
+  const f = await pending("cloud");
   const parentCandidate = f.ask.command?.permissionCandidate;
   if (!parentCandidate) throw new Error("Missing parent permission candidate");
   await withOrgScope(f.orgId, () =>
@@ -995,7 +1033,7 @@ it("system reset reaches scheduled child without lending interactive call author
 it.each(["request-approval", "approve-for-me", "full-access"] as const)(
   "terminal human refusal survives %s revision before replica resume",
   async (profile) => {
-    const f = await pending();
+    const f = await pending("delegated");
     await withOrgScope(f.orgId, () =>
       a.app.get(ApprovalsService).decide(f.orgId, f.ask.id, sessionPrincipal(f.accountId), {
         decision: "deny",
@@ -1054,6 +1092,7 @@ it("two replicas racing one Full access auto-grant record it exactly once", asyn
     true,
   );
   f.install(b);
+  await f.delegate({ directories: ["/outside/reports"] });
   const view = await withOrgScope(f.orgId, () =>
     a.app.get(PermissionProfilesService).get(f.orgId, f.conversationId, f.accountId),
   );
@@ -1082,9 +1121,19 @@ it("two replicas racing one Full access auto-grant record it exactly once", asyn
   ).tools;
   if (!tool) throw new Error("no Write tool");
   const input = { file_path: "/outside/reports/report.txt" };
+  const working = await withOrgScope(f.orgId, () =>
+    a.app.get(PermissionFacts).readWorkingFacts({
+      orgId: f.orgId,
+      deviceId: f.deviceId,
+      rootConversationId: f.conversationId,
+      holderConversationId: f.conversationId,
+    }),
+  );
   const built = buildPermissionCandidate(
     { toolKey: "Write", specHash: tool.specHash, rawInput: input, validatedInput: input },
     facts,
+    [working.home],
+    { workspace: working.workspace },
   );
   if (built.kind !== "proposal") throw new Error(`Expected a proposal: ${built.kind}`);
   // both replicas pass the precheck (no grant yet) before either writes: the loser rolls back on
