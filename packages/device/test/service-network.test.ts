@@ -257,11 +257,19 @@ it("closes the proxy and refuses an expired ID without an operation receipt", as
   const socket = connect(Number(new URL(first.proxy.server).port), "127.0.0.1");
   await once(socket, "connect");
   socket.resume();
-  const closed = once(socket, "close");
+  // Immediate revocation can reset an accepted TCP connection. Wait for actual
+  // closure in either case, and still fail on any other transport error.
+  let socketError: NodeJS.ErrnoException | undefined;
+  socket.on("error", (error) => {
+    socketError = error;
+  });
+  const closed = new Promise<void>((resolve) => socket.once("close", () => resolve()));
   const clock = vi.spyOn(Date, "now").mockReturnValue(idleExpiresAt);
   expect(await send(request)).toMatchObject({ ok: false });
   await closed;
   clock.mockRestore();
+  expect(socket.destroyed).toBe(true);
+  if (socketError) expect(socketError.code).toBe("ECONNRESET");
   expect(await send({ ...state, revision: 2 })).toMatchObject({
     ok: false,
     error: { kind: "error" },

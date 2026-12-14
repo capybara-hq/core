@@ -471,3 +471,81 @@ it("retires the generation if writing the last idle tombstone fails, then accept
   expect(replacement.allows(fresh)).toBe(true);
   expect(stop).toHaveBeenCalledOnce();
 });
+
+it.each([
+  "guard liveness",
+  "post-open",
+  "control dial",
+  "guard failure",
+  "lease loss",
+  "cancellation",
+  "after send",
+])("fences listener startup at the %s boundary", async (mode) => {
+  const { manager, state, route, sync, open, publish, stop, closed } = fixture();
+  await sync();
+  const credentials = publish.mock.calls[0]?.[0].scopes[0]?.proxy;
+  const tentative = {
+    conversationId: "tentative",
+    scopeId: randomUUID(),
+    hosts: ["nas:443"],
+    idleExpiresAt: Date.now() + 60000,
+  };
+  const expiring = {
+    ...tentative,
+    conversationId: "short",
+    scopeId: randomUUID(),
+    idleExpiresAt: Date.now() + 1000,
+  };
+  const proposal = { ...state, revision: 2, scopes: [...state.scopes, tentative, expiring] };
+  const write = vi.fn();
+  const create = open.getMockImplementation();
+  if (!create) throw Error();
+  const temp = await create(),
+    short = await create();
+  temp.close = vi.fn();
+  short.close = vi.fn();
+  const delay = async () => {
+    await Promise.resolve();
+    vi.advanceTimersByTime(mode === "lease loss" ? 25000 : 1000);
+  };
+  let opened = false;
+  const pending = manager.sync(
+    proposal,
+    { receivedAt: performance.now(), wallAt: Date.now(), transportBoundMs: 5000 },
+    async (_hosts, live) => {
+      if (!opened) {
+        opened = true;
+        return temp;
+      }
+      if (mode === "control dial" || mode === "after send") return short;
+      await delay();
+      if (mode === "guard failure") throw Error("missing guard");
+      if (mode === "cancellation") manager.reset();
+      if (mode !== "post-open" && !live()) throw Error("Service network expired");
+      return short;
+    },
+    async (frame, _signal, beforeSend) => {
+      if (mode === "control dial") await delay();
+      beforeSend();
+      write();
+      if (mode === "after send") await delay();
+      return { service: frame.service, epoch: frame.epoch, revision: frame.revision };
+    },
+  );
+  await expect(pending).rejects.toThrow();
+  expect(write).toHaveBeenCalledTimes(mode === "after send" ? 1 : 0);
+  expect(temp.close).toHaveBeenCalledOnce();
+  expect(manager.allows(expiring)).toBe(false);
+  expect(manager.allows(tentative)).toBe(false);
+  if (["guard failure", "lease loss", "cancellation", "after send"].includes(mode)) {
+    expect(stop).toHaveBeenCalledOnce();
+    expect(manager.allows(route)).toBe(false);
+    return;
+  }
+  expect(stop).not.toHaveBeenCalled();
+  expect(closed).not.toHaveBeenCalled();
+  expect(manager.allows(route)).toBe(true);
+  if (mode !== "guard liveness") expect(short.close).toHaveBeenCalledOnce();
+  await sync({ ...state, revision: 3 });
+  expect(publish.mock.calls[1]?.[0].scopes[0]?.proxy).toEqual(credentials);
+});

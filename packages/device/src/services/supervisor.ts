@@ -1169,12 +1169,15 @@ export class ServiceSupervisor {
               (authority) => this.networkAccess.reserve(identity(authority)),
             );
           },
-          async (frame, lease) => {
+          async (frame, lease, beforeSend) => {
             const wait = AbortSignal.any([signal, lease, AbortSignal.timeout(5000)]);
             const conn = await this.dial(r, wait);
             try {
               wait.throwIfAborted();
-              const reply = await this.exchange(name, conn, encodeServiceNetworkEnvelope(frame), {
+              const body = encodeServiceNetworkEnvelope(frame);
+              // Dialing can outlast one binding. No control bytes have been sent yet.
+              beforeSend();
+              const reply = await this.exchange(name, conn, body, {
                 signal: wait,
                 timeoutMs: 5000,
               });

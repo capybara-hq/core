@@ -117,8 +117,7 @@ export class NetworkScopes {
     this.reset();
     return false;
   }
-  private pruneIdle() {
-    const expired: string[] = [];
+  private pruneIdle(expired: string[] = []) {
     for (const [conversation, scope] of this.scopes) {
       if (remaining(scope.idle) > 0) continue;
       scope.listener.close();
@@ -211,7 +210,11 @@ export class NetworkScopes {
       live: () => boolean,
       identity: (authority: string) => AccessIdentity,
     ) => Promise<NetworkProxy>,
-    publish: (frame: ServiceNetworkEnvelope, signal: AbortSignal) => Promise<ServiceNetworkAck>,
+    publish: (
+      frame: ServiceNetworkEnvelope,
+      signal: AbortSignal,
+      beforeSend: () => void,
+    ) => Promise<ServiceNetworkAck>,
     dialLoopback?: (port: number) => import("node:net").Socket,
   ): Promise<ServiceNetworkAck> {
     const state = parseServiceNetworkSnapshot(value);
@@ -336,21 +339,37 @@ export class NetworkScopes {
         if (!current) {
           // A timer or an earlier await may have retired this very binding.
           if (continuing.has(scopeId)) this.refuseBeforePublication();
-          const listener = await open(
-            hosts,
-            () =>
-              current ? this.active(conversationId, scopeId) : remaining(idle) > 0 && this.live(),
-            (authority) => {
+          // Only an observed idle rejection can excuse an open failure. A
+          // failed runtime or guard must still fence the entire generation.
+          let idleRejected = false;
+          const live = () => {
+            if (current) return this.active(conversationId, scopeId);
+            if (!this.live()) return false;
+            if (remaining(idle) <= 0) idleRejected = true;
+            return !idleRejected;
+          };
+          const refuseOpening = (): never => {
+            if (!this.live()) invalid();
+            // No listener was registered for this ID, so explicitly retire it.
+            this.pruneIdle([scopeId]);
+            this.refuseBeforePublication();
+          };
+          let listener: NetworkProxy;
+          try {
+            listener = await open(hosts, live, (authority) => {
               const scope = this.scopes.get(conversationId);
               if (!scope?.publication || !this.active(conversationId, scopeId)) invalid();
               const hostIndex = scope.publication.hosts.indexOf(authority);
               if (hostIndex < 0) invalid();
               return { ...scope.publication.ack, scopeId, hostIndex };
-            },
-          );
-          if (!this.live() || remaining(idle) <= 0) {
+            });
+          } catch (error) {
+            if (idleRejected) refuseOpening();
+            throw error;
+          }
+          if (!live()) {
             listener.close();
-            this.refuseBeforePublication();
+            refuseOpening();
           }
           current = {
             listener,
@@ -385,9 +404,16 @@ export class NetworkScopes {
             invalid();
         }
       }
-      this.pruneIdle();
-      if (this.scopes.size !== scopes.length) this.refuseBeforePublication();
-      const receipt = parseServiceNetworkAck(await publish(frame, this.controller.signal), ack);
+      const beforeSend = () => {
+        this.pruneIdle();
+        if (!this.live()) invalid();
+        if (this.scopes.size !== scopes.length) this.refuseBeforePublication();
+      };
+      beforeSend();
+      const receipt = parseServiceNetworkAck(
+        await publish(frame, this.controller.signal, beforeSend),
+        ack,
+      );
       this.pruneIdle();
       if (!this.live() || !this.valid(lease) || this.scopes.size !== scopes.length) invalid();
       let extended = false;
