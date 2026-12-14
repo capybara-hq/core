@@ -1,9 +1,12 @@
 import { randomUUID } from "node:crypto";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { DeviceProvider } from "@capybara-hq/plugin-sdk";
+import {
+  type DeviceProvider,
+  isSandboxOperationOutcomeUnknownError,
+} from "@capybara-hq/plugin-sdk";
 import { startTestPostgres, startTestRedis, type TestContainer } from "@capybara-hq/testing";
 import { Redis } from "ioredis";
 import { sql } from "kysely";
@@ -12,8 +15,13 @@ import { type KernelConfig, KernelConfigSchema } from "../../src/config/schema.j
 import { kernelDb } from "../../src/db/kernel-schema.js";
 import { migrate } from "../../src/db/migrator.js";
 import { createDb } from "../../src/db/pool.js";
+import { SandboxLockLostError } from "../../src/sandbox/leases.js";
 import type { SandboxService } from "../../src/sandbox/sandbox.service.js";
-import { createFakeSandbox, readFakeSandboxOps } from "../fixtures/plugins/device-fake/index.js";
+import {
+  createFakeSandbox,
+  fakeWorkspaceDir,
+  readFakeSandboxOps,
+} from "../fixtures/plugins/device-fake/index.js";
 import { truncateTables } from "../helpers/db.js";
 import { managedUse, sandboxServiceFor } from "../helpers/sandbox.js";
 
@@ -161,42 +169,62 @@ describe("concurrent sandbox holders (two replicas)", () => {
 
   it("a crashed holder in a shared device is taken over without any kill; a live sibling runs on", async () => {
     const fake = createFakeSandbox(root);
+    const kill = vi.spyOn(fake, "kill");
     // Replica A dies before its command sees the abort.
     const never = () => new AbortController().signal;
+    const completed: string[] = [];
     const deaf: DeviceProvider = {
       ...fake,
-      exec: (handle, args) => fake.exec(handle, args, never()),
+      async exec(handle, args) {
+        const result = await fake.exec(handle, args, never());
+        completed.push(result.stdout);
+        return result;
+      },
     };
     const a = replica(deaf, { ttlMs: 1500 });
     const b = replica(fake);
     await run(b.s, "true", convB);
     const holders = `capk:sandbox-holders:${envId}`;
 
-    // conversation A on replica A and conversation B on replica B share the device
-    const aCall = run(a.s, "sleep 5; echo a-done", conversationId);
-    const bCall = run(b.s, "sleep 4; echo b-done", convB);
-    await until(async () => (await b.redis.hlen(holders)) === 2);
-    // both commands run at the same time under shared leases
-    expect(await b.redis.zcard(`capk:sandbox-users:${envId}`)).toBe(2);
-    // no single "sandbox in use" marker: holder records are per holder
-    expect(await b.redis.keys("capk:sandbox-busy:*")).toEqual([]);
+    const id = (await ops("create"))[0]?.[1] as string;
+    const workspace = fakeWorkspaceDir(root, id);
+    // Both commands must still be live when B acquires its next lease.
+    const command = (name: string) =>
+      `: > ${name}.ready; until [ -e release ]; do sleep 0.05; done; echo ${name}-done`;
+    const aCall = run(a.s, command("a"), conversationId).catch((e: unknown) => e);
+    const bCall = run(b.s, command("b"), convB);
+    try {
+      await until(async () => {
+        const files = await readdir(workspace);
+        return files.includes("a.ready") && files.includes("b.ready");
+      });
+      expect(await b.redis.hlen(holders)).toBe(2);
+      const users = `capk:sandbox-users:${envId}`;
+      expect(await b.redis.zcard(users)).toBe(2);
+      expect(await b.redis.keys("capk:sandbox-busy:*")).toEqual([]);
 
-    // replica A crashes: no renewals, no unregister, its lease expires after its TTL
-    a.redis.disconnect();
-    await new Promise((r) => setTimeout(r, 2000));
-
-    // B's next acquisition finds A's record without a lease: its revocation is owed and the
-    // record forgotten (exact revocation is the operation intents' job), nothing is killed
-    const next = await run(b.s, "echo next", convB);
-    expect(next.r.stdout).toBe("next\n");
-    expect(await b.redis.hlen(holders)).toBeLessThanOrEqual(1);
-    // B's running command survived, and so did A's (no broad kill, no tag kill)
+      // A crashes. Wait for its lease to expire by Redis time, without unregistering it.
+      a.redis.disconnect();
+      await until(async () => {
+        const [seconds, micros] = await b.redis.time();
+        const now = Number(seconds) * 1000 + Math.floor(Number(micros) / 1000);
+        return (await b.redis.zcount(users, `(${now}`, "+inf")) === 1;
+      });
+      const next = await run(b.s, "echo next", convB);
+      expect(next.r.stdout).toBe("next\n");
+      expect(await b.redis.hlen(holders)).toBe(1);
+    } finally {
+      await writeFile(join(workspace, "release"), "");
+    }
     const bResult = await bCall;
     expect(bResult.r.exitCode).toBe(0);
     expect(bResult.r.stdout).toBe("b-done\n");
-    expect((await aCall).r.stdout).toBe("a-done\n");
-    expect(await ops("kill-tagged")).toHaveLength(0);
-    expect(await ops("kill-all")).toHaveLength(0);
+    // A's provider finished exactly once. The discarded holder cannot report a trusted result.
+    const result = await aCall;
+    expect(completed).toEqual(["a-done\n"]);
+    expect(isSandboxOperationOutcomeUnknownError(result)).toBe(true);
+    expect((result as Error).cause).toBeInstanceOf(SandboxLockLostError);
+    expect(kill).not.toHaveBeenCalled();
   });
 
   it("suspendIdle skips while any holder is live and suspends after the last one ends", async () => {
