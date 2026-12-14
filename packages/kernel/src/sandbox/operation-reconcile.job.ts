@@ -42,10 +42,11 @@ export class SandboxOperationReconcileJob {
       throw new Error("The original provider is unavailable");
     return { provider: entry.impl, handle: await this.intents.originalHandle(row) };
   }
-  async reconcile(id: string) {
-    await this.intents.expirePayload(id);
+  async reconcile(id: string, orgId?: string) {
     const row = await this.lookup(id);
-    if (!row || row.legacy) return;
+    if (!row || (orgId !== undefined && orgId !== row.org_id)) return;
+    await this.intents.expirePayload(id, row.org_id);
+    if (row.legacy) return;
     if (row.state === "revoked") return this.revoke(id, row.revoke_attempt, row.org_id);
     if (row.state !== "started-or-unknown" && row.state !== "dispatching") return;
     try {
@@ -62,7 +63,11 @@ export class SandboxOperationReconcileJob {
         await provider.backgroundStatus(handle, { tag: row.tag }, AbortSignal.timeout(30000)),
       );
       await this.intents.verifyReply(row);
-      if (status.state === "unknown" || status.state === "too_old") {
+      if (
+        status.state === "unknown" ||
+        status.state === "too_old" ||
+        (status.state === "exited" && status.exitCode == null)
+      ) {
         // A request still in transit may start before its tombstone arrives.
         await this.intents.abandon(row);
       } else if (row.method === "background") {
@@ -70,8 +75,6 @@ export class SandboxOperationReconcileJob {
         await this.intents.acknowledgeBackground(row, null);
       } else if (status.state === "running") {
         await this.intents.defer(row, false);
-      } else if (status.exitCode == null) {
-        await this.intents.abandon(row);
       } else {
         const { state: _, ...exit } = status;
         await this.intents.settle(row, {

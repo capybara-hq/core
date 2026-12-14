@@ -340,6 +340,57 @@ it("concurrent callers commit one dispatch and reuse large bounded results", asy
   await a().intents.settle(row, result);
   expect(await b().intents.result((await begin(b())).row)).toEqual(result);
 });
+it("an ambiguous paused background result leaves a stop owed", async () => {
+  const i = invocation(),
+    id = operationIdFor(i),
+    now = Date.now();
+  const args = {
+    ...start,
+    taskId: "bt_abcdef",
+    retainUntilMs: now + 60000,
+    outputPath: "/work/.capybara/tasks/bt_abcdef.out",
+  };
+  await a().tasks.reserveManaged(
+    {
+      id: args.taskId,
+      orgId: "org",
+      conversationId: "root",
+      sandboxConversationId: "root",
+      deviceId: "device",
+      runId: "run",
+      callId: "call",
+      triggerAccountId: "owner",
+      description: "test",
+      command: args.command,
+      operationId: id,
+      workingRoot: args.cwd,
+      outputPath: args.outputPath,
+      startedAt: new Date(now),
+      deadlineAt: new Date(now + 10000),
+      retainUntil: new Date(args.retainUntilMs),
+    },
+    10,
+  );
+  const { row } = await a().intents.begin(
+    ctx,
+    i,
+    instance,
+    "backgroundStart",
+    args,
+    "holder",
+    signal,
+  );
+  await a().intents.unknown(row);
+  await worker(b(), {
+    backgroundStatus: async () => ({ state: "exited", exitCode: null }),
+  }).reconcile(id);
+  expect(await a().intents.read(id)).toMatchObject({
+    state: "revoked",
+    outcome_unknown: true,
+    revoke_acknowledged: false,
+  });
+});
+
 it("revocation kills tagged background work across replicas, reowing a lost receipt after replacement", async () => {
   const i = invocation(),
     id = operationIdFor(i),

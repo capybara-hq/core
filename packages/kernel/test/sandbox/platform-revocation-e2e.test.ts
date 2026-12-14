@@ -1172,7 +1172,7 @@ it.each(["running", "suspended"] as const)(
   },
 );
 
-it.each(["exec", "backgroundStart", "legacy", "orphan", "in-flight"] as const)(
+it.each(["exec", "backgroundStart", "legacy", "orphan", "in-flight", "fenced-empty"] as const)(
   "private host %s debt cannot be acknowledged by a replacement enrollment",
   async (kind) => {
     const f = await machineDevice();
@@ -1206,7 +1206,12 @@ it.each(["exec", "backgroundStart", "legacy", "orphan", "in-flight"] as const)(
     };
     await db()
       .insertInto("device_machines")
-      .values({ ...machine, id: old, credential_hash: randomUUID() })
+      .values({
+        ...machine,
+        id: old,
+        credential_hash: randomUUID(),
+        ...(kind === "fenced-empty" && { legacy_settlement_fence: randomUUID() }),
+      })
       .execute();
     const replace = async () => {
       await db()
@@ -1236,18 +1241,18 @@ it.each(["exec", "backgroundStart", "legacy", "orphan", "in-flight"] as const)(
         granted_by: f.accountId,
         host: "private.example",
         revoked_at: new Date(),
-        kill_tags: [kind === "orphan" ? randomUUID() : intent.tag],
+        kill_tags: kind === "fenced-empty" ? [] : [kind === "orphan" ? randomUUID() : intent.tag],
       })
       .execute();
-    await expect(
-      withOrgScope(f.orgId, () =>
-        k.app.get(PrivateHostKills).deliver({
-          hostId,
-          orgId: f.orgId,
-          deviceId: f.deviceId,
-        }),
-      ),
-    ).rejects.toThrow("unconfirmed");
+    const delivery = withOrgScope(f.orgId, () =>
+      k.app.get(PrivateHostKills).deliver({
+        hostId,
+        orgId: f.orgId,
+        deviceId: f.deviceId,
+      }),
+    );
+    if (kind === "fenced-empty") await delivery;
+    else await expect(delivery).rejects.toThrow("unconfirmed");
     expect(kill).toHaveBeenCalledTimes(kind === "in-flight" ? 1 : 0);
     expect(await revokeAcknowledged(id)).toBe(false);
     expect(

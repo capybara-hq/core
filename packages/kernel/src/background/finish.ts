@@ -135,7 +135,7 @@ export class BackgroundTaskFinisher {
           queue: "cap-kernel-maintenance",
           name: OPERATION_REVOKE,
           jobId: `${OPERATION_REVOKE}-${retired.operation_id}`,
-          data: { operationId: retired.operation_id },
+          data: { operationId: retired.operation_id, orgId: task.orgId },
           orgId: task.orgId,
         });
     }

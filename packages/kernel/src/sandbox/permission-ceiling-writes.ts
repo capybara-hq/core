@@ -248,7 +248,7 @@ export class PermissionCeilingWrites {
       name: "sandbox-operation-revoke",
       orgId: row.org_id,
       jobId: `sandbox-operation-revoke-${row.operation_id}`,
-      data: { operationId: row.operation_id },
+      data: { operationId: row.operation_id, orgId: row.org_id },
     });
   }
   /** The devices among `deviceIds` with a Full access consent given as a device with an owner. */

@@ -1973,7 +1973,9 @@ export class SandboxService {
     let ordinal = 0;
 
     const impl = createHeldOperations(p.impl, e.handle, sig, async (method, input, invoke, sig) => {
-      const identity = { ...invocation, ordinal: ordinal++ };
+      // Only durable effects consume a replay slot. Read branches can vary on a retry.
+      const identity = { ...invocation, ordinal };
+      if (method === "exec" || method === "backgroundStart" || method === "writeFile") ordinal++;
       sig.throwIfAborted();
       await this.register(env, e.lease.token);
       if (method !== "exec" && method !== "backgroundStart" && method !== "writeFile") {

@@ -239,6 +239,25 @@ export class MaintenanceProcessor extends WorkerHost<Worker> {
     await withOrgScope(orgId, () => handle(orgId));
   }
 
+  private async recoveryOwner(data: { orgId?: string; operationId?: string; deviceId?: string }) {
+    if (data.orgId) return data.orgId;
+    // org-filter: deployment-wide lookup of only the owner of a queued pre-upgrade intent
+    const row = await asPlatform("resolve legacy operation job scope", () =>
+      data.operationId
+        ? this.db
+            .selectFrom("sandbox_operation_intents")
+            .select("org_id")
+            .where("operation_id", "=", data.operationId)
+            .executeTakeFirst()
+        : this.db
+            .selectFrom("devices")
+            .select("org_id")
+            .where("id", "=", data.deviceId ?? "")
+            .executeTakeFirst(),
+    );
+    return row?.org_id;
+  }
+
   private async waitOwner({ kind, id, runId }: WaitTimeoutData): Promise<string | undefined> {
     if (kind === "subagents")
       return runId === undefined ? undefined : resolveRunOrg(this.db.db, runId);
@@ -283,22 +302,19 @@ export class MaintenanceProcessor extends WorkerHost<Worker> {
         await this.grants.lower(job.data);
         return;
       case OPERATION_RECONCILE:
-        await this.operations.reconcile((job.data as { operationId: string }).operationId);
-        return;
       case OPERATION_REVOKE: {
-        const { orgId, operationId, attempt } = job.data as {
-          orgId?: string;
-          operationId: string;
-          attempt?: number;
-        };
-        await this.operations.revoke(operationId, attempt, orgId);
-        return;
+        const data = job.data as { orgId?: string; operationId: string; attempt?: number };
+        return this.inOwnerScope(job, this.recoveryOwner(data), (orgId) =>
+          job.name === OPERATION_RECONCILE
+            ? this.operations.reconcile(data.operationId, orgId)
+            : this.operations.revoke(data.operationId, data.attempt, orgId),
+        );
       }
-      // a crashed sandbox holder's intents, owed before its record was forgotten (B-1)
       case HOLDER_REVOKE: {
-        const { deviceId, token } = job.data as { deviceId: string; token: string };
-        await this.sandbox.revokeDeadHolder(deviceId, token);
-        return;
+        const data = job.data as { orgId?: string; deviceId: string; token: string };
+        return this.inOwnerScope(job, this.recoveryOwner(data), () =>
+          this.sandbox.revokeDeadHolder(data.deviceId, data.token),
+        );
       }
       case STOP_DELETED_ORG_JOB:
         await this.deletion.stopOrg(job.data as StopDeletedOrgData);

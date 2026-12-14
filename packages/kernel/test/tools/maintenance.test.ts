@@ -241,7 +241,7 @@ describe("MaintenanceProcessor (the one consumer)", () => {
       },
       { error: () => {}, warn: (...a: unknown[]) => void warned.push(a) },
       {
-        reconcile: async (id) => void calls.push(["reconcile", id]),
+        reconcile: async (id, orgId) => void calls.push(["reconcile", id, orgId, currentScope()]),
         revoke: async (id, attempt, orgId) => void calls.push(["revoke", id, attempt, orgId]),
       },
       {
@@ -352,7 +352,9 @@ describe("MaintenanceProcessor (the one consumer)", () => {
     await processor.process(job("client-kill", kill));
     const hostRevoke = { orgId: seed.orgId, deviceId: "d1", hostId: "h1" };
     await processor.process(job(PRIVATE_HOST_REVOKE_JOB, hostRevoke));
-    await processor.process(job("sandbox-operation-reconcile", { operationId: "command" }));
+    await processor.process(
+      job("sandbox-operation-reconcile", { operationId: "command", orgId: seed.orgId }),
+    );
     await processor.process(
       job("sandbox-operation-revoke", { operationId: "command", attempt: 8, orgId: seed.orgId }),
     );
@@ -409,7 +411,7 @@ describe("MaintenanceProcessor (the one consumer)", () => {
       ["client-kill", kill],
       // in the row's org scope
       ["private-host-revoke", hostRevoke, { kind: "org", orgId: seed.orgId }],
-      ["reconcile", "command"],
+      ["reconcile", "command", seed.orgId, { kind: "org", orgId: seed.orgId }],
       ["revoke", "command", 8, seed.orgId],
       ...scopedJobs.map(([name, data]) => [name, data, { kind: "org", orgId: seed.orgId }]),
       ["periodic", "sandbox-suspend-idle"],

@@ -21,8 +21,8 @@ import {
 } from "../background/launch.js";
 import { STOP_CLAIM_TTL_MS } from "../background/store.js";
 import type { KernelDatabase, SandboxOperationIntentsTable } from "../db/kernel-schema.js";
-import { PROJECT_CONFIRMATION_REQUIRED } from "../devices/project-confirmation.js";
 import { bindExec, trackExec } from "../devices/grant-exec.js";
+import { PROJECT_CONFIRMATION_REQUIRED } from "../devices/project-confirmation.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import { asPlatform } from "../infra/database/org-scope.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
@@ -450,6 +450,17 @@ export class SandboxOperationIntents {
       (await this.needsReplacement(ctx.orgId, ctx.deviceId, bound.created_at))
     )
       denied("This instance has unresolved work and must be replaced");
+    // Legacy ordinals counted reads. A call with any legacy intent cannot be
+    // renumbered safely, even if the old process has since been stopped.
+    const legacy = await this.db
+      .selectFrom("sandbox_operation_intents")
+      .select("operation_id")
+      .where("org_id", "=", ctx.orgId)
+      .where("run_id", "=", i.claim.runId)
+      .where("call_id", "=", i.callId)
+      .where("legacy", "=", true)
+      .executeTakeFirst();
+    if (legacy) denied("A legacy operation already consumed this call");
     const tag = deviceExecTag(Date.now(), randomUUID());
     const inserted = await this.db
       .insertInto("sandbox_operation_intents")
@@ -523,7 +534,7 @@ export class SandboxOperationIntents {
       name: OPERATION_RECONCILE,
       jobId: `${OPERATION_RECONCILE}-${id}`,
       orgId: ctx.orgId,
-      data: { operationId: id },
+      data: { operationId: id, orgId: ctx.orgId },
       runAt: new Date(inserted.deadline.getTime() + 5_000),
     });
     signal.throwIfAborted();
@@ -683,7 +694,7 @@ export class SandboxOperationIntents {
         name: OPERATION_RECONCILE,
         jobId: `${OPERATION_RECONCILE}-${row.operation_id}-unknown`,
         orgId: row.org_id,
-        data: { operationId: row.operation_id },
+        data: { operationId: row.operation_id, orgId: row.org_id },
       });
   }
 
@@ -961,20 +972,19 @@ export class SandboxOperationIntents {
       queue: "cap-kernel-maintenance",
       name: OPERATION_RECONCILE,
       jobId: `${OPERATION_RECONCILE}-expiry-${row.operation_id}-${row.retain_until.getTime()}`,
-      data: { operationId: row.operation_id },
+      data: { operationId: row.operation_id, orgId: row.org_id },
       orgId: row.org_id,
       runAt: row.retain_until,
     });
   }
   /** Keep the consumed ID/hash and cleanup obligations; expired bytes cannot authorize replay. */
   @Transactional({ propagation: "requires_new" })
-  async expirePayload(id: string): Promise<void> {
-    // org-filter: by the kernel-minted operation id of the expiry job's payload (written by this
-    // service), not caller input
+  async expirePayload(id: string, orgId: string): Promise<void> {
     const expired = await this.db
       .updateTable("sandbox_operation_intents")
       .set({ input: "null", result: JSON.stringify({ $expired: true }), updated_at: new Date() })
       .where("operation_id", "=", id)
+      .where("org_id", "=", orgId)
       .where("retain_until", "<=", new Date())
       .returning("operation_id")
       .executeTakeFirst();
@@ -1002,7 +1012,7 @@ export class SandboxOperationIntents {
         queue: "cap-kernel-maintenance",
         name: HOLDER_REVOKE,
         jobId: `${HOLDER_REVOKE}-${deviceId}-${token}`,
-        data: { deviceId, token },
+        data: { deviceId, token, orgId: device?.org_id },
         ...(device && { orgId: device.org_id }),
       });
   }
@@ -1084,7 +1094,7 @@ export class SandboxOperationIntents {
         queue: "cap-kernel-maintenance",
         name: OPERATION_REVOKE,
         jobId: `${OPERATION_REVOKE}-${row.operation_id}`,
-        data: { operationId: row.operation_id },
+        data: { operationId: row.operation_id, orgId: device.org_id },
         orgId: device.org_id,
       });
   }
@@ -1125,7 +1135,7 @@ export class SandboxOperationIntents {
         queue: "cap-kernel-maintenance",
         name: OPERATION_REVOKE,
         jobId: `${OPERATION_REVOKE}-${operationId}-destroyed`,
-        data: { operationId },
+        data: { operationId, orgId },
         orgId,
       });
   }

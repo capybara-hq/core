@@ -1083,6 +1083,26 @@ it.each(["replaced", "cancelled"] as const)(
     }
   },
 );
+it("preserves a write's replay slot when its preflight reads change", async () => {
+  const writeFile = vi.fn(async () => {});
+  const f = await operationFixture({ writeFile });
+  const write = (preflight: boolean) =>
+    withOrgScope(f.orgId, () =>
+      k.app.get(SandboxService).withOperations(
+        f.ctx,
+        f.invocation,
+        async (h, provider, _info, signal) => {
+          if (preflight) await provider.stat(h, "/work/file", signal);
+          await provider.writeFile(h, "/work/file", Uint8Array.of(42), signal);
+        },
+        new AbortController().signal,
+      ),
+    );
+  await write(true);
+  await write(false);
+  expect(writeFile).toHaveBeenCalledOnce();
+});
+
 it("native binary write/read above the old inline cap survives duplicate lookup", async () => {
   const bytes = new Uint8Array(2 * 1024 * 1024 + 37).fill(173);
   let writes = 0,
