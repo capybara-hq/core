@@ -101,6 +101,7 @@ import {
 import { KERNEL_LOGGER, KEYRING, REDIS, REDIS_SUBSCRIBER } from "../infra/tokens.js";
 import {
   KERNEL_APP_OPTIONS,
+  type KERNEL_CHANNEL_FIXTURE,
   KERNEL_FIXTURE_TRUST,
   KERNEL_ISOLATION_TEST_SEAMS,
   type KernelFixtureTrust,
@@ -225,6 +226,7 @@ import {
 } from "./isolated/tier.js";
 import { ExtensionUsageCounters, ExtensionUsageFlusher } from "./isolated/usage.js";
 import {
+  channelFixtureFor,
   modelFixtureFor,
   testIsolatedPointsFor,
   testSectionGrantFor,
@@ -1285,7 +1287,10 @@ export class ExtensionHost {
     @Inject(KERNEL_APP_OPTIONS)
     private readonly options: Pick<
       KernelAppOptions,
-      "resolveFrom" | typeof KERNEL_FIXTURE_TRUST | typeof KERNEL_ISOLATION_TEST_SEAMS
+      | "resolveFrom"
+      | typeof KERNEL_CHANNEL_FIXTURE
+      | typeof KERNEL_FIXTURE_TRUST
+      | typeof KERNEL_ISOLATION_TEST_SEAMS
     >,
     /**
      * Each hook call's effective config for its organization, and the providers excluded from an
@@ -5523,6 +5528,10 @@ export class ExtensionHost {
           ? null
           : declaredRevisionFacts(spec.manifest, spec.permissions, spec.isolated).revision.sha512;
       active = await setupInstance(this.loadDeps, manifest, {
+        channelFixture:
+          spec.source === "config" && !spec.isolated
+            ? channelFixtureFor(this.options, manifest, spec.entryUrl)
+            : undefined,
         deferLease: stage
           ? (start) => {
               startLease = start;

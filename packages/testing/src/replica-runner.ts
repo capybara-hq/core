@@ -11,6 +11,7 @@ import {
   stopCronJobs,
 } from "@capybara-hq/kernel";
 import type { BootstrapManifest } from "@capybara-hq/plugin-sdk";
+import { type ChannelFixture, channelFixtureOptions } from "./channel-fixture.js";
 import { isolationTestSeams } from "./isolation/kernel.js";
 import {
   type IsolatedReplicaStart,
@@ -35,6 +36,7 @@ interface RunnerConfig {
   bootstrapManifest?: BootstrapManifest;
   /** Whether the kernel trusts the test fixtures (see `DualReplicaOptions.fixtureTrust`). */
   fixtureTrust?: boolean;
+  channelFixture?: ChannelFixture;
   resolveFrom: string;
   extensionConfig: Record<string, unknown>;
   roles: string[];
@@ -141,7 +143,10 @@ async function startKernel(c: RunnerConfig): Promise<void> {
     config,
     {
       resolveFrom: c.resolveFrom,
-      ...(c.fixtureTrust !== false && { [KERNEL_FIXTURE_TRUST]: true }),
+      ...(c.fixtureTrust !== false && {
+        [KERNEL_FIXTURE_TRUST]: true,
+        ...(await channelFixtureOptions(c.channelFixture, c.extensions)),
+      }),
       ...(c.bootstrap !== undefined && { bootstrap: c.bootstrap }),
       ...(c.bootstrapManifest !== undefined && { bootstrapManifest: c.bootstrapManifest }),
     },

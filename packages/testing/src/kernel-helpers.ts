@@ -34,6 +34,7 @@ import {
 } from "@capybara-hq/kernel";
 import { SDK_VERSION } from "@capybara-hq/plugin-sdk";
 import { type Kysely, sql } from "kysely";
+import { type ChannelFixture, channelFixtureOptions } from "./channel-fixture.js";
 import { TEST_MASTER_KEY, testDbModeConfig } from "./rls-test-db.js";
 
 /**
@@ -258,6 +259,7 @@ export async function startTestKernel(
     log?: { level: LogLevel; write: (line: string) => void };
     /** Only for a test about the real default: allow the official marketplace at its real URL. */
     allowOfficialMarketplace?: boolean;
+    channelFixture?: ChannelFixture;
   } = {},
 ): Promise<TestKernel> {
   assertOfflineOfficialMarketplace(config, opts.allowOfficialMarketplace);
@@ -266,6 +268,7 @@ export async function startTestKernel(
     {
       env: {},
       [KERNEL_FIXTURE_TRUST]: true,
+      ...(await channelFixtureOptions(opts.channelFixture, config.extensions)),
       logger: createLogger(opts.log?.level ?? "error", { write: opts.log?.write ?? (() => {}) }),
       ...(opts.resolveFrom !== undefined && { resolveFrom: opts.resolveFrom }),
     },

@@ -1,5 +1,11 @@
 import type { PluginExtensionSection } from "@capybara-hq/plugin-sdk";
-import { KERNEL_ISOLATION_TEST_SEAMS, type KernelIsolationTestSeams } from "../lifecycle/tokens.js";
+import {
+  KERNEL_CHANNEL_FIXTURE,
+  KERNEL_FIXTURE_TRUST,
+  KERNEL_ISOLATION_TEST_SEAMS,
+  type KernelFixtureTrust,
+  type KernelIsolationTestSeams,
+} from "../lifecycle/tokens.js";
 import type { IsolatedSectionGrant } from "./isolated/admission.js";
 
 export const MODEL_FIXTURE_PLUGINS = Object.freeze({
@@ -88,4 +94,37 @@ export function testIsolatedPointsFor(
   if (flags?.pushProviderFixture === true) points.push("push-provider@1");
   if (flags?.objectStoreFixture === true) points.push("object-store@1");
   return points.length > 0 ? points : undefined;
+}
+
+/** Source fixtures have no archive digest. Pin the actual setup function and file URL
+ * in the replica, as well as the expected plugin and version. Never admit installs. */
+export function channelFixtureFor(
+  options: KernelFixtureTrust,
+  manifest: { name: string; version: string; setup: unknown },
+  entryUrl: string,
+) {
+  if (
+    !Object.hasOwn(options, KERNEL_FIXTURE_TRUST) ||
+    options[KERNEL_FIXTURE_TRUST] !== true ||
+    !Object.hasOwn(options, KERNEL_CHANNEL_FIXTURE)
+  )
+    return;
+  const pin = options[KERNEL_CHANNEL_FIXTURE];
+  if (
+    pin?.point !== "channel@1" ||
+    !["slack", "telegram", "lark"].includes(pin.plugin) ||
+    pin.plugin !== manifest.name ||
+    !pin.version ||
+    pin.version !== manifest.version ||
+    !entryUrl.startsWith("file:") ||
+    entryUrl !== pin.entryUrl ||
+    typeof pin.setup !== "function" ||
+    pin.setup !== manifest.setup ||
+    typeof pin.origin !== "string" ||
+    !/^http:\/\/127\.0\.0\.1:[1-9]\d{0,4}$/.test(pin.origin) ||
+    !URL.canParse(pin.origin) ||
+    new URL(pin.origin).origin !== pin.origin
+  )
+    return;
+  return Object.freeze({ plugin: pin.plugin, origin: pin.origin });
 }

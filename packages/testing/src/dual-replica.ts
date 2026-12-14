@@ -10,6 +10,7 @@ import {
 } from "@capybara-hq/kernel";
 import type { BootstrapManifest } from "@capybara-hq/plugin-sdk";
 import { Redis } from "ioredis";
+import type { ChannelFixture } from "./channel-fixture.js";
 import {
   createFreshDatabase,
   sharedPgAdminUrl,
@@ -39,7 +40,9 @@ export interface DualReplicaOptions {
    * `resolveFrom` of `createKernelApp`).
    */
   resolveFrom?: string;
-  /** 部署级插件配置，按插件名索引。 */
+  /** Explicit test transport pin, sent by IPC only. */
+  channelFixture?: ChannelFixture;
+  /** Deployment config keyed by plugin name. */
   extensionConfig?: Record<string, unknown>;
   /**
    * The bootstrap step (package ecosystem spec §7): every replica's kernel gets `bootstrap: { dir }`
@@ -532,6 +535,7 @@ export async function createDualReplicaHarness(opts: DualReplicaOptions): Promis
       // 副本进程的 cwd 不是调用方的 cwd，相对路径必须先按调用方 cwd 绝对化再经 IPC 传过去
       resolveFrom: resolve(opts.resolveFrom ?? process.cwd()),
       extensionConfig: opts.extensionConfig ?? {},
+      ...(opts.channelFixture && { channelFixture: opts.channelFixture }),
       overrides: replicaDb ? { ...overrides, db: replicaDb } : overrides,
       stoppedCrons: opts.stoppedCrons ?? [],
     };

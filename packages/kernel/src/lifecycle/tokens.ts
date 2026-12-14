@@ -104,7 +104,18 @@ export function assertTestSwitchesExclusive(
   }
 }
 
+/** An explicit source fixture pin supplied only by the testing harness. */
+export const KERNEL_CHANNEL_FIXTURE = Symbol("KERNEL_CHANNEL_FIXTURE");
+
 export type KernelFixtureTrust = {
+  readonly [KERNEL_CHANNEL_FIXTURE]?: {
+    readonly plugin: "slack" | "telegram" | "lark";
+    readonly point: "channel@1";
+    readonly version: string;
+    readonly entryUrl: string;
+    readonly setup: unknown;
+    readonly origin: string;
+  };
   readonly [KERNEL_FIXTURE_TRUST]?:
     | true
     | {

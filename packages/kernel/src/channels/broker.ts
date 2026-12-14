@@ -288,6 +288,7 @@ function larkRoute(api: Extract<ChannelApiRequest, { platform: "lark" }>): [stri
 }
 
 type Environment = {
+  fixture?: ReturnType<typeof import("../extensions/isolation-test-seam.js").channelFixtureFor>;
   net: KernelExtensionNet;
   platformFetch?: PlatformBoundFetch | undefined;
   declarations: readonly Declaration[];
@@ -356,7 +357,29 @@ export function channelAuthority(env: Environment) {
     if (!declaration) return deny();
     await bindGrant(channelCredentialKey(declaration));
   };
+  const fixture = env.fixture;
   const destination = async (url: URL) => {
+    if (fixture) {
+      if (
+        url.origin !== fixture.origin ||
+        url.username ||
+        url.password ||
+        url.hash ||
+        (url.search && fixture.plugin !== "lark")
+      )
+        return deny();
+      const name =
+        fixture.plugin === "slack"
+          ? url.pathname.startsWith("/upload/")
+            ? "files.slack.com"
+            : "slack.com"
+          : fixture.plugin === "lark"
+            ? "open.larksuite.com"
+            : "api.telegram.org";
+      if (!env.network.includes(name)) return deny();
+      await bindGrant(`permissions.network:${name}`);
+      return;
+    }
     if (url.protocol !== "https:" || url.username || url.password || url.hash) return deny();
     const name = env.network.find((entry) => entry === url.hostname || entry === url.origin);
     if (!name) return deny();
@@ -371,7 +394,13 @@ export function channelAuthority(env: Environment) {
           : deny(),
     );
     if (root.search || root.hash || root.username || root.password) return deny();
-    return root.href.replace(/\/+$/, "");
+    const rootUrl = root.href.replace(/\/+$/, "");
+    if (
+      fixture &&
+      (vendor !== fixture.plugin || rootUrl !== fixture.origin + (vendor === "slack" ? "/api" : ""))
+    )
+      return deny();
+    return rootUrl;
   };
   const run = async <T>(
     scheme: Scheme,
@@ -422,9 +451,10 @@ export function channelAuthority(env: Environment) {
     return response;
   };
   const discovery = async (signal: AbortSignal) => {
-    if (apiRoot("slack") !== `${slack.discoveryOrigin}/api`) return deny();
+    const origin = fixture?.origin ?? slack.discoveryOrigin;
+    if (apiRoot("slack") !== `${origin}/api`) return deny();
     const response = await fetch(
-      new URL(slack.discoveryPath, slack.discoveryOrigin),
+      new URL(slack.discoveryPath, origin),
       signal,
       slack.method,
       undefined,
@@ -495,7 +525,7 @@ export function channelAuthority(env: Environment) {
       } else if (api.platform === "telegram") {
         const token = field(c, "botToken");
         if (!/^\d+:[A-Za-z0-9_-]+$/.test(token)) return deny();
-        if (root === TELEGRAM_PUBLIC)
+        if (root === TELEGRAM_PUBLIC || fixture?.plugin === "telegram")
           response = await fetch(new URL(`${root}/bot${token}/${api.method}`), live, "POST", body);
         else {
           if (!env.platformFetch) return deny();
@@ -537,7 +567,12 @@ export function channelAuthority(env: Environment) {
       let reference: string | undefined;
       if (api.method === "files.getUploadURLExternal" && result.ok === true) {
         const target = new URL(field(result, "upload_url"));
-        if (target.origin !== "https://files.slack.com" || uploads.size >= 4) return deny();
+        if (
+          target.origin !== (fixture?.origin ?? "https://files.slack.com") ||
+          (fixture && !/^\/upload\/[A-Za-z0-9_-]+$/.test(target.pathname)) ||
+          uploads.size >= 4
+        )
+          return deny();
         await destination(target);
         reference = randomUUID();
         uploads.set(reference, target);
@@ -573,7 +608,17 @@ export function channelAuthority(env: Environment) {
       return run("slack-socket", signal, async (live) => {
         const { response, value } = await discovery(live);
         if (!response.ok || value.ok !== true || !env.net.websocket) return deny();
-        const target = slackDestination(value.url);
+        const target = fixture ? new URL(field(value, "url")) : slackDestination(value.url);
+        if (
+          fixture &&
+          (target.origin !== fixture.origin.replace("http:", "ws:") ||
+            target.username ||
+            target.password ||
+            target.hash ||
+            target.pathname !== "/link" ||
+            !/^\?ticket=\d+$/.test(target.search))
+        )
+          return deny();
         await authorize("slack-socket");
         const socket = await env.net.websocket(
           target.href,
@@ -679,7 +724,10 @@ export function bindChannelConfig(config: object, id: string) {
   Object.defineProperty(config, runtimeId, { value: id });
 }
 
-type Host = Pick<Environment, "net" | "network" | "declarations" | "grant" | "platformFetch"> & {
+type Host = Pick<
+  Environment,
+  "fixture" | "net" | "network" | "declarations" | "grant" | "platformFetch"
+> & {
   deployment: () => unknown;
   org: () => string;
   version: (config: unknown) => string;

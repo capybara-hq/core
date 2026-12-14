@@ -31,6 +31,7 @@ import { validatePermissionConfigActivation } from "./sandbox/permission-config-
 
 export {
   type IsolationTestAdmission,
+  KERNEL_CHANNEL_FIXTURE,
   KERNEL_FIXTURE_TRUST,
   KERNEL_ISOLATION_TEST_SEAMS,
 } from "./lifecycle/tokens.js";

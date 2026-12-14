@@ -795,6 +795,9 @@ export function createExtensionContext(
     sha256: string | null;
     /** A config-declared extension's revision (no package): its lease is keyed by it. */
     revision?: { version: string; sha512: string } | undefined;
+    channelFixture?: ReturnType<
+      typeof import("../extensions/isolation-test-seam.js").channelFixtureFor
+    >;
     admission?: AdmissionLeaseState | undefined;
     // biome-ignore lint/suspicious/noExplicitAny: The extension supplies its own schema types.
     db?: Kysely<any>;
@@ -2248,6 +2251,7 @@ export function createExtensionContext(
       platformFetch,
       network: perms.network ?? [],
       declarations: perms.channelCredentials,
+      fixture: identity.channelFixture,
       org: () => {
         const scope = currentScope();
         if (scope?.kind !== "org") throw new Error("Channel requires an organization");
