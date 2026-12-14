@@ -16,6 +16,7 @@ import {
   oweHostServicesStopOnDevice,
   oweHostServicesStopOnDevices,
 } from "../device-access/host-service-stop.js";
+import { changeAuthority } from "../devices/grant-lifecycle.js";
 import { audit } from "../identity/audit.js";
 import { sha256Hex } from "../identity/hash.js";
 import { afterCommit } from "../infra/database/after-commit.js";
@@ -556,6 +557,8 @@ export class DialInMachines {
       .where("revoked_at", "is", null)
       .returning("id")
       .execute();
+    for (const row of revoked)
+      await changeAuthority(this.db.db, this.outbox, orgId, "delegation", row.id, reason);
     for (const row of revoked)
       await audit(this.db.db, {
         orgId,

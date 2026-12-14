@@ -13,6 +13,7 @@ import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { recordRun } from "../infra/metrics/kernel-metrics.js";
 import { OutboxService } from "../infra/outbox/outbox.service.js";
+import { ServiceNetworks } from "../sandbox/service-networks.js";
 import { ApprovalsService } from "../tools/approvals.service.js";
 import { QuestionsService } from "../tools/questions.service.js";
 import { oweIdleCompaction } from "./idle-compaction-jobs.js";
@@ -74,6 +75,7 @@ export class RunFinish {
     /** The run's git tickets are revoked after the commit (its fetch summaries are owed). */
     @Inject(GitRunEnd) private readonly gitRunEnd: Pick<GitRunEnd, "revokeTickets" | "hasFetches">,
     /** The run's end owes the conversation's ensure-run backstop (transactional outbox spec §6). */
+    @Inject(ServiceNetworks) private readonly grantNetworks: ServiceNetworks,
     @Inject(OutboxService) private readonly outbox: Pick<OutboxService, "add">,
     /** A finished run's pending approvals are cancelled in its terminal transaction. */
     @Inject(ApprovalsService) private readonly approvals: Pick<ApprovalsService, "cancelPendingIn">,
@@ -119,6 +121,7 @@ export class RunFinish {
       .select((eb) => [
         "kind",
         "org_id",
+        "device_id",
         "deleted_at",
         "agent_id",
         "subject",
@@ -169,6 +172,8 @@ export class RunFinish {
       .set({ status: a.status, finished_at: sql`now()`, execution_id: null })
       .where("id", "=", a.runId)
       .execute();
+    if (conv?.device_id)
+      await this.grantNetworks.invalidate(conv.org_id, conv.device_id, a.conversationId);
     await this.taskRuns.onRunFinished(a.runId, a.status, failureMessage(a.event));
     // the subject's plugin hears of the end in this transaction (observe-only, delivered later);
     // a compact run was never announced, so it has no end to tell

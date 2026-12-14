@@ -13,6 +13,7 @@ import { OutboxService } from "../infra/outbox/outbox.service.js";
 import { retireOwedOperations, snapshotOwedOperations } from "../sandbox/legacy-settlement.js";
 import { PermissionCeilingWrites } from "../sandbox/permission-ceiling-writes.js";
 import { ServiceNetworks } from "../sandbox/service-networks.js";
+import { changeAuthority } from "./grant-lifecycle.js";
 import { type DeviceOwner, requireEnrollment, staleDecision } from "./owner-consent.js";
 import type { ConsentDto, LowerDto, RetireDto } from "./owner-decisions.dto.js";
 import { OwnerLock } from "./owner-lock.js";
@@ -176,6 +177,14 @@ export class OwnerDecisions {
         .where("org_id", "=", orgId)
         .where("id", "=", id)
         .execute();
+      await changeAuthority(
+        this.db.db,
+        this.outbox,
+        orgId,
+        kind === "outsideSandbox" ? "outside" : "service-consent",
+        id,
+        "withdrawn",
+      );
       if (kind !== "outsideSandbox") {
         const keep =
           kind === "service"
@@ -249,14 +258,24 @@ export class OwnerDecisions {
     const kinds: ConsentDto["kind"][] = [];
     if (outsideSandbox === false) kinds.push("outsideSandbox");
     if (hostServices === false) kinds.push("hostServices", "service");
-    await this.db
+    const withdrawn = await this.db
       .updateTable("device_owner_consents")
       .set({ revoked_at: sql`clock_timestamp()`, revoked_reason: "ceiling" })
       .where("org_id", "=", orgId)
       .where("machine_id", "=", machineId)
       .where("kind", "in", kinds)
       .where("revoked_at", "is", null)
+      .returning(["id", "kind"])
       .execute();
+    for (const row of withdrawn)
+      await changeAuthority(
+        this.db.db,
+        this.outbox,
+        orgId,
+        row.kind === "outsideSandbox" ? "outside" : "service-consent",
+        row.id,
+        "ceiling",
+      );
     await this.networks.invalidate(orgId, deviceId);
     await this.outbox.add({
       orgId,

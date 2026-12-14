@@ -7,7 +7,10 @@ import { audit } from "../identity/audit.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
+import { OutboxService } from "../infra/outbox/outbox.service.js";
 import { PermissionCeilingWrites } from "../sandbox/permission-ceiling-writes.js";
+import { ServiceNetworks } from "../sandbox/service-networks.js";
+import { changeAuthority, scheduleGrant } from "./grant-lifecycle.js";
 import { ownedConversation, ownedTask } from "./live-delegation.js";
 import { type DeviceOwner, requireEnrollment, staleDecision } from "./owner-consent.js";
 import { type DelegationInput, GrantScope } from "./owner-decisions.dto.js";
@@ -18,6 +21,8 @@ export class Delegations {
   constructor(
     @Inject(KernelDb) private readonly db: KernelDb,
     @Inject(TransactionHost) readonly txHost: TransactionHost,
+    @Inject(OutboxService) private readonly outbox: OutboxService,
+    @Inject(ServiceNetworks) private readonly networks: ServiceNetworks,
     @Inject(OwnerLock) private readonly owners: OwnerLock,
     @Inject(PermissionCeilingWrites) private readonly ceilings: PermissionCeilingWrites,
   ) {}
@@ -103,7 +108,7 @@ export class Delegations {
     )
       throw staleDecision();
     const prior = await this.rows(who)
-      .select(["id", "revision", "revoked_at", "expires_at"])
+      .select(["id", "revision", "revoked_at", "expires_at", "scope"])
       .where(taskId ? "task_id" : "conversation_id", "=", taskId ?? conversationId ?? "")
       .orderBy("revision", "desc")
       .limit(1)
@@ -115,8 +120,15 @@ export class Delegations {
       .executeTakeFirstOrThrow();
     if (expiresAt <= now.getTime() || expiresAt - now.getTime() > (taskId ? 30 : 1) * 86400000)
       throw new ApiError("validation_failed", "Choose a future expiry within the grant limit.");
-    const active = prior && !prior.revoked_at && prior.expires_at > now;
-    if (prior && !prior.revoked_at && !active) await this.retire(who, prior.id, "expired");
+    const previous = GrantScope.safeParse(prior?.scope);
+    const continuous =
+      previous.success &&
+      previous.data.machineId === machineId &&
+      previous.data.epoch === ceiling.epoch &&
+      previous.data.taskRevision === scope.taskRevision;
+    const active = prior && !prior.revoked_at && prior.expires_at > now && continuous;
+    if (prior && !prior.revoked_at && !active)
+      await this.retire(who, prior.id, prior.expires_at <= now ? "expired" : "authority_changed");
     const id = active ? prior.id : randomUUID(),
       revision = expectedRevision + 1;
     const detail = {
@@ -157,6 +169,27 @@ export class Delegations {
           task_id: taskId ?? null,
         })
         .execute();
+    const next = {
+      ...who,
+      id,
+      scope,
+      revision,
+      expiresAt: values.expires_at,
+      ...(taskId ? { taskId } : { conversationId: conversationId ?? "" }),
+    };
+    if (active) {
+      await changeAuthority(
+        this.db.db,
+        this.outbox,
+        orgId,
+        "delegation",
+        id,
+        "scope_changed",
+        next,
+      );
+      await this.networks.invalidate(orgId, deviceId);
+    }
+    await scheduleGrant(this.outbox, next);
     await this.ceilings.publishLocked({ orgId, deviceId }, "device", false);
     await audit(this.db.db, {
       orgId,
@@ -209,6 +242,8 @@ export class Delegations {
       .where("org_id", "=", orgId)
       .where("id", "=", id)
       .execute();
+    await changeAuthority(this.db.db, this.outbox, orgId, "delegation", id, reason);
+    await this.networks.invalidate(orgId, deviceId);
     await audit(this.db.db, {
       orgId,
       actorAccountId: accountId,

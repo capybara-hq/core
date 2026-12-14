@@ -21,6 +21,7 @@ import {
 import { STOP_CLAIM_TTL_MS } from "../background/store.js";
 import type { KernelDatabase, SandboxOperationIntentsTable } from "../db/kernel-schema.js";
 import { PROJECT_CONFIRMATION_REQUIRED } from "../devices/project-confirmation.js";
+import { bindExec, trackExec } from "../devices/grant-exec.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import { asPlatform } from "../infra/database/org-scope.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
@@ -489,6 +490,10 @@ export class SandboxOperationIntents {
         denied("Stable operation identity was reused with different input");
       return { row, fresh: false };
     }
+    const workDeadline =
+      current.owner && method !== "writeFile"
+        ? await bindExec(this.db.db, inserted, rules, current.workSource)
+        : undefined;
     if (method === "background") await this.bindBackgroundDispatch(inserted, i, start, current);
     await this.scheduleExpiry(inserted);
     await this.outbox.add({
@@ -501,7 +506,7 @@ export class SandboxOperationIntents {
     });
     signal.throwIfAborted();
     if (current.deadline <= Date.now()) denied("Operation admission deadline elapsed");
-    return { row: inserted, fresh: true };
+    return { row: inserted, fresh: true, workDeadline };
   }
   private async bindBackgroundDispatch(
     r: OperationIntent,
@@ -575,6 +580,7 @@ export class SandboxOperationIntents {
       .where("state", "in", ["dispatching", "started-or-unknown"])
       .executeTakeFirst();
     if (!updated.numUpdatedRows) return;
+    await trackExec(this.db.db, row, "background-running");
     const task = await this.db
       .updateTable("background_tasks")
       .set({
@@ -606,6 +612,7 @@ export class SandboxOperationIntents {
       .where("legacy", "=", false)
       .executeTakeFirst();
     if (!updated.numUpdatedRows) return;
+    await trackExec(this.db.db, row, fenceUnseen ? "stopping" : "stopped");
     if (row.method === "background") {
       if (!result || typeof result !== "object" || !("$failure" in result))
         throw new Error("A background launch must be acknowledged");
@@ -647,6 +654,7 @@ export class SandboxOperationIntents {
       .set({ state: "started-or-unknown", outcome_unknown: true, updated_at: new Date() })
       .where("state", "=", "dispatching")
       .executeTakeFirst();
+    if (changed.numUpdatedRows) await trackExec(this.db.db, row, "started-or-unknown");
     if (changed.numUpdatedRows)
       await this.outbox.add({
         queue: "cap-kernel-maintenance",
@@ -884,6 +892,7 @@ export class SandboxOperationIntents {
       .where("revoke_acknowledged", "=", false)
       .where("state", "=", "revoked")
       .executeTakeFirst();
+    if (updated.numUpdatedRows) await trackExec(this.db.db, row, "stopped");
     if (updated.numUpdatedRows) await finish?.();
   }
 

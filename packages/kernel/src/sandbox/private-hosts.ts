@@ -4,6 +4,7 @@ import { Inject, Injectable } from "@nestjs/common";
 import { sql } from "kysely";
 import type { KernelSchemaDb } from "../db/kernel-schema.js";
 import { deviceNotFound } from "../devices/errors.js";
+import { changeAuthority } from "../devices/grant-lifecycle.js";
 import { readEnrollment } from "../devices/owner-consent.js";
 import { ApiError } from "../errors.js";
 import { audit } from "../identity/audit.js";
@@ -194,6 +195,7 @@ export class DevicePrivateHosts {
       .where("id", "=", row.id)
       .where("org_id", "=", orgId)
       .execute();
+    await changeAuthority(this.db.db, this.outbox, orgId, "private-host", row.id, "host_withdrawn");
     await this.ceilings.publishLocked(
       subject,
       "device",

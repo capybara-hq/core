@@ -37,6 +37,8 @@ import {
   type HostServicesStopJobData,
 } from "../device-access/host-service-stop.js";
 import { HostServiceAccess } from "../device-access/host-services.js";
+import { GrantRepair } from "../devices/grant-repair.js";
+import { GrantWorker } from "../devices/grant-worker.js";
 import { DATA_ERASURE_JOB } from "../erasure/jobs.js";
 import { ErasureWorker, ErasureWorkerModule } from "../erasure/worker.js";
 import {
@@ -58,6 +60,7 @@ import {
 import { FileLibraryJobsModule } from "../files/library-jobs.module.js";
 import { GitModule } from "../git/git.module.js";
 import { GIT_FETCH_AUDIT_JOB, type GitFetchAuditJobData, GitRunEnd } from "../git/run-end.js";
+import { InboxItemsModule } from "../inbox/inbox-items.service.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import { asPlatform, withOrgScope } from "../infra/database/org-scope.js";
 import { configuredProcessor } from "../infra/queue/configured-processor.js";
@@ -94,11 +97,15 @@ import {
   SandboxStopSweep,
 } from "../sandbox/operation-reconcile.job.js";
 
+import { PermissionCeilingWritesModule } from "../sandbox/permission-authority.module.js";
 import { PERMISSION_APPROVAL_RECHECK } from "../sandbox/permission-transitions.js";
 import { PrivateHostKills, PrivateHostKillsModule } from "../sandbox/private-host-kills.js";
 import { PRIVATE_HOST_REVOKE_JOB, type PrivateHostRevokeData } from "../sandbox/private-hosts.js";
+import { SandboxProviderRegistryModule } from "../sandbox/providers.module.js";
 import { SandboxModule } from "../sandbox/sandbox.module.js";
 import { SandboxService } from "../sandbox/sandbox.service.js";
+import { ServiceNetworkDelivery } from "../sandbox/service-network-delivery.js";
+import { ServiceNetworks, ServiceNetworksModule } from "../sandbox/service-networks.js";
 import {
   PLATFORM_ICON_DELETE_JOB,
   type PlatformIconDeleteData,
@@ -192,13 +199,16 @@ export class MaintenanceProcessor extends WorkerHost<Worker> {
     @Inject(HostServiceAccess)
     private readonly hostServices: Pick<
       HostServiceAccess,
-      "deliverOwedStops" | "announceProviderOff"
+      "deliverOwedStops" | "announceProviderOff" | "retryHostIntent"
     >,
     @Inject(RetentionWorker) private readonly retention: Pick<RetentionWorker, "run">,
     @Inject(ErasureWorker) private readonly erasure: Pick<ErasureWorker, "run">,
     @Inject(GitRunEnd) private readonly gitRunEnd: Pick<GitRunEnd, "writeFetchSummaries">,
     @Inject(ClientKillJob) private readonly clientKill: Pick<ClientKillJob, "run">,
     @Inject(PrivateHostKills) private readonly privateHostKills: Pick<PrivateHostKills, "deliver">,
+    @Inject(ServiceNetworkDelivery) private readonly networkDelivery: ServiceNetworkDelivery,
+    @Inject(ServiceNetworks) private readonly networks: ServiceNetworks,
+    @Inject(GrantWorker) private readonly grants: GrantWorker,
   ) {
     super();
   }
@@ -251,6 +261,24 @@ export class MaintenanceProcessor extends WorkerHost<Worker> {
         return;
       case PERMISSION_APPROVAL_RECHECK:
         await this.permissionApprovals.recheck(job.data as PermissionRecheckData);
+        return;
+      case "device-host-intent":
+        await this.hostServices.retryHostIntent(job.data as { orgId: string; intentId: string });
+        return;
+      case "service-network":
+        await this.networkDelivery.deliver(job.data);
+        return;
+      case "service-access-minute":
+        await this.networks.flushAccessMinute(job.data);
+        return;
+      case "service-network-prune":
+        await this.networks.pruneHistory(job.data);
+        return;
+      case "device-grant":
+        await this.grants.process(job.data, job.id);
+        return;
+      case "device-lower-ceiling":
+        await this.grants.lower(job.data);
         return;
       case OPERATION_RECONCILE:
         await this.operations.reconcile((job.data as { operationId: string }).operationId);
@@ -516,9 +544,15 @@ export class MaintenanceProcessor extends WorkerHost<Worker> {
     ClientModule,
     // a revoked private host's owed kill
     PrivateHostKillsModule,
+    PermissionCeilingWritesModule,
+    ServiceNetworksModule,
+    SandboxProviderRegistryModule,
+    InboxItemsModule,
     QueueModule.registerQueue(MAINTENANCE_QUEUE_NAME),
   ],
   providers: [
+    GrantRepair,
+    GrantWorker,
     SandboxOperationReconcileJob,
     SandboxStopSweep,
     configuredProcessor(MaintenanceProcessor, MAINTENANCE_QUEUE_NAME, {

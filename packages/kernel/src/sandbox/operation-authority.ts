@@ -607,6 +607,13 @@ export class SandboxOperationAuthority {
       ...scope,
       owner: f.owner === true,
       permissionGrantId,
+      workSource: {
+        grant: f.delegation,
+        unattended: f.unattended,
+        outside: !!delegated && escalated,
+        directories: delegated && grant ? [...grant.expansion.writeDirectories] : [],
+        hosts: delegated && grant ? [...grant.expansion.hosts] : [],
+      },
       ...(escalated && { outsideSubject: payload.permissionInput?.outsideSubject }),
       grantedHosts: hosts,
       executionGrants,

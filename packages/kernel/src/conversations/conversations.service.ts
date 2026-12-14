@@ -27,6 +27,7 @@ import {
 } from "../devices/conversation-devices.js";
 import { DeviceProjectFilesService } from "../devices/device-project-files.service.js";
 import { DeviceProjectsService } from "../devices/device-projects.service.js";
+import { changeAuthority, stopBinding } from "../devices/grant-lifecycle.js";
 import { projectFilePath } from "../devices/project-paths.js";
 import { clipped } from "../devices/project-rules.js";
 import { ApiError } from "../errors.js";
@@ -54,6 +55,7 @@ import { rootConversationOf } from "../runtime/subagents/child.js";
 import { revokeLoopbackGrantsOfConversation } from "../sandbox/loopback-grant-records.js";
 import { PermissionCeilingWrites } from "../sandbox/permission-ceiling-writes.js";
 import { permissionScopeHash } from "../sandbox/permission-facts.js";
+import { ServiceNetworks } from "../sandbox/service-networks.js";
 import { revokeSharesIn } from "../shares/revoke.js";
 import { type RenderedInvocation, SkillInvoker } from "../skills/invoke.js";
 import { type ApprovalRecord, ApprovalsService } from "../tools/approvals.service.js";
@@ -845,6 +847,7 @@ export class ConversationsService {
     @Inject(TransactionHost) readonly txHost: TransactionHost,
     @Inject(PermissionCeilingWrites) private readonly ceilings: PermissionCeilingWrites,
     /** Owes the snapshot deletions of the shares a deletion revokes (file sharing spec §9). */
+    @Inject(ServiceNetworks) private readonly grantNetworks: ServiceNetworks,
     @Inject(OutboxService) private readonly outbox: Pick<OutboxService, "add">,
     /** The agent's tools for a message naming connectors or resources (inline tokens §3.4). */
     @Inject(MentionableConnectorsService)
@@ -1435,6 +1438,38 @@ export class ConversationsService {
       .where("id", "=", conversationId)
       .where("org_id", "=", orgId)
       .execute();
+    if (subject.deviceId) {
+      const grants = await this.db
+        .updateTable("device_delegations")
+        .set({ revoked_at: new Date(), revoked_reason: "conversation_deleted" })
+        .where("org_id", "=", orgId)
+        .where("conversation_id", "=", conversationId)
+        .where("revoked_at", "is", null)
+        .returning("id")
+        .execute();
+      for (const grant of grants)
+        await changeAuthority(
+          this.db.db,
+          this.outbox,
+          orgId,
+          "delegation",
+          grant.id,
+          "conversation_deleted",
+        );
+      const trees = await this.db
+        .selectFrom("device_work_bindings")
+        .selectAll()
+        .where("org_id", "=", orgId)
+        .where("conversation_id", "=", conversationId)
+        .where("tree_id", "is not", null)
+        .where("status", "not in", ["stopping", "stopped"])
+        .orderBy("id")
+        .forUpdate()
+        .execute();
+      for (const tree of trees)
+        await stopBinding(this.db.db, this.outbox, tree, "conversation_deleted");
+      await this.grantNetworks.invalidate(orgId, subject.deviceId, conversationId);
+    }
     await this.runs.oweStopDeletedTree(conversationId, accountId, orgId);
     // Queued messages must not start a run on a deleted conversation
     await this.db

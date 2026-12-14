@@ -377,6 +377,28 @@ export async function changeAuthority(
   reason: string,
   next?: LiveDelegation,
 ) {
+  // Completion locks the command journal before the binding. Use the same order here.
+  // Admission is already excluded by the authority lock, so no new dependency can appear.
+  await db
+    .selectFrom("sandbox_operation_intents as i")
+    .innerJoin("device_work_bindings as b", (j) =>
+      j
+        .onRef("b.org_id", "=", "i.org_id")
+        .onRef("b.device_id", "=", "i.device_id")
+        .onRef("b.instance_id", "=", "i.instance_id")
+        .onRef("b.tag", "=", "i.tag"),
+    )
+    .innerJoin("device_work_dependencies as d", (j) =>
+      j.onRef("b.org_id", "=", "d.org_id").onRef("b.id", "=", "d.binding_id"),
+    )
+    .select("i.operation_id")
+    .where("i.org_id", "=", orgId)
+    .where("d.authority_kind", "=", kind)
+    .where("d.authority_id", "=", id)
+    .where("b.status", "not in", ["stopping", "stopped"])
+    .orderBy("i.operation_id")
+    .forUpdate("i")
+    .execute();
   const rows = await db
     .selectFrom("device_work_dependencies as d")
     .innerJoin("device_work_bindings as b", (j) =>
@@ -398,6 +420,7 @@ export async function changeAuthority(
       next.orgId !== orgId ||
       next.accountId !== b.account_id ||
       next.deviceId !== b.device_id ||
+      (next.taskId ?? null) !== b.task_id ||
       next.revision !== b.prior + 1 ||
       !b.expiry ||
       next.expiresAt < b.expiry ||

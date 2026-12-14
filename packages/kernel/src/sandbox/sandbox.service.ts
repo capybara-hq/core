@@ -1961,7 +1961,7 @@ export class SandboxService {
         return invoke({ actor: ctx.actor, rules, tag: "" }, sig);
       }
       if (this.relay && servesDialIn(p)) await this.relay.connection(env);
-      const { row, fresh } = await runOutsideTransaction(() =>
+      const { row, fresh, workDeadline } = await runOutsideTransaction(() =>
         this.operationIntents.begin(
           ctx,
           identity,
@@ -1988,7 +1988,15 @@ export class SandboxService {
           throw new SandboxScopeDeniedError(
             "The operation admission deadline elapsed before dispatch",
           );
-        result = await invoke({ actor: ctx.actor, rules: row.rules, tag: row.tag }, sig);
+        result = await invoke(
+          {
+            actor: ctx.actor,
+            rules: row.rules,
+            tag: row.tag,
+            ...(workDeadline && { deadline: workDeadline }),
+          },
+          sig,
+        );
         sig.throwIfAborted();
       } catch (error) {
         if (

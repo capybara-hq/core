@@ -1,6 +1,7 @@
 import type { ExecWriteMerge } from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable } from "@nestjs/common";
 import { EventLog } from "../conversations/event-log.js";
+import { trackExec } from "../devices/grant-exec.js";
 import { afterCommit } from "../infra/database/after-commit.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
@@ -105,14 +106,17 @@ export class BackgroundTaskFinisher {
     });
     if (!finished) return false;
     const stoppedBy = stoppedByOpts(finished.cancel_requested_by).stoppedBy ?? opts.stoppedBy;
-    if (launchState === "terminal" && task.operationId !== null)
-      await this.db
+    if (launchState === "terminal" && task.operationId !== null) {
+      const completed = await this.db
         .updateTable("sandbox_operation_intents")
         .set({ state: "completed", updated_at: new Date() })
         .where("operation_id", "=", task.operationId)
         .where("org_id", "=", task.orgId)
         .where("state", "=", "background-running")
-        .execute();
+        .returningAll()
+        .executeTakeFirst();
+      if (completed) await trackExec(this.db.db, completed, "stopped");
+    }
     // A lost end (supervision lost, instance gone or replaced) is no proof the process is gone:
     // its running authority is retired and the exact cancellation is owed to the revoke worker,
     // which acknowledges it only on an exact stop, exit or confirmed incarnation destruction.
@@ -123,8 +127,9 @@ export class BackgroundTaskFinisher {
         .where("operation_id", "=", task.operationId)
         .where("org_id", "=", task.orgId)
         .where("state", "=", "background-running")
-        .returning("operation_id")
+        .returningAll()
         .executeTakeFirst();
+      if (retired) await trackExec(this.db.db, retired, "stopping");
       if (retired)
         await this.outbox.add({
           queue: "cap-kernel-maintenance",

@@ -22,6 +22,7 @@ import { OrgSettingsModule } from "../orgs/settings.service.js";
 import { OperationAuthorityModule } from "../sandbox/operation-authority.module.js";
 import { PermissionAuthorityModule } from "../sandbox/permission-authority.module.js";
 import { SandboxModule } from "../sandbox/sandbox.module.js";
+import { ServiceNetworksModule } from "../sandbox/service-networks.js";
 import { SkillsModule } from "../skills/skills.module.js";
 import { ToolsModule } from "../tools/tools.module.js";
 import { RunAbort } from "./abort.js";
@@ -65,6 +66,7 @@ import { WriteBaseService } from "./write-base.service.js";
  */
 @Module({
   imports: [
+    ServiceNetworksModule,
     EventLogModule,
     ConversationAccessModule,
     AttachmentsModule,
