@@ -506,6 +506,7 @@ export class DialInMachines {
       arch: string;
       bootId?: string;
       runId?: string;
+      debtCommitment?: string;
       containment?: "cgroup" | "process-group";
     },
     consent?: MachineConsent,
@@ -536,6 +537,8 @@ export class DialInMachines {
       .updateTable("device_machines")
       .set({
         ...(program.runId !== undefined && { program_run_id: program.runId }),
+        // A replacement pin cannot inherit the right to prove this enrollment's exits.
+        ...(program.debtCommitment !== undefined && { debt_commitment: program.debtCommitment }),
         program_version: program.version,
         host_containment: program.containment ?? null,
         os: program.os,
@@ -546,6 +549,12 @@ export class DialInMachines {
       })
       .where("id", "=", machineId)
       .where("revoked_at", "is", null)
+      .where((eb) =>
+        eb.or([
+          eb("debt_commitment", "is", null),
+          eb("debt_commitment", "=", program.debtCommitment ?? ""),
+        ]),
+      )
       .returning(["org_id", "device_id"])
       .executeTakeFirst();
     if (machine === undefined) throw new Error("Inactive enrollment");

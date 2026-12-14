@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { hostname } from "node:os";
 import {
   DEVICE_CLOSE_PROVIDER_OFF,
+  type DebtReceipt,
   DeviceOfflineError,
   type DeviceStream,
   DIAL_IN_PROTOCOL_RE,
@@ -352,6 +353,7 @@ class DeviceConnection {
   /** The program run the hello named (`programRunId`), published with the capacity. */
   private programRunId: string | undefined;
   private ready = false;
+  private debtReceipt: ((frame: DebtReceipt) => void) | undefined;
   private receipt: ((frame: Extract<DialInMachineFrame, { type: "settled" }>) => void) | undefined;
   private readonly probes = new Map<string, { pong: () => void; cancel: () => void }>();
 
@@ -627,6 +629,15 @@ class DeviceConnection {
       this.close(DEVICE_CLOSE.protocol, "invalid frame");
       return;
     }
+    if (frame.type === "debt.settled") {
+      // A late or replayed receipt has no outstanding matching socket attempt.
+      if (this.protocol !== DEVICE_DIAL_IN_PROTOCOL || this.state === "hello") {
+        await this.close(DEVICE_CLOSE.protocol, "Unexpected debt receipt");
+        return;
+      }
+      this.debtReceipt?.(frame);
+      return;
+    }
     if (frame.type === "settled") {
       if (!this.receipt) {
         await this.close(DEVICE_CLOSE.protocol, "Unexpected settlement receipt");
@@ -656,6 +667,11 @@ class DeviceConnection {
         consent = helloConsent(this.protocol, frame.body);
         if (this.protocol === DEVICE_DIAL_IN_PROTOCOL) {
           parseDeviceFrame(frame.body, "hello");
+        } else if (
+          frame.program.debtCommitment !== undefined ||
+          frame.program.debtOrigins !== undefined
+        ) {
+          throw new Error("Settlement requires protocol 9");
         }
       } catch (e) {
         this.gw.log.warn("device sent an invalid hello", {
@@ -1096,6 +1112,7 @@ class DeviceConnection {
     // the effective capacity: the smaller of the machine's announced limit and the kernel's
     const ready: DialInKernelFrame = {
       type: "ready",
+      ...(this.protocol === DEVICE_DIAL_IN_PROTOCOL && { machineId: this.identity.machineId }),
       connectionId: this.connectionId,
       maxFrameBytes: this.effectiveCap ?? 0,
       ...(this.binaryStreamData && { binaryStreamData: true as const }),
