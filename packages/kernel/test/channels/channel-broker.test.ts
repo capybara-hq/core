@@ -13,6 +13,7 @@ import {
 import { ExtensionHost } from "../../src/extensions/host.js";
 import { channelFixtureFor } from "../../src/extensions/isolation-test-seam.js";
 import { KERNEL_CHANNEL_FIXTURE, KERNEL_FIXTURE_TRUST } from "../../src/lifecycle/tokens.js";
+import { receiveMultipart } from "./multipart-receiver.js";
 
 const purpose = { zh: "测试", en: "Test" };
 const declarations: ChannelCredentialDeclaration[] = [
@@ -876,4 +877,73 @@ describe("Slack inbound slash commands", () => {
       a.close();
     }
   });
+});
+
+it.each([
+  ["channel.connect", "users.info", { user: "U1", include_locale: true }],
+  ["channel.send", "chat.postMessage", { channel: "C1", text: "hello & 你好" }],
+] as const)("sends Slack %s fields to a real receiver", async (operation, method, fields) => {
+  const signal = new AbortController().signal;
+  let received: FormData | undefined;
+  const auth = channelAuthority({
+    declarations: [{ scheme: "slack-bot", operation, purpose }],
+    net: {
+      fetch: async (_url, init) => {
+        received = await receiveMultipart(init);
+        return Response.json({ ok: true });
+      },
+    },
+    deployment: { apiUrl: "https://slack.com/api/" },
+    network: ["slack.com"],
+    grant: async () => signal,
+    org: "org-a",
+    signal,
+    operation,
+    config,
+  });
+  try {
+    await auth.broker.request({ platform: "slack", method }, fields);
+    expect([...(received ?? [])]).toEqual(Object.entries(fields).map(([k, v]) => [k, String(v)]));
+  } finally {
+    auth.close();
+  }
+});
+
+it("sends the Telegram filename, type, bytes and repeated fields over HTTP", async () => {
+  const signal = new AbortController().signal;
+  let received: FormData | undefined;
+  const auth = channelAuthority({
+    declarations: [{ scheme: "telegram-bot", operation: "channel.sendFile", purpose }],
+    net: {
+      fetch: async (_url, init) => {
+        received = await receiveMultipart(init);
+        return Response.json({ ok: true });
+      },
+    },
+    deployment: { apiUrl: "https://api.telegram.org" },
+    network: ["api.telegram.org"],
+    grant: async () => signal,
+    org: "org-a",
+    signal,
+    operation: "channel.sendFile",
+    config: { botToken: "42:fixture" },
+  });
+  const body = new FormData();
+  body.append("caption", "one");
+  body.append(
+    "document",
+    new File([Uint8Array.of(255, 0, 1)], "sample.bin", { type: "application/octet-stream" }),
+  );
+  body.append("caption", "two");
+  try {
+    await auth.broker.request({ platform: "telegram", method: "sendDocument" }, body);
+    expect(received?.getAll("caption")).toEqual(["one", "two"]);
+    const file = received?.get("document");
+    if (!(file instanceof File)) throw new Error("Expected a file");
+    expect(file.name).toBe("sample.bin");
+    expect(file.type).toBe("application/octet-stream");
+    expect(new Uint8Array(await file.arrayBuffer())).toEqual(Uint8Array.of(255, 0, 1));
+  } finally {
+    auth.close();
+  }
 });

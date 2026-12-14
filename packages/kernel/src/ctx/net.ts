@@ -605,10 +605,22 @@ export function createExtensionNet(
     // An isolated instance's bytes are metered by its broker; an in-process one's here.
     const metered = deps.isolated !== true;
     const owner = orgs[0] ?? orgs[1];
+    // The multipart boundary is chosen by the transport. Keep counts per request,
+    // including when a plugin sends the same form concurrently.
+    let encoded = 0;
+    let answered = false;
+    const onMultipartChunk =
+      metered && credential === undefined && init?.body instanceof FormData
+        ? (bytes: number) => {
+            if (answered) meter(owner, "out", bytes);
+            else encoded += bytes;
+          }
+        : undefined;
     // counted once the request was admitted and answered (a refusal sends nothing)
     const served = (response: Response) => {
       if (!metered || credential !== undefined) return response;
-      meter(owner, "out", requestBytes(init?.body));
+      answered = true;
+      meter(owner, "out", onMultipartChunk ? encoded : requestBytes(init?.body));
       return meteredResponse(response, owner);
     };
     if (!pool) {
@@ -621,6 +633,7 @@ export function createExtensionNet(
         authoritySignal,
         orgs,
         bound,
+        onMultipartChunk,
       );
       return served(response);
     }
@@ -636,6 +649,7 @@ export function createExtensionNet(
         authoritySignal,
         orgs,
         bound,
+        onMultipartChunk,
         guard.signal,
       );
       return served(response);
@@ -726,6 +740,7 @@ export function createExtensionNet(
     authoritySignal: AbortSignal | undefined,
     orgs: readonly [string | undefined, string | undefined],
     bound: BoundDestination | undefined,
+    onMultipartChunk: SafeFetchOptions["onMultipartChunk"],
     preflight?: AbortSignal,
   ): Promise<Response> {
     const link = pool
@@ -743,6 +758,7 @@ export function createExtensionNet(
         preflight,
         link,
         bound,
+        onMultipartChunk,
       );
     } catch (e) {
       link?.dispose();
@@ -761,6 +777,7 @@ export function createExtensionNet(
     preflight: AbortSignal | undefined,
     link: LinkedSignal | undefined,
     bound: BoundDestination | undefined,
+    onMultipartChunk: SafeFetchOptions["onMultipartChunk"],
   ): Promise<Response> {
     const [orgId, tenant] = orgs;
     let credential = supplied;
@@ -837,7 +854,11 @@ export function createExtensionNet(
       fingerprint?: string,
       target: string = url,
     ) => {
-      const options = { ...deps.seams, ...(redirects !== undefined && { redirects }) };
+      const options = {
+        ...deps.seams,
+        ...(onMultipartChunk && { onMultipartChunk }),
+        ...(redirects !== undefined && { redirects }),
+      };
       const requestWithSignal = { ...request, signal };
       return pool
         ? pool.fetchResponse(

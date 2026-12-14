@@ -1806,3 +1806,53 @@ it("uses the serving model lease for one named keyless endpoint and fences its o
     ]);
   });
 });
+
+it.each([true, false])(
+  "meters encoded multipart bytes through ctx.net.fetch (pooled: %s)",
+  async (reuseConnections) => {
+    const lifetime = new AbortController();
+    let count = 0;
+    let received: Response | undefined;
+    handler = async (req, res) => {
+      const chunks: Buffer[] = [];
+      for await (const chunk of req) chunks.push(chunk);
+      const bytes = Buffer.concat(chunks);
+      count = bytes.length;
+      received = new Response(bytes, {
+        headers: { "content-type": req.headers["content-type"] ?? "" },
+      });
+      res.end("ok");
+    };
+    const usage = vi.fn();
+    const net = createExtensionNet({
+      ...netServices,
+      usage,
+      plugin: "fixture",
+      reuseConnections,
+      signal: lifetime.signal,
+      log: { warn: vi.fn() },
+      privateEndpointDeclared: () => false,
+      privateEndpointGranted: async () => ({ allowed: false, reason: "ungranted" }),
+    });
+    const data = new FormData();
+    data.append("text", "first");
+    data.append("text", "字段");
+    data.append("file", new Blob([new Uint8Array([0, 255])], { type: "image/png" }), "test.png");
+    try {
+      const response = await net.fetch(
+        `https://public.example:${tlsPort}/`,
+        { method: "POST", body: data },
+        { orgId: "org" },
+      );
+      expect(await response.text()).toBe("ok");
+      expect(count).toBeGreaterThan(0);
+      expect(usage.mock.calls.filter((c) => c[2] === "out")).toHaveLength(1);
+      expect(usage).toHaveBeenCalledWith("org", "fixture", "out", count);
+      const form = await received?.formData();
+      expect(form?.getAll("text")).toEqual(["first", "字段"]);
+      expect(form?.get("file")).toMatchObject({ name: "test.png", type: "image/png", size: 2 });
+    } finally {
+      lifetime.abort();
+    }
+  },
+);
