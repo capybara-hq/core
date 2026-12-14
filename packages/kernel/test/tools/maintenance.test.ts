@@ -132,7 +132,7 @@ describe("output-cleanup", () => {
     }
   });
 
-  it("only the worker role processes maintenance jobs", async () => {
+  it("registers maintenance providers only on worker replicas", async () => {
     // the maintenance processor's module is imported by the worker role only
     const config = (roles: string[]) =>
       KernelConfigSchema.parse({
@@ -375,8 +375,8 @@ describe("MaintenanceProcessor (the one consumer)", () => {
       ["service-network", { ...target, generation: "g1" }],
       ["service-access-minute", { ...target, minute: 60000 }],
       ["service-network-prune", target],
-      ["device-grant", { ...target, kind: "stop", bindingId: "b1" }],
-      ["device-lower-ceiling", target],
+      ["device-grant", { ...target, kind: "stop", id: "b1", revision: 2 }],
+      ["device-lower-ceiling", { ...target, machineId: "m1", epoch: "test", revision: 2 }],
     ] as const;
     for (const [name, data] of scopedJobs) await processor.process(job(name, data));
     await processor.process(job("sandbox-suspend-idle", {}));

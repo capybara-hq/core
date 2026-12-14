@@ -218,3 +218,44 @@ it("prunes only a bounded page of conclusively stopped bindings and cascades dep
     await repair.repair("o");
     expect(await remaining()).toHaveLength(0);
   }));
+
+it("settles only the original service and placement named by an authenticated exit receipt", () =>
+  withOrgScope("o", async () => {
+    const { db, tx } = replica();
+    const origin = { ...owner, machineId: randomUUID(), placementId: randomUUID(), service };
+    const separate = { ...origin, placementId: randomUUID() };
+    await tx.run(async () => {
+      for (const key of [origin, separate]) {
+        for (const treeId of [null, randomUUID()]) {
+          await db
+            .insertInto("device_enrollment_debts")
+            .values({
+              org_id: key.orgId,
+              device_id: key.deviceId,
+              account_id: key.accountId,
+              machine_id: key.machineId,
+              epoch: "original",
+              id: randomUUID(),
+              placement_id: key.placementId,
+              service: key.service,
+              tree_id: treeId,
+            })
+            .execute();
+        }
+      }
+      expect(await settleHostDebt(db.db, { ...origin, service: "other.agents" })).toBe(false);
+      expect(await settleHostDebt(db.db, origin)).toBe(true);
+      expect(await settleHostDebt(db.db, origin)).toBe(false);
+      const remaining = await db
+        .selectFrom("device_enrollment_debts")
+        .select("placement_id")
+        .where("org_id", "=", "o")
+        .where("machine_id", "=", origin.machineId)
+        .execute();
+      expect(remaining.map((row) => row.placement_id)).toEqual([
+        separate.placementId,
+        separate.placementId,
+      ]);
+      expect(await settleHostDebt(db.db, separate)).toBe(true);
+    });
+  }));

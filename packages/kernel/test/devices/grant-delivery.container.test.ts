@@ -302,6 +302,7 @@ it("delivers ceiling reductions in order and keeps debt on stale enrollment or a
     const lowerCeiling = vi
       .fn()
       .mockResolvedValueOnce(second)
+      .mockResolvedValueOnce({ ...first, hostServices: false })
       .mockResolvedValueOnce(first)
       .mockResolvedValueOnce(second);
     const worker = new GrantWorker(
@@ -320,10 +321,12 @@ it("delivers ceiling reductions in order and keeps debt on stale enrollment or a
     expect(lowerCeiling).not.toHaveBeenCalled();
     await expect(worker.lower(job)).rejects.toThrow();
     expect(await head()).toEqual(pending);
+    await expect(worker.lower(job)).rejects.toThrow();
+    expect(await head()).toEqual(pending);
     await worker.lower(job);
     await worker.lower(job);
     expect(await head()).toEqual(pending.slice(1));
     await worker.lower({ ...job, revision: 3 });
     expect(await head()).toEqual([]);
-    expect(lowerCeiling).toHaveBeenCalledTimes(3);
+    expect(lowerCeiling).toHaveBeenCalledTimes(4);
   }));

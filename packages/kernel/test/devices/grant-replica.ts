@@ -13,14 +13,14 @@ import { OutboxService } from "../../src/infra/outbox/outbox.service.js";
 import { createLogger } from "../../src/log.js";
 import type { tree } from "./grant-fixture.js";
 
-type Input = { url: string; key: ReturnType<typeof tree> };
+type Input = { url: string; key: ReturnType<typeof tree>; expire?: boolean };
 async function pause(data: object) {
   const next = once(process, "message");
   process.send?.(data);
   const [command] = await next;
   if (command !== "continue") throw new Error("Test peer disconnected");
 }
-async function run({ url, key }: Input) {
+async function run({ url, key, expire }: Input) {
   const raw = createDb(url, 3);
   const tx = new TransactionHost(raw, createLogger("error"));
   const db = new KernelDb(raw, tx);
@@ -31,13 +31,32 @@ async function run({ url, key }: Input) {
   try {
     await withOrgScope(orgId, async () => {
       const binding = await tx.run(async () => {
-        const grant = await liveDelegation(db.db, { ...key, taskId: "task" });
+        const grant = await liveDelegation(db.db, { ...key, taskId: expire ? "expiry" : "task" });
         if (!grant) throw new Error("No delegation");
         const result = await reserveTree(db.db, outbox, { ...key, grant });
         await confirmTree(db.db, key, 1);
-        await pause({ stage: "admission", pid: await pid(), id: result.bindingId });
+        if (expire) {
+          // Advance this grant past its deadline while admission still holds the row.
+          const changed = await db
+            .updateTable("device_delegations")
+            .set({
+              starts_at: sql`now()-interval '1 hour'`,
+              expires_at: sql`date_trunc('milliseconds',now())-interval '1 second'`,
+            })
+            .where("org_id", "=", orgId)
+            .where("id", "=", grant.id)
+            .returning("expires_at")
+            .executeTakeFirstOrThrow();
+          await pause({
+            stage: "expiring",
+            pid: await pid(),
+            id: result.bindingId,
+            expiresAt: changed.expires_at.getTime(),
+          });
+        } else await pause({ stage: "admission", pid: await pid(), id: result.bindingId });
         return result.bindingId;
       });
+      if (expire) return;
       await pause({ stage: "admitted" });
       await tx.run(async () => {
         const grant = await liveDelegation(db.db, { ...key, taskId: "task" });
