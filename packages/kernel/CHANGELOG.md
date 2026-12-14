@@ -1,5 +1,17 @@
 # @capybara-hq/kernel
 
+## 0.1.0-rc.186
+
+### Patch Changes
+
+- 86cebe4: Bind Slack inbound command echoes and direct message checks to a verified command. The host derives the target and message and consumes the command reference once.
+- 4279a90: Distinguish approval, input and general web links from account linking on channel cards.
+- 0a83c2f: Pin a trusted source fixture and its exact sensitive permissions in a disposable test kernel or dual replica harness.
+- d74e704: Allow test kernels and dual replicas to pin a source channel fixture to its local fake service.
+- b001599: Bind isolated model gateway requests to the approved platform origin, base path and individual endpoint name. Changing the prefix or selecting another named endpoint requires separate consent. Organization copies and overrides cannot use the platform route. Model provider isolation remains gated.
+- Updated dependencies [4279a90]
+  - @capybara-hq/plugin-sdk@0.1.0-rc.131
+
 ## 0.1.0-rc.185
 
 ### Minor Changes
