@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseDialInKernelFrame } from "@capybara-hq/plugin-sdk";
 import { afterEach, expect, it } from "vitest";
-import { settleLegacyOperations } from "../src/legacy-settlement.js";
+import { reapLegacyHosts, settleLegacyOperations } from "../src/legacy-settlement.js";
 import { writePrivate } from "../src/state.js";
 import { legacyJournal, proof } from "./helpers/legacy-journal.js";
 
@@ -40,7 +40,7 @@ it("refuses a surviving group without its original leader and checks exit after 
   expect(await verify()).toBe(false);
   expect(killed).toEqual([pid]);
   rows = [];
-  expect(await verify()).toBe(true);
+  expect(await verify()).toEqual({ proof: "sameBoot", operationIds: ["original"] });
 });
 it.runIf(process.platform === "linux")(
   "requires absence of the legacy Linux PID and group without signaling an ambiguous PID",
@@ -53,13 +53,13 @@ it.runIf(process.platform === "linux")(
     try {
       await once(child, "spawn");
       const pid = child.pid as number;
-      const dir = journal({ pid, token: "old", launchedAtMs: Date.now() });
+      const dir = journal({ pid, token: "old", launchedAtMs: 1 });
       const verify = () => settleLegacyOperations(dir, "d", "linux", proof(), "original");
       expect(await verify()).toBe(false);
       expect(child.signalCode).toBeNull();
       child.stdin.end();
       await exit;
-      expect(await verify()).toBe(true);
+      expect(await verify()).toEqual({ proof: "sameBoot", operationIds: ["original"] });
     } finally {
       child.stdin.end();
       await exit;
@@ -73,18 +73,21 @@ it("binds the exact debt and boot to a committed inventory across lost replies",
   const claim = proof();
   const verify = () => settleLegacyOperations(dir, "d", process.platform, claim, "credential");
   claim.evidence.operationIds.push("missing");
+  expect(await verify()).toEqual({ proof: "sameBoot", operationIds: ["original"] });
+  claim.evidence.operationIds = ["missing"];
   expect(await verify()).toBe(false);
+  claim.evidence.operationIds = ["original", "missing"];
   claim.evidence.operationIds.pop();
   const boot = claim.evidence.bootId;
   claim.evidence.bootId = "other";
   expect(await verify()).toBe(false);
   claim.evidence.bootId = boot;
-  expect(await verify()).toBe(true);
+  expect(await verify()).toEqual({ proof: "sameBoot", operationIds: ["original"] });
   expect(JSON.parse(readFileSync(file + ".settled", "utf8"))).toMatchObject({
     fence: claim.fence,
     operationIds: ["original"],
   });
-  expect(await verify()).toBe(true);
+  expect(await verify()).toEqual({ proof: "sameBoot", operationIds: ["original"] });
   writePrivate(file + ".rollback", JSON.stringify({ version: 1, entries: [] }));
   expect(await verify()).toBe(false);
   writePrivate(file, JSON.stringify({ version: 1, entries: [] }));
@@ -119,7 +122,7 @@ it.runIf(process.platform === "linux")(
       expect((await ended)[0]).toBe(0);
       expect(await verify()).toBe(false);
       writePrivate(done, "done");
-      await expect.poll(verify).toBe(true);
+      await expect.poll(verify).toEqual({ proof: "sameBoot", operationIds: ["original"] });
     } finally {
       writePrivate(done, "done");
       await ended;
@@ -135,7 +138,77 @@ it("rejects a challenge with missing or unprovable legacy host coverage", () => 
       65536,
     );
   expect(() => parse(undefined)).toThrow();
-  expect(() => parse({ ...evidence, operationIds: [] })).toThrow();
+  expect(() => parse({ ...evidence, operationIds: [] })).not.toThrow();
   expect(() => parse({ ...evidence, serviceIds: ["old.agents"] })).toThrow();
   expect(() => parse({ ...evidence, privateHostTags: ["owed"] })).toThrow();
+});
+
+it.runIf(process.platform === "linux")(
+  "reaps an exact Linux leader recorded at spawn and checks its actual exit",
+  async () => {
+    const child = spawn(process.execPath, ["-e", "process.stdin.resume()"], {
+      detached: true,
+      stdio: ["pipe", "ignore", "ignore"],
+    });
+    const launchedAtMs = Date.now();
+    const exit = once(child, "exit");
+    try {
+      await once(child, "spawn");
+      const dir = journal({ pid: child.pid, token: "legacy", launchedAtMs });
+      const claim = proof();
+      claim.evidence.operationIds.push("unmatched");
+      expect(await settleLegacyOperations(dir, "d", "linux", claim, "credential")).toEqual({
+        proof: "sameBoot",
+        operationIds: ["original"],
+      });
+      expect((await exit)[1]).toBe("SIGKILL");
+    } finally {
+      child.stdin.end();
+      await exit;
+    }
+  },
+);
+it("does not mistake UUID casing for a reboot or accept an empty same-boot set", async () => {
+  const dir = journal({ pid: 2147483000, token: "old", launchedAtMs: 10005 });
+  const claim = proof();
+  claim.evidence.bootId = claim.evidence.bootId.toUpperCase();
+  const verify = () => settleLegacyOperations(dir, "d", process.platform, claim, "original");
+  expect(await verify()).toEqual({ proof: "sameBoot", operationIds: ["original"] });
+  claim.evidence.operationIds = [];
+  expect(await verify()).toBe(false);
+  claim.evidence.bootId = "";
+  expect(await verify()).toBe(false);
+});
+
+it("uses exact launch evidence to clean a host without erasing its outstanding queue record", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "cap-host-debt-"));
+  dirs.push(dir);
+  const file = join(dir, "old.agents.json");
+  const token = "c".repeat(32),
+    pid = 1000001;
+  const row = { pid, pgid: pid, ppid: 1, startMs: 10000 };
+  let rows = [row],
+    signals = 0;
+  const verify = () =>
+    reapLegacyHosts(
+      dir,
+      {
+        list: async () => rows,
+        signal: () => {
+          signals++;
+        },
+        killGroup: () => {
+          rows = [];
+        },
+        pause: async () => {},
+      },
+      () => [{ pid, text: token }],
+    );
+  writePrivate(file, JSON.stringify({ ...row, token, startMs: 9000 }));
+  expect(await verify()).toBe(false);
+  expect(signals).toBe(0);
+  writePrivate(file, JSON.stringify({ ...row, token }));
+  expect(await verify()).toBe(true);
+  expect(signals).toBeGreaterThan(0);
+  expect(JSON.parse(readFileSync(file, "utf8")).token).toBe(token);
 });

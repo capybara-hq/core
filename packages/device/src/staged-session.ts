@@ -61,7 +61,7 @@ export interface StagedSessionState {
   draining: boolean;
   /** Set when a credential change replaced this state: it holds nothing and serves no socket. */
   discarded: boolean;
-  settling?: Promise<boolean>;
+  settling?: Promise<import("./legacy-settlement.js").SettlementResult>;
   admitted?: boolean;
   /** Closes each socket this state serves; a discard closes them all. */
   readonly sockets: Set<() => void>;
@@ -513,16 +513,25 @@ export function serveStagedSession(
           .then(async () => {
             if (state.discarded || state.admitted || state.running.size || !owner.settle)
               return false;
+            if (!bootId || bootId !== currentBootId()) return false as const;
             return owner.settle(envelope);
           })
-          .catch(() => false);
+          .catch(() => false as const);
         const task = state.settling;
         void task
-          .then((ok) => {
+          .then((result) => {
             if (state.settling === task) delete state.settling;
             if (state.discarded || state.admitted || socket.readyState !== socket.OPEN) return;
-            verified = ok;
-            send({ type: "settled", fence, challenge, ok });
+            verified =
+              !!result &&
+              (result.proof === "reboot" ||
+                result.operationIds.length === envelope.evidence.operationIds.length);
+            send({
+              type: "settled",
+              fence,
+              challenge,
+              ...(result ? { ok: true, ...result } : { ok: false }),
+            });
           })
           .catch(fail);
         return;

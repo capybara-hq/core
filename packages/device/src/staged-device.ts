@@ -10,6 +10,7 @@ import {
 } from "@capybara-hq/plugin-sdk";
 import type { DeviceFeature } from "@capybara-hq/plugin-sdk/device-protocol";
 import { RunningOperations } from "./activity.js";
+import { currentBootId } from "./boot-id.js";
 import { CommandLog } from "./command-log.js";
 import { forwardSocketPathFor, listConnections, machineDirOfConnection } from "./connections.js";
 import { ConsentStore, newConsentEpoch } from "./consent/consent-store.js";
@@ -22,7 +23,7 @@ import type { MacWorkerHandle, MacWorkerRequest } from "./exec/operation-worker.
 import { overlayUpperProblem } from "./exec/overlay-fs.js";
 import type { EnvironmentInputs, VerifiedRuntime } from "./exec/runtime-manifest.js";
 import { deviceSandboxHome, macUserTempDir, osRoots, RootGuard } from "./exec/shared.js";
-import { settleLegacyOperations } from "./legacy-settlement.js";
+import { reapLegacyHosts, settleLegacyOperations } from "./legacy-settlement.js";
 import {
   type FixedRules,
   fixedRules,
@@ -499,17 +500,24 @@ export function createStagedDevice(o: StagedDeviceOptions): StagedDevice {
       ]);
       await life.settle(signal);
       await life.checkSettled();
-      const hostsGone = sweep();
-      const commandsGone = await settleLegacyOperations(
+      if (proof.evidence.bootId.toLowerCase() === currentBootId()?.toLowerCase()) {
+        // Host debt remains with the gateway even if stopping a verified leader succeeds.
+        await reapLegacyHosts(hostRecordDir).catch(() => false);
+      }
+      const result = await settleLegacyOperations(
         stateDir,
         cred.deviceId,
         platform,
         proof,
         cred.credential,
       );
-      if (!hostsGone || !commandsGone || !original() || signal.aborted) return false;
-      life.endDrain("stop");
-      return true;
+      if (!result || !original() || signal.aborted) return false;
+      if (
+        result.proof === "reboot" ||
+        result.operationIds.length === proof.evidence.operationIds.length
+      )
+        life.endDrain("stop");
+      return result;
     },
     lower(lower, signal) {
       const run = reductions.then(async () => {

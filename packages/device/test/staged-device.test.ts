@@ -719,29 +719,57 @@ describe("staged connection (W3-M)", () => {
     expect(k.headers[0]?.authorization).toBe("Bearer cap_dev_a");
   });
 
-  it.each(["verified", "missing", "replaced"] as const)(
+  it.each(["verified", "missing", "replaced", "reboot", "reboot-replaced", "partial"] as const)(
     "settles before ready only with original evidence (%s)",
     async (kind) => {
       const k = await kernel();
       const cred = credential({ protocol: 8, connectUrl: k.url });
-      writeCredential(state, kind === "replaced" ? { ...cred, credential: "replacement" } : cred);
-      if (kind !== "missing") legacyJournal(state);
+      writeCredential(
+        state,
+        kind.endsWith("replaced") ? { ...cred, credential: "replacement" } : cred,
+      );
+      if (kind === "verified" || kind === "partial" || kind === "replaced") legacyJournal(state);
       const s = staged({ cred, log: () => {} });
-      const conn = connectStaged(s.device, { err: () => {}, bootId: null });
+      const conn = connectStaged(s.device, { err: () => {}, sleep: async () => {} });
       cleanups.push(() => {
         conn.stop();
         return conn.done;
       });
       await k.waitFor("hello", () => k.of("hello")[0]);
       const frame = { type: "settle", challenge: randomUUID(), ...proof() };
+      const actualBoot = frame.evidence.bootId;
+      if (kind.startsWith("reboot")) frame.evidence = { bootId: randomUUID(), operationIds: [] };
+      if (kind === "partial") frame.evidence.operationIds.push("absent");
       k.send(0, frame);
       const receipt = await k.waitFor("receipt", () => k.of("settled")[0]);
       expect(receipt).toEqual({
         challenge: frame.challenge,
         fence: frame.fence,
         type: "settled",
-        ok: kind === "verified",
+        ...(kind === "reboot"
+          ? { ok: true, proof: "reboot", bootId: actualBoot }
+          : kind === "verified" || kind === "partial"
+            ? { ok: true, proof: "sameBoot", operationIds: ["original"] }
+            : { ok: false }),
       });
+      if (kind === "partial" || kind === "reboot") {
+        k.sockets[0]?.terminate();
+        await k.waitFor("fresh hello", () => k.of("hello", 1)[0]);
+        const retry = { ...frame, challenge: randomUUID() };
+        if (kind === "partial") {
+          retry.fence = randomUUID();
+          retry.evidence = { bootId: actualBoot, operationIds: ["absent"] };
+        }
+        k.send(1, retry);
+        expect(await k.waitFor("fresh receipt", () => k.of("settled", 1)[0])).toEqual({
+          type: "settled",
+          fence: retry.fence,
+          challenge: retry.challenge,
+          ...(kind === "reboot"
+            ? { ok: true, proof: "reboot", bootId: actualBoot }
+            : { ok: false }),
+        });
+      }
       expect(s.launched).toEqual([]);
     },
   );

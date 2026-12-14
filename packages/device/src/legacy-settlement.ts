@@ -1,49 +1,108 @@
+import { execFileSync } from "node:child_process";
 import { lstatSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { DEVICE_SERVICE_ID_RE } from "@capybara-hq/plugin-sdk";
 import { currentBootId } from "./boot-id.js";
 import { macOrphanProcesses, type OrphanProcesses, reapOrphans } from "./exec/mac-orphans.js";
 import { digest } from "./exec/operation-types.js";
 import type { TrustedLaunchIdentity } from "./exec/operation-worker.js";
+import { type HostProcessRecord, readSweepProcesses } from "./services/host-launcher.js";
 import { writePrivate } from "./state.js";
 export interface SettlementProof {
   fence: string;
   evidence: { bootId: string; operationIds: string[] };
 }
-interface Member {
-  pid: number;
-  sid: number;
-  pgid: number;
-  state: string;
+export type SettlementResult =
+  | false
+  | { proof: "reboot"; bootId: string }
+  | { proof: "sameBoot"; operationIds: string[] };
+const bootUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+// Unlike the current guardian, the old worker only recorded the wall clock
+// immediately after spawn. Recover comparable start times from boot-relative ticks.
+function linuxProcesses(): OrphanProcesses {
+  const hz = Number(
+    execFileSync("/usr/bin/getconf", ["CLK_TCK"], { encoding: "utf8", timeout: 2000 }),
+  );
+  // /proc/uptime truncates to centiseconds. Use the lower bound of the boot
+  // epoch so rounding cannot make a just-spawned leader look newer than its launch.
+  const wall = Date.now();
+  const uptime = Number(readFileSync("/proc/uptime", "utf8").split(" ")[0]);
+  const elapsed = Date.now() - wall;
+  const origin = wall - 1000 * uptime - 10;
+  if (!(elapsed >= 0 && elapsed <= 50 && uptime > 0 && Number.isSafeInteger(hz) && hz > 0))
+    throw Error("Missing process clock");
+  return {
+    ...macOrphanProcesses,
+    async list() {
+      const rows = [];
+      for (const name of readdirSync("/proc")) {
+        if (!/^\d+$/.test(name)) continue;
+        try {
+          const stat = readFileSync("/proc/" + name + "/stat", "utf8");
+          const fields = stat.slice(stat.lastIndexOf(") ") + 2).split(" ");
+          if (fields[0] === "Z" || fields[0] === "X") continue;
+          const ppid = Number(fields[1]),
+            pgid = Number(fields[2]),
+            sid = Number(fields[3]),
+            ticks = Number(fields[19]);
+          if (!fields[0] || ![ppid, pgid, sid, ticks].every(Number.isSafeInteger))
+            throw Error("Incomplete process table");
+          // A member may move to another group within the detached launch session.
+          rows.push({
+            pid: Number(name),
+            ppid,
+            pgid: sid,
+            startMs: Math.floor(origin + (ticks * 1000) / hz),
+          });
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+        }
+      }
+      return rows;
+    },
+  };
 }
-function member(pid: number): Member | undefined {
+// A legacy host record can identify a process but cannot certify its durable queue.
+// Even a verified exit here never produces an operation or placement acknowledgement.
+export async function reapLegacyHosts(
+  dir: string,
+  processes: OrphanProcesses = macOrphanProcesses,
+  inspect = readSweepProcesses,
+) {
+  let files: string[];
   try {
-    const stat = readFileSync("/proc/" + pid + "/stat", "utf8");
-    const fields = stat.slice(stat.lastIndexOf(") ") + 2).split(" ");
-    const sid = Number(fields[3]),
-      pgid = Number(fields[2]);
-    if (!Number.isSafeInteger(sid) || !Number.isSafeInteger(pgid) || !fields[0])
-      throw Error("Incomplete process table");
-    return { pid, sid, pgid, state: fields[0] };
+    files = readdirSync(dir).filter(
+      (file) => file.endsWith(".json") && DEVICE_SERVICE_ID_RE.test(file.slice(0, -5)),
+    );
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
-    throw error;
+    return (error as NodeJS.ErrnoException).code === "ENOENT";
   }
-}
-// Legacy Linux identities have no start ticks. Check one whole process table, including
-// detached sessions and groups whose leaders exited. Never signal an ambiguous PID.
-function sessionsGone(ids: Set<number>) {
-  for (const name of readdirSync("/proc")) {
-    if (!/^\d+$/.test(name)) continue;
-    const m = member(Number(name));
+  if (!files.length) return true;
+  const rows = await processes.list(),
+    commands = inspect();
+  const matches = [];
+  for (const file of files) {
+    const record = JSON.parse(evidence(join(dir, file))) as HostProcessRecord;
+    const { pid, pgid, token, startMs } = record;
     if (
-      m &&
-      m.state !== "Z" &&
-      m.state !== "X" &&
-      (ids.has(m.sid) || ids.has(m.pgid) || ids.has(m.pid))
+      !Number.isSafeInteger(pid) ||
+      pid <= 1 ||
+      pid === process.pid ||
+      pgid !== pid ||
+      !Number.isSafeInteger(startMs) ||
+      !/^[0-9a-f]{32}$/.test(token)
     )
-      return false;
+      continue;
+    if (
+      !rows.some((r) => r.pid === pid && r.pgid === pid && r.startMs === startMs) ||
+      !commands.some((r) => r.pid === pid && r.text.includes(token))
+    )
+      continue;
+    matches.push({ identity: { pid, token, launchedAtMs: startMs }, admitBeforeMs: startMs });
   }
-  return true;
+  const exits = await reapOrphans(processes, matches);
+  return matches.length === files.length && exits.every(Boolean);
 }
 function evidence(path: string) {
   const stat = lstatSync(path);
@@ -58,7 +117,6 @@ interface OldEntry {
   state: string;
   admitBeforeMs: number;
   identity?: TrustedLaunchIdentity;
-  stop?: { outcome: string };
   output?: { locator: unknown; state: string };
 }
 interface Inventory {
@@ -111,19 +169,42 @@ export async function settleLegacyOperations(
   platform: NodeJS.Platform,
   proof: SettlementProof,
   credential: string,
-  processes: OrphanProcesses = macOrphanProcesses,
-) {
+  processes?: OrphanProcesses,
+): Promise<SettlementResult> {
   const { fence, evidence: owed } = proof;
+  const bootId = currentBootId();
   if (
-    !fence ||
     !credential ||
-    !owed?.bootId ||
-    owed.bootId !== currentBootId() ||
-    !owed.operationIds?.length ||
+    !fence ||
+    !bootId ||
+    !bootUuid.test(bootId) ||
+    !owed ||
+    !bootUuid.test(owed.bootId) ||
+    !Array.isArray(owed.operationIds) ||
     new Set(owed.operationIds).size !== owed.operationIds.length
   )
     return false;
   const path = join(dir, "operation-journal-" + digest(deviceId) + ".json");
+  const record = (result: Exclude<SettlementResult, false>, candidate?: string) => {
+    writePrivate(
+      path + ".settled",
+      JSON.stringify({
+        deviceId,
+        enrollment: digest(credential),
+        fence,
+        originalBoot: owed.bootId,
+        bootId,
+        candidate,
+        ...result,
+      }),
+    );
+    return result;
+  };
+  // Only the authenticated server chooses the original enrollment and snapshots
+  // all its debt. A reboot requires no journal access and cannot replay a queue.
+  if (bootId.toLowerCase() !== owed.bootId.toLowerCase())
+    return record({ proof: "reboot", bootId });
+  if (!owed.operationIds.length) return false;
   const text = evidence(path),
     floor = evidence(path + ".rollback");
   const current = inventory(text, deviceId),
@@ -147,9 +228,6 @@ export async function settleLegacyOperations(
     return false;
   const byId = new Map(current.entries.map((e) => [e.ref.operationId, e]));
   const prior = new Map(previous.entries.map((e) => [e.ref.operationId, e]));
-  // The original writer commits consumption before identity or exit. A one-sided
-  // record cannot establish the history of an operation selected by the server.
-  if (owed.operationIds.some((id) => !byId.has(id) || !prior.has(id))) return false;
   for (const e of current.entries) {
     const old = prior.get(e.ref.operationId);
     if (
@@ -163,75 +241,73 @@ export async function settleLegacyOperations(
     )
       return false;
   }
-  const mac = new Map<string, { identity: TrustedLaunchIdentity; admitBeforeMs: number }>();
-  const linux = new Set<number>();
-  let verified = true;
-  for (const journal of [current, previous]) {
-    for (const entry of journal.entries) {
+  if (platform !== "linux" && platform !== "darwin") return false;
+  const table = processes ?? (platform === "linux" ? linuxProcesses() : macOrphanProcesses);
+  const before = await table.list();
+  const candidates = [];
+  const seen = new Set<number>(),
+    ambiguous = new Set<number>();
+  for (const id of owed.operationIds) {
+    const e = byId.get(id),
+      old = prior.get(id);
+    if (!e || !old || !["running", "completed", "unknown"].includes(e.state)) continue;
+    const identity = e.identity ?? old.identity;
+    if (
+      !identity?.token ||
+      !Number.isSafeInteger(identity.pid) ||
+      identity.pid <= 1 ||
+      identity.pid === process.pid ||
+      !identity.launchedAtMs ||
+      !Number.isSafeInteger(identity.launchedAtMs) ||
+      identity.launchedAtMs <= 0
+    )
+      continue;
+    if (seen.has(identity.pid)) ambiguous.add(identity.pid);
+    seen.add(identity.pid);
+    const leader = before.find((row) => row.pid === identity.pid);
+    if (leader) {
+      const elapsed = identity.launchedAtMs - leader.startMs;
+      // ps truncates to whole seconds. Linux boot and start ticks each lose a fraction of a second.
       if (
-        !entry.identity &&
-        (entry.state === "completed" ||
-          entry.stop?.outcome === "stopped" ||
-          entry.stop?.outcome === "already-exited")
+        leader.pgid !== identity.pid ||
+        elapsed < 0 ||
+        elapsed >= (platform === "linux" ? 1000 : 2000)
       )
         continue;
-      if (
-        journal === previous &&
-        !entry.identity &&
-        entry.state === "consumed" &&
-        entry.ref.operationId &&
-        (byId.get(entry.ref.operationId)?.identity ||
-          byId.get(entry.ref.operationId)?.state === "completed")
-      )
-        continue;
-      const identity = entry.identity;
-      if (
-        !["running", "unknown", "consumed", "completed"].includes(entry.state) ||
-        !identity?.token ||
-        !Number.isSafeInteger(identity.pid) ||
-        identity.pid <= 1 ||
-        identity.pid === process.pid ||
-        !Number.isSafeInteger(entry.admitBeforeMs)
-      ) {
-        verified = false;
-        continue;
-      }
-      if (platform === "darwin") {
-        if (!Number.isSafeInteger(identity.launchedAtMs) || (identity.launchedAtMs ?? 0) <= 0) {
-          verified = false;
-          continue;
-        }
-        mac.set(identity.pid + "-" + identity.launchedAtMs, {
-          identity,
-          admitBeforeMs: entry.admitBeforeMs,
-        });
-      } else if (platform === "linux") {
-        if (!Number.isSafeInteger(identity.launchedAtMs) || (identity.launchedAtMs ?? 0) <= 0)
-          verified = false;
-        linux.add(identity.pid);
-      } else return false;
     }
+    candidates.push({ id, identity, admitBeforeMs: e.admitBeforeMs });
   }
-  if (linux.size && !sessionsGone(linux)) return false;
-  if (mac.size && !(await reapOrphans(processes, [...mac.values()])).every(Boolean)) return false;
+  const items = candidates.filter((c) => !ambiguous.has(c.identity.pid));
+  if (!items.length) return false;
+  // Revalidate the exact leader on every freeze snapshot. Never acquire a new
+  // leader after the first inspection, even when the PID has been recycled.
+  const starts = new Map(before.map((r) => [r.pid, r.startMs]));
+  const settled = await reapOrphans(
+    {
+      ...table,
+      async list() {
+        const rows = await table.list();
+        for (const row of rows)
+          if (seen.has(row.pid) && row.startMs !== starts.get(row.pid))
+            throw Error("Legacy leader changed");
+        return rows;
+      },
+    },
+    items,
+  );
+  const after = await table.list();
+  const operationIds = items
+    .filter(
+      ({ identity }, i) =>
+        settled[i] && !after.some((row) => row.pid === identity.pid || row.pgid === identity.pid),
+    )
+    .map((c) => c.id);
   if (
-    !verified ||
+    !operationIds.length ||
     evidence(path + ".decision") !== decisionBytes ||
     evidence(path) !== text ||
     evidence(path + ".rollback") !== floor
   )
     return false;
-  // A retry revalidates the inventory, boot and live exits before renewing this exact receipt.
-  writePrivate(
-    path + ".settled",
-    JSON.stringify({
-      deviceId,
-      enrollment: digest(credential),
-      fence,
-      bootId: owed.bootId,
-      operationIds: [...owed.operationIds].sort(),
-      candidate: decision.candidate,
-    }),
-  );
-  return true;
+  return record({ proof: "sameBoot", operationIds }, decision.candidate);
 }
