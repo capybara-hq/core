@@ -3,7 +3,7 @@
 The acceptance harness of the [isolation capacity design](../../../../docs/superpowers/specs/2026-12-04-isolation-capacity-design.md)
 (§8). It drives real kernel replicas through the real isolated host (supervisor, Engine guard and
 today's per-lane PostgreSQL gate) and compares each value with the D3 budgets. Plan task 1.1d
-built the `ci` profile; plan task 2.7a adds the `capacity` ramp (the `scale` profile follows).
+built the `ci` profile. Task 2.7a added the `capacity` ramp and 4.1f added `scale`.
 
 Both arms use the same `extensionHost.capacity` (plan task 1.2c). The harness selects the
 `standard` lane class explicitly and leaves the preset unchanged.
@@ -17,7 +17,7 @@ pnpm --filter @capybara-hq/testing isolation-load --profile ci --out /tmp/il
 
 | Option | Default | Meaning |
 | --- | --- | --- |
-| `--profile` | `ci` | `ci`, or `capacity` (a ramp: see [Capacity ramp](#capacity-ramp)) |
+| `--profile` | `ci` | `ci`, [capacity](#capacity-ramp) or [scale](../../../../docs/deploy/isolation-capacity.md) |
 | `--duration` | profile (`ci`: 5m) | Steady window per arm, e.g. `60s` for a control-only smoke run |
 | `--warmup` | profile (`ci`: 15s) | Warm-up per arm, supplies the control connector baseline |
 | `--cold-bursts` | profile (`ci`: 40) | Cold-grant probe bursts per arm |
@@ -246,6 +246,9 @@ Profiles are data (`profile.ts` validates them with zod), in `profiles/`:
   user-namespaced Engine, see [tools/ci/README.md](../../../../tools/ci/README.md).
 - **`capacity`**: one replica on one reference-class host, a ramp per workload mix (below). It
   replaces the old declared `full` profile.
+- **`scale`** runs synchronized reference steps on two or three hosts. For the disposable
+  PostgreSQL and Valkey, SSH agent setup, `--baseline` report and acceptance checks see
+  [Sizing isolated extensions](../../../../docs/deploy/isolation-capacity.md).
 
 The fairness report includes baseline and loaded member admission and dispatch timings on the
 replica carrying the heavy connector calls. The replica timestamps preflight, queue entry,
@@ -336,8 +339,7 @@ pnpm --filter @capybara-hq/testing isolation-load --profile capacity --mixes ref
 - **Splitting a long run.** `--mixes` runs a subset. Each mix's run time is in the report, so a full
   run can be split into several maintenance windows.
 - **PostgreSQL and Redis.** They run as containers on the same host. The per-lane PostgreSQL gate
-  connects through a local Unix socket, so an external PostgreSQL needs a local socket proxy; that
-  comes with the `scale` profile. `--postgres-host` and `--redis-host` describe the hosts in the
+  uses a local upstream Unix socket for capacity. Scale uses verified TLS to the shared server. `--postgres-host` and `--redis-host` describe the hosts in the
   report.
 - **Cold samples.** A window's cold p99 needs at least 100 cold samples; with fewer it is "no data",
   a miss. The harness sizes each step's cold probes so the 1-minute burst reaches that floor.

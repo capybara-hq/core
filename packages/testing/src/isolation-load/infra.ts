@@ -47,7 +47,7 @@ export interface IsolationStack {
   /** The guard's `stage`: the kernel's `extensionHost.isolation.socketDir`. */
   socketDir: string;
   /** The upstream PostgreSQL Unix socket the per-lane gates connect to. */
-  postgresSocket: string;
+  postgresSocket?: string;
   /** Packed fixture archives, the config entries of the isolated arm. */
   archives: string[];
   modelSha512: string;
@@ -176,6 +176,7 @@ async function startGuard(profile: IsolationProfile): Promise<ChildProcess> {
  * (in process, on the dedicated Engine), HAProxy in front of it and the packed fixtures.
  */
 export async function startInfra(opts: {
+  shared?: Pick<Infra, "pgAdminUrl" | "redisUrl"> | undefined;
   workDir: string;
   isolation?: IsolationProfile | undefined;
   splitHeavyUpstream?: boolean | undefined;
@@ -189,23 +190,29 @@ export async function startInfra(opts: {
   };
   try {
     let socketDir: string | undefined;
-    if (opts.isolation) {
+    if (opts.isolation && !opts.shared) {
       // Short path: Unix socket paths are limited to about 100 bytes.
       socketDir = await mkdtemp("/tmp/cil-pg-");
       await chmod(socketDir, 0o777);
     }
-    const [pg, redis] = await Promise.allSettled([
-      startPostgresContainer({ tuned: true, ...(socketDir !== undefined && { socketDir }) }).then(
-        (box) => {
-          stops.push(() => box.stop());
-          return box;
-        },
-      ),
-      startRedisContainer().then((box) => {
-        stops.push(() => box.stop());
-        return box;
-      }),
-    ]);
+    const [pg, redis] = opts.shared
+      ? ([
+          { status: "fulfilled", value: { url: opts.shared.pgAdminUrl } },
+          { status: "fulfilled", value: { url: opts.shared.redisUrl } },
+        ] as const)
+      : await Promise.allSettled([
+          startPostgresContainer({
+            tuned: true,
+            ...(socketDir !== undefined && { socketDir }),
+          }).then((box) => {
+            stops.push(() => box.stop());
+            return box;
+          }),
+          startRedisContainer().then((box) => {
+            stops.push(() => box.stop());
+            return box;
+          }),
+        ]);
     if (pg.status === "rejected") throw pg.reason;
     if (redis.status === "rejected") throw redis.reason;
     const diagnosticOptions = opts.diagnostics ? { diagnostics: true as const } : {};
@@ -229,7 +236,7 @@ export async function startInfra(opts: {
     const { model, channel, mcp } = upstream.ready;
 
     let isolation: IsolationStack | undefined;
-    if (opts.isolation && socketDir) {
+    if (opts.isolation) {
       isolation = await startIsolation(opts.isolation, socketDir, opts.workDir, stops);
     }
     return {
@@ -301,7 +308,7 @@ async function upstreamHost(engineSocket: string): Promise<string> {
 
 async function startIsolation(
   profile: IsolationProfile,
-  postgresSocketDir: string,
+  postgresSocketDir: string | undefined,
   workDir: string,
   stops: (() => Promise<unknown>)[],
 ): Promise<IsolationStack> {
@@ -337,7 +344,7 @@ async function startIsolation(
     image: profile.image,
     engineUrl: proxy.engineUrl,
     socketDir: join(profile.stateDirectory, "stage"),
-    postgresSocket: join(postgresSocketDir, ".s.PGSQL.5432"),
+    ...(postgresSocketDir && { postgresSocket: join(postgresSocketDir, ".s.PGSQL.5432") }),
     archives,
     modelSha512,
   };

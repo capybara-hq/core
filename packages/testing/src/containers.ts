@@ -130,7 +130,7 @@ export function isDisposableTestDatabase(url: string): boolean {
  * (`postgres` and the default one): split-mode kernels refuse a cluster with a database open to
  * PUBLIC, since extension logins are cluster-wide roles. The superuser test login still connects.
  */
-async function closePublicConnect(adminUrl: string): Promise<void> {
+export async function closePublicConnect(adminUrl: string): Promise<void> {
   const client = new pg.Client({ connectionString: adminUrl });
   await client.connect();
   try {

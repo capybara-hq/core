@@ -159,10 +159,11 @@ async function reconcileThroughWorkerPath(
   runtime: RuntimeDb,
   masterKey: string,
   names: string[],
+  redisUrl?: string,
 ): Promise<void> {
   const config = KernelConfigSchema.parse({
     db: { ...runtime, poolMax: 2 },
-    redis: { url: await reconcileRedisUrl() },
+    redis: { url: redisUrl ?? (await reconcileRedisUrl()) },
     masterKey,
     extensions: [],
     marketplaces: { official: { enabled: false } },
@@ -191,6 +192,7 @@ async function prepare(
   adminUrl: string,
   masterKey: string,
   inspect?: AfterMigrate,
+  redisUrl?: string,
 ): Promise<PreparedDb> {
   const packagedBootstrap = new URL("./db-roles.sql", import.meta.url);
   const bootstrap = await readFile(
@@ -265,7 +267,7 @@ async function prepare(
            SELECT unnest($1::text[]), 'active' ON CONFLICT (name) DO NOTHING`,
           [names],
         );
-        await reconcileThroughWorkerPath(runtime, sealingKey, names);
+        await reconcileThroughWorkerPath(runtime, sealingKey, names, redisUrl);
         const { rows } = await connection.query<{
           name: string;
           password_revision: number;
@@ -340,7 +342,7 @@ async function prepare(
 export async function prepareRlsTestDb(
   db: KernelConfig["db"],
   inspect?: AfterMigrate,
-  opts: { masterKey?: string } = {},
+  opts: { masterKey?: string; redisUrl?: string } = {},
 ): Promise<KernelConfig["db"]> {
   if (!inspect && db.rls !== "enforce" && !enforceTestRls()) return db;
   const masterKey = opts.masterKey ?? TEST_MASTER_KEY;
@@ -350,7 +352,7 @@ export async function prepareRlsTestDb(
       throw new Error("RLS fixtures require a disposable database allocated by the test harness");
     }
     const adminUrl = db.url;
-    ready = prepare(adminUrl, masterKey, inspect).then((prepared) => {
+    ready = prepare(adminUrl, masterKey, inspect, opts.redisUrl).then((prepared) => {
       setupByUrl.set(prepared.runtime.url, Promise.resolve(prepared));
       preparedByUrl.set(adminUrl, prepared.runtime);
       preparedByUrl.set(prepared.runtime.url, prepared.runtime);

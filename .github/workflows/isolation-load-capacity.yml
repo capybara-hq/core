@@ -1,0 +1,56 @@
+name: Isolation load capacity
+
+# Only protected runners with dedicated test engines and operator-managed SSH configuration.
+# Fresh containers only. Never reuse a deployment database, cache, network or data volume.
+on:
+  workflow_dispatch:
+    inputs:
+      mix:
+        description: Workload mix on the dedicated test engines with fresh services and no deployment volumes
+        type: choice
+        options: [reference, model-heavy, channel-heavy, connector-heavy, all]
+        default: reference
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: isolation-reference-hosts
+  cancel-in-progress: false
+
+jobs:
+  measure:
+    environment: isolation-reference
+    runs-on:
+      group: isolation-capacity
+    timeout-minutes: 1200
+    env:
+      OUT: ${{ github.workspace }}/isolation-capacity-${{ github.run_id }}-${{ github.run_attempt }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Measure a single replica with fresh PostgreSQL and Valkey
+        env:
+          MIX: ${{ inputs.mix }}
+        run: |
+          options=()
+          if [[ "$MIX" != all ]]; then options+=(--mixes "$MIX"); fi
+          pnpm --filter @capybara-hq/testing isolation-load --profile capacity --reference-host \
+            --out "$OUT" "${options[@]}"
+          jq -e '.status == "completed" and .replicas == 1 and .host.referenceClass and
+            (.mixes | length > 0) and all(.mixes[]; .sustainable.members > 0)' "$OUT/capacity-report.json"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: isolation-capacity
+          path: ${{ env.OUT }}/capacity-report.*
+          if-no-files-found: error

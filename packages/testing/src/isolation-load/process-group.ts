@@ -49,6 +49,10 @@ export class LoadProcessGroup {
     }),
   );
 
+  cancel() {
+    this.fail(new Error("Scale coordinator disconnected"));
+  }
+
   private fail(error: Error) {
     if (this.signal.aborted) return;
     this.abort.abort(error);

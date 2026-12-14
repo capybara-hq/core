@@ -310,7 +310,13 @@ export async function drive(opts: {
       return sample;
     };
     const call = arm
-      .call(replica, workload, inputs[workload](principal === "heavy", diagnosticId), account)
+      .call(
+        replica,
+        workload,
+        inputs[workload](principal === "heavy", diagnosticId),
+        account,
+        principal === "heavy" && member > 0,
+      )
       .then(
         (result) => {
           const timing = {

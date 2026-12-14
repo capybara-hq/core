@@ -35,6 +35,7 @@ import {
 } from "./report.js";
 import { summarizeResources, summarizeServiceProbes } from "./resource-diagnostics.js";
 import { checkSiblingRevocation, type RevocationResult } from "./revocation.js";
+import type { ScaleRound } from "./scale-round.js";
 import { writeStallReport } from "./stall-report.js";
 
 function sourceRevision(): { checkout: string | null; mainBase: string | null } {
@@ -91,6 +92,7 @@ export function judgeWindow(
 }
 
 export interface RunOptions {
+  scale?: ScaleRound;
   profile: IsolationLoadProfile;
   /** Directory for report.json, report.md, the per-arm samples and the kernel logs. */
   outDir: string;
@@ -300,6 +302,7 @@ export async function runIsolationLoad(options: RunOptions): Promise<RunResult> 
   );
   const infra: Infra = await startInfra({
     workDir: options.outDir,
+    shared: options.scale?.services,
     isolation,
     splitHeavyUpstream: options.splitHeavyUpstream,
     diagnostics: options.diagnostics,
@@ -313,6 +316,10 @@ export async function runIsolationLoad(options: RunOptions): Promise<RunResult> 
       );
     }
   }
+  const disconnected = options.scale?.peer.disconnected.signal;
+  const cancel = () => infra.processes.cancel();
+  disconnected?.addEventListener("abort", cancel, { once: true });
+  if (disconnected?.aborted) cancel();
   const services = await describeServices(infra.pgAdminUrl, infra.redisUrl);
   const arms: Partial<Record<ArmKind, ArmReport>> = {};
   // A ramp step judges the steady and the burst window separately (plan 2.7a).
@@ -326,6 +333,7 @@ export async function runIsolationLoad(options: RunOptions): Promise<RunResult> 
       log(`Starting the ${kind} arm (${replicas} replicas)`);
       const arm: Arm = await startArm({
         kind,
+        scale: options.scale,
         replicas,
         infra,
         workDir: options.outDir,
@@ -366,7 +374,16 @@ export async function runIsolationLoad(options: RunOptions): Promise<RunResult> 
           pid,
           phases: [],
         }));
+        let transition: Promise<void> | undefined;
         const onPhase = async (phase: Phase | null) => {
+          if (phase === "steady-a" && options.scale) {
+            await options.scale.sync(`steady-${kind}`);
+            if (options.scale.soak && kind === "isolated") {
+              transition = options.scale.roll(arm);
+              void transition.catch(() => {});
+            }
+          }
+          if (phase === "steady-b" && transition) await transition;
           const local = meter.transition(phase);
           if (local) driver.phases.push(local);
           const [fake, children, heavyFake] = await Promise.all([
@@ -525,7 +542,10 @@ export async function runIsolationLoad(options: RunOptions): Promise<RunResult> 
           ).length;
           await writeStallReport(options.outDir, heavyCalls);
         }
-        if (kind === "isolated") {
+        if (options.scale) await options.scale.sync(`drained-${kind}`);
+        if (kind === "isolated" && options.scale?.soak) {
+          await options.scale.authority(arm, infra);
+        } else if (kind === "isolated") {
           log("Checking revocation on the sibling replica");
           const databaseUrl = new URL(infra.pgAdminUrl);
           databaseUrl.pathname = `/${arm.database}`;
@@ -553,7 +573,11 @@ export async function runIsolationLoad(options: RunOptions): Promise<RunResult> 
 
     const offered = await runArm("control");
     if (isolation) {
-      await withRedis(infra.redisUrl, (redis) => redis.flushall());
+      if (options.scale) {
+        const target = new URL(infra.redisUrl);
+        target.pathname = `/${Number(target.pathname.slice(1)) + 1}`;
+        infra.redisUrl = target.href;
+      } else await withRedis(infra.redisUrl, (redis) => redis.flushall());
       await runArm("isolated");
     }
     const overhead =
@@ -637,6 +661,7 @@ export async function runIsolationLoad(options: RunOptions): Promise<RunResult> 
     const broken = brokenReason(report);
     return { report, ...(broken !== undefined && { broken }) };
   } finally {
+    disconnected?.removeEventListener("abort", cancel);
     await infra.stop();
   }
 }

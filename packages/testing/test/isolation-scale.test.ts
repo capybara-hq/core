@@ -1,0 +1,188 @@
+import { ModelError } from "@capybara-hq/plugin-sdk";
+import { describe, expect, it } from "vitest";
+import { parseCli } from "../src/isolation-load/cli.js";
+import { remoteError } from "../src/isolation-load/process-protocol.js";
+import { profileNamed } from "../src/isolation-load/profiles/index.js";
+import { measureTogether, runScale, scaleRamp } from "../src/isolation-load/scale.js";
+import {
+  agentToken,
+  aliases,
+  connectAgent,
+  listenAgent,
+} from "../src/isolation-load/scale-agent.js";
+import { ScaleRound } from "../src/isolation-load/scale-round.js";
+import { cleanup, rejectExternalServices } from "../src/isolation-load/scale-services.js";
+import { transitionEvidence } from "../src/isolation-load/scale-worker.js";
+
+describe("scale", () => {
+  it("runs one synchronized ladder across two loopback agents and bisects a single replica miss", async () => {
+    const servers = await Promise.all(
+      [0, 1].map(async (index) => {
+        const token = agentToken();
+        const seen: number[] = [];
+        const server = await listenAgent(token, async (peer) => {
+          for (;;) {
+            const request = await peer.read<{ members: number }>();
+            if (!request.members) return;
+            seen.push(request.members);
+            await peer.write({
+              members: request.members,
+              misses: index === 1 && request.members >= 2000 ? ["warm-p95"] : [],
+            });
+          }
+        });
+        expect(server.host).toBe("127.0.0.1");
+        const peer = await connectAgent(server.port, token);
+        return { server, peer, seen };
+      }),
+    );
+    try {
+      const result = await scaleRamp(
+        2,
+        1800,
+        { startMembers: 1000, growth: 2, maxSteps: 4, bisect: true },
+        async (members) =>
+          Promise.all(
+            servers.map(async ({ peer }) => {
+              await peer.write({ members });
+              return peer.read<{ members: number; misses: string[] }>();
+            }),
+          ),
+      );
+      expect(result.members).toBe(3000);
+      expect(result.ratio).toBeCloseTo(3000 / 3600);
+      expect(result.steadyRuns).toBe(60);
+      expect(result.burstRuns).toBe(90);
+      expect(servers.map((s) => s.seen)).toEqual([
+        [1000, 2000, 1500],
+        [1000, 2000, 1500],
+      ]);
+      expect(profileNamed("scale").replicas).toEqual([2, 3]);
+    } finally {
+      await Promise.all(
+        servers.map(async ({ peer, server }) => {
+          await peer.write({ members: 0 });
+          await server.done;
+          peer.close();
+        }),
+      );
+    }
+  });
+  it("does not reuse a token, accept a bad one or echo input", async () => {
+    const token = agentToken();
+    const server = await listenAgent(token, async (peer) => {
+      await peer.read();
+    });
+    const bad = agentToken();
+    await expect(connectAgent(server.port, bad)).rejects.toThrow(/^Scale connection closed$/);
+    const client = await connectAgent(server.port, token);
+    await expect(connectAgent(server.port, token)).rejects.toThrow();
+    await client.write("done");
+    await server.done;
+    client.close();
+  });
+  it("refuses an existing deployment before doing any work", () => {
+    for (const name of [
+      "CAPYBARA_DB__URL",
+      "CAPYBARA_REDIS__URL",
+      "CAPYBARA_TEST_PG_ADMIN_URL",
+      "PGHOST",
+      "DATABASE_URL",
+      "REDIS_URL",
+    ])
+      expect(() => rejectExternalServices({ [name]: "existing" })).toThrow(/external/);
+    expect(() => rejectExternalServices({})).not.toThrow();
+  });
+  it("rejects SSH options, duplicate hosts and non-reference counts", () => {
+    for (const arg of ["-oProxyCommand=x,a", "a,a", "a", "a,b,c,d", "a,b x"])
+      expect(() => aliases(arg)).toThrow();
+  });
+  it("fails closed on missing or mismatched replica data", async () => {
+    const config = { startMembers: 500, growth: 2, maxSteps: 2, bisect: true };
+    await expect(
+      scaleRamp(2, 500, config, async () => [{ members: 500, misses: [] }]),
+    ).rejects.toThrow();
+    await expect(scaleRamp(2, 0, config, async () => [])).rejects.toThrow();
+  });
+});
+
+it("synchronizes real round barriers over two independent agent sessions", async () => {
+  const seen: string[][] = [[], []];
+  const agents = await Promise.all(
+    seen.map(async (events, index) => {
+      const token = agentToken();
+      const server = await listenAgent(token, async (peer) => {
+        const { members } = await peer.read<{ members: number }>();
+        const round = new ScaleRound(
+          peer,
+          index,
+          2,
+          { pgAdminUrl: "", redisUrl: "", pgRttMs: 1 },
+          "",
+          false,
+          false,
+        );
+        const orgs = await round.sync("orgs", index === 0 ? ["one"] : []);
+        events.push(...orgs);
+        await round.sync("ready");
+        await peer.write({ stage: "measured", value: { members, misses: [] } });
+      });
+      return { server, peer: await connectAgent(server.port, token) };
+    }),
+  );
+  try {
+    const result = await measureTogether(
+      agents.map((a) => a.peer),
+      { task: "ramp", members: 500 },
+    );
+    expect(result.map((m) => m.members)).toEqual([500, 500]);
+    expect(seen).toEqual([["one"], ["one"]]);
+    await Promise.all(agents.map((a) => a.server.done));
+  } finally {
+    for (const a of agents) a.peer.close();
+  }
+});
+it("invalidates a rolling interval with a throughput dip even when calls complete", () => {
+  const interval = { event: "cutover", start: 5000, end: 7000 };
+  const good = {
+    workload: "model" as const,
+    issuedAt: 4800,
+    endedAt: 6800,
+    ok: true,
+    deltas: 40,
+    latencyMs: 2000,
+  };
+  expect(transitionEvidence([good], interval, 1, 20).pass).toBe(true);
+  expect(transitionEvidence([{ ...good, latencyMs: 3000 }], interval, 1, 20).pass).toBe(false);
+  expect(transitionEvidence([good], interval, 2, 20).pass).toBe(false);
+  expect(transitionEvidence([good, { ...good, ok: false }], interval, 1, 20).pass).toBe(false);
+});
+it("unwinds every resource in reverse order, even if a stop fails", async () => {
+  const seen: number[] = [];
+  const stack = [1, 2, 3].map((id) => async () => {
+    seen.push(id);
+    if (id === 2) throw new Error("sensitive");
+  });
+  await expect(cleanup(stack)).rejects.toThrow(/^Scale cleanup failed$/);
+  await cleanup(stack);
+  expect(seen).toEqual([3, 2, 1]);
+});
+it("requires the matching baseline path and keeps shortened ramps out of scale", () => {
+  expect(() => parseCli(["--profile", "scale"])).toThrow();
+  expect(() => parseCli(["--profile", "scale", "--baseline", "one", "--steady", "1s"])).toThrow();
+  expect(parseCli(["--profile", "scale", "--baseline", "one"])?.baseline).toBe("one");
+  expect(remoteError(new ModelError("aborted", "lost")).code).toBe("aborted");
+});
+
+it("refuses deployment database settings at scale entry before any SSH or file access", async () => {
+  const prior = process.env.CAPYBARA_DB__URL;
+  process.env.CAPYBARA_DB__URL = "existing-deployment";
+  try {
+    await expect(runScale("unused", "unused")).rejects.toThrow(
+      /^Scale refuses external database or cache configuration$/,
+    );
+  } finally {
+    if (prior === undefined) delete process.env.CAPYBARA_DB__URL;
+    else process.env.CAPYBARA_DB__URL = prior;
+  }
+});
