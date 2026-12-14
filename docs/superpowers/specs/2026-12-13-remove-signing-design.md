@@ -199,6 +199,25 @@ it. A compromised device sees prompts sent to it and can forge mirrored events i
 owner's external conversations. Keep mirrored content untrusted and external events out
 of model input. Neither reports nor mirrored options constitute human decisions.
 
+### Device continuity key — not an approval
+
+At enrollment the device generates an independent Ed25519 key pair. It keeps the private
+key in a mode-0600 file separate from login credentials across logout. The kernel pins
+only the public key to the authenticated org, device, owner and original enrollment.
+This evidence cannot log in, approve work, widen a grant or authorize a new placement.
+
+On re-enrollment, the kernel selects outstanding debt within that identity. A single-use
+challenge expires after 15 seconds. The proof binds the attempt, both enrollment IDs,
+both OS boot IDs and either the exact challenged work and proven subset or a reboot
+claim. Under lock the kernel verifies the proof and compares the outstanding debt with
+the challenged snapshot before committing. A verified boot change clears all local
+debt on that original enrollment. On the same boot only exact proven stops settle.
+A fresh credential, an echoed challenge or a missing key proves nothing.
+
+The device deletes the key on local erasure or after the kernel confirms final settlement.
+If continuity evidence is lost, the owner can retire the work as uncertain. No old command
+is replayed. These keys are independent of the removed owner passkeys.
+
 ### Host process containment (amendment of 2026-12-14)
 
 Reviewed platform host services must keep every descendant in containment. Plugin review
