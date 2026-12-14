@@ -1030,9 +1030,30 @@ describe("delivery reliability", () => {
     // the person's next message is taken, and both are delivered in order
     const next = await send(id, { text: "still there?" });
     expect(next.statusCode, next.body).toBe(202);
-    await release();
-    await waitFor(async () => (await echoes(id)).length === 2, 30_000, "both delivered");
+    const log = k.app.get(EventLog);
+    const append = log.appendInReport.bind(log);
+    let polled = false;
+    const poll = vi.spyOn(log, "appendInReport").mockImplementation(async (...args) => {
+      const report = await append(...args);
+      if (args[0] === id && !polled && callsOf(id, "send").length > 0) {
+        polled = true;
+        // Force the switch change and its delayed poll into the first send's mirror write.
+        await setFixtureExtensionEnabled(k, raw, orgId, EXT, false);
+        await setFixtureExtensionEnabled(k, raw, orgId, EXT, true);
+      }
+      return report;
+    });
+    try {
+      await release();
+      await waitFor(async () => (await echoes(id)).length === 2, 30_000, "both delivered");
+      expect(polled).toBe(true);
+    } finally {
+      poll.mockRestore();
+    }
     expect(callsOf(id, "start")).toHaveLength(1);
+    const ids = callsOf(id, "send").map((c) => c.args.messageId);
+    expect(ids[0]).toEqual(expect.any(String));
+    expect(new Set(ids).size).toBe(1);
     expect(callsOf(id, "send").map((c) => c.args.text)).toEqual(["still there?"]);
   });
 
