@@ -94,6 +94,6 @@ export function fixture() {
       if (!g) throw new Error("missing grant");
       return g;
     };
-    return { tx, db, outbox, grant };
+    return { tx, db, outbox, grant, url: pg.url, raw };
   };
 }

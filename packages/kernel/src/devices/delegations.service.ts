@@ -42,6 +42,9 @@ export class Delegations {
       .orderBy("conversation_id")
       .orderBy("task_id")
       .orderBy("revision", "desc")
+      .orderBy(sql`revoked_at IS NULL`, "desc")
+      .orderBy("created_at", "desc")
+      .orderBy("id", "desc")
       .execute();
     return {
       delegations: rows.map((r) => ({
@@ -111,6 +114,9 @@ export class Delegations {
       .select(["id", "revision", "revoked_at", "expires_at", "scope"])
       .where(taskId ? "task_id" : "conversation_id", "=", taskId ?? conversationId ?? "")
       .orderBy("revision", "desc")
+      .orderBy(sql`revoked_at IS NULL`, "desc")
+      .orderBy("created_at", "desc")
+      .orderBy("id", "desc")
       .limit(1)
       .forUpdate()
       .executeTakeFirst();

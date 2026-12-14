@@ -621,7 +621,7 @@ export const OUTBOX_JOBS = {
       "Consume only the matching enrollment and revision at the head of the reduction queue after an exact receipt.",
     processedIn: "packages/kernel/src/runtime/maintenance.ts",
     opts: {
-      attempts: 15,
+      attempts: 5,
       backoff: { type: "exponential", delay: 2000 },
       removeOnComplete: true,
       removeOnFail: true,

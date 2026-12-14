@@ -101,8 +101,8 @@ export async function trackExec(
     .updateTable("device_work_bindings")
     .set({
       status,
-      updated_at: new Date(),
-      ...(status === "stopped" && { stopped_at: new Date() }),
+      updated_at: sql`clock_timestamp()`,
+      ...(status === "stopped" && { stopped_at: sql<Date>`clock_timestamp()` }),
       ...(status === "background-running" && {
         acked_revision: sql<number>`coalesce(acked_revision,1)`,
       }),
@@ -113,5 +113,26 @@ export async function trackExec(
     .where("tag", "=", row.tag)
     .where("status", "!=", "stopped");
   if (status !== "stopped") q = q.where("status", "!=", "stopping");
-  await q.execute();
+  const changed = await q.returning("id").executeTakeFirst();
+  if (status === "stopped" && changed)
+    await db
+      .deleteFrom("device_work_dependencies")
+      .where("org_id", "=", row.org_id)
+      .where("binding_id", "=", changed.id)
+      .execute();
+  if (
+    status === "stopped" &&
+    !changed &&
+    row.instance_machine_id &&
+    row.state === "revoked" &&
+    row.revoke_acknowledged
+  )
+    await db
+      .deleteFrom("device_enrollment_debts")
+      .where("org_id", "=", row.org_id)
+      .where("device_id", "=", row.device_id)
+      .where("machine_id", "=", row.instance_machine_id)
+      .where("instance_id", "=", row.instance_id)
+      .where("tag", "=", row.tag)
+      .execute();
 }

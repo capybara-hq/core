@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import {
+  isSandboxGoneError,
   parseLowerCeilingAck,
   parseMachineConsent,
   parseRefreshAck,
@@ -107,10 +108,18 @@ export class GrantWorker {
         if (job.kind === "refresh") {
           if (!impl.refreshDeadline || !deadline) throw deferred();
           const refresh = { work, deadline };
-          parseRefreshAck(
-            await impl.refreshDeadline(handle, structuredClone(refresh), signal),
-            refresh,
-          );
+          try {
+            parseRefreshAck(
+              await impl.refreshDeadline(handle, structuredClone(refresh), signal),
+              refresh,
+            );
+          } catch (error) {
+            // A missing target is not a stop receipt. Fence the exact revision
+            // before requesting its tombstone, including a possibly queued launch.
+            if (!isSandboxGoneError(error)) throw error;
+            await this.prepare(job, true);
+            return;
+          }
         } else {
           if (!impl.stopTree || work.treeId === undefined) throw deferred();
           parseTreeStop(await impl.stopTree(handle, { ...work }, signal), work);
@@ -163,7 +172,12 @@ export class GrantWorker {
     const due = job.kind === "expiry" ? expiresAt : reminderAt(expiresAt);
     // Alternate IDs so an early delivery cannot deduplicate its successor against the active job.
     if (now.getTime() < due)
-      return owe(this.outbox, job, new Date(due), jobId?.endsWith("-early") ? "later" : "early");
+      return owe(
+        this.outbox,
+        job,
+        new Date(Math.max(due, Date.now() + 1000)),
+        jobId?.endsWith("-early") ? "later" : "early",
+      );
     const accountId = g.account_id;
     if (now.getTime() >= expiresAt) {
       await this.db
@@ -241,7 +255,7 @@ export class GrantWorker {
       .where("placement_id", "=", k.placementId)
       .where("status", "!=", "stopped")
       .executeTakeFirst();
-    if (debt) throw deferred();
+    if (debt) return;
     if (!resuming && p.status !== "retired") return p.status;
     // Explicit retirement archives uncertainty. It never authorizes replacement.
     // Check current consent for the desired digest, then R6 revalidates at ensure.
@@ -267,7 +281,7 @@ export class GrantWorker {
       .executeTakeFirst();
   }
   @Transactional()
-  private async prepare(job: Extract<GrantJob, { kind: "refresh" | "stop" }>) {
+  private async prepare(job: Extract<GrantJob, { kind: "refresh" | "stop" }>, gone = false) {
     const { orgId, deviceId } = job;
     const device = await this.lock(job);
     if (!device) return;
@@ -312,6 +326,10 @@ export class GrantWorker {
       return;
     const now = await databaseNow(this.db.db);
     if (job.kind === "refresh") {
+      if (gone) {
+        await stopBinding(this.db.db, this.outbox, b, "refresh_target_gone");
+        return;
+      }
       if (!b.deadline) return;
       if (b.deadline <= now) {
         await stopBinding(this.db.db, this.outbox, b, "expired");
@@ -376,6 +394,7 @@ export class GrantWorker {
       .where("revoked_at", "is", null)
       .where("legacy_settlement_fence", "is", null)
       .executeTakeFirstOrThrow();
+    if (m.id !== b.machine_id || parseMachineConsent(m.consent).epoch !== b.epoch) return;
     if (job.kind === "refresh" && m.pending_ceiling_reductions.length) throw deferred();
     const who = { orgId, deviceId, accountId: b.account_id };
     if (command) {
@@ -455,11 +474,25 @@ export class GrantWorker {
       .where("m.device_id", "=", job.deviceId)
       .where("m.revoked_at", "is", null)
       .executeTakeFirst();
-    if (current?.handle?.id !== instance) return;
+    if (current?.handle?.id !== instance) {
+      if (job.kind === "stop") {
+        await this.db
+          .deleteFrom("device_enrollment_debts")
+          .where("org_id", "=", job.orgId)
+          .where("device_id", "=", job.deviceId)
+          .where("machine_id", "=", machineId)
+          .where("id", "=", job.id)
+          .where("instance_id", "=", instance)
+          .where("tree_id", "is not", null)
+          .execute();
+      }
+      return;
+    }
     const b = await this.binding(job);
     if (
       !b ||
       b.instance_id !== instance ||
+      b.machine_id !== machineId ||
       b.status === "stopped" ||
       (b.status === "stopping") !== (job.kind === "stop")
     )
@@ -476,6 +509,12 @@ export class GrantWorker {
       .where("org_id", "=", job.orgId)
       .where("id", "=", b.id)
       .execute();
+    if (job.kind === "stop")
+      await this.db
+        .deleteFrom("device_work_dependencies")
+        .where("org_id", "=", job.orgId)
+        .where("binding_id", "=", b.id)
+        .execute();
   }
   async lower(job: Reduction) {
     const pending = await this.reduction(job);

@@ -18,8 +18,23 @@ const dueBinding = sql<boolean>`updated_at<=now()-interval '1 minute' AND (
   ${abandonedLaunch} OR ${withdrawnTree} OR (tree_id IS NOT NULL AND status='stopping')
   OR (status NOT IN ('stopping','stopped') AND deadline IS NOT NULL
     AND (deadline<=now() OR revision>coalesce(acked_revision,1))))`;
-const duePlacement = sql<boolean>`updated_at<=now()-interval '1 minute' AND (
-  status IN ('sealed','retiring','retired') OR (status='installing' AND rotation_from IS NOT NULL))`;
+const duePlacement = sql<boolean>`updated_at<=now()-interval '1 minute'
+  AND NOT EXISTS (SELECT FROM capybara.device_work_bindings b
+    WHERE b.org_id=device_service_placements.org_id AND b.device_id=device_service_placements.device_id
+      AND b.placement_id=device_service_placements.placement_id AND b.status<>'stopped')
+  AND (status IN ('sealed','retiring') OR (
+    (status='retired' OR (status='installing' AND rotation_from IS NOT NULL))
+    AND EXISTS (SELECT FROM capybara.device_owner_consents c
+      JOIN capybara.device_machines m ON m.org_id=c.org_id AND m.device_id=c.device_id AND m.id=c.machine_id
+      JOIN capybara.device_owner_consents enabled ON enabled.org_id=c.org_id AND enabled.device_id=c.device_id
+        AND enabled.machine_id=c.machine_id AND enabled.epoch=c.epoch AND enabled.kind='hostServices'
+        AND enabled.revoked_at IS NULL
+      WHERE c.org_id=device_service_placements.org_id AND c.device_id=device_service_placements.device_id
+        AND m.revoked_at IS NULL AND m.consent->>'epoch'=c.epoch AND m.consent->>'hostServices'='true'
+        AND c.revoked_at IS NULL AND c.kind='service'
+        AND c.service=device_service_placements.extension||'.'||device_service_placements.service
+        AND c.files_digest=coalesce(device_service_placements.next_spec->>'digest',device_service_placements.digest))))`;
+const prunable = sql<boolean>`status='stopped' AND stopped_at<now()-interval '10 minutes'`;
 @Injectable()
 export class GrantRepair {
   constructor(
@@ -36,16 +51,29 @@ export class GrantRepair {
     const orgs = await asPlatform("find pending device grant deliveries", () =>
       sql<{ org_id: string }>`
  SELECT org_id FROM capybara.device_delegations WHERE revoked_at IS NULL AND expires_at<=now()+interval '15 minutes' AND (expires_at<=now() OR reminded_revision IS DISTINCT FROM revision)
- UNION SELECT org_id FROM capybara.device_work_bindings WHERE ${dueBinding}
+ UNION SELECT org_id FROM capybara.device_work_bindings WHERE ${dueBinding} OR ${prunable}
  UNION SELECT org_id FROM capybara.device_service_placements WHERE ${duePlacement}
  UNION SELECT org_id FROM capybara.device_machines WHERE revoked_at IS NULL AND pending_ceiling_reductions!='[]'::jsonb`.execute(
         this.db.db,
       ),
     );
-    for (const { org_id } of orgs.rows) await withOrgScope(org_id, () => this.repair(org_id));
+    for (const { org_id } of orgs.rows) {
+      try {
+        await withOrgScope(org_id, () => this.repair(org_id));
+      } catch {
+        this.log.warn("Device grant sweep failed for organization", { orgId: org_id });
+      }
+    }
   }
   @Transactional()
   async repair(orgId: string) {
+    // Preserve person-mode markers and the command journal. Neither is an
+    // attribute of a disposable, conclusively stopped binding.
+    await sql`WITH page AS (
+      SELECT id FROM capybara.device_work_bindings WHERE org_id=${orgId} AND ${prunable}
+      ORDER BY stopped_at,id LIMIT 500 FOR UPDATE SKIP LOCKED
+    ) DELETE FROM capybara.device_work_bindings b USING page
+      WHERE b.org_id=${orgId} AND b.id=page.id`.execute(this.db.db);
     const grants = await this.db
       .selectFrom("device_delegations")
       .select([

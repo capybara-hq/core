@@ -21,9 +21,73 @@ export async function retirementSnapshot(
   const { orgId, deviceId, accountId } = who;
   const active = machines.find((m) => !m.revoked_at);
   const legacy = machines.find((m) => m.legacy_settlement_fence);
-  const operationIds = await snapshotOwedOperations(db, orgId, deviceId, accountId);
+  // A replacement may itself have incurred debt. Present one original enrollment
+  // at a time and never retire a replacement's work under an older confirmation.
+  const journal = await snapshotOwedOperations(db, orgId, deviceId, accountId);
+  const detached =
+    !legacy &&
+    (await db
+      .selectFrom("device_enrollment_debts")
+      .select("machine_id")
+      .where("org_id", "=", orgId)
+      .where("device_id", "=", deviceId)
+      .where("account_id", "=", accountId)
+      .orderBy("machine_id")
+      .limit(1)
+      .executeTakeFirst());
+  const detachedId = detached ? detached.machine_id : undefined;
+  const enrollmentDebts = detachedId
+    ? await db
+        .selectFrom("device_enrollment_debts")
+        .selectAll()
+        .where("org_id", "=", orgId)
+        .where("device_id", "=", deviceId)
+        .where("account_id", "=", accountId)
+        .where("machine_id", "=", detachedId)
+        .orderBy("id")
+        .forUpdate()
+        .execute()
+    : [];
+  const operationIds = detachedId
+    ? (
+        await db
+          .selectFrom("sandbox_operation_intents")
+          .select("operation_id")
+          .where("org_id", "=", orgId)
+          .where("device_id", "=", deviceId)
+          .where("instance_machine_id", "=", detachedId)
+          .where("operation_id", "=", sql<string>`ANY(${journal}::text[])`)
+          .orderBy("operation_id")
+          .execute()
+      ).map((row) => row.operation_id)
+    : journal;
   const hosts = await snapshotLegacyHostDebt(db, orgId, deviceId);
-  if (!legacy && !operationIds.length && !hosts.services.length && !hosts.privateHosts.length)
+  if (detachedId) {
+    hosts.services = [];
+    const tagged = await db
+      .selectFrom("sandbox_operation_intents")
+      .select("tag")
+      .where("org_id", "=", orgId)
+      .where("device_id", "=", deviceId)
+      .where("instance_machine_id", "=", detachedId)
+      .where(
+        "tag",
+        "=",
+        sql<string>`ANY(${hosts.privateHosts.flatMap((h) => h.kill_tags ?? [])}::text[])`,
+      )
+      .execute();
+    const originalTags = new Set(tagged.map((t) => t.tag));
+    hosts.privateHosts = hosts.privateHosts.filter(
+      (h) => h.kill_tags?.length && h.kill_tags.every((tag) => originalTags.has(tag)),
+    );
+  }
+  if (
+    !enrollmentDebts.length &&
+    !legacy &&
+    !operationIds.length &&
+    !hosts.services.length &&
+    !hosts.privateHosts.length
+  )
     return;
   const tags = [...new Set(hosts.privateHosts.flatMap((h) => h.kill_tags ?? []))].sort();
   const operations = await db
@@ -74,6 +138,7 @@ export async function retirementSnapshot(
   if (placements.length !== placementIds.length) return;
   const origins = new Set<string>();
   if (legacy) origins.add(legacy.id);
+  if (detachedId) origins.add(detachedId);
   for (const p of placements) {
     const service = hosts.services.find(
       (h) =>
@@ -101,6 +166,7 @@ export async function retirementSnapshot(
   if (!machineId && machines.length) return;
   const original = machines.find((m) => m.id === machineId && m.account_id === accountId);
   if (machineId && !original) return;
+  if (detachedId && !original?.revoked_at) return;
   const instance = await db
     .selectFrom("device_instances as d")
     .select([
@@ -159,6 +225,7 @@ export async function retirementSnapshot(
         .execute()
     : [];
   const evidence = {
+    enrollmentDebts,
     bindings,
     dependencies,
     requiresSignIn,
@@ -179,6 +246,8 @@ export async function retirementSnapshot(
     (!replacement && !legacy?.revoked_at && legacy?.legacy_settlement_fence) ||
     createHash("sha256").update(JSON.stringify(evidence)).digest("hex");
   return {
+    detachedId,
+    enrollmentDebts,
     bindings,
     dependencies,
     requiresSignIn,
@@ -203,6 +272,18 @@ export async function retireBindings(
   snapshot: NonNullable<Awaited<ReturnType<typeof retirementSnapshot>>>,
 ) {
   const { orgId, deviceId } = who;
+  if (snapshot.detachedId) {
+    const removed = await db
+      .deleteFrom("device_enrollment_debts")
+      .where("org_id", "=", orgId)
+      .where("device_id", "=", deviceId)
+      .where("machine_id", "=", snapshot.detachedId)
+      .where("account_id", "=", who.accountId)
+      .where("id", "=", sql<string>`ANY(${snapshot.enrollmentDebts.map((b) => b.id)}::text[])`)
+      .executeTakeFirstOrThrow();
+    if (removed.numDeletedRows !== BigInt(snapshot.enrollmentDebts.length))
+      throw new Error("Enrollment debt changed");
+  }
   if (snapshot.bindings.length) {
     const removed = await db
       .deleteFrom("device_work_bindings")

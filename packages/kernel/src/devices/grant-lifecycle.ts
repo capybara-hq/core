@@ -13,6 +13,7 @@ import { audit } from "../identity/audit.js";
 import type { OutboxService } from "../infra/outbox/outbox.service.js";
 import { OPERATION_REVOKE } from "../sandbox/operation-revoke.js";
 import { type LiveDelegation, liveDelegation } from "./live-delegation.js";
+import { readEnrollment } from "./owner-consent.js";
 
 type Db = KernelSchemaDb;
 type Owed = Pick<OutboxService, "add">;
@@ -118,7 +119,7 @@ async function lockGrant(db: Db, g: LiveDelegation, required: Required) {
     .where("id", "=", g.id)
     .where("revision", "=", g.revision)
     .where("revoked_at", "is", null)
-    .forUpdate()
+    .forShare()
     .executeTakeFirst();
   const current =
     row &&
@@ -154,6 +155,25 @@ export async function bindWork(
       throw new Error("Device grant owner mismatch");
     await lockGrant(db, grant, required);
   }
+  const origin = await readEnrollment(db, key);
+  if (
+    !origin ||
+    (grant &&
+      (origin.machineId !== grant.scope.machineId || origin.ceiling.epoch !== grant.scope.epoch))
+  )
+    throw new Error("Device enrollment changed before dispatch");
+  if ("tag" in work) {
+    const intent = await db
+      .selectFrom("sandbox_operation_intents")
+      .select("instance_machine_id")
+      .where("org_id", "=", orgId)
+      .where("device_id", "=", deviceId)
+      .where("tag", "=", work.tag)
+      .where("instance_id", "=", instanceId)
+      .executeTakeFirstOrThrow();
+    if (intent.instance_machine_id !== origin.machineId)
+      throw new Error("Command enrollment changed");
+  }
   const required_scope = JSON.stringify(required);
   const until = Math.min(
     grant?.expiresAt.getTime() ?? Infinity,
@@ -168,6 +188,8 @@ export async function bindWork(
       conversation_id: conversationId,
       task_id: grant?.taskId ?? null,
       instance_id: instanceId,
+      machine_id: origin.machineId,
+      epoch: origin.ceiling.epoch,
       id: randomUUID(),
       required_scope,
       status: "dispatching",
@@ -246,7 +268,7 @@ export async function sealPlacement(
       status: "sealed",
       rotation_from: null,
       reservations: LOCAL_AGENT_PLACEMENT_TREE_LIMIT,
-      updated_at: new Date(),
+      updated_at: sql`clock_timestamp()`,
     })
     .where("org_id", "=", k.orgId)
     .where("device_id", "=", k.deviceId)
@@ -335,8 +357,12 @@ export async function reserveTree(
     .executeTakeFirstOrThrow();
   const pk = { orgId, deviceId, extension, placementId, service };
   const p = await placement(db, pk).executeTakeFirstOrThrow();
+  const enrollment = await readEnrollment(db, k);
   if (
     p.account_id !== k.accountId ||
+    !enrollment ||
+    enrollment.machineId !== p.machine_id ||
+    enrollment.ceiling.epoch !== p.epoch ||
     (grant && (p.machine_id !== grant.scope.machineId || p.epoch !== grant.scope.epoch))
   )
     throw new Error("Placement owner changed");
@@ -414,7 +440,7 @@ export async function confirmTree(db: Db, k: TreeKey, revision: number) {
   if (b?.status !== "dispatching" || revision !== 1) return false;
   await db
     .updateTable("device_work_bindings")
-    .set({ status: "running", acked_revision: revision, updated_at: new Date() })
+    .set({ status: "running", acked_revision: revision, updated_at: sql`clock_timestamp()` })
     .where("org_id", "=", k.orgId)
     .where("id", "=", b.id)
     .execute();
@@ -435,7 +461,7 @@ export async function stopBinding(db: Db, outbox: Owed, b: Binding, reason: stri
   const { org_id: orgId, device_id: deviceId, id, revision } = b;
   await db
     .updateTable("device_work_bindings")
-    .set({ status: "stopping", stop_reason: reason, updated_at: new Date() })
+    .set({ status: "stopping", stop_reason: reason, updated_at: sql`clock_timestamp()` })
     .where("org_id", "=", orgId)
     .where("id", "=", id)
     .execute();
@@ -446,10 +472,9 @@ export async function stopBinding(db: Db, outbox: Owed, b: Binding, reason: stri
   }
   await audit(db, {
     orgId,
-    actorAccountId: b.account_id,
     action: "device.work_stop_owed",
     target: id,
-    detail: { deviceId, revision, reason },
+    detail: { deviceId, ownerAccountId: b.account_id, revision, reason },
   });
 }
 
@@ -534,7 +559,7 @@ export async function changeAuthority(
       .executeTakeFirstOrThrow();
     await db
       .updateTable("device_work_bindings")
-      .set({ revision, deadline: limit.expires_at, updated_at: new Date() })
+      .set({ revision, deadline: limit.expires_at, updated_at: sql`clock_timestamp()` })
       .where("org_id", "=", orgId)
       .where("id", "=", b.id)
       .execute();
@@ -546,7 +571,11 @@ export async function changeAuthority(
 async function fenceCommand(db: Db, outbox: Owed, b: Binding, reason: string) {
   const changed = await db
     .updateTable("sandbox_operation_intents")
-    .set({ state: "revoked", outcome_unknown: true, updated_at: new Date() })
+    .set({
+      state: "revoked",
+      outcome_unknown: sql<boolean>`state <> 'admitted'`,
+      updated_at: sql`clock_timestamp()`,
+    })
     .where("org_id", "=", b.org_id)
     .where("device_id", "=", b.device_id)
     .where("instance_id", "=", b.instance_id)

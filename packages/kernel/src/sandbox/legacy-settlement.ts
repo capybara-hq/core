@@ -53,11 +53,25 @@ async function finishOperations(
   retired: boolean,
   owner?: string,
   provenIds = operationIds,
+  detachedId?: string,
 ): Promise<void> {
-  const locked =
+  const all =
     owner === undefined
       ? await snapshotLegacyOperations(db, orgId, deviceId)
       : await snapshotOwedOperations(db, orgId, deviceId, owner);
+  const locked = detachedId
+    ? (
+        await db
+          .selectFrom("sandbox_operation_intents")
+          .select("operation_id")
+          .where("org_id", "=", orgId)
+          .where("device_id", "=", deviceId)
+          .where("instance_machine_id", "=", detachedId)
+          .where("operation_id", "=", sql<string>`ANY(${all}::text[])`)
+          .orderBy("operation_id")
+          .execute()
+      ).map((r) => r.operation_id)
+    : all;
   if (locked.length !== operationIds.length || locked.some((id, i) => id !== operationIds[i]))
     throw new Error("The device's owed work changed during settlement");
   const ids = [...new Set(provenIds)];
@@ -135,6 +149,16 @@ export function retireOwedOperations(
   deviceId: string,
   accountId: string,
   operationIds: string[],
+  detachedId?: string,
 ): Promise<void> {
-  return finishOperations(db, orgId, deviceId, operationIds, true, accountId);
+  return finishOperations(
+    db,
+    orgId,
+    deviceId,
+    operationIds,
+    true,
+    accountId,
+    operationIds,
+    detachedId,
+  );
 }

@@ -217,7 +217,7 @@ export class PermissionCeilingWrites {
         "=",
         required(subject.rootConversationId),
       );
-    for (const row of await candidates.forUpdate().execute()) {
+    for (const row of await candidates.orderBy("operation_id").forUpdate().execute()) {
       if (typeof revoke === "function" && !revoke(row.rules, row)) continue;
       await this.revokeIntent(row);
     }

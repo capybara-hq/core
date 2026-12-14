@@ -41,6 +41,7 @@ import { afterCommit } from "../infra/database/after-commit.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import {
   TransactionHost,
+  withOrderedLocks,
   withTransactionFencePrelude,
 } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
@@ -1227,7 +1228,30 @@ export class ConversationsService {
     archived: boolean,
   ): Promise<ConversationView> {
     const { deviceId } = await this.owned(orgId, conversationId, accountId);
-    const view = await this.writeArchive(orgId, conversationId, accountId, archived, deviceId);
+    const view = await withOrderedLocks(
+      async () => {
+        if (archived && deviceId) {
+          await this.db
+            .selectFrom("devices")
+            .select("id")
+            .where("org_id", "=", orgId)
+            .where("id", "=", deviceId)
+            .forNoKeyUpdate()
+            .executeTakeFirstOrThrow();
+          await this.ceilings.lock({ orgId, deviceId }, "device");
+          await this.db
+            .selectFrom("device_machines")
+            .select("id")
+            .where("org_id", "=", orgId)
+            .where("device_id", "=", deviceId)
+            .orderBy("id")
+            .forUpdate()
+            .execute();
+          await assertDeviceSettled(this.db.db, orgId, deviceId);
+        }
+      },
+      () => this.writeArchive(orgId, conversationId, accountId, archived, deviceId),
+    );
     await this.eventLog.publishChanged(conversationId, "archived");
     return view;
   }
@@ -1240,25 +1264,6 @@ export class ConversationsService {
     archived: boolean,
     deviceId: string | null,
   ): Promise<ConversationView> {
-    if (archived && deviceId) {
-      await this.db
-        .selectFrom("devices")
-        .select("id")
-        .where("org_id", "=", orgId)
-        .where("id", "=", deviceId)
-        .forNoKeyUpdate()
-        .executeTakeFirstOrThrow();
-      await this.ceilings.lock({ orgId, deviceId }, "device");
-      await this.db
-        .selectFrom("device_machines")
-        .select("id")
-        .where("org_id", "=", orgId)
-        .where("device_id", "=", deviceId)
-        .orderBy("id")
-        .forUpdate()
-        .execute();
-      await assertDeviceSettled(this.db.db, orgId, deviceId);
-    }
     const row = await this.db
       .updateTable("conversations")
       .set({ archived_at: archived ? sql<Date>`now()` : null })
@@ -1506,7 +1511,7 @@ export class ConversationsService {
     if (subject.deviceId) {
       const grants = await this.db
         .updateTable("device_delegations")
-        .set({ revoked_at: new Date(), revoked_reason: "conversation_deleted" })
+        .set({ revoked_at: sql`clock_timestamp()`, revoked_reason: "conversation_deleted" })
         .where("org_id", "=", orgId)
         .where("conversation_id", "=", conversationId)
         .where("revoked_at", "is", null)

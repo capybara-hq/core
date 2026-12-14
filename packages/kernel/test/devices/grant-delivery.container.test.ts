@@ -184,7 +184,7 @@ it("delivers one reminder, ignores stale deadlines and waits for the exact last 
       extension: "local-agents",
       service: "agents",
     };
-    await expect(worker.process(rotation)).rejects.toThrow();
+    await worker.process(rotation);
     expect(retire).not.toHaveBeenCalled();
     const next = { ...grant, revision: 2, expiresAt: new Date(job.expiresAt + 60000) };
     await a.tx.run(async () => {
@@ -215,7 +215,7 @@ it("delivers one reminder, ignores stale deadlines and waits for the exact last 
     await worker.process({ ...binding, kind: "stop", deviceId: "wrong" });
     expect(stopTree).not.toHaveBeenCalled();
     await expect(worker.process({ ...binding, kind: "stop" })).rejects.toThrow();
-    await expect(worker.process(rotation)).rejects.toThrow();
+    await worker.process(rotation);
     wrong = false;
     await worker.process({ ...binding, kind: "stop" });
     await worker.process({ ...binding, kind: "stop" });

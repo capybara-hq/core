@@ -963,7 +963,8 @@ export class SandboxOperationIntents {
       .where("revoke_acknowledged", "=", false)
       .where("state", "=", "revoked")
       .executeTakeFirst();
-    if (updated.numUpdatedRows) await trackExec(this.db.db, row, "stopped");
+    if (updated.numUpdatedRows)
+      await trackExec(this.db.db, { ...row, revoke_acknowledged: true }, "stopped");
     if (updated.numUpdatedRows) await finish?.();
   }
 
@@ -1075,8 +1076,9 @@ export class SandboxOperationIntents {
       .where("device_id", "=", deviceId)
       .where("org_id", "=", device.org_id)
       .where(where)
-      .returning(["operation_id", "method"])
+      .returningAll()
       .execute();
+    for (const row of rows) await trackExec(this.db.db, row, "stopping");
     // A revoked start never gets its exact ref: its task would keep running and hold its
     // `maxTasks` slot forever. It ends now, in the revocation's transaction; the exact revoke (the
     // operation tombstone) stays owed below, so the possibly launched process is still cancelled.
@@ -1199,6 +1201,7 @@ export class SandboxOperationIntents {
         ),
       )
       .executeTakeFirst();
+    if (updated.numUpdatedRows) await trackExec(this.db.db, row, "stopping");
     return updated.numUpdatedRows > 0n;
   }
 }

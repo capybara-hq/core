@@ -16,6 +16,7 @@ import {
   oweHostServicesStopOnDevice,
   oweHostServicesStopOnDevices,
 } from "../device-access/host-service-stop.js";
+import { detachEnrollment } from "../devices/enrollment-debt.js";
 import { changeAuthority } from "../devices/grant-lifecycle.js";
 import { audit } from "../identity/audit.js";
 import { sha256Hex } from "../identity/hash.js";
@@ -643,6 +644,14 @@ export class DialInMachines {
       .forNoKeyUpdate()
       .executeTakeFirstOrThrow();
     await this.ceilings.lock({ orgId: device.org_id, deviceId }, "device");
+    await this.db
+      .selectFrom("device_machines")
+      .select("id")
+      .where("org_id", "=", device.org_id)
+      .where("device_id", "=", deviceId)
+      .where("revoked_at", "is", null)
+      .forUpdate()
+      .execute();
     if (reason === "replaced") await assertDeviceSettled(this.db.db, device.org_id, deviceId);
     await revokeEnrollmentPermissions(this.db.db, this.outbox, device.org_id, deviceId);
     await this.ceilings.publishLocked({ orgId: device.org_id, deviceId }, "device", true, true);
@@ -658,6 +667,7 @@ export class DialInMachines {
     await this.networks.invalidate(device.org_id, deviceId);
     if (!row) return null;
     const machineId = row.id;
+    await detachEnrollment(this.db.db, { orgId: device.org_id, deviceId, machineId });
     afterCommit(() => this.disconnect(deviceId, machineId, reason));
     return machineId;
   }
@@ -699,6 +709,8 @@ export class DialInMachines {
       true,
       true,
     );
+    await this.revokeDelegations(machine.org_id, deviceId, "logout");
+    await detachEnrollment(this.db.db, { orgId: machine.org_id, deviceId, machineId });
     await this.networks.invalidate(machine.org_id, deviceId);
     afterCommit(() => this.disconnect(deviceId, machineId, "revoked", { stop: false }));
     return true;
@@ -765,6 +777,7 @@ export class DialInMachines {
       .execute();
     await this.networks.invalidate(orgId, deviceId);
     await this.revokeDelegations(orgId, deviceId, "logout");
+    await detachEnrollment(this.db.db, { orgId, deviceId, machineId });
     await oweHostServicesStopOnDevices(this.db.db, this.outbox, { orgId, deviceIds: [deviceId] });
     await audit(this.db.db, {
       actorAccountId: revokedBy ?? machine.accountId,

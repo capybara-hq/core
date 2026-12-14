@@ -297,6 +297,7 @@ export class OwnerDecisions {
     const archive = {
       ...detail,
       ...hosts,
+      enrollmentDebts: snapshot.enrollmentDebts,
       operationIds,
       operations,
       placements,
@@ -356,6 +357,7 @@ export class OwnerDecisions {
       target: deviceId,
       detail: {
         ...detail,
+        enrollmentDebts: snapshot.enrollmentDebts,
         operationIds,
         operations,
         placements,
@@ -376,7 +378,7 @@ export class OwnerDecisions {
         })),
       },
     });
-    await retireOwedOperations(db, orgId, deviceId, accountId, operationIds);
+    await retireOwedOperations(db, orgId, deviceId, accountId, operationIds, snapshot.detachedId);
     await retireBindings(db, this.outbox, who, snapshot);
     await finishLegacyHostDebt(db, orgId, deviceId, hosts, "retire");
     const withdrawn = replacement
