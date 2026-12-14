@@ -28,6 +28,7 @@ import {
   type HostSnapshot,
   hostMetricsReport,
   type MetricPoint,
+  observedServingClasses,
   principalDeferrals,
 } from "../src/isolation-load/host-metrics.js";
 import {
@@ -1371,6 +1372,21 @@ describe("sibling-replica revocation check", () => {
 });
 
 describe("isolated host metrics (task 1.2c)", () => {
+  it("records observed serving classes by plugin without inferring a class from auto", () => {
+    const gauge = (lane_class: string, value: number): MetricPoint => ({
+      name: "capybara.isolation.lanes",
+      attributes: labels({ plugin: "isolation-load-model", lane_class }),
+      value,
+    });
+    const observed = observedServingClasses([
+      snapshot(500, 1, 1),
+      { at: 1000, points: [gauge("control", 1), gauge("standard", 0), gauge("stream", 2)] },
+      { at: 2000, points: [gauge("stream", 1), { ...gauge("standard", 1), name: "other" }] },
+    ]);
+    expect(observed).toEqual({ [plugin]: ["standard"], "isolation-load-model": ["stream"] });
+    expect(observedServingClasses([])).toEqual({});
+  });
+
   it("reads the steady window's counters, histograms and gauges from the snapshots", () => {
     const snapshots = [
       snapshot(500, 1, 0),

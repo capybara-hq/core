@@ -16,6 +16,7 @@ import {
   referenceHostProblem,
 } from "./environment.js";
 import { describeServices } from "./host.js";
+import { observedServingClasses } from "./host-metrics.js";
 import { type Infra, startInfra, upstreamUrls } from "./infra.js";
 import { joinMcpTraffic, type McpTraffic } from "./member-stages.js";
 import { startMonitor } from "./monitor.js";
@@ -459,6 +460,16 @@ export async function runIsolationLoad(options: RunOptions): Promise<RunResult> 
           await writeFile(
             join(options.outDir, `upstream-${kind}.jsonl`),
             traffic.map((visit) => JSON.stringify(visit)).join("\n"),
+          );
+        }
+        if (kind === "isolated" && capacity.laneClass === "auto") {
+          const manifest = {
+            requested: capacity.laneClass,
+            observedByPlugin: observedServingClasses(measured.host),
+          };
+          await writeFile(
+            join(options.outDir, "lane-manifest.json"),
+            JSON.stringify(manifest, null, 2),
           );
         }
         // Raw cgroup counters, so lane CPU can be recomputed over any interval from the artifact.
