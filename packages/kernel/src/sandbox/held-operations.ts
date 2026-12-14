@@ -42,6 +42,7 @@ export interface ExecPresentation {
   lowered: string;
   projectRefusal?: string;
   hint: string;
+  deferHint: boolean;
 }
 type PresentExec = (result: ExecResult) => Promise<ExecPresentation>;
 type ExecArgs = Omit<ExecRequest, "background" | "rules" | "tag" | "actor" | "deadline"> & {

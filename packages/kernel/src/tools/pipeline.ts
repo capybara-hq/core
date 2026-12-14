@@ -1870,12 +1870,13 @@ export class ToolPipeline {
       cfg.sandbox.limits.maxCommandSeconds,
     );
     const spilled = await spillIfLarge(
-      result.text,
+      recorded.archive?.content ?? result.text,
       {
-        spillChars: Math.min(cfg.tools.outputSpillChars, BASH_SPILL_CHARS),
+        spillChars: recorded.archive ? 0 : Math.min(cfg.tools.outputSpillChars, BASH_SPILL_CHARS),
         previewChars: cfg.tools.outputPreviewChars,
       },
-      (content) =>
+      async (content) =>
+        recorded.archive ??
         this.deps.outputs.save({
           orgId: ctx.orgId,
           conversationId: ctx.conversationId,
@@ -1886,6 +1887,7 @@ export class ToolPipeline {
     );
     return {
       ...spilled,
+      content: spilled.content + result.deferredHint,
       isError: result.isError,
       contentTypes: ["text"],
       view: result.view,
@@ -4419,6 +4421,7 @@ export class ToolPipeline {
             orgId: ctx.orgId,
             conversationId: ctx.conversationId,
             callId,
+            ...(toolKey === "Bash" && { bashRunId: ctx.runId }),
             content: c,
           }),
       );

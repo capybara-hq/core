@@ -686,8 +686,9 @@ export function recoveredBashResult(
       saved?.notices ?? [],
       formatExec(r, ms / 1000, saved?.clamped ?? ms < asked, recorded.workspace) +
         lowered +
-        (saved?.hint ?? ""),
+        (saved?.deferHint ? "" : (saved?.hint ?? "")),
     ),
+    deferredHint: saved?.deferHint ? saved.hint : "",
     isError: r.timedOut || r.exitCode === null || saved?.projectRefusal !== undefined,
     view: commandView(input.description, r),
     display: commandDisplay(input.command, r, ms / 1000),
@@ -773,6 +774,7 @@ export function sandboxBashTool(deps: SandboxToolDeps): BuiltinTool {
           clamped: ms < askedMs,
           lowered: timeoutReduction(requested, maxMs),
           ...(projectRefusal && { projectRefusal }),
+          deferHint: deviceId !== "" && ownerNetworkOf(r).asks.length > 0,
           hint: projectRefusal ? `\n[sandbox] ${projectRefusal}` : sandboxDenialHint(r, facts),
         };
         return saved;
@@ -806,8 +808,13 @@ export function sandboxBashTool(deps: SandboxToolDeps): BuiltinTool {
       // pipeline shows to the person. It never becomes part of the result the model sees.
       const loginCode = parseDeviceCode(`${r.stdout}\n${r.stderr}`);
       const seconds = ms / 1000;
-      const reported = blocked.length > 0 && deviceId !== "";
-      const { clamped, lowered, projectRefusal, hint } = saved ?? (await present(r, notices));
+      const {
+        clamped,
+        lowered,
+        projectRefusal,
+        hint,
+        deferHint: reported,
+      } = saved ?? (await present(r, notices));
       const denialHint: DenialHint = {
         full: hint,
         afterAddressFact: sandboxDenialHint(r, facts, true),

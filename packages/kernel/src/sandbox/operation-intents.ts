@@ -753,10 +753,28 @@ export class SandboxOperationIntents {
     }
     if (row.method !== "exec" || !value || typeof value !== "object" || "$expired" in value)
       return uncertain;
-    const { timeoutMs, presentation } =
-      (row.input as { timeoutMs?: number; presentation?: ExecPresentation } | null) ?? {};
+    const { timeoutMs, presentation, outputId } =
+      (row.input as {
+        timeoutMs?: number;
+        presentation?: ExecPresentation;
+        outputId?: string;
+      } | null) ?? {};
+    // An approval can force a spill below the usual output threshold. Only the
+    // archive reserved by this invocation is evidence that the spill happened.
+    const archive = outputId
+      ? await this.db
+          .selectFrom("tool_outputs")
+          .select(["id", "content", "size_chars as sizeChars", "line_count as lineCount"])
+          .where("org_id", "=", key.orgId)
+          .where("conversation_id", "=", key.conversationId)
+          .where("call_id", "=", key.callId)
+          .where("id", "=", outputId)
+          .where("expires_at", ">", sql<Date>`now()`)
+          .executeTakeFirst()
+      : undefined;
     return {
       kind: "completed" as const,
+      archive,
       result: parseExecResult(operationResult(value)),
       workspace: rootsOf(row.instance_handle).workspace,
       presentation,

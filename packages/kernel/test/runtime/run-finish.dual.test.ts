@@ -35,6 +35,7 @@ afterAll(async () => {
 async function orphan(
   state: "completed" | "dispatching" | "admitted",
   input: unknown = { command: "echo recorded", description: "Show output" },
+  spillSize?: number,
 ) {
   const seed = await seedConversation(raw);
   const { conversationId, accountId, orgId } = seed;
@@ -44,19 +45,27 @@ async function orphan(
   const log = a.app.get(EventLog);
   await sql`INSERT INTO capybara.runs(id, conversation_id, trigger_account_id, status, agent_version, trigger_seq)
     VALUES (${runId}, ${conversationId}, ${accountId}, 'running', 1, 1)`.execute(raw);
+  const outputId = randomUUID();
   const result = {
-    stdout: "durable stdout",
+    stdout: spillSize ? "x".repeat(spillSize) : "durable stdout",
     stderr: "",
-    exitCode: 0,
+    exitCode: spillSize ? 1 : 0,
     timedOut: false,
     truncated: false,
   };
+  if (spillSize) {
+    const text = result.stdout + "\n[exit code: 1]";
+    await sql`INSERT INTO capybara.tool_outputs (id,org_id,conversation_id,call_id,content,size_chars,line_count,expires_at)
+      VALUES (${outputId},${orgId},${conversationId},${callId},${text},${text.length},2,now()+interval '1 day')`.execute(
+      raw,
+    );
+  }
   await sql`INSERT INTO capybara.sandbox_operation_intents
     (operation_id, org_id, account_id, device_id, conversation_id, run_id, call_id, ordinal,
      method, input_hash, input, epochs, provider, provider_version, deadline, retain_until, state,
      execution_id, result, tag, rules, instance_id, instance_created_at, instance_handle)
     VALUES (${operationIdFor({ claim: { runId }, callId, ordinal: 0 })}, ${orgId}, ${accountId}, 'device',
-      ${conversationId}, ${runId}, ${callId}, 0, 'exec', 'hash', '{}', '{}', 'fake', '1', now(),
+      ${conversationId}, ${runId}, ${callId}, 0, 'exec', 'hash', ${JSON.stringify(spillSize ? { outputId, presentation: { deferHint: true, hint: "\n[sandbox] Denied", notices: [], lowered: "", clamped: false } } : {})}::jsonb, '{}', 'fake', '1', now(),
       now() + interval '1 day', ${state}, 'lost', ${state === "completed" ? JSON.stringify(result) : null}::jsonb,
       ${deviceExecTag(Date.now(), randomUUID())}, '{}', 'instance', now(), '{"id":"instance"}')`.execute(
     raw,
@@ -83,6 +92,7 @@ async function orphan(
     ]),
   );
   return {
+    outputId,
     abort: () => scoped(() => a.app.get(RunQueue).abortIfOrphaned(conversationId, runId, null)),
     resume: () =>
       scoped(() =>
@@ -121,6 +131,16 @@ async function orphan(
   };
 }
 
+it.each([20000, 32000])("recovers the network refusal after a %i character spill", async (size) => {
+  const run = await orphan("completed", undefined, size);
+  if (size === 20000) await run.resume();
+  expect(await run.abort()).toBe(true);
+  await run.check({
+    isError: false,
+    outputId: run.outputId,
+    content: expect.stringMatching(/\[sandbox\] Denied$/),
+  });
+});
 const completed = {
   content: expect.stringContaining("durable stdout"),
   isError: false,
