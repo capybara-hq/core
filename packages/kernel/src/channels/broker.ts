@@ -713,7 +713,7 @@ export function channelAuthority(env: Environment) {
     close: () => {
       lifetime.abort();
       uploads.clear();
-      commands.clear();
+      commands.close();
     },
     async webhook(request: ChannelWebhookRequest) {
       telegramIdentityAvailable = false;

@@ -785,6 +785,34 @@ describe("Slack inbound slash commands", () => {
       a.close();
     }
   });
+  it("cannot rearm a consumed trigger when Slack redelivers the envelope", async () => {
+    const { request, frames, calls, a } = harness("channel.connect");
+    const clock = vi.spyOn(performance, "now").mockReturnValue(0);
+    try {
+      const opened = await a.broker.openSocket();
+      const read = opened.socket[Symbol.asyncIterator]();
+      const envelope = JSON.stringify({
+        type: "slash_commands",
+        envelope_id: "same",
+        payload: cmd,
+      });
+      frames.push(envelope, envelope, envelope);
+      await read.next();
+      clock.mockReturnValue(2500);
+      await request(echo, ref);
+      clock.mockReturnValue(5499);
+      await read.next();
+      await expect(request(echo, ref)).rejects.toThrow();
+      expect(calls).toHaveLength(2);
+      clock.mockReturnValue(5500);
+      await read.next();
+      await request(echo, ref);
+      expect(calls).toHaveLength(3);
+    } finally {
+      clock.mockRestore();
+      a.close();
+    }
+  });
   it("only accepts the command after its Slack socket envelope is read", async () => {
     const { request, frames, calls, a } = harness("channel.connect");
     try {

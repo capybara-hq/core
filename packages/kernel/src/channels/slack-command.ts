@@ -25,6 +25,14 @@ const lifetimeMs = 3000;
 
 export class SlackCommands {
   private readonly pending = new Map<string, Action>();
+  // Keep only IDs after consumption, including across socket reconnects within this authority.
+  private readonly used = new Map<string, number>();
+
+  close() {
+    this.clear();
+    this.used.clear();
+  }
+
   clear(socket?: ExtensionWebSocket) {
     for (const [id, a] of this.pending) if (!socket || a.socket === socket) this.pending.delete(id);
   }
@@ -35,7 +43,14 @@ export class SlackCommands {
     const { trigger_id, channel_id, user_id, command: name, text } = parsed.data;
     const now = performance.now();
     for (const [id, a] of this.pending) if (a.expires <= now) this.pending.delete(id);
-    if (this.pending.size >= maxPending || this.pending.has(trigger_id)) return;
+    for (const [id, expires] of this.used) if (expires <= now) this.used.delete(id);
+    // Reserve room for a tombstone at admission. Never evict a live ID under load.
+    if (
+      this.pending.size + this.used.size >= maxPending ||
+      this.pending.has(trigger_id) ||
+      this.used.has(trigger_id)
+    )
+      return;
     const expires = now + lifetimeMs;
     if (channel_id.startsWith("D")) {
       this.pending.set(trigger_id, {
@@ -108,6 +123,7 @@ export class SlackCommands {
     )
       return;
     this.pending.delete(id);
+    this.used.set(id, performance.now() + lifetimeMs);
     return action.body;
   }
 }
