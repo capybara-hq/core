@@ -1737,6 +1737,33 @@ async function running(opts: { wrap?: (h: Handler) => Handler } = {}) {
   return { me, m, machine: open[open.length - 1] as FakeDialInMachine };
 }
 
+/** Capture the live placement before revocation removes it from ordinary stop delivery. */
+async function captureHostDebt(m: Machine) {
+  const p = await db
+    .selectFrom("device_service_placements")
+    .select(["placement_id", "epoch"])
+    .where("org_id", "=", orgId)
+    .where("device_id", "=", m.deviceId)
+    .where("machine_id", "=", m.machineId)
+    .executeTakeFirstOrThrow();
+  const debts = () =>
+    db
+      .selectFrom("device_enrollment_debts")
+      .select(["placement_id", "machine_id", "service", "epoch"])
+      .where("org_id", "=", orgId)
+      .where("device_id", "=", m.deviceId)
+      .execute();
+  const expected = [{ ...p, machine_id: m.machineId, service: KEY }];
+  return async () => {
+    expect(await debts()).toEqual(expected);
+    expect(await placements(m.deviceId)).toEqual([]);
+    await inOrg(() =>
+      k.app.get(HostServiceAccess).deliverOwedStops({ orgId, deviceId: m.deviceId }),
+    );
+    expect(await debts()).toEqual(expected);
+  };
+}
+
 /**
  * Records the device's placements before a delivery that can find an owed stop.
  */
@@ -2076,32 +2103,14 @@ describe("owed host service stops", () => {
 
   it("deleting a device closes the machine and preserves the original host debt", async () => {
     const { me, m, machine } = await running();
-    const p = await db
-      .selectFrom("device_service_placements")
-      .select(["placement_id", "epoch"])
-      .where("org_id", "=", orgId)
-      .where("device_id", "=", m.deviceId)
-      .executeTakeFirstOrThrow();
+    const expectDebtPreserved = await captureHostDebt(m);
     const res = await me.req({
       method: "DELETE",
       url: `/api/v1/orgs/${orgId}/devices/${m.deviceId}`,
     });
     expect(res.statusCode, res.body).toBe(202);
     expect((await machine.closed).reason).toMatch(/deleted/);
-    const debts = () =>
-      db
-        .selectFrom("device_enrollment_debts")
-        .select(["placement_id", "machine_id", "service", "epoch"])
-        .where("org_id", "=", orgId)
-        .where("device_id", "=", m.deviceId)
-        .execute();
-    const expected = [{ ...p, machine_id: m.machineId, service: KEY }];
-    expect(await debts()).toEqual(expected);
-    expect(await placements(m.deviceId)).toEqual([]);
-    await inOrg(() =>
-      k.app.get(HostServiceAccess).deliverOwedStops({ orgId, deviceId: m.deviceId }),
-    );
-    expect(await debts()).toEqual(expected);
+    await expectDebtPreserved();
   });
 
   it("removing the person from the org owes their host services' stop", async () => {
@@ -2124,7 +2133,7 @@ describe("owed host service stops", () => {
 
   it("disabling the account revokes the live socket and owes its host service stop", async () => {
     const { me, m, machine } = await running();
-    const seen = spyOnDelivery(m.deviceId);
+    const expectDebtPreserved = await captureHostDebt(m);
     // An unrelated stop job can scan this placement before account disable commits.
     await inOrg(() => k.app.get(HostServiceAccess).deliverOwedStops({ orgId }));
     const res = await (await superAdmin())({
@@ -2133,20 +2142,13 @@ describe("owed host service stops", () => {
       payload: { status: "disabled" },
     });
     expect(res.statusCode, res.body).toBe(200);
-    await waitFor(async () => seen.length > 0, 30_000, "delivery owed");
-    expect(seen[0]).toEqual([expect.objectContaining({ stop_owed_at: expect.any(Date) })]);
-    // A terminal close stops the real program's services (staged-device.test.ts).
-    // If the close beat the service acknowledgement, the stop must remain owed.
     expect(await machine.closed).toEqual({ code: 4003, reason: "the machine was disconnected" });
-    if (fakeHostServiceRunning(m.deviceId, KEY)) {
-      expect(await placements(m.deviceId)).toEqual([
-        expect.objectContaining({ stop_owed_at: expect.any(Date) }),
-      ]);
-    }
+    await expectDebtPreserved();
   });
 
   it("disabling the account keeps the stop owed while the machine is away", async () => {
     const { me, m, machine } = await running();
+    const expectDebtPreserved = await captureHostDebt(m);
     await machine.close();
     open.pop();
     await waitFor(
@@ -2154,28 +2156,13 @@ describe("owed host service stops", () => {
       15_000,
       "machine released",
     );
-    const host = k.app.get(HostServiceAccess);
-    const deliver = host.deliverOwedStops.bind(host);
-    let delivered = 0;
-    vi.spyOn(host, "deliverOwedStops").mockImplementation(async (data) => {
-      try {
-        return await deliver(data);
-      } finally {
-        if (data.deviceId === m.deviceId) delivered++;
-      }
-    });
     const res = await (await superAdmin())({
       method: "PATCH",
       url: `/api/v1/admin/accounts/${me.accountId}`,
       payload: { status: "disabled" },
     });
     expect(res.statusCode, res.body).toBe(200);
-    await waitFor(async () => delivered > 0, 30_000, "delivery tried");
-    // the device is not deleted and no machine confirmed the stop: the row stays owed (its
-    // program stops the service itself when its next connect is refused)
-    expect(await placements(m.deviceId)).toEqual([
-      expect.objectContaining({ stop_owed_at: expect.any(Date) }),
-    ]);
+    await expectDebtPreserved();
   });
 
   it("refuses an extension from an org-owned catalog item", async () => {
