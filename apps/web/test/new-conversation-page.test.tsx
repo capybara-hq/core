@@ -1635,9 +1635,16 @@ describe("local agents on the new conversation page (local agents spec Part 2)",
     expect(picker(en.chat.permission.label)).toBeNull();
   });
 
-  it.each([true, false])(
-    "blocks launch during restart and requires fresh review after conflict (restarting %s)",
-    async (restarting) => {
+  it.each([
+    [true, 0],
+    [false, 0],
+    [false, 7],
+    [false, undefined],
+    [false, -1],
+    [false, 1.5],
+  ] as const)(
+    "requires a valid reviewed local mode revision (restarting %s, revision %s)",
+    async (restarting, modeRevision) => {
       const mode = "read-only";
       const options = deviceOptions("e2", true, {
         restarting,
@@ -1652,6 +1659,7 @@ describe("local agents on the new conversation page (local agents spec Part 2)",
       });
       renderPage(
         <LocalMode
+          modeRevision={modeRevision}
           orgId="o1"
           id="c1"
           deviceId="e2"
@@ -1667,7 +1675,12 @@ describe("local agents on the new conversation page (local agents spec Part 2)",
         return;
       }
       const user = userEvent.setup();
-      await user.click(await screen.findByRole("button", { name: en.owner.takeover }));
+      const takeover = await screen.findByRole("button", { name: en.owner.takeover });
+      if (modeRevision === undefined || modeRevision < 0 || !Number.isInteger(modeRevision)) {
+        expect(takeover.hasAttribute("disabled")).toBe(true);
+        return;
+      }
+      await user.click(takeover);
       const dialog = await screen.findByRole("dialog");
       expect(dialog.textContent).toContain("/project");
       expect(calls.some((c) => c.method === "POST")).toBe(false);
@@ -1675,7 +1688,13 @@ describe("local agents on the new conversation page (local agents spec Part 2)",
       expect(await screen.findByText(en.owner.waiting)).toBeTruthy();
       const writes = calls.filter((c) => c.method === "POST");
       expect(writes).toHaveLength(1);
-      expect(bodyOf(writes[0])).toEqual({ deviceId: "e2", agent: "codex", mode, root: "/project" });
+      expect(bodyOf(writes[0])).toEqual({
+        deviceId: "e2",
+        agent: "codex",
+        mode,
+        root: "/project",
+        expectedRevision: modeRevision,
+      });
     },
   );
   it("requires review of the exact local launch before the first message", async () => {

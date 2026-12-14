@@ -917,6 +917,8 @@ export interface ExternalConversationView {
   /** The target's name for people (its newest label). */
   label: string;
   state: ExternalConversationState;
+  /** Latest person-mode revision for local agents, including revoked decisions. */
+  modeRevision?: number;
 }
 
 export interface Conversation {
@@ -1178,8 +1180,11 @@ export interface LocalLaunch {
   mode: string;
   root: string;
 }
-export const setLocalMode = (orgId: string, id: string, launch: LocalLaunch) =>
-  apiFetch(`${one(orgId, id)}/local-mode`, { method: "POST", body: JSON.stringify(launch) });
+export const setLocalMode = (
+  orgId: string,
+  id: string,
+  launch: LocalLaunch & { expectedRevision: number },
+) => apiFetch(`${one(orgId, id)}/local-mode`, { method: "POST", body: JSON.stringify(launch) });
 export interface TargetFirstMessageRequest {
   confirmedLaunch?: LocalLaunch;
   target: { extension: string; targetKey: string };

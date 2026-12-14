@@ -680,6 +680,7 @@ export function useConversationPage(
           conv.conversation.deviceId && (
             <LocalMode
               key={conversationId}
+              modeRevision={external.modeRevision}
               orgId={orgId}
               id={conversationId}
               deviceId={conv.conversation.deviceId}

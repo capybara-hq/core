@@ -1,9 +1,10 @@
 "use client";
 import { Button, Dialog, Field, Select, Stack, Text, useToast } from "@capybara-hq/design";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useTranslations } from "next-intl";
 import { useState } from "react";
 import { type LocalLaunch, setLocalMode } from "../../lib/conversations";
+import { keys } from "../../lib/query/keys";
 import { useAppMutation } from "../../lib/query/mutation";
 import { conversationTargetsQuery } from "../../lib/query/targets";
 import { useErrorMessage } from "../../lib/use-error-message";
@@ -62,6 +63,7 @@ export function LocalMode({
   name,
   agent,
   root,
+  modeRevision,
 }: {
   orgId: string;
   id: string;
@@ -69,21 +71,30 @@ export function LocalMode({
   name: string;
   agent: string;
   root: string;
+  modeRevision: number | undefined;
 }) {
   const t = useTranslations("owner");
   const toast = useToast();
+  const qc = useQueryClient();
+  const row = keys.org(orgId).conversation(id).row();
   const message = useErrorMessage();
   const read = useQuery({ ...conversationTargetsQuery(orgId), refetchInterval: 10000 });
   const device = read.data?.targets
     .find((x) => x.extension === "local-agents" && x.target.key === agent)
     ?.target.devices.find((d) => d.deviceId === deviceId);
   const [selected, setSelected] = useState("");
-  const [ask, setAsk] = useState<LocalLaunch>();
+  type Decision = LocalLaunch & { expectedRevision: number };
+  const [ask, setAsk] = useState<Decision>();
+  const validRevision =
+    modeRevision !== undefined && Number.isSafeInteger(modeRevision) && modeRevision >= 0;
   const write = useAppMutation({
-    fn: (l: LocalLaunch) => setLocalMode(orgId, id, l),
-    invalidates: () => [conversationTargetsQuery(orgId).queryKey],
+    fn: (l: Decision) => setLocalMode(orgId, id, l),
+    invalidates: () => [row, conversationTargetsQuery(orgId).queryKey],
     onSuccess: () => toast.success(t("next")),
-    onError: (e) => toast.error(e.status === 409 ? t("waiting") : message(e)),
+    onError: (e) => {
+      void qc.invalidateQueries({ queryKey: row });
+      toast.error(e.status === 409 ? t("waiting") : message(e));
+    },
   });
   if (device?.restarting) return <Text tone="warn">{t("restarting")}</Text>;
   const options =
@@ -103,8 +114,12 @@ export function LocalMode({
         </Field>
         <Button
           density="dense"
-          disabled={write.isPending || !options.some((o) => o.id === mode)}
-          onClick={() => mode && setAsk({ deviceId, agent, mode, root })}
+          disabled={!validRevision || write.isPending || !options.some((o) => o.id === mode)}
+          onClick={() =>
+            mode &&
+            validRevision &&
+            setAsk({ deviceId, agent, mode, root, expectedRevision: modeRevision })
+          }
         >
           {t("takeover")}
         </Button>
@@ -117,6 +132,15 @@ export function LocalMode({
           cancel={() => setAsk(undefined)}
           confirm={() => {
             setAsk(undefined);
+            if (
+              ask.expectedRevision !== modeRevision ||
+              ask.root !== root ||
+              ask.deviceId !== deviceId ||
+              ask.agent !== agent
+            ) {
+              toast.error(t("stale"));
+              return;
+            }
             write.mutate(ask);
           }}
         />

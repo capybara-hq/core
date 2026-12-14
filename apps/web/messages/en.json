@@ -67,7 +67,7 @@
     "launchScope": "{agent} · {mode} · {root}. This decision covers your own turns in this conversation until the mode or directory changes, you revoke access or archive the conversation.",
     "restartSession": "Switching modes restarts the local agent session.",
     "next": "Send a new message to start the session.",
-    "waiting": "Waiting for the old session to stop. Review again after it stops.",
+    "waiting": "The mode changed or the previous session is still stopping. Check the mode and confirm again once the session stops.",
     "restarting": "Restarting the local agent service",
     "reboot": "Restart the computer (recommended)",
     "preserve": "Renew with the same access",
