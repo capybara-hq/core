@@ -234,6 +234,72 @@ const RESIDUAL =
   "E2B metadata service reachable, returns 401 without a token; full isolation not claimed (plugins#521)";
 const PRIVATE_CASE = "a private host is refused, then admitted";
 
+function bufferedProbe(initial: "refused" | "reached") {
+  let output = "";
+  let sequence = 0;
+  function append(result: "refused" | "reached", count: number) {
+    for (let i = 0; i < count; i++) output += `${++sequence} ${result}\n`;
+  }
+  append(initial, 7);
+  const provider: Pick<DeviceProvider, "backgroundTail" | "backgroundStatus"> = {
+    async backgroundTail(_, { fromByte, maxBytes }) {
+      const newline = output.indexOf("\n", fromByte);
+      const end = newline < 0 ? output.length : newline + 1;
+      const stdout = output.slice(fromByte, Math.min(end, fromByte + maxBytes));
+      return { stdout, stderr: "", nextByte: fromByte + stdout.length, truncated: false };
+    },
+    async backgroundStatus() {
+      return { state: "running" };
+    },
+  };
+  return { provider, append, probe: probeReader(provider, { id: "unused" }, "probe") };
+}
+
+it("never credits buffered refusals to a fresh provider that immediately widens", async () => {
+  const { provider, append, probe } = bufferedProbe("refused");
+  await probe.poll();
+  await probe.poll();
+  const fresh = { ...provider };
+  append("reached", 1);
+  const mark = await probe.boundary(fresh);
+  append("refused", 12);
+  let decision: string[] | undefined;
+  for (let i = 0; i < 18 && !decision; i++) decision = await probe.afterRestart(mark, fresh);
+  expect(decision).toContain("reached");
+});
+
+it("ignores buffered old reaches after a correct live narrowing", async () => {
+  const { provider, append, probe } = bufferedProbe("reached");
+  await probe.poll();
+  const mark = await probe.boundary();
+  append("refused", 15);
+  let decision: string[] | undefined;
+  for (let i = 0; i < 21 && !decision; i++) decision = await probe.afterNarrowing(mark, provider);
+  expect(decision).toEqual(["refused", "refused", "refused"]);
+});
+
+it("requires a new reach for the widening control despite queued successes", async () => {
+  const { append, probe } = bufferedProbe("reached");
+  const mark = await probe.boundary();
+  append("refused", 6);
+  for (let i = 0; i < 12; i++) expect(await probe.afterWidening(mark)).toBe(undefined);
+  append("reached", 1);
+  expect(await probe.afterWidening(mark)).toBe(true);
+});
+
+it("fails a live probe when no empty transition offset can be verified", async () => {
+  const probe = probeReader(
+    {
+      async backgroundTail(_, { fromByte }) {
+        return { stdout: "x", stderr: "", nextByte: fromByte + 1, truncated: false };
+      },
+    },
+    { id: "unused" },
+    "probe",
+  );
+  await expect(probe.boundary()).rejects.toThrow(/transition/);
+});
+
 it("drains short pages after exit before accepting a narrowed loop", async () => {
   const output = "1 reached\n2 refused\n3 refused\n4 refused\n5 refused\n6 reached\n7 reached\n";
   const offsets: number[] = [];

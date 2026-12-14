@@ -416,17 +416,30 @@ export function probeReader(
   let fromByte = 0;
   let calls = 0;
   const limit = 65_536;
-  async function read(reader = provider) {
+  let remaining = limit;
+  async function windowAt(reader: typeof provider, offset: number, maxBytes: number) {
     if (++calls > 1024) throw new ProbeReadError("probe tail call budget exhausted");
-    const maxBytes = Math.max(4, limit - fromByte);
-    const page = await reader.backgroundTail(h, { tag, fromByte, maxBytes }, signal());
-    // Probe commands emit ASCII. Both streams contribute to the provider's byte cursor.
+    const page = await reader.backgroundTail(h, { tag, fromByte: offset, maxBytes }, signal());
     const bytes = Buffer.byteLength(page.stdout) + Buffer.byteLength(page.stderr);
-    if (page.truncated || page.nextByte !== fromByte + bytes || page.nextByte > limit)
+    remaining -= bytes;
+    // These probes emit ASCII stdout only. Byte offsets must also index the accumulated text.
+    if (
+      page.truncated ||
+      bytes !== page.stdout.length ||
+      page.stderr !== "" ||
+      bytes > maxBytes ||
+      remaining < 0 ||
+      page.nextByte !== offset + bytes ||
+      page.nextByte > limit
+    )
       throw new ProbeReadError("probe output truncated or inconsistent byte window");
+    return page;
+  }
+  async function read(reader = provider) {
+    const page = await windowAt(reader, fromByte, Math.max(4, remaining));
     text += page.stdout;
     fromByte = page.nextByte;
-    return bytes;
+    return page.stdout.length;
   }
   async function poll(reader = provider) {
     await read(reader);
@@ -445,7 +458,40 @@ export function probeReader(
     if (status.state === "exited") return linesAfter(await finish(), mark);
     return status.state === "running" && lines.length >= 3 ? lines : undefined;
   }
-  return { poll, finish, afterNarrowing };
+  // A short page can leave old results queued. Find a verified empty offset without
+  // advancing the sequential cursor past evidence or chasing a continuously growing tail.
+  async function boundary(reader = provider) {
+    if (!(await read(reader))) return fromByte;
+    let low = fromByte;
+    let high = low;
+    for (let stride = 8; ; stride *= 2) {
+      const page = await windowAt(reader, high, 4);
+      if (page.nextByte === high) break;
+      low = page.nextByte;
+      high = Math.min(limit, low + stride);
+      if (high === limit)
+        throw new ProbeReadError("cannot establish probe transition within budget");
+    }
+    // Tighten the upper bound so a large backlog does not delay new observations.
+    while (high - low > 4) {
+      const mid = Math.floor((low + high) / 2);
+      const page = await windowAt(reader, mid, 4);
+      if (page.nextByte === mid) high = mid;
+      else low = page.nextByte;
+    }
+    return high;
+  }
+  async function afterRestart(mark: number, reader = provider) {
+    const output = await poll(reader);
+    // A reach is forbidden throughout reconstruction, including during lookahead.
+    if (probeLines(output).includes("reached")) return ["reached" as const];
+    const lines = linesAfter(output, mark);
+    return lines.length >= 3 ? lines : undefined;
+  }
+  async function afterWidening(mark: number, reader = provider) {
+    return linesAfter(await poll(reader), mark).includes("reached") ? true : undefined;
+  }
+  return { poll, finish, afterNarrowing, boundary, afterRestart, afterWidening };
 }
 
 /** The complete probe lines of a {@link probeLoop} output. */
@@ -1379,7 +1425,12 @@ const cases: Case[] = [
           isStaleFenceError,
           "StaleFenceError",
         );
-        const mark = (await probe.poll()).length;
+        // An already exited loop has no live transition to seek. Preserve the first
+        // page mark and verify the entire suffix through EOF in afterNarrowing.
+        const mark =
+          (await stateOf(env, tag)) === "exited"
+            ? (await probe.poll()).length
+            : await probe.boundary();
         // either the loop keeps running and is refused, or the provider ended it (a valid way to
         // satisfy a narrowing it cannot apply in place); either way nothing reaches the target
         const after = await until("the background loop to log refusals or end", () =>
@@ -1533,12 +1584,11 @@ const cases: Case[] = [
         // only calls that carry no rules, through the fresh object
         const status = await fresh.backgroundStatus(env.h, { tag }, signal());
         assert.equal(status.state, "running", "the fresh provider object sees the running loop");
-        const mark = (await probe.poll(fresh)).length;
         const reader = fresh;
-        const after = await until("more probes after the fresh provider object", async () => {
-          const lines = linesAfter(await probe.poll(reader), mark);
-          return lines.includes("reached") || lines.length >= 3 ? lines : undefined;
-        });
+        const mark = await probe.boundary(reader);
+        const after = await until("more probes after the fresh provider object", () =>
+          probe.afterRestart(mark, reader),
+        );
         assert(
           !after.includes("reached"),
           `constructing a provider object must not widen the instance's network beyond its latest rules, got ${after.join(", ")}`,
@@ -1551,9 +1601,9 @@ const cases: Case[] = [
           signal(),
         );
         assert.equal(widening.exitCode, 0, `the widening exec runs: ${output(widening)}`);
-        const mark2 = (await probe.poll(fresh)).length;
-        await until("the loop to reach example.com once the rules allow it", async () =>
-          linesAfter(await probe.poll(reader), mark2).includes("reached") ? true : undefined,
+        const mark2 = await probe.boundary(reader);
+        await until("the loop to reach example.com once the rules allow it", () =>
+          probe.afterWidening(mark2, reader),
         );
       } finally {
         await (fresh ?? env.provider).kill(env.h, { tags: [tag] }, signal());
