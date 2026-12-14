@@ -468,6 +468,132 @@ describe("protocol 9 admission", () => {
     return { old, next, issued, rows, dial, open };
   }
 
+  it("keeps a keyless enrollment ineligible for retroactive proof of earlier work", async () => {
+    const f = await fixture();
+    try {
+      const keyless = await f.dial();
+      expect((await keyless.frame()).type).toBe("ready");
+      const id = randomUUID();
+      await db
+        .insertInto("device_work_bindings")
+        .values({
+          id,
+          org_id: orgId,
+          device_id: f.deviceId,
+          account_id: f.accountId,
+          machine_id: f.machineId,
+          epoch: consent.epoch,
+          instance_id: randomUUID(),
+          service: "ext.agent",
+          placement_id: randomUUID(),
+          tree_id: randomUUID(),
+          required_scope: "{}",
+          status: "running",
+          created_at: new Date(),
+          updated_at: new Date(),
+        })
+        .execute();
+      keyless.ws.close();
+      await keyless.closed;
+      const late = settlementKeys();
+      const retry = await f.dial(body, true, prior, undefined, {
+        debtCommitment: late.debtCommitment,
+      });
+      expect((await retry.frame()).type).toBe("ready");
+      expect(
+        (
+          await db
+            .selectFrom("device_machines")
+            .select("debt_commitment")
+            .where("id", "=", f.machineId)
+            .executeTakeFirstOrThrow()
+        ).debt_commitment,
+      ).toBeNull();
+      retry.ws.close();
+      await retry.closed;
+      const issued = await withOrgScope(orgId, () =>
+        machines.issue({
+          orgId,
+          accountId: f.accountId,
+          deviceId: f.deviceId,
+          name: "box",
+          os: "linux",
+          arch: "x64",
+          programVersion: "0.1.0",
+        }),
+      );
+      const clean = await f.dial(
+        body,
+        true,
+        randomUUID(),
+        undefined,
+        { debtCommitment: settlementKeys().debtCommitment, debtOrigins: [f.machineId] },
+        issued.credential,
+      );
+      expect(await clean.frame()).toMatchObject({ type: "ready", machineId: issued.machineId });
+      expect(
+        await db
+          .selectFrom("device_enrollment_debts")
+          .select("machine_id")
+          .where("id", "=", id)
+          .executeTakeFirstOrThrow(),
+      ).toEqual({ machine_id: f.machineId });
+    } finally {
+      f.cleanup();
+    }
+  });
+  it("replays a lost final confirmation only from the committed marker without another settlement", async () => {
+    const f = await fixture();
+    const accept = machines.acceptDebt.bind(machines);
+    const spy = vi.spyOn(machines, "acceptDebt");
+    try {
+      const r = await replacement(f);
+      const c = await r.open();
+      spy.mockImplementationOnce(async (...args) => {
+        const final = await accept(...args);
+        c.ws.terminate();
+        await c.closed;
+        return final;
+      });
+      const receipt = r.old.receipt(c.challenge);
+      c.ws.send(JSON.stringify(receipt));
+      await c.closed;
+      expect(await r.rows()).toHaveLength(0);
+      const retry = await r.dial();
+      expect(await retry.frame()).toEqual({
+        type: "debt.complete",
+        attempt: c.challenge.attempt,
+        machineId: f.machineId,
+        newMachineId: r.issued.machineId,
+      });
+      expect(spy).toHaveBeenCalledOnce();
+      expect(
+        await db
+          .selectFrom("audit_events")
+          .select("action")
+          .where("target", "=", f.deviceId)
+          .where("action", "=", "device.enrollment_debt_settled")
+          .execute(),
+      ).toHaveLength(1);
+    } finally {
+      spy.mockRestore();
+      f.cleanup();
+    }
+  });
+  it("never treats an empty debt set without a final marker as proof", async () => {
+    const f = await fixture();
+    try {
+      const r = await replacement(f);
+      await db
+        .deleteFrom("device_enrollment_debts")
+        .where("machine_id", "=", f.machineId)
+        .execute();
+      const c = await r.dial();
+      expect(await c.frame()).toMatchObject({ type: "ready", machineId: r.issued.machineId });
+    } finally {
+      f.cleanup();
+    }
+  });
   it("pins the first v9 key and refuses replacement on that credential", async () => {
     const f = await fixture();
     try {

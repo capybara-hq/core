@@ -17,7 +17,12 @@ import {
   oweHostServicesStopOnDevice,
   oweHostServicesStopOnDevices,
 } from "../device-access/host-service-stop.js";
-import { confirmDebt, type DebtSnapshot, snapshotDebt } from "../devices/debt-settlement.js";
+import {
+  completedDebt,
+  confirmDebt,
+  type DebtSnapshot,
+  snapshotDebt,
+} from "../devices/debt-settlement.js";
 import { audit } from "../identity/audit.js";
 import { sha256Hex } from "../identity/hash.js";
 import { afterCommit } from "../infra/database/after-commit.js";
@@ -276,12 +281,20 @@ export class DialInMachines {
     live: () => Promise<boolean>,
   ) {
     await this.lockDebtConnection(identity, credential, currentBootId, live);
-    const snapshot = await snapshotDebt(this.db.db, {
+    const target = {
       orgId: identity.orgId,
       deviceId: identity.deviceId,
       accountId: identity.accountId,
       machineId: original,
       newMachineId: identity.machineId,
+    };
+    const completion = await completedDebt(this.db.db, target);
+    if (completion) {
+      if (!(await live())) throw new Error("Debt settlement lease lost");
+      return completion;
+    }
+    const snapshot = await snapshotDebt(this.db.db, {
+      ...target,
       currentBootId,
       maxFrameBytes,
       attempt: randomUUID(),
@@ -616,8 +629,12 @@ export class DialInMachines {
       .updateTable("device_machines")
       .set({
         ...(program.runId !== undefined && { program_run_id: program.runId }),
-        // A replacement pin cannot inherit the right to prove this enrollment's exits.
-        ...(program.debtCommitment !== undefined && { debt_commitment: program.debtCommitment }),
+        // Only the first connection can bind a key. A keyless enrollment may
+        // reconnect (including a legacy upgrade), but must re-enroll to pin one.
+        // Every accepted hello sets program_run_id here. Traffic can set last_seen_at earlier.
+        debt_commitment: sql<string | null>`CASE
+          WHEN debt_commitment IS NULL AND program_run_id IS NULL
+          THEN ${program.debtCommitment ?? null}::text ELSE debt_commitment END`,
         program_version: program.version,
         host_containment: program.containment ?? null,
         os: program.os,

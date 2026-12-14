@@ -442,6 +442,10 @@ class DeviceConnection {
           live,
         );
         if (!snapshot) continue;
+        if ("type" in snapshot) {
+          await this.sendDebtCompletion(snapshot, cap, remaining);
+          continue;
+        }
         const { challenge } = snapshot;
         const text = JSON.stringify(challenge);
         parseDialInKernelFrame(text, Math.min(cap, this.gw.maxFrameBytes()));
@@ -455,16 +459,14 @@ class DeviceConnection {
           receipt,
           live,
         );
-        if (final && receipt.ok && (await live()) && (await this.current(true))) {
+        if (final && receipt.ok) {
           const complete: DialInKernelFrame = {
             type: "debt.complete",
             attempt: challenge.attempt,
             machineId: original,
             newMachineId: this.identity.machineId,
           };
-          const raw = JSON.stringify(complete);
-          if (remaining() > 0 && Buffer.byteLength(raw) <= Math.min(cap, this.gw.maxFrameBytes()))
-            this.socket.send(raw);
+          await this.sendDebtCompletion(complete, cap, remaining);
         }
       } catch {
         // The worker and owner can still settle an outstanding debt. Do not log proof material.
@@ -472,6 +474,18 @@ class DeviceConnection {
         return;
       }
     }
+  }
+
+  /** Fresh and replayed completion both require the same live replacement. */
+  private async sendDebtCompletion(
+    frame: Extract<DialInKernelFrame, { type: "debt.complete" }>,
+    cap: number,
+    remaining: () => number,
+  ) {
+    if (frame.newMachineId !== this.identity.machineId || !(await this.current(true))) return;
+    const raw = JSON.stringify(frame);
+    if (remaining() > 0 && Buffer.byteLength(raw) <= Math.min(cap, this.gw.maxFrameBytes()))
+      this.socket.send(raw);
   }
 
   private async settle(bootId: string | undefined): Promise<boolean> {
