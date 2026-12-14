@@ -407,6 +407,24 @@ it("binds the authenticated owner to live approvals, retries a lost receipt and 
     await delivery.deliver(await job());
     expect(ports()).toEqual([undefined, undefined]);
     expect(ids()).toEqual(original);
+    // A deferred trigger fails at COMMIT, after the history writer returned.
+    const beforeRollback = sent.length;
+    await sql`
+      CREATE FUNCTION capybara.fail_history_commit() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN RAISE EXCEPTION 'history commit failed'; END $$;
+      CREATE CONSTRAINT TRIGGER fail_history_commit AFTER INSERT OR UPDATE ON capybara.device_service_network_history
+        DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION capybara.fail_history_commit();
+    `.execute(raw);
+    try {
+      await expect(delivery.deliver(await job())).rejects.toThrow("history commit failed");
+      expect(sent).toHaveLength(beforeRollback);
+    } finally {
+      await sql`DROP TRIGGER fail_history_commit ON capybara.device_service_network_history`.execute(
+        raw,
+      );
+    }
+    await delivery.deliver(await job());
+    expect(sent).toHaveLength(beforeRollback + 1);
     const slowJob = await job();
     const start = performance.now();
     const clock = vi.spyOn(performance, "now").mockReturnValue(start);
@@ -424,6 +442,64 @@ it("binds the authenticated owner to live approvals, retries a lost receipt and 
     expect(sent).toHaveLength(beforeSlow);
     await delivery.deliver(await job());
     expect(await tx.run(() => delivery.route(call))).toEqual(route);
+    const atBoundary = Date.now();
+    const freeze = vi.spyOn(Date, "now").mockReturnValue(atBoundary);
+    try {
+      const current = await tx.run(() => store.locked(target));
+      if (!current) throw Error("missing published scopes");
+      const cutoff = atBoundary + 2000;
+      await db
+        .updateTable("device_service_networks")
+        .set({
+          confirmed: JSON.stringify(
+            current.confirmed.map((c) =>
+              c.conversationId === "one" ? { ...c, idleExpiresAt: cutoff } : c,
+            ),
+          ),
+          scopes: JSON.stringify(
+            current.scopes.map((c) =>
+              c.conversationId === "one"
+                ? { ...c, idleExpiresAt: cutoff, lastUsedAt: cutoff - 1800000 }
+                : c,
+            ),
+          ),
+        })
+        .where("org_id", "=", "o")
+        .where("device_id", "=", "d")
+        .execute();
+      await tx.run(() => delivery.route({ ...viewer, activity: true }));
+      const urgent = await job();
+      expect(urgent.generation).not.toBe(current.generation);
+      await tx.run(() => delivery.route(call));
+      expect(await job()).toEqual(urgent);
+      const immediate = await db
+        .selectFrom("outbox")
+        .select("run_at")
+        .where("org_id", "=", "o")
+        .where("job_id", "=", `service-network-${urgent.generation}`)
+        .executeTakeFirstOrThrow();
+      expect(immediate.run_at === null || immediate.run_at.getTime() <= cutoff).toBe(true);
+      const delayed = vi
+        .spyOn(provider, "syncServiceNetwork")
+        .mockImplementationOnce(async (h, state, active) => {
+          expect(state.scopes[0]?.idleExpiresAt).toBe(atBoundary + 1800000);
+          const receipt = await sync(h, state, active);
+          freeze.mockReturnValue(cutoff);
+          return receipt;
+        });
+      try {
+        await expect(delivery.deliver(urgent)).rejects.toThrow("Browser network authority changed");
+      } finally {
+        delayed.mockRestore();
+      }
+      await expect(tx.run(() => delivery.route(call))).rejects.toThrow();
+      await delivery.deliver(await job());
+      expect(sent.at(-1)?.scopes.map((s) => s.conversationId)).toEqual(["two"]);
+      await ensure("one");
+      expect(sent.at(-1)?.scopes[0]?.scopeId).not.toEqual(route?.scopeId);
+    } finally {
+      freeze.mockRestore();
+    }
     await tx.run(async () => {
       await db.updateTable("runs").set({ status: "completed" }).where("id", "=", "one").execute();
       await networks.invalidate("o", "d", "one");

@@ -3,7 +3,6 @@ import {
   DeviceAccessError,
   type DeviceStream,
   deviceServiceId,
-  encodeViewerContext,
   isDeviceOfflineError,
 } from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable } from "@nestjs/common";
@@ -23,6 +22,7 @@ import { DeviceServices } from "../sandbox/device-services.js";
 import { SandboxService, type StreamHold } from "../sandbox/sandbox.service.js";
 import { DeviceAccessService, type DeviceStreamTicket } from "./device-access.service.js";
 import { viewerActivity } from "./viewer-activity.js";
+import { bindViewerStream } from "./viewer-handshake.js";
 
 /**
  * The close codes of a viewer socket (browser use spec §6.2). The panel reconnects with a new
@@ -849,34 +849,31 @@ export class DeviceStreamViewers {
         },
       });
       viewed = true;
-      void pump(stream.messages, end);
-      // the first stream message is the kernel's viewer context, from the ticket record only; the
-      // panel's messages (queued by `end` meanwhile) follow it
-      const inbound = stream
-        .send(
-          encodeViewerContext({
-            kind: "viewer",
-            conversationId: record.conversationId,
-            rootConversationId: record.rootConversationId,
-          }),
-        )
-        .then(
-          () =>
-            pump(
-              end.messages,
-              stream,
-              record.browserScopeId
-                ? async (m) => {
-                    if (
-                      viewerActivity(m) &&
-                      (await this.access.ticketCheck(record, true)) !== "stands"
-                    )
-                      throw new Error("Viewer authority expired");
-                  }
-                : undefined,
-            ),
-          (failed: unknown) => ({ failed: failed ?? new Error("send failed") }),
-        );
+      const inbound = bindViewerStream(
+        record,
+        async () => (await this.access.ticketCheck(record)) === "stands",
+        (m) => stream.send(m),
+      ).then(
+        () => {
+          if (!end.isOpen || life.signal.aborted || hold.signal.aborted || lapsed.signal.aborted)
+            return { failed: undefined };
+          void pump(stream.messages, end);
+          return pump(
+            end.messages,
+            stream,
+            record.browserScopeId
+              ? async (m) => {
+                  if (
+                    viewerActivity(m) &&
+                    (await this.access.ticketCheck(record, true)) !== "stands"
+                  )
+                    throw new Error("Viewer authority expired");
+                }
+              : undefined,
+          );
+        },
+        (failed: unknown) => ({ failed: failed ?? new Error("send failed") }),
+      );
       const settled = await Promise.race([
         end.closed.then(() => ({ side: "viewer" as const })),
         stream.closed.then((c) => ({ side: "stream" as const, reason: c.reason })),

@@ -49,7 +49,22 @@ describe("full service replacement", () => {
     const a = buildReplacement(binding, [alice], now);
     for (const scope of a.scopes) scope.lastUsedAt = now - 30 * 60_000;
     const b = buildReplacement(binding, [alice], now + 1, a);
-    expect(b.scopes[0]?.scopeId).not.toEqual(a.scopes[0]?.scopeId);
+    expect(b.scopes).toEqual([]);
+    const fresh = buildReplacement(binding, [alice], now + 1, a, "one");
+    expect(fresh.scopes[0]?.scopeId).not.toEqual(a.scopes[0]?.scopeId);
+  });
+  it("carries the original idle clock across a narrowed host set and drops it at cutoff", () => {
+    const first = buildReplacement(
+      binding,
+      [{ ...alice, decisions: [...alice.decisions, ...bob.decisions] }],
+      now,
+    );
+    const cutoff = now + 30 * 60_000;
+    first.snapshot = { ...first.snapshot, expiresAt: cutoff + 5000 };
+    const narrowed = buildReplacement(binding, [alice], cutoff - 1000, first);
+    expect(narrowed.scopes[0]?.scopeId).not.toBe(first.scopes[0]?.scopeId);
+    expect(narrowed.scopes[0]).toMatchObject({ lastUsedAt: now, idleExpiresAt: cutoff });
+    expect(buildReplacement(binding, [alice], cutoff, narrowed).scopes).toEqual([]);
   });
   it("renews simultaneous conversations without sharing or changing their scope IDs", () => {
     const a = buildReplacement(binding, [alice, bob], now);
@@ -263,4 +278,54 @@ it("recognizes only well-shaped interactive viewer input without authority field
   ])
     expect(input(frame)).toBe(false);
   expect(viewerActivity(Buffer.from("{"))).toBe(false);
+});
+
+import { bindViewerStream } from "../../src/device-access/viewer-handshake.js";
+
+describe("Browser viewer admission", () => {
+  const id = "00112233-4455-4677-8899-aabbccddeeff";
+  const shared = {
+    extension: "browser",
+    service: "browser",
+    conversationId: "one",
+    rootConversationId: "root",
+  };
+  it("rejects shared-to-private and private-to-private swaps during open or the first send", async () => {
+    for (const ticket of [shared, { ...shared, browserScopeId: id }]) {
+      const sent: unknown[] = [];
+      const send = async (bytes: Uint8Array) => {
+        sent.push(JSON.parse(Buffer.from(bytes).toString()));
+      };
+      await expect(bindViewerStream(ticket, async () => false, send)).rejects.toThrow();
+      expect(sent).toEqual([]);
+      let live = true;
+      await expect(
+        bindViewerStream(
+          ticket,
+          async () => live,
+          async (bytes) => {
+            await send(bytes);
+            live = false;
+          },
+        ),
+      ).rejects.toThrow();
+      expect(sent).toEqual([
+        {
+          kind: "viewer",
+          conversationId: "one",
+          rootConversationId: "root",
+          browserScopeId: "browserScopeId" in ticket ? ticket.browserScopeId : null,
+        },
+      ]);
+    }
+  });
+  it("omits Browser binding on unrelated services", async () => {
+    await bindViewerStream(
+      { ...shared, service: "echo" },
+      async () => false,
+      async (bytes) => {
+        expect(JSON.parse(Buffer.from(bytes).toString())).not.toHaveProperty("browserScopeId");
+      },
+    );
+  });
 });

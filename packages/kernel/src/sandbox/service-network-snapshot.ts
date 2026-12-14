@@ -115,6 +115,7 @@ export function buildReplacement(
   inputs: Decisions[],
   now: number,
   prior?: Replacement,
+  requested?: string,
 ): Replacement {
   const reusable =
     prior &&
@@ -126,24 +127,28 @@ export function buildReplacement(
       : [];
   const scopes = inputs
     .filter((i) => i.decisions.length)
-    .map((input) => {
+    .flatMap((input) => {
       const digest = authority(input);
-      const old = reusable.find(
-        (s) =>
-          s.conversationId === input.conversationId &&
-          s.authority === digest &&
-          s.lastUsedAt > now - NETWORK_IDLE_MS &&
-          s.idleExpiresAt > now,
-      );
-      return {
-        conversationId: input.conversationId,
-        scopeId: old?.scopeId ?? randomUUID(),
-        authority: digest,
-        lastUsedAt: old?.lastUsedAt ?? now,
-        idleExpiresAt: (old?.lastUsedAt ?? now) + NETWORK_IDLE_MS,
-        hosts: destinations(input),
-        ...(input.loopbackPorts && { loopbackPorts: input.loopbackPorts }),
-      };
+      const previous = reusable.find((s) => s.conversationId === input.conversationId);
+      const live =
+        previous && previous.idleExpiresAt > now && previous.lastUsedAt > now - NETWORK_IDLE_MS
+          ? previous
+          : undefined;
+      // Approval rotation changes credentials, never the conversation's activity clock.
+      // A maintenance read can cross the cutoff while awaiting the last decision.
+      if (prior && !live && input.conversationId !== requested) return [];
+      const lastUsedAt = live?.lastUsedAt ?? now;
+      return [
+        {
+          conversationId: input.conversationId,
+          scopeId: live?.authority === digest ? live.scopeId : randomUUID(),
+          authority: digest,
+          lastUsedAt,
+          idleExpiresAt: lastUsedAt + NETWORK_IDLE_MS,
+          hosts: destinations(input),
+          ...(input.loopbackPorts && { loopbackPorts: input.loopbackPorts }),
+        },
+      ];
     })
     .sort((a, b) =>
       a.conversationId < b.conversationId ? -1 : a.conversationId > b.conversationId ? 1 : 0,

@@ -7,12 +7,25 @@ import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { OutboxService } from "../infra/outbox/outbox.service.js";
 import { rememberIssued } from "./service-network-access.js";
-import { type NetworkRow, type Replacement, unavailable } from "./service-network-snapshot.js";
+import {
+  NETWORK_IDLE_MS,
+  type NetworkRow,
+  type Replacement,
+  unavailable,
+} from "./service-network-snapshot.js";
 import { NETWORK_JOB_MS, NETWORK_RENEW_AHEAD_MS } from "./service-network-timing.js";
 import { BROWSER_SERVICE, networkJob, type ServiceNetworkJob } from "./service-networks.js";
 
 export type Target = { orgId: string; deviceId: string };
 export type Owner = Target & { accountId: string };
+
+function urgent(scopes: NetworkRow["scopes"], now: number) {
+  return scopes.some(
+    (s) =>
+      s.idleExpiresAt <= now + NETWORK_RENEW_AHEAD_MS &&
+      s.lastUsedAt + NETWORK_IDLE_MS > s.idleExpiresAt,
+  );
+}
 
 @Injectable()
 export class NetworkLedger {
@@ -119,7 +132,9 @@ export class NetworkLedger {
       await this.outbox.add(
         networkJob(
           { orgId: row.org_id, deviceId: row.device_id, generation },
-          new Date(row.expires_at.getTime() - NETWORK_RENEW_AHEAD_MS),
+          urgent(row.scopes, Date.now())
+            ? undefined
+            : new Date(row.expires_at.getTime() - NETWORK_RENEW_AHEAD_MS),
         ),
       );
   }
@@ -128,15 +143,25 @@ export class NetworkLedger {
   @Transactional({ propagation: "mandatory" })
   async touch(row: NetworkRow, scopeId: string) {
     const now = Date.now();
-    const scopes = row.scopes.map((s) => (s.scopeId === scopeId ? { ...s, lastUsedAt: now } : s));
+    const confirmed = row.confirmed.find((s) => s.scopeId === scopeId);
+    if (!confirmed || confirmed.idleExpiresAt <= now) throw unavailable();
+    const scopes = row.scopes.map((s) =>
+      s.scopeId === scopeId ? { ...s, lastUsedAt: Math.max(s.lastUsedAt, now) } : s,
+    );
+    // Fence the delayed renewal once. An in-flight replacement keeps its generation
+    // and its receipt schedules immediate catch-up if activity raced publication.
+    const expedite = !row.pending && urgent(scopes, now);
+    const generation = expedite ? randomUUID() : row.generation;
     await this.db
       .updateTable("device_service_networks")
-      .set({ scopes: JSON.stringify(scopes) })
+      .set({ scopes: JSON.stringify(scopes), generation, pending: row.pending || expedite })
       .where("org_id", "=", row.org_id)
       .where("device_id", "=", row.device_id)
       .where("service", "=", BROWSER_SERVICE)
       .where("generation", "=", row.generation)
       .execute();
+    if (expedite)
+      await this.outbox.add(networkJob({ orgId: row.org_id, deviceId: row.device_id, generation }));
   }
 
   /** No live handle, no implicit settlement. Only the current job can owe another attempt. */

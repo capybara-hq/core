@@ -189,7 +189,13 @@ export class ServiceNetworkDelivery {
       );
     const live = boundedInputs(inputs, requested?.conversationId);
     if (grant?.loopback) await this.authority.ports(who, live);
-    const next = buildReplacement({ ...who, provenance }, live, Date.now(), prior);
+    const next = buildReplacement(
+      { ...who, provenance },
+      live,
+      Date.now(),
+      prior,
+      requested?.conversationId,
+    );
     if (
       call &&
       row &&
@@ -200,6 +206,7 @@ export class ServiceNetworkDelivery {
       next.scopes.every(
         (s, i) =>
           s.scopeId === row.scopes[i]?.scopeId &&
+          s.idleExpiresAt === row.scopes[i]?.idleExpiresAt &&
           isDeepStrictEqual(s.loopbackPorts, row.scopes[i]?.loopbackPorts),
       )
     )
@@ -271,10 +278,18 @@ export class ServiceNetworkDelivery {
     if (!supported && "job" in work) return;
     const intent = await this.prepare(work, status, supported);
     if (!intent || !sync) return;
-    const { pending, active } = await this.txHost.run(
+    // A provider can observe a revision even if the final admission transaction
+    // later rolls back. Commit its audit evidence before allowing any dispatch.
+    await this.txHost.run(
       async () => {
         const row = await this.checked(target, intent, status, call);
         await this.ledger.issued(row);
+      },
+      { propagation: "requires_new" },
+    );
+    const { pending, active } = await this.txHost.run(
+      async () => {
+        const row = await this.checked(target, intent, status, call);
         const { snapshot } = stored(row);
         signal.throwIfAborted();
         // A mid-sync abort can stop every Browser context. Refuse before sending
