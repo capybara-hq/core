@@ -31,9 +31,14 @@ export async function bootstrapRefusals(
     .executeTakeFirst();
   const refused = new Map<string, BootstrapRefusal>();
   const pins = new Set<string>();
-  for (const entry of (run?.results ?? []) as (BootstrapEntryResult | BootstrapRefusal)[]) {
+  for (const entry of (run?.results ?? []) as BootstrapEntryResult[]) {
     if (entry.action === "required_cleared" || (names && !names.includes(entry.name))) continue;
-    if (entry.action === "refused" && entry.leftDisabled?.code === "incompatible_extension_point") {
+    if (
+      entry.action === "refused" &&
+      entry.leftDisabled?.code === "incompatible_extension_point" &&
+      "offered" in entry.leftDisabled &&
+      "accepted" in entry.leftDisabled
+    ) {
       refused.set(entry.name, {
         name: entry.name,
         version: entry.version,
