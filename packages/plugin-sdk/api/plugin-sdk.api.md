@@ -1423,6 +1423,9 @@ export const DEVICE_BACKGROUND_TAIL_MIN_BYTES = 4;
 export const DEVICE_CLOSE_PROVIDER_OFF = 4004;
 
 // @public
+export const DEVICE_CONSENT_REFUSAL_REASONS: readonly ["disabled", "unreadable"];
+
+// @public
 export const DEVICE_DEFAULT_STATE_PATH = "~/.capybara/device";
 
 // @public
@@ -1642,7 +1645,7 @@ export interface DeviceConsentRefusalDetails {
 }
 
 // @public
-export type DeviceConsentRefusalReason = "disabled" | "unreadable";
+export type DeviceConsentRefusalReason = (typeof DEVICE_CONSENT_REFUSAL_REASONS)[number];
 
 // @public
 export interface DeviceEngineClient {

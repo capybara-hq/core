@@ -2,8 +2,10 @@ import { describe, expect, expectTypeOf, it } from "vitest";
 import { DEVICE_PROTOCOL_VERSION, parseDeviceFrame } from "../src/device-protocol.js";
 import {
   assertDeviceProviderDeclarations,
+  DEVICE_CONSENT_REFUSAL_REASONS,
   DEVICE_PROVIDER_EXTENSION_POINT,
   DeviceAccessError,
+  type DeviceConsentRefusalDetails,
   type DeviceFence,
   type DeviceProvider,
   DeviceReplacementRequiredError,
@@ -248,8 +250,23 @@ describe("device-provider@2", () => {
     expect(isPermissionProfile("auto")).toBe(false);
   });
 
+  it("exports frozen host consent refusal reasons and preserves structured details", () => {
+    expect(DEVICE_CONSENT_REFUSAL_REASONS).toEqual(["disabled", "unreadable"]);
+    expect(Object.isFrozen(DEVICE_CONSENT_REFUSAL_REASONS)).toBe(true);
+    expectTypeOf<(typeof DEVICE_CONSENT_REFUSAL_REASONS)[number]>().toEqualTypeOf<
+      DeviceConsentRefusalDetails["reason"]
+    >();
+    for (const reason of DEVICE_CONSENT_REFUSAL_REASONS) {
+      const error = new DeviceAccessError("host_consent_missing", "Check host consent.", {
+        details: { reason },
+      });
+      expect(error.code).toBe("host_consent_missing");
+      expect(error.details).toEqual({ reason });
+    }
+  });
+
   it("recognizes local ceiling refusals and rejects old prompt messages", () => {
-    for (const reason of ["disabled", "unreadable"] as const) {
+    for (const reason of DEVICE_CONSENT_REFUSAL_REASONS) {
       const denied = new SandboxScopeDeniedError(
         outsideSandboxConsentMessage({ reason }, "blocked"),
       );

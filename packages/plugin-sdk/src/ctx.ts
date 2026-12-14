@@ -462,7 +462,8 @@ export type DeviceAccessErrorCode =
   | "not_personal_device";
 
 /** The machine cannot admit a host start under its local maximum. */
-export type DeviceConsentRefusalReason = "disabled" | "unreadable";
+export const DEVICE_CONSENT_REFUSAL_REASONS = Object.freeze(["disabled", "unreadable"] as const);
+export type DeviceConsentRefusalReason = (typeof DEVICE_CONSENT_REFUSAL_REASONS)[number];
 export interface DeviceConsentRefusalDetails {
   reason: DeviceConsentRefusalReason;
 }
