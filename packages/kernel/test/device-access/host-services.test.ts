@@ -67,6 +67,7 @@ import { MAINTENANCE_QUEUE_NAME } from "../../src/runtime/maintenance-queue.js";
 import { DeviceServices } from "../../src/sandbox/device-services.js";
 import { DeviceProviders } from "../../src/sandbox/providers.js";
 import { CommandReviewService } from "../../src/sandbox/review/review.service.js";
+import { SandboxService } from "../../src/sandbox/sandbox.service.js";
 import { attachCallScope, markCallLive } from "../../src/tools/call-scope.js";
 import { bindHostCall } from "../../src/tools/host-call.js";
 import {
@@ -1378,69 +1379,49 @@ describe("host device services", () => {
     });
     expect(consentDetailsOf({ details: { reason: "prompt" } })).toBeUndefined();
   });
-  it("settles a late original stop receipt without removing a replacement placement", async () => {
+  it("keeps detached host debt after re-enrollment between stop dispatch and reply", async () => {
     const me = await newMember();
-    const replacement = randomUUID();
-    const { deviceId } = await machineOf(me, {
-      wrap: (h) => async (body) => {
-        const result = await h(body);
-        const stop = body as {
-          op: string;
-          placementId: string;
-          machineId: string;
-          service: string;
-        };
-        if (stop.op === "service.stopHost") {
-          // Model the committed enrollment transition between the device exit and receipt delivery.
-          await db
-            .insertInto("device_enrollment_debts")
-            .values({
-              id: randomUUID(),
-              org_id: orgId,
-              device_id: deviceId,
-              account_id: me.accountId,
-              machine_id: stop.machineId,
-              epoch: hostCeiling.epoch,
-              service: stop.service,
-              placement_id: stop.placementId,
-            })
-            .execute();
-          await db
-            .updateTable("device_service_placements")
-            .set({ placement_id: replacement, generation: 2, rotation_from: null })
-            .where("org_id", "=", orgId)
-            .where("placement_id", "=", stop.placementId)
-            .execute();
-          await db
-            .updateTable("device_host_services")
-            .set({ placement_id: replacement, stop_owed_at: null })
-            .where("org_id", "=", orgId)
-            .where("placement_id", "=", stop.placementId)
-            .execute();
-        }
-        return result;
-      },
-    });
+    const { deviceId, machineId } = await machineOf(me);
     setFakeHostConsent(deviceId, KEY, true);
     const at = person(me, deviceId);
     await access.ensureHostService(CALLER, at, echoHostServiceSpec());
-    await access.stopHostService(CALLER, at, "echo-host");
+    const original = await db
+      .selectFrom("device_service_placements")
+      .select("placement_id")
+      .where("org_id", "=", orgId)
+      .where("device_id", "=", deviceId)
+      .executeTakeFirstOrThrow();
+    const sandbox = k.app.get(SandboxService);
+    const dispatch = sandbox.withDeviceServices.bind(sandbox);
+    vi.spyOn(sandbox, "withDeviceServices").mockImplementationOnce(async (...args) => {
+      const result = await dispatch(...args);
+      // Delay the exact provider response until the new enrollment has committed.
+      const fresh = await inOrg(() =>
+        k.app.get(DialInMachines).issue({
+          orgId,
+          deviceId,
+          accountId: me.accountId,
+          name: "replacement",
+          os: "linux",
+          arch: "arm64",
+          programVersion: "1",
+        }),
+      );
+      expect(fresh.machineId).not.toBe(machineId);
+      return result;
+    });
+    await expect(access.stopHostService(CALLER, at, "echo-host")).rejects.toMatchObject({
+      code: "host_service_restarting",
+    });
     expect(
       await db
         .selectFrom("device_enrollment_debts")
-        .select("id")
+        .select(["machine_id", "placement_id"])
         .where("org_id", "=", orgId)
         .where("device_id", "=", deviceId)
+        .where("service", "=", KEY)
         .execute(),
-    ).toEqual([]);
-    expect(
-      await db
-        .selectFrom("device_host_services")
-        .select("placement_id")
-        .where("org_id", "=", orgId)
-        .where("device_id", "=", deviceId)
-        .execute(),
-    ).toEqual([{ placement_id: replacement }]);
+    ).toEqual([{ machine_id: machineId, placement_id: original.placement_id }]);
   });
 
   it("a stop owed while the delivery job runs is still delivered", async () => {

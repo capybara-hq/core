@@ -2,8 +2,12 @@ import { randomUUID } from "node:crypto";
 import { sql } from "kysely";
 import { expect, it, vi } from "vitest";
 import { completedDebt } from "../../src/devices/debt-settlement.js";
-import { settleHostDebt } from "../../src/devices/enrollment-debt.js";
-import { confirmTree, reserveTree, sealPlacement } from "../../src/devices/grant-lifecycle.js";
+import {
+  confirmTree,
+  reserveTree,
+  sealPlacement,
+  stopTreeBinding,
+} from "../../src/devices/grant-lifecycle.js";
 import { GrantRepair } from "../../src/devices/grant-repair.js";
 import { GrantWorker } from "../../src/devices/grant-worker.js";
 import { OwnerDecisions } from "../../src/devices/owner-decisions.service.js";
@@ -15,7 +19,7 @@ import { conversationsFor, eventLogFor } from "../helpers/conversations.js";
 import { ceilingWritesOver } from "../helpers/identity.js";
 import { fixture, machineId, owner, placementId, service, tree } from "./grant-fixture.js";
 
-const replica = fixture();
+const replica = fixture(true);
 
 it("archives under an inherited run fence and detaches old trees on logout without granting a replacement the right to settle them", () =>
   withOrgScope("o", async () => {
@@ -115,11 +119,6 @@ it("archives under an inherited run fence and detaches old trees on logout witho
       .where("org_id", "=", "o")
       .where("id", "=", fresh.machineId)
       .execute();
-    expect(
-      await tx.run(() =>
-        settleHostDebt(db.db, { ...owner, machineId: fresh.machineId, service, placementId }),
-      ),
-    ).toBe(false);
     expect(await debts()).toHaveLength(3);
     const owners = new OwnerLock(
       {} as never,
@@ -236,45 +235,62 @@ it("prunes only a bounded page of conclusively stopped bindings and cascades dep
     expect(await remaining()).toHaveLength(0);
   }));
 
-it("settles only the original service and placement named by an authenticated exit receipt", () =>
+it("keeps detached tree debt after re-enrollment between stop dispatch and reply", () =>
   withOrgScope("o", async () => {
-    const { db, tx } = replica();
-    const origin = { ...owner, machineId: randomUUID(), placementId: randomUUID(), service };
-    const separate = { ...origin, placementId: randomUUID() };
-    await tx.run(async () => {
-      for (const key of [origin, separate]) {
-        for (const treeId of [null, randomUUID()]) {
-          await db
-            .insertInto("device_enrollment_debts")
-            .values({
-              org_id: key.orgId,
-              device_id: key.deviceId,
-              account_id: key.accountId,
-              machine_id: key.machineId,
-              epoch: "original",
-              id: randomUUID(),
-              placement_id: key.placementId,
-              service: key.service,
-              tree_id: treeId,
-            })
-            .execute();
-        }
-      }
-      expect(await settleHostDebt(db.db, { ...origin, service: "other.agents" })).toBe(false);
-      expect(await settleHostDebt(db.db, origin)).toBe(true);
-      expect(await settleHostDebt(db.db, origin)).toBe(false);
-      const remaining = await db
-        .selectFrom("device_enrollment_debts")
-        .select("placement_id")
-        .where("org_id", "=", "o")
-        .where("machine_id", "=", origin.machineId)
-        .execute();
-      expect(remaining.map((row) => row.placement_id)).toEqual([
-        separate.placementId,
-        separate.placementId,
-      ]);
-      expect(await settleHostDebt(db.db, separate)).toBe(true);
+    const { db, tx, outbox } = replica();
+    const ceilings = ceilingWritesOver({ db, txHost: tx });
+    const networks = { invalidate: vi.fn() } as never;
+    const dial = new DialInMachines(
+      networks,
+      db,
+      tx,
+      {} as never,
+      { publish: async () => {} } as never,
+      { warn: () => {} },
+      ceilings,
+      outbox,
+      {} as never,
+    );
+    const person = { ...tree("one"), initiator: "person" as const };
+    const id = await tx.run(async () => {
+      const { bindingId } = await reserveTree(db.db, outbox, person);
+      expect(await confirmTree(db.db, person, 1)).toBe(true);
+      await stopTreeBinding(db.db, outbox, person, "withdrawn");
+      return bindingId;
     });
+    const stopTree = vi.fn(async (_handle: unknown, work: unknown) => {
+      expect(tx.current()).toBeUndefined();
+      const replacement = await dial.issue({
+        ...owner,
+        name: "replacement",
+        os: "linux",
+        arch: "arm64",
+        programVersion: "1",
+      });
+      expect(replacement.machineId).not.toBe(machineId);
+      return work;
+    });
+    const worker = new GrantWorker(
+      db,
+      tx,
+      outbox,
+      ceilings,
+      { forDevice: () => ({ impl: { declarations: { owner: true }, stopTree } }) } as never,
+      {} as never,
+      networks,
+      {} as never,
+    );
+    await worker.process({ ...owner, id, kind: "stop", revision: 1 });
+    expect(stopTree).toHaveBeenCalledOnce();
+    expect(
+      await db
+        .selectFrom("device_enrollment_debts")
+        .select(["machine_id", "tree_id", "placement_id"])
+        .where("org_id", "=", owner.orgId)
+        .where("device_id", "=", owner.deviceId)
+        .where("id", "=", id)
+        .execute(),
+    ).toEqual([{ machine_id: machineId, tree_id: person.treeId, placement_id: placementId }]);
   }));
 
 it("retains exact stopped trees only while a refused message awaits external delivery", () =>

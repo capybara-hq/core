@@ -4,7 +4,7 @@ import { sql } from "kysely";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { createDb } from "../../src/db/pool.js";
 import { snapshotDebt } from "../../src/devices/debt-settlement.js";
-import { settleHostDebt, UNKNOWN_ENROLLMENT } from "../../src/devices/enrollment-debt.js";
+import { UNKNOWN_ENROLLMENT } from "../../src/devices/enrollment-debt.js";
 import { OwnerDecisions } from "../../src/devices/owner-decisions.service.js";
 import { OwnerLock } from "../../src/devices/owner-lock.js";
 import { KernelDb } from "../../src/infra/database/kernel-db.js";
@@ -85,16 +85,7 @@ it("preserves only uncertain identities and allows owner retirement without chan
         }),
       ),
     ).toBeUndefined();
-    expect(
-      await tx.run(() =>
-        settleHostDebt(db.db, {
-          ...who,
-          machineId: UNKNOWN_ENROLLMENT,
-          placementId: "old",
-          service: "local-agents.agents",
-        }),
-      ),
-    ).toBe(false);
+    expect(await debts()).toHaveLength(2);
     const ceilings = ceilingWritesOver({ db, txHost: tx });
     const owners = new OwnerLock(
       {} as never,

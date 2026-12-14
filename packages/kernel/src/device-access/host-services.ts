@@ -20,7 +20,6 @@ import { Inject, Injectable } from "@nestjs/common";
 import { sql } from "kysely";
 import { DeviceAccess } from "../devices/access.js";
 import { DevicesService } from "../devices/devices.service.js";
-import { settleHostDebt } from "../devices/enrollment-debt.js";
 import { readEnrollment, serverAllows } from "../devices/owner-consent.js";
 import { ApiError } from "../errors.js";
 import { isExtensionEnabled } from "../extensions/enabled.js";
@@ -689,26 +688,25 @@ export class HostServiceAccess {
     owed?: string,
   ) {
     await lockHostDevice(this.db, this.authority, k);
-    if (
-      ack &&
-      (await settleHostDebt(this.db, {
-        orgId: k.orgId,
-        deviceId: k.deviceId,
-        machineId: ack.machineId,
-        placementId: k.placementId,
-        service: `${k.extension}.${k.service}`,
-      }))
-    )
-      return { ...ack, unsent: false };
+    // An echoed machine ID cannot settle detached work. Require the placement's
+    // original enrollment to remain active under the same locks on send and reply.
     const p = await this.db
-      .selectFrom("device_service_placements")
-      .select(["machine_id", "placement_id", "status", "install_dispatched_at"])
-      .where("org_id", "=", k.orgId)
-      .where("device_id", "=", k.deviceId)
-      .where("extension", "=", k.extension)
-      .where("service", "=", k.service)
-      .where("placement_id", "=", k.placementId)
-      .forUpdate()
+      .selectFrom("device_service_placements as p")
+      .innerJoin("device_machines as m", (j) =>
+        j
+          .onRef("m.org_id", "=", "p.org_id")
+          .onRef("m.device_id", "=", "p.device_id")
+          .onRef("m.account_id", "=", "p.account_id")
+          .onRef("m.id", "=", "p.machine_id"),
+      )
+      .select(["p.machine_id", "p.status", "p.install_dispatched_at"])
+      .where("p.org_id", "=", k.orgId)
+      .where("p.device_id", "=", k.deviceId)
+      .where("p.extension", "=", k.extension)
+      .where("p.service", "=", k.service)
+      .where("p.placement_id", "=", k.placementId)
+      .where("m.revoked_at", "is", null)
+      .forUpdate("p")
       .executeTakeFirst();
     if (!p || (ack && ack.machineId !== p.machine_id)) throw restarting();
     const pending = await this.db

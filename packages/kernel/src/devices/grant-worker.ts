@@ -19,7 +19,6 @@ import { OutboxService } from "../infra/outbox/outbox.service.js";
 import { PermissionCeilingWrites } from "../sandbox/permission-ceiling-writes.js";
 import { DeviceProviders } from "../sandbox/providers.js";
 import { ServiceNetworks } from "../sandbox/service-networks.js";
-import { UNKNOWN_ENROLLMENT } from "./enrollment-debt.js";
 import {
   abandonedLaunch,
   changeAuthority,
@@ -475,22 +474,9 @@ export class GrantWorker {
       .where("m.device_id", "=", job.deviceId)
       .where("m.revoked_at", "is", null)
       .executeTakeFirst();
-    // An exact stop still settles the original binding after its handle changes.
-    // A refresh, by contrast, requires a live matching instance.
-    if (!current || (job.kind === "refresh" && current.handle?.id !== instance)) {
-      if (job.kind === "stop" && machineId !== UNKNOWN_ENROLLMENT) {
-        await this.db
-          .deleteFrom("device_enrollment_debts")
-          .where("org_id", "=", job.orgId)
-          .where("device_id", "=", job.deviceId)
-          .where("machine_id", "=", machineId)
-          .where("id", "=", job.id)
-          .where("instance_id", "=", instance)
-          .where("tree_id", "is not", null)
-          .execute();
-      }
-      return;
-    }
+    // A replacement can echo the same tree ID. Only continuity proof or owner
+    // retirement can settle detached work. Handle changes alone still allow stops.
+    if (!current || (job.kind === "refresh" && current.handle?.id !== instance)) return;
     const b = await this.binding(job);
     if (
       !b ||

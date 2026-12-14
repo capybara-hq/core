@@ -7,32 +7,6 @@ import { audit } from "../identity/audit.js";
 export const UNKNOWN_ENROLLMENT = "00000000-0000-0000-0000-000000000000";
 type Origin = { orgId: string; deviceId: string; machineId: string };
 
-/** Only called under the device lock after verifying the original provider's exact
- * stopHostService receipt. A later credential can never prove the old host exited. */
-export async function settleHostDebt(
-  db: KernelSchemaDb,
-  key: Origin & { placementId: string; service: string },
-) {
-  const { orgId, deviceId, machineId, placementId, service } = key;
-  if (machineId === UNKNOWN_ENROLLMENT) return false;
-  const removed = await db
-    .deleteFrom("device_enrollment_debts")
-    .where("org_id", "=", orgId)
-    .where("device_id", "=", deviceId)
-    .where("machine_id", "=", machineId)
-    .where("placement_id", "=", placementId)
-    .where("service", "=", service)
-    .executeTakeFirstOrThrow();
-  if (!removed.numDeletedRows) return false;
-  await audit(db, {
-    orgId,
-    action: "device.enrollment_host_settled",
-    target: deviceId,
-    detail: { machineId, placementId, service, count: Number(removed.numDeletedRows) },
-  });
-  return true;
-}
-
 /** The caller holds the device, exclusive authority and enrollment rows and has
  * fenced the command journal. Preserve debt before releasing a placement slot.
  * Nothing in this transaction is evidence of a process exit. */
