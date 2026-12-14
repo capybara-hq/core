@@ -17,6 +17,7 @@ import {
 } from "../src/isolation-load/admission-diagnostics.js";
 import type { Arm } from "../src/isolation-load/arm.js";
 import { openChannel } from "../src/isolation-load/channel-session.js";
+import { type ChannelPlan, replayChannel } from "../src/isolation-load/channel-windows.js";
 import { parseCli } from "../src/isolation-load/cli.js";
 import { monitorRunnerCpu } from "../src/isolation-load/cpu-diagnostics.js";
 import {
@@ -651,6 +652,7 @@ function arm(kind: "control" | "isolated", extra: number, failures = 0) {
         phase,
         workload: "channel",
         channelUpdates: 2,
+        channelDueAt: phase === "steady-a" ? 1000 : 6000,
         issuedAt: phase === "steady-a" ? 1000 : 6000,
         replicaAcceptedAt: phase === "steady-a" ? 1000 : 6000,
         replicaCompletedAt: phase === "steady-a" ? 1010 : 6010,
@@ -667,8 +669,8 @@ function arm(kind: "control" | "isolated", extra: number, failures = 0) {
     fences: [],
     window: { start: 0, end: 10_000 },
     channelPlans: [
-      { phase: "steady-a", start: 0, end: 5000, scheduled: 50, digest: "a" },
-      { phase: "steady-b", start: 5000, end: 10000, scheduled: 50, digest: "b" },
+      { phase: "steady-a", start: 0, end: 5000, rate: 10, scheduled: 50, digest: "a" },
+      { phase: "steady-b", start: 5000, end: 10000, rate: 10, scheduled: 50, digest: "b" },
     ],
     offered: {
       modelStreams: 20,
@@ -715,6 +717,7 @@ describe("channel window evidence", () => {
               phase,
               workload: "channel",
               channelUpdates: 2,
+              channelDueAt: issuedAt,
               issuedAt,
               endedAt,
               replicaAcceptedAt: issuedAt,
@@ -729,8 +732,8 @@ describe("channel window evidence", () => {
         window: { start: 0, end: 10000 },
         heavyStartedAt: 5000,
         channelPlans: [
-          { phase: "steady-a", start: 0, end: 5000, scheduled: 4, digest: "a" },
-          { phase: "steady-b", start: 5000, end: 10000, scheduled: 4, digest: "b" },
+          { phase: "steady-a", start: 0, end: 5000, rate: 0.8, scheduled: 4, digest: "a" },
+          { phase: "steady-b", start: 5000, end: 10000, rate: 0.8, scheduled: 4, digest: "b" },
         ],
         offered: { ...steadyLoad(100), heavyConcurrency: 0 },
       };
@@ -744,6 +747,195 @@ describe("channel window evidence", () => {
       arms: { control: measure("control"), isolated: measure("isolated") },
     } as IsolationLoadReport;
   }
+  function trace(
+    steady: number[],
+    burst: number[],
+    delay: (at: number) => number,
+    lag: (at: number) => number = () => 0,
+    affected: "control" | "isolated" = "isolated",
+  ) {
+    const report = evidence("healthy");
+    for (const kind of ["control", "isolated"] as const) {
+      const samples = [...steady, ...burst.map((at) => at + 5000)].map((due) => {
+        const at = due + (kind === affected ? lag(due) : 0);
+        const end = at + (kind === affected ? delay(due) : 10);
+        return sample({
+          arm: kind,
+          workload: "channel",
+          channelUpdates: 2,
+          phase: due < 5000 ? "steady-a" : "steady-b",
+          channelDueAt: due,
+          issuedAt: at,
+          endedAt: end,
+          replicaAcceptedAt: at,
+          replicaCompletedAt: end,
+        });
+      });
+      report.arms[kind] = armReport(
+        kind,
+        2,
+        {
+          samples,
+          fences: [],
+          window: { start: 0, end: 10000 },
+          offered: { ...steadyLoad(100), heavyConcurrency: 0 },
+          channelPlans: [
+            {
+              phase: "steady-a",
+              start: 0,
+              end: 5000,
+              rate: steady.length / 5,
+              scheduled: steady.length,
+              digest: "a",
+            },
+            {
+              phase: "steady-b",
+              start: 5000,
+              end: 10000,
+              rate: burst.length / 5,
+              scheduled: burst.length,
+              digest: "b",
+            },
+          ],
+        },
+        samples,
+        MONITOR,
+      );
+    }
+    return report;
+  }
+  it("does not mistake independent 10 ms boundary calls for persistent backlog", () => {
+    expect(brokenReason(trace([100, 2495, 4995, 4997], [100], () => 10))).toBeUndefined();
+  });
+  it("allows a higher burst rate at unchanged service time", () => {
+    expect(brokenReason(trace([100, 4995], [100, 200, 4995, 4997], () => 10))).toBeUndefined();
+  });
+  it.each(["control", "isolated"] as const)("rejects 0/0/100 late drain on %s", (kind) => {
+    const report = trace(
+      [100],
+      [100, ...Array.from({ length: 100 }, (_, i) => 2510 + 24 * i)],
+      (at) => (at > 7500 ? 11000 - at : 10),
+      () => 0,
+      kind,
+    );
+    const pressure = report.arms[kind]?.channel.windows[1]?.pressure;
+    expect(pressure?.drainMs).toBe(1000);
+    expect(pressure?.checkpoints.at(-1)).toMatchObject({
+      offered: 101,
+      completed: 1,
+      deficit: 100,
+      oldestMs: 2490,
+    });
+    expect(report.arms[kind]?.channel.windows[1]?.backlog).toEqual([0, 0, 100]);
+    expect(brokenReason(report)).toMatch(/backlog/);
+  });
+  it("catches a queue formed after the last interior checkpoint", () => {
+    const report = trace([100], [100, 4990, 4995], (at) => (at > 9900 ? 2000 : 10));
+    expect(report.arms.isolated?.channel.windows[1]?.pressure.slowCrossings).toBe(2);
+    expect(brokenReason(report)).toMatch(/backlog/);
+  });
+  it("rejects incomplete due-time coverage", () => {
+    const report = trace(
+      [100, 200],
+      [300],
+      () => 10,
+      () => -1,
+    );
+    expect(brokenReason(report)).toMatch(/driver-saturated/);
+  });
+  it("rejects all-issued catch-up even when the gateway finishes each delivery quickly", () => {
+    const report = trace(
+      [100, 200, 300],
+      [100],
+      () => 10,
+      (at) => Math.max(0, 400 - at),
+    );
+    expect(brokenReason(report)).toMatch(/driver-saturated.*isolated/);
+  });
+  it("rejects a single long driver stall below the p99 rank", () => {
+    const report = trace(
+      [100, ...Array.from({ length: 101 }, (_, i) => 500 + 30 * i)],
+      [100],
+      () => 10,
+      (at) => (at === 100 ? 150 : 0),
+    );
+    expect(brokenReason(report)).toMatch(/driver-saturated/);
+  });
+  it.each([400, 1100])(
+    "stops the replay on a late wake at %i ms without flushing the queue",
+    (at) => {
+      vi.useFakeTimers();
+      try {
+        let clock = 0;
+        const send = vi.fn();
+        const plan: ChannelPlan = {
+          phase: "steady-a",
+          start: 0,
+          end: 1000,
+          scheduled: 3,
+          digest: "a",
+          rate: 3,
+        };
+        const offers = [100, 200, 300].map((offset) => ({
+          offset,
+          member: 0,
+          replica: 0,
+          key: String(offset),
+          chatId: "chat",
+        }));
+        const stop = replayChannel(
+          { rate: 3, digest: "a", offers },
+          plan,
+          () => clock,
+          () => true,
+          send,
+        );
+        clock = at;
+        vi.advanceTimersByTime(1100);
+        expect(send).not.toHaveBeenCalled();
+        expect(plan).toMatchObject({ largestDueBatch: 3, stoppedLagMs: at - 100 });
+        stop();
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+  it("rejects repeat driver delays below the single-stall cutoff", () => {
+    expect(
+      brokenReason(
+        trace(
+          [100, 200],
+          [300],
+          () => 10,
+          () => 60,
+        ),
+      ),
+    ).toMatch(/driver-saturated/);
+  });
+  it("accepts ordinary timer jitter", () => {
+    expect(
+      brokenReason(
+        trace(
+          [100, 200],
+          [300],
+          () => 10,
+          () => 2,
+        ),
+      ),
+    ).toBeUndefined();
+  });
+  it("rejects an offer delayed across the deadline", () => {
+    expect(
+      brokenReason(
+        trace(
+          [100, 4950],
+          [300],
+          () => 10,
+          (at) => (at === 4950 ? 150 : 0),
+        ),
+      ),
+    ).toMatch(/driver-saturated/);
+  });
   it("rejects an empty channel burst despite a healthy steady phase", () => {
     expect(brokenReason(evidence("empty"))).toMatch(/channel.*steady-b/);
   });
@@ -771,8 +963,13 @@ describe("channel window evidence", () => {
   it("rejects growing channel backlog even when drain eventually succeeds", () => {
     expect(brokenReason(evidence("growing"))).toMatch(/backlog/);
   });
-  it("rejects a backlog that grows at successive window ends", () => {
-    expect(brokenReason(evidence("across"))).toMatch(/backlog.*across both windows/);
+  it("includes old carry-in without crediting it as a burst completion", () => {
+    const report = evidence("across");
+    expect(report.arms.isolated?.channel.windows[1]?.pressure).toMatchObject({
+      carryIn: 1,
+      persistent: true,
+    });
+    expect(brokenReason(report)).toMatch(/backlog.*steady-b/);
   });
   it("does not credit a channel burst completed only in drain", () => {
     expect(brokenReason(evidence("drain"))).toMatch(/channel.*steady-b/);

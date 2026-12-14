@@ -838,6 +838,7 @@ export function brokenReason(report: IsolationLoadReport): string | undefined {
       const { windows, callbacks, sends, updates } = arm.channel;
       for (const [index, phase] of (["steady-a", "steady-b"] as const).entries()) {
         const w = windows[index];
+        if (w?.driverSaturated) return `channel driver-saturated in the ${arm.kind} arm (${phase})`;
         if (
           !w ||
           w.phase !== phase ||
@@ -858,16 +859,9 @@ export function brokenReason(report: IsolationLoadReport): string | undefined {
           w.scheduled !== control.channel.windows[index]?.scheduled
         )
           return `channel schedule mismatch in ${phase}`;
-        const [start, mid, end] = w.backlog;
-        if (start === undefined || mid === undefined || end === undefined)
-          return `channel backlog missing in the ${arm.kind} arm (${phase})`;
-        if (start < mid && mid < end)
-          return `channel backlog growing in the ${arm.kind} arm (${phase})`;
+        if (w.pressure.persistent)
+          return `channel backlog persists in the ${arm.kind} arm (${phase})`;
       }
-      const first = windows[0]?.backlog;
-      const final = windows[1]?.backlog;
-      if (first && final && first[0] < first[2] && first[2] < final[2])
-        return `channel backlog growing in the ${arm.kind} arm across both windows`;
       if (
         windows.length !== 2 ||
         calls !== windows.reduce((n, w) => n + w.issued, 0) ||
@@ -1188,7 +1182,8 @@ export function renderMarkdown(report: IsolationLoadReport): string {
     );
     for (const w of arm.channel.windows) {
       lines.push(
-        `- ${arm.kind} ${w.phase} scheduled ${w.scheduled}, issued ${w.issued}, missed ${w.missed}, accepted ${w.accepted}, completed in window ${w.completed} (${w.completedPerSecond.toFixed(2)}/s), eventual successes ${w.eventual}, failures ${w.failed}. Outstanding at start/middle/end ${w.backlog.join("/")}. Schedule lag p95 ${ms(w.lagMs.p95)}, dispatch p95/p99 ${ms(w.dispatchMs.p95)}/${ms(w.dispatchMs.p99)}, last edit p95/p99 ${ms(w.lastEditMs.p95)}/${ms(w.lastEditMs.p99)}.`,
+        `- ${arm.kind} ${w.phase} scheduled ${w.scheduled}, issued ${w.issued}, missed ${w.missed}, accepted ${w.accepted}, completed in window ${w.completed} (${w.completedPerSecond.toFixed(2)}/s), eventual successes ${w.eventual}, failures ${w.failed}. Outstanding at start/middle/end ${w.backlog.join("/")}. Oldest pending peak ${ms(Math.max(...w.pressure.checkpoints.map((c) => c.oldestMs)))}, final deficit ${w.pressure.checkpoints.at(-1)?.deficit}, slow crossings ${w.pressure.slowCrossings}, drain ${ms(w.pressure.drainMs)}. Persistent backlog ${w.pressure.persistent}.`,
+        `- ${arm.kind} ${w.phase} ${w.driverSaturated ? "driver-saturated" : "paced"}. Largest due batch ${w.largestDueBatch ?? 0}, late share ${ratio(w.lateFraction)}, lag p95/p99/max ${ms(w.lagMs.p95)}/${ms(w.lagMs.p99)}/${ms(w.maxLagMs)} (p99/max limits ${ms(w.limits.p99)}/${ms(w.limits.max)}), dispatch p95/p99 ${ms(w.dispatchMs.p95)}/${ms(w.dispatchMs.p99)}, last edit p95/p99 ${ms(w.lastEditMs.p95)}/${ms(w.lastEditMs.p99)}.`,
       );
     }
   }

@@ -3,7 +3,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import type { IsolatedPgAcquireDiagnostic } from "@capybara-hq/kernel";
 import { type InvocationTiming, invocationTiming } from "./admission-diagnostics.js";
 import type { Arm, ArmKind } from "./arm.js";
-import { type ChannelPlan, channelSchedule } from "./channel-windows.js";
+import { type ChannelPlan, channelSchedule, replayChannel } from "./channel-windows.js";
 import { now } from "./clock.js";
 import { monitorRunnerCpu, type RunnerCpu } from "./cpu-diagnostics.js";
 import type { Infra, Workload } from "./infra.js";
@@ -407,25 +407,24 @@ export async function drive(opts: {
   const replay = (batch: ReturnType<typeof prepareChannel>, start: number, duration: number) => {
     const expected = phase;
     const end = start + duration;
-    channelPlans.push({ phase, start, end, scheduled: batch.offers.length, digest: batch.digest });
-    let index = 0;
-    let timer: NodeJS.Timeout | undefined;
-    const next = () => {
-      while (running && !signal.aborted && phase === expected) {
-        const offer = batch.offers[index];
-        const at = now();
-        if (!offer || at >= end) return;
-        const dueAt = start + offer.offset;
-        if (at < dueAt) {
-          timer = setTimeout(next, Math.ceil(dueAt - at));
-          return;
-        }
-        index++;
-        void issue("channel", "member", offer.member, offer.replica, "warm", { ...offer, dueAt });
-      }
+    const plan: ChannelPlan = {
+      phase,
+      start,
+      end,
+      scheduled: batch.offers.length,
+      digest: batch.digest,
+      rate: batch.rate,
     };
-    next();
-    return () => clearTimeout(timer);
+    channelPlans.push(plan);
+    return replayChannel(
+      batch,
+      plan,
+      now,
+      () => running && !signal.aborted && phase === expected,
+      (offer, dueAt) => {
+        void issue("channel", "member", offer.member, offer.replica, "warm", { ...offer, dueAt });
+      },
+    );
   };
 
   const arrivals = (perSecond: number) =>

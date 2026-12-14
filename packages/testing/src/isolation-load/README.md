@@ -161,9 +161,8 @@ on 127.0.0.1. It runs from a core checkout only.
   Dispatch includes fake injection and transport up to callback entry. The report counts
   only deliveries whose last edit completed inside their own issue window. Each phase
   retains eventual outcomes separately. The outstanding count includes earlier work still
-  pending at each boundary. Strict growth at start, midpoint and end of either window,
-  or from steady start to steady end to burst end, invalidates the measurement. This lets
-  isolated boundary crossings drain without crediting them as in-window completions.
+  pending at each boundary. See [Channel validity](#channel-validity) for the persistence
+  and driver pacing checks.
   Broker frame counts are counter deltas. Open streams show the peak observed at sample
   times. Missing series are unavailable. Pull-based net
   reads have no separate credit-wait metric. The connector tool exercises `ctx.kv`,
@@ -242,6 +241,37 @@ its 20 percentage point limit. Each arm's rise is shown overall and per replica,
 the count of heavy calls on each replica.
 Also reported are the cold-wait ratio (≤ 0.1%), lane start p95 (≤ 1.5 s) and p99 (≤ 3 s),
 added model time to first delta (≤ 10 ms) and throughput loss (≤ 5%).
+
+### Channel validity
+
+Each measured phase has its own constant arrival rate. The three occupancy snapshots
+are diagnostics only. A rate change can increase occupancy with unchanged service time.
+For each arm we split each phase into equal intervals, at least ten and at most one
+second long. At each interval end the JSON records cumulative arrivals, successful
+departures (including carry-in), pending count, oldest pending age and completion
+deficit (carry-in + arrivals − successful departures). The deficit uses actual issued
+offers because a missed offer independently invalidates the run.
+
+A positive deficit with an oldest pending age over 1 s at two consecutive checks
+invalidates the measurement. One second is a generous allowance for a local fake
+callback, send and two edits (100 times a 10 ms delivery), yet short compared with
+the 60 s burst. Requiring persistence avoids judging unrelated boundary jitter.
+To catch buildup after the last interior check, follow the outstanding cohort through
+drain. Two or more crossings each taking over 1 s also invalidate the phase. This
+allows a single slow crossing. Report the time from phase end to the last outstanding
+settlement separately. No late success earns in-window credit.
+
+The driver sends at most one offer per timer turn. At R events/s the p99 issue-lag
+limit is a quarter of the mean gap, clamped to 5–50 ms. The single-wake maximum is
+twice that limit. The floor allows several 1 ms timer ticks (a local Node 24.15.0
+check of 250 consecutive 1 ms timers measured 1.73 ms p99). The ceiling keeps even
+sparse schedules within one 50 ms model pacing interval at p99. A wake beyond the
+maximum or past the deadline stops that phase's replay without flushing overdue
+work. Missing offers, incomplete due-time coverage or either lag limit exceeded mark
+the arm and phase `driver-saturated` before capacity overload classification. The
+report includes the largest batch due on a wake, fraction of issued offers above
+the p99 limit, lag percentiles and maximum including the stopping wake. These limits
+judge workload fidelity independently of provider latency and the §1 budgets.
 
 ### Sibling-replica revocation
 

@@ -9,6 +9,9 @@ export interface ChannelPlan {
   end: number;
   scheduled: number;
   digest: string;
+  rate: number;
+  largestDueBatch?: number;
+  stoppedLagMs?: number;
 }
 
 // The ordinal, routing and gap stream are independent of every closed loop and timer.
@@ -31,7 +34,11 @@ export function channelSchedule(seed: number, members: number, exponent: number,
         key: `inbound-${++ordinal}`,
       });
     }
-    return { offers, digest: createHash("sha256").update(JSON.stringify(offers)).digest("hex") };
+    return {
+      rate,
+      offers,
+      digest: createHash("sha256").update(JSON.stringify(offers)).digest("hex"),
+    };
   };
 }
 
@@ -44,6 +51,115 @@ export function inChannelWindow(s: Sample, p: ChannelPlan) {
     s.replicaCompletedAt >= p.start &&
     s.replicaCompletedAt < p.end
   );
+}
+
+// One quarter of the mean interval for repeated lateness and half for any one stall.
+// Bound the tolerances in both directions. See the measurement rationale in README.md.
+export function pacingLimits(rate: number) {
+  const p99 = Math.min(50, Math.max(5, 250 / rate));
+  return { p99, max: p99 * 2 };
+}
+
+type Batch = ReturnType<ReturnType<typeof channelSchedule>>;
+export function replayChannel(
+  batch: Batch,
+  plan: ChannelPlan,
+  clock: () => number,
+  active: () => boolean,
+  send: (offer: Batch["offers"][number], dueAt: number) => void,
+) {
+  let index = 0;
+  let timer: NodeJS.Timeout | undefined;
+  const limit = pacingLimits(batch.rate).max;
+  const next = () => {
+    const offer = batch.offers[index];
+    if (!offer || !active()) return;
+    const dueAt = plan.start + offer.offset;
+    const at = clock();
+    if (at < dueAt) {
+      timer = setTimeout(next, Math.ceil(dueAt - at));
+      return;
+    }
+    let until = index + 1;
+    while (
+      until < batch.offers.length &&
+      (batch.offers[until]?.offset ?? Infinity) <= at - plan.start
+    )
+      until++;
+    plan.largestDueBatch = Math.max(plan.largestDueBatch ?? 0, until - index);
+    if (at >= plan.end || at - dueAt > limit) {
+      plan.stoppedLagMs = at - dueAt;
+      return;
+    }
+    send(offer, dueAt);
+    index++;
+    // Never flush the overdue queue synchronously. Recheck lag on every timer turn.
+    const following = batch.offers[index];
+    if (following)
+      timer = setTimeout(next, Math.max(1, Math.ceil(plan.start + following.offset - clock())));
+  };
+  next();
+  return () => clearTimeout(timer);
+}
+
+const ageLimitMs = 1000;
+const finish = (s: Sample) => s.replicaCompletedAt ?? s.endedAt;
+
+// Walk each issue and settlement once. Carry-in contributes to outstanding work and
+// departures but never inflates this phase's cohort completion count.
+function pressure(all: Sample[], start: number, end: number) {
+  const arrivals = all
+    .filter((s) => s.issuedAt < end && finish(s) >= start)
+    .sort((a, b) => a.issuedAt - b.issuedAt);
+  const exits = [...arrivals].sort((a, b) => finish(a) - finish(b));
+  const carryIn = arrivals.filter((s) => s.issuedAt < start).length;
+  const count = Math.max(10, Math.ceil((end - start) / 1000));
+  const checkpoints = [];
+  let issued = 0,
+    departed = 0,
+    oldest = 0,
+    successes = 0,
+    streak = 0,
+    persistent = false;
+  for (let i = 1; i <= count; i++) {
+    const at = i === count ? end : start + ((end - start) * i) / count;
+    while (issued < arrivals.length && (arrivals[issued]?.issuedAt ?? Infinity) < at) issued++;
+    while (departed < exits.length) {
+      const item = exits[departed];
+      if (!item || finish(item) >= at) break;
+      if (item.ok && item.channelUpdates !== undefined) successes++;
+      departed++;
+    }
+    while (oldest < issued) {
+      const item = arrivals[oldest];
+      if (!item || finish(item) >= at) break;
+      oldest++;
+    }
+    const oldestMs = oldest < issued ? at - (arrivals[oldest]?.issuedAt ?? at) : 0;
+    const deficit = issued - successes;
+    streak = oldestMs > ageLimitMs && deficit > 0 ? streak + 1 : 0;
+    if (streak >= 2) persistent = true;
+    checkpoints.push({
+      at,
+      offered: issued - carryIn,
+      completed: successes,
+      deficit,
+      oldestMs,
+      pending: issued - departed,
+    });
+  }
+  // A queue can start after the penultimate checkpoint. Follow its cohort through
+  // drain, allowing one isolated slow crossing without crediting any late completion.
+  const slowCrossings = arrivals.filter(
+    (s) => finish(s) >= end && finish(s) - s.issuedAt > ageLimitMs,
+  ).length;
+  return {
+    carryIn,
+    checkpoints,
+    slowCrossings,
+    persistent: persistent || slowCrossings >= 2,
+    drainMs: Math.max(0, (exits.at(-1)?.replicaCompletedAt ?? exits.at(-1)?.endedAt ?? end) - end),
+  };
 }
 
 export function channelWindows(samples: Sample[], plans: ChannelPlan[]) {
@@ -66,6 +182,20 @@ export function channelWindows(samples: Sample[], plans: ChannelPlan[]) {
         outstanding((start + end) / 2),
         outstanding(end),
       ] as const;
+      const limits = pacingLimits(plan.rate);
+      const lags = issued.flatMap((s) =>
+        s.channelDueAt !== undefined && inside(s.channelDueAt) && s.channelDueAt <= s.issuedAt
+          ? [s.issuedAt - s.channelDueAt]
+          : [],
+      );
+      const lagMs = summarize(lags);
+      const maxLagMs = Math.max(lagMs.max ?? 0, plan.stoppedLagMs ?? 0);
+      const driverSaturated =
+        plan.stoppedLagMs !== undefined ||
+        issued.length !== plan.scheduled ||
+        lagMs.count !== issued.length ||
+        (lagMs.p99 ?? 0) > limits.p99 ||
+        maxLagMs > limits.max;
       return {
         ...plan,
         issued: issued.length,
@@ -78,11 +208,14 @@ export function channelWindows(samples: Sample[], plans: ChannelPlan[]) {
         failed: own.filter((s) => !s.ok).length,
         backlog,
         completedPerSecond: (completed.length * 1000) / (end - start),
-        lagMs: summarize(
-          issued.flatMap((s) =>
-            s.channelDueAt === undefined ? [] : [Math.max(0, s.issuedAt - s.channelDueAt)],
-          ),
-        ),
+        pressure: pressure(all, start, end),
+        lagMs,
+        limits,
+        maxLagMs,
+        driverSaturated,
+        lateFraction: lags.length
+          ? lags.filter((lag) => lag > limits.p99).length / lags.length
+          : null,
         dispatchMs: summarize(
           completed.flatMap((s) => (s.dispatchMs === undefined ? [] : [s.dispatchMs])),
         ),
