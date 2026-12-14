@@ -1194,7 +1194,21 @@ it("keeps a dispatched command behind its durable launch gate throughout recover
   const tag = commandTag("gated");
   const marker = join(f.stateDir, "executed");
   let captured = false;
-  const supervisor = new MacOperationSupervisor({ stateDir: f.stateDir, deviceId: "d" });
+  // The worker can reject readiness before asynchronous teardown has finished.
+  let release!: () => void;
+  const teardown = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const ended: string[] = [];
+  const supervisor = new MacOperationSupervisor({
+    stateDir: f.stateDir,
+    deviceId: "d",
+    onLiveEnded: (id) => ended.push(id),
+    start: async (request, signal) => {
+      const worker = await startMacOperationWorker(request, signal);
+      return { ...worker, completion: worker.completion.finally(() => teardown) };
+    },
+  });
   const req: MacWorkerRequest = {
     ...foreground(f.stateDir, tag, Date.now() + 30000),
     args: { command: `touch ${shellQuote(marker)}`, maxOutputBytes: 1000, timeoutMs: 30000 },
@@ -1230,10 +1244,24 @@ it("keeps a dispatched command behind its durable launch gate throughout recover
       throw Error("supervisor lost before release");
     },
   };
-  await expect(supervisor.start(req, "gate", Date.now() + 60000, signal)).rejects.toThrow(
-    /lost before release/,
-  );
-  expect(captured).toBe(true);
+  try {
+    await expect(supervisor.start(req, "gate", Date.now() + 60000, signal)).rejects.toThrow(
+      /lost before release/,
+    );
+    expect(captured).toBe(true);
+    supervisor.beginDrain("suspend");
+    expect(ended).toEqual([]);
+    await expect(supervisor.settle(AbortSignal.abort())).rejects.toMatchObject({
+      name: "DrainPendingError",
+      pending: { workers: 1 },
+    });
+    expect(() => supervisor.close()).toThrow(SandboxWorkUnsettledError);
+  } finally {
+    release();
+    await supervisor.settle(signal);
+  }
+  expect(ended).toEqual([tag]);
+  supervisor.close();
   await expect(readFile(marker)).rejects.toMatchObject({ code: "ENOENT" });
 });
 

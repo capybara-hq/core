@@ -1035,10 +1035,14 @@ export class MacOperationSupervisor {
           if (!released) this.persist();
         });
         reject(error);
-        this.live.delete(entry.tag);
-        this.liveEnded(entry.tag);
-        this.notifyOwned();
-        if (entry.identity) void this.settleOrphans();
+        // Readiness can fail before worker teardown and its last journal write.
+        // Once installed, the completion finalizer alone releases ownership.
+        if (!live.finished) {
+          this.live.delete(entry.tag);
+          this.liveEnded(entry.tag);
+          this.notifyOwned();
+          if (entry.identity) void this.settleOrphans();
+        }
         throw error;
       }
     })();
