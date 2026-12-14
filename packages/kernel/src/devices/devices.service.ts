@@ -206,6 +206,7 @@ export interface DeviceMachineView {
   name: string;
   os: string;
   programVersion: string | null;
+  containment?: "cgroup" | "process-group" | null;
   lastSeenAt: string | null;
 }
 
@@ -1514,6 +1515,7 @@ export class DevicesService {
         "m.name as machine_name",
         "m.os as machine_os",
         "m.program_version as machine_program_version",
+        "m.host_containment as machine_containment",
         "m.last_seen_at as machine_last_seen_at",
 
         "i.provider as instance_provider",
@@ -1602,6 +1604,7 @@ export class DevicesService {
                 name: r.machine_name,
                 os: r.machine_os,
                 programVersion: r.machine_program_version,
+                ...(r.machine_containment && { containment: r.machine_containment }),
                 lastSeenAt: r.machine_last_seen_at?.toISOString() ?? null,
               }
             : null,

@@ -1521,6 +1521,12 @@ export interface DeviceMachinesTable {
   os: string;
   arch: string;
   program_version: ColumnType<string | null, string | null | undefined, string | null>;
+  /** Last reported host containment mode, for display only. */
+  host_containment: ColumnType<
+    "cgroup" | "process-group" | null,
+    "cgroup" | "process-group" | null | undefined,
+    "cgroup" | "process-group" | null
+  >;
   last_seen_at: TsNullable;
   created_at: Ts;
   revoked_at: TsNullable;
