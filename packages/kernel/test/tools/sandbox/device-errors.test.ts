@@ -80,7 +80,6 @@ describe("sandbox tool errors", () => {
     for (const err of [
       new DialInAnswerTimeoutError(30_000),
       new SandboxOperationOutcomeUnknownError("deadline elapsed"),
-      new DeviceRequestNotSentError("not taken"),
     ]) {
       expect(providerRefusal({ warn }, err, facts, open, new AbortController().signal)).toBe(err);
       expect(
@@ -92,6 +91,16 @@ describe("sandbox tool errors", () => {
           new AbortController().signal,
         ),
       ).toBe(err);
+    }
+    const unsent = new DeviceRequestNotSentError("not taken");
+    const signal = new AbortController().signal;
+    for (const network of [open.network, { kind: "allowlist" as const, hosts: [] }]) {
+      expect(() => providerRefusal({ warn }, unsent, facts, { network }, signal)).toThrow(
+        expect.objectContaining({ code: "sandbox.busy" }),
+      );
+      expect(
+        providerRefusal({ warn }, unsent, { ...facts, op: "update" }, { network }, signal),
+      ).toBe(unsent);
     }
     expect(warn).not.toHaveBeenCalled();
   });
