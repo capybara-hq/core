@@ -557,10 +557,10 @@ describe("what an ask offers (device-provider spec §6.3)", () => {
   });
 
   it("always on an instance adds the host and the run grant is not written", async () => {
-    const dialInDevice = await ownListDevice();
-    const a = await blockedAsk(dialInDevice, ["b.dev"]);
+    const instanceDevice = await ownListDevice();
+    const a = await blockedAsk(instanceDevice, ["b.dev"]);
     expect(a.scopes).toEqual(["always"]);
-    expect((a.detail as { appliesAt?: string } | null)?.appliesAt).toBe("next-command");
+    expect((a.detail as { appliesAt?: string } | null)?.appliesAt).toBe("next-use");
     await expect(
       withOrgScope(orgId, () =>
         approvals().decide(orgId, a.id, s.accountId as never, {
@@ -571,11 +571,11 @@ describe("what an ask offers (device-provider spec §6.3)", () => {
     ).rejects.toMatchObject({ code: "auth.session_required" });
     const accepted = await decide(a.id, { decision: "approve", scope: "always" });
     expect(accepted.statusCode, accepted.body).toBe(200);
-    const d = await deviceView(dialInDevice);
+    const d = await deviceView(instanceDevice);
     expect(d.sandbox.allowedDomains).toEqual(["a.dev", "b.dev"]);
     expect(d.sandbox.recent[0]).toMatchObject({ via: "web" });
-    expect(await runGrantsOf(a.runId, dialInDevice)).toEqual([]);
-    expect(await keptResultOf(a)).toMatch(/it applies from the next command\./);
+    expect(await runGrantsOf(a.runId, instanceDevice)).toEqual([]);
+    expect(await keptResultOf(a)).toMatch(/it applies the next time the device is used\./);
   });
 
   it("a host outside the org's effective hosts is never offered add to this device's list", async () => {
