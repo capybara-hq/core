@@ -246,11 +246,14 @@ describe("Telegram webhook identity", () => {
   };
   function fixture(
     operation:
+      | "channel.verify"
+      | "channel.connect"
       | "channel.webhook"
       | "channel.send"
       | "channel.sendFile"
       | "channel.update" = "channel.webhook",
     apiUrl = "https://api.telegram.org",
+    botToken = "42:fixture",
   ) {
     const fetch = vi.fn(async (_url: string, _init?: RequestInit) =>
       Response.json({ ok: true, result: { id: 42, username: "bot" } }),
@@ -265,13 +268,84 @@ describe("Telegram webhook identity", () => {
       net: { fetch },
       deployment: { apiUrl },
       grant: async () => granted,
-      config: { botToken: "42:fixture", webhookSecret: "signed" },
+      config: { botToken, webhookSecret: "signed" },
       org: "org",
       signal: new AbortController().signal,
       operation,
     });
     return { ...auth, fetch };
   }
+  it.each([
+    "channel.verify",
+    "channel.connect",
+    "channel.webhook",
+    "channel.send",
+    "channel.update",
+    "channel.sendFile",
+  ] as const)("provides only the public bot ID for %s", (operation) => {
+    const a = fixture(operation, undefined, "9007199254740993:secret_SENTINEL-x");
+    try {
+      expect(a.broker.identity).toEqual({ botId: "9007199254740993" });
+      expect(a.projection).toEqual({});
+      expect(JSON.stringify([a.projection, a.broker])).not.toContain("secret_SENTINEL-x");
+      expect(a.fetch).not.toHaveBeenCalled();
+    } finally {
+      a.close();
+    }
+  });
+  it.each([1, 20, 21])(
+    "bounds the bot ID at schema and broker entry (%i digits)",
+    async (digits) => {
+      const id = "9".repeat(digits);
+      const botToken = id + ":secret_SENTINEL-x";
+      const schema = channelSchema(
+        { type: "object", properties: { botToken: secret }, required: ["botToken"] },
+        [{ scheme: "telegram-bot", operation: "channel.verify", purpose }],
+      );
+      const a = fixture("channel.verify", undefined, botToken);
+      try {
+        expect.soft(schema.safeParse({ botToken }).success).toBe(digits <= 20);
+        expect.soft(a.broker.identity).toEqual(digits <= 20 ? { botId: id } : undefined);
+        if (digits > 20) {
+          await expect(a.broker.request(api)).rejects.toThrow("Channel operation refused");
+          expect(a.fetch).not.toHaveBeenCalled();
+        }
+      } finally {
+        a.close();
+      }
+    },
+  );
+  it.each([
+    "abc:secret_SENTINEL-x",
+    "42:",
+    "42:bad:extra",
+    "42:bad/path",
+    "42",
+    ":secret_SENTINEL-x",
+  ])("refuses malformed Telegram credentials without exposing an identity (%#)", async (token) => {
+    const a = fixture("channel.verify", undefined, token);
+    try {
+      expect(a.broker.identity).toBeUndefined();
+      await expect(a.broker.request(api)).rejects.toThrow("Channel operation refused");
+      expect(a.fetch).not.toHaveBeenCalled();
+    } finally {
+      a.close();
+    }
+  });
+  it("refuses a secret suffix reflected by the API or webhook", async () => {
+    const suffix = "secret_SENTINEL-x";
+    const a = fixture("channel.webhook", undefined, "42:" + suffix);
+    try {
+      expect(
+        await a.webhook({ ...incoming, body: Buffer.from(JSON.stringify({ text: suffix })) }),
+      ).toMatchObject({ kind: "reject" });
+      await a.webhook(incoming);
+      a.fetch.mockResolvedValueOnce(Response.json({ ok: true, result: { text: suffix } }));
+      await expect(a.broker.request(api)).rejects.toThrow("Channel operation refused");
+    } finally {
+      a.close();
+    }
+  });
   it("permits a bodyless POST to the host-selected getMe path only after verification", async () => {
     const a = fixture();
     try {
@@ -314,11 +388,11 @@ describe("Telegram webhook identity", () => {
   it.each(["success", "transport failure", "refused"] as const)(
     "keeps the getMe token out of logs and errors on %s",
     async (outcome) => {
-      const sentinel = "42:fixture";
+      const sentinel = "secret_SENTINEL-x";
       const logs = (["debug", "info", "log", "warn", "error"] as const).map((level) =>
         vi.spyOn(console, level).mockImplementation(() => {}),
       );
-      const a = fixture();
+      const a = fixture("channel.webhook", undefined, "42:" + sentinel);
       try {
         if (outcome !== "refused") await a.webhook(incoming);
         if (outcome === "transport failure")
@@ -614,6 +688,9 @@ describe("source channel test transport", () => {
           operation: "channel.verify",
         });
         try {
+          expect(auth.broker.identity).toEqual(
+            plugin === "telegram" ? { botId: "123" } : undefined,
+          );
           return await auth.broker.request(
             plugin === "telegram"
               ? { platform: plugin, method: "getMe" }

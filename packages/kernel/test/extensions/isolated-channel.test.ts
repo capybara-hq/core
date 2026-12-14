@@ -294,6 +294,7 @@ it("reopens a failed gateway term and streams a bound multipart file over real c
  async sendFile({file,broker,config}){
  if ("apiUrl" in ctx.config) throw new Error("Incorrect config.prepare projection");
  if(config.botToken) throw new Error("Unexpected credential");
+ if(broker.identity?.botId!=="123" || JSON.stringify([broker,config]).includes("hidden")) throw new Error("Incorrect public bot identity");
  if(file.data.length!==300001||file.data.some((v,i)=>v!==i%251))throw new Error("Child file mismatch");
  const form=new FormData();
  form.append("caption","first");

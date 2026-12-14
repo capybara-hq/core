@@ -252,6 +252,10 @@ export type ChannelApiRequest =
  * responses. A signed Slack upload URL is replaced by a ChannelUploadReference.
  */
 export interface ChannelBroker {
+  /** Public identity derived by the host for this operation, when the vendor supports it.
+   * Telegram supplies the decimal bot ID for stable storage keys across token rotation.
+   * This is not proof of authentication or a grant. */
+  readonly identity?: { readonly botId: string };
   readonly credentialPresent: Readonly<Record<string, boolean>>;
   /** Stable within one connection configuration, changes on credential rotation. */
   readonly configVersion: string;
