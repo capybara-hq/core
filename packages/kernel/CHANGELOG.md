@@ -1,5 +1,17 @@
 # @capybara-hq/kernel
 
+## 0.1.0-rc.187
+
+### Patch Changes
+
+- 050d857: Expose the public Telegram bot ID on brokered channel calls so plugins can keep existing conversation and button storage keys without receiving the bot token.
+- f64d1e6: Count the HTTP request and response bytes the host transfers for isolated channels against the calling organization and plugin, including file uploads. Exclude the transformed RPC copy from network usage.
+- e638423: Keep isolated extensions running when a Blob or multipart upload exceeds the request limit. Other calls on the same lane can finish normally.
+- 94c930b: Preserve multipart fields and file metadata on outbound requests and meter encoded multipart bytes for in-process extensions.
+- f463c94: Recheck the first private storage probe's grant when another replica publishes during startup, so a valid required store can start without retrying the backend request.
+- Updated dependencies [050d857]
+  - @capybara-hq/plugin-sdk@0.1.0-rc.132
+
 ## 0.1.0-rc.186
 
 ### Patch Changes
