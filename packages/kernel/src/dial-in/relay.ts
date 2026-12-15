@@ -814,6 +814,7 @@ export async function isolatedFacts(
       "n.service",
       "n.epoch",
       "n.scopes",
+      "n.generation as network_generation",
       "n.revision",
       "n.expires_at",
       sql<string>`extract(epoch from i.created_at)::text`.as("created"),
@@ -831,9 +832,9 @@ export async function isolatedFacts(
     refused();
   const consent = parseMachineConsent(row.consent);
   if (consent.revision !== row.consent_revision) refused();
-  const pin: IsolatedPin = {
+  const base = {
     ...transport,
-    role: "gateway",
+    role: "gateway" as const,
     orgId,
     accountId: row.account_id,
     deviceId,
@@ -850,7 +851,7 @@ export async function isolatedFacts(
     const args = parseLowerCeiling(head.lower),
       expected = parseMachineConsent(head.expected);
     if (
-      args.epoch !== pin.epoch ||
+      args.epoch !== base.epoch ||
       expected.epoch !== args.epoch ||
       expected.revision !== args.revision ||
       args.revision > consent.revision ||
@@ -858,9 +859,13 @@ export async function isolatedFacts(
       (args.hostServices === false && expected.hostServices)
     )
       refused();
+    const pin: IsolatedPin = {
+      ...base,
+      targetDigest: createHash("sha256").update(JSON.stringify(expected)).digest("hex"),
+    };
     return { pin, generation, body: { op: "lowerCeiling" as const, args }, expected };
   }
-  if (!row.service || !row.expires_at || row.epoch !== pin.epoch) refused();
+  if (!row.service || !row.expires_at || row.epoch !== base.epoch) refused();
   const snapshot = parseServiceNetworkSnapshot({
     service: row.service,
     epoch: row.epoch,
@@ -868,6 +873,11 @@ export async function isolatedFacts(
     revision: Number(row.revision),
     expiresAt: row.expires_at.getTime(),
   });
+  if (!row.network_generation) refused();
+  const pin: IsolatedPin = {
+    ...base,
+    targetDigest: createHash("sha256").update(row.network_generation).digest("hex"),
+  };
   return { pin, generation, body: { op: "service.network" as const, ...snapshot } };
 }
 

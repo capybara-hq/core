@@ -320,6 +320,7 @@ const isolatedPin = z.strictObject({
   connectionId: uuid,
   programRunId: uuid,
   maxFrameBytes: positive,
+  targetDigest: z.string().regex(/^[a-f0-9]{64}$/),
   leaseGeneration: z.string().regex(/^[a-f0-9]{64}$/),
   dispatchGeneration: z
     .string()

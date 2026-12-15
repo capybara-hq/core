@@ -225,6 +225,7 @@ describe("isolated queue v1", () => {
     programRunId: randomUUID(),
     maxFrameBytes: 4096,
     dispatchGeneration: "[null,2]",
+    targetDigest: "b".repeat(64),
     leaseGeneration: "a".repeat(64),
   };
   const body = { op: "lowerCeiling", args: { epoch, revision: 2, outsideSandbox: false } };

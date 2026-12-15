@@ -178,12 +178,16 @@ async function connect(k: TestKernel, m: Enrollment, programRunId = randomUUID()
       }
     });
   const ws = new WebSocket(`ws://127.0.0.1:${k.port}/device/connect`, {
+    autoPong: false,
     headers: {
       Authorization: `Bearer ${m.credential}`,
       "X-Capybara-Device-Protocol": DEVICE_DIAL_IN_PROTOCOL,
     },
   });
   sockets.add(ws);
+  ws.on("ping", (data) => {
+    if (!data.toString().startsWith("cp10:")) ws.pong(data);
+  });
   const frames: ReturnType<typeof parseDialInKernelFrame>[] = [];
   ws.on("message", (data) => frames.push(parseDialInKernelFrame(data.toString(), 65536)));
   await once(ws, "open");
@@ -405,9 +409,6 @@ it("preserves the authenticated generation pair at the pending head", async () =
   const { caller } = install(b);
   retention = true;
   const m = await enroll();
-  await connect(a, m);
-  await lower(m, { outsideSandbox: false });
-  await advance(m);
   const authority = async () =>
     db
       .selectFrom("permission_authority_epochs")
@@ -415,6 +416,12 @@ it("preserves the authenticated generation pair at the pending head", async () =
       .where("kind", "=", "device")
       .where("id", "=", m.who.deviceId)
       .executeTakeFirst();
+  expect(await authority()).toBeUndefined();
+  await connect(a, m);
+  expect(await authority()).toEqual({ revision: 1 });
+  await lower(m, { outsideSandbox: false });
+  expect(await authority()).toEqual({ revision: 2 });
+  await advance(m);
   expect(await authority()).toEqual({ revision: 3 });
   await bytes(m, "[3,2]", caller);
   await lower(m, { hostServices: false });
@@ -480,7 +487,7 @@ it("requires the named test admission on both instances and refuses a disabled h
 });
 
 import { isolatedKeys } from "../../src/dial-in/envelope.js";
-import { deviceReqKey } from "../../src/dial-in/keys.js";
+import { deviceReqKey, deviceTakenKey } from "../../src/dial-in/keys.js";
 import { isDeviceRequestNotSent } from "../../src/dial-in/relay.js";
 
 const scoped = <T>(fn: () => Promise<T>) => withOrgScope(orgId, fn);
@@ -664,3 +671,452 @@ it.each(["revocation", "instance", "owner", "program", "revision"] as const)(
     c.dispose();
   },
 );
+
+function requests(s: SocketFixture) {
+  return s.frames.filter((f) => f.type === "req");
+}
+async function unchanged(x: Awaited<ReturnType<typeof setup>>) {
+  await noConsumers();
+  expect((await machine(x.m)).pending_ceiling_reductions).toEqual([x.debt.pair]);
+  expect(await owed(x.m, 2)).toEqual(x.debt.row);
+}
+it("writes the exact isolated lower frame once and correlates a socket result", async () => {
+  const x = await setup();
+  const c = await x.capture();
+  const id = c.gateway.requestId();
+  const sent = transmit(c);
+  const req = await waitFor(async () => requests(x.socket)[0]);
+  expect(req).toStrictEqual({
+    type: "req",
+    id,
+    deadlineMs: 10000,
+    body: { op: "lowerCeiling", args: x.debt.pair.lower },
+  });
+  const body = { ok: true, result: x.debt.pair.expected };
+  reply(x.socket, id, body);
+  expect(await sent).toEqual({ type: "res", id, body });
+  expect(await x.cache.hget(x.keys.state(id), "phase")).toBe("answered");
+  expect(await x.cache.zcard(x.keys.pending)).toBe(0);
+  expect(requests(x.socket)).toHaveLength(1);
+  await unchanged(x);
+  c.dispose();
+});
+
+import { HostPlacements } from "../../src/device-access/host-placements.js";
+import {
+  confirmTree,
+  type GrantJob,
+  reserveTree,
+  stopTreeBinding,
+} from "../../src/devices/grant-lifecycle.js";
+import { GrantWorker } from "../../src/devices/grant-worker.js";
+import { sha256Hex } from "../../src/identity/hash.js";
+import { OutboxService } from "../../src/infra/outbox/outbox.service.js";
+
+function work(m: Enrollment) {
+  return scoped(() =>
+    b.app
+      .get(DialInRelay)
+      .request(m.who.deviceId, { op: "stat", args: { path: "/w/file" } }, { timeoutMs: 10000 }),
+  );
+}
+
+async function oweTree(m: Enrollment) {
+  const { deviceId, accountId } = m.who;
+  const agent = randomUUID(),
+    conversationId = randomUUID(),
+    placementId = randomUUID(),
+    treeId = randomUUID();
+  const service = "local-agents.agents",
+    epoch = m.consent.epoch;
+  const key = {
+    ...m.who,
+    instanceId: deviceId,
+    conversationId,
+    service,
+    placementId,
+    treeId,
+    agent: "codex",
+    mode: "full-access",
+    root: "/w",
+    extension: "local-agents",
+    initiator: "person" as const,
+  };
+  const outbox = b.app.get(OutboxService);
+  const { bindingId } = await scoped(() =>
+    b.app.get(TransactionHost).run(async () => {
+      const tx = b.app.get(KernelDb).db;
+      await sql`insert into capybara.agents(id,org_id,visibility,owner_account_id,current_version) values(${agent},${orgId},'org',${accountId},1)`.execute(
+        tx,
+      );
+      await sql`insert into capybara.conversations(id,org_id,account_id,agent_id,device_id,kind) values(${conversationId},${orgId},${accountId},${agent},${deviceId},'chat')`.execute(
+        tx,
+      );
+      await sql`insert into capybara.device_service_placements(org_id,device_id,account_id,extension,service,placement_id,generation,status,spec,digest,machine_id,epoch)
+ values(${orgId},${deviceId},${accountId},'local-agents','agents',${placementId},1,'ready','{}','digest',${m.machineId},${epoch})`.execute(
+        tx,
+      );
+      await sql`insert into capybara.device_owner_consents(id,org_id,device_id,account_id,machine_id,epoch,kind,service,files_digest,decision)
+ values(${randomUUID()},${orgId},${deviceId},${accountId},${m.machineId},${epoch},'hostServices',null,null,'{}'),
+ (${randomUUID()},${orgId},${deviceId},${accountId},${m.machineId},${epoch},'service',${service},'digest','{}')`.execute(
+        tx,
+      );
+      const reserved = await reserveTree(tx, outbox, key);
+      expect(await confirmTree(tx, key, 1)).toBe(true);
+      await stopTreeBinding(tx, outbox, key, "withdrawn");
+      return reserved;
+    }),
+  );
+  await flush();
+  const read = async (connectionId?: string) => {
+    const slot = connectionId
+      ? "connected-" + sha256Hex(JSON.stringify([orgId, deviceId, m.machineId, connectionId]))
+      : "stop";
+    const job_id = `device-grant-${slot}-${bindingId}-1`;
+    const row = await db
+      .selectFrom("outbox")
+      .selectAll()
+      .where("org_id", "=", orgId)
+      .where("job_id", "=", job_id)
+      .executeTakeFirstOrThrow();
+    expect(row).toMatchObject({
+      job_name: "device-grant",
+      attempts: 1,
+      data: { kind: "stop", orgId, deviceId, id: bindingId, revision: 1 },
+    });
+    expect(await jobs(b).getJob(job_id)).toBeUndefined();
+    return row;
+  };
+  async function check(settled = false) {
+    expect((await machine(m)).pending_ceiling_reductions).toEqual([]);
+    const binding = await db
+      .selectFrom("device_work_bindings")
+      .selectAll()
+      .where("org_id", "=", orgId)
+      .where("id", "=", bindingId)
+      .executeTakeFirstOrThrow();
+    expect(binding).toMatchObject({
+      machine_id: m.machineId,
+      epoch,
+      placement_id: placementId,
+      tree_id: treeId,
+      instance_id: deviceId,
+      status: settled ? "stopped" : "stopping",
+    });
+    const debt = await db
+      .selectFrom("device_provider_stop_evidence")
+      .selectAll()
+      .where("org_id", "=", orgId)
+      .where("source_id", "=", bindingId)
+      .executeTakeFirstOrThrow();
+    expect(debt.settled_at).toEqual(settled ? expect.any(Date) : null);
+  }
+  return { read, check, target: { service, placementId, treeId } };
+}
+
+it.each(["wrong", "missing", "exact"])(
+  "keeps the tree drain gate until the ordinary receipt is exact (%s)",
+  async (proof) => {
+    retention = true;
+    const holder = install(a).holder;
+    const m = await enroll();
+    const first = await connect(a, m);
+    const tree = await oweTree(m);
+    const original = await tree.read();
+    await tree.check();
+    await closeSocket(first);
+    const socket = await connect(a, m);
+    const id = socket.ready.connectionId;
+    const connected = await tree.read(id);
+    expect(holder.draining(id)).toBe(true);
+    await expect(work(m)).rejects.toThrow();
+    expect(requests(socket)).toEqual([]);
+    const app = b.app;
+    const worker = new GrantWorker(
+      app.get(KernelDb),
+      app.get(TransactionHost),
+      app.get(OutboxService),
+      app.get(PermissionCeilingWrites),
+      app.get(DeviceProviders),
+      app.get(HostPlacements),
+    );
+    const done = scoped(() => worker.process(original.data as GrantJob)).then(
+      () => true,
+      () => false,
+    );
+    const req = await waitFor(async () => requests(socket)[0]);
+    expect(req.body).toEqual({ op: "stopTree", args: tree.target });
+    reply(
+      socket,
+      req.id,
+      proof === "exact"
+        ? tree.target
+        : proof === "wrong"
+          ? { ...tree.target, treeId: randomUUID() }
+          : {},
+    );
+    expect(await done).toBe(proof === "exact");
+    await tree.check(proof === "exact");
+    expect(await tree.read()).toEqual(original);
+    expect(await tree.read(id)).toEqual(connected);
+    expect(holder.draining(id)).toBe(true);
+    if (proof === "exact") {
+      const sent = work(m);
+      const stat = await waitFor(async () => requests(socket)[1]);
+      expect(stat.body).toMatchObject({ op: "stat" });
+      const answer = { ok: true, result: null };
+      reply(socket, stat.id, answer);
+      expect(await sent).toEqual(answer);
+      expect(holder.draining(id)).toBe(false);
+    } else await expect(work(m)).rejects.toThrow();
+    await noConsumers();
+  },
+);
+
+async function networkSetup(pending = false) {
+  retention = true;
+  const holder = install(a).holder;
+  const caller = install(b).caller;
+  const m = await enroll(),
+    deviceId = m.who.deviceId;
+  const socket = await connect(a, m);
+  if (pending) await lower(m, { outsideSandbox: false });
+  const service = "browser.browser",
+    expiresAt = Date.now() + 59000;
+  const scopes = [
+    {
+      conversationId: randomUUID(),
+      scopeId: randomUUID(),
+      idleExpiresAt: expiresAt + 10000,
+      hosts: ["private.test:443"],
+    },
+  ];
+  await db
+    .insertInto("device_service_networks")
+    .values({
+      org_id: orgId,
+      device_id: deviceId,
+      account_id: m.who.accountId,
+      machine_id: m.machineId,
+      epoch: m.consent.epoch,
+      service,
+      revision: 1,
+      generation: randomUUID(),
+      pending: true,
+      expires_at: new Date(expiresAt),
+      provenance: "test",
+      scopes: JSON.stringify(scopes),
+    })
+    .execute();
+  const capture = () => scoped(() => caller.capture(deviceId, { networkService: service }, 10000));
+  const ping = gate();
+  let p: Buffer | undefined;
+  socket.ws.on("ping", (data) => {
+    if (data.toString().startsWith("cp10:")) {
+      p = data;
+      ping.open();
+    }
+  });
+  const c = await capture();
+  const sent = scoped(() => c.network(c.signal)).catch((e: unknown) => e);
+  if (pending) {
+    expect(isDeviceRequestNotSent(await sent)).toBe(true);
+    expect(p).toBeUndefined();
+  } else await ping.promise;
+  const keys = isolatedKeys(deviceId, socket.ready.connectionId),
+    cache = a.app.get(DialInGateway).redis;
+  return {
+    m,
+    c,
+    sent,
+    capture,
+    holder,
+    keys,
+    cache,
+    socket,
+    body: {
+      op: "service.network",
+      service,
+      epoch: m.consent.epoch,
+      revision: 1,
+      expiresAt,
+      scopes,
+    },
+    pong: () => socket.ws.pong(p!),
+  };
+}
+
+it.each(["success", "authority", "lease"])(
+  "rechecks a network probe after pong (%s)",
+  async (kind) => {
+    const x = await networkSetup();
+    const id = x.c.gateway.requestId();
+    expect(await x.cache.hget(x.keys.state(id), "phase")).toBe("claimed");
+    if (kind === "authority") await advance(x.m);
+    if (kind === "lease") await x.cache.del(deviceLeaseKey(x.m.who.deviceId));
+    x.pong();
+    if (kind === "success") {
+      const req = await waitFor(async () => requests(x.socket)[0]);
+      expect(req).toEqual({
+        type: "req",
+        id,
+        deadlineMs: 10000,
+        body: x.body,
+        transportBoundMs: 5000,
+      });
+      const body = {
+        ok: true,
+        result: { service: x.body.service, revision: 1, epoch: x.body.epoch },
+      };
+      reply(x.socket, id, body);
+      expect(await x.sent).toEqual({ type: "res", id, body });
+    } else {
+      expect(isDeviceRequestNotSent(await x.sent)).toBe(true);
+      expect(requests(x.socket)).toEqual([]);
+    }
+    x.c.dispose();
+  },
+);
+
+it("counts one pending probe and 31 queued attempts against one limit", async () => {
+  const x = await networkSetup();
+  const block = barrier(a, "take");
+  const calls = await Promise.all(Array.from({ length: 31 }, () => x.capture()));
+  const sending = calls.map((c) => scoped(() => c.network(c.signal)).catch((e: unknown) => e));
+  await block.hit;
+  await waitFor(async () => (await x.cache.zcard(x.keys.pending)) === 32);
+  expect(await x.cache.llen(x.keys.list)).toBe(31);
+  const overflow = await x.capture();
+  const result = scoped(() => overflow.network(overflow.signal)).catch((e: unknown) => e);
+  expect(isDeviceRequestNotSent(await result)).toBe(true);
+  expect(await x.cache.exists(x.keys.state(overflow.gateway.requestId()))).toBe(0);
+  for (const c of [...calls, x.c, overflow]) c.dispose();
+  await Promise.all([...sending, x.sent]);
+  block.release();
+  expect(await x.cache.zcard(x.keys.pending)).toBe(0);
+});
+
+it.each(["take", "claim", "reserve", "reserved", "disposal"])(
+  "keeps the write fenced through %s",
+  async (stage) => {
+    const x = await setup();
+    const c = await x.capture();
+    const key = x.keys.state(c.gateway.requestId());
+    const block = barrier(
+      a,
+      stage === "reserved" ? "reserve" : stage === "disposal" ? "claim" : stage,
+      stage === "claim" || stage === "reserved" || stage === "disposal",
+    );
+    const sent = transmit(c);
+    await block.hit;
+    await waitFor(async () => (await x.cache.exists(key)) === 1);
+    if (stage === "reserved" || stage === "disposal") x.holder.dispose();
+    else if (stage === "reserve") await x.cache.del(deviceLeaseKey(x.deviceId));
+    else await advance(x.m);
+    block.release();
+    if (stage === "reserved") c.dispose();
+    const outcome = await sent;
+    if (stage === "reserved") {
+      expect(outcome).toMatchObject({ message: "Isolated request outcome unknown" });
+      expect(await x.cache.hget(key, "phase")).toBe("may-have-sent");
+    } else expect(isDeviceRequestNotSent(outcome)).toBe(true);
+    expect(requests(x.socket)).toEqual([]);
+    await unchanged(x);
+    c.dispose();
+  },
+);
+
+it("never redirects a claimed attempt across a connection change", async () => {
+  const x = await setup(),
+    c = await x.capture();
+  const blocked = barrier(a, "claim", true);
+  const sent = transmit(c);
+  await blocked.hit;
+  const next = await connect(b, x.m);
+  blocked.release();
+  expect(isDeviceRequestNotSent(await sent)).toBe(true);
+  await expect(work(x.m)).rejects.toThrow();
+  expect(requests(x.socket)).toEqual([]);
+  expect(requests(next)).toEqual([]);
+  await unchanged(x);
+  c.dispose();
+});
+it.each(["abort", "same-run", "new-run", "generation"])(
+  "does not accept a late reply after %s",
+  async (kind) => {
+    const x = await setup(),
+      c = await x.capture();
+    const sent = transmit(c);
+    const req = await waitFor(async () => requests(x.socket)[0]);
+    if (kind === "generation") await advance(x.m);
+    const next =
+      kind === "same-run" || kind === "new-run"
+        ? await connect(b, x.m, kind === "same-run" ? x.socket.programRunId : randomUUID())
+        : x.socket;
+    if (kind !== "abort") reply(next, req.id, { ok: true, result: x.debt.pair.expected });
+    if (next === x.socket) {
+      await expect(work(x.m)).rejects.toThrow();
+      c.dispose();
+    }
+    expect(await sent).toMatchObject({ message: "Isolated request outcome unknown" });
+    expect(await x.cache.hget(x.keys.state(req.id), "phase")).toBe("may-have-sent");
+    expect(await x.cache.exists(x.keys.result(req.id))).toBe(0);
+    expect(requests(next)).toHaveLength(next === x.socket ? 1 : 0);
+    await unchanged(x);
+    c.dispose();
+  },
+);
+
+it("rejects a substituted well-formed body before claiming the id", async () => {
+  const x = await setup();
+  const c = await x.capture();
+  const block = barrier(a, "take");
+  const sent = transmit(c);
+  await block.hit;
+  const head = await waitFor(() => x.cache.lindex(x.keys.list, 0));
+  const changed = JSON.parse(head);
+  delete changed.request.body.args.hostServices;
+  await x.cache.lset(x.keys.list, 0, JSON.stringify(changed));
+  block.release();
+  await waitFor(async () => (await x.cache.llen(x.keys.list)) === 0);
+  expect(await x.cache.hget(x.keys.state(c.gateway.requestId()), "phase")).toBe("queued");
+  expect(requests(x.socket)).toEqual([]);
+  c.dispose();
+  expect(isDeviceRequestNotSent(await sent)).toBe(true);
+});
+
+it("refuses a duplicate reservation and an already taken ordinary id", async () => {
+  const x = await setup();
+  for (const type of ["state", "ordinary"]) {
+    const c = await x.capture();
+    const id = c.gateway.requestId();
+    const key = type === "state" ? x.keys.state(id) : deviceTakenKey(id);
+    await x.cache.set(key, "reserved", "PX", 10000);
+    expect(isDeviceRequestNotSent(await transmit(c))).toBe(true);
+    expect(await x.cache.get(key)).toBe("reserved");
+    expect(await x.cache.llen(x.keys.list)).toBe(0);
+    c.dispose();
+  }
+});
+
+it("does not convert absolute expiry into an unsent result after reservation", async () => {
+  const x = await setup();
+  const c = await x.capture(2000);
+  const sent = transmit(c, 2000);
+  const req = await waitFor(async () => requests(x.socket)[0]);
+  expect(await sent).toMatchObject({ message: "Isolated request outcome unknown" });
+  reply(x.socket, req.id, { ok: true, result: x.debt.pair.expected });
+  await expect(work(x.m)).rejects.toThrow();
+  expect(await x.cache.hget(x.keys.state(req.id), "phase")).toBe("may-have-sent");
+  expect(await x.cache.exists(x.keys.result(req.id))).toBe(0);
+  await unchanged(x);
+  c.dispose();
+});
+
+it("refuses before probe when the credential query denies despite a valid host pair", async () => {
+  const x = await networkSetup(true);
+  expect(x.c.dispatchGeneration).toBe("[2,2]");
+  expect(requests(x.socket)).toEqual([]);
+  expect(await x.cache.hget(x.keys.state(x.c.gateway.requestId()), "phase")).toBe("refused");
+  x.c.dispose();
+});
