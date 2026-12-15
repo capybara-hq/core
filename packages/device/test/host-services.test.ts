@@ -25,6 +25,7 @@ import { deviceSandboxHome, osRoots } from "../src/exec/shared.js";
 import { fixedRules } from "../src/rules/fixed.js";
 import { effectiveWriteRoots } from "../src/rules/write-roots.js";
 import { HostConsent } from "../src/services/host-consent.js";
+import { HostContainment } from "../src/services/host-containment.js";
 import type { ServiceEventMessage } from "../src/services/host-events.js";
 import {
   HOST_SWEEP_PENDING_MESSAGE,
@@ -877,6 +878,30 @@ it.runIf(process.platform === "darwin")(
 );
 
 it("a host child exits when its parent's lifeline closes", async () => {
+  // The process-group fallback needs a pre-stop observation even after the child exits.
+  await checkLifelineExit(new HostContainment("darwin"), "process-group", /observation/);
+});
+
+it("keeps the stop pending when the lifeline closes with a populated cgroup", async () => {
+  const empty = vi.fn(() => false);
+  const containment = new HostContainment("linux", {
+    attach: (kind) => ({ kind, path: "/sys/fs/cgroup/test", inode: "42", device: "1" }),
+    empty,
+    release: () => {},
+  });
+  await checkLifelineExit(containment, "cgroup", /Host cgroup exit pending/);
+  expect(empty).toHaveBeenCalledWith(
+    expect.objectContaining({ kind: "scope" }),
+    expect.any(String),
+    true,
+  );
+});
+
+async function checkLifelineExit(
+  containment: HostContainment,
+  mode: "process-group" | "cgroup",
+  expected: RegExp,
+) {
   const dir = await realpath(await mkdtemp(join(tmpdir(), "cap-life-")));
   cleanups.push(() => rm(dir, { recursive: true, force: true }));
   const entry = join(dir, "main.cjs");
@@ -886,6 +911,7 @@ it("a host child exits when its parent's lifeline closes", async () => {
   const records = join(dir, "run");
   const launcher = hostServiceLauncher({
     loginEnv: async () => ({ PATH: process.env.PATH ?? "/usr/bin:/bin" }),
+    containment,
     recordDir: records,
     onSpawn: (c) => {
       child = c;
@@ -906,21 +932,22 @@ it("a host child exits when its parent's lifeline closes", async () => {
     signal(),
   );
   cleanups.push(async () => {
-    await expect(proc.stop(0)).rejects.toThrow(/observation/);
+    await expect(proc.stop(0)).rejects.toThrow(expected);
   });
   // recorded while it runs
   expect(JSON.parse(readFileSync(join(records, `${KEY}.json`), "utf8"))).toMatchObject({
+    containment: mode,
     pid: child?.pid,
     entry,
   });
   // this program dies: the kernel closes the lifeline's write end, as destroying it does here
   ((child as ChildProcess).stdio[3] as Writable).destroy();
-  await expect(proc.exited).rejects.toThrow(/observation/);
+  await expect(proc.exited).rejects.toThrow(expected);
   expect(child?.signalCode ?? child?.exitCode).not.toBeNull();
   expect(JSON.parse(readFileSync(join(records, KEY + ".json"), "utf8")).observation).toBe(
     "pending",
   );
-});
+}
 
 it("the per-connection consent file is outside every sandbox write root the device computes", async () => {
   const dir = await realpath(await mkdtemp(join(tmpdir(), "cap-reach-")));
