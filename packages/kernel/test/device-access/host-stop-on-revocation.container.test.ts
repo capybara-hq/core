@@ -408,6 +408,22 @@ describe("host service stops across replicas", () => {
         expect.objectContaining({ stop_owed_at: expect.any(Date) }),
       ]);
     } finally {
+      // Socket closure can precede the last withdrawal page on B. Re-enable only
+      // once the worker has retired the old authority, before stop delivery.
+      await waitFor(
+        async () =>
+          (
+            await db
+              .selectFrom("device_withdrawals")
+              .select("state")
+              .where("org_id", "=", orgId)
+              .where("scope", "=", "org-provider")
+              .where("provider", "=", "fake-dial-in")
+              .executeTakeFirstOrThrow()
+          ).state === "complete",
+        30_000,
+        "replica B completed the provider withdrawal",
+      );
       await withOrgScope(orgId, () =>
         configs.put(orgId, "fake-dial-in", { enabled: true }, ownerId),
       );
