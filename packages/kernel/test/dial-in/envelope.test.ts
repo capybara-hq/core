@@ -198,3 +198,105 @@ it("drops the isolated queue tag even though ordinary requests ignore extra fiel
   expect(legacy).toEqual({ drop: "a queued item has an unknown type" });
   expect(legacy).not.toHaveProperty("send");
 });
+
+import { randomUUID } from "node:crypto";
+import { parseDialInKernelFrame } from "@capybara-hq/plugin-sdk";
+import {
+  decodeIsolated,
+  encodeIsolated,
+  isolatedFrame,
+  isolatedKeys,
+} from "../../src/dial-in/envelope.js";
+
+describe("isolated queue v1", () => {
+  const deviceId = randomUUID(),
+    connectionId = randomUUID(),
+    epoch = randomUUID();
+  const pin = {
+    role: "gateway",
+    deviceId,
+    connectionId,
+    epoch,
+    machineId: randomUUID(),
+    orgId: randomUUID(),
+    accountId: randomUUID(),
+    instanceId: deviceId,
+    createdAt: "1760000000.123456",
+    programRunId: randomUUID(),
+    maxFrameBytes: 4096,
+    dispatchGeneration: "[null,2]",
+    leaseGeneration: "a".repeat(64),
+  };
+  const body = { op: "lowerCeiling", args: { epoch, revision: 2, outsideSandbox: false } };
+  const item = {
+    type: "isolated.req.v1",
+    id: randomUUID(),
+    queuedAt: 1000,
+    expiresAt: 3000,
+    pin,
+    request: { deadlineMs: 2000, body },
+  };
+  const list = isolatedKeys(deviceId, connectionId).list;
+  it("projects exactly the SDK frame and authenticates the original bytes and list", () => {
+    const { raw, digest } = encodeIsolated(item);
+    const read = (s = raw, d = digest, l = list, now = 1200) => decodeIsolated(s, d, l, 4096, now);
+    const verified = read();
+    expect(parseDialInKernelFrame(JSON.stringify(isolatedFrame(verified)), 4096)).toStrictEqual({
+      type: "req",
+      id: item.id,
+      ...item.request,
+    });
+    expect(wireFrameOf(raw, pin)).toHaveProperty("drop");
+    for (const s of [
+      raw.replace(item.id, randomUUID()),
+      raw.replace("outsideSandbox", "hostServices"),
+      raw + " ",
+      " ".repeat(8193),
+    ])
+      expect(() => read(s)).toThrow();
+    for (const d of ["", "0".repeat(64)]) expect(() => read(raw, d)).toThrow();
+    expect(() => read(raw, digest, list + "x")).toThrow();
+    expect(() => read(raw, digest, list, 3000)).toThrow();
+    expect(() => decodeIsolated(raw, digest, list, 4095, 1200)).toThrow();
+  });
+  it("requires all fields and refuses extras or noncanonical values at every level", () => {
+    for (const path of ["", "pin", "request", "request.body", "request.body.args"]) {
+      const fields = (v: unknown) =>
+        path
+          ? path
+              .split(".")
+              .reduce<Record<string, unknown>>(
+                (o, k) => o[k] as Record<string, unknown>,
+                v as Record<string, unknown>,
+              )
+          : (v as Record<string, unknown>);
+      for (const key of [...Object.keys(fields(item)), "unexpected"]) {
+        for (const value of [null, undefined]) {
+          if (key === "unexpected" && value === undefined) continue;
+          const bad = structuredClone(item);
+          if (value === undefined) delete fields(bad)[key];
+          else fields(bad)[key] = value;
+          expect(() => encodeIsolated(bad), path + "." + key).toThrow();
+        }
+      }
+    }
+    for (const override of [
+      { type: "req" },
+      { type: "isolated.req.v2" },
+      { queuedAt: -1 },
+      { expiresAt: 3001 },
+      { request: { deadlineMs: 2000, body: { op: "kill", args: { tags: ["t"] } } } },
+    ])
+      expect(() => encodeIsolated({ ...item, ...override })).toThrow();
+    for (const override of [
+      { epoch: randomUUID() },
+      { role: "worker" },
+      { leaseGeneration: "abc" },
+      { dispatchGeneration: "[null, 2]" },
+      { dispatchGeneration: "[null,null]" },
+      { maxFrameBytes: 16 },
+      { programRunId: "a".repeat(5000) },
+    ])
+      expect(() => encodeIsolated({ ...item, pin: { ...pin, ...override } })).toThrow();
+  });
+});
