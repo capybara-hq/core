@@ -191,8 +191,7 @@ beforeAll(async () => {
           FAKE_WATCH,
           FAKE_CONNECTOR,
         ],
-        // Keep the production lease while the fixture processes large transcripts under load.
-        runtime: { maxSteps: 4, jobLockMs: 30_000 },
+        runtime: { maxSteps: 4 },
         tools: { searchThresholdTools: 1 },
         extensionConfig: {
           "model-fake": {

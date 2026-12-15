@@ -131,7 +131,9 @@ export function runConfig(
     http: { port: 0, host: "127.0.0.1", ...http },
     extensions: [MODEL_FAKE, MODEL_LOOPER],
     extensionPermissions: { autoApprove: true },
-    runtime: { jobLockMs: 2000, stalledIntervalMs: 1000, ...runtime },
+    // Only crash recovery tests should shorten jobLockMs. A missed renewal during a tool
+    // call can otherwise leave a healthy worker's result unknown under load.
+    runtime: { stalledIntervalMs: 1000, ...runtime },
     // The official marketplace is on by default and on the internet: off unless a test turns it on
     // (other marketplace settings are merged in).
     marketplaces: { ...marketplaces, official: { enabled: false, ...marketplaces?.official } },

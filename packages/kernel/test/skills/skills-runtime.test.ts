@@ -20,7 +20,6 @@ import {
 import { sql } from "kysely";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentDefinition } from "../../src/agents/definition.js";
-import { KernelConfigSchema } from "../../src/config/schema.js";
 import { EventLog } from "../../src/conversations/event-log.js";
 import type { ConversationEvent, EventPayload } from "../../src/conversations/events.js";
 import { type KernelSchemaDb, kernelDb, type SkillManifest } from "../../src/db/kernel-schema.js";
@@ -90,9 +89,6 @@ beforeAll(async () => {
       { pg: pgc.url, redis: rd.url },
       {
         roles: ["api", "worker", "gateway"],
-        // Keep the normal run lease while copying skills. The short recovery-test lease can
-        // expire before the worker records the result, leaving the resumed call unresolved.
-        runtime: { jobLockMs: KernelConfigSchema.shape.runtime.parse({}).jobLockMs },
         http: { publicUrl: "https://cap.example" },
         extensions: [MODEL_FAKE, OBJECT_STORE, SANDBOX_FAKE],
         extensionConfig: {
