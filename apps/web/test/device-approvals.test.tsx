@@ -9,10 +9,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import en from "../messages/en.json";
 import zh from "../messages/zh.json";
 import { keys } from "../src/lib/query/keys";
+import { hostDecisionsQuery, machineQuery } from "../src/lib/query/owner";
 import { bodyOf, type Call, json, lastStubRoutes, noContent, stubApi } from "./support/api";
 import { resetNavigation } from "./support/navigation";
-import { ownerRoutes } from "./support/owner";
-import { renderRouteWithCache } from "./support/query";
+import { machine, ownerRoutes } from "./support/owner";
+import { hydrateRouteWithCache, renderRouteWithCache } from "./support/query";
+import { renderPage } from "./support/render";
+import { expectNoFirstPaintFetch } from "./support/server";
 
 vi.mock("../src/i18n/navigation", () => import("./support/navigation"));
 vi.mock("next/navigation", () => ({
@@ -395,6 +398,459 @@ it("warns before lowering one local maximum and sends only that reduction", asyn
     }),
   );
 });
+it.each(["conflict", "pending"])(
+  "pauses host decisions during a ceiling reduction and resumes after acknowledgment (%s first)",
+  async (first) => {
+    let phase: "ready" | "pending" | "applied" = "ready";
+    const ceiling = { ...machine.ceiling, revision: 2, outsideSandbox: false };
+    let release!: () => void;
+    const hold = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const { client } = await render(dev(true), {
+      routes: {
+        "GET /api/v1/orgs/o1/extensions": () => json(200, { extensions: [] }),
+        [`POST ${BASE}/e1/lower-ceiling`]: () => {
+          phase = "pending";
+          return json(201, { pending: true, ceiling });
+        },
+        [`GET ${BASE}/e1/machine-consents`]: async () => {
+          if (phase === "ready") return json(200, machine);
+          if (phase === "pending" && first === "conflict") await hold;
+          return json(200, { ...machine, ceiling, pending: phase === "pending" });
+        },
+        [`GET ${BASE}/e1/host-decisions`]: async () => {
+          if (phase === "pending") {
+            if (first === "pending") await hold;
+            return json(409, { error: { code: "conflict", message: "stale" } });
+          }
+          const service = phase === "ready" ? "browser.old" : "browser.main";
+          return json(200, {
+            pending: [
+              { intentId: phase, service, digest: "sha256:abc", expiresAt: Date.now() + 60000 },
+            ],
+          });
+        },
+      },
+    });
+    const user = userEvent.setup();
+    expect(await screen.findByText("browser.old")).toBeTruthy();
+    await user.click(screen.getAllByText(en.owner.lower)[0] as HTMLElement);
+    await user.click(
+      within(await screen.findByRole("dialog")).getByRole("button", { name: en.owner.lower }),
+    );
+    try {
+      if (first === "pending") {
+        expect(await screen.findByText(en.owner.pending)).toBeTruthy();
+      } else {
+        const key = hostDecisionsQuery("o1", "e1", machine).queryKey;
+        await waitFor(() => expect(client.getQueryState(key)?.status).toBe("error"));
+      }
+      await waitFor(() => expect(screen.queryByText("browser.old")).toBeNull());
+      expect(document.getElementById("permissions-error")).toBeNull();
+    } finally {
+      release();
+    }
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(await screen.findByText(en.owner.pending)).toBeTruthy();
+    expect(screen.queryByText(en.owner.unavailable)).toBeNull();
+    expect(screen.queryByText(en.errors.conflict)).toBeNull();
+    expect(screen.queryByText("browser.old")).toBeNull();
+
+    const refresh = () => client.invalidateQueries({ queryKey: keys.org("o1").device("e1") });
+    const reads = of("GET", `${BASE}/e1/host-decisions`).length;
+    await act(refresh);
+    expect(of("GET", `${BASE}/e1/host-decisions`)).toHaveLength(reads);
+
+    phase = "applied";
+    await act(refresh);
+    expect(await screen.findByText("browser.main")).toBeTruthy();
+    expect(screen.queryByText(en.owner.pending)).toBeNull();
+    expect(screen.getByText(en.owner.blocked)).toBeTruthy();
+    expect(document.getElementById("permissions-error")).toBeNull();
+  },
+);
+
+it.each([
+  { status: 200, labels: 200 },
+  { status: 403, labels: 200 },
+  { status: 500, labels: 200 },
+  { status: 200, labels: 403 },
+  { status: 200, labels: 500 },
+])(
+  "hydrates owner host decisions ($status) and service labels ($labels) without a browser read",
+  async ({ status, labels }) => {
+    const device = `${BASE}/e1`;
+    const browser = expectNoFirstPaintFetch();
+    const readLabels = vi.fn(() =>
+      labels === 200
+        ? json(200, {
+            extensions: [{ plugin: "browser", displayName: { en: "Browser", zh: "浏览器" } }],
+          })
+        : json(labels, {
+            error: { code: labels === 403 ? "forbidden" : "internal", message: "failed" },
+          }),
+    );
+    const { html, errors, unmount } = await hydrateRouteWithCache(
+      "/devices/e1",
+      {
+        [`GET ${device}`]: () => json(200, { device: dev(true) }),
+        [`GET ${device}/projects`]: () => json(200, { projects: [], base: null, supported: true }),
+        [`GET ${HOSTS}`]: () => json(200, { items: [] }),
+        ...ownerRoutes(device),
+        "GET /api/v1/orgs/o1/extensions": readLabels,
+        [`GET ${device}/host-decisions`]: () =>
+          status === 200
+            ? json(200, {
+                pending: [
+                  {
+                    intentId: "live",
+                    service: "browser.main",
+                    digest: "sha256:abc",
+                    expiresAt: Date.now() + 60000,
+                  },
+                ],
+              })
+            : json(status, {
+                error: { code: status === 403 ? "forbidden" : "internal", message: "failed" },
+              }),
+      },
+      {},
+    );
+    try {
+      expect(errors).toEqual([]);
+      expect(readLabels).toHaveBeenCalledTimes(status === 200 ? 1 : 0);
+      expect(browser).toEqual([]);
+      const title =
+        status !== 200 ? en.owner.unavailable : labels === 200 ? "Browser" : "browser.main";
+      expect(html).toContain(title);
+      expect(screen.getByText(title)).toBeTruthy();
+      if (status !== 200) expect(screen.getByRole("button", { name: en.owner.retry })).toBeTruthy();
+    } finally {
+      unmount();
+    }
+  },
+);
+
+it.each([403, 500])("does not re-read a hydrated machine failure (%i)", async (status) => {
+  const { calls: server } = await render(dev(true), {
+    routes: {
+      [`GET ${BASE}/e1/machine-consents`]: () =>
+        json(status, {
+          error: { code: status === 403 ? "forbidden" : "internal", message: "failed" },
+        }),
+    },
+  });
+  expect(server.some((c) => c.url.endsWith("/host-decisions"))).toBe(false);
+  expect(calls).toEqual([]);
+  if (status === 500) expect(screen.getByText(en.owner.unavailable)).toBeTruthy();
+});
+
+it("reuses fresh host decisions across overview tabs for the same enrollment", async () => {
+  await render(dev(true));
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole("tab", { name: E.detail.tabProjects }));
+  await user.click(screen.getByRole("tab", { name: E.detail.tabOverview }));
+  expect(await screen.findByText(en.owner.ceiling)).toBeTruthy();
+  expect(of("GET", `${BASE}/e1/host-decisions`)).toHaveLength(0);
+});
+
+it("renders the seeded owner catalog without browser reads", async () => {
+  const { DevicePageCatalog } = await import("../src/dev/catalog/device-page");
+  const browser = expectNoFirstPaintFetch();
+  renderPage(<DevicePageCatalog />);
+  expect(await screen.findByText("nas.lan")).toBeTruthy();
+  expect(browser).toEqual([]);
+});
+
+it.each(["cached", "in-flight prefetch", "same revision after pending"])(
+  "rechecks %s host decisions on overview remount after an independent machine refresh",
+  async (source) => {
+    let phase: "initial" | "prefetch" | "remount" = "initial";
+    let releaseOld!: () => void;
+    let releaseNew!: () => void;
+    const oldRead = new Promise<void>((resolve) => {
+      releaseOld = resolve;
+    });
+    const newRead = new Promise<void>((resolve) => {
+      releaseNew = resolve;
+    });
+    const hosts = hostDecisionsQuery("o1", "e1", machine);
+    const { client } = await render(dev(true), {
+      routes: {
+        "GET /api/v1/orgs/o1/extensions": () => json(200, { extensions: [] }),
+        [`GET ${BASE}/e1/machine-consents`]: () =>
+          json(
+            200,
+            source === "same revision after pending"
+              ? { ...machine, pending: phase === "prefetch" }
+              : phase === "remount"
+                ? {
+                    ...machine,
+                    ceiling: { ...machine.ceiling, revision: 2, outsideSandbox: false },
+                  }
+                : machine,
+          ),
+        [`GET ${BASE}/e1/host-decisions`]: async () => {
+          const start = phase;
+          if (start === "prefetch") await oldRead;
+          if (start === "remount") {
+            await newRead;
+            if (source === "in-flight prefetch")
+              return json(409, { error: { code: "conflict", message: "stale" } });
+          }
+          const service = start === "remount" ? "browser.new" : "browser.old";
+          return json(200, {
+            pending: [
+              { intentId: start, service, digest: "sha256:abc", expiresAt: Date.now() + 60000 },
+            ],
+          });
+        },
+      },
+    });
+    const user = userEvent.setup();
+    expect(await screen.findByText("browser.old")).toBeTruthy();
+    await user.click(screen.getByRole("tab", { name: E.detail.tabProjects }));
+    expect(screen.queryByText("browser.old")).toBeNull();
+    phase = "prefetch";
+    if (source === "same revision after pending") {
+      await client.fetchQuery({ ...machineQuery("o1", "e1"), staleTime: 0 });
+    }
+    const prefetch =
+      source !== "cached" ? client.prefetchQuery({ ...hosts, staleTime: 0 }) : Promise.resolve();
+    try {
+      if (source !== "cached") {
+        expect(client.getQueryState(hosts.queryKey)?.fetchStatus).toBe("fetching");
+      }
+      phase = "remount";
+      await client.fetchQuery({ ...machineQuery("o1", "e1"), staleTime: 0 });
+      const reads = of("GET", `${BASE}/e1/host-decisions`).length;
+      await user.click(screen.getByRole("tab", { name: E.detail.tabOverview }));
+      expect(
+        await screen.findByText(
+          source === "same revision after pending" ? en.owner.ceiling : en.owner.blocked,
+        ),
+      ).toBeTruthy();
+      expect(screen.queryByText("browser.old")).toBeNull();
+      releaseOld();
+      await act(() => prefetch);
+      expect(screen.queryByText("browser.old")).toBeNull();
+      expect(screen.queryByRole("button", { name: en.owner.allow })).toBeNull();
+      expect(screen.queryByRole("button", { name: en.owner.deny })).toBeNull();
+      expect(of("GET", `${BASE}/e1/host-decisions`)).toHaveLength(reads + 1);
+    } finally {
+      releaseOld();
+      releaseNew();
+    }
+    if (source === "in-flight prefetch") {
+      expect(await screen.findByText(en.errors.conflict)).toBeTruthy();
+      expect(screen.getByRole("button", { name: en.owner.retry })).toBeTruthy();
+    } else {
+      expect(await screen.findByText("browser.new")).toBeTruthy();
+    }
+    expect(screen.queryByText("browser.old")).toBeNull();
+  },
+);
+
+it("keeps cached approvals hidden until the first fresh host response after pending", async () => {
+  let pending = true;
+  let release!: () => void;
+  const hold = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const key = hostDecisionsQuery("o1", "e1", machine).queryKey;
+  const { client } = await render(dev(true), {
+    routes: {
+      "GET /api/v1/orgs/o1/extensions": () => json(200, { extensions: [] }),
+      [`GET ${BASE}/e1/machine-consents`]: () => json(200, { ...machine, pending }),
+      [`GET ${BASE}/e1/host-decisions`]: async () => {
+        const service = pending ? "browser.old" : "browser.new";
+        if (!pending) await hold;
+        return json(200, {
+          pending: [
+            { intentId: service, service, digest: "sha256:abc", expiresAt: Date.now() + 60000 },
+          ],
+        });
+      },
+    },
+  });
+  expect(await screen.findByText(en.owner.pending)).toBeTruthy();
+  // Simulate a separate consumer prefetching with the last ready enrollment.
+  await client.prefetchQuery(hostDecisionsQuery("o1", "e1", machine));
+  expect(client.getQueryState(key)?.status).toBe("success");
+  expect(screen.queryByText("browser.old")).toBeNull();
+  pending = false;
+  try {
+    await act(() => client.invalidateQueries({ queryKey: keys.org("o1").device("e1") }));
+    await waitFor(() => expect(screen.queryByText(en.owner.pending)).toBeNull());
+    await waitFor(() => expect(client.getQueryState(key)?.fetchStatus).toBe("fetching"));
+    expect(screen.queryByText("browser.old")).toBeNull();
+    expect(screen.queryByRole("button", { name: en.owner.allow })).toBeNull();
+    expect(screen.queryByRole("button", { name: en.owner.deny })).toBeNull();
+  } finally {
+    release();
+  }
+  expect(await screen.findByText("browser.new")).toBeTruthy();
+  expect(screen.queryByText("browser.old")).toBeNull();
+});
+
+it.each(["host 403", "host 500", "machine 500", "pending", "replacement"])(
+  "discards an open approval on %s and requires a new confirmation for the same service",
+  async (reason) => {
+    let phase: "initial" | "interrupted" | "recovered" = "initial";
+    const expiresAt = Date.now() + 60000;
+    const { client } = await render(dev(true), {
+      routes: {
+        "GET /api/v1/orgs/o1/extensions": () => json(200, { extensions: [] }),
+        [`GET ${BASE}/e1/machine-consents`]: () =>
+          phase === "interrupted" && reason === "machine 500"
+            ? json(500, { error: { code: "internal", message: "failed" } })
+            : json(200, { ...machine, pending: phase === "interrupted" && reason === "pending" }),
+        [`GET ${BASE}/e1/host-decisions`]: () => {
+          if (phase === "interrupted" && reason.startsWith("host")) {
+            return reason === "host 403"
+              ? json(403, { error: { code: "forbidden", message: "failed" } })
+              : json(500, { error: { code: "internal", message: "failed" } });
+          }
+          const intentId =
+            phase === "recovered" || (phase === "interrupted" && reason === "replacement")
+              ? "new"
+              : "old";
+          return json(200, {
+            pending: [{ intentId, service: "browser.main", digest: "sha256:abc", expiresAt }],
+          });
+        },
+        [`POST ${BASE}/e1/host-decisions`]: () => json(201, {}),
+      },
+    });
+    const user = userEvent.setup();
+    const refresh = () => client.invalidateQueries({ queryKey: keys.org("o1").device("e1") });
+    await user.click(await screen.findByRole("button", { name: en.owner.allow }));
+    const dialog = await screen.findByRole("dialog");
+    await act(refresh);
+    expect(screen.getByRole("dialog")).toBe(dialog);
+    phase = "interrupted";
+    await act(refresh);
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    if (reason !== "replacement") {
+      expect(screen.queryByText("browser.main")).toBeNull();
+      expect(screen.queryByRole("button", { name: en.owner.deny })).toBeNull();
+    }
+    phase = "recovered";
+    if (reason === "pending" || reason === "replacement") {
+      await act(refresh);
+    } else {
+      expect(screen.getByText(en.owner.unavailable)).toBeTruthy();
+      await user.click(screen.getByRole("button", { name: en.owner.retry }));
+    }
+    expect(await screen.findByText("browser.main")).toBeTruthy();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.queryByText(en.owner.unavailable)).toBeNull();
+    expect(of("POST", `${BASE}/e1/host-decisions`)).toHaveLength(0);
+    await user.click(screen.getByRole("button", { name: en.owner.deny }));
+    await waitFor(() =>
+      expect(bodyOf(of("POST", `${BASE}/e1/host-decisions`)[0])).toEqual({
+        intentId: "new",
+        allow: false,
+      }),
+    );
+  },
+);
+
+it.each(["allow", "deny"] as const)(
+  "checks the latest cache before a stale %s click reaches the server",
+  async (action) => {
+    const intent = {
+      intentId: "old",
+      service: "browser.main",
+      digest: "sha256:abc",
+      expiresAt: Date.now() + 60000,
+    };
+    const { client } = await render(dev(true), {
+      routes: {
+        "GET /api/v1/orgs/o1/extensions": () => json(200, { extensions: [] }),
+        [`GET ${BASE}/e1/host-decisions`]: () => json(200, { pending: [intent] }),
+        [`POST ${BASE}/e1/host-decisions`]: () => json(201, {}),
+      },
+    });
+    const name = en.owner[action];
+    let button = await screen.findByRole("button", { name });
+    if (action === "allow") {
+      fireEvent.click(button);
+      button = within(await screen.findByRole("dialog")).getByRole("button", { name });
+    }
+    // TanStack batches observer notifications. Click before React replaces the old control.
+    await act(async () => {
+      if (action === "allow") {
+        client.setQueryData(hostDecisionsQuery("o1", "e1", machine).queryKey, {
+          pending: [{ ...intent, intentId: "new" }],
+        });
+      } else {
+        client.setQueryData(keys.org("o1").deviceOwner("e1", "machine-consents"), {
+          ...machine,
+          pending: true,
+        });
+      }
+      button.click();
+    });
+    if (action === "deny") expect(await screen.findByText(en.owner.pending)).toBeTruthy();
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(of("POST", `${BASE}/e1/host-decisions`)).toHaveLength(0);
+  },
+);
+
+it("ignores a successful host read started before pending even when it finishes after recovery", async () => {
+  let phase: "initial" | "pending" | "ready" = "initial";
+  let release!: () => void;
+  const hold = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const { client } = await render(dev(true), {
+    routes: {
+      "GET /api/v1/orgs/o1/extensions": () => json(200, { extensions: [] }),
+      [`GET ${BASE}/e1/machine-consents`]: () =>
+        json(200, { ...machine, pending: phase === "pending" }),
+      [`GET ${BASE}/e1/host-decisions`]: async () => {
+        const service = phase === "ready" ? "browser.new" : "browser.old";
+        if (phase === "pending") await hold;
+        return json(200, {
+          pending: [
+            { intentId: service, service, digest: "sha256:abc", expiresAt: Date.now() + 60000 },
+          ],
+        });
+      },
+    },
+  });
+  expect(await screen.findByText("browser.old")).toBeTruthy();
+  phase = "pending";
+  const refresh = () => client.invalidateQueries({ queryKey: keys.org("o1").device("e1") });
+  const first = refresh();
+  try {
+    expect(await screen.findByText(en.owner.pending)).toBeTruthy();
+    phase = "ready";
+    await act(refresh);
+    expect(await screen.findByText("browser.new")).toBeTruthy();
+  } finally {
+    release();
+    await act(() => first);
+  }
+  expect(screen.queryByText("browser.old")).toBeNull();
+  expect(screen.getByText("browser.new")).toBeTruthy();
+});
+
+it.each([409, 500])("keeps a settled host decision error retryable (%i)", async (status) => {
+  await render(dev(true), {
+    routes: {
+      [`GET ${BASE}/e1/host-decisions`]: () =>
+        json(status, {
+          error: { code: status === 409 ? "conflict" : "internal", message: "failed" },
+        }),
+    },
+  });
+  expect(await screen.findByText(en.owner.unavailable)).toBeTruthy();
+  expect(screen.getByRole("button", { name: en.owner.retry })).toBeTruthy();
+});
+
 it("reviews the complete changed digest and decides only its pending intent", async () => {
   const digest = `sha256:${"a".repeat(64)}`;
   await render(dev(true), {
@@ -412,7 +868,7 @@ it("reviews the complete changed digest and decides only its pending intent", as
   });
   const user = userEvent.setup();
   expect(await screen.findByText("browser.worker")).toBeTruthy();
-  expect(screen.getByText(/local time · .* left/)).toBeTruthy();
+  expect(await screen.findByText(/local time · .* left/)).toBeTruthy();
   await user.click(await screen.findByText(en.owner.allow));
   const dialog = await screen.findByRole("dialog");
   expect(dialog.textContent).not.toContain(digest);
@@ -578,7 +1034,7 @@ it.each(["zh", "en"] as const)(
       },
     });
     expect(await screen.findByText(copy.stopping)).toBeTruthy();
-    expect(screen.getAllByText(/local time · .* left|本地时间.*剩余/)).toHaveLength(1);
+    expect(await screen.findAllByText(/local time · .* left|本地时间.*剩余/)).toHaveLength(1);
     expect(screen.queryByText(/renew|续期/i)).toBeNull();
     expect(screen.queryByText(copy.edit)).toBeNull();
     await act(async () => {

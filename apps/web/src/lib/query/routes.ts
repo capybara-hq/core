@@ -179,7 +179,14 @@ import { setupRequestQuery } from "./from-template";
 import { inboxQuery, skillChangeQuery } from "./inbox";
 import { libraryFileQuery, libraryFilesQuery, libraryUsageQuery } from "./library";
 import { membersPageQuery, membersQuery } from "./members";
-import { delegationsQuery, hostDecisionsQuery, machineQuery } from "./owner";
+import {
+  activeGrant,
+  delegationsQuery,
+  type Grant,
+  hostDecisionsQuery,
+  type Machine,
+  machineQuery,
+} from "./owner";
 import { permissionPreviewQuery } from "./permissions";
 import { pushPreferencesQuery, pushRegistrationsQuery } from "./push";
 import {
@@ -1269,16 +1276,34 @@ const ROUTE_TABLE: readonly RouteEntry[] = [
       const read = qc.getQueryData<{ device: Device }>(deviceQuery(orgId, params.id).queryKey);
       if (!read) return;
       const id = params.id;
+      const owner = deviceHasOwner(read.device);
+      const machine = machineQuery(orgId, id);
+      const grants = delegationsQuery(orgId, id);
       await Promise.all([
-        qc.prefetchQuery({ ...machineQuery(orgId, id), retry: false }),
-        ...(deviceHasOwner(read.device)
+        qc.prefetchQuery({ ...machine, retry: false }),
+        ...(owner
           ? [
               qc.prefetchQuery({ ...q(devicePrivateHostsQuery(orgId, id)), retry: false }),
-              qc.prefetchQuery({ ...delegationsQuery(orgId, id), retry: false }),
-              qc.prefetchQuery({ ...hostDecisionsQuery(orgId, id), retry: false }),
+              qc.prefetchQuery({ ...grants, retry: false }),
             ]
           : []),
       ]);
+      if (!owner) return;
+      const state = qc.getQueryState<Machine>(machine.queryKey);
+      const m = state?.status === "success" ? state.data : undefined;
+      const hosts = hostDecisionsQuery(orgId, id, m);
+      if (hosts.enabled) await qc.prefetchQuery({ ...hosts, retry: false });
+      // OwnerSections and GrantSummary resolve service labels on the first paint.
+      if (
+        (hosts.enabled &&
+          qc.getQueryData<{ pending: unknown[] }>(hosts.queryKey)?.pending.length) ||
+        m?.consents.some((c) => c.kind === "service" && !c.revokedAt) ||
+        qc
+          .getQueryData<{ delegations: Grant[] }>(grants.queryKey)
+          ?.delegations.some((g) => activeGrant(g) && g.scope.services.length > 0)
+      ) {
+        await qc.prefetchQuery({ ...orgExtensionsQuery(orgId), retry: false });
+      }
     },
   },
   {

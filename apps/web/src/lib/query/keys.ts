@@ -65,6 +65,10 @@ export const keys = {
       /** One of the person's devices. */
       device: (id: string): readonly unknown[] => [...all, "device", id],
       deviceOwner: (id: string, part: string): readonly unknown[] => [...all, "device", id, part],
+      deviceHostDecisions: (
+        id: string,
+        binding: { machineId: string; epoch: string; ceilingRevision: number } | undefined,
+      ): readonly unknown[] => [...all, "device", id, "host-decisions", binding ?? null],
       /** All permission previews for one device (including every selected project). */
       permissionPreviewAll: (id: string): readonly unknown[] => [
         ...all,
