@@ -16,6 +16,7 @@ import type {
   StopTarget,
   StopTransport,
 } from "./contracts.js";
+import { type ExecCredentials, pinCredentials, resolveEnv } from "./credentials.js";
 
 type Binding = CloudStopIdentity & { cleanupCredentialRef: string };
 type FailureStage =
@@ -90,14 +91,12 @@ export type E2bAction =
       record: (sandboxID: string) => Promise<void>;
     }
   | { method: "report" | "resume" | "suspend" }
-  | {
+  | (ExecCredentials & {
       method: "exec";
       tag: string;
       timeoutMs: number;
       command: string;
-      secretEnv?: string;
-      secureInput?: string;
-    }
+    })
   | { method: "readFile"; path: string; maxBytes: number }
   | { method: "writeFile"; path: string; data: string }
   | { method: "serviceStatus"; service: string };
@@ -119,6 +118,9 @@ const stopStarted = z.strictObject({
 });
 const started = z.object({
   event: z.object({ start: z.object({ pid: z.number().int().positive() }) }),
+});
+const workStarted = z.strictObject({
+  event: z.strictObject({ start: z.strictObject(started.shape.event.shape.start.shape) }),
 });
 const name = "capybara-sandbox-name";
 const policy = () => ({ allowOut: [], denyOut: ["0.0.0.0/0"] });
@@ -210,6 +212,11 @@ function session(
             row.engine_resource_id === id
           : creating && row.state === "reserved" && row.engine_resource_id === null),
     );
+    // Allocation lookup may have waited past a grant withdrawal.
+    if (!cleanup) {
+      await authority.check();
+      active();
+    }
     attempt.stage = stage;
     return row;
   }
@@ -277,7 +284,12 @@ function session(
     requireMatch((await exchange("POST", `${path}/pause`, { memory: false })).body === null);
     requireMatch((await inspect()).state === "paused");
   }
-  async function start(token: string, args: string[], stdin = false, secret?: string) {
+  async function start(
+    token: string,
+    args: string[],
+    stdin = false,
+    secret?: ExecCredentials["secretEnv"],
+  ) {
     const response = await exchange(
       "POST",
       "/process.Process/Start",
@@ -285,7 +297,7 @@ function session(
         process: {
           cmd: "/opt/cap/supervisor",
           args,
-          envs: { LANG: "C.UTF-8", ...(secret !== undefined && { DEMO_KEY: secret }) },
+          envs: { LANG: "C.UTF-8", ...resolveEnv(secret) },
           cwd: "/workspace",
         },
         stdin,
@@ -293,7 +305,7 @@ function session(
       {},
       token,
     );
-    return (cleanup ? stopStarted : started).parse(response.body).event.start.pid;
+    return (cleanup ? stopStarted : workStarted).parse(response.body).event.start.pid;
   }
   async function create(action: Extract<E2bAction, { method: "create" }>) {
     const template = z.object({
@@ -433,7 +445,7 @@ function session(
           `/process.Process/${method}`,
           () => ({
             process: { pid },
-            ...(method === "SendInput" && { input: { stdin: action.secureInput } }),
+            ...(method === "SendInput" && { input: { stdin: action.secureInput?.() } }),
           }),
           {},
           token,
@@ -525,7 +537,10 @@ export function e2bTransport(
   localId: string,
 ): DeviceTransport<Method, Step, Projection> {
   const host = pin(source);
-  const action = Object.freeze({ ...admitted });
+  const action = Object.freeze({
+    ...admitted,
+    ...(admitted.method === "exec" && pinCredentials(admitted)),
+  });
   const { orgId, deviceId, provider, instanceId, generation: allocationId } = owner;
   const { deploymentId, engineId, cleanupCredentialRef } = host.route;
   const binding = Object.freeze({

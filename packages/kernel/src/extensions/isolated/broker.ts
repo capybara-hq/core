@@ -41,6 +41,7 @@ import { pullPolicy } from "./codecs/hooks.js";
 import { consumeIdentityExchange } from "./codecs/identity-source.js";
 import type { CodecScope, CodecSinkBudget } from "./codecs/index.js";
 import { type ConfigCredentialBroker, inheritedOrgModel } from "./credential-broker.js";
+import { deviceCallback, dispatchDeviceStep } from "./device-provider-broker.js";
 import type { BrokerCall, Invocation } from "./lanes.js";
 import type { CallLabels, IsolationObserver, StreamKind } from "./metrics.js";
 import { ModelUpload } from "./model-upload.js";
@@ -1150,6 +1151,8 @@ export function createIsolatedBroker(options: BrokerOptions): IsolatedBroker {
     logText(logWindows.failure, scope, message);
 
   const brokerCall: BrokerCall = async (method, args, scope, signal, requester) => {
+    if (deviceCallback(method, scope))
+      return dispatchDeviceStep(method, args, scope, signal, requester, options);
     if (
       signal.aborted ||
       scope.signal?.aborted ||
