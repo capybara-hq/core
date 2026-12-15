@@ -169,18 +169,25 @@ export interface LocalAgentModePolicy extends TargetLaunch {
   requiresOwnerReview: boolean;
 }
 
-function explicitMode(native: LocalAgentModeSpec["native"]): boolean {
-  if (native.sessionMode?.trim() || Object.values(native.settings ?? {}).some((v) => v.trim()))
-    return true;
-  return native.launchArgs.some((arg, i) => {
-    if (arg === "--dangerously-skip-permissions" || arg === "--allow-all") return true;
-    const value = native.launchArgs[i + 1];
-    return (
-      (arg === "--permission-mode" || arg === "--approval-mode") &&
-      !!value?.trim() &&
-      !value.startsWith("-")
-    );
-  });
+function explicitMode(kind: LocalAgentKind, native: LocalAgentModeSpec["native"]): boolean {
+  const { settings, sessionMode, launchArgs } = native;
+  switch (kind) {
+    case "codex":
+      return !!settings?.approvalPolicy?.trim() && !!settings.sandbox?.trim();
+    case "agy":
+      return !!sessionMode?.trim() || launchArgs.includes("--dangerously-skip-permissions");
+    case "kimi":
+    case "copilot":
+      return !!sessionMode?.trim();
+    case "claude":
+    case "qwen": {
+      if (kind === "claude" && launchArgs.includes("--dangerously-skip-permissions")) return true;
+      const flag = kind === "claude" ? "--permission-mode" : "--approval-mode";
+      const index = launchArgs.indexOf(flag);
+      const value = launchArgs[index + 1]?.trim();
+      return index >= 0 && !!value && !value.startsWith("-");
+    }
+  }
 }
 
 /** Check a proposed table and return its resolver for conformance tests. Only the built-in
@@ -198,7 +205,7 @@ export function assertLocalAgentSpecs(
       if (!/^[A-Za-z0-9_-]{1,128}$/.test(id) || ids.has(id))
         throw new TypeError("Invalid or duplicate local agent mode");
       ids.add(id);
-      if (!explicitMode(native)) throw new TypeError("Missing explicit native mode");
+      if (!explicitMode(kind, native)) throw new TypeError("Missing explicit native mode");
     }
     const person = modes.find((m) => m.id === personDefault);
     if (person?.tier !== "ask" && person?.tier !== "read-only")

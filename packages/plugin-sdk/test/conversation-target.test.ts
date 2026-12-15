@@ -486,6 +486,20 @@ describe("local agent admission policy", () => {
       expect(() => assertLocalAgentSpecs([{ ...fixture, ...broken }])).toThrow(TypeError);
   });
 
+  it("requires both Codex authority settings even when other settings are present", () => {
+    for (const settings of [
+      { model: "example" },
+      { approvalPolicy: "on-request" },
+      { sandbox: "workspace-write" },
+      { approvalPolicy: "never", sandbox: " " },
+    ]) {
+      const modes = [{ ...ask, native: { launchArgs: [], settings } }];
+      expect(() => assertLocalAgentSpecs([{ ...fixture, kind: "codex", modes }])).toThrow(
+        /explicit native mode/,
+      );
+    }
+  });
+
   it("freezes the entire reviewed mapping and hashes only canonical native JSON", () => {
     function frozen(value: unknown) {
       if (value && typeof value === "object") {
