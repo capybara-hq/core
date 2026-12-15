@@ -86,14 +86,49 @@ export class GrantRepair {
     }
   }
   async repair(orgId: string, signal?: AbortSignal) {
-    while (!signal?.aborted && (await this.withdrawDated(orgId))) {
-      // Each page commits independently and releases the device lock before selecting the next.
+    try {
+      await this.repairDated(orgId, signal);
+    } catch {
+      this.log.warn("Dated device enumeration failed", { orgId });
     }
-    if (!signal?.aborted) await this.repairWork(orgId);
+    if (signal?.aborted) return;
+    try {
+      await this.repairWork(orgId);
+    } catch {
+      this.log.warn("Device work repair failed", { orgId });
+    }
+  }
+  private async repairDated(orgId: string, signal?: AbortSignal) {
+    // Advance past failures for this sweep only. Each page rechecks live rows under the
+    // device lock, so a rollback leaves the device eligible on the next sweep.
+    let after: string | undefined;
+    while (!signal?.aborted) {
+      const page = await sql<{ device_id: string }>`
+        SELECT device_id FROM (
+          SELECT device_id FROM capybara.device_delegations
+            WHERE org_id=${orgId} AND revoked_at IS NULL AND expires_at IS NOT NULL
+          UNION SELECT device_id FROM capybara.conversation_device_directories
+            WHERE org_id=${orgId} AND revoked_at IS NULL AND expires_at IS NOT NULL
+        ) AS dated
+        ${after === undefined ? sql`` : sql`WHERE device_id > ${after}`}
+        ORDER BY device_id LIMIT 32`.execute(this.db.db);
+      for (const { device_id: deviceId } of page.rows) {
+        if (signal?.aborted) return;
+        after = deviceId;
+        try {
+          while (!signal?.aborted && (await this.withdrawDated(orgId, deviceId))) {
+            // Commit and release the device lock between pages.
+          }
+        } catch {
+          this.log.warn("Dated device withdrawal failed", { orgId, deviceId });
+        }
+      }
+      if (page.rows.length < 32) return;
+    }
   }
   @Transactional()
-  private async withdrawDated(orgId: string) {
-    return withdrawDatedPage(this.db.db, this.outbox, this.ceilings, orgId);
+  private async withdrawDated(orgId: string, deviceId: string) {
+    return withdrawDatedPage(this.db.db, this.outbox, this.ceilings, { orgId, deviceId });
   }
   @Transactional()
   private async repairWork(orgId: string) {

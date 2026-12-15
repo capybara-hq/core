@@ -67,7 +67,7 @@ export class GrantWorker {
   }
   @Transactional()
   private async withdrawDated(job: DatedJob) {
-    await withdrawDatedPage(this.db.db, this.outbox, this.ceilings, job.orgId, job);
+    await withdrawDatedPage(this.db.db, this.outbox, this.ceilings, job);
   }
   async process(job: GrantJob | WithdrawalPage | DatedJob) {
     if (job.kind === "withdraw") return this.withdraw(job);

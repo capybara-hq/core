@@ -1,5 +1,5 @@
 import { sql } from "kysely";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { oweHostServicesStopOfProvider } from "../../src/device-access/host-service-stop.js";
 import { Delegations } from "../../src/devices/delegations.service.js";
 import { confirmTree, reserveTree } from "../../src/devices/grant-lifecycle.js";
@@ -617,3 +617,52 @@ it.each(["sweep", "expiry", "reminder", "refresh"] as const)(
       );
     }),
 );
+
+it("skips a failed device, repairs the rest of the org and retries on the next sweep", () =>
+  withOrgScope("o", async () => {
+    const { db, tx, outbox } = replica();
+    await sql`INSERT INTO capybara.devices(id,org_id,owner_kind,owner_account_id,provider)
+      VALUES ('later','o','personal','a','device-local');
+      UPDATE capybara.conversations SET device_id='later' WHERE org_id='o' AND id='two';
+      INSERT INTO capybara.conversation_device_directories
+        (id,org_id,device_id,root_conversation_id,path,expires_at)
+        VALUES ('first','o','d','one','/first',now()+interval '1 hour'),
+               ('second','o','later','two','/second',now()+interval '1 hour');
+      INSERT INTO capybara.device_withdrawals(org_id,id,scope,phase,state,created_at)
+        VALUES ('o','old','org','done','complete',now()-interval '8 days')`.execute(db.db);
+    const ceilings = ceilingWritesOver({ db, txHost: tx });
+    const publish = vi
+      .spyOn(ceilings, "publishLocked")
+      .mockRejectedValueOnce(new Error("rollback"));
+    const warn = vi.fn();
+    const repair = new GrantRepair(
+      {} as never,
+      {} as never,
+      { warn } as never,
+      db,
+      tx,
+      outbox,
+      ceilings,
+    );
+    const remaining = () =>
+      db
+        .selectFrom("conversation_device_directories")
+        .select("device_id")
+        .where("org_id", "=", "o")
+        .where("revoked_at", "is", null)
+        .execute();
+    await repair.repair("o");
+    expect(warn).toHaveBeenCalledWith(expect.any(String), { orgId: "o", deviceId: "d" });
+    expect(await remaining()).toEqual([{ device_id: "d" }]);
+    expect(
+      await db
+        .selectFrom("device_withdrawals")
+        .select("id")
+        .where("org_id", "=", "o")
+        .where("id", "=", "old")
+        .execute(),
+    ).toEqual([]);
+    await repair.repair("o");
+    expect(await remaining()).toEqual([]);
+    expect(publish.mock.calls.map(([device]) => device.deviceId)).toEqual(["d", "later", "d"]);
+  }));

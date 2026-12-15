@@ -988,6 +988,49 @@ describe("Conversation permission profiles", () => {
       ).rules.writeRoots,
     ).toEqual(scope.rules.writeRoots);
   });
+  it("rejects a stale grant revision on mode off even with the current profile revision", async () => {
+    const req = await session("owner");
+    const orgId = await createOrg(req);
+    const agentId = await createAgent(req, orgId);
+    const deviceId = await localDevice(orgId);
+    const first = await req({
+      method: "POST",
+      url: `/api/v1/orgs/${orgId}/conversations/first-message`,
+      payload: {
+        agentId,
+        deviceId,
+        permission: { profile: "approve-for-me", deviceGrant: await deviceGrant(orgId, deviceId) },
+        message: { text: "hello", clientMessageId: "stale-off" },
+      },
+    });
+    expect(first.statusCode, first.body).toBe(201);
+    const id = first.json().conversation.id;
+    const url = `/api/v1/orgs/${orgId}/conversations/${id}/permissions`;
+    const before = (await req({ method: "GET", url })).json();
+    expect(before).toMatchObject({ profile: "approve-for-me", revision: 0 });
+    const off = await req({
+      method: "PATCH",
+      url,
+      payload: {
+        profile: "request-approval",
+        expectedRevision: before.revision,
+        expectedGrantRevision: 2,
+      },
+    });
+    expect(off.statusCode, off.body).toBe(409);
+    expect((await req({ method: "GET", url })).json()).toMatchObject({
+      profile: before.profile,
+      revision: before.revision,
+    });
+    expect(
+      await kernelDb(raw)
+        .selectFrom("device_delegations")
+        .select(["revision", "revoked_at"])
+        .where("org_id", "=", orgId)
+        .where("conversation_id", "=", id)
+        .execute(),
+    ).toEqual([{ revision: 1, revoked_at: null }]);
+  });
   it("commits first-send auto once, then fences both stale revisions on withdrawal", async () => {
     const req = await session("owner"),
       orgId = await createOrg(req),

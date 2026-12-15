@@ -282,38 +282,18 @@ export async function withdrawDatedPage(
   db: Db,
   outbox: Owed,
   ceilings: Pick<PermissionCeilingWrites, "lock" | "publishLocked">,
-  orgId: string,
-  job?: DatedJob,
+  request: DatedJob | { orgId: string; deviceId: string },
 ) {
+  const { orgId, deviceId } = request;
+  const job = "kind" in request ? request : undefined;
   const dated = sql<boolean>`revoked_at IS NULL AND expires_at IS NOT NULL`;
-  const devices = db
+  const device = await db
     .selectFrom("devices")
     .select("id")
     .where("org_id", "=", orgId)
-    .forNoKeyUpdate();
-  const device = await (job
-    ? devices.where("id", "=", job.deviceId)
-    : devices
-        .where(
-          "id",
-          "in",
-          db
-            .selectFrom("device_delegations")
-            .select("device_id")
-            .where("org_id", "=", orgId)
-            .where(dated)
-            .unionAll(
-              db
-                .selectFrom("conversation_device_directories")
-                .select("device_id")
-                .where("org_id", "=", orgId)
-                .where(dated),
-            ),
-        )
-        .orderBy("id")
-        .skipLocked()
-  )
-    .limit(1)
+    .where("id", "=", deviceId)
+    .forNoKeyUpdate()
+    .$if(!job, (q) => q.skipLocked())
     .executeTakeFirst();
   if (!device) return false;
   const target = { orgId, deviceId: device.id };
