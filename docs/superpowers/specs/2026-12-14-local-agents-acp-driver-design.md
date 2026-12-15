@@ -36,10 +36,10 @@ Claude Code and Codex keep their dedicated drivers.
 
 **Batch 2 (extension points only, not designed here):** Cursor CLI, OpenCode and
 DeepSeek Harness. Each joins only after the real-machine checklist passes on it.
-OpenCode and DeepSeek Harness have no native full-access mode, so under the policy below
-they are **person-only**: never a target for agent-initiated or unattended work, and
-their capability card says so. The driver never simulates full access by auto-selecting
-allow options.
+OpenCode and DeepSeek Harness have no native full-access mode. Under the policy below
+agents may still use them in the modes the owner granted; every permission prompt goes
+to the owner, and their capability card and every delegation say "may need your
+confirmation". The driver never simulates full access by auto-selecting allow options.
 
 **Non-goals:** MCP injection (every driver keeps passing no MCP servers, as today),
 Windows (the daemon's launch gate is macOS/Linux only), ACP client file system and
@@ -61,8 +61,7 @@ the policy would refuse.
 
 ### The new model
 
-Every mode is a reviewed row with an **authority tier** and the **roles** that may
-select it. Tier is assigned from the mode's actual behavior as documented by the vendor
+Every mode is a reviewed row with an **authority tier**. Tier is assigned from the mode's actual behavior as documented by the vendor
 and verified on a real machine, never from its name.
 
 | Tier | Meaning (what the mode lets the tool do without asking) |
@@ -77,7 +76,17 @@ Tiers are ordered. `elevated` means tier `full`. Person launches of a `full` mod
 the owner review that exists today (`requiresOwnerReview`); `auto` stays non-elevated
 for people, as the signing-removal design already decided for Claude and agy.
 
-Roles are `person` and `agent`. A mode lists the roles allowed to select it.
+**One mode set for both initiators (maintainer decision Q1, 2026-12-15).** An agent acts
+for its owner, so the modes an agent may use are exactly the modes the owner can pick for
+a new conversation with that tool. The limit on agent work is the owner's grant, not the
+table: a delegation names `agents × modes × roots` and an expiry, and agent work may use
+only a pair the owner ticked (strict cross product, below). A tool without a native
+`full` mode is therefore usable by agents too; when it asks for permission during agent
+work, the request goes to the owner like any other (only the owner can allow; agents,
+automations and peers can never answer), and the capability card and the grant dialog
+say "may need your confirmation" for every mode below `full`. Tier is used for display,
+the grant dialog, owner review of person `full` launches and the full-tree prompt signal;
+it does not decide who may select a mode.
 
 **How the role is derived.** The kernel sets the initiator; no caller, plugin body,
 daemon request or stored row supplies it. It is `person` only on the direct human
@@ -95,17 +104,14 @@ is refused, never treated as `person`.
 ```ts
 export type LocalAgentKind = "claude" | "codex" | "agy" | "copilot" | "qwen" | "kimi";
 export type LocalAgentTier = "read-only" | "ask" | "edits" | "auto" | "full";
-export type LocalAgentRole = "person" | "agent";
-
 export interface LocalAgentModeSpec {
   id: string;                      // Capybara mode id, unique within the kind
   tier: LocalAgentTier;
-  roles: readonly LocalAgentRole[];
 }
 export interface LocalAgentSpec {
   kind: LocalAgentKind;
-  personDefault: string;           // a person-role mode of tier read-only or ask
-  agentDefault?: string;           // present iff the kind is agent-eligible; a full mode
+  personDefault: string;           // a mode of tier read-only or ask
+  agentDefault?: string;           // the kind's full mode, present iff it has one
   modes: readonly LocalAgentModeSpec[];
 }
 ```
@@ -114,68 +120,66 @@ Invariants, checked by an SDK test over the whole table and asserted once when t
 module loads (a table that breaks them throws on import):
 
 1. Mode ids are unique per kind and match the existing mode id pattern.
-2. `personDefault` exists, allows `person` and has tier `read-only` or `ask`.
-3. A kind is **agent-eligible** iff it has a mode of tier `full` that allows `agent`.
-   Then `agentDefault` names such a mode; otherwise `agentDefault` is absent.
-4. Only an agent-eligible kind may list `agent` on any mode. A kind with no native
-   `full` mode is person-only in every mode.
-5. Every kind has at least one person-role mode.
+2. `personDefault` exists and has tier `read-only` or `ask`.
+3. `agentDefault` is present iff the kind has a mode of tier `full`, and names it.
+4. Every kind has at least one mode.
 
 `localAgentModePolicy(agent, initiator, mode?)` keeps its signature and result fields
-and adds `tier`:
+and adds `tier` and `mayAsk`:
 
 - Unknown kind or initiator: `TypeError` (unchanged).
-- `initiator: "agent"` on a person-only kind: `TypeError("This local agent is available
-  to its owner only")`. No default, no fallback.
-- No `mode`: `personDefault` for people, `agentDefault` for agents.
-- A `mode` the kind does not list, or one that does not allow the initiator's role:
-  `TypeError`. An agent can never pick a person-only mode of an eligible kind.
-- `elevated = tier === "full"`, `requiresGrant = initiator === "agent"`,
+- No `mode`: `personDefault` for people; for agents `agentDefault`, and on a kind without
+  a `full` mode a `TypeError("Choose a mode for agent work on this local agent")`. The
+  kernel always resolves the mode from the grant before admission, so this only guards
+  callers that forget it.
+- A `mode` the kind does not list: `TypeError`. Both initiators accept every listed mode.
+- `elevated = tier === "full"`, `mayAsk = tier !== "full"`,
+  `requiresGrant = initiator === "agent"`,
   `requiresOwnerReview = initiator === "person" && elevated`.
 
 A new export `localAgentSpecs(): readonly LocalAgentSpec[]` returns the frozen table so
 the kernel can serve it to the web and the daemon can compare its descriptors with it.
-`parseTargetLaunch` validates against the person role, as today.
+`parseTargetLaunch` validates that the pair exists in the table.
 
 ### Batch 1 table
 
-| Kind | Mode id | Tier | Roles | Native mapping (plugin descriptor, for reference) |
-| --- | --- | --- | --- | --- |
-| claude | manual (person default) | ask | person, agent | unchanged |
-| | plan | read-only | person, agent | |
-| | acceptEdits | edits | person, agent | |
-| | auto | auto | person, agent | |
-| | bypassPermissions (agent default) | full | person, agent | |
-| codex | read-only (person default) | read-only | person, agent | unchanged |
-| | untrusted | ask | person, agent | |
-| | default | edits (to verify: may be `auto`) | person, agent | |
-| | full-access (agent default) | full | person, agent | |
-| agy | default (person default) | ask | person, agent | session mode `default` |
-| | plan | read-only | person, agent | session mode `plan` |
-| | accept-edits | edits | person, agent | session mode `accept-edits` |
-| | auto | auto | person, agent | session mode `auto` |
-| | yolo (agent default) | full | person, agent | launch flag `--dangerously-skip-permissions` |
-| copilot | default (person default) | ask | person | session mode `agent`, no allow-all |
-| | plan | read-only | person | session mode `plan` |
-| | allow-all (agent default) | full | person, agent | session mode `agent` + launch flag `--allow-all` |
-| qwen | default (person default) | ask | person | `--approval-mode default` |
-| | plan | read-only | person | `--approval-mode plan` |
-| | auto-edit | edits | person | `--approval-mode auto-edit` |
-| | auto | auto | person | `--approval-mode auto` (classifier) |
-| | yolo (agent default) | full | person, agent | `--approval-mode yolo` |
-| kimi | default (person default) | ask | person | session mode `default` |
-| | plan | read-only | person | session mode `plan` |
-| | yolo | auto | person | session mode `yolo`: still asks before sensitive actions |
-| | auto (agent default) | full | person, agent | session mode `auto`: approves sensitive actions, honors explicit deny |
+| Kind | Mode id | Tier | Native mapping (plugin descriptor, for reference) |
+| --- | --- | --- | --- |
+| claude | manual (person default) | ask | unchanged |
+| | plan | read-only | |
+| | acceptEdits | edits | |
+| | auto | auto | |
+| | bypassPermissions (agent default) | full | |
+| codex | read-only (person default) | read-only | unchanged |
+| | untrusted | ask | |
+| | default | edits (to verify: may be `auto`) | |
+| | full-access (agent default) | full | |
+| agy | default (person default) | ask | session mode `default` |
+| | plan | read-only | session mode `plan` |
+| | accept-edits | edits | session mode `accept-edits` |
+| | auto | auto | session mode `auto` |
+| | yolo (agent default) | full | launch flag `--dangerously-skip-permissions` |
+| copilot | default (person default) | ask | session mode `agent`, no allow-all |
+| | plan | read-only | session mode `plan` |
+| | allow-all (agent default) | full | session mode `agent` + launch flag `--allow-all` |
+| qwen | default (person default) | ask | `--approval-mode default` |
+| | plan | read-only | `--approval-mode plan` |
+| | auto-edit | edits | `--approval-mode auto-edit` |
+| | auto | auto | `--approval-mode auto` (classifier) |
+| | yolo (agent default) | full | `--approval-mode yolo` |
+| kimi | default (person default) | ask | session mode `default` |
+| | plan | read-only | session mode `plan` |
+| | yolo | auto | session mode `yolo`: still asks before sensitive actions |
+| | auto (agent default) | full | session mode `auto`: approves sensitive actions, honors explicit deny |
 
 Codex `default` is workspace-write with on-request approvals: it runs commands inside
 its sandbox without asking, which may make it tier `auto` rather than `edits`. Every
 non-`full` tier in this table, existing kinds included, is confirmed or corrected by the
 real-machine checklist before T1 merges.
 
-The existing three kinds keep every mode open to agents, which is today's behavior.
-The new kinds open only their `full` mode to agents: an unattended run in a mode that
-asks would block on a prompt nobody is meant to answer. See decision Q1.
+Every kind offers all its modes to people and, through a grant, to agents. A grant that
+names a mode below `full` warns the owner that unattended work in it may stop at a
+prompt only they can answer.
 
 Copilot `autopilot` (continuous execution without turns) is not offered in batch 1;
 Copilot's `allow_all` is independent of it and is what `full` means for Copilot.
@@ -197,16 +201,17 @@ changes, an SDK change before the plugin raises its tested version (Part 2, vers
   as `{ initiators: ["agent"], agents, modes, roots }` (schema unchanged), and **every**
   pair in `agents × modes` must pass `localAgentModePolicy(agent, "agent", mode)`. One
   invalid pair refuses the whole scope with `validation_failed` and a message naming the
-  pair (for example `qwen/default is not available to agents`). Nothing is written. `coversLocalAgent` keeps checking membership and additionally runs the
+  pair (for example `copilot/yolo is not a mode of copilot`). Nothing is written. `coversLocalAgent` keeps checking membership and additionally runs the
   policy for the exact pair, so a stored scope that predates a table change cannot
-  admit a mode the table no longer opens to agents.
-- **Admission** already calls `localAgentModePolicy(agent, initiator, mode)`; with the
-  new table a person-only kind is refused for agent work with no further code. Tests
-  cover it (core plan).
+  admit a mode the table no longer lists for that kind.
+- **Admission** already calls `localAgentModePolicy(agent, initiator, mode)` and requires
+  a live delegation covering the exact agent, mode and root for agent work. The mode of
+  agent work always comes from the grant (the requested mode, which must be one the grant
+  lists); a missing mode on a kind without `full` is refused. Tests cover it (core plan).
 - **The web stops hard-coding modes.** The `machine-consents` response (which backs the grant dialog) carries the table
   (`localAgents: LocalAgentSpec[]`, derived from `localAgentSpecs()`); the grant dialog
-  offers only agent-eligible kinds and their agent-role modes, and shows tier names from
-  i18n (zh and en). Person-only kinds are not offered for delegation at all.
+  offers every kind and mode, shows tier names from i18n (zh and en) and marks every mode
+  below `full` "may need your confirmation".
 - **Every displayed mode id carries its tier.** The same name means different authority
   in different tools (Kimi `yolo` is tier `auto`; agy and Qwen `yolo` are tier `full`).
   Wherever a mode id is shown (grant dialog, launch and mode pickers, the full-access
@@ -445,14 +450,14 @@ model request.
   found and how to install the supported one. Never run it.
 - Outdated: offered as unavailable with the installed and required versions and the
   update command.
-- Login unknown (`null`): offered and startable by the person and by agents (if eligible);
+- Login unknown (`null`): offered and startable by the person and by agents (Q3);
   the capability card says the login could not be checked and shows the login steps.
   A first turn that fails with an auth error flips it to logged out.
 - Logged out (`false`, only from a reliable probe or an observed auth error): offered as
   unavailable with the login steps.
-- Person-only kinds (no native full mode): every capability card and the grant dialog
-  say "for your own use only: Capybara agents and automations cannot start it". Agent
-  starts are refused by the SDK policy, not only hidden.
+- Kinds or modes without native full access: the capability card, the mode picker and
+  the grant dialog say "may need your confirmation"; a delegated run in such a mode shows
+  the same note where the work is dispatched.
 - Copilot: the card notes that an organization policy can disable full access.
 - Each detected kind's modes are reported from the descriptor mapped to the SDK ids;
   labels come from the plugin's i18n.
@@ -609,8 +614,9 @@ The descriptor already covers what batch 2 needs: date-hash versions (Cursor), b
 aliases whose identity must be checked (`agent` vs `cursor-agent`), tools whose process
 shares injected state across sessions in one directory (OpenCode: one process per tree
 already isolates it), tools without `load` (DeepSeek Harness: resume only) and tools
-without modes (DeepSeek Harness: no `sessionMode`, person-only). Person-only kinds enter
-the SDK table with `roles: ["person"]` on every mode and no `agentDefault`.
+without modes (DeepSeek Harness: no `sessionMode`). Kinds without a `full` mode enter
+the SDK table without `agentDefault`; agents use them in granted modes, prompts go to the
+owner.
 
 ## Real-machine checklist
 
@@ -701,27 +707,31 @@ device daemon sees must find the same `node` the shell uses.
 - **Unknown login** is the norm for three of four tools; first-turn failures replace a
   reliable pre-check.
 
-## Decisions for the maintainer
+## Maintainer decisions (2026-12-15)
 
-- **Q1** Agent-role modes for the new kinds: only the `full` mode (designed), or every
-  mode like claude/codex/agy? And should the existing three also narrow to `full` (plus
-  `read-only`) for agents?
-- **Q2** Allow-always options whose scope is verified as session-only: offer as
-  `allow-session` (designed), or drop every allow-always option for ACP tools?
-- **Q3** Unknown login and unattended agent starts: allow and fail with login steps on
-  the first turn (designed), or require a known login for agent-initiated starts (which
-  would exclude Copilot, Qwen and Kimi from unattended work today)?
-- **Q4** The detection ACP probe (spawning the ACP server with `initialize` only in an
-  empty directory, cached): acceptable (designed), or identity by `--version` only?
+- **Q1** Agents may use every mode the owner can pick for a new conversation with that
+  tool, bounded by the owner's grant (`agents × modes × roots`, expiry, strict cross
+  product). Tools without native full access are not person-only; prompts during agent
+  work go to the owner and the product says "may need your confirmation". This replaces
+  the earlier "agents use only native full" proposal (architecture review re-checks it).
+- **Q2** Offer an allow-always option only when the real-machine checklist confirmed it is
+  session-scoped, as `allow-session`; never offer options that persist approvals.
+- **Q3** Unknown login does not block starts (person or agent); the first failed turn shows
+  the login steps.
+- **Q4** Detection may run the ACP `initialize` probe in an empty daemon-owned directory
+  with cached results; the legacy Python `kimi` is never executed.
+
+Implementations in HAPI and Orca are being surveyed for these four points; their findings
+may refine details without changing the decisions.
 
 ## AGENTS.md rules touched
 
 - **Device access (`ctx.deviceAccess`):** unchanged in text. Agent-initiated work still
-  requires a scoped grant; the SDK table now also decides which kinds and modes a grant
-  may name, and person-only kinds can never be delegated.
+  requires a scoped grant from the owner; the grant names the exact kinds, modes and
+  roots, validated as a strict cross product against the SDK table.
 - **Public API reports:** the SDK's `conversation-target` exports change
-  (`LocalAgentKind`, `LocalAgentTier`, `LocalAgentRole`, `LocalAgentModeSpec`,
-  `LocalAgentSpec`, `localAgentSpecs`, `tier` on the policy result): `pnpm gen:sdk-api`
+  (`LocalAgentKind`, `LocalAgentTier`, `LocalAgentModeSpec`, `LocalAgentSpec`,
+  `localAgentSpecs`, `assertLocalAgentSpecs`, `tier` and `mayAsk` on the policy result): `pnpm gen:sdk-api`
   and a changeset bumping `@capybara-hq/plugin-sdk`.
 - **Web UI:** the grant dialog reads the table from the kernel instead of a copy; tier
   names go through i18n (zh and en).
