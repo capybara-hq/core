@@ -1070,14 +1070,20 @@ export class SandboxOperationIntents {
     row: OperationIntent,
     proof?: "stopped",
     finish?: () => Promise<void>,
+    // Only DB checks against the locked source. A failure rolls back the receipt too.
+    verifyStop?: () => Promise<void>,
   ) {
     const updated = await this.exact(row)
+      .where("account_id", "=", row.account_id)
+      .where("method", "=", row.method)
+      .where("legacy", "=", row.legacy)
       .set({ revoke_acknowledged: true, updated_at: new Date() })
       .where("owner_acknowledged_uncertain", "=", false)
       .where("revoke_acknowledged", "=", false)
       .where("state", "=", "revoked")
       .executeTakeFirst();
-    if (!updated.numUpdatedRows) return;
+    if (!updated.numUpdatedRows) return false;
+    await verifyStop?.();
     const binding = await trackExec(this.db.db, { ...row, revoke_acknowledged: true }, "stopped");
     if (proof === "stopped" && binding) {
       const target = tagStopTarget(binding, row);
@@ -1100,6 +1106,7 @@ export class SandboxOperationIntents {
       }
     }
     await finish?.();
+    return true;
   }
 
   private async scheduleExpiry(row: OperationIntent): Promise<void> {

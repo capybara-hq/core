@@ -19,10 +19,11 @@ export async function killTag(
   signal: AbortSignal,
 ): Promise<boolean> {
   if (!SANDBOX_TAG_RE.test(tag)) throw new Error("Malformed stored command tag");
-  const { killed, stopped } = parseOpResult(
-    "kill",
-    await provider.kill(handle, { tags: [tag] }, signal),
-  );
+  return verifiedTag(tag, await provider.kill(handle, { tags: [tag] }, signal));
+}
+
+export function verifiedTag(tag: string, reply: unknown): boolean {
+  const { killed, stopped } = parseOpResult("kill", reply);
   if (
     killed.length > 1 ||
     killed.some((value) => value !== tag) ||

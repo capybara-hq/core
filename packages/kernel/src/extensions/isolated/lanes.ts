@@ -152,6 +152,25 @@ export interface ModelLaneCall {
 /** Host-only emergency transports share one pool per replica, independent of all child lanes. */
 export class DeviceCleanupAllowance {
   private active = 0;
+  /** The caller stops waiting at its deadline. A non-cooperative transport
+   * still occupies its permit until completion, including after lease loss. */
+  tryRun<T>(
+    work: () => Promise<T>,
+    signal: AbortSignal,
+    deadline: number,
+    late: () => void,
+  ): Promise<T> | undefined {
+    const release = this.tryAcquire();
+    if (!release) return;
+    const pending = Promise.resolve()
+      .then(work)
+      .finally(() => {
+        release();
+        if (performance.now() >= deadline || signal.reason?.name === "TimeoutError") late();
+      });
+    return untilAborted(pending, signal);
+  }
+
   tryAcquire(): (() => void) | undefined {
     if (this.active >= 2) return;
     this.active++;
