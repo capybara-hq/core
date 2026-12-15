@@ -101,10 +101,10 @@ export function OwnerSections({ orgId, device }: { orgId: string; device: Device
   });
   const m = machine.data;
   const current = owner && machine.isSuccess ? enrollmentKey(orgId, id, m) : null;
-  const [hostEnrollment, setHostEnrollment] = useState(current);
+  // The machine can refresh independently while Overview is unmounted. A cached
+  // or in-flight host read cannot prove it belongs to the enrollment on mount.
+  const [hostEnrollment, setHostEnrollment] = useState<string | null>(null);
   const enrollmentReady = current !== null && hostEnrollment === current;
-  // The route can prefetch hosts while pending. Drop that cache and any request still
-  // in flight before enabling the observer for a new enrollment or a recovered read.
   useEffect(() => {
     if (current === hostEnrollment) return;
     if (current !== null) {

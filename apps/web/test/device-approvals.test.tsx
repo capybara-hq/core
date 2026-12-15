@@ -9,6 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import en from "../messages/en.json";
 import zh from "../messages/zh.json";
 import { keys } from "../src/lib/query/keys";
+import { hostDecisionsQuery, machineQuery } from "../src/lib/query/owner";
 import { bodyOf, type Call, json, lastStubRoutes, noContent, stubApi } from "./support/api";
 import { resetNavigation } from "./support/navigation";
 import { machine, ownerRoutes } from "./support/owner";
@@ -465,6 +466,85 @@ it.each(["conflict", "pending"])(
     expect(screen.queryByText(en.owner.pending)).toBeNull();
     expect(screen.getByText(en.owner.blocked)).toBeTruthy();
     expect(document.getElementById("permissions-error")).toBeNull();
+  },
+);
+
+it.each(["cached", "in-flight prefetch"])(
+  "rechecks %s host decisions on overview remount after an independent machine refresh",
+  async (source) => {
+    let phase: "initial" | "prefetch" | "remount" = "initial";
+    let releaseOld!: () => void;
+    let releaseNew!: () => void;
+    const oldRead = new Promise<void>((resolve) => {
+      releaseOld = resolve;
+    });
+    const newRead = new Promise<void>((resolve) => {
+      releaseNew = resolve;
+    });
+    const hosts = hostDecisionsQuery("o1", "e1");
+    const { client } = await render(dev(true), {
+      routes: {
+        "GET /api/v1/orgs/o1/extensions": () => json(200, { extensions: [] }),
+        [`GET ${BASE}/e1/machine-consents`]: () =>
+          json(
+            200,
+            phase === "remount"
+              ? { ...machine, ceiling: { ...machine.ceiling, revision: 2, outsideSandbox: false } }
+              : machine,
+          ),
+        [`GET ${BASE}/e1/host-decisions`]: async () => {
+          const start = phase;
+          if (start === "prefetch") await oldRead;
+          if (start === "remount") {
+            await newRead;
+            if (source === "in-flight prefetch")
+              return json(409, { error: { code: "conflict", message: "stale" } });
+          }
+          const service = start === "remount" ? "browser.new" : "browser.old";
+          return json(200, {
+            pending: [
+              { intentId: start, service, digest: "sha256:abc", expiresAt: Date.now() + 60000 },
+            ],
+          });
+        },
+      },
+    });
+    const user = userEvent.setup();
+    expect(await screen.findByText("browser.old")).toBeTruthy();
+    await user.click(screen.getByRole("tab", { name: E.detail.tabProjects }));
+    expect(screen.queryByText("browser.old")).toBeNull();
+    phase = "prefetch";
+    const prefetch =
+      source === "in-flight prefetch"
+        ? client.prefetchQuery({ ...hosts, staleTime: 0 })
+        : Promise.resolve();
+    try {
+      if (source === "in-flight prefetch") {
+        expect(client.getQueryState(hosts.queryKey)?.fetchStatus).toBe("fetching");
+      }
+      phase = "remount";
+      await client.fetchQuery({ ...machineQuery("o1", "e1"), staleTime: 0 });
+      const reads = of("GET", `${BASE}/e1/host-decisions`).length;
+      await user.click(screen.getByRole("tab", { name: E.detail.tabOverview }));
+      expect(await screen.findByText(en.owner.blocked)).toBeTruthy();
+      expect(screen.queryByText("browser.old")).toBeNull();
+      releaseOld();
+      await act(() => prefetch);
+      expect(screen.queryByText("browser.old")).toBeNull();
+      expect(screen.queryByRole("button", { name: en.owner.allow })).toBeNull();
+      expect(screen.queryByRole("button", { name: en.owner.deny })).toBeNull();
+      expect(of("GET", `${BASE}/e1/host-decisions`)).toHaveLength(reads + 1);
+    } finally {
+      releaseOld();
+      releaseNew();
+    }
+    if (source === "in-flight prefetch") {
+      expect(await screen.findByText(en.errors.conflict)).toBeTruthy();
+      expect(screen.getByRole("button", { name: en.owner.retry })).toBeTruthy();
+    } else {
+      expect(await screen.findByText("browser.new")).toBeTruthy();
+    }
+    expect(screen.queryByText("browser.old")).toBeNull();
   },
 );
 
