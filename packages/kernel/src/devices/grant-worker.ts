@@ -169,7 +169,7 @@ export class GrantWorker {
       .where("revoked_at", "is", null)
       .forUpdate()
       .executeTakeFirst();
-    if (!g || g.expires_at.getTime() !== expiresAt) return;
+    if (!g || g.expires_at?.getTime() !== expiresAt) return;
     const now = await databaseNow(this.db.db);
     const due = job.kind === "expiry" ? expiresAt : reminderAt(expiresAt);
     // Alternate IDs so an early delivery cannot deduplicate its successor against the active job.

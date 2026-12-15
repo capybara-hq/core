@@ -16,6 +16,11 @@ import { type DeviceOwner, requireEnrollment, staleDecision } from "./owner-cons
 import { type DelegationInput, GrantScope } from "./owner-decisions.dto.js";
 import { OwnerLock } from "./owner-lock.js";
 
+function requireExpiry(expiry: Date | null): Date {
+  if (!expiry) throw staleDecision();
+  return expiry;
+}
+
 @Injectable()
 export class Delegations {
   constructor(
@@ -53,7 +58,7 @@ export class Delegations {
         scope: r.scope,
         conversationId: r.conversation_id,
         taskId: r.task_id,
-        expiresAt: r.expires_at.getTime(),
+        expiresAt: requireExpiry(r.expires_at).getTime(),
         revokedAt: r.revoked_at,
       })),
     };
@@ -132,9 +137,14 @@ export class Delegations {
       previous.data.machineId === machineId &&
       previous.data.epoch === ceiling.epoch &&
       previous.data.taskRevision === scope.taskRevision;
-    const active = prior && !prior.revoked_at && prior.expires_at > now && continuous;
+    const active =
+      prior && !prior.revoked_at && requireExpiry(prior.expires_at) > now && continuous;
     if (prior && !prior.revoked_at && !active)
-      await this.retire(who, prior.id, prior.expires_at <= now ? "expired" : "authority_changed");
+      await this.retire(
+        who,
+        prior.id,
+        requireExpiry(prior.expires_at) <= now ? "expired" : "authority_changed",
+      );
     const id = active ? prior.id : randomUUID(),
       revision = expectedRevision + 1;
     const detail = {

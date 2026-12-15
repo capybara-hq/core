@@ -61,6 +61,7 @@ export async function bindExec(
     .where("root_conversation_id", "=", row.root_conversation_id)
     .where("revoked_at", "is", null)
     .where("expires_at", ">", sql<Date>`clock_timestamp()`)
+    .$narrowType<{ expires_at: Date }>()
     .execute();
   for (const d of roots)
     if (rules.writeRoots !== "instance" && rules.writeRoots.includes(d.path)) {

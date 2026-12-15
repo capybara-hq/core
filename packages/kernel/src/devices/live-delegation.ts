@@ -105,6 +105,7 @@ export async function liveDelegation(
     .where("revoked_at", "is", null)
     .where("starts_at", "<=", sql<Date>`clock_timestamp()`)
     .where("expires_at", ">", sql<Date>`clock_timestamp()`)
+    .$narrowType<{ expires_at: Date }>()
     .executeTakeFirst();
   if (!row) return;
   const parsed = GrantScope.safeParse(row.scope);
