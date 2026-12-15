@@ -446,3 +446,42 @@ it("reports a missing device before checking withdrawal gates", () =>
       code: "device.not_found",
     });
   }));
+
+it("rotates a repeated disable fence before locking host services and stopping bindings", () =>
+  withOrgScope("o", async () => {
+    const { db, tx, outbox, grant } = replica();
+    const key = tree("one");
+    await tx.run(async () => {
+      await reserveTree(db.db, outbox, { ...key, grant: await grant() });
+      await confirmTree(db.db, key, 1);
+      await sql`INSERT INTO capybara.device_host_services(org_id,device_id,extension,service,placement_id)
+        VALUES ('o','d','local-agents','agents',${key.placementId})`.execute(db.db);
+      await fenceWithdrawal(db.db, outbox, "o", "device-local");
+    });
+    const order: string[] = [];
+    await tx.run(() =>
+      oweHostServicesStopOfProvider(
+        db.db,
+        {
+          add: async (job) => {
+            if (job.name === "device-withdraw") {
+              const host = await db
+                .selectFrom("device_host_services")
+                .select("stop_owed_at")
+                .where("org_id", "=", "o")
+                .where("device_id", "=", "d")
+                .executeTakeFirstOrThrow();
+              expect(host.stop_owed_at).toBeNull();
+            }
+            order.push(job.name);
+            return outbox.add(job);
+          },
+        },
+        "o",
+        "device-local",
+        "disabled",
+      ),
+    );
+    expect(order[0]).toBe("device-withdraw");
+    expect(order).toContain("device-grant");
+  }));

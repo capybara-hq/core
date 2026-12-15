@@ -384,6 +384,8 @@ export async function oweHostServicesStopOfProvider(
   reason: string,
   scope?: "org-provider" | "platform-provider",
 ): Promise<void> {
+  // Match the page worker's fence-first order, including repeated disables.
+  await fenceWithdrawal(db, outbox, orgId, provider, scope);
   const owed = { stop_owed_at: sql<Date>`now()` as unknown as Date };
   const work = async () => {
     const rows = await db
@@ -418,7 +420,6 @@ export async function oweHostServicesStopOfProvider(
   await stopHostTrees(db, outbox, rows);
   await owePerDevice(outbox, rows);
   if (served === undefined) return;
-  await fenceWithdrawal(db, outbox, orgId, provider, scope);
   const data: DeviceProviderOffJobData = { provider, ...(orgId !== null && { orgId }) };
   await outbox.add({
     queue: MAINTENANCE_QUEUE_NAME,

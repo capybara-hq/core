@@ -11,7 +11,6 @@ type Owed = Pick<OutboxService, "add">;
 export type WithdrawalTarget = { orgId: string } & (
   | { rootConversationId: string; autoOnly?: boolean }
   | { deviceId: string; reduction?: { outside: boolean; services: boolean; service?: string } }
-  | { taskId: string; grantId: string; accountId: string }
 );
 
 /** Both direct and paged writers take the selected rows in ID order first. */
@@ -119,12 +118,7 @@ export async function withdrawAuthority(
     .select(["id", "device_id", "conversation_id"])
     .where("org_id", "=", orgId)
     .where("revoked_at", "is", null);
-  if ("taskId" in target)
-    grants = grants
-      .where("task_id", "=", target.taskId)
-      .where("id", "=", target.grantId)
-      .where("account_id", "=", target.accountId);
-  else if ("deviceId" in target) grants = grants.where("device_id", "=", target.deviceId);
+  if ("deviceId" in target) grants = grants.where("device_id", "=", target.deviceId);
   else grants = grants.where("conversation_id", "in", conversations);
   if (reduction)
     grants = grants.where(sql<boolean>`(
@@ -138,101 +132,99 @@ export async function withdrawAuthority(
     "delegation",
     locked.map((g) => g.id),
     reason,
-    autoOnly || "taskId" in target,
+    autoOnly,
   );
   for (const g of locked) {
     await changeAuthority(db, outbox, orgId, "delegation", g.id, reason);
     affected.add(g.device_id);
   }
-  if (!("taskId" in target)) {
-    const roots = reduction
-      ? locked.flatMap((g) => (g.conversation_id ? [g.conversation_id] : []))
-      : conversations;
-    if (!reduction || roots.length) {
-      let dirs = db
-        .selectFrom("conversation_device_directories")
-        .select(["id", "device_id"])
-        .where("org_id", "=", orgId)
-        .where("revoked_at", "is", null);
-      if (device) dirs = dirs.where("device_id", "=", device);
-      if (!device || reduction) dirs = dirs.where("root_conversation_id", "in", roots);
-      const directories = await dirs.orderBy("id").forUpdate().execute();
-      await revokeRows(
-        db,
-        orgId,
-        "directory",
-        directories.map((d) => d.id),
-        reason,
-      );
-      for (const d of directories) {
-        await changeAuthority(db, outbox, orgId, "directory", d.id, reason);
-        affected.add(d.device_id);
-      }
+  const roots = reduction
+    ? locked.flatMap((g) => (g.conversation_id ? [g.conversation_id] : []))
+    : conversations;
+  if (!reduction || roots.length) {
+    let dirs = db
+      .selectFrom("conversation_device_directories")
+      .select(["id", "device_id"])
+      .where("org_id", "=", orgId)
+      .where("revoked_at", "is", null);
+    if (device) dirs = dirs.where("device_id", "=", device);
+    if (!device || reduction) dirs = dirs.where("root_conversation_id", "in", roots);
+    const directories = await dirs.orderBy("id").forUpdate().execute();
+    await revokeRows(
+      db,
+      orgId,
+      "directory",
+      directories.map((d) => d.id),
+      reason,
+    );
+    for (const d of directories) {
+      await changeAuthority(db, outbox, orgId, "directory", d.id, reason);
+      affected.add(d.device_id);
     }
-    if (
-      !autoOnly &&
-      (!reduction ||
-        (reduction.services && (!reduction.service || reduction.service === "local-agents.agents")))
-    ) {
-      let modes = db
-        .selectFrom("device_person_modes")
-        .select("id")
-        .where("org_id", "=", orgId)
-        .where("revoked_at", "is", null);
-      let work = db
-        .selectFrom("device_work_bindings")
-        .selectAll()
-        .where("org_id", "=", orgId)
-        .where("status", "not in", ["stopping", "stopped"]);
-      let decisions = db
-        .updateTable("device_host_decisions")
-        .set({ closed_at: sql<Date>`clock_timestamp()` })
-        .where("org_id", "=", orgId)
-        .where("closed_at", "is", null);
-      if (device) {
-        modes = modes.where("device_id", "=", device);
-        work = work.where("device_id", "=", device);
-        decisions = decisions.where("device_id", "=", device);
-      } else {
-        modes = modes.where("conversation_id", "in", conversations);
-        work = work.where("conversation_id", "in", conversations);
-        decisions = decisions.where("conversation_id", "in", conversations);
-      }
-      const decisionsByPerson = await modes.orderBy("id").forUpdate().execute();
-      await revokeRows(
-        db,
-        orgId,
-        "person-mode",
-        decisionsByPerson.map((m) => m.id),
-        reason,
-      );
-      for (const m of decisionsByPerson)
-        await changeAuthority(db, outbox, orgId, "person-mode", m.id, reason);
-      if (reduction) work = work.where("tree_id", "is not", null);
-      if (reduction?.service) work = work.where("service", "=", reduction.service);
-      // As in changeAuthority, completion locks the journal before the binding.
-      if (!reduction) {
-        let intents = db
-          .selectFrom("sandbox_operation_intents")
-          .select("operation_id")
-          .where("org_id", "=", orgId)
-          .where("state", "in", [
-            "admitted",
-            "dispatching",
-            "started-or-unknown",
-            "background-running",
-          ]);
-        intents = device
-          ? intents.where("device_id", "=", device)
-          : intents.where("conversation_id", "in", conversations);
-        await intents.orderBy("operation_id").forUpdate().execute();
-      }
-      for (const b of await work.orderBy("id").forUpdate().execute()) {
-        await stopBinding(db, outbox, b, reason);
-        affected.add(b.device_id);
-      }
-      await decisions.execute();
+  }
+  if (
+    !autoOnly &&
+    (!reduction ||
+      (reduction.services && (!reduction.service || reduction.service === "local-agents.agents")))
+  ) {
+    let modes = db
+      .selectFrom("device_person_modes")
+      .select("id")
+      .where("org_id", "=", orgId)
+      .where("revoked_at", "is", null);
+    let work = db
+      .selectFrom("device_work_bindings")
+      .selectAll()
+      .where("org_id", "=", orgId)
+      .where("status", "not in", ["stopping", "stopped"]);
+    let decisions = db
+      .updateTable("device_host_decisions")
+      .set({ closed_at: sql<Date>`clock_timestamp()` })
+      .where("org_id", "=", orgId)
+      .where("closed_at", "is", null);
+    if (device) {
+      modes = modes.where("device_id", "=", device);
+      work = work.where("device_id", "=", device);
+      decisions = decisions.where("device_id", "=", device);
+    } else {
+      modes = modes.where("conversation_id", "in", conversations);
+      work = work.where("conversation_id", "in", conversations);
+      decisions = decisions.where("conversation_id", "in", conversations);
     }
+    const decisionsByPerson = await modes.orderBy("id").forUpdate().execute();
+    await revokeRows(
+      db,
+      orgId,
+      "person-mode",
+      decisionsByPerson.map((m) => m.id),
+      reason,
+    );
+    for (const m of decisionsByPerson)
+      await changeAuthority(db, outbox, orgId, "person-mode", m.id, reason);
+    if (reduction) work = work.where("tree_id", "is not", null);
+    if (reduction?.service) work = work.where("service", "=", reduction.service);
+    // As in changeAuthority, completion locks the journal before the binding.
+    if (!reduction) {
+      let intents = db
+        .selectFrom("sandbox_operation_intents")
+        .select("operation_id")
+        .where("org_id", "=", orgId)
+        .where("state", "in", [
+          "admitted",
+          "dispatching",
+          "started-or-unknown",
+          "background-running",
+        ]);
+      intents = device
+        ? intents.where("device_id", "=", device)
+        : intents.where("conversation_id", "in", conversations);
+      await intents.orderBy("operation_id").forUpdate().execute();
+    }
+    for (const b of await work.orderBy("id").forUpdate().execute()) {
+      await stopBinding(db, outbox, b, reason);
+      affected.add(b.device_id);
+    }
+    await decisions.execute();
   }
   if (device) affected.add(device);
   for (const id of [...affected].sort()) await invalidateServiceNetwork(db, outbox, orgId, id);
