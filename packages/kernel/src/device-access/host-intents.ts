@@ -363,7 +363,8 @@ export class HostIntents {
   }
 
   async list(w: DeviceOwner) {
-    if (!(await readEnrollment(this.db.db, w))) throw staleDecision();
+    const current = await readEnrollment(this.db.db, w);
+    if (!current) throw staleDecision();
     const rows = await this.db
       .selectFrom("device_host_decisions")
       .select(["id", "scope", "expires_at"])
@@ -375,12 +376,23 @@ export class HostIntents {
       .where("expires_at", ">", sql<Date>`clock_timestamp()`)
       .execute();
     return {
-      pending: rows.map((r) => ({
-        intentId: r.id,
-        service: (r.scope as Start).service,
-        digest: (r.scope as Start).digest,
-        expiresAt: r.expires_at?.getTime(),
-      })),
+      pending: rows.flatMap((r) => {
+        const scope = r.scope as Start;
+        if (
+          scope.machineId !== current.machineId ||
+          scope.epoch !== current.ceiling.epoch ||
+          scope.ceilingRevision !== current.ceiling.revision
+        )
+          return [];
+        return [
+          {
+            intentId: r.id,
+            service: scope.service,
+            digest: scope.digest,
+            expiresAt: r.expires_at?.getTime(),
+          },
+        ];
+      }),
     };
   }
   @Transactional()

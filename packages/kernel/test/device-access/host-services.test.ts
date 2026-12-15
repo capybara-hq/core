@@ -819,6 +819,69 @@ describe("host device services", () => {
     await expect(decideAnswer(db, who, "two", "no", "web")).rejects.toThrow();
   });
 
+  it("lists only starts bound to the current enrollment after lowering outsideSandbox", async () => {
+    const me = await newMember();
+    const { deviceId, machineId } = await machineOf(me, { approve: false });
+    setFakeHostConsent(deviceId, KEY, true);
+    await expect(
+      access.ensureHostService(CALLER, person(me, deviceId), echoHostServiceSpec()),
+    ).rejects.toMatchObject({ code: "host_consent_missing" });
+    const url = `/api/v1/orgs/${orgId}/devices/${deviceId}/host-decisions`;
+    const list = () => me.req({ method: "GET", url });
+    const [old] = (await list()).json().pending;
+    const lower = consentOf({ revision: 2, outsideSandbox: false });
+    expect(await inOrg(() => k.app.get(MachineConsents).record(machineId, lower))).toBe(true);
+    for (const allow of [true, false]) {
+      const res = await me.req({ method: "POST", url, payload: { intentId: old.intentId, allow } });
+      expect(res.statusCode, res.body).toBe(409);
+      expect(res.json().error.code).toBe("conflict");
+    }
+
+    // Seed same-service siblings directly so a new page request cannot supersede the old row.
+    const row = await db
+      .selectFrom("device_host_decisions")
+      .select(["scope", "expires_at"])
+      .where("id", "=", old.intentId)
+      .executeTakeFirstOrThrow();
+    const current = { ...(row.scope as object), ceilingRevision: lower.revision };
+    const intentId = randomUUID();
+    await db
+      .insertInto("device_host_decisions")
+      .values(
+        [current, { ...current, machineId: randomUUID() }, { ...current, epoch: "epoch-2" }].map(
+          (scope, i) => ({
+            id: i === 0 ? intentId : randomUUID(),
+            org_id: orgId,
+            device_id: deviceId,
+            account_id: me.accountId,
+            kind: "start" as const,
+            scope: JSON.stringify(scope),
+            expires_at: row.expires_at,
+          }),
+        ),
+      )
+      .execute();
+    const result = await list();
+    expect(result.statusCode, result.body).toBe(200);
+    expect(result.json()).toEqual({ pending: [{ ...old, intentId }] });
+    expect(
+      await db
+        .selectFrom("device_host_decisions")
+        .select(["closed_at", "decision"])
+        .where("id", "=", old.intentId)
+        .executeTakeFirstOrThrow(),
+    ).toEqual({ closed_at: null, decision: null });
+
+    await db
+      .updateTable("device_machines")
+      .set({ consent_revision: 3 })
+      .where("id", "=", machineId)
+      .execute();
+    const unready = await list();
+    expect(unready.statusCode).toBe(409);
+    expect(unready.json().error.code).toBe("conflict");
+  });
+
   it("allows a host denial but refuses approval while the provider drains", async () => {
     const me = await newMember();
     const { deviceId } = await machineOf(me, { approve: false });
