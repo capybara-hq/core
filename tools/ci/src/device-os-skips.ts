@@ -77,6 +77,12 @@ export const expectedSkips = {
   ],
   darwin: [
     ...shared,
+    "host-exit.test.ts > requires a complete stopped Linux thread group before recording a host observation (converges)",
+    "host-exit.test.ts > requires a complete stopped Linux thread group before recording a host observation (drift)",
+    "host-exit.test.ts > requires a complete stopped Linux thread group before recording a host observation (unreadable)",
+    "host-exit.test.ts > requires a complete stopped Linux thread group before recording a host observation (busy)",
+    "host-exit.test.ts > requires a complete stopped Linux thread group before recording a host observation (late)",
+    "host-exit.test.ts > requires a complete stopped Linux thread group before recording a host observation (expired)",
     "host-exit.test.ts > requires the selected scope to be readable and recursively empty on restart",
     "host-exit.test.ts > requires the selected subtree to be readable and recursively empty on restart",
     "host-exit.test.ts > reports the process fallback on a read-only Docker cgroup mount",
