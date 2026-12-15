@@ -279,7 +279,16 @@ it("samples registry bytes without identifiers and retains every spent digest", 
     await Reflect.getMetadata(LOCKED_JOB_BODY, job.sweep).body.call(job);
     expect(meter).toHaveBeenCalledWith("capybara.device.cleanup_registry", { unit: "By" });
     expect(record.mock.calls).toEqual([[expect.any(Number)]]);
-    expect(record.mock.calls[0]?.[0]).toBeGreaterThan(0);
+    const [sample] = (
+      await sql<{
+        total: string;
+        indexes: string;
+      }>`SELECT pg_table_size('capybara.device_cleanup_digests') + pg_indexes_size('capybara.device_cleanup_digests') AS total, pg_indexes_size('capybara.device_cleanup_digests') AS indexes`.execute(
+        db,
+      )
+    ).rows;
+    expect(Number(sample?.indexes)).toBeGreaterThan(0);
+    expect(record.mock.calls[0]?.[0]).toBe(Number(sample?.total));
     expect(await read()).toEqual(before);
   } finally {
     meter.mockRestore();
@@ -297,4 +306,35 @@ it("holds a durable lookup claim across a stale concurrent delivery", async () =
       db,
     );
   expect(rows.rows).toEqual([{ allocation_id: f.id }]);
+});
+
+it("records one staging round count per job including failed attempts without labels", async () => {
+  const { OrgErasure } = await import("../../src/erasure/org-worker.js");
+  const { kernelMeter } = await import("../../src/infra/metrics/kernel-metrics.js");
+  const record = vi.fn();
+  const meter = vi.spyOn(kernelMeter(), "createHistogram").mockReturnValue({ record });
+  try {
+    const cloud = vi.fn().mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error("lost"));
+    const worker = {
+      prepareUsage: vi.fn(),
+      runStage: vi
+        .fn()
+        .mockResolvedValueOnce({ cloud })
+        .mockResolvedValueOnce({ cloud })
+        .mockResolvedValueOnce(undefined),
+    };
+    const run = () =>
+      OrgErasure.prototype.run.call(
+        worker as unknown as InstanceType<typeof OrgErasure>,
+        "request",
+        1,
+        "org",
+      );
+    await expect(run()).rejects.toThrow("lost");
+    await run();
+    expect(meter).toHaveBeenCalledWith("capybara.device.erasure_staging_rounds", { unit: "1" });
+    expect(record.mock.calls).toEqual([[2], [0]]);
+  } finally {
+    meter.mockRestore();
+  }
 });

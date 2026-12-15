@@ -861,7 +861,8 @@ The UUID can correlate with an external provider. Check ownership in the provide
 manual cleanup. A copied marker cannot prove ownership. No action is available from this list.
 
 Monitor `capybara.device.cleanup_registry` (bytes including indexes), `capybara.device.cloud_erasure`
-(counts by outcome) and `capybara.device.cleanup_attempts` (overdue and late callbacks).
+(counts by outcome), `capybara.device.erasure_staging_rounds` (staging rounds per org erasure job)
+and `capybara.device.cleanup_attempts` (overdue and late callbacks).
 A deployment wakeup carries no tenant or resource identifier. The worker also scans for overdue
 work every minute, even while new org erasures are paused.
 The spent-digest registry has no TTL. It grows by one entry per distinct registered identity

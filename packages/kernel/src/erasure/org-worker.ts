@@ -8,6 +8,7 @@ import { KernelDb } from "../infra/database/kernel-db.js";
 import { asPlatform } from "../infra/database/org-scope.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
+import { kernelMeter } from "../infra/metrics/kernel-metrics.js";
 import { OrgLock } from "../orgs/org-lock.js";
 import { PURGE_BATCH_SIZE } from "../retention/purge-batch.js";
 import {
@@ -52,13 +53,22 @@ export class OrgErasure {
   ) {}
 
   async run(id: string, generation: number, orgId: string) {
-    const usage = await this.prepareUsage(id, generation, orgId);
-    let claimed = await this.runStage(id, generation, orgId, usage);
+    let claimed: Awaited<ReturnType<OrgErasure["runStage"]>>;
     // I/O starts only after the claim or deployment handoff commits. The next
     // transaction must reclaim this same generation and recheck the tombstone.
-    while (claimed && "cloud" in claimed) {
-      await claimed.cloud();
+    let rounds = 0;
+    try {
+      const usage = await this.prepareUsage(id, generation, orgId);
       claimed = await this.runStage(id, generation, orgId, usage);
+      while (claimed && "cloud" in claimed) {
+        rounds++;
+        await claimed.cloud();
+        claimed = await this.runStage(id, generation, orgId, usage);
+      }
+    } finally {
+      kernelMeter()
+        .createHistogram("capybara.device.erasure_staging_rounds", { unit: "1" })
+        .record(rounds);
     }
     if (!claimed) return;
 
