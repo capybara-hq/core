@@ -130,8 +130,8 @@ plus four 5k orgs**: 3,600 concurrent streams, 720 tool invocations/s and 240 in
 
 | Target | Value | Note |
 | --- | --- | --- |
-| Added warm p95 / p99, unary, cached grant | **≤ 5 ms / ≤ 10 ms** | The ruled p95 is kept. p99 is new. Both are measured at the per-replica target load below, not only at 32 concurrency. |
-| Added cold-grant p95 / p99 | **≤ 20 ms / ≤ 40 ms** | The ruled p95 is kept. Includes the grant read and config resolution, as ruled. |
+| Added warm p95 / p99, unary, cached grant | **≤ 8 ms / ≤ 10 ms** | Amended 2026-12-15 from ≤ 5 ms (see ruling below). p99 is unchanged. Both are measured at the per-replica target load below, not only at 32 concurrency. |
+| Added cold-grant p95 / p99 | **≤ 40 ms / ≤ 40 ms** | Amended 2026-12-15 from ≤ 20 ms (see ruling below). Includes the grant read and config resolution, as ruled. |
 | Model stream | ≤ 10 ms added p95 time to first delta, ≤ 5% throughput loss | Unchanged from the isolation design. Measured at target stream count. |
 | Lane cold start (no warm process) | p95 ≤ 1.5 s, p99 ≤ 3 s from admission to `initialize` returning | New. Lane starts sit outside the per-call budget, so prewarming (§3) must keep them off the hot path. Restated below as an increment over the host's own container start. |
 | Calls that wait on a lane cold start | ≤ 0.1% of invocations of a hot extension over 10 min at steady load | New. This is what keeps lane starts out of the p99. |
@@ -139,6 +139,8 @@ plus four 5k orgs**: 3,600 concurrent streams, 720 tool invocations/s and 240 in
 | Per-replica throughput, planning estimate (4 vCPU / 8 GiB kernel container, sandboxes on the same node) | 500 concurrent isolated streams, 25,000 delta frames/s, 300 unary invocations/s, 900 broker callbacks/s | Kernel-side isolation cost ≤ 1 vCPU at that load. An estimate for §4 only: the measured single-node capacity of §8 replaces it in sizing. |
 | Horizontal scale | Sustainable capacity of N replicas on N reference hosts ≥ 0.8 × N × the single-node capacity, for N = 2 and 3 | No cross-replica coordination on the call path (§5). Measured by the §8 `scale` profile. |
 | Revocation | ≤ 5 s after commit on every replica | The #1373 bound, unchanged. |
+
+Maintainer ruling 2026-12-15: the warm p95 budget moved from 5 ms to 8 ms and the cold-grant p95 budget from 20 ms to 40 ms, based on reference-host measurements (+5.1–6.1 ms warm, +24–29 ms cold); optimisation of the host callback path continues as headroom.
 
 ### Form of the latency budgets
 
@@ -636,10 +638,10 @@ fixes target what surrounds the IPC:
    payloads as credit streams or kernel handles. The RPC in-flight limit (`rpc.ts:71`, 32)
    becomes the lane class's unary plus stream limits.
 
-If after these changes the platform-following warm path misses 5 ms below the §1 planning
-load on the reference hardware (the §8 `capacity` run's sustainable load falls short of it), the
-profile from that run decides the next step. The budget itself is not raised without a maintainer
-ruling.
+If after these changes the platform-following warm path misses 8 ms (amended from 5 ms by
+maintainer ruling 2026-12-15) below the §1 planning load on the reference hardware (the §8
+`capacity` run's sustainable load falls short of it), the profile from that run decides the next
+step. The budget itself is not raised without a maintainer ruling.
 
 ## 7. Observability
 
@@ -669,7 +671,7 @@ also counts lane exits by reason (`capybara_isolation_lane_exits_total`: normal,
 crash, killed) and failed lane starts (`capybara_isolation_lane_start_failures_total`, with a
 guard capacity refusal as its own reason that is not a crash).
 
-Alerts, shipped as examples in `docs/deploy`: added warm p95 above 5 ms for 10 min; cold-wait
+Alerts, shipped as examples in `docs/deploy`: added warm p95 above 8 ms for 10 min; cold-wait
 ratio above 0.1% for 10 min; any rejection with reason `overloaded` or `node budget` sustained
 for 5 min; a group at `maxLanesPerGroup` with queue time above 1 s; a node above 90% of its
 sandbox budget; grant epoch lag above 3 s.
@@ -709,7 +711,7 @@ sizing table and never replaces the reference row.
 
 | Profile | Where | Scale | Pass |
 | --- | --- | --- | --- |
-| `ci` | Linux runners with the isolation profile, on PRs touching `extensions/isolated` and nightly on `main` | 2 replicas, 1k-member org plus one heavy principal, 5 min | Warm p95 ≤ 5 ms, cold p95 ≤ 20 ms, zero rejections, the heavy principal's queue time does not raise other members' p95 by more than 20%, revocation within 5 s on the sibling replica. Misses are advisory benchmark alerts, as ruled 2026-12-04 |
+| `ci` | Linux runners with the isolation profile, on PRs touching `extensions/isolated` and nightly on `main` | 2 replicas, 1k-member org plus one heavy principal, 5 min | Warm p95 ≤ 8 ms, cold p95 ≤ 40 ms, zero rejections, the heavy principal's queue time does not raise other members' p95 by more than 20%, revocation within 5 s on the sibling replica. Misses are advisory benchmark alerts, as ruled 2026-12-04 |
 | `capacity` | Manual workflow, one replica on one reference-class host | Ramp mode: load rises in steps (each held 5 min at steady state, then a 3% burst step) per workload mix until a §1 budget is missed; the last step that meets every budget is the sustainable load | Records, per mix: sustainable concurrent isolated calls and streams, invocations/s and callbacks/s, lane count, memory per lane and per node, kernel CPU, PostgreSQL backends, and the members that load maps to under the §1 model (sustainable concurrent runs ÷ 2% steady, ÷ 3% burst; the smaller is the rating). Lanes and memory per lane within 20% of §4, or §4 is updated with the measured figures in the same PR. Zero `overloaded` rejections at the sustainable load |
 | `scale` | Manual workflow, N replicas on N reference-class hosts, N = 2 and 3 | The same ramp for the reference mix, across the replicas; 30 min steady at the sustainable load plus a burst; a rolling upgrade and a revision cutover during the run | Sustainable load ≥ 0.8 × N × the `capacity` result for that mix. At that load: revocation ≤ 5 s after commit on every replica, the grant epoch fence holds through an epoch outage (refusals and fences within 5 s, recovery after), fair queuing holds (a heavy principal or org raises others' p95 by at most 20%), every §1 latency budget holds, zero `overloaded` rejections |
 
@@ -799,9 +801,10 @@ All four open questions were resolved by accepting the recommendations.
    shared by the kernel pods on that node (a DaemonSet in Kubernetes). No separate lane-hosting
    kernel role (§4, §5).
 3. **D3 targets:** the §1 load model (2% steady and 3% burst concurrent runs of members, 0.2
-   isolated tool calls per run per second) and the budgets: added warm p95 ≤ 5 ms and cold-grant
-   p95 ≤ 20 ms, p99 ≤ 10 ms warm and ≤ 40 ms cold, lane cold start p95 ≤ 1.5 s (p99 ≤ 3 s), and
-   at most 0.1% of a hot extension's invocations waiting on a lane cold start (§1).
+   isolated tool calls per run per second) and the budgets: added warm p95 ≤ 8 ms and cold-grant
+   p95 ≤ 40 ms (amended 2026-12-15 from 5 ms and 20 ms), p99 ≤ 10 ms warm and ≤ 40 ms cold, lane
+   cold start p95 ≤ 1.5 s (p99 ≤ 3 s), and at most 0.1% of a hot extension's invocations waiting on
+   a lane cold start (§1).
 4. **D4 gate:** derived from hardware (amended 2026-12-05; the original gate was a literal
    `full` run of one 100k org plus four 5k orgs on one deployment). The hard gate for #1373 step 4
    is (1) a `capacity` run on reference-class hardware (4 vCPU / 16 GiB) that ramps each workload

@@ -97,9 +97,9 @@ export function defineProfile(profile: IsolationLoadProfile): IsolationLoadProfi
 
 /** The D3 budgets, shared by every profile. */
 export const D3_BUDGETS: Budgets = {
-  warmP95Ms: 5,
+  warmP95Ms: 8,
   warmP99Ms: 10,
-  coldP95Ms: 20,
+  coldP95Ms: 40,
   coldP99Ms: 40,
   rejections: 0,
   heavyPrincipalP95Rise: 0.2,
