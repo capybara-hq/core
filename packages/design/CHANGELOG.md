@@ -1,5 +1,11 @@
 # @capybara-hq/design
 
+## 0.2.0-rc.72
+
+### Patch Changes
+
+- 8e3ce3c: Show a non-interactive desktop admin console hint in the compact navigation drawer for super admins.
+
 ## 0.2.0-rc.71
 
 ### Patch Changes

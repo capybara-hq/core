@@ -1,5 +1,18 @@
 # @capybara-hq/testing
 
+## 0.1.0-rc.98
+
+### Patch Changes
+
+- da6b771: Adopt the 2026-12-15 maintainer ruling for D3 isolation latency budgets (warm p95 <= 8 ms, cold-grant p95 <= 40 ms).
+- Updated dependencies [4765304]
+- Updated dependencies [58bf8f6]
+- Updated dependencies [200909c]
+- Updated dependencies [b5f3600]
+- Updated dependencies [6cadd65]
+  - @capybara-hq/kernel@0.1.0-rc.191
+  - @capybara-hq/plugin-tools@0.1.0-rc.47
+
 ## 0.1.0-rc.97
 
 ### Patch Changes
