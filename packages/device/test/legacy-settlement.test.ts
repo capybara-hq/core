@@ -7,6 +7,7 @@ import { parseDialInKernelFrame } from "@capybara-hq/plugin-sdk";
 import { afterEach, expect, it } from "vitest";
 import {
   DARWIN_SNAPSHOT,
+  macOrphanProcesses,
   parseProcessTable,
   verifyMacCompletion,
 } from "../src/exec/mac-orphans.js";
@@ -25,18 +26,94 @@ function journal(identity: unknown) {
   return dir;
 }
 it.runIf(process.platform === "darwin")(
+  "reconciles vanished processes without losing a newly reparented session member",
+  async () => {
+    const fixture = `
+import os, subprocess, time
+time.time = lambda: 1704067200
+real = subprocess.Popen
+children = []
+recent_calls = []
+def child():
+    p = real(['/bin/cat'], stdin=subprocess.PIPE)
+    children.append(p)
+    return p.pid
+leader = child()
+other = child()
+class Sample:
+    pid = 9
+    returncode = 0
+    calls = 0
+    def __init__(self,*args,**kwargs):
+        Sample.calls += 1
+        assert Sample.calls <= 2
+    def communicate(self, timeout):
+        def row(pid):
+            return f'{pid} 1 {pid} S Sat Nov 21 09:00:00 2020'
+        # Identical ps text can hide reuse within the scan's first second.
+        rows = [row(1), '1000003 1 1000003 S Mon Jan  1 00:00:00 2024']
+        if Sample.calls == 1:
+            rows.extend([row(leader), row(other)])
+        elif survivor:
+            rows.append(row(1000002))
+        return ('\\n'.join(rows),None)
+lookup = os.getsid
+def session(pid):
+    if pid == 1:
+        assert Sample.calls == 1
+        return 1
+    if pid == 1000003:
+        recent_calls.append(Sample.calls)
+        return 1
+    for p in children:
+        if p.pid == pid: p.communicate()
+    if pid == 1000002: return leader
+    return lookup(pid)
+subprocess.Popen = Sample
+os.getsid = session
+print(leader)
+`;
+    for (const survivor of [true, false]) {
+      const result = spawnSync(
+        "/usr/bin/python3",
+        [
+          "-I",
+          "-S",
+          "-c",
+          `survivor = ${survivor ? "True" : "False"}\n${fixture}${DARWIN_SNAPSHOT}\nassert recent_calls == [1, 2]`,
+        ],
+        { encoding: "utf8" },
+      );
+      expect(result.stderr).toBe("");
+      expect(result.status).toBe(0);
+      const [leader, ...lines] = result.stdout.split("\n");
+      const rows = parseProcessTable(lines.join("\n"), true);
+      const identity = { pid: Number(leader), token: "old" };
+      const check = verifyMacCompletion(identity, false, {
+        ...macOrphanProcesses,
+        list: async () => rows,
+      });
+      if (survivor) await expect(check).rejects.toThrow(/pending/);
+      else await expect(check).resolves.toBeUndefined();
+    }
+  },
+);
+it.runIf(process.platform === "darwin")(
   "discards every unstable Darwin pass before proving live or legacy exit",
   async () => {
     const pid = 1000001;
     const identity = { pid, token: "old", launchedAtMs: 10005 };
     const dir = journal(identity);
     const fake = `
-import os, subprocess
+import os, subprocess, time
+def jitter(delay):
+    assert 0 < delay <= 0.008
+time.sleep = jitter
 class Sample:
     pid = 9
     returncode = 0
     def __init__(self,*args,**kwargs): pass
-    def communicate(self):
+    def communicate(self, timeout):
         return ('1 0 1 Ss Sat Nov 21 09:00:00 2026\\n1000002 1 1000002 S Sat Nov 21 09:00:00 2026',None)
 def session(pid):
     if pid == 1: return 1
@@ -50,6 +127,28 @@ os.getsid = session
     expect(result.status).not.toBe(0);
     expect(result.stderr).toContain("Unstable Darwin process table");
     expect(result.stdout).toBe("");
+    const late = spawnSync(
+      "/usr/bin/python3",
+      [
+        "-I",
+        "-S",
+        "-c",
+        fake +
+          `
+clock = [0]
+time.monotonic = lambda: clock[0]
+def late(pid):
+    clock[0] = 4
+    return 1
+os.getsid = late
+` +
+          DARWIN_SNAPSHOT,
+      ],
+      { encoding: "utf8" },
+    );
+    expect(late.status).not.toBe(0);
+    expect(late.stderr).toContain("Unstable Darwin process table");
+    expect(late.stdout).toBe("");
     let unstable = true;
     const processes = {
       list: async () => {
