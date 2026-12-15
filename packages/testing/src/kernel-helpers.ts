@@ -69,7 +69,7 @@ export async function waitFor<T>(
  * A kernel config for tests: the given PG / Redis, a fixed master key, an ephemeral HTTP port on
  * loopback (`http.host` 127.0.0.1; `http` is merged, so a test can widen the host),
  * auto-approved extension permissions, `net.allowInsecureLoopback` (fake servers on loopback),
- * short run-lock timings and the official marketplace off
+ * the kernel job lease with frequent stalled-job checks and the official marketplace off
  * (it is on by default and its address is on the internet). `overrides` are top-level config keys
  * and win; `runtime` is merged into the defaults, and `marketplaces` too, so other marketplace
  * settings keep the official one off unless `marketplaces.official` turns it on.
@@ -109,7 +109,9 @@ export function testKernelConfigInput(
     // that reaches the kernel from elsewhere (a container), other `http` fields are merged in
     http: { port: 0, host: "127.0.0.1", ...http },
     extensionPermissions: { autoApprove: true },
-    runtime: { jobLockMs: 2000, stalledIntervalMs: 1000, ...runtime },
+    // Only crash recovery tests should shorten jobLockMs. A missed renewal during a tool
+    // call can otherwise leave a healthy worker's result unknown under load.
+    runtime: { stalledIntervalMs: 1000, ...runtime },
     marketplaces: {
       ...marketplaces,
       official: { enabled: false, ...marketplaces?.official },

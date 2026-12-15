@@ -6,7 +6,6 @@ import { fileURLToPath } from "node:url";
 import type { OperationRules } from "@capybara-hq/plugin-sdk";
 import { startTestPostgres, startTestRedis, type TestContainer } from "@capybara-hq/testing";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { KernelConfigSchema } from "../../src/config/schema.js";
 import type { ConversationEvent } from "../../src/conversations/events.js";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
@@ -77,9 +76,6 @@ beforeAll(async () => {
       { pg: pgc.url, redis: rd.url },
       {
         roles,
-        // Keep the normal run lease. The short recovery-test lease can expire between a
-        // device operation and its result append, leaving the resumed call with an unknown result.
-        runtime: { jobLockMs: KernelConfigSchema.shape.runtime.parse({}).jobLockMs },
         extensions: [MODEL_FAKE, SANDBOX_FAKE],
         extensionConfig: { "device-fake": { root: sandboxRoot } },
         http: { port: 0, publicUrl: "https://cap.example" },

@@ -117,7 +117,7 @@ describe("M4 第一段验收（双副本）", () => {
         auth: { cookieSecure: false },
         http: { publicUrl: PUBLIC },
         channels: { leaseTtlMs: LEASE_TTL_MS, scanIntervalMs: 300 },
-        runtime: { jobLockMs: 2000, stalledIntervalMs: 1000 },
+        runtime: { stalledIntervalMs: 1000 },
       },
     });
     const harness = h;
