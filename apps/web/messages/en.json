@@ -444,6 +444,7 @@
         "outside_ceiling": "The platform limits sandbox hosts to its list: ask a super admin to add the host to the platform's allowlist.",
         "open_not_allowed": "The platform limits sandbox networks to its allowlist: the open device network is not available."
       },
+      "deletion_preview_changed": "Cloud resources changed. Review the updated count before confirming organization deletion.",
       "last_owner": "An organization must keep at least one org owner.",
       "owner_required": "Only an org owner can do this.",
       "creation_disabled": "Creating organizations is turned off on this deployment.",

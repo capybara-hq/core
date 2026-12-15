@@ -444,6 +444,7 @@
         "outside_ceiling": "平台把沙箱主机限制在它的清单内：请超级管理员把这个主机加入平台的白名单。",
         "open_not_allowed": "平台把沙箱网络限制在它的白名单内：不能使用开放的设备网络。"
       },
+      "deletion_preview_changed": "云资源已变化。请重新核对待清理资源，再确认删除组织。",
       "last_owner": "组织至少要保留一个组织所有者。",
       "owner_required": "只有组织所有者可以执行这个操作。",
       "creation_disabled": "本部署关闭了新建组织。",
