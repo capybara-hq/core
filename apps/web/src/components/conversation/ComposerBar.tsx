@@ -649,7 +649,7 @@ export function ComposerBar({
    * device offers none); both locked on an existing conversation. Absent without a device choice.
    */
   place?: ComposerPlace | undefined;
-  /** The selected agent's quick actions (`QuickActions`), after ＋ in the control row. */
+  /** The selected agent's quick actions (`QuickActions`), after + in the control row. */
   quickActions?: ReactNode;
   /** The agent map's entry (`AgentsChip`, AC3), after the quick actions; a conversation's only. */
   agents?: ReactNode;

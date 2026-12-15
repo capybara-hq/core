@@ -849,18 +849,18 @@ window.__CB_EXTRA__ = ({ F, esc, icon, state, stamp, sidebar, emptyPanel }) => {
     const quick = o.quick
       ? `<button class="r-icon-btn" data-part="quick-actions"${o.menu === "quick" ? ' aria-expanded="true" data-state="hover" style="anchor-name: --r-open-trigger"' : state(o.quickState)} aria-label="${esc(QUICK_LABEL)}">${icon("zap", 16)}</button>`
       : "";
-    // the agent map's entry (§6.16.29, AC3): "N 个智能体" after the quick actions, before the
+    // the agent map's entry (§6.16.29, AC3): "N agents" after the quick actions, before the
     // model picker, led by the status dot while a sub-agent runs or waits
     const agents = o.agents ? agentsChip(o.agents) : "";
     // the mode menu (§6.16.3a): one button after the context meter, before send (permissions only)
-    const mode = o.mode ? modeButton({ locked: o.mode === "locked", open: o.mode === "open" }) : "";
+    const mode = o.mode ? modeButton({ locked: o.mode === "locked", open: o.mode === "open" || o.mode === "locked" }) : "";
     // the permission picker without a mode menu stands where the mode button would
     const permission = o.permission
       ? picker(F.PERMISSION_FIXTURE.items.find((i) => i.id === F.PERMISSION_FIXTURE.selected).label, { open: o.menu === "permission" })
       : "";
     // the model with its effort (§6.16.2 "Effort"); the model menus but `model-effort` are a
     // model declaring no efforts
-    const modelOpen = o.menu === "model" || o.menu === "model-effort";
+    const modelOpen = ["model", "model-effort", "unavailable"].includes(o.menu);
     const noEffort = o.state === "no-effort" || o.menu === "model" || o.menu === "unavailable" || o.modelValue !== undefined;
     // the + menu open (§6.16.30): the button reads as pressed while its menu shows
     const plus = o.plusOpen
@@ -953,7 +953,7 @@ window.__CB_EXTRA__ = ({ F, esc, icon, state, stamp, sidebar, emptyPanel }) => {
       body += `<div class="r-menu-note">${esc(K.modelHint)}</div>`;
       if (o.menu !== "model") {
         const wide = o.menu === "model-effort" ? " r-menu-wide" : "";
-        return `<div class="r-menu-stage" data-tall>${composer({ state: "idle", menu: o.menu })}<div class="r-menu r-anchored-menu${wide}" role="menu">${body}</div></div>`;
+        return `<div class="r-menu-stage" data-tall${wide ? ' style="padding-top:300px"' : ""}>${composer({ state: "idle", menu: o.menu })}<div class="r-menu r-anchored-menu${wide}" role="menu">${body}</div></div>`;
       }
     } else if (o.menu === "permission") {
       // §6.16.3 state permission: three described rows (icon, label, reason tag, sentence), one

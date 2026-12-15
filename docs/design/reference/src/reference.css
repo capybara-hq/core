@@ -2920,7 +2920,7 @@ textarea {
 .r-composer {
   display: flex;
   flex-direction: column;
-  padding: var(--cb-space-2) var(--cb-space-2) var(--cb-space-2) var(--cb-space-3);
+  padding: var(--cb-space-2);
   border: 1px solid var(--cb-line);
   border-radius: var(--cb-radius-md);
   background: var(--cb-raised);
@@ -2931,6 +2931,12 @@ textarea {
   box-shadow:
     0 0 0 3px var(--cb-focus-ring),
     var(--cb-shadow-float);
+}
+.r-composer > .r-composer-input,
+.r-composer > .r-composer-line {
+  margin-inline: var(--cb-space-2);
+  margin-top: var(--cb-space-1);
+  width: auto;
 }
 .r-composer-input {
   display: block;
@@ -3086,7 +3092,6 @@ textarea {
   display: flex;
   align-items: center;
   gap: var(--cb-space-1);
-  margin-left: calc(-1 * var(--cb-space-2));
 }
 .r-picker {
   color: var(--cb-muted);
@@ -3903,6 +3908,7 @@ textarea {
 /* §6.16.3: an anchored menu hangs from its trigger (above it here, the conversation page's
    case), at least the trigger's width, at most min(320px, 100vw − 16px). */
 .r-menu-stage > .r-anchored-menu {
+  background: var(--cb-raised);
   bottom: calc(anchor(top) + var(--cb-space-1));
   min-width: anchor-size(width);
   max-width: min(320px, calc(100vw - 16px));

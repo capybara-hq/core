@@ -685,7 +685,7 @@ export function useNewConversationPage(
                   ...(selection.effortPicker ? { effort: selection.effortPicker } : {}),
                 }
           }
-          // the agent's quick actions: a zap menu after ＋, none without any
+          // the agent's quick actions: a zap menu after +, none without any
           {...(!sent && quickActions.length > 0
             ? {
                 quickActions: (

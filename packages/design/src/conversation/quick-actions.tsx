@@ -18,7 +18,7 @@ export type QuickActionsProps = {
 
 /**
  * The selected agent's quick actions (§6.16.27, agent profile design §4.3): a ghost `zap` icon
- * button in the composer's control row after ＋ and before the agents chip (`ComposerBox`'s
+ * button in the composer's control row after + and before the agents chip (`ComposerBox`'s
  * `quickActions`). It opens an anchored menu like the pickers' (§6.16.3: above the
  * button when it fits, capped, filtered past ten items) listing every quick action by title (a long title cut
  * with an ellipsis); choosing one closes it and then

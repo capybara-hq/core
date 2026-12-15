@@ -226,7 +226,7 @@ export function Picker({
   searchable?: boolean;
   /**
    * The reasoning effort the model menu holds (§6.16.3, the composer's model picker): its value
-   * follows the model's on the button in `faint` ("opus 5.5 中等"), and unless it is locked its
+   * follows the model's on the button in `faint` ("opus 5.5 Medium"), and unless it is locked its
    * items (only what the selected model declares, in the given order) are segments at the
    * menu's bottom, after a hairline and before the note. Picking one keeps the menu open.
    */
@@ -506,12 +506,12 @@ export type ComposerBoxProps = {
    */
   mode?: ModeMenuProps;
   /**
-   * The selected agent's quick actions (`QuickActions`, §6.16.27): a `zap` button after ＋ (and
+   * The selected agent's quick actions (`QuickActions`, §6.16.27): a `zap` button after + (and
    * the device picker), given only when the agent has some.
    */
   quickActions?: ReactNode;
   /**
-   * The agent map's entry (`AgentsChip`, §6.16.29): "N 个智能体" after the quick actions and
+   * The agent map's entry (`AgentsChip`, §6.16.29): "N agents" after the quick actions and
    * before the model picker, given once the conversation has a sub-agent.
    */
   agents?: ReactNode;
@@ -878,7 +878,7 @@ export function ComposerBox({
         )}
       </div>
       {/* The control row, one order whatever the top strip: the left group, the flexible space,
-          then the meter and the mode before send (＋ and send stand in the field's corners). In the
+          then the meter and the mode before send (+ and send stand in the field's corners). In the
           touch form the bar draws nothing: its pickers hide, the mode and the settings chip go to
           the row above the pill, the meter into the pill and the quick actions with the agents
           chip under it (CSS). */}

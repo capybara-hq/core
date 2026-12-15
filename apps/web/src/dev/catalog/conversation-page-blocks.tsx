@@ -1065,7 +1065,7 @@ function QuickActionsComposer({ open }: { open?: boolean }) {
   );
 }
 
-/** The quick actions (§6.16.27): the zap button after ＋, and its menu above. */
+/** The quick actions (§6.16.27): the zap button after +, and its menu above. */
 function quickActionsBlocks(): ReactNode {
   return (
     <>

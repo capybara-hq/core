@@ -472,6 +472,9 @@ span.cb-title-btn {
   line-height: 17px;
   text-align: center;
 }
+.cb-cmenu[data-anchored="true"][data-size="wide"]:has(.cb-cmenu-segments) {
+  min-width: min(360px, calc(100vw - 16px));
+}
 .cb-cmenu[data-anchored="true"][data-size="wide"] {
   max-width: min(400px, calc(100vw - 16px));
   max-height: var(--radix-dropdown-menu-content-available-height, 520px);
