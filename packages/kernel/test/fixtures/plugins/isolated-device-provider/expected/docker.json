@@ -287,6 +287,7 @@
           "NetworkMode": "net7",
           "PidMode": "",
           "IpcMode": "private",
+          "CgroupnsMode": "private",
           "UTSMode": "",
           "UsernsMode": "",
           "SecurityOpt": ["no-new-privileges", "seccomp=builtin", "apparmor=docker-default"],

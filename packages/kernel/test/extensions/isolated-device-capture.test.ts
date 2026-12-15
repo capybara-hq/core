@@ -123,6 +123,7 @@ const create = {
       UsernsMode: "",
       UTSMode: "",
       IpcMode: "private",
+      CgroupnsMode: "private",
       Binds: [],
       PortBindings: {},
       ReadonlyRootfs: true,

@@ -2,6 +2,10 @@ import docker from "./expected/docker.json" with { type: "json" };
 import e2b from "./expected/e2b.json" with { type: "json" };
 import local from "./expected/local.json" with { type: "json" };
 
+// The 5.1b design and T03 owner baseline (baseline and checkDeclaredCall) require
+// empty write roots on create, resume and service startup or probe, including host services.
+// The SDK service digest covers the same main.js bytes (6f 6b 0a) for both launches
+// and the probe. The host launch references the cached files by digest.
 const profiles = { docker, e2b, local };
 type Secrets = Readonly<Record<string, string>>;
 
