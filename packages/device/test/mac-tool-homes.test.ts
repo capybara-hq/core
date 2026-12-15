@@ -3,10 +3,13 @@ import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ExecResult } from "@capybara-hq/plugin-sdk";
-import { afterAll, beforeAll, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, expect, it } from "vitest";
 import { discardSpareWorker, startMacOperationWorker } from "../src/exec/operation-worker.js";
+import { scopeMacFixtureProcesses } from "./helpers/mac-fixture-processes.js";
 import { removeTempParent, testDeviceId } from "./mac-temp-parent.js";
 import { sealWorkspaceRuntime } from "./runtime-seal.js";
+
+if (process.platform === "darwin") beforeEach(scopeMacFixtureProcesses);
 
 const DEVICE_ID = testDeviceId("mac-tool-homes");
 

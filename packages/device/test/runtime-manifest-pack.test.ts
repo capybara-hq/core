@@ -16,6 +16,7 @@ import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { afterAll, beforeAll, expect, it } from "vitest";
+import { fixtureSnapshot } from "./helpers/mac-fixture-processes.js";
 import { skipUnlessRequired } from "./helpers/require-os-sandbox.js";
 
 // The published tarball must install exactly the bytes its manifest names (B4 fix round 1, I3):
@@ -230,7 +231,21 @@ it.runIf(process.platform === "darwin" || process.platform === "linux")(
           runtimeHash,
           ...(netns ? { linuxNetnsPid: netns.pid, overlayDir: join(connectionDir, "overlay") } : {}),
           beforeLaunch: async () => {},
-          onLaunch: async () => {},
+          onLaunch: async (identity) => {
+            // Only the process list is fixture-scoped. The installed package verifies exit.
+            if (process.platform !== "darwin") return;
+            const { macOrphanProcesses, parseProcessTable } = await import(${module("exec/mac-orphans.js")});
+            const { execFile } = await import("node:child_process");
+            const { promisify } = await import("node:util");
+            macOrphanProcesses.list = async () => {
+              const pids = [process.pid, identity.pid, ...(identity.tracked ?? [])];
+              const { stdout, stderr } = await promisify(execFile)("/usr/bin/python3",
+                ["-I", "-S", "-c", ${JSON.stringify(fixtureSnapshot)}, ...pids.map(String)],
+                { env: { LC_ALL: "C", TZ: "UTC0" }, timeout: 10000 });
+              if (stderr) throw Error("Incomplete fixture process snapshot");
+              return parseProcessTable(stdout, true);
+            };
+          },
         }, AbortSignal.timeout(50000));
         result = await handle.completion;
       } finally {

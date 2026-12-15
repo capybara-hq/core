@@ -6,7 +6,7 @@ import * as orphans from "../../src/exec/mac-orphans.js";
 // Keep the runner, real launch leader, group and known children visible. Include any
 // session-changing helper explicitly. Unrelated PIDs exiting between ps and getsid
 // must not decide a journal or filesystem assertion. A missing fixture SID still fails.
-const fixtureSnapshot = `
+export const fixtureSnapshot = `
 import os, subprocess, sys
 runner = int(sys.argv[1])
 visible = set(map(int, sys.argv[2:]))
