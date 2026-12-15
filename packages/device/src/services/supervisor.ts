@@ -2,7 +2,11 @@ import { createHash, randomUUID } from "node:crypto";
 import {
   closeSync,
   constants,
+  fstatSync,
+  ftruncateSync,
+  lstatSync,
   openSync,
+  readdirSync,
   realpathSync,
   renameSync,
   rmSync,
@@ -44,6 +48,7 @@ import {
   parseServicePlacement,
   parseTreeStop,
   SandboxScopeDeniedError,
+  SERVICE_DISPATCH_GENERATION_FILE,
   type ServiceAdmission,
   type ServiceControlEnvelope,
   ServiceMessageDecoder,
@@ -497,6 +502,60 @@ export function checkRelativePath(p: string, what: string): string {
   return p;
 }
 
+// Cooperating daemons compare the envelope UUID with their own state directory at
+// the last launch boundary. This cannot isolate processes running as the same OS user.
+function replaceGeneration(path: string, generation: string) {
+  const temp = `${path}.${randomUUID()}`;
+  writeFileSync(temp, generation, { flag: "wx", mode: 0o600 });
+  try {
+    renameSync(temp, path);
+  } catch (error) {
+    rmSync(temp, { force: true });
+    throw error;
+  }
+}
+
+function invalidateMarker(dir: string) {
+  const path = join(dir, SERVICE_DISPATCH_GENERATION_FILE);
+  for (const parent of [dirname(dir), dir]) {
+    const st = lstatSync(parent, { throwIfNoEntry: false });
+    if (!st) return;
+    if (!st.isDirectory()) throw refusePath(parent, "not a plain directory");
+  }
+  try {
+    rmSync(path, { force: true });
+    return;
+  } catch {
+    // A read-only directory may still allow writing the original file. Check
+    // the open descriptor first so a link cannot truncate an unrelated file.
+    try {
+      const fd = openSync(path, constants.O_WRONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+      try {
+        const st = fstatSync(fd);
+        if (st.isFile() && st.nlink === 1) {
+          ftruncateSync(fd, 0);
+          return;
+        }
+      } finally {
+        closeSync(fd);
+      }
+    } catch {
+      // A read-only marker can still be atomically replaced.
+    }
+    replaceGeneration(path, randomUUID());
+  }
+}
+
+function sweepGenerations(root: string) {
+  const st = lstatSync(root, { throwIfNoEntry: false });
+  if (!st) return;
+  if (!st.isDirectory()) throw refusePath(root, "not a plain directory");
+  for (const entry of readdirSync(root, { withFileTypes: true })) {
+    if (entry.isDirectory() && DEVICE_SERVICE_ID_RE.test(entry.name))
+      invalidateMarker(join(root, entry.name));
+  }
+}
+
 /**
  * The named services of one device (browser use spec §5): each runs under the device's local
  * sandbox through the host's {@link ServiceLauncher}, with `process.execPath` as its Node runtime,
@@ -521,48 +580,57 @@ export function checkRelativePath(p: string, what: string): string {
  */
 export class ServiceSupervisor {
   private networkGeneration = 0;
-  // The local agent may queue a turn after acknowledging the service RPC.
-  // Its final dispatch checks this socket generation again immediately before starting.
-  private dispatch: { generation: string; signal: AbortSignal; invalidate: () => void } | undefined;
+  private dispatch: { generation: string; signal: AbortSignal; dirs: Set<string> } | undefined;
+  private readonly superseded = new WeakSet<AbortSignal>();
 
   private publishGeneration(dir: string, signal: AbortSignal) {
     signal.throwIfAborted();
-    if (this.dispatch?.signal === signal) return this.dispatch.generation;
-    this.dispatch?.invalidate();
-    const path = join(dir, ".capybara-dispatch-generation");
-    const generation = randomUUID();
-    const temp = `${path}.${generation}`;
-    writeFileSync(temp, generation, { flag: "wx", mode: 0o600 });
-    try {
-      renameSync(temp, path);
-    } finally {
-      rmSync(temp, { force: true });
+    if (this.superseded.has(signal)) throw Error("Superseded service connection");
+    if (this.dispatch && this.dispatch.signal !== signal) {
+      this.superseded.add(this.dispatch.signal);
+      if (!this.invalidateDispatch()) throw Error("Host cleanup pending");
     }
-    const invalidate = () => {
-      if (this.dispatch?.signal !== signal) return;
-      signal.removeEventListener("abort", invalidate);
-      this.dispatch = undefined;
-      try {
-        rmSync(path, { force: true });
-      } catch {
-        // An unwritable directory can still allow truncating the original marker.
-        try {
-          closeSync(
-            openSync(
-              path,
-              constants.O_WRONLY | constants.O_TRUNC | constants.O_NOFOLLOW | constants.O_NONBLOCK,
-            ),
-          );
-        } catch {
-          // Fail closed if neither invalidation succeeded.
-          void this.stopHosts(AbortSignal.timeout(10000)).catch(() => {});
-        }
-      }
-    };
-    this.dispatch = { signal, invalidate, generation };
-    signal.addEventListener("abort", invalidate, { once: true });
+    if (!this.dispatch) {
+      this.dispatch = { signal, generation: randomUUID(), dirs: new Set() };
+      signal.addEventListener("abort", this.invalidateDispatch, { once: true });
+    }
+    const { dirs, generation } = this.dispatch;
+    if (!dirs.has(dir)) {
+      replaceGeneration(join(dir, SERVICE_DISPATCH_GENERATION_FILE), generation);
+      dirs.add(dir);
+    }
     return generation;
   }
+
+  private discardDispatch() {
+    const active = this.dispatch;
+    if (!active) return true;
+    this.dispatch = undefined;
+    active.signal.removeEventListener("abort", this.invalidateDispatch);
+    let failed = false;
+    for (const dir of active.dirs) {
+      try {
+        invalidateMarker(dir);
+      } catch {
+        failed = true;
+      }
+    }
+    return !failed;
+  }
+
+  private readonly invalidateDispatch = () => {
+    if (!this.discardDispatch()) {
+      // The regular host stop records tree exits. A socket close alone is no proof.
+      const warn = this.o.warn ?? console.warn;
+      warn("Cannot invalidate the service dispatch generation. Stopping host services.");
+      void this.stopHosts(AbortSignal.timeout(10000)).then(
+        () => warn("Host services stopped after dispatch generation invalidation failed."),
+        () => warn("Host service cleanup pending after dispatch generation invalidation failed."),
+      );
+      return false;
+    }
+    return true;
+  };
 
   private readonly running = new Map<string, Running>();
   /** The ensure or restart in flight per name (they run one after another per name). */
@@ -582,6 +650,7 @@ export class ServiceSupervisor {
   private readonly hostEvents: HostServiceEvents;
 
   constructor(private readonly o: ServiceSupervisorOptions) {
+    sweepGenerations(serviceHostRoot(o.deviceDir));
     this.networkAccess = new NetworkAccessQueue(
       join(o.deviceDir, "network-access"),
       () => o.networkEpoch?.() ?? "",
@@ -1138,7 +1207,7 @@ export class ServiceSupervisor {
     }
   }
   async stopHosts(signal: AbortSignal) {
-    this.dispatch?.invalidate();
+    this.discardDispatch();
     for (const { ctl, host } of this.startCtl.values()) if (host) ctl.abort();
     await Promise.allSettled([...this.starting.values()]);
     const results = await Promise.allSettled(
@@ -1243,7 +1312,7 @@ export class ServiceSupervisor {
    * suspension, a new generation or a machine stop never ends them (local agents spec, call 5).
    */
   async stopAll(opts: { includeHost: boolean; signal?: AbortSignal }): Promise<void> {
-    if (opts.includeHost) this.dispatch?.invalidate();
+    if (opts.includeHost) this.discardDispatch();
     const signal = opts.signal ?? AbortSignal.timeout(30_000);
     for (const { ctl, host } of this.startCtl.values())
       if (opts.includeHost || !host) ctl.abort(new Error("Device services were stopped"));
