@@ -2737,7 +2737,8 @@
   "drawer": {
     "more": "Files, devices…",
     "switchOrg": "Switch organization",
-    "allConversations": "All conversations"
+    "allConversations": "All conversations",
+    "adminHint": "Open the admin console on a computer"
   },
   "shell": {
     "onboarding": {

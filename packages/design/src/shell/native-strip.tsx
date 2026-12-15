@@ -232,6 +232,7 @@ export function useNativeStrip(input: NativeStripInput): ReactNode {
         onOpenChange={setAccountOpen}
         data={drawer.account}
         more={drawer.more}
+        {...(drawer.adminHint ? { adminHint: drawer.adminHint } : {})}
         onboardingEntry={
           checklist ? (
             <OnboardingChecklistEntry

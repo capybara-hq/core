@@ -311,6 +311,24 @@
   padding: var(--cb-space-2) var(--cb-space-3) var(--cb-space-3);
   background: var(--cb-bg);
 }
+.cb-navdrawer-admin-hint {
+  display: flex;
+  align-items: center;
+  gap: var(--cb-space-2);
+  margin: 0;
+  padding: var(--cb-space-1) var(--cb-space-2);
+  color: var(--cb-muted);
+  font-family: var(--cb-font-prose);
+  font-size: var(--cb-type-small-size);
+  line-height: var(--cb-type-small-line);
+}
+.cb-navdrawer-admin-hint > .cb-icon {
+  flex: none;
+  color: var(--cb-faint);
+}
+.cb-navdrawer-admin-hint > span {
+  min-width: 0;
+}
 .cb-navdrawer-account {
   display: flex;
   flex: 1;
@@ -502,6 +520,22 @@
   line-height: var(--cb-type-micro-line);
   overflow-wrap: anywhere;
   text-align: center;
+}
+.cb-account-admin-hint {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--cb-space-2);
+  margin: var(--cb-touch-sheet-inset) 0 0;
+  padding: 0 var(--cb-space-4);
+  color: var(--cb-muted);
+  font-family: var(--cb-font-prose);
+  font-size: var(--cb-type-small-size);
+  line-height: var(--cb-type-small-line);
+}
+.cb-account-admin-hint > .cb-icon {
+  flex: none;
+  color: var(--cb-faint);
 }
 
 /* AccountSheet (§6.55): the groups in the sheet body's column (`touch.sheet-inset` from the edges). */

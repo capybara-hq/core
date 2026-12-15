@@ -336,12 +336,21 @@ describe("the compact drawer's navigation (useDrawerNav, mobile touch plan Task 
       icon: "extension" as const,
     },
   ];
-  function drawer(level: NavLevel, pending = { count: 0, more: false }) {
+  function drawer(
+    level: NavLevel,
+    pending = { count: 0, more: false },
+    superAdmin = false,
+    locale: "zh" | "en" = "zh",
+  ) {
     function DrawerProbe() {
-      return <pre data-testid="drawer">{JSON.stringify(useDrawerNav(level, pending, EXT))}</pre>;
+      return (
+        <pre data-testid="drawer">
+          {JSON.stringify(useDrawerNav(level, pending, EXT, superAdmin))}
+        </pre>
+      );
     }
     render(
-      <NextIntlClientProvider locale="zh" messages={zh}>
+      <NextIntlClientProvider locale={locale} messages={locale === "zh" ? zh : en}>
         <DrawerProbe />
       </NextIntlClientProvider>,
     );
@@ -391,6 +400,16 @@ describe("the compact drawer's navigation (useDrawerNav, mobile touch plan Task 
       count: 100,
       more: true,
     });
+  });
+
+  it("includes adminHint for super admins in zh and en, and omits it without super-admin access", () => {
+    expect(drawer("member", undefined, true, "zh").adminHint).toBe("管理后台请在电脑上打开");
+    expect(drawer("member", undefined, true, "en").adminHint).toBe(
+      "Open the admin console on a computer",
+    );
+    expect(drawer("admin", undefined, false, "zh").adminHint).toBeUndefined();
+    expect(drawer("member", undefined, false, "zh").adminHint).toBeUndefined();
+    expect(drawer("guest", undefined, false, "zh").adminHint).toBeUndefined();
   });
 });
 

@@ -558,7 +558,13 @@ export function useNav(
 /** What the compact drawer takes from the navigation (design spec §6.53). */
 export type DrawerNav = Pick<
   DrawerNavData,
-  "sections" | "primaryExtensions" | "more" | "moreLabel" | "allConversations" | "newConversation"
+  | "sections"
+  | "primaryExtensions"
+  | "more"
+  | "moreLabel"
+  | "allConversations"
+  | "newConversation"
+  | "adminHint"
 > & { menuBadge?: NavBadge };
 
 /**
@@ -567,12 +573,14 @@ export type DrawerNav = Pick<
  * Automations, then the first-level rows (Customize, then the org's primary plugin pages), and the
  * "Files, devices…" level with the org's other plugin pages, Files and Devices (those not hidden on
  * compact). Evals & runs, the org settings and the admin console never enter it: on touch they are
- * managed on a computer.
+ * managed on a computer; super admins see a short non-interactive hint above the account row where
+ * the wide sidebar's admin entry sits.
  */
 export function useDrawerNav(
   level: NavLevel,
   pending: { count: number; more: boolean } = { count: 0, more: false },
   extensions: readonly ExtensionNavItem[] = [],
+  superAdmin = false,
 ): DrawerNav {
   const t = useTranslations();
   const visible = NAV.filter((n) => VISIBLE[level].includes(n.audience));
@@ -623,5 +631,6 @@ export function useDrawerNav(
     allConversations: { label: t("drawer.allConversations"), href: "/conversations" },
     newConversation: { label: t("conversations.new"), href: "/" },
     ...(badge ? { menuBadge: badge } : {}),
+    ...(superAdmin ? { adminHint: t("drawer.adminHint") } : {}),
   };
 }
