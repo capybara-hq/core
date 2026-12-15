@@ -5,6 +5,7 @@ import { KernelConfigService } from "../infra/config/kernel-config.service.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
+import { OutboxService } from "../infra/outbox/outbox.service.js";
 import { PushOwed, PushOwedModule } from "../push/push-owed.js";
 import { readAutomationSettings } from "./effective-settings.js";
 import { pauseTaskIn } from "./pause.js";
@@ -48,6 +49,7 @@ export class AutomationRunTracker {
     @Inject(KernelDb) private readonly kdb: KernelDb,
     @Inject(TransactionHost) readonly txHost: TransactionHost,
     @Inject(KernelConfigService) private readonly config: Pick<KernelConfigService, "get">,
+    @Inject(OutboxService) private readonly outbox: Pick<OutboxService, "add">,
     /** Owes the task owner's push (`automations`) with every settle. */
     @Inject(PushOwed) private readonly push: Pick<PushOwed, "oweAutomationRun">,
   ) {}
@@ -270,7 +272,7 @@ export class AutomationRunTracker {
     if (!row) return;
     const settings = await readAutomationSettings(t, this.config, tr.org_id);
     if (row.consecutive_failures >= settings.pauseAfterFailures) {
-      await pauseTaskIn(t, tr.automation_id, "failures", null);
+      await pauseTaskIn(t, this.outbox, tr.automation_id, "failures", null);
     }
   }
 }

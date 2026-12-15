@@ -20,7 +20,9 @@ import { type AutomationInsert, AutomationStore } from "../../src/automations/st
 import type { Automation, TaskRun } from "../../src/automations/types.js";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
+import { KernelDb } from "../../src/infra/database/kernel-db.js";
 import { currentScope, withOrgScope } from "../../src/infra/database/org-scope.js";
+import { TransactionHost } from "../../src/infra/database/transaction-host.js";
 import { OUTBOX_DISPATCH_FAILS } from "../../src/infra/outbox/outbox.dispatcher.js";
 import { MAINTENANCE_QUEUE_NAME } from "../../src/runtime/maintenance-queue.js";
 import { accountsFor } from "../helpers/identity.js";
@@ -612,3 +614,70 @@ describe("scheduled fires through the outbox", () => {
     });
   });
 });
+
+it.each(["owner pause", "worker pause", "expired event", "ended timer"])(
+  "withdraws the task grant and owes the dependent tree stop on %s",
+  async (exit) => {
+    const device = randomUUID(),
+      grant = randomUUID(),
+      binding = randomUUID();
+    await sql`INSERT INTO capybara.devices(id,org_id,owner_kind,owner_account_id,provider)
+      VALUES (${device},${orgId},'personal',${ownerId},'device-local')`.execute(raw);
+    const task = await dueTask({
+      deviceId: device,
+      expiresAt: exit.endsWith("pause") ? null : new Date(Date.now() - 2 * FIVE_MIN),
+      ...(exit === "expired event" && {
+        trigger: { kind: "event" as const, source: "test", types: ["changed"], filter: [] },
+        nextRunAt: null,
+      }),
+    });
+    await sql`INSERT INTO capybara.device_delegations
+      (id,org_id,device_id,account_id,task_id,scope,decision,expires_at)
+      VALUES (${grant},${orgId},${device},${ownerId},${task.id},'{}','{}',now()+interval '1 hour')`.execute(
+      raw,
+    );
+    await sql`INSERT INTO capybara.device_work_bindings
+      (id,org_id,device_id,account_id,task_id,instance_id,service,placement_id,tree_id,required_scope,status,machine_id,epoch)
+      VALUES (${binding},${orgId},${device},${ownerId},${task.id},'instance','local-agents.agents',${randomUUID()},${randomUUID()},'{}','running',gen_random_uuid(),'current')`.execute(
+      raw,
+    );
+    await sql`INSERT INTO capybara.device_work_dependencies
+      (org_id,binding_id,authority_kind,authority_id,revision,required_scope)
+      VALUES (${orgId},${binding},'delegation',${grant},1,'{}')`.execute(raw);
+
+    const service = k.app.get(AutomationsService);
+    if (exit === "owner pause") {
+      await withOrgScope(orgId, () => service.pause(orgId, { accountId: ownerId }, task.id));
+    } else if (exit === "worker pause") {
+      await withOrgScope(orgId, () =>
+        k.app
+          .get(TransactionHost)
+          .run(() => service.pauseFor(k.app.get(KernelDb).db, task.id, "failures", null)),
+      );
+    } else {
+      await scanner().scanAt(new Date());
+    }
+    expect(
+      await db
+        .selectFrom("device_delegations")
+        .select(["revoked_at", "revision"])
+        .where("id", "=", grant)
+        .executeTakeFirst(),
+    ).toMatchObject({ revoked_at: expect.any(Date), revision: 2 });
+    expect(
+      await db
+        .selectFrom("device_work_bindings")
+        .select("status")
+        .where("id", "=", binding)
+        .executeTakeFirst(),
+    ).toEqual({ status: "stopping" });
+    expect(
+      await db
+        .selectFrom("outbox")
+        .select("id")
+        .where("job_name", "=", "device-grant")
+        .where(sql<boolean>`data->>'id'=${binding} AND data->>'kind'='stop'`)
+        .execute(),
+    ).toHaveLength(1);
+  },
+);

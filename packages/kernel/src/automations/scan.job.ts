@@ -11,6 +11,7 @@ import { OutboxService } from "../infra/outbox/outbox.service.js";
 import { LockedCron } from "../infra/schedule/locked-cron.decorator.js";
 import { KERNEL_LOGGER } from "../infra/tokens.js";
 import type { KernelLogger } from "../log.js";
+import { invalidateDeviceGrant } from "./device-grant.js";
 import { type EffectiveAutomationSettings, readAutomationSettings } from "./effective-settings.js";
 import { AUTOMATION_SCAN_JOB, oweAutomationFire, oweAutomationSettleUnfired } from "./job-ids.js";
 import { pauseTaskIn } from "./pause.js";
@@ -103,7 +104,10 @@ export class AutomationScanJob {
     const t = this.db;
     const expired = await this.store.lockExpiredEvent(t, now, MAX_TASKS);
     for (const task of expired) {
-      await withOrgScope(task.orgId, () => this.store.updateTask(t, task.id, EXPIRED));
+      await withOrgScope(task.orgId, async () => {
+        await invalidateDeviceGrant(t, this.outbox, undefined, task.orgId, task.id, null);
+        await this.store.updateTask(t, task.id, EXPIRED);
+      });
     }
     return expired.length;
   }
@@ -145,7 +149,7 @@ export class AutomationScanJob {
   /** A task the scan cannot advance stops being due: paused with `invalid_schedule`. */
   @Transactional()
   private async quarantine(taskId: string): Promise<void> {
-    await pauseTaskIn(this.db, taskId, "invalid_schedule", null);
+    await pauseTaskIn(this.db, this.outbox, taskId, "invalid_schedule", null);
   }
 
   /** One due task (see the class); returns the run to fire, if any. */
@@ -199,6 +203,8 @@ export class AutomationScanJob {
         : step.end === "expired"
           ? EXPIRED
           : { nextRunAt: step.nextRunAt };
+    if (patch.status === "ended")
+      await invalidateDeviceGrant(t, this.outbox, undefined, task.orgId, task.id, null);
     await this.store.updateTask(t, task.id, patch);
     return fired;
   }
