@@ -35,34 +35,43 @@ function linuxProcesses(): OrphanProcesses {
   return {
     ...macOrphanProcesses,
     async list() {
-      const rows = [];
-      for (const name of readdirSync("/proc")) {
-        if (!/^\d+$/.test(name)) continue;
+      // An enumerated PID can disappear before stat. Only a fresh, complete
+      // snapshot can establish absence, including children born during the race.
+      for (let attempt = 1; ; attempt++) {
         try {
-          const stat = readFileSync("/proc/" + name + "/stat", "utf8");
-          const fields = stat.slice(stat.lastIndexOf(") ") + 2).split(" ");
-          if (fields[0] === "Z" || fields[0] === "X") continue;
-          const ppid = Number(fields[1]),
-            pgid = Number(fields[2]),
-            sid = Number(fields[3]),
-            ticks = Number(fields[19]);
-          if (!fields[0] || ![ppid, pgid, sid, ticks].every(Number.isSafeInteger))
-            throw Error("Incomplete process table");
-          // A member may move to another group within the detached launch session.
-          rows.push({
-            pid: Number(name),
-            ppid,
-            pgid: sid,
-            startMs: Math.floor(origin + (ticks * 1000) / hz),
-          });
+          return linuxSnapshot(origin, hz);
         } catch (error) {
-          if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+          const code = (error as NodeJS.ErrnoException).code;
+          if (attempt >= 4 || (code !== "ESRCH" && code !== "ENOENT")) throw error;
         }
       }
-      return rows;
     },
   };
 }
+function linuxSnapshot(origin: number, hz: number) {
+  const rows = [];
+  for (const name of readdirSync("/proc")) {
+    if (!/^\d+$/.test(name)) continue;
+    const stat = readFileSync("/proc/" + name + "/stat", "utf8");
+    const fields = stat.slice(stat.lastIndexOf(") ") + 2).split(" ");
+    if (fields[0] === "Z" || fields[0] === "X") continue;
+    const ppid = Number(fields[1]),
+      pgid = Number(fields[2]),
+      sid = Number(fields[3]),
+      ticks = Number(fields[19]);
+    if (!fields[0] || ![ppid, pgid, sid, ticks].every(Number.isSafeInteger))
+      throw Error("Incomplete process table");
+    // A member may move to another group within the detached launch session.
+    rows.push({
+      pid: Number(name),
+      ppid,
+      pgid: sid,
+      startMs: Math.floor(origin + (ticks * 1000) / hz),
+    });
+  }
+  return rows;
+}
+
 // A legacy host record can identify a process but cannot certify its durable queue.
 // Even a verified exit here never produces an operation or placement acknowledgement.
 export async function reapLegacyHosts(

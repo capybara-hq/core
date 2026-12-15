@@ -1,10 +1,10 @@
 import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseDialInKernelFrame } from "@capybara-hq/plugin-sdk";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import {
   DARWIN_SNAPSHOT,
   macOrphanProcesses,
@@ -15,8 +15,38 @@ import { reapLegacyHosts, settleLegacyOperations } from "../src/legacy-settlemen
 import { writePrivate } from "../src/state.js";
 import { legacyJournal, proof } from "./helpers/legacy-journal.js";
 
+// Fail one stat after reading the test process. A retry must enumerate /proc again.
+const scan = vi.hoisted(() => ({ code: "", failures: 0, passes: 0, reads: 0, finalRace: false }));
+vi.mock("node:fs", async (original) => {
+  const fs = await original<typeof import("node:fs")>();
+  return {
+    ...fs,
+    readdirSync: (...args: Parameters<typeof fs.readdirSync>) => {
+      if (args[0] !== "/proc" || !scan.code) return fs.readdirSync(...args);
+      scan.passes++;
+      if (scan.finalRace) {
+        // The third snapshot is the final proof check for an already absent leader.
+        if (scan.passes < 3) return [String(process.pid)];
+        if (scan.passes > 3) return [String(process.pid), "2147483001"];
+      }
+      return scan.passes <= scan.failures
+        ? [String(process.pid), "2147483000"]
+        : [String(process.pid)];
+    },
+    readFileSync: (...args: Parameters<typeof fs.readFileSync>) => {
+      if (scan.finalRace && args[0] === "/proc/2147483001/stat")
+        return ["2147483001 (helper) S 1 2147483001 2147483000", ...Array(15).fill(0), 1].join(" ");
+      if (scan.code && args[0] === "/proc/2147483000/stat")
+        throw Object.assign(Error("stat failed"), { code: scan.code });
+      if (scan.code && args[0] === `/proc/${process.pid}/stat`) scan.reads++;
+      return fs.readFileSync(...args);
+    },
+  };
+});
+
 const dirs: string[] = [];
 afterEach(() => {
+  Object.assign(scan, { code: "", failures: 0, passes: 0, reads: 0, finalRace: false });
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 function journal(identity: unknown) {
@@ -293,6 +323,51 @@ it("refuses a surviving group without its original leader and checks exit after 
   rows = [];
   expect(await verify()).toEqual({ proof: "sameBoot", operationIds: ["original"] });
 });
+it.runIf(process.platform === "linux").each(["ESRCH", "ENOENT"])(
+  "restarts the entire legacy Linux snapshot after %s",
+  async (code) => {
+    const dir = journal(undefined);
+    Object.assign(scan, { code, failures: 3 });
+    expect(await settleLegacyOperations(dir, "d", "linux", proof(), "original")).toEqual({
+      proof: "sameBoot",
+      operationIds: ["original"],
+    });
+    expect(scan.passes).toBeGreaterThan(3);
+    expect(scan.reads).toBe(scan.passes);
+  },
+);
+
+it.runIf(process.platform === "linux")(
+  "withholds proof when the final Linux rescan finds a surviving session member",
+  async () => {
+    const dir = journal(undefined);
+    const file = legacyJournal(dir);
+    Object.assign(scan, { code: "ENOENT", failures: 3, finalRace: true });
+    expect(await settleLegacyOperations(dir, "d", "linux", proof(), "original")).toBe(false);
+    expect(scan.passes).toBe(4);
+    expect(existsSync(`${file}.settled`)).toBe(false);
+  },
+);
+
+it.runIf(process.platform === "linux").each([
+  ["ESRCH", 4],
+  ["ENOENT", 4],
+  ["EACCES", 1],
+] as const)(
+  "withholds settlement on persistent %s after %i Linux scans",
+  async (code, attempts) => {
+    const dir = journal(undefined);
+    const file = legacyJournal(dir);
+    Object.assign(scan, { code, failures: 5 });
+    await expect(
+      settleLegacyOperations(dir, "d", "linux", proof(), "original"),
+    ).rejects.toMatchObject({ code });
+    expect(scan.passes).toBe(attempts);
+    expect(scan.reads).toBe(attempts);
+    expect(existsSync(`${file}.settled`)).toBe(false);
+  },
+);
+
 it.runIf(process.platform === "linux")(
   "requires absence of the legacy Linux PID and group without signaling an ambiguous PID",
   async () => {

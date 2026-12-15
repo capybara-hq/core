@@ -29,6 +29,8 @@ import { Placements } from "../src/services/placements.js";
 import { ServiceSupervisor } from "../src/services/supervisor.js";
 import { macFixtureProcesses } from "./helpers/mac-fixture-processes.js";
 
+const freeze = vi.hoisted(() => ({ path: "", fault: "", reads: 0 }));
+const lateHelper = vi.hoisted(() => ({ marker: "" }));
 const visiblePids = vi.hoisted(() => new Set<string>());
 // Simulate procfs denying one file even on runners with permission to read it.
 const denied = vi.hoisted(() => ({ path: "", code: "EACCES", vanished: 0 }));
@@ -38,8 +40,12 @@ vi.mock("node:fs", async (original) => {
     ...fs,
     readdirSync: (...args: Parameters<typeof fs.readdirSync>) => {
       let entries = fs.readdirSync(...args);
-      if (args[0] === "/proc" && visiblePids.size)
+      if (args[0] === "/proc" && visiblePids.size) {
+        // The shutdown helper reports its PID before the leader exits.
+        if (lateHelper.marker && fs.existsSync(lateHelper.marker))
+          visiblePids.add(fs.readFileSync(lateHelper.marker, "utf8").trim());
         entries = entries.filter((entry) => visiblePids.has(String(entry)));
+      }
       if (args[0] === "/proc" && denied.vanished > 0) {
         denied.vanished--;
         return [...entries, "99999999"];
@@ -48,6 +54,20 @@ vi.mock("node:fs", async (original) => {
     },
     readFileSync: (...args: Parameters<typeof fs.readFileSync>) => {
       if (args[0] === denied.path) throw Object.assign(Error("denied"), { code: denied.code });
+      if (args[0] === freeze.path) {
+        freeze.reads++;
+        const stat = fs.readFileSync(freeze.path, "utf8");
+        const end = stat.lastIndexOf(") ") + 2;
+        if (freeze.reads === 1 || freeze.fault === "busy")
+          return stat.slice(0, end) + "S" + stat.slice(end + 1);
+        if (freeze.fault === "drift") {
+          const fields = stat.slice(end).split(" ");
+          fields[19] = String(Number(fields[19]) + 1);
+          return stat.slice(0, end) + fields.join(" ");
+        }
+        if (freeze.fault === "late" && freeze.reads === 3) throw Error("Lost final stop check");
+        if (freeze.fault === "unreadable") throw Object.assign(Error("stat"), { code: "ESRCH" });
+      }
       return fs.readFileSync(...args);
     },
   };
@@ -55,6 +75,8 @@ vi.mock("node:fs", async (original) => {
 
 const cleanups: (() => Promise<unknown>)[] = [];
 afterEach(async () => {
+  Object.assign(freeze, { path: "", fault: "", reads: 0 });
+  lateHelper.marker = "";
   visiblePids.clear();
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
 });
@@ -229,9 +251,13 @@ it.each(["group", "session", "scan", "write", "shutdown"])(
       new HostContainment("darwin"),
     );
     const marker = join(root, "helper");
+    const sleeper = join(root, "sleeper");
+    const shutdown = `const sleeper = require("node:child_process").spawn("/bin/sleep",["120"]);
+require("node:fs").writeFileSync(${JSON.stringify(sleeper)}, String(sleeper.pid));
+process.on("SIGTERM",()=>{`;
     const helper = `import os,signal; os.${mode === "group" || mode === "shutdown" ? "setpgrp" : "setsid"}(); signal.alarm(120); print(os.getpid(),flush=True); signal.pause()`;
     const source = `
-${mode === "shutdown" ? 'require("node:child_process").spawn("/bin/sleep",["120"]);process.on("SIGTERM",()=>{' : ""}
+${mode === "shutdown" ? shutdown : ""}
 const child = require("node:child_process").spawn("/usr/bin/python3",["-I","-S","-c",${JSON.stringify(helper)}],{env:{},stdio:["ignore","pipe","ignore"]});
 child.stdout.once("data",pid=>{
   require("node:fs").writeFileSync(${JSON.stringify(marker)},pid);
@@ -248,15 +274,17 @@ require("node:net").createServer().listen(process.env.${DEVICE_SERVICE_SOCKET_EN
       expect(leader.containment).toBe("process-group");
       if (mode !== "shutdown")
         await vi.waitFor(() => expect(Number(readFileSync(marker, "utf8"))).toBeGreaterThan(1));
-      if (process.platform === "linux" && mode === "write") {
-        // Unrelated exits can exhaust the session scan before the injected write error.
-        // Keep the real test process, leader and detached helper visible for this stop.
+      if (process.platform === "linux") {
+        // Only enumerate this fixture's real processes through restart and retry.
+        // An unrelated exit can invalidate the sole pre-stop observation permanently.
         visiblePids.add(String(process.pid));
         visiblePids.add(String(leader.pid));
-        visiblePids.add(readFileSync(marker, "utf8").trim());
+        if (mode === "shutdown") {
+          visiblePids.add(readFileSync(sleeper, "utf8").trim());
+          lateHelper.marker = marker;
+        } else visiblePids.add(readFileSync(marker, "utf8").trim());
       }
       expect(await serveServiceOp(supervisor, stopHost, signal())).toMatchObject({ ok: false });
-      visiblePids.clear();
       pid = Number(readFileSync(marker, "utf8"));
       expect(readProcessTable(pid)[0]?.pgid).toBe(pid);
       expect(ledger.read(KEY)?.launch).toMatchObject({ token: expect.any(String) });
@@ -265,6 +293,11 @@ require("node:net").createServer().listen(process.env.${DEVICE_SERVICE_SOCKET_EN
         if (mode === "shutdown") {
           expect(lostObservation).not.toHaveBeenCalled();
           expect(record.tracked.length).toBeGreaterThan(0);
+          if (process.platform === "linux") {
+            expect(record.tracked).toContain(Number(readFileSync(sleeper, "utf8")));
+            expect(record.tracked).toContain(pid);
+            expect(record.starts[pid]).toBeTruthy();
+          }
         } else expect(lostObservation).toHaveBeenCalledOnce();
         if (mode === "write")
           expect(lostObservation).toHaveBeenCalledWith(expect.arrayContaining([pid]));
@@ -292,6 +325,7 @@ require("node:net").createServer().listen(process.env.${DEVICE_SERVICE_SOCKET_EN
       await vi.waitFor(() => expect(() => process.kill(pid as number, 0)).toThrow());
       pid = undefined;
       if (mode === "group" || mode === "shutdown") {
+        expect(record.observation).toBe("session");
         expect(record.starts[record.tracked[0]]).toBeTruthy();
         await vi.waitFor(async () => {
           expect(await serveServiceOp(restart, stopHost, signal())).toMatchObject({
@@ -481,6 +515,44 @@ it("keeps an ambiguous release byte pending even after group exit", async () => 
   );
   await expect(open().stopAll({ includeHost: true })).rejects.toThrow(/unverified/);
 });
+it
+  .runIf(process.platform === "linux")
+  .each(["converges", "drift", "unreadable", "busy", "late", "expired"])(
+  "requires a complete stopped Linux thread group before recording a host observation (%s)",
+  async (fault) => {
+    const { records, ledger, supervisor } = await fixture(
+      (child) => {
+        visiblePids.add(String(process.pid));
+        visiblePids.add(String(child.pid));
+        freeze.path = `/proc/${child.pid}/task/${child.pid}/stat`;
+        freeze.fault = fault;
+      },
+      undefined,
+      new HostContainment("darwin"),
+    );
+    const source = `require("node:net").createServer().listen(process.env.${DEVICE_SERVICE_SOCKET_ENV});`;
+    expect(await serveServiceOp(supervisor, hostEnsure(source), signal())).toMatchObject({
+      ok: true,
+    });
+    if (fault === "expired") {
+      await expect(supervisor.stop(KEY, signal(), 0)).rejects.toThrow();
+      expect(freeze.reads).toBe(0);
+    } else {
+      const stop = await serveServiceOp(supervisor, stopHost, signal());
+      if (fault === "converges") {
+        expect(stop).toEqual({ ok: true, result: hostStop });
+        expect(freeze.reads).toBeGreaterThanOrEqual(3);
+        return;
+      }
+      expect(stop.ok).toBe(false);
+      expect(freeze.reads).toBe(fault === "busy" ? 4 : fault === "late" ? 3 : 2);
+    }
+    const record = JSON.parse(readFileSync(join(records, `${KEY}.json`), "utf8"));
+    expect(record.observation).toBe("pending");
+    expect(ledger.read(KEY)).toMatchObject({ placementId: "p", launch: { token: record.token } });
+  },
+);
+
 it("terminates the sole stopped leader without a shutdown fork window", async () => {
   const { root, supervisor, open } = await fixture((child) => {
     // This service has no descendants. Keep both real PIDs visible without letting
