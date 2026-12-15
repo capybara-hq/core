@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { EventEmitter } from "node:events";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -106,6 +107,71 @@ afterAll(async () => {
   if (app) await closeKernelApp(app);
   await Promise.all(cleanups.map((cleanup) => cleanup()));
 });
+
+it.each([
+  "initial check",
+  "final check",
+  "second crossing",
+  "denied on recheck",
+  "expiry",
+  "shutdown",
+] as const)(
+  "revalidates the published store across a startup epoch change: %s",
+  async (scenario) => {
+    const host = app.get(ExtensionHost);
+    await host.converge();
+    // biome-ignore lint/complexity/useLiteralKeys: observe the commit before returning the grant read.
+    const epochs = host["grantEpoch"];
+    const read = authorization.readIsolatedGrant;
+    const decisions: boolean[] = [];
+    const startup = new AsyncLocalStorage<boolean>();
+    const stop = new AbortController();
+    const fresh = epochs.fresh.bind(epochs);
+    vi.spyOn(authorization, "readIsolatedGrant").mockImplementation(async (db, scope) => {
+      if (!startup.getStore()) return read(db, scope);
+      const previous = epochs.fresh();
+      const ok =
+        (await read(db, scope)) && !(scenario === "denied on recheck" && decisions.length === 1);
+      decisions.push(ok);
+      if (
+        decisions.length === (scenario === "final check" ? 2 : 1) ||
+        (scenario === "second crossing" && decisions.length === 2)
+      ) {
+        await sql`
+          INSERT INTO capybara.extension_replica_status
+            (replica_id, plugin, version, source, state, serving_sha512, heartbeat_at)
+          SELECT ${`startup-${scenario}-${decisions.length}`}, plugin, version, source, state, serving_sha512, now()
+          FROM capybara.extension_replica_status
+          WHERE plugin = ${name} AND state = 'loaded' LIMIT 1
+        `.execute(db);
+        const next = await epochs.refreshAfterCommit();
+        if (!previous || !next || previous === next) throw new Error("Expected an epoch advance");
+        if (scenario === "expiry")
+          vi.spyOn(epochs, "fresh").mockImplementation(() =>
+            startup.getStore() ? undefined : fresh(),
+          );
+        if (scenario === "shutdown") stop.abort();
+      }
+      return ok;
+    });
+    try {
+      const warm = startup.run(true, () => host.warmBeforeServing(stop.signal));
+      if (scenario === "initial check" || scenario === "final check") {
+        await warm;
+        expect(decisions).toEqual([true, true, true]);
+        expect(host.current(name)?.storageReady?.()).toBe(true);
+      } else {
+        await expect(warm).rejects.toThrow("during grant");
+        if (scenario === "second crossing") expect(decisions).toEqual([true, true]);
+        else if (scenario === "denied on recheck") expect(decisions).toEqual([true, false]);
+        else expect(decisions).toEqual([true]);
+      }
+    } finally {
+      startup.disable();
+      vi.restoreAllMocks();
+    }
+  },
+);
 
 it.each([
   "published",
