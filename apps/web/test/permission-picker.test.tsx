@@ -1063,15 +1063,15 @@ it.each(["edit", "off", "revoked elsewhere", "conflict", "read failed"])(
       );
     if (action === "read failed") {
       expect(await screen.findByText(en.chat.permission.grantUnavailable)).toBeTruthy();
-      const count = () => calls.filter((c) => c.url.endsWith("/delegations")).length;
-      const before = count();
       await user.click(modeButton());
       await user.click(
         within(screen.getByRole("menu")).getByRole("menuitemradio", { name: "Request approval" }),
       );
-      await waitFor(() => expect(count()).toBeGreaterThan(before));
-      expect(writes()).toEqual([]);
-      expect(modeButton().textContent).toContain("Auto");
+      await waitFor(() =>
+        expect(bodyOf(writes()[0])).toEqual({ profile: "request-approval", expectedRevision: 7 }),
+      );
+      await waitFor(() => expect(modeButton().textContent).toContain("Request approval"));
+      expect(writes()).toHaveLength(1);
       return;
     }
     if (action === "off") {

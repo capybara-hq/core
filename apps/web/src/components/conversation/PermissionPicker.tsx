@@ -735,17 +735,12 @@ export function useConversationPermission(o: {
   const changeMode = (selection: PermissionSelection, deviceGrant?: GrantInput) => {
     if (!view || !confirmed || patch.isPending) return;
     const off = watchGrant && selection.profile === "request-approval";
-    if (off && !grants.isSuccess) {
-      toast.error(t("grantUnavailable"));
-      void grants.refetch();
-      return;
-    }
     setFailure(null);
     setUnknownAt(null);
     patch.mutate({
       ...selection,
       ...(deviceGrant && { deviceGrant }),
-      ...(off && { expectedGrantRevision: grant?.revision ?? 0 }),
+      ...(off && grants.isSuccess && { expectedGrantRevision: grant?.revision ?? 0 }),
       expectedRevision: view.revision,
     });
   };

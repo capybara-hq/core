@@ -2218,7 +2218,7 @@
         "confirm": "使用自动模式",
         "cancel": "取消"
       },
-      "grantUnavailable": "无法核实设备权限。请刷新后重新选择。",
+      "grantUnavailable": "无法加载设备权限。请刷新后查看。",
       "grantMissing": "自动模式已关闭 · 核对权限或请求审批",
       "unconfirmed": "这是上次确认的权限，确认最新状态之前不能再次更改。",
       "unconfirmedFailed": "无法确认当前权限，显示的是上次确认的值。",

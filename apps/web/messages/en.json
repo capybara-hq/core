@@ -2230,7 +2230,7 @@
         "confirm": "Use Auto",
         "cancel": "Cancel"
       },
-      "grantUnavailable": "Could not verify device access. Refresh and choose again.",
+      "grantUnavailable": "Could not load the device permissions. Refresh to review them.",
       "grantMissing": "Auto mode off · Review access or request approval",
       "unconfirmed": "Last confirmed permissions. Refreshing before they can change again.",
       "unconfirmedFailed": "Couldn't confirm the current permissions. The value shown is the last confirmed one.",
