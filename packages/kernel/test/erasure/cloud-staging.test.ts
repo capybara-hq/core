@@ -10,22 +10,26 @@ import type { CloudRecovery } from "../../src/erasure/cloud-recovery.js";
 import type { CloudSchedule } from "../../src/erasure/cloud-schedule.js";
 import { CloudStaging } from "../../src/erasure/cloud-staging.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
+import { cloudRoleProblem } from "../../src/infra/database/rls-role.js";
 import { KERNEL_MIGRATIONS_DIR } from "../../src/kernel.js";
 import { configOf, handlesFor } from "../helpers/identity.js";
+import { migrateThrough } from "../migrations/migrate-through.js";
 
 let pg: Awaited<ReturnType<typeof startTestPostgres>>, db: ReturnType<typeof createDb>;
 const ring = createKeyring(Buffer.alloc(32, 9), []);
 beforeAll(async () => {
   pg = await startTestPostgres();
-  await migrate(pg.url, { schema: "capybara", dir: KERNEL_MIGRATIONS_DIR });
+  await migrateThrough(pg.url, "0282");
   db = createDb(pg.url, 5);
-  // The disposable single-login database lacks the split bootstrap's routine ACLs.
-  await sql`REVOKE EXECUTE ON FUNCTION capybara.guard_device_create_intent(),
-    capybara.guard_device_erasure_pass(), capybara.register_device_cleanup_digest(),
-    capybara.guard_device_cleanup_work(), capybara.issue_device_orphan_ticket(),
-    capybara.device_cleanup_platform_scope(), capybara.guard_device_cleanup_identity() FROM PUBLIC`.execute(
-    db,
-  );
+  expect(
+    (
+      await sql`SELECT proacl FROM pg_proc WHERE oid='capybara.device_cleanup_platform_scope()'::regprocedure`.execute(
+        db,
+      )
+    ).rows,
+  ).toEqual([{ proacl: null }]);
+  expect(await cloudRoleProblem(db)).toBeTruthy();
+  await migrate(pg.url, { schema: "capybara", dir: KERNEL_MIGRATIONS_DIR });
 });
 afterAll(async () => {
   await db?.destroy();
@@ -106,7 +110,8 @@ it("refuses staging outside an irreversible org erasure", async () => {
   await expect(f.step()).rejects.toThrow();
   expect(f.due).not.toHaveBeenCalled();
 });
-it("stages once and starts recovery only after commit", async () => {
+it("clears implicit PUBLIC access on single-login upgrade and stages only after the ACL check", async () => {
+  expect(await cloudRoleProblem(db)).toBeUndefined();
   const f = await fixture(true);
   const action = await f.step();
   expect(f.run).not.toHaveBeenCalled();

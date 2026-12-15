@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { readFile } from "node:fs/promises";
 import {
   prepareRlsTestDb,
   registerTestExtensionNames,
@@ -709,6 +710,9 @@ it.each(["guard_device_create_intent", "guard_device_erasure_pass", "issue_devic
     const rollback = new Error("rollback routine grant");
     await expect(
       db.transaction().execute(async (tx) => {
+        await sql`SET LOCAL ROLE capybara_runtime`.execute(tx);
+        expect(await cloudRoleProblem(tx)).toBeUndefined();
+        await sql`RESET ROLE`.execute(tx);
         await sql`GRANT EXECUTE ON FUNCTION capybara.${sql.id(name)}() TO PUBLIC`.execute(tx);
         await sql`SET LOCAL ROLE capybara_runtime`.execute(tx);
         expect(await cloudRoleProblem(tx)).toBeTruthy();
@@ -742,4 +746,32 @@ it("recognizes implicit PUBLIC execution when a cleanup function has a null ACL"
       throw rollback;
     }),
   ).rejects.toBe(rollback);
+});
+
+it("preserves owner and runtime execution on all seven split routines across repeated revocation", async () => {
+  const migration = await readFile(
+    new URL("../../src/migrations/0283_device_erasure_routine_privileges.sql", import.meta.url),
+    "utf8",
+  );
+  const { cloudRoleProblem } = await import("../../src/infra/database/rls-role.js");
+  await db.transaction().execute(async (tx) => {
+    await sql`SET LOCAL ROLE capybara_owner`.execute(tx);
+    const check = async () => {
+      const { rows } = await sql`SELECT
+        has_function_privilege(p.proowner,p.oid,'EXECUTE') AS owner_ok,
+        has_function_privilege('capybara_runtime',p.oid,'EXECUTE') AS runtime_ok,
+        has_function_privilege('public',p.oid,'EXECUTE') AS public_ok
+        FROM pg_proc p WHERE p.pronamespace='capybara'::regnamespace AND p.pronargs=0
+        AND p.proname IN ('guard_device_create_intent','guard_device_erasure_pass',
+          'register_device_cleanup_digest','guard_device_cleanup_work','issue_device_orphan_ticket',
+          'device_cleanup_platform_scope','guard_device_cleanup_identity')`.execute(tx);
+      expect(rows).toEqual(Array(7).fill({ owner_ok: true, runtime_ok: true, public_ok: false }));
+    };
+    await check();
+    await sql.raw(migration).execute(tx);
+    await sql.raw(migration).execute(tx);
+    await check();
+    await sql`SET LOCAL ROLE capybara_runtime`.execute(tx);
+    expect(await cloudRoleProblem(tx)).toBeUndefined();
+  });
 });
