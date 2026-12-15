@@ -30,13 +30,18 @@ import { ServiceSupervisor } from "../src/services/supervisor.js";
 
 const visiblePids = vi.hoisted(() => new Set<string>());
 // Simulate procfs denying one file even on runners with permission to read it.
-const denied = vi.hoisted(() => ({ path: "", code: "EACCES", vanished: 0 }));
+const denied = vi.hoisted(() => ({ path: "", code: "EACCES", vanished: 0, churn: 0 }));
 vi.mock("node:fs", async (original) => {
   const fs = await original<typeof import("node:fs")>();
   return {
     ...fs,
     readdirSync: (...args: Parameters<typeof fs.readdirSync>) => {
-      const entries = fs.readdirSync(...args);
+      const entries: unknown[] = fs.readdirSync(...args);
+      // Other jobs on a busy runner exit between enumeration and stat.
+      if (args[0] === "/proc" && denied.churn && !denied.vanished) {
+        denied.churn--;
+        entries.push("99999998");
+      }
       if (args[0] === "/proc" && visiblePids.size)
         return entries.filter((entry) => visiblePids.has(String(entry)));
       if (args[0] === "/proc" && denied.vanished > 0) {
@@ -118,7 +123,10 @@ async function fixture(
                 if (row && row.ppid !== parent) {
                   lostObservation(row.pid);
                   // Another process can exit after /proc is listed, before its stat is read.
-                  if (process.platform === "linux") denied.vanished = 1;
+                  if (process.platform === "linux") {
+                    denied.vanished = 1;
+                    denied.churn = 3;
+                  }
                   return hostSessions();
                 }
               }
