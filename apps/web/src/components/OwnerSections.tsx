@@ -15,11 +15,12 @@ import {
   useTimeZone,
   useToast,
 } from "@capybara-hq/design";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { hashKey, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useTranslations } from "next-intl";
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { type Device, deviceHasOwner } from "../lib/devices";
 
+import { retryOnMountOf } from "../lib/query/client";
 import { keys } from "../lib/query/keys";
 import { useAppMutation } from "../lib/query/mutation";
 import {
@@ -58,11 +59,6 @@ function HostDecisionExpiry({ expiresAt }: { expiresAt: number }) {
     </Text>
   );
 }
-function enrollmentKey(orgId: string, id: string, m: Machine | undefined) {
-  if (!m?.ceiling || m.pending || m.retirement) return null;
-  return JSON.stringify([orgId, id, m.machineId, m.ceiling.epoch, m.ceiling.revision]);
-}
-
 type HostIntent = { intentId: string; service: string; digest: string; expiresAt?: number };
 
 function matchesIntent(current: HostIntent, reviewed: HostIntent) {
@@ -92,29 +88,26 @@ export function OwnerSections({ orgId, device }: { orgId: string; device: Device
   const { id } = device;
   const owner = deviceHasOwner(device);
   const [decision, setDecision] = useState<Decision>();
-  const machine = useQuery({ ...machineQuery(orgId, id), retry: false, refetchInterval: 10000 });
+  const machineRead = machineQuery(orgId, id);
+  const machine = useQuery({
+    ...machineRead,
+    retry: false,
+    refetchInterval: 10000,
+  });
+  const grantRead = delegationsQuery(orgId, id);
   const grants = useQuery({
-    ...delegationsQuery(orgId, id),
+    ...grantRead,
     enabled: owner,
+    retryOnMount: retryOnMountOf(grantRead.queryKey),
     retry: false,
     refetchInterval: 10000,
   });
   const m = machine.data;
-  const current = owner && machine.isSuccess ? enrollmentKey(orgId, id, m) : null;
-  // The machine can refresh independently while Overview is unmounted. A cached
-  // or in-flight host read cannot prove it belongs to the enrollment on mount.
-  const [hostEnrollment, setHostEnrollment] = useState<string | null>(null);
-  const enrollmentReady = current !== null && hostEnrollment === current;
-  useEffect(() => {
-    if (current === hostEnrollment) return;
-    if (current !== null) {
-      qc.removeQueries({ queryKey: hostDecisionsQuery(orgId, id).queryKey, exact: true });
-    }
-    setHostEnrollment(current);
-  }, [current, hostEnrollment, qc, orgId, id]);
+  const hostRead = hostDecisionsQuery(orgId, id, owner && machine.isSuccess ? m : undefined);
+  const enrollmentReady = hostRead.enabled;
   const hosts = useQuery({
-    ...hostDecisionsQuery(orgId, id),
-    enabled: enrollmentReady,
+    ...hostRead,
+    retryOnMount: retryOnMountOf(hostRead.queryKey),
     retry: false,
     refetchInterval: 10000,
   });
@@ -159,13 +152,14 @@ export function OwnerSections({ orgId, device }: { orgId: string; device: Device
   const submit = (d: Decision) => {
     const reviewed = d.host;
     if (reviewed) {
-      const machineState = qc.getQueryState<Machine>(machineQuery(orgId, id).queryKey);
-      const hostState = qc.getQueryState<typeof hosts.data>(hostDecisionsQuery(orgId, id).queryKey);
+      const machineState = qc.getQueryState<Machine>(machineRead.queryKey);
+      const hostState = qc.getQueryState<typeof hosts.data>(hostRead.queryKey);
       const intent = hostState?.data?.pending.find((p) => matchesIntent(p, reviewed));
       if (
         !enrollmentReady ||
         machineState?.status !== "success" ||
-        enrollmentKey(orgId, id, machineState.data) !== current ||
+        hashKey(hostDecisionsQuery(orgId, id, machineState.data).queryKey) !==
+          hashKey(hostRead.queryKey) ||
         hostState?.status !== "success" ||
         !intent ||
         (reviewed.allow && !canApprove(machineState.data, intent, Date.now()))

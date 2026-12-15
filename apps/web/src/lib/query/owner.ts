@@ -1,5 +1,7 @@
+import type { QueryClient } from "@tanstack/react-query";
 import { apiFetch } from "../api";
 import type { PermissionProfile } from "../permissions";
+import { retryOnMountOf } from "./client";
 import { defineQuery } from "./define";
 import { keys } from "./keys";
 
@@ -54,27 +56,52 @@ export type TaskTarget = { taskId: string; taskUpdatedAt: string; expectedTaskRe
 export type Target = { conversationId: string } | TaskTarget;
 const base = (org: string, id: string) =>
   `/api/v1/orgs/${encodeURIComponent(org)}/devices/${encodeURIComponent(id)}`;
-export const machineQuery = (org: string, id: string) =>
-  defineQuery({
-    key: keys.org(org).deviceOwner(id, "machine-consents"),
-    freshness: "live",
-    fn: () => apiFetch<Machine>(`${base(org, id)}/machine-consents`),
-  });
+export const machineQuery = (org: string, id: string) => {
+  const key = keys.org(org).deviceOwner(id, "machine-consents");
+  return {
+    ...defineQuery({
+      key,
+      freshness: "live",
+      fn: async ({ client, signal }: { client?: QueryClient; signal: AbortSignal }) => {
+        const next = await apiFetch<Machine>(`${base(org, id)}/machine-consents`, { signal });
+        // Other consumers can observe both sides of a pending reduction while Overview
+        // is unmounted. Its acknowledgment need not change the ceiling revision.
+        const previous = client?.getQueryState<Machine>(key);
+        if (
+          !signal.aborted &&
+          (previous?.status === "error" || (previous?.data && !hostBinding(previous.data)))
+        ) {
+          const hosts = hostDecisionsQuery(org, id, next);
+          if (hosts.enabled) client?.removeQueries({ queryKey: hosts.queryKey, exact: true });
+        }
+        return next;
+      },
+    }),
+    retryOnMount: retryOnMountOf(key),
+  };
+};
 export const delegationsQuery = (org: string, id: string) =>
   defineQuery({
     key: keys.org(org).deviceOwner(id, "delegations"),
     freshness: "live",
     fn: () => apiFetch<{ delegations: Grant[] }>(`${base(org, id)}/delegations`),
   });
-export const hostDecisionsQuery = (org: string, id: string) =>
-  defineQuery({
-    key: keys.org(org).deviceOwner(id, "host-decisions"),
-    freshness: "live",
-    fn: () =>
-      apiFetch<{
-        pending: { intentId: string; service: string; digest: string; expiresAt?: number }[];
-      }>(`${base(org, id)}/host-decisions`),
-  });
+const hostBinding = (machine: Machine | undefined) =>
+  machine && !machine.pending && !machine.retirement ? enrollment(machine) : undefined;
+export const hostDecisionsQuery = (org: string, id: string, machine: Machine | undefined) => {
+  const binding = hostBinding(machine);
+  return {
+    ...defineQuery({
+      key: keys.org(org).deviceHostDecisions(id, binding),
+      freshness: "live",
+      fn: () =>
+        apiFetch<{
+          pending: { intentId: string; service: string; digest: string; expiresAt?: number }[];
+        }>(`${base(org, id)}/host-decisions`),
+    }),
+    enabled: !!binding,
+  };
+};
 export const issueTaskGrant = (
   org: string,
   id: string,

@@ -87,13 +87,14 @@ export function DevicePageCatalog() {
   const [client] = useState(() => {
     const qc = seeded();
     qc.setQueryData(deviceQuery(ORG, ID).queryKey, { device: DEVICE });
-    qc.setQueryData(machineQuery(ORG, ID).queryKey, {
+    const machine = {
       machineId: "m1",
       ceiling: { epoch: "local", revision: 1, outsideSandbox: true, hostServices: false },
       pending: false,
       consents: [],
-    });
-    qc.setQueryData(hostDecisionsQuery(ORG, ID).queryKey, { pending: [] });
+    };
+    qc.setQueryData(machineQuery(ORG, ID).queryKey, machine);
+    qc.setQueryData(hostDecisionsQuery(ORG, ID, machine).queryKey, { pending: [] });
     qc.setQueryData(delegationsQuery(ORG, ID).queryKey, { delegations: [] });
     qc.setQueryData(devicePrivateHostsQuery(ORG, ID).queryKey, { items: HOSTS });
     qc.setQueryData(deviceProjectsQuery(ORG, ID).queryKey, {

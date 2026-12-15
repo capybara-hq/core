@@ -21,7 +21,7 @@ import { matchRoute, ROUTES } from "../src/lib/query/routes";
 import { pluginInstallsQuery } from "../src/lib/query/settings";
 import { prefetchRoute } from "../src/lib/server/query";
 import { json, stubApi } from "./support/api";
-import { ownerRoutes } from "./support/owner";
+import { machine, ownerRoutes } from "./support/owner";
 import { ME } from "./support/render";
 
 vi.mock("server-only", () => ({}));
@@ -360,6 +360,25 @@ describe("the route table", () => {
     expect(m?.search.get("code")).toBe("BCDF-GHJK");
     expect(matchRoute("/devices/d1")?.entry.pattern).toBe("/devices/[id]");
     expect(matchRoute("/devices")?.entry.pattern).toBe("/devices");
+  });
+
+  it.each([
+    { pending: true },
+    { retirement: { machineId: "m0", fence: "old" } },
+    { ceiling: null },
+    { machineId: null },
+  ])("skips host prefetch for an unsettled machine %j", async (state) => {
+    const D = "/api/v1/orgs/o1/devices/d1";
+    const calls = stubApi({
+      [`GET ${D}`]: () =>
+        json(200, { device: { id: "d1", provider: { declarations: { owner: true } } } }),
+      [`GET ${D}/projects`]: () => json(200, { projects: [], base: null, supported: true }),
+      ...ownerRoutes(D),
+      [`GET ${D}/machine-consents`]: () => json(200, { ...machine, ...state }),
+      [`GET ${D}/private-hosts`]: () => json(200, { items: [] }),
+    });
+    await prefetchRoute(makeQueryClient(), "/devices/d1", { me: ME, orgId: "o1" });
+    expect(calls.map((c) => c.url)).not.toContain(`${D}/host-decisions`);
   });
 
   it.each([

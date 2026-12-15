@@ -13,7 +13,9 @@ import { hostDecisionsQuery, machineQuery } from "../src/lib/query/owner";
 import { bodyOf, type Call, json, lastStubRoutes, noContent, stubApi } from "./support/api";
 import { resetNavigation } from "./support/navigation";
 import { machine, ownerRoutes } from "./support/owner";
-import { renderRouteWithCache } from "./support/query";
+import { hydrateRouteWithCache, renderRouteWithCache } from "./support/query";
+import { renderPage } from "./support/render";
+import { expectNoFirstPaintFetch } from "./support/server";
 
 vi.mock("../src/i18n/navigation", () => import("./support/navigation"));
 vi.mock("next/navigation", () => ({
@@ -441,7 +443,7 @@ it.each(["conflict", "pending"])(
       if (first === "pending") {
         expect(await screen.findByText(en.owner.pending)).toBeTruthy();
       } else {
-        const key = keys.org("o1").deviceOwner("e1", "host-decisions");
+        const key = hostDecisionsQuery("o1", "e1", machine).queryKey;
         await waitFor(() => expect(client.getQueryState(key)?.status).toBe("error"));
       }
       await waitFor(() => expect(screen.queryByText("browser.old")).toBeNull());
@@ -469,7 +471,82 @@ it.each(["conflict", "pending"])(
   },
 );
 
-it.each(["cached", "in-flight prefetch"])(
+it.each([200, 403, 500])(
+  "hydrates owner host decisions (%i) without a browser read",
+  async (status) => {
+    const device = `${BASE}/e1`;
+    const browser = expectNoFirstPaintFetch();
+    const { html, errors, unmount } = await hydrateRouteWithCache(
+      "/devices/e1",
+      {
+        [`GET ${device}`]: () => json(200, { device: dev(true) }),
+        [`GET ${device}/projects`]: () => json(200, { projects: [], base: null, supported: true }),
+        [`GET ${HOSTS}`]: () => json(200, { items: [] }),
+        ...ownerRoutes(device),
+        "GET /api/v1/orgs/o1/extensions": () => json(200, { extensions: [] }),
+        [`GET ${device}/host-decisions`]: () =>
+          status === 200
+            ? json(200, {
+                pending: [
+                  {
+                    intentId: "live",
+                    service: "browser.main",
+                    digest: "sha256:abc",
+                    expiresAt: Date.now() + 60000,
+                  },
+                ],
+              })
+            : json(status, {
+                error: { code: status === 403 ? "forbidden" : "internal", message: "failed" },
+              }),
+      },
+      {},
+    );
+    try {
+      expect(errors).toEqual([]);
+      expect(browser).toEqual([]);
+      const title = status === 200 ? "browser.main" : en.owner.unavailable;
+      expect(html).toContain(title);
+      expect(screen.getByText(title)).toBeTruthy();
+      if (status !== 200) expect(screen.getByRole("button", { name: en.owner.retry })).toBeTruthy();
+    } finally {
+      unmount();
+    }
+  },
+);
+
+it.each([403, 500])("does not re-read a hydrated machine failure (%i)", async (status) => {
+  const { calls: server } = await render(dev(true), {
+    routes: {
+      [`GET ${BASE}/e1/machine-consents`]: () =>
+        json(status, {
+          error: { code: status === 403 ? "forbidden" : "internal", message: "failed" },
+        }),
+    },
+  });
+  expect(server.some((c) => c.url.endsWith("/host-decisions"))).toBe(false);
+  expect(calls).toEqual([]);
+  if (status === 500) expect(screen.getByText(en.owner.unavailable)).toBeTruthy();
+});
+
+it("reuses fresh host decisions across overview tabs for the same enrollment", async () => {
+  await render(dev(true));
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole("tab", { name: E.detail.tabProjects }));
+  await user.click(screen.getByRole("tab", { name: E.detail.tabOverview }));
+  expect(await screen.findByText(en.owner.ceiling)).toBeTruthy();
+  expect(of("GET", `${BASE}/e1/host-decisions`)).toHaveLength(0);
+});
+
+it("renders the seeded owner catalog without browser reads", async () => {
+  const { DevicePageCatalog } = await import("../src/dev/catalog/device-page");
+  const browser = expectNoFirstPaintFetch();
+  renderPage(<DevicePageCatalog />);
+  expect(await screen.findByText("nas.lan")).toBeTruthy();
+  expect(browser).toEqual([]);
+});
+
+it.each(["cached", "in-flight prefetch", "same revision after pending"])(
   "rechecks %s host decisions on overview remount after an independent machine refresh",
   async (source) => {
     let phase: "initial" | "prefetch" | "remount" = "initial";
@@ -481,16 +558,21 @@ it.each(["cached", "in-flight prefetch"])(
     const newRead = new Promise<void>((resolve) => {
       releaseNew = resolve;
     });
-    const hosts = hostDecisionsQuery("o1", "e1");
+    const hosts = hostDecisionsQuery("o1", "e1", machine);
     const { client } = await render(dev(true), {
       routes: {
         "GET /api/v1/orgs/o1/extensions": () => json(200, { extensions: [] }),
         [`GET ${BASE}/e1/machine-consents`]: () =>
           json(
             200,
-            phase === "remount"
-              ? { ...machine, ceiling: { ...machine.ceiling, revision: 2, outsideSandbox: false } }
-              : machine,
+            source === "same revision after pending"
+              ? { ...machine, pending: phase === "prefetch" }
+              : phase === "remount"
+                ? {
+                    ...machine,
+                    ceiling: { ...machine.ceiling, revision: 2, outsideSandbox: false },
+                  }
+                : machine,
           ),
         [`GET ${BASE}/e1/host-decisions`]: async () => {
           const start = phase;
@@ -514,19 +596,24 @@ it.each(["cached", "in-flight prefetch"])(
     await user.click(screen.getByRole("tab", { name: E.detail.tabProjects }));
     expect(screen.queryByText("browser.old")).toBeNull();
     phase = "prefetch";
+    if (source === "same revision after pending") {
+      await client.fetchQuery({ ...machineQuery("o1", "e1"), staleTime: 0 });
+    }
     const prefetch =
-      source === "in-flight prefetch"
-        ? client.prefetchQuery({ ...hosts, staleTime: 0 })
-        : Promise.resolve();
+      source !== "cached" ? client.prefetchQuery({ ...hosts, staleTime: 0 }) : Promise.resolve();
     try {
-      if (source === "in-flight prefetch") {
+      if (source !== "cached") {
         expect(client.getQueryState(hosts.queryKey)?.fetchStatus).toBe("fetching");
       }
       phase = "remount";
       await client.fetchQuery({ ...machineQuery("o1", "e1"), staleTime: 0 });
       const reads = of("GET", `${BASE}/e1/host-decisions`).length;
       await user.click(screen.getByRole("tab", { name: E.detail.tabOverview }));
-      expect(await screen.findByText(en.owner.blocked)).toBeTruthy();
+      expect(
+        await screen.findByText(
+          source === "same revision after pending" ? en.owner.ceiling : en.owner.blocked,
+        ),
+      ).toBeTruthy();
       expect(screen.queryByText("browser.old")).toBeNull();
       releaseOld();
       await act(() => prefetch);
@@ -554,7 +641,7 @@ it("keeps cached approvals hidden until the first fresh host response after pend
   const hold = new Promise<void>((resolve) => {
     release = resolve;
   });
-  const key = keys.org("o1").deviceOwner("e1", "host-decisions");
+  const key = hostDecisionsQuery("o1", "e1", machine).queryKey;
   const { client } = await render(dev(true), {
     routes: {
       "GET /api/v1/orgs/o1/extensions": () => json(200, { extensions: [] }),
@@ -571,6 +658,8 @@ it("keeps cached approvals hidden until the first fresh host response after pend
     },
   });
   expect(await screen.findByText(en.owner.pending)).toBeTruthy();
+  // Simulate a separate consumer prefetching with the last ready enrollment.
+  await client.prefetchQuery(hostDecisionsQuery("o1", "e1", machine));
   expect(client.getQueryState(key)?.status).toBe("success");
   expect(screen.queryByText("browser.old")).toBeNull();
   pending = false;
@@ -676,7 +765,7 @@ it.each(["allow", "deny"] as const)(
     // TanStack batches observer notifications. Click before React replaces the old control.
     await act(async () => {
       if (action === "allow") {
-        client.setQueryData(keys.org("o1").deviceOwner("e1", "host-decisions"), {
+        client.setQueryData(hostDecisionsQuery("o1", "e1", machine).queryKey, {
           pending: [{ ...intent, intentId: "new" }],
         });
       } else {
@@ -762,7 +851,7 @@ it("reviews the complete changed digest and decides only its pending intent", as
   });
   const user = userEvent.setup();
   expect(await screen.findByText("browser.worker")).toBeTruthy();
-  expect(screen.getByText(/local time · .* left/)).toBeTruthy();
+  expect(await screen.findByText(/local time · .* left/)).toBeTruthy();
   await user.click(await screen.findByText(en.owner.allow));
   const dialog = await screen.findByRole("dialog");
   expect(dialog.textContent).not.toContain(digest);
@@ -928,7 +1017,7 @@ it.each(["zh", "en"] as const)(
       },
     });
     expect(await screen.findByText(copy.stopping)).toBeTruthy();
-    expect(screen.getAllByText(/local time · .* left|本地时间.*剩余/)).toHaveLength(1);
+    expect(await screen.findAllByText(/local time · .* left|本地时间.*剩余/)).toHaveLength(1);
     expect(screen.queryByText(/renew|续期/i)).toBeNull();
     expect(screen.queryByText(copy.edit)).toBeNull();
     await act(async () => {
