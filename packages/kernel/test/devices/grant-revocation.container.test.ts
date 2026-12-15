@@ -7,6 +7,7 @@ import { withdrawAuthority, withdrawPage } from "../../src/devices/withdraw-auth
 import {
   assertWithdrawalComplete,
   fenceWithdrawal,
+  oweWithdrawalPage,
   type WithdrawalPage,
 } from "../../src/devices/withdrawal-fence.js";
 import { MachineConsents } from "../../src/dial-in/machine-consent.js";
@@ -264,6 +265,25 @@ it("fences each provider org through duplicate and resumed pages while keeping s
     );
     const initial = await page(first);
     expect(initial.scope).toBe("platform-provider");
+    const ids: string[] = [];
+    const record = (data: WithdrawalPage) =>
+      oweWithdrawalPage(
+        {
+          add: async (job) => {
+            ids.push(job.jobId);
+            return true;
+          },
+        },
+        data,
+      );
+    await record(initial);
+    await record({ ...initial });
+    expect(ids[0]).toBe(ids[1]);
+    await record({ ...initial, generation: "next" });
+    await record({ ...initial, scope: "org-provider" });
+    await record({ ...initial, orgId: "other" });
+    expect(new Set(ids).size).toBe(4);
+    expect(ids.join("")).not.toContain(":");
     await Promise.all([run(first, initial), run(second, initial)]);
     expect(await pending()).toMatchObject({
       state: "running",
