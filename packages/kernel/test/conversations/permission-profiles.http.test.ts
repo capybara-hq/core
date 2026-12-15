@@ -9,6 +9,7 @@ import { KernelConfigSchema } from "../../src/config/schema.js";
 import { PermissionProfilesService } from "../../src/conversations/permission-profiles.service.js";
 import { kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
+import { Delegations } from "../../src/devices/delegations.service.js";
 import type { Account, AccountsService } from "../../src/identity/accounts.js";
 import type { ApiTokenService } from "../../src/identity/api-tokens.js";
 import { KernelDb } from "../../src/infra/database/kernel-db.js";
@@ -793,6 +794,41 @@ describe("Conversation permission profiles", () => {
       ).json().outsideSandboxCeiling,
     ).toBe(false);
   });
+  it("changes shared-device profiles without taking the owner decision lock", async () => {
+    const req = await session("owner");
+    const orgId = await createOrg(req);
+    const conv = await createConv(req, orgId, await createAgent(req, orgId));
+    const deviceId = await localDevice(orgId, "Shared", "@shared-profile-test");
+    const impl = neverProbingProvider();
+    k.app.get(DeviceProviders).register({
+      plugin: "@shared-profile-test",
+      version: KERNEL_VERSION,
+      impl: {
+        ...impl,
+        declarations: {
+          ...impl.declarations,
+          owner: false,
+          outsideSandbox: false,
+          privateHosts: false,
+        },
+      },
+    });
+    await sql`UPDATE capybara.conversations SET device_id = ${deviceId} WHERE id = ${conv.id}`.execute(
+      raw,
+    );
+    const lock = vi.spyOn(k.app.get(Delegations), "lockProfileDevice");
+    try {
+      const patch = await req({
+        method: "PATCH",
+        url: `/api/v1/orgs/${orgId}/conversations/${conv.id}/permissions`,
+        payload: { profile: "request-approval", expectedRevision: 0 },
+      });
+      expect(patch.statusCode, patch.body).toBe(200);
+      expect(lock).not.toHaveBeenCalled();
+    } finally {
+      lock.mockRestore();
+    }
+  });
   it("racing profile changes use revision CAS and one atomic audit/event", async () => {
     const req = await session("owner"),
       orgId = await createOrg(req),
@@ -1041,7 +1077,6 @@ describe("Conversation permission profiles", () => {
     const off = await patch({
       profile: "request-approval",
       expectedRevision: 0,
-      expectedGrantRevision: 1,
     });
     expect(off.statusCode, off.body).toBe(200);
     const withdrawn = await snapshot();
@@ -1084,6 +1119,15 @@ describe("Conversation permission profiles", () => {
       pending: true,
       generation: expect.not.stringMatching(withdrawn.generation),
     });
+    await db
+      .updateTable("devices")
+      .set({ provider: "@missing-after-confirmation" })
+      .where("org_id", "=", orgId)
+      .where("id", "=", deviceId)
+      .execute();
+    const unavailable = await patch({ profile: "request-approval", expectedRevision: 2 });
+    expect(unavailable.statusCode, unavailable.body).toBe(200);
+    expect(await live()).toHaveLength(0);
   });
   it("withdraws auto before the soft-deleted device becomes unavailable to profile writes", async () => {
     const req = await session("owner"),

@@ -53,7 +53,9 @@ export class Delegations {
     const rows = await this.rows(who)
       .select(["id", "revision", "scope", "conversation_id", "task_id", "revoked_at"])
       .select(
-        sql<boolean>`expires_at IS NOT NULL AND revoked_at IS NULL`.as("requiresConfirmation"),
+        sql<boolean>`expires_at IS NOT NULL AND (revoked_at IS NULL OR revoked_reason = 'duration_removed')`.as(
+          "requiresConfirmation",
+        ),
       )
       .select((eb) => {
         const profile = eb
@@ -176,7 +178,11 @@ export class Delegations {
       )
         throw staleDecision();
       // Turning off needs no live enrollment, ceiling or resubmitted scope.
-      if (!revoke && (input.expectedGrantRevision ?? 0) !== (prior?.revision ?? 0))
+      if (
+        !revoke &&
+        input.expectedGrantRevision !== undefined &&
+        input.expectedGrantRevision !== (prior?.revision ?? 0)
+      )
         throw staleDecision();
       await withdrawAuthority(
         this.db.db,

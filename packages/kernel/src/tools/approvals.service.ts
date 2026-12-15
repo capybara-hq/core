@@ -228,8 +228,8 @@ export interface ServiceNetworkAskDetail extends NetworkAskDetailBase {
 /**
  * A device service's loopback port ask (browser loopback port grants): an extension declaring
  * `permissions.deviceAccess.loopbackPorts` whose service was refused a local port of the person's
- * own device. It offers only `session` (a grant held by the conversation's root);
- * approved, the grant is written in the decision's transaction and the call runs again, otherwise
+ * own device. It offers only `session` (a 24-hour grant held by the conversation's root).
+ * On approval, the decision transaction writes the grant and the call runs again. Otherwise,
  * its kept result is written with the outcome's note. `service` names the extension whose service
  * asked, `url` the page it was loading when known; `database` marks a well-known database port.
  */
