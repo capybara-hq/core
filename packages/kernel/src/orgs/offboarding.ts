@@ -6,6 +6,7 @@ import { EventLog } from "../conversations/event-log.js";
 import { lockConversationTrees } from "../conversations/tree.js";
 import { oweHostServicesStopOnDevices } from "../device-access/host-service-stop.js";
 import { revokeSiteGrantsOfDevice } from "../device-access/site-grants.js";
+import { withdrawAuthority } from "../devices/withdraw-authority.js";
 import { ApiError } from "../errors.js";
 import { enabledExtensionsQuery } from "../extensions/enabled.js";
 import { LifecycleHooks } from "../extensions/lifecycle-hooks.js";
@@ -400,7 +401,13 @@ export class Offboarding {
       .where("deleted_at", "is", null)
       .returning("id")
       .execute();
-    for (const d of devices) {
+    for (const d of devices.sort((a, b) => a.id.localeCompare(b.id))) {
+      await withdrawAuthority(
+        this.db.db,
+        this.outbox,
+        { orgId, deviceId: d.id },
+        "membership_removed",
+      );
       await oweDeviceDestroy(this.outbox, d.id, orgId);
       // its loopback port grants end with it (browser loopback port grants design §4)
       await revokeLoopbackGrantsOfDevice(this.db.db, this.outbox, { orgId, deviceId: d.id });

@@ -28,9 +28,9 @@ import {
 } from "../devices/conversation-devices.js";
 import { DeviceProjectFilesService } from "../devices/device-project-files.service.js";
 import { DeviceProjectsService } from "../devices/device-projects.service.js";
-import { changeAuthority, stopBinding } from "../devices/grant-lifecycle.js";
 import { projectFilePath } from "../devices/project-paths.js";
 import { clipped } from "../devices/project-rules.js";
+import { withdrawAuthority } from "../devices/withdraw-authority.js";
 import { ApiError } from "../errors.js";
 import { ExtensionPointDefaults } from "../extensions/point-defaults.js";
 import { LibraryFilesService } from "../files/library-files.service.js";
@@ -1287,19 +1287,13 @@ export class ConversationsService {
           conversationId,
         });
       }
-      const grants = await this.db
-        .updateTable("device_delegations")
-        .set({ revoked_at: sql`clock_timestamp()`, revoked_reason: "archived" })
-        .where("org_id", "=", orgId)
-        .where("device_id", "=", deviceId)
-        .where("account_id", "=", accountId)
-        .where("conversation_id", "=", conversationId)
-        .where("revoked_at", "is", null)
-        .returning("id")
-        .execute();
-      for (const grant of grants)
-        await changeAuthority(this.db.db, this.outbox, orgId, "delegation", grant.id, "archived");
-      if (grants.length) await this.ceilings.publishLocked({ orgId, deviceId }, "device", false);
+      await withdrawAuthority(
+        this.db.db,
+        this.outbox,
+        { orgId, rootConversationId: conversationId },
+        "archived",
+      );
+      await this.ceilings.publishLocked({ orgId, deviceId }, "device", false);
       await this.grantNetworks.invalidate(orgId, deviceId, conversationId);
     }
     return toView(row);
@@ -1496,6 +1490,13 @@ export class ConversationsService {
       if (days === null || !(await this.treeExpired(orgId, conversationId, expiry.cutoff, days)))
         return false;
     }
+    if (subject.deviceId)
+      await withdrawAuthority(
+        this.db.db,
+        this.outbox,
+        { orgId, rootConversationId: conversationId },
+        "conversation_deleted",
+      );
     await this.ceilings.publishLocked(
       subject,
       "root",
@@ -1509,35 +1510,6 @@ export class ConversationsService {
       .where("org_id", "=", orgId)
       .execute();
     if (subject.deviceId) {
-      const grants = await this.db
-        .updateTable("device_delegations")
-        .set({ revoked_at: sql`clock_timestamp()`, revoked_reason: "conversation_deleted" })
-        .where("org_id", "=", orgId)
-        .where("conversation_id", "=", conversationId)
-        .where("revoked_at", "is", null)
-        .returning("id")
-        .execute();
-      for (const grant of grants)
-        await changeAuthority(
-          this.db.db,
-          this.outbox,
-          orgId,
-          "delegation",
-          grant.id,
-          "conversation_deleted",
-        );
-      const trees = await this.db
-        .selectFrom("device_work_bindings")
-        .selectAll()
-        .where("org_id", "=", orgId)
-        .where("conversation_id", "=", conversationId)
-        .where("tree_id", "is not", null)
-        .where("status", "not in", ["stopping", "stopped"])
-        .orderBy("id")
-        .forUpdate()
-        .execute();
-      for (const tree of trees)
-        await stopBinding(this.db.db, this.outbox, tree, "conversation_deleted");
       await this.grantNetworks.invalidate(orgId, subject.deviceId, conversationId);
     }
     await this.runs.oweStopDeletedTree(conversationId, accountId, orgId);

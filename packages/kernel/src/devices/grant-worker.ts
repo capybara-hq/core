@@ -36,6 +36,8 @@ import {
 import { liveDelegation } from "./live-delegation.js";
 import { serverAllows } from "./owner-consent.js";
 import { settleStop, treeStopTarget } from "./stop-evidence.js";
+import { withdrawPage } from "./withdraw-authority.js";
+import type { WithdrawalPage } from "./withdrawal-fence.js";
 
 type Device = { orgId: string; deviceId: string };
 type Reduction = Device & { machineId: string; epoch: string; revision: number };
@@ -76,7 +78,12 @@ export class GrantWorker {
     await assertDeviceSettled(this.db.db, orgId, deviceId);
     return d;
   }
-  async process(job: GrantJob, jobId?: string) {
+  @Transactional()
+  private async withdraw(job: WithdrawalPage) {
+    return withdrawPage(this.db.db, this.outbox, this.ceilings, job);
+  }
+  async process(job: GrantJob | WithdrawalPage, jobId?: string) {
+    if (job.kind === "withdraw") return this.withdraw(job);
     switch (job.kind) {
       case "abandoned":
         return this.abandoned(job);

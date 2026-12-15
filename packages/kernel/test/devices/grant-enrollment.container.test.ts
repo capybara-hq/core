@@ -37,6 +37,10 @@ it("archives under an inherited run fence and detaches old trees on logout witho
     );
     await sql`UPDATE capybara.device_machines SET legacy_settlement_fence=gen_random_uuid()
       WHERE org_id='o' AND id=${machineId}`.execute(db.db);
+    await sql`INSERT INTO capybara.conversation_device_directories(id,org_id,device_id,root_conversation_id,path,expires_at)
+      VALUES ('old','o','d','two','/extra',now()+interval '1 day'),('other','o','d','one','/extra',now()+interval '1 day')`.execute(
+      db.db,
+    );
     let prelude = false;
     await withTransactionFence(
       async ({ prelude: beforeRows }) => {
@@ -47,6 +51,16 @@ it("archives under an inherited run fence and detaches old trees on logout witho
       () => conversations.setArchived("o", "two", "a", true),
     );
     expect(prelude).toBe(true);
+    const directories = await db
+      .selectFrom("conversation_device_directories")
+      .select(["id", "revoked_at"])
+      .where("org_id", "=", "o")
+      .orderBy("id")
+      .execute();
+    expect(directories).toEqual([
+      { id: "old", revoked_at: expect.any(Date) },
+      { id: "other", revoked_at: null },
+    ]);
     const cleared = await sql`UPDATE capybara.device_machines SET legacy_settlement_fence=NULL
       WHERE org_id='o' AND id=${machineId} AND legacy_settlement_fence IS NOT NULL`.execute(db.db);
     expect(cleared.numAffectedRows).toBe(1n);

@@ -603,6 +603,12 @@ export const OUTBOX_JOBS = {
       "The host intent is claimed once before ensure. A claimed dispatch is never replayed.",
     opts: { attempts: 5, backoff: { type: "exponential", delay: 2000 }, removeOnComplete: true },
   },
+  "device-withdraw": {
+    queue: "cap-kernel-maintenance",
+    processedIn: "packages/kernel/src/runtime/maintenance.ts",
+    idempotent: "Only the locked generation and current device cursor advance the withdrawal.",
+    opts: { attempts: 10, backoff: { type: "exponential", delay: 2000 }, removeOnComplete: true },
+  },
   "device-grant": {
     queue: "cap-kernel-maintenance",
     processedIn: "packages/kernel/src/runtime/maintenance.ts",

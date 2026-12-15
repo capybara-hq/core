@@ -6,6 +6,7 @@ import {
   type ProviderOrg,
   providerOrgsOfItem,
 } from "../device-access/provider-intent.js";
+import { assertWithdrawalComplete } from "../devices/withdrawal-fence.js";
 import { ApiError } from "../errors.js";
 import { PluginInstallLock } from "../extensions/locks.js";
 import { extensionSourcesQuery } from "../extensions/plugin-items.js";
@@ -49,6 +50,8 @@ export async function writeComponentSwitch(
   enabled: boolean,
   actor: string | null,
 ): Promise<void> {
+  if (enabled && subject.kind === "extension")
+    await assertWithdrawalComplete(db, subject.id, orgId);
   await db
     .insertInto("component_org_switches")
     .values({
@@ -256,8 +259,9 @@ export class ScopeWriter {
   async setDisabled(subject: ScopeSubject, disabled: boolean): Promise<void> {
     const table = subject.kind === "plugin" ? "catalog_items" : COMPONENT_SCOPE_TABLE[subject.kind];
     // a device provider among its extensions goes off where it was on (device model §5.2)
-    const providers =
-      subject.kind === "plugin" && disabled ? await this.providerOrgsOf(subject.id) : [];
+    const providers = subject.kind === "plugin" ? await this.providerOrgsOf(subject.id) : [];
+    if (!disabled)
+      for (const p of providers) await assertWithdrawalComplete(this.kdb.db, p.plugin, p.orgId);
     await this.kdb.db
       .updateTable(table)
       .set({ disabled, updated_at: sql<Date>`now()` })
@@ -297,7 +301,8 @@ export class ScopeWriter {
     const update = { enabled, updated_by: actor, updated_at: sql<Date>`now()` };
     if (subject.kind === "plugin") {
       // a device provider among its extensions goes off in the org where it was on (§5.2)
-      const providers = enabled ? [] : await this.providerOrgsOf(subject.id, orgId);
+      const providers = await this.providerOrgsOf(subject.id, orgId);
+      if (enabled) for (const p of providers) await assertWithdrawalComplete(db, p.plugin, p.orgId);
       const sources = enabled
         ? []
         : await db

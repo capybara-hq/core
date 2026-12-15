@@ -1,6 +1,7 @@
 import { sql } from "kysely";
 import type { KernelSchemaDb } from "../db/kernel-schema.js";
 import { stopBinding } from "../devices/grant-lifecycle.js";
+import { fenceWithdrawal } from "../devices/withdrawal-fence.js";
 import { asPlatform, withOrgScope } from "../infra/database/org-scope.js";
 import type { OutboxService } from "../infra/outbox/outbox.service.js";
 import { MAINTENANCE_QUEUE_NAME } from "../runtime/maintenance-queue.js";
@@ -416,6 +417,7 @@ export async function oweHostServicesStopOfProvider(
   await stopHostTrees(db, outbox, rows);
   await owePerDevice(outbox, rows);
   if (served === undefined) return;
+  await fenceWithdrawal(db, outbox, orgId, provider);
   const data: DeviceProviderOffJobData = { provider, ...(orgId !== null && { orgId }) };
   await outbox.add({
     queue: MAINTENANCE_QUEUE_NAME,

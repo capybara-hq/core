@@ -8,6 +8,7 @@ import {
   oweHostServicesStopOfProvider,
 } from "../device-access/host-service-stop.js";
 import { providerOrgs } from "../device-access/provider-intent.js";
+import { assertWithdrawalComplete } from "../devices/withdrawal-fence.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import { asPlatform } from "../infra/database/org-scope.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
@@ -730,6 +731,10 @@ export class ExtensionRevisionGrants {
     } else {
       authority = SOURCE_AUTHORITY[input.source as Exclude<GrantSource, "continuity">];
     }
+    if (input.approvalScope.mode === "named") {
+      for (const orgId of input.approvalScope.orgs)
+        await assertWithdrawalComplete(this.db, revision.plugin, orgId);
+    } else await assertWithdrawalComplete(this.db, revision.plugin);
     const { next } = await this.db
       .selectFrom("extension_revision_grants")
       .select(sql<number>`coalesce(max(generation), 0) + 1`.as("next"))

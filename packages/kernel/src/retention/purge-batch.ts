@@ -1,6 +1,9 @@
 import { sql } from "kysely";
+import { invalidateDeviceGrant } from "../automations/device-grant.js";
 import type { KernelSchemaDb } from "../db/kernel-schema.js";
+import { withdrawAuthority } from "../devices/withdraw-authority.js";
 import { discardErasedConversationWork } from "../erasure/device-discard.js";
+import type { OutboxService } from "../infra/outbox/outbox.service.js";
 import { ACTIVE_RUN_STATUSES } from "../runtime/run-jobs.js";
 import { usageReportJobId } from "../runtime/usage-report-jobs.js";
 import { recordRetentionLoss } from "./jobs.js";
@@ -411,6 +414,7 @@ export async function purgeConversationBatch(
   target: Target,
   prepared: Preparation | undefined,
   erasureEnabled = false,
+  outbox?: Pick<OutboxService, "add">,
 ): Promise<"more" | "done" | "blocked"> {
   const { orgId, conversationId } = target;
   const branch = await leafOf(db, target);
@@ -424,6 +428,7 @@ export async function purgeConversationBatch(
     .forUpdate()
     .executeTakeFirst();
   if (!leaf) return "more";
+  if (outbox) await withdrawAuthority(db, outbox, { orgId, rootConversationId: leaf.id }, "purged");
   const outcome = await obligations(db, orgId, leaf.id, erasureEnabled);
   if (outcome !== "clear") return outcome;
 
@@ -499,8 +504,11 @@ export async function purgeConversationBatch(
         .orderBy("id")
         .limit(PURGE_BATCH_SIZE),
     )
-    .executeTakeFirst();
-  if (automations.numUpdatedRows > 0n) return "more";
+    .returning("id")
+    .execute();
+  for (const task of automations)
+    await invalidateDeviceGrant(db, outbox, undefined, orgId, task.id, null);
+  if (automations.length) return "more";
   if (leaf.id === conversationId) {
     await db
       .deleteFrom("permission_authority_epochs")

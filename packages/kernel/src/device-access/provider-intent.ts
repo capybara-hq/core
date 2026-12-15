@@ -1,4 +1,5 @@
 import type { KernelSchemaDb } from "../db/kernel-schema.js";
+import { assertWithdrawalComplete } from "../devices/withdrawal-fence.js";
 import { isExtensionEnabled } from "../extensions/enabled.js";
 import { extensionSourcesQuery } from "../extensions/plugin-items.js";
 import { asPlatform, withOrgScope } from "../infra/database/org-scope.js";
@@ -80,8 +81,8 @@ export async function oweWhereProviderWentOff(
   reason: string,
 ): Promise<void> {
   for (const p of before) {
-    if (!p.on) continue;
     const on = await withOrgScope(p.orgId, () => isExtensionEnabled(db, p.orgId, p.plugin));
-    if (!on) await oweHostServicesStopOfProvider(db, outbox, p.orgId, p.plugin, reason);
+    if (!p.on && on) await assertWithdrawalComplete(db, p.plugin, p.orgId);
+    if (p.on && !on) await oweHostServicesStopOfProvider(db, outbox, p.orgId, p.plugin, reason);
   }
 }

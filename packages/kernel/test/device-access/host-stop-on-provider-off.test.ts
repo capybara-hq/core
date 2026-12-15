@@ -209,6 +209,19 @@ const owed = async (deviceId: string) =>
   (await placements(deviceId)).length > 0 &&
   (await placements(deviceId)).every((p) => p.stop_owed_at !== null);
 
+const waitForWithdrawals = () =>
+  waitFor(
+    async () =>
+      !(await db
+        .selectFrom("device_withdrawals")
+        .select("id")
+        .where("provider", "=", PROVIDER)
+        .where("org_id", "in", [orgId, otherOrgId])
+        .executeTakeFirst()),
+    undefined,
+    "provider withdrawal pages",
+  );
+
 const configs = () => k.app.get(OrgExtensionConfigs);
 
 const switchProvider = (org: string, enabled: boolean) =>
@@ -287,6 +300,7 @@ describe("a device provider switched off", () => {
       );
       expect(refused?.message).toContain(`closed before ready: ${DEVICE_CLOSE_PROVIDER_OFF}`);
     } finally {
+      await waitForWithdrawals();
       await switchProvider(orgId, true);
     }
     // on again: the machine's next connect gets the owed stop and confirms it
@@ -555,6 +569,7 @@ describe("a device provider switched off", () => {
       expect((await m.machine.closed).code).toBe(DEVICE_CLOSE_PROVIDER_OFF);
       expect((await other.machine.closed).code).toBe(DEVICE_CLOSE_PROVIDER_OFF);
     } finally {
+      await waitForWithdrawals();
       await asPlatform("enable the plugin again", () =>
         scope.setDisabled(admin, item, { disabled: false }),
       );

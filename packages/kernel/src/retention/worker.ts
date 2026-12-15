@@ -176,6 +176,7 @@ export class RetentionWorker {
       target,
       prepared,
       this.config.get().retention.erasureEnabled,
+      this.outbox,
     );
     await this.advance(
       work,

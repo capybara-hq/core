@@ -1,7 +1,14 @@
 import { sql } from "kysely";
 import { expect, it } from "vitest";
+import { oweHostServicesStopOfProvider } from "../../src/device-access/host-service-stop.js";
 import { confirmTree, reserveTree } from "../../src/devices/grant-lifecycle.js";
 import { GrantRepair } from "../../src/devices/grant-repair.js";
+import { withdrawAuthority, withdrawPage } from "../../src/devices/withdraw-authority.js";
+import {
+  assertWithdrawalComplete,
+  type WithdrawalPage,
+} from "../../src/devices/withdrawal-fence.js";
+import { MachineConsents } from "../../src/dial-in/machine-consent.js";
 import { DialInMachines } from "../../src/dial-in/machines.js";
 import { AccountsService } from "../../src/identity/accounts.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
@@ -164,3 +171,139 @@ it("leaves permissions, grants and the authority epoch alone if no machine or st
     ).toEqual([{ revoked_at: null }]);
     expect(await epoch()).toEqual(before);
   }));
+
+it.each(["off", "archived", "conversation_deleted", "purged"] as const)(
+  "withdraws directories on %s and never transfers old dependencies",
+  (reason) =>
+    withOrgScope("o", async () => {
+      const { db, tx, outbox } = replica();
+      const key = { ...tree("two"), initiator: "person" as const };
+      await sql`UPDATE capybara.conversations SET parent_conversation_id='one' WHERE id='two' AND org_id='o';
+ INSERT INTO capybara.conversation_device_directories(id,org_id,device_id,root_conversation_id,path,expires_at)
+ VALUES ('old','o','d','one','/extra',now()+interval '1 day');
+ INSERT INTO capybara.device_person_modes(id,org_id,device_id,account_id,conversation_id,agent,mode,root,revision,decision)
+ VALUES ('mode','o','d','a','two','codex','full-access','/two',1,'{}')`.execute(db.db);
+      await tx.run(() => reserveTree(db.db, outbox, { ...key, personModeId: "mode" }));
+      const target = { orgId: "o", rootConversationId: "one", autoOnly: reason === "off" };
+      for (let n = 0; n < 2; n++)
+        await tx.run(() => withdrawAuthority(db.db, outbox, target, reason));
+      const oldDirectory = await db
+        .selectFrom("conversation_device_directories")
+        .selectAll()
+        .where("org_id", "=", "o")
+        .where("id", "=", "old")
+        .executeTakeFirstOrThrow();
+      expect(oldDirectory.revoked_at).not.toBeNull();
+      const reapproved = await db
+        .insertInto("conversation_device_directories")
+        .values({ ...oldDirectory, id: "fresh", revoked_at: null })
+        .returning("id")
+        .executeTakeFirstOrThrow();
+      expect(reapproved.id).not.toBe(oldDirectory.id);
+      const mode = await db
+        .selectFrom("device_person_modes")
+        .select("revoked_at")
+        .where("org_id", "=", "o")
+        .where("id", "=", "mode")
+        .executeTakeFirstOrThrow();
+      expect(mode.revoked_at === null).toBe(reason === "off");
+      const stops = await db
+        .selectFrom("outbox")
+        .select("id")
+        .where("org_id", "=", "o")
+        .where("job_name", "=", "device-grant")
+        .execute();
+      expect(stops).toHaveLength(reason === "off" ? 0 : 1);
+    }),
+);
+
+it("fences each provider org through duplicate and resumed pages while keeping stop delivery owed", () =>
+  withOrgScope("o", async () => {
+    const first = replica(),
+      second = replica();
+    const { db, tx, outbox, grant } = first;
+    const key = tree("one");
+    await tx.run(async () => {
+      await reserveTree(db.db, outbox, { ...key, grant: await grant() });
+      await confirmTree(db.db, key, 1);
+    });
+    await sql`INSERT INTO capybara.orgs(id,slug,name) VALUES ('other','other','Other');
+ INSERT INTO capybara.devices(id,org_id,owner_kind,owner_account_id,provider) VALUES ('z','o','personal','a','device-local'),('foreign','other','personal','a','device-local')`.execute(
+      db.db,
+    );
+    await tx.run(() =>
+      oweHostServicesStopOfProvider(db.db, outbox, null, "device-local", "disabled"),
+    );
+    const pending = () =>
+      db.selectFrom("device_withdrawals").selectAll().where("org_id", "=", "o").executeTakeFirst();
+    const page = async (r: typeof first) => {
+      const job = await r.db
+        .selectFrom("outbox")
+        .select(["job_id", "data"])
+        .where("org_id", "=", "o")
+        .where("job_name", "=", "device-withdraw")
+        .orderBy("id", "desc")
+        .executeTakeFirstOrThrow();
+      expect(job.job_id).not.toContain(":");
+      return job.data as WithdrawalPage;
+    };
+    const run = (r: typeof first, data: WithdrawalPage) =>
+      r.tx.run(() =>
+        withdrawPage(r.db.db, r.outbox, ceilingWritesOver({ db: r.db, txHost: r.tx }), data),
+      );
+    await expect(assertWithdrawalComplete(db.db, "device-local", "o")).rejects.toThrow(/withdrawn/);
+    await expect(
+      second.tx.run(() =>
+        reserveTree(second.db.db, second.outbox, { ...tree("other"), initiator: "person" }),
+      ),
+    ).rejects.toThrow(/withdrawn/);
+    const initial = await page(first);
+    await Promise.all([run(first, initial), run(second, initial)]);
+    expect((await pending())?.cursor).toBe("d");
+    expect(
+      await db
+        .selectFrom("outbox")
+        .select("id")
+        .where("org_id", "=", "o")
+        .where("job_name", "=", "device-grant")
+        .execute(),
+    ).toHaveLength(1);
+    await run(second, await page(second));
+    expect(await pending()).toBeUndefined();
+    await assertWithdrawalComplete(db.db, "device-local", "o");
+    await expect(assertWithdrawalComplete(db.db, "device-local")).rejects.toThrow(/withdrawn/);
+    await expect(grant()).rejects.toThrow(/missing grant/);
+  }));
+
+it.each(["local", "remote"] as const)(
+  "does not restore a delegation after a %s ceiling reduction",
+  (route) =>
+    withOrgScope("o", async () => {
+      const { db, tx, outbox, grant } = replica();
+      const reports = new MachineConsents(
+        { publish: async () => {} } as never,
+        db,
+        tx,
+        ceilingWritesOver({ db, txHost: tx }),
+        outbox,
+      );
+      const ceiling = { epoch: "test", revision: 2, outsideSandbox: true, hostServices: false };
+      if (route === "local") expect(await reports.record(machineId, ceiling)).toBe(true);
+      else
+        await tx.run(() =>
+          reports.lower(machineId, { epoch: "test", revision: 2, hostServices: false }),
+        );
+      expect(await reports.record(machineId, { ...ceiling, revision: 3, hostServices: true })).toBe(
+        true,
+      );
+      await expect(grant()).rejects.toThrow(/missing grant/);
+      expect(
+        await db
+          .selectFrom("device_owner_consents")
+          .select("id")
+          .where("org_id", "=", "o")
+          .where("revoked_at", "is", null)
+          .execute(),
+      ).toEqual([]);
+    }),
+);

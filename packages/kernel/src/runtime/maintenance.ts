@@ -295,6 +295,7 @@ export class MaintenanceProcessor extends WorkerHost<Worker> {
       case "service-network-prune":
         await this.networks.pruneHistory(job.data);
         return;
+      case "device-withdraw":
       case "device-grant":
         await this.grants.process(job.data, job.id);
         return;
