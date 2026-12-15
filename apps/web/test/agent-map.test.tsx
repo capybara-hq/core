@@ -312,13 +312,21 @@ describe("the agent map's entry points", () => {
     ["viewer", { accountId: "other" }],
     ["unknown owner", { accountId: undefined }],
     ["external root", { kind: "external", agentId: null }],
-  ] as const)("%s cannot fetch the tree via a transcript hash", async (_, row) => {
+  ] as const)("%s cannot fetch the tree via a transcript hash", async (scenario, row) => {
     const calls = api(parentEvents(), undefined, {
       [`GET ${PARENT}`]: () => json(200, CONV("c1", row)),
     });
     window.history.replaceState(null, "", "/chat/c1#agents=ch1/transcript");
     const { calls: server } = await renderChatRoute();
     await waitFor(() => expect(window.location.hash).toBe(""));
+    if (scenario === "viewer") {
+      const task = await screen.findByRole("button", { name: /Scan docs/ });
+      await userEvent.setup().click(task);
+      expect(await screen.findByText("Do Scan docs")).toBeTruthy();
+      expect(document.querySelector('[data-part="subagent-open"]')).toBeNull();
+      expect(document.querySelector('[data-part="subagent-prompt-open"]')).toBeNull();
+      expect(window.location.hash).toBe("");
+    }
     expect(agentsChip()).toBeNull();
     expect(screen.queryByRole("button", { name: MAP })).toBeNull();
     expect(treeReads(server)).toBe(0);
