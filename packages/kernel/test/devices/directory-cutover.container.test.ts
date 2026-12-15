@@ -1,10 +1,13 @@
 import { generateKeyPairSync, randomBytes, sign } from "node:crypto";
 import { prepareRlsTestDb } from "@capybara-hq/testing";
+import { getQueueToken } from "@nestjs/bullmq";
+import { ModulesContainer } from "@nestjs/core";
 import { sql } from "kysely";
 import { afterAll, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { resolveConfig } from "../../src/config/load.js";
 import { KernelConfigSchema } from "../../src/config/schema.js";
 import { EventLog } from "../../src/conversations/event-log.js";
+import * as secrets from "../../src/ctx/secrets.js";
 import { createDb } from "../../src/db/pool.js";
 import {
   cutoverDigest,
@@ -19,6 +22,8 @@ import {
   assertSameInventory,
   DirectoryCutoverGuard,
 } from "../../src/devices/directory-cutover-guard.js";
+import { runDirectoryCutover } from "../../src/infra/cli/cutover-command.js";
+import * as inputs from "../../src/infra/cli/cutover-inputs.js";
 import {
   openDirectoryMaintenance,
   withdrawDeviceDirectories,
@@ -28,6 +33,8 @@ import { KernelDb } from "../../src/infra/database/kernel-db.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { TransactionHost } from "../../src/infra/database/transaction-host.js";
 import { OutboxService } from "../../src/infra/outbox/outbox.service.js";
+import { KERNEL_QUEUES } from "../../src/infra/queue/queue-names.js";
+import { KERNEL_BUS, REDIS, REDIS_SUBSCRIBER } from "../../src/infra/tokens.js";
 import { createLogger } from "../../src/log.js";
 import { PushOwed } from "../../src/push/push-owed.js";
 import { PermissionAuthorityEpochStore } from "../../src/sandbox/permission-authority-epochs.js";
@@ -417,7 +424,7 @@ async function approved() {
     checkpointC: "c".repeat(64),
     image: `sha256:${"a".repeat(64)}`,
     deployment: "lab",
-    database: "lab-db",
+    database: decodeURIComponent(new URL(runtimeUrl).pathname.slice(1)),
     generation: "generation",
     roster,
     inventory: await census(),
@@ -771,3 +778,70 @@ it("rejects a reviewer signature without the exact controller handoff", async ()
   await expect(withdrawDeviceDirectories(config(), logger, input)).rejects.toThrow("resume");
   expect((await totals())?.revoked).toBe(32);
 });
+
+it("boots only the offline maintenance graph", async () => {
+  const app = await openDirectoryMaintenance(config(), logger);
+  try {
+    for (const token of [
+      REDIS,
+      REDIS_SUBSCRIBER,
+      KERNEL_BUS,
+      ...KERNEL_QUEUES.map((name) => getQueueToken(name)),
+    ])
+      expect(() => app.get(token)).toThrow();
+    for (const module of app.get(ModulesContainer).values()) {
+      expect(module.controllers.size).toBe(0);
+      expect(module.metatype?.name).not.toMatch(
+        /Worker|Schedule|Relay|Gateway|ExtensionHost|Http|Queue|Redis/,
+      );
+    }
+  } finally {
+    await app.close();
+  }
+});
+it.each(["complete", "page", "final"] as const)(
+  "returns only confirmed counts at %s and never opens sealed data",
+  async (stage) => {
+    const input = await batch();
+    const block = vi.fn(() => {
+      throw new Error("no sealed data");
+    });
+    const keyring = secrets.createKeyring;
+    const spy = vi
+      .spyOn(secrets, "createKeyring")
+      .mockImplementation((...args) => ({
+        ...keyring(...args),
+        wrap: block,
+        unwrap: block,
+        deriveKey: block,
+      }));
+    const load = vi
+      .spyOn(inputs, "deploymentInputs")
+      .mockResolvedValue({ config: config(), claim: () => input });
+    const read = DirectoryCutoverGuard.prototype.read;
+    let reads = 0;
+    const fail = vi
+      .spyOn(DirectoryCutoverGuard.prototype, "read")
+      .mockImplementation(async function (this: DirectoryCutoverGuard, ...args) {
+        if (++reads === 2 && stage === "final") throw new Error("postgres://redact-me");
+        return read.apply(this, args);
+      });
+    const publish = vi.spyOn(PermissionCeilingWrites.prototype, "publishLocked");
+    if (stage === "page") publish.mockRejectedValueOnce(new Error("postgres://redact-me"));
+    try {
+      const result = await runDirectoryCutover({}, () => {
+        throw new Error("watchdog");
+      });
+      const pages = stage === "page" ? 0 : 2;
+      expect(result).toEqual({ stage, pages, revoked: pages ? 36 : 0 });
+      expect(spy).toHaveBeenCalled();
+      expect(block).not.toHaveBeenCalled();
+      expect(reads).toBe(pages ? 2 : 1);
+    } finally {
+      spy.mockRestore();
+      load.mockRestore();
+      fail.mockRestore();
+      publish.mockRestore();
+    }
+  },
+);

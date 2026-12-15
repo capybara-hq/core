@@ -206,7 +206,17 @@ export async function openKernelCli(
   config: KernelConfig,
   opts: KernelCliOptions,
 ): Promise<INestApplicationContext> {
-  await checkDatabaseMode(config.db);
+  // The fenced command must not let the probe pool print raw connection errors.
+  let idleFailure = false;
+  await checkDatabaseMode(
+    config.db,
+    opts.rejectOutbox
+      ? () => {
+          idleFailure = true;
+        }
+      : undefined,
+  );
+  if (idleFailure) throw new Error("Database probe failed");
   return createCliContext(KernelCliModule.forRoot(config, opts));
 }
 

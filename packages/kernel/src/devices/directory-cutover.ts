@@ -385,7 +385,10 @@ export class DirectoryCutover {
     @Inject(DirectoryCutoverGuard) private readonly guard: DirectoryCutoverGuard,
     @Inject(OutboxService) private readonly outbox: DirectoryOutbox,
   ) {}
-  async run(request: CutoverInput) {
+  async run(
+    request: CutoverInput,
+    progress?: (stage: "page" | "final", pages: number, revoked: number) => void,
+  ) {
     check(this.outbox instanceof DirectoryOutbox && !this.txHost.current(), "context");
     this.outbox.assertClean();
     const input = { approval: structuredClone(request.approval), reservation: request.reservation };
@@ -398,12 +401,17 @@ export class DirectoryCutover {
     if (resume) check(resume.proof.evidenceDigest === cutoverDigest(current), "recovery evidence");
     reconcile(inventory, current, pages.slice(0, start));
     let revoked = 0;
+    let completed = 0;
+    progress?.("page", 0, 0);
     for (const page of pages.slice(start)) {
+      check(input.reservation.assertHeld() === undefined, "reservation");
       await withOrgScope(page.orgId, () => this.withdraw(page, input));
       revoked += page.targets.length;
+      progress?.("page", ++completed, revoked);
       check(input.reservation.assertHeld() === undefined, "reservation");
       await withOrgScope(page.orgId, () => this.recount(page));
     }
+    progress?.("final", completed, revoked);
     const final = await this.guard.read(roster, inventory);
     assertDirectoryZero(final);
     reconcile(inventory, final, pages);
