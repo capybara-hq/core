@@ -24,9 +24,9 @@ Part 1. Read the Local agents section of
 - No compatibility paths for stored modes the new table refuses (pre-0.1.0).
 - Maintainer decisions Q1–Q4 (spec, 2026-12-15) are settled: agents may use every mode of a kind,
   bounded only by the owner's grant. Architecture review re-checks that change before T1 merges.
-- T1 also waits for the tier check of every non-`full` mode (spec Real-machine checklist item 4,
+- T4 release waits for the tier check of every non-`full` mode (spec Real-machine checklist item 4,
   existing kinds included; Codex `default` may move from `edits` to `auto`). The plugins plan P8
-  records the evidence; a corrected tier is a table edit in T1.
+  records the evidence; correct the SDK table before release.
 
 ## Review focus
 
@@ -46,24 +46,27 @@ Part 1. Read the Local agents section of
 
 | Wave | Task | Trust boundary | Depends on |
 | --- | --- | --- | --- |
-| 1 | T1 SDK table and policy | **yes**: review alone on the most capable model | tier check, architecture re-check of Q1 |
+| 1 | T1 SDK table and policy | **yes**: review alone on the most capable model | architecture re-check of Q1 |
 | 2 | T2 Kernel grant and admission enforcement | **yes**: review alone | T1 |
 | 2 | T3 Kernel serves the table; web grant dialog | no | T1 |
 | 3 | T4 Release | no | T2, T3 |
 
 ### T1. SDK mode table and policy (trust boundary)
 
-Files: `packages/plugin-sdk/src/conversation-target.ts`, `packages/plugin-sdk/src/index.ts`,
+Files: `packages/plugin-sdk/src/conversation-target.ts`, `packages/plugin-sdk/src/local-agent-mode.ts`,
+`packages/plugin-sdk/src/device-service.ts`, `packages/plugin-sdk/src/index.ts`,
 `packages/plugin-sdk/test/conversation-target.test.ts`,
 `packages/plugin-sdk/agent-docs/extension-points/conversation-target.md`,
 `packages/plugin-sdk/api/plugin-sdk.api.md` (generated), `.changeset/*.md`.
 
 - [ ] Tests first in `conversation-target.test.ts`:
-  - table invariants 1–5 of the spec over `localAgentSpecs()` (unique ids, person default of tier
+  - table invariants 1–6 of the spec over `localAgentSpecs()` (unique ids, person default of tier
     `read-only`/`ask`, `agentDefault` present iff the kind has a `full` mode and names it, at least
-    one mode, every `native` mapping states the mode explicitly);
+    one mode, every `native` mapping states the mode explicitly and is unique within the kind);
   - `localAgentModeDigest`: stable across key order, differs when any `launchArgs` element,
-    `sessionMode` or `settings` value changes; the exported canonicalizer is what it hashes;
+    `sessionMode` or `settings` value changes; hash the exported canonicalizer’s versioned JSON
+    covering kind, mode, tier and native mapping. Changing only the kind, mode or tier also
+    changes the digest;
   - `parseServiceAdmission` requires `modeDigest` (64 hex) and rejects a missing or malformed one;
   - a deliberately broken table passed to the exported invariant checker throws (export the
     checker as `assertLocalAgentSpecs(specs)` so the test does not need module tricks);
@@ -98,14 +101,26 @@ Files: `packages/plugin-sdk/src/conversation-target.ts`, `packages/plugin-sdk/sr
 
 ### T2. Kernel enforcement at grant creation and admission (trust boundary)
 
-Files: `packages/kernel/src/device-access/host-scope.ts`,
+Files: `packages/plugin-sdk/src/conversation-target.ts`, its tests, API report and changeset,
+`packages/kernel/src/device-access/local-admissions.ts`, `packages/kernel/src/device-access/host-scope.ts`,
 `packages/kernel/src/devices/owner-decisions.dto.ts`,
 `packages/kernel/src/devices/delegations.service.ts`, the integration tests next to existing
 delegation and external conversation tests (`packages/kernel/test/devices/*`,
 `packages/kernel/test/conversations/external/*`; find the current files with
 `git grep -l coversLocalAgent packages/kernel/test` and `git grep -l confirmedLaunch packages/kernel/test`).
 
+- [ ] Add and test a shared SDK tier comparator `localAgentTierAtMost(a, b)` in increasing
+  order from read-only through ask, edits and auto to full. Regenerate the SDK API report
+  and include an SDK changeset. Use this helper for the kernel tier ceiling.
 - [ ] Tests first (integration, one app per file, join the existing files where they fit):
+  - R2: refuse an agent launch before admission if the daemon version cannot be read.
+    Test missing and unreadable versions with a valid grant and assert no dispatch.
+  - Fix the constant person initiator in `local-admissions.ts` (around line 368). Derive
+    the initiator from trusted kernel context. When the bound scope is agent-initiated,
+    use agent policy and carry `agent` into admission. Test default selection and dispatch.
+  - L2: assert that delegated admission sends the grant's pinned digest only after checking
+    equality with the current digest and the tier ceiling. Refuse a missing or stale pin
+    before dispatch. Replace T1's direct current-table digest assignment for delegated work.
   - grant scopes are validated as a full cross product: `agents: ["copilot","qwen"]`,
     `modes: ["allow-all","yolo"]` is refused because `copilot/yolo` and `qwen/allow-all` are
     invalid, and the error names the first invalid pair; `agents: ["qwen"]`,
@@ -118,8 +133,8 @@ delegation and external conversation tests (`packages/kernel/test/devices/*`,
   - pins (R1): creating a grant stores `pins` with tier and digest per granted pair; a request
     body carrying `pins` is refused; with the table's digest for that pair changed (test seam
     over the table), or its tier raised, the old grant no longer covers it and admission fails
-    with the "grant again" error; a lowered tier with the same digest stays covered; a stored
-    scope without pins covers nothing; the admission sent to the daemon carries the pinned digest;
+    with the "grant again" error; a lower tier also changes the v1 digest and invalidates the
+    grant. A stored scope without pins covers nothing;
   - deadline with a pending request (R4): an agent tree in a `mayAsk` mode waits on an owner
     request when the grant expires; the expiry job stops the tree, the request closes as
     `expired`, the deadline was never refreshed by the wait, and no answer is recorded;
@@ -180,6 +195,11 @@ the target option schema in `packages/kernel/src/conversations/external/external
 - [ ] `pnpm check:web-ui`, `pnpm check:i18n`, web tests.
 
 ### T4. Release
+
+- [ ] Require P8 real-machine evidence for every non-full tier before release, especially
+  Codex default. This is a release gate and does not block T1 merge.
+- [ ] Roll out kernel, device and local-agents daemon together. Both mixed versions of
+  the strict admission protocol reject requests across the modeDigest change.
 
 - [ ] T1 and T2 each merge after their own review (trust boundary; architecture review may hand
   them to session 8634d152). T1's PR carries `pnpm gen:sdk-api`, passes

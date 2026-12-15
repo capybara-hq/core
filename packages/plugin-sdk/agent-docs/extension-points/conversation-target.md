@@ -54,7 +54,7 @@ and `full` (no prompts). Tell the owner that work below `full` “may need your 
 Only a person's `full` launch needs elevated owner review. Check behavior by tier, since
 Kimi's `yolo` is `auto` and its `auto` is `full`.
 
-Compare the SHA-256 of `canonicalLocalAgentMode(native)` for the actual mapping with
+Compare the SHA-256 of `canonicalLocalAgentMode(kind, mode, tier, native)` for the actual mapping with
 `ServiceAdmission.modeDigest` before launch. A new kind or mode requires a reviewed SDK
 change with vendor documentation and real-machine evidence for its tier.
 

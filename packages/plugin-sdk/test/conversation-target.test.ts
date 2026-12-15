@@ -16,6 +16,7 @@ import {
   parsePendingAnswer,
   parseTargetLaunch,
 } from "../src/index.js";
+import { selectLocalAgentMode } from "../src/local-agent-mode.js";
 
 const message: ExternalEvent = {
   type: "external_message",
@@ -459,11 +460,39 @@ describe("local agent admission policy", () => {
   } as const;
 
   it("requires an explicit agent choice without a full mode", () => {
-    const resolve = assertLocalAgentSpecs([fixture]);
-    expect(() => resolve("kimi", "agent")).toThrow(
+    expect(assertLocalAgentSpecs([fixture])).toBeUndefined();
+    expect(() => selectLocalAgentMode(fixture, "agent")).toThrow(
       "Choose a mode for agent work on this local agent",
     );
-    for (const { id } of fixture.modes) expect(resolve("kimi", "agent", id).mode).toBe(id);
+    for (const { id } of fixture.modes)
+      expect(selectLocalAgentMode(fixture, "agent", id).id).toBe(id);
+  });
+
+  it("rejects duplicate native mappings even with different key orders and tiers", () => {
+    const native = { sessionMode: "default", launchArgs: [] };
+    expect(() =>
+      assertLocalAgentSpecs([
+        { ...fixture, agentDefault: "auto", modes: [ask, { ...full, native }] },
+      ]),
+    ).toThrow(/Duplicate native/);
+  });
+
+  it("requires explicit Claude, Qwen and Antigravity modes", () => {
+    for (const [kind, flag] of [
+      ["claude", "--permission-mode"],
+      ["qwen", "--approval-mode"],
+    ] as const)
+      for (const launchArgs of [[flag], [flag, "--other"]])
+        expect(() =>
+          assertLocalAgentSpecs([
+            { ...fixture, kind, modes: [{ ...ask, native: { launchArgs } }] },
+          ]),
+        ).toThrow(/explicit native/);
+    expect(() =>
+      assertLocalAgentSpecs([
+        { ...fixture, kind: "agy", modes: [{ ...ask, native: { launchArgs: [] } }] },
+      ]),
+    ).toThrow(/explicit native/);
   });
 
   it("rejects violations of each mode table invariant", () => {
@@ -500,7 +529,21 @@ describe("local agent admission policy", () => {
     }
   });
 
-  it("freezes the entire reviewed mapping and hashes only canonical native JSON", () => {
+  it("separates digests by kind, mode and tier even for identical mappings", () => {
+    expect(localAgentModeDigest("agy", "plan")).not.toBe(localAgentModeDigest("kimi", "plan"));
+    const native = {
+      launchArgs: [],
+      settings: { approvalPolicy: "on-request", sandbox: "workspace-write" },
+    };
+    const digest = (mode: string, tier: "auto" | "edits") =>
+      createHash("sha256")
+        .update(canonicalLocalAgentMode("codex", mode, tier, native))
+        .digest("hex");
+    expect(digest("default", "edits")).not.toBe(digest("default", "auto"));
+    expect(digest("default", "edits")).not.toBe(digest("untrusted", "edits"));
+  });
+
+  it("freezes the reviewed table and hashes the canonical versioned mode", () => {
     function frozen(value: unknown) {
       if (value && typeof value === "object") {
         expect(Object.isFrozen(value)).toBe(true);
@@ -509,27 +552,31 @@ describe("local agent admission policy", () => {
     }
     frozen(localAgentSpecs());
     for (const spec of localAgentSpecs())
-      for (const { id, native } of spec.modes)
+      for (const { id, tier, native } of spec.modes)
         expect(localAgentModeDigest(spec.kind, id)).toBe(
-          createHash("sha256").update(canonicalLocalAgentMode(native)).digest("hex"),
+          createHash("sha256")
+            .update(canonicalLocalAgentMode(spec.kind, id, tier, native))
+            .digest("hex"),
         );
     const settings = { sandbox: "workspace-write", approvalPolicy: "on-request" };
-    const json = canonicalLocalAgentMode({ settings, launchArgs: [] });
+    const json = canonicalLocalAgentMode("codex", "default", "edits", { settings, launchArgs: [] });
     expect(json).toBe(
-      '{"launchArgs":[],"settings":{"approvalPolicy":"on-request","sandbox":"workspace-write"}}',
+      '{"kind":"codex","mode":"default","native":{"launchArgs":[],"settings":{"approvalPolicy":"on-request","sandbox":"workspace-write"}},"tier":"edits","v":1}',
     );
     expect(localAgentModeDigest("codex", "default")).toBe(
       createHash("sha256").update(json).digest("hex"),
     );
     expect(
-      canonicalLocalAgentMode({
+      canonicalLocalAgentMode("codex", "default", "edits", {
         launchArgs: [],
         settings: { approvalPolicy: "on-request", sandbox: "workspace-write" },
       }),
     ).toBe(json);
     const native = { launchArgs: ["a", "b"], sessionMode: "default", settings };
     const digest = (value: typeof native) =>
-      createHash("sha256").update(canonicalLocalAgentMode(value)).digest("hex");
+      createHash("sha256")
+        .update(canonicalLocalAgentMode("codex", "default", "edits", value))
+        .digest("hex");
     for (const change of [
       { launchArgs: ["b", "a"] },
       { launchArgs: ["c", "b"] },

@@ -412,7 +412,7 @@ export const DEVICE_SERVICE_EVENT_MAX_BODY = 256 * 1024;
  * mirrored events as untrusted. Reject any initiator or admission supplied there.
  */
 export interface ServiceAdmission extends TreeStop, TargetLaunch {
-  /** SHA-256 of the canonical native mapping. The daemon checks its actual mapping. */
+  /** SHA-256 of the versioned kind, mode, tier and native mapping. The daemon checks its actual mapping. */
   modeDigest: string;
   service: "local-agents.agents";
   orgId: string;

@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import type { DevicePersonHandle } from "./ctx.js";
 import { strictRecord } from "./device-control-fields.js";
 import { parseTreeStop, type TreeStop } from "./device-controls.js";
+import { findMode, selectLocalAgentMode } from "./local-agent-mode.js";
 import type { LocalizedName } from "./plugin-package.js";
 import { sortedJson } from "./sorted-json.js";
 
@@ -190,21 +191,22 @@ function explicitMode(kind: LocalAgentKind, native: LocalAgentModeSpec["native"]
   }
 }
 
-/** Check a proposed table and return its resolver for conformance tests. Only the built-in
- * table is authoritative for admission. */
-export function assertLocalAgentSpecs(
-  table: readonly LocalAgentSpec[],
-): typeof localAgentModePolicy {
+/** Validate a proposed mode table without changing the built-in policy. */
+export function assertLocalAgentSpecs(table: readonly LocalAgentSpec[]): void {
   const kinds = new Set<string>();
   for (const { kind, modes, personDefault, agentDefault } of table) {
     if (kinds.has(kind) || !modes.length)
       throw new TypeError("Duplicate or empty local agent kind");
     kinds.add(kind);
     const ids = new Set<string>();
+    const mappings = new Set<string>();
     for (const { id, native } of modes) {
       if (!/^[A-Za-z0-9_-]{1,128}$/.test(id) || ids.has(id))
         throw new TypeError("Invalid or duplicate local agent mode");
       ids.add(id);
+      const mapping = sortedJson(native);
+      if (mappings.has(mapping)) throw new TypeError("Duplicate native mode mapping");
+      mappings.add(mapping);
       if (!explicitMode(kind, native)) throw new TypeError("Missing explicit native mode");
     }
     const person = modes.find((m) => m.id === personDefault);
@@ -214,37 +216,12 @@ export function assertLocalAgentSpecs(
     if (agentDefault === undefined ? full.length > 0 : !full.some((m) => m.id === agentDefault))
       throw new TypeError("Invalid agent default");
   }
-  return (agent, initiator, mode) => {
-    const spec = findAgent(table, agent);
-    if (initiator !== "person" && initiator !== "agent") throw new TypeError("Unknown initiator");
-    const selected =
-      mode === undefined ? (initiator === "agent" ? spec.agentDefault : spec.personDefault) : mode;
-    if (selected === undefined)
-      throw new TypeError("Choose a mode for agent work on this local agent");
-    const { id, tier } = findMode(spec, selected);
-    const elevated = tier === "full";
-    return Object.freeze({
-      agent: spec.kind,
-      mode: id,
-      tier,
-      mayAsk: !elevated,
-      elevated,
-      requiresGrant: initiator === "agent",
-      requiresOwnerReview: initiator === "person" && elevated,
-    });
-  };
 }
 
 function findAgent(table: readonly LocalAgentSpec[], agent: string): LocalAgentSpec {
   const spec = table.find((s) => s.kind === agent);
   if (!spec) throw new TypeError("Unknown local agent");
   return spec;
-}
-
-function findMode(spec: LocalAgentSpec, mode: string): LocalAgentModeSpec {
-  const row = spec.modes.find((m) => m.id === mode);
-  if (!row) throw new TypeError("Unsupported mode for this agent");
-  return row;
 }
 
 function freezeTable(value: unknown): void {
@@ -254,7 +231,7 @@ function freezeTable(value: unknown): void {
   }
 }
 freezeTable(specs);
-const resolveMode = assertLocalAgentSpecs(specs);
+assertLocalAgentSpecs(specs);
 
 export function localAgentSpecs(): readonly LocalAgentSpec[] {
   return specs;
@@ -266,17 +243,36 @@ export function localAgentModePolicy(
   initiator: "person" | "agent",
   mode?: string,
 ): LocalAgentModePolicy {
-  return resolveMode(agent, initiator, mode);
+  const spec = findAgent(specs, agent);
+  const { id, tier } = selectLocalAgentMode(spec, initiator, mode);
+  const elevated = tier === "full";
+  return Object.freeze({
+    agent: spec.kind,
+    mode: id,
+    tier,
+    mayAsk: !elevated,
+    elevated,
+    requiresGrant: initiator === "agent",
+    requiresOwnerReview: initiator === "person" && elevated,
+  });
 }
 
-/** Canonical JSON of the mapping the daemon will actually apply. */
-export function canonicalLocalAgentMode(native: LocalAgentModeSpec["native"]): string {
-  return sortedJson(native);
+/** Canonical digest input for the mode and native mapping the daemon will apply. */
+export function canonicalLocalAgentMode(
+  kind: LocalAgentKind,
+  mode: string,
+  tier: LocalAgentTier,
+  native: LocalAgentModeSpec["native"],
+): string {
+  return sortedJson({ v: 1, kind, mode, tier, native });
 }
 
 export function localAgentModeDigest(kind: string, mode: string): string {
-  const { native } = findMode(findAgent(specs, kind), mode);
-  return createHash("sha256").update(canonicalLocalAgentMode(native)).digest("hex");
+  const spec = findAgent(specs, kind);
+  const { tier, native } = findMode(spec, mode);
+  return createHash("sha256")
+    .update(canonicalLocalAgentMode(spec.kind, mode, tier, native))
+    .digest("hex");
 }
 
 /** Validate a concrete proposal. The caller resolves defaults before requesting admission. */

@@ -130,6 +130,7 @@ module loads (a table that breaks them throws on import):
 4. Every kind has at least one mode.
 5. Every mode's `native` mapping states the mode explicitly: a mode flag in
    `launchArgs`, a `sessionMode`, or `settings` (M2: no tool default is ever relied on).
+6. Within a kind, modes have distinct native mappings after canonical JSON serialization.
 
 `localAgentModePolicy(agent, initiator, mode?)` keeps its signature and result fields
 and adds `tier` and `mayAsk`:
@@ -151,9 +152,12 @@ and adds `tier` and `mayAsk`:
   `requiresGrant = initiator === "agent"`,
   `requiresOwnerReview = initiator === "person" && elevated`.
 
-`localAgentModeDigest(kind, mode)` returns the SHA-256 (hex) of the canonical JSON of
-that mode's `native` mapping (keys sorted, no whitespace). The canonicalizer is exported
-so the daemon digests exactly the mapping it is about to apply.
+`localAgentModeDigest(kind, mode)` returns the lowercase SHA-256 hex digest of
+`sortedJson({ v: 1, kind, mode, tier, native })` (keys sorted recursively, no whitespace,
+array order preserved). The exported `canonicalLocalAgentMode(kind, mode, tier, native)`
+returns that JSON so the daemon can hash the mapping it will actually apply. Identical
+mappings on different tools or modes have distinct digests. Any tier change invalidates
+the previous digest, even when the native settings stay the same.
 
 A new export `localAgentSpecs(): readonly LocalAgentSpec[]` returns the frozen table so
 the kernel can serve it to the web and the daemon can compare its descriptors with it.
@@ -210,7 +214,7 @@ The drivers then read them from the table. They are pinned and digested like eve
 Codex `default` is workspace-write with on-request approvals: it runs commands inside
 its sandbox without asking, which may make it tier `auto` rather than `edits`. Every
 non-`full` tier in this table, existing kinds included, is confirmed or corrected by the
-real-machine checklist before T1 merges.
+real-machine checklist before the T4 release.
 
 Every kind offers all its modes to people and, through a grant, to agents. A grant that
 names a mode below `full` warns the owner that unattended work in it may stop at a
@@ -244,8 +248,8 @@ changes, an SDK change before the plugin raises its tested version (Part 2, vers
   `coversLocalAgent` and admission compare the pin with the current table for the exact
   pair: a pair the table no longer lists, a current tier **higher** than the pinned one,
   a changed digest, or a missing pin is **not covered**: admission fails closed and the
-  owner is asked to grant again ("this mode changed since you granted it"). A lower
-  current tier with an unchanged digest stays covered. The admission carries the pinned
+  owner is asked to grant again ("this mode changed since you granted it"). A tier change in either direction
+  changes the version 1 digest and requires a fresh grant. The admission carries the pinned
   digest to the daemon (`ServiceAdmission.modeDigest`); the daemon computes the digest
   of the mapping it is about to apply and refuses the launch on mismatch, which also
   catches a kernel and plugin built against different SDK tables.

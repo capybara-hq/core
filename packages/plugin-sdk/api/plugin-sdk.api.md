@@ -159,7 +159,7 @@ export function asCode(s: string): string;
 export function assertDeviceProviderDeclarations(d: unknown): DeviceProviderDeclarations;
 
 // @public
-export function assertLocalAgentSpecs(table: readonly LocalAgentSpec[]): typeof localAgentModePolicy;
+export function assertLocalAgentSpecs(table: readonly LocalAgentSpec[]): void;
 
 // @public
 export function assertValidDeclarations(plugin: string, decl: ModelParameter[]): void;
@@ -328,7 +328,7 @@ export interface CacheWriteByTtl {
 export function canonicalHost(host: string): string;
 
 // @public
-export function canonicalLocalAgentMode(native: LocalAgentModeSpec["native"]): string;
+export function canonicalLocalAgentMode(kind: LocalAgentKind, mode: string, tier: LocalAgentTier, native: LocalAgentModeSpec["native"]): string;
 
 // @public
 export function canonicalThemeValue(group: "color" | "shadow", value: unknown): string | undefined;
