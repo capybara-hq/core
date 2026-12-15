@@ -6,7 +6,150 @@
   color: var(--cb-accent);
 }
 
-/* ── Sub-agents (§6.16.15; the Agent call block is in agent-map.css) ── */
+/* ── Sub-agents (§6.16.15): the group's rows ── */
+
+.cb-agent-calls {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.cb-subline-item {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+/* one row: dot, "kind · name" (the prompt's toggle), the latest action, the open button */
+.cb-subline {
+  display: grid;
+  grid-template-columns: auto minmax(0, max-content) minmax(4em, 1fr) auto;
+  align-items: center;
+  column-gap: var(--cb-space-2);
+  min-height: var(--cb-row-dense);
+  min-width: 0;
+  padding: 0 0 0 var(--cb-space-1);
+  color: var(--cb-muted);
+  font-size: var(--cb-type-small-size);
+  line-height: var(--cb-type-small-line);
+}
+.cb-subline-label {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--cb-space-1);
+  min-width: 0;
+  color: inherit;
+}
+.cb-subline-toggle {
+  margin: 0 calc(-1 * var(--cb-space-1));
+  padding: 0 var(--cb-space-1);
+  border: 0;
+  border-radius: var(--cb-radius-sm);
+  background: transparent;
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+.cb-subline-toggle:hover {
+  background: var(--cb-hover);
+  color: var(--cb-ink);
+}
+.cb-subline-toggle:focus-visible {
+  outline: 2px solid var(--cb-accent);
+  outline-offset: 1px;
+}
+.cb-subline-toggle > .cb-icon {
+  flex: none;
+  color: var(--cb-faint);
+}
+.cb-subline-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cb-subline-name {
+  color: var(--cb-ink);
+  font-weight: 600;
+}
+.cb-subline-action {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: end;
+  color: var(--cb-faint);
+}
+.cb-subline > .cb-icon-btn {
+  grid-column: -2;
+}
+/* the prompt: one panel box under the row, its label beside the text */
+.cb-subline-prompt {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  column-gap: var(--cb-space-3);
+  row-gap: var(--cb-space-1);
+  margin: var(--cb-space-1) 0 var(--cb-space-2) calc(var(--cb-space-2) + var(--cb-space-3));
+  padding: var(--cb-space-2) var(--cb-space-3);
+  border-radius: var(--cb-radius-md);
+  background: var(--cb-panel);
+  font-size: var(--cb-type-small-size);
+  line-height: var(--cb-type-small-line);
+}
+.cb-subline-prompt-label {
+  color: var(--cb-faint);
+}
+.cb-subline-prompt-text {
+  margin: 0;
+  color: var(--cb-ink);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.cb-subline-prompt-text[data-clamped="true"] {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 4;
+  line-clamp: 4;
+  overflow: hidden;
+}
+.cb-subline-prompt-foot {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  gap: var(--cb-space-3);
+}
+.cb-subline-prompt-foot > .cb-link-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--cb-space-1);
+}
+.cb-subline-prompt-foot > .cb-grow {
+  flex: 1;
+}
+/* compact: the action takes a second line under the name (the open button stays on line 1, so the
+   tap targets never move); the prompt's label stands above its text */
+@media not all and (min-width: 600px) {
+  .cb-subline {
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    row-gap: 0;
+  }
+  .cb-subline > .cb-icon-btn {
+    grid-row: 1;
+    grid-column: -2;
+  }
+  .cb-subline-action {
+    grid-row: 2;
+    grid-column: 2 / -1;
+    text-align: start;
+  }
+  .cb-subline-prompt {
+    grid-template-columns: minmax(0, 1fr);
+    margin-left: var(--cb-space-4);
+  }
+}
+@media (max-width: 599px), (pointer: coarse), (any-pointer: coarse) and (not (any-pointer: fine)) {
+  .cb-subline-toggle {
+    min-height: var(--cb-touch-hit);
+  }
+}
 
 .cb-subagent-task {
   padding: var(--cb-space-3);

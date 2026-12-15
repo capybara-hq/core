@@ -992,11 +992,6 @@ button.cb-tool-row {
   color: var(--cb-muted);
   font-weight: 600;
 }
-/* The agent call block's header names the tool in `ink` (§6.16.28 Agent call block), unlike the
-   lighter tool-line tier. */
-.cb-tool-name[data-part="agent-call-name"] {
-  color: var(--cb-ink);
-}
 .cb-tool-row [data-part="key-arg"],
 .cb-tool-line [data-part="key-arg"]:not(.cb-ink) {
   color: var(--cb-faint);
@@ -2999,5 +2994,92 @@ button.cb-file-card:focus-visible {
     display: inline-flex;
     align-items: center;
     min-height: var(--cb-touch-hit);
+  }
+}
+
+/* ── Result table (§6.16.9): a structured tool result as key / value rows ── */
+.cb-result-facts {
+  display: grid;
+  grid-template-columns: fit-content(40%) minmax(0, 1fr);
+  gap: var(--cb-space-1) var(--cb-space-4);
+  margin: var(--cb-space-1) 0 var(--cb-space-2);
+  padding: var(--cb-space-2) var(--cb-space-3);
+  border-radius: var(--cb-radius-md);
+  background: var(--cb-panel);
+  font-size: var(--cb-type-small-size);
+  line-height: var(--cb-type-small-line);
+}
+/* inside a tool box (already `panel`) the table is a tint, never a box in a box */
+.cb-tool-box .cb-result-facts {
+  margin: 0 var(--cb-space-3) var(--cb-space-2);
+  background: var(--cb-panel-2);
+}
+.cb-result-fact {
+  display: contents;
+}
+.cb-result-fact > dt {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  color: var(--cb-faint);
+}
+.cb-result-fact > dd {
+  min-width: 0;
+  margin: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--cb-ink);
+  font-family: var(--cb-font-code);
+}
+.cb-result-fact > dd > a {
+  color: var(--cb-ink);
+  text-decoration: underline;
+  text-decoration-color: var(--cb-line-strong);
+  text-underline-offset: 2px;
+}
+@media not all and (min-width: 600px) {
+  .cb-result-facts {
+    grid-template-columns: minmax(0, 1fr);
+    row-gap: 0;
+  }
+  .cb-result-fact > dd {
+    margin-bottom: var(--cb-space-1);
+  }
+}
+
+/* ── Reply actions (§6.16.4): copy and the time under an answer, on hover or focus ── */
+.cb-reply {
+  display: flex;
+  flex-direction: column;
+}
+.cb-reply-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--cb-space-1);
+  margin-top: var(--cb-space-1);
+  margin-left: calc(-1 * var(--cb-space-1));
+  color: var(--cb-muted);
+  opacity: 0;
+  transition: opacity var(--cb-motion-hover);
+}
+.cb-reply:hover > .cb-reply-actions,
+.cb-reply:focus-within > .cb-reply-actions {
+  opacity: 1;
+}
+.cb-reply-actions[data-shown="true"] {
+  opacity: 1;
+}
+.cb-reply-actions > .cb-grow {
+  flex: 1;
+}
+.cb-reply-time {
+  color: var(--cb-faint);
+  font-size: var(--cb-type-small-size);
+  font-variant-numeric: tabular-nums;
+}
+/* touch has no hover: the actions stand */
+@media (hover: none) {
+  .cb-reply-actions {
+    opacity: 1;
   }
 }

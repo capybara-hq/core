@@ -22,6 +22,7 @@ import {
   RailStep,
   type RailStepProps,
   RailText,
+  Reply,
   RunDivider,
   RunRow,
   Stack,
@@ -902,8 +903,8 @@ function EntryNode({ e, c }: { e: ThreadEntry; c: EntryContext }): ReactNode {
           </>
         );
       }
-      case "prose":
-        return (
+      case "prose": {
+        const prose = (
           <div data-cap-part="message.assistant" aria-busy={e.streaming ? "true" : undefined}>
             <Prose
               markdown={e.text}
@@ -920,6 +921,15 @@ function EntryNode({ e, c }: { e: ThreadEntry; c: EntryContext }): ReactNode {
             />
           </div>
         );
+        // Keep the timestamp and controls outside the assistant message's copy boundary.
+        return !e.narration && !e.streaming && e.at !== undefined && e.text.trim() !== "" ? (
+          <Reply markdown={e.text} at={e.at}>
+            {prose}
+          </Reply>
+        ) : (
+          prose
+        );
+      }
       case "subagents":
         return (
           <SubagentGroup

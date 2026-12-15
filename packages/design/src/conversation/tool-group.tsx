@@ -15,6 +15,7 @@ import {
   StreamProgress,
   ToolBox,
   ToolDetail,
+  ToolFacts,
   ToolLabel,
   ToolLink,
   ToolMeta,
@@ -169,6 +170,7 @@ export function ToolGroup({
             {label}
           </div>
         )}
+        <ToolFacts row={single} />
         {expandable && isOpen ? (
           <ToolBox>
             <ToolDetail row={single} id={id} animate={animate} {...rowCallbacks(single.id)} />

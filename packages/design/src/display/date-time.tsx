@@ -59,6 +59,14 @@ export function formatDateTime(
   return form === "compact" ? md : `${f.y}-${md}`;
 }
 
+/** The time of day, `HH:mm`, of `iso` in `timeZone` (the process's zone when undefined). */
+export function formatClockTime(iso: string | Date, timeZone?: string): string {
+  const d = typeof iso === "string" ? new Date(iso) : iso;
+  if (Number.isNaN(d.getTime())) return "—";
+  const f = fieldsOf(d, timeZone);
+  return `${pad(f.h)}:${pad(f.mi)}`;
+}
+
 /** Calendar days between `d`'s and `now`'s dates in `timeZone` (0: the same day, 1: yesterday). */
 export function daysAgo(d: Date, now: number, timeZone?: string): number {
   const a = fieldsOf(d, timeZone);

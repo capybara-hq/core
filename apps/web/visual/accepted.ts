@@ -40,6 +40,7 @@ export const ACCEPTED: string[] = [
   "template-settings",
   "template-wizard",
   "template-auth",
+  // #2083 C: reply actions and timestamp.
   "prose",
   // the process block (process blocks spec): blocks and size table in place; the reference PNGs
   // wait for the reference-update workflow
@@ -52,6 +53,7 @@ export const ACCEPTED: string[] = [
   // workflows
   "run-divider",
   "tool-group",
+  // #2083 C: flat scalar results.
   "tool-row",
   "diff-block",
   // device model simplification phase 1 added states `network-private`, `network-private-allowed`,
@@ -69,6 +71,7 @@ export const ACCEPTED: string[] = [
   "file-outputs",
   "attachment-strip",
   "file-preview",
+  // #2083 C: inline prompts and agent detail actions.
   "subagent-group",
   "title-bar",
   // #2083 A: one control order across forms, model effort segments and permission profiles.

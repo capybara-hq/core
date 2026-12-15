@@ -10,7 +10,7 @@ import { signIn } from "./support/sign-in";
  */
 
 const call = (page: Page, description: string) =>
-  page.locator('[data-part="agent-call-block"]').filter({ hasText: description });
+  page.locator('[data-part="subagent-row"]').filter({ hasText: description });
 const dialog = (page: Page, name: string) => page.getByRole("dialog", { name });
 
 const HANDBACK = "Hand back";
@@ -28,7 +28,7 @@ const DISPATCH = `tools:${JSON.stringify([
   { name: "Agent", input: { description: SLOW, prompt: `slow:500:${WORDS}` } },
 ])}`;
 
-test("agent map: open a child from its call block, its transcript, back to the tree, stop the other", async ({
+test("agent map: open a child from its row, its transcript, back to the tree, stop the other", async ({
   page,
 }) => {
   await signIn(page);
@@ -53,7 +53,7 @@ test("agent map: open a child from its call block, its transcript, back to the t
     page.locator('[data-entry="delivery"]').filter({ hasText: reported }).first(),
   ).toBeVisible();
 
-  // 1. the call block's action opens the child's summary (level 2)
+  // 1. the row's button opens the child's summary (level 2)
   await call(page, HANDBACK)
     .getByRole("button", { name: designZh("agentMap.call.open") })
     .click();

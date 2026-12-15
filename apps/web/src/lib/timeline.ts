@@ -539,6 +539,11 @@ export type TimelineEntry =
        * folds it into the run's process block.
        */
       narration: boolean;
+      /**
+       * Epoch ms the answer was logged (`assistant_message` / `external_message`): the reply
+       * actions' time (spec §6.16.4). Absent for a streaming draft, which has no actions.
+       */
+      at?: number;
     }
   | {
       kind: "thinking";
@@ -1847,6 +1852,7 @@ export function buildEventTimeline(
             text,
             streaming: false,
             narration,
+            at: Date.parse(e.createdAt),
             ...(at !== undefined ? { step: at } : {}),
           });
         for (const b of e.payload.content) {

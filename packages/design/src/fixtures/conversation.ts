@@ -336,6 +336,7 @@ export const TOOL_FIXTURES: Record<
   | "exitCode"
   | "autoApproved"
   | "reviewApproved"
+  | "resultFacts"
   | "streaming"
   | "live",
   FixtureTool[]
@@ -660,6 +661,26 @@ export const TOOL_FIXTURES: Record<
       approvedBy: "review-model",
     },
   ],
+  // A finished connector call whose result is one small object: its key / value table (§6.16.9
+  // "Result table"), a link value and a nested value drawn as one line of JSON.
+  resultFacts: [
+    {
+      id: "t_facts",
+      kind: "connector",
+      name: "Slack",
+      tool: "send_message",
+      keyArg: "#finance",
+      extra: "[Q3 经营报告] 数据核对开始",
+      status: "done",
+      durationMs: 600,
+      input: [
+        ["channel", "#finance"],
+        ["text", "[Q3 经营报告] 数据核对开始"],
+      ],
+      output:
+        '{"message_link":"https://example.slack.com/archives/C0FIN/p1797315312428879","message_ts":"1797315312.428879","channel_id":"C0FIN"}',
+    },
+  ],
   // Calls whose input the model is still writing (§6.16.9): a Write against its base (+a −b of
   // the aligned part), a connector tool (the generic form) and a Write whose content came before
   // its path, drawn against a guessed base (the guessed path, no +a −b).
@@ -789,7 +810,15 @@ export const PROSE_FIXTURE: {
   thinkingLive: string;
   /** Prose that mentions file paths: chips only for paths naming a file output. */
   withPaths: string;
+  /** An answer with its reply actions (§6.16.4): the Markdown and the local wall-clock time. */
+  reply: { markdown: string; time: string; wallClock: string };
 } = {
+  reply: {
+    markdown:
+      "收到：先评估方案、估排期，不动数据。三路核对正在后台跑，结果回来后我给你一份评估：拆成几块、每块改哪里、风险点，以及按人天估的排期。",
+    time: "14:15",
+    wallClock: "2026-10-26T14:15",
+  },
   markdown: [
     "差异主要来自两笔**内部换汇**，都发生在 9 月 18 日，示例表只记了换出的一腿：",
     "",
@@ -1136,7 +1165,7 @@ export const SUBAGENT_FIXTURE: {
       description: "列出示例文档目录树",
       status: "running",
       toolCalls: 20,
-      duration: "2分28秒",
+      duration: "2 分 28 秒",
       prompt:
         "只读地列出文档文件夹「示例项目」下的完整目录树。不要移动、改名、删除、共享或修改任何文件。输出：写成 JSON 到 docs/tree.json；最终回复给出文件总数、目录深度，以及一、二级目录名称。",
       current: "Bash 列出「02 流程 / 10 现金预算」下的子目录",
@@ -1162,7 +1191,7 @@ export const SUBAGENT_FIXTURE: {
       description: "核对映射表里的重复收款人",
       status: "done",
       toolCalls: 8,
-      duration: "1分12秒",
+      duration: "1 分 12 秒",
       prompt:
         "核对映射表里收款人重复的行：按收款人和科目分组，说明流程遇到重复时取哪一行，并列出受影响的供应商。只读，不要改表。",
       tokens: 63_400,
@@ -1183,13 +1212,13 @@ export const SUBAGENT_FIXTURE: {
       description: "给财务的确认消息",
       status: "failed",
       toolCalls: 4,
-      duration: "1分07秒",
+      duration: "1 分 07 秒",
       prompt: "起草一条给财务的确认消息，说明重复收款人的处理规则，请他们确认。",
       tokens: 12_800,
     },
   ],
   open: "sa_tree",
-  totals: { calls: 21, duration: "2分40秒" },
+  totals: { calls: 21, duration: "2 分 40 秒" },
   panel: {
     task: "只读地列出文档文件夹「示例项目」下的完整目录树。不要移动、改名、删除、共享或修改任何文件。输出：写成 JSON 到 docs/tree.json；最终回复给出文件总数、目录深度，以及一、二级目录名称。",
     meta: "研究助手 · 子智能体 · opus 5.5 · 只读工具",

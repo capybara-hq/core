@@ -4,7 +4,7 @@ import { messages } from "../i18n";
 import { useDesignT } from "../provider";
 import { fillCopy } from "./tool-copy";
 
-// The agent status pieces shared by the agent map (§6.16.28) and the Agent call block in the
+// The agent status pieces shared by the agent map (§6.16.28) and the sub-agent row in the
 // stream (§6.16.15): the six statuses, the status dot and the token count. A module of its own
 // so the map and the sub-agent group can both use them without importing each other.
 

@@ -305,14 +305,14 @@ const childPanelWith = (check: (panel: HTMLElement) => unknown) =>
     return panel;
   });
 const group = () => document.querySelector('[data-entry="subagents"]') as HTMLElement | null;
-/** The action of the Agent call block of the sub-agent with that description. */
+/** The open button of the row of the sub-agent with that description. */
 const rowOf = async (name: string) => {
   const desc = await screen.findByText(
     name,
-    { selector: '[data-part="agent-call-desc"]' },
+    { selector: '[data-part="subagent-desc"]' },
     { timeout: 3000 },
   );
-  const block = desc.closest('[data-part="agent-call-block"]') as HTMLElement;
+  const block = desc.closest('[data-part="subagent-row"]') as HTMLElement;
   return within(block).getByRole("button", { name: "View in agent map" });
 };
 
@@ -469,7 +469,7 @@ describe("the timeline's sub-agent groups", () => {
 });
 
 describe("sub-agents on the conversation page", () => {
-  it("a call block's action opens the child in the agent map (level 2)", async () => {
+  it("a row's button opens the child in the agent map (level 2)", async () => {
     api({ [`GET ${PARENT}/agent-tree`]: () => json(404, { error: { code: "not_found" } }) });
     await renderChat();
     const row = await rowOf("Check tests");

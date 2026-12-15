@@ -107,13 +107,13 @@ window.__CB_EXTRA__ = ({ F, esc, icon, state, stamp, sidebar, emptyPanel }) => {
   // ── Tool rows and groups ───────────────────────────────────────────────
 
   /** "**name [tool]** preview · extra" (design spec §6.16.9: the Claude Code look). */
-  function toolLabel(t) {
+  function toolLabel(t, summary = false) {
     const shown = t.kind === "question" ? "已提问" : t.tool ? `${t.name} [${t.tool}]` : t.name;
-    const name = `<b class="r-em">${esc(shown)}</b>`;
+    const name = summary ? `<b>${esc(shown)}</b>` : `<b class="r-em">${esc(shown)}</b>`;
     const preview = t.kind === "command" && t.description ? t.description : t.keyArg;
     // a guessed key argument (a Write whose content came before its path) carries the muted prefix
     const guess = t.keyArgGuess && t.keyArg ? `<span class="r-muted">推测：</span>` : "";
-    const key = preview ? ` ${guess}${esc(preview)}` : "";
+    const key = preview ? (summary ? ` <span class="r-faint">${guess}${esc(preview)}</span>` : ` ${guess}${esc(preview)}`) : "";
     const extra =
       t.kind === "edit" && t.added !== undefined
         ? ` <span class="r-faint">· +${t.added} −${t.removed}</span>`
@@ -211,6 +211,28 @@ window.__CB_EXTRA__ = ({ F, esc, icon, state, stamp, sidebar, emptyPanel }) => {
     return parts.join(" · ");
   }
 
+  /** The result table (§6.16.9): a done connector / tool call whose output is one small object. */
+  function toolFacts(t) {
+    if (t.status !== "done" || (t.kind !== "connector" && t.kind !== "tool") || typeof t.output !== "string") return "";
+    let obj;
+    try {
+      obj = JSON.parse(t.output.trim());
+    } catch {
+      return "";
+    }
+    if (typeof obj !== "object" || obj === null || Array.isArray(obj)) return "";
+    const entries = Object.entries(obj);
+    if (entries.length < 1 || entries.length > 6 || entries.some(([, v]) => v !== null && typeof v === "object")) return "";
+    const rows = entries
+      .map(([k, v]) => {
+        const text = String(v);
+        const cell = typeof v === "string" && /^https?:\/\/\S+$/i.test(v) ? `<a href="${esc(v)}">${esc(text)}</a>` : esc(text);
+        return `<div class="r-fact"><dt>${esc(k)}</dt><dd title="${esc(text)}">${cell}</dd></div>`;
+      })
+      .join("");
+    return `<dl class="r-facts" data-part="tool-result-facts">${rows}</dl>`;
+  }
+
   function toolRow(t, o = {}) {
     const expandable = Boolean(t.input || t.output || t.command || t.diff || t.answers);
     if (t.status === "streaming") {
@@ -230,7 +252,7 @@ window.__CB_EXTRA__ = ({ F, esc, icon, state, stamp, sidebar, emptyPanel }) => {
           : "";
     const st = o.hover ? "hover" : o.focus ? "focus" : "";
     const row = `<div class="r-trow"${t.status === "running" ? ' data-running' : ""}${state(st)}${expandable ? ` role="button" aria-expanded="${Boolean(o.open)}"` : ""}>${lead}${toolLabel(t)}${end}</div>`;
-    return o.open ? row + toolDetail(t) : row;
+    return row + toolFacts(t) + (o.open ? toolDetail(t) : "");
   }
 
   const KIND_GROUP = { command: "command", connector: "tool", tool: "tool", search: "tool", meta: "tool", question: "tool", read: "read", edit: "edit" };
@@ -268,7 +290,7 @@ window.__CB_EXTRA__ = ({ F, esc, icon, state, stamp, sidebar, emptyPanel }) => {
   function toolGroup(rows, o = {}) {
     if (rows.length === 1 && !o.forceGroup) {
       // A single call: one gray line, no box.
-      return `<div class="r-tline" role="button" aria-expanded="${Boolean(o.open)}">${toolLabel(rows[0])}${chev(o.open)}</div>${o.open ? `<div class="r-tbox">${rows[0].diff ? diffBlock(rows[0]) : toolDetail(rows[0])}</div>` : ""}`;
+      return `<div class="r-tline" role="button" aria-expanded="${Boolean(o.open)}">${toolLabel(rows[0], Boolean(toolFacts(rows[0])))}${chev(o.open)}</div>${toolFacts(rows[0])}${o.open ? `<div class="r-tbox">${rows[0].diff ? diffBlock(rows[0]) : toolDetail(rows[0])}</div>` : ""}`;
     }
     const running = rows.some((r) => r.status === "running");
     const open = running || o.open;
@@ -317,6 +339,10 @@ window.__CB_EXTRA__ = ({ F, esc, icon, state, stamp, sidebar, emptyPanel }) => {
   const prose = (html) => `<div class="r-prose">${html}</div>`;
 
   function proseBlock(o) {
+    if (o.state === "reply-actions") {
+      const R = F.PROSE_FIXTURE.reply;
+      return `<div class="r-reply">${prose(`<p>${esc(R.markdown)}</p>`)}<div class="r-reply-actions" data-part="reply-actions">${iconBtn("copy", "复制", { step: "dense", size: 14 })}<span class="r-grow"></span><time class="r-reply-time" data-part="reply-time">${esc(R.time)}</time></div></div>`;
+    }
     if (o.state === "streaming")
       return prose(`<p>${esc(F.PROSE_FIXTURE.streaming)}<span class="r-cursor" aria-hidden="true"></span></p>`);
     if (o.state === "file-chip") {
@@ -1257,13 +1283,9 @@ window.__CB_EXTRA__ = ({ F, esc, icon, state, stamp, sidebar, emptyPanel }) => {
   const TOK = (n) => (n < 1000 ? `${n} tokens` : `${(Math.round(n / 100) / 10).toFixed(1)}k tokens`);
   const STATUS_WORD = { running: "运行中", waiting: "等待", completed: "完成", limit: "已达上限", failed: "失败", aborted: "已停止" };
 
-  /** One Agent call block (§6.16.15): the tool box (Agent + task, IN prompt) and the status line. */
+  /** One sub-agent row (§6.16.15): dot, "kind · name" toggle, the latest action, the open button. */
   function agentCall(s, status, o = {}) {
-    const more = o.expanded
-      ? '<button class="r-linkbtn r-acall-more" aria-expanded="true">收起</button>'
-      : '<button class="r-linkbtn r-acall-more" aria-expanded="false">展开</button>';
-    const body = `<div class="r-tdetail"><div class="r-tio"><span class="r-tio-l">输入</span><div class="r-tio-b r-acall-io"><p class="r-acall-prompt"${o.expanded ? " data-expanded" : ""}>${esc(s.prompt)}</p>${more}</div></div></div>`;
-    const box = `<div class="r-tbox"><div class="r-acall-head"><span class="r-tlabel"><b class="r-em">Agent</b> ${esc(s.description)}</span></div>${body}</div>`;
+    const open = Boolean(o.expanded);
     let text;
     if (status === "running") text = s.current ? `后台运行中：${esc(s.current)}` : "后台运行中";
     else if (status === "waiting") text = s.current ? `后台等待中：${esc(s.current)}` : "后台等待中";
@@ -1276,8 +1298,12 @@ window.__CB_EXTRA__ = ({ F, esc, icon, state, stamp, sidebar, emptyPanel }) => {
             : STATUS_WORD[status];
       text = `${word} · ${esc(s.duration)} · ${TOK(s.tokens)}`;
     }
-    const line = `<div class="r-acall-status"><span class="r-amap-dot" data-status="${status}" role="img" aria-label="${STATUS_WORD[status]}"></span><span class="r-tlabel">${text}</span><button class="r-linkbtn r-acall-open">在智能体图中查看</button></div>`;
-    return `<div class="r-acall">${box}${line}</div>`;
+    const toggle = `<button class="r-subline-label r-subline-toggle" aria-expanded="${open}"><span class="r-subline-text"><span>${esc(s.agentType)}</span> · <b class="r-subline-name">${esc(s.description)}</b></span>${icon(open ? "chevron-up" : "chevron-down", 12)}</button>`;
+    const line = `<div class="r-subline"><span class="r-amap-dot" data-status="${status}" role="img" aria-label="${STATUS_WORD[status]}"></span>${toggle}<span class="r-subline-action">${text}</span>${iconBtn("file-text", "在智能体图中查看", { step: "dense", size: 14 })}</div>`;
+    const prompt = open
+      ? `<div class="r-subline-prompt"><span class="r-subline-prompt-label">任务提示</span><p class="r-subline-prompt-text">${esc(s.prompt)}</p><div class="r-subline-prompt-foot"><span class="r-grow"></span><button class="r-linkbtn">在智能体图中查看</button></div></div>`
+      : "";
+    return `<div class="r-subline-item">${line}${prompt}</div>`;
   }
 
   function subGroup(o) {
@@ -1687,10 +1713,13 @@ window.__CB_EXTRA__ = ({ F, esc, icon, state, stamp, sidebar, emptyPanel }) => {
         waiting: [T.waiting[0], {}],
         "expanded-question": [T.answered[0], { open: true }],
         "exit-code": [T.exitCode[0], {}],
+        "result-facts": [T.resultFacts[0], {}],
         "auto-granted": [T.autoGranted[0], {}],
         "auto-approved": [T.autoApproved[0], {}],
         "review-approved": [T.reviewApproved[0], {}],
       }[o.state];
+      // the result table stands under a single tool line (no box), as a single call draws it
+      if (o.state === "result-facts") return col(toolGroup([pick[0]]));
       return col(`<div class="r-tbox">${toolRow(pick[0], pick[1])}</div>`);
     },
     "diff-block": (o) => {

@@ -1894,8 +1894,10 @@ States: `closed`, `open`, `locked`, `notice`
 - **Streaming cursor** (`data-part="cursor"`, `aria-hidden`): an `accent` block `space.2` wide and `space.4` high at the end of the text, 2px after it, blinking every `motion.cursor` in steps; steady under reduced motion.
 - **File path chips**: inline code or text equal to the path of one of the conversation's file outputs renders as a chip button (mono `body`, `selected` ground, radius `sm`, padding 0 `space.1`, `ink`, no underline) that opens that file in the right panel. A path that matches no file output stays plain inline code.
 
+- **Reply actions** (`Reply({ markdown, at, children })`, `ReplyActions`; part `reply-actions`; refresh stream spec, issue #2083 C3): under an agent reply, that is a non-streaming answer prose entry (the text of a step that calls no tool, or a finished run's last narration promoted to its answer; never narration inside a process block, a streaming draft or a user message) a row at `space.1` under the text and `space.1` to the left of it (the button's inset): a dense ghost icon button "复制" / "Copy" (part `reply-copy`, `copy` 14), a flexible space and the reply's time (part `reply-time`, `HH:mm` in the viewer's time zone through `formatClockTime`, `small`, `faint`, tabular figures; the full date and time `YYYY-MM-DD HH:mm` as its tooltip, a `time` element). Copy writes the reply's **Markdown source** to the clipboard; the icon then turns into a check and the name into "已复制" / "Copied" for two seconds (the pattern of §6.72); a refused clipboard shows the alert icon and the "copy by hand" hint as its name instead. The row is hidden (`opacity` 0, over `motion.hover`) until the reply is hovered or has focus within (`:hover`, `:focus-within`, so the keyboard reveals it); on a touch device (`(hover: none)`) it always shows. The row carries no bookmark. The reference and catalog block draws it as shown.
+
 <!-- states: prose -->
-States: `markdown`, `streaming`, `file-chip`
+States: `markdown`, `streaming`, `file-chip`, `reply-actions`
 
 <!-- size-table: prose -->
 | Part | State | Property | Value |
@@ -1917,6 +1919,9 @@ States: `markdown`, `streaming`, `file-chip`
 | file-chip | file-chip | background-color | color.selected |
 | file-chip | file-chip | color | color.ink |
 | file-chip | file-chip | border-radius | radius.sm |
+| reply-actions | reply-actions | column-gap | space.1 |
+| reply-time | reply-actions | color | color.faint |
+| reply-time | reply-actions | font-size | type.small |
 
 #### 6.16.5 Thinking row
 
@@ -2190,12 +2195,22 @@ widths; the disclosure chevron remains visible.
   - An edit's expanded form stays its diff (§6.16.10), without labels.
   - **While streaming**: a `Write` or an `Edit` shows the live diff block (§6.16.10 `live`), without labels, and keeps it once the call is logged (pending or running) until the result's diff replaces it; a `text` view (an `Agent` prompt) grows in OUT with the streaming cursor (§2.4) at its end, in the detail viewport and following its tail as the live diff does; a `command` shows IN, the command growing; a generic tool shows IN as the key / value grid of the input parsed so far (a value still being written ends where the text ends); both follow their tail in the viewport too. The detail opens by itself while live (above). Nothing in the detail is a live region.
 
+- **Result table** (`resultFacts(output)`, `ToolResultFacts`; part `tool-result-facts`; refresh stream spec, issue #2083 C2): a finished (`done`) call of kind `connector` or `tool` (an extension's or connector's tool; never a command, read, edit, search, question, meta or task call, a failed or live call, or an output the web cut) whose output text parses as **one flat JSON object with 1 to 6 keys** shows its result under its line as a key / value table, always visible without expanding (a single call: under its tool line, before an opened detail; a row in a group box: under the row). Scalar values (string, number, boolean, null) read as they are. Keys wrap anywhere. Numbers retain the exact JSON token or fall back to the original output if the token is unavailable. Nested objects and arrays stay in the detail view; an output that is not such an object (not JSON, an array, a scalar, empty, more than six keys) has no table, only the detail below. The table is a `panel` box (radius `md`, padding `space.2` `space.3`, `small`, rows `space.1` apart, columns `fit-content(40%)` and the rest, `space.4` apart); inside a tool box (already `panel`) it is the `panel-2` tint with `space.3` side margins, never a box in a box. Keys are `faint`; values are `ink` in the code face, one line with an ellipsis and the whole value as the tooltip; a value that is an http(s) URL is a link (`target="_blank" rel="noopener noreferrer"`, underlined in `line-strong` with a 2px offset like prose links, §6.16.4). A value over 1000 characters is cut with "…". Below 600 each key stands above its value (one column). The expanded detail (IN / OUT) still shows the same output as text.
+
 <!-- states: tool-row -->
-States: `default`, `hover`, `focus`, `running`, `failed`, `exit-code`, `expanded-command`, `expanded-connector`, `expanded-failed`, `large-output`, `expanded-images`, `hook-denied`, `waiting`, `expanded-question`, `linked`, `auto-granted`, `auto-approved`, `review-approved`, `streaming`, `streaming-input`, `streaming-guess`
+States: `result-facts`, `default`, `hover`, `focus`, `running`, `failed`, `exit-code`, `expanded-command`, `expanded-connector`, `expanded-failed`, `large-output`, `expanded-images`, `hook-denied`, `waiting`, `expanded-question`, `linked`, `auto-granted`, `auto-approved`, `review-approved`, `streaming`, `streaming-input`, `streaming-guess`
 
 <!-- size-table: tool-row -->
 | Part | State | Property | Value |
 |---|---|---|---|
+| tool-result-facts | result-facts | background-color | color.panel |
+| tool-result-facts | result-facts | border-radius | radius.md |
+| tool-result-facts | result-facts | padding-top | space.2 |
+| tool-result-facts | result-facts | padding-left | space.3 |
+| tool-result-facts | result-facts | font-size | type.small |
+| tool-result-facts | result-facts | row-gap | space.1 |
+| result-key | result-facts | color | color.faint |
+| result-value | result-facts | color | color.ink |
 | tool-row | default | height | row.dense |
 | tool-row | default | padding-top | pad.default.y |
 | tool-row | default | padding-left | pad.default.x |
@@ -2499,9 +2514,14 @@ States: `default`, `hover`, `editing`, `paused`
 
 #### 6.16.15 Sub-agent group
 
-- Sub-agents group like tools (phase C runtime; durations "41 秒", "1 分 12 秒" / "41s", "1m 12s", `formatDuration`, §7). **Running**: a header tool line with a `spinner` (16) and "正在运行 N 个子智能体" / "N subagents running", then one Agent call block per sub-agent, `space.2` apart. **Waiting**: when every active sub-agent waits for a person, the header has no `spinner` and says what the first one waits for in `accent` ("等待批准" / "Waiting for approval"), with " · 已完成 N 个" / " · N done" in `faint` as when running (§6.16.9). **Done**: a collapsed header "N 个子智能体已完成（M 个失败）· 共 X 次调用 · <duration>" / "N subagents done (M failed) · X calls · <duration>" with the failure count in `fail` and the totals in `faint`; sub-agents that reached a limit add "（K 个已达上限）" / " (K reached a limit)" in `warn` after it (**Limit** state); opening it shows the blocks. With `onOpenMap` the header ends with the link button "智能体图" / "Agent map" (`tool-link` style, part `subagent-map-link`; agent map spec §9.2) in every state; a done header then is a toggle beside the link, never nesting it (§6.16.9).
-- **Agent call block** (`AgentCallBlock({ description, prompt, state, onOpen?, defaultExpanded? })`, agent map spec §9.5, as Claude Code draws an `Agent` call): a tool box (`panel`, radius `md`, `small`) whose header (`row.dense`, padding `pad.default`) is the tool name "Agent" (600, `ink`) and the task description (`ink`), one line with an ellipsis; the body is the IN block of an expanded tool row (§6.16.9: the label "输入" / "IN" in `micro` `faint`, 4ch) with the prompt in `ink`, line breaks kept, **two lines with an ellipsis**. When the two lines hide something (measured, again on resize) a link button "展开" / "Show more" (`aria-expanded`, `aria-controls` the prompt) opens it in full and becomes "收起" / "Show less". No prompt: no body.
-- **Status line** under the box (`row.dense`, padding 0 `pad.default.x`, `small`, `muted`, gap `space.2`): the status dot of the agent map (§6.16.28: 8, round, `role="img"` with the status word; one colour rule with the map: running `accent` pulsing every `motion.pulse`, waiting `warn`, limit reached `warn`, completed `faint` filled, stopped a hollow `faint` ring, failed `fail`), the state (one line, ellipsis) and at the end the link button "在智能体图中查看" / "View in agent map" (`onOpen`: that agent's level 2). While the child works: "后台运行中：<current tool summary>" / "Working in the background: <summary>" ("后台运行中" alone before the first summary; a queued child counts as working); waiting for a person: "后台等待中：<summary>" / "Waiting in the background: <summary>". A foreground child (a fork skill's, or one in a log written before background sub-agents) has the neutral copy: "运行中：<summary>" / "Working: <summary>", "等待中：<summary>" / "Waiting: <summary>" (`background: false`). Once it has ended: "完成" / "Completed", "已达上限" / "Limit reached" (in `warn`), "失败" / "Failed" (in `fail`) or "已停止" / "Stopped", then " · <time> · <tokens>" (each left out when unknown; tokens as the agent map writes them). The action stays after the end. A call refused before any child ran says "失败 · <the refusal's first line>" (the whole text as the tooltip) and has no action: there is nothing to open. The line is not a live region (the summary changes with every tool call).
+- Sub-agents group like tools (phase C runtime; durations "41 秒", "1 分 12 秒" / "41s", "1m 12s", `formatDuration`, §7). The group keeps its **header line** in every state. **Running**: a header tool line with a `spinner` (16) and "正在运行 N 个子智能体" / "N subagents running", then one row per sub-agent. **Waiting**: when every active sub-agent waits for a person, the header has no `spinner` and says what the first one waits for in `accent` ("等待批准" / "Waiting for approval"), with " · 已完成 N 个" / " · N done" in `faint` as when running (§6.16.9). **Done**: a collapsed header "N 个子智能体已完成（M 个失败）· 共 X 次调用 · <duration>" / "N subagents done (M failed) · X calls · <duration>" with the failure count in `fail` and the totals in `faint`; sub-agents that reached a limit add "（K 个已达上限）" / " (K reached a limit)" in `warn` after it (**Limit** state); opening it shows the rows. With `onOpenMap` the header ends with the link button "智能体图" / "Agent map" (`tool-link` style, part `subagent-map-link`; agent map spec §9.2) in every state; a done header then is a toggle beside the link, never nesting it (§6.16.9).
+- **Sub-agent row** (`SubagentRow({ agentType, description, prompt?, state, onOpen?, defaultExpanded? })`, part `subagent-row`; refresh stream spec, issue #2083 C1b; it replaces the Agent call block): one line per sub-agent, no box, `row.dense` high (grid: dot, name, action, button), `small`, `muted`, `space.2` apart, the dot inset `space.1`.
+  - **Status dot** (part `agent-dot`, the agent map's dot, §6.16.28: 8, round, `role="img"` with the status word; running `accent` pulsing every `motion.pulse`, waiting `warn`, limit reached `warn`, completed `faint` filled, stopped a hollow `faint` ring, failed `fail`).
+  - **Name** (part `subagent-name`): "<agentType> · <description>", the kind and the separator `muted`, the description (part `subagent-desc`) `ink` 600; one line with an ellipsis. With a prompt it is a toggle button (`aria-expanded`, `aria-controls` the prompt box, part `subagent-toggle`) followed by a chevron 12 (`chevron-down` closed, `chevron-up` open, `faint`), `hover` ground on hover, a 1px `accent` outline at 1px on focus; without a prompt it is a plain label and nothing opens.
+  - **Latest action** (part `subagent-action`, `faint`, one line, ellipsis, right-aligned, the whole text as the tooltip when it is a refusal): the status line's text of the former block. While the child works: "后台运行中：<current tool summary>" / "Working in the background: <summary>" ("后台运行中" alone before the first summary; a queued child counts as working); waiting for a person: "后台等待中：<summary>" / "Waiting in the background: <summary>". A foreground child (a fork skill's, or one in a log written before background sub-agents) has the neutral copy: "运行中：<summary>" / "Working: <summary>", "等待中：<summary>" / "Waiting: <summary>" (`background: false`). Once it has ended: "完成" / "Completed", "已达上限" / "Limit reached" (in `warn`), "失败" / "Failed" (in `fail`) or "已停止" / "Stopped", then " · <time> · <tokens>" (each left out when unknown; tokens as the agent map writes them). The action stays after the end. The row is not a live region (the summary changes with every tool call).
+  - **Open button** (part `subagent-open`): a dense ghost icon button (`file-text` 14) named "在智能体图中查看" / "View in agent map" at the end of the row: `onOpen` opens that agent's level 2. A call refused before any child ran ("失败 · <the refusal's first line>", the whole text as the tooltip) has no child: no button.
+  - **Task prompt** (part `subagent-prompt`, opened by the name; `defaultExpanded` in `SubagentGroup` lists the sub-agents whose prompt starts open): under the row one `panel` box (radius `md`, padding `space.2` `space.3`, `small`, `space.3` in from the row's start, no box inside it) holding the label "任务提示" / "Task prompt" (part `subagent-prompt-label`, `faint`) beside the text (part `subagent-prompt-text`, `ink`, line breaks kept, long words breaking). The text is **clamped to four lines** with an ellipsis; when that hides something (**measured**, and again on resize) the link button "展开" / "Show more" (part `subagent-prompt-more`, `aria-expanded`, `aria-controls` the text, with a chevron 12) stands at the box's bottom start and becomes "收起" / "Show less" opened to the full text; a prompt that fits has no such link. At the box's bottom end the link button "在智能体图中查看" / "View in agent map" (part `subagent-prompt-open`) calls the same `onOpen`.
+  - **Compact** (below 600, the compact size class): the latest action drops to a second line under the name, left-aligned with it (`grid-row` 2); the open button stays at the end of the first line, so tap targets never move. The toggle is `touch.hit` high under the mobile sizes (`MOBILE_SIZE_QUERY`). In the prompt box the label stands above the text (one column).
 
 <!-- states: subagent-group -->
 States: `running`, `waiting`, `done`, `failed`, `stopped`, `limit`, `expanded`, `map-link`
@@ -2512,28 +2532,29 @@ States: `running`, `waiting`, `done`, `failed`, `stopped`, `limit`, `expanded`, 
 | tool-line | running | height | row.dense |
 | spinner | running | color | color.accent |
 | spinner | running | width | space.4 |
-| tool-box | running | background-color | color.panel |
-| tool-box | running | border-radius | radius.md |
-| agent-call-head | running | height | row.dense |
-| agent-call-name | running | color | color.ink |
-| tool-io-label | running | color | color.faint |
-| agent-call-prompt | running | color | color.ink |
-| agent-call-prompt | running | font-size | type.small |
-| agent-call-status | running | height | row.dense |
-| agent-call-status | running | color | color.muted |
+| subagent-line | running | height | row.dense |
+| subagent-line | running | font-size | type.small |
+| subagent-line | running | color | color.muted |
+| subagent-desc | running | color | color.ink |
+| subagent-desc | running | font-weight | 600 |
+| subagent-action | running | color | color.faint |
 | agent-dot | running | width | space.2 |
 | agent-dot | running | background-color | color.accent |
-| agent-call-open | running | color | color.muted |
 | tool-line | waiting | height | row.dense |
 | waiting-word | waiting | color | color.accent |
 | agent-dot | waiting | background-color | color.warn |
 | fail-word | done | color | color.fail |
 | tool-line | done | height | row.dense |
 | agent-dot[data-status=failed] | failed | background-color | color.fail |
-| agent-call-status[data-status=failed] fail-word | failed | color | color.fail |
+| subagent-line[data-status=failed] fail-word | failed | color | color.fail |
 | agent-dot[data-status=aborted] | stopped | width | space.2 |
-| agent-call-more | expanded | color | color.muted |
-| agent-call-prompt[data-expanded=true] | expanded | color | color.ink |
+| subagent-prompt | expanded | background-color | color.panel |
+| subagent-prompt | expanded | border-radius | radius.md |
+| subagent-prompt | expanded | padding-top | space.2 |
+| subagent-prompt | expanded | padding-left | space.3 |
+| subagent-prompt | expanded | font-size | type.small |
+| subagent-prompt-label | expanded | color | color.faint |
+| subagent-prompt-text | expanded | color | color.ink |
 | subagent-map-link | map-link | color | color.muted |
 | subagent-map-link | map-link | font-size | type.small |
 
@@ -4905,6 +4926,7 @@ The polish checklist below comes from an audit with [unslop](https://github.com/
 - **Effort** (maintainer decision 2026-12-15, issue #2083): the composer's reasoning effort is "思考程度" in Chinese (the model menu's row and the settings sheet's group), "Effort" in English.
 - **"agent"**: Chinese says "智能体" (sub-agent "子智能体", agent template "智能体模板", the nav item and the page name "智能体"); English stays "agent" (`check:i18n` rule `i18n-zh-agent` rejects the Latin word in zh messages). The create verb is "新建" everywhere (buttons, the setup step, the page title "新建智能体").
 - **Roles and the platform**: the roles are "超级管理员" / "Super admin" (the deployment level), "组织所有者" / "Org owner", "组织管理员" / "Org admin", "组织成员" / "Org member" and "访客" / "Guest"; the deployment layer is "平台" / "Platform" (平台目录, 平台统一), a non-official marketplace is "自定义市场源" / "Custom marketplace", and "企业" is never used (`i18n-zh-enterprise`; plugin and component management spec §13.4b, §13.4c).
+- **Sub-agent rows and replies** (conversation refresh, issue #2083): the prompt a sub-agent was given is "任务提示" / "Task prompt" (the box's label); its toggle is "展开" / "收起" ("Show more" / "Show less"), its open action "在智能体图中查看" / "View in agent map". The row's action text keeps the status words of §6.16.15 ("后台运行中：…", "完成 · <time> · <tokens>"). A reply's copy button reads "复制" / "Copy", then "已复制" / "Copied"; its time is the clock only (`HH:mm`), the full date in the tooltip.
 - **The path is not translated**: the page-head path keeps the route words (`capybara / settings / members`, `/admin / extensions`); they mirror the URL and are the product's signature.
 - **One primary per screen**: the page head (or the action row of a form) holds the one `primary` button; row actions in lists are secondary (§6.17), and a row that needs attention says so in its state text.
 - **No badge for plain metadata**: a version, "必需" / "Required" or a source is meta text (§6.17); a badge (chip) is for a scope or something that needs attention ("敏感" / "Sensitive").
