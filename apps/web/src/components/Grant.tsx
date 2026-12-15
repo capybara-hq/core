@@ -20,6 +20,7 @@ import type { Device } from "../lib/devices";
 import { extensionLabel, labelLocale } from "../lib/extension-label";
 import type { PermissionProfile } from "../lib/permissions";
 import { orgExtensionsQuery } from "../lib/query/channels";
+import { retryOnMountOf } from "../lib/query/client";
 import { keys } from "../lib/query/keys";
 import { useAppMutation } from "../lib/query/mutation";
 import {
@@ -38,7 +39,12 @@ import { useErrorMessage } from "../lib/use-error-message";
 
 export function useServiceName(orgId: string, enabled: boolean) {
   const locale = labelLocale(useLocale());
-  const extensions = useQuery({ ...orgExtensionsQuery(orgId), enabled });
+  const labels = orgExtensionsQuery(orgId);
+  const extensions = useQuery({
+    ...labels,
+    enabled,
+    retryOnMount: retryOnMountOf(labels.queryKey),
+  });
   return (service: string) => {
     const ext = extensions.data?.extensions.find((e) => e.plugin === service.split(".")[0]);
     return extensionLabel({ name: service, displayName: ext?.displayName }, locale);

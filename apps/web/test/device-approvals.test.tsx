@@ -471,11 +471,26 @@ it.each(["conflict", "pending"])(
   },
 );
 
-it.each([200, 403, 500])(
-  "hydrates owner host decisions (%i) without a browser read",
-  async (status) => {
+it.each([
+  { status: 200, labels: 200 },
+  { status: 403, labels: 200 },
+  { status: 500, labels: 200 },
+  { status: 200, labels: 403 },
+  { status: 200, labels: 500 },
+])(
+  "hydrates owner host decisions ($status) and service labels ($labels) without a browser read",
+  async ({ status, labels }) => {
     const device = `${BASE}/e1`;
     const browser = expectNoFirstPaintFetch();
+    const readLabels = vi.fn(() =>
+      labels === 200
+        ? json(200, {
+            extensions: [{ plugin: "browser", displayName: { en: "Browser", zh: "浏览器" } }],
+          })
+        : json(labels, {
+            error: { code: labels === 403 ? "forbidden" : "internal", message: "failed" },
+          }),
+    );
     const { html, errors, unmount } = await hydrateRouteWithCache(
       "/devices/e1",
       {
@@ -483,7 +498,7 @@ it.each([200, 403, 500])(
         [`GET ${device}/projects`]: () => json(200, { projects: [], base: null, supported: true }),
         [`GET ${HOSTS}`]: () => json(200, { items: [] }),
         ...ownerRoutes(device),
-        "GET /api/v1/orgs/o1/extensions": () => json(200, { extensions: [] }),
+        "GET /api/v1/orgs/o1/extensions": readLabels,
         [`GET ${device}/host-decisions`]: () =>
           status === 200
             ? json(200, {
@@ -504,8 +519,10 @@ it.each([200, 403, 500])(
     );
     try {
       expect(errors).toEqual([]);
+      expect(readLabels).toHaveBeenCalledTimes(status === 200 ? 1 : 0);
       expect(browser).toEqual([]);
-      const title = status === 200 ? "browser.main" : en.owner.unavailable;
+      const title =
+        status !== 200 ? en.owner.unavailable : labels === 200 ? "Browser" : "browser.main";
       expect(html).toContain(title);
       expect(screen.getByText(title)).toBeTruthy();
       if (status !== 200) expect(screen.getByRole("button", { name: en.owner.retry })).toBeTruthy();
