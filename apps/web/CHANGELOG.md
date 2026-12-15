@@ -1,5 +1,14 @@
 # @capybara-hq/web
 
+## 0.1.0-rc.220
+
+### Patch Changes
+
+- 8e3ce3c: Show a non-interactive desktop admin console hint in the compact navigation drawer for super admins.
+- b5f3600: Include the live device display name in private-host network approval views and show it on private-host approval cards instead of the raw device UUID (falling back to a localized generic device label when unavailable).
+- Updated dependencies [8e3ce3c]
+  - @capybara-hq/design@0.2.0-rc.72
+
 ## 0.1.0-rc.219
 
 No changes in this release.

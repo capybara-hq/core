@@ -1,5 +1,21 @@
 # @capybara-hq/kernel
 
+## 0.1.0-rc.191
+
+### Patch Changes
+
+- 4765304: Stage cloud cleanup during irreversible organization erasure, track bounded deployment recovery and expose the unconfirmed resource count before deletion. Super admins can inspect time-limited orphan candidates. Isolated cloud providers remain disabled.
+- 58bf8f6: Add the one-shot `capybara devices withdraw-dated-directories` command for the
+  protocol 10 maintenance window. Follow the device cutover runbook. Drain protocol 9
+  work and host services, isolate all writers and producers, then require a signed
+  inventory and exclusive deployment reservation. Keep traffic closed until independent
+  checks confirm zero outstanding decisions in every organization.
+- 200909c: Require the official API image's native `CAPYBARA_ROLES=api` for the one-shot
+  directory cutover. Verify the pin release digest independently and replace the
+  default `start` command with `devices withdraw-dated-directories`.
+- b5f3600: Include the live device display name in private-host network approval views and show it on private-host approval cards instead of the raw device UUID (falling back to a localized generic device label when unavailable).
+- 6cadd65: Recheck a required object store's grant when a sibling publishes during startup validation. A second epoch change or a revoked grant still blocks startup.
+
 ## 0.1.0-rc.190
 
 ### Patch Changes
